@@ -1,0 +1,844 @@
+use super::*;
+
+/// Whether a body mostly of this, stopped askew, lies as rubble: masonry and glass do. Steel and wood keep their shape
+/// and are cut along the world's cells as they lie.
+pub(super) fn pours(material: u8) -> bool {
+    brittle(material) || material == GLASS
+}
+
+/// How many cells waiting in `spilt` are laid as rubble in a 60 Hz slice: about 2 ms of `heap`.
+pub(super) const HEAPS: usize = 2048;
+/// How far a cell of rubble comes down a heap's side before it stays where it is, in cells sideways.
+pub(super) const SLIDES: usize = 24;
+/// How far up a queued rubble cell climbs to emerge from a newer solid build before searching outward sideways.
+pub(super) const HEAP_CLIMB: i32 = 64;
+/// The furthest a cell of rubble falls to what is under it.
+pub(super) const FALLS: i32 = 3000;
+
+impl Bodies {
+    /// A body of masonry that has stopped askew cannot lie as cells of the world, which are square to it: cut along
+    /// them it was a slab of stairs with holes in it. It is rubble. Each of its cells, the lowest first, comes down
+    /// its own column onto what is under it, and where the heap beside it is two cells or more lower, on down that
+    /// side: so what lies there is a heap with nothing under it empty and sides no steeper than one in one. Most
+    /// of it is the grey of its dust; a bit here and there keeps the colour it had. `stays` is `sitting`'s answer, if asked.
+    pub(super) fn pour(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stays: Option<&[bool]>) {
+        let (across, deep) = ((hi[0] - lo[0]) as usize, (hi[2] - lo[2]) as usize);
+        let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                for x in lo[0]..hi[0] {
+                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
+                    let here = stays.is_none_or(|stays| stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)]);
+                    if here && body.solid(cell) {
+                        loose.push(([x, y, z], body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)]));
+                    }
+                }
+            }
+        }
+        self.heap(&loose);
+    }
+
+    /// Lays up to `most` of the cells waiting in `spilt` as rubble, the lowest first: each comes down its own column
+    /// as `heap` has it. A stopped house can spill 45,000 cells with the list full, and `heap` takes about a
+    /// millisecond for 1,200, so they are laid `HEAPS` to a 60 Hz slice and not in the call that spilt them. Until
+    /// then they are nowhere, for a few calls, and `busy` counts the pending queue as one active job.
+    pub(super) fn lay_spilt(&mut self, most: usize) {
+        if most == 0 || self.spilt.is_empty() {
+            return;
+        }
+        let take = most.min(self.spilt.len());
+        if take < self.spilt.len() {
+            self.spilt.select_nth_unstable_by_key(take - 1, |c| c.0[1]);
+        }
+        let mut now: Vec<([i32; 3], Kind)> = self.spilt.drain(..take).collect();
+        if self.spilt.is_empty() && self.spilt.capacity() > 4096 {
+            self.spilt.shrink_to(1024);
+        }
+        now.sort_unstable_by_key(|c| c.0[1]);
+        self.heap(&now);
+    }
+
+    /// Loose cells, the lowest first, each where it was when it came loose, come down as rubble: see `pour`.
+    /// Uses a compact 2D `(x, z)` column-bucket grid instead of a giant 3D `FxHashMap`, skips empty `Sector::Air`
+    /// sectors 64 cells at a time during vertical drops, deflects clear of active bodies in `self.list` so parked
+    /// cars and loose bodies are never encased, and climbs up to `HEAP_CLIMB` cells or searches outward horizontally
+    /// when a newer build covers queued cells.
+    pub(super) fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
+        if loose.is_empty() {
+            // Nothing laid: none of the fire waiting to be laid with it is lit (#332; `rest` lays what is left of it).
+            self.carry_settled_fire(&[]);
+            return;
+        }
+        let (mut min_x, mut max_x, mut max_y, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MIN, i32::MAX, i32::MIN);
+        for &(at, _) in loose {
+            min_x = min_x.min(at[0]);
+            max_x = max_x.max(at[0]);
+            max_y = max_y.max(at[1]);
+            min_z = min_z.min(at[2]);
+            max_z = max_z.max(at[2]);
+        }
+        let (raw_min_x, raw_max_x, raw_min_z, raw_max_z) = (min_x, max_x, min_z, max_z);
+        let pad = SLIDES as i32 + 2;
+        // Active non-ghostly bodies whose horizontal footprint overlaps this rubble spill: rubble deflects off cars,
+        // people, persistent/sleeping props, and stationary unbroken loose crates instead of pouring through and
+        // encasing them (#420 r2). Mid-fall debris fragments and collapsing big building slabs (`count >= BREAKS`
+        // awake loose pieces) are skipped so rubble during a collapse never drops cells against sibling falling walls.
+        let mut body_boxes: Vec<([i32; 3], [i32; 3], usize)> = Vec::new();
+        let origin = self.origin;
+        let (rx0, rx1, rz0, rz1, ry_max) = (
+            (raw_min_x - pad) as f64,
+            (raw_max_x + pad) as f64,
+            (raw_min_z - pad) as f64,
+            (raw_max_z + pad) as f64,
+            (max_y + HEAP_CLIMB) as f64,
+        );
+        for (idx, b) in self.list.iter().enumerate() {
+            if b.ghostly() || b.passing {
+                continue;
+            }
+            let protect = b.live.is_some()
+                || b.persist_sleep
+                || b.asleep
+                || (b.broken == 0 && !b.lump && b.count < BREAKS && dot(b.vel, b.vel) < 25.0);
+            if !protect {
+                continue;
+            }
+            let pw = origin.world(b.pos);
+            let r = b.radius as f64 + 1.0;
+            if pw[0] + r < rx0 || pw[0] - r > rx1 || pw[2] + r < rz0 || pw[2] - r > rz1 || pw[1] - r > ry_max {
+                continue;
+            }
+            let a = b.aabb();
+            let mut b_lo = origin.out(a.min.map(|v| v.floor() as i32));
+            let b_hi = origin.out(a.max.map(|v| v.ceil() as i32));
+            if let Some(live) = &b.live {
+                if let Some(fy) = live.foot_rays(b).iter().map(|&(from, way, reach)| (from[1] + way[1] * reach).floor() as i32).min() {
+                    b_lo[1] = b_lo[1].min(fy);
+                }
+            }
+            if b_lo[1] <= max_y + HEAP_CLIMB
+                && b_hi[0] >= raw_min_x - pad
+                && b_lo[0] <= raw_max_x + pad
+                && b_hi[2] >= raw_min_z - pad
+                && b_lo[2] <= raw_max_z + pad
+            {
+                // Expand the fast grid only for bodies directly beneath the spill footprint (so deflection off a
+                // parked car stays inside `cols`, while distant debris lumps never bloat a small `pour()`).
+                if b_hi[0] >= raw_min_x && b_lo[0] <= raw_max_x && b_hi[2] >= raw_min_z && b_lo[2] <= raw_max_z {
+                    min_x = min_x.min(b_lo[0] - 2);
+                    max_x = max_x.max(b_hi[0] + 2);
+                    min_z = min_z.min(b_lo[2] - 2);
+                    max_z = max_z.max(b_hi[2] + 2);
+                }
+                body_boxes.push((b_lo, b_hi, idx));
+            }
+        }
+        let (gx0, gz0) = (min_x - pad, min_z - pad);
+        let gw = (max_x - min_x + 2 * pad + 1) as usize;
+        let gd = (max_z - min_z + 2 * pad + 1) as usize;
+        let use_grid = gw.saturating_mul(gd) <= 262_144;
+        let mut hit_bodies = vec![false; body_boxes.len()];
+        let mut cells: Vec<([i32; 3], Kind)> = Vec::with_capacity(loose.len());
+        // (where each landed, if a fire waits to be lit where one was: `carry_settled_fire`, #334)
+        let (carry, mut landed) = (!self.fire.laying.is_empty(), Vec::new());
+        const DIRS8: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)];
+        const ESCAPE_RADII_BASE: [i32; 11] = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24];
+        const ESCAPE_RADII_HIGH: [i32; 6] = [4, 8, 12, 16, 20, 24];
+        const MAX_FAILED_ESCAPE_PROBES: usize = 24_576;
+        const MAX_TOTAL_ESCAPE_PROBES: usize = 98_304;
+        let side_candidates = |b_lo: [i32; 3], b_hi: [i32; 3], c: [i32; 3], h: u32| -> [[i32; 3]; 4] {
+            let mut opts = [
+                ((c[0] - (b_lo[0] - 1)).max(0), (h + 0) & 3, [b_lo[0] - 1, c[1], c[2]]),
+                ((b_hi[0] - c[0]).max(0), (h + 1) & 3, [b_hi[0], c[1], c[2]]),
+                ((c[2] - (b_lo[2] - 1)).max(0), (h + 2) & 3, [c[0], c[1], b_lo[2] - 1]),
+                ((b_hi[2] - c[2]).max(0), (h + 3) & 3, [c[0], c[1], b_hi[2]]),
+            ];
+            opts.sort_unstable_by_key(|&(dist, tie, _)| (dist, tie));
+            [opts[0].2, opts[1].2, opts[2].2, opts[3].2]
+        };
+        if use_grid {
+            let mut cols: Vec<Vec<(i32, Kind)>> = vec![Vec::new(); gw * gd];
+            let mut col_body: Vec<u16> = if body_boxes.is_empty() { Vec::new() } else { vec![0u16; gw * gd] };
+            let mut multi_col: Map<usize, Vec<u16>> = Map::default();
+            let (gx1, gz1) = (gx0 + gw as i32, gz0 + gd as i32);
+            if !body_boxes.is_empty() {
+                for (k, &(b_lo, b_hi, _)) in body_boxes.iter().enumerate() {
+                    let x0 = b_lo[0].max(gx0);
+                    let x1 = b_hi[0].min(gx1);
+                    let z0 = b_lo[2].max(gz0);
+                    let z1 = b_hi[2].min(gz1);
+                    let tag = (k + 1).min(u16::MAX as usize) as u16;
+                    for z in z0..z1 {
+                        let row = gw * (z - gz0) as usize;
+                        for x in x0..x1 {
+                            let ci = (x - gx0) as usize + row;
+                            let cur = col_body[ci];
+                            if cur == 0 {
+                                col_body[ci] = tag;
+                            } else if cur != u16::MAX {
+                                col_body[ci] = u16::MAX;
+                                multi_col.insert(ci, vec![cur - 1, k as u16]);
+                            } else if let Some(v) = multi_col.get_mut(&ci) {
+                                v.push(k as u16);
+                            }
+                        }
+                    }
+                }
+            }
+            let in_grid = |x: i32, z: i32| x >= gx0 && x < gx1 && z >= gz0 && z < gz1;
+            let ground = &mut self.ground;
+            let col_has = |cols: &[Vec<(i32, Kind)>], x: i32, y: i32, z: i32| -> bool {
+                if !in_grid(x, z) {
+                    return true;
+                }
+                let ci = (x - gx0) as usize + gw * (z - gz0) as usize;
+                cols[ci].iter().any(|&(py, _)| py == y)
+            };
+            let body_at = |c: [i32; 3]| -> Option<usize> {
+                if col_body.is_empty() || !in_grid(c[0], c[2]) {
+                    return None;
+                }
+                let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
+                let tag = col_body[ci];
+                if tag == 0 {
+                    None
+                } else if tag != u16::MAX {
+                    let k = tag as usize - 1;
+                    let (lo, hi, _) = body_boxes[k];
+                    (c[1] >= lo[1] && c[1] < hi[1]).then_some(k)
+                } else {
+                    multi_col.get(&ci).and_then(|v| {
+                        v.iter().map(|&k| k as usize).find(|&k| {
+                            let (lo, hi, _) = body_boxes[k];
+                            c[1] >= lo[1] && c[1] < hi[1]
+                        })
+                    })
+                }
+            };
+            let body_top_below = |x: i32, y: i32, z: i32| -> Option<i32> {
+                if col_body.is_empty() || !in_grid(x, z) {
+                    return None;
+                }
+                let ci = (x - gx0) as usize + gw * (z - gz0) as usize;
+                let tag = col_body[ci];
+                if tag == 0 {
+                    None
+                } else if tag != u16::MAX {
+                    let hi_y = body_boxes[tag as usize - 1].1[1];
+                    (hi_y <= y).then_some(hi_y)
+                } else {
+                    multi_col.get(&ci).and_then(|v| {
+                        v.iter()
+                            .map(|&k| body_boxes[k as usize].1[1])
+                            .filter(|&hi_y| hi_y <= y)
+                            .max()
+                    })
+                }
+            };
+            let full = |cols: &[Vec<(i32, Kind)>], ground: &mut Ground, c: [i32; 3]| -> bool {
+                col_has(cols, c[0], c[1], c[2]) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
+            };
+            let mut buried_col: Vec<i32> = Vec::new();
+            let (mut total_escape_probes, mut failed_escape_probes) = (0usize, 0usize);
+            for &(at, kind) in loose {
+                let ci_at = (at[0] - gx0) as usize + gw * (at[2] - gz0) as usize;
+                if !buried_col.is_empty() && at[1] <= buried_col[ci_at] {
+                    continue;
+                }
+                let mut c = at;
+                let climb_max = at[1] + HEAP_CLIMB;
+                let mut climbed_free = !full(&cols, ground, c);
+                if !climbed_free {
+                    for _ in 0..4 {
+                        c[1] += 1;
+                        if !full(&cols, ground, c) {
+                            climbed_free = true;
+                            break;
+                        }
+                    }
+                    while !climbed_free && c[1] < climb_max {
+                        let prev = c[1];
+                        c[1] = (c[1] + 4).min(climb_max);
+                        if !full(&cols, ground, c) {
+                            while c[1] > prev + 1 && !full(&cols, ground, [c[0], c[1] - 1, c[2]]) {
+                                c[1] -= 1;
+                            }
+                            climbed_free = true;
+                        }
+                    }
+                }
+                if !climbed_free {
+                    if failed_escape_probes >= MAX_FAILED_ESCAPE_PROBES || total_escape_probes >= MAX_TOTAL_ESCAPE_PROBES {
+                        continue;
+                    }
+                    // Column blocked past HEAP_CLIMB (e.g. tall build placed over queued rubble): search outward sideways.
+                    let h = hash3(at[0], at[1], at[2], 53) as usize;
+                    let mut escaped = false;
+                    let mut cell_probes = 0usize;
+                    'escape: for &(base_y, radii) in &[
+                        (at[1], &ESCAPE_RADII_BASE[..]),
+                        (at[1] + 12, &ESCAPE_RADII_HIGH[..]),
+                        (at[1] + 24, &ESCAPE_RADII_HIGH[..]),
+                    ] {
+                        for &r in radii {
+                            for d in 0..8 {
+                                let (dx, dz) = DIRS8[(h + d) & 7];
+                                let cand = [at[0] + dx * r, base_y, at[2] + dz * r];
+                                if in_grid(cand[0], cand[2]) {
+                                    cell_probes += 1;
+                                    if !full(&cols, ground, cand) {
+                                        c = cand;
+                                        escaped = true;
+                                        break 'escape;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    total_escape_probes += cell_probes;
+                    if !escaped {
+                        failed_escape_probes += cell_probes;
+                        if buried_col.is_empty() {
+                            buried_col.resize(gw * gd, i32::MIN);
+                        }
+                        buried_col[ci_at] = buried_col[ci_at].max(at[1] + 24);
+                        continue;
+                    }
+                }
+                let floor = c[1] - FALLS;
+                let mut slide = 0usize;
+                let mut deflections = 0u8;
+                loop {
+                    let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
+                    let col_max_below = cols[ci].iter().map(|&(py, _)| py).filter(|&py| py < c[1]).max();
+                    let mut stop_y = col_max_below.map_or(floor, |py| (py + 1).max(floor));
+                    if let Some(by) = body_top_below(c[0], c[1], c[2]) {
+                        stop_y = stop_y.max(by);
+                    }
+                    c[1] = ground.skip_air_down(c[0], c[1], c[2], stop_y);
+                    while c[1] > floor && !full(&cols, ground, [c[0], c[1] - 1, c[2]]) {
+                        c[1] -= 1;
+                    }
+                    if let Some(bi) = body_at([c[0], c[1] - 1, c[2]]) {
+                        hit_bodies[bi] = true;
+                        if deflections < 3 {
+                            deflections += 1;
+                            let (b_lo, b_hi, _) = body_boxes[bi];
+                            let h = hash3(c[0], c[1], c[2], 61);
+                            let mut moved = false;
+                            for mut cand in side_candidates(b_lo, b_hi, c, h) {
+                                if !in_grid(cand[0], cand[2]) {
+                                    continue;
+                                }
+                                let mut lift = 0;
+                                while full(&cols, ground, cand) && lift < 6 {
+                                    cand[1] += 1;
+                                    lift += 1;
+                                }
+                                if !full(&cols, ground, cand) {
+                                    c = cand;
+                                    moved = true;
+                                    break;
+                                }
+                            }
+                            if moved {
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    if slide == SLIDES {
+                        break;
+                    }
+                    let h = hash3(c[0], c[1], c[2], 77);
+                    let lazy = h >> 8 & 3 == 0;
+                    let mut slid = false;
+                    for d in 0..4 {
+                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
+                        let s = [c[0] + dx, c[1], c[2] + dz];
+                        if in_grid(s[0], s[2])
+                            && !full(&cols, ground, s)
+                            && !full(&cols, ground, [s[0], s[1] - 1, s[2]])
+                            && (lazy || !full(&cols, ground, [s[0], s[1] - 2, s[2]]))
+                        {
+                            c = [s[0], s[1] - 1, s[2]];
+                            slid = true;
+                            break;
+                        }
+                    }
+                    if !slid {
+                        break;
+                    }
+                    slide += 1;
+                }
+                // Never commit rubble inside a solid/body cell, on top of a protected body, or floating in empty air.
+                let below = [c[0], c[1] - 1, c[2]];
+                if full(&cols, ground, c) || body_at(below).is_some() || !full(&cols, ground, below) {
+                    continue;
+                }
+                let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
+                let out_kind = crate::kinds::RUBBLE
+                    | if d % 100 < 72 {
+                        crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3))
+                    } else {
+                        kind
+                    };
+                let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
+                cols[ci].push((c[1], out_kind));
+                cells.push((c, out_kind));
+                if carry { landed.push((at, c)); }
+            }
+        } else {
+            let mut put: Map<[i32; 3], Kind> = Map::default();
+            let ground = &mut self.ground;
+            let body_at = |c: [i32; 3]| -> Option<usize> {
+                body_boxes.iter().position(|&(lo, hi, _)| {
+                    c[0] >= lo[0] && c[0] < hi[0] && c[1] >= lo[1] && c[1] < hi[1] && c[2] >= lo[2] && c[2] < hi[2]
+                })
+            };
+            let mut full = |put: &Map<[i32; 3], Kind>, c: [i32; 3]| {
+                put.contains_key(&c) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
+            };
+            let mut buried_col: Map<[i32; 2], i32> = Map::default();
+            let (mut total_escape_probes, mut failed_escape_probes) = (0usize, 0usize);
+            for &(at, kind) in loose {
+                if buried_col.get(&[at[0], at[2]]).is_some_and(|&top| at[1] <= top) {
+                    continue;
+                }
+                let mut c = at;
+                let climb_max = at[1] + HEAP_CLIMB;
+                let mut climbed_free = !full(&put, c);
+                if !climbed_free {
+                    for _ in 0..4 {
+                        c[1] += 1;
+                        if !full(&put, c) {
+                            climbed_free = true;
+                            break;
+                        }
+                    }
+                    while !climbed_free && c[1] < climb_max {
+                        let prev = c[1];
+                        c[1] = (c[1] + 4).min(climb_max);
+                        if !full(&put, c) {
+                            while c[1] > prev + 1 && !full(&put, [c[0], c[1] - 1, c[2]]) {
+                                c[1] -= 1;
+                            }
+                            climbed_free = true;
+                        }
+                    }
+                }
+                if !climbed_free {
+                    if failed_escape_probes >= MAX_FAILED_ESCAPE_PROBES || total_escape_probes >= MAX_TOTAL_ESCAPE_PROBES {
+                        continue;
+                    }
+                    let h = hash3(at[0], at[1], at[2], 53) as usize;
+                    let mut escaped = false;
+                    let mut cell_probes = 0usize;
+                    'escape_map: for &(base_y, radii) in &[
+                        (at[1], &ESCAPE_RADII_BASE[..]),
+                        (at[1] + 12, &ESCAPE_RADII_HIGH[..]),
+                        (at[1] + 24, &ESCAPE_RADII_HIGH[..]),
+                    ] {
+                        for &r in radii {
+                            for d in 0..8 {
+                                let (dx, dz) = DIRS8[(h + d) & 7];
+                                let cand = [at[0] + dx * r, base_y, at[2] + dz * r];
+                                cell_probes += 1;
+                                if !full(&put, cand) {
+                                    c = cand;
+                                    escaped = true;
+                                    break 'escape_map;
+                                }
+                            }
+                        }
+                    }
+                    total_escape_probes += cell_probes;
+                    if !escaped {
+                        failed_escape_probes += cell_probes;
+                        buried_col
+                            .entry([at[0], at[2]])
+                            .and_modify(|top| *top = (*top).max(at[1] + 24))
+                            .or_insert(at[1] + 24);
+                        continue;
+                    }
+                }
+                let floor = c[1] - FALLS;
+                let mut slide = 0usize;
+                let mut deflections = 0u8;
+                loop {
+                    while c[1] > floor && !full(&put, [c[0], c[1] - 1, c[2]]) {
+                        c[1] -= 1;
+                    }
+                    if let Some(bi) = body_at([c[0], c[1] - 1, c[2]]) {
+                        hit_bodies[bi] = true;
+                        if deflections < 6 {
+                            deflections += 1;
+                            let (b_lo, b_hi, _) = body_boxes[bi];
+                            let h = hash3(c[0], c[1], c[2], 61);
+                            let mut moved = false;
+                            for mut cand in side_candidates(b_lo, b_hi, c, h) {
+                                let mut lift = 0;
+                                while full(&put, cand) && lift < 12 {
+                                    cand[1] += 1;
+                                    lift += 1;
+                                }
+                                if !full(&put, cand) {
+                                    c = cand;
+                                    moved = true;
+                                    break;
+                                }
+                            }
+                            if moved {
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    if slide == SLIDES {
+                        break;
+                    }
+                    let h = hash3(c[0], c[1], c[2], 77);
+                    let lazy = h >> 8 & 3 == 0;
+                    let mut slid = false;
+                    for d in 0..4 {
+                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
+                        let s = [c[0] + dx, c[1], c[2] + dz];
+                        if !full(&put, s) && !full(&put, [s[0], s[1] - 1, s[2]]) && (lazy || !full(&put, [s[0], s[1] - 2, s[2]])) {
+                            c = [s[0], s[1] - 1, s[2]];
+                            slid = true;
+                            break;
+                        }
+                    }
+                    if !slid {
+                        break;
+                    }
+                    slide += 1;
+                }
+                let below = [c[0], c[1] - 1, c[2]];
+                if full(&put, c) || body_at(below).is_some() || !full(&put, below) {
+                    continue;
+                }
+                let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
+                if carry { landed.push((at, c)); }
+                put.insert(c, crate::kinds::RUBBLE | if d % 100 < 72 { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
+            }
+            cells.extend(put);
+        }
+        for (bi, &hit) in hit_bodies.iter().enumerate() {
+            if hit {
+                let idx = body_boxes[bi].2;
+                if self.list.get(idx).is_some_and(|b| b.asleep || b.island_id != 0) {
+                    self.wake_body_and_island(idx);
+                }
+            }
+        }
+        self.carry_settled_fire(&landed);
+        cells.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
+        let mut runs: Vec<Run> = Vec::new();
+        for (c, kind) in cells {
+            match runs.last_mut() {
+                Some(r) if r.y == c[1] && r.z == c[2] && r.x1 == c[0] && r.kind == kind => r.x1 += 1,
+                _ => runs.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind }),
+            }
+        }
+        self.change(runs);
+    }
+}
+
+impl Bodies {
+    /// Counts how many solid cells of `body` overlap solid standing world cells at its current pose.
+    pub(super) fn buried_cells(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3]) -> usize {
+        let mut buried = 0usize;
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                for x in lo[0]..hi[0] {
+                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
+                    if body.solid(cell) && self.ground.solid(x, y, z) {
+                        buried += 1;
+                    }
+                }
+            }
+        }
+        buried
+    }
+
+    /// Fast early-out for a `stiff` body (wood, steel: `mostly_masonry` is not) before Voronoi chunking: returns
+    /// `true` when the body has vertical support under it (standing world or a permanent, non-pouring, grounded loose
+    /// body in `self.list`) and its horizontal middle lies within two cells of the eight-sided bound round its
+    /// vertical support — or, when genuinely `leaning` (tilted past ~10 deg from vertical), its vertical support
+    /// combined with non-pinched upper lateral wall contacts strictly above the foot zone (`y > min_floor_y + 1`).
+    /// Scans layer by layer with two 2D slices and returns early as soon as vertical support alone covers the middle.
+    pub(super) fn stiff_stays_whole(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], leaning: bool) -> bool {
+        let across = (hi[0] - lo[0]).max(0) as usize;
+        let deep = (hi[2] - lo[2]).max(0) as usize;
+        if across == 0 || deep == 0 || lo[1] >= hi[1] {
+            return false;
+        }
+        let leaning = leaning && tilted_to_lean(body.rot);
+        let origin = self.origin;
+        let mid = origin.world(body.pos);
+        let (mx, mz) = (mid[0].floor() as i32, mid[2].floor() as i32);
+        let mid_v = [mx, mz, mx + mz, mx - mz];
+        let reach = Aabb::new(origin.corner(lo.map(|v| v - 1)), origin.corner(hi.map(|v| v + 1)));
+        // Only count permanent, non-pouring, non-spinning, grounded loose bodies in `self.list` (never freshly broken
+        // chunks in mid-air, askew/pouring masonry pillars that collapse to flat rubble on `rest()`, spinning bodies,
+        // or un-sat big bodies whose own middle is not squarely over solid ground).
+        let mut loose_support: Vec<usize> = Vec::new();
+        for (i, b) in self.list.iter().enumerate() {
+            if b.live.is_some()
+                || b.passing
+                || b.ghostly()
+                || pours(b.stuff)
+                || mostly_masonry(b)
+                || dot(b.vel, b.vel) >= 25.0
+                || dot(b.spin, b.spin) >= 1.0
+                || !reach.intersects(&b.aabb())
+            {
+                continue;
+            }
+            let settled_shape = b.asleep || b.persist_sleep || b.count < BREAKS || {
+                squared(b.rot).1 && {
+                    let a = b.aabb();
+                    let blo = origin.out(a.min.map(|v| v.floor() as i32));
+                    let bm = origin.world(b.pos);
+                    let (bmx, bmz) = (bm[0].floor() as i32, bm[2].floor() as i32);
+                    let y = blo[1] - 1;
+                    (-2..=2).any(|dz| (-2..=2).any(|dx| self.ground.solid(bmx + dx, y, bmz + dz)))
+                }
+            };
+            if !settled_shape {
+                continue;
+            }
+            let grounded = b.asleep || b.hold.is_on_ground() || {
+                // Direct `rest()` without prior steps: accept an unbroken stationary loose body standing on solid ground.
+                if b.broken == 0 && b.age == 0.0 {
+                    let a = b.aabb();
+                    let blo = origin.out(a.min.map(|v| v.floor() as i32));
+                    let bhi = origin.out(a.max.map(|v| v.ceil() as i32));
+                    let y = blo[1] - 1;
+                    (blo[2]..bhi[2]).any(|z| (blo[0]..bhi[0]).any(|x| self.ground.solid(x, y, z)))
+                } else {
+                    false
+                }
+            };
+            if grounded {
+                loose_support.push(i);
+            }
+        }
+        let loose_solid = |list: &[Body], x: i32, y: i32, z: i32| -> bool {
+            if loose_support.is_empty() {
+                return false;
+            }
+            let p = origin.middle([x, y, z]);
+            loose_support.iter().any(|&i| {
+                let b = &list[i];
+                b.solid(b.cell_at(p).0)
+            })
+        };
+        let mut prev_layer = vec![false; across * deep];
+        let mut curr_layer = vec![false; across * deep];
+        let mut min_floor_y: Option<i32> = None;
+        let empty_bound = [i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN];
+        let mut held_under = empty_bound;
+        let mut held_wx = empty_bound;
+        let mut held_wz = empty_bound;
+        let (mut wall_xm, mut wall_xp, mut wall_zm, mut wall_zp) = (false, false, false, false);
+        let expand = |held: &mut [i32; 8], x: i32, z: i32| {
+            for (k, v) in [x, z, x + z, x - z].into_iter().enumerate() {
+                held[2 * k] = held[2 * k].min(v);
+                held[2 * k + 1] = held[2 * k + 1].max(v);
+            }
+        };
+        let covers = |held: &[i32; 8]| (0..4).all(|k| mid_v[k] >= held[2 * k] - 2 && mid_v[k] <= held[2 * k + 1] + 2);
+        let ground = &mut self.ground;
+        let list = &self.list;
+        for y in lo[1]..hi[1] {
+            for zi in 0..deep {
+                let z = lo[2] + zi as i32;
+                let row = zi * across;
+                for xi in 0..across {
+                    let x = lo[0] + xi as i32;
+                    let (cell, _) = body.cell_at(origin.middle([x, y, z]));
+                    curr_layer[row + xi] = body.solid(cell) && !ground.solid(x, y, z);
+                }
+            }
+            // Only count upper lateral wall contacts strictly above the foot zone (`y > min_floor_y + 1`) so neither
+            // a horizontal wall graze at floor height nor a 1-2 cell kerb behind a leaning plank's foot counts.
+            let upper_lean = leaning && min_floor_y.is_some_and(|fy| y > fy + 1);
+            for zi in 0..deep {
+                let z = lo[2] + zi as i32;
+                let row = zi * across;
+                for xi in 0..across {
+                    let idx = row + xi;
+                    if !curr_layer[idx] {
+                        continue;
+                    }
+                    let x = lo[0] + xi as i32;
+                    if (y == lo[1] || !prev_layer[idx]) && (ground.solid(x, y - 1, z) || loose_solid(list, x, y - 1, z)) {
+                        min_floor_y.get_or_insert(y);
+                        expand(&mut held_under, x, z);
+                    }
+                    if upper_lean {
+                        let xm = (xi == 0 || !curr_layer[idx - 1]) && (ground.solid(x - 1, y, z) || loose_solid(list, x - 1, y, z));
+                        let xp = (xi + 1 == across || !curr_layer[idx + 1]) && (ground.solid(x + 1, y, z) || loose_solid(list, x + 1, y, z));
+                        if xm {
+                            wall_xm = true;
+                            expand(&mut held_wx, x, z);
+                        }
+                        if xp {
+                            wall_xp = true;
+                            expand(&mut held_wx, x, z);
+                        }
+                        let zm = (zi == 0 || !curr_layer[idx - across]) && (ground.solid(x, y, z - 1) || loose_solid(list, x, y, z - 1));
+                        let zp = (zi + 1 == deep || !curr_layer[idx + across]) && (ground.solid(x, y, z + 1) || loose_solid(list, x, y, z + 1));
+                        if zm {
+                            wall_zm = true;
+                            expand(&mut held_wz, x, z);
+                        }
+                        if zp {
+                            wall_zp = true;
+                            expand(&mut held_wz, x, z);
+                        }
+                    }
+                }
+            }
+            if min_floor_y.is_some() && covers(&held_under) {
+                return true;
+            }
+            std::mem::swap(&mut prev_layer, &mut curr_layer);
+        }
+        if min_floor_y.is_none() {
+            return false;
+        }
+        let mut combined = held_under;
+        let merge = |dst: &mut [i32; 8], src: &[i32; 8]| {
+            if src[0] <= src[1] {
+                for k in 0..4 {
+                    dst[2 * k] = dst[2 * k].min(src[2 * k]);
+                    dst[2 * k + 1] = dst[2 * k + 1].max(src[2 * k + 1]);
+                }
+            }
+        };
+        if leaning && !(wall_xm && wall_xp) {
+            merge(&mut combined, &held_wx);
+        }
+        if leaning && !(wall_zm && wall_zp) {
+            merge(&mut combined, &held_wz);
+        }
+        covers(&combined)
+    }
+
+    /// Which cells of a big body that has stopped stay where it lies: for each cell of the box `lo` to `hi`, x then z
+    /// then y. Two storeys of a house that stop on the walls either side of a hole would lie across it like a plank,
+    /// so the body is taken as chunks a room's wall across. A chunk stays when half of its underside is on the
+    /// world, or on a chunk that stays, with its middle over that. The rest are bodies again, each by itself, and
+    /// come down.
+    ///
+    /// A `stiff` body (wood, steel: `mostly_masonry` is not) checks `stiff_stays_whole` first, skipping Voronoi
+    /// partitioning and returning `(None, Vec::new())` when it stays whole. One that is not held so is taken as
+    /// chunks like masonry: there is no other way down for a stiff thing that has stopped where it leans or is wedged.
+    ///
+    /// Also what does not sit and could not be made a body (the list was full, or a chunk of under four cells): cells
+    /// for `rest` to have laid as rubble. They were dust, and gone (#420's review).
+    pub(super) fn sitting(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stiff: bool, leaning: bool) -> (Option<Vec<bool>>, Vec<([i32; 3], Kind)>) {
+        if stiff && self.stiff_stays_whole(body, lo, hi, leaning) {
+            return (None, Vec::new());
+        }
+        let size = [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize];
+        let at = |x: i32, y: i32, z: i32| (x - lo[0]) as usize + size[0] * ((z - lo[2]) as usize + size[2] * (y - lo[1]) as usize);
+        // Which chunk each cell is of (one more than its place in `chunks`), and what it is made of.
+        let mut chunk_of = vec![0u32; size[0] * size[1] * size[2]];
+        let mut kinds = vec![0 as Kind; chunk_of.len()];
+        let mut of: Map<[i32; 3], u32> = Map::default();
+        let mut chunks: Vec<Vec<[i32; 3]>> = Vec::new();
+        let mut vor = VoronoiGrid::new(CHUNK);
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                for x in lo[0]..hi[0] {
+                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
+                    if !body.solid(cell) || self.ground.solid(x, y, z) {
+                        continue;
+                    }
+                    // The nearest of middles scattered one to a box of CHUNK cells.
+                    let c = [x, y, z];
+                    let best = vor.nearest(c);
+                    let next = chunks.len() as u32 + 1;
+                    let id = *of.entry(best).or_insert_with(|| {
+                        chunks.push(Vec::new());
+                        next
+                    });
+                    chunk_of[at(x, y, z)] = id;
+                    kinds[at(x, y, z)] = body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)];
+                    chunks[id as usize - 1].push(c);
+                }
+            }
+        }
+        // Asked again while any more are found to sit, for a chunk can sit on a chunk.
+        let mut sits = vec![false; chunks.len()];
+        loop {
+            let mut more = false;
+            for k in 0..chunks.len() {
+                if sits[k] {
+                    continue;
+                }
+                let (mut under, mut on, mut low, mut high, mut mid) = (0usize, 0usize, [i32::MAX; 2], [i32::MIN; 2], [0i64; 2]);
+                for &[x, y, z] in &chunks[k] {
+                    mid = [mid[0] + x as i64, mid[1] + z as i64];
+                    let below = if y > lo[1] { chunk_of[at(x, y - 1, z)] } else { 0 };
+                    if below == k as u32 + 1 {
+                        continue;
+                    }
+                    under += 1;
+                    if (below != 0 && sits[below as usize - 1]) || (below == 0 && self.ground.solid(x, y - 1, z)) {
+                        on += 1;
+                        low = [low[0].min(x), low[1].min(z)];
+                        high = [high[0].max(x), high[1].max(z)];
+                    }
+                }
+                let n = chunks[k].len() as i64;
+                let mid = [(mid[0] / n) as i32, (mid[1] / n) as i32];
+                if on * 2 >= under && on > 0 && mid[0] >= low[0] - 2 && mid[0] <= high[0] + 2 && mid[1] >= low[1] - 2 && mid[1] <= high[1] + 2 {
+                    sits[k] = true;
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        // What does not sit is a body again, where it is, and will not be asked this twice. With the list full it is
+        // rubble instead, and so is a chunk too small to be a body: none of it is lost.
+        let body_cap = self.body_limit();
+        let mut spill: Vec<([i32; 3], Kind)> = Vec::new();
+        for (k, cells) in chunks.iter().enumerate() {
+            if sits[k] {
+                continue;
+            }
+            if cells.len() < 4 || self.list.len() >= body_cap {
+                spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
+                continue;
+            }
+            let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for c in cells {
+                for a in 0..3 {
+                    low[a] = low[a].min(c[a]);
+                    high[a] = high[a].max(c[a] + 1);
+                }
+            }
+            let part = [(high[0] - low[0]) as usize, (high[1] - low[1]) as usize, (high[2] - low[2]) as usize];
+            let mut grid = vec![0 as Kind; part[0] * part[1] * part[2]];
+            for c in cells {
+                grid[(c[0] - low[0]) as usize + part[0] * ((c[2] - low[2]) as usize + part[2] * (c[1] - low[1]) as usize)] = kinds[at(c[0], c[1], c[2])];
+            }
+            let mut chunk = Body::new(self.next, grid, part, low).seat(self.origin);
+            self.next += 1;
+            chunk.broken = 1;
+            chunk.lump = chunk.count < 400;
+            chunk.limit_points(if chunk.count < SMALL { LUMP_POINTS } else { 48 });
+            self.born(&chunk);
+            self.list.push(chunk);
+            self.broadphase_stale = true;
+        }
+        (Some(chunk_of.iter().map(|&k| k != 0 && sits[k as usize - 1]).collect()), spill)
+    }
+}

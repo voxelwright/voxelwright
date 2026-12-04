@@ -31,7 +31,7 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
 ## Our ground truth
 
 - **Units.** A cell is 10 cm. Positions and lengths are cells, speeds cells/s, accelerations cells/s².
-  `G = 98.0` cells/s² and the solver step is `STEP = 1/120` s, both in `engine/core/src/bodies.rs`. A call to
+  `G = 98.0` cells/s² and the solver step is `STEP = 1/120` s, both in `engine/core/src/bodies/mod.rs`. A call to
   `advance` takes at most `STEPS = 3` steps with more than `MANY` bodies awake and `FEW_STEPS = 12` otherwise;
   time beyond that is dropped and things move slower. Convert every real-world number:
 

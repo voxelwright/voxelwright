@@ -1,0 +1,1079 @@
+use super::*;
+
+impl Bodies {
+    /// Has a wide box round a place asked about in a moment (`far`). Boxes are whole sectors, so charges set near
+    /// one another ask about the same box, and one that is waiting waits again from now.
+    pub(super) fn ask_far(&mut self, at: [i32; 3], radius: i32) {
+        let s = SIDE as i32;
+        let low = [(at[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s, (at[1] - s).div_euclid(s) * s, (at[2] - WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s];
+        if self.scars.len() >= 48 {
+            self.scars.remove(0);
+        }
+        self.scars.push((at, radius));
+        match self.far.iter_mut().find(|f| f.low == low) {
+            Some(waiting) => {
+                self.ground.unpin_box_if(waiting.low, WIDE);
+                *waiting = Far::new(low, FAR_AFTER);
+            }
+            None => {
+                let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
+                if self.far.len() >= far_cap {
+                    let removed = self.far.remove(0);
+                    self.ground.unpin_box_if(removed.low, WIDE);
+                }
+                self.far.push(Far::new(low, FAR_AFTER));
+            }
+        }
+        self.prune_ground_mutations();
+    }
+
+    /// What a narrow box could not say: a thing wider than the box round a blast stands on that box's sides, which
+    /// are taken for ground, however little is left under it. So a moment after a charge a box twice as wide is asked
+    /// about in blocks of four cells (support.rs `far_loose`), and what is loose there, of what a charge reached,
+    /// comes out as bodies. The work is spread over the solver's calls, at most `most` cold sectors sampled in each,
+    /// streaming directly into `support::Blocks` without pinning 100 × 172 KB `Sector::Bits` slots (#541).
+    /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
+    /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
+    pub(super) fn far(&mut self, mut most: usize) -> usize {
+        // On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
+        // dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
+        if self.tier == Tier::Phone && !self.support_jobs.is_empty() {
+            return 0;
+        }
+        let Some(k) = self.far.iter().position(|f| f.wait <= 0.0) else {
+            self.ground.unpin_box();
+            return 0;
+        };
+        let low = self.far[k].low;
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
+        if self.far[k].found.is_none() {
+            let nx_sec = WIDE[0] / SIDE;
+            let ny_sec = WIDE[1] / SIDE;
+            let nz_sec = WIDE[2] / SIDE;
+            let total_sec = nx_sec * ny_sec * nz_sec;
+            let s = SIDE as i32;
+            let base = [low[0].div_euclid(s), low[1].div_euclid(s), low[2].div_euclid(s)];
+            let (mut blocks, mut next_sector, mut edit_gen, mut repair_sectors, mut repair_next, mut repair_rounds) =
+                match self.far[k].blocks.take() {
+                    Some(b) => (
+                        b,
+                        self.far[k].next_sector,
+                        self.far[k].edit_gen,
+                        std::mem::take(&mut self.far[k].repair_sectors),
+                        self.far[k].repair_next,
+                        self.far[k].repair_rounds,
+                    ),
+                    None => {
+                        let by = support::BLOCK;
+                        let region = Region::new(low, [WIDE[0] / by, WIDE[1] / by, WIDE[2] / by]);
+                        let count = vec![0u8; region.cells.len()];
+                        (
+                            support::Blocks { region, count, by },
+                            0,
+                            self.ground.edit_gen,
+                            Vec::new(),
+                            0,
+                            0,
+                        )
+                    }
+                };
+            let mut made = 0usize;
+            // Phase 1: finish the forward scan over `0..total_sec` monotonically so continuous local edits
+            // never starve `next_sector` before the bounded post-pass repair phase (#541).
+            while next_sector < total_sec {
+                let sy = next_sector / (nx_sec * nz_sec);
+                let rem = next_sector % (nx_sec * nz_sec);
+                let sz = rem / nx_sec;
+                let sx = rem % nx_sec;
+                let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
+                let cold = self.ground.sample_sector_blocks4(key, sx, sy, sz, false, &mut blocks);
+                next_sector += 1;
+                if cold {
+                    made += 1;
+                    if made >= most && next_sector < total_sec {
+                        self.far[k].blocks = Some(blocks);
+                        self.far[k].next_sector = next_sector;
+                        self.far[k].edit_gen = edit_gen;
+                        self.far[k].repair_sectors = repair_sectors;
+                        self.far[k].repair_next = repair_next;
+                        self.far[k].repair_rounds = repair_rounds;
+                        return 0;
+                    }
+                }
+            }
+            // Phase 2: once the forward pass completes, drain any queued repairs and re-sample sectors
+            // mutated since `edit_gen` (Bay pack loads, regrows, fills, or support-removing clears),
+            // bounded to at most 8 post-pass rounds so continuous per-tick edits cannot livelock `Far`.
+            loop {
+                while repair_next < repair_sectors.len() {
+                    if made >= most {
+                        self.far[k].blocks = Some(blocks);
+                        self.far[k].next_sector = next_sector;
+                        self.far[k].edit_gen = edit_gen;
+                        self.far[k].repair_sectors = repair_sectors;
+                        self.far[k].repair_next = repair_next;
+                        self.far[k].repair_rounds = repair_rounds;
+                        return 0;
+                    }
+                    let lin = repair_sectors[repair_next] as usize;
+                    let sy = lin / (nx_sec * nz_sec);
+                    let rem = lin % (nx_sec * nz_sec);
+                    let sz = rem / nx_sec;
+                    let sx = rem % nx_sec;
+                    let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
+                    let cold = self.ground.sample_sector_blocks4(key, sx, sy, sz, true, &mut blocks);
+                    repair_next += 1;
+                    if cold {
+                        made += 1;
+                    }
+                }
+                repair_sectors.clear();
+                repair_next = 0;
+                if self.ground.edit_gen == edit_gen || repair_rounds >= 8 {
+                    edit_gen = self.ground.edit_gen;
+                    break;
+                }
+                self.ground.collect_far_repair_sectors(
+                    edit_gen,
+                    low,
+                    nx_sec,
+                    ny_sec,
+                    nz_sec,
+                    total_sec,
+                    &mut repair_sectors,
+                );
+                edit_gen = self.ground.edit_gen;
+                if repair_sectors.is_empty() {
+                    break;
+                }
+                if repair_sectors.len() > 1 {
+                    repair_sectors.sort_unstable();
+                    repair_sectors.dedup();
+                }
+                repair_rounds = repair_rounds.saturating_add(1);
+                if made >= most {
+                    self.far[k].blocks = Some(blocks);
+                    self.far[k].next_sector = next_sector;
+                    self.far[k].edit_gen = edit_gen;
+                    self.far[k].repair_sectors = repair_sectors;
+                    self.far[k].repair_next = repair_next;
+                    self.far[k].repair_rounds = repair_rounds;
+                    return 0;
+                }
+            }
+            most = most.saturating_sub(made);
+            self.far[k].next_sector = next_sector;
+            self.far[k].edit_gen = edit_gen;
+            self.far[k].repair_sectors = Vec::new();
+            self.far[k].repair_next = 0;
+            self.far[k].repair_rounds = repair_rounds;
+            let loose = support::far_loose(&blocks, &self.scars);
+            if self.tier == Tier::Phone {
+                crate::support::trim_phone_scratch();
+            }
+            let Some((lo, mut hi)) = support::far_box(&blocks, &loose) else {
+                self.far.remove(k);
+                self.prune_ground_mutations();
+                return 0;
+            };
+            // Bound `part: Region` memory on tall/wide collapses (<= 1.2 MB on phone, 5 MB tablet, 12 MB desktop) by
+            // taking the bottom vertical slab first and scheduling a follow-up wave immediately above it (#544: on
+            // phone snap down to `by = 4` so a full 320x320 box stays <= 410K cells = 0.8 MB instead of 3.28M = 6.6 MB).
+            let max_far_cells: usize = match self.tier {
+                Tier::Phone => 600_000,
+                Tier::Tablet => 2_500_000,
+                Tier::Desktop => 6_000_000,
+            };
+            let dx = (hi[0] - lo[0]).max(1) as usize;
+            let dz = (hi[2] - lo[2]).max(1) as usize;
+            let dy = (hi[1] - lo[1]).max(1) as usize;
+            let mut clamped_top = false;
+            if dx.saturating_mul(dz).saturating_mul(dy) > max_far_cells {
+                let by = support::BLOCK as i32;
+                let min_dy = if self.tier == Tier::Phone { by } else { 32 };
+                let max_dy = (max_far_cells / dx.saturating_mul(dz).max(1)).max(min_dy as usize) as i32;
+                let snapped_dy = ((max_dy / by) * by).max(min_dy);
+                if lo[1] + snapped_dy < hi[1] {
+                    hi[1] = lo[1] + snapped_dy;
+                    clamped_top = true;
+                }
+            }
+            let s = SIDE as i32;
+            let mut keys = Vec::new();
+            for sy in lo[1].div_euclid(s)..=(hi[1] - 1).div_euclid(s) {
+                for sz in lo[2].div_euclid(s)..=(hi[2] - 1).div_euclid(s) {
+                    for sx in lo[0].div_euclid(s)..=(hi[0] - 1).div_euclid(s) {
+                        keys.push([sx, sy, sz]);
+                    }
+                }
+            }
+            let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
+            #[cfg(test)]
+            if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={clamped_top}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, keys.len()) }
+            self.far[k].found = Some(Found { blocks, loose, part, keys, next: 0, clamped_top });
+            self.prune_ground_mutations();
+        }
+        let found = self.far[k].found.as_mut().unwrap();
+        while found.next < found.keys.len() {
+            if most == 0 {
+                return 0;
+            }
+            let key = found.keys[found.next];
+            self.ground.fill(key);
+            found.part.take(&self.ground.scratch, key[0], key[1], key[2]);
+            found.next += 1;
+            most -= 1;
+        }
+        let Far { found: Some(mut found), .. } = self.far.remove(k) else { unreachable!() };
+        // The gathering took several calls: a cell that has left the world since (another charge, a landing) is not taken twice.
+        let ground = &mut self.ground;
+        let (pieces, dust, waves) = support::release_far_waves(
+            &mut found.part,
+            &found.blocks,
+            &found.loose,
+            true,
+            found.clamped_top,
+            |c| ground.solid(c[0], c[1], c[2]),
+        );
+        if self.tier == Tier::Phone {
+            crate::support::trim_phone_scratch();
+        }
+        // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
+        drop(found);
+        // What stands in one piece across several houses is not one stiff thing.
+        #[cfg(test)]
+        let t1 = std::time::Instant::now();
+        let whole = pieces.len();
+        let pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
+        #[cfg(test)]
+        let t2 = std::time::Instant::now();
+        let (n, cells, biggest) = (pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>(), pieces.iter().map(|p| p.cells).max().unwrap_or(0));
+        let made = self.take(pieces, dust, None, usize::MAX);
+        // Progressive tall-tower collapse: schedule follow-up wide boxes at each sheared upper plane so a
+        // 260 m skyscraper (Transamerica Pyramid) pancakes smoothly wave-by-wave to the ground.
+        let s = SIDE as i32;
+        for w in waves {
+            let next_low = [
+                (w[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+                (w[1] - s).div_euclid(s) * s,
+                (w[2] - WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+            ];
+            if self.scars.len() >= 48 {
+                self.scars.remove(0);
+            }
+            self.scars.push((w, 32));
+            if !self.far.iter().any(|f| f.low == next_low) {
+                let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
+                if self.far.len() >= far_cap {
+                    let removed = self.far.remove(0);
+                    self.ground.unpin_box_if(removed.low, WIDE);
+                }
+                self.far.push(Far::new(next_low, 0.22));
+            }
+        }
+        #[cfg(test)]
+        if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms, parts {:.0} ms, bodies {:.0} ms; {whole} pieces as {n} bodies of {cells} cells, the biggest {biggest}", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, t2.elapsed().as_secs_f32() * 1e3) }
+        let _ = (whole, n, cells, biggest);
+        made
+    }
+
+    /// A blast at a point. What it empties does not all vanish: away from its middle the stuff comes out in lumps,
+    /// which are bodies thrown from it (glass, and the middle, are dust). Then what it left unheld comes loose.
+    /// `after` is how many of the solver's own edits the blast's maker had heard of; `spark` is whether it sets things
+    /// alight. Returns how many bodies were made.
+    pub fn blast(&mut self, at: [i32; 3], radius: i32, after: Option<usize>, spark: bool) -> usize {
+        let far = radius * 3 + 2;
+        let edit = Edit::Ball { centre: at, radius, kind: 0 };
+        let (lo, hi) = reach(&edit);
+        let max_side = match self.tier {
+            Tier::Phone => 96,
+            Tier::Tablet => SETTLE[0].min(128),
+            Tier::Desktop => SETTLE[0],
+        };
+        let max_y = if self.tier == Tier::Phone { 144 } else { SETTLE[1] };
+        let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
+        let s = SIDE as i32;
+
+        let mut insert_at = self.ground.edits.len();
+        if let Some(k) = after {
+            let mut seen = 0;
+            for (i, &o) in self.ground.ours.iter().enumerate() {
+                if o {
+                    if seen == k {
+                        insert_at = i;
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        let commutes = insert_at == self.ground.edits.len()
+            || !self.ground.boxes[insert_at..].iter().any(|(a, b)| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]));
+
+        // Duplicate identical blast with no intervening fill in its reach empties zero cells: record and return in O(1).
+        if commutes && self.ground.is_duplicate_blast(at, radius, (lo, hi)) {
+            let last = insert_at == self.ground.edits.len();
+            self.ground.insert_edit_record(insert_at, edit, false, (lo, hi));
+            self.ground.push_latest((lo, hi));
+            self.ground.record_mutation(!last, (lo, hi));
+            return 0;
+        }
+
+        // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
+        // and local `release_box` stays tight (`<= 96x144x96` on phone, `<= 112x144x112` on desktop/tablet).
+        let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
+        let rel_size = if tall_owned {
+            let side = rel_side.min(if self.tier == Tier::Phone { 96 } else { 112 });
+            [side, max_y.min(144), side]
+        } else {
+            [rel_side, max_y, rel_side]
+        };
+        let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
+        let rel_sbox = (
+            rel_low.map(|v| v.div_euclid(s)),
+            [
+                (rel_low[0] + rel_size[0] as i32 - 1).div_euclid(s),
+                (rel_low[1] + rel_size[1] as i32 - 1).div_euclid(s),
+                (rel_low[2] + rel_size[2] as i32 - 1).div_euclid(s),
+            ],
+        );
+
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
+        let mut caught_seeds: Vec<[i32; 3]> = Vec::new();
+        let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
+        let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
+        let (wide, tall) = ((radius / 3).clamp(5, 14), (radius / 4).clamp(4, 11));
+        let r2_f = (radius * radius) as f32;
+        let inner_r2 = r2_f * 0.45;
+        let core_r2 = r2_f * 0.16;
+        let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
+
+        if commutes {
+            self.ground.blast_stream(
+                at,
+                radius,
+                Some(insert_at),
+                Some(rel_sbox),
+                true,
+                |c| caught_seeds.push(c),
+                |c, kind, d2| {
+                    if material(kind) == GLASS || charged(kind) {
+                        return;
+                    }
+                    let d2f = d2 as f32;
+                    if d2f < inner_r2 {
+                        loose.push((c, kind));
+                    }
+                    if d2f < core_r2 {
+                        return;
+                    }
+                    let key = [
+                        (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
+                        (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
+                        (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
+                    ];
+                    lumps.entry(key).or_default().push((c, kind));
+                },
+            );
+        } else {
+            self.ground.blast_stream_overlap(
+                at,
+                radius,
+                after,
+                Some(rel_sbox),
+                |c| caught_seeds.push(c),
+                |c, kind, d2| {
+                    if material(kind) == GLASS || charged(kind) {
+                        return;
+                    }
+                    let d2f = d2 as f32;
+                    if d2f < inner_r2 {
+                        loose.push((c, kind));
+                    }
+                    if d2f < core_r2 {
+                        return;
+                    }
+                    let key = [
+                        (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
+                        (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
+                        (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
+                    ];
+                    lumps.entry(key).or_default().push((c, kind));
+                },
+            );
+        }
+        #[cfg(test)]
+        let t1 = std::time::Instant::now();
+        if !caught_seeds.is_empty() {
+            self.go_up(&caught_seeds);
+        }
+        self.invalidate_joint_world_anchors();
+        self.wake_in_cells(at, at.map(|c| c + 1), far);
+        self.shove(at, radius);
+        let made = self.lumps_from_map(lumps, loose, at, radius, usize::MAX);
+        #[cfg(test)]
+        if std::env::var("TIMES").is_ok() { eprintln!("    blast of {radius}: stream {:.0} ms, lumps {:.0} ms", (t1 - t0).as_secs_f32() * 1e3, t1.elapsed().as_secs_f32() * 1e3) }
+        // What can burn round the blast, and is still there, may catch: about one cell in twelve.
+        if spark {
+            self.ignite(at, radius + radius / 2, true);
+        }
+        // A hammer blow is asked about in a small box, a charge in the whole one, and then in a wider one.
+        if radius >= FAR_FROM && !tall_owned {
+            self.ask_far(at, radius);
+        }
+        made + self.release_box(at, radius, rel_size, usize::MAX)
+    }
+
+    /// Schedules a coarse 64 m skyscraper collapse check (`TallFar`, `by = 8`) when a charge strikes a tall building
+    /// (`> 36 m` above the blast), auto-centering the 64 m box on the building's actual footprint so 50-60 m wide
+    /// skyscrapers like the Transamerica Pyramid sit completely clear of the box's side walls.
+    /// Returns `true` when `TallFar` owns this blast so `Bodies::far` skips duplicate wide-box work.
+    pub(super) fn ask_tall_far(&mut self, at: [i32; 3], radius: i32) -> bool {
+        let s = SIDE as i32;
+        let probe_y = at[1] + 140;
+        let (mut cx, mut cz) = (at[0], at[2]);
+        let mut tall = false;
+        if crate::bay::on() {
+            // Find a tall building column near `at` (blast may be on an outer wall or inside a fresh crater).
+            let mut seed: Option<[i32; 2]> = None;
+            'find: for r in [0i32, 32, 64, 112] {
+                for &(dx, dz) in &[(0, 0), (r, 0), (-r, 0), (0, r), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)] {
+                    let (px, pz) = (at[0] + dx, at[2] + dz);
+                    let (_, top, _) = crate::bay::column_built(px, pz);
+                    if top > at[1] + 360 {
+                        seed = Some([px, pz]);
+                        break 'find;
+                    }
+                    if r == 0 {
+                        break;
+                    }
+                }
+            }
+            if let Some([sx0, sz0]) = seed {
+                tall = true;
+                let (mut x_lo, mut x_hi) = (sx0, sx0);
+                while sx0 - x_lo < 440 && crate::bay::column_built(x_lo - 16, sz0).1 > probe_y { x_lo -= 16; }
+                while x_hi - sx0 < 440 && crate::bay::column_built(x_hi + 16, sz0).1 > probe_y { x_hi += 16; }
+                let mx = (x_lo + x_hi) / 2;
+                let (mut z_lo, mut z_hi) = (sz0, sz0);
+                while sz0 - z_lo < 440 && crate::bay::column_built(mx, z_lo - 16).1 > probe_y { z_lo -= 16; }
+                while z_hi - sz0 < 440 && crate::bay::column_built(mx, z_hi + 16).1 > probe_y { z_hi += 16; }
+                let mz = (z_lo + z_hi) / 2;
+                // Second X and Z cross-pass to converge accurately on tapered/L-shaped towers even from a corner blast.
+                let (mut x_lo2, mut x_hi2) = (mx, mx);
+                while mx - x_lo2 < 440 && crate::bay::column_built(x_lo2 - 16, mz).1 > probe_y { x_lo2 -= 16; }
+                while x_hi2 - mx < 440 && crate::bay::column_built(x_hi2 + 16, mz).1 > probe_y { x_hi2 += 16; }
+                cx = (x_lo2 + x_hi2) / 2;
+                let (mut z_lo2, mut z_hi2) = (mz, mz);
+                while mz - z_lo2 < 440 && crate::bay::column_built(cx, z_lo2 - 16).1 > probe_y { z_lo2 -= 16; }
+                while z_hi2 - mz < 440 && crate::bay::column_built(cx, z_hi2 + 16).1 > probe_y { z_hi2 += 16; }
+                cz = (z_lo2 + z_hi2) / 2;
+            }
+        } else {
+            let (_, last) = city::span(at[0].div_euclid(s), at[2].div_euclid(s), 0);
+            if last * s + s > at[1] + 360 {
+                tall = true;
+            }
+        }
+        if !tall {
+            return false;
+        }
+        if self.scars.len() >= 48 {
+            self.scars.remove(0);
+        }
+        self.scars.push((at, radius));
+        let low = [
+            (cx - TALL_WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+            (at[1] - s).div_euclid(s) * s,
+            (cz - TALL_WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+        ];
+        // Deduplicate overlapping base-blast skyscraper jobs (within 2 horizontal / 1 vertical sector) while never
+        // hijacking an in-flight upward progressive-collapse `cascade` wave.
+        match self.tall_far.iter_mut().find(|f| {
+            !f.cascade
+                && (f.low[0] - low[0]).abs() <= 2 * s
+                && (f.low[1] - low[1]).abs() <= s
+                && (f.low[2] - low[2]).abs() <= 2 * s
+        }) {
+            Some(waiting) => {
+                if waiting.blocks.is_some() {
+                    waiting.recheck = true;
+                    waiting.recheck_low = Some(low);
+                } else {
+                    waiting.low = low;
+                    waiting.wait = waiting.wait.min(0.25);
+                }
+            }
+            None => {
+                let tall_cap = if self.tier == Tier::Phone { 3 } else { 8 };
+                if self.tall_far.len() >= tall_cap {
+                    // Evict an idle base job first if present, preserving active upward cascades.
+                    if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
+                        self.tall_far.remove(ev);
+                    } else {
+                        self.tall_far.remove(0);
+                    }
+                }
+                self.tall_far.push(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: None });
+            }
+        }
+        true
+    }
+
+    /// Advances one queued 64 m skyscraper collapse job (`TallFar`): samples `8x8x8` coarse blocks column-by-column
+    /// with strict per-frame work budgets (`<= 1` edited sector fill per frame, skipping empty air columns for free),
+    /// runs `support::tall_far_loose` with true overburden weight + horizontal cross-section shear, clears loose slabs
+    /// in bounded vertical waves, spawns tumbling facade chunks + billowing dust, and schedules the next upward
+    /// wave until the whole tower reaches the ground.
+    pub(super) fn tall_far_step(&mut self, mut budget_fills: usize) -> usize {
+        if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
+            return 0;
+        }
+        // Prioritize active upward collapse cascades over newly queued base scans so an ongoing collapse never pauses.
+        let Some(k) = self
+            .tall_far
+            .iter()
+            .position(|f| f.cascade && f.wait <= 0.0)
+            .or_else(|| self.tall_far.iter().position(|f| f.wait <= 0.0))
+        else {
+            return 0;
+        };
+        let low = self.tall_far[k].low;
+        let s = SIDE as i32;
+        let (sx_n, sy_n, sz_n) = (TALL_WIDE[0] / SIDE, TALL_WIDE[1] / SIDE, TALL_WIDE[2] / SIDE);
+        let total_cols = sx_n * sz_n;
+        if self.tall_far[k].blocks.is_none() {
+            let bsize = [TALL_WIDE[0] / TALL_BLOCK, TALL_WIDE[1] / TALL_BLOCK, TALL_WIDE[2] / TALL_BLOCK];
+            let region = Region::new(low, bsize);
+            let count = vec![0u8; region.cells.len()];
+            self.tall_far[k].blocks = Some(support::Blocks { region, count, by: TALL_BLOCK });
+            self.tall_far[k].next_col = 0;
+            self.tall_far[k].next_sy = 0;
+        }
+        let base_s = low.map(|v| v.div_euclid(s));
+        let mut work_cols = 0usize;
+        let max_cols_per_frame = if self.tier == Tier::Desktop { 8 } else { 6 };
+        let initial_fills = budget_fills;
+        while self.tall_far[k].next_col < total_cols {
+            let idx = self.tall_far[k].next_col;
+            let start_sy = self.tall_far[k].next_sy;
+            let dst_sx = idx % sx_n;
+            let dst_sz = idx / sx_n;
+            let blocks = self.tall_far[k].blocks.as_mut().unwrap();
+            let (next_sy, did_work) = self.ground.sample_col_coarse8(
+                base_s[0] + dst_sx as i32,
+                base_s[1],
+                base_s[2] + dst_sz as i32,
+                dst_sx,
+                dst_sz,
+                start_sy,
+                sy_n,
+                &mut budget_fills,
+                blocks,
+            );
+            if next_sy < sy_n {
+                self.tall_far[k].next_sy = next_sy;
+                return 0;
+            }
+            self.tall_far[k].next_col += 1;
+            self.tall_far[k].next_sy = 0;
+            if did_work {
+                work_cols += 1;
+                if work_cols >= max_cols_per_frame {
+                    return 0;
+                }
+            }
+        }
+        // Defer wave emission to the next frame if this frame already spent time sampling columns/fills,
+        // keeping wave-firing latency completely separate from column sampling.
+        if work_cols > 0 || budget_fills < initial_fills {
+            return 0;
+        }
+
+        let TallFar { low, blocks: Some(mut blocks), recheck, recheck_low, cascade, cleave, .. } = self.tall_far.remove(k) else { unreachable!() };
+        let [bnx, bny, bnz] = blocks.region.size;
+        let blayer = bnx * bnz;
+        let top_y = low[1] + TALL_WIDE[1] as i32;
+        let mut overburden = vec![0u32; blayer];
+        let top_off = (bny - 1) * blayer;
+        let top2_off = bny.saturating_sub(2) * blayer;
+        const QUINCUNX: [(i32, i32); 5] = [(4, 4), (0, 0), (7, 0), (0, 7), (7, 7)];
+        for bz in 0..bnz {
+            let wz0 = low[2] + (bz as i32) * TALL_BLOCK as i32;
+            for bx in 0..bnx {
+                let col = bz * bnx + bx;
+                if blocks.count[top_off + col] == 0 && blocks.count[top2_off + col] == 0 {
+                    continue;
+                }
+                let wx0 = low[0] + (bx as i32) * TALL_BLOCK as i32;
+                let roof_y = if crate::bay::on() {
+                    let mut best = i32::MIN;
+                    for &(ox, oz) in &QUINCUNX {
+                        best = best.max(crate::bay::column_built(wx0 + ox, wz0 + oz).1);
+                    }
+                    best
+                } else {
+                    city::span((wx0 + 4).div_euclid(s), (wz0 + 4).div_euclid(s), 0).1 * s + s
+                };
+                if roof_y > top_y {
+                    overburden[col] = ((roof_y - top_y).min(3200) as u32) * 64;
+                }
+            }
+        }
+
+        // A Cleave's kerf is thinner than a block: the blocks it straddles are taken for air while what is loose is
+        // asked, then given back, and those under a block that came loose clear only over the sheet (#254).
+        let planes: Vec<CleavePlane> = self.cleaves.iter().copied().chain(cleave.map(|c| c.0)).collect();
+        let severed = sever(&mut blocks, &planes);
+        let mut loose = support::tall_far_loose(&blocks, &overburden, &self.scars);
+        if self.tier == Tier::Phone {
+            crate::support::trim_phone_scratch();
+        }
+        // A cut lets go of the piece it freed, over its sheet: not of whatever else the box's rule finds loose round
+        // it or under it.
+        if let Some((plane, foot)) = cleave {
+            for by in 0..bny {
+                for bz in 0..bnz {
+                    for bx in 0..bnx {
+                        let c = [low[0] + bx as i32 * 8, low[1] + by as i32 * 8, low[2] + bz as i32 * 8];
+                        let out = c[0] + 8 <= foot[0] || c[0] >= foot[2] || c[2] + 8 <= foot[1] || c[2] >= foot[3];
+                        if out || plane.side(c.map(|v| v as f32 + 4.0)) <= 0.0 {
+                            loose[bx + bnx * (bz + bnz * by)] = false;
+                        }
+                    }
+                }
+            }
+        }
+        let clip = unsever(&mut blocks, &severed, &mut loose, &planes);
+        let clip_at = |i: usize| if clip.is_empty() { i32::MIN } else { clip.get(&i).copied().unwrap_or(i32::MIN) };
+        // Find vertical range of loose non-ground built blocks.
+        let (mut lo_by, mut hi_by, mut loose_count) = (bny, 0usize, 0usize);
+        for by in 0..bny {
+            let y_off = by * blayer;
+            for i in y_off..y_off + blayer {
+                if loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i]) {
+                    lo_by = lo_by.min(by);
+                    hi_by = hi_by.max(by + 1);
+                    loose_count += 1;
+                }
+            }
+        }
+        if loose_count == 0 {
+            let next = recheck_low.unwrap_or(low);
+            if recheck && !self.tall_far.iter().any(|f| f.low == next) {
+                self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade, cleave });
+            }
+            return 0;
+        }
+
+        // Collapse in bounded vertical waves (`>= 8` layers = `6.4 m` = 1 full sector tall so `next_low[1]` strictly climbs).
+        let avg_blocks_per_layer = loose_count / (hi_by - lo_by).max(1);
+        let max_layers = if avg_blocks_per_layer <= 220 {
+            16
+        } else if avg_blocks_per_layer <= 450 {
+            12
+        } else {
+            8
+        };
+        let slice_hi_by = (lo_by + max_layers).min(hi_by);
+        let top_loose = (0..blayer).any(|col| {
+            overburden[col] > 0 && (loose[top_off + col] || loose[top2_off + col])
+        });
+        #[cfg(test)]
+        if std::env::var("TIMES").is_ok() { eprintln!("    tall wave at {low:?}: loose {loose_count} in layers {lo_by}..{hi_by} of {bny}, this wave to {slice_hi_by}; {} blocks severed, {} clipped, cascade {cascade}", severed.len(), clip.len()) }
+        // What a cut freed has no plan of the city's over it: it goes on up while it reaches the box's top.
+        let hits_top = slice_hi_by < hi_by || (hi_by + 1 >= bny && (top_loose || cleave.is_some()));
+
+        // Compute top-plane centroid (for follow-up wave) and collect outer-perimeter blocks (for facade chunks + dust).
+        let (mut top_sx, mut top_sz, mut top_cnt) = (0i64, 0i64, 0i64);
+        let (mut mid_sx, mut mid_sy, mut mid_sz, mut mid_cnt) = (0i64, 0i64, 0i64, 0i64);
+        let mut perim: Vec<(usize, usize, usize, Kind)> = Vec::new();
+        let is_loose_built = |bx: usize, by: usize, bz: usize| -> bool {
+            let i = bx + bnx * (bz + bnz * by);
+            loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i])
+        };
+        for by in lo_by..slice_hi_by {
+            let wy = low[1] + (by as i32) * 8 + 4;
+            for bz in 0..bnz {
+                let wz = low[2] + (bz as i32) * 8 + 4;
+                for bx in 0..bnx {
+                    let i = bx + bnx * (bz + bnz * by);
+                    if !loose[i] || blocks.count[i] == 0 || support::is_ground(blocks.region.cells[i]) {
+                        continue;
+                    }
+                    let wx = low[0] + (bx as i32) * 8 + 4;
+                    mid_sx += wx as i64;
+                    mid_sy += wy as i64;
+                    mid_sz += wz as i64;
+                    mid_cnt += 1;
+                    if by + 1 == slice_hi_by {
+                        top_sx += wx as i64;
+                        top_sz += wz as i64;
+                        top_cnt += 1;
+                    }
+                    let on_edge = bx == 0 || bx + 1 == bnx || bz == 0 || bz + 1 == bnz
+                        || !is_loose_built(bx - 1, by, bz)
+                        || !is_loose_built(bx + 1, by, bz)
+                        || !is_loose_built(bx, by, bz - 1)
+                        || !is_loose_built(bx, by, bz + 1);
+                    if on_edge {
+                        perim.push((bx, by, bz, blocks.region.cells[i]));
+                    }
+                }
+            }
+        }
+
+        let center = if mid_cnt > 0 {
+            [(mid_sx / mid_cnt) as f32, (mid_sy / mid_cnt) as f32, (mid_sz / mid_cnt) as f32]
+        } else {
+            [low[0] as f32 + 320.0, low[1] as f32 + 128.0, low[2] as f32 + 320.0]
+        };
+
+        // Build per-slice clearing mask with a multi-ring air-only halo (`blocks.count == 0`, NEVER touching any
+        // non-loose solid block of a neighboring building):
+        // - Ring 1 & 2 (1.6 m horizontally + 1 layer up): clears sloped facade edges, `What::By` cornices/ribs, and
+        //   coarse 2 m / 4 m LOD 3-4 pack footprints that extend past the fine 0.25 m outline.
+        // - Ring 3 (2.4 m horizontally, only > 120 m up in open sky): clears coarse 4 m pack shifts on narrow spires
+        //   and high elevator wings (e.g. Transamerica Pyramid y = 120..263 m).
+        let slice_ny = slice_hi_by - lo_by;
+        let mut clear_mask = vec![false; slice_ny * blayer];
+        let mut ring1 = vec![false; slice_ny * blayer];
+        let approx_g = city::ground(center[0] as i32, center[2] as i32);
+        let is_empty_air = |bx: usize, by: usize, bz: usize| -> bool {
+            let ni = bx + bnx * (bz + bnz * by);
+            blocks.count[ni] == 0 && !support::is_ground(blocks.region.cells[ni])
+        };
+        for by in lo_by..slice_hi_by {
+            let ly = by - lo_by;
+            for bz in 0..bnz {
+                for bx in 0..bnx {
+                    if !is_loose_built(bx, by, bz) {
+                        continue;
+                    }
+                    clear_mask[ly * blayer + bz * bnx + bx] = true;
+                    // Ring 1: air-only 8-connected horizontal halo + 1 layer up within the slice.
+                    for dz in -1isize..=1 {
+                        let nz_i = bz as isize + dz;
+                        if nz_i < 0 || nz_i >= bnz as isize {
+                            continue;
+                        }
+                        let nz = nz_i as usize;
+                        for dx in -1isize..=1 {
+                            if dx == 0 && dz == 0 {
+                                continue;
+                            }
+                            let nx_i = bx as isize + dx;
+                            if nx_i < 0 || nx_i >= bnx as isize {
+                                continue;
+                            }
+                            let nx = nx_i as usize;
+                            if is_empty_air(nx, by, nz) {
+                                let dst = ly * blayer + nz * bnx + nx;
+                                clear_mask[dst] = true;
+                                ring1[dst] = true;
+                            }
+                        }
+                    }
+                    if by + 1 < slice_hi_by && is_empty_air(bx, by + 1, bz) {
+                        let dst = (ly + 1) * blayer + bz * bnx + bx;
+                        clear_mask[dst] = true;
+                        ring1[dst] = true;
+                    }
+                }
+            }
+        }
+        // Ring 2+: expand strictly from empty-air frontier blocks into empty air (`blocks.count == 0`, never crossing
+        // any non-loose solid building) so coarse LOD 3-5 packs (up to 3.2 m/voxel at >160-200 m spires/wings) clear
+        // cleanly without ever clipping neighboring structures.
+        for ly in 0..slice_ny {
+            let by = lo_by + ly;
+            let wy = low[1] + (by as i32) * 8;
+            let extra_rings: usize = if wy > approx_g + 2000 {
+                7 // total 8 rings (6.4 m) in open sky > 200 m for LOD 5 (3.2 m) spire/wing pack quantization
+            } else if wy > approx_g + 1600 {
+                5 // total 6 rings (4.8 m) in open sky > 160 m for LOD 5 upper wings
+            } else if wy > approx_g + 1200 {
+                2 // total 3 rings (2.4 m) in open sky > 120 m for LOD 4
+            } else {
+                1 // total 2 rings (1.6 m) near surrounding roofs
+            };
+            let mut frontier: Vec<(usize, usize)> = Vec::new();
+            let mut next_frontier: Vec<(usize, usize)> = Vec::new();
+            for bz in 0..bnz {
+                for bx in 0..bnx {
+                    if ring1[ly * blayer + bz * bnx + bx] {
+                        frontier.push((bx, bz));
+                    }
+                }
+            }
+            for _ in 0..extra_rings {
+                if frontier.is_empty() {
+                    break;
+                }
+                next_frontier.clear();
+                for &(bx, bz) in &frontier {
+                    for (dx, dz) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                        let nx_i = bx as isize + dx;
+                        let nz_i = bz as isize + dz;
+                        if nx_i < 0 || nx_i >= bnx as isize || nz_i < 0 || nz_i >= bnz as isize {
+                            continue;
+                        }
+                        let (nx, nz) = (nx_i as usize, nz_i as usize);
+                        let dst = ly * blayer + nz * bnx + nx;
+                        if !clear_mask[dst] && is_empty_air(nx, by, nz) {
+                            clear_mask[dst] = true;
+                            next_frontier.push((nx, nz));
+                        }
+                    }
+                }
+                std::mem::swap(&mut frontier, &mut next_frontier);
+            }
+        }
+
+        // Precompute 4-corner maximum ground height per cleared `(bx, bz)` column so sloped sidewalks/kerbs are never carved.
+        let mut col_ground = vec![i32::MIN; blayer];
+        for bz in 0..bnz {
+            let wz0 = low[2] + (bz as i32) * 8;
+            for bx in 0..bnx {
+                let col = bz * bnx + bx;
+                let mut any_in_col = false;
+                for ly in 0..slice_ny {
+                    if clear_mask[ly * blayer + col] {
+                        any_in_col = true;
+                        break;
+                    }
+                }
+                if any_in_col {
+                    let wx0 = low[0] + (bx as i32) * 8;
+                    let g_max = city::ground(wx0, wz0)
+                        .max(city::ground(wx0 + 7, wz0))
+                        .max(city::ground(wx0, wz0 + 7))
+                        .max(city::ground(wx0 + 7, wz0 + 7));
+                    col_ground[col] = g_max;
+                }
+            }
+        }
+
+        // Spawn up to 8-10 dramatic tumbling facade/structural chunks from the outer shell before clearing world cells.
+        let body_cap = self.body_limit();
+        let mut made = 0usize;
+        if !perim.is_empty() && self.list.len() < body_cap {
+            let want = (body_cap - self.list.len()).min(if self.tier == Tier::Desktop { 10 } else { 8 });
+            let step = (perim.len() / want.max(1)).max(1);
+            for idx in (0..perim.len()).step_by(step).take(want) {
+                let (bx, by, bz, rep_kind) = perim[idx];
+                let wx0 = low[0] + (bx as i32) * 8;
+                let wy0 = (low[1] + (by as i32) * 8).max(col_ground[bz * bnx + bx] + 2);
+                let wz0 = low[2] + (bz as i32) * 8;
+                let (cw, ch, cd) = (8usize, 10usize, 8usize);
+                let mut grid = vec![0 as Kind; cw * ch * cd];
+                let mut solid_n = 0usize;
+                let fallback = if rep_kind != 0 { rep_kind } else { crate::kinds::kind(CONCRETE, crate::kinds::WHITE) };
+                for dy in 0..ch {
+                    for dz in 0..cd {
+                        for dx in 0..cw {
+                            // Carve ragged concrete corners deterministically so chunks look fractured, not identical cubes.
+                            let edge = (dx == 0 || dx + 1 == cw) as u32 + (dy == 0 || dy + 1 == ch) as u32 + (dz == 0 || dz + 1 == cd) as u32;
+                            if edge >= 2 && (hash3(wx0 + dx as i32, wy0 + dy as i32, wz0 + dz as i32, 41) & 3) != 0 {
+                                continue;
+                            }
+                            grid[dx + cw * (dz + cd * dy)] = fallback;
+                            solid_n += 1;
+                        }
+                    }
+                }
+                if solid_n < 16 {
+                    continue;
+                }
+                let mut body = Body::new(self.next, grid, [cw, ch, cd], [wx0, wy0, wz0]).seat(self.origin);
+                self.next += 1;
+                body.limit_points(LUMP_POINTS);
+                body.lump = true;
+                body.broken = 1;
+                let from = self.origin.told(body.pos);
+                let out = unit([from[0] - center[0], 0.0, from[2] - center[2]]);
+                let h = |seed: u32| hash3(wx0, wy0, wz0, seed) as f32 / u32::MAX as f32 - 0.5;
+                body.vel = [out[0] * (22.0 + h(1) * 18.0), -20.0 + h(2) * 16.0, out[2] * (22.0 + h(3) * 18.0)];
+                body.spin = [h(4) * 3.0, h(5) * 2.5, h(6) * 3.0];
+                self.born(&body);
+                self.list.push(body);
+                self.broadphase_stale = true;
+                made += 1;
+            }
+        }
+
+        // Emit billowing dust clouds along the collapse perimeter.
+        if !perim.is_empty() {
+            let dust_n = perim.len().min(14);
+            let d_step = (perim.len() / dust_n.max(1)).max(1);
+            for idx in (0..perim.len()).step_by(d_step).take(dust_n) {
+                let (bx, by, bz, kind) = perim[idx];
+                let px = (low[0] + (bx as i32) * 8 + 4) as f32;
+                let py = (low[1] + (by as i32) * 8 + 4) as f32;
+                let pz = (low[2] + (bz as i32) * 8 + 4) as f32;
+                self.record(DUST, &[px.to_bits(), py.to_bits(), pz.to_bits(), kind as u32, 240]);
+            }
+        }
+
+        // Emit greedy 3D-merged `BoxRun`s (400x smaller than 1-cell `Run`s: ~50-150 boxes = 2 KB per wave instead of 1 MB!).
+        let mut clear_boxes: Vec<BoxRun> = Vec::with_capacity(256);
+        let mut layer_slabs: Vec<BoxRun> = Vec::with_capacity(bnz * 2);
+        let mut prev_layer_start = 0usize;
+        for by in lo_by..slice_hi_by {
+            let ly = by - lo_by;
+            let y0 = low[1] + (by as i32) * 8;
+            let cap_top = !hits_top && by + 1 == slice_hi_by;
+            layer_slabs.clear();
+            for bz in 0..bnz {
+                let z0 = low[2] + (bz as i32) * 8;
+                let z1 = z0 + 8;
+                let mut bx = 0usize;
+                while bx < bnx {
+                    if !clear_mask[ly * blayer + bz * bnx + bx] {
+                        bx += 1;
+                        continue;
+                    }
+                    let start_bx = bx;
+                    let min_y = (col_ground[bz * bnx + bx] + 2).max(y0).max(clip_at(bx + bnx * (bz + bnz * by)));
+                    let all_sky_above = cap_top
+                        && (by + 1 >= bny || blocks.count[(by + 1) * blayer + bz * bnx + bx] == 0);
+                    bx += 1;
+                    while bx < bnx && clear_mask[ly * blayer + bz * bnx + bx] {
+                        let col = bz * bnx + bx;
+                        let gy = (col_ground[col] + 2).max(y0).max(clip_at(bx + bnx * (bz + bnz * by)));
+                        let sky_here = cap_top && (by + 1 >= bny || blocks.count[(by + 1) * blayer + col] == 0);
+                        if gy != min_y || sky_here != all_sky_above {
+                            break;
+                        }
+                        bx += 1;
+                    }
+                    let y1 = if all_sky_above {
+                        if y0 > approx_g + 1200 {
+                            let (_, span_last) = city::span(
+                                (low[0] + (start_bx as i32) * 8).div_euclid(s),
+                                z0.div_euclid(s),
+                                0,
+                            );
+                            (y0 + 200).max((span_last + 1) * s)
+                        } else {
+                            y0 + 40
+                        }
+                    } else {
+                        y0 + 8
+                    };
+                    if min_y < y1 {
+                        let rx0 = low[0] + (start_bx as i32) * 8;
+                        let rx1 = low[0] + (bx as i32) * 8;
+                        // Merge identical `(x0, x1, y0, y1)` across adjacent `z` strips!
+                        if let Some(prev) = layer_slabs.iter_mut().rev().find(|p| p.z1 == z0 && p.x0 == rx0 && p.x1 == rx1 && p.y0 == min_y && p.y1 == y1) {
+                            prev.z1 = z1;
+                        } else {
+                            layer_slabs.push(BoxRun { x0: rx0, x1: rx1, y0: min_y, y1, z0, z1, kind: 0 });
+                        }
+                    }
+                }
+            }
+            // Merge identical `(x0, x1, z0, z1)` vertically across adjacent `by` layers!
+            let next_start = clear_boxes.len();
+            for slab in layer_slabs.drain(..) {
+                if let Some(below) = clear_boxes[prev_layer_start..next_start]
+                    .iter_mut()
+                    .find(|p| p.y1 == slab.y0 && p.x0 == slab.x0 && p.x1 == slab.x1 && p.z0 == slab.z0 && p.z1 == slab.z1)
+                {
+                    below.y1 = slab.y1;
+                } else {
+                    clear_boxes.push(slab);
+                }
+            }
+            if clear_boxes.len() > next_start {
+                prev_layer_start = next_start;
+            }
+        }
+        // Pre-mark sectors wholly above ground that this wave empties to 100% air as `Kept::Same(0)` + `Sector::Air`
+        // BEFORE `self.change_boxes(clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
+        // and falling chunks tumbling through the emptied 260 m of sky never trigger 11 ms `fill_of` rebuilds!
+        let max_ground = col_ground.iter().copied().filter(|&g| g != i32::MIN).max().unwrap_or(i32::MIN);
+        if max_ground != i32::MIN {
+            const B8: usize = 8;
+            for dst_sy in 0..sy_n {
+                let y_lo = low[1] + (dst_sy as i32) * s;
+                if y_lo <= max_ground + 128 {
+                    continue;
+                }
+                let by0 = dst_sy * B8;
+                let by1 = by0 + B8;
+                if by1 <= lo_by || by0 >= slice_hi_by {
+                    continue;
+                }
+                for dst_sz in 0..sz_n {
+                    let bz0 = dst_sz * B8;
+                    for dst_sx in 0..sx_n {
+                        let bx0 = dst_sx * B8;
+                        let mut any_cleared = false;
+                        let mut any_remaining = false;
+                        'chk: for by in by0..by1 {
+                            let in_wave = by >= lo_by && by < slice_hi_by;
+                            for bz in bz0..bz0 + B8 {
+                                for bx in bx0..bx0 + B8 {
+                                    let i = bx + bnx * (bz + bnz * by);
+                                    if blocks.region.cells[i] == 0 {
+                                        continue;
+                                    }
+                                    if in_wave && loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i]) && clip_at(i) == i32::MIN {
+                                        any_cleared = true;
+                                    } else {
+                                        any_remaining = true;
+                                        break 'chk;
+                                    }
+                                }
+                            }
+                        }
+                        if any_cleared && !any_remaining {
+                            self.ground.mark_air([base_s[0] + dst_sx as i32, base_s[1] + dst_sy as i32, base_s[2] + dst_sz as i32]);
+                        }
+                    }
+                }
+            }
+        }
+        self.change_boxes(clear_boxes);
+
+        // Schedule the next upward progressive pancake wave if more building remains above this slice.
+        if hits_top && top_cnt > 0 {
+            let next_cx = (top_sx / top_cnt) as i32;
+            let next_cz = (top_sz / top_cnt) as i32;
+            let next_y = low[1] + (slice_hi_by as i32) * 8;
+            // Keep the horizontal footprint aligned to the tower base unless the upper centroid moved significantly,
+            // so narrow side wings (e.g. Transamerica Pyramid elevator wings) stay inside the 64 m box.
+            let old_cx = low[0] + TALL_WIDE[0] as i32 / 2;
+            let old_cz = low[2] + TALL_WIDE[2] as i32 / 2;
+            let use_cx = if (next_cx - old_cx).abs() <= 96 { old_cx } else { next_cx };
+            let use_cz = if (next_cz - old_cz).abs() <= 96 { old_cz } else { next_cz };
+            let next_low = [
+                (use_cx - TALL_WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+                (next_y - 24).div_euclid(s) * s,
+                (use_cz - TALL_WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+            ];
+            if self.scars.len() >= 48 {
+                self.scars.remove(0);
+            }
+            self.scars.push(([next_cx, next_y, next_cz], 40));
+            if !self.tall_far.iter().any(|f| f.low == next_low) {
+                let tall_cap = if self.tier == Tier::Phone { 3 } else { 8 };
+                if self.tall_far.len() >= tall_cap {
+                    if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
+                        self.tall_far.remove(ev);
+                    } else {
+                        self.tall_far.remove(0);
+                    }
+                }
+                self.tall_far.push(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true, cleave });
+            }
+        } else if recheck && !self.tall_far.iter().any(|f| f.low == low) {
+            let next = recheck_low.unwrap_or(low);
+            self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave });
+        }
+        made
+    }
+}
