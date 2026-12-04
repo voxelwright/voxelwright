@@ -494,7 +494,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         if (!instance) return { offset: off(side * (len * 0.5 + 12),front ? 0.5 : 1.5,0),
           lookOffset: off(side * len * 0.42,-0.5,0), fov: 35 }
         // Centers in the reviewed hero mesh's fine-cell coordinate system.
-        const [x,y,z] = front ? [182.25,38.4,46] : [3.64,43.06,46]
+        const [x,y,z] = front ? [179.185,39.899,46] : [4.315,44.604,46]
         const matrix = instance.worldMat
         const center = handle.origin
         const target: [number,number,number] = [0,1,2].map(i =>

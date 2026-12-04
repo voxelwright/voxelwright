@@ -1,5 +1,5 @@
 // HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
-import { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
@@ -10,7 +10,7 @@ import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_B
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
 
-export const HERO_INSTANCE_BYTES = 704
+export const HERO_INSTANCE_BYTES = 720
 export const HERO_VIEW_BYTES = 256
 export const HERO_CUT_CORE = 7
 export const HERO_SOOT = [0.082,0.084,0.090] as const
@@ -89,7 +89,7 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
     if ([0, 2, 4].some(i => (half(p + i) & 0x7c00) === 0x7c00) || half(p + 6) !== 0x3c00
         || half(p + 8) === 0x8000 || half(p + 10) === 0x8000
         || words.getUint8(p + 16) > 6 || words.getUint8(p + 17) > 7
-        || words.getUint8(p + 18) > 9 || words.getUint8(p + 19) !== 0) throw fail()
+        || words.getUint8(p + 18) > 9 || words.getUint8(p + 19) > MAX_HERO_PART_ID) throw fail()
   }
   const ranges: DrawRange[] = []
   let next = 0
@@ -595,7 +595,7 @@ struct View {
 struct Instance {
   worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
   deform: Deform, prevDeform: Deform, paintTint: vec4f, lampMask: vec4f, state: vec4f,
-  crop: vec4i, sizeMode: vec4u, crackCenter: vec4f,
+  crop: vec4i, sizeMode: vec4u, crackCenter: vec4f, parts: vec4u,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -665,9 +665,16 @@ fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: v
   return SurfaceVertex(clip, p, world.xyz, (obj.worldMat * vec4f(bent.norm, 0)).xyz,
     uv, cur, prev, tags, rect, vec4f(supportP, bent.scuff), n, bakedAO);
 }
+fn partVisible(part: u32) -> bool {
+  return ((obj.parts.x >> min(part, 31u)) & 1u) != 0u;
+}
 @vertex fn meshVertex(@location(0) p: vec4f, @location(1) n: vec2f, @location(2) uv: vec2f,
                      @location(3) tags: vec4u, @location(4) rect: vec4f) -> SurfaceVertex {
-  return vertexAt(p.xyz, octNormal(n), uv, tags, rect, p.xyz, p.w);
+  var out = vertexAt(p.xyz, octNormal(n), uv, tags, rect, p.xyz, p.w);
+  // Every corner of a triangle carries its part, so a hidden part leaves the
+  // whole triangle outside the clip volume.
+  if (!partVisible(tags.w)) { out.position = vec4f(2.0, 2.0, 2.0, 1.0); }
+  return out;
 }
 @vertex fn capVertex(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) supportP: vec3f) -> SurfaceVertex {
   return vertexAt(p, n, vec2f(0), vec4u(CUT_CORE,0,0,0), vec4f(0,0,1,1), supportP, 1.0);
@@ -697,16 +704,25 @@ fn supportedCell(p: vec3f) -> vec3i {
 fn covered(in: SurfaceVertex, front: bool) -> bool {
   if (in.world.y < view.tubeAnchor.w) { return false; }
   let layer = in.tags.x;
+  if (layer != CUT_CORE && !partVisible(in.tags.w)) { return false; }
   if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return false; }
   if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u) { return false; }
   for (var i = 0; i < obj.crop.w; i++) {
     if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return false; }
   }
+  // The engine bay sits deep inside the shell, away from the immutable surface
+  // backing. It shows wherever its own cell is still occupied.
+  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && layer != CUT_CORE) {
+    if ((obj.sizeMode.w & 1u) == 0u) { return true; }
+    let own = vec3i(floor(in.rest)) - obj.crop.xyz;
+    if (any(own < vec3i(0)) || any(own >= vec3i(obj.sizeMode.xyz))) { return false; }
+    return textureLoad(occupancy, own, 0).r != 0u;
+  }
   var cell = supportedCell(in.supportScuff.xyz);
   // Rounded inward fascia and recessed trim may sit farther from the primary
   // backing than a plain exterior face. Resolve the backing using the source
   // fan and the immutable grid only.
-  if (cell.x < 0 && (layer == BODY_PAINT || layer == TRIM_MATTE || layer == CABIN_SHELL)) {
+  if (cell.x < 0 && (layer == BODY_PAINT || layer == TRIM_MATTE || layer == CHROME_METAL || layer == LAMP || layer == CABIN_SHELL)) {
     let offsets = array<f32,${HERO_BACKING_OFFSETS.length}>(${HERO_BACKING_OFFSETS.map(n => n.toFixed(1)).join(',')});
     for (var i = 0u; i < ${HERO_BACKING_OFFSETS.length}u && cell.x < 0; i++) {
       cell = supportedCell(in.rest + in.restNormal*offsets[i]);
@@ -1666,7 +1682,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     return closest
   }
   const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
-  type Vertex = { p: V3; q: V3; n: V3; uv: readonly [number, number]; support: V3; flags: number }
+  type Vertex = { p: V3; q: V3; n: V3; uv: readonly [number, number]; support: V3; flags: number; part: number }
   let hit: HeroHit | undefined
   let best = maxDistance
   const test = (a: Vertex, b: Vertex, c: Vertex, layer: number, subrole: number, triangle: number | null) => {
@@ -1683,7 +1699,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const point = interp(a.p, b.p, c.p)
     if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
     let cell = backingCell(interp(a.support, b.support, c.support))
-    if (!cell && (layer === 0 || layer === 2 || layer === 5)) {
+    if (!cell && (layer === 0 || layer === 2 || layer === 3 || layer === 4 || layer === 5)) {
       const normal = interp(a.n, b.n, c.n)
       for (const offset of HERO_BACKING_OFFSETS) {
         cell = backingCell(add(point, normal, offset))
@@ -1714,17 +1730,20 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const z = 1-Math.abs(x)-Math.abs(y)
     if (z < 0) [x,y] = [(1-Math.abs(y))*Math.sign(x || 1), (1-Math.abs(x))*Math.sign(y || 1)]
     vertices.push({ p, q: transform(p), support: p, n: mul([x,y,z], 1/Math.hypot(x,y,z)),
-      uv: [bytes.getUint16(i+12, true)/65535, bytes.getUint16(i+14, true)/65535], flags: bytes.getUint8(i+17) })
+      uv: [bytes.getUint16(i+12, true)/65535, bytes.getUint16(i+14, true)/65535], flags: bytes.getUint8(i+17), part: bytes.getUint8(i+19) })
   }
+  const partMask = (instance.partMask ?? HERO_ALL_PARTS) >>> 0
   for (const range of mesh.ranges) for (let i = range.first; i < range.first + range.count; i += 3) {
-    test(vertices[indices.getUint16(i*2, true)], vertices[indices.getUint16(i*2+2, true)], vertices[indices.getUint16(i*2+4, true)],
+    const a = vertices[indices.getUint16(i*2, true)]!
+    if (!((partMask >>> a.part) & 1)) continue
+    test(a, vertices[indices.getUint16(i*2+2, true)]!, vertices[indices.getUint16(i*2+4, true)]!,
       range.layer, range.subrole, i/3)
   }
   if (planes.length) {
     const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness))
     const cap = (i: number): Vertex => {
       const p: V3 = [caps[i], caps[i+1], caps[i+2]]
-      return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0 }
+      return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
     }
     for (let i = 0; i < caps.length; i += 27) test(cap(i), cap(i+9), cap(i+18), HERO_CUT_CORE, 0, null)
   }
@@ -1846,6 +1865,8 @@ export interface HeroInstance {
   readonly glassCrack?: number
   readonly crackCenter?: V4
   readonly heatGain?: number
+  /** Bit `p` shows triangles whose vertex byte 19 is part `p`. Defaults to every part. */
+  readonly partMask?: number
 }
 export interface HeroView {
   readonly vp: ArrayLike<number>
@@ -2298,6 +2319,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
           uints.set([...(live?.size ?? empty),mode],base+168)
           words.set(instance.crackCenter ?? [0,0,0,0],base+172)
+          const partMask = instance.partMask ?? HERO_ALL_PARTS
+          if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
+          uints.set([partMask >>> 0,0,0,0],base+176)
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [...origin], lamps: [...lamps] })
 

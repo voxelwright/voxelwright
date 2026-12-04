@@ -9,6 +9,8 @@ const HEADER: usize = 32;
 const RANGE_STRIDE: usize = 16;
 const VERTEX_STRIDE: usize = 20;
 const INPUT_STRIDE: usize = 36; // Eight f32 attributes and four u8 tags.
+/// Vertex byte 19 is the authored part. Parts index a 32-bit instance mask.
+const MAX_PART_ID: u8 = 31;
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
@@ -130,7 +132,7 @@ fn check(bytes: &[u8]) -> Option<()> {
             || corner[16] > 6
             || corner[17] & !7 != 0
             || corner[18] > 9
-            || corner[19] != 0
+            || corner[19] > MAX_PART_ID
         {
             return None;
         }
@@ -360,4 +362,48 @@ pub extern "C" fn hero_mechanical_bounds() -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_mechanical_ptr() -> *const u8 {
     MECHANICAL.with_borrow(|b| b.packed.as_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One textured triangle with the given part byte on every corner.
+    fn triangle_input(part: u8) -> Vec<u8> {
+        let mut input = Vec::new();
+        for value in [0u32, 3, 0, 0] {
+            push_word(&mut input, value);
+        }
+        let corners = [[0.0f32, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 1.0]];
+        for [x, y, z, u, v] in corners {
+            for value in [x, y, z, 0.0, 0.0, 1.0, u, v] {
+                push_word(&mut input, value.to_bits());
+            }
+            input.extend([0, 0, 0, part]);
+        }
+        for index in [0u16, 1, 2] {
+            push_halfword(&mut input, index);
+        }
+        input.resize(input.len() + ATLAS_LEN, 0);
+        input
+    }
+
+    #[test]
+    fn part_ids_cover_the_instance_mask() {
+        for part in [0, 1, 13, 30, MAX_PART_ID] {
+            let packed = pack(&triangle_input(part), 3, 3, 1).expect("part within the mask");
+            assert!(check(&packed).is_some());
+            assert_eq!(packed[HEADER + RANGE_STRIDE + 19], part);
+        }
+    }
+
+    #[test]
+    fn part_ids_beyond_the_mask_are_rejected() {
+        assert!(pack(&triangle_input(MAX_PART_ID + 1), 3, 3, 1).is_none());
+        let mut packed = pack(&triangle_input(5), 3, 3, 1).unwrap();
+        packed[HEADER + RANGE_STRIDE + VERTEX_STRIDE + 19] = 32;
+        assert!(check(&packed).is_none());
+        packed[HEADER + RANGE_STRIDE + VERTEX_STRIDE + 19] = 255;
+        assert!(check(&packed).is_none());
+    }
 }

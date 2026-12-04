@@ -28,7 +28,11 @@ import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
-import { bakeReviewedHero, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
+import { bakeMultipartHero, bakeReviewedHero, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
+
+// Richter K3's skin is authored as Class-A parts (#584). `legacyHero` keeps the
+// reduced source skin available for comparison.
+const bakeHero = (opts, input) => (opts.legacyHero ? bakeReviewedHero : bakeMultipartHero)(input)
 import { packHeroMechanical, validateHeroMesh } from './hero-mesh.mjs'
 import { MASK_ID, readSemanticMasks, writeSemanticMasks } from './asset-masks.mjs'
 import { brandForCar, loadBadge, stampAtlasBadge } from './badges.mjs'
@@ -4468,7 +4472,7 @@ export function bakeGlbToCar(opts) {
           kinds: decodeRuns(prev.body, bw * bh * bd),
           size: prev.size,
         }
-        const hero = bakeReviewedHero({
+        const hero = bakeHero(opts, {
           ...stage1.hero,
           baked: stage1.baked,
           outside,
@@ -5436,7 +5440,7 @@ export function bakeGlbToCar(opts) {
   }
 
   const mechanical = mech.authored ? packHeroMechanical(mech.authored,baked.size) : null
-  const hero = stage1.hero ? bakeReviewedHero({ ...stage1.hero, baked, outside, eye, seats, bodyCoarse, mechanical }) : null
+  const hero = stage1.hero ? bakeHero(opts, { ...stage1.hero, baked, outside, eye, seats, bodyCoarse, mechanical }) : null
   if (hero) {
     record.heroCharts = hero.heroCharts
     record.heroWheels = hero.heroWheels
@@ -5536,6 +5540,7 @@ if (isMain) {
     id,
     hero: id === 'suv',
     heroOnly: flag('hero-only'),
+    legacyHero: flag('legacy-hero'),
     outDir: outAbs,
     name: arg('name', id),
     long: Number(arg('long', '184')),
@@ -5559,8 +5564,14 @@ if (isMain) {
   const entry = writeBakedCar(outAbs, id, record, { heroBytes })
   if (provenance) writeProvenance(join(outAbs, id), provenance)
   console.log(`baked ${id} (${record.name}) in ${stats.ms} ms (${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms) -> ${join(outAbs, entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
-  console.log(`  size=${stats.size.join('x')} body=${stats.bodySize.join('x')} surface=${stats.surfaceCorners} corners (${(stats.surfaceBytes / 1024).toFixed(0)} KB b64) detail=${(stats.detailBytes / 1024).toFixed(0)} KB cabin=${stats.cabinCells} cells (${stats.cabinClipped} clipped)`)
-  console.log(`  metrics: yaw=${stats.metrics.yawDeg.toFixed(2)}° tall=${stats.metrics.finalTallRatio.toFixed(3)} wide=${stats.metrics.finalWideRatio.toFixed(3)} sym=${(stats.metrics.sidesAlike * 100).toFixed(1)}% leaky=${stats.metrics.leaky}`)
-  console.log(`  wheels: ${stats.wells.map((w) => `(x=${w.x.toFixed(1)}, y=${w.y.toFixed(1)}, r=${w.r.toFixed(1)})`).join('  ')}`)
-  console.log(`  detail counts: ${JSON.stringify(stats.detail)}`)
+  if (!stats.heroOnly) {
+    console.log(`  size=${stats.size.join('x')} body=${stats.bodySize.join('x')} surface=${stats.surfaceCorners} corners (${(stats.surfaceBytes / 1024).toFixed(0)} KB b64) detail=${(stats.detailBytes / 1024).toFixed(0)} KB cabin=${stats.cabinCells} cells (${stats.cabinClipped} clipped)`)
+    console.log(`  metrics: yaw=${stats.metrics.yawDeg.toFixed(2)}° tall=${stats.metrics.finalTallRatio.toFixed(3)} wide=${stats.metrics.finalWideRatio.toFixed(3)} sym=${(stats.metrics.sidesAlike * 100).toFixed(1)}% leaky=${stats.metrics.leaky}`)
+    console.log(`  wheels: ${stats.wells.map((w) => `(x=${w.x.toFixed(1)}, y=${w.y.toFixed(1)}, r=${w.r.toFixed(1)})`).join('  ')}`)
+    console.log(`  detail counts: ${JSON.stringify(stats.detail)}`)
+  }
+  if (stats.hero) {
+    const h = stats.hero
+    console.log(`  hero (${h.source ?? 'legacy'}): ${h.triangles} tris (${h.vertices} verts), ${(h.byteLength / 1024).toFixed(1)} KB hms (${(h.immutableBytes / 1024).toFixed(1)} KB total), deform=${h.deform?.deformedSurface?.toFixed(3) ?? '?'}, cabin=${h.cabin?.clear}/${h.cabin?.rays} (${h.ms} ms)`)
+  }
 }

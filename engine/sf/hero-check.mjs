@@ -71,10 +71,12 @@ const active = (p, state, margin = 0) => state.dents.slice(0, state.dentCount).s
   return dent.depth > 0 && dot(d,d) <= (dent.radius+margin)**2
 })
 
-/** Split shared long edges until the linear mesh samples the existing dent field. */
+/** Split shared long edges until the linear mesh samples the existing dent field.
+ * Per-face labels and, when present, per-face part IDs (HMS1 byte 19) follow every split. */
 export function refineHeroDeformation(input, state) {
   const positions = Array.from(input.positions)
   let indices = Array.from(input.indices), labels = Array.from(input.labels)
+  let parts = input.parts ? Array.from(input.parts) : null
   const point = (id) => positions.slice(id*3, id*3+3)
   const stride = 65536
   const edgeKey = (a,b) => Math.min(a,b)*stride+Math.max(a,b)
@@ -96,11 +98,11 @@ export function refineHeroDeformation(input, state) {
       }
     }
     if (!split.size) break
-    const newIndices = [], newLabels = []
+    const newIndices = [], newLabels = [], newParts = parts ? [] : null
     for (let f=0; f<labels.length; f++) {
       const face = indices.slice(f*3,f*3+3)
       const mids = face.map((id,i) => split.get(edgeKey(id,face[(i+1)%3])))
-      const emit = (a,b,c) => { newIndices.push(a,b,c); newLabels.push(labels[f]) }
+      const emit = (a,b,c) => { newIndices.push(a,b,c); newLabels.push(labels[f]); if (newParts) newParts.push(parts[f]) }
       const count = mids.filter((id) => id !== undefined).length
       if (count === 0) emit(...face)
       else if (count === 3) {
@@ -115,9 +117,82 @@ export function refineHeroDeformation(input, state) {
         else { emit(x,b,y); emit(x,y,c) }
       }
     }
-    indices=newIndices; labels=newLabels
+    indices=newIndices; labels=newLabels; parts=newParts
   }
-  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), labels: Uint8Array.from(labels) }
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), labels: Uint8Array.from(labels),
+    ...(parts ? { parts: Uint8Array.from(parts) } : {}) }
+}
+
+const warpError = (points, state) => {
+  const moved = points.map((p) => warp(p,state))
+  let worst = 0
+  for (const weights of barycentrics) worst = Math.max(worst, Math.hypot(...difference(warp(blend(points,weights),state),blend(moved,weights))))
+  return worst
+}
+
+/**
+ * Attribute-aware refinement for authored multi-part meshes (x y z nx ny nz u v
+ * per vertex, four tag bytes, triangles [a, b, c, chart]). A split edge's new
+ * vertex interpolates every attribute and copies the tags, so layer, subrole and
+ * part stay exact. Returns the worst interpolation error after refinement.
+ */
+export function refineHeroAttributes(mesh, state, { limit = 0.32, passes = 6, skip = () => false } = {}) {
+  const V = mesh.vertices, T = mesh.tags
+  const point = (id) => [V[id*8], V[id*8+1], V[id*8+2]]
+  const edgeKey = (a,b) => Math.min(a,b)*1048576+Math.max(a,b)
+  for (let pass=0; pass<passes; pass++) {
+    const split = new Map()
+    for (const tri of mesh.triangles) {
+      const ids = tri.slice(0,3)
+      if (skip(T[ids[0]*4+3])) continue
+      const points = ids.map(point)
+      const lengths = points.map((a,i) => Math.hypot(...difference(a,points[(i+1)%3])))
+      if (!active(points[0],state,Math.max(...lengths))) continue
+      if (warpError(points,state) <= limit) continue
+      const i = lengths.indexOf(Math.max(...lengths)), j = (i+1)%3
+      const key = edgeKey(ids[i],ids[j])
+      if (split.has(key)) continue
+      const a = ids[i], b = ids[j]
+      const attr = Array.from({length:8}, (_,k) => (V[a*8+k]+V[b*8+k])/2)
+      const n = Math.hypot(attr[3],attr[4],attr[5]) || 1
+      for (let k=3; k<6; k++) attr[k] /= n
+      split.set(key, V.length/8)
+      V.push(...attr)
+      T.push(T[a*4], T[a*4+1] | T[b*4+1], T[a*4+2], T[a*4+3])
+    }
+    if (!split.size) break
+    const next = []
+    for (const tri of mesh.triangles) {
+      const face = tri.slice(0,3), chart = tri[3]
+      const mids = face.map((id,i) => split.get(edgeKey(id,face[(i+1)%3])))
+      const emit = (a,b,c) => next.push([a,b,c,chart])
+      const count = mids.filter((id) => id !== undefined).length
+      if (count === 0) emit(...face)
+      else if (count === 3) {
+        const [a,b,c] = face, [x,y,z] = mids
+        emit(a,x,z); emit(x,b,y); emit(z,y,c); emit(x,y,z)
+      } else {
+        const turn = count === 1 ? mids.findIndex((id) => id !== undefined) : (mids.findIndex((id) => id === undefined)+1)%3
+        const a=face[turn], b=face[(turn+1)%3], c=face[(turn+2)%3]
+        const x=mids[turn], y=mids[(turn+1)%3]
+        emit(a,x,c)
+        if (y === undefined) emit(x,b,c)
+        else { emit(x,b,y); emit(x,y,c) }
+      }
+    }
+    mesh.triangles.length = 0
+    mesh.triangles.push(...next)
+  }
+  let worst = 0, samples = 0
+  for (const tri of mesh.triangles) {
+    if (skip(T[tri[0]*4+3])) continue
+    const points = tri.slice(0,3).map(point)
+    const lengths = points.map((a,i) => Math.hypot(...difference(a,points[(i+1)%3])))
+    if (!active(points[0],state,Math.max(...lengths))) continue
+    samples++
+    worst = Math.max(worst, warpError(points,state))
+  }
+  return { deformedSurface: worst, samples }
 }
 
 /** Compare the interpolated displacement to the labelled high-resolution source. */

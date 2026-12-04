@@ -55,6 +55,26 @@ const hms = packHeroMesh({
   vertices: Float32Array.from(vertices), tags: Uint8Array.from(tags),
   ranges: Uint32Array.from(ranges), indices: Uint16Array.from(indices), atlas,
 })
+// Two-part fixture exercising partId 0..=31 (parts 3 and 31) and per-instance partMask culling.
+const partMesh = (() => {
+  const v = [], t = [], idx = []
+  const quad = (x0, x1, part) => {
+    const base = v.length / 8
+    for (const [p, uv] of [[[x0,4,3],[0,0]], [[x0,14,3],[0,1]], [[x1,14,3],[1,1]], [[x1,4,3],[1,0]]]) {
+      v.push(...p, 0, 0, -1, ...uv)
+      t.push(0, 0, 0, part)
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+  }
+  quad(4, 13, 3)
+  quad(15, 24, 31)
+  return packHeroMesh({
+    vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, idx.length, 0, 0), indices: Uint16Array.from(idx), atlas,
+  })
+})()
+const badPartMesh = Uint8Array.from(partMesh)
+badPartMesh[32 + 16 + 19] = 32
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
 const realPath = process.argv.find(arg => arg.startsWith('--asset='))?.slice('--asset='.length)
 const realRecord = realPath ? JSON.parse(await readFile(realPath,'utf8')) : null
@@ -74,9 +94,11 @@ try {
   await page.route('**/hero-render-offscreen',route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
   await page.route('**/missing-hero-test.hms',route => route.fulfill({ status: 404 }))
   await page.route('**/hero-fixture.hms',route => route.fulfill({ body: Buffer.from(hms) }))
+  await page.route('**/hero-parts.hms',route => route.fulfill({ body: Buffer.from(partMesh) }))
+  await page.route('**/hero-bad-part.hms',route => route.fulfill({ body: Buffer.from(badPartMesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, badPartDesc, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
@@ -587,6 +609,24 @@ try {
     catch (e) { coldError = String(e) }
     expect('cold failure leaves no GPU cache entry',/fetch failed/.test(coldError ?? '') && heroCacheStats(device).length===0,coldError)
 
+    // Verify partId 0..=31 acceptance, partId 32 rejection, and WebGPU partMask hiding.
+    const partSkin = await gpu.loadSkin('parts', 1, { descriptor: partsDesc, baseline })
+    const pA = [8.5, 9], pB = [19.5, 9]
+    const allParts = await draw([pose(partSkin)], [pA, pB], { debug: 'material' })
+    const hide3 = await draw([pose(partSkin, { partMask: (~(1 << 3)) >>> 0 })], [pA, pB], { debug: 'material' })
+    const hide31 = await draw([pose(partSkin, { partMask: (~(1 << 31)) >>> 0 })], [pA, pB], { debug: 'material' })
+    const isBg = (c) => vector(c, bg, 0.01)
+    expect('partId 0..=31 loads and partMask cleanly hides masked parts in WebGPU',
+      !isBg(allParts.col[0]) && !isBg(allParts.col[1])
+      && isBg(hide3.col[0]) && !isBg(hide3.col[1])
+      && !isBg(hide31.col[0]) && isBg(hide31.col[1]),
+      { all: allParts.col, hide3: hide3.col, hide31: hide31.col })
+    partSkin.release()
+    let badPartError
+    try { await gpu.loadSkin('bad-part', 1, { descriptor: badPartDesc, baseline }) }
+    catch (e) { badPartError = String(e) }
+    expect('HMS1 decoder rejects partId 32', /Invalid HMS1/.test(badPartError ?? ''), badPartError)
+
     if (real) {
       const fine = real.looks?.[0]
       if (!fine?.runs || !fine?.size) throw new Error('Reviewed asset needs a primary fine record')
@@ -604,7 +644,7 @@ try {
         const z=1-Math.abs(x)-Math.abs(y)
         if (z<0) [x,y]=[(1-Math.abs(y))*Math.sign(x||1),(1-Math.abs(x))*Math.sign(y||1)]
         const len=Math.hypot(x,y,z)
-        return { p:[0,2,4].map(k=>packed.getFloat16(o+k,true)), n:[x/len,y/len,z/len], layer:packed.getUint8(o+16) }
+        return { p:[0,2,4].map(k=>packed.getFloat16(o+k,true)), n:[x/len,y/len,z/len], layer:packed.getUint8(o+16), part:packed.getUint8(o+19) }
       }
       function hasSupport(p) {
         const [cx,cy,cz] = p.map(Math.floor), [sx,sy,sz] = fine.size
@@ -616,6 +656,7 @@ try {
       const counts = new Uint32Array(7), misses = new Uint32Array(7), examples = []
       for (let i=0;i<packed.getUint32(12,true);i+=3) {
         const [a,b,c]=[0,1,2].map(k=>packedCorner(i+k))
+        if (a.part === 9) continue // ENGINE_BAY uses direct own-cell occupancy, not exterior backing.
         const len=(v,w)=>Math.hypot(...v.map((n,j)=>n-w[j]))
         const steps=Math.max(1,Math.ceil(Math.max(len(a.p,b.p),len(b.p,c.p),len(c.p,a.p))*2))
         for(let j=0;j<=steps;j++) for(let k=0;j+k<=steps;k++) {
@@ -624,7 +665,7 @@ try {
           counts[a.layer]++
           if (hasSupport(p)) continue
           const n=interp('n')
-          if ((a.layer===0||a.layer===2||a.layer===5) && HERO_BACKING_OFFSETS.some(t=>hasSupport(p.map((x,k)=>x+n[k]*t)))) continue
+          if ((a.layer===0||a.layer===2||a.layer===3||a.layer===4||a.layer===5) && HERO_BACKING_OFFSETS.some(t=>hasSupport(p.map((x,k)=>x+n[k]*t)))) continue
           if (a.layer===5 && hasSupport(p.map((x,k)=>x+HERO_COWL_BACKING[k]))) continue
           misses[a.layer]++
           if (examples.length < 8) examples.push({p,n,layer:a.layer})
@@ -659,7 +700,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)

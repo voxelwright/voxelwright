@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
+import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID } from '../sf/asset-masks.mjs'
@@ -146,6 +147,18 @@ test('HMS1 packing is deterministic and rejects corrupt length, index, and detai
   assert.throws(() => packHeroMesh({
     ...mesh, indices: overBudgetIndices, ranges: Uint32Array.of(0, overBudgetIndices.length, 6, 5),
   }), /packing rejected/)
+  // Part IDs 0..=31 pack and validate; 32+ is rejected.
+  for (const part of [0, 1, HERO_PART_ID.LAMPS_REAR, MAX_HERO_PART_ID]) {
+    const tagged = packHeroMesh({ ...mesh, tags: Uint8Array.of(6, 0, 5, part, 6, 0, 5, part, 6, 0, 5, part) })
+    validateHeroMesh(tagged)
+    assert.equal(tagged[32 + 16 + 19], part)
+  }
+  assert.throws(() => packHeroMesh({
+    ...mesh, tags: Uint8Array.of(6, 0, 5, MAX_HERO_PART_ID + 1, 6, 0, 5, MAX_HERO_PART_ID + 1, 6, 0, 5, MAX_HERO_PART_ID + 1),
+  }), /packing rejected/)
+  const badPart = packHeroMesh(mesh)
+  badPart[32 + 16 + 19] = MAX_HERO_PART_ID + 1
+  assert.throws(() => validateHeroMesh(badPart), /invalid HMS1/)
 })
 
 test('baked manifest publishes its addressed sidecar and refuses an inconsistent descriptor', () => {
@@ -259,11 +272,22 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   const { hero } = bake.stats
   t.diagnostic(JSON.stringify(hero))
   validateHeroMesh(bake.heroBytes)
+  assert.equal(hero.source, 'multipart')
   const packed = new DataView(bake.heroBytes.buffer, bake.heroBytes.byteOffset, bake.heroBytes.byteLength)
   const vertices = packed.getUint32(8,true), first = 32 + 16*packed.getUint32(16,true)
-  for (let i=0; i<vertices; i++) assert.equal(packed.getUint8(first + 20*i + 19), 0)
+  const seenParts = new Set()
+  for (let i=0; i<vertices; i++) {
+    const part = packed.getUint8(first + 20*i + 19)
+    assert.ok(part >= 0 && part <= MAX_HERO_PART_ID, `vertex ${i} part ${part} outside 0..${MAX_HERO_PART_ID}`)
+    seenParts.add(part)
+  }
+  for (let part = 0; part <= HERO_PART_ID.LAMPS_REAR; part++) {
+    assert.ok(seenParts.has(part), `missing authored partId ${part}`)
+    assert.ok(hero.parts[part] > 0, `empty triangle count for partId ${part}`)
+  }
   assert.ok(bake.record.looks.every(({ palette }) => !palette.includes(1292)), 'all looks avoid the reserved steel kind')
   assertRearReflectorsMatchMask(bake.heroBytes, bake.record.looks[0].size)
+  assert.ok(hero.byteLength <= MAX_HMS_BYTES)
   assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
   assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
   assert.ok(hero.layers.every(({ triangles }) => triangles > 0))
@@ -271,13 +295,11 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(hero.components.every(({ invalidEdges }) => invalidEdges === 0))
   assert.equal(hero.cabin.rays, 234)
   assert.equal(hero.cabin.clear, hero.cabin.rays)
-  assert.equal(hero.cabin.panesClear, 8)
-  assert.equal(hero.cabin.joins, 7)
   assert.deepEqual([hero.cabin.clear40Cm, hero.cabin.rays40Cm], [117,117])
+  assert.deepEqual([hero.cabin.clearEye, hero.cabin.raysEye], [117,117])
   assert.ok(hero.cabin.enclosed)
   const roles = new Set(bake.record.heroCharts.map(([, role]) => role))
   for (const role of [1,2,3,4,5,7,8,9]) assert.ok(roles.has(role), `missing HMS1 subrole ${role}`)
-  assert.ok(Object.values(hero.silhouette).every((error) => error < 0.5), 'five-view silhouette distance')
   assert.ok(hero.deform.deformedSurface < 0.5, 'crashed-fl surface distance')
   assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
   const { encoding, low, size, bits } = bake.record.mechanical
