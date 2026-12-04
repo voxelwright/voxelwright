@@ -2,6 +2,7 @@
 // page server holds (`/bay/<square>.bay`, baked by engine/bay/bake.py; the core's bay.rs reads them). Every core
 // that makes or asks about the world (this page's, each maker of sectors, the mover) must hold the same packs
 // before it is asked anything, so each opens its core through `open`.
+import { createVelocityTracker, lookahead, parseTier, perfProfile, readTier, type BudgetTier, type Lookahead, type LookaheadParams, type PerfMode, type VelocityTracker } from './perf-mode.ts'
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
@@ -343,7 +344,7 @@ export const TIER_CODE: 0 | 1 | 2 = TIER === 'phone' ? 2 : TIER === 'tablet' ? 1
 export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
 /**
  * Fixed per-tier memory map (#255, #450, #81): every major GPU, Wasm, JS cache, streaming, and play cap is owned
- * here in one place per device class (`phone`, `tablet`, `desktop`). Distances (`streetRadius`) are in 0.1 m world
+ * here in one place per device class (`phone`, `tablet`, `desktop`, plus `ultra` for an RTX 4090-class GPU and `xr` for a headset; `budgetTierFor` picks them). Distances (`streetRadius`) are in 0.1 m world
  * cells (`4_500 = 450 m`, covering the 360 m drawn radius with 90 m lookahead so at most 4 squares overlap the eye).
  */
 export const BUDGETS = {
@@ -382,6 +383,11 @@ export const BUDGETS = {
     streetRadius: 4_500,
     maxStreetSquares: 6,
     namesKept: 8,
+    eyes: 1,
+    taaHistory: 0.92,
+    lookaheadSeconds: 4,
+    lookaheadMaxM: 150,
+    lighting: { indirect: 'lite', bounce: 0.5, mood: 1, hemisphere: true },
   },
   tablet: {
     keep: [16, 6, 4],
@@ -418,6 +424,11 @@ export const BUDGETS = {
     streetRadius: 12_000,
     maxStreetSquares: 12,
     namesKept: 16,
+    eyes: 1,
+    taaHistory: 0.9,
+    lookaheadSeconds: 5,
+    lookaheadMaxM: 300,
+    lighting: { indirect: 'full', bounce: 0.85, mood: 1, hemisphere: true },
   },
   desktop: {
     keep: [28, 12, 8],
@@ -454,9 +465,155 @@ export const BUDGETS = {
     streetRadius: 15_000,
     maxStreetSquares: Infinity,
     namesKept: 32,
+    eyes: 1,
+    taaHistory: 0.9,
+    lookaheadSeconds: 6,
+    lookaheadMaxM: 500,
+    lighting: { indirect: 'full', bounce: 1, mood: 1, hemisphere: true },
+  },
+  /** An RTX 4090-class desktop (24 GB, `ultraGpu`): 2048 shadow maps, twice the desktop's faces and street, the finest froxels, and a 1.0 render scale (supersampling stays opt-in: a 4K display must not draw 5K). */
+  ultra: {
+    keep: [48, 20, 14],
+    pageKeep: [48, 20, 14],
+    bytes: 256 << 20,
+    packCache: 48,
+    packBytes: 256 << 20,
+    audioCacheBytes: 256 << 20,
+    pool: 512,
+    workers: 12,
+    faces: 24_000_000,
+    maxRenderScale: 1.0,
+    sunSide: 2048,
+    dynShadowSize: 2048,
+    gi: true,
+    restir: true,
+    froxelDims: [240, 135, 96] as readonly [number, number, number],
+    taaSharp: true,
+    taaMeta: true,
+    sparseVis: true,
+    splitRefl: true,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 0,
+    mapRasterDiv: 1,
+    mainKeeps: 64,
+    moverKeeps: 128,
+    maxLiving: Infinity,
+    maxBodies: 640,
+    maxFires: 120_000,
+    maxFineKept: 16,
+    maxStreetFaces: 384,
+    streetRadius: 24_000,
+    maxStreetSquares: Infinity,
+    namesKept: 64,
+    eyes: 1,
+    taaHistory: 0.88,
+    lookaheadSeconds: 7,
+    lookaheadMaxM: 500,
+    lighting: { indirect: 'full', bounce: 1, mood: 1, hemisphere: true },
+  },
+  /**
+   * A headset (WebXR immersive session): two eyes drawn, so the per-eye cost is kept below the desktop's (no ReSTIR,
+   * the tablet's froxels, 1024 shadow maps) and the freed time buys a crisp 1.0 scale and a stereo floor of 72 fps
+   * (`PACE.xr`). Temporal history is short (`taaHistory` 0.75): a head turns fast and ghosting reads as lag.
+   */
+  xr: {
+    keep: [20, 8, 6],
+    pageKeep: [20, 8, 6],
+    bytes: 64 << 20,
+    packCache: 12,
+    packBytes: 64 << 20,
+    audioCacheBytes: 96 << 20,
+    pool: 192,
+    workers: 4,
+    faces: 8_000_000,
+    maxRenderScale: 1.0,
+    sunSide: 1024,
+    dynShadowSize: 1024,
+    gi: true,
+    restir: false,
+    froxelDims: [120, 68, 48] as readonly [number, number, number],
+    taaSharp: true,
+    taaMeta: false,
+    sparseVis: true,
+    splitRefl: true,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 10,
+    mapRasterDiv: 1,
+    mainKeeps: 24,
+    moverKeeps: 48,
+    maxLiving: 24,
+    maxBodies: 240,
+    maxFires: 24_000,
+    maxFineKept: 6,
+    maxStreetFaces: 96,
+    streetRadius: 12_000,
+    maxStreetSquares: 16,
+    namesKept: 16,
+    eyes: 2,
+    taaHistory: 0.75,
+    lookaheadSeconds: 5.5,
+    lookaheadMaxM: 400,
+    lighting: { indirect: 'full', bounce: 0.8, mood: 1, hemisphere: true },
   },
 } as const
 export const BUDGET = BUDGETS[TIER]
+export type { BudgetTier, PerfMode }
+/** `?tier=` (QA and tests): `phone`, `tablet`, `desktop`, `ultra`, `xr` or `auto`. */
+export const TIER_OVERRIDE: string | null = query.get('tier')
+/** What a page knows of its hardware, from the adapter (`adapter.info`, `adapter.limits`) and the XR session. */
+export interface TierHints {
+  /** `?tier=`: wins over everything. Defaults to the page's own `TIER_OVERRIDE`. `auto` (or anything else) is no override. */
+  override?: string | null
+  /** The player's saved choice (`readTier()`); `auto` leaves it to the hardware. Defaults to the stored one. */
+  saved?: string | null
+  xr?: boolean
+  /** `adapter.info` (`GPUAdapterInfo`): the description or device names the card. */
+  adapterInfo?: { vendor?: string; architecture?: string; device?: string; description?: string }
+  /** `adapter.limits`: a card that cannot make a 16384 texture is not an `ultra`. */
+  limits?: { maxTextureDimension2D?: number }
+  /** The adapter's description when `adapterInfo` is not to hand. */
+  gpu?: string
+  vramGiB?: number
+}
+/**
+ * The budget a page runs on, in this order: the `?tier=` override (QA and tests), then the player's saved tier
+ * (`readTier`, `writeTier`), then the hardware: the browser's class (`TIER`), lifted to `xr` inside an immersive session
+ * and to `ultra` on a desktop whose adapter is an RTX 4090-class card (named by `adapterInfo` or `gpu`, or `vramGiB` of
+ * 20 or more; refused when `limits` says it cannot make a 16384 texture), never on a phone or tablet. An explicit
+ * choice is taken as given, whatever the hardware. A worker, or a page that has not asked the adapter yet, stays on its class.
+ */
+export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierHints = {}): BudgetTier {
+  const asked = parseTier(hints.override === undefined ? TIER_OVERRIDE : hints.override)
+  if (asked && asked !== 'auto') return asked
+  if (asked !== 'auto') {
+    const kept = hints.saved === undefined ? readTier() : parseTier(hints.saved)
+    if (kept && kept !== 'auto') return kept
+  }
+  if (hints.xr) return 'xr'
+  if (base !== 'desktop') return base
+  const name = [hints.adapterInfo?.description, hints.adapterInfo?.device, hints.gpu].filter(Boolean).join(' ')
+  const capable = (hints.limits?.maxTextureDimension2D ?? 16384) >= 16384
+  const big = /\brtx\s*(4090|5090|5080)\b|\b7900\s*xtx\b/i.test(name) || (hints.vramGiB ?? 0) >= 20
+  return big && capable ? 'ultra' : 'desktop'
+}
+/** What a tier's lookahead is asked for: the tier's seconds of travel, capped by its metres. */
+export const lookaheadOf = (tier: BudgetTier): LookaheadParams => ({ seconds: BUDGETS[tier].lookaheadSeconds, maxM: BUDGETS[tier].lookaheadMaxM })
+/**
+ * The eye's prefetch centre for a moving eye (#651): shifted forward along the velocity (cells a second), so a car at 150 mph
+ * streams the 400 m ahead of it and not the 400 m behind it. Standing or walking, it is the eye.
+ */
+export function streamCentre(x: number, z: number, vx: number, vz: number, tier: BudgetTier = TIER): { x: number; z: number; ahead: Lookahead } {
+  const ahead = lookahead(vx, vz, lookaheadOf(tier))
+  return { x: x + ahead.dx, z: z + ahead.dz, ahead }
+}
+/** A velocity estimate for an eye (perf-mode.ts `createVelocityTracker`): feed it each frame, read the biased centre with `streamCentre`. */
+export const trackEye = (): VelocityTracker => createVelocityTracker()
+/** The quality/performance profile for a tier (`quality`: locked 30 fps and a calibrated shutter; `performance`: 60+ fps). */
+export const profileOf = (tier: BudgetTier, mode: PerfMode) => perfProfile(tier, mode)
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
@@ -1260,10 +1417,13 @@ export function holds(core: object, x0: number, z0: number, x1: number, z1: numb
 /**
  * Has the page fetch the finest tiles within `reach` cells of a place, for whichever core asks for them next (`tile`
  * keeps them): what the makers of sectors will want once the world's boxes are round it (#450: the roof a flight is
- * on its way to). No core is made to hold them. Resolves when they have come, whether or not each did.
+ * on its way to). No core is made to hold them. Resolves when they have come, whether or not each did. Given a `velocity`
+ * (cells a second) the tiles are those ahead of a fast eye, not round it (`streamCentre`).
  */
-export async function warm(x: number, z: number, reach: number): Promise<void> {
+export async function warm(x: number, z: number, reach: number, velocity?: readonly [number, number]): Promise<void> {
   if (!STREAM) return
+  // A moving eye (#651) is warmed round the place it is heading for: the centre moves forward along `velocity` (cells a second).
+  if (velocity) { const c = streamCentre(x, z, velocity[0], velocity[1]); x = c.x; z = c.z }
   const { size } = (await where()).levels[0], coming: Promise<unknown>[] = []
   for (let tz = Math.floor((z - reach) / size); tz <= Math.floor((z + reach) / size); tz++) for (let tx = Math.floor((x - reach) / size); tx <= Math.floor((x + reach) / size); tx++) coming.push(acquireTile(0, `${tx}_${tz}`).then(({ release }) => release(), () => null))
   await Promise.all(coming)
@@ -1322,9 +1482,12 @@ export async function lists(): Promise<(x: number, z: number) => boolean> {
   return (x, z) => s.lists(0, `${Math.floor(x / size)}_${Math.floor(z / size)}`)
 }
 
-/** Has a core that is asked about the world round someone hold it: every cell near, coarser the further out. */
-export const near = (core: object, x: number, z: number, within?: number): Promise<boolean> =>
-  TIER === 'phone'
+const ahead = (x: number, z: number, velocity: readonly [number, number]): [number, number] => { const c = streamCentre(x, z, velocity[0], velocity[1]); return [c.x, c.z] }
+/** Has a core that is asked about the world round someone hold it: every cell near, coarser the further out. With a `velocity` (cells a second) round the eye and, when it is fast, round the place it is heading for too (#651). */
+export const near = (core: object, x: number, z: number, within?: number, velocity?: readonly [number, number]): Promise<boolean> =>
+  velocity && streamCentre(x, z, velocity[0], velocity[1]).ahead.metres > 0
+    ? Promise.all([near(core, x, z, within), near(core, ...ahead(x, z, velocity), within)]).then((w) => w.every(Boolean))
+    : TIER === 'phone'
     ? Promise.all([need(core, x - 1000, z - 1000, x + 1000, z + 1000, 1, within), need(core, x - 1000, z - 1000, x + 1000, z + 1000, 16, within)]).then((w) => w.every(Boolean))
     : Promise.all([need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1, within), need(core, x - 4000, z - 4000, x + 4000, z + 4000, 16, within), need(core, x - 8000, z - 8000, x + 8000, z + 8000, 32, within)]).then((w) => w.every(Boolean))
 

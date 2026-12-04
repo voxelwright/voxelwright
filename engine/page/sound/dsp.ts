@@ -14,6 +14,9 @@
 //   the hills                  what the world sends comes back 0.71 s later, dark, and again fainter
 //   the head                   a bus for what is heard inside the head (a spell's own sounds): the world's hush and
 //                              the ears' dullness after a blast do not reach it; the ceiling does
+//   the tiers                  the player's sounds, the world's, the radio's and the city's ambience are kept apart until
+//                              the room, and the lower three are ducked and dulled by what the race is doing (mixer.ts);
+//                              the room itself is never ducked
 //   the ceiling                a limiter that looks 3 ms ahead and then a hard stop: nothing leaves louder than CEILING,
 //                              whatever a patch says, and a number that is not a number silences and resets everything
 //
@@ -35,11 +38,20 @@ export const NOTE = 12
 export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27, engineKind: 28, waymoAvas: 29, waymoAvasPan: 30 } as const
 /** Real-time voxel acoustics channels extending `SET` (31..46): FDN high-frequency damping, early-reflection gain/damping, architectural enclosure, and 4 spatialized early-reflection delay taps. */
 export const ACOUSTIC = { roomDamp: 31, erGain: 32, enclosure: 33, erDamp: 34, erDelay0: 35, erGain0: 36, erPan0: 37, erDelay1: 38, erGain1: 39, erPan1: 40, erDelay2: 41, erGain2: 42, erPan2: 43, erDelay3: 44, erGain3: 45, erPan3: 46 } as const
-const SETS = 47
+/**
+ * Priority tiers of the mix (RAGE-style, driven by `mixer.ts`): what the player is driving and what crashes beside them
+ * stands over what comes down in the world, which stands over the radio, which stands over the city's own ambience.
+ * `DUCK` is how far the three lower tiers are brought down (linear gain, 1 is none) and how dull they are made (Hz,
+ * 20000 is not at all). Smoothed by the mixer, so they are applied as given: not eased again here, only ramped inside
+ * the block so a step of the control rate does not click. The player's own tier is never ducked.
+ */
+export const TIER = { player: 0, world: 1, radio: 2, ambience: 3 } as const
+export const DUCK = { world: 47, radio: 48, ambience: 49, worldLp: 50, radioLp: 51, ambienceLp: 52 } as const
+const SETS = 53
 /** The least and the most each may be set to: a level is 0 to 1 whoever asks. */
-const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1]
+const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0, 0, 0, 40, 40, 40], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 1, 1, 1, 20000, 20000, 20000]
 /** `head` is heard inside the head: it is not hushed, dulled or muffled with the world, and nothing of the world or the music takes its voices. */
-export const BUS = { world: 0, music: 1, play: 2, head: 3, vehicle: 4 } as const
+export const BUS = { world: 0, music: 1, play: 2, head: 3, vehicle: 4, impact: 5, ambient: 6 } as const
 /** The hills: how late they answer (s), where their answer loses its top (Hz), how much of it they answer again, and how loud it comes back. */
 const HILL_LATE = 0.71, HILL_DARK = 1250, HILL_AGAIN = 0.34, HILL_BACK = 0.85
 const BLOCK = 128
@@ -195,6 +207,19 @@ export class Synth {
   private hLen: number; private hBuf: Float32Array[]; private hAt = 0; private hZ = new Float64Array(2); private hLive = 0; private readonly hillCut: number
   private lastEar = -1; private lastEarCut = 1; private ear = new Float64Array(4)
   // The ceiling.
+  // Priority tiers: the player's and the city's ambience have their own buffers (the world tier is `bus[0..1]`, the radio `bus[2..3]`), ducked and dulled before they meet the room.
+  private drvL = new Float32Array(BLOCK); private drvR = new Float32Array(BLOCK); private ambL = new Float32Array(BLOCK); private ambR = new Float32Array(BLOCK)
+  /** Left and right buffers by bus id (0 world, 1 music, 2 play, 3 head, 4 vehicle, 5 impact, 6 ambient); the vehicle's is null when there is none. */
+  private busL: (Float32Array | null)[] = []; private busR: (Float32Array | null)[] = []
+  /** Grains by where they sound: 0 the world tier, 1 ambience, 2 the player. */
+  private gBufL: Float32Array[] = []; private gBufR: Float32Array[] = []
+  private gTier = new Uint8Array(GV); private gTierNow = 1
+  /** What the world's, the radio's and the city's voices send to the room, kept apart so that a ducked tier sends less to it too (the player's and the rest go to `send`). */
+  private sendW = new Float32Array(BLOCK); private sendM = new Float32Array(BLOCK); private sendA = new Float32Array(BLOCK)
+  /** Gain each tier ended the last block at (world, radio, ambience), and the low-pass state (two poles, two channels) and cutoff of each. */
+  private dkG = new Float32Array([1, 1, 1]); private dkZ = new Float64Array(12); private dkHz = new Float32Array([-1, -1, -1]); private dkC = new Float32Array([1, 1, 1])
+  /** For the checks: when set, each tier's mono sum after ducking (before the room and the limiter) is copied here at `stemAt`: player, world, radio, ambience. Never allocated here. */
+  stems: Float32Array[] | null = null; stemAt = 0
   private look: number; private lBuf: Float32Array[]; private lAt = 0; private lEnv = 0; private lGain = 1; private mfl = new Float32Array(4); private duck = 0; private dc = new Float64Array(4); private glue = 0
 
   constructor(sr: number, vehicle = false) {
@@ -226,6 +251,11 @@ export class Synth {
     this.lBuf = [new Float32Array(this.look), new Float32Array(this.look)]
     this.target.set([0, 0, 0, 0, 20000, 0, 0, 0, 0, 0, 20000, 0.9, 0.5, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20000, 0])
     this.target.set([0.55, 0, 0, 0.35, 0.018, 0, -0.7, 0.029, 0, 0.7, 0.043, 0, -0.35, 0.061, 0, 0.35], 31)
+    this.target.set([1, 1, 1, 20000, 20000, 20000], DUCK.world)
+    const b = this.bus
+    this.busL = [b[0], b[2], b[4], b[6], vehicle ? b[8] : null, this.drvL, this.ambL]
+    this.busR = [b[1], b[3], b[5], b[7], vehicle ? b[9] : null, this.drvR, this.ambR]
+    this.gBufL = [b[0], this.ambL, this.drvL]; this.gBufR = [b[1], this.ambR, this.drvR]
     this.now.set(this.target)
   }
 
@@ -311,8 +341,11 @@ export class Synth {
       this.pending.copyWithin(i * NOTE, (this.waiting - 1) * NOTE, this.waiting * NOTE)
       this.waiting--
     }
-    for (let i = 0; i < SETS; i++) this.now[i] += (this.target[i] - this.now[i]) * 0.035
+    for (let i = 0; i < DUCK.world; i++) this.now[i] += (this.target[i] - this.now[i]) * 0.035
+    // The ducks were smoothed by the mixer already: easing them again would only blunt the attack.
+    for (let i = DUCK.world; i < SETS; i++) this.now[i] = this.target[i]
     for (let i = 0; i < this.bus.length; i++) this.bus[i].fill(0, 0, len)
+    this.drvL.fill(0, 0, len); this.drvR.fill(0, 0, len); this.ambL.fill(0, 0, len); this.ambR.fill(0, 0, len)
     if (this.vehicle && input?.[0]) {
       const left = input[0], right = input[1] ?? left
       for (let i = 0; i < len; i++) {
@@ -320,14 +353,14 @@ export class Synth {
         this.bus[9][i] = right[at+i]
       }
     }
-    this.send.fill(0, 0, len)
+    this.send.fill(0, 0, len); this.sendW.fill(0, 0, len); this.sendM.fill(0, 0, len); this.sendA.fill(0, 0, len)
     let voices = 0
     for (let v = 0; v < MV; v++) if (this.mOn[v]) { voices++; this.modes(v, len) }
     for (let v = 0; v < SV; v++) if (this.sOn[v]) { voices++; this.string(v, len) }
     for (let v = 0; v < TV; v++) if (this.tOn[v]) { voices++; this.tone(v, len) }
     for (let v = 0; v < AV; v++) if (this.aOn[v]) { voices++; this.air(v, len) }
     this.beds(len)
-    this.vehicle?.mix(this.bus[8], this.bus[9], this.bus[0], this.bus[1], len)
+    this.vehicle?.mix(this.bus[8], this.bus[9], this.drvL, this.drvR, len)
     this.stats.voices = voices
     this.out(L, R, at, len)
     this.frame = end
@@ -339,7 +372,7 @@ export class Synth {
     if (!p) return
     const wait = Math.max(0, Math.round(q[i] - this.frame)), size = Math.min(8, Math.max(0.125, q[i + 3] || 1)), force = Math.min(1, Math.max(0.02, q[i + 4])), piece = q[i + 11] === 1, id = q[i + 11] >= 2 ? q[i + 11] | 0 : 0
     const pitch = Math.min(0.45 * this.sr, Math.max(16, q[i + 2] > 0 ? q[i + 2] : p.pitch / size))
-    const gl = Math.min(1, Math.max(0, q[i + 6])), gr = Math.min(1, Math.max(0, q[i + 7])), lp = q[i + 8] > 0 ? q[i + 8] : 20000, send = Math.min(1, Math.max(0, q[i + 9])), bus = this.vehicle && q[i + 10] === BUS.vehicle ? BUS.vehicle : q[i + 10] === 1 ? 1 : q[i + 10] === 2 ? 2 : q[i + 10] === 3 ? 3 : 0
+    const gl = Math.min(1, Math.max(0, q[i + 6])), gr = Math.min(1, Math.max(0, q[i + 7])), lp = q[i + 8] > 0 ? q[i + 8] : 20000, send = Math.min(1, Math.max(0, q[i + 9])), bus = this.vehicle && q[i + 10] === BUS.vehicle ? BUS.vehicle : q[i + 10] === 1 ? 1 : q[i + 10] === 2 ? 2 : q[i + 10] === 3 ? 3 : q[i + 10] === BUS.impact ? BUS.impact : q[i + 10] === BUS.ambient ? BUS.ambient : 0
     const gain = Math.min(1, Math.max(0, p.gain)) * force ** 1.2 * (piece ? 0.5 : 1)
     const v = p.strung ? this.pluck(p, wait, pitch, force, gain, id ? 0 : q[i + 5], gl, gr, lp, send, bus) : p.tone ? this.hold(p, wait, pitch, force, gain, id ? 1e6 : q[i + 5], gl, gr, lp, send, bus) : this.strike(p, wait, pitch, force, gain, p.how === 3 ? Math.max(0.02, id ? 30 : q[i + 5] || 0.3) : 0, piece, gl, gr, lp, send, bus)
     if (v < 0) { this.stats.dropped++; return }
@@ -365,7 +398,7 @@ export class Synth {
     for (let v = 0; v < n; v++) {
       if (!on[v]) return v
       // What is played by hand is never cut short for the world or the music, nor is what is heard in the head.
-      if ((buses[v] === 2 && bus !== 2) || (buses[v] === 3 && (bus < 2 || bus === BUS.vehicle))) continue
+      if ((buses[v] === 2 && bus !== 2) || (buses[v] === 3 && (bus < 2 || bus > 3))) continue
       const l = loud ? loud[v] : v
       if (l < least) { least = l; best = v }
     }
@@ -448,7 +481,7 @@ export class Synth {
 
   private hold(p: Compiled, wait: number, pitch: number, force: number, gain: number, dur: number, gl: number, gr: number, lp: number, send: number, bus: number) {
     let v = -1, oldest = -1
-    for (let k = 0; k < TV; k++) { if (!this.tOn[k]) { v = k; oldest = -1; break } if (((this.tBus[k] === 2 || this.tId[k]) && bus !== 2) || (this.tBus[k] === 3 && (bus < 2 || bus === BUS.vehicle))) continue; if (this.tAge[k] > oldest) { oldest = this.tAge[k]; v = k } }
+    for (let k = 0; k < TV; k++) { if (!this.tOn[k]) { v = k; oldest = -1; break } if (((this.tBus[k] === 2 || this.tId[k]) && bus !== 2) || (this.tBus[k] === 3 && (bus < 2 || bus > 3))) continue; if (this.tAge[k] > oldest) { oldest = this.tAge[k]; v = k } }
     if (v < 0) return -1
     if (oldest >= 0) this.stats.stolen++
     const sr = this.sr
@@ -480,7 +513,7 @@ export class Synth {
   // ── Voices ──────────────────────────────────────────────────────────────
   /** Puts a voice's block (in tmp from `s`) on its bus through its own low-pass, and some of it to the room. Returns the loudest sample. */
   private mix(s: number, len: number, gl: number, gr: number, c: number, z: number, send: number, bus: number): number {
-    const t = this.tmp, l = this.bus[bus * 2], r = this.bus[bus * 2 + 1], room = this.send
+    const t = this.tmp, l = this.busL[bus] ?? this.bus[0], r = this.busR[bus] ?? this.bus[1], room = bus === BUS.world ? this.sendW : bus === BUS.music ? this.sendM : bus === BUS.ambient ? this.sendA : this.send
     let peak = 0
     if (c === 1) {
       if (send === 0) {
@@ -704,14 +737,15 @@ export class Synth {
     for (let v = 0; v < GV; v++) {
       if (this.gOn[v]) continue
       const n = time * this.sr
-      this.gOn[v] = 1; this.gPh[v] = 0; this.gInc[v] = Math.min(0.4, f / this.sr); this.gMul[v] = 2 ** (chirp / n); this.gAmp[v] = amp; this.gDec[v] = Math.exp(-6.9 / n)
+      this.gOn[v] = 1; this.gTier[v] = this.gTierNow; this.gPh[v] = 0; this.gInc[v] = Math.min(0.4, f / this.sr); this.gMul[v] = 2 ** (chirp / n); this.gAmp[v] = amp; this.gDec[v] = Math.exp(-6.9 / n)
       this.gGl[v] = Math.sqrt(0.5 * (1 - pan)); this.gGr[v] = Math.sqrt(0.5 * (1 + pan))
       return
     }
   }
 
   private beds(len: number) {
-    const l = this.bus[0], r = this.bus[1], sr = this.sr, now = this.now, S = this.bed, dt = len / sr
+    const l = this.ambL, r = this.ambR, sr = this.sr, now = this.now, S = this.bed, dt = len / sr
+    this.gTierNow = 1
     const rain = now[SET.rain], wind = now[SET.wind], fire = now[SET.fire], surf = now[SET.surf], under = now[SET.under], rumble = now[SET.rumble]
     // What is over your head keeps the weather out: under a roof, under the sea, or inside an enclosed building.
     const open = 1 - Math.min(1, Math.max(0, Math.max(now[SET.cover], now[ACOUSTIC.enclosure] * 0.72)))
@@ -796,15 +830,18 @@ export class Synth {
       S[40] = a; S[41] = b
       if (this.rand() < 2.4 * under * dt) this.grain(300 + 900 * this.rand(), 0.03 + 0.06 * this.rand(), 0.06 + 0.6 * this.rand() ** 3, 0.6, this.rand() * 2 - 1)
     }
+    this.gTierNow = 0
+    const wl0 = this.bus[0], wr0 = this.bus[1]
     if (rumble > 0.003) {
       // Rubble shifting: a low grinding with stones knocking in it.
       const pan = now[SET.rumblePan], gl = Math.sqrt(0.5 * (1 - pan)), gr = Math.sqrt(0.5 * (1 + pan))
       let a = S[44], b = S[45], c = S[46]
-      for (let i = 0; i < len; i++) { const n1 = this.rand() * 2 - 1; a += c80 * (n1 - a); b += c300 * (n1 - b); c += c80 * (b - c); const y = (a * 3 + c * 1.5) * rumble; l[i] += y * gl; r[i] += y * gr }
+      for (let i = 0; i < len; i++) { const n1 = this.rand() * 2 - 1; a += c80 * (n1 - a); b += c300 * (n1 - b); c += c80 * (b - c); const y = (a * 3 + c * 1.5) * rumble; wl0[i] += y * gl; wr0[i] += y * gr }
       S[44] = a; S[45] = b; S[46] = c
       for (let k = 30 * rumble * dt; k > 0; k--) if (this.rand() < k) this.grain(180 + 1400 * this.rand() ** 2, 0.004 + 0.02 * this.rand(), rumble * (0.05 + 0.2 * this.rand() ** 2), -0.2, Math.max(-1, Math.min(1, pan + (this.rand() - 0.5) * 0.6)))
     }
-    const vehicleL = this.bus[8] ?? l, vehicleR = this.bus[9] ?? r
+    this.gTierNow = 2
+    const vehicleL = this.bus[8] ?? this.drvL, vehicleR = this.bus[9] ?? this.drvR
     // Driven vehicle: combustion engine growl (`engineKind = 0`), electric car AVAS + inverter whine (`engineKind = 1`),
     // or electric scooter brushless hub-motor whirr (`engineKind = 2`), plus tire screech and surface-aware road roll.
     const rpm = now[SET.engineRpm], load = now[SET.engineLoad], tone = now[SET.engineTone], boost = now[SET.turboBoost]
@@ -926,14 +963,65 @@ export class Synth {
       if (!this.gOn[v]) continue
       let ph = this.gPh[v], inc = this.gInc[v], amp = this.gAmp[v]
       const mul = this.gMul[v], dec = this.gDec[v], gl = this.gGl[v], gr = this.gGr[v]
-      for (let i = 0; i < len; i++) { ph += inc; if (ph >= 1) ph -= 1; inc *= mul; amp *= dec; const y = Math.sin(TAU * ph) * amp; l[i] += y * gl; r[i] += y * gr }
+      const gl2 = this.gBufL[this.gTier[v]], gr2 = this.gBufR[this.gTier[v]]
+      for (let i = 0; i < len; i++) { ph += inc; if (ph >= 1) ph -= 1; inc *= mul; amp *= dec; const y = Math.sin(TAU * ph) * amp; gl2[i] += y * gl; gr2[i] += y * gr }
       this.gPh[v] = ph; this.gInc[v] = Math.min(0.45, inc); this.gAmp[v] = amp
       if (amp < 1e-4) this.gOn[v] = 0
     }
   }
 
   // ── The room, the buses, the ceiling ────────────────────────────────────
+  /**
+   * One lower tier ducked and dulled: `k` 0 the world's, 1 the radio's (low-pass only: its gain is taken after the glue
+   * so that the duck is as deep as it says), 2 the city's ambience. The gain is ramped across the block from where the
+   * last block left it; below 18 kHz two poles take the top off. Nothing is done while the tier is neutral.
+   */
+  private duckTier(k: number, l: Float32Array, r: Float32Array, gain: number, hz: number, len: number) {
+    const z = this.dkZ, o = k * 4
+    if (hz !== this.dkHz[k]) { this.dkHz[k] = hz; this.dkC[k] = this.lpCoef(hz) }
+    const c = this.dkC[k]
+    if (c < 1) {
+      let a = z[o], b = z[o + 1], d = z[o + 2], e = z[o + 3]
+      for (let i = 0; i < len; i++) { a += c * (l[i] - a); b += c * (a - b); d += c * (r[i] - d); e += c * (d - e); l[i] = b; r[i] = e }
+      z[o] = a; z[o + 1] = b; z[o + 2] = d; z[o + 3] = e
+    } else if (len > 0) { z[o] = z[o + 1] = l[len - 1]; z[o + 2] = z[o + 3] = r[len - 1] }
+    if (k === 1) return
+    const g0 = this.dkG[k]
+    if (g0 !== 1 || gain !== 1) {
+      const step = (gain - g0) / len
+      let g = g0
+      for (let i = 0; i < len; i++) { g += step; l[i] *= g; r[i] *= g }
+    }
+    this.dkG[k] = gain
+  }
+
+  /** The tiers of the mix before the room: the world's and the city's ducked, the player's left alone, and all three joined on the world bus. */
+  private tiers(len: number) {
+    const now = this.now, wl = this.bus[0], wr = this.bus[1], al = this.ambL, ar = this.ambR, dl = this.drvL, dr = this.drvR, st = this.stems
+    const gw = this.dkG[0], gr = this.dkG[1], ga = this.dkG[2]
+    this.duckTier(0, wl, wr, now[DUCK.world], now[DUCK.worldLp], len)
+    this.duckTier(2, al, ar, now[DUCK.ambience], now[DUCK.ambienceLp], len)
+    this.duckTier(1, this.bus[2], this.bus[3], 1, now[DUCK.radioLp], len)
+    if (st) {
+      const n = Math.min(len, st[0].length - this.stemAt), at = this.stemAt
+      for (let i = 0; i < n; i++) { st[0][at + i] = 0.5 * (dl[i] + dr[i]); st[1][at + i] = 0.5 * (wl[i] + wr[i]); st[3][at + i] = 0.5 * (al[i] + ar[i]) }
+    }
+    for (let i = 0; i < len; i++) { wl[i] += al[i] + dl[i]; wr[i] += ar[i] + dr[i] }
+    // What the ducked tiers send to the room is brought down with them (the room's own sound is not touched: only how much of these goes in).
+    const send = this.send
+    this.joinSend(send, this.sendW, gw, now[DUCK.world], len)
+    this.joinSend(send, this.sendM, gr, now[DUCK.radio], len)
+    this.joinSend(send, this.sendA, ga, now[DUCK.ambience], len)
+  }
+  /** `from` into `into`, ramped from gain `g0` to `g1` across the block. */
+  private joinSend(into: Float32Array, from: Float32Array, g0: number, g1: number, len: number) {
+    const step = (g1 - g0) / len
+    let g = g0
+    for (let i = 0; i < len; i++) { g += step; into[i] += from[i] * g }
+  }
+
   private out(L: Float32Array, R: Float32Array, at: number, len: number) {
+    this.tiers(len)
     const now = this.now, sr = this.sr, [wl, wr, ml, mr, pl, pr, hl, hr] = this.bus, send = this.send
     // The room: what was sent waits 12 ms, then goes round four lines that feed each other, losing their top as they go.
     const time = Math.min(8, Math.max(0.1, now[SET.roomTime])), back = now[SET.roomGain], pre = this.rPre, rb = this.rBuf, rl = this.rLen, rz = this.rZ, ra = this.rAt
@@ -1055,12 +1143,16 @@ export class Synth {
     // to take hold, it let each blow through and pulled down what rang after it: the blows stood out more, not less.)
     const glueDown = this.glueDown
     let glue = this.glue
+    // The radio's tier: ducked after the glue, ramped across the block.
+    const rgT = now[DUCK.radio], rg0 = this.dkG[1], rgStep = (rgT - rg0) / len, stm = this.stems ? this.stems[2] : null, stAt = this.stemAt
+    let rg = rg0
     for (let i = 0; i < len; i++) {
       const w = Math.abs(wl[i]) + Math.abs(wr[i])
       duck = w > duck ? w : duck * ease
       const mb = Math.max(Math.abs(ml[i]), Math.abs(mr[i]))
       glue = mb > glue ? mb : glue * glueDown
-      const under = (music / (1 + 2.5 * Math.min(1, duck))) * (glue > 0.05 ? (0.05 / glue) ** 0.55 : 1) * 2.4
+      const under = (music / (1 + 2.5 * Math.min(1, duck))) * (glue > 0.05 ? (0.05 / glue) ** 0.55 : 1) * 2.4 * (rg += rgStep)
+      if (stm !== null && stAt + i < stm.length) stm[stAt + i] = 0.5 * (ml[i] + mr[i]) * under
       let el = wl[i] * world * quiet, er = wr[i] * world * quiet
       if (ec < 1) { e[0] += ec * (el - e[0]); e[1] += ec * (e[0] - e[1]); e[2] += ec * (er - e[2]); e[3] += ec * (e[2] - e[3]); el = e[1]; er = e[3] } else { e[0] = el; e[1] = el; e[2] = er; e[3] = er }
       let l = (el + ml[i] * under + pl[i] * play) * master, r = (er + mr[i] * under + pr[i] * play) * master
@@ -1085,6 +1177,7 @@ export class Synth {
       if (o > peak) peak = o
       L[at + i] = ol; R[at + i] = or
     }
+    this.dkG[1] = rgT; if (this.stems) this.stemAt += len
     this.glue = glue; this.duck = duck; this.lEnv = env; this.lGain = gain; this.lAt = lat; this.stats.peak = peak; this.stats.held = held
     if (bad) { this.silence(); L.fill(0, at, at + len); R.fill(0, at, at + len) }
   }
@@ -1099,6 +1192,7 @@ export class Synth {
     for (let i = 0; i < this.hBuf.length; i++) this.hBuf[i].fill(0)
     this.rPre.fill(0); this.rZ.fill(0); this.erBuf.fill(0); this.erZ.fill(0); this.mfl.fill(0); this.sBuf.fill(0)
     this.bed.fill(0); this.dc.fill(0); this.hZ.fill(0); this.ear.fill(0); this.hLive = 0; this.erLive = 0; this.glue = 0; this.duck = 0; this.lEnv = 0; this.lGain = 1
+    this.dkZ.fill(0); this.drvL.fill(0); this.drvR.fill(0); this.ambL.fill(0); this.ambR.fill(0)
   }
 }
 

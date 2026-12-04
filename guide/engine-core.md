@@ -9,7 +9,7 @@ The generated town exposes ground-floor shop entrances through `town_shop_front`
 
 ## Build it
 
-`npm run core` in `engine/` runs `engine/core/build.mjs`, which builds the crate for `wasm32-unknown-unknown` with SIMD and bulk memory (`engine/core/.cargo/config.toml`) and copies it to `engine/page/core.wasm`.
+`npm run core` in `engine/` runs `engine/core/build.mjs`, which builds the crate for `wasm32-unknown-unknown` with SIMD and bulk memory (`engine/core/.cargo/config.toml`) and copies it to `engine/page/core.wasm`. It builds the `fast-wasm` profile (no LTO, 16 codegen units, incremental) by default, about 5 s a rebuild; `npm run core -- --release` in `engine/` builds the shipped profile (full LTO, one codegen unit, about 35 s), which CI (`CI` set) and every deploy use. Every struct the core shares with the page by layout (the acoustics signatures, `Deform`, the BVH nodes, `ClusterLight`) is listed in an exported table (`engine/core/src/abi_check.rs`) that `engine/test/ffi-abi.mjs` holds against the page's constants.
 
 - **Same bytes everywhere.** The build writes source paths as `/rustc`, `/cargo` and `/core`, so the served file names no one's home folder and two machines build the same bytes.
 - **Cached by source and compiler.** When `engine/core` is committed and clean, the build is kept in `~/.village/engine/core-cache` under the tree's hash and the `rustc` version, and a new worktree copies it instead of building. A `core/` with changes is always built and never kept. `--no-cache` builds anyway.

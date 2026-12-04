@@ -34,7 +34,8 @@ panic, `RefCell` or an unhandled rejection actually do) are facts, not opinions.
 Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has moved.
 
 - **The Rust core** (`engine/core`): edition 2024, `crate-type = ["cdylib", "rlib"]`, no dependencies.
-  `[profile.release]` sets `panic = "abort"`, `lto`, one codegen unit; it leaves `overflow-checks` and
+  `[profile.release]` sets `panic = "abort"`, `lto`, one codegen unit (`[profile.fast-wasm]`, the local `build.mjs` default,
+  inherits it with `opt-level 2`, no LTO and 16 units); it leaves `overflow-checks` and
   `debug-assertions` at their release defaults (off). There is no `[lints]` table, no Clippy config file and no
   crate-level `#![deny]`/`#![allow]`. About 64,500 lines outside `#[cfg(test)] mod tests` in 37 files;
   `bodies/living.rs` alone is 7,402 lines (the bodies module was one 20,019-line file before #661 split it into `bodies/`). 401 `#[test]`s, all unit tests inside the files; no `tests/` directory, no property-test crate.
@@ -42,8 +43,9 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   overflow checks on). `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
   **Clippy never runs on `engine/core`**; it runs with `-D warnings` only on `master/`. CI's `engine-types` job
   runs `npx tsc --noEmit` on `engine/`.
-- **The wasm edge.** 209 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
-  175 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs` (one, `melee_pose`, is `pub unsafe extern "C"`
+- **The wasm edge.** 317 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
+  280 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs`, 2 in `abi_check.rs` (the layout table `test/ffi-abi.mjs` reads) and
+  1 in `bodies/living.rs` (`crush_depth_for_impact_export`, for `test/wasm-parity.mjs`) (one, `melee_pose`, is `pub unsafe extern "C"`
   with a `# Safety` contract). Most state is one `thread_local!` `RefCell<Instance>` reached by
   `INSTANCE.with_borrow_mut`; about ten more `thread_local!` blocks hold their own state (`bay.rs`'s packs and
   caches, `melee_ffi.rs` `ARENA`, `water_ffi.rs` `ROOM`, scratch buffers). The host writes input into memory the core hands

@@ -75,7 +75,7 @@ jobs:
       - run: node deploy/data.mjs fetch
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: npm run core
+      - run: npm run core -- --release
         working-directory: engine
       - run: node sf/build.mjs
         working-directory: engine

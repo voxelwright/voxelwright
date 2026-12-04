@@ -30,6 +30,7 @@ export const DECAL_KINDS = {
   wallSkid: 2,
   graffiti: 3,
   poster: 4,
+  tireSkid: 5,
 } as const
 
 export type DecalKind = keyof typeof DECAL_KINDS
@@ -356,7 +357,7 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         dCol = mix(altCol * 0.18, d.colorAlpha.rgb, clamp(fill + mist * 0.6, 0.0, 1.0));
         dRough = mix(0.68, 0.28, rainWet * 0.65);
         washResist = 0.86;
-      } else {
+      } else if (kind == 4u) {
         // Player-placed wheatpaste poster: torn paper edges, graphic header, geometric motif.
         let tear = (decalNoise2(vec2f(uCoord * 6.0, vCoord * 6.0), seedU) - 0.5) * 0.08;
         let ax = abs(uCoord) + tear;
@@ -377,6 +378,18 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         dAlpha = clamp(sheet * cornerPeel, 0.0, 1.0);
         dRough = mix(0.82, 0.32, rainWet * 0.75);
         washResist = 0.65;
+      } else {
+        // Tyre rubber laid on the road: a ribbon along U (the way the car went), feathered across V. A sliding tyre
+        // (slip in the seed's third byte) lays a wider patch scored by striations turned by the slip angle. Rubber is
+        // not porous, so rain does not darken it; it only slicks it.
+        let slip = f32((u32(max(d.stampParams.z, 0.0)) >> 16u) & 255u) * (1.0 / 255.0);
+        let alongFade = 1.0 - smoothstep(0.82, 1.0, abs(uCoord));
+        let edgeFade = 1.0 - smoothstep(mix(0.55, 0.30, slip), 1.0, abs(vCoord));
+        let striation = 0.68 + 0.32 * decalNoise2(vec2f(vCoord * 9.0 + uCoord * slip * 6.0, uCoord * 0.6), seedU);
+        let blot = 0.82 + 0.18 * decalNoise2(vec2f(uCoord * 3.0, vCoord * 2.0), seedU ^ 0x2c1b3c6du);
+        dAlpha = clamp(alongFade * edgeFade * striation * blot, 0.0, 0.9);
+        dRough = mix(0.62, 0.22, rainWet);
+        washResist = 0.70;
       }
 
       let attenAlpha = markRainAtten(dAlpha * baseOpacity * depthFade * angleFade, rainWet, washResist, faceIdx);
@@ -562,6 +575,13 @@ const DECAL_KIND_ALIASES: Readonly<Record<string, DecalKind>> = {
   laser_burn: 'laserBurn',
   'laser-burn': 'laserBurn',
   burn: 'laserBurn',
+  tireskid: 'tireSkid',
+  tire_skid: 'tireSkid',
+  'tire-skid': 'tireSkid',
+  tyreskid: 'tireSkid',
+  tyre_skid: 'tireSkid',
+  'tyre-skid': 'tireSkid',
+  rubber: 'tireSkid',
   wallskid: 'wallSkid',
   wall_skid: 'wallSkid',
   'wall-skid': 'wallSkid',
@@ -597,6 +617,7 @@ function defaultWashRate(kind: DecalKind): number {
   switch (kind) {
     case 'scorch': return 0.045
     case 'wallSkid': return 0.032
+    case 'tireSkid': return 0.006
     case 'poster': return 0.014
     case 'graffiti': return 0.005
     case 'laserBurn': return 0.004
@@ -609,6 +630,7 @@ function defaultTtl(kind: DecalKind): number {
     case 'scorch': return 180
     case 'laserBurn': return 140
     case 'wallSkid': return 90
+    case 'tireSkid': return TIRE_SKID_TTL
     case 'graffiti': return Infinity
     case 'poster': return Infinity
     default: return 180
@@ -620,6 +642,7 @@ function defaultColor(kind: DecalKind): V3 {
     case 'scorch': return [0.035, 0.032, 0.030]
     case 'laserBurn': return [0.025, 0.020, 0.022]
     case 'wallSkid': return [0.032, 0.032, 0.036]
+    case 'tireSkid': return [0.016, 0.016, 0.018]
     case 'graffiti': return [0.95, 0.18, 0.42]
     case 'poster': return [0.85, 0.22, 0.16]
     default: return FALLBACK_DECAL_COLOR
@@ -649,6 +672,51 @@ export function roadSkidToDecal(
     halfHeight: Math.max(1.0, width * 0.5),
     depth: 4.0,
     opacity: Math.max(0.05, Math.min(0.95, strength)),
+  }
+}
+
+/** How long laid tyre rubber lasts dry (s): long enough to stay through many laps of a circuit. */
+export const TIRE_SKID_TTL = 900
+
+export interface TireSkidStamp {
+  /** Where the contact patch was at the last stamp and is now (cells, on the road surface). */
+  from: V3
+  to: V3
+  /** Tread width in cells (default `2.4`, a 24 cm tyre). */
+  width?: number
+  /** How much rubber is laid in `[0, 1]` (default `0.7`). */
+  strength?: number
+  /** How far the tyre slides sideways in `[0, 1]`: 0 rolls a ribbon, 1 scrubs a patch 2.6 times as wide (default `0`). */
+  slip?: number
+  /** Road normal (default up). */
+  normal?: V3
+  /** Random bits for the striations (default from the stamp's place). */
+  seed?: number
+}
+
+/**
+ * A tyre's mark between two contact points as a decal: a ribbon along the way it went, widened into a patch by slip.
+ * The slip rides in the seed's third byte (`seed >> 16`), so the shader can score the patch without a new field.
+ */
+export function tireSkidToDecal(stamp: TireSkidStamp): WorldDecalInput {
+  const { from, to } = stamp
+  const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
+  const len = Math.hypot(dx, dy, dz)
+  const width = Math.max(0.5, stamp.width ?? 2.4)
+  const slip = Math.max(0, Math.min(1, stamp.slip ?? 0))
+  const strength = Math.max(0, Math.min(1, stamp.strength ?? 0.7))
+  const rand = (stamp.seed ?? Math.floor(Math.abs(from[0] * 7.13 + from[2] * 3.71))) & 0xffff
+  return {
+    kind: 'tireSkid',
+    position: [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5, (from[2] + to[2]) * 0.5],
+    normal: stamp.normal ?? [0, 1, 0],
+    tangent: len > 1e-3 ? [dx / len, dy / len, dz / len] : undefined,
+    // Overlap the next stamp by a tread width so a ribbon has no gaps at its joins.
+    halfWidth: Math.max(1, len * 0.5 + width * 0.5),
+    halfHeight: width * 0.5 * (1 + 1.6 * slip),
+    depth: 3.0,
+    opacity: strength,
+    seed: (Math.round(slip * 255) << 16) | rand,
   }
 }
 
@@ -794,6 +862,36 @@ export class DecalRingBuffer {
 
   addWallSkid(start: V3, end: V3, normal: V3, width = 3.2, strength = 0.82): number {
     return this.add(roadSkidToDecal(start, end, normal, width, strength))
+  }
+
+  /**
+   * Lays tyre rubber between two contact points. Rubber laid again over a mark that is already there (the same line
+   * on the next lap) darkens and renews that mark instead of taking a slot, so a racing line wears in lap after lap
+   * without pushing the rest of the ring out. Returns the id of the mark laid or renewed.
+   */
+  addTireSkid(stamp: TireSkidStamp): number {
+    const input = tireSkidToDecal(stamp)
+    const strength = input.opacity ?? 0.7
+    const t = input.tangent
+    if (t) {
+      const [px, py, pz] = input.position
+      for (let i = 0; i < this.capacity; i++) {
+        const s = this.slots[i]
+        if (!s.active || s.kind !== 'tireSkid') continue
+        const rx = px - s.x, ry = py - s.y, rz = pz - s.z
+        const along = rx * s.tx + ry * s.ty + rz * s.tz
+        if (Math.abs(along) > s.halfWidth * 0.5) continue
+        const cx = rx - along * s.tx, cy = ry - along * s.ty, cz = rz - along * s.tz
+        if (Math.hypot(cx, cy, cz) > s.halfHeight * 0.6) continue
+        if (Math.abs(t[0] * s.tx + t[1] * s.ty + t[2] * s.tz) < 0.85) continue
+        s.opacity = Math.min(0.95, 1 - (1 - s.opacity) * (1 - strength * 0.45))
+        s.washProgress *= 1 - strength
+        s.halfHeight = Math.max(s.halfHeight, input.halfHeight ?? s.halfHeight)
+        s.age = 0
+        return s.id
+      }
+    }
+    return this.add(input)
   }
 
   addGraffiti(pos: V3, normal: V3, size: number, color: V3, seed?: number, upHint?: V3): number {
