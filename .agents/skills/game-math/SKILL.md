@@ -36,7 +36,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   **right-handed**. San Francisco sits around x 516,000 and z 664,000 cells (`engine/sf/realm.json` arrival
   `[516466.6, 859.8, 664022.6]`); city-scale `f32` precision is `simulation-numerics` rule 7.
 - **Units.** The core and the mover work in cells (10 cm), seconds and radians; `G = 98.0` cells/s², physics
-  step `STEP = 1/120` s (`bodies.rs`). `engine/page/main.ts` keeps the camera `pose` in **metres** and converts
+  step `STEP = 1/120` s (`bodies/mod.rs`). `engine/page/main.ts` keeps the camera `pose` in **metres** and converts
   with `M = 10` cells per metre, a constant declared separately in 19 page files. A number crossing between
   `pose` and the core changes unit.
 - **Angle conventions in use** (each confirmed in the code; see [frames.md](references/frames.md)):
@@ -50,7 +50,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   Camera yaw and walk heading differ by a quarter turn; `yawQuat` turns the other way from both. Another form
   appears in `build-tools.ts` (`atan2(fx, fz)`).
 - **Quaternions** are `[x, y, z, w]`, Hamilton product (`joints.rs` `quat_mul`). Rotate-a-vector helpers are
-  written separately in at least nine files (`bodies.rs` `turn`, `solver.rs`, `joints.rs`, `ragdoll.rs`,
+  written separately in at least nine files (`bodies/mod.rs` `turn`, `solver.rs`, `joints.rs`, `ragdoll.rs`,
   `sports.rs`, `beams.rs`, `fire.rs`, `melee.rs`, `water.rs`), and vector helpers (`cross`, `dot`, `unit`, …) in
   eleven.
 - **Matrices to the GPU.** `engine/probe/gpu.ts` `viewProjection`: 16 floats **column by column**, a
