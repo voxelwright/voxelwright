@@ -43,7 +43,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 |---|---|
 | `check` | `npm ci` in `home` and `host`, then `npm run check -- --ci --webgl --timeout 240` at the root |
 | `deploy`, `site` | `npm test` in each |
-| `engine-core (1/6)`…`(6/6)` | `cargo test --locked --lib --no-run` in `engine/core`, then `node scripts/core-tests.mjs --shard i/6`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time. All shards skip when the core's sources, the toolchain and `check.yml` match a run that passed (the `engine-core-passed` job saves that marker in the Actions cache) |
+| `engine-core (1/10)`…`(10/10)` | `cargo test --locked --lib --no-run` in `engine/core`, then `node scripts/core-tests.mjs --shard i/10`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time. All shards skip when the core's sources, the toolchain and `check.yml` match a run that passed (the `engine-core-passed` job saves that marker in the Actions cache) |
 | `engine-types` | `npx tsc --noEmit` in `engine` |
 
 None of `engine/test/all.mjs`'s scripts runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`

@@ -13,23 +13,35 @@ import { CORE_TIMING_TESTS } from '../engine/test/kit.mjs'
 
 export const SHIFT = '37,-23'
 
-// Seconds each heavy test took on one core (December 4, 2026, local --report-time). Only the balance
-// between shards depends on these; a test not named here counts as DEFAULT_WEIGHT.
+// Seconds each test of a second or more took alone on four cores (December 4, 2026, --report-time with
+// --test-threads=1 under taskset -c 0-3). Only the balance between shards depends on these; a test not named
+// here counts as DEFAULT_WEIGHT. The two house tests return at once under PROBE_SHIFT, so their shifted runs are
+// counted the same as their unshifted ones: a little more than they take.
 export const WEIGHTS = {
-  'support::tests::one_charge_brings_down_nothing_it_did_not_reach': 31,
-  'bodies::tests::cleaving::cleave_cuts_through_a_filled_building': 27,
-  'support::tests::the_untouched_city_is_at_rest': 24,
-  'bodies::tests::resting::a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 18,
-  'tests::any_numbers_are_edits_that_do_no_harm': 7.3,
-  'support::tests::open_country_is_at_rest': 6.9,
-  'bodies::tests::cleaving::cleave_skyscraper_cascades_smoothly': 6.9,
+  'bodies::tests::cleaving::cleave_cuts_through_a_filled_building_on_a_tablet': 21.9,
+  'bodies::tests::resting::a_masonry_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 19.8,
+  'bodies::tests::resting::a_wood_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 16.2,
+  'support::tests::one_charge_brings_down_nothing_it_did_not_reach': 10.5,
+  'support::tests::the_untouched_city_is_at_rest': 9.9,
+  'tests::any_numbers_are_edits_that_do_no_harm': 7.6,
+  'bodies::tests::cleaving::cleave_skyscraper_cascades_smoothly': 6.8,
   'support::tests::what_grows_by_the_sea_is_at_rest': 6.6,
-  'bodies::tests::resting::a_sector_asked_for_after_thousands_is_read': 5.1,
-  'support::tests::what_grows_on_the_reefs_is_at_rest': 5,
+  'support::tests::open_country_is_at_rest': 5.7,
+  'support::tests::what_grows_on_the_reefs_is_at_rest': 4.9,
+  'bodies::tests::resting::a_sector_asked_for_after_thousands_is_read': 4.8,
   'bodies::tests::cleaving::cleave_cuts_through_what_it_was_drawn_across': 4.2,
-  'bodies::tests::streaming::sf_like_bay_barrage_profile_and_worst_step': 3.2,
+  'bodies::tests::streaming::sf_like_bay_barrage_profile_and_worst_step': 3,
+  'bodies::tests::cleaving::cleave_cuts_through_a_filled_building_on_a_desktop': 2.9,
+  'bay::tests::bay_diagonal_edge_cleared_by_center_run': 2.2,
+  'bodies::living::tests::light_throttle_moves_from_standstill_and_more_throttle_never_goes_less_far': 1.4,
+  'support::tests::what_grows_on_the_sea_floor_is_at_rest': 1.2,
+  'bodies::tests::resting::what_the_solver_keeps_is_the_world': 1.2,
+  'bodies::tests::clocks::cleave_gather_runs_on_wall_clock_under_slow_motion': 1.1,
+  'tests::phone_ground_edits_prunes_distant_runs_and_preserves_balls_and_nearby': 1.1,
+  'bodies::tests::streaming::release_latency_follows_world_time_at_low_frame_rates_and_bounds_queue': 1,
+
 }
-export const DEFAULT_WEIGHT = 0.15
+export const DEFAULT_WEIGHT = 0.1
 
 /** Test names from `<binary> --list --format terse` output ("name: test" lines). */
 export function parseList(out) {

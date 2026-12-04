@@ -39,7 +39,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   `debug-assertions` at their release defaults (off). There is no `[lints]` table, no Clippy config file and no
   crate-level `#![deny]`/`#![allow]`. About 64,500 lines outside `#[cfg(test)] mod tests` in 37 files;
   `bodies/living.rs` alone is 7,402 lines (the bodies module was one 20,019-line file before #661 split it into `bodies/`). 401 `#[test]`s, all unit tests inside the files; no `tests/` directory, no property-test crate.
-- **How it is checked.** CI's `engine-core` job runs the lib tests as is and under `PROBE_SHIFT`, split over six shards
+- **How it is checked.** CI's `engine-core` job runs the lib tests as is and under `PROBE_SHIFT`, split over ten shards
   by `scripts/core-tests.mjs` (the test profile, `opt-level = 2`, overflow checks on; no debug info, incremental
   compilation or ThinLTO), and skips both when `engine/core` matches a run that passed. `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
   **Clippy never runs on `engine/core`**; it runs with `-D warnings` only on `master/`. CI's `engine-types` job
