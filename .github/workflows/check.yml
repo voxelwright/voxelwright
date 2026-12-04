@@ -76,16 +76,53 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  # engine/core's unit tests, as is and with every origin shifted (PROBE_SHIFT, #350), split over shards by
+  # scripts/core-tests.mjs. A run whose core sources, toolchain and this workflow match a run that passed
+  # (the marker engine-core-passed saves) skips the build and the tests.
   engine-core:
+    name: engine-core (${{ matrix.shard }}/10)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: engine/core
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_LTO: 'off'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
-      - run: cargo test --locked
+      - id: passed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .engine-core-passed
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
+          lookup-only: true
+      - if: steps.passed.outputs.cache-hit == 'true'
+        run: echo "engine/core, its toolchain and this workflow are as they were in a run that passed; not built or tested again."
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - if: steps.passed.outputs.cache-hit != 'true'
+        working-directory: engine/core
+        run: cargo test --locked --lib --no-run
+      - if: steps.passed.outputs.cache-hit != 'true' && matrix.shard == 1
+        run: node --test scripts/core-tests.test.mjs
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: node scripts/core-tests.mjs --shard ${{ matrix.shard }}/10
+
+  engine-core-passed:
+    needs: engine-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: mkdir -p .engine-core-passed && git rev-parse HEAD > .engine-core-passed/commit
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: .engine-core-passed
+          key: *core-key
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:

@@ -328,7 +328,20 @@ fn what_the_solver_keeps_is_the_world() {
 /// whose wall on that side is gone has lost what held it: those stand 54% (52.5% at least) and 52.6% (48.7%)
 /// beside the masonry house, and 63% (58.1%) and 55% (50.3%) beside the wood one, over 48 runs each.
 #[test]
-fn a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands() {
+fn a_masonry_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands() {
+    a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands(0);
+}
+
+#[test]
+fn a_wood_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands() {
+    a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands(1);
+}
+
+fn a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands(which: usize) {
+    // It runs from twelve origins of its own, (37, -23) among them, whatever PROBE_SHIFT says (`with_origin_shift`).
+    if probe_shifted("the house runs from its own twelve origins") {
+        return;
+    }
     use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
     let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
     // The houses, by block and lot: one about three fifths masonry, and one two thirds wood.
@@ -360,7 +373,8 @@ fn a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands() 
     };
     const ORIGINS: [(i32, i32); 12] = [(0, 0), (37, -23), (-300, 150), (11, 57), (150, -7), (-64, 90), (-5, -200), (233, 41), (-411, -97), (380, 260), (-150, 333), (90, -350)];
     let cases: Vec<((i32, i32), f32)> = ORIGINS.iter().flat_map(|&o| [(o, 1.0 / 60.0), (o, 1.0 / 60.0 - 1e-7)]).collect();
-    for (name, house, most) in houses {
+    {
+        let (name, house, most) = houses[which];
         // Each run holds about 130 MB, so eight at a time.
         let mut shares: Vec<[f64; 4]> = Vec::new();
         for chunk in cases.chunks(8) {

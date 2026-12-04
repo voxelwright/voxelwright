@@ -500,8 +500,17 @@ fn cleave_cuts_through_what_it_was_drawn_across() {
 /// lifted off. On a phone's its top (13 million cells) is past `LIFT_BLOCKS` and comes down as a skyscraper does
 /// (`TallFar`), whose coarse rule leaves about a tenth of it standing in scattered pieces: still to do.
 #[test]
-fn cleave_cuts_through_a_filled_building() {
-    for tier in [Tier::Desktop, Tier::Tablet] {
+fn cleave_cuts_through_a_filled_building_on_a_desktop() {
+    cleave_cuts_through_a_filled_building(Tier::Desktop);
+}
+
+#[test]
+fn cleave_cuts_through_a_filled_building_on_a_tablet() {
+    cleave_cuts_through_a_filled_building(Tier::Tablet);
+}
+
+fn cleave_cuts_through_a_filled_building(tier: Tier) {
+    {
         let mut bodies = Bodies::new();
         bodies.set_budget(tier, 36, 240, 12_000);
         let g = city::ground(X, Z);

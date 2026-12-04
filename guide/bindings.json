@@ -282,7 +282,7 @@
       "scripts.test"
     ],
     ".github/workflows/master.yml": "lines:^- run: cargo",
-    ".github/workflows/deploy.yml": "lines:^- run: npm test",
+    ".github/workflows/deploy.yml": "lines:npm test",
     "scripts/checks.mjs": "checks",
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
   },
