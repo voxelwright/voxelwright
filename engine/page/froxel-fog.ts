@@ -15,6 +15,7 @@
 //     Blends volumetric fog cleanly in linear HDR: `color = color * transmittance + inScatter`.
 import { FAR, NEAR, shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
+import { dtBlendAlpha } from './taa.ts'
 
 /** Default froxel grid dimensions (width x height x depth slices). */
 export const DEFAULT_FROXEL_DIMS: readonly [number, number, number] = [160, 90, 64]
@@ -30,7 +31,9 @@ export const MAX_FROXEL_WAKES = 32
 const METERS_PER_CELL = 0.1
 const INV_4PI = 1 / (4 * Math.PI)
 const GOLDEN_RATIO_CONJ = 0.6180339887498949
-const INJECT_UNIFORM_BYTES = 448
+const INJECT_UNIFORM_BYTES = 464
+/** The history blend inside a vehicle or blast wake, as the share of the new frame taken each 60 Hz frame. */
+export const WAKE_ALPHA_60HZ = 0.35
 const SAMPLING_UNIFORM_BYTES = 32
 const LIGHTS_BUFFER_BYTES = 16 + MAX_FROXEL_LIGHTS * 64
 const WAKES_BUFFER_BYTES = 16 + MAX_FROXEL_WAKES * 64
@@ -145,7 +148,7 @@ struct InjectUniforms {
   ambSkyMode: vec4f,
   // 12: ambientGround.rgb, shadowBias
   ambGroundBias: vec4f,
-  // 13: temporalAlpha, jitterPhase ([0, 1)), hasHistory (0/1), jitterEnabled (0/1)
+  // 13: temporalAlpha (dt-normalized), jitterPhase ([0, 1)), hasHistory (0/1), jitterEnabled (0/1)
   temporal: vec4f,
   // 14: prevNearDist, prevMaxDist, prevInvLog2Ratio, frameIndex
   prevDepth: vec4f,
@@ -163,6 +166,8 @@ struct InjectUniforms {
   oroTerrain: vec4f,
   // 27: xyz=coastalAdvectOrigin ((eye - coastalWind * time) * ridgeScale, f64), w=windShear
   oroAdvect: vec4f,
+  // 28: x=wake history alpha (dt-normalized), yzw=pad
+  timing: vec4f,
 }
 `
 
@@ -544,7 +549,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         let prevVal = textureSampleLevel(prevScatter, linearSamp, vec3f(prevUv, prevW), 0.0);
         // Clamp to non-negative finite values before EMA blending; respond faster inside dynamic wake tunnels.
         let safePrev = max(prevVal, vec4f(0.0));
-        let wakeAlphaBoost = select(0.0, 0.35, wakeCarve < 0.96 || wakeRimBoost > 0.04);
+        let wakeAlphaBoost = select(0.0, u.timing.x, wakeCarve < 0.96 || wakeRimBoost > 0.04);
         let effAlpha = clamp(max(u.temporal.x, wakeAlphaBoost), 0.01, 1.0);
         result = mix(safePrev, result, effAlpha);
       }
@@ -890,8 +895,10 @@ export interface FroxelFogUpdateParams {
   orographic?: FroxelOrographicParams
   /** Optional explicit wake list. If omitted, uploads wakes maintained by the bounded ring buffer (`pushWake` / `pushVehicleWake` / `pushExplosionWake` / `stepWakes`). */
   wakes?: readonly FroxelWakeInput[]
-  /** Temporal EMA blend factor (default `0.10`). */
+  /** Temporal EMA blend factor at 60 Hz (default `0.10`); each frame takes `1 - exp(-dt / tau)` for the matching `tau`. */
   temporalAlpha?: number
+  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. */
+  dt?: number
   /** Enable per-frame Z-slice jitter (default `true`). */
   temporalJitter?: boolean
   /** Discard temporal history immediately for this frame (default `false`). */
@@ -1693,7 +1700,8 @@ export async function createFroxelFog(
 
       const ambSky = params.ambientSky ?? [0.22, 0.27, 0.36]
       const ambGround = params.ambientGround ?? [0.12, 0.11, 0.10]
-      const temporalAlpha = Math.max(0.01, Math.min(1, params.temporalAlpha ?? 0.1))
+      const dt = params.dt ?? 0
+      const temporalAlpha = Math.max(0.01, Math.min(1, dtBlendAlpha(params.temporalAlpha ?? 0.1, dt)))
       const temporalJitter = params.temporalJitter ?? true
       const useHistory = historyValid && !params.reset
 
@@ -1865,6 +1873,7 @@ export async function createFroxelFog(
       injectF32[109] = (ey - cWind[1] * time) * ridgeScale
       injectF32[110] = (ez - cWind[2] * time) * ridgeScale
       injectF32[111] = windShear
+      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = 0; injectF32[114] = 0; injectF32[115] = 0
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
 
       // Keep sampling uniform block in sync for `FROXEL_FOG_WGSL` consumers.

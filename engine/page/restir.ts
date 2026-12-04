@@ -34,6 +34,7 @@
 // Units: 1 cell = 0.1 m (10 cells = 1 m), matching lights.ts, lights-cluster.ts, march.ts, gpu.ts.
 // Screen UV: (0, 0) top-left -> (1, 1) bottom-right.
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
+import { dtBlendAlpha, dtSampleCap } from './taa.ts'
 
 export type RestirVec3 = readonly [number, number, number]
 
@@ -49,6 +50,8 @@ export const RESTIR_INVALID_LIGHT = 0xffffffff
 export const DEFAULT_RESTIR_MAX_SIZE: readonly [number, number] = [1280, 720]
 export const DEFAULT_RESTIR_CANDIDATES = 16
 export const DEFAULT_RESTIR_MAX_TEMPORAL_M = 20
+/** The scene denoiser's history blend, as the share of the new frame taken each 60 Hz frame. */
+export const DENOISE_ALPHA_60HZ = 0.24
 export const DEFAULT_RESTIR_SPATIAL_NEIGHBORS = 4
 export const DEFAULT_RESTIR_SPATIAL_RADIUS = 18
 export const DEFAULT_RESTIR_SHADOW_BIAS = 0.15
@@ -71,11 +74,42 @@ const TEMPORAL_PASS_DESC: GPUComputePassDescriptor = { label: 'restir-temporal-r
 const SPATIAL_PASS_DESC: GPUComputePassDescriptor = { label: 'restir-spatial-shade' }
 
 /**
+ * How local lights meet the night road, shared by the march's clustered evaluator (march-shade.ts) and ReSTIR's scene
+ * evaluation, so a wet street or a lane line looks the same with ReSTIR on or off (rendering rule 13: one function).
+ *
+ * - `wetLightSheen`: a lamp or headlight mirrored in wet asphalt. Rain-roughened asphalt smears the mirror image along
+ *   the look into a streak that is narrow across it, and the wetter the road the longer and brighter the streak. Only
+ *   local lights run through it (the march evaluates them at night only), so the day's sun and roughness are untouched.
+ * - `retroReturn`: retroreflection (glass beads in lane paint, sign sheeting) sends light back toward where it came
+ *   from in a cone a few degrees wide, so a headlight just below the eye lights a lane line or a sign far brighter
+ *   than a lamp overhead does. Half the return is lost about 5.7 degrees off the light's own line. Upright sheeting
+ *   loses return as the light comes in at a slant; road paint does not, because road markings are made (and measured,
+ *   EN 1436 at 30 m) for light that arrives almost along the road, so any light above the road counts.
+ *
+ * `back` is the look mirrored in the road (`reflect(rd, up)`) and `side` the road's across-the-look direction
+ * (`normalize(vec2f(-rd.z, rd.x))`), worked out once a pixel by the caller.
+ */
+export const NIGHT_SURFACE_WGSL = /* wgsl */ `
+fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 {
+  let off = back - L;
+  let across = dot(off.xz, side);
+  let streak = exp(-across * across * 420.0 - max(dot(off, off) - across * across, 0.0) * mix(6.5, 2.6, wet));
+  return (pow(ndh, 24.0) * 0.22 + streak * (0.52 + 0.55 * wet)) * wet * 0.65;
+}
+fn retroReturn(L: vec3f, rd: vec3f, n: vec3f) -> f32 {
+  let facing = dot(n, L);
+  let entrance = select(step(0.0, facing), smoothstep(0.04, 0.4, facing), abs(n.y) < 0.5);
+  return exp((dot(L, -rd) - 1.0) * 140.0) * entrance;
+}
+`
+
+/**
  * Reusable WGSL structs & PBR direct-illumination math matching the 64-byte `ClusterLight`
  * layout (`posRange`, `colorType`, `dirInner`, `extra`), 16-byte `Reservoir`, and energy-conserving
  * GGX + Schlick Fresnel target PDF.
  */
 export const RESTIR_STRUCTS_WGSL = /* wgsl */ `
+${NIGHT_SURFACE_WGSL}
 const RESTIR_PI: f32 = 3.14159265359;
 const RESTIR_INV_PI: f32 = 0.31830988618;
 const RESTIR_INVALID_LIGHT: u32 = 0xffffffffu;
@@ -319,11 +353,7 @@ fn evalRestirLightScene(
     if (wet > 0.02) {
       let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
       let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
-      let off = back - L;
-      let across = dot(off.xz, side);
-      let streak = exp(-across * across * 420.0 - max(dot(off, off) - across * across, 0.0) * 6.5);
-      let sheen = pow(ndh, 24.0) * 0.22 + streak * 0.52;
-      specRgb += rad * (sheen * wet * specBoost * 0.65);
+      specRgb += rad * (wetLightSheen(back, side, L, ndh, wet) * specBoost);
     }
   }
   return RestirSceneEval(diffuseIrr, restirLuma(specRgb));
@@ -392,7 +422,7 @@ struct RestirParams {
   jitterInfo: vec4f,
   // 11: x = shadowBias (cells), y = spatialRadius (px), z = clusterZNear, w = clusterZFar
   tuning: vec4f,
-  // 12: x = clusterZScale, yzw = pad
+  // 12: x = clusterZScale, y = wetness, z = scene denoise history alpha (dt-normalized), w = pad
   clusterFloat: vec4f,
   // 13: x = capW, y = capH, z = renderW, w = renderH
   sizeU: vec4u,
@@ -1245,7 +1275,7 @@ export interface RestirDIOptions {
   readonly maxSize?: readonly [number, number]
   /** Initial RIS candidate draws per pixel in Pass 1 (default `16`, clamped `[1, 64]`). */
   readonly initialCandidates?: number
-  /** Temporal confidence cap `M_max` (default `20`, clamped `[1, 64]`). */
+  /** Temporal confidence cap `M_max` in 60 Hz frames (default `20`); above 60 Hz it grows to the same wall-clock window, clamped `[1, 64]`. */
   readonly maxTemporalM?: number
   /** Number of spatial disk neighbors in Pass 3 (default `4`, clamped `[0, 8]`). */
   readonly spatialNeighbors?: number
@@ -1311,6 +1341,8 @@ export interface RestirDispatchInput {
   readonly shadowBias?: number
   readonly wetness?: number
   readonly frameIndex?: number
+  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. The temporal M cap and the denoise EMA follow it. */
+  readonly dt?: number
 }
 
 export interface RestirTimingWrites {
@@ -1450,8 +1482,9 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
   }
   if (sumW > 0.01) {
     let prevV = sumH / sumW;
-    // Fast 0.24 EMA smooths 1-spp chromatic variance while keeping moving headlights crisp and ghost-free.
-    textureStore(histOut, px, mix(prevV, curV, 0.24));
+    // Fast EMA (0.24 a frame at 60 Hz, held to the same wall-clock time constant at any rate) smooths 1-spp chromatic
+    // variance while keeping moving headlights crisp and ghost-free.
+    textureStore(histOut, px, mix(prevV, curV, params.clusterFloat.z));
   } else {
     textureStore(histOut, px, curV);
   }
@@ -2298,7 +2331,13 @@ export async function createRestirDI(
       }
 
       const candidates = Math.max(1, Math.min(64, Math.round(input.initialCandidates ?? defaultCandidates)))
-      const maxTemporalM = Math.max(1, Math.min(64, Math.round(input.maxTemporalM ?? defaultMaxM)))
+      // M_max and the denoise EMA are tuned in 60 Hz frames. The EMA is held to the same wall-clock time constant at any
+      // rate. M_max grows to the same window above 60 Hz and keeps its 60 Hz count below: moving lights already drop
+      // their history by their hash, so a smaller cap at 30 fps would only add noise.
+      const dt = input.dt ?? 0
+      const m60 = input.maxTemporalM ?? defaultMaxM
+      const maxTemporalM = Math.max(1, Math.min(64, Math.round(Math.max(m60, dtSampleCap(m60, dt)))))
+      const denoiseAlpha = dtBlendAlpha(DENOISE_ALPHA_60HZ, dt)
       const spatialNeighbors = Math.max(0, Math.min(8, Math.round(input.spatialNeighbors ?? defaultSpatialK)))
       const spatialRadius = Math.max(1, Math.min(64, input.spatialRadius ?? defaultSpatialRadius))
       const shadowBias = Math.max(0.001, input.shadowBias ?? defaultShadowBias)
@@ -2343,7 +2382,7 @@ export async function createRestirDI(
       paramsF32[36] = lastRenderW; paramsF32[37] = lastRenderH; paramsF32[38] = 1 / lastRenderW; paramsF32[39] = 1 / lastRenderH
       paramsF32[40] = jx; paramsF32[41] = jy; paramsF32[42] = prevJitterX; paramsF32[43] = prevJitterY
       paramsF32[44] = shadowBias; paramsF32[45] = spatialRadius; paramsF32[46] = clusterZNear; paramsF32[47] = clusterZFar
-      paramsF32[48] = clusterZScale; paramsF32[49] = wetness; paramsF32[50] = 0; paramsF32[51] = 0
+      paramsF32[48] = clusterZScale; paramsF32[49] = wetness; paramsF32[50] = denoiseAlpha; paramsF32[51] = 0
 
       paramsU32[52] = capW; paramsU32[53] = capH; paramsU32[54] = renderW; paramsU32[55] = renderH
       paramsU32[56] = lastRenderW; paramsU32[57] = lastRenderH; paramsU32[58] = lightCount; paramsU32[59] = frameIdx

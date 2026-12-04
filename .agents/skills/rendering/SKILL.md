@@ -163,7 +163,10 @@ our code where it is wrong and change this file. What does not bend: float spaci
     bang for buck takeaway". Ours keeps one falloff in two copies: `localLightsEval` divides by `1 + d²/dHalf²`, the
     march's `evalClusteredLocalLights` by `srcR² + d²`, and they agree only because `lights.ts` multiplies each
     clustered light's colour by `dHalf²` before upload. Local-light specular is Blinn-Phong while the sun's is GGX,
-    and the GGX helper `evalClusterLightGGX` has a third falloff and serves only tests. *Broken:* a change to one copy
+    and the GGX helper `evalClusterLightGGX` has a third falloff and serves only tests. The wet-road streak
+    (`wetLightSheen`) and the headlight return off paint and signs (`retroReturn`) live once, in `restir.ts`'s
+    `NIGHT_SURFACE_WGSL`, shared by the march and ReSTIR; the march's `retroLocalLights` uses the clustered
+    `srcR² + d²` falloff, and `localLightsEval` still has its own wet streak (#662). *Broken:* a change to one copy
     makes a lamp light a wall one way and a car beside it another, or changes the street's brightness with the
     preset; a lamp's highlight on wet asphalt has a different shape from the sun's. *Spot:* a new light evaluation
     not shared from one WGSL function, or a scale applied on the CPU to match a shader. *Does not apply:* never;
