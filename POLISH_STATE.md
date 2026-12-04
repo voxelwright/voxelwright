@@ -1,13 +1,13 @@
 # Richter K3 (`suv`) Polish & Destruction State
 
-- **Branch / Commit**: `t3/9a3d34b1` @ `657a0f9e` (Wave 4A verified & settled).
+- **Branch / Commit**: `t3/9a3d34b1` @ `9eba6496` (Wave 4A + Wave 4B verified & settled).
 - **Goal**: Clear `>= 8.0/10` (`>= 9.0/10` bar) on Track A & Track B for Richter K3 before scaling to Cars #2–#11.
 - **Wave 4 Decision (Owner)**: **Split (Option A #1 + Option B Clean Multi-Part Source + Mesh-Native Track B)** — no shader mask workaround on single-blob AI GLB.
 
 ## Active Wave 4 Roadmap
-- **Wave 4A (`657a0f9e`, PASS)**: `64x64x6` `rgba16float` city env cubemap (`319.5 KiB` VRAM, `0.610 ms` 6-face warmup / `0.255 ms` 1-face steady-state), studio softboxes, EPFL RGL dual-lobe GGX `oem.wgsl`, un-mirrored Richter badge + CNC rings, removed stray red plate bar, flat wet studio floor (zero lightning squiggles), tighter studio framing, misty `city-fog-3q`. Checks: `typecheck` 0, `hero-render 53/53`, `workbench-tooling 14/14`, `sky-lut 22/22`, `postfx-themes 14/14`, 0 faults.
-- **Wave 4B (Active — Claude Opus 5.5)**: Unlock `corner[19]` `partId` (`0..=31`) + `partMask` in `HMS1`; replace single-blob AI GLB with clean multi-part Class-A Richter K3 mesh (`<= 28K` tris / `<= 750 KB` raw) with separate body/bumpers/hood/tailgate/4 doors/glass/lamps/engine bay/cockpit.
-- **Wave 4C (Next — Gemini 4 Neon)**: Mesh-native Track B (`partId` breakaway debris via `partMask`, dual-sided cleave bulkhead + low-poly engine bay suppressing voxel engine cubes, buckled FL crash + camera off water tower, charred wreck wheels + lit volumetric smoke).
+- **Wave 4A (`657a0f9e`, PASS)**: `64x64x6` city env cubemap (`319.5 KiB` VRAM, `0.255 ms/frame`), studio softboxes, EPFL RGL `oem.wgsl`, badge/plate/floor/camera/fog fixes.
+- **Wave 4B (`9eba6496`, PASS)**: Clean Class-A B-spline multi-part Richter K3 (`23,786` tris, `565,524 B` raw / `568,605 B` immutable, `1,798,072 B` GPU, `corner[19]` `partId` `0..13`, `--hero-only` `2.4–2.6 s`, `0.3171` deform err, `234/234` CarPlay rays, 9 test suites green, 19/19 renders 0 faults). Remaining micro-fixes folded into 4C: `driver-seat` lower-left strip/slit, `badge-front` inner UV smoothness, rear exhaust inner cap + spoiler tuck.
+- **Wave 4C (Active — Gemini 4 Neon)**: Mesh-native Track B (`partMask` breakaway debris, dual-sided cleave bulkhead + suppress voxel engine cubes over 3D `ENGINE_BAY`, 3D geometric FL crash buckling + reframed camera off water tower, charred blackened wreck wheels, lit billowing volumetric fire/smoke) + 4 Track A micro-fixes + unified 22-shot `track1-v5` capture (ready for Cold Review #9 on Opus 5.5).
 
 ## History & Baseline
 - **Track 2 Auto-Kill (`9ead36c4`, unmerged)**: `10.03–32.02 ms` @ 720p, `43 mm` ripples — DO NOT RE-OPEN.
