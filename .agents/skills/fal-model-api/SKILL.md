@@ -3,7 +3,7 @@ name: fal-model-api
 description: "How Voxelwright calls fal.ai's hosted image models (the engine's drawer of five-view sheets, engine/make/drawn.mjs, #245). The sync and queue APIs, fal-ai/nano-banana-2's input and output, price, limits, what fal keeps of a request and how to ask it to keep less, where the key lives, and what was measured. Load before changing how the engine draws, adding another fal endpoint, or sending anything new to fal."
 ---
 
-# fal.ai Model APIs, for one drawn sheet
+# fal.ai Model APIs: a drawn sheet, and a picture made a 3D model
 
 Read November 16, 2026 from fal's own docs (the pages below, as served then). No fal SDK is installed in the
 engine: it is one HTTPS request from node's own `fetch`. The bench (`~/.village/engine/fast-voxels/src/fal5.py`)
@@ -11,8 +11,13 @@ uses the Python `fal_client` and its queue-backed `subscribe`; the engine does n
 
 ## What Voxelwright sends, and never sends
 
-- **Typed words only.** The drawer's prompt is the sheet layout (below) and the asker's words. Never a picture, a
-  photograph, a link's contents or anything of the owner's: the owner has not made that call.
+- **The engine's drawer sends typed words only**: the sheet layout (below) and the asker's words. That is what
+  `drawn.mjs` does for a player's wish, and it stays so until a player's own pictures are designed for.
+- **The asset bench may send pictures and photographs** of the thing being made (reference photos of a car or a
+  building, a drawn sheet) to fal's image-to-3D endpoints below. The owner made that call on November 29, 2026
+  ("Photos are fine, don't stress about this"; "until then fal and Google ai ultra is what we have"), which lifts
+  the November 16 rule of typed words only for this use. Still never: anything with a person as its subject,
+  credentials, or files that are not the reference for the asset.
 - **The key**: `FAL_KEY` in the environment, or the login Keychain (`security find-generic-password -a $USER -s
   village-fal -w`). Read in the process that calls fal, at the call, held in memory only, sent only to
   `https://fal.run`, never printed, logged, journalled or written to a file. Child processes (the builder) are
@@ -63,6 +68,23 @@ sheet by what it shows (`engine/draw/sheet.py` `cut`).
 - `X-Fal-Request-Start-Timeout` bounds the wait to start on a runner (504 past it); it does not bound the run.
   The engine bounds the whole call itself (an `AbortSignal`), and a call cut short may still be billed.
 
+## Image to 3D (#262), read November 29, 2026
+
+Each endpoint's own page (`https://fal.ai/models/<id>/llms.txt`) gives its inputs and price. A generation runs for
+tens of seconds, so these are called through the queue (`POST https://queue.fal.run/<id>`, then the `status_url`
+and `response_url` it answers with), not the sync API. A picture is given as a URL or a `data:` URI. Each answers
+with a file on fal's CDN (a GLB).
+
+| Endpoint | Takes | Gives | Price a generation |
+|---|---|---|---|
+| `fal-ai/trellis-2` | one image (`image_url`); `resolution` 512, 1024 or 1536 | `model_glb`: a mesh with a baked texture (no sparse voxels, no opacity) | $0.25, $0.30, $0.35 by resolution |
+| `fal-ai/hunyuan3d-v3/image-to-3d` | `input_image_url` and optionally `back_image_url`, `left_image_url`, `right_image_url`; `generate_type` Normal, LowPoly or Geometry | a GLB | $0.225 geometry, $0.375 textured; several views +$0.15; PBR +$0.15 |
+| `fal-ai/trellis/multi` | `image_urls`, several pictures of one thing (the first TRELLIS) | a GLB | $0.02 |
+| `fal-ai/hunyuan3d/v2/multi-view` | `front_image_url`, `back_image_url`, `left_image_url` | a GLB | $0.16 |
+| `hunyuan-3d/v3.6/image-to-3d` | one image, or several views | a GLB | $1.40 textured, $2.00 with several views |
+
+The owner's cap for the first comparison (#262) is $10 in all. A spend past that is his to decide again.
+
 ## Measured
 
 - Bench, November 15 (`fal5.py`, `subscribe`): the answer in 11.4 s, on disk 12.4 s; a red F1 car on November 16:
@@ -78,4 +100,4 @@ marks). The engine checks the sheet's proportions against the model's own size o
 
 ## Refresh when
 
-fal changes the sync API's headers, `nano-banana-2`'s inputs or price, or a probe contradicts a row above.
+fal changes the sync API's headers, `nano-banana-2`'s inputs or price, an image-to-3D endpoint's inputs or price, or a probe contradicts a row above.
