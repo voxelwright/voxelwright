@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+// Runs one shard of engine/core's unit tests, as CI's engine-core matrix does:
+//   node scripts/core-tests.mjs --shard 2/8
+// Every test runs twice: as it is, and with every origin shifted (PROBE_SHIFT=37,-23, #350). Each
+// (test, pass) pair goes to exactly one shard. Every shard lists the tests from the compiled binary and
+// works out the same split. The wall-clock tests in CORE_TIMING_TESTS run alone afterwards, one at a time.
+// Build first with `cargo test --locked --lib --no-run` in engine/core, using the same profile settings.
+import { execFileSync, spawnSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { CORE_TIMING_TESTS } from '../engine/test/kit.mjs'
+
+export const SHIFT = '37,-23'
+
+// Seconds each heavy test took on one core (December 4, 2026, local --report-time). Only the balance
+// between shards depends on these; a test not named here counts as DEFAULT_WEIGHT.
+export const WEIGHTS = {
+  'support::tests::one_charge_brings_down_nothing_it_did_not_reach': 31,
+  'bodies::tests::cleaving::cleave_cuts_through_a_filled_building': 27,
+  'support::tests::the_untouched_city_is_at_rest': 24,
+  'bodies::tests::resting::a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 18,
+  'tests::any_numbers_are_edits_that_do_no_harm': 7.3,
+  'support::tests::open_country_is_at_rest': 6.9,
+  'bodies::tests::cleaving::cleave_skyscraper_cascades_smoothly': 6.9,
+  'support::tests::what_grows_by_the_sea_is_at_rest': 6.6,
+  'bodies::tests::resting::a_sector_asked_for_after_thousands_is_read': 5.1,
+  'support::tests::what_grows_on_the_reefs_is_at_rest': 5,
+  'bodies::tests::cleaving::cleave_cuts_through_what_it_was_drawn_across': 4.2,
+  'bodies::tests::streaming::sf_like_bay_barrage_profile_and_worst_step': 3.2,
+}
+export const DEFAULT_WEIGHT = 0.15
+
+/** Test names from `<binary> --list --format terse` output ("name: test" lines). */
+export function parseList(out) {
+  const names = []
+  for (const line of out.split('\n')) {
+    const m = /^(\S+): test$/.exec(line.trim())
+    if (m) names.push(m[1])
+  }
+  return names
+}
+
+/**
+ * Splits every (test, pass) pair over `count` shards: heaviest first, each to the lightest shard so
+ * far, ties to the lower shard. Same names in, same split out, whatever order the names came in.
+ * Returns one array per shard of { name, shifted }.
+ */
+export function split(names, count, weights = WEIGHTS) {
+  if (!Number.isInteger(count) || count < 1) throw new Error(`shard count must be a positive integer, not ${count}`)
+  const units = [...new Set(names)].sort().flatMap((name) => [false, true].map((shifted) => ({ name, shifted, w: weights[name] ?? DEFAULT_WEIGHT })))
+  units.sort((a, b) => b.w - a.w || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || Number(a.shifted) - Number(b.shifted))
+  const shards = Array.from({ length: count }, () => ({ load: 0, units: [] }))
+  for (const u of units) {
+    let best = 0
+    for (let i = 1; i < count; i++) if (shards[i].load < shards[best].load) best = i
+    shards[best].load += u.w
+    shards[best].units.push({ name: u.name, shifted: u.shifted })
+  }
+  return shards.map((s) => s.units)
+}
+
+/** The one `test result:` line of a libtest run, as numbers, or null when there is not exactly one. */
+export function parseResult(out) {
+  const all = [...out.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out;/gm)]
+  if (all.length !== 1) return null
+  const [, status, passed, failed, ignored, measured, filtered] = all[0]
+  return { ok: status === 'ok', passed: +passed, failed: +failed, ignored: +ignored, measured: +measured, filtered: +filtered }
+}
+
+/** Whether a run of `expected` named tests ran every one of them and none failed. */
+export function runProblem(result, expected) {
+  if (!result) return 'no single "test result:" line'
+  if (!result.ok || result.failed) return `${result.failed} failed`
+  if (result.passed + result.ignored !== expected) return `${result.passed} passed and ${result.ignored} ignored, but ${expected} were asked for`
+  return null
+}
+
+function testBinary(core) {
+  const out = execFileSync('cargo', ['test', '--locked', '--lib', '--no-run', '--message-format=json'], { cwd: core, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 << 20 })
+  const exes = out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.reason === 'compiler-artifact' && m.profile?.test && m.executable).map((m) => m.executable)
+  if (exes.length !== 1) throw new Error(`expected one lib test binary, found ${exes.length}`)
+  return exes[0]
+}
+
+function run(bin, core, names, { shifted, alone }) {
+  const label = `${shifted ? 'shifted' : 'as is'}${alone ? ', timing, one at a time' : ''}`
+  if (!names.length) return null
+  const args = ['--exact', ...(alone ? ['--test-threads=1'] : []), ...names]
+  const env = { ...process.env }
+  if (shifted) env.PROBE_SHIFT = SHIFT
+  else delete env.PROBE_SHIFT
+  const began = Date.now()
+  console.log(`\n== ${names.length} tests (${label})`)
+  const r = spawnSync(bin, args, { cwd: core, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 << 20 })
+  process.stdout.write(r.stdout)
+  process.stderr.write(r.stderr)
+  const problem = r.error ? String(r.error) : r.status !== 0 ? `exit ${r.status ?? r.signal}; ${runProblem(parseResult(r.stdout), names.length) ?? 'see above'}` : runProblem(parseResult(r.stdout), names.length)
+  console.log(`== ${label}: ${problem ?? 'ok'} in ${((Date.now() - began) / 1000).toFixed(1)} s`)
+  return problem && `${label}: ${problem}`
+}
+
+function main() {
+  const { values } = parseArgs({ options: { shard: { type: 'string', default: '1/1' }, list: { type: 'boolean', default: false } } })
+  const m = /^(\d+)\/(\d+)$/.exec(values.shard)
+  if (!m || +m[1] < 1 || +m[1] > +m[2]) throw new Error(`--shard wants i/n with 1 <= i <= n, not ${values.shard}`)
+  const [index, count] = [+m[1], +m[2]]
+  const core = join(dirname(fileURLToPath(import.meta.url)), '..', 'engine', 'core')
+  const bin = testBinary(core)
+  const names = parseList(execFileSync(bin, ['--list', '--format', 'terse'], { cwd: core, encoding: 'utf8' }))
+  if (names.length === 0) throw new Error('the test binary listed no tests')
+  const mine = split(names, count)[index - 1]
+  console.log(`shard ${index}/${count}: ${mine.length} of ${names.length * 2} runs (${names.length} tests, as is and shifted)`)
+  if (values.list) {
+    for (const u of mine) console.log(`${u.shifted ? 'shifted' : 'as is  '} ${u.name}`)
+    return
+  }
+  const problems = []
+  for (const shifted of [false, true]) {
+    const these = mine.filter((u) => u.shifted === shifted).map((u) => u.name)
+    problems.push(run(bin, core, these.filter((n) => !CORE_TIMING_TESTS.has(n)), { shifted, alone: false }))
+    problems.push(run(bin, core, these.filter((n) => CORE_TIMING_TESTS.has(n)), { shifted, alone: true }))
+  }
+  const failed = problems.filter(Boolean)
+  if (failed.length) {
+    console.error(`\nshard ${index}/${count} FAILED:\n  ${failed.join('\n  ')}`)
+    process.exit(1)
+  }
+  console.log(`\nshard ${index}/${count}: all ${mine.length} runs passed or were ignored`)
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main()

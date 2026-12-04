@@ -1,6 +1,6 @@
-//! CI shifted-origin regression pass (#350): runs the crate's unit test suite with
-//! `PROBE_SHIFT=37,-23` so `cargo test --locked` (`.github/workflows/check.yml`) checks both
-//! unshifted and shifted origins on every PR and push to `main`.
+//! Shifted-origin regression pass (#350): runs the crate's unit test suite with
+//! `PROBE_SHIFT=37,-23`, so a local `cargo test` checks both unshifted and shifted origins.
+//! CI runs both passes itself, split over shards (`scripts/core-tests.mjs`), and skips this file.
 
 use std::process::Command;
 
