@@ -278,7 +278,7 @@ ${NIGHT_SURFACE_WGSL}
 } catch (e) {
   check(false, `the check threw: ${e?.stack ?? e}`)
 } finally {
-  await finish()
+  await finish('night-racing-shade')
 }
 
 /**
