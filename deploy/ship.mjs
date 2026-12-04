@@ -40,7 +40,7 @@ export function resolveEggMedia({ publicOnly, env = process.env, defaultDir = DE
 export function buildPlan(opts, sha) {
   const steps = []
   if (!opts.skipBuild) {
-    steps.push({ label: 'build core wasm', cmd: 'npm', args: ['--prefix', 'engine', 'run', 'core'], cwd: repo })
+    steps.push({ label: 'build core wasm', cmd: 'npm', args: ['--prefix', 'engine', 'run', 'core', '--', '--release'], cwd: repo })
     steps.push({ label: 'build SF realm', cmd: process.execPath, args: ['engine/sf/build.mjs'], cwd: repo })
     steps.push({ label: 'build personal site & blog', cmd: 'npm', args: ['--prefix', 'site', 'run', 'build'], cwd: repo })
     steps.push({ label: 'assemble deploy folders', cmd: process.execPath, args: ['deploy/assemble.mjs'], cwd: repo })
