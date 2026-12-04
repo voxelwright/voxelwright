@@ -1,36 +1,47 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { decodeSemanticMask, MASK_VIEWS } from './asset-masks.mjs'
 import { chartHeroMesh } from './hero-atlas.mjs'
 import { crashedFrontLeft, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
 import { buildHeroCabin } from './hero-cabin.mjs'
 import { buildHeroEngineBay, buildHeroExhaustTips, buildHeroWheelArchLiners, mergeHeroExtras } from './hero-engine-bay.mjs'
 import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
+import { deriveGenericVehicleCuts, detectVehicleLandmarks } from './hero-landmarks.mjs'
 import {
   HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology,
   packHeroMesh, prepareAndReduceHeroExterior, quantizeHeroExterior,
 } from './hero-mesh.mjs'
 import { heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
 import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { RICHTER_K3_CUTS } from './cars/richter-k3-cuts.mjs'
+import { buildRichterK3Cuts } from './cars/richter-k3-cuts.mjs'
 
-const masksDir = new URL('./masks/suv/', import.meta.url)
-const reviewedSource = '564c527be19a6bf902994db45b53c2b260d05e00787ad465623f4dcaf0b9b4a9'
-const recipeVersion = 'richter-hero:10:lci-curve-sliced:hms1'
+const DEFAULT_MASKS_ROOT = new URL('./masks/', import.meta.url)
+const recipeVersion = 'hero-vehicle:11:landmark-curve-sliced:hms1'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 export function decodeReviewedHeroMask(name, png, expectedDigest) {
-  if (sha256(png) !== expectedDigest) throw new Error(`Richter ${name} mask differs from the reviewed sheet`)
+  if (sha256(png) !== expectedDigest) throw new Error(`Hero ${name} mask differs from the reviewed sheet`)
   return decodeSemanticMask(png)
 }
 
-export function reviewedHeroRecipe(id, glbBytes, pose) {
-  if (id !== 'suv' || sha256(glbBytes) !== reviewedSource) return null
-  const manifest = readFileSync(new URL('mask.json', masksDir))
+/**
+ * Loads the reviewed 5-view semantic mask recipe for ANY vehicle `id` under `masks/<id>/`
+ * (verifying `mask.json`, `sourceSha256`, projection `pose`, and all 5 `maskSha256` digests).
+ * Returns `null` cleanly when no reviewed mask folder exists for `id` or source/pose differs.
+ */
+export function reviewedHeroRecipe(id, glbBytes, pose, { masksRoot = DEFAULT_MASKS_ROOT } = {}) {
+  if (!id || typeof id !== 'string' || !/^[a-z0-9_-]+$/i.test(id)) return null
+  const rootUrl = masksRoot instanceof URL ? masksRoot : pathToFileURL(`${resolve(masksRoot)}/`)
+  const masksDir = new URL(`${id}/`, rootUrl)
+  const manifestUrl = new URL('mask.json', masksDir)
+  if (!existsSync(manifestUrl)) return null
+  const manifest = readFileSync(manifestUrl)
   const recipe = JSON.parse(manifest)
-  if (recipe.sourceSha256 !== reviewedSource) throw new Error('Richter mask review source mismatch')
+  if (!recipe.sourceSha256 || sha256(glbBytes) !== recipe.sourceSha256) return null
+  if (!recipe.projection?.pose) return null
   if (Object.entries(recipe.projection.pose).some(([key, value]) => pose[key] !== value)
      || pose.flipFront || pose.creaseCos !== 0.72 || !pose.symmetrize) return null
   const hash = createHash('sha256').update(recipeVersion).update(manifest)
@@ -40,7 +51,7 @@ export function reviewedHeroRecipe(id, glbBytes, pose) {
     views[name] = decodeReviewedHeroMask(name, png, recipe.maskSha256[name])
     hash.update(png)
   }
-  return { ...recipe, masks: views, cacheKey: hash.digest('hex') }
+  return { ...recipe, id, masks: views, cacheKey: hash.digest('hex') }
 }
 
 export function selectHeroBody(glb, baked, recipe) {
@@ -85,7 +96,7 @@ export function selectHeroBody(glb, baked, recipe) {
 function markRoles(exterior, size, marks) {
   const { views } = heroViewEvidence(exterior.positions, exterior.indices, size, 4)
   const roles = new Uint8Array(exterior.labels.length)
-  for (const { view, layer, role, line, radius } of marks) {
+  for (const { view, layer, role, line, radius } of marks ?? []) {
     const { W, H, ids } = views[view]
     if (!Object.hasOwn(HERO_SUBROLE,role)) throw new Error(`unknown Richter detail subrole ${role}`)
     for (let i = 1; i < line.length; i++) {
@@ -104,9 +115,19 @@ function markRoles(exterior, size, marks) {
   return roles
 }
 
-const CUT_SPECS = Object.freeze({
-  suv: RICHTER_K3_CUTS,
+export const CUT_SPECS = Object.freeze({
+  suv: buildRichterK3Cuts,
 })
+
+/**
+ * Resolves the cut specification for any vehicle `id` from detected landmarks:
+ * supports static specs, `(landmarks) => spec` factories registered in `CUT_SPECS`,
+ * and falls back cleanly to `deriveGenericVehicleCuts(landmarks)` for any new vehicle.
+ */
+export function resolveHeroCutSpec(id, landmarks, cutSpecOverride = null) {
+  const entry = cutSpecOverride ?? CUT_SPECS[id] ?? ((lm) => deriveGenericVehicleCuts(lm, { id: id ?? 'vehicle' }))
+  return typeof entry === 'function' ? entry(landmarks) : entry
+}
 
 /**
  * Scalable curve-sliced multi-part GLB -> HMS1 bake (#584):
@@ -115,12 +136,21 @@ const CUT_SPECS = Object.freeze({
  * shut-line slicing, subtle 2-3 mm panel recesses, feature-preserving bilateral
  * fairing, and `(label, partId)`-preserving QEM reduction.
  */
-export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, seats, bodyCoarse, mechanical, cutSpec = CUT_SPECS.suv }) {
+export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, seats, bodyCoarse, mechanical, cutSpec = null }) {
   const t0 = performance.now()
+  const vehicleId = recipe?.id ?? recipe?.assetId ?? 'suv'
+  const landmarks = detectVehicleLandmarks({
+    size: baked.size,
+    wheels: source.wheels,
+    wells: source.wells,
+    masks: recipe?.masks ?? null,
+    scale: recipe?.projection?.scale ?? null,
+  })
+  const resolvedCutSpec = resolveHeroCutSpec(vehicleId, landmarks, cutSpec)
   const rawLabels = segmentLabels({ glb, baked, source, recipe })
   const tSeg = performance.now()
 
-  const { preFair, reduced } = prepareAndReduceHeroExterior(source.positions, source.indices, rawLabels, cutSpec)
+  const { preFair, reduced } = prepareAndReduceHeroExterior(source.positions, source.indices, rawLabels, resolvedCutSpec)
   const tQem = performance.now()
 
   const state = crashedFrontLeft({ size: bodyCoarse.size, centerOfMass: heroCenterOfMass(bodyCoarse), outside, seats, eye })
@@ -128,24 +158,24 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const silhouette = heroSilhouette(preFair, exterior, baked.size)
   const deform = heroDeformError(preFair, exterior, state)
   if (Object.values(silhouette).some((error) => error >= 0.5) || deform.deformedSurface >= 0.5) {
-    throw new Error(`Richter geometry exceeds half a fine cell (${JSON.stringify({ silhouette, deform })})`)
+    throw new Error(`Hero "${vehicleId}" geometry exceeds half a fine cell (${JSON.stringify({ silhouette, deform })})`)
   }
   const reducedTopology = inspectHeroTopology(exterior.positions, exterior.indices).components
   if (reducedTopology.length !== 1 || reducedTopology[0].invalidEdges || reducedTopology[0].euler !== source.components[0].euler) {
-    throw new Error(`Richter exterior topology changed during reduction (${JSON.stringify(reducedTopology)})`)
+    throw new Error(`Hero "${vehicleId}" exterior topology changed during reduction (${JSON.stringify(reducedTopology)})`)
   }
   const tCheck = performance.now()
 
   const cabin = buildHeroCabin(exterior, { outside, eye, seats })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
-    throw new Error(`Richter cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, eye ${JSON.stringify(eye)})`)
+    throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, eye ${JSON.stringify(eye)})`)
   }
-  const engineBay = buildHeroEngineBay(cutSpec.engineBay)
-  const wheelLiners = buildHeroWheelArchLiners({ wells: source.wells, ...cutSpec.wheelArchLiners })
-  const grilleOnly = cutSpec.grille ? buildHeroGrille(cutSpec.grille) : null
-  const exteriorClean = grilleOnly ? recessGrilleCavity(exterior, cutSpec.grille) : exterior
+  const engineBay = buildHeroEngineBay(resolvedCutSpec.engineBay)
+  const wheelLiners = buildHeroWheelArchLiners({ wells: source.wells, ...resolvedCutSpec.wheelArchLiners })
+  const grilleOnly = resolvedCutSpec.grille ? buildHeroGrille(resolvedCutSpec.grille) : null
+  const exteriorClean = grilleOnly ? recessGrilleCavity(exterior, resolvedCutSpec.grille) : exterior
   // Procedural trim (grille, exhaust tips) shares one draw path through the atlas.
-  const grille = mergeHeroExtras(grilleOnly, cutSpec.exhaustTips ? buildHeroExhaustTips(cutSpec.exhaustTips) : null)
+  const grille = mergeHeroExtras(grilleOnly, resolvedCutSpec.exhaustTips ? buildHeroExhaustTips(resolvedCutSpec.exhaustTips) : null)
 
   const roles = markRoles(exteriorClean, baked.size, recipe.marks)
   const mesh = chartHeroMesh({
@@ -159,24 +189,24 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     glb,
     normalAxes: baked.normalAxes,
     size: baked.size,
-    marks: recipe.marks,
-    normalSmoothZones: cutSpec.normalSmoothZones,
-    badges: cutSpec.badges,
+    marks: recipe.marks ?? [],
+    normalSmoothZones: resolvedCutSpec.normalSmoothZones,
+    badges: resolvedCutSpec.badges,
   })
   const triangles = mesh.indices.length / 3
   if (triangles < 12000 || triangles > MAX_HMS_TRIANGLES || mesh.layers.some((layer) => !layer.triangles)) {
-    throw new Error(`Richter triangle budget or layer coverage failed (${triangles} triangles)`)
+    throw new Error(`Hero "${vehicleId}" triangle budget or layer coverage failed (${triangles} triangles)`)
   }
   for (let part = 0; part <= HERO_PART_ID.FENDER_FR; part++) {
-    if (!mesh.parts[part]) throw new Error(`Richter curve-sliced mesh is missing part ${part}`)
+    if (!mesh.parts[part]) throw new Error(`Hero "${vehicleId}" curve-sliced mesh is missing part ${part}`)
   }
   for (let i = 3; i < mesh.tags.length; i += 4) {
-    if (mesh.tags[i] > MAX_HERO_PART_ID) throw new Error(`Richter vertex partId ${mesh.tags[i]} exceeds ${MAX_HERO_PART_ID}`)
+    if (mesh.tags[i] > MAX_HERO_PART_ID) throw new Error(`Hero "${vehicleId}" vertex partId ${mesh.tags[i]} exceeds ${MAX_HERO_PART_ID}`)
   }
   const heroBytes = packHeroMesh(mesh)
   const immutableBytes = heroBytes.length + Buffer.byteLength(JSON.stringify(mesh.detailCharts)) + Buffer.byteLength(JSON.stringify(mechanical))
   if (immutableBytes > MAX_HMS_BYTES) {
-    throw new Error(`Richter hero mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
+    throw new Error(`Hero "${vehicleId}" mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
   }
   const tEnd = performance.now()
   return {
@@ -188,9 +218,10 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
         centerLat: wheel.z / 4, restHubY: wheel.y / 4, minY: wheel.ground / 4,
         radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
       })),
-    heroBadges: cutSpec.badges,
+    heroBadges: resolvedCutSpec.badges,
     stats: {
       source: 'curve-sliced',
+      landmarks,
       byteLength: heroBytes.length,
       immutableBytes,
       triangles,

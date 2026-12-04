@@ -446,6 +446,15 @@ try {
       && drlLumas.every((l) => l > 0.70)
       && amberCol[0] > 1.5 && amberCol[0] > amberCol[1] * 2.0 && amberCol[1] > amberCol[2] * 4.0,
       { noLampDetailBlend, housingLumas, drlLumas, amberCol })
+    // Regression: TRIM_MATTE / ENGINE_BAY WGSL must use normalized baseline-size ratios, not hardcoded Richter fine-cell literals.
+    const trimStart = HERO_SHADER.indexOf('case TRIM_MATTE:')
+    const trimEnd = HERO_SHADER.indexOf('case CHROME_METAL:', trimStart)
+    const trimBlock = trimStart >= 0 && trimEnd > trimStart ? HERO_SHADER.slice(trimStart, trimEnd) : ''
+    const forbiddenRichterLiterals = ['in.rest.y >= 24.8', 'dz < 16.5', 'dz < 17.5', 'in.rest.y < 23.0', 'in.rest.y - 18.2', 'in.rest.x > 171.5']
+    const foundLiterals = forbiddenRichterLiterals.filter((lit) => trimBlock.includes(lit))
+    expect('TRIM_MATTE/ENGINE_BAY WGSL uses normalized baseline ratios with zero hardcoded Richter fine-cell literals',
+      trimBlock.length > 0 && foundLiterals.length === 0 && trimBlock.includes('textureDimensions(baseline)'),
+      { foundLiterals })
     const door = [12,7], beside = [21,6], outside = [1,1]
     let r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]])
     expect('birth motion is exact sentinel',vector(r.vel[0],[2,2],0),r.vel[0])

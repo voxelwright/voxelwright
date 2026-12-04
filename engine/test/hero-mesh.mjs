@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -9,8 +9,10 @@ import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
-import { MASK_CLASSES, MASK_ID } from '../sf/asset-masks.mjs'
-import { decodeReviewedHeroMask } from '../sf/hero-bake.mjs'
+import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
+import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '../sf/hero-bake.mjs'
+import { deriveGenericVehicleCuts, detectVehicleLandmarks } from '../sf/hero-landmarks.mjs'
+import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.mjs'
 import { heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_RICHTER_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
@@ -364,6 +366,154 @@ test('non-bypassable 5-view silhouette fidelity and front/rear material symmetry
   assert.ok(sym.front.CHROME_METAL.imbalance <= 0.08, `symmetric pair passes: ${JSON.stringify(sym.front.CHROME_METAL)}`)
   const asym = measureLeftRightMaterialSymmetry(makePair(3.2), [20, 12, 10])
   assert.ok(asym.front.CHROME_METAL.imbalance > 0.08, `asymmetric chrome slat fails gate: ${JSON.stringify(asym.front.CHROME_METAL)}`)
+})
+
+test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 for Richter K3 and synthetic sedan', () => {
+  const expectedCutParts = [
+    HERO_PART_ID.FRONT_BUMPER, HERO_PART_ID.REAR_BUMPER, HERO_PART_ID.HOOD, HERO_PART_ID.TAILGATE,
+    HERO_PART_ID.DOOR_FL, HERO_PART_ID.DOOR_FR, HERO_PART_ID.DOOR_RL, HERO_PART_ID.DOOR_RR,
+    HERO_PART_ID.GLASS_FIXED, HERO_PART_ID.LAMPS_FRONT, HERO_PART_ID.LAMPS_REAR,
+    HERO_PART_ID.FENDER_FL, HERO_PART_ID.FENDER_FR,
+  ]
+  const collectSpecParts = (spec) => {
+    // BODY (0) is the base shell, ENGINE_BAY (9) comes from spec.engineBay, COCKPIT (10) comes from buildHeroCabin.
+    const parts = new Set([HERO_PART_ID.BODY, HERO_PART_ID.COCKPIT])
+    if (spec.engineBay) parts.add(HERO_PART_ID.ENGINE_BAY)
+    for (const c of spec.cuts) {
+      if (c.targetType === 'part') {
+        parts.add(c.target)
+        if (c.mirrorTarget !== undefined) parts.add(c.mirrorTarget)
+      }
+    }
+    return parts
+  }
+
+  // 1. Richter K3 [188, 70, 90] using its real reviewed masks + wheels/wells.
+  const suvDir = new URL('../sf/masks/suv/', import.meta.url)
+  const suvManifest = JSON.parse(readFileSync(new URL('mask.json', suvDir)))
+  const suvMasks = Object.fromEntries(
+    MASK_VIEWS.map((v) => [v, decodeReviewedHeroMask(v, readFileSync(new URL(`${v}.png`, suvDir)), suvManifest.maskSha256[v])]),
+  )
+  const k3Wheels = [
+    { x: 40.0, y: 14.3, z: 14.2, r: 14.3, ground: 0, width: 10.8 },
+    { x: 40.0, y: 14.3, z: 75.8, r: 14.3, ground: 0, width: 10.8 },
+    { x: 151.4, y: 14.4, z: 14.2, r: 14.4, ground: 0, width: 10.8 },
+    { x: 151.4, y: 14.4, z: 75.8, r: 14.4, ground: 0, width: 10.8 },
+  ]
+  const k3Wells = [
+    { x: 40.0, y: 14.3, r: 14.3, ground: 0 },
+    { x: 151.4, y: 14.4, r: 14.4, ground: 0 },
+  ]
+  const k3Landmarks = detectVehicleLandmarks({ size: [188, 70, 90], wheels: k3Wheels, wells: k3Wells, masks: suvMasks, scale: 4 })
+  assert.equal(k3Landmarks.midZ, 45)
+  assert.ok(Math.abs(k3Landmarks.rearAxleX - 40.0) < 0.5)
+  assert.ok(Math.abs(k3Landmarks.frontAxleX - 151.4) < 0.5)
+  assert.ok(k3Landmarks.windshieldFootX > 130 && k3Landmarks.windshieldFootX < 142, `unexpected K3 windshieldFootX ${k3Landmarks.windshieldFootX}`)
+  assert.ok(k3Landmarks.beltlineY > 42 && k3Landmarks.beltlineY < 48, `unexpected K3 beltlineY ${k3Landmarks.beltlineY}`)
+  const k3Spec = buildRichterK3Cuts(k3Landmarks)
+  const k3Parts = collectSpecParts(k3Spec)
+  for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(k3Parts.has(p), `K3 spec missing partId ${p}`)
+  assert.ok(RICHTER_K3_CUTS.grille && RICHTER_K3_CUTS.badges && RICHTER_K3_CUTS.cuts.length === k3Spec.cuts.length)
+
+  // 2. Synthetic low-slung sedan [184, 56, 76] with synthetic left/top GLASS masks (and fallback without masks).
+  const sedanSize = [184, 56, 76]
+  const sScale = 2
+  const leftW = sedanSize[0] * sScale, leftH = sedanSize[1] * sScale
+  const leftMask = new Uint8Array(leftW * leftH)
+  for (let y = Math.round(7.5 * sScale); y <= Math.round(52 * sScale); y++) {
+    for (let x = Math.round(2 * sScale); x <= Math.round(181 * sScale); x++) leftMask[y * leftW + x] = MASK_ID.PAINT
+  }
+  for (let y = Math.round(36 * sScale); y <= Math.round(50 * sScale); y++) {
+    for (let x = Math.round(48 * sScale); x <= Math.round(126 * sScale); x++) leftMask[y * leftW + x] = MASK_ID.GLASS
+  }
+  const topW = sedanSize[0] * sScale, topH = sedanSize[2] * sScale
+  const topMask = new Uint8Array(topW * topH)
+  for (let z = Math.round(18 * sScale); z <= Math.round(58 * sScale); z++) {
+    for (let x = Math.round(50 * sScale); x <= Math.round(132 * sScale); x++) topMask[z * topW + x] = MASK_ID.GLASS
+  }
+  const sedanWheels = [
+    { x: 38.0, y: 12.2, z: 12.0, r: 12.2, ground: 0, width: 9.2 },
+    { x: 38.0, y: 12.2, z: 64.0, r: 12.2, ground: 0, width: 9.2 },
+    { x: 147.0, y: 12.2, z: 12.0, r: 12.2, ground: 0, width: 9.2 },
+    { x: 147.0, y: 12.2, z: 64.0, r: 12.2, ground: 0, width: 9.2 },
+  ]
+  const sedanWells = [
+    { x: 38.0, y: 12.2, r: 12.2, ground: 0 },
+    { x: 147.0, y: 12.2, r: 12.2, ground: 0 },
+  ]
+  const sedanLandmarks = detectVehicleLandmarks({
+    size: sedanSize,
+    wheels: sedanWheels,
+    wells: sedanWells,
+    masks: { left: { W: leftW, H: leftH, mask: leftMask }, top: { W: topW, H: topH, mask: topMask } },
+    scale: sScale,
+  })
+  assert.equal(sedanLandmarks.midZ, 38)
+  assert.equal(sedanLandmarks.rearAxleX, 38)
+  assert.equal(sedanLandmarks.frontAxleX, 147)
+  assert.equal(sedanLandmarks.windshieldFootX, 132)
+  assert.equal(sedanLandmarks.beltlineY, 36)
+
+  const sedanSpec = resolveHeroCutSpec('sedan_demo', sedanLandmarks)
+  assert.equal(sedanSpec.id, 'sedan_demo')
+  assert.equal(sedanSpec.mid, 38)
+  assert.ok(sedanSpec.engineBay.x0 < sedanSpec.engineBay.x1 && sedanSpec.engineBay.halfW < 38)
+  assert.ok(sedanSpec.wheelArchLiners.innerOffset < sedanSpec.wheelArchLiners.outerOffset && sedanSpec.wheelArchLiners.outerOffset < 38)
+  const sedanParts = collectSpecParts(sedanSpec)
+  for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(sedanParts.has(p), `sedan spec missing partId ${p}`)
+  for (const p of expectedCutParts) assert.ok(sedanParts.has(p), `sedan cuts missing partId ${p}`)
+
+  // Also verify geometric fallback with no masks produces valid landmarks & all parts 0..=15.
+  const noMaskLandmarks = detectVehicleLandmarks({ size: sedanSize, wheels: sedanWheels, wells: sedanWells, masks: null })
+  assert.ok(noMaskLandmarks.windshieldFootX > 100 && noMaskLandmarks.windshieldFootX < 147)
+  assert.ok(noMaskLandmarks.beltlineY > 25 && noMaskLandmarks.beltlineY < 45)
+  const fallbackSpec = deriveGenericVehicleCuts(noMaskLandmarks)
+  const fbParts = collectSpecParts(fallbackSpec)
+  for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(fbParts.has(p), `fallback spec missing partId ${p}`)
+})
+
+test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cleanly when absent', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vw-hero-masks-'))
+  try {
+    const id = 'coupe_gt'
+    const dir = join(root, id)
+    mkdirSync(dir, { recursive: true })
+    const fakeGlb = Uint8Array.from([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 1, 2, 3, 4])
+    const glbSha = createHash('sha256').update(fakeGlb).digest('hex')
+    const paintRgba = MASK_CLASSES.find((c) => c.id === MASK_ID.PAINT).rgba
+    const pix = new Uint8Array(4 * 4 * 4)
+    for (let i = 0; i < pix.length; i += 4) pix.set(paintRgba, i)
+    const png = writePng(4, 4, pix)
+    const pngSha = createHash('sha256').update(png).digest('hex')
+    const maskSha256 = {}
+    for (const view of MASK_VIEWS) {
+      writeFileSync(join(dir, `${view}.png`), png)
+      maskSha256[view] = pngSha
+    }
+    const pose = { long: 184, pad: 2, fitTall: 0.31, fitWide: 0.41, bilateralIters: 5 }
+    writeFileSync(join(dir, 'mask.json'), JSON.stringify({
+      version: 1,
+      assetId: id,
+      sourceSha256: glbSha,
+      projection: { pose, scale: 4, size: [188, 56, 76] },
+      maskSha256,
+      marks: [],
+    }))
+
+    const loaded = reviewedHeroRecipe(id, fakeGlb, { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root })
+    assert.ok(loaded, 'arbitrary vehicle id folder should load cleanly')
+    assert.equal(loaded.id, id)
+    assert.equal(loaded.sourceSha256, glbSha)
+    assert.deepEqual(Object.keys(loaded.masks).sort(), [...MASK_VIEWS].sort())
+    assert.equal(loaded.masks.front.mask[0], MASK_ID.PAINT)
+
+    // Missing id, mismatched GLB hash, and path-traversal ids all return null cleanly.
+    assert.equal(reviewedHeroRecipe('nonexistent_car', fakeGlb, { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root }), null)
+    assert.equal(reviewedHeroRecipe(id, Uint8Array.from([1, 2, 3]), { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root }), null)
+    assert.equal(reviewedHeroRecipe('../suv', fakeGlb, { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root }), null)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 const opt = process.argv.indexOf('--glb')

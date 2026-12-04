@@ -1156,6 +1156,11 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       }
     }
     case TRIM_MATTE: {
+      let size = vec3f(textureDimensions(baseline));
+      let halfW = size.z * 0.5;
+      let nx = in.rest.x / max(size.x, 1.0);
+      let ny = in.rest.y / max(size.y, 1.0);
+      let ndz = abs(in.rest.z - halfW) / max(size.z, 1.0);
       if (sub == 8u) {
         let edge = min(min(uv.x,1-uv.x),min(uv.y,1-uv.y));
         let dots = aaEdge(length(fract(uv*vec2f(19,23))-.5)-.20,aa*23.0);
@@ -1163,11 +1168,10 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.albedo = mix(m.albedo,vec3f(.009,.011,.013),frit);
         m.rough = mix(preset.roughness,.29,frit);
       } else if (sub == 9u) {
-        // Crisp procedural dark recessed M-Sport horizontal louver / honeycomb shading for front intakes & grille shutters.
-        let halfW = f32(textureDimensions(baseline).z) * 0.5;
-        let dz = abs(in.rest.z - halfW);
-        let isUpperGrille = in.rest.y >= 24.8 && dz < 16.5;
-        let isCenterLower = dz < 17.5 && in.rest.y < 23.0;
+        // Crisp procedural dark recessed horizontal louver / honeycomb shading for front intakes & grille shutters.
+        // Normalized ratios of baseline size so upper grille, lower intake, splitter bar, and side curtains scale to any car.
+        let isUpperGrille = ny >= 0.354286 && ndz < 0.183333;
+        let isCenterLower = ndz < 0.194444 && ny < 0.328571;
         let tLen = inverseSqrt(max(dot(t, t), 1e-12));
         let bLen = inverseSqrt(max(dot(b, b), 1e-12));
         if (isUpperGrille) {
@@ -1181,13 +1185,13 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.coat = 0.0;
           m.ao *= mix(0.45, 0.85, slatFace);
         } else if (isCenterLower) {
-          // Recessed M-Sport lower center honeycomb mesh + crisp horizontal structural splitter bar.
+          // Recessed lower center honeycomb mesh + crisp horizontal structural splitter bar.
           let hp = vec2f(in.rest.z * 0.72, in.rest.y * 1.15);
           let rowShift = floor(hp.y) * 0.5;
           let cell = abs(fract(vec2f(hp.x + rowShift, hp.y)) - vec2f(0.5));
           let hexD = max(cell.x * 1.15 + cell.y * 0.55, cell.y);
           let rib = smoothstep(0.32, 0.42, hexD);
-          let hBar = 1.0 - smoothstep(0.35, 0.58, abs(in.rest.y - 18.2));
+          let hBar = 1.0 - smoothstep(0.35, 0.58, abs(ny - 0.26) * size.y);
           let solid = max(rib, hBar);
           m.albedo = mix(vec3f(0.005, 0.006, 0.008), vec3f(0.018, 0.020, 0.024), solid);
           m.rough = mix(0.82, 0.24, solid);
@@ -1196,7 +1200,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.ao *= mix(0.42, 0.90, solid);
           m.normal = normalize(n + b * bLen * (0.14 * hBar));
         } else {
-          // Corner M-Sport air-curtain intakes: gloss-black outer frame + crisp dark recessed horizontal louver fins.
+          // Corner air-curtain intakes: gloss-black outer frame + crisp dark recessed horizontal louver fins.
           let louverP = fract(in.rest.y * 0.52);
           let finLip = smoothstep(0.16, 0.28, louverP) * (1.0 - smoothstep(0.54, 0.68, louverP));
           let finTilt = (louverP - 0.38) * finLip;
@@ -1214,7 +1218,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.metal = 0.04;
         m.coat = 0.0;
         m.dielectric = 0.02;
-        if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && in.rest.x > 171.5 && abs(n.x) > 0.62) {
+        if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && nx > 0.912234 && abs(n.x) > 0.62) {
           // Recessed dark anodized horizontal aluminum radiator cooling fins.
           let fin = smoothstep(0.22, 0.72, abs(fract(in.rest.y * 2.2) - 0.5) * 2.0);
           let rib = 1.0 - smoothstep(0.08, 0.16, abs(fract(in.rest.z * 0.18) - 0.5));

@@ -5,8 +5,9 @@
 // then verify topology, component segmentation, orientation, and 5-view orthographic rasters.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { basename, dirname, extname, join, resolve } from 'node:path'
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { readGlb } from './bake-mesh.mjs'
@@ -55,6 +56,108 @@ const VIEW_ALIASES = Object.freeze({
 })
 
 const BOOL_FLAGS = new Set(['help', 'flip-front', 'no-flip-front', 'no-symmetrize', 'symmetrize'])
+const SPLIT_WHEELS_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../../tools/vehicle-colab/split_wheels_glb.py')
+
+function isExecutableFile(p) {
+  try {
+    accessSync(p, fsConstants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Locates a local headless Blender binary in priority order:
+ * explicit `--blender` / `BLENDER_BIN`, `~/.local/opt/blender/blender`,
+ * `~/.local/bin/blender`, then `blender` on `PATH`.
+ */
+export function findBlenderBinary({
+  explicitPath = null,
+  home = homedir(),
+  env = process.env,
+  isExecutable = isExecutableFile,
+} = {}) {
+  const candidates = []
+  if (explicitPath?.trim()) candidates.push(resolve(explicitPath.trim()))
+  if (env.BLENDER_BIN?.trim()) candidates.push(resolve(env.BLENDER_BIN.trim()))
+  if (home) {
+    candidates.push(join(home, '.local', 'opt', 'blender', 'blender'))
+    candidates.push(join(home, '.local', 'bin', 'blender'))
+  }
+  const pathEnv = env.PATH ?? ''
+  for (const dir of pathEnv.split(delimiter)) {
+    if (dir) candidates.push(join(dir, 'blender'))
+  }
+  const seen = new Set()
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue
+    seen.add(candidate)
+    if (isExecutable(candidate)) return candidate
+  }
+  return null
+}
+
+/**
+ * Runs headless local Blender 4.2 (`tools/vehicle-colab/split_wheels_glb.py`)
+ * using `execFileSync` with explicit arguments (no shell interpolation) to carve
+ * the 4 auto-detected wheel arches and emit a watertight 5-component GLB.
+ */
+export function splitWheelsWithBlender({
+  inputGlb,
+  outputGlb,
+  blenderBin = null,
+  scriptPath = SPLIT_WHEELS_SCRIPT,
+  longCells = 184,
+  axles = null,
+  execFile = execFileSync,
+}) {
+  const bin = blenderBin || findBlenderBinary()
+  if (!bin) {
+    throw new Error(
+      'Headless Blender binary not found (checked ~/.local/opt/blender/blender, ~/.local/bin/blender, and PATH). '
+      + 'Install Blender 4.2 LTS under ~/.local/opt/blender or pass --blender <path> (Colab scripts in tools/vehicle-colab/ remain an optional fallback).',
+    )
+  }
+  const inAbs = resolve(inputGlb)
+  const outAbs = resolve(outputGlb)
+  if (!existsSync(inAbs)) throw new Error(`Missing input GLB for --split-wheels: ${inAbs}`)
+  if (!existsSync(scriptPath)) throw new Error(`Missing Blender split script: ${scriptPath}`)
+  mkdirSync(dirname(outAbs), { recursive: true })
+
+  // Ensure embedded textures are standard PNG before Blender runs so lossless PNG splicing always succeeds.
+  const rawBytes = readFileSync(inAbs)
+  const norm = normalizeGlbImagesToPng(rawBytes)
+  let blenderIn = inAbs
+  let tmpNormIn = null
+  if (norm.changed) {
+    tmpNormIn = `${outAbs}.${process.pid}.${Date.now()}.norm-in.glb`
+    writeFileSync(tmpNormIn, norm.glbBytes)
+    blenderIn = tmpNormIn
+  }
+
+  const cfg = {
+    input_glb: blenderIn,
+    output_glb: outAbs,
+    long_cells: longCells,
+    ...(axles ? { axles } : {}),
+  }
+  try {
+    const stdout = execFile(
+      bin,
+      ['--background', '--python', scriptPath, '--', JSON.stringify(cfg)],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    )
+    const match = String(stdout ?? '').match(/BLENDER_SUMMARY:(\{[^\r\n]+\})/)
+    const summary = match ? JSON.parse(match[1]) : null
+    if (!existsSync(outAbs)) {
+      throw new Error(`Blender split exited cleanly but did not write ${outAbs}`)
+    }
+    return { blenderBin: bin, outputGlb: outAbs, summary, originalMimeTypes: norm.originalMimeTypes }
+  } finally {
+    if (tmpNormIn) rmSync(tmpNormIn, { force: true })
+  }
+}
 
 /** Replaces any secret token occurrences before formatting logs or error strings. */
 export function redactSecret(text, secret) {
@@ -96,7 +199,7 @@ function writeAtomic(filePath, data) {
   renameSync(tmp, filePath)
 }
 
-/** Parses CLI flags for both generation mode (`--provider --views --out`) and `--inspect <glb>`. */
+/** Parses CLI flags for generation (`--provider --views --out`), `--split-wheels [glb]`, and `--inspect <glb>`. */
 export function parseGenerateCarGlbArgs(argv = process.argv.slice(2)) {
   const args = [...argv]
   const flag = (name, fb = null) => {
@@ -105,8 +208,11 @@ export function parseGenerateCarGlbArgs(argv = process.argv.slice(2)) {
     const idx = args.indexOf(`--${name}`)
     return idx >= 0 && args[idx + 1] !== undefined && !args[idx + 1].startsWith('--') ? args[idx + 1] : fb
   }
-  const has = (name) => args.includes(`--${name}`)
+  const has = (name) => args.includes(`--${name}`) || args.some((a) => a.startsWith(`--${name}=`))
   const inspect = flag('inspect')
+  const splitWheels = has('split-wheels')
+  const splitWheelsInput = splitWheels ? flag('split-wheels', null) : null
+  const blender = flag('blender')
   const provider = flag('provider', 'hunyuan3d-pro')
   const viewsDir = flag('views')
   const out = flag('out')
@@ -127,7 +233,11 @@ export function parseGenerateCarGlbArgs(argv = process.argv.slice(2)) {
     if (!BOOL_FLAGS.has(key) && !a.includes('=') && args[i + 1] !== undefined && !args[i + 1].startsWith('--')) i++
   }
 
-  return { inspect, provider, viewsDir, out, outDir, falKeyFile, prompt, flipFront, symmetrize, long, fitTall, fitWide, help }
+  return {
+    inspect, splitWheels, splitWheelsInput, blender,
+    provider, viewsDir, out, outDir, falKeyFile, prompt,
+    flipFront, symmetrize, long, fitTall, fitWide, help,
+  }
 }
 
 /** Finds canonical studio view files inside `viewsDir` and encodes them as base64 data URIs. */
@@ -670,9 +780,26 @@ export function inspectGlbAsset({
 function usage() {
   console.error([
     'Usage:',
-    '  node engine/sf/generate-car-glb.mjs --provider <hunyuan3d-pro|rodin-v2|tripo-h31> --views <dir> --out <out.glb> [--fal-key-file <path>] [--prompt "..."] [--flip-front]',
+    '  node engine/sf/generate-car-glb.mjs --provider <hunyuan3d-pro|rodin-v2|tripo-h31> --views <dir> --out <out.glb> [--split-wheels] [--blender <path>] [--fal-key-file <path>] [--prompt "..."] [--flip-front]',
+    '  node engine/sf/generate-car-glb.mjs --split-wheels <in.glb> [--out <dir|out.glb>] [--out-dir <dir>] [--blender <path>] [--flip-front] [--no-symmetrize]',
     '  node engine/sf/generate-car-glb.mjs --inspect <file.glb> [--out-dir <dir>] [--flip-front] [--no-symmetrize]',
   ].join('\n'))
+}
+
+function resolveSplitOutputTarget(inputGlbPath, outOpt, outDirOpt) {
+  const inAbs = resolve(inputGlbPath)
+  const inStem = basename(inAbs, extname(inAbs))
+  if (outOpt) {
+    const outAbs = resolve(outOpt)
+    if (outAbs.toLowerCase().endsWith('.glb')) {
+      return { outGlbPath: outAbs, outDir: dirname(outAbs), stem: basename(outAbs, extname(outAbs)) }
+    }
+    const stem = `${inStem}-split`
+    return { outGlbPath: join(outAbs, `${stem}.glb`), outDir: outAbs, stem }
+  }
+  const outDir = outDirOpt ? resolve(outDirOpt) : dirname(inAbs)
+  const stem = `${inStem}-split`
+  return { outGlbPath: join(outDir, `${stem}.glb`), outDir, stem }
 }
 
 async function main() {
@@ -680,6 +807,41 @@ async function main() {
   if (opts.help) {
     usage()
     process.exit(0)
+  }
+
+  if (opts.splitWheels && opts.splitWheelsInput && !opts.viewsDir) {
+    const inAbs = resolve(opts.splitWheelsInput)
+    if (!existsSync(inAbs)) throw new Error(`Missing GLB file: ${inAbs}`)
+    const { outGlbPath, outDir, stem } = resolveSplitOutputTarget(inAbs, opts.out, opts.outDir)
+    const t0 = performance.now()
+    const split = splitWheelsWithBlender({
+      inputGlb: inAbs,
+      outputGlb: outGlbPath,
+      blenderBin: opts.blender,
+      longCells: opts.long,
+    })
+    const { report, reportPath, sheetPath, normSheetPath } = inspectGlbAsset({
+      glbPath: outGlbPath,
+      outDir,
+      stem,
+      long: opts.long,
+      fitTall: opts.fitTall,
+      fitWide: opts.fitWide,
+      flipFront: opts.flipFront,
+      symmetrize: opts.symmetrize,
+      originalMimeTypes: split.originalMimeTypes,
+    })
+    const sec = ((performance.now() - t0) / 1000).toFixed(1)
+    console.log(`split-wheels in ${sec}s (${split.blenderBin}) -> ${outGlbPath} (${(report.byteLength / 1024 / 1024).toFixed(2)} MB, ${report.triangleCount} tris, ${report.componentCount} components)`)
+    if (split.summary) {
+      console.log(`  auto-axles: lon=${split.summary.lon_axis} track=${split.summary.wheel_track} width=${split.summary.wheel_width} axles=${JSON.stringify(split.summary.axles)}`)
+    }
+    console.log(`  heroReady5Comp=${report.heroReady5Comp} degenerateTris=${report.degenerateTris} baseTex=${JSON.stringify(report.baseTexSize)} mrTex=${JSON.stringify(report.mrTexSize)}`)
+    console.log(`  components=${JSON.stringify(report.components.map((c) => ({ tris: c.triangles, invalid: c.invalidEdges, euler: c.euler })))}`)
+    console.log(`  report -> ${reportPath}`)
+    if (sheetPath) console.log(`  5view  -> ${sheetPath}`)
+    if (normSheetPath) console.log(`  norms  -> ${normSheetPath}`)
+    return
   }
 
   if (opts.inspect) {
@@ -757,10 +919,25 @@ async function main() {
     } catch { /* non-fatal thumbnail download */ }
   }
 
+  let inspectTarget = outAbs
+  let inspectStem = stem
+  if (opts.splitWheels) {
+    const splitPath = join(outDir, `${stem}-split.glb`)
+    const split = splitWheelsWithBlender({
+      inputGlb: outAbs,
+      outputGlb: splitPath,
+      blenderBin: opts.blender,
+      longCells: opts.long,
+    })
+    console.log(`  split-wheels (${split.blenderBin}) -> ${splitPath}`)
+    inspectTarget = splitPath
+    inspectStem = `${stem}-split`
+  }
+
   const { report, reportPath, sheetPath, normSheetPath } = inspectGlbAsset({
-    glbPath: outAbs,
+    glbPath: inspectTarget,
     outDir,
-    stem,
+    stem: inspectStem,
     long: opts.long,
     fitTall: opts.fitTall,
     fitWide: opts.fitWide,

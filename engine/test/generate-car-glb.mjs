@@ -11,6 +11,7 @@ import { writePng } from '../sf/detail.mjs'
 import {
   buildProviderPayload,
   extractModelOutputUrls,
+  findBlenderBinary,
   inspectGlbAsset,
   isEngineReadablePng,
   loadViewDataUris,
@@ -187,6 +188,77 @@ try {
   assert.equal(parsed.falKeyFile, '/tmp/key.txt')
   assert.equal(parsed.flipFront, true)
   assert.equal(parsed.long, 184)
+  assert.equal(parsed.splitWheels, false)
+  assert.equal(parsed.splitWheelsInput, null)
+
+  // 1b. --split-wheels CLI flag parsing (standalone GLB + generation flag + --blender override) & Blender binary discovery.
+  const splitStandalone = parseGenerateCarGlbArgs([
+    '--split-wheels', '/tmp/raw-car.glb',
+    '--out', '/tmp/split-out',
+    '--blender', '/custom/blender',
+  ])
+  assert.equal(splitStandalone.splitWheels, true)
+  assert.equal(splitStandalone.splitWheelsInput, '/tmp/raw-car.glb')
+  assert.equal(splitStandalone.out, '/tmp/split-out')
+  assert.equal(splitStandalone.blender, '/custom/blender')
+
+  const splitEq = parseGenerateCarGlbArgs(['--split-wheels=/tmp/eq-car.glb', '--out-dir', '/tmp/eq-out'])
+  assert.equal(splitEq.splitWheels, true)
+  assert.equal(splitEq.splitWheelsInput, '/tmp/eq-car.glb')
+  assert.equal(splitEq.outDir, '/tmp/eq-out')
+
+  const splitBool = parseGenerateCarGlbArgs([
+    '--provider', 'hunyuan3d-pro',
+    '--views', '/tmp/views',
+    '--out', '/tmp/car.glb',
+    '--split-wheels',
+  ])
+  assert.equal(splitBool.splitWheels, true)
+  assert.equal(splitBool.splitWheelsInput, null)
+
+  const fakeHome = '/mock-home'
+  assert.equal(
+    findBlenderBinary({
+      home: fakeHome,
+      env: { PATH: '/usr/bin:/bin' },
+      isExecutable: (p) => p === '/mock-home/.local/opt/blender/blender' || p === '/usr/bin/blender',
+    }),
+    '/mock-home/.local/opt/blender/blender',
+    'prefers ~/.local/opt/blender/blender over PATH',
+  )
+  assert.equal(
+    findBlenderBinary({
+      home: fakeHome,
+      env: { PATH: '/usr/bin:/bin' },
+      isExecutable: (p) => p === '/mock-home/.local/bin/blender' || p === '/usr/bin/blender',
+    }),
+    '/mock-home/.local/bin/blender',
+    'falls back to ~/.local/bin/blender before PATH',
+  )
+  assert.equal(
+    findBlenderBinary({
+      home: fakeHome,
+      env: { PATH: '/usr/local/bin:/usr/bin' },
+      isExecutable: (p) => p === '/usr/bin/blender',
+    }),
+    '/usr/bin/blender',
+    'falls back to blender on PATH',
+  )
+  assert.equal(
+    findBlenderBinary({
+      explicitPath: '/opt/custom/blender',
+      home: fakeHome,
+      env: { PATH: '/usr/bin' },
+      isExecutable: (p) => p === '/opt/custom/blender' || p === '/mock-home/.local/opt/blender/blender',
+    }),
+    '/opt/custom/blender',
+    'explicit --blender path wins over defaults',
+  )
+  assert.equal(
+    findBlenderBinary({ home: fakeHome, env: { PATH: '/usr/bin' }, isExecutable: () => false }),
+    null,
+    'returns null cleanly when no Blender binary exists',
+  )
 
   const keyFile = join(tmp, 'secret.txt')
   writeFileSync(keyFile, 'fal_test_super_secret_12345\n')
