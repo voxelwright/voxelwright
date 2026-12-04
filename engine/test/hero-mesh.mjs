@@ -537,7 +537,14 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
     assert.ok(part >= 0 && part <= MAX_HERO_PART_ID, `vertex ${i} part ${part} outside 0..${MAX_HERO_PART_ID}`)
     seenParts.add(part)
   }
+  // With the Richter K3 module pack on disk the engine bay is its own sub-mesh, not exterior triangles.
+  const modularBay = typeof hero.modules === 'object' && hero.modules.subs.some(({ slot }) => slot === 'engineBay')
+  if (modularBay) {
+    assert.ok(!seenParts.has(HERO_PART_ID.ENGINE_BAY), 'a modular bay replaces the procedural one')
+    assert.ok(bake.heroSubMeshes?.some(({ slot }) => slot === 'engineBay'), 'the modular bay is published')
+  }
   for (let part = 0; part <= HERO_PART_ID.FENDER_FR; part++) {
+    if (modularBay && part === HERO_PART_ID.ENGINE_BAY) continue
     assert.ok(seenParts.has(part), `missing authored partId ${part}`)
     assert.ok(hero.parts[part] > 0, `empty triangle count for partId ${part}`)
   }

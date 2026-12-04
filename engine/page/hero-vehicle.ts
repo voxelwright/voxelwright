@@ -7,6 +7,42 @@ import type { Piece } from './pieces.ts'
 import type { FootProfile, WheelProfile } from './wheels.ts'
 
 type V3 = readonly [number, number, number]
+/**
+ * A live screen placed by the bake over a modular cockpit GLB (`record.heroCockpit`, #584): its centre in body
+ * cells of the record's rest frame, its half width and height in body cells, and its lean back from vertical.
+ */
+export interface CockpitQuadAnchor {
+  readonly center: readonly [number, number, number]
+  readonly halfW: number
+  readonly halfH: number
+  readonly leanDeg: number
+}
+export interface HeroCockpitAnchors {
+  readonly screen?: CockpitQuadAnchor
+  readonly cluster?: CockpitQuadAnchor
+  /** `null`: the modular wheel has no hub roundel. Absent: the procedural one. */
+  readonly hub?: CockpitQuadAnchor | null
+}
+
+const validAnchor = (a: unknown): a is CockpitQuadAnchor => {
+  if (!a || typeof a !== 'object') return false
+  const { center, halfW, halfH, leanDeg } = a as Record<string, unknown>
+  return Array.isArray(center) && center.length === 3 && center.every(Number.isFinite)
+    && typeof halfW === 'number' && halfW > 0 && typeof halfH === 'number' && halfH > 0 && Number.isFinite(leanDeg)
+}
+
+/** Validate `record.heroCockpit`; anything malformed throws rather than silently falling back. */
+export function parseHeroCockpit(raw: unknown, url: string): HeroCockpitAnchors | undefined {
+  if (raw === undefined) return undefined
+  const fail = (why: string) => new Error(`Invalid heroCockpit for ${url}: ${why}`)
+  if (!raw || typeof raw !== 'object') throw fail('not an object')
+  const { screen, cluster, hub } = raw as Record<string, unknown>
+  if (screen !== undefined && !validAnchor(screen)) throw fail('screen')
+  if (cluster !== undefined && !validAnchor(cluster)) throw fail('cluster')
+  if (hub !== undefined && hub !== null && !validAnchor(hub)) throw fail('hub')
+  return { ...(screen ? { screen } : {}), ...(cluster ? { cluster } : {}), ...(hub !== undefined ? { hub } : {}) }
+}
+
 export type HeroSubMeshSlot = 'cockpit' | 'engineBay' | 'rim' | 'boltOn'
 export type HeroSubMeshVisibility = 'always' | 'cabin' | 'engineBay' | 'wheel'
 /**
@@ -33,6 +69,8 @@ export interface VehicleHero {
   tint?: HeroInstance['paintTint']
   paintMaterialId?: number
   subMeshes?: readonly HeroSubMeshDescriptor[]
+  /** Live screen anchors over a modular cockpit GLB (`record.heroCockpit`). */
+  cockpit?: HeroCockpitAnchors
 }
 
 const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]
@@ -71,7 +109,7 @@ export function parseHeroSubMeshes(raw: unknown, base: URL, url: string): HeroSu
   })
 }
 
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown }, url: string): VehicleHero | undefined {
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown }, url: string): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -87,8 +125,9 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   }
   const base = new URL(url, location.href)
   const subMeshes = parseHeroSubMeshes(doc.heroSubMeshes, base, url)
+  const cockpit = parseHeroCockpit(doc.heroCockpit, url)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href },
-    charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}) }
+    charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}) }
 }
 
 export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x: number, y: number, z: number) => boolean> {
@@ -161,6 +200,15 @@ export interface WornHero {
   live?: HeroCrop
 }
 
+/**
+ * Whether a worn hero carries an engine bay anywhere: the exterior's procedural bay, or a modular `engineBay`
+ * sub-mesh (or any sub-mesh skin with ENGINE_BAY triangles). Mechanical voxels and the sheared back wall follow it.
+ */
+export function hasHeroEngineBay(hero: Pick<WornHero, 'skin' | 'subs'> | undefined): boolean {
+  if (!hero) return false
+  return Boolean(hero.skin?.hasEngineBay || hero.subs?.some(s => s.sub.slot === 'engineBay' || s.skin.hasEngineBay))
+}
+
 /** Release a piece's exterior skin and every sub-mesh skin forked with it. */
 export function releaseWornHero(hero: WornHero | undefined) {
   if (!hero) return
@@ -209,8 +257,9 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   const { size: [w, h, d], kinds, exteriorAir, cabinSill, mechanical } = hero.original
   // Hero-owned burned wreck hulks (cutKind === 4) render cleanly via HMS1 body + COCKPIT + ENGINE_BAY:
   // suppress coarse/fine voxel exterior shell faces so zero hollow blocky grey voxel shells poke through.
-  if (hero.hulk) return Boolean(hero.skin?.hasEngineBay) || !mechanical(x, y, z)
-  if (mechanical(x, y, z)) return Boolean(hero.skin?.hasEngineBay)
+  const bay = hasHeroEngineBay(hero)
+  if (hero.hulk) return bay || !mechanical(x, y, z)
+  if (mechanical(x, y, z)) return bay
   // Stock panes remain in collision and occupancy. The mesh owns the optical surface.
   if ((kind & 15) === 11) return true
   if (!kinds[(y * d + z) * w + x]) return false
@@ -280,7 +329,7 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   const center = piece.cracks?.[zone]
   return {
     skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
-    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
+    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,

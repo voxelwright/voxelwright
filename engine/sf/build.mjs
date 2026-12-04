@@ -539,7 +539,7 @@ for (const k of realm.kept ?? []) {
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
       ...(c.detail ? { detail: c.detail } : {}),
-      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}) } : {}),
+      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}), ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}) } : {}),
       fine,
     }))
     console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)

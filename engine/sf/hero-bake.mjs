@@ -16,7 +16,8 @@ import {
 } from './hero-mesh.mjs'
 import { heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
 import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { buildRichterK3Cuts } from './cars/richter-k3-cuts.mjs'
+import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
+import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
 const DEFAULT_MASKS_ROOT = new URL('./masks/', import.meta.url)
 const recipeVersion = 'hero-vehicle:11:landmark-curve-sliced:hms1'
@@ -119,6 +120,60 @@ export const CUT_SPECS = Object.freeze({
   suv: buildRichterK3Cuts,
 })
 
+/** Per-vehicle modular GLB packs (#584): `(modulesDir?) => { subs, rim?, cockpit?, eye } | null`. */
+export const HERO_MODULES = Object.freeze({
+  suv: richterK3Modules,
+})
+
+/**
+ * The modular sub-mesh pack for vehicle `id`: `modulesDir` undefined uses the vehicle's own default folder,
+ * null or false bakes the procedural cockpit, bay and rim, a string reads that folder. Null when none applies.
+ */
+export function resolveHeroModules(id, modulesDir = undefined) {
+  if (modulesDir === null || modulesDir === false) return null
+  const entry = HERO_MODULES[id]
+  if (!entry) return null
+  return modulesDir === undefined ? entry() : entry(modulesDir)
+}
+
+/** Whether a resolved pack replaces the voxel cockpit (`cabinOf`'s `modularCockpit`). */
+export const heroModulesHaveCockpit = (modules) => Boolean(modules?.subs.some((s) => s.opts.slot === 'cockpit'))
+
+/**
+ * Bake a resolved pack: each sub-mesh (cached by GLB digest and options), the rim centre, and a ray check that
+ * the live screens it anchors stand on the cockpit (never buried in it, never floating off it).
+ */
+export function bakeHeroModules(modules, { eye }) {
+  if (!modules) return null
+  const t0 = performance.now()
+  const heroSubMeshes = modules.subs.map(({ file, opts }) => bakeHeroSubMesh(file, opts))
+  const rimMesh = modules.rim ? bakeHeroRimCenter(modules.rim.file, modules.rim.opts) : null
+  let screens = null
+  if (modules.cockpit) {
+    const parts = heroSubMeshes.filter((s) => s.slot === 'cockpit').map((s) => heroMeshTriangles(s.bytes))
+    const triangles = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
+    parts.reduce((at, p) => (triangles.set(p, at), at + p.length), 0)
+    screens = cockpitScreenClearance(triangles, eye.map((x) => x * 4), modules.cockpit)
+    for (const [name, r] of Object.entries(screens)) {
+      if (r.buried || r.backed < Math.ceil(r.rays * 0.8)) {
+        throw new Error(`modular cockpit ${name} is ${r.buried ? 'buried in' : 'floating off'} the cockpit (${JSON.stringify(r)})`)
+      }
+    }
+  }
+  const stats = {
+    subs: heroSubMeshes.map((s) => ({ id: s.id, slot: s.slot, ...s.stats })),
+    ...(rimMesh ? { rim: rimMesh.stats } : {}),
+    ...(screens ? { screens } : {}),
+    ms: +(performance.now() - t0).toFixed(0),
+  }
+  return {
+    heroSubMeshes: heroSubMeshes.map(({ stats: _stats, ...sub }) => sub),
+    rimMesh: rimMesh ? { count: rimMesh.count, dataB64: rimMesh.dataB64 } : null,
+    cockpit: modules.cockpit ?? null,
+    stats,
+  }
+}
+
 /**
  * Resolves the cut specification for any vehicle `id` from detected landmarks:
  * supports static specs, `(landmarks) => spec` factories registered in `CUT_SPECS`,
@@ -136,7 +191,7 @@ export function resolveHeroCutSpec(id, landmarks, cutSpecOverride = null) {
  * shut-line slicing, subtle 2-3 mm panel recesses, feature-preserving bilateral
  * fairing, and `(label, partId)`-preserving QEM reduction.
  */
-export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, seats, bodyCoarse, mechanical, cutSpec = null }) {
+export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, seats, bodyCoarse, mechanical, cutSpec = null, modules = null }) {
   const t0 = performance.now()
   const vehicleId = recipe?.id ?? recipe?.assetId ?? 'suv'
   const landmarks = detectVehicleLandmarks({
@@ -166,11 +221,14 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   }
   const tCheck = performance.now()
 
-  const cabin = buildHeroCabin(exterior, { outside, eye, seats })
+  const moduleBake = bakeHeroModules(modules, { eye })
+  const modularBay = Boolean(moduleBake?.heroSubMeshes.some((s) => s.slot === 'engineBay'))
+  const cabin = buildHeroCabin(exterior, { outside, eye, seats, screenAnchor: moduleBake?.cockpit?.screen })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
     throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, eye ${JSON.stringify(eye)})`)
   }
-  const engineBay = buildHeroEngineBay(resolvedCutSpec.engineBay)
+  // A modular engine bay sub-mesh replaces the procedural one (its ~1.5K triangles leave the exterior buffer).
+  const engineBay = modularBay ? null : buildHeroEngineBay(resolvedCutSpec.engineBay)
   const wheelLiners = buildHeroWheelArchLiners({ wells: source.wells, ...resolvedCutSpec.wheelArchLiners })
   const grilleOnly = resolvedCutSpec.grille ? buildHeroGrille(resolvedCutSpec.grille) : null
   const exteriorClean = grilleOnly ? recessGrilleCavity(exterior, resolvedCutSpec.grille) : exterior
@@ -202,6 +260,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     throw new Error(`Hero "${vehicleId}" triangle budget or layer coverage failed (${triangles} triangles)`)
   }
   for (let part = 0; part <= HERO_PART_ID.FENDER_FR; part++) {
+    if (part === HERO_PART_ID.ENGINE_BAY && modularBay) continue
     if (!mesh.parts[part]) throw new Error(`Hero "${vehicleId}" curve-sliced mesh is missing part ${part}`)
   }
   for (let i = 3; i < mesh.tags.length; i += 4) {
@@ -223,7 +282,9 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
         radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
       })),
     heroBadges: resolvedCutSpec.badges,
+    ...(moduleBake ? { heroSubMeshes: moduleBake.heroSubMeshes, rimMesh: moduleBake.rimMesh, heroCockpit: moduleBake.cockpit } : {}),
     stats: {
+      modules: moduleBake ? moduleBake.stats : 'procedural',
       source: 'curve-sliced',
       landmarks,
       byteLength: heroBytes.length,
@@ -237,7 +298,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
       components: source.components,
       exteriorTriangles: exterior.labels.length,
       preFairTriangles: preFair.labels.length,
-      engineBayTriangles: engineBay.triangles.length,
+      engineBayTriangles: engineBay?.triangles.length ?? 0,
       wheelLinerTriangles: wheelLiners.triangles.length,
       grilleTriangles: grille?.triangles.length ?? 0,
       panelRimTriangles: panelRims?.triangles.length ?? 0,

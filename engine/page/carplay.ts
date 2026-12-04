@@ -6,6 +6,7 @@ import type { Target } from '../probe/gpu.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Living, Thing } from './living.ts'
 import { powertrainOf } from './living.ts'
+import type { CockpitQuadAnchor } from './hero-vehicle.ts'
 import type { MapSystem } from './minimap.ts'
 import { formatDistance } from './gps.ts'
 import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens } from './screens.ts'
@@ -102,6 +103,24 @@ const SUV_PIXELS: readonly [number, number] = [1024, 480]
 const CLUSTER_PIXELS: readonly [number, number] = [512, 220]
 const HUB_BADGE_PIXELS: readonly [number, number] = [192, 192]
 
+/** One live screen quad from a baked anchor, oriented like `computeCarPlayScreenLocal` for the vehicle's front. */
+export function cockpitQuadSpec(profile: CarPlayProfile, anchor: CockpitQuadAnchor, front: number | undefined, pixels: readonly [number, number]): CarPlayScreenSpec {
+  const lean = (anchor.leanDeg * Math.PI) / 180, cosL = Math.cos(lean), sinL = Math.sin(lean)
+  const f = FRONTS[(front ?? 0) & 3] ?? FRONTS[0]
+  const r: readonly [number, number, number] = [-f[2], 0, f[0]]
+  const { halfW, halfH } = anchor
+  return {
+    profile,
+    center: [anchor.center[0], anchor.center[1], anchor.center[2]],
+    hu: [r[0] * halfW, 0, r[2] * halfW],
+    hv: [f[0] * sinL * halfH, cosL * halfH, f[2] * sinL * halfH],
+    normal: [-f[0] * cosL, sinL, -f[2] * cosL],
+    widthM: (halfW * 2) / M,
+    heightM: (halfH * 2) / M,
+    pixels,
+  }
+}
+
 /**
  * Identifies whether a driven vehicle has a `cabin.mjs` CarPlay-capable dashboard screen (`saloon` or `suv`).
  * Requires an intact 1.25 cm cabin interior look (`parts.length >= 2 && parts[1].per >= 8`) so vehicles
@@ -133,8 +152,11 @@ export function computeCarPlayScreenLocal(
     eye: readonly [number, number, number]
     outside: { low: readonly [number, number, number]; size: readonly [number, number, number]; per: number; cells?: Uint16Array | string }
     front?: number
+    /** A baked modular-cockpit display (`record.heroCockpit.screen`) wins over the voxel dash's layout. */
+    anchor?: CockpitQuadAnchor
   },
 ): CarPlayScreenSpec {
+  if (opts.anchor) return cockpitQuadSpec(profile, opts.anchor, opts.front, profile === 'saloon' ? SALOON_PIXELS : SUV_PIXELS)
   const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const out = opts.outside
   const middle = (out.low[2] + out.size[2] / out.per / 2) / M
@@ -1266,9 +1288,13 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const p0 = parts[0]
     const rawCells = thing.fine?.[0]?.cells
     const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells instanceof Uint16Array ? { cells: rawCells } : {}) }
-    const spec = computeCarPlayScreenLocal(profile, { eye, outside, front: thing.motor.front })
-    const clusterSpec = computeClusterLocal(profile, { eye, outside, front: thing.motor.front })
-    const hubBadgeSpec = computeHubBadgeLocal(profile, { eye, front: thing.motor.front })
+    // A modular cockpit's bake publishes where its display, cluster recess and hub are (`record.heroCockpit`).
+    const cockpit = thing.hero?.cockpit
+    const front = thing.motor.front
+    const spec = computeCarPlayScreenLocal(profile, { eye, outside, front, ...(cockpit?.screen ? { anchor: cockpit.screen } : {}) })
+    const clusterSpec = cockpit?.cluster ? cockpitQuadSpec(profile, cockpit.cluster, front, CLUSTER_PIXELS) : computeClusterLocal(profile, { eye, outside, front })
+    const hubBadgeSpec = cockpit?.hub === null ? undefined
+      : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front })
     const next = { eyeKey, spec, clusterSpec, hubBadgeSpec }
     specCache.set(thing, next)
     return next

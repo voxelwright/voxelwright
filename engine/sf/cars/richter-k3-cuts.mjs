@@ -2,6 +2,9 @@
 // generic vehicle panel cutter (`hero-landmarks.mjs`). Base panel shut-line cuts, engine bay,
 // and wheel-arch liners are synthesized automatically from detected landmarks; only K3-specific
 // semantic refinements, parametric grille, exhaust tips, badges, and undertray clips live here.
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { HERO_PART_ID } from '../../page/hero-limits.mjs'
 import { kidneyApertureLoop } from '../hero-grille.mjs'
 import { deriveGenericVehicleCuts } from '../hero-landmarks.mjs'
@@ -240,3 +243,103 @@ export function buildRichterK3Cuts(landmarks = RICHTER_K3_DEFAULT_LANDMARKS) {
 
 /** Backward-compatible static Richter K3 cut spec built from its default `[188, 70, 90]` landmarks. */
 export const RICHTER_K3_CUTS = buildRichterK3Cuts(RICHTER_K3_DEFAULT_LANDMARKS)
+
+// ── Modular GLB pack (Reset Wave 3, #584) ──
+// Five reviewed image-to-3D GLBs live outside the repository. Each is used only when its file is on disk, so a
+// fresh checkout or CI bakes the procedural cockpit, bay and rim. Placements are fine cells of the [188, 70, 90]
+// rest grid (+x front, +y up, +z passenger). GLB axes were read from orthographic renders of each file:
+// dash, wheel and seat stand on y = 0; the dash and wheel face +z, the seat faces +z, the engine's radiator is +z.
+export const RICHTER_K3_MODULES_DIR = join(homedir(), '.village', 'engine', 'asset-bench', 'richter-k3-v2', 'modules', 'out')
+
+const WHEEL_CENTRE = Object.freeze([118.32, 41.32, 33.32])
+const WHEEL_TILT = 22
+// Dash: 49.9 fine cells per GLB unit puts the GLB's instrument hood on the driver (z 33.32) and its display on
+// the centreline (the hood-to-display spacing is 0.2345 GLB units). The hood sits low enough that the eye sees it
+// through the wheel's upper opening. The cabin is shorter and narrower than the GLB's car, so the dash's front
+// (past the display) folds into the 3 cells before the windscreen, its outer ends stretch to the door cards, and
+// the console's foot reaches the floor.
+const DASH_SCALE = 49.9
+const DASH_HOOD_GLB = Object.freeze([-0.207, 0.288, -0.0067])
+const DASH_HOOD = Object.freeze([125.0, 42.6, 33.32])
+const DASH_DISPLAY_GLB = Object.freeze([0.0275, 0.333, 0.019])
+/** A GLB point of the dash in fine cells (rotateY -90: GLB +z faces the driver, GLB +x is the passenger side). */
+const dashAt = ([gx, gy, gz]) => [
+  DASH_HOOD[0] - (gz - DASH_HOOD_GLB[2]) * DASH_SCALE,
+  DASH_HOOD[1] + (gy - DASH_HOOD_GLB[1]) * DASH_SCALE,
+  DASH_HOOD[2] + (gx - DASH_HOOD_GLB[0]) * DASH_SCALE,
+]
+const DASH_FLOOR = DASH_HOOD[1] - DASH_HOOD_GLB[1] * DASH_SCALE
+
+/**
+ * Live screens over the modular dash, in body cells (10 cm; fine / 4): the CarPlay display fills the GLB display's
+ * glass (12.7 degree lean), the cluster fills the hood's recess, and the hub roundel sits on the wheel's airbag.
+ * Each stands 0.3 fine cells proud of the surface it covers.
+ */
+function cockpitAnchors({ dash, wheel }) {
+  const body = (p) => p.map((x) => +(x / 4).toFixed(4))
+  const proud = (p, leanDeg, cells) => {
+    const r = leanDeg * Math.PI / 180
+    return [p[0] - Math.cos(r) * cells, p[1] + Math.sin(r) * cells, p[2]]
+  }
+  const out = {}
+  if (dash) {
+    out.screen = { center: body(proud(dashAt(DASH_DISPLAY_GLB), 12.7, 0.3)), halfW: +(0.0935 * DASH_SCALE / 4).toFixed(4), halfH: +(0.028 * DASH_SCALE / 4).toFixed(4), leanDeg: 12.7 }
+    out.cluster = { center: body(proud([DASH_HOOD[0], DASH_HOOD[1] + 0.2, DASH_HOOD[2]], 2, 0.3)), halfW: +(0.07 * DASH_SCALE / 4).toFixed(4), halfH: +(0.024 * DASH_SCALE / 4).toFixed(4), leanDeg: 2 }
+  }
+  if (wheel) out.hub = { center: body(proud(WHEEL_CENTRE, WHEEL_TILT, 1.55)), halfW: 0.2, halfH: 0.2, leanDeg: WHEEL_TILT }
+  else if (dash) out.hub = null
+  return out
+}
+
+/**
+ * The Richter K3's modular sub-meshes, rim and live-screen anchors for the GLBs present in `dir`, or null when
+ * none is. `subs` are `bakeHeroSubMesh(file, opts)` calls; `rim` a `bakeHeroRimCenter(file, opts)` call.
+ */
+export function richterK3Modules(dir = RICHTER_K3_MODULES_DIR) {
+  const file = (name) => {
+    const path = join(dir, `${name}.glb`)
+    return existsSync(path) ? path : null
+  }
+  const dash = file('cockpit-dash'), wheel = file('steering-wheel'), seat = file('sport-seat'), engine = file('engine-i6'), rim = file('rim-699m')
+  const subs = []
+  if (dash) {
+    subs.push({ file: dash, opts: {
+      slot: 'cockpit', id: 'cockpit-dash', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 8000, rotateY: -90,
+      anchor: { from: [...DASH_HOOD_GLB], to: [...DASH_HOOD] }, scale: DASH_SCALE,
+      warp: [
+        { axis: 'x', points: [[125.6, 125.6], [141, 127.5]] },
+        { axis: 'z', points: [[22.6, 15.5], [28, 28], [62, 62], [67.6, 73.5]] },
+        { axis: 'y', points: [[DASH_FLOOR, 16.5], [DASH_FLOOR + 5, DASH_FLOOR + 5]], where: { axis: 'z', from: 39.5, to: 50.5, fade: 1 } },
+      ],
+    } })
+  }
+  if (wheel) {
+    // The GLB's rim already leans 14.7 degrees (top toward -z, its column side); 7.3 more makes cabin.mjs's 22.
+    subs.push({ file: wheel, opts: {
+      slot: 'cockpit', id: 'steering-wheel', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 7000, rotateY: -90, rotateZ: WHEEL_TILT - 14.7,
+      anchor: { from: [0, 0.505, 0.038], to: [...WHEEL_CENTRE] }, scale: 14.2,
+    } })
+  }
+  if (seat) {
+    // Seat back's front at 0.7 GLB units up stands where cabin.mjs put it; narrower than the GLB (the K3's seats
+    // are 24 cells apart), and its rails reach the floor.
+    const opts = {
+      slot: 'cockpit', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 5500, rotateY: 90,
+      anchor: { from: [-0.043, 0.7, -0.22], to: [93.2, 44.6, 32.92] }, scale: [38, 38, 24],
+      warp: [{ axis: 'y', points: [[18, 16.2], [20, 20]] }],
+    }
+    subs.push({ file: seat, opts: { ...opts, id: 'seat-fl' } }, { file: seat, opts: { ...opts, id: 'seat-fr', mirrorZ: MID } })
+  }
+  if (engine) {
+    subs.push({ file: engine, opts: {
+      slot: 'engineBay', id: 'engine-i6', part: HERO_PART_ID.ENGINE_BAY, visibility: 'engineBay', targetTris: 8000, rotateY: 90,
+      box: [136.5, 180.5, 15.5, 38.5, 21.5, 68.5],
+    } })
+  }
+  if (!subs.length && !rim) return null
+  return {
+    subs,
+    ...(rim ? { rim: { file: rim, opts: { targetTris: 1800, rimRadius: 0.705, faceZ0: -0.22, faceZ1: 0.45 } } } : {}),
+    ...(dash || wheel ? { cockpit: cockpitAnchors({ dash, wheel }) } : {}),
+  }
+}

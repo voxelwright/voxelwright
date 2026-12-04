@@ -28,7 +28,7 @@ import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
-import { bakeReviewedHero, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
+import { bakeReviewedHero, heroModulesHaveCockpit, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
 
 const bakeHero = (_opts, input) => bakeReviewedHero(input)
 import { packHeroMechanical, validateHeroMesh } from './hero-mesh.mjs'
@@ -4119,6 +4119,22 @@ function writeHeroGeomCache(cachePath, baked) {
   try { writeAtomic(cachePath, Buffer.concat(parts)) } catch { /* best-effort cache */ }
 }
 
+/**
+ * A record with a hero bake's modular outputs: live-screen anchors (`heroCockpit`) and the hero rim centre on
+ * `motor.wheels.rimMesh`. Without a pack both are removed, so a rebake never keeps a stale rim or anchor.
+ */
+function withHeroModules(record, hero) {
+  const { heroCockpit: _cockpit, ...rest } = record
+  const wheels = rest.motor?.wheels ? { ...rest.motor.wheels } : null
+  if (wheels) delete wheels.rimMesh
+  if (wheels && hero.rimMesh) wheels.rimMesh = hero.rimMesh
+  return {
+    ...rest,
+    ...(rest.motor ? { motor: { ...rest.motor, ...(wheels ? { wheels } : {}) } } : {}),
+    ...(hero.heroCockpit ? { heroCockpit: hero.heroCockpit } : {}),
+  }
+}
+
 export function bakeGlbGeometryStage(opts) {
   const {
     glbPath,
@@ -4478,17 +4494,20 @@ export function bakeGlbToCar(opts) {
           seats: prev.seats,
           bodyCoarse,
           mechanical: prev.mechanical,
+          modules: resolveHeroModules(id, opts.heroModulesDir),
         })
-        const record = {
+        // The cabin look is reused as it was baked: a pack added since needs a full bake to drop the voxel cockpit.
+        const record = withHeroModules({
           ...prev,
           heroCharts: hero.heroCharts,
           heroWheels: hero.heroWheels,
-        }
+        }, hero)
         const totalMs = +(performance.now() - t0).toFixed(0)
         const stage2Ms = +(performance.now() - s2Start).toFixed(0)
         return {
           record,
           heroBytes: hero.heroBytes,
+          ...(hero.heroSubMeshes ? { heroSubMeshes: hero.heroSubMeshes } : {}),
           stats: {
             ms: totalMs,
             stage1Ms: stage1.stage1Ms,
@@ -5286,7 +5305,9 @@ export function bakeGlbToCar(opts) {
   const insideSize = [cabX1 - cabX0, cabY1 - cabY0, cabZ1 - cabZ0].map((span) => Math.ceil(span * cabinScale))
   const insideLow = [cabX0 / per, cabY0 / per, cabZ0 / per]
   const insideEmpty = { kinds: new Uint16Array(insideSize[0] * insideSize[1] * insideSize[2]), size: insideSize, per: insidePer, low: insideLow }
-  const cab = cabinOf(cabin, insideEmpty, outside, { seats, eye, hero: Boolean(stage1.hero) })
+  // A modular cockpit pack (hero sub-meshes: dash, wheel, seats) replaces the voxel ones in the cabin look.
+  const heroModules = stage1.hero ? resolveHeroModules(id, opts.heroModulesDir) : null
+  const cab = cabinOf(cabin, insideEmpty, outside, { seats, eye, hero: Boolean(stage1.hero), modularCockpit: heroModulesHaveCockpit(heroModules) })
   const clipped = clipInteriorToShell({ kinds: cab.kinds, size: insideSize, per: insidePer, low: insideLow }, outside)
   const inside = { kinds: clipped.kinds, size: insideSize, per: insidePer, low: insideLow }
 
@@ -5438,10 +5459,11 @@ export function bakeGlbToCar(opts) {
   }
 
   const mechanical = mech.authored ? packHeroMechanical(mech.authored,baked.size) : null
-  const hero = stage1.hero ? bakeHero(opts, { ...stage1.hero, baked, outside, eye, seats, bodyCoarse, mechanical }) : null
+  const hero = stage1.hero ? bakeHero(opts, { ...stage1.hero, baked, outside, eye, seats, bodyCoarse, mechanical, modules: heroModules }) : null
   if (hero) {
     record.heroCharts = hero.heroCharts
     record.heroWheels = hero.heroWheels
+    Object.assign(record, withHeroModules(record, hero))
   }
   if (mechanical) record.mechanical = mechanical
   const totalMs = +(performance.now() - t0).toFixed(0)
@@ -5450,6 +5472,7 @@ export function bakeGlbToCar(opts) {
   return {
     record,
     ...(hero ? { heroBytes: hero.heroBytes } : {}),
+    ...(hero?.heroSubMeshes ? { heroSubMeshes: hero.heroSubMeshes } : {}),
     ...(builtProvenance ? { provenance: builtProvenance } : {}),
     ...(builtClassified ? { classified: builtClassified } : {}),
     stats: {
@@ -5584,7 +5607,7 @@ if (isMain) {
     process.exit(1)
   }
   const outAbs = resolve(outDir)
-  const { record, provenance, stats, heroBytes } = bakeGlbToCar({
+  const { record, provenance, stats, heroBytes, heroSubMeshes } = bakeGlbToCar({
     glbPath: resolve(glbPath),
     id,
     hero: id === 'suv',
@@ -5610,7 +5633,7 @@ if (isMain) {
     ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
     provenance: !flag('no-provenance'),
   })
-  const entry = writeBakedCar(outAbs, id, record, { heroBytes })
+  const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes })
   if (provenance) writeProvenance(join(outAbs, id), provenance)
   console.log(`baked ${id} (${record.name}) in ${stats.ms} ms (${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms) -> ${join(outAbs, entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
   if (!stats.heroOnly) {

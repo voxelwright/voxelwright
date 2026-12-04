@@ -721,9 +721,10 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   }
 
   // 6. Hub: its face over the spokes' roots, the cap, and five lug nuts between the spokes.
-  // A paired look's hub is small, so the forks of its Vs show.
+  // A paired look's hub is small, so the forks of its Vs show. A baked rim centre sculpts its own hub face and
+  // recessed bolts, so only the roundel cap is laid over it.
   const hub = (look.paired ? 0.25 : 0.31) * R, capR = 0.12 * R
-  lathe(m, [
+  if (!rimCentre) lathe(m, [
     { r: hub, z: 0.392, col: ALLOY },
     { r: hub - 0.012, z: 0.424, col: ALLOY },
     { r: capR + 0.008, z: 0.43, col: scale(ALLOY, 0.8) },
@@ -736,7 +737,7 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
     { r: 0, z: 0.456, col: CAP, along: capR },
   ], 24, M_CAP, CAP_KIND)
   const lugR = (look.paired ? 0.19 : 0.235) * R, nut = look.paired ? 0.026 : 0.03
-  for (let k = 0; k < 5; k++) {
+  for (let k = 0; k < (rimCentre ? 0 : 5); k++) {
     const a = (k / 5) * TAU + Math.PI / SPOKES
     const cx = lugR * Math.cos(a), cy = lugR * Math.sin(a)
     const corner = (j: number, z: number): V3 => [cx + nut * Math.cos((j / 6) * TAU), cy + nut * Math.sin((j / 6) * TAU), z]

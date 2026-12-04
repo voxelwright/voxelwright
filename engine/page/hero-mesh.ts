@@ -1,5 +1,5 @@
 // HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
-import { HERO_ALL_PARTS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
@@ -67,9 +67,14 @@ interface MeshData {
   readonly atlas: Uint8Array<ArrayBuffer>
   readonly ranges: readonly DrawRange[]
   readonly hasEngineBay: boolean
+  /**
+   * Every vertex carries HERO_FLAG_ALBEDO_ATLAS: the atlas is sRGB albedo + roughness, not the detail look-up.
+   * Bit 1 also marks crease vertices on an exterior, so one flagged vertex is not enough.
+   */
+  readonly hasAlbedoAtlas: boolean
 }
 
-function decodeMesh(buffer: ArrayBuffer): MeshData {
+export function decodeMesh(buffer: ArrayBuffer): MeshData {
   const words = new DataView(buffer)
   const word = (at: number) => words.getUint32(at, true)
   const fail = () => new Error('Invalid HMS1 payload')
@@ -86,7 +91,7 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
   const indices = new Uint8Array(buffer, indexOffset, atlasOffset - indexOffset)
   const half = (at: number) => words.getUint16(at, true)
   if (new Uint8Array(buffer, indexEnd, atlasOffset - indexEnd).some(x => x !== 0)) throw fail()
-  let hasEngineBay = false
+  let hasEngineBay = false, hasAlbedoAtlas = true
   for (let p = vertexOffset; p < indexOffset; p += VERTEX_BYTES) {
     const part = words.getUint8(p + 19)
     if ([0, 2, 4].some(i => (half(p + i) & 0x7c00) === 0x7c00) || half(p + 6) !== 0x3c00
@@ -94,6 +99,7 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
         || words.getUint8(p + 16) > 6 || words.getUint8(p + 17) > 7
         || words.getUint8(p + 18) > 9 || part > MAX_HERO_PART_ID) throw fail()
     if (part === HERO_PART_ID.ENGINE_BAY) hasEngineBay = true
+    if ((words.getUint8(p + 17) & HERO_FLAG_ALBEDO_ATLAS) === 0) hasAlbedoAtlas = false
   }
   const ranges: DrawRange[] = []
   let next = 0
@@ -115,7 +121,7 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
     next += count
   }
   if (next !== indexCount) throw fail()
-  return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, ATLAS_BYTES), ranges, hasEngineBay }
+  return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, ATLAS_BYTES), ranges, hasEngineBay, hasAlbedoAtlas }
 }
 
 function uploadBuffer(device: GPUDevice, label: string, data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>, usage: GPUBufferUsageFlags) {
@@ -175,9 +181,18 @@ export function heroSurfaceOccupancy(grid: HeroGrid): Uint8Array<ArrayBuffer> {
   return cells
 }
 
-function atlasMip(bytes: Uint8Array<ArrayBuffer>, side: number) {
+function atlasMip(bytes: Uint8Array<ArrayBuffer>, side: number, isAlbedo = false) {
   const nextSide = side / 2
   const mip = new Uint8Array(nextSide * nextSide * 4)
+  if (isAlbedo) {
+    // Albedo + roughness texels average directly: there is no tangent normal to renormalise.
+    for (let y = 0; y < nextSide; y++) for (let x = 0; x < nextSide; x++) for (let c = 0; c < 4; c++) {
+      let sum = 0
+      for (let k = 0; k < 4; k++) sum += bytes[((y * 2 + (k >> 1)) * side + x * 2 + (k & 1)) * 4 + c]
+      mip[(y * nextSide + x) * 4 + c] = Math.round(sum / 4)
+    }
+    return mip
+  }
   for (let y = 0; y < nextSide; y++) {
     for (let x = 0; x < nextSide; x++) {
       let nx = 0, ny = 0, nz = 0, r = 0, a = 0
@@ -302,7 +317,7 @@ function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput): 
     const side = SIDE >> level
     device.queue.writeTexture({ texture: atlas, mipLevel: level }, mip, { bytesPerRow: side * 4 }, [side, side])
     mipBytes += mip.byteLength
-    if (side > 1) mip = atlasMip(mip, side)
+    if (side > 1) mip = atlasMip(mip, side, mesh.hasAlbedoAtlas)
   }
   const baselineTexture = volume(device, baseline.size, 'r8uint', backing)
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: baseline.kinds.length }
@@ -491,6 +506,8 @@ const ALPINE_WHITE: V4 = [.80,.81,.82,1]
 const HAS_PAINT_MATERIAL = 1 << 4
 const PAINT_MATERIAL_SHIFT = 8
 const HAS_PAINT_TINT = 1 << 5
+/** Instance mode bit: the drawn mesh is a textured sub-mesh whose atlas holds albedo + roughness. */
+const HAS_ALBEDO_ATLAS = 1 << 6
 
 const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
 
@@ -1211,7 +1228,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.ao *= mix(0.55, 0.92, finLip);
           m.normal = normalize(n + (b * bLen * (0.18 * finTilt) + t * tLen * 0.04));
         }
-      } else if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) {
+      } else if ((in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) && (obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) == 0u) {
         // Dark matte rubberized undercoating for inner wheel-arch aprons & engine bay cavities (zero blue sky gloss).
         m.albedo = vec3f(0.020, 0.022, 0.025);
         m.rough = 0.90;
@@ -1421,6 +1438,25 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         vec3f(1.0),0,400.0,1.5,0,0,0.0);
     }
   }
+  if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && !CAP && layer != CUT_CORE) {
+    // Textured modular sub-mesh: the atlas holds its own sRGB albedo + roughness in 2x2 per-triangle-pair
+    // blocks whose corner UVs sit on texel centres. Sample mip 0 with zero gradients (textureSampleGrad is
+    // valid in non-uniform control flow) so the bilinear blend stays inside one block.
+    let subTex = textureSampleGrad(atlas, atlasSampler, in.uv, vec2f(0.0), vec2f(0.0));
+    let subAlbedo = pow(max(subTex.rgb, vec3f(0.0)), vec3f(2.2));
+    m.albedo = subAlbedo;
+    m.flopColor = subAlbedo;
+    m.flopPower = 0.0;
+    m.rough = clamp(subTex.a, 0.08, 0.96);
+    m.metal = select(0.04, 0.84, layer == CHROME_METAL);
+    m.coat = select(0.0, 0.25, layer == BODY_PAINT);
+    m.dielectric = 0.04;
+    m.optics = 0.0;
+    m.emission = vec3f(0.0);
+    m.iridescence = 0.0;
+    m.anisotropy = 0.0;
+    m.atlasSample = subTex;
+  }
   if (DETAIL_ATLAS && !CAP && layer != CUT_CORE) {
     // Procedural LAMP optics (sub 1..4) and procedural front intakes (TRIM_MATTE sub 9)
     // NEVER sample detailAtlas so blurry AI-GLB textures cannot ghost underneath them.
@@ -1628,7 +1664,11 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
       reflectedCoat = mix(horizonBounce,mix(radiance,hemispherical,clamp(coatR*1.35,0.0,1.0)),skyVisibility);
     }
   }
-  let amb = fill * knobs.lighting0.z * studio;
+  var amb = fill * knobs.lighting0.z * studio;
+  if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && in.tags.x != CUT_CORE) {
+    // Indoor fill for textured cockpit / bay assemblies: neutral, a little dimmer than the open sky.
+    amb = mix(vec3f(dot(amb, vec3f(0.2126, 0.7152, 0.0722))), amb, 0.35) * 0.9;
+  }
   let environmentGain = knobs.lamps0.w;
   var sky = reflectedSky*specAO*studio*environmentGain;
   var skyCoat = reflectedCoat*coatAO*studio*environmentGain;
@@ -1640,7 +1680,16 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     let skyLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
     sky = mix(sky, vec3f(skyLum), 0.72 * smoothstep(0.5, 0.9, m.charAmt));
   }
-  if ((in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) && in.tags.x != CUT_CORE) {
+  if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && in.tags.x != CUT_CORE) {
+    // Textured modular sub-meshes sit inside the body: the engine bay deep in a shadowed cavity (keep its
+    // painted contrast, mute the sky to a grey sheen), the cockpit under the roof (no outdoor blue sky in the
+    // leather, a soft neutral sheen on brushed trim).
+    let subLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    let inBay = in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+    let subMetal = select(select(0.30, 0.22, inBay), select(0.70, 0.55, inBay), m.metal > 0.5);
+    sky = mix(sky, vec3f(subLum), 0.85) * subMetal;
+    skyCoat *= 0.15;
+  } else if ((in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) && in.tags.x != CUT_CORE) {
     // Engine bay components and rubberized inner wheel-arch aprons sit deep inside shadowed cavities,
     // occluded from open blue sky IBL so cleaved fenders never show bright sky-blue reflections.
     let bayLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
@@ -2069,7 +2118,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
       range.layer, range.subrole, i/3)
   }
   if (planes.length) {
-    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), !!instance.ejected && mesh.hasEngineBay)
+    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), !!instance.ejected && (instance.hasEngineBay ?? mesh.hasEngineBay))
     const cap = (i: number): Vertex => {
       const p: V3 = [caps[i], caps[i+1], caps[i+2]]
       return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
@@ -2185,6 +2234,8 @@ export interface HeroInstance {
   readonly planes?: readonly HeroPlane[]
   readonly sheetThickness?: number
   readonly ejected?: boolean
+  /** The worn vehicle has an engine bay (exterior or modular sub-mesh); defaults to the mesh's own ENGINE_BAY part. */
+  readonly hasEngineBay?: boolean
   readonly frontZ?: boolean
   readonly frontNegative?: boolean
   /** Custom linear RGB paint colour and coat multiplier. Unit RGB preserves the selected paint. */
@@ -2607,7 +2658,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()) }
           }
           const thick = capThickness(instance.sheetThickness)
-          const backWall = !!instance.ejected && asset.mesh.hasEngineBay
+          const backWall = !!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay)
           const capKey = JSON.stringify([allPlanes,thick,backWall])
           if (state.cap?.key !== capKey) {
             const data = makeCaps(asset.mesh,allPlanes,thick,backWall)
@@ -2648,6 +2699,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           const mode = Number(!!live) | (Number(heat.revision > 0)<<1) | (Number(!!instance.ejected)<<2) | (Number(!!instance.frontNegative)<<3)
             | (materialId === undefined ? 0 : HAS_PAINT_MATERIAL | (materialId << PAINT_MATERIAL_SHIFT))
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
+            | (asset.mesh.hasAlbedoAtlas ? HAS_ALBEDO_ATLAS : 0)
           uints.set([...(live?.size ?? empty),mode],base+168)
           words.set(instance.crackCenter ?? [0,0,0,0],base+172)
           const partMask = instance.partMask ?? HERO_ALL_PARTS

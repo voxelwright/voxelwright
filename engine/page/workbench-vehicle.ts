@@ -49,6 +49,7 @@ interface VehicleAssetDoc {
   mechanical?: unknown
   heroWheels?: unknown
   heroSubMeshes?: unknown
+  heroCockpit?: unknown
   looks?: VehicleLookSpec[]
   fine?: VehicleLookSpec[]
   variants?: { name: string; body: number[]; looks: number[][] }[]
@@ -403,7 +404,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         inspectHero() {
           return [st.primaryPiece, ...alive.chunks().filter(c => c.parentId === st.thing.id).map(c => c.piece)].flatMap(piece => {
             const instance = piece && heroInstance(piece, [0, 0, 0])
-            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0])] : []
+            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0], { insideCabin: alive.inside && alive.riding === st.thing })] : []
           })
         },
 

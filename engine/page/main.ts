@@ -1985,6 +1985,8 @@ async function main() {
         const origin: [number, number, number] = [Math.floor(camera.eye[0] / 64) * 64, Math.floor(camera.eye[1] / 64) * 64, Math.floor(camera.eye[2] / 64) * 64]
         const rebase = (c: View): View => ({ ...c, eye: [c.eye[0] - origin[0], c.eye[1] - origin[1], c.eye[2] - origin[2]] })
         const local = rebase(camera)
+        // The rider's own car shows its cabin assemblies from inside regardless of distance LOD (#584).
+        const riddenAt = alive.inside && alive.riding !== null ? alive.where(alive.riding)?.at : undefined
         const instances = heroPieces.flatMap(p => {
           const radius = Math.hypot(...p.born.size) * p.cell
           const delta = p.pos.map((n, i) => n - camera.eye[i])
@@ -1996,7 +1998,8 @@ async function main() {
           const instance = heroInstance(p, origin)
           if (!instance) return []
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
-          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye })].map(instance => ({ instance, depth }))
+          const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
+          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, insideCabin })].map(instance => ({ instance, depth }))
         }).sort((a, b) => b.depth - a.depth)
         if (!instances.length) return undefined
         const frame = heroRenderer.prepare({
@@ -4567,7 +4570,7 @@ async function main() {
   /** A kept thing as sf/kept.mjs writes it: its body's cells and each part of its look as a palette and runs. */
   type Runs = { palette: number[]; runs: string; roles?: string[] }
   type KeptLook = Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string }
-  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: KeptLook[]; looks?: KeptLook[]; heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown }
+  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: KeptLook[]; looks?: KeptLook[]; heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown }
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
     const bytes = Uint8Array.from(atob(r.runs), (c) => c.charCodeAt(0)), out = new As(n)

@@ -1,8 +1,13 @@
 // Independent hero sub-mesh buffers (#584): bake any image-to-3D GLB (cockpit, seat, engine, bolt-on) into its
 // own HMS1 payload with its own 65,535-vertex u16 space, placed in the parent car's fine rest grid; and bake one
 // alloy rim centre into the wheel mesh layout (`engine/page/wheels.ts`, VERT_FLOATS = 15) for 4x instancing.
-import { readFileSync } from 'node:fs'
-import { MAX_HMS_TRIANGLES, MODULAR_PART_START, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import {
+  HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, MAX_HMS_TRIANGLES, MODULAR_PART_START, MAX_HERO_PART_ID,
+} from '../page/hero-limits.mjs'
 import { readGlb } from './bake-mesh.mjs'
 import { heroSurface, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from './hero-mesh.mjs'
 
@@ -14,6 +19,67 @@ const VISIBILITY = new Set(['always', 'cabin', 'engineBay', 'wheel'])
 const FINISH_PLAIN = 0, FINISH_MACHINED = 3
 const WHEEL_VERT_FLOATS = 15
 const f16 = Math.f16round ?? ((x) => x)
+
+export const DEFAULT_MODULE_CACHE = join(homedir(), '.village', 'engine', 'bake-cache')
+// Bumped by hand for changes outside this file that alter a bake; this file's own source is hashed in too.
+const CACHE_VERSION = 'hero-modules:3'
+let selfDigest = null
+const digests = new Map()
+
+/** SHA-256 of a GLB: bytes are hashed directly; a path is memoised by (path, size, mtime) in memory and on disk. */
+function glbDigest(src, cacheDir) {
+  if (typeof src !== 'string') return createHash('sha256').update(src).digest('hex')
+  const abs = resolve(src), st = statSync(abs), memo = `${abs}|${st.size}|${st.mtimeMs}`
+  if (digests.has(memo)) return digests.get(memo)
+  const file = join(cacheDir, 'glb-digests.json')
+  let known = {}
+  try { known = JSON.parse(readFileSync(file, 'utf8')) } catch { /* first use or unreadable: rebuild it */ }
+  let digest = known[memo]
+  if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
+    digest = createHash('sha256').update(readFileSync(abs)).digest('hex')
+    try {
+      mkdirSync(cacheDir, { recursive: true })
+      writeFileSync(`${file}.tmp`, JSON.stringify({ ...known, [memo]: digest }))
+      renameSync(`${file}.tmp`, file)
+    } catch { /* the memo is best effort; the digest itself is exact */ }
+  }
+  digests.set(memo, digest)
+  return digest
+}
+
+/**
+ * Bake through `~/.village/engine/bake-cache` keyed by (GLB SHA-256, options, this module's source). Only file
+ * paths are cached (`cacheDir: null` turns it off); in-memory GLB bytes always bake fresh. A cache file is
+ * `[u32 meta length][meta JSON][payload bytes]`; an unreadable one is rebaked and replaced.
+ */
+function cachedBake(kind, src, opts, fresh, { encode, decode }) {
+  const { cacheDir = DEFAULT_MODULE_CACHE, ...rest } = opts
+  if (typeof src !== 'string' || !cacheDir) return fresh()
+  selfDigest ??= createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex')
+  const key = createHash('sha256').update(`${CACHE_VERSION}:${kind}:${selfDigest}:${glbDigest(src, cacheDir)}:`)
+    .update(JSON.stringify(rest)).digest('hex')
+  const path = join(cacheDir, `${key}.vwmod`)
+  if (existsSync(path)) {
+    try {
+      const buf = readFileSync(path)
+      const metaLength = buf.readUInt32LE(0)
+      const meta = JSON.parse(buf.toString('utf8', 4, 4 + metaLength))
+      const value = decode({ meta, bytes: new Uint8Array(buf.subarray(4 + metaLength)) })
+      return { ...value, stats: { ...value.stats, cache: 'hit' } }
+    } catch { /* corrupt entry: rebake below */ }
+  }
+  const value = fresh()
+  try {
+    const { meta, bytes } = encode(value)
+    const head = Buffer.from(JSON.stringify(meta))
+    const size = Buffer.alloc(4)
+    size.writeUInt32LE(head.length)
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(`${path}.tmp`, Buffer.concat([size, head, Buffer.from(bytes ?? new Uint8Array())]))
+    renameSync(`${path}.tmp`, path)
+  } catch { /* the cache is best effort */ }
+  return { ...value, stats: { ...value.stats, cache: 'miss' } }
+}
 
 const glbOf = (src) => readGlb(typeof src === 'string' ? readFileSync(src) : src, { hero: true })
 const clamp01 = (x) => Math.max(0, Math.min(1, x))
@@ -187,51 +253,197 @@ function sourceTriangles(src, reduced) {
   return Array.from({ length: reduced.indices.length / 3 }, (_, f) => Math.max(0, hits[f * 5]))
 }
 
-const rotateYDeg = (positions, deg) => {
-  if (!deg) return positions
+/** Turn `deg` about +Y (x' = cos x + sin z), then tilt `tiltDeg` about +Z with positive tipping +Y toward +X. */
+function turnAndTilt(positions, deg, tiltDeg) {
+  if (!deg && !tiltDeg) return positions
   const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r)
+  const t = tiltDeg * Math.PI / 180, ct = Math.cos(t), st = Math.sin(t)
   const out = new Float32Array(positions.length)
   for (let i = 0; i < positions.length; i += 3) {
-    const x = positions[i], z = positions[i + 2]
-    out.set([c * x + s * z, positions[i + 1], -s * x + c * z], i)
+    const x = c * positions[i] + s * positions[i + 2], y = positions[i + 1], z = -s * positions[i] + c * positions[i + 2]
+    out.set([ct * x + st * y, -st * x + ct * y, z], i)
   }
   return out
 }
 
+/** Piecewise-linear remap of one coordinate through sorted `[from, to]` breakpoints; outside them it shifts with the end. */
+function warpAxis(value, points) {
+  if (value <= points[0][0]) return value + points[0][1] - points[0][0]
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = points[i - 1], [c, d] = points[i]
+    if (value <= c) return b + (value - a) * (d - b) / (c - a)
+  }
+  const [e, f] = points[points.length - 1]
+  return value + f - e
+}
+
+const AXES = ['x', 'y', 'z']
+const increasing = (points) => Array.isArray(points) && points.length >= 2
+  && points.every((p, i) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && (!i || (p[0] > points[i - 1][0] && p[1] > points[i - 1][1])))
+
+function checkWarp(id, warp) {
+  if (warp === undefined) return
+  if (!Array.isArray(warp)) throw new Error(`hero sub-mesh "${id}" warp must be an array`)
+  for (const w of warp) {
+    if (!w || !AXES.includes(w.axis) || !increasing(w.points)) throw new Error(`hero sub-mesh "${id}" warp needs an axis and increasing [from, to] points`)
+    const where = w.where
+    if (where !== undefined && (!where || !AXES.includes(where.axis) || where.axis === w.axis
+        || ![where.from, where.to, where.fade ?? 0].every(Number.isFinite) || !(where.to > where.from) || (where.fade ?? 0) < 0)) {
+      throw new Error(`hero sub-mesh "${id}" warp.where needs another axis, from < to and fade >= 0`)
+    }
+  }
+}
+
+/** Weight 1 inside [from, to] on `where.axis`, easing to 0 over `fade` cells outside it. */
+function warpWeight(where, p) {
+  if (!where) return 1
+  const v = p[AXES.indexOf(where.axis)], fade = where.fade ?? 0
+  const out = Math.max(where.from - v, v - where.to, 0)
+  return out === 0 ? 1 : fade > 0 ? Math.max(0, 1 - out / fade) : 0
+}
+
+/** Box-filtered sRGB colour and glTF roughness (metal-rough G) at a source UV, as bytes. */
+function sampleAlbedo(glb, u, v, radius) {
+  const tex = glb.baseTex, mr = glb.mrTex
+  const at = (t, k) => {
+    const cx = (u - Math.floor(u)) * t.width, cy = (v - Math.floor(v)) * t.height
+    const r = Math.max(0, Math.round(radius * t.width / 4096))
+    let sum = 0, n = 0
+    for (let y = Math.floor(cy) - r; y <= Math.floor(cy) + r; y++) for (let x = Math.floor(cx) - r; x <= Math.floor(cx) + r; x++) {
+      const xx = Math.min(t.width - 1, Math.max(0, x)), yy = Math.min(t.height - 1, Math.max(0, y))
+      sum += t.data[(yy * t.width + xx) * 4 + k]; n++
+    }
+    return sum / n
+  }
+  return [at(tex, 0), at(tex, 1), at(tex, 2), mr ? at(mr, 1) : 153]
+}
+
 /**
- * Bake one GLB into an independent HMS1 sub-mesh buffer in the parent car's fine rest grid.
- * `box` = [x0, x1, y0, y1, z0, z1] (fine cells): the model is turned `rotateY` degrees about +Y, scaled
- * uniformly to fit, centred in x and z and set on y0. `mirrorZ` reflects it across the plane z = mirrorZ
- * (flipping winding), so a left seat bakes the right seat. Every triangle is tagged `part` and `flags`
- * (default 4: double-sided and exempt from exterior support culling), with its layer (0..4) from the
- * material name or sampled base/metal-rough textures, else `defaultLayer`. Triangle counts above
- * `targetTris` reduce by QEM when the model is closed and manifold, else by vertex-grid clustering.
+ * Albedo + roughness atlas for a textured sub-mesh (HERO_FLAG_ALBEDO_ATLAS). The source GLB atlases are thousands
+ * of islands a few dozen texels wide: a 128x128 box-downsample of the source UV space (32x32 source texels each)
+ * turns them to mud. Instead every reduced triangle pair (two triangles sharing an edge) gets its own 2x2 texel
+ * block holding the four corner colours sampled from the source surface; corner UVs sit on the block's texel
+ * centres, so bilinear filtering at mip 0 is exactly a per-vertex (Gouraud) blend and never reads another block.
+ * A lone triangle stores c10 + c01 - c00 in its fourth texel, which makes the bilinear blend exactly linear.
+ * Returns null when the triangles need more than the atlas's 4096 blocks.
  */
-export function bakeHeroSubMesh(glbPath, {
-  slot, id, part = MODULAR_PART_START, box, targetTris = 8000, mirrorZ = null, defaultLayer = LAYER.TRIM_MATTE,
-  rotateY = 0, flags = 4, maxDistCells, visibility,
-} = {}) {
-  if (!SLOTS.has(slot) || typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(id)) throw new Error('bakeHeroSubMesh needs a slot and an id')
+function albedoBlocks(triangles, vertexRgba) {
+  const edgeOwner = new Map(), paired = new Int32Array(triangles.length).fill(-1)
+  const key = (a, b) => a * 2097152 + b
+  triangles.forEach(([a, b, c], t) => { for (const [p, q] of [[a, b], [b, c], [c, a]]) edgeOwner.set(key(p, q), t) })
+  const blocks = []
+  for (let t = 0; t < triangles.length; t++) {
+    if (paired[t] >= 0) continue
+    const tri = triangles[t]
+    let mate = -1, edge = -1
+    for (let e = 0; e < 3 && mate < 0; e++) {
+      const u = edgeOwner.get(key(tri[(e + 1) % 3], tri[e]))
+      if (u !== undefined && u !== t && paired[u] < 0) { mate = u; edge = e }
+    }
+    if (mate < 0) { paired[t] = t; blocks.push({ t, corners: [tri[0], tri[1], tri[2]] }); continue }
+    paired[t] = mate; paired[mate] = t
+    // Shared edge p -> q in t; r is t's third corner, s the mate's.
+    const p = tri[edge], q = tri[(edge + 1) % 3], r = tri[(edge + 2) % 3]
+    const s = triangles[mate].find((v) => v !== p && v !== q)
+    blocks.push({ t, mate, corners: [r, p, q, s] })
+  }
+  if (blocks.length > (ATLAS_SIDE / 2) ** 2) return null
+  const atlas = new Uint8Array(ATLAS_SIDE * ATLAS_SIDE * 4)
+  const uvOf = [] // per output triangle: [[vertex, u, v] x3]
+  const texel = (bx, by, i, j) => [(2 * bx + i + 0.5) / ATLAS_SIDE, (2 * by + j + 0.5) / ATLAS_SIDE]
+  blocks.forEach(({ t, mate, corners }, k) => {
+    const bx = k % (ATLAS_SIDE / 2), by = Math.floor(k / (ATLAS_SIDE / 2))
+    const put = (i, j, rgba) => atlas.set(rgba.map((x) => Math.max(0, Math.min(255, Math.round(x)))), ((2 * by + j) * ATLAS_SIDE + 2 * bx + i) * 4)
+    if (mate === undefined) {
+      const [a, b, c] = corners.map((v) => vertexRgba[v])
+      put(0, 0, a); put(1, 0, b); put(0, 1, c); put(1, 1, b.map((x, i) => x + c[i] - a[i]))
+      uvOf[t] = [[corners[0], ...texel(bx, by, 0, 0)], [corners[1], ...texel(bx, by, 1, 0)], [corners[2], ...texel(bx, by, 0, 1)]]
+      return
+    }
+    const [r, p, q, s] = corners
+    put(0, 0, vertexRgba[r]); put(1, 0, vertexRgba[p]); put(0, 1, vertexRgba[q]); put(1, 1, vertexRgba[s])
+    const at = { [r]: texel(bx, by, 0, 0), [p]: texel(bx, by, 1, 0), [q]: texel(bx, by, 0, 1), [s]: texel(bx, by, 1, 1) }
+    uvOf[t] = triangles[t].map((v) => [v, ...at[v]])
+    uvOf[mate] = triangles[mate].map((v) => [v, ...at[v]])
+  })
+  return { atlas, uvOf, blocks: blocks.length, pairs: blocks.filter((b) => b.mate !== undefined).length }
+}
+
+/** Place the GLB in the parent's fine rest grid: anchor + scale (+ warp), else uniform box fit. */
+function placeSub(id, glb, { box, anchor, scale, warp, rotateY, rotateZ }) {
+  if (anchor !== undefined) {
+    const s = typeof scale === 'number' ? [scale, scale, scale] : scale
+    if (!anchor || !Array.isArray(anchor.from) || !Array.isArray(anchor.to) || anchor.from.length !== 3 || anchor.to.length !== 3
+        || ![...anchor.from, ...anchor.to].every(Number.isFinite) || !Array.isArray(s) || s.length !== 3 || !s.every((x) => Number.isFinite(x) && x > 0)) {
+      throw new Error(`hero sub-mesh "${id}" needs anchor { from, to } and a positive scale`)
+    }
+    const local = Float32Array.from(glb.verts, (x, i) => x - anchor.from[i % 3])
+    const turned = turnAndTilt(local, rotateY, rotateZ)
+    const positions = new Float32Array(turned.length)
+    for (let i = 0; i < turned.length; i += 3) {
+      const p = [0, 1, 2].map((k) => anchor.to[k] + turned[i + k] * s[k])
+      // Warps read the rigidly placed point, so a zone on one axis never depends on another warp's order.
+      const placed = [...p]
+      for (const w of warp ?? []) {
+        const k = AXES.indexOf(w.axis), weight = warpWeight(w.where, placed)
+        if (weight > 0) p[k] += (warpAxis(placed[k], w.points) - placed[k]) * weight
+      }
+      positions.set(p, i)
+    }
+    return positions
+  }
   if (!Array.isArray(box) || box.length !== 6 || !box.every(Number.isFinite) || box[1] <= box[0] || box[3] <= box[2] || box[5] <= box[4]) {
     throw new Error(`hero sub-mesh "${id}" needs a box [x0, x1, y0, y1, z0, z1]`)
   }
-  if (!Number.isInteger(part) || part < 0 || part > MAX_HERO_PART_ID || !Number.isInteger(flags) || flags < 0 || flags > 7
-      || !Number.isInteger(defaultLayer) || defaultLayer < 0 || defaultLayer > 4) throw new Error(`hero sub-mesh "${id}" has invalid tags`)
-  if (visibility !== undefined && !VISIBILITY.has(visibility)) throw new Error(`hero sub-mesh "${id}" has invalid visibility`)
-  const target = Math.max(4, Math.min(MAX_HMS_TRIANGLES, Math.floor(targetTris)))
-  const glb = glbOf(glbPath)
-  const triangles = glb.indices.length / 3
-  if (!triangles) throw new Error(`hero sub-mesh "${id}" GLB has no triangles`)
-
-  // Place: rotate, fit uniformly into the box, centre x/z, rest on y0, then optionally mirror across z.
-  const turned = rotateYDeg(glb.verts, rotateY)
+  // Rotate, fit uniformly into the box, centre x/z, rest on y0.
+  const turned = turnAndTilt(glb.verts, rotateY, rotateZ)
   const { min, max } = bounds(turned)
   const span = max.map((x, i) => x - min[i])
   const [x0, x1, y0, y1, z0, z1] = box
-  const scale = Math.min((x1 - x0) / Math.max(span[0], 1e-9), (y1 - y0) / Math.max(span[1], 1e-9), (z1 - z0) / Math.max(span[2], 1e-9))
-  const shift = [(x0 + x1) / 2 - (min[0] + max[0]) / 2 * scale, y0 - min[1] * scale, (z0 + z1) / 2 - (min[2] + max[2]) / 2 * scale]
+  const fit = Math.min((x1 - x0) / Math.max(span[0], 1e-9), (y1 - y0) / Math.max(span[1], 1e-9), (z1 - z0) / Math.max(span[2], 1e-9))
+  const shift = [(x0 + x1) / 2 - (min[0] + max[0]) / 2 * fit, y0 - min[1] * fit, (z0 + z1) / 2 - (min[2] + max[2]) / 2 * fit]
   const positions = new Float32Array(turned.length)
-  for (let i = 0; i < turned.length; i += 3) for (let k = 0; k < 3; k++) positions[i + k] = turned[i + k] * scale + shift[k]
+  for (let i = 0; i < turned.length; i += 3) for (let k = 0; k < 3; k++) positions[i + k] = turned[i + k] * fit + shift[k]
+  return positions
+}
+
+/**
+ * Bake one GLB into an independent HMS1 sub-mesh buffer in the parent car's fine rest grid.
+ * Placement: either `anchor: { from: [GLB x, y, z], to: [fine x, y, z] }` with `scale` (fine cells per GLB
+ * unit, a number or per car axis [x, y, z]) and an optional per-axis piecewise-linear `warp` in fine cells
+ * (`{ y: [[from, to], ...] }`), or `box` = [x0, x1, y0, y1, z0, z1] for a uniform fit (centred in x and z,
+ * resting on y0). The model turns `rotateY` degrees about +Y, then tilts `rotateZ` degrees about +Z (positive
+ * tips its +Y toward +X, as a steering wheel's top leans toward the windscreen). `mirrorZ` reflects it across
+ * the plane z = mirrorZ (flipping winding), so a left seat bakes the right seat. Every triangle is tagged
+ * `part` and `flags` (default DOUBLE_SIDED, plus ALBEDO_ATLAS when the GLB has a base colour texture), with
+ * its layer (0..4) from the material name or sampled base/metal-rough textures, else `defaultLayer`.
+ * Triangle counts above `targetTris` reduce by QEM when the model is closed and manifold, else by vertex-grid
+ * clustering. With ALBEDO_ATLAS the atlas carries sampled sRGB albedo + roughness per vertex (`albedoBlocks`).
+ */
+export function bakeHeroSubMesh(glbPath, opts = {}) {
+  return cachedBake('sub', glbPath, opts, () => bakeHeroSubMeshFresh(glbOf(glbPath), opts), {
+    encode: (sub) => ({ meta: { ...sub, bytes: undefined }, bytes: sub.bytes }),
+    decode: ({ meta, bytes }) => ({ ...meta, bytes, transform: undefined }),
+  })
+}
+
+function bakeHeroSubMeshFresh(glb, {
+  slot, id, part = MODULAR_PART_START, box, anchor, scale, warp, targetTris = 8000, mirrorZ = null, defaultLayer = LAYER.TRIM_MATTE,
+  rotateY = 0, rotateZ = 0, flags, maxDistCells, visibility, sampleRadius = 6,
+} = {}) {
+  if (!SLOTS.has(slot) || typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(id)) throw new Error('bakeHeroSubMesh needs a slot and an id')
+  flags ??= glb.baseTex ? (HERO_FLAG_DOUBLE_SIDED | HERO_FLAG_ALBEDO_ATLAS) : HERO_FLAG_DOUBLE_SIDED
+  if (!Number.isInteger(part) || part < 0 || part > MAX_HERO_PART_ID || !Number.isInteger(flags) || flags < 0 || flags > 7
+      || !Number.isInteger(defaultLayer) || defaultLayer < 0 || defaultLayer > 4) throw new Error(`hero sub-mesh "${id}" has invalid tags`)
+  if (visibility !== undefined && !VISIBILITY.has(visibility)) throw new Error(`hero sub-mesh "${id}" has invalid visibility`)
+  if (!Number.isFinite(rotateY) || !Number.isFinite(rotateZ)) throw new Error(`hero sub-mesh "${id}" rotations must be finite`)
+  checkWarp(id, warp)
+  const albedo = (flags & HERO_FLAG_ALBEDO_ATLAS) !== 0
+  if (albedo && !glb.baseTex) throw new Error(`hero sub-mesh "${id}" asks for an albedo atlas but the GLB has no base colour texture`)
+  const triangles = glb.indices.length / 3
+  if (!triangles) throw new Error(`hero sub-mesh "${id}" GLB has no triangles`)
+
+  const positions = placeSub(id, glb, { box, anchor, scale, warp, rotateY, rotateZ })
   let indices = Uint32Array.from(glb.indices)
   if (mirrorZ !== null) {
     if (!Number.isFinite(mirrorZ)) throw new Error(`hero sub-mesh "${id}" mirrorZ must be finite`)
@@ -246,82 +458,139 @@ export function bakeHeroSubMesh(glbPath, {
   indices = clean.indices
   const labels = Uint8Array.from(clean.kept, (f) => sourceLabels[f])
   const src = { positions, indices, labels }
-  const reduced = reduceSoup(positions, indices, labels, target)
-  const fromSource = sourceTriangles(src, reduced).map((f) => clean.kept[f] ?? f)
+  let target = Math.max(4, Math.min(MAX_HMS_TRIANGLES, Math.floor(targetTris)))
+  let lookup = null
+  for (;;) {
+    const reduced = reduceSoup(positions, indices, labels, target)
+    const fromSource = sourceTriangles(src, reduced).map((f) => clean.kept[f] ?? f)
 
-  // Split vertices per layer, round to float16 and drop anything that collapsed there.
-  const vertexOf = new Map(), outPositions = [], outLabels = [], outTris = [], outLooks = []
-  for (let f = 0; f < reduced.indices.length / 3; f++) {
-    const layer = reduced.labels[f]
-    const ids = [0, 1, 2].map((k) => {
-      const v = reduced.indices[f * 3 + k], key = v * 8 + layer
-      let out = vertexOf.get(key)
-      if (out === undefined) {
-        out = outPositions.length / 3
-        vertexOf.set(key, out)
-        outPositions.push(...[0, 1, 2].map((c) => f16(reduced.positions[v * 3 + c])))
-        outLabels.push(layer)
-      }
-      return out
-    })
-    outTris.push(ids)
-    outLooks.push(looks[fromSource[f]])
-  }
-  const packedPositions = Float32Array.from(outPositions)
-  const flat = dropDegenerate(packedPositions, outTris.flat())
-  if (!flat.indices.length) throw new Error(`hero sub-mesh "${id}" collapsed to nothing`)
-  const vertexCount = packedPositions.length / 3
-  if (vertexCount > 65535) throw new Error(`hero sub-mesh "${id}" exceeds 16-bit indices (${vertexCount} vertices)`)
-  const normals = vertexNormals(packedPositions, flat.indices)
-
-  // Detail atlas as a (roughness, albedo) look-up: u picks roughness, v the albedo ratio to its layer median.
-  const triLooks = flat.kept.map((f) => outLooks[f])
-  const medians = new Map()
-  for (let layer = 0; layer <= 4; layer++) {
-    const values = triLooks.filter((_, i) => outLabels[flat.indices[i * 3]] === layer).map((l) => l.albedo).sort((a, b) => a - b)
-    medians.set(layer, Math.max(0.003, values[values.length >> 1] ?? 1))
-  }
-  const sums = new Float64Array(vertexCount * 3)
-  triLooks.forEach((look, i) => {
-    for (let k = 0; k < 3; k++) {
-      const v = flat.indices[i * 3 + k]
-      sums[v * 3] += look.rough; sums[v * 3 + 1] += look.albedo; sums[v * 3 + 2]++
+    // Split vertices per layer, round to float16 and drop anything that collapsed there.
+    const vertexOf = new Map(), outPositions = [], outLabels = [], outTris = [], outLooks = []
+    for (let f = 0; f < reduced.indices.length / 3; f++) {
+      const layer = reduced.labels[f]
+      const ids = [0, 1, 2].map((k) => {
+        const v = reduced.indices[f * 3 + k], key = v * 8 + layer
+        let out = vertexOf.get(key)
+        if (out === undefined) {
+          out = outPositions.length / 3
+          vertexOf.set(key, out)
+          outPositions.push(...[0, 1, 2].map((c) => f16(reduced.positions[v * 3 + c])))
+          outLabels.push(layer)
+        }
+        return out
+      })
+      outTris.push(ids)
+      outLooks.push(looks[fromSource[f]])
     }
-  })
-  const atlas = new Uint8Array(ATLAS_SIDE * ATLAS_SIDE * 4)
-  for (let y = 0; y < ATLAS_SIDE; y++) for (let x = 0; x < ATLAS_SIDE; x++) {
-    atlas.set([128, 128, Math.round((x + 0.5) / ATLAS_SIDE * 255), Math.round((y + 0.5) / ATLAS_SIDE * 255)], (y * ATLAS_SIDE + x) * 4)
-  }
-  const vertices = new Float32Array(vertexCount * 8)
-  const tags = new Uint8Array(vertexCount * 4)
-  for (let v = 0; v < vertexCount; v++) {
-    const n = Math.max(1, sums[v * 3 + 2])
-    const rough = clamp01(sums[v * 3] / n), ratio = clamp01(0.85 * (sums[v * 3 + 1] / n) / medians.get(outLabels[v]))
-    const u = (Math.min(ATLAS_SIDE - 1, Math.floor(rough * ATLAS_SIDE)) + 0.5) / ATLAS_SIDE
-    const w = (Math.min(ATLAS_SIDE - 1, Math.floor(ratio * ATLAS_SIDE)) + 0.5) / ATLAS_SIDE
-    vertices.set([...packedPositions.subarray(v * 3, v * 3 + 3), ...normals.subarray(v * 3, v * 3 + 3), u, w], v * 8)
-    tags.set([outLabels[v], flags, 0, part], v * 4)
-  }
-  const groups = new Map()
-  for (let i = 0; i < flat.indices.length / 3; i++) {
-    const layer = outLabels[flat.indices[i * 3]]
-    if (!groups.has(layer)) groups.set(layer, [])
-    groups.get(layer).push(flat.indices[i * 3], flat.indices[i * 3 + 1], flat.indices[i * 3 + 2])
-  }
-  const ranges = [], packedIndices = []
-  for (const [layer, group] of [...groups].sort(([a], [b]) => a - b)) {
-    ranges.push(packedIndices.length, group.length, layer, 0)
-    packedIndices.push(...group)
-  }
-  const bytes = packHeroMesh({ vertices, tags, ranges: Uint32Array.from(ranges), indices: Uint16Array.from(packedIndices), atlas })
-  validateHeroMesh(bytes)
-  const layers = [...groups].sort(([a], [b]) => a - b).map(([layer, group]) => ({ layer, triangles: group.length / 3 }))
-  return {
-    slot, id, bytes,
-    ...(maxDistCells !== undefined ? { maxDistCells } : {}),
-    ...(visibility ? { visibility } : {}),
-    transform: undefined,
-    stats: { sourceTriangles: triangles, triangles: packedIndices.length / 3, vertices: vertexCount, method: reduced.method, layers, byteLength: bytes.length },
+    const packedPositions = Float32Array.from(outPositions)
+    const flat = dropDegenerate(packedPositions, outTris.flat())
+    if (!flat.indices.length) throw new Error(`hero sub-mesh "${id}" collapsed to nothing`)
+    // Smooth area-weighted normals on the welded (per-layer) vertices, before any atlas split.
+    const normals = vertexNormals(packedPositions, flat.indices)
+    const tris = Array.from({ length: flat.indices.length / 3 }, (_, i) => [flat.indices[i * 3], flat.indices[i * 3 + 1], flat.indices[i * 3 + 2]])
+
+    let atlas, corners, atlasStats = null
+    if (albedo) {
+      // Each welded vertex samples the source surface (same layer) where it lies: source triangle + barycentrics -> UV.
+      lookup ??= heroSurface(src.positions, src.indices, src.labels)
+      const count = packedPositions.length / 3
+      const queries = new Float32Array(count * 7)
+      for (let v = 0; v < count; v++) queries.set([...packedPositions.subarray(v * 3, v * 3 + 3), 0, 0, 0, outLabels[v]], v * 7)
+      const hits = lookup(queries, -1)
+      const vertexRgba = Array.from({ length: count }, (_, v) => {
+        const face = hits[v * 5]
+        if (!(face >= 0)) return [128, 128, 128, 153]
+        const tri = clean.kept[face]
+        let u = 0, w = 0
+        for (let k = 0; k < 3; k++) {
+          const c = glb.indices[tri * 3 + k], b = hits[v * 5 + 1 + k]
+          u += glb.uvs[c * 2] * b; w += glb.uvs[c * 2 + 1] * b
+        }
+        return sampleAlbedo(glb, u, w, sampleRadius)
+      })
+      const packed = albedoBlocks(tris, vertexRgba)
+      if (!packed) { target = Math.floor(target * 0.88); continue }
+      atlas = packed.atlas
+      corners = packed.uvOf
+      atlasStats = { blocks: packed.blocks, pairs: packed.pairs }
+    }
+
+    // Vertex records: welded (detail look-up UVs) or one per (triangle corner, atlas block) for the albedo atlas.
+    const records = [], packedIndices = [], groups = new Map()
+    if (albedo) {
+      const recordOf = new Map()
+      tris.forEach((tri, t) => {
+        const layer = outLabels[tri[0]]
+        if (!groups.has(layer)) groups.set(layer, [])
+        for (const [v, u, w] of corners[t]) {
+          const key = `${v}:${u}:${w}`
+          let r = recordOf.get(key)
+          if (r === undefined) { r = records.length; recordOf.set(key, r); records.push({ v, u, w }) }
+          groups.get(layer).push(r)
+        }
+      })
+    } else {
+      // Detail atlas as a (roughness, albedo) look-up: u picks roughness, v the albedo ratio to its layer median.
+      const triLooks = flat.kept.map((f) => outLooks[f])
+      const medians = new Map()
+      for (let layer = 0; layer <= 4; layer++) {
+        const values = triLooks.filter((_, i) => outLabels[flat.indices[i * 3]] === layer).map((l) => l.albedo).sort((a, b) => a - b)
+        medians.set(layer, Math.max(0.003, values[values.length >> 1] ?? 1))
+      }
+      const vertexCount = packedPositions.length / 3
+      const sums = new Float64Array(vertexCount * 3)
+      triLooks.forEach((look, i) => {
+        for (let k = 0; k < 3; k++) {
+          const v = flat.indices[i * 3 + k]
+          sums[v * 3] += look.rough; sums[v * 3 + 1] += look.albedo; sums[v * 3 + 2]++
+        }
+      })
+      atlas = new Uint8Array(ATLAS_SIDE * ATLAS_SIDE * 4)
+      for (let y = 0; y < ATLAS_SIDE; y++) for (let x = 0; x < ATLAS_SIDE; x++) {
+        atlas.set([128, 128, Math.round((x + 0.5) / ATLAS_SIDE * 255), Math.round((y + 0.5) / ATLAS_SIDE * 255)], (y * ATLAS_SIDE + x) * 4)
+      }
+      for (let v = 0; v < vertexCount; v++) {
+        const n = Math.max(1, sums[v * 3 + 2])
+        const rough = clamp01(sums[v * 3] / n), ratio = clamp01(0.85 * (sums[v * 3 + 1] / n) / medians.get(outLabels[v]))
+        records.push({ v, u: (Math.min(ATLAS_SIDE - 1, Math.floor(rough * ATLAS_SIDE)) + 0.5) / ATLAS_SIDE, w: (Math.min(ATLAS_SIDE - 1, Math.floor(ratio * ATLAS_SIDE)) + 0.5) / ATLAS_SIDE })
+      }
+      tris.forEach((tri) => {
+        const layer = outLabels[tri[0]]
+        if (!groups.has(layer)) groups.set(layer, [])
+        groups.get(layer).push(...tri)
+      })
+    }
+    if (records.length > 65535) {
+      if (!albedo) throw new Error(`hero sub-mesh "${id}" exceeds 16-bit indices (${records.length} vertices)`)
+      target = Math.floor(target * 0.88)
+      continue
+    }
+    const vertices = new Float32Array(records.length * 8)
+    const tags = new Uint8Array(records.length * 4)
+    records.forEach(({ v, u, w }, r) => {
+      vertices.set([...packedPositions.subarray(v * 3, v * 3 + 3), ...normals.subarray(v * 3, v * 3 + 3), u, w], r * 8)
+      tags.set([outLabels[v], flags, 0, part], r * 4)
+    })
+    const ranges = []
+    for (const [layer, group] of [...groups].sort(([a], [b]) => a - b)) {
+      ranges.push(packedIndices.length, group.length, layer, 0)
+      packedIndices.push(...group)
+    }
+    const bytes = packHeroMesh({ vertices, tags, ranges: Uint32Array.from(ranges), indices: Uint16Array.from(packedIndices), atlas })
+    validateHeroMesh(bytes)
+    const layers = [...groups].sort(([a], [b]) => a - b).map(([layer, group]) => ({ layer, triangles: group.length / 3 }))
+    const { min, max } = bounds(packedPositions)
+    return {
+      slot, id, bytes,
+      ...(maxDistCells !== undefined ? { maxDistCells } : {}),
+      ...(visibility ? { visibility } : {}),
+      transform: undefined,
+      stats: {
+        sourceTriangles: triangles, triangles: packedIndices.length / 3, vertices: records.length, method: reduced.method, layers,
+        byteLength: bytes.length, flags, ...(atlasStats ? { atlas: atlasStats } : {}),
+        bounds: { min: min.map((x) => +x.toFixed(2)), max: max.map((x) => +x.toFixed(2)) },
+      },
+    }
   }
 }
 
@@ -332,9 +601,15 @@ export function bakeHeroSubMesh(glbPath, {
  * `{ count, dataB64 }` in the wheels.ts layout: pos, normal, colour, [spins = 1, glow, metallic, rough],
  * [finish = MACHINED or PLAIN, along = 0].
  */
-export function bakeHeroRimCenter(glbPath, { targetTris = 1800, rimRadius = 0.72, faceZ0 = -0.18, faceZ1 = 0.44 } = {}) {
+export function bakeHeroRimCenter(glbPath, opts = {}) {
+  return cachedBake('rim', glbPath, opts, () => bakeHeroRimCenterFresh(glbOf(glbPath), opts), {
+    encode: (rim) => ({ meta: rim, bytes: null }),
+    decode: ({ meta }) => meta,
+  })
+}
+
+function bakeHeroRimCenterFresh(glb, { targetTris = 1800, rimRadius = 0.72, faceZ0 = -0.18, faceZ1 = 0.44 } = {}) {
   if (!(rimRadius > 0 && faceZ1 > faceZ0)) throw new Error('bakeHeroRimCenter needs rimRadius > 0 and faceZ1 > faceZ0')
-  const glb = glbOf(glbPath)
   const triangles = glb.indices.length / 3
   if (!triangles) throw new Error('rim GLB has no triangles')
   const { min, max } = bounds(glb.verts)
@@ -431,4 +706,74 @@ export function bakeHeroRimCenter(glbPath, { targetTris = 1800, rimRadius = 0.72
     dataB64: bytes.toString('base64'),
     stats: { sourceTriangles: triangles, triangles: reduced.indices.length / 3, method: reduced.method, axle: 'xyz'[axle], faceSign },
   }
+}
+
+/** Every triangle of an HMS1 payload as 9 floats (three float16 corner positions), for bake-time ray checks. */
+export function heroMeshTriangles(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const vertices = view.getUint32(8, true), indexCount = view.getUint32(12, true), ranges = view.getUint32(16, true)
+  const first = 32 + ranges * 16, indexAt = first + vertices * 20
+  const half = (h) => {
+    const sign = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023
+    return e ? sign * 2 ** (e - 15) * (1 + f / 1024) : sign * 2 ** -14 * (f / 1024)
+  }
+  const out = new Float32Array(indexCount * 3)
+  for (let i = 0; i < indexCount; i++) {
+    const v = view.getUint16(indexAt + i * 2, true)
+    for (let k = 0; k < 3; k++) out[i * 3 + k] = half(view.getUint16(first + v * 20 + k * 2, true))
+  }
+  return out
+}
+
+/** Distances `t` (0..maxT, in units of `dir`) at which the ray `origin + t * dir` crosses any triangle. */
+function rayHits(triangles, origin, dir, maxT) {
+  const hits = []
+  for (let i = 0; i < triangles.length; i += 9) {
+    const e1 = [triangles[i + 3] - triangles[i], triangles[i + 4] - triangles[i + 1], triangles[i + 5] - triangles[i + 2]]
+    const e2 = [triangles[i + 6] - triangles[i], triangles[i + 7] - triangles[i + 1], triangles[i + 8] - triangles[i + 2]]
+    const p = [dir[1] * e2[2] - dir[2] * e2[1], dir[2] * e2[0] - dir[0] * e2[2], dir[0] * e2[1] - dir[1] * e2[0]]
+    const det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2]
+    if (Math.abs(det) < 1e-12) continue
+    const s = [origin[0] - triangles[i], origin[1] - triangles[i + 1], origin[2] - triangles[i + 2]]
+    const u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) / det
+    if (u < 0 || u > 1) continue
+    const q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]]
+    const v = (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]) / det
+    if (v < 0 || u + v > 1) continue
+    const t = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det
+    if (t > 0 && t <= maxT) hits.push(t)
+  }
+  return hits
+}
+
+/**
+ * Whether live screens sit on a modular cockpit: rays from the eye (fine cells) to a grid over each quad
+ * (`{ center, halfW, halfH, leanDeg }` in body cells, front +x) against the cockpit sub-meshes' triangles.
+ * `buried`: a surface within `buryCells` in front of the screen (it would hide or cut it); `occluded`: something
+ * nearer the eye (the wheel's rim, hub or spokes), which is not a fault; `backed`: a surface within
+ * `backCells` behind it (the screen is not floating).
+ */
+export function cockpitScreenClearance(triangles, eyeFine, quads, { buryCells = 2, backCells = 1 } = {}) {
+  const out = {}
+  for (const [name, q] of Object.entries(quads)) {
+    if (!q) continue
+    const lean = q.leanDeg * Math.PI / 180
+    const centre = q.center.map((x) => x * 4)
+    const hu = [0, 0, q.halfW * 4], hv = [Math.sin(lean) * q.halfH * 4, Math.cos(lean) * q.halfH * 4, 0]
+    const grid = name === 'hub' ? [[0, 0]] : Array.from({ length: 9 * 13 }, (_, i) => [(i % 13) / 6 - 1, Math.floor(i / 13) / 4 - 1])
+    let clear = 0, buried = 0, occluded = 0, backed = 0
+    for (const [u, v] of grid) {
+      const target = centre.map((x, k) => x + hu[k] * u * 0.98 + hv[k] * v * 0.98)
+      const dir = target.map((x, k) => x - eyeFine[k])
+      const length = Math.hypot(...dir)
+      const hits = rayHits(triangles, eyeFine, dir, 1 + backCells / length)
+      const before = hits.filter((t) => t < 1)
+      if (before.some((t) => (1 - t) * length < buryCells)) buried++
+      else if (before.length) occluded++
+      else clear++
+      if (hits.some((t) => t >= 1)) backed++
+    }
+    out[name] = { rays: grid.length, clear, buried, occluded, backed }
+  }
+  return out
 }

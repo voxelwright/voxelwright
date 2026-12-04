@@ -1007,7 +1007,11 @@ export function living(o: {
     // Burned wreck hulks use explicit HMS1 partMask (stripping GLASS_FIXED + detached panels along authored
     // curve-sliced seams), so skip coarse occupancy cropping on initial hulk creation.
     if (!hulk) updateHeroOccupancy(piece, piece.skin, piece.born.size)
-    if (piece.charred) skin.heat.seedBlast(orig.front)
+    if (piece.charred) {
+      skin.heat.seedBlast(orig.front)
+      // Sub-mesh skins keep their own heat fields: scorch the cockpit and engine bay with the shell.
+      for (const s of subs) s.skin.heat.seedBlast(orig.front)
+    }
   }
   const loadHero = (thing: Thing, orig: OrigSkin) => {
     const config = thing.hero
@@ -1376,7 +1380,10 @@ export function living(o: {
       if (!state) return
       w.piece.deform = state
       if (w.piece.hero && speed > 50) {
-        w.piece.hero.skin.heat.deposit([local[0] / cell, local[1] / cell, local[2] / cell], 3 / cell, 0.06, Math.min(0.4, speed / 200))
+        const at = [local[0] / cell, local[1] / cell, local[2] / cell] as const, heat = Math.min(0.4, speed / 200)
+        w.piece.hero.skin.heat.deposit(at, 3 / cell, 0.06, heat)
+        // Sub-meshes share the parent's rest grid, so the same deposit lands on the cockpit and bay beneath.
+        for (const s of w.piece.hero.subs ?? []) s.skin.heat.deposit(at, 3 / cell, 0.06, heat)
       }
       // Each struck window keeps its own crack origin (#61): a blow on one window does not move another's cracks.
       const prevs = [was0, was1, was2, was3]

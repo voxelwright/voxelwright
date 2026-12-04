@@ -100,7 +100,7 @@ function intersection(origin, target, a, b, c) {
 }
 
 /** Form rounded inward returns along the reviewed glass sockets in fine cells. */
-export function buildHeroCabin(exterior, { eye, outside, seats }) {
+export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined }) {
   const loops = paneLoops(exterior)
   if (loops.length < 8) throw new Error(`expected the eight Richter pane sockets, found ${loops.length}`)
   const vertices = [], triangles = [], innerRings = []
@@ -252,7 +252,8 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
   const fit = fitCabin(size,0,seats,eye,[outside])
   const per = outside.per
   const toFine = (p) => p.map((x, i) => (x - outside.low[i]) * per)
-  const screen = computeCarPlayScreenLocal('suv', { eye, outside: { ...outside, cells: outside.kinds } })
+  // A modular cockpit's display anchor (`record.heroCockpit.screen`) is where the live screen stands.
+  const screen = computeCarPlayScreenLocal('suv', { eye, outside: { ...outside, cells: outside.kinds }, ...(screenAnchor ? { anchor: screenAnchor } : {}) })
   const eyeFine = toFine(eye)
   // Shift the origin toward the display until the center ray is 40 cm long.
   const center = toFine(screen.center)

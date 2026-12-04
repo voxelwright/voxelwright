@@ -18,3 +18,10 @@ export const HERO_PART_ID = Object.freeze({
 /** First modular part id. Ids 16..=31 never belong to the exterior shell (16..=23 are bolt-ons). */
 export const MODULAR_PART_START = 16
 export const HERO_ALL_PARTS = 0xffffffff
+/** Vertex byte 17 (`tags[1]`) flag bits. ALBEDO_ATLAS: on a sub-mesh whose every vertex carries it, the atlas
+ * holds sRGB albedo + roughness instead of the exterior's detail look-up (the exterior reuses bit 1 for crease
+ * vertices, so the renderer decides per mesh, never per vertex). SEAM: panel seam trim. DOUBLE_SIDED:
+ * double-sided and exempt from exterior support culling (liners, rims, every sub-mesh). */
+export const HERO_FLAG_ALBEDO_ATLAS = 1
+export const HERO_FLAG_SEAM = 2
+export const HERO_FLAG_DOUBLE_SIDED = 4

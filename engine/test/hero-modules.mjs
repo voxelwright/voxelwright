@@ -1,16 +1,19 @@
 // Independent hero sub-mesh buffers, LOD rules, the hero rim centre and bake-time panel rim flanges (#584).
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { HERO_ALL_PARTS, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
-import { computeHeroSubMeshVisible, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, vehicleHero } from '../page/hero-vehicle.ts'
+import { computeHeroSubMeshVisible, hasHeroEngineBay, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, vehicleHero } from '../page/hero-vehicle.ts'
 import { writeBakedCar } from '../sf/bake-mesh.mjs'
 import { writePng } from '../sf/detail.mjs'
-import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate } from '../sf/hero-modules.mjs'
+import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
+import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
+import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
+import { decodeMesh, HERO_SHADER } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
@@ -310,4 +313,151 @@ test('bakeHeroRimCenter packs a wheel rim centre that replaces only the procedur
   assert.deepEqual(withRim.subarray(base), data, 'the rim centre is appended verbatim')
   assert.deepEqual(withRim.subarray(0, 100), stock.subarray(0, 100), 'tyre and barrel unchanged')
   assert.throws(() => decodeRimMesh({ count: 3, dataB64: rim.dataB64 }), /Invalid wheel rimMesh/)
+})
+
+/** The vertex UVs and the 128x128 RGBA atlas of an HMS1 payload. */
+function readHmsAtlas(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const vertices = view.getUint32(8, true), indexCount = view.getUint32(12, true), ranges = view.getUint32(16, true)
+  const first = 32 + ranges * 16
+  const atlasAt = Math.ceil((first + vertices * 20 + indexCount * 2) / 4) * 4
+  const uv = Array.from({ length: vertices }, (_, i) => [12, 14].map((k) => view.getUint16(first + i * 20 + k, true) / 65535))
+  const texel = ([u, v]) => {
+    const at = atlasAt + (Math.floor(v * 128) * 128 + Math.floor(u * 128)) * 4
+    return [0, 1, 2, 3].map((k) => bytes[at + k])
+  }
+  return { uv, texel }
+}
+
+test('bakeHeroSubMesh bakes a textured GLB into a true-colour albedo + roughness block atlas', () => {
+  // A box whose x < 0 half maps to the red half of a 64x64 base texture and x > 0 to the blue half.
+  const box = closedBox(8, 2)
+  const uvs = []
+  for (let i = 0; i < box.positions.length; i += 3) uvs.push(box.positions[i] < 0 ? 0.25 : 0.75, 0.5)
+  const base = writePng(64, 64, Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => {
+    const x = (i >> 2) % 64
+    return (x < 32 ? [220, 30, 30, 255] : [30, 30, 220, 255])[i % 4]
+  }))
+  const mr = writePng(64, 64, Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => [0, 60, 0, 255][i % 4]))
+  const bytes = glb({ positions: box.positions, indices: box.indices, uvs, base, mr })
+  const sub = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 300 })
+  validateHeroMesh(sub.bytes)
+  assert.equal(sub.stats.flags, HERO_FLAG_ALBEDO_ATLAS | HERO_FLAG_DOUBLE_SIDED, 'a base texture turns the atlas on by default')
+  assert.ok(sub.stats.atlas.blocks > 0 && sub.stats.atlas.blocks <= 4096 && sub.stats.atlas.pairs > 0, JSON.stringify(sub.stats.atlas))
+  const h = readHms(sub.bytes), { uv, texel } = readHmsAtlas(sub.bytes)
+  assert.ok(h.verts.every(({ tags }) => tags[1] === 5))
+  // The box fits SEAT_BOX: source x maps to fine x around the box's centre, 110.
+  let red = 0, blue = 0
+  for (let i = 0; i < h.verts.length; i++) {
+    const [r, g, b, a] = texel(uv[i])
+    assert.equal(a, 60, 'roughness rides in alpha from the metal-rough green channel')
+    assert.ok(g < 60)
+    if (h.verts[i].p[0] < 106) { assert.ok(r > 180 && b < 80, `red side ${[r, g, b]}`); red++ }
+    if (h.verts[i].p[0] > 114) { assert.ok(b > 180 && r < 80, `blue side ${[r, g, b]}`); blue++ }
+  }
+  assert.ok(red > 8 && blue > 8, `${red} red / ${blue} blue vertices checked`)
+  // Without a base texture the default stays the legacy double-sided detail atlas; asking for albedo then fails.
+  const plain = glb({ positions: box.positions, indices: box.indices })
+  assert.equal(bakeHeroSubMesh(plain, { slot: 'cockpit', id: 'x', box: SEAT_BOX, targetTris: 300 }).stats.flags, HERO_FLAG_DOUBLE_SIDED)
+  assert.throws(() => bakeHeroSubMesh(plain, { slot: 'cockpit', id: 'x', box: SEAT_BOX, flags: 5 }), /no base colour texture/)
+})
+
+test('anchor placement turns about y, tilts about z toward +x, scales per axis and warps in car cells', () => {
+  // A 0.2 x 2 x 0.2 post standing on the origin.
+  const box = closedBox(2, 2)
+  const positions = box.positions.map((x, i) => (i % 3 === 1 ? x + 1 : x * 0.1))
+  const bytes = glb({ positions, indices: box.indices })
+  const place = (extra) => readHms(bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'post', anchor: { from: [0, 0, 0], to: [100, 20, 45] }, scale: 10, targetTris: 100, ...extra }).bytes)
+  const span = (h, k) => [Math.min(...h.verts.map((v) => v.p[k])), Math.max(...h.verts.map((v) => v.p[k]))]
+  const upright = place({})
+  assert.deepEqual(span(upright, 1), [20, 40], 'anchor lands at the target, scale 10 cells per unit')
+  const tilted = place({ rotateZ: 30 })
+  const top = tilted.verts.filter((v) => v.p[1] > 36), bottom = tilted.verts.filter((v) => v.p[1] < 22)
+  const meanX = (vs) => vs.reduce((s, v) => s + v.p[0], 0) / vs.length
+  assert.ok(top.length && bottom.length && meanX(top) - meanX(bottom) > 8, `positive tilt tips +y toward +x (${meanX(top)} vs ${meanX(bottom)})`)
+  const squat = place({ scale: [10, 5, 10] })
+  assert.deepEqual(span(squat, 1), [20, 30], 'per-axis scale')
+  const warped = place({ warp: [{ axis: 'y', points: [[30, 30], [40, 34]] }] })
+  assert.deepEqual(span(warped, 1), [20, 34], 'a warp compresses past its first breakpoint and leaves the rest')
+  assert.throws(() => place({ warp: [{ axis: 'w', points: [[0, 0], [1, 1]] }] }), /warp/)
+})
+
+test('module bakes from a path are cached by GLB digest and options', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hero-modules-cache-'))
+  try {
+    const path = join(dir, 'seat.glb')
+    writeFileSync(path, glb(closedBox(12, 2)))
+    const opts = { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 400, cacheDir: join(dir, 'cache') }
+    const cold = bakeHeroSubMesh(path, opts)
+    const warm = bakeHeroSubMesh(path, opts)
+    assert.equal(cold.stats.cache, 'miss')
+    assert.equal(warm.stats.cache, 'hit')
+    assert.deepEqual(warm.bytes, cold.bytes)
+    assert.equal(bakeHeroSubMesh(path, { ...opts, targetTris: 300 }).stats.cache, 'miss', 'options are part of the key')
+    assert.equal(bakeHeroSubMesh(path, { ...opts, cacheDir: null }).stats.cache, undefined, 'cacheDir: null bakes fresh')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('modular packs fall back to procedural geometry when their GLBs are absent', () => {
+  const empty = mkdtempSync(join(tmpdir(), 'hero-modules-none-'))
+  try {
+    assert.equal(richterK3Modules(empty), null)
+    assert.equal(resolveHeroModules('suv', empty), null)
+    assert.equal(resolveHeroModules('suv', null), null, 'null forces the procedural cockpit')
+    assert.equal(resolveHeroModules('saloon'), null, 'cars without a pack stay procedural')
+    assert.equal(heroModulesHaveCockpit(null), false)
+    assert.equal(heroModulesHaveCockpit({ subs: [{ file: 'e.glb', opts: { slot: 'engineBay' } }] }), false)
+    assert.equal(heroModulesHaveCockpit({ subs: [{ file: 'd.glb', opts: { slot: 'cockpit' } }] }), true)
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
+  }
+})
+
+test('hasHeroEngineBay sees a bay in the exterior or in any sub-mesh', () => {
+  const sub = (slot, hasEngineBay = false) => ({ sub: { slot }, skin: { hasEngineBay } })
+  assert.equal(hasHeroEngineBay(undefined), false)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [] }), false)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: true }, subs: [] }), true)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [sub('cockpit')] }), false)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [sub('cockpit'), sub('engineBay')] }), true)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [sub('cockpit', true)] }), true)
+})
+
+test('cockpitScreenClearance tells flush, buried and floating screens apart', () => {
+  // A wall at fine x = 100 facing an eye at x = 60; screen quads are in body cells (fine / 4).
+  const wall = Float32Array.from([100, 0, 0, 100, 80, 0, 100, 0, 80, 100, 80, 0, 100, 80, 80, 100, 0, 80])
+  const eye = [60, 40, 40]
+  const quad = (x) => ({ center: [x / 4, 10, 10], halfW: 2, halfH: 2, leanDeg: 0 })
+  const flush = cockpitScreenClearance(wall, eye, { screen: quad(99.7) }).screen
+  assert.deepEqual(flush, { rays: 117, clear: 117, buried: 0, occluded: 0, backed: 117 })
+  const buried = cockpitScreenClearance(wall, eye, { screen: quad(101) }).screen
+  assert.equal(buried.buried, 117)
+  const floating = cockpitScreenClearance(wall, eye, { screen: quad(96) }).screen
+  assert.deepEqual([floating.clear, floating.backed], [117, 0])
+  assert.equal(cockpitScreenClearance(wall, eye, { hub: { ...quad(99.7), halfW: 0.2, halfH: 0.2 } }).hub.rays, 1)
+  // The decoder reads back what the baker packed.
+  const sub = bakeHeroSubMesh(glb(closedBox(4, 2)), { slot: 'cockpit', id: 'x', box: SEAT_BOX, targetTris: 200 })
+  const tris = heroMeshTriangles(sub.bytes)
+  assert.equal(tris.length / 9, readHms(sub.bytes).tris.length)
+  assert.ok(tris.every(Number.isFinite))
+})
+
+test('the albedo atlas is a whole-mesh mode, never read from one vertex: the exterior reuses bit 1 for creases', () => {
+  const box = closedBox(8, 2)
+  const uvs = []
+  for (let i = 0; i < box.positions.length; i += 3) uvs.push(0.5, 0.5)
+  const base = writePng(4, 4, Uint8Array.from({ length: 64 }, (_, i) => [200, 40, 40, 255][i % 4]))
+  const textured = bakeHeroSubMesh(glb({ ...box, uvs, base }), { slot: 'cockpit', id: 'a', box: SEAT_BOX, targetTris: 200 })
+  const copy = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  assert.equal(decodeMesh(copy(textured.bytes)).hasAlbedoAtlas, true)
+  // Clear the bit on one vertex, as an exterior with a few crease vertices would look: no longer an albedo mesh.
+  const mixed = Uint8Array.from(textured.bytes)
+  const view = new DataView(mixed.buffer), first = 32 + view.getUint32(16, true) * 16
+  mixed[first + 17] &= ~HERO_FLAG_ALBEDO_ATLAS
+  assert.equal(decodeMesh(copy(mixed)).hasAlbedoAtlas, false)
+  assert.equal(decodeMesh(copy(bakeHeroSubMesh(glb(box), { slot: 'cockpit', id: 'b', box: SEAT_BOX, targetTris: 200 }).bytes)).hasAlbedoAtlas, false)
+  assert.ok(!/tags\.y & 1u|tags\.y & \(?1\)?u\)/.test(HERO_SHADER), 'the shader never tests vertex flag bit 1')
+  assert.ok(HERO_SHADER.includes('obj.sizeMode.w & 64u'), 'the shader reads the per-instance albedo bit')
 })

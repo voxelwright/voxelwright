@@ -90,7 +90,7 @@ function outsideAirOf(kinds, [w, h, d]) {
  * cells were laid, and where the windscreen's foot was found (metres), or the look's own kinds if the car has no
  * cabin of its own here (no `CABINS` entry, no eye).
  */
-export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
+export function cabinOf(id, inside, outside, { seats, eye, hero = false, modularCockpit = false }) {
   const C = CABINS[id]
   if (!C || !eye || !seats?.length) return { kinds: inside.kinds, laid: 0, foot: null }
   const [w, h, d] = inside.size, per = inside.per, lo = inside.low
@@ -395,11 +395,15 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
       for (let x = 0; x < w; x++) {
         const X = (lo[0] + (x + 0.5) / per) / 10
         if (!within(X, Y, Z)) continue
-        let kind = wheel(X, Y, Z)
-        if (!kind) kind = C.screen === 'marconi' ? marconiScreen(X, Y, Z) : richterScreens(X, Y, Z)
-        if (!kind) kind = dash(X, Y, Z)
-        for (const s of seats) if (!kind) kind = frontSeat(X, Y, Z, s.map((v) => v / 10))
-        if (!kind) kind = console_(X, Y, Z)
+        // A modular cockpit (hero sub-meshes: dash, wheel, front seats) leaves only the doors, rear bench and floor here.
+        let kind = 0
+        if (!modularCockpit) {
+          kind = wheel(X, Y, Z)
+          if (!kind) kind = C.screen === 'marconi' ? marconiScreen(X, Y, Z) : richterScreens(X, Y, Z)
+          if (!kind) kind = dash(X, Y, Z)
+          for (const s of seats) if (!kind) kind = frontSeat(X, Y, Z, s.map((v) => v / 10))
+          if (!kind) kind = console_(X, Y, Z)
+        }
         if (!kind) kind = rearBench(X, Y, Z)
         if (!kind) kind = door(X, Y, Z, ox(X), sy_)
         if (!kind && Y < floorY) kind = C.floor
@@ -459,6 +463,7 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
     return boxSdf(Math.max(xf - 0.07 - X, X - (xf + 0.20)), Math.max(top0 - 0.17 - Y, Y - crown), Math.abs(bz) - half)
   }
   const surfaceOf = (kinds) => {
+    if (modularCockpit) return new Uint32Array(0)
     const cw = w + 1, cd = d + 1, cellM = 0.1 / per, maxD = 1.55 * cellM, eps = 0.0004
     const map = new Map()
     const isSurfaceCorner = (cx, cy, cz) => {
