@@ -154,11 +154,20 @@ flowchart LR
   LP --> PB[play bus]
   LP --> RS[room send]
   LP --> HB[head bus]
-  B[beds and the driven vehicle] --> WB
-  RS --> RM[room: 12 ms pre-delay, 4-line damped FDN + 4-tap early reflections] --> WB
-  WB --> HL[hills: 0.71 s, 1,250 Hz low-pass, 0.34 fed back] --> WB
-  WB --> WH[worldHush, then earMuffle low-pass] --> SUM[sum x master]
-  MB --> DK[ducked under a loud world, then compressed] --> SUM
+  LP --> AB[ambient bus]
+  LP --> IB[player tier: impact and vehicle buses, never ducked]
+  B[beds] --> AB
+  DV[the driven vehicle] --> IB
+  WB --> DW[world tier: DUCK gain and low-pass]
+  AB --> DA[city tier: DUCK gain and low-pass]
+  MB --> DR[radio tier: DUCK low-pass]
+  DW --> WB2[world bus, joined]
+  DA --> WB2
+  IB --> WB2
+  RS --> RM[room: 12 ms pre-delay, 4-line damped FDN + 4-tap early reflections] --> WB2
+  WB2 --> HL[hills: 0.71 s, 1,250 Hz low-pass, 0.34 fed back] --> WB2
+  WB2 --> WH[worldHush, then earMuffle low-pass] --> SUM[sum x master]
+  DR --> DK[ducked under a loud world, then compressed] --> SUM
   PB --> SUM
   SUM --> MU[muffle low-pass: under the sea, in a car]
   MU --> HS[head bus joins]
