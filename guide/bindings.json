@@ -1063,5 +1063,11 @@
     "engine/make/rules.mjs": "lines:^export const FIRST ",
     "engine/door.mjs": "lines:^const LIMITS = ",
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns)\\("
+  },
+  "tools/hms1/README.md": {
+    "tools/hms1/fit.py": "lines:^def training|^def fit|^HALF_PAIRS|parser.add_argument",
+    "tools/hms1/shader.wgsl": "lines:^struct OemMaterial|^fn oemReflect",
+    "tools/hms1/verify.py": "lines:^def acceptance|result\\(\"Alloy held-out log RMSE\"",
+    "tools/hms1/results/residuals.json": "lines:all_log_rmse"
   }
 }
