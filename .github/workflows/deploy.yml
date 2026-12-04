@@ -87,7 +87,8 @@ jobs:
         if: steps.core-wasm.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
 
-      # Independent tracks run side by side. Each is waited on by itself, so any failure fails the step.
+      # Independent tracks run side by side. Each writes its own log, printed whole after it finishes (grouped), so a
+      # failure is not interleaved with the others. Each is waited on by itself, so any failure fails the step.
       - name: site, deploy, data and core in parallel
         shell: bash
         env:
@@ -95,15 +96,22 @@ jobs:
           CORE_HIT: ${{ steps.core-wasm.outputs.cache-hit }}
         run: |
           set -uo pipefail
-          pids=()
-          (cd site && npm ci && npm test && npm run build) & pids+=($!)
-          (cd deploy && npm ci && npm test) & pids+=($!)
-          node deploy/data.mjs fetch & pids+=($!)
-          if [[ "$CORE_HIT" != "true" ]]; then (cd engine && npm run core -- --release) & pids+=($!); fi
+          logs=$(mktemp -d "$RUNNER_TEMP/tracks.XXXXXX")
+          names=() pids=()
+          track() { local name=$1; shift; names+=("$name"); ("$@") >"$logs/$name.log" 2>&1 & pids+=($!); }
+          track site bash -c 'cd site && npm ci && npm test && npm run build'
+          track deploy bash -c 'cd deploy && npm ci && npm test'
+          track data node deploy/data.mjs fetch
+          if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release'; fi
           rc=0
-          for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+          for i in "${!pids[@]}"; do
+            wait "${pids[$i]}"; code=$?
+            echo "::group::${names[$i]} (exit $code)"; cat "$logs/${names[$i]}.log"; echo "::endgroup::"
+            if (( code != 0 )); then rc=1; echo "::error::${names[$i]} track failed"; fi
+          done
           exit $rc
-      - run: node sf/build.mjs
+      # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.mjs drops the rest), so only those are compressed.
+      - run: node sf/build.mjs --br-only releases/,bay/
         working-directory: engine
 
       # Both asset folders must build before either Worker moves.
