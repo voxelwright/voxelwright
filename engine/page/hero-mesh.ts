@@ -1164,21 +1164,21 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let forwardN = select(axialN,-axialN,(mode & 8u) != 0u);
         m.dielectric = mix(.048,.072,smoothstep(.28,.5,forwardN));
         m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
-        if (obj.state.y > 0.0) {
-          let delta = in.rest-obj.crackCenter.xyz;
-          let g00 = dot(localX,localX);
-          let g11 = dot(localY,localY);
-          let g01 = dot(localX,localY);
-          let uvImpact = mat2x2f(du,dv) * (mat2x2f(vec2f(g11,-g01),vec2f(-g01,g00))
-              * vec2f(dot(delta,localX),dot(delta,localY)) / max(g00*g11-g01*g01,1e-12));
-          let crackP = select(delta.xy*0.065, uvImpact, g00*g11-g01*g01 > 1e-12 && abs(determinant) > 1e-9);
-          let crack = crackMask(crackP,obj.state.y,obj.crackCenter.w,aa);
-          m.albedo = mix(m.albedo,vec3f(.84,.88,.92),crack*.90);
-          m.dispersion *= (1.0-0.84*crack);
-          m.rough = clamp(m.rough + crack*.52, .04, .92);
-          m.emission = vec3f(.44,.47,.51)*crack;
-          m.reactive = .90;
-        }
+      }
+      if (obj.state.y > 0.0) {
+        let delta = in.rest-obj.crackCenter.xyz;
+        let g00 = dot(localX,localX);
+        let g11 = dot(localY,localY);
+        let g01 = dot(localX,localY);
+        let uvImpact = mat2x2f(du,dv) * (mat2x2f(vec2f(g11,-g01),vec2f(-g01,g00))
+            * vec2f(dot(delta,localX),dot(delta,localY)) / max(g00*g11-g01*g01,1e-12));
+        let crackP = select(delta.xy*0.065, uvImpact, g00*g11-g01*g01 > 1e-12 && abs(determinant) > 1e-9);
+        let crack = crackMask(crackP,obj.state.y,obj.crackCenter.w,aa);
+        m.albedo = mix(m.albedo,vec3f(.84,.88,.92),crack*.90);
+        m.dispersion *= (1.0-0.84*crack);
+        m.rough = clamp(m.rough + crack*.52, .04, .92);
+        m.emission = vec3f(.44,.47,.51)*crack;
+        m.reactive = .90;
       }
     }
     case TRIM_MATTE: {

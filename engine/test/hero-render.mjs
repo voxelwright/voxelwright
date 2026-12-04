@@ -714,10 +714,12 @@ try {
       return threw
     }
     const paneEvidence = { seeThrough: { col: seeThrough.col[0], behind: seeThrough.behind[0] },
-      smoked: { col: smokedPane.col[0], behind: smokedPane.behind[0] } }
+      smoked: { col: smokedPane.col[0], behind: smokedPane.behind[0], probe: smokedPane.probe[0] } }
     expect('opaqueGlass draws a pane as dark smoked glass in the opaque pass, hiding the bright paint behind it, and never in the glass pass',
       paneLuma(seeThrough.behind[0]) > .3 && paneLuma(smokedPane.behind[0]) < paneLuma(seeThrough.behind[0]) * .25
         && vector(smokedPane.col[0],smokedPane.behind[0],1e-3) && !vector(seeThrough.col[0],seeThrough.behind[0],1e-3)
+        && smokedPane.probe[0].source==='hero-glass' && near(smokedPane.probe[0].transmission.opacity,1,1e-4)
+        && smokedPane.probe[0].transmission.rgb.every(v=>v===0)
         && guardThrows({}) && !guardThrows({ opaqueGlass:true }),
       paneEvidence)
     const copies = await Promise.all(Array.from({length:32},(_,i)=>gpu.loadSkin(100+i,1,input)))
