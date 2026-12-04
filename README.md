@@ -1,4 +1,4 @@
-<img width="896" height="1200" alt="Warning, building in public. Proceed with caution. Things break and change fast." src="https://github.com/user-attachments/assets/cf60c4ba-b487-46e5-a3fc-a7aec8fc0a66" />
+<img width="288" height="436" alt="Warning! building in public. Proceed with caution. Things break and change fast." src="https://github.com/user-attachments/assets/a4698c07-0fe4-45a4-8774-d090fd18a135" />
 
 
 # Voxelwright
