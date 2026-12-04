@@ -1000,6 +1000,8 @@ export interface MarcherDrawExtra {
   readonly restirReset?: boolean
   /** Monotonic frame counter seeding ReSTIR-DI RNG & Vogel disk jitter. */
   readonly restirFrame?: number
+  /** Seconds since the last drawn frame (not slowed): ReSTIR's temporal cap and denoise blend follow it (#662). A 60 Hz frame when left out. */
+  readonly restirDt?: number
   /** Monotonic frame counter seeding 2x2 Bayer temporal rough GGX reflection accumulation. */
   readonly reflFrame?: number
   /** Optional dynamic neon/video/headlight/blast GI emitters forwarded into `WorldVoxelizer`. */
@@ -1196,6 +1198,8 @@ export interface Marcher {
   beacons: readonly Beacon[]
   /** Neon blade signs' light emitters (`Globals.neon`, #429). Up to `NEON_LIGHTS`. */
   neonLights: readonly NeonLight[]
+  /** Multiplies the light neon blade signs throw on walls and roofs (0 to 3, 1 as made; the Race Tuner's Street neon). */
+  neonGain: number
   /** The window screen (#450, eggs.ts). */
   readonly screen: { readonly texture: GPUTexture; readonly view: GPUTextureView; up: number; moon: number; sky: boolean; portal: boolean; rect: [number, number, number, number] }
   /** The moon (#524). */
@@ -2943,11 +2947,12 @@ fn clayNormal(p: vec3f) -> vec3f {
       if (!nl || nl.span <= 0 || nl.range <= 0) { f.fill(0, at, at + 20); continue }
       const invR2 = 1 / (nl.range * nl.range)
       const invH2 = 1 / Math.max(1, nl.dHalf * nl.dHalf)
+      const ng = neonGain
       f.set([
         nl.from[0] - anchor[0], nl.from[1] - anchor[1], nl.from[2] - anchor[2], nl.span,
-        nl.cyan[0], nl.cyan[1], nl.cyan[2], invR2,
-        nl.red[0], nl.red[1], nl.red[2], invH2,
-        nl.top[0] - anchor[0], nl.top[1] - anchor[1], nl.top[2] - anchor[2], nl.topPower,
+        nl.cyan[0] * ng, nl.cyan[1] * ng, nl.cyan[2] * ng, invR2,
+        nl.red[0] * ng, nl.red[1] * ng, nl.red[2] * ng, invH2,
+        nl.top[0] - anchor[0], nl.top[1] - anchor[1], nl.top[2] - anchor[2], nl.topPower * ng,
       ], at)
       u[at + 16] = nl.mask >>> 0
       u[at + 17] = Math.min(31, Math.max(0, nl.letters | 0)) >>> 0
@@ -2965,6 +2970,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   let air: Air = { haze: 1, clouds: 1 }
   let beacons: readonly Beacon[] = []
   let neonLights: readonly NeonLight[] = []
+  let neonGain = 1
   let moon: Moon = WHOLE_MOON
   colours()
 
@@ -3250,6 +3256,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     set beacons(b: readonly Beacon[]) { beacons = [...b].sort((p, q) => (q.night[7] > 0 ? 1 : 0) - (p.night[7] > 0 ? 1 : 0)).slice(0, 8) },
     get neonLights() { return neonLights },
     set neonLights(n: readonly NeonLight[]) { neonLights = n.slice(0, NEON_LIGHTS) },
+    get neonGain() { return neonGain },
+    set neonGain(v: number) { neonGain = Number.isFinite(v) ? Math.max(0, Math.min(3, v)) : 1 },
     screen,
     pick(view, plain = false) {
       const next = picking.then(() => once(view, plain))
@@ -4470,6 +4478,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
                 spatialRadius: 10,
                 reset: Boolean(extra?.restirReset),
                 frameIndex: extra?.restirFrame,
+                dt: extra?.restirDt,
               },
             )
             if (restirOut !== boundRestirView) {

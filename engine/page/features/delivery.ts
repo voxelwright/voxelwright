@@ -1,8 +1,9 @@
-// Door Smash deliveries (delivery.ts) as a page feature (#661). `tick` moves the shift on each frame; main.ts
-// still lights the stores and registers the phone app at its own points, through `ctrl` and `phoneApp`.
+// Door Smash deliveries (delivery.ts) as a page feature (#661). `onTick` moves the shift on each frame and `onLights`
+// lights the stores and the pizza oven; main.ts registers the phone app at its own point, through `phoneApp`.
 import { createDeliveryEngine, type DeliveryController, type DeliveryEngineOptions } from '../delivery.ts'
 import { createDoorSmashApp } from '../delivery-ui.ts'
-import type { Feature, FeatureFrame } from '../feature-registry.ts'
+import type { EngineFrame, Feature } from '../feature-registry.ts'
+import type { LocalLightSink } from '../lights.ts'
 
 export interface DeliveryFeature extends Feature<'delivery', DeliveryEngineOptions> {
   /** The engine once started, null before. */
@@ -23,8 +24,11 @@ export const deliveryFeature: DeliveryFeature = {
     if (!ctrl) throw new Error('the delivery feature is not started')
     return createDoorSmashApp(ctrl)
   },
-  tick(dt: number, frame: FeatureFrame) {
+  onTick(dt: number, frame: EngineFrame) {
     ctrl?.frame(dt, frame.seconds)
+  },
+  onLights(lights: LocalLightSink, frame: EngineFrame) {
+    ctrl?.lights(lights, frame.seconds)
   },
   destroy() {
     ctrl?.destroy()
