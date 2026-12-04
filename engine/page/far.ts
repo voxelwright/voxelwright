@@ -31,7 +31,8 @@
 //   ?farcutfit=1.6       how many times taller than the cut's tallest picture it is still trusted as the whole of the landing's
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, bounded, type Marcher, type View } from './march.ts'
-import { BUDGET as HELD, TIER } from './bay.ts'
+import { BUDGET as HELD, TIER, lookaheadOf } from './bay.ts'
+import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { PACKS_ENABLED, isPackCached, readPackedBytes } from './pack.ts'
@@ -503,6 +504,24 @@ type Rec = { path: string; bytes: number; sha256: string }
 
 /** A partial or legacy pack may draw faces over the cells without owning the surrounding ground. */
 export const grounded = (listing: Listing): Set<string> => new Set(listing.ground ?? [])
+
+/** Distance from a point to a box (cells), zero inside it: the far tiles' `d`. Allocation-free. */
+export function boxAway(ex: number, ey: number, ez: number, lo: readonly number[], hi: readonly number[]): number {
+  const dx = ex < lo[0] ? lo[0] - ex : ex > hi[0] ? ex - hi[0] : 0
+  const dy = ey < lo[1] ? lo[1] - ey : ey > hi[1] ? ey - hi[1] : 0
+  const dz = ez < lo[2] ? lo[2] - ez : ez > hi[2] ? ez - hi[2] : 0
+  return Math.hypot(dx, dy, dz)
+}
+/**
+ * How far a tile is for prefetching (#651): the nearer of its distance from the eye (`d`) and from the place the eye is
+ * heading for (`ex + dx, ez + dz`, perf-mode.ts `lookahead`). A tile 400 m ahead of a car at 150 mph asks as if it were
+ * under it, and one 400 m behind asks as far as it is. With no shift (`dx = dz = 0`) it is `d`, unchanged.
+ */
+export function prefetchAway(d: number, ex: number, ey: number, ez: number, dx: number, dz: number, lo: readonly number[], hi: readonly number[]): number {
+  if (dx === 0 && dz === 0) return d
+  const ahead = boxAway(ex + dx, ey, ez + dz, lo, hi)
+  return ahead < d ? ahead : d
+}
 
 export interface FarWantSortItem {
   band: number
@@ -1041,12 +1060,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
 
   /** Zero-allocation scalar AABB distance to eye (cells). */
-  const away = (ex: number, ey: number, ez: number, lo: readonly number[], hi: readonly number[]) => {
-    const dx = ex < lo[0] ? lo[0] - ex : ex > hi[0] ? ex - hi[0] : 0
-    const dy = ey < lo[1] ? lo[1] - ey : ey > hi[1] ? ey - hi[1] : 0
-    const dz = ez < lo[2] ? lo[2] - ez : ez > hi[2] ? ez - hi[2] : 0
-    return Math.hypot(dx, dy, dz)
-  }
+  const away = boxAway
+  /** The eye's smoothed velocity, for streaming ahead of a fast one (#651): a car's 400 m ahead, not its 400 m behind. */
+  const eyeVelocity = createVelocityTracker()
+  const aheadParams = lookaheadOf(TIER)
   /** Precomputed 4 side frustum plane normals for the current frame (zero per-tile allocations). */
   const planes = new Float64Array(12)
   const setPlanes = (view: View, aspect: number) => {
@@ -1269,6 +1286,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       moveX = ex; moveY = ey; moveZ = ez; lastMovedAt = nowPerf
     }
     const stationary = nowPerf - lastMovedAt >= 6_000
+    const eyeV = eyeVelocity.update(ex, ez, nowPerf)
+    const lead = lookahead(eyeV[0], eyeV[1], aheadParams), leadX = lead.dx, leadZ = lead.dz
     const unseenMaxD = TIER === 'phone' ? 12_000 : 30_000
     // On phones never prefetch unseen finer bands behind the camera: `planVisibleFinerReclaim` immediately evicts
     // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
@@ -1279,11 +1298,13 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const t = tiles[ti]
       const d = away(ex, ey, ez, t.lo, t.hi)
       const seen = d < furthCells && inView(ex, ey, ez, t.lo, t.hi) ? coverage(view, aspect, t.lo, t.hi) : 0
-      t.lastD = d
+      // Unseen tiles are asked for by their distance from the nearer of the eye and where it is heading (#651), so a fast car prefetches ahead.
+      const dPre = seen ? d : prefetchAway(d, ex, ey, ez, leadX, leadZ, t.lo, t.hi)
+      t.lastD = dPre
       t.lastSeen = seen
-      if (d >= furthCells || (!seen && d > unseenMaxD)) {
+      if (d >= furthCells || (!seen && dPre > unseenMaxD)) {
         for (let k = 0; k < C; k++) needBuf[k] = false
-      } else if (d > unseenFinerD && !seen) {
+      } else if (dPre > unseenFinerD && !seen) {
         for (let k = 0; k < C; k++) needBuf[k] = k === 0
       } else {
         const dDetail = d * detailOver10
@@ -1338,7 +1359,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         if (canFetch) {
           const pInfo = k === 0 || k === C ? packUrlOf(t, k, t.recs[k]!) : null
           const packUrl = pInfo?.packUrl ?? null
-          want.push({ t, band: k === C ? -1 : k, d, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && isPackCached(packUrl) ? 1 : 0 })
+          want.push({ t, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && isPackCached(packUrl) ? 1 : 0 })
         }
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
