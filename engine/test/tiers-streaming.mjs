@@ -1,0 +1,367 @@
+// Hardware tiers, Quality/Performance modes, frame pacing and velocity-biased streaming (page/bay.ts `BUDGETS`,
+// page/perf-mode.ts, page/far.ts `prefetchAway`). Pure maths and tables: no GPU, no server.
+//
+//   node test/tiers-streaming.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { BUDGETS, budgetTierFor, lookaheadOf, profileOf, streamCentre } from '../page/bay.ts'
+import { boxAway, prefetchAway } from '../page/far.ts'
+import { PACE, blend, createFixedStep, createFramePacer, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
+
+let n = 0
+const check = (what, fn) => { fn(); n++; console.log(`  ok   ${what}`) }
+const MiB = 2 ** 20
+const TIERS = ['phone', 'tablet', 'desktop', 'ultra', 'xr']
+const MPH = 0.44704 // metres a second
+const cellsPerS = (mph) => mph * MPH * 10
+
+// --- 1. Memory ceilings and what each tier is for ----------------------------------------------------------------
+// Ceilings in MiB: far faces (20 B each, the GPU's), then everything a tier holds at once (tiles, packs, audio, faces).
+const FACES_MIB = { phone: 60, tablet: 100, desktop: 240, ultra: 480, xr: 160 }
+const TOTAL_MIB = { phone: 128, tablet: 256, desktop: 700, ultra: 1280, xr: 512 }
+for (const tier of TIERS) {
+  const b = BUDGETS[tier]
+  check(`${tier}: far faces <= ${FACES_MIB[tier]} MiB and the whole hold <= ${TOTAL_MIB[tier]} MiB`, () => {
+    const faces = (b.faces * 20) / MiB
+    const total = (b.bytes + b.packBytes + b.audioCacheBytes) / MiB + faces
+    assert.ok(faces <= FACES_MIB[tier], `${tier} faces ${faces.toFixed(1)} MiB`)
+    assert.ok(total <= TOTAL_MIB[tier], `${tier} total ${total.toFixed(1)} MiB`)
+  })
+  check(`${tier}: shadow maps and froxels fit a GPU (depth maps <= 64 MiB, froxels <= 32 MiB)`, () => {
+    assert.ok((b.sunSide ** 2 * 4 + b.dynShadowSize ** 2 * 4) / MiB <= 64)
+    assert.ok((b.froxelDims[0] * b.froxelDims[1] * b.froxelDims[2] * 8) / MiB <= 32)
+  })
+  check(`${tier}: every cap a number the page can use (counts >= 1, scale in 0.5..1.5)`, () => {
+    for (const k of ['pool', 'workers', 'faces', 'maxBodies', 'maxFires', 'streetRadius', 'packCache']) assert.ok(b[k] >= 1, `${tier}.${k}`)
+    assert.ok(b.maxRenderScale >= 0.5 && b.maxRenderScale <= 1.5)
+    assert.equal(b.keep.length, 3)
+  })
+  check(`${tier}: a fast eye's lookahead (${b.lookaheadMaxM} m) is at most a third of the street radius it streams`, () => {
+    assert.ok(b.lookaheadMaxM * 10 <= b.streetRadius / 3, `${tier}: ${b.lookaheadMaxM} m vs ${b.streetRadius / 10} m`)
+  })
+}
+check('phone <= tablet < desktop < ultra on memory, pools, shadows, froxels, bodies and the street', () => {
+  for (const k of ['bytes', 'packBytes', 'audioCacheBytes', 'pool', 'workers', 'faces', 'maxBodies', 'streetRadius', 'sunSide', 'dynShadowSize']) {
+    assert.ok(BUDGETS.phone[k] <= BUDGETS.tablet[k] && BUDGETS.tablet[k] <= BUDGETS.desktop[k] && BUDGETS.desktop[k] < BUDGETS.ultra[k], k)
+  }
+  const cells = (t) => BUDGETS[t].froxelDims.reduce((a, b) => a * b, 1)
+  assert.ok(cells('tablet') < cells('desktop') && cells('desktop') < cells('ultra'))
+})
+check('ultra (RTX 4090): 2048 sun and dynamic shadows, 24M faces, 512 MiB pool, 640 bodies, 240x135x96 froxels, 2.4 km street', () => {
+  const u = BUDGETS.ultra
+  assert.equal(u.sunSide, 2048); assert.equal(u.dynShadowSize, 2048)
+  assert.ok(u.pool > BUDGETS.desktop.pool && u.faces > BUDGETS.desktop.faces && u.maxBodies > BUDGETS.desktop.maxBodies)
+  assert.ok(u.froxelDims[0] > BUDGETS.desktop.froxelDims[0] && u.streetRadius > BUDGETS.desktop.streetRadius)
+  assert.ok(u.gi && u.restir && u.splitRefl)
+  assert.equal(u.maxRenderScale, 1.0, 'supersampling is opt-in: a 4K display must not draw 5K')
+  for (const t of TIERS) assert.ok(BUDGETS[t].maxRenderScale <= 1.0, `${t} never supersamples by default`)
+})
+check('xr: two eyes, no ReSTIR, a crisp scale >= 1.0, the shortest temporal history, below the desktop per eye', () => {
+  const x = BUDGETS.xr
+  assert.equal(x.eyes, 2)
+  for (const t of ['phone', 'tablet', 'desktop', 'ultra']) assert.equal(BUDGETS[t].eyes, 1)
+  assert.equal(x.restir, false)
+  assert.ok(x.maxRenderScale >= 1.0)
+  assert.ok(x.taaHistory < Math.min(...['phone', 'tablet', 'desktop', 'ultra'].map((t) => BUDGETS[t].taaHistory)), 'low temporal lag')
+  assert.ok(x.faces < BUDGETS.desktop.faces && x.dynShadowSize <= BUDGETS.desktop.dynShadowSize)
+})
+check('phone lighting keeps mood and bounce (lite indirect), it does not strip them', () => {
+  const l = BUDGETS.phone.lighting
+  assert.equal(BUDGETS.phone.gi, false)
+  assert.equal(l.indirect, 'lite')
+  assert.ok(l.bounce > 0 && l.bounce < BUDGETS.tablet.lighting.bounce, `bounce ${l.bounce}`)
+  assert.equal(l.mood, 1)
+  assert.ok(l.hemisphere)
+  for (const t of TIERS) assert.ok(BUDGETS[t].lighting.indirect !== 'none' && BUDGETS[t].lighting.bounce > 0 && BUDGETS[t].lighting.mood > 0, t)
+})
+check('budgetTierFor: xr wins, a 4090-class desktop is ultra, phones and tablets never are', () => {
+  assert.equal(budgetTierFor('desktop'), 'desktop')
+  assert.equal(budgetTierFor('desktop', { gpu: 'NVIDIA GeForce RTX 4090' }), 'ultra')
+  assert.equal(budgetTierFor('desktop', { gpu: 'NVIDIA GeForce RTX 4060' }), 'desktop')
+  assert.equal(budgetTierFor('desktop', { vramGiB: 24 }), 'ultra')
+  assert.equal(budgetTierFor('desktop', { vramGiB: 8 }), 'desktop')
+  assert.equal(budgetTierFor('phone', { gpu: 'RTX 4090' }), 'phone')
+  assert.equal(budgetTierFor('tablet', { vramGiB: 32 }), 'tablet')
+  assert.equal(budgetTierFor('desktop', { xr: true, gpu: 'RTX 4090' }), 'xr')
+  assert.equal(budgetTierFor('phone', { xr: true }), 'xr')
+})
+
+const auto = { override: null, saved: 'auto' }
+const rtx4090 = { adapterInfo: { vendor: 'nvidia', architecture: 'ada-lovelace', device: '', description: 'NVIDIA GeForce RTX 4090' }, limits: { maxTextureDimension2D: 32768 } }
+check('tier choice: parseTier takes the five tiers and auto, nothing else', () => {
+  for (const t of [...TIERS, 'auto']) assert.equal(parseTier(t), t)
+  for (const bad of ['Ultra', '', 'max', null, undefined, 4090]) assert.equal(parseTier(bad), null)
+})
+check('tier choice: readTier/writeTier persist, default to auto, ignore garbage, survive a blocked store', () => {
+  const store = new Map()
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) }
+  assert.equal(readTier(storage), 'auto')
+  assert.equal(writeTier('ultra', storage), true); assert.equal(readTier(storage), 'ultra')
+  assert.equal(writeTier('auto', storage), true); assert.equal(readTier(storage), 'auto'); assert.equal(store.size, 0, 'auto clears the saved choice')
+  assert.equal(writeTier('max', storage), false); assert.equal(store.size, 0)
+  store.set('vw.tier', 'garbage'); assert.equal(readTier(storage), 'auto')
+  const blocked = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
+  assert.equal(readTier(blocked), 'auto'); assert.equal(writeTier('xr', blocked), false)
+  assert.equal(readTier(null), 'auto'); assert.equal(writeTier('xr', null), false)
+  const separate = new Map(); const both = { getItem: (k) => separate.get(k) ?? null, setItem: (k, v) => void separate.set(k, v) }
+  writeMode('quality', both); writeTier('xr', both); assert.equal(readMode(both), 'quality'); assert.equal(readTier(both), 'xr')
+})
+check('tier resolution level 3 (automatic): the browser class, a 4090 via adapter.info, xr from a session, limits can refuse', () => {
+  assert.equal(budgetTierFor('desktop', auto), 'desktop')
+  assert.equal(budgetTierFor('phone', auto), 'phone'); assert.equal(budgetTierFor('tablet', auto), 'tablet')
+  assert.equal(budgetTierFor('desktop', { ...auto, ...rtx4090 }), 'ultra')
+  assert.equal(budgetTierFor('desktop', { ...auto, adapterInfo: { description: 'NVIDIA GeForce RTX 4060' }, limits: rtx4090.limits }), 'desktop')
+  assert.equal(budgetTierFor('desktop', { ...auto, ...rtx4090, limits: { maxTextureDimension2D: 8192 } }), 'desktop', 'a card that cannot make a 16384 texture is not ultra')
+  assert.equal(budgetTierFor('desktop', { ...auto, gpu: 'RTX 5090' }), 'ultra'); assert.equal(budgetTierFor('desktop', { ...auto, vramGiB: 24 }), 'ultra')
+  assert.equal(budgetTierFor('phone', { ...auto, ...rtx4090 }), 'phone'); assert.equal(budgetTierFor('tablet', { ...auto, vramGiB: 32 }), 'tablet')
+  assert.equal(budgetTierFor('desktop', { ...auto, ...rtx4090, xr: true }), 'xr'); assert.equal(budgetTierFor('phone', { ...auto, xr: true }), 'xr')
+})
+check('tier resolution level 2 (saved): a saved tier beats the hardware, a saved auto does not', () => {
+  assert.equal(budgetTierFor('desktop', { override: null, saved: 'desktop', ...rtx4090 }), 'desktop', 'a 4090 owner who chose desktop gets desktop')
+  assert.equal(budgetTierFor('phone', { override: null, saved: 'ultra' }), 'ultra')
+  assert.equal(budgetTierFor('desktop', { override: null, saved: 'phone', xr: true }), 'phone', 'saved beats an XR session too')
+  assert.equal(budgetTierFor('desktop', { override: null, saved: 'auto', ...rtx4090 }), 'ultra')
+  assert.equal(budgetTierFor('desktop', { override: null, saved: 'nonsense', ...rtx4090 }), 'ultra', 'a bad saved value is auto')
+  assert.equal(budgetTierFor('desktop', { override: null, saved: null }), 'desktop')
+})
+check('tier resolution level 1 (?tier=): the override beats the saved choice and the hardware; ?tier=auto skips the saved choice', () => {
+  assert.equal(budgetTierFor('desktop', { override: 'tablet', saved: 'ultra', ...rtx4090 }), 'tablet')
+  assert.equal(budgetTierFor('phone', { override: 'xr', saved: 'desktop' }), 'xr')
+  assert.equal(budgetTierFor('desktop', { override: 'phone', saved: 'auto', xr: true }), 'phone')
+  assert.equal(budgetTierFor('desktop', { override: 'auto', saved: 'phone', ...rtx4090 }), 'ultra', '?tier=auto ignores the saved tier and detects')
+  assert.equal(budgetTierFor('desktop', { override: 'bogus', saved: 'phone' }), 'phone', 'a bad override is no override')
+  assert.equal(budgetTierFor('desktop', { override: '', saved: 'auto' }), 'desktop')
+})
+check('tier resolution defaults to the page\'s own ?tier= and stored choice (none under Node: automatic)', () => {
+  assert.equal(budgetTierFor('desktop'), 'desktop'); assert.equal(budgetTierFor('desktop', rtx4090), 'ultra')
+})
+
+// --- 2. Velocity-biased lookahead --------------------------------------------------------------------------------
+const at150 = cellsPerS(150)
+for (const tier of ['desktop', 'ultra', 'xr']) {
+  check(`${tier}: 150 mph looks 350-500 m ahead`, () => {
+    const a = lookahead(at150, 0, lookaheadOf(tier))
+    assert.ok(a.metres >= 350 && a.metres <= 500, `${tier}: ${a.metres.toFixed(0)} m`)
+    assert.ok(Math.abs(a.speed - 67.056) < 0.01)
+    assert.ok(a.dx > 0 && a.dz === 0 && Math.abs(a.dx - a.metres * 10) < 1e-6)
+  })
+}
+check('phone and tablet look ahead less, inside their budgets (<= 150 m, <= 300 m)', () => {
+  assert.ok(lookahead(at150, 0, lookaheadOf('phone')).metres <= 150)
+  assert.ok(lookahead(at150, 0, lookaheadOf('tablet')).metres <= 300)
+  assert.ok(lookahead(at150, 0, lookaheadOf('phone')).metres > 0)
+})
+check('lookahead is clamped by speed: never past maxM however fast, none when parked or walking', () => {
+  for (const tier of TIERS) {
+    for (const mph of [0, 3, 8, 14, 30, 60, 100, 150, 250, 600, 5000]) {
+      const a = lookahead(cellsPerS(mph), 0, lookaheadOf(tier))
+      assert.ok(a.metres >= 0 && a.metres <= BUDGETS[tier].lookaheadMaxM + 1e-9, `${tier} ${mph} mph: ${a.metres}`)
+      assert.ok(Math.hypot(a.dx, a.dz) <= BUDGETS[tier].lookaheadMaxM * 10 + 1e-6)
+    }
+    assert.equal(lookahead(0, 0, lookaheadOf(tier)).metres, 0)
+    assert.equal(lookahead(14, 0, lookaheadOf(tier)).metres, 0, 'walking pace (1.4 m/s)')
+    assert.equal(lookahead(cellsPerS(10), 0, lookaheadOf(tier)).metres, 0, '10 mph (4.5 m/s) is not biased')
+  }
+  assert.equal(lookahead(NaN, 0, lookaheadOf('desktop')).metres, 0)
+  assert.equal(lookahead(Infinity, 0, lookaheadOf('desktop')).metres, 0)
+})
+check('lookahead grows smoothly with speed (non-decreasing, no jump at the fade edges) and points along the velocity', () => {
+  let last = 0
+  for (let mph = 0; mph <= 200; mph += 0.5) {
+    const m = lookahead(cellsPerS(mph), 0, lookaheadOf('desktop')).metres
+    assert.ok(m >= last - 1e-9, `${mph} mph`)
+    assert.ok(m - last < 12, `step at ${mph} mph: ${m - last}`)
+    last = m
+  }
+  const d = lookahead(cellsPerS(90) * 0.6, cellsPerS(90) * 0.8, lookaheadOf('ultra'))
+  assert.ok(Math.abs(d.dx / Math.hypot(d.dx, d.dz) - 0.6) < 1e-9 && Math.abs(d.dz / Math.hypot(d.dx, d.dz) - 0.8) < 1e-9)
+})
+check('streamCentre shifts the prefetch centre forward and leaves a parked eye where it is', () => {
+  const still = streamCentre(5000, 7000, 0, 0, 'desktop')
+  assert.deepEqual([still.x, still.z], [5000, 7000])
+  const fast = streamCentre(5000, 7000, 0, -at150, 'desktop')
+  assert.equal(fast.x, 5000)
+  assert.ok(fast.z < 7000 - 3500 && fast.z > 7000 - 5000, `z ${fast.z}`)
+})
+check('velocity tracker: follows a 150 mph car, ignores a teleport, ignores repeats within a frame', () => {
+  const tr = createVelocityTracker()
+  let x = 1000
+  let v
+  for (let i = 0; i <= 120; i++) { v = tr.update(x, 0, i * 16.667); x += at150 / 60 }
+  assert.ok(Math.abs(v[0] - at150) / at150 < 0.03, `vx ${v[0]} vs ${at150}`)
+  assert.ok(Math.abs(v[1]) < 1)
+  const same = [...tr.update(x, 0, 120 * 16.667)]
+  assert.deepEqual(same, [...v], 'a second pass in the same frame changes nothing')
+  const after = tr.update(x + 900_000, 0, 121 * 16.667) // 90 km in one frame: a cut, not a drive
+  assert.deepEqual([...after], [0, 0])
+  const tr2 = createVelocityTracker()
+  tr2.update(0, 0, 0)
+  assert.deepEqual([...tr2.update(10, 0, 5000)], [0, 0], 'a tab coming back after seconds')
+})
+const boxX = (x0, size = 5000) => ({ lo: [x0, -1000, -size / 2], hi: [x0 + size, 4000, size / 2] })
+check('far.ts prefetchAway: a tile ahead of a fast eye asks as if under it, one behind asks as far as it is', () => {
+  const eye = [0, 500, 0]
+  const lead = lookahead(at150, 0, lookaheadOf('desktop'))
+  const front = boxX(3500), back = boxX(-8500)
+  const d = (t) => boxAway(eye[0], eye[1], eye[2], t.lo, t.hi)
+  assert.equal(d(front), 3500); assert.equal(d(back), 3500)
+  assert.equal(prefetchAway(d(front), eye[0], eye[1], eye[2], lead.dx, lead.dz, front.lo, front.hi), 0, 'ahead: within the 402 m reach')
+  assert.equal(prefetchAway(d(back), eye[0], eye[1], eye[2], lead.dx, lead.dz, back.lo, back.hi), 3500, 'behind: unchanged')
+  assert.equal(prefetchAway(d(front), eye[0], eye[1], eye[2], 0, 0, front.lo, front.hi), 3500, 'parked: unchanged')
+})
+check('far.ts: at 150 mph the prefetched ring (tiles within 600 m) grows ahead of the car and not behind it', () => {
+  const lead = lookahead(at150, 0, lookaheadOf('desktop'))
+  const count = (dx, dz) => {
+    let ahead = 0, behind = 0
+    for (let tx = -20; tx < 20; tx++) for (let tz = -20; tz < 20; tz++) {
+      const lo = [tx * 5000, 0, tz * 5000], hi = [tx * 5000 + 5000, 4000, tz * 5000 + 5000]
+      const near = prefetchAway(boxAway(2500, 500, 2500, lo, hi), 2500, 500, 2500, dx, dz, lo, hi) < 6000
+      if (!near) continue
+      if (tx * 5000 + 2500 > 2500) ahead++; else behind++
+    }
+    return { ahead, behind }
+  }
+  const moving = count(lead.dx, lead.dz), parked = count(0, 0)
+  assert.ok(moving.ahead >= 2 * parked.ahead, `moving ${JSON.stringify(moving)} vs parked ${JSON.stringify(parked)}`)
+  assert.equal(moving.behind, parked.behind, 'nothing is added behind')
+  assert.ok(Math.abs(parked.ahead - parked.behind) <= 4, `parked is even: ${JSON.stringify(parked)}`)
+})
+check('far.ts and bay.ts are wired: far prefetches by prefetchAway, bay.near/warm take a velocity', () => {
+  const far = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
+  const bay = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')
+  assert.ok(far.includes('prefetchAway(d, ex, ey, ez, leadX, leadZ'))
+  assert.ok(far.includes('d: dPre'))
+  assert.ok(/export const near = .*velocity\?/.test(bay) && /export async function warm\(.*velocity\?/.test(bay))
+})
+
+// --- 3. Quality / Performance and frame pacing -------------------------------------------------------------------
+check('quality is a locked 30 fps with a 180 degree shutter (1/60 s) on phone, tablet, desktop and ultra', () => {
+  for (const tier of ['phone', 'tablet', 'desktop', 'ultra']) {
+    const p = perfProfile(tier, 'quality')
+    assert.equal(p.targetFps, 30); assert.equal(p.locked, true)
+    assert.equal(p.shutterAngle, 180)
+    assert.equal(p.look.motionBlur, 0.5)
+    assert.ok(Math.abs((p.shutterAngle / 360 / p.targetFps) - 1 / 60) < 1e-12, 'exposure is 1/60 s')
+    assert.ok(p.look.motionBlurMaxPx >= 4 && p.look.motionBlurMaxPx <= 48, "inside glow.ts's clamp")
+  }
+})
+check('performance is 60+ fps, unlocked, with a lighter shutter than quality', () => {
+  for (const tier of TIERS) {
+    const p = perfProfile(tier, 'performance'), q = perfProfile(tier, 'quality')
+    assert.ok(p.targetFps >= 60 && p.locked === false, tier)
+    assert.ok(p.look.motionBlur <= q.look.motionBlur && p.look.motionBlur >= 0 && p.look.motionBlur <= 1, tier)
+    assert.ok(p.floorFps >= 30 && p.floorFps <= p.targetFps)
+  }
+  assert.equal(perfProfile('phone', 'performance').look.motionBlur, 0, 'a phone spares the blur pass')
+  assert.equal(perfProfile('ultra', 'performance').targetFps, 120)
+})
+check('xr: both modes hold the 72 fps stereo floor and draw no motion blur', () => {
+  for (const mode of ['quality', 'performance']) {
+    const p = perfProfile('xr', mode)
+    assert.ok(p.targetFps >= 72 && p.floorFps >= 72, mode)
+    assert.equal(p.look.motionBlur, 0)
+  }
+  assert.equal(profileOf('xr', 'quality').tier, 'xr')
+})
+check('sim runs at 120 Hz (desktop, xr) or 240 Hz (ultra), 60 on phones, apart from the frame rate', () => {
+  assert.deepEqual(TIERS.map((t) => PACE[t].simHz), [60, 60, 120, 240, 120])
+  for (const t of TIERS) for (const m of ['quality', 'performance']) assert.equal(perfProfile(t, m).simHz, PACE[t].simHz)
+})
+check('shutterBlur calibrates: 0 deg none, 180 deg half a frame, 360 deg a whole one, clamped', () => {
+  assert.equal(shutterBlur(0), 0); assert.equal(shutterBlur(180), 0.5); assert.equal(shutterBlur(360), 1); assert.equal(shutterBlur(720), 1); assert.equal(shutterBlur(-5), 0)
+})
+check('mode selector: parse, default performance, stored choice, a blocked store is the default', () => {
+  assert.equal(parseMode('quality'), 'quality'); assert.equal(parseMode('performance'), 'performance'); assert.equal(parseMode('ultra'), null); assert.equal(parseMode(null), null)
+  const store = new Map()
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v) }
+  assert.equal(readMode(storage), 'performance')
+  assert.equal(writeMode('quality', storage), true)
+  assert.equal(readMode(storage), 'quality')
+  store.set('vw.perfmode', 'garbage'); assert.equal(readMode(storage), 'performance')
+  const blocked = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
+  assert.equal(readMode(blocked), 'performance'); assert.equal(writeMode('quality', blocked), false)
+  assert.equal(readMode(null), 'performance'); assert.equal(writeMode('quality', null), false)
+})
+/** A display refreshing at `hz` with a little deterministic jitter; counts what a pacer lets through over `seconds`. */
+const run = (fps, hz, seconds, jitter = 0.8) => {
+  const pacer = createFramePacer(fps)
+  const times = []
+  let seed = 7
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+  for (let i = 0; i < hz * seconds; i++) {
+    const now = i * (1000 / hz) + (rnd() - 0.5) * 2 * jitter
+    if (pacer.due(now)) times.push(now)
+  }
+  return times
+}
+check('frame time math: 30 fps = 33.33 ms, 60 fps = 16.67 ms, 120 fps = 8.33 ms', () => {
+  assert.ok(Math.abs(createFramePacer(30).interval - 33.3333) < 1e-3)
+  assert.ok(Math.abs(createFramePacer(60).interval - 16.6667) < 1e-3)
+  assert.ok(Math.abs(createFramePacer(120).interval - 8.3333) < 1e-3)
+  assert.equal(createFramePacer(0).interval, 0)
+})
+check('30 fps lock on a 60 Hz display (jittered): exactly 30 frames a second, 33.3 ms apart', () => {
+  const t = run(30, 60, 10)
+  assert.ok(Math.abs(t.length - 300) <= 1, `${t.length} frames in 10 s`)
+  for (let i = 1; i < t.length; i++) assert.ok(Math.abs(t[i] - t[i - 1] - 33.333) < 2.5, `gap ${t[i] - t[i - 1]}`)
+})
+check('30 fps lock on 120 and 144 Hz displays, 60 on 60 and 144, still 30 and 60 a second (no drift)', () => {
+  assert.ok(Math.abs(run(30, 120, 10).length - 300) <= 1)
+  assert.ok(Math.abs(run(30, 144, 10).length - 300) <= 1)
+  assert.equal(run(60, 60, 10, 0).length, 600)
+  assert.ok(Math.abs(run(60, 144, 10).length - 600) <= 1)
+})
+check('a stall restarts the schedule: no burst of catch-up frames afterwards', () => {
+  const p = createFramePacer(30)
+  assert.equal(p.due(0), true); assert.equal(p.due(33.4), true); assert.equal(p.due(66.7), true)
+  assert.equal(p.due(1500), true, 'the first frame after a 1.4 s stall')
+  assert.equal(p.due(1516.7), false, 'the next refresh waits')
+  assert.equal(p.due(1533.4), true)
+  p.reset(); assert.equal(p.due(2000), true); assert.equal(p.due(2001), false)
+})
+check('fixed step: 120 Hz at 60 fps is 2 steps a frame, 240 Hz at 30 fps is 8, alpha stays in [0, 1)', () => {
+  const a = createFixedStep(120)
+  for (let i = 0; i < 600; i++) { const r = a.advance(1000 / 60); assert.equal(r.steps, 2); assert.ok(r.alpha >= 0 && r.alpha < 1) }
+  const b = createFixedStep(240)
+  for (let i = 0; i < 300; i++) { const r = b.advance(1000 / 30); assert.equal(r.steps, 8); assert.equal(r.dt, 1 / 240) }
+})
+check('fixed step is independent of the frame rate: the same sim time gives the same state at 30, 60 and 144 fps', () => {
+  const sim = (hz, fps) => {
+    const f = createFixedStep(hz)
+    let x = 0, v = 20, steps = 0
+    for (let i = 0; i < fps * 10; i++) { const r = f.advance(1000 / fps); for (let k = 0; k < r.steps; k++) { v += -9.81 * r.dt * 0.01; x += v * r.dt; steps++ } }
+    return { x, steps }
+  }
+  for (const hz of [120, 240]) {
+    const base = sim(hz, 60)
+    for (const fps of [30, 144, 75]) { const s = sim(hz, fps); assert.ok(Math.abs(s.steps - base.steps) <= 1, `${hz} Hz @ ${fps}: ${s.steps} vs ${base.steps}`); assert.ok(Math.abs(s.x - base.x) < 0.5, `x ${s.x} vs ${base.x}`) }
+    assert.ok(Math.abs(base.steps - hz * 10) <= 1)
+  }
+})
+check('fixed step: a long hitch is clamped and its excess steps dropped, never a spiral', () => {
+  const f = createFixedStep(240)
+  const r = f.advance(5000)
+  assert.ok(r.steps <= 24, `${r.steps} steps`)
+  assert.equal(r.steps, 24)
+  assert.equal(r.dropped, 0, 'the 100 ms clamp is already within the step cap')
+  const tight = createFixedStep(240, 1000, 10)
+  const t = tight.advance(1000)
+  assert.equal(t.steps, 10); assert.ok(t.dropped > 0)
+  assert.ok(tight.advance(1000 / 60).alpha < 1)
+  assert.equal(createFixedStep(120).advance(-5).steps, 0)
+})
+check('render interpolation: blend(prev, cur, alpha) is exact at 0, 1 and between', () => {
+  const out = [0, 0, 0]
+  blend([0, 10, -4], [10, 20, 4], 0, out); assert.deepEqual(out, [0, 10, -4])
+  blend([0, 10, -4], [10, 20, 4], 1, out); assert.deepEqual(out, [10, 20, 4])
+  blend([0, 10, -4], [10, 20, 4], 0.25, out); assert.deepEqual(out, [2.5, 12.5, -2])
+  const f = createFixedStep(120), prev = [0], cur = [0], pic = [0]
+  let simT = 0
+  const r = f.advance(20) // 20 ms: 2 steps of 8.33 ms, 3.33 ms left over: alpha 0.4
+  for (let k = 0; k < r.steps; k++) { prev[0] = cur[0]; simT += r.dt * 1000; cur[0] = simT }
+  blend(prev, cur, r.alpha, pic)
+  const step = 1000 / 120
+  assert.ok(Math.abs(pic[0] - (simT - step + step * r.alpha)) < 1e-9 && Math.abs(r.alpha - 0.4) < 1e-6)
+})
+
+console.log(`tiers-streaming: ${n} checks passed`)
