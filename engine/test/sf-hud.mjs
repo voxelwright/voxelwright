@@ -1165,10 +1165,10 @@ try {
         const fps30 = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset, rate: globalThis.engine.perf.rate, mode: globalThis.engine.perf.mode }))
         check(fps30.res.auto && fps30.res.target === 30 && fps30.rate === 30 && fps30.mode === 'quality' && fps30.preset === 'high', `Frame rate 30 locks drawing at 30 (Quality) without changing graphics preset (${JSON.stringify(fps30)})`)
         await press('#realm .sky .rates label:has(input[value="60"])')
-        await press('#realm .sky label.blur-switch')
-        const blurOff = await page.evaluate(() => ({ on: globalThis.engine.perf.motionBlur, rate: globalThis.engine.perf.rate, kept: (() => { try { return localStorage.getItem('vw.motionblur') } catch { return null } })() }))
-        check(!blurOff.on && blurOff.kept === 'off' && blurOff.rate === 60, `Motion blur switches off and is kept, apart from the Frame rate (${JSON.stringify(blurOff)})`)
-        await press('#realm .sky label.blur-switch')
+        await page.evaluate(() => { const el = document.querySelector('#realm .sky input.blur'); el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })) })
+        const blurSet = await page.evaluate(() => ({ strength: globalThis.engine.perf.motionBlur, rate: globalThis.engine.perf.rate, shown: document.querySelector('#realm .sky output.blur')?.value, kept: (() => { try { return localStorage.getItem('vw.motionblur') } catch { return null } })(), checkboxes: [...document.querySelectorAll('#realm label')].filter((l) => /motion blur/i.test(l.textContent)).length }))
+        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.rate === 60 && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, apart from the Frame rate (${JSON.stringify(blurSet)})`)
+        await page.evaluate(() => { globalThis.engine.perf.motionBlur = 1 })
         await press('#realm .sky label.res-auto')
         const dynOff = await page.evaluate(() => ({
           res: globalThis.engine.graphics.resolution,
