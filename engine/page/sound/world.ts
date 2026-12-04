@@ -5,6 +5,7 @@
 // Body strikes are reported directly by the core (`told.struck` records), and turned into material-specific
 // impact sounds here.
 import { BUS, SET, type Play, type Sound } from './sound.ts'
+import { fast, tunnel, type Mixer, type RacingFlag } from './mixer.ts'
 import { applyRoomAcoustics, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from './kinds.ts'
 import { LIKES } from './likes.ts'
@@ -77,12 +78,27 @@ export const HORN_TONES = [
 
 const M = 10, G = 98
 
+/** The racing mix's events from the page (`mixer.ts`): a near miss (`voxelwright:nearmiss`, which the street already sends), the Zone (`voxelwright:zone`, detail `{ active }`) and a smashed pursuit breaker (`voxelwright:pursuit-breaker-smash`). One listener set at a time: a newer `hearing()` replaces it. */
+let racingOff: (() => void) | null = null
+function listenRacing(mx: Mixer | undefined) {
+  racingOff?.(); racingOff = null
+  if (!mx || typeof addEventListener !== 'function') return
+  const near = () => mx.pulse('nearMiss')
+  const zone = (e: Event) => mx.set('zoneSlowMo', (e as CustomEvent<{ active?: boolean } | null>).detail?.active !== false)
+  const smash = () => mx.pulse('pursuitBreakerSmash')
+  addEventListener('voxelwright:nearmiss', near)
+  addEventListener('voxelwright:zone', zone)
+  addEventListener('voxelwright:pursuit-breaker-smash', smash)
+  racingOff = () => { removeEventListener('voxelwright:nearmiss', near); removeEventListener('voxelwright:zone', zone); removeEventListener('voxelwright:pursuit-breaker-smash', smash) }
+}
+
 export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }: { music: boolean; query?: URLSearchParams }) {
   const music = withMusic ? conductor(voice) : null
   const radio = createRadio(voice, { ambient: music, query })
   const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind) : null
   let wasDriving = false
   const combat = combatSound(voice)
+  listenRacing(voice.mixer)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
   let threat = 0, snow = false, snowLooked = -9, place = ''
   /** Made things that sound and are played: there once the page's own parts are (asked each frame until they are). */
@@ -326,6 +342,10 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   }
   return {
     voice, blast, count, music, radio, combat, sounded, tuned, follows,
+    /** The racing mix, for the page to tell what the race is doing: `racing('zoneSlowMo', true)`, `racingPulse('pursuitBreakerSmash')`. `highSpeed` and `inTunnel` are read from the driven car and the room each frame, when there is one. */
+    racing(flag: RacingFlag, on: boolean) { voice.mixer?.set(flag, on) },
+    racingPulse(flag: RacingFlag, seconds?: number) { voice.mixer?.pulse(flag, seconds) },
+    get mixer() { return voice.mixer },
     cleave, rewind, blastHush: blastHushed,
     /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain } | null) {
@@ -361,30 +381,30 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         patch = map[kind]
       }
       if (!patch) return
-      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.world })
+      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },
     /** Plays a damped vehicle impact/crash at a world position (chassis thud, sheet-metal crunch at speed, glass shatter when severe). */
     carCrash(at: readonly [number, number, number], force: number, speed: number) {
       const f = Math.min(1, Math.max(0.12, force)) * (0.92 + 0.16 * Math.random())
-      voice.play(WORLD.carBump, { at, force: Math.min(1, f * 0.95), size: 0.95 + 0.35 * f, reach: 16, travels: false })
+      voice.play(WORLD.carBump, { at, force: Math.min(1, f * 0.95), size: 0.95 + 0.35 * f, reach: 16, travels: false, bus: BUS.impact })
       if (speed >= 36 || f >= 0.42) {
         const crunch = Math.min(1, Math.max(f * 0.75, (speed - 28) / 85))
-        voice.play(WORLD.carCrunch, { at, force: crunch, size: 0.9 + 0.3 * f, reach: 18, travels: false })
+        voice.play(WORLD.carCrunch, { at, force: crunch, size: 0.9 + 0.3 * f, reach: 18, travels: false, bus: BUS.impact })
       }
-      if (speed > 60) voice.play(BREAK.glass, { at, force: Math.min(0.85, (speed - 55) / 90), size: 0.95, reach: 16, travels: false })
+      if (speed > 60) voice.play(BREAK.glass, { at, force: Math.min(0.85, (speed - 55) / 90), size: 0.95, reach: 16, travels: false, bus: BUS.impact })
       if (speed > 32 || f > 0.45) radio.duck(f, 0.28)
     },
     /** Holds or releases a car horn, or rings a metallic handlebar bell on an electric scooter. */
     horn(on: boolean, powertrain: VehiclePowertrain = 'combustion') {
       radio.setHorn(on)
       if (powertrain === 'scooter') {
-        if (on) voice.play(WORLD.scooterBell, { force: 0.85, size: 0.97 + 0.06 * Math.random(), gain: 0.82, room: 0.18, bus: 0 })
+        if (on) voice.play(WORLD.scooterBell, { force: 0.85, size: 0.97 + 0.06 * Math.random(), gain: 0.82, room: 0.18, bus: BUS.impact })
         return
       }
       if (on && !hornIds.length) {
         for (const t of HORN_TONES) {
-          const id = voice.hold(WORLD.carHorn, { ...t, room: 0.2, bus: 0 })
+          const id = voice.hold(WORLD.carHorn, { ...t, room: 0.2, bus: BUS.impact })
           if (id) hornIds.push(id)
         }
       } else if (!on && hornIds.length) {
@@ -396,8 +416,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
     trafficHorn(at: readonly [number, number, number], annoyed = false) {
       const dur = annoyed ? 0.15 : 0.22
       for (const t of HORN_TONES) {
-        voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: 0 })
-        if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: 0 })
+        voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: BUS.ambient })
+        if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: BUS.ambient })
       }
     },
     /** Plays a spatialized lifelike autonomous robotaxi (Waymo/PayMo) exterior or stuck-in-traffic cue. */
@@ -412,7 +432,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         yield: { patch: WORLD.waymoYield, force: 0.72, reach: 16 },
       }
       const c = cfg[kind]
-      voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18 })
+      voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18, bus: BUS.ambient })
     },
     /** Updates the spatialized exterior AVAS hum for the nearest moving/maneuvering Waymo robotaxi in street traffic. */
     waymoNear(info: { at: readonly [number, number, number]; speed: number; stuck: boolean } | null) {
@@ -557,6 +577,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
           roomState = scene.acoustics.probeRoom(eye, yaw)
           applyRoomAcoustics(voice.set, roomState, { under, cabin })
         }
+      }
+      // The racing mix: fast and in a tunnel are read from what is so here (the speed of the driven car, and the room the
+      // ears are in, which `acoustics.rs` measured above); a near miss, the Zone and a pursuit breaker come as events.
+      const mx = voice.mixer
+      if (mx) {
+        if (scene.driving) mx.set('highSpeed', fast(mx.racing.highSpeed, driving ? driving.kmh : 0))
+        if (scene.acoustics) mx.set('inTunnel', tunnel(mx.racing.inTunnel, driving && !under ? roomState : null))
       }
       voice.set(SET.rain, scene.rain())
       // Wind: a little always, more the higher the ears are over the land and the faster they go through the air.

@@ -238,6 +238,7 @@ let checks = [
   ['rulewrite', 'node', ['test/rulewrite.mjs'], false, here, { ciSkip: 'takes ~5 min wall time (multi-trial QuickJS worlds)' }],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['test/sound-combat.mjs'], false],
+  ['race-mix', 'node', ['ears/race-mix.mjs'], false],
   ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
   ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],

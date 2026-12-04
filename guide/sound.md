@@ -387,6 +387,29 @@ It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workb
 - **MCP access (`voxelwright-audio`)**: `engine/sound/workbench/mcp.mjs` (wired in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`, and mounted at `POST /mcp` on the workbench server) exposes 17 tools so AI agents can inspect, regenerate, import, save drafts, and manage radio stations with live SSE updates in the browser UI.
 - **Public hosting (`audio.voxelwright.world`)**: `deploy/assemble-audio.mjs` and `deploy/audio-worker.mjs` serve the bundled UI, kit, and fallback audio directly from Cloudflare Workers Static Assets for public read-only listening, while locking all edits, drafts, staging audio, and remote MCP behind Cloudflare Zero Trust Access and forwarding live API/`ffmpeg` operations to `engine/sound/workbench/server.mjs --mode hosted` (`deploy/audio-server/`).
 
+## The racing mix
+
+While you race, `mixer.ts` ducks the mix by priority, in the manner of RAGE's. There are four tiers, highest first:
+
+| Tier | What is in it | Ducked? |
+| --- | --- | --- |
+| Player | the engine, turbo, tyre and road beds, the vehicle's own foley, your horn, crashes and pass-by whooshes (`BUS.impact`, and `BUS.vehicle`) | never |
+| World | everything else on the world's bus (`BUS.world`): blasts, breaking things, rubble, tool blows, steps, combat, a rule's sounds, the radio's tuning clicks | a little |
+| Radio | the FM stations, the place's music, and an external stream's volume | a lot |
+| City | rain, wind, surf, fire, far robotaxis and traffic horns (`BUS.ambient`) | the most |
+
+Five flags say what the race is doing. Each lowers the lower tiers by some decibels and takes the top off them, with its own attack and release (seconds to cover 90% of the way). Depths add, to at most -30 dB; the low-pass is the lowest of those on.
+
+| Flag | Where it comes from | Attack / release | World | Radio | City |
+| --- | --- | --- | --- | --- | --- |
+| `zoneSlowMo` | the page: `voxelwright:zone` with `{ active }`, or `hearing().racing('zoneSlowMo', on)` | 0.12 s / 0.9 s | -4 dB, 5 kHz | -10 dB, 1.8 kHz | -14 dB, 1.4 kHz |
+| `inTunnel` | read each frame from the room `acoustics.rs` measured (enclosure 0.6 and RT60 0.9 s to enter, 0.45 and 0.7 s to leave) | 0.25 s / 0.7 s | none | -2 dB | -12 dB, 2.5 kHz |
+| `nearMiss` | `voxelwright:nearmiss`, held 0.6 s | 0.03 s / 0.5 s | -2 dB | -6 dB, 5 kHz | -6 dB |
+| `pursuitBreakerSmash` | `voxelwright:pursuit-breaker-smash`, held 1.4 s | 0.015 s / 1.1 s | -3 dB | -16 dB, 1.2 kHz | -18 dB, 1 kHz |
+| `highSpeed` | the driven car's speed, on at 130 km/h and off under 110 | 0.5 s / 1.2 s | none | -2 dB | -6 dB, 8 kHz |
+
+The ducks reach the synthesiser as six numbers (`DUCK`: a gain and a cutoff for the world, radio and city tiers). It applies them before the room, and what a ducked tier sends to the room goes down with it, so the room's signature (`acoustics.rs`: RT60, early reflections, breach diffraction) is never touched: a crash in a tunnel keeps the tunnel's tail while the weather and the radio sink under it. The sample layer is told the same gains: the radio and the beds it plays are scaled by the tier's gain, and a one-shot is scaled when it is played. The low-pass reaches the synthesiser, one-shot samples, the AI pack's music bus (one filter at its head) and its city beds (rain, wind, fire, surf, robotaxi hum, through their own filters). The player's beds share a bus with the city's, so they are never filtered. The matrix stacks with the older duckers, which are still there: the synthesiser's own world-over-music sidechain, and the horn and crash duck in `radio.ts`. With every flag on, the radio and the city reach the -30 dB floor. Nothing in the page raises `zoneSlowMo` or `pursuitBreakerSmash` yet: the events above are the interface for whoever builds those.
+
 ## Checks
 
 All eight are in `npm run check` in `engine/`. To run one:
@@ -403,6 +426,7 @@ node test/drive-quiet.mjs # the real page and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
 node test/acoustics.mjs    # Node only: compiled Wasm core voxel acoustics + Synth early reflections, RT60, breach diffraction & CEILING
+node ears/race-mix.mjs     # Node only: the racing mix, a fixed ten-second race through the ducking matrix
 node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
 node test/audio-workbench.mjs # Node + Chrome: Audio Workbench service, HTTP + stdio MCP, radio CRUD & web UI
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
@@ -415,6 +439,7 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
 | `acoustics` | compiled Wasm core 32–64 ray room probes (open sky vs concrete tunnel slap-echo vs concrete/wood/foliage rooms) and live wall-breach diffraction wired into `dsp.ts` `Synth` and `world.ts` `hearing()` at 44.1 and 48 kHz with zero NaNs and strict `CEILING` headroom |
+| `race-mix` (`ears/race-mix.mjs`) | a fixed ten-second race (cruise, tunnel, near miss, Zone, pursuit-breaker smash, recovery) rendered with the racing mix on and off, each tier measured as the synthesiser leaves it: the player's tier is identical sample for sample, the radio and city duck by what the matrix says and in tier order, each flag's attack and release are inside bounds, the low-pass dulls what it should, a tunnel crash keeps its RT60 and early reflections, the mix peaks under the ceiling with nothing dropped or reset, and the same race renders to the same samples |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |
 | `judged` | the judge, above |
 | `heard` | the real page with its sound tapped as it leaves the synthesiser: what the page does makes the sound it should, when it should, as loud as it should |

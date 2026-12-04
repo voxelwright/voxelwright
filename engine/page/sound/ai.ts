@@ -124,6 +124,8 @@ export interface AiAudio {
   playSfx(cue: string, opts: AiSfxPlay): boolean
   /** Updates a `SET.*` parameter. Returns true when `ai` owns that bed and `dsp.ts` should receive 0 for it. */
   set(which: number, value: number): boolean
+  /** The racing mix's low-pass (Hz) for a lower tier: the radio's music bus, or the city's ambience beds (rain, wind, fire, surf, robotaxi hum). 20000 is open. The player's beds and every one-shot are left alone. */
+  lowpass(tier: 'radio' | 'ambience', hz: number): void
   /** Preloads core SFX and beds in the background without blocking startup. */
   warmup(cues?: string[]): void
 }
@@ -384,7 +386,13 @@ export function createAiAudio(
   musicMuffle.frequency.value = 20000
   musicMuffle.Q.value = 0.707
 
-  musicInput.connect(musicDuckGain)
+  // The racing mix's low-pass for the radio and the place's music: one filter at the head of the music bus.
+  const musicTierLp = context.createBiquadFilter()
+  musicTierLp.type = 'lowpass'
+  musicTierLp.frequency.value = 20000
+  musicTierLp.Q.value = 0.707
+  musicInput.connect(musicTierLp)
+  musicTierLp.connect(musicDuckGain)
   musicDuckGain.connect(musicBusGain)
   musicBusGain.connect(musicMuffle)
   musicMuffle.connect(masterGain)
@@ -809,6 +817,9 @@ export function createAiAudio(
     evictBuffers()
   }
 
+  /** Where the racing mix has dulled the city's beds to (Hz); the cabin, the sea and the fire's own distance dull them further. */
+  let ambienceCut = 20000
+  const AMBIENCE_BEDS: ReadonlySet<string> = new Set(['rain', 'wind', 'fire', 'surf', 'waymo_avas'])
   const ensureBed = (name: BedName): ActiveBed | null => {
     if (mode !== 'ai' || !manifest) return null
     const entry = manifest.beds[name]
@@ -842,6 +853,7 @@ export function createAiAudio(
     gain.connect(driven && opts.vehicleInput ? opts.vehicleInput : worldInput)
     src.start(context.currentTime, Math.random() * Math.max(0.01, buf.duration * 0.5))
 
+    if (AMBIENCE_BEDS.has(name)) filter.frequency.value = ambienceCut
     const bed: ActiveBed = { source: src, gain, panner, filter }
     activeBeds.set(name, bed)
     return bed
@@ -928,7 +940,7 @@ export function createAiAudio(
       bed.gain.gain.setTargetAtTime(mode === 'ai' ? target : 0, now, 0.06)
       if (name === 'fire') {
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.firePan], -1, 1), now, 0.08)
-        bed.filter.frequency.setTargetAtTime(clamp(setVals[SET.fireLp], 40, 20000), now, 0.08)
+        bed.filter.frequency.setTargetAtTime(Math.min(clamp(setVals[SET.fireLp], 40, 20000), ambienceCut), now, 0.08)
       } else if (name === 'surf') {
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.surfPan], -1, 1), now, 0.08)
       } else if (name === 'rumble') {
@@ -937,7 +949,7 @@ export function createAiAudio(
         const level = clamp(setVals[SET.waymoAvas], 0, 1)
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.waymoAvasPan], -1, 1), now, 0.07)
         bed.source.playbackRate.setTargetAtTime(0.92 + 0.22 * level, now, 0.08)
-        bed.filter.frequency.setTargetAtTime(1400 + 6800 * level, now, 0.08)
+        bed.filter.frequency.setTargetAtTime(Math.min(1400 + 6800 * level, ambienceCut), now, 0.08)
       } else if (name === 'engine') {
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
@@ -1206,6 +1218,14 @@ export function createAiAudio(
       } else if (manifestLoaded) {
         refreshBeds()
       }
+    },
+    lowpass(tier, hz) {
+      const f = clamp(hz, 40, 20000), now = context.currentTime
+      if (tier === 'radio') { rampFreq(musicTierLp.frequency, f, now, 0.05); return }
+      ambienceCut = f
+      // The fire's and the robotaxi's filters follow their own distance and speed: they take the cut in `refreshBeds`.
+      for (const [name, bed] of activeBeds) if (AMBIENCE_BEDS.has(name) && name !== 'fire' && name !== 'waymo_avas') rampFreq(bed.filter.frequency, f, now, 0.05)
+      if (activeBeds.has('fire') || activeBeds.has('waymo_avas')) refreshBeds()
     },
     get enabled() { return mode === 'ai' && manifestLoaded },
     get stats(): AiAudioStats {
