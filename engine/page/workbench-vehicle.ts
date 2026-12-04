@@ -510,7 +510,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         { name: 'top', offset: off(0, tall + d * 1.25, 2), lookOffset: [0, 0, 0], fov: 54 },
         { name: 'close', offset: off(d * 0.78, tall * 0.25 + 2.5, d * 0.62), lookOffset: [0, -0.4, 0], fov: 42 },
         { name: 'close-front', offset: off(len * 0.5 + 18, 1.4, wide * 0.35 + 11.5), lookOffset: off(len * 0.25, -0.8, 0), fov: 40 },
-        { name: 'close-front-left', offset: off(len * 0.5 + 21, 2.2, -(wide * 0.38 + 15)), lookOffset: off(len * 0.22, -0.8, -2.5), fov: 42 },
+        { name: 'close-front-left', offset: off(len * 0.5 + 6.5, 4.8, -(wide * 0.54 + 23.5)), lookOffset: off(len * 0.24, -1.0, -1.2), fov: 40 },
         { name: 'close-rear', offset: off(-(len * 0.5 + 19), 1.4, -(wide * 0.40 + 12)), lookOffset: off(-len * 0.12, -0.5, 0), fov: 40 },
         { name: 'close-side', offset: off(4, 1, wide * 0.5 + 24), lookOffset: [0, -1, 0], fov: 42 },
         { name: 'close-badge-front', ...badge(true) },
@@ -717,11 +717,11 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           case 'crashed-fl':
             await actions.repair(handle, {}, host)
             host.setHour?.(12.5)
-            // Calibrated FL corner + hood-lip impact: deep visible fender/hood V-buckle, shattered dead FL headlight,
-            // visibly bent planted FL wheel, bold frosted spiderweb windshield bullseye (glassCrack ~0.62 < 0.72),
-            // and Stage-1 crisp white radiator steam (hoodDamage ~0.42), with extra settle time so shards rest cleanly on road.
-            await actions.setDamage(handle, { corner: 'fl', speed: 96, push: 8200, count: 1 }, host)
-            await actions.setDamage(handle, { corner: 'fl-hood', speed: 86, push: 5800, up: 2.0, count: 1 }, host)
+            // Calibrated FL corner + hood-lip impact: unmistakable 3D crumpled sheet-metal buckling (popped FL hood
+            // corner crease, crushed FL fender flare, dark shattered FL headlamp recess, bold spiderweb windshield
+            // crack < 0.72, planted tilted FL wheel, and Stage-1 crisp white radiator steam hoodDamage ~0.46).
+            await actions.setDamage(handle, { corner: 'fl', speed: 108, push: 9200, count: 1 }, host)
+            await actions.setDamage(handle, { corner: 'fl-hood', speed: 94, push: 6800, up: 2.6, count: 1 }, host)
             await sleep(1450)
             await nextFrames(4)
             return { scenario, ok: true }

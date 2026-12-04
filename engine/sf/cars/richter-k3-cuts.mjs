@@ -20,8 +20,8 @@ export const RICHTER_K3_CUTS = Object.freeze({
   minIslandTris: 16,
   // Smooth-SDF semantic border Taubin passes (C1 contours eliminating raw triangle sawteeth).
   semanticPasses: 6,
-  // Subtle physical panel gap recess along paint-to-paint partId boundaries (2.25 mm = 0.09 fine cells).
-  panelRecessCells: 0.09,
+  // Subtle physical panel gap recess along paint-to-paint partId boundaries (1.4 mm = 0.055 fine cells).
+  panelRecessCells: 0.055,
   // Feature-preserving bilateral normal fairing: keeps > 18 deg creases crisp, hard-clamped <= 0.38 <= 0.45 cells.
   fairing: Object.freeze({
     normalIters: 6,
@@ -58,6 +58,77 @@ export const RICHTER_K3_CUTS = Object.freeze({
       target: 6, // BADGE_PLATE
       poly: [
         [37.4, 33.4], [54.6, 33.4], [54.6, 37.45], [37.4, 37.45],
+      ],
+    },
+    // Razor-straight rear window lower border & wiper pivot (eliminates white spike & under-wiper wedge).
+    {
+      name: 'rear-wiper-edge',
+      plane: 'ZY',
+      bounds: [4.0, 13.0, 45.8, 50.8, 25.5, 66.5],
+      labelMask: 1 << 0, // BODY_PAINT only
+      targetType: 'label',
+      target: 2, // TRIM_MATTE
+      poly: [
+        [26.5, 45.95], [65.5, 45.95], [65.5, 50.5], [26.5, 50.5],
+      ],
+    },
+    // Clean symmetric rear diffuser top contour (eliminates left/right corner notch).
+    {
+      name: 'rear-diffuser-below',
+      plane: 'XY',
+      bounds: [0.0, 26.5, 10.0, 25.5, 58.0, 92.0],
+      labelMask: 1 << 0, // BODY_PAINT -> TRIM_MATTE below smooth diffuser line
+      targetType: 'label',
+      target: 2,
+      mirrorZ: MID,
+      mirrorTarget: 2,
+      poly: [
+        [0.0, 10.0], [26.0, 10.0], [26.0, 19.3], [22.0, 19.6],
+        [18.0, 20.1], [14.0, 20.8], [10.0, 21.8], [6.0, 23.2], [0.0, 24.4],
+      ],
+    },
+    {
+      name: 'rear-diffuser-above',
+      plane: 'XY',
+      bounds: [6.0, 26.0, 18.0, 26.0, 62.0, 92.0],
+      labelMask: 1 << 2, // stray TRIM_MATTE above diffuser line -> BODY_PAINT
+      targetType: 'label',
+      target: 0,
+      mirrorZ: MID,
+      mirrorTarget: 0,
+      poly: [
+        [6.0, 23.2], [10.0, 21.8], [14.0, 20.8], [18.0, 20.1],
+        [22.0, 19.6], [26.0, 19.3], [26.0, 25.5], [6.0, 25.5],
+      ],
+    },
+    // Clean upper windshield header outer corners (eliminates dark trim flecks on roof header).
+    {
+      name: 'windshield-header-corners',
+      plane: 'XY',
+      bounds: [106.5, 114.5, 58.6, 62.5, 64.0, 72.5],
+      labelMask: 1 << 2, // TRIM_MATTE -> BODY_PAINT
+      targetType: 'label',
+      target: 0,
+      mirrorZ: MID,
+      mirrorTarget: 0,
+      poly: [
+        [106.5, 58.65], [114.2, 58.65], [114.2, 62.2], [106.5, 62.2],
+      ],
+    },
+    // Smooth side daylight opening upper trim arch (eliminates white paint flecks along upper window surround).
+    {
+      name: 'side-dlo-upper-arch',
+      plane: 'XY',
+      bounds: [38.5, 110.5, 53.5, 61.0, 68.0, 82.0],
+      labelMask: 1 << 0, // BODY_PAINT only (never touches GLASS)
+      targetType: 'label',
+      target: 2, // TRIM_MATTE
+      mirrorZ: MID,
+      mirrorTarget: 2,
+      poly: [
+        [39.5, 53.5], [109.5, 53.5], [109.5, 55.1], [106.0, 56.6],
+        [100.0, 58.3], [92.0, 59.7], [82.0, 60.2], [70.0, 60.2],
+        [60.0, 59.8], [52.0, 59.1], [44.0, 57.6], [39.5, 56.2],
       ],
     },
 
@@ -224,4 +295,18 @@ export const RICHTER_K3_CUTS = Object.freeze({
     front: Object.freeze({ centre: [182.25, 38.4, 46] }),
     rear: Object.freeze({ centre: [3.64, 43.06, 46] }),
   }),
+
+  // Localized normal-smoothing zones for gently fairing broad painted fascia bars
+  // without softening nearby chrome or matte intake creases.
+  normalSmoothZones: Object.freeze([
+    Object.freeze({
+      bounds: [181.5, 187.5, 14.8, 23.4, 32.0, 60.0],
+      layer: 0,
+      passes: 14,
+      targetBlend: 0.45,
+      targetNormal: [0.992, 0.055, 0.0],
+      targetZSlope: 0.011,
+      midZ: MID,
+    }),
+  ]),
 })

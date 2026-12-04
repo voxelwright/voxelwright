@@ -235,24 +235,24 @@ fn evalFs(in: Out) -> vec4f {
     rough = mix(0.22, 0.11, rings);
   }
 
-  // Negative in.fx.x sentinel (-1.0) marks an exploded charred wreck wheel: legible oxidized alloy rim/rotor + charred deflated rubber on ALL 4 corners!
+  // Negative in.fx.x sentinel (-1.0) marks an exploded charred wreck wheel: fire-scorched blackened soot/oxidized steel & deflated rubber on ALL 4 corners!
   let charred = in.fx.x < -0.5;
   if (charred) {
     let ashSpeck = smoothstep(0.32, 0.74, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
     let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u;
     let isRotor = kind == ${ROTOR}u;
     if (isRubber) {
-      albedo = mix(vec3f(0.052, 0.051, 0.054), vec3f(0.095, 0.092, 0.090), ashSpeck * 0.32);
+      albedo = mix(vec3f(0.018, 0.018, 0.020), vec3f(0.032, 0.031, 0.032), ashSpeck * 0.32);
       metal = 0.0;
-      rough = 0.88;
+      rough = 0.95;
     } else if (isRotor) {
-      albedo = mix(vec3f(0.115, 0.110, 0.106), vec3f(0.165, 0.155, 0.148), ashSpeck * 0.38);
-      metal = 0.48;
-      rough = 0.62;
+      albedo = mix(vec3f(0.048, 0.046, 0.045), vec3f(0.075, 0.072, 0.068), ashSpeck * 0.38);
+      metal = 0.20;
+      rough = 0.82;
     } else {
-      albedo = mix(vec3f(0.175, 0.170, 0.165), vec3f(0.245, 0.238, 0.230), ashSpeck * 0.42);
-      metal = 0.46;
-      rough = 0.54;
+      albedo = mix(vec3f(0.032, 0.031, 0.033), vec3f(0.062, 0.060, 0.062), ashSpeck * 0.42);
+      metal = 0.14;
+      rough = 0.86;
     }
   }
 
@@ -264,7 +264,7 @@ fn evalFs(in: Out) -> vec4f {
   // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
   let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
   let f0 = mix(vec3f(0.04), albedo, metal);
-  let fres = (f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0)) * select(1.0, 0.60, charred);
+  let fres = (f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0)) * select(1.0, 0.28, charred);
   let a2 = max(rough * rough * rough * rough, 0.0006);
   let shininess = 2.0 / a2 - 2.0;
   let h = normalize(u.sun + v);
@@ -1515,8 +1515,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const isWrecked = !!v.wrecked
           let wreckCamber = 0
           let wreckToe = 0
-          const axScale = isWrecked ? 1.08 : 1.0
-          const ayScale = isWrecked ? 0.72 : 1.0
+          const axScale = isWrecked ? 1.06 : 1.0
+          const ayScale = isWrecked ? 0.80 : 1.0
           const effR = radius * ayScale
           if (isWrecked) {
             const camPattern = [0.12, -0.10, -0.09, 0.11]

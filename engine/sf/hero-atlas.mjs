@@ -113,7 +113,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, glb, normalAxes, size, marks }) {
+export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, glb, normalAxes, size, marks, normalSmoothZones = [] }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -303,6 +303,55 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
       fan.next = unit(sum)
     }
     for (const fan of fans.values()) if (fan.next) fan.transferred = fan.next
+  }
+
+  // Optional localized normal fairing zones (e.g. central white front bumper bar between kidneys and lower grille)
+  // that gently smooth diagonal QEM facets across painted fascia bars without softening chrome or intake creases.
+  for (const zone of normalSmoothZones) {
+    const [x0, x1, y0, y1, z0, z1] = zone.bounds
+    const inZone = (fan) => fan.layer === zone.layer
+      && fan.p[0] >= x0 && fan.p[0] <= x1 && fan.p[1] >= y0 && fan.p[1] <= y1 && fan.p[2] >= z0 && fan.p[2] <= z1
+    const zoneFans = new Set()
+    for (const fan of fans.values()) if (inZone(fan)) zoneFans.add(fan)
+    if (!zoneFans.size) continue
+    const adj = new Map()
+    for (const { fans: corners } of faces) {
+      for (const a of corners) {
+        if (!zoneFans.has(a)) continue
+        let set = adj.get(a)
+        if (!set) { set = new Set(); adj.set(a, set) }
+        for (const b of corners) if (b !== a && zoneFans.has(b)) set.add(b)
+      }
+    }
+    for (let pass = 0; pass < (zone.passes ?? 6); pass++) {
+      const next = new Map()
+      for (const fan of zoneFans) {
+        const nbrs = adj.get(fan)
+        if (!nbrs?.size) continue
+        const sum = fan.transferred.map((x) => x * 0.45)
+        for (const other of nbrs) {
+          const w = 1 / Math.max(0.6, Math.hypot(...difference(fan.p, other.p)))
+          for (let axis = 0; axis < 3; axis++) sum[axis] += other.transferred[axis] * w
+        }
+        next.set(fan, unit(sum))
+      }
+      for (const [fan, n] of next) fan.transferred = n
+    }
+    if (zone.targetNormal && zone.targetBlend > 0) {
+      const [tnx, tny, tnz] = zone.targetNormal
+      const zSlope = zone.targetZSlope ?? 0
+      const midZ = zone.midZ ?? (z0 + z1) * 0.5
+      const yMid = (y0 + y1) * 0.5, yHalf = Math.max(0.5, (y1 - y0) * 0.5)
+      const zHalf = Math.max(0.5, (z1 - z0) * 0.5)
+      for (const fan of zoneFans) {
+        const wy = Math.max(0, 1 - Math.abs(fan.p[1] - yMid) / yHalf)
+        const wz = Math.max(0, 1 - Math.abs(fan.p[2] - midZ) / zHalf)
+        const w = zone.targetBlend * (wy * wy * (3 - 2 * wy)) * (wz * wz * (3 - 2 * wz))
+        if (w <= 0) continue
+        const target = unit([tnx, tny, tnz + (fan.p[2] - midZ) * zSlope])
+        fan.transferred = unit(blend([fan.transferred, target], [1 - w, w]))
+      }
+    }
   }
 
   // Match both sides of the roundel seam to the receiving panel. Its

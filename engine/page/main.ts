@@ -1447,7 +1447,7 @@ async function main() {
     {
       const tSec = (performance.now() - started) * 0.001
       const flicker = 0.84 + 0.16 * Math.sin(tSec * 19.3) * Math.cos(tSec * 11.7)
-      const dayMul = 0.14 + 0.86 * march.lights
+      const dayMul = 0.55 + 0.45 * march.lights
       for (const ch of alive.chunks()) {
         if (ch.cutKind !== 4) continue
         const p = moving.get(ch.id)
@@ -1463,7 +1463,7 @@ async function main() {
         const fwdZ = fLocal[2] + qw * tz + (qx * ty - qy * tx)
         const fx = p.pos[0] + fwdX * 15, fy = p.pos[1] + fwdY * 15 + 4.8, fz = p.pos[2] + fwdZ * 15
         const pwr = dayMul * flicker
-        march.localLights.addPoint(fx, fy, fz, 3.6 * pwr, 1.35 * pwr, 0.24 * pwr, 22, 5.5, 0.85, 130, LIGHT_EXTRA)
+        march.localLights.addPoint(fx, fy, fz, 6.5 * pwr, 2.2 * pwr, 0.35 * pwr, 28, 6.5, 0.85, 130, LIGHT_EXTRA)
       }
     }
     if (BAY_ON && march.lights > 0.02) {
@@ -3182,11 +3182,11 @@ async function main() {
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })
     }
-    // Charred wreck hulks (`cutKind === 4`) keep legible oxidized scorched wheels seated cleanly in their wheel wells (#584).
+    // Charred wreck hulks (`cutKind === 4`) keep fire-scorched blackened wheels seated cleanly in their wheel wells (#584).
     const burntLook = {
-      rim: [0.18, 0.175, 0.17] as [number, number, number],
-      caliper: [0.11, 0.10, 0.095] as [number, number, number],
-      cap: [0.09, 0.088, 0.086] as [number, number, number],
+      rim: [0.045, 0.044, 0.046] as [number, number, number],
+      caliper: [0.038, 0.036, 0.036] as [number, number, number],
+      cap: [0.032, 0.032, 0.034] as [number, number, number],
     }
     for (const ch of alive.chunks()) {
       if (ch.cutKind !== 4 || !ch.hulkWheels) continue

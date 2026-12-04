@@ -116,7 +116,12 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
     for (let i = 0; i < samples.length; i++) {
       const { p, n } = samples[i]
       const tangent = unit(difference(samples[(i + 1) % samples.length].p, samples[(i + samples.length - 1) % samples.length].p))
-      const outward = unit(cross(tangent, n))
+      const rawOutward = unit(cross(tangent, n))
+      // On concave rear-quarter glass kinks, ensure the socket return flares outward into the pillar
+      // rather than poking a visible C/D-pillar fin inward inside the rear quarter window.
+      const isRearQuarter = loop.centroid[0] < 55 && Math.abs(loop.centroid[2] - outside.size[2] * 0.5) > 20
+      const radial = difference(p, loop.centroid)
+      const outward = isRearQuarter && dot(rawOutward, radial) < 0 ? unit(radial.map((v, axis) => v - dot(radial, n) * n[axis])) : rawOutward
       // A lower front return overlaps the dash and upper door trim. Extend the
       // overlap around the lower A-pillar/beltline junction so zero sidewalk or
       // sky slit peeks between the A-pillar bolster, dash endcap, and door card.
@@ -164,15 +169,21 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
       const pair = [first[a], first[(a+1)%first.length], second[c], second[(c+1)%second.length]]
       const [p,q,r,s] = pair.map((id) => vertices[id].p)
       const width = Math.max(Math.hypot(...difference(p,s)), Math.hypot(...difference(q,r)))
-      if (width > 15 || width >= (best?.width ?? Infinity)) continue
+      if (width > 15) continue
       const normal = blend(pair.map((id) => vertices[id].n), [0.25,0.25,0.25,0.25])
       if (dot(normal,cross(difference(q,p),difference(r,p))) <= 0 ||
           dot(normal,cross(difference(r,p),difference(s,p))) <= 0) continue
-      best = { pair, i, j, width }
+      // Penalize long pillar joins whose midpoint intrudes into the mid-height rear quarter window opening
+      // so the D-pillar bridge tucks cleanly behind the lower/upper pillar trim instead of peeking inside glass.
+      const mid = blend([p, q, r, s], [0.25, 0.25, 0.25, 0.25])
+      const inRearQuarterOpening = width > 7.5 && mid[0] > 24 && mid[0] < 50 && mid[1] > 48.5 && mid[1] < 56.5
+      const score = width + (inRearQuarterOpening ? 12 : 0)
+      if (score >= (best?.score ?? Infinity)) continue
+      best = { pair, i, j, width, score }
     }
     if (best) joins.push(best)
   }
-  joins.sort((a,b) => a.width-b.width)
+  joins.sort((a,b) => a.score-b.score)
   const used = new Set()
   let joined = 0
   for (const { i, j, pair: [a,b,c,d] } of joins) {

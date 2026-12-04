@@ -1,4 +1,5 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
+import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin } from './hero-mesh.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
@@ -61,6 +62,28 @@ export interface HeroOwnership {
   readonly mechanical: (x: number, y: number, z: number) => boolean
 }
 
+/** Map breakaway `panelIdx` (0..5 in `skin-clip.ts`) to `HERO_PART_ID` bitmasks. */
+export const PANEL_PART_MASKS = [
+  1 << HERO_PART_ID.FRONT_BUMPER,                                // 0: frontBumper
+  1 << HERO_PART_ID.REAR_BUMPER,                                 // 1: rearBumper
+  1 << HERO_PART_ID.HOOD,                                        // 2: hood
+  1 << HERO_PART_ID.TAILGATE,                                    // 3: trunk / tailgate
+  (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_RL),     // 4: doorL
+  (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RR),     // 5: doorR
+] as const
+
+export function panelPartMask(panelIdx: number): number {
+  return PANEL_PART_MASKS[panelIdx] ?? 0
+}
+
+export function detachedPanelsPartMask(detachedBits: number): number {
+  let mask = 0
+  for (let p = 0; p < PANEL_PART_MASKS.length; p++) {
+    if ((detachedBits & (1 << p)) !== 0) mask |= PANEL_PART_MASKS[p]
+  }
+  return mask >>> 0
+}
+
 export interface WornHero {
   readonly skin: HeroSkin
   readonly original: HeroOwnership
@@ -68,6 +91,8 @@ export interface WornHero {
   readonly tint?: HeroInstance['paintTint']
   readonly paintMaterialId?: number
   readonly ejected?: boolean
+  readonly hulk?: boolean
+  partMask?: number
   planes: HeroPlane[]
   live?: HeroCrop
 }
@@ -105,10 +130,16 @@ export function clipHeroPlane(clip: SkinClip, shift: V3, per: number): HeroPlane
 export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, axis: number, side: number, kind: number): boolean {
   const hero = piece.hero
   if (!hero) return false
+  // Hero-owned breakaway panels (cutKind === 5) render solely via HMS1 partMask:
+  // suppress all voxel faces so zero hollow melted voxel troughs render on the asphalt.
+  if (hero.ejected && hero.partMask !== undefined && hero.partMask !== HERO_ALL_PARTS) return true
   const [ox, oy, oz] = piece.texOffset ?? [0, 0, 0]
   x += ox; y += oy; z += oz
   const { size: [w, h, d], kinds, exteriorAir, cabinSill, mechanical } = hero.original
-  if (mechanical(x, y, z)) return false
+  // Hero-owned burned wreck hulks (cutKind === 4) render cleanly via HMS1 body + COCKPIT + ENGINE_BAY:
+  // suppress coarse/fine voxel exterior shell faces so zero hollow blocky grey voxel shells poke through.
+  if (hero.hulk) return Boolean(hero.skin?.hasEngineBay) || !mechanical(x, y, z)
+  if (mechanical(x, y, z)) return Boolean(hero.skin?.hasEngineBay)
   // Stock panes remain in collision and occupancy. The mesh owns the optical surface.
   if ((kind & 15) === 11) return true
   if (!kinds[(y * d + z) * w + x]) return false
@@ -122,7 +153,9 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   // The intact rest grid owns this classification. A face newly exposed by wear stays voxel.
   if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return true
   const neighbor = (y * d + z) * w + x
-  if (kinds[neighbor]) return false
+  // Treat intact glass neighbors as open exterior space so shattering a side window
+  // never exposes chunky coarse voxel blocks at the mirror/door/A-pillar junction.
+  if (kinds[neighbor] && (kinds[neighbor] & 15) !== 11) return false
   // The modeled dash occupies the view of the hood's inner firewall.
   // Retain the door and floor lining and any fresh faces uncovered by damage.
   if (axis === 0 && side === 0 && x >= w*.62 && y >= (cabinSill ?? 0)-4 && z > d*.30 && z < d*.55) return true
@@ -176,7 +209,7 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   const center = piece.cracks?.[zone]
   return {
     skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
-    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
+    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,

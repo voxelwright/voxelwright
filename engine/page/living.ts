@@ -1,5 +1,6 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
-import { clipHeroPlane, mechanicalOwnership, updateHeroOccupancy, type VehicleHero, type HeroOwnership } from './hero-vehicle.ts'
+import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
+import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, updateHeroOccupancy, type VehicleHero, type HeroOwnership } from './hero-vehicle.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
@@ -824,6 +825,7 @@ export function living(o: {
     glass: Int16Array
     surface?: Uint32Array
     heroPlanes?: HeroPlane[]
+    heroPartMask?: number
     shatteredGlass: number
     detail?: number
   }
@@ -857,6 +859,7 @@ export function living(o: {
     parentId: number
     cutKind: number
     heroPlanes?: HeroPlane[]
+    heroPartMask?: number
     charred: number
     piece: Piece
     cabinPiece?: Piece
@@ -972,12 +975,23 @@ export function living(o: {
     if (orig?.heroGeneration !== undefined) heroRenderer?.releaseSkin(rootId(id), orig.heroGeneration)
     if (orig) { orig.hero = undefined; orig.heroGeneration = undefined }
   }
-  const attachHero = (piece: Piece, orig: OrigSkin, id: number, ejected = false, planes: HeroPlane[] = [], parent?: HeroSkin) => {
+  const attachHero = (
+    piece: Piece,
+    orig: OrigSkin,
+    id: number,
+    ejected = false,
+    planes: HeroPlane[] = [],
+    parent?: HeroSkin,
+    partMask?: number,
+    hulk = false,
+  ) => {
     if (!orig.hero || !heroRenderer || !piece.skin) return
     piece.hero?.skin.release()
     const skin = heroRenderer.forkSkin(parent ?? orig.hero.root, id, ++heroGeneration)
-    piece.hero = { skin, original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, planes }
-    updateHeroOccupancy(piece, piece.skin, piece.born.size)
+    piece.hero = { skin, original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
+    // Burned wreck hulks use explicit HMS1 partMask (stripping GLASS_FIXED + detached panels along authored
+    // curve-sliced seams), so skip coarse occupancy cropping on initial hulk creation.
+    if (!hulk) updateHeroOccupancy(piece, piece.skin, piece.born.size)
     if (piece.charred) skin.heat.seedBlast(orig.front)
   }
   const loadHero = (thing: Thing, orig: OrigSkin) => {
@@ -1005,9 +1019,9 @@ export function living(o: {
           orig.wheelProfile = config.wheels
           thing.wheelProfile = config.wheels
         }
-        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [])
+        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [], undefined, worn.heroPartMask, false)
         for (const [id, chunk] of chunkSkins) if (chunk.parentId === thing.id && !chunk.piece.hero) {
-          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes)
+          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes, undefined, chunk.heroPartMask, chunk.cutKind === 4)
         }
         heroStatus.set(thing, { status: 'ready' })
       } catch (error) {
@@ -1886,6 +1900,11 @@ export function living(o: {
           if (!thing || !w) continue
           if (clip.cutKind === 5 && clip.params[1] >= 0.5) {
             const panelIdx = Math.round(clip.params[0])
+            const pMask = panelPartMask(panelIdx)
+            if (pMask) {
+              w.heroPartMask = ((w.heroPartMask ?? HERO_ALL_PARTS) & ~pMask) >>> 0
+              if (w.piece.hero) w.piece.hero.partMask = w.heroPartMask
+            }
             const rawBox = panelCoarseBox(orig.coarseSize, orig.front, panelIdx)
             const shiftedBox: [number, number, number, number, number, number] = [
               rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
@@ -1966,41 +1985,55 @@ export function living(o: {
         const snap = clip.cutKind <= 3 ? preTickSkins.get(clip.parentId) : undefined
         let curKinds: Uint16Array = clip.cutKind === 5 ? orig.kinds : (snap ? snap.kinds : parentWorn ? parentWorn.kinds : orig.kinds)
         let curSurface: Uint32Array | undefined = clip.cutKind === 5 ? decodeOrigSurface(orig) : (snap ? snap.surface : parentWorn ? ensureWornSurface(clip.parentId, parentWorn) : decodeOrigSurface(orig))
+        let heroPartMask: number | undefined
         if (clip.cutKind === 4) {
           const detachedBits = Math.round(clip.params[0])
-          for (let p = 0; p < 6; p++) {
-            if ((detachedBits & (1 << p)) === 0) continue
-            const rawBox = panelCoarseBox(orig.coarseSize, orig.front, p)
-            const shiftedBox: [number, number, number, number, number, number] = [
-              rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
-              rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
-            ]
-            const stripped = stripPanelFromSkin(curKinds, orig.size, orig.per, curSurface, shiftedBox, 0)
-            curKinds = stripped.kinds
-            curSurface = stripped.surface
+          const detachedPartsMask = detachedPanelsPartMask(detachedBits)
+          heroPartMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.GLASS_FIXED) & ~detachedPartsMask) >>> 0
+          if (!orig.hero) {
+            for (let p = 0; p < 6; p++) {
+              if ((detachedBits & (1 << p)) === 0) continue
+              const rawBox = panelCoarseBox(orig.coarseSize, orig.front, p)
+              const shiftedBox: [number, number, number, number, number, number] = [
+                rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
+                rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
+              ]
+              const stripped = stripPanelFromSkin(curKinds, orig.size, orig.per, curSurface, shiftedBox, 0)
+              curKinds = stripped.kinds
+              curSurface = stripped.surface
+            }
           }
           const noGlass = stripAllGlass(curKinds, orig.size, curSurface)
-          // Shear off fragile plastic exterior wing mirrors & roof shark-fin antenna on fatal burned hulks (#584).
-          const hulkKinds = Uint16Array.from(noGlass.kinds)
-          const [hw, hh, hd] = orig.size
-          const isFrontX = orig.front < 2
-          const spanW = isFrontX ? hd : hw
-          for (let y = Math.floor(hh * 0.44); y < hh; y++) {
-            const isFinY = y >= Math.floor(hh * 0.90)
-            const isMirrorY = y >= Math.floor(hh * 0.48) && y <= Math.ceil(hh * 0.72)
-            if (!isFinY && !isMirrorY) continue
-            for (let z = 0; z < hd; z++) {
-              for (let x = 0; x < hw; x++) {
-                const across = isFrontX ? z : x
-                const distMid = Math.abs(across - spanW * 0.5)
-                if ((isFinY && distMid <= spanW * 0.08) || (isMirrorY && distMid >= spanW * 0.405)) {
-                  hulkKinds[(y * hd + z) * hw + x] = 0
+          if (orig.hero) {
+            curKinds = noGlass.kinds
+            curSurface = noGlass.surface
+          } else {
+            // Shear off fragile plastic exterior wing mirrors & roof shark-fin antenna on legacy voxel burned hulks (#584).
+            const hulkKinds = Uint16Array.from(noGlass.kinds)
+            const [hw, hh, hd] = orig.size
+            const isFrontX = orig.front < 2
+            const spanW = isFrontX ? hd : hw
+            for (let y = Math.floor(hh * 0.44); y < hh; y++) {
+              const isFinY = y >= Math.floor(hh * 0.90)
+              const isMirrorY = y >= Math.floor(hh * 0.48) && y <= Math.ceil(hh * 0.72)
+              if (!isFinY && !isMirrorY) continue
+              for (let z = 0; z < hd; z++) {
+                for (let x = 0; x < hw; x++) {
+                  const across = isFrontX ? z : x
+                  const distMid = Math.abs(across - spanW * 0.5)
+                  if ((isFinY && distMid <= spanW * 0.08) || (isMirrorY && distMid >= spanW * 0.405)) {
+                    hulkKinds[(y * hd + z) * hw + x] = 0
+                  }
                 }
               }
             }
+            curKinds = hulkKinds
+            curSurface = noGlass.surface
           }
-          curKinds = hulkKinds
-          curSurface = noGlass.surface
+        } else if (clip.cutKind === 5) {
+          const panelIdx = Math.round(clip.params[0])
+          const pMask = panelPartMask(panelIdx)
+          if (pMask !== 0) heroPartMask = pMask
         }
         const maskOffset: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
         const ck = clip.cutKind <= 3 ? clip.cutKind : CUT_NONE
@@ -2099,7 +2132,7 @@ export function living(o: {
         let cabinPiece: Piece | undefined
         let cabinPer: number | undefined
         let cabinOriginInOrig: [number, number, number] | undefined
-        if (isHulk && orig.inside) {
+        if (isHulk && orig.inside && !orig.hero) {
           const cabSurf = decodeOrigSurface({ ...orig.inside, carveWheels: false })
           try {
             cabinPiece = o.look(orig.inside.kinds, orig.inside.size, { smooth: true, surface: cabSurf })
@@ -2122,9 +2155,10 @@ export function living(o: {
         const heroPlanes = plane ? [plane] : []
         // look() creates the stock mesh. The renderer sorts hero-filtered
         // faces lazily on first draw, after the rest offset and planes are set.
-        attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero?.skin ?? chunkSkins.get(clip.parentId)?.piece.hero?.skin)
+        attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero?.skin ?? chunkSkins.get(clip.parentId)?.piece.hero?.skin, heroPartMask, isHulk)
         chunkSkins.set(clip.childId, {
           heroPlanes,
+          heroPartMask,
           parentId: clip.parentId,
           cutKind: clip.cutKind,
           charred,

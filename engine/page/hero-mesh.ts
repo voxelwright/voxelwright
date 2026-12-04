@@ -66,6 +66,7 @@ interface MeshData {
   readonly indices: Uint8Array<ArrayBuffer>
   readonly atlas: Uint8Array<ArrayBuffer>
   readonly ranges: readonly DrawRange[]
+  readonly hasEngineBay: boolean
 }
 
 function decodeMesh(buffer: ArrayBuffer): MeshData {
@@ -85,11 +86,14 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
   const indices = new Uint8Array(buffer, indexOffset, atlasOffset - indexOffset)
   const half = (at: number) => words.getUint16(at, true)
   if (new Uint8Array(buffer, indexEnd, atlasOffset - indexEnd).some(x => x !== 0)) throw fail()
+  let hasEngineBay = false
   for (let p = vertexOffset; p < indexOffset; p += VERTEX_BYTES) {
+    const part = words.getUint8(p + 19)
     if ([0, 2, 4].some(i => (half(p + i) & 0x7c00) === 0x7c00) || half(p + 6) !== 0x3c00
         || half(p + 8) === 0x8000 || half(p + 10) === 0x8000
         || words.getUint8(p + 16) > 6 || words.getUint8(p + 17) > 7
-        || words.getUint8(p + 18) > 9 || words.getUint8(p + 19) > MAX_HERO_PART_ID) throw fail()
+        || words.getUint8(p + 18) > 9 || part > MAX_HERO_PART_ID) throw fail()
+    if (part === HERO_PART_ID.ENGINE_BAY) hasEngineBay = true
   }
   const ranges: DrawRange[] = []
   let next = 0
@@ -111,7 +115,7 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
     next += count
   }
   if (next !== indexCount) throw fail()
-  return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, ATLAS_BYTES), ranges }
+  return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, ATLAS_BYTES), ranges, hasEngineBay }
 }
 
 function uploadBuffer(device: GPUDevice, label: string, data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>, usage: GPUBufferUsageFlags) {
@@ -710,13 +714,28 @@ fn covered(in: SurfaceVertex, front: bool) -> bool {
   for (var i = 0; i < obj.crop.w; i++) {
     if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return false; }
   }
-  // The engine bay sits deep inside the shell, away from the immutable surface
-  // backing. It shows wherever its own cell is still occupied.
-  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && layer != CUT_CORE) {
+  // CUT_CORE sheared-steel cross-section caps are clipped strictly by planes and hull bounds,
+  // never discarded on cropped occupancy misses on support.
+  if (layer == CUT_CORE) {
+    let dim = vec3f(textureDimensions(baseline));
+    if (any(in.rest < vec3f(-0.5)) || any(in.rest > dim + vec3f(0.5))) { return false; }
+    if ((obj.sizeMode.w & 1u) != 0u) {
+      let own = vec3i(floor(in.rest)) - obj.crop.xyz;
+      if (any(own < vec3i(-2)) || any(own > vec3i(obj.sizeMode.xyz) + vec3i(2))) { return false; }
+    }
+    return true;
+  }
+  // Ejected breakaway panels with an explicit subset partMask render as complete crisp automotive panels
+  // without discarding triangles on coarse cropped occupancy misses.
+  if ((obj.sizeMode.w & 4u) != 0u && obj.parts.x != 0xffffffffu) {
+    return true;
+  }
+  // The engine bay sits deep inside the hollow hood cavity, away from exterior shell voxels.
+  // Clip planes (above) and the surviving chunk's crop bounds decide whether it belongs to this piece.
+  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u) {
     if ((obj.sizeMode.w & 1u) == 0u) { return true; }
     let own = vec3i(floor(in.rest)) - obj.crop.xyz;
-    if (any(own < vec3i(0)) || any(own >= vec3i(obj.sizeMode.xyz))) { return false; }
-    return textureLoad(occupancy, own, 0).r != 0u;
+    return all(own >= vec3i(0)) && all(own < vec3i(obj.sizeMode.xyz));
   }
   var cell = supportedCell(in.supportScuff.xyz);
   // Rounded inward fascia and recessed trim may sit farther from the primary
@@ -916,6 +935,7 @@ struct Material {
   coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, tangent: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
   flopColor: vec3f, flopPower: f32,
   coatTint: vec3f, iridescence: f32, iridescenceThicknessNm: f32, iridescenceIor: f32, anisotropy: f32, gratingPeriodNm: f32,
+  charAmt: f32,
 }
 fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   // Keep footprints within the two-texel base chart gutters.
@@ -961,7 +981,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
   var m = Material(preset.baseColor,vec3f(0),vec3f(0),preset.roughness,preset.metallic,preset.coatWeight,
     1,LAYER_REACTIVE[semantic],0,n,t,.04,filteredCoat,texel,preset.flopColor,preset.flopPower,
-    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm);
+    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm,0.0);
   if (painted) {
     if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
       let ratio = obj.paintTint.rgb / max(preset.baseColor, vec3f(0.0001));
@@ -992,39 +1012,39 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.normal = normalize(n + .12*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
       }
       if (front && in.supportScuff.w > 0.12) {
-        let foldAmt = smoothstep(0.12, 0.58, in.supportScuff.w);
-        // Broad creased sheet-metal folds (low-frequency normal buckling, zero blotchy static).
-        let crinkleA = deformNoise(in.rest * vec3f(0.13, 0.22, 0.15)) - 0.5;
-        let crinkleB = deformNoise(in.rest * vec3f(0.28, 0.42, 0.30) + vec3f(4.7, 2.1, 8.3)) - 0.5;
+        let foldAmt = smoothstep(0.10, 0.52, in.supportScuff.w);
+        // Sharp creased sheet-metal buckling folds catching crisp specular highlights along crumple ridges.
+        let crinkleA = deformNoise(in.rest * vec3f(0.16, 0.24, 0.18)) - 0.5;
+        let crinkleB = deformNoise(in.rest * vec3f(0.32, 0.44, 0.34) + vec3f(4.7, 2.1, 8.3)) - 0.5;
+        let ridge = abs(crinkleA * 2.0) - 0.5;
         let tLen = inverseSqrt(max(dot(t, t), 1e-12));
         let bLen = inverseSqrt(max(dot(b, b), 1e-12));
-        m.normal = normalize(m.normal + (t * tLen * (crinkleA * 0.44 + crinkleB * 0.18) + b * bLen * (crinkleB * 0.32 - crinkleA * 0.22)) * foldAmt);
-        // Tight longitudinal brushed impact scrapes concentrated inside the crushed core (in.supportScuff.w > 0.38).
-        let scrapeCore = smoothstep(0.38, 0.78, in.supportScuff.w);
+        m.normal = normalize(m.normal + (t * tLen * (crinkleA * 0.62 + ridge * 0.24 + crinkleB * 0.22) + b * bLen * (crinkleB * 0.42 - crinkleA * 0.34)) * foldAmt);
+        // Subtle localized bare-metal scrape & crisp paint-chip edge only in the deepest crushed core (zero blurry stripes).
+        let scrapeCore = smoothstep(0.46, 0.84, in.supportScuff.w);
         if (scrapeCore > 0.001) {
-          let flowCoord = select(in.rest * vec3f(0.06, 1.35, 0.65), in.rest * vec3f(0.65, 1.35, 0.06), obj.state.w > 0.5);
-          let streakA = deformNoise(flowCoord + vec3f(1.3, 0.7, 2.9));
-          let streakB = deformNoise(flowCoord * vec3f(1.6, 2.4, 1.6) + vec3f(7.1, 3.4, 5.2));
-          let longBand = smoothstep(0.60, 0.80, streakA * 0.72 + streakB * 0.28);
-          let gougeLine = smoothstep(0.68, 0.86, streakA * 0.55 + streakB * 0.45);
-          let primerMask = longBand * scrapeCore * 0.64;
-          let steelMask = gougeLine * smoothstep(0.46, 0.82, in.supportScuff.w) * 0.86;
-          let creaseShadow = smoothstep(0.74, 0.92, abs(crinkleA * 2.0)) * scrapeCore * 0.34;
-          let primerCol = vec3f(0.16, 0.165, 0.175);
-          let bareSteel = mix(vec3f(0.46, 0.49, 0.54), vec3f(0.62, 0.65, 0.70), streakB);
-          m.albedo = mix(m.albedo, primerCol, primerMask);
-          m.albedo = mix(m.albedo, bareSteel, steelMask);
+          let chipCoord = in.rest * vec3f(0.36, 0.56, 0.46);
+          let chipA = deformNoise(chipCoord + vec3f(1.3, 0.7, 2.9));
+          let chipB = deformNoise(chipCoord * 2.3 + vec3f(7.1, 3.4, 5.2));
+          let chipField = chipA * 0.64 + chipB * 0.36;
+          let primerEdge = smoothstep(0.66, 0.73, chipField) * scrapeCore * 0.52;
+          let steelChip = smoothstep(0.73, 0.79, chipField) * smoothstep(0.54, 0.86, in.supportScuff.w) * 0.82;
+          let creaseShadow = smoothstep(0.68, 0.90, abs(crinkleA * 2.0)) * scrapeCore * 0.26;
+          let primerCol = vec3f(0.18, 0.19, 0.20);
+          let bareSteel = mix(vec3f(0.52, 0.55, 0.60), vec3f(0.68, 0.71, 0.76), chipB);
+          m.albedo = mix(m.albedo, primerCol, primerEdge);
+          m.albedo = mix(m.albedo, bareSteel, steelChip);
           m.albedo *= (1.0 - creaseShadow);
-          m.flopColor = mix(m.flopColor, primerCol, primerMask);
-          m.flopColor = mix(m.flopColor, bareSteel, steelMask);
-          m.rough = mix(m.rough, 0.72, primerMask);
-          m.rough = mix(m.rough, 0.30, steelMask);
-          m.metal = mix(m.metal, 0.12, primerMask);
-          m.metal = mix(m.metal, 0.84, steelMask);
-          m.coat *= (1.0 - max(primerMask * 0.90, steelMask));
-          m.iridescence *= (1.0 - max(primerMask, steelMask));
-          m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerMask, steelMask));
-          m.ao *= (1.0 - creaseShadow * 0.45);
+          m.flopColor = mix(m.flopColor, primerCol, primerEdge);
+          m.flopColor = mix(m.flopColor, bareSteel, steelChip);
+          m.rough = mix(m.rough, 0.62, primerEdge);
+          m.rough = mix(m.rough, 0.26, steelChip);
+          m.metal = mix(m.metal, 0.14, primerEdge);
+          m.metal = mix(m.metal, 0.86, steelChip);
+          m.coat *= (1.0 - max(primerEdge * 0.85, steelChip));
+          m.iridescence *= (1.0 - max(primerEdge, steelChip));
+          m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerEdge, steelChip));
+          m.ao *= (1.0 - creaseShadow * 0.40);
         }
       }
       if (!front) {
@@ -1185,10 +1205,13 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     }
     default: {
       // CUT_CORE is generated geometry. Its material never takes an atlas or exterior projection.
+      let recessed = smoothstep(2.0, 3.2, length(in.rest - in.supportScuff.xyz));
       let shear = 0.07 * (deformNoise(in.rest * vec3f(4.0, 22.0, 4.0)) - 0.5);
-      let steelCol = clamp(vec3f(0.56, 0.59, 0.63) + vec3f(shear), vec3f(0.46), vec3f(0.70));
-      m = Material(steelCol,vec3f(0),vec3f(0),.30,.78,0,1.0,.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
-        vec3f(1.0),0,400.0,1.5,0,0);
+      let brightSteel = clamp(vec3f(0.56, 0.59, 0.63) + vec3f(shear), vec3f(0.46), vec3f(0.70));
+      let darkSteel = clamp(vec3f(0.055, 0.060, 0.068) + vec3f(shear * 0.25), vec3f(0.038), vec3f(0.092));
+      let steelCol = mix(brightSteel, darkSteel, recessed);
+      m = Material(steelCol,vec3f(0),vec3f(0),mix(.30,.82,recessed),mix(.78,.24,recessed),0,mix(1.0,0.45,recessed),.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
+        vec3f(1.0),0,400.0,1.5,0,0,0.0);
     }
   }
   if (DETAIL_ATLAS && !CAP && layer != CUT_CORE) {
@@ -1221,6 +1244,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     }
   }
   let char = charAt(in.rest);
+  m.charAmt = char;
   if (char > 0.001) {
     let macroN = deformNoise(in.rest * 0.08);
     let midN = deformNoise(in.rest * 0.24 + vec3f(4.3, 1.7, 6.2));
@@ -1228,11 +1252,19 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     let tone = macroN * 0.50 + midN * 0.35 + fineN * 0.15;
     let bluePatch = smoothstep(0.48, 0.78, midN);
     let ashPatch = smoothstep(0.58, 0.82, macroN * 0.65 + midN * 0.35) * smoothstep(0.15, 0.65, max(m.normal.y, 0.0));
+    let darkPart = layer == TRIM_MATTE || layer == CABIN_SHELL || in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
     var charCol = mix(vec3f(0.064, 0.066, 0.072), vec3f(0.132, 0.136, 0.144), tone);
-    charCol = mix(charCol, vec3f(0.082, 0.094, 0.122), bluePatch * 0.36);
+    charCol = mix(charCol, vec3f(0.082, 0.090, 0.106), bluePatch * 0.14);
     charCol = mix(charCol, vec3f(0.158, 0.154, 0.150), ashPatch * 0.54);
-    let charMetal = mix(mix(0.40, 0.58, fineN), 0.06, ashPatch);
-    let charRough = mix(mix(0.46, 0.68, 1.0 - midN), 0.86, ashPatch);
+    var charMetal = mix(mix(0.20, 0.34, fineN), 0.05, ashPatch);
+    var charRough = mix(mix(0.66, 0.84, 1.0 - midN), 0.90, ashPatch);
+    if (darkPart) {
+      // Dark trim, cabin liner, wheel arches, and recessed engine bay char to deep blackened soot
+      // (never brightened to pale grey/beige under firelight).
+      charCol = mix(vec3f(0.020, 0.021, 0.024), vec3f(0.048, 0.047, 0.046), tone);
+      charMetal = mix(0.06, 0.14, fineN);
+      charRough = mix(0.84, 0.94, 1.0 - midN);
+    }
     m.albedo = mix(m.albedo, charCol, char);
     m.flopColor = mix(m.flopColor, charCol, char);
     m.flopPower *= 1.0 - char;
@@ -1268,7 +1300,24 @@ fn specular(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
   return a2/(PI*d*d)*0.5/max(gV+gL,1e-5);
 }
 struct LightTerms { hdr: vec3f, diffuse: vec3f, coat: vec3f, env: vec3f, trans: vec3f, opacity: f32 }
-fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
+fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
+  var m = mIn;
+  // Inner backfaces of ejected breakaway panels and heavily charred surfaces shade as dark matte
+  // stamped charred/primed steel with zero clearcoat and zero sky-blue mirror reflection.
+  let matteBack = !front && ((obj.sizeMode.w & 4u) != 0u || m.charAmt > 0.5);
+  if (matteBack) {
+    let grain = deformNoise(in.rest * 0.45);
+    let backCol = mix(vec3f(0.035, 0.037, 0.040), vec3f(0.050, 0.052, 0.056), grain);
+    m.albedo = backCol;
+    m.flopColor = backCol;
+    m.flopPower = 0.0;
+    m.rough = 0.85;
+    m.metal = 0.14;
+    m.coat = 0.0;
+    m.iridescence = 0.0;
+    m.anisotropy = 0.0;
+    m.coatTint = vec3f(1.0);
+  }
   let n = m.normal;
   let v = normalize(view.eye.xyz-in.world);
   let l = view.sun.xyz;
@@ -1377,6 +1426,20 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   let environmentGain = knobs.lamps0.w;
   var sky = reflectedSky*specAO*studio*environmentGain;
   var skyCoat = reflectedCoat*coatAO*studio*environmentGain;
+  if (matteBack) {
+    let skyLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    sky = vec3f(skyLum) * 0.18;
+    skyCoat = vec3f(0.0);
+  } else if (m.charAmt > 0.5) {
+    let skyLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    sky = mix(sky, vec3f(skyLum), 0.72 * smoothstep(0.5, 0.9, m.charAmt));
+  }
+  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && in.tags.x != CUT_CORE) {
+    // Engine bay components sit deep inside the shadowed hood cavity, occluded from open blue sky IBL.
+    let bayLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    sky = mix(sky, vec3f(bayLum), 0.65) * 0.24;
+    skyCoat *= 0.24;
+  }
   if (tubeLights.header.w > 1.2) {
     sky = evalZebraDome(reflectionDir,rough2)*environmentGain;
     skyCoat = evalZebraDome(reflectionDir,coatR*coatR)*environmentGain;
@@ -1583,7 +1646,7 @@ function clipPolygon(poly: CapCorner[], plane: HeroPlane) {
 
 const capThickness = (thickness = 1.2) => Math.max(0,Math.min(1.5,thickness))
 
-function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: number): Float32Array<ArrayBuffer> {
+function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: number, backWall = false): Float32Array<ArrayBuffer> {
   if (!planes.length || thickness <= 0) return new Float32Array()
   const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
   const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
@@ -1633,16 +1696,50 @@ function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: numbe
       const inset = len > 1e-5 ? add(joint.point,inward,-thickness/len) : joint.point
       return [{ rest: joint.point, support }, { rest: inset, support }]
     }
+    let cSum: V3 = [0, 0, 0]
+    let cCount = 0
+    if (backWall && segments.size > 0) {
+      for (const j of joints.values()) { cSum = add(cSum, j.point); cCount++ }
+    }
+    const recessDepth = 1.4
+    const centerRest: V3 = cCount > 0 ? add(mul(cSum, 1 / cCount), n, recessDepth + 0.2) : [0, 0, 0]
+    const centerSupport: V3 = cCount > 0 ? add(mul(cSum, 1 / cCount), n, -3.0) : [0, 0, 0]
+    const centerCorner: CapCorner = { rest: centerRest, support: centerSupport }
     for (const [a,b] of segments.values()) {
       const [aOuter,aInner] = corners(a), [bOuter,bInner] = corners(b)
       const edge = add(b.point,a.point,-1)
       const strip = add(aInner.rest,a.point,-1)
-      const cross: V3 = [edge[1]*strip[2]-edge[2]*strip[1],edge[2]*strip[0]-edge[0]*strip[2],edge[0]*strip[1]-edge[1]*strip[0]]
-      let poly = dot(cross,faceNormal) >= 0
+      const crossV: V3 = [edge[1]*strip[2]-edge[2]*strip[1],edge[2]*strip[0]-edge[0]*strip[2],edge[0]*strip[1]-edge[1]*strip[0]]
+      const forward = dot(crossV,faceNormal) >= 0
+      let poly = forward
         ? [aOuter,bOuter,bInner,aInner] : [bOuter,aOuter,aInner,bInner]
       for (const other of planes) if (other !== plane) poly = clipPolygon(poly,other)
       for (let i = 1; i + 1 < poly.length; i++) {
         for (const c of [poly[0],poly[i],poly[i+1]]) out.push(...c.rest,...faceNormal,...c.support)
+      }
+      if (backWall && cCount > 0) {
+        // Dark recessed sheared-steel interior backing wall inside the detached front nose cone's cut section
+        // (encoded via support offset >= 3.0 so CUT_CORE shades it as dark recessed steel with zero atlas).
+        const aBack: CapCorner = { rest: add(aInner.rest, n, recessDepth), support: add(a.point, n, -3.0) }
+        const bBack: CapCorner = { rest: add(bInner.rest, n, recessDepth), support: add(b.point, n, -3.0) }
+        const aFlange: CapCorner = { rest: aInner.rest, support: add(a.point, n, -3.0) }
+        const bFlange: CapCorner = { rest: bInner.rest, support: add(b.point, n, -3.0) }
+        const fEdge = add(bBack.rest, aBack.rest, -1)
+        const fDepth = add(aBack.rest, aFlange.rest, -1)
+        const fNormRaw = cross(fEdge, fDepth)
+        const fNormLen = length(fNormRaw)
+        const fNorm = fNormLen > 1e-5 ? mul(fNormRaw, (forward ? -1 : 1) / fNormLen) : faceNormal
+        let flange = forward ? [aFlange, bFlange, bBack, aBack] : [bFlange, aFlange, aBack, bBack]
+        for (const other of planes) if (other !== plane) flange = clipPolygon(flange, other)
+        for (let i = 1; i + 1 < flange.length; i++) {
+          for (const c of [flange[0], flange[i], flange[i+1]]) out.push(...c.rest, ...fNorm, ...c.support)
+        }
+        const fanCross = cross(add(bBack.rest, aBack.rest, -1), add(centerRest, aBack.rest, -1))
+        let fan = dot(fanCross, faceNormal) >= 0 ? [aBack, bBack, centerCorner] : [bBack, aBack, centerCorner]
+        for (const other of planes) if (other !== plane) fan = clipPolygon(fan, other)
+        for (let i = 1; i + 1 < fan.length; i++) {
+          for (const c of [fan[0], fan[i], fan[i+1]]) out.push(...c.rest, ...faceNormal, ...c.support)
+        }
       }
     }
   }
@@ -1681,6 +1778,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     }
     return closest
   }
+  const partMask = (instance.partMask ?? HERO_ALL_PARTS) >>> 0
   const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
   type Vertex = { p: V3; q: V3; n: V3; uv: readonly [number, number]; support: V3; flags: number; part: number }
   let hit: HeroHit | undefined
@@ -1698,24 +1796,42 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const interp = (p: V3, r: V3, s: V3) => add(add(mul(p, 1-u-v), r, u), s, v)
     const point = interp(a.p, b.p, c.p)
     if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
-    let cell = backingCell(interp(a.support, b.support, c.support))
-    if (!cell && (layer === 0 || layer === 2 || layer === 3 || layer === 4 || layer === 5)) {
-      const normal = interp(a.n, b.n, c.n)
-      for (const offset of HERO_BACKING_OFFSETS) {
-        cell = backingCell(add(point, normal, offset))
-        if (cell) break
-      }
-    }
-    if (!cell && layer === 5) {
-      const [back, lift] = HERO_COWL_BACKING
-      const longitudinal = instance.frontNegative ? -back : back
-      cell = backingCell(add(point, instance.frontZ ? [0,lift,longitudinal] : [longitudinal,lift,0]))
-    }
     const live = instance.live
-    if (!cell) return
-    if (live) {
-      const [x, y, z] = add(cell, live.origin, -1), [sx, sy, sz] = live.size
-      if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz || !live.kinds[(y*sz+z)*sx+x]) return
+    const skipOccupancy = (layer === HERO_CUT_CORE)
+      || (!!instance.ejected && partMask !== HERO_ALL_PARTS && layer !== HERO_CUT_CORE)
+      || (a.part === HERO_PART_ID.ENGINE_BAY && layer !== HERO_CUT_CORE)
+    if (skipOccupancy) {
+      if (layer === HERO_CUT_CORE) {
+        if (point[0] < -0.5 || point[1] < -0.5 || point[2] < -0.5 || point[0] > w + 0.5 || point[1] > h + 0.5 || point[2] > d + 0.5) return
+        if (live) {
+          const fl: V3 = [Math.floor(point[0]), Math.floor(point[1]), Math.floor(point[2])]
+          const [x, y, z] = add(fl, live.origin, -1), [sx, sy, sz] = live.size
+          if (x < -2 || y < -2 || z < -2 || x > sx + 2 || y > sy + 2 || z > sz + 2) return
+        }
+      } else if (a.part === HERO_PART_ID.ENGINE_BAY && live) {
+        const fl: V3 = [Math.floor(point[0]), Math.floor(point[1]), Math.floor(point[2])]
+        const [x, y, z] = add(fl, live.origin, -1), [sx, sy, sz] = live.size
+        if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz) return
+      }
+    } else {
+      let cell = backingCell(interp(a.support, b.support, c.support))
+      if (!cell && (layer === 0 || layer === 2 || layer === 3 || layer === 4 || layer === 5)) {
+        const normal = interp(a.n, b.n, c.n)
+        for (const offset of HERO_BACKING_OFFSETS) {
+          cell = backingCell(add(point, normal, offset))
+          if (cell) break
+        }
+      }
+      if (!cell && layer === 5) {
+        const [back, lift] = HERO_COWL_BACKING
+        const longitudinal = instance.frontNegative ? -back : back
+        cell = backingCell(add(point, instance.frontZ ? [0,lift,longitudinal] : [longitudinal,lift,0]))
+      }
+      if (!cell) return
+      if (live) {
+        const [x, y, z] = add(cell, live.origin, -1), [sx, sy, sz] = live.size
+        if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz || !live.kinds[(y*sz+z)*sx+x]) return
+      }
     }
     best = distance
     hit = { triangle, rest: [...point], uv: [a.uv[0]*(1-u-v)+b.uv[0]*u+c.uv[0]*v, a.uv[1]*(1-u-v)+b.uv[1]*u+c.uv[1]*v],
@@ -1732,7 +1848,6 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     vertices.push({ p, q: transform(p), support: p, n: mul([x,y,z], 1/Math.hypot(x,y,z)),
       uv: [bytes.getUint16(i+12, true)/65535, bytes.getUint16(i+14, true)/65535], flags: bytes.getUint8(i+17), part: bytes.getUint8(i+19) })
   }
-  const partMask = (instance.partMask ?? HERO_ALL_PARTS) >>> 0
   for (const range of mesh.ranges) for (let i = range.first; i < range.first + range.count; i += 3) {
     const a = vertices[indices.getUint16(i*2, true)]!
     if (!((partMask >>> a.part) & 1)) continue
@@ -1740,7 +1855,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
       range.layer, range.subrole, i/3)
   }
   if (planes.length) {
-    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness))
+    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), !!instance.ejected && mesh.hasEngineBay)
     const cap = (i: number): Vertex => {
       const p: V3 = [caps[i], caps[i+1], caps[i+2]]
       return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
@@ -1840,6 +1955,7 @@ export interface HeroSkin {
   readonly skinParent: number | string
   readonly heat: HeroHeat
   readonly bytes: HeroArchetypeBytes
+  readonly hasEngineBay: boolean
   pick(instance: HeroInstance, eye: V3, dir: V3, maxDistance: number): HeroHit | undefined
   release(): void
 }
@@ -2110,7 +2226,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     const old = skins.get(id)
     if (old) dropSkin(old)
     const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
-      bytes: lineage.value.asset.bytes, pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
+      bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
     return skin
@@ -2277,9 +2393,10 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()) }
           }
           const thick = capThickness(instance.sheetThickness)
-          const capKey = JSON.stringify([allPlanes,thick])
+          const backWall = !!instance.ejected && asset.mesh.hasEngineBay
+          const capKey = JSON.stringify([allPlanes,thick,backWall])
           if (state.cap?.key !== capKey) {
-            const data = makeCaps(asset.mesh,allPlanes,thick)
+            const data = makeCaps(asset.mesh,allPlanes,thick,backWall)
             const cap = data.length ? hold(uploadBuffer(device,'hero-cut-strip',data,GPUBufferUsage.VERTEX),b => b.destroy()) : null
             state.cap?.gpu?.release()
             state.cap = { key: capKey, gpu: cap }

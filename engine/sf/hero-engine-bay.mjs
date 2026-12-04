@@ -158,8 +158,8 @@ export function buildHeroEngineBay({
     [[0.7 * sx, 0.4 * sy], [-0.7 * sx, 0.4 * sy], [-0.7 * sx, -0.4 * sy], [0.7 * sx, -0.4 * sy]],
     { layer: CHROME_METAL, part, up: [0, 1, 0] })
 
-  // Radiator core, fan shroud, battery, airbox, hoses, firewall, and inner fender aprons.
-  box([175.2, 15.5, -22], [177.2, 34, 22], CHROME_METAL, 0.15)
+  // Radiator core (dark anodized aluminum fins), fan shroud, battery, airbox, hoses, firewall, and inner fender aprons.
+  box([175.2, 15.5, -22], [177.2, 34, 22], TRIM_MATTE, 0.15)
   box([172.2, 16.5, -19], [175, 33, 19], TRIM_MATTE, 0.25)
   box([139.4, 31, 15], [145.4, 38, 24], TRIM_MATTE, 0.3)
   box([167.5, 29, -24], [174, 36, -13], TRIM_MATTE, 0.45)
@@ -168,11 +168,18 @@ export function buildHeroEngineBay({
   b.sweep(spline3([[rx(173.5), ry(31), rz(12)], [rx(170.5), ry(33), rz(9)], [rx(167.5), ry(31.5), rz(6.2)]], 1.4),
     [[0.8, 0], [0, 0.8], [-0.8, 0], [0, -0.8]], { layer: TRIM_MATTE, part, up: [0, 1, 0] })
   b.gridPatch(4, 3, (i, j) => ({ p: [rx(138.6), ry(16 + 21 * j), rz(-25 + 50 * i)], n: [1, 0, 0] }), { layer: TRIM_MATTE, part })
+  // Dark lower chassis subframe crossmember beneath the inline-6 so cleaved engine bays sit on solid framing.
+  box([141.5, 14.2, -23.5], [174.5, 16.0, 23.5], TRIM_MATTE, 0.2)
+  // Double-sided dark inner fender aprons tucked strictly inside the exterior hood & fender envelope.
   for (const side of [-1, 1]) {
     b.gridPatch(5, 2, (i, j) => ({
-      p: [rx(139 + 34 * i), ry(18 + (18.5 - 3.5 * i) * j), rz(side * (25.5 - 2.5 * j - 1.5 * i))],
+      p: [rx(139 + 33 * i), ry(15.2 + (18.8 - 3.6 * i) * j), rz(side * (24.6 - 2.6 * j - 1.8 * i))],
       n: [0, 0.15, -side],
     }), { layer: TRIM_MATTE, part, flip: side < 0 })
+    b.gridPatch(5, 2, (i, j) => ({
+      p: [rx(139 + 33 * i), ry(15.2 + (18.8 - 3.6 * i) * j), rz(side * (24.8 - 2.6 * j - 1.8 * i))],
+      n: [0, 0.15, side],
+    }), { layer: TRIM_MATTE, part, flip: side > 0 })
   }
 
   return { vertices: b.vertices, triangles: b.triangles }
@@ -205,6 +212,16 @@ export function buildHeroWheelArchLiners({
           n: [-Math.cos(a), -Math.sin(a), 0],
         }
       }, { layer: TRIM_MATTE, part, flip: side < 0 })
+      // Upper/outer dark arch liner skin (inset 0.15 cells toward the tire so it never pokes through exterior paint).
+      b.gridPatch(14, 1, (i, j) => {
+        const a = (-14 + 208 * i) * Math.PI / 180
+        const z = zIn + (zOut - zIn) * j
+        const rTop = r - 0.15
+        return {
+          p: [w.x + Math.cos(a) * rTop, w.y + Math.sin(a) * rTop, z],
+          n: [Math.cos(a), Math.sin(a), 0],
+        }
+      }, { layer: TRIM_MATTE, part, flip: side > 0 })
       // Vertical inner wheel-well backing disc so zero light/floor leaks behind spokes.
       b.gridPatch(12, 1, (i, j) => {
         const a = (-14 + 208 * i) * Math.PI / 180

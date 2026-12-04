@@ -154,6 +154,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     normalAxes: baked.normalAxes,
     size: baked.size,
     marks: recipe.marks,
+    normalSmoothZones: cutSpec.normalSmoothZones,
   })
   const triangles = mesh.indices.length / 3
   if (triangles < 12000 || triangles > MAX_HMS_TRIANGLES || mesh.layers.some((layer) => !layer.triangles)) {
