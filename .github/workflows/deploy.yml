@@ -27,9 +27,8 @@ jobs:
     timeout-minutes: 30
     environment: production
     steps:
+      # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 25
@@ -38,9 +37,16 @@ jobs:
             site/package-lock.json
             deploy/package-lock.json
 
-      # The private repo opts in before either build. The release tag pins the bytes we unpack.
-      - name: fetch private egg media
+      # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
+      - name: cache egg media
+        id: egg-cache
         if: vars.EGG_OVERLAY_TAG != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/egg-media
+          key: egg-media-${{ vars.EGG_OVERLAY_TAG }}
+      - name: fetch private egg media
+        if: vars.EGG_OVERLAY_TAG != '' && steps.egg-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           EGG_OVERLAY_TAG: ${{ vars.EGG_OVERLAY_TAG }}
@@ -58,33 +64,49 @@ jobs:
             echo "Egg media overlay SHA-256 mismatch" >&2
             exit 1
           fi
-          mkdir "$overlay/media"
-          tar --no-same-owner -xf "$overlay/egg-media.tar" -C "$overlay/media"
-          printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$overlay/media" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/egg-media"
+          tar --no-same-owner -xf "$overlay/egg-media.tar" -C "$RUNNER_TEMP/egg-media"
+      - name: export egg media path
+        if: vars.EGG_OVERLAY_TAG != ''
+        run: printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$RUNNER_TEMP/egg-media" >> "$GITHUB_ENV"
 
-      # The site (personal front page at / and blog under /blog/).
-      - run: npm ci
-        working-directory: site
-      - run: npm test
-        working-directory: site
-      - run: npm run build
-        working-directory: site
+      # The wasm depends only on engine/core and the compiler, so an unchanged core skips Rust entirely.
+      - name: cache core.wasm
+        id: core-wasm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/page/core.wasm
+          key: core-wasm-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('engine/core/**') }}
+      # The data bundle restores under ~/.village/engine; data.mjs verifies its stamp and files, and downloads on any mismatch.
+      - name: cache data bundle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.village/engine
+          key: sf-data-${{ runner.os }}-${{ hashFiles('deploy/data.json', 'engine/sf/pilot/current.json') }}
+      - name: install rust toolchain
+        if: steps.core-wasm.outputs.cache-hit != 'true'
+        run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
 
-      # The realm: its core, then the page with the pinned release, from the data bundle (deploy/data.mjs) the pin names.
-      - run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
-      - run: node deploy/data.mjs fetch
+      # Independent tracks run side by side. Each is waited on by itself, so any failure fails the step.
+      - name: site, deploy, data and core in parallel
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: npm run core -- --release
-        working-directory: engine
+          CORE_HIT: ${{ steps.core-wasm.outputs.cache-hit }}
+        run: |
+          set -uo pipefail
+          pids=()
+          (cd site && npm ci && npm test && npm run build) & pids+=($!)
+          (cd deploy && npm ci && npm test) & pids+=($!)
+          node deploy/data.mjs fetch & pids+=($!)
+          if [[ "$CORE_HIT" != "true" ]]; then (cd engine && npm run core -- --release) & pids+=($!); fi
+          rc=0
+          for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+          exit $rc
       - run: node sf/build.mjs
         working-directory: engine
 
       # Both asset folders must build before either Worker moves.
-      - run: npm ci
-        working-directory: deploy
-      - run: npm test
-        working-directory: deploy
       - run: node assemble.mjs
         working-directory: deploy
       - name: deploy and check both Workers
