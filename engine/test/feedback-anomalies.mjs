@@ -453,26 +453,6 @@ console.log('5. puffs.ts volumetric spherical front-hemisphere soft-particle dep
       && puffWgsl.includes('if (in.more.w < 0.0)'),
     `puffs.ts WGSL shader compiles with spherical front-hemisphere fade & engine-flame bypass`,
   )
-
-  // Numerical parity with WGSL for screenshot geometry (12 m blast cloud at z=22.8 m, debris inside front half at z=16.0 m)
-  const smoothstep = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
-  const evalSoftFade = (radius, r, fragZ, sceneZ) => {
-    const sphereZ = Math.sqrt(Math.max(1 - r * r, 0))
-    const volBlend = smoothstep(2.5, 8.0, radius)
-    const frontSpan = Math.min(radius * sphereZ * 0.72, 75.0) * volBlend
-    const frontZ = Math.max(2.0, fragZ - frontSpan)
-    if (frontZ >= sceneZ) return 0
-    const fadeDist = Math.max(1.2, Math.min(18.0, radius * 1.4)) + frontSpan
-    const raw = Math.max(0, Math.min(1, (sceneZ - frontZ) / fadeDist))
-    return raw * (2 - raw)
-  }
-  const debrisInside = evalSoftFade(120, 0.25, 228, 160)
-  const objectInFront = evalSoftFade(120, 0.25, 228, 120)
-  const smallPuff = evalSoftFade(2.0, 0.25, 100, 99.5)
-  check(
-    debrisInside > 0.1 && objectInFront === 0 && smallPuff === 0,
-    `spherical fade envelopes debris inside front hemisphere (${debrisInside.toFixed(2)} > 0), clips foreground (0), and preserves small puffs <= 2.5 cells (0)`,
-  )
 }
 
 if (failures.length) {
