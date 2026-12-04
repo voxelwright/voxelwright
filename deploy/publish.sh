@@ -32,7 +32,9 @@ publish() (
     fi
   }
   trap finish EXIT
-  npx cf deploy "${args[@]}"
+  # Both Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
+  # other's output ("no root config found"). Take turns for the build and upload; the live checks still overlap.
+  flock .cf-build.lock npx cf deploy "${args[@]}"
   deployed=true
   npx wrangler deployments status --name "$worker" | tee "status.$worker.txt"
   grep -Fq "(100%)" "status.$worker.txt"
@@ -81,7 +83,7 @@ publish() (
 )
 # The two Workers are independent, so they deploy and are checked side by side, each with its own scratch files and its
 # own rollback. Each is waited on by itself: one failing never hides the other's outcome, and the step fails if either did.
-echo "Both Workers deploy at once; each rolls itself back if its own live check fails." >> "$GITHUB_STEP_SUMMARY"
+echo "Both Workers build one at a time, then are checked side by side; each rolls itself back if its own live check fails." >> "$GITHUB_STEP_SUMMARY"
 publish voxelwright https://voxelwright.world dist-world 2>&1 | sed -u 's/^/[voxelwright] /' & world=$!
 publish zahynailo https://zahynailo.dev dist 2>&1 | sed -u 's/^/[zahynailo] /' & site=$!
 rc=0
