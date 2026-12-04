@@ -73,6 +73,35 @@ const partMesh = (() => {
     ranges: Uint32Array.of(0, idx.length, 0, 0), indices: Uint16Array.from(idx), atlas,
   })
 })()
+// Seven quads floating 4.5 cells beyond the exterior voxel shell (z = 16.5), so no backing offset finds
+// support. Tags are [layer, flags, subrole, part]: covered() must keep the recessed, interior and modular
+// ones (engine bay, cockpit, modular ids >= 16, grille backing, wheel liner) and cull the plain door.
+const coverQuads = [
+  { name: 'ENGINE_BAY', tag: [0, 0, 0, 9], keep: true }, { name: 'COCKPIT', tag: [0, 0, 0, 10], keep: true },
+  { name: 'MOD_COCKPIT_DASH', tag: [0, 0, 0, 16], keep: true }, { name: 'modular 31', tag: [0, 0, 0, 31], keep: true },
+  { name: 'liner flags&4', tag: [0, 4, 0, 5], keep: true }, { name: 'exterior door', tag: [0, 0, 0, 5], keep: false },
+  { name: 'GRILLE_INTAKE', tag: [2, 0, 9, 0], keep: true },
+]
+const coverMesh = (() => {
+  const v = [], t = [], idx = [], ranges = []
+  for (const [i, { tag }] of coverQuads.entries()) {
+    const x0 = 1 + 3.5 * i, x1 = x0 + 3, base = v.length / 8
+    for (const [p, uv] of [[[x0,4,16.5],[0,0]], [[x0,14,16.5],[0,1]], [[x1,14,16.5],[1,1]], [[x1,4,16.5],[1,0]]]) {
+      v.push(...p, 0, 0, -1, ...uv)
+      t.push(...tag)
+    }
+    const first = idx.length
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+    const last = ranges.slice(-4)
+    if (last.length && last[2] === tag[0] && last[3] === tag[2]) ranges[ranges.length - 3] += 6
+    else ranges.push(first, 6, tag[0], tag[2])
+  }
+  return packHeroMesh({
+    vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.from(ranges), indices: Uint16Array.from(idx), atlas,
+  })
+})()
+const coverCentres = coverQuads.map((_, i) => [1 + 3.5 * i + 1.5, 9])
 const badPartMesh = Uint8Array.from(partMesh)
 badPartMesh[32 + 16 + 19] = 32
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
@@ -95,10 +124,11 @@ try {
   await page.route('**/missing-hero-test.hms',route => route.fulfill({ status: 404 }))
   await page.route('**/hero-fixture.hms',route => route.fulfill({ body: Buffer.from(hms) }))
   await page.route('**/hero-parts.hms',route => route.fulfill({ body: Buffer.from(partMesh) }))
+  await page.route('**/hero-cover.hms',route => route.fulfill({ body: Buffer.from(coverMesh) }))
   await page.route('**/hero-bad-part.hms',route => route.fulfill({ body: Buffer.from(badPartMesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, partsDesc, badPartDesc, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
@@ -658,6 +688,21 @@ try {
     catch (e) { badPartError = String(e) }
     expect('HMS1 decoder rejects partId 32', /Invalid HMS1/.test(badPartError ?? ''), badPartError)
 
+    // covered(): recessed, interior and modular parts skip the exterior-shell occupancy test (they float
+    // beyond the shell here), yet partMask and clip planes still hide them; a plain exterior part is culled.
+    const coverSkin = await gpu.loadSkin('cover', 1, { descriptor: coverDesc, baseline })
+    const shown = (r) => r.col.map(c => !isBg(c))
+    const coverAll = shown(await draw([pose(coverSkin)], coverCentres, { debug: 'material' }))
+    expect('covered() keeps engine bay, cockpit, modular, grille backing and liner parts without exterior voxel support, and still culls a plain exterior part',
+      coverQuads.every((q, i) => coverAll[i] === q.keep), { shown: coverAll, quads: coverQuads.map(q => q.name) })
+    const coverHidden = shown(await draw([pose(coverSkin, { partMask: (~((1 << 9) | (1 << 10) | (1 << 16) | (1 << 31))) >>> 0 })], coverCentres, { debug: 'material' }))
+    expect('covered() exemptions still respect partMask: hiding parts 9, 10, 16 and 31 removes exactly those quads',
+      coverHidden.every((on, i) => on === (i >= 4 && coverQuads[i].keep)), coverHidden)
+    const coverClipped = shown(await draw([pose(coverSkin, { planes: [[1,0,0,-11.4]] })], coverCentres, { debug: 'material' }))
+    expect('covered() exemptions still respect clip planes: a plane at x = 11.4 removes the quads left of it',
+      coverClipped.every((on, i) => on === (i >= 3 && coverQuads[i].keep)), coverClipped)
+    coverSkin.release()
+
     if (real) {
       const fine = real.looks?.[0]
       if (!fine?.runs || !fine?.size) throw new Error('Reviewed asset needs a primary fine record')
@@ -731,7 +776,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)

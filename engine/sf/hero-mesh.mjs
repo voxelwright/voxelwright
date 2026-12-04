@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib'
 import { getFineCore } from '../page/fine-core.ts'
-import { MAX_HMS_BYTES } from '../page/hero-limits.mjs'
+import { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 
 export function stageHeroGeometry(positions, indices) {
@@ -98,7 +98,7 @@ export function packHeroMesh({ vertices, tags, ranges, indices, atlas }) {
 
 function diagnoseHmsRejection({ vertices, tags, ranges, indices, vertexCount, rangeCount, estBytes }) {
   if (estBytes > MAX_HMS_BYTES) return `estBytes>${MAX_HMS_BYTES}`
-  if (indices.length / 3 > 28_000) return 'tris>28000'
+  if (indices.length / 3 > MAX_HMS_TRIANGLES) return `tris>${MAX_HMS_TRIANGLES}`
   for (let v = 0; v < vertexCount; v++) {
     const o = v * 8
     for (let k = 0; k < 3; k++) {

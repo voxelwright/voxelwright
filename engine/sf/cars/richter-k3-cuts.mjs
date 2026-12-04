@@ -61,7 +61,7 @@ export const RICHTER_K3_CUTS = Object.freeze({
     maxDispCells: 0.38,
   }),
   // Target exterior triangle budget before cabin, liners, grille, and engine bay are appended.
-  reduceTarget: 19_800,
+  reduceTarget: 42_000,
 
   // Undertray flap clip zones: [x0, x1, z0, z1, yFloor, featherX, featherZ, labelOverride (2 = TRIM_MATTE)].
   // Lifts the two front air-dam tabs (x 172-176, y down to 6.6) and the small rocker tabs flush to the belly.

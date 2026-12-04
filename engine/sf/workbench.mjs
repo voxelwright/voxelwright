@@ -583,7 +583,9 @@ export function loadJsonArg(raw) {
   return JSON.parse(str)
 }
 
-/** Returns newest mtime (ms) of any `.ts` file under `engine/page/`. */
+const PAGE_SOURCE_EXTS = ['.ts', '.mjs', '.js', '.wasm', '.html', '.css']
+
+/** Returns newest mtime (ms) of any page source (`.ts`, `.mjs`, `.js`, `.wasm`, `.html`, `.css`) under `engine/page/`. */
 export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
   let newest = 0
   const walk = (dir) => {
@@ -592,7 +594,7 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
       const p = join(dir, ent.name)
       if (ent.isDirectory()) {
         walk(p)
-      } else if (ent.isFile() && ent.name.endsWith('.ts')) {
+      } else if (ent.isFile() && PAGE_SOURCE_EXTS.some((ext) => ent.name.endsWith(ext))) {
         try {
           const m = statSync(p).mtimeMs
           if (m > newest) newest = m
@@ -601,6 +603,24 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
     }
   }
   walk(pageDir)
+  return Math.floor(newest)
+}
+
+/** Returns newest mtime (ms) of the daemon's own code: `engine/serve.mjs` and `engine/sf/workbench*.mjs`. A daemon
+ * started before the newest of these holds stale handlers and must restart; a page reload cannot refresh it. */
+export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
+  let newest = 0
+  const files = [join(engineDir, 'serve.mjs')]
+  const sfDir = join(engineDir, 'sf')
+  if (existsSync(sfDir)) {
+    for (const name of readdirSync(sfDir)) if (/^workbench.*\.mjs$/.test(name)) files.push(join(sfDir, name))
+  }
+  for (const p of files) {
+    try {
+      const m = statSync(p).mtimeMs
+      if (m > newest) newest = m
+    } catch { /* missing or transient file */ }
+  }
   return Math.floor(newest)
 }
 
@@ -876,6 +896,20 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
     autoStarted = true
   }
 
+  if (!autoStarted && !noReload && latestDaemonSourceMtimeMs() > Number(st.daemonSourceMtime ?? 0)) {
+    // The daemon's own code (serve.mjs, workbench*.mjs) changed since it started: a page reload cannot
+    // refresh its handlers, so restart it cleanly.
+    await stopDaemonProcess(st)
+    st = await startDetachedDaemon({
+      workbenchDir: resolve(st.workbenchDir ?? flag('workbench-dir', DEFAULT_ASSETS_DIR)),
+      viewport: st.viewport ?? flag('viewport', '1280,720'),
+      idle: flag('idle', '3600'),
+      logPath: resolve(flag('log', DEFAULT_LOG)),
+      targetStatePath: statePath,
+    })
+    autoStarted = true
+  }
+
   if (!autoStarted && !noReload) {
     const newestSrc = latestPageSourceMtimeMs()
     const lastReloadAt = Number(st.lastReloadAt ?? Date.parse(st.startedAt ?? '') ?? 0)
@@ -905,6 +939,8 @@ async function cmdServe() {
   }
 
   const port = Number(flag('port', '0'))
+  // Snapshot the daemon's own source mtime as it loads, so ensureDaemonHealthy can tell a stale daemon.
+  const daemonSourceMtime = latestDaemonSourceMtimeMs()
   const workbenchDir = resolve(flag('workbench-dir', DEFAULT_ASSETS_DIR))
   const idleSec = Math.max(30, Number(flag('idle', '1800')))
   const vpRaw = flag('viewport', '1280,720').split(',').map(Number)
@@ -981,6 +1017,7 @@ async function cmdServe() {
     viewport,
     startedAt: new Date(nowMs).toISOString(),
     lastReloadAt: nowMs,
+    daemonSourceMtime,
   }
   writeDaemonState(state, statePath)
   console.log(JSON.stringify({ ok: true, ...state }, null, 2))
@@ -992,12 +1029,7 @@ async function cmdServe() {
   idleTimer.unref?.()
 }
 
-async function cmdStop() {
-  if (!existsSync(statePath)) {
-    console.log('workbench daemon not running')
-    return
-  }
-  const st = JSON.parse(readFileSync(statePath, 'utf8'))
+async function stopDaemonProcess(st) {
   try { process.kill(st.pid, 'SIGTERM') } catch { /* already gone */ }
   const until = Date.now() + 4000
   while (Date.now() < until) {
@@ -1005,6 +1037,15 @@ async function cmdStop() {
     await new Promise((r) => setTimeout(r, 100))
   }
   rmSync(statePath, { force: true })
+}
+
+async function cmdStop() {
+  if (!existsSync(statePath)) {
+    console.log('workbench daemon not running')
+    return
+  }
+  const st = JSON.parse(readFileSync(statePath, 'utf8'))
+  await stopDaemonProcess(st)
   console.log(JSON.stringify({ ok: true, stoppedPid: st.pid }))
 }
 

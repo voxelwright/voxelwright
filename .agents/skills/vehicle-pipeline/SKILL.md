@@ -38,7 +38,8 @@ Do not write bespoke surface-fitter code per vehicle. Author one declarative spe
    - `makeCaps` caps exterior body shells only (skips `ENGINE_BAY` and `flags & 4` wheel liners).
 
 **Hard Budgets & Invariants:**
-- Packed `HMS1`: `<= 28,000` triangles, `<= 750,000` raw and immutable bytes, `partId in 0..=31`.
+- Packed `HMS1`: `<= 60,000` triangles, `<= 2,000,000` raw and immutable bytes (u16 indices: `<= 65,536` vertices after UV chart splitting; `reduceTarget` is tuned so packed vertices stay `<= 62,000`), `partId in 0..=31`. Ids `0..=15` are the exterior/body parts; `16..=23` (`MOD_COCKPIT_DASH`, `MOD_STEERING_WHEEL`, `MOD_SEAT_FL/FR`, `MOD_ENGINE_BAY`, `MOD_RIM`, `MOD_MIRROR_L/R`) are reserved modular standalone sub-meshes, and `24..=31` stay free. `covered()` in `hero-mesh.ts` exempts `ENGINE_BAY`, `COCKPIT`, modular `>= 16`, grille backing (`TRIM_MATTE` sub 9) and `flags & 4` liners from exterior voxel occupancy culling; `partMask` and clip planes still hide them.
+- Work in small waves: 1-3 items and 1-3 targeted crops per iteration; run the full 22-shot suite only at milestone sign-off.
 - Never emit reserved voxel kind `1292` (`k(STEEL, grey(4))`).
 - `CUT_CORE` stays bare sheared steel; strictly erasable TS; no backticks in WGSL template strings.
 
@@ -60,6 +61,7 @@ node engine/sf/workbench.mjs run <suite|spec.json> \
 ```
 - Canonical 4x ROI crops (`engine/sf/workbench-suites.mjs`) always include `headlight-l`, `headlight-l-3q`, `grille`, `taillight-l`, un-sliced `front-bumper`, badges, cabin sightlines, and all Track B damage crops (`b-crash`, `b-slice`, `b-wfront`, `b-wrear`).
 - `--refs <dir>` automatically emits a 2-column `crops/ref-compare.png` (`REFERENCE | RENDERED`, aspect-preserved) for direct side-by-side inspection.
+- The daemon restarts itself when `serve.mjs` or `workbench*.mjs` is newer than it, and reloads the page when any page source (ts, mjs, js, wasm, html or css file) under `engine/page/` is newer (`--no-reload` skips both).
 - Stop daemons (`node engine/sf/workbench.mjs stop`) and verify `pgrep -af "workbench.mjs|serve.mjs"` is empty before handoff.
 
 ## Stage 5: Mandatory Fresh Unanchored 10-Zone Visual Critic

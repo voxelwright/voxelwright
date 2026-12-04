@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { heroFaceCovered, heroInstance, updateHeroOccupancy } from '../page/hero-vehicle.ts'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -55,6 +55,8 @@ import {
   fitImageIntoBoxRgba,
   formatUsage,
   generateRefCompareFromDir,
+  latestDaemonSourceMtimeMs,
+  latestPageSourceMtimeMs,
   parseCropRect,
   parseWorkbenchArgs,
   upscaleNearestRgba,
@@ -1148,6 +1150,34 @@ try {
     }], { cellW: 160, cellH: 90 })
     assert.ok(manualSheet && manualSheet.width > 320 && manualSheet.height > 90)
     console.log(`  ok   expanded focal ROI crops + --refs ref-compare.png generator (${decodedSheet.width}x${decodedSheet.height}, ${cmp.pairs.length} pairs)`)
+  }
+
+  {
+    // Stale-daemon detection: page sources of every served kind and the daemon's own code are tracked.
+    const root = join(tmp, 'mtime-engine')
+    const pageDir = join(root, 'page')
+    mkdirSync(join(pageDir, 'sub'), { recursive: true })
+    mkdirSync(join(root, 'sf'), { recursive: true })
+    const stamp = (file, sec) => { writeFileSync(file, 'x'); utimesSync(file, sec, sec) }
+    stamp(join(pageDir, 'a.ts'), 1000)
+    stamp(join(pageDir, 'notes.txt'), 9000)
+    assert.equal(latestPageSourceMtimeMs(pageDir), 1_000_000, 'ignores non-source files')
+    for (const [name, sec] of [['sub/b.mjs', 2000], ['c.js', 3000], ['sub/core.wasm', 4000], ['x.html', 5000], ['y.css', 6000]]) {
+      stamp(join(pageDir, name), sec)
+      assert.equal(latestPageSourceMtimeMs(pageDir), sec * 1000, `${name} counts as a page source`)
+    }
+    stamp(join(root, 'serve.mjs'), 100)
+    stamp(join(root, 'sf', 'workbench.mjs'), 200)
+    stamp(join(root, 'sf', 'workbench-suites.mjs'), 300)
+    stamp(join(root, 'sf', 'other.mjs'), 9999)
+    assert.equal(latestDaemonSourceMtimeMs(root), 300_000, 'tracks workbench*.mjs and ignores unrelated sf files')
+    stamp(join(root, 'serve.mjs'), 400)
+    assert.equal(latestDaemonSourceMtimeMs(root), 400_000, 'serve.mjs edits mark the daemon stale')
+    stamp(join(root, 'sf', 'workbench.mjs'), 500)
+    assert.equal(latestDaemonSourceMtimeMs(root), 500_000, 'workbench.mjs edits mark the daemon stale')
+    assert.equal(latestDaemonSourceMtimeMs(join(tmp, 'no-such-engine')), 0, 'missing sources read as 0')
+    assert.ok(latestDaemonSourceMtimeMs() > 0 && latestPageSourceMtimeMs() > 0, 'real engine sources are found')
+    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, workbench*.mjs)')
   }
 
   console.log('workbench-tooling: ok')

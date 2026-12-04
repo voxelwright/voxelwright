@@ -3,8 +3,8 @@ use std::cell::RefCell;
 
 const ATLAS_SIDE: u32 = 128;
 const ATLAS_LEN: usize = 128 * 128 * 4;
-const MAX_LEN: usize = 750_000;
-const MAX_TRIANGLES: usize = 28_000;
+const MAX_LEN: usize = 2_000_000;
+const MAX_TRIANGLES: usize = 60_000;
 const HEADER: usize = 32;
 const RANGE_STRIDE: usize = 16;
 const VERTEX_STRIDE: usize = 20;

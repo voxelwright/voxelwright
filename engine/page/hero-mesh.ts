@@ -1,5 +1,5 @@
 // HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
-import { HERO_ALL_PARTS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
@@ -730,9 +730,13 @@ fn covered(in: SurfaceVertex, front: bool) -> bool {
   if ((obj.sizeMode.w & 4u) != 0u && obj.parts.x != 0xffffffffu) {
     return true;
   }
-  // The engine bay sits deep inside the hollow hood cavity, away from exterior shell voxels.
-  // Clip planes (above) and the surviving chunk's crop bounds decide whether it belongs to this piece.
-  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u) {
+  // Recessed, interior and modular parts sit away from exterior shell voxels: the engine bay deep in
+  // the hollow hood cavity, the cockpit, the recessed grille backing (TRIM_MATTE sub 9), wheel-arch
+  // liners (flags & 4) and standalone modular sub-meshes (ids 16..=31). partVisible and the clip planes
+  // (above) and the surviving chunk's crop bounds decide whether they belong to this piece. Exterior
+  // body shells keep the dynamic voxel occupancy test below for blast craters and carving.
+  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || in.tags.w == ${HERO_PART_ID.COCKPIT}u || in.tags.w >= ${MODULAR_PART_START}u
+      || (layer == TRIM_MATTE && in.tags.z == 9u) || (in.tags.y & 4u) != 0u) {
     if ((obj.sizeMode.w & 1u) == 0u) { return true; }
     let own = vec3i(floor(in.rest)) - obj.crop.xyz;
     return all(own >= vec3i(0)) && all(own < vec3i(obj.sizeMode.xyz));
