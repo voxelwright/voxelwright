@@ -634,12 +634,29 @@ fn frontOptics(uv: vec2f, outward: f32, aa: f32) -> vec4f {
   let lens = aaEdge(r-.080,aa);
   return vec4f(brow,drl,ring,lens);
 }
-fn rearBlade(uv: vec2f, outward: f32, aa: f32) -> f32 {
-  let p = vec2f(outward,uv.y);
-  let bar = lineDist(p,vec2f(.07,.49),vec2f(.72,.47));
-  let bend = lineDist(p,vec2f(.72,.47),vec2f(.84,.55));
-  let hook = lineDist(p,vec2f(.84,.55),vec2f(.92,.77));
-  return aaEdge(min(bar,min(bend,hook))-.037,aa);
+const REAR_ASPECT = vec2f(2.2,1);
+fn rearSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  return lineDist(p,a*REAR_ASPECT,b*REAR_ASPECT);
+}
+// Separate tailgate blades feed the raised pincer and its outer return.
+fn rearGuideDist(p: vec2f) -> f32 {
+  // Dip the upper tip into the tapered end of the baked lens.
+  let innerShoulder = vec2f(.16,.548);
+  let innerUpper = min(rearSegment(p,vec2f(.07,.463),innerShoulder),
+    rearSegment(p,innerShoulder,vec2f(.53,.65)));
+  let innerLower = rearSegment(p,vec2f(.125,.35),vec2f(.53,.38));
+  let upperPeak = vec2f(.74,.87);
+  let upperCorner = vec2f(.84,.83);
+  let lowerTrough = vec2f(.74,.17);
+  let lowerCorner = vec2f(.85,.20);
+  let outerTop = vec2f(.90,.66);
+  let outerBottom = vec2f(.90,.34);
+  let upper = min(rearSegment(p,vec2f(.58,.66),upperPeak),
+    min(rearSegment(p,upperPeak,upperCorner),rearSegment(p,upperCorner,outerTop)));
+  let lower = min(rearSegment(p,vec2f(.58,.37),lowerTrough),
+    min(rearSegment(p,lowerTrough,lowerCorner),rearSegment(p,lowerCorner,outerBottom)));
+  let outer = min(min(upper,lower),rearSegment(p,outerTop,outerBottom));
+  return min(min(innerUpper,innerLower),outer);
 }
 // Stroke distances for the plate's DIN-style numerals and capitals in
 // character space. The 8 and 5 have round bowls and the 1 has a flag.
@@ -827,9 +844,27 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       } else if (sub <= 4u) {
         let gain = select(obj.lampMask[sub-1u],0.0,(obj.sizeMode.w&4u)!=0u) * knobs.lamps0.x;
         if (rear) {
-          let blade = rearBlade(uv,outward,lampAA);
-          m.albedo = mix(m.albedo,vec3f(.16,.007,.012),blade);
-          m.emission = vec3f(3.8,.025,.016)*blade*gain;
+          let p = vec2f(outward,uv.y)*REAR_ASPECT;
+          let rearAA = max(footprint.x*REAR_ASPECT.x,footprint.y);
+          let panel = 1.0-aaEdge(abs(outward-.555)-.013,footprint.x);
+          let d = rearGuideDist(p)-.048;
+          let ribbon = aaEdge(d,rearAA);
+          let core = aaEdge(d+.023,rearAA);
+          let reverseDist = min(rearSegment(p,vec2f(.14,.45),vec2f(.53,.51)),
+            rearSegment(p,vec2f(.58,.52),vec2f(.77,.52)));
+          let reverseBar = aaEdge(reverseDist-.024,rearAA)*panel;
+          let wrap = aaEdge(boxDist(p-vec2f(.97,.51)*REAR_ASPECT,vec2f(.022,.16)),rearAA);
+          let ruby = max(ribbon*panel,wrap*.40);
+          m.albedo = mix(vec3f(.010,.012,.016),vec3f(.26,.008,.014),ruby);
+          m.albedo = mix(m.albedo,vec3f(.20,.22,.24),reverseBar);
+          m.metal = .25*reverseBar;
+          m.rough = mix(.14,.22,reverseBar);
+          let coatRough2 = .04*.04;
+          m.coatRough = sqrt(sqrt(coatRough2*coatRough2+variance));
+          let scatter = .14*exp(-max(d,0.0)*18.0)*(1.0-reverseBar);
+          let guide = mix(vec3f(3.8,.035,.025)*ribbon,vec3f(6.5,.78,.10),core);
+          m.emission = ((guide+vec3f(scatter,.01*scatter,.01*scatter))*panel
+            + vec3f(.48,.013,.009)*wrap)*gain;
         } else {
           let optics = frontOptics(uv,outward,lampAA);
           m.albedo = mix(m.albedo,vec3f(.071,.092,.123),optics.w);

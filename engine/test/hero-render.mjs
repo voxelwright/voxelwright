@@ -42,6 +42,11 @@ for (const [layer,sub,x,y] of [[2,8,4,12],[3,0,6,12],[4,1,8,12],[5,0,10,12],[6,6
 }
 range(2,9,(_tri,quad) => quad([[4,5,2.875],[4,7,2.875],[5.75,7,2.875],[5.75,5,2.875]],F))
 range(5,8,(_tri,quad) => quad([[7,5,2.875],[7,7,2.875],[8.75,7,2.875],[8.75,5,2.875]],F))
+const rearLampLefts = [4,16]
+for (const [i,x] of rearLampLefts.entries()) {
+  const y = 9, z = 12.125
+  range(4,3+i,(_tri,quad) => quad([[x,y,z],[x+8.8,y,z],[x+8.8,y+4,z],[x,y+4,z]],[0,0,1]))
+}
 const atlas = new Uint8Array(128*128*4)
 for (let i = 0; i < atlas.length; i += 4) atlas.set([128,128,128,217],i)
 const hms = packHeroMesh({
@@ -69,7 +74,7 @@ try {
   await page.route('**/hero-fixture.hms',route => route.fulfill({ body: Buffer.from(hms) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, real, realDent }) => {
+  const results = await page.evaluate(async ({ desc, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, OEM_MATERIALS, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { clipHeroPlane, heroFaceCovered } = await import('/page/hero-vehicle.ts')
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
@@ -229,6 +234,29 @@ try {
     expect('custom Alpine White keeps the gloss BRDF and does not change chrome',
       vector(tinted.col[0],[.80,.81,.82,1]) && near(tinted.probe[0].roughness,.32) &&
       vector(tinted.col[1],[.55,.56,.56,1]) && near(tinted.probe[1].roughness,.04),tinted.probe)
+    const guides = [[.32,.592],[.32,.365],[.74,.87],[.74,.17],[.90,.50]]
+    const dark = [[.35,.482],[.68,.52],[.82,.52],[.555,.655]]
+    const guidePoints = rearLampLefts.flatMap((x,i) => [...guides,...dark].map(([outward,y]) =>
+      [30-(x+8.8*(i===0 ? outward : 1-outward)),9+4*y]))
+    const rearView = { size:[480,288], main:false, debug:'beauty',
+      view:{ vp:backVP, eye:[15,11,30], sun:[0,0,1,0] } }
+    const unlitRear = await draw([pose(skin)],guidePoints,rearView)
+    const runningRear = await draw([pose(skin,{lampMask:[0,0,.23,.23]})],guidePoints,rearView)
+    const rearMaterial = await draw([pose(skin)],guidePoints,{...rearView,debug:'material'})
+    const rearSamples = runningRear.col.map((col,i)=>({
+      lit:col, emission:col[0]-unlitRear.col[i][0], albedo:rearMaterial.col[i],
+    }))
+    expect('both rear lamps light the twin blades and outer return around the dark reverse bar and island',
+      runningRear.probe.every(p=>p.hero?.layer===4) && rearLampLefts.every((_,i)=>{
+        const base = i*(guides.length+dark.length)
+        const samples = rearSamples.slice(base,base+guides.length)
+        const [innerBar,outerBar,island,shutline] = rearSamples.slice(base+guides.length,base+guides.length+dark.length)
+        const dimmestGuide = Math.min(...samples.map(s=>s.lit[0]))
+        return samples.every(s=>s.emission>.45 && s.lit[0]>4*s.lit[1]) &&
+          [innerBar,outerBar,island,shutline].every(s=>s.emission<.06 && s.lit[0]<.4*dimmestGuide) &&
+          [innerBar,outerBar].every(s=>vector(s.albedo,[.20,.22,.24,1])) &&
+          [island,shutline].every(s=>vector(s.albedo,[.010,.012,.016,1]))
+      }),rearSamples)
     const detail = device.createTexture({ size:[1,1], format:'rgba8unorm',
       usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST })
     const detailAtlas = detail.createView()
@@ -481,7 +509,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)
