@@ -16,14 +16,14 @@ test('each persisted theme selects exactly one of the labelled options', () => {
   }
 })
 
-test('effects follow availability, initial state and reduced motion', () => {
-  const callbacks = { onMotionBlur() {}, onDof() {}, onFrameInterp() {} }
-  assert.deepEqual(realmPostFx({}, false), [])
-  assert.deepEqual(realmPostFx(callbacks, false).map(e => e.checked), [true, false, false])
-  const effects = realmPostFx({ ...callbacks, motionBlur: true, dof: true, frameInterp: true }, true)
-  assert.deepEqual(effects.map(e => [e.checked, e.disabled]), [[false, true], [true, false], [true, false]])
+test('effects follow availability and initial state; motion blur is the Graphics strength fader, not a Look checkbox', () => {
+  const callbacks = { onDof() {}, onFrameInterp() {} }
+  assert.deepEqual(realmPostFx({}), [])
+  assert.deepEqual(realmPostFx(callbacks).map(e => e.checked), [false, false])
+  const effects = realmPostFx({ ...callbacks, dof: true, frameInterp: true })
+  assert.deepEqual(effects.map(e => [e.id, e.checked]), [['dof', true], ['frameInterp', true]])
   assert.deepEqual(effects.map(e => e.change), Object.values(callbacks))
-  assert.equal(realmPostFx({ onMotionBlur() {}, motionBlur: false }, false)[0].checked, false)
+  assert.equal(realmPostFx({ onMotionBlur() {}, motionBlur: true }).length, 0, 'no motion blur checkbox')
 })
 
 test('footer offers only the capture actions supplied by the page', () => {

@@ -185,7 +185,6 @@ export interface PillarsLoop {
   /** Active look theme shortcut. */
   readonly lookTheme: LookThemeId
   setLookTheme(theme: LookThemeId, persist?: boolean): LookThemeId
-  setMotionBlur(enabled: boolean, strength?: number): void
   setDof(dof: DofSettings | boolean | null): void
   setFrameInterp(enabled: boolean): void
   /** Captures and downloads a supersampled Cinema Photo PNG with HUD progress feedback (1C). */
@@ -391,7 +390,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   }
   motionQuery?.addEventListener?.('change', onReducedMotionChange)
 
-  let motionBlurWanted = false
   let dofWanted = false
   let photoBusy = false
 
@@ -429,10 +427,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     return applied
   }
 
-  const setMotionBlur = (enabled: boolean, strength = 0.55) => {
-    motionBlurWanted = Boolean(enabled)
-    march.setMotionBlur(motionBlurWanted && !reduced ? strength : 0)
-  }
 
   const setDof = (dof: DofSettings | boolean | null) => {
     if (dof === false || dof === null) {
@@ -1244,10 +1238,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   // ── Per-Frame Orchestration Hooks ───────────────────────────────────────
   const realmLookOptions: RealmLookOptions = {
     onLookTheme: (theme) => { setLookTheme(theme, true) },
-    get motionBlur() { return motionBlurWanted },
     get dof() { return dofWanted },
     get frameInterp() { return march.frameInterp },
-    onMotionBlur: (on) => setMotionBlur(on),
     onDof: (on) => setDof(on),
     onFrameInterp: (on) => setFrameInterp(on),
     photo: () => { void captureCinemaPhoto() },
@@ -1754,7 +1746,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     wasmRagdolls,
     get lookTheme() { return march.lookTheme },
     setLookTheme,
-    setMotionBlur,
     setDof,
     setFrameInterp,
     captureCinemaPhoto,
