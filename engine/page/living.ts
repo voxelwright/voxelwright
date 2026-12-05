@@ -293,6 +293,15 @@ export interface Living {
   carved(thing: Thing): boolean
   /** So much speed given to a thing at once (cells a second): thrown by a blast it was not alive for. On this page's own solver only. */
   kick(thing: Thing, speed: readonly [number, number, number]): void
+  /**
+   * Drives a car along a line itself (#712, core bodies/pilot.rs), stepped with the physics: `line` x, z pairs in the
+   * world's cells (null keeps the line it has), held `offset` cells right of it at `speed` cells a second. What its
+   * rider's keys and pad say is not heard meanwhile. `off` takes the pilot away: the car is the rider's again, as it
+   * moves. On this page's own solver only (false in a shared world).
+   */
+  pilot(thing: Thing, line: Float32Array | null, offset: number, speed: number): boolean
+  /** Takes the pilot off a car (`pilot`): from the next step it does what its rider says. */
+  unpilot(thing: Thing): void
   readonly things: Thing[]
   readonly riding: Thing | null
   /** The thing near enough to get on. */
@@ -1908,6 +1917,13 @@ export function living(o: {
     }),
     drive: tell,
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
+    pilot(thing, line, offset, speed) {
+      if (o.world || !thing.alive) return false
+      o.send({ pilot: { id: thing.id, ...(line ? { line } : {}), offset, speed: Math.max(0, speed) } })
+      o.wake()
+      return true
+    },
+    unpilot(thing) { if (o.world) return; o.send({ pilot: { id: thing.id, offset: 0, speed: -1 } }); o.wake() },
     heroStatus: (thing) => heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' },
     vanish(thing) {
       if (o.world || !things.includes(thing)) return
