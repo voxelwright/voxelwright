@@ -146,7 +146,7 @@ let paletteRgb: Float32Array | undefined
 /**
  * The finish a hero takes in a plain paint (#584), the one rule every spawn path shares (the workbench, the street's
  * woken cars, kept and Valet cars): white keeps the hero's own pearl white; navy, green and black are their OEM
- * finishes (paint material and tint); any other paint is the colour most of the outside look's paint cells
+ * finishes (paint material and tint), steel the brushed alloy; any other paint is the colour most of the outside look's paint cells
  * (`outside`, kinds with the paint bit) are. A car wearing its livery takes the livery's tint instead (`vehicleHero`).
  */
 export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | undefined, frequencies?: ArrayLike<number>): { tint?: HeroInstance['paintTint']; paintMaterialId?: number } {
@@ -157,6 +157,8 @@ export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | u
   if (paint.variant === 'green') return { paintMaterialId: 2 }
   // Jet Black deep obsidian gloss (EPFL RGL [4] Solid gloss + obsidian tint).
   if (paint.variant === 'black') return { paintMaterialId: 4, tint: [0.014, 0.015, 0.018, 1] }
+  // Bare stainless steel, a body with no paint at all (the Marconi Polygon's): the catalogue's brushed alloy, untinted.
+  if (paint.variant === 'steel') return { paintMaterialId: 3 }
   if (!outside) return {}
   const counts = new Uint32Array(256)
   for (let i = 0; i < outside.length; i++) if (outside[i] & PAINT_BIT) counts[outside[i] >>> 8] += frequencies?.[i] ?? 1

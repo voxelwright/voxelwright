@@ -12,6 +12,7 @@ import { cabinKind as k, grey, hue } from './cabin-kinds.mjs'
 import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
 import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
 import { buildSteinerCuts } from './cars/steiner-cuts.mjs'
+import { buildPolygonCuts } from './cars/polygon-cuts.mjs'
 import { CITY_SHOTS, PODIUM_SHOTS, TRACKB_SHOTS } from './workbench-shots.mjs'
 
 const BENCH = join(homedir(), '.village', 'engine', 'asset-bench')
@@ -283,6 +284,49 @@ const HEROES = {
       suites: {
         'steiner-all': [...civilian('white', { badges: false }), ...blackShots()],
       },
+      crops: STEINER_CROPS,
+    },
+  },
+  // Car #4: the Marconi Polygon (working name), an angular four-door electric pickup in bare stainless steel. Off by
+  // default like the patrol: no shelf record, so it joins the fleet only when `--baked` holds its GLB.
+  polygon: {
+    id: 'polygon',
+    name: 'Marconi Polygon',
+    pose: { long: 224, pad: 2, fitTall: 0.315, fitWide: 0.358, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
+    cuts: buildPolygonCuts,
+    // A grey-and-black minimalist cabin: one wide screen, a two-spoke yoke drawn as the three-spoke wheel.
+    cabin: {
+      look: {
+        seat: k(grey(13)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
+        dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(grey(7)), slot: k(grey(14)), lower: k(grey(14)),
+        card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(14)),
+        rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
+        screen: 'richter', spokes: 'three', headrest: 'one-piece',
+      },
+      panes: 6,
+      dPillarBaffles: false,
+      seals: { columns: [[163.0, 48.5, 31.0], [158.0, 48.5, 31.0], [148.0, 48.1, 31.0], [130.0, 47.7, 31.0], [112.0, 47.5, 31.0]], inset: 2.8 },
+    },
+    // Satin black aero wheels over dark calipers.
+    wheels: { spokes: 6, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // A heavy, quick electric truck (180 km/h).
+    handling: { power: 150, top: 500, grip: 1.25, steer: 0.48, tough: 620, sport: 0.3, heavy: 0.7 },
+    panoramicRoof: false,
+    powertrain: 'electric',
+    badges: false,
+    // Bare stainless: its own paint, drawn in silver on the voxel looks; the hero finishes it as brushed metal.
+    paints: { steel: 'silver' },
+    colours: ['steel', 'black', 'white', 'silver', 'blue', 'red'],
+    glbs: ['polygon-v1-fair.glb'],
+    glb: join(BENCH, 'polygon-v1', 'out', 'polygon-v1-fair.glb'),
+    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id polygon` (paint normals only).
+    sourceFix: { from: join(BENCH, 'polygon-v1', 'out', 'polygon-v1-split.glb'), erase: [] },
+    refs: join(BENCH, 'polygon-refs'),
+    workbench: {
+      suites: {
+        'polygon-all': [...civilian('steel', { badges: false }), ...blackShots()],
+      },
+      // First boxes are the Steiner's; each is moved onto this car's parts after its first frames.
       crops: STEINER_CROPS,
     },
   },

@@ -675,6 +675,8 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
     assert.deepEqual(hero.tint, on ? [...spec.livery.primary, 1] : tint, `paint ${JSON.stringify(paint)} tint`)
   }
   assert.equal(vehicleHero(record, 'http://localhost/cars/patrol.json', { variant: 'black' }, outside).paintMaterialId, 4)
+  // Bare steel is a finish, not a colour: the brushed alloy with no tint, whatever its silver voxel looks are.
+  assert.deepEqual(heroPaintFinish({ variant: 'steel' }, outside), { paintMaterialId: 3 })
   assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).liveryOn, undefined)
   assert.deepEqual(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).tint, redTint)
   // The palette is ordered with grey first. Counting entries instead of cells would repaint the car grey.
