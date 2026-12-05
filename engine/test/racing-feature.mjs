@@ -174,6 +174,28 @@ console.log('every way out')
   racingFeature.destroy()
 }
 
+console.log('the keys the race claims on the page')
+{
+  // `input.always` keeps one act a key (a Map): a second claim replaces the first. The race once claimed Enter, and
+  // Enter stopped opening the Make bar in San Francisco (hud.ts). Its keys must be no other part's.
+  const { readdirSync } = await import('node:fs')
+  const pageDir = new URL('../page/', import.meta.url)
+  const main = readFileSync(new URL('main.ts', pageDir), 'utf8')
+  const raceKeys = JSON.parse((main.match(/for \(const code of (\[[^\]]*\])\) controls\.always\(code, raceKey\)/)?.[1] ?? 'null').replace(/'/g, '"'))
+  const claims = []
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const at = new URL(e.name + (e.isDirectory() ? '/' : ''), dir)
+      if (e.isDirectory()) walk(at)
+      else if (e.name.endsWith('.ts')) for (const m of readFileSync(at, 'utf8').matchAll(/\.always\('([A-Za-z0-9]+)'/g)) claims.push([m[1], at.pathname.split('/page/')[1]])
+    }
+  }
+  walk(pageDir)
+  const taken = (raceKeys ?? []).flatMap((k) => claims.filter(([c]) => c === k).map(([c, f]) => `${c} in ${f}`))
+  check(Array.isArray(raceKeys) && raceKeys.includes('F6') && raceKeys.includes('KeyR'), `the race's keys are found in main.ts (${raceKeys?.join(', ')})`)
+  check(!taken.length, `no key the race claims is another part's always-key${taken.length ? ` (${taken.join('; ')})` : ''}`)
+}
+
 if (failures.length) {
   console.error(`\nracing-feature: ${failures.length} failed`)
   process.exit(1)

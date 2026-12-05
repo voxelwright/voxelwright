@@ -4,7 +4,7 @@
 //   - the free-roam controls card ("Car ▸ Controls", `#card`) is not seen at all, and nothing outside the race HUD meets
 //     a race plate, nor one plate another (the lead's look found the card showing through the Position plate, and this
 //     check the split plate under the corner map);
-//   - F6 and Enter, pressed as a player presses them, open the Quick Race menu and start the race;
+//   - on foot, Enter still opens the Make bar; F6 and Enter, pressed as a player presses them, open the Quick Race menu and start the race;
 //   - what the top-left plate says, as the page lays it out (`innerText`): no LAP on a sprint, LAP 1/2 on the circuit,
 //     and no POSITION with no one to be placed against.
 // Street life is off (no junction graph, so no rivals or police): the race is the player alone. Text and boxes, not
@@ -80,6 +80,13 @@ try {
   // (Street life off and kept off: no traffic, no router, so the race is the player alone.)
   await page.evaluate(() => { const st = globalThis.engine.street; if (st) { st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }) } void globalThis.engine.explore.go() })
   check(await until(page, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 90_000), 'in the realm, on foot')
+
+  // Enter is the Make bar's (hud.ts): the race once claimed it for its menu, and Enter stopped opening the bar here.
+  await page.keyboard.press('Enter')
+  const bar = await until(page, () => document.querySelector('#ask')?.classList.contains('open'), 5_000)
+  check(bar, 'on foot, Enter opens the Make bar (the race claims no key of the page\'s)')
+  await page.keyboard.press('Escape')
+  await until(page, () => !document.querySelector('#ask')?.classList.contains('open'), 5_000)
 
   const watch = async (label, course) => {
     console.log(`\n${label}`)

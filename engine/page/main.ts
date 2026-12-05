@@ -5571,8 +5571,10 @@ async function main() {
       notice: (text, ms) => { over.notice(text, ms) },
       beacons: () => checkpointBeacons(device, gpu.sceneFormat),
     })
+    // (`always` keeps one act a key: the menu takes its Enter and Escape on its own dialog, so the race claims no key
+    // another part of the page has, such as Enter for the Make bar, hud.ts. test/racing-feature.mjs holds this.)
     const raceKey = (e: KeyboardEvent) => racing.key(e)
-    for (const code of ['F6', 'KeyR', 'KeyX', 'KeyN', 'KeyF', 'Enter', 'NumpadEnter', 'Escape']) controls.always(code, raceKey)
+    for (const code of ['F6', 'KeyR', 'KeyX', 'KeyN', 'KeyF']) controls.always(code, raceKey)
   }
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     features,
