@@ -75,7 +75,8 @@ export function studioCsp() {
     "font-src 'self' data:",
     "media-src 'self' blob:",
     "worker-src 'self' blob:",
-    "connect-src 'self'",
+    // The workbench decodes the car's detail atlas by fetching it as a data: URL (workbench.ts decodeImageRgba).
+    "connect-src 'self' data: blob:",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'none'",

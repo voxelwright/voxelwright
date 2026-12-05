@@ -49,7 +49,9 @@ test('the index lists builds newest first, one a commit, at most keep, and names
 test('the page asks for nothing off the site, and builds and the index are cached as they change', () => {
   const csp = studioCsp()
   assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'(;|$)/)
-  assert.match(csp, /connect-src 'self'(;|$)/)
+  // The workbench fetches its detail atlas as a data: URL; 'self' alone left the podium on "Failed to fetch".
+  assert.match(csp, /connect-src 'self' data: blob:(;|$)/)
+  assert.doesNotMatch(csp, /connect-src[^;]*(https?:|\*)/)
   assert.match(csp, /worker-src 'self' blob:/)
   assert.doesNotMatch(csp, /unsafe-eval'[^;]*unsafe-inline|script-src[^;]*unsafe-inline/)
   const headers = studioHeaders()
