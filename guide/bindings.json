@@ -714,7 +714,10 @@
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",
     "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function carveWheelWells|^export const rollsOnCarWheels|^export function wheelsFirst",
-    "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS ="
+    "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS =",
+    "engine/page/intro/chase-route.ts": "lines:^(name|release|metres|marks): |^\\{ at: ",
+    "engine/sf/intro/route.mjs": "lines:^const (VIA|END|SKIP_M|MARKS) =",
+    "engine/test/sf-intro-route.mjs": "lines:^export const [A-Z_, ]+ =|^if \\(has\\('|arg\\('"
   },
   "guide/hosting.md": {
     "engine/server.mjs": "lines:^const \\{ values: a \\}|^world: string|^master: string|^'ice-ports'|^'things-minute'|^a\\['release-cache'\\]|^a\\.reports|console\\.log\\(`(a dedicated|lobby)",

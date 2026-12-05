@@ -127,6 +127,9 @@ node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
 node ../scripts/audit-course.mjs bay-to-broadway --no-images   # a race course's corridor: dead ends, floating buildings, breaker clips, kerb seams (--dist DIR adds frames, a contact sheet and the marking checks)
 node test/audit-course.mjs        # that auditor's detectors on planted defects and clean controls
+node sf/intro/route.mjs           # the intro chase's road (Bay Bridge, I-80 West, US-101 South) from the pinned release into page/intro/chase-route.ts (--check compares)
+node test/sf-intro-route.mjs --dist <a folder sf/build.mjs wrote> --shots   # that road surveyed cell by cell and driven at 160 km/h by a real car: holes, lips, obstructions, missing barriers, impacts, stalls (--survey or --drive alone, --traffic, --guard, --size 640x360 for a drive near real time on a slow GPU)
+node test/intro-route.mjs         # the route file's own shape, and each of that run's detectors on a planted defect and a clean control
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/read.mjs                # the device reports the server kept
