@@ -75,7 +75,8 @@
     ".user_uploaded/": "Private attachment folder named in the privacy invariant.",
     "attachments/": "Private attachment folder named in the privacy invariant.",
     "crops/ref-compare.png": "Generated output under .voxelwright/workbench/renders/<tag>/.",
-    "--crops": "Boolean flag parsed by hasFlag('crops') in engine/sf/workbench.mjs."
+    "--crops": "Boolean flag parsed by hasFlag('crops') in engine/sf/workbench.mjs.",
+    "defects.json": "Generated diff-oracle report under the run's --out directory."
   },
   ".agents/skills/village-home-stack/SKILL.md": {
     "FilmNode.js": "Installed Three.js addon.",

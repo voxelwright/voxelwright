@@ -13,6 +13,8 @@ const MASK_SIDE = 2048
 const MASK_MAX_GAP = 0.1
 // Minimum chart-projection depth excess (cells, 25 mm) for an overhanging trim face to yield its mask chart spot.
 const OVERHANG_GAP = 2.5
+// Exterior layer indices checked by hiddenSurfaceFaces (matching HERO_LAYER_ID order).
+const LAYER_PAINT = 0, LAYER_TRIM = 2
 // How far (mask pixels) a trusted texel's trim spreads over untrusted pixels before they keep their coarse layer.
 const MASK_FILL = 48
 // Width (mask pixels) of the band beside a paint/trim label border where the 4K texture alone decides trim.
@@ -959,12 +961,12 @@ export function hiddenSurfaceFaces(faces) {
     list.forEach((_, k) => raster(k, (i, d) => {
       if (d > nearest[i]) { nearest[i] = d; winner[i] = k }
     }))
-    // Pass 1: proud overhanging trim faces (layer 2) sitting > OVERHANG_GAP in front of paint (layer 0) yield first.
+    // Pass 1: proud overhanging trim faces (LAYER_TRIM) sitting > OVERHANG_GAP in front of paint (LAYER_PAINT) yield first.
     list.forEach((_, k) => {
-      if (faces[list[k]].layer !== 0) return
+      if (faces[list[k]].layer !== LAYER_PAINT) return
       raster(k, (i, d) => {
         const win = winner[i]
-        if (win >= 0 && win !== k && faces[list[win]].layer === 2 && nearest[i] > d + OVERHANG_GAP) overhang[win] = 1
+        if (win >= 0 && win !== k && faces[list[win]].layer === LAYER_TRIM && nearest[i] > d + OVERHANG_GAP) overhang[win] = 1
       })
     })
     let hadOverhang = false

@@ -500,7 +500,7 @@ export function markBaselineSupported(
   }
   const hasSupport = (px: number, py: number, pz: number, nx: number, ny: number, nz: number, layer: number) => {
     if (hasCell(px, py, pz)) return true
-    if (layer === 0 || layer === 2 || layer === 3 || layer === 4 || layer === 5) {
+    if (layer === HERO_LAYER_ID.BODY_PAINT || layer === HERO_LAYER_ID.TRIM_MATTE || layer === HERO_LAYER_ID.CHROME_METAL || layer === HERO_LAYER_ID.LAMP || layer === HERO_LAYER_ID.CABIN_SHELL) {
       for (let k = 0; k < HERO_BACKING_OFFSETS.length; k++) {
         const off = HERO_BACKING_OFFSETS[k]
         if (hasCell(px + nx * off, py + ny * off, pz + nz * off)) return true
@@ -513,6 +513,9 @@ export function markBaselineSupported(
   const vOk = new Uint8Array(vCount)
   for (let i = 0; i < vCount; i++) {
     const off = i * VERTEX_BYTES
+    if ((vertices[off + 17] & HERO_GPU_FLAG_BASELINE_SUPPORTED) !== 0) {
+      throw new RangeError('Wire HMS1 vertex uses reserved GPU flag bit 3')
+    }
     const px = readHalf(v.getUint16(off, true))
     const py = readHalf(v.getUint16(off + 2, true))
     const pz = readHalf(v.getUint16(off + 4, true))

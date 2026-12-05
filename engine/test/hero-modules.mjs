@@ -1160,6 +1160,9 @@ test('covered() uses HERO_GPU_FLAG_BASELINE_SUPPORTED for intact pieces before m
   assert.ok([0, 1, 2].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) !== 0), 'fully backed tri receives support bit')
   assert.ok([3, 4, 5].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) === 0), 'floating tri keeps support bit clear')
   assert.ok([6, 7, 8].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) === 0), 'straddling tri clears support bit on all 3 corners')
+  const dirty = mesh.vertices.slice()
+  dirty[17] |= HERO_GPU_FLAG_BASELINE_SUPPORTED
+  assert.throws(() => markBaselineSupported(dirty, mesh.indices, backing, size), /reserved GPU flag bit 3/)
 })
 
 test('hiddenSurfaceFaces drops overhanging trim above 2.5 cells while preserving flush window trim and roof rails (#584)', () => {
