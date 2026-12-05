@@ -214,6 +214,13 @@ int main(int argc, char **argv) {
             sim->synthesizer().initializeImpulseResponse(samples.data(), (unsigned)samples.size(), ir->getVolume(), i);
         }
 
+        // The dyno holds whichever way the crank already turns (dynamometer.cpp picks its
+        // direction from v_theta), and engines run with v_theta < 0, the starter's way.
+        // From rest it would hold the engine at +rpm, spinning it backwards.
+        for (int c = 0; c < engine->getCrankshaftCount(); ++c) {
+            engine->getCrankshaft(c)->m_body.v_theta = -units::rpm(rpm0);
+        }
+
         sim->m_dyno.m_enabled = true;
         sim->m_dyno.m_hold = true;
         sim->m_starterMotor.m_enabled = false;
