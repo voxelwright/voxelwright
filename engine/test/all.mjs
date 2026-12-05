@@ -56,6 +56,7 @@ let checks = [
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
   ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
+  ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],
   ['pillars-ui', 'node', ['--test', 'test/pillars-ui.mjs'], false, here, { noCore: true }],
   ['world-pillars', 'node', ['--test', 'test/world-pillars.mjs'], false, here, { noCore: true }],
   ['realm-looks-ui', 'node', ['--test', 'test/realm-looks-ui.mjs'], false, here, { noCore: true }],

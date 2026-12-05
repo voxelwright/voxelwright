@@ -5,6 +5,7 @@
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
 import { streamForColumn, type Edit } from './edits.ts'
+import { mark, TILE_SWAP } from './pace-probe.ts'
 import { releaseBuffer } from './wasm.ts'
 import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, WorkerAnswer } from './worker.ts'
 import {
@@ -1550,6 +1551,7 @@ export class World {
 
   /** A worker's answer: keep each sector that is still wanted. */
   private take(answer: Answer) {
+    mark(TILE_SWAP)
     const level = this.levels[answer.level]
     const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0

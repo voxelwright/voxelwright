@@ -122,6 +122,7 @@ import { createPhone, type PhoneOS } from './phone.ts'
 import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
+import { paceProbe, paceRan, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -1181,6 +1182,7 @@ async function main() {
     busy: false,
     phase: 0,
   } : null
+  paceProbe.start({ on: query.get('pace') === '1', rate: () => pacing.rate })
   // ── The sun's maps and the frame (#73) ──
   // A tile of the sun's maps is 4,096 rays through everything up-sun of them (sun.ts). Eight were drawn in any frame
   // that had eight to draw, and whenever the eye moves there are. What a tile takes of the GPU depends on the place and
@@ -1542,6 +1544,7 @@ async function main() {
     if (resting && now - frameClock.last < REST_MS - 2) return
     // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
     if (!pacing.due(now)) return
+    paceProbe.frameStart(now)
     const began = mark = performance.now()
     const rawGap = Math.max(0, now - frameClock.last)
     // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
@@ -2182,6 +2185,7 @@ async function main() {
             colorAttachments: [{ view: march.panes(to.allocSize ?? to.size), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
           }).end()
         }
+        paceRan(PACE_GPU_PIECES_HERO)
         const pass = encoder.beginRenderPass({
           label: 'overlay-tbdr',
           colorAttachments: taaActive
@@ -2352,6 +2356,7 @@ async function main() {
     const fxNow = drawSpells(encoder, to, v, (now - started) / 1000)
     let blitSrc: GlowSource = to
     if (upscaleActive && taaPass) {
+      paceRan(PACE_GPU_POST_FX)
       const resolvedView = taaPass.resolve(
         encoder,
         {
@@ -2509,6 +2514,7 @@ async function main() {
     cpuMs += (frameCpuMs - cpuMs) * 0.05
     workCpuMs += (workMs - workCpuMs) * 0.05
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
+    paceProbe.frameEnd(laps, engineFrame)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       telemetry?.error(err, 'frame')
