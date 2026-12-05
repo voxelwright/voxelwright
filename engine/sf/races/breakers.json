@@ -1,0 +1,88 @@
+{
+  "schema": "voxelwright.pursuit-breakers/1",
+  "about": "Pursuit breakers and destructible shortcuts along San Francisco's race corridors, built by page/racing/pursuit-breakers.ts. at is a point on the road's line in the pinned release's street graph (graph/<square>.json roads), in metres on frame 10n4250 (x east of UTM zone 10's middle meridian less 500 km, z counted south from northing 4250 km), as sf/corridor-views.json has them. road.bearingDeg is the direction of travel past it, degrees clockwise from north, read off that line. offsetM is the breaker's origin right of the line (negative is left); road.widthM is the kerb-to-kerb width of the carriageway it falls on and road.centreM that carriageway's middle right of the line; road.edges says where they come from: a kerb is measured where a line across the road meets the same graph's kerbs, and estimated (2 m inside the sidewalk's line, or a busway's lanes) where it meets none. So the clearances the check prints agree with these widths; they were not surveyed, and no breaker has been seen in the world yet. A roadside breaker stands on the side its offset says and falls across the carriageway; a gantry spans it; a barricade closes an alley's mouth. anchor is the junction it is measured from (WGS84), and the check refuses a breaker more than radiusM from it. engine/test/racing-breakers.mjs checks this file.",
+  "frame": "10n4250",
+  "bounds": { "lat": [37.7, 37.835], "lon": [-122.53, -122.34] },
+  "placements": [
+    {
+      "id": "embarcadero-broadway-donut",
+      "kind": "donut",
+      "corridor": "embarcadero",
+      "title": "Giant donut on the bay-side promenade, north of Broadway",
+      "road": { "name": "The Embarcadero", "bearingDeg": 324.4, "lanes": 2, "widthM": 10.5, "centreM": 1.35, "edges": "median kerb measured, bay-side kerb estimated" },
+      "at": [53011.3, 66243.5],
+      "offsetM": 8.5,
+      "anchor": { "name": "The Embarcadero and Broadway", "lat": 37.79932, "lon": -122.39755, "radiusM": 80 }
+    },
+    {
+      "id": "embarcadero-green-containers",
+      "kind": "containers",
+      "corridor": "embarcadero",
+      "title": "Container gate on the pier apron, north of Green Street",
+      "road": { "name": "The Embarcadero", "bearingDeg": 324.2, "lanes": 2, "widthM": 11.2, "centreM": 1.6, "edges": "estimated" },
+      "at": [52876.3, 66056.1],
+      "offsetM": 9,
+      "anchor": { "name": "The Embarcadero and Green Street", "lat": 37.80098, "lon": -122.39904, "radiusM": 80 }
+    },
+    {
+      "id": "embarcadero-brannan-containers",
+      "kind": "containers",
+      "corridor": "embarcadero",
+      "title": "Container gate by the south piers, north of Brannan Street",
+      "road": { "name": "The Embarcadero", "bearingDeg": 3.3, "lanes": 2, "widthM": 8.4, "centreM": 2.8, "edges": "west kerb measured, bay-side kerb estimated" },
+      "at": [53900.7, 67842.7],
+      "offsetM": 8.8,
+      "anchor": { "name": "The Embarcadero and Brannan Street", "lat": 37.78473, "lon": -122.3879, "radiusM": 80 }
+    },
+    {
+      "id": "broadway-kearny-gantry",
+      "kind": "gantry",
+      "corridor": "broadway",
+      "title": "Neon gantry over Broadway, west of Kearny Street",
+      "road": { "name": "Broadway", "bearingDeg": 260.5, "lanes": 2, "widthM": 17.4, "centreM": -0.7, "edges": "kerbs measured" },
+      "at": [52299.3, 66434.9],
+      "offsetM": -0.7,
+      "anchor": { "name": "Broadway and Kearny Street", "lat": 37.79802, "lon": -122.4055, "radiusM": 80 }
+    },
+    {
+      "id": "grant-washington-gantry",
+      "kind": "gantry",
+      "corridor": "chinatown",
+      "title": "Lantern gantry over Grant Avenue, north of Washington Street",
+      "road": { "name": "Grant Avenue", "bearingDeg": 350.6, "lanes": 1, "widthM": 7.3, "centreM": 1.75, "edges": "kerbs measured" },
+      "at": [52248.9, 66722.7],
+      "offsetM": 1.75,
+      "anchor": { "name": "Grant Avenue and Washington Street", "lat": 37.79515, "lon": -122.4065, "radiusM": 80 }
+    },
+    {
+      "id": "leidesdorff-california-barricade",
+      "kind": "barricade",
+      "corridor": "financial-district",
+      "title": "Barricade across Leidesdorff Street's mouth, south of California Street",
+      "road": { "name": "Leidesdorff Street", "bearingDeg": 170.3, "lanes": 1, "widthM": 4.5, "centreM": 0, "edges": "estimated" },
+      "at": [52653.9, 66995.2],
+      "offsetM": 0,
+      "anchor": { "name": "Leidesdorff Street and California Street", "lat": 37.79296, "lon": -122.40197, "radiusM": 80 }
+    },
+    {
+      "id": "market-van-ness-donut",
+      "kind": "donut",
+      "corridor": "market",
+      "title": "Giant donut on Market Street's south side, past Van Ness Avenue",
+      "road": { "name": "Market Street", "bearingDeg": 45.5, "lanes": 2, "widthM": 9.8, "centreM": 2.1, "edges": "south kerb measured, busway edge from its lanes" },
+      "at": [51179.1, 68943.3],
+      "offsetM": 8.4,
+      "anchor": { "name": "Market Street and Van Ness Avenue", "lat": 37.77504, "lon": -122.41933, "radiusM": 80 }
+    },
+    {
+      "id": "russell-hyde-barricade",
+      "kind": "barricade",
+      "corridor": "russian-hill",
+      "title": "Barricade across Russell Street's mouth, off Hyde Street",
+      "road": { "name": "Russell Street", "bearingDeg": 260.7, "lanes": 1, "widthM": 4.5, "centreM": 0, "edges": "estimated" },
+      "at": [51144.4, 66358.0],
+      "offsetM": 0,
+      "anchor": { "name": "Russell Street and Hyde Street", "lat": 37.79873, "lon": -122.41897, "radiusM": 80 }
+    }
+  ]
+}
