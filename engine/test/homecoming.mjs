@@ -5,7 +5,7 @@
 // The page check (test/sf-arrival.mjs) runs it in San Francisco.
 //
 //   node test/homecoming.mjs
-import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, drops, goal, headingOf, homecoming, pick } from '../page/homecoming.ts'
+import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, SWOOP_CLEAR, bezier3, clearEye, drops, goal, headingOf, homecoming, pick, swoopBend } from '../page/homecoming.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -118,6 +118,31 @@ console.log('wiring')
   check(log.filter((l) => l === 'point out').length === 1 && arrived.pointed, 'once down, the car is pointed out as theirs, once')
   const first = homecoming({ ...needs, place: null, car: null })
   check(first.arrival.goal.name === 'North Beach' && first.arrival.goal.sub === 'San Francisco' && !first.arrival.goal.exact && first.arrived.car === 'none', 'a first visit: North Beach, San Francisco, the nearest place with a view')
+}
+
+console.log('the swoop round what stands by the player')
+{
+  // The eye it ends at, 3 m behind and over a player facing north; the map's camera 300 m up and back.
+  const to = [1000, 120, 1030], head = [1000, 114, 1000], from = [1000, 3000, 4000]
+  const air = () => false
+  const open = swoopBend(from, to, head, 0, air)
+  check(open.blocked === 0 && open.seen === 0 && open.ctrl[2] > to[2], `with nothing in the way it bends in from behind them, as it was built (${open.ctrl.map(Math.round)})`)
+  // A trunk (1 m across, 8 m tall) where that arc comes down, and a crown over it.
+  const along = (c) => { for (let i = 1; i < 40; i++) { const p = bezier3(from, c, to, i / 40); if (p[1] < 220 && Math.hypot(p[0] - to[0], p[2] - to[2]) > 12) return p } return null }
+  const at = along(open.ctrl)
+  const trunk = (x, y, z) => Math.hypot(x - at[0], z - at[2]) < 8 && y < 220
+  const round = swoopBend(from, to, head, 0, trunk)
+  let grazes = 0
+  for (let i = 1; i < 40; i++) { const u = i / 40, e = u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2, p = bezier3(from, round.ctrl, to, e); if ([[0, 0], [SWOOP_CLEAR, 0], [-SWOOP_CLEAR, 0], [0, SWOOP_CLEAR], [0, -SWOOP_CLEAR]].some(([dx, dz]) => trunk(p[0] + dx, p[1], p[2] + dz))) grazes++ }
+  check(round.blocked === 0 && grazes === 0 && round.ctrl.join() !== open.ctrl.join(), `a trunk on that arc: it bends round it instead (${round.ctrl.map(Math.round)}, ${grazes} samples near it)`)
+  // The eye it ends at, 2 cells from a trunk beside it: brought in towards the head until it is clear.
+  const trunkBy = (x, y, z) => Math.hypot(x - 1006, z - 1030) < 4
+  const end = clearEye([1000, 116, 1000], to, trunkBy)
+  const clearOf = [[0, 0], [SWOOP_CLEAR, 0], [-SWOOP_CLEAR, 0], [0, SWOOP_CLEAR], [0, -SWOOP_CLEAR]].every(([dx, dz]) => !trunkBy(end[0] + dx, end[1], end[2] + dz))
+  check(clearOf && end[2] < to[2] && end[2] > 1000, `an eye that would graze a trunk ends nearer the head, clear of it (${end.map(Math.round)})`)
+  check(clearEye([1000, 116, 1000], to, air).join() === to.join(), 'with nothing by it, the eye ends where the game puts it')
+  const walled = swoopBend(from, to, head, 0, (x, y, z) => y < 400 && z > 1040)
+  check(walled.blocked > 0 && Number.isFinite(walled.ctrl[0]), `boxed in everywhere: the arc that meets least, never none (${walled.blocked} samples)`)
 }
 
 if (failures.length) { console.log(`\n${failures.length} failed`); process.exit(1) }

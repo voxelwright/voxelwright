@@ -17,7 +17,7 @@
 // Fetched lazily after `seen.near`, adding zero bytes to cold load and zero `/bay/map.bin` fetches before EXPLORE click.
 import type { Explore, Needs as ExploreNeeds } from './explore.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
-import { DISSOLVE, drops, type Cam, type Drop } from './homecoming.ts'
+import { bezier3, clearEye, DISSOLVE, drops, swoopBend, type Cam, type Drop } from './homecoming.ts'
 import { behindAt } from './person.ts'
 import { cameraMatrices, type MapCamera } from './map-gpu.ts'
 import { sampleElevation } from './nav-data.ts'
@@ -134,29 +134,37 @@ html.arriving :is(#realm, #minimap, #first .corner) { opacity: 0 !important; poi
   opacity: 0;
   transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
   text-align: center;
+  /* A plate under the words (#711): white text on it keeps at least 5:1 over a white wall or a bright sky. */
+  padding: 10px 22px 11px;
+  border-radius: 6px;
+  background: rgb(10 14 22 / 0.64);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.28);
+  max-inline-size: calc(100vw - 32px);
+  box-sizing: border-box;
 }
 #entry-title.on { opacity: 1; transform: translate(-50%, 0); }
 #entry-title .et-main {
-  font: 700 clamp(22px, 3.6vw, 40px)/1.05 var(--vx-display, var(--vx-font, system-ui, sans-serif));
-  letter-spacing: 0.24em;
+  font: 800 clamp(22px, 3.6vw, 40px)/1.05 var(--vx-display, var(--vx-font, system-ui, sans-serif));
+  letter-spacing: 0.2em;
   text-transform: uppercase;
   color: #ffffff;
-  text-shadow: 0 3px 20px rgb(0 0 0 / 0.52), 0 1px 2px rgb(0 0 0 / 0.65);
-  padding-inline-start: 0.24em;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  padding-inline-start: 0.2em;
 }
 #entry-title .et-sub {
-  font: 600 11.5px/1.2 var(--vx-font, -apple-system, system-ui, sans-serif);
-  letter-spacing: 0.22em;
+  font: 700 12.5px/1.2 var(--vx-font, -apple-system, system-ui, sans-serif);
+  letter-spacing: 0.2em;
   text-transform: uppercase;
-  color: rgb(240 245 252 / 0.86);
-  text-shadow: 0 2px 12px rgb(0 0 0 / 0.65);
-  padding-inline-start: 0.22em;
+  color: #ffffff;
+  padding-inline-start: 0.2em;
 }
 /* On portrait touch screens, sit cleanly below the top-center minimap, Back/Charge buttons, and street label. */
 @media (pointer: coarse) and (orientation: portrait) {
   #entry-title {
     top: calc(env(safe-area-inset-top, 0px) + 184px);
-    inline-size: calc(100vw - 32px);
+    inline-size: max-content;
   }
   #entry-title .et-main {
     font-size: clamp(18px, 5vw, 24px);
@@ -217,11 +225,6 @@ html.arriving :is(#realm, #minimap, #first .corner) { opacity: 0 !important; poi
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
 const smooth = (t: number) => { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c) }
-/** A point along the quadratic curve from `a` through (towards) `c` to `b`. */
-const bezier3 = (a: readonly number[], c: readonly number[], b: readonly number[], t: number): V3 => {
-  const s = 1 - t
-  return [s * s * a[0] + 2 * s * t * c[0] + t * t * b[0], s * s * a[1] + 2 * s * t * c[1] + t * t * b[1], s * s * a[2] + 2 * s * t * c[2] + t * t * b[2]]
-}
 const easeOutCubic = (t: number) => { const c = clamp(t, 0, 1); return 1 - (1 - c) * (1 - c) * (1 - c) }
 const easeInOutCubic = (t: number) => { const c = clamp(t, 0, 1); return c < 0.5 ? 4 * c * c * c : 1 - ((-2 * c + 2) ** 3) / 2 }
 const turnTo = (from: number, to: number) => {
@@ -639,6 +642,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       let began = performance.now()
       let cutRequested = false
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
+      /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
+      let bend: V3 | null = null, swoopEnd: V3 | null = null
       let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
       let titleShown = false
 
@@ -814,8 +819,6 @@ export function createEntry(o: EntryNeeds): EntryController {
     // The map never turns (a drifting opening, then drops straight down); the swing into the body turns to their facing.
     let plan: Drop[] = []
     const OPEN = reduced ? 1.0 : 1.3, OPEN_MOST = 2.6, SWING = 1.3, WAIT_MOST = 3.2
-    /** The swoop's arc bends through a point this far behind and above the eye it ends at (cells): over the street's trees. */
-    const SWOOP_BACK = 140, SWOOP_OVER = 220
     let yawNow = a.from.yaw
     const pinName = () => (placeName && g.pin && g.pin !== g.name ? `${g.pin} · ${placeName}` : g.pin ?? g.name)
     const aspect = () => Math.max(0.4, (o.canvas.clientWidth || innerWidth) / Math.max(1, o.canvas.clientHeight || innerHeight))
@@ -853,6 +856,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       // Segments: the opening (-1), each drop, then the swing into the body.
       let seg = -1, began = performance.now(), cutRequested = false, waited = 0, last = began
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
+      /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
+      let bend: V3 | null = null, swoopEnd: V3 | null = null
       let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
       const camAt = (i: number) => (i < 0 ? a.from : plan[i].to)
       const settle = () => (spot ??= standing())
@@ -886,6 +891,9 @@ export function createEntry(o: EntryNeeds): EntryController {
         spawnAtSpot(sp)
         // (Already sitting, or at the shop, as the camera comes to them.)
         if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted)
+        const solid = (x: number, y: number, z: number) => !!o.ground.kind(Math.floor(x), Math.floor(y), Math.floor(z))
+        swoopEnd = sp.onFoot ? clearEye([sp.at[0], sp.at[1] + 16.5, sp.at[2]], behindAt(sp.at, sp.yaw, sp.pitch, 0), solid) : sp.at
+        bend = swoopBend(swingFrom.at, swoopEnd, [sp.at[0], sp.at[1] + 14, sp.at[2]], sp.yaw, solid).ctrl
         // This frame too is drawn from where the map's camera was, not from the body's eyes.
         setPose(swingFrom.at, swingFrom.yaw, swingFrom.pitch)
         seg = plan.length
@@ -928,13 +936,11 @@ export function createEntry(o: EntryNeeds): EntryController {
             }
             return
           }
-          // The swoop: down an arc that comes in from above and behind them (over the trees, not through them), the
-          // camera kept on their head all the way, and only at the end settling to the eye behind them.
+          // The swoop: down an arc that comes in from above and behind them (round the trees and walls by them, not
+          // through them: `bend`), the camera kept on their head all the way, and only at the end settling to the eye
+          // behind them.
           const u = clamp(t / SWING, 0, 1), e = easeInOutCubic(u), sp = spot!, from = swingFrom!
-          const targetEye = sp.onFoot ? behindAt(sp.at, sp.yaw, sp.pitch, 0) : sp.at
-          const fx = Math.sin(sp.yaw), fz = -Math.cos(sp.yaw)
-          const ctrl: V3 = [targetEye[0] - fx * SWOOP_BACK, Math.max(targetEye[1] + SWOOP_OVER, from.at[1] * 0.3 + targetEye[1] * 0.7), targetEye[2] - fz * SWOOP_BACK]
-          const at = bezier3(from.at, ctrl, targetEye, e)
+          const at = bezier3(from.at, bend!, swoopEnd!, e)
           const head: V3 = [sp.at[0], sp.at[1] + 14, sp.at[2]]
           const dx = head[0] - at[0], dy = head[1] - at[1], dz = head[2] - at[2]
           const lookYaw = Math.atan2(dx, -dz), lookPitch = Math.atan2(dy, Math.max(1, Math.hypot(dx, dz)))
