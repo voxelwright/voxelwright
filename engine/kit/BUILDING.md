@@ -37,8 +37,8 @@ Rules that follow, each with its reason:
 
 1. **Reach for "none" first.** A part that is only words (a breadcrumb, a label, a table) gets no
    voxels. A box round every block is the fault to avoid.
-2. **Only what can be pressed stands up.** Height says "press me". A badge, a kbd, a tile that
-   cannot be pressed must not look like a key.
+2. **Only what can be pressed stands up.** Height says "press me". Keep badges and passive tiles flat. An inline
+   keyboard legend depicts the physical key it names and stays out of the tab order.
 3. **Light means something.** Accent (`light`): this acts, or this is on. Warm (`light-warm`): the
    room's own light, structure only. Green (`light-go`): done, live. Red (`light-stop`): failed,
    destructive. Never a light for decoration, never a new colour.
@@ -86,102 +86,16 @@ Rules for objects:
 
 ## 3. Which tool each part uses
 
-Decided, so that the parts read as one system. If you think a row is wrong, build it as written
-and raise it separately. The parts already registered are in `components` in `src/index.js`.
+Use the [parts catalog](showcase/parts/index.html) to find the working example for each
+part. Open its HTML for the control and its states. The [deploy panel](showcase/lit.html)
+shows the core parts together, including the switch, field, tabs, meter and pointer.
+The [lettering specimen](showcase/parts/lettering.html) also shows the material blocks.
 
-**Core:** button (key), switch (trench with a key), slider, text field (well), card (surface),
-list, dropdown menu (float), dialog (float), tabs (trench of seats, the chosen one a key level
-with the surface), meter (trench that fills with light), toast (float), block, lettering (voxel
-headings that break under the pointer), groove, recess, lamp, pointer, checkbox (a latching
-push-button in a steel collar, its lamp lit when ticked).
+Use logical properties so parts follow the reading direction. In the [direction specimen](showcase/parts/direction.html),
+compare the two layouts and record any part that still fails to mirror.
 
-**Forms**
-
-| Part | Tool |
-|---|---|
-| radio group | Latching push-buttons in steel collars, their corners stepped (the checkbox's latch); the chosen one latched down with its lamp lit. Arrow keys move the choice. |
-| select (native) | A key with a chevron: it opens the browser's own picker. |
-| label | None: words. |
-| field with error and validation | The well. Invalid: the rim is red, and the message below is words beside a red lamp. Valid needs nothing. |
-| floating label | The well; the label is words that rest inside and move above the well when it has focus or holds something. |
-| input group | One well holding the input and its add-on words. A key that belongs to it stands beside the well, not in it. |
-| number stepper | A well for the number, two small keys (minus, plus) beside it. |
-| toggle button | A key that stays down while on, with its light held bright. |
-| toggle group | One of many: a bank of latching keys in a slot with a bezel; the chosen one latched down on its light. Several of many: toggle buttons side by side. |
-| button group | Keys three voxels apart, read as one group (nearer, a cap's side is drawn over the key before it). |
-| close button | A small ordinary key with the cross icon. Its target is still 44 px. |
-
-**Reading**
-
-| Part | Tool |
-|---|---|
-| prose (headings, links, quote, lists) | None, but a quote's rule is a vertical groove. |
-| code block | A recess. |
-| kbd | A miniature keycap with a visible top for its legend; the native `<kbd>` stays inline and out of the tab order. |
-| table | None. One groove between head and body; rows are parted by space or a hairline in `--vx-slate`. |
-| figure and image | The picture is set in a recess; the caption is words. |
-| aspect ratio | None (layout only). |
-| separator | The groove, lying or standing, with an optional word in the middle. |
-| badge | A lamp and a word. A count is words. No box. |
-| callout (alert) | Words on the surface with a vertical groove at their left in the light of its kind. Not a card. |
-| avatar | A picture or initials set in a small well. |
-| item | None: a row of words (title, a line under it, something trailing). |
-| breadcrumb | None: words parted by chevrons. |
-| pagination | A trench of seats (the current page is the key in it), with previous and next as small keys. |
-| skeleton | Shallow trenches the size of what is coming, with one soft light passing along them. |
-| spinner | A small ring of light cubes that take turns. |
-| empty state | Words and one key. |
-| scroll area | A recess that scrolls; its bar is a thin trench with a small key in it. |
-| scroll spy | Words, with an accent groove that moves to the current one. |
-| list group | Rows of words parted by hairlines; the current row is marked by an accent groove at its left. |
-| direction (right to left) | Every part mirrored by logical properties; a page that proves it, and a list of what breaks. |
-
-**Overlays**
-
-| Part | Tool |
-|---|---|
-| accordion, collapsible | Rows of words with a chevron, parted by grooves. What opens is on the same surface. |
-| tooltip | A small low float with words, no light. |
-| popover, hover card | A float on the accent's light. |
-| alert dialog | The dialog, with its keys; the destructive one is danger. |
-| sheet, drawer | A surface that comes in from an edge, a level above the page. |
-| context menu | The menu, at the pointer. |
-
-**Navigation**
-
-| Part | Tool |
-|---|---|
-| navbar | One surface; links are words, the current one marked by a short accent groove; one key at the end at most. |
-| navs | Words with the accent groove, or the trench of seats. |
-| navigation menu, menubar | Words; what opens is a float. |
-| sidebar | Part of the window's surface, parted from the rest by a standing groove; rows are words. |
-| command palette | A dialog with a well at its top and rows of words; the active row marked. |
-| combobox | A well, and a float of rows under it. |
-
-**Heavy**
-
-| Part | Tool |
-|---|---|
-| calendar | On the surface. Days are words; the chosen day is a key level with the surface on its light; today has a lamp; a range is a trench filled with light. |
-| date picker | A key or a well that opens the calendar in a float. |
-| carousel | A recess holding the slides; previous and next are keys; the dots are lamps. |
-| data table | The table, with words you can press to sort, checkboxes, and pagination. |
-| chart | Columns of light standing in a recess. |
-| resizable panels | Regions of one surface parted by a groove you can drag; it turns to the accent while held. |
-| code input | A row of small wells, one a digit; the one in focus has the accent's rim. |
-| theme picker | A trench of seats for the theme with a lamp of each accent, and one for the time of day. Calls `theme()`. |
-
-**Conversation**
-
-| Part | Tool |
-|---|---|
-| message | None: words, with an avatar. |
-| bubble | Theirs is set a level into the surface; yours stands a voxel above it. No light on either. |
-| message scroller | The scroll area, with a key that appears when there is something new below. |
-| attachment | A low tile with a name; removed, it shatters. |
-| marker | The groove with a word in the middle. |
-| questionnaire | A toggle group inside a message. |
-| trace | A standing groove with a lamp at each step: green done, accent in progress, red failed. |
+When adding a specimen, link it in the appropriate family list in the catalog.
+Run `python3 tools/specimen-index.py` to check the index from a fresh checkout.
 
 ## 4. How a part is made
 
