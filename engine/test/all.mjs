@@ -54,6 +54,7 @@ let checks = [
   ['buffer-qa', 'node', ['--test', 'test/buffer-qa.mjs'], false, here, { noCore: true }],
   ['race-tuner', 'node', ['test/race-tuner.mjs'], false, here, { noCore: true }],
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
+  ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['pillars-ui', 'node', ['--test', 'test/pillars-ui.mjs'], false, here, { noCore: true }],
   ['world-pillars', 'node', ['--test', 'test/world-pillars.mjs'], false, here, { noCore: true }],

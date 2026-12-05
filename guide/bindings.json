@@ -1084,7 +1084,9 @@
     "engine/page/racing/checkpoints.ts": "lines:^  (heightM|coveredHeightM|glowWidthM|minCorePixels|fadeNearM|burstMs|afterStrength|otherOpenStrength): |^export const BEACON_(CYAN|AMBER)|^export (async )?function |depthWriteEnabled|srcFactor",
     "engine/sf/races/sf-courses.json": "file",
     "engine/page/keys.ts": "lines:KeyR:",
-    "engine/test/all.mjs": "lines:'racing-core'"
+    "engine/test/all.mjs": "lines:'racing-core'|'audit-course'",
+    "scripts/audit-course.mjs": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M) =",
+    "engine/sf/corridor-shots.mjs": "lines:^export (async )?function (mcpClient|decodePng|encodePng)"
   },
   "guide/macro-routing.md": {
     "engine/bay/junction_graph.py": "lines:^J_[A-Z_, ]+ =|^SIMPLIFY =|^VERSION =|^if len\\(sys.argv\\)",
