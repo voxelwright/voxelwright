@@ -101,10 +101,11 @@ class Synthesizer {
         static constexpr float BodyQ = 10.0f;
         static constexpr float BodyCorner = 450.0f;
         static constexpr float BodySlope = 1.0f;
-        static constexpr float BodyBay = 1400.0f;
+        static constexpr float BodyBay = 1100.0f;
         static constexpr float BodyLength = 0.55f;
         // The intake's hiss: a jet's noise is mostly above the range of hearing and a wall passes its
-        // low end best, so what is left is broad, between two gentle corners.
+        // low end best, so what is left is broad, between two gentle corners. It then leaves the same
+        // bay as the body's sound, past the same two corners at BodyBay.
         static constexpr float IntakeHissLow = 1200.0f;
         static constexpr float IntakeHissHigh = 5000.0f;
 
@@ -204,7 +205,7 @@ class Synthesizer {
         }
         BodyMode m_bodyModes[BodyModes];
         SeededRandom m_bodyRandom, m_intakeRandom;
-        LowPassFilter m_intakeLow, m_intakeHigh, m_bodyBay, m_bodyBay2;
+        LowPassFilter m_intakeLow, m_intakeHigh, m_intakeBay, m_intakeBay2, m_bodyBay, m_bodyBay2;
         float m_bodyNorm = 1.0f, m_intakeNorm = 1.0f;
         bool m_bodyOn = false;
 };

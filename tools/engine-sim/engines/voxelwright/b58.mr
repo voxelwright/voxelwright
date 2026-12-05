@@ -188,9 +188,12 @@ public node b58 {
         // The engine's own noise (body_noise, intake_noise) is heard from where the tailpipe is
         // heard: a metre behind the car, 4.3 m from the engine, past a closed bonnet (bay_loss).
         // It is the idle's bed from 500 Hz up and is lost under the exhaust on load.
-        // cylinder_spread lets the six breathe 6.5% differently (one deviation), which is what
-        // makes one firing differ from the next under load; 0.065 is the most that keeps the
-        // cylinders' work within about 5% of each other at 4,500 rpm.
+        // cylinder_spread lets the six breathe 3% differently (one deviation), about what cast
+        // ports and worn valves differ by, so one firing is not a copy of the last. More was tried:
+        // 0.065 brings the firing's harmonics at 1,500 rpm full throttle from 32 to 20 dB over the
+        // gaps between them, but by putting lines at the cycle's rate there, not noise, and at
+        // 6,000 rpm the firing orders then carry 71% of the order energy (88% without, 84% at 0.03):
+        // a rough six.
         tailpipe: 1.0,
         silencer_loss: 15.0,
         flow_noise: 0.5,
@@ -198,7 +201,7 @@ public node b58 {
         intake_noise: 1.0,
         engine_distance: 4.3,
         bay_loss: 10.0,
-        cylinder_spread: 0.065,
+        cylinder_spread: 0.03,
         simulation_frequency: 10000
     )
 

@@ -145,7 +145,7 @@ export function octave(w, sr, centre) {
  * its 500 Hz and 1 kHz octave bands against a recorded idle's (-16.2 and -19.2 dB of the whole, a public-domain
  * recording with its speed evened), within IDLE_BED_DB; and how alike the loudness of its 1 to 3 kHz band is to
  * itself one firing later (`firingLater`), at most IDLE_TICK. The B58's idle before it had a body measured -21.4
- * and -28.1 dB, and 0.92 one firing later, and fails all three; with one, -17.1 and -20.1 dB, and 0.39.
+ * and -28.1 dB, and 0.92 one firing later, and fails all three; with one, -16.8 and -20.9 dB, and 0.34.
  */
 const IDLE_BED = { 500: -16.2, 1000: -19.2 }, IDLE_BED_DB = 4, IDLE_TICK = 0.6
 /** The loudness of `w` between `lo` and `hi` Hz against itself one firing later: 1 ticks evenly with every firing, 0 is a steady bed. */

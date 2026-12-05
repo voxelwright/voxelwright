@@ -159,19 +159,23 @@ void Synthesizer::initializeBody(double blockLength, uint64_t identity) {
         m_bodyBay.setCutoffFrequency(BodyBay); m_bodyBay.m_dt = 1 / m_audioSampleRate;
         m_bodyBay2.setCutoffFrequency(BodyBay); m_bodyBay2.m_dt = 1 / m_audioSampleRate;
 
-        LowPassFilter low, high;
+        LowPassFilter low, high, bay, bay2;
         low.setCutoffFrequency(IntakeHissLow); low.m_dt = 1 / m_audioSampleRate;
         high.setCutoffFrequency(IntakeHissHigh); high.m_dt = 1 / m_audioSampleRate;
+        bay.setCutoffFrequency(BodyBay); bay.m_dt = 1 / m_audioSampleRate;
+        bay2.setCutoffFrequency(BodyBay); bay2.m_dt = 1 / m_audioSampleRate;
         sum = 0;
         for (int i = 0; i < n; ++i) {
             const float white = (float)random.bipolar();
-            const float v = high.fast_f(white - low.fast_f(white));
+            const float v = bay2.fast_f(bay.fast_f(high.fast_f(white - low.fast_f(white))));
             if (i >= 4096) sum += (double)v * v;
         }
         m_intakeNorm = (float)(1.0 / std::sqrt(sum / (n - 4096)));
     }
     m_intakeLow.setCutoffFrequency(IntakeHissLow); m_intakeLow.m_dt = 1 / m_audioSampleRate;
     m_intakeHigh.setCutoffFrequency(IntakeHissHigh); m_intakeHigh.m_dt = 1 / m_audioSampleRate;
+    m_intakeBay.setCutoffFrequency(BodyBay); m_intakeBay.m_dt = 1 / m_audioSampleRate;
+    m_intakeBay2.setCutoffFrequency(BodyBay); m_intakeBay2.m_dt = 1 / m_audioSampleRate;
     m_bodyOn = false;
 }
 
@@ -433,7 +437,7 @@ float Synthesizer::renderSample(int inputSample) {
         signal += m_bodyNorm * bodyRing(std::sqrt(std::fmax(0.0f, bodyPower)) * (float)m_bodyRandom.bipolar());
         const float white = (float)m_intakeRandom.bipolar();
         signal += std::sqrt(std::fmax(0.0f, intakePower)) * m_intakeNorm
-            * m_intakeHigh.fast_f(white - m_intakeLow.fast_f(white));
+            * m_intakeBay2.fast_f(m_intakeBay.fast_f(m_intakeHigh.fast_f(white - m_intakeLow.fast_f(white))));
     }
 
     return m_antialiasing.fast_f(signal);

@@ -541,7 +541,7 @@ void PistonEngineSimulator::writeBodyToSynthesizer() {
     //    within 2 dB of a recorded idle's level from 350 Hz to 5.6 kHz with nothing fitted, but it was
     //    a steady hiss, 17 dB of rubbing over the impacts, where recorded idles tick unevenly (the
     //    peak of their 500 Hz to 3 kHz envelope is 3 to 5 times its mean; ours was 2.4). The balance
-    //    below keeps that level and gives the impacts most of it (peak 3.5 times the mean). Three
+    //    below keeps that level and gives the impacts most of it (peak 4 to 5 times the mean). Three
     //    thousandths is high for a struck structure: the impacts here also stand in for the knocks the
     //    simulator does not have (injectors, lifters, the chain on its sprockets). body_noise scales
     //    both together.
