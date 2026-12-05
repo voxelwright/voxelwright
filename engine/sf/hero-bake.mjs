@@ -17,8 +17,7 @@ import {
 } from './hero-mesh.mjs'
 import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
-import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
+import { HERO_VEHICLES, heroVehicle } from './hero-vehicles.mjs'
 import { buildHeroEquipment } from './hero-equipment.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
@@ -119,15 +118,11 @@ function markRoles(exterior, size, marks) {
   return roles
 }
 
-export const CUT_SPECS = Object.freeze({
-  suv: buildRichterK3Cuts,
-  patrol: buildPatrolCuts,
-})
+/** Each hero's cut spec factory (`(landmarks) => spec`), from its entry in sf/hero-vehicles.mjs. */
+export const CUT_SPECS = Object.freeze(Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, h.cuts])))
 
-/** Per-vehicle modular GLB packs (#584): `(modulesDir?) => { subs, rim?, cockpit?, eye } | null`. */
-export const HERO_MODULES = Object.freeze({
-  suv: richterK3Modules,
-})
+/** Per-vehicle modular GLB packs (#584): `(modulesDir?) => { subs, rim?, cockpit?, eye } | null`, from sf/hero-vehicles.mjs. */
+export const HERO_MODULES = Object.freeze(Object.fromEntries(Object.values(HERO_VEHICLES).filter((h) => h.modules).map((h) => [h.id, h.modules])))
 
 /**
  * The modular sub-mesh pack for vehicle `id`: `modulesDir` undefined uses the vehicle's own default folder,
@@ -278,7 +273,9 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
 
   const moduleBake = bakeHeroModules(modules, { eye })
   const modularBay = Boolean(moduleBake?.heroSubMeshes.some((s) => s.slot === 'engineBay'))
-  const cabin = buildHeroCabin(exterior, { outside, eye, seats, screenAnchor: moduleBake?.cockpit?.screen, spec: resolvedCutSpec.cabin })
+  // A hero's cabin spec is its entry's (sf/hero-vehicles.mjs); another asset's comes with the cut spec it was given.
+  const cabinSpec = heroVehicle(vehicleId)?.cabin ?? resolvedCutSpec.cabin
+  const cabin = buildHeroCabin(exterior, { outside, eye, seats, screenAnchor: moduleBake?.cockpit?.screen, spec: cabinSpec })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
     throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, eye ${JSON.stringify(eye)})`)
   }

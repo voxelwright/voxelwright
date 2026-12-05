@@ -137,7 +137,7 @@ Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough
 
 The HUD shows km/h, a gear (R, N, 1 to 6), a 12-bar rev meter, a DRIFT tag and a thin boost bar. The six-speed gearbox only drives the rev meter, the sound, exhaust pops and gamepad rumble. The core never reads the gear.
 
-The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`, which `engine/sf/cars.mjs` applies when it writes the car library. A top speed in cells a second times 0.36 is km/h.
+The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`, which `engine/sf/cars.mjs` applies when it writes the car library. A hero car's row (`suv`, `patrol`) is its entry's `handling` in `engine/sf/hero-vehicles.mjs`, the one table a hero car is added in. A top speed in cells a second times 0.36 is km/h.
 
 | Class | Cars | Top speed | Power | Grip | Steer | Tough | Sport | Heavy |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

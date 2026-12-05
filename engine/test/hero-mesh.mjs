@@ -18,10 +18,16 @@ import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.
 import { buildPatrolCuts } from '../sf/cars/patrol-cuts.mjs'
 import { buildHeroEquipment, STROBE_SUBROLE } from '../sf/hero-equipment.mjs'
 import { buildHeroExhaustTips } from '../sf/hero-engine-bay.mjs'
-import { HERO_VEHICLES, heroBakeOptions } from '../sf/hero-vehicles.mjs'
+import { defineHeroVehicles, HERO_VEHICLES, heroBakeOptions, REQUIRED } from '../sf/hero-vehicles.mjs'
+import { heroKeptLines } from '../sf/cars.mjs'
+import { CABINS } from '../sf/cabin.mjs'
+import { WHEEL_PRESETS } from '../sf/bake-mesh.mjs'
+import { HANDLING } from '../sf/fleet.mjs'
+import { CUT_SPECS } from '../sf/hero-bake.mjs'
+import { WORKBENCH_SUITE_ASSETS } from '../sf/workbench-suites.mjs'
 import { packLivery, parseHeroLivery } from '../page/hero-livery.ts'
 import { heroSilhouette } from '../sf/hero-check.mjs'
-import { DEFAULT_RICHTER_GLB } from '../sf/workbench-suites.mjs'
+import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
@@ -491,8 +497,12 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   for (const p of [HERO_PART_ID.DOOR_RL, HERO_PART_ID.DOOR_RR]) {
     assert.ok(!spec.requiredParts.includes(p) && !parts.has(p), `a coupe has no rear door part ${p}`)
   }
-  // Its door-card seals drop below the 39-cell beltline: at the Richter's 45.2 they showed through the door glass.
-  assert.deepEqual(spec.cabin, { panes: 4, dPillarBaffles: false, doorSealTop: 38 })
+  // Its cabin is its registry entry's: four panes, no D-pillar baffles, and seals 7.2 cells under the Richter's so
+  // they stay below the 39-cell beltline (at the Richter's 45.2 they showed through the door glass).
+  const cabin = HERO_VEHICLES.patrol.cabin
+  assert.deepEqual([cabin.panes, cabin.dPillarBaffles], [4, false])
+  assert.ok(cabin.seals.top.every(([, y], i) => Math.abs(y - (HERO_VEHICLES.suv.cabin.seals.top[i][1] - 7.2)) < 1e-9 && y < 39))
+  assert.equal(spec.cabin, undefined, 'the cabin spec lives in the registry, not the cut spec')
   // Dark-chrome tips: every chrome face carries the DARK_CHROME sub-role with UVs HMS1 accepts; the default stays bright.
   const tips = buildHeroExhaustTips(spec.exhaustTips)
   const chrome = tips.triangles.filter((t) => t.layer === 3)
@@ -569,6 +579,38 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).liveryOn, undefined)
   assert.deepEqual(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).tint, redTint)
   assert.deepEqual(heroPaintFinish({ variant: 'red' }, undefined), {}, 'no outside cells: the hero keeps its own white')
+})
+
+test('a hero is one registry entry: every table reads it, and a missing field throws at load', () => {
+  // A registered car missing a required field throws, naming the car and the field.
+  const dummy = () => structuredClone({ ...HERO_VEHICLES.patrol, cuts: undefined, modules: undefined, id: 'dummy' })
+  for (const field of ['cuts', 'cabin.seals', 'workbench.crops', 'handling.grip', 'glbs']) {
+    const car = { ...dummy(), cuts: HERO_VEHICLES.patrol.cuts }
+    const path = field.split('.'), last = path.pop()
+    delete path.reduce((o, f) => o[f], car)[last]
+    assert.throws(() => defineHeroVehicles({ dummy: car }), new RegExp(`Hero vehicle "dummy" is missing required field "${field.replace('.', '\\.')}"`))
+  }
+  assert.throws(() => defineHeroVehicles({ dummy: { ...dummy(), cuts: HERO_VEHICLES.patrol.cuts, workbench: { suites: {}, crops: { 'podium-wheel': [] } } } }), /crops for shot "podium-wheel"/)
+  assert.ok(REQUIRED.includes('cabin.seals') && REQUIRED.includes('workbench.crops'))
+  // Every table a hero used to need a line in is read from its entry.
+  for (const h of Object.values(HERO_VEHICLES)) {
+    assert.equal(CUT_SPECS[h.id], h.cuts, `${h.id} cut spec`)
+    assert.equal(CABINS[h.id], h.cabin.look, `${h.id} cabin colours`)
+    assert.equal(WHEEL_PRESETS[h.id], h.wheels, `${h.id} wheels`)
+    assert.equal(HANDLING[h.id], h.handling, `${h.id} handling`)
+    assert.ok(Object.keys(h.workbench.suites).every((suite) => WORKBENCH_SUITE_ASSETS[suite] === h.id), `${h.id} suites`)
+    // A registered hero with no reviewed mask would bake as a plain car without complaint.
+    assert.ok(existsSync(new URL(`../sf/masks/${h.id}/mask.json`, import.meta.url)), `${h.id} has reviewed masks`)
+  }
+  // The kept library's lines come from the table: a GLB-only car joins when --baked has its GLB, with no line of its own.
+  const glbOnly = { ...dummy(), cuts: HERO_VEHICLES.patrol.cuts, glbs: ['dummy-v1.glb'], colours: ['white', 'red'] }
+  const heroes = { ...HERO_VEHICLES, dummy: glbOnly }
+  const has = (files) => (path) => files.some((f) => path.endsWith(`/${f}`))
+  const lines = heroKeptLines(heroes, { shelf: '/shelf', bakedDir: '/baked', exists: has(['dummy-v1.glb']) })
+  assert.deepEqual(lines.map((l) => l.id), ['suv', 'dummy'], 'shelf heroes always, GLB-only heroes when their GLB is there')
+  assert.deepEqual(lines[1], { id: 'dummy', file: '', name: 'Caliber Interceptor', colours: ['white', 'red'] })
+  assert.equal(lines[0].file, '/shelf/3fa7e950af55009f59480a4c.json')
+  assert.deepEqual(heroKeptLines(heroes, { shelf: '/shelf', bakedDir: '', exists: () => true }).map((l) => l.id), ['suv'])
 })
 
 test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cleanly when absent', () => {
@@ -654,7 +696,7 @@ function assertHeroLod1(t, bake) {
 }
 
 const opt = process.argv.indexOf('--glb')
-const path = opt < 0 ? (existsSync(DEFAULT_RICHTER_GLB) ? DEFAULT_RICHTER_GLB : null) : process.argv[opt + 1]
+const path = opt < 0 ? (existsSync(DEFAULT_HERO_GLB) ? DEFAULT_HERO_GLB : null) : process.argv[opt + 1]
 const available = Boolean(path && existsSync(path))
 test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels', { skip: available ? false : 'real-asset check unavailable without --glb' }, (t) => {
   const bake = bakeGlbToCar({

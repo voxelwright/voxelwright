@@ -248,7 +248,8 @@
   ".agents/skills/vehicle-pipeline/SKILL.md": {
     "engine/sf/hero-grille.mjs": "lines:^export function (grilleNoseX|recessGrilleCavity|buildHeroGrille)",
     "engine/sf/hero-bake.mjs": "lines:^const recipeVersion =|^export function bakeReviewedHero",
-    "engine/sf/workbench-suites.mjs": "lines:^export const RICHTER_ROI_CROPS =",
+    "engine/sf/workbench-suites.mjs": "lines:^export function resolveShotRoiCrops",
+    "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles",
     "engine/page/hero-mesh.ts": "lines:^fn frontOptics\\(|^export const HERO_SHADER ="
   },
   ".agents/skills/village-home-stack/SKILL.md": {
