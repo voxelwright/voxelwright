@@ -12,6 +12,10 @@ import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, WAY_O
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const near = (a, b, d = 1e-6) => Math.abs(a - b) <= d
+/** How far right of the car a point is as an eye sees it (cells; less than 0 is left). */
+const rightOf = (eye, car, p) => { const dx = car[0] - eye[0], dz = car[2] - eye[2], l = Math.hypot(dx, dz); return ((p[0] - car[0]) * -dz + (p[2] - car[2]) * dx) / l }
+/** Whether the mechanic stands at the car's front corner that the eye sees further right (of that corner and its twin across the car, `front` its way). */
+const righter = (eye, car, front, p) => { const a = [car[0] + front[0] * 17, 0, car[2] + front[2] * 17], twin = [2 * a[0] - p[0], 0, 2 * a[2] - p[2]]; return rightOf(eye, car, p) >= rightOf(eye, car, twin) }
 
 console.log('paint')
 {
@@ -117,7 +121,14 @@ let bay = null
     const nearEye = bayEye(bay, [toWorld(fit, clx, 30)[0], car[1], toWorld(fit, clx, 30)[1]], [-fit.nx, 0, -fit.nz], true), deep = bayEye(bay, [toWorld(fit, clx, 70)[0], car[1], toWorld(fit, clx, 70)[1]], [-fit.nx, 0, -fit.nz], true)
     const [, nlz] = toRoom(fit, nearEye.at[0], nearEye.at[2]), [, dlz] = toRoom(fit, deep.at[0], deep.at[2])
     check(nlz === -50 && dlz === -36, `upright, the eye keeps 8 m back from the car's middle wherever it stops, at most 6.4 m out and at least 3.6 (${nlz}, ${dlz})`)
-    check(mech.at[1] === fit.floorYCells && mlx >= 5 && mlx <= fit.widthM * 10 - 5 && mlz > toRoom(fit, car[0], car[2])[1] && Math.sign(mlx - clx) === -Math.sign(elx2 - clx) && (mlook[0] * mto[0] + mlook[1] * mto[1]) / mtl > 0.8, `the mechanic stands on the floor by the car's front corner, across from the eye, facing it (${mlx.toFixed(0)}, ${mlz.toFixed(0)})`)
+    check(mech.at[1] === fit.floorYCells && mlx >= 5 && mlx <= fit.widthM * 10 - 5 && mlz > toRoom(fit, car[0], car[2])[1] && righter(back.at, car, [-fit.nx, 0, -fit.nz], mech.at) && (mlook[0] * mto[0] + mlook[1] * mto[1]) / mtl > 0.8, `the mechanic stands on the floor by the car's front corner the eye sees further right (towards the card), facing it (${mlx.toFixed(0)}, ${mlz.toFixed(0)})`)
+    // A car stopped off the middle, or by a wall (seen at Avenue Body Shop and Fix Auto Folsom, #733: the mechanic
+    // squeezed against the wall at the picture's edge): to its right as the eye sees it where there is room, and with room.
+    for (const lx of [16, 30, fit.widthM * 10 - 30, fit.widthM * 10 - 16]) {
+      const [wx, wz] = toWorld(fit, lx, 50), off = [wx, fit.floorYCells + 8, wz], e2 = bayEye(bay, off, [-fit.nx, 0, -fit.nz]), m2 = mechanicAt(bay, off, [-fit.nx, 0, -fit.nz], e2.at), [m2x] = toRoom(fit, m2.at[0], m2.at[2])
+      const room = lx > 20 && lx < fit.widthM * 10 - 20
+      check(Math.abs(m2x - lx) >= 15 && m2x >= 5 && m2x <= fit.widthM * 10 - 5 && (!room || righter(e2.at, off, [-fit.nx, 0, -fit.nz], m2.at)), `a car stopped ${(lx / 10).toFixed(1)} m from the room's left: the mechanic stands clear of it${room ? ', at the corner seen further right' : ', on the side with room'} (${m2x.toFixed(0)})`)
+    }
   }
 }
 {

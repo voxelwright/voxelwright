@@ -80,14 +80,15 @@ export const DELIVERY_GARAGE = 'avenue-body-shop'
 /** The garages open in this page (`?delivery=1` or `?garages=1`): all of them, mechanics all over the city. */
 export const openGarages = (): string[] => GARAGES.map((g) => g.id)
 /**
- * Whether a point (metres) is on the pavement before an open garage's door: up to 5 m out and a metre past either
- * side. Nothing is set down there (neighborhood.ts: a shop's planter or A-frame would stand in the way in).
+ * Whether a point (metres) is before an open garage's front: up to 8 m out (the pavement and the parking lane at its
+ * kerb) and a metre past either side. Nothing is set down there (neighborhood.ts: a shop's planter or A-frame would
+ * stand in the way in) and no car is parked there (street.ts), as at a driveway.
  */
 export function beforeDoor(open: readonly string[], xM: number, zM: number): boolean {
   for (const g of GARAGES) {
     if (!open.includes(g.id)) continue
     const dx = xM - g.x, dz = zM - g.z, out = dx * g.nx + dz * g.nz, along = dz * g.nx - dx * g.nz
-    if (out > -1 && out < 5 && Math.abs(along) < g.widthM / 2 + 1) return true
+    if (out > -1 && out < 8 && Math.abs(along) < g.widthM / 2 + 1) return true
   }
   return false
 }
@@ -319,8 +320,8 @@ export const COATED_S = 1.1
 
 /**
  * Where the mechanic stands while the car is worked on, and which way they face (cells, feet on the floor; facing 0
- * north): by the car's front corner on the side away from the eye, so the whole of them shows past the bonnet and
- * none of the car is behind them. Seen from behind the car (a tall picture, `bayEye`), beside its rear door on the side
+ * north): by the car's front corner on the side that is to the right of it as the eye sees it, between the car and
+ * the card, unless the car stopped too near the wall there for them to stand (then the other). Seen from behind the car (a tall picture, `bayEye`), beside its rear door on the side
  * where the room is wider, far enough out that the car's tail never hides them.
  */
 export function mechanicAt(bay: Bay, car: readonly number[], front: readonly number[], eye: readonly number[], tall = false): { at: [number, number, number]; yaw: number } {
@@ -328,10 +329,15 @@ export function mechanicAt(bay: Bay, car: readonly number[], front: readonly num
   const W = bay.fit.widthM * M
   // (Across the room: which way +side goes, and the car's place in it.)
   const [lx0] = toRoom(bay.fit, car[0], car[2]), [lx1] = toRoom(bay.fit, car[0] + sx * 10, car[2] + sz * 10)
-  const away = tall ? ((lx1 > lx0) === (lx0 < W / 2) ? 1 : -1) : sx * (car[0] - eye[0]) + sz * (car[2] - eye[2]) >= 0 ? 1 : -1
   // (Seen from behind, beside the rear door: nearer the eye, the edge of a narrow picture cuts them. Either way 17 cells or more off the car's middle line: nearer, a car still
   // settling as it comes in knocks them over.)
   const along = tall ? -8 : 17, side = tall ? 18 : 17
+  // (Wide: on the side that is to the right of the car as the eye sees it, between the car and the card, unless the car
+  // stopped too near the wall there for them to stand; seen at Avenue Body Shop and Fix Auto Folsom, #733.)
+  const dx = car[0] - eye[0], dz = car[2] - eye[2], seen = (way: number) => (fx * along + sx * way * side) * -dz + (fz * along + sz * way * side) * dx
+  const right = seen(1) >= seen(-1) ? 1 : -1
+  const roomOn = (way: number) => { const [lx] = toRoom(bay.fit, car[0] + fx * along + sx * way * side, car[2] + fz * along + sz * way * side); return lx >= 5 && lx <= W - 5 }
+  const away = tall ? ((lx1 > lx0) === (lx0 < W / 2) ? 1 : -1) : !roomOn(right) && roomOn(-right) ? -right : right
   // Clear of the wall: the room's own measure across, kept 5 cells in.
   let x = car[0] + fx * along + sx * away * side, z = car[2] + fz * along + sz * away * side
   const [lx, lz] = toRoom(bay.fit, x, z), [cx, cz] = toWorld(bay.fit, Math.min(W - 5, Math.max(5, lx)), lz)
