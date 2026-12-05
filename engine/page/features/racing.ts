@@ -45,6 +45,7 @@ import { PURSUIT_BUSTED, PURSUIT_CHASE, PURSUIT_COOLDOWN, PURSUIT_EVADE, Pursuit
 import { createRace, gridSlots, restartKey, type Race, type RacePhase, type RaceStorage } from '../racing/race-core.ts'
 import { J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
 import type { GridSlot } from '../street.ts'
+import { routeGuide, type RouteGuide } from '../racing/race-route.ts'
 import { NITRO_PIPS, raceHud, type FinishAction, type RaceHud, type RaceHudState } from '../racing/race-hud.ts'
 import { MENU_KEY, menuCourses, raceMenu, type RaceConfig, type RaceMenu } from '../racing/race-menu.ts'
 import { drawRaceMapLayer, type RaceMapContext, type RaceMapState, type RaceMapTransform } from '../racing/race-minimap.ts'
@@ -255,6 +256,9 @@ const hudState: RaceHudState = {
   checkpoint: null, unit: 'kmh',
 }
 const guide = { bearing: 0, distance: 0 }
+/** The arrow along the road (race-route.ts), made with the race when the street has its router and the course is ordered; null: the straight line to the gate. */
+let routeArrow: RouteGuide | null = null
+const routeOut = { bearing: 0, distance: 0, onRoute: false }
 // The minimap layer's state.
 const mapState: RaceMapState = { route: [], loop: false, checkpoints: [], next: 0, rivals: [], cops: [], markers: [], time: 0 }
 
@@ -460,7 +464,7 @@ function clearCars(): void {
   street?.raceTraffic(null)
   for (let i = 0; i < rivalIds.length; i++) { if (rivalIds[i] >= 0) street?.remove(rivalIds[i]); rivalIds[i] = -1 }
   for (let u = 0; u < copIds.length; u++) { if (copIds[u] >= 0) street?.remove(copIds[u]); copIds[u] = -1; copTarget[u] = -1 }
-  pack = null; cops = null; rivalCount = 0; copsMost = 0
+  pack = null; cops = null; rivalCount = 0; copsMost = 0; routeArrow = null
   rivalPaint.fill(-1)
   others.length = 0; otherAt.length = 0; otherVel.length = 0
 }
@@ -712,7 +716,7 @@ export const racingFeature: RacingFeature = {
     offs.push(bindFlares(race, flares, 'player', () => seconds * 1000))
     offs.push(race.on('launch', (e) => { if (e.racerId === 'player' && e.boost > 0) launchUntil = clock + e.boostMs }))
     offs.push(race.on('checkpoint', (e) => { if (e.racerId === 'player') hudState.splitDelta = e.deltaMs === null ? null : e.deltaMs / 1000 })) // the split plate's delta (null until there is a best run to compare against)
-    offs.push(race.on('reset', () => { hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
+    offs.push(race.on('reset', () => { routeArrow?.reset(); hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
     offs.push(race.on('finish', (e) => {
       if (e.racerId !== 'player' || !hud) return
       hud.finish({ position: e.place, racers: race?.standings().length ?? 1, totalTime: e.totalMs / 1000, bestLap: race?.best()?.lapMs != null ? race.best()!.lapMs! / 1000 : null, copsWrecked: cops?.takedowns ?? 0 })
@@ -720,7 +724,10 @@ export const racingFeature: RacingFeature = {
       if (e.newBest && e.saved) say('A new best time.')
     }))
     if (street) holdGrid(street, true)
-    street?.raceTraffic({ line: street.macro.router ? racingLine(street.macro.router, found) : null, density: c.traffic.density })
+    const line = street?.macro.router ? racingLine(street.macro.router, found) : null
+    street?.raceTraffic({ line, density: c.traffic.density })
+    // The arrow follows this line through the gates in the order they are taken (an open course has no order: the straight line).
+    routeArrow = line && found.mode !== 'open' ? routeGuide(Array.from(line, (v) => v / CELLS_PER_M), Array.from({ length: found.laps }).flatMap(() => lapGates(found)).map((g) => ({ x: g.at[0], z: g.at[1], radius: g.radiusM }))) : null
     if (street && withRivals) {
       spawnRivals(street, found)
       // Every rival on the grid before the countdown, as the street comes to hold the roads behind the player.
@@ -873,10 +880,14 @@ export const racingFeature: RacingFeature = {
     const t = live.targets('player')
     const next = t.next[0]
     if (next && car) {
-      const dx = next.at[0] - car.x / CELLS_PER_M, dz = next.at[1] - car.z / CELLS_PER_M
-      let b = Math.atan2(dx, -dz) - car.yaw
-      b = Math.atan2(Math.sin(b), Math.cos(b))
-      guide.bearing = b; guide.distance = Math.hypot(dx, dz)
+      // Along the road to the gate (race-route.ts) where the car is on the racing line, else the straight line to it.
+      const along = routeArrow?.update({ x: car.x / CELLS_PER_M, z: car.z / CELLS_PER_M, yaw: car.yaw }, car.kmh / 3.6, mine.taken, routeOut)
+      if (along) { guide.bearing = along.bearing; guide.distance = along.distance } else {
+        const dx = next.at[0] - car.x / CELLS_PER_M, dz = next.at[1] - car.z / CELLS_PER_M
+        let b = Math.atan2(dx, -dz) - car.yaw
+        b = Math.atan2(Math.sin(b), Math.cos(b))
+        guide.bearing = b; guide.distance = Math.hypot(dx, dz)
+      }
       hudState.checkpoint = guide
     } else hudState.checkpoint = null
     const d = cops
