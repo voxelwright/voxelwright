@@ -84,12 +84,12 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
 // ── 3. A slow ramp with noisy readings: the scale only falls, in few steps. Covers smoothing and the deadband. ──
 {
   const load = (i) => ({ k: 8 + 12 * Math.min(1, i / 2400), jitter: 0.12 })
-  const a = run({ frames: 2700, load })
+  const a = run({ frames: 2700, load, start: 1 })
   assert.equal(a.ups, 0, `ramp: ${a.ups} raises while the load only grew`)
   assert.ok(a.downs <= 20, `ramp: ${a.downs} drops`)
   const over = a.costs.filter((c) => c > B60).length
   assert.ok(over <= 3, `ramp: ${over} frames over budget`)
-  const raw = run({ frames: 2700, load, config: { history: 1, deadband: 0, raiseDwell: 0, minChangeFrames: 0, outlierRatio: Infinity } })
+  const raw = run({ frames: 2700, load, start: 1, config: { history: 1, deadband: 0, raiseDwell: 0, minChangeFrames: 0, outlierRatio: Infinity } })
   assert.ok(raw.ups > 5, `ramp control: unsmoothed it should wobble (${raw.ups} raises)`)
   console.log(`res-governor ramp: ${a.downs} drops, ${a.ups} raises, ${over} late frames (unsmoothed: ${raw.ups} raises)`)
 }
@@ -167,7 +167,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   // Resting at 30 a second on purpose: the long intervals say nothing (no clock: nothing moves).
   const r = createGovernor(RANGE)
   for (let i = 0; i < 1200; i++) r.frame({ budgetMs: B60, intervalMs: B30, workCpuMs: 2, calm: true })
-  assert.equal(r.scale, 1)
+  assert.equal(r.scale, 0.67, 'opens at the Quality scale; resting without a clock moves nothing')
   // Quality to Performance and back: the guard rests at its ceiling again.
   r.setRole('guard'); assert.equal(r.scale, 0.67); r.setRole('drive'); r.setRole('guard'); assert.equal(r.scale, 0.67)
   console.log('res-governor pinned and resting: held')

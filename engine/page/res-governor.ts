@@ -162,7 +162,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const ceiling = () => (wantRole === 'guard' ? Math.min(r.max, r.quality) : r.max)
   const snap = (v: number) => Math.round(Math.floor(v / c.quantum + 1e-6) * c.quantum * 1e4) / 1e4
   const bound = (v: number) => clamp(snap(v), r.min, ceiling())
-  let scale = ceiling(), shed = 0, clocked = false
+  // A page opens at the Quality scale (capped at the max) and climbs: a phone without a clock would need several backoffs to come down.
+  let scale = Math.min(ceiling(), r.quality), shed = 0, clocked = false
   // The GPU model: cost = fixed + k * scale^2.
   let k = 0, fixed = 0
   let pending = false, pScale = 0, pScaled = 0, pFixed = 0
