@@ -892,9 +892,9 @@
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
     "engine/test/ai-audio.mjs": "lines:^const check =",
-    "engine/page/sound/sim-engine.ts": "lines:^export function rungs|last.load - 0.12|Math.min\\(1.6",
+    "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|^export const throttleOf|village-engine|postMessage",
     "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3"
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB) ="
   },
   "guide/studio.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",

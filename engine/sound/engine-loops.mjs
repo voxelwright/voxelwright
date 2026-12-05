@@ -57,10 +57,11 @@ export function ladder(idle, redline) {
   return Array.from({ length: n }, (_, i) => Math.round(idle * (redline / idle) ** (i / (n - 1))))
 }
 
-/** Designed loop loudness (RMS, dBFS): -27 at idle to -17 at redline on load, 8 dB under that off load. */
+/** Designed loop loudness (RMS, dBFS): -27 at idle to -17 at redline on load; off load 4 dB under at idle, 8 at redline. */
 export function targetDb(rpm, idle, redline, on) {
   const k = Math.log(rpm / idle) / Math.log(redline / idle)
-  return -27 + 10 * k - (on ? 0 : 8)
+  // Off load is 4 dB under at idle (the game idles on the off-load set, and an idling engine is not coasting) and 8 at redline.
+  return -27 + 10 * k - (on ? 0 : 4 + 4 * k)
 }
 
 export function readWavFloat(path) {

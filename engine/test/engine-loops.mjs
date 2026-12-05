@@ -13,13 +13,14 @@
 // manifest has no engines yet.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { peaks, rms, db, spectrum } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
-import { engineFor, rungs, realRpm } from '../page/sound/sim-engine.ts'
+import { engineFor, realRpm, throttleOf } from '../page/sound/sim-engine.ts'
+import { EngineLoops } from '../page/sound/dsp.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const args = process.argv.slice(2)
@@ -33,14 +34,7 @@ const fail = (msg) => { failed++; console.log(`  FAIL ${msg}`) }
 
 // The player's arithmetic (engine/page/sound/sim-engine.ts).
 {
-  const ladder = [800, 1000, 1300, 1700]
-  for (const r of [500, 800, 900, 1000, 1150, 1699, 1700, 2500]) {
-    const w = rungs(ladder, r)
-    const power = w.reduce((a, q) => a + q.w * q.w, 0)
-    if (Math.abs(power - 1) > 1e-9) fail(`rungs at ${r} rpm: power ${power}, want 1`)
-    if (w.some((q) => ladder[q.i] > r * 1.31 || ladder[q.i] < r / 1.31) && r >= 800 && r <= 1700) fail(`rungs at ${r} rpm reach past a neighbour`)
-  }
-  if (Math.abs((rungs(ladder, 1000).find((q) => q.i === 1)?.w ?? 0) - 1) > 1e-9) fail('rungs: at a rung, that rung is all of it')
+  if (throttleOf(0.1) !== 0 || throttleOf(0.5) !== 1) fail('throttleOf: coasting is 0 and the pedal down is 1')
   const e = { idle: 700, redline: 7000 }
   if (realRpm(e, 0.15) !== 700 || realRpm(e, 0.99) !== 7000 || realRpm(e, 0) !== 700) fail('realRpm: game 0.15 is idle and 0.99 redline')
   // Every combustion car in the fleet gets the engine profiles.json gives it, and a made car the fallback.
@@ -50,6 +44,23 @@ const fail = (msg) => { failed++; console.log(`  FAIL ${msg}`) }
     const got = engineFor(all, car, fallback)
     if (got !== p.id) fail(`${car} plays ${got}, want ${p.id}`)
   }
+  // The names the game really gives its cars (the shipped fleet files, the summoned coupe and kart, the courier
+  // vehicles), not profiles.json's own: each combustion one reaches the engine meant for it, each electric none.
+  const { powertrainOf } = await import('../page/living.ts')
+  const valet = join(ROOT, 'engine/page/valet')
+  const real = readdirSync(valet).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(valet, f), 'utf8')))
+  const said = (file, re) => [...readFileSync(join(ROOT, file), 'utf8').matchAll(re)].map((m) => ({ name: m[1] }))
+  real.push(...said('engine/page/summon.ts', /name: '([^']+)'/g), ...said('engine/page/delivery-vehicles.ts', /^    name: '([^']+)'/gm))
+  const meant = Object.fromEntries(profiles.flatMap((p) => p.cars.map((c) => [c.toLowerCase(), p.id])))
+  for (const car of real) {
+    if (!car.name || /rack|deck|mount|e-scooter/i.test(car.name)) continue
+    const kind = powertrainOf(car)
+    const got = engineFor(all, car.name, fallback)
+    if (kind === 'combustion' && meant[car.name.toLowerCase()] && got !== meant[car.name.toLowerCase()]) fail(`the game's "${car.name}" plays ${got}, want ${meant[car.name.toLowerCase()]}`)
+    if (kind === 'combustion' && !meant[car.name.toLowerCase()]) console.log(`  the game's "${car.name}" has no engine of its own: plays ${got}`)
+  }
+  console.log(`  the game's cars: ${real.filter((c) => c.name && !/rack|deck|mount|e-scooter/i.test(c.name)).map((c) => `${c.name} -> ${powertrainOf(c) === 'combustion' ? engineFor(all, c.name, fallback) : powertrainOf(c)}`).join(', ')}`)
+  if (!real.some((c) => c.name === 'Richter K3')) fail('no car in the game is called Richter K3 any more')
   for (const made of ['flying bathtub', 'a red dragon cart?', '']) if (engineFor(all, made, fallback) !== fallback && engineFor(all, made, fallback) !== 'kart_single') fail(`made car "${made}" plays ${engineFor(all, made, fallback)}, want ${fallback}`)
 }
 
@@ -125,6 +136,47 @@ for (const [id, e] of engines) {
     if (i && on !== undefined && on < level.get(`${rpms[i - 1]}on`) - 1) fail(`${id} ${rpms[i]}: on load quieter than at ${rpms[i - 1]} rpm`)
   }
 }
+// The player itself (dsp.ts EngineLoops), between every pair of rungs at three start phases: no hole where two rungs
+// overlap (the independent listen of #715 measured up to -17.5 dB with each loop at a random phase).
+const RIPPLE_DB = 3
+function ripple(e, x, scramble) {
+  const loops = e.points.map((p) => ({ rpm: p.rpm, on: p.load === 'on', cycles: p.cycles, data: x.slice(Math.round(p.start * SR), Math.round((p.start + p.length) * SR)) }))
+  const level = (d) => rms(d)
+  let worst = 0, most = 0
+  for (const on of [true, false]) {
+    const set = loops.filter((l) => l.on === on).sort((a, b) => a.rpm - b.rpm)
+    const eng = new EngineLoops(SR)
+    eng.load(loops, e.stroke ?? 4)
+    if (scramble) for (const r of [...eng.on, ...eng.off]) r.shift = Math.random()
+    for (let k = 0; k + 1 < set.length; k++) {
+      for (let t = 0.1; t < 0.95; t += 0.2) {
+        const rpm = set[k].rpm * (set[k + 1].rpm / set[k].rpm) ** t
+        const want = Math.exp(Math.log(level(set[k].data)) * (1 - t) + Math.log(level(set[k + 1].data)) * t)
+        for (let trial = 0; trial < 3; trial++) {
+          eng.phase = Math.random() * 1e4
+          eng.want = { rpm, throttle: on ? 1 : 0, level: 1 }
+          eng.rpm = rpm; eng.throttle = on ? 1 : 0; eng.level = 1
+          const out = new Float32Array(Math.round(0.5 * SR))
+          eng.render(out, out.length)
+          const d = db(rms(out) / want)
+          worst = Math.min(worst, d); most = Math.max(most, d)
+        }
+      }
+    }
+  }
+  return { worst, most }
+}
+let scrambledWorst = 0
+for (const [id, e] of engines) {
+  const x = decode(e.file)
+  const r = ripple(e, x, false), bad = ripple(e, x, true)
+  scrambledWorst = Math.min(scrambledWorst, bad.worst)
+  console.log(`${id}: between rungs ${r.worst.toFixed(1)} to +${r.most.toFixed(1)} dB (out of step: ${bad.worst.toFixed(1)})`)
+  if (r.worst < -RIPPLE_DB || r.most > RIPPLE_DB) fail(`${id}: the level between rungs swings ${r.worst.toFixed(1)} to +${r.most.toFixed(1)} dB, want within ${RIPPLE_DB}`)
+}
+// The check must see the fault it is for: with the rungs out of step it fails.
+if (engines.length >= 3 && scrambledWorst > -RIPPLE_DB) fail(`the ripple check cannot see rungs out of step (worst ${scrambledWorst.toFixed(1)} dB)`)
+
 if (!args.includes('--node-only')) await inChrome()
 console.log(failed ? `engine-loops: ${failed} failed` : `engine-loops: ${engines.length} engines pass`)
 process.exit(failed ? 1 : 0)
