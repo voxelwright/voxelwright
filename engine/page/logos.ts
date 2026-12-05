@@ -134,12 +134,17 @@ export const MARKS: Record<string, Mark> = {
 /** How finely a glyph is drawn to be read as pixel art: pixels a unit of its square of 24. */
 const FINE = 20
 const glyphs = new Map<string, Uint8ClampedArray>()
-/** Its glyph in flat colours as its pixel art at `side` px draws it, FINE pixels a unit (drawn once). */
+/**
+ * Its glyph in flat colours as its pixel art at `side` px draws it, FINE pixels a unit (drawn once). Its canvas is kept
+ * in memory (`willReadFrequently`): Chrome draws a 2D canvas on the GPU by default, and reading one back waits for
+ * every frame the GPU has queued. In a race that read took 197 ms the first time a sign came into view (#704, Bay to
+ * Broadway at 361 m); test/canvas-readback.mjs holds every read-back canvas of the page to this.
+ */
 const glyphOf = (mark: Mark, side: number) => {
   const fine = side >= (mark.pixels.finer ?? 0), key = `${mark.name}${fine ? ' fine' : ''}`
   let got = glyphs.get(key)
   if (!got) {
-    const paper = new OffscreenCanvas(24 * FINE, 24 * FINE), pen = paper.getContext('2d')!
+    const paper = new OffscreenCanvas(24 * FINE, 24 * FINE), pen = paper.getContext('2d', { willReadFrequently: true })!
     pen.scale(FINE, FINE); mark.pixels.paint(pen, fine)
     glyphs.set(key, (got = pen.getImageData(0, 0, 24 * FINE, 24 * FINE).data))
   }
