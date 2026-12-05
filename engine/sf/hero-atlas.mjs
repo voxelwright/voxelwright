@@ -142,7 +142,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null }) {
+export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null, paintFairing = null }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -322,7 +322,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
         const shadeKey = find(shade, 3*f+i)
         let group = shades.get(shadeKey)
         if (!group) {
-          group = { p: face.points[i], layer, sum: [0,0,0], faces: [] }
+          group = { p: face.points[i], vertex: face.ids[i], layer, sum: [0,0,0], faces: [] }
           shades.set(shadeKey, group)
         }
         fan = { p: face.points[i], layer, part, vertex, group, charts: new Map() }
@@ -381,9 +381,9 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     group.samples = null
     group.transferred = dot(sum, sum) > 1e-12 ? unit(sum) : group.normal
   }
-  // Exterior paint keeps the transferred 322K source normals (bilateral Taubin staircased curved tailgate panels into
-  // flat blotches and smeared the black door reflection). Smooth each glass pane with GLASS_FAIRING instead, whose
-  // shattered streaks came from the source's own facets.
+  // Exterior paint keeps the transferred 322K source normals unless its car opts into `paintFairing` below (bilateral
+  // Taubin staircased curved tailgate panels into flat blotches and smeared the black door reflection). Smooth each
+  // glass pane with GLASS_FAIRING, whose shattered streaks came from the source's own facets.
   {
     const glass = [...shades.values()].filter((group) => group.layer === 1)
     const index = new Map(glass.map((group, k) => [group, k]))
@@ -397,6 +397,21 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     glass.forEach((group, k) => { normals.set(group.transferred, k * 3); points.set(group.p, k * 3); guide.set(group.normal, k * 3) })
     const faired = fairNormals({ normals, points, links: links.map((set) => Int32Array.from(set)), ...GLASS_FAIRING, guide })
     glass.forEach((group, k) => { group.transferred = Array.from(faired.subarray(k * 3, k * 3 + 3)) })
+  }
+  // Paint fairing (#584, opt-in per car): the generated sources' panels carry 5-50 cm waves that the transferred
+  // normals keep and black gloss shows as wobbling highlights; a robust local fit straightens them (`fairPaintNormals`).
+  if (paintFairing) {
+    const list = [...shades.values()], index = new Map(list.map((group, k) => [group, k]))
+    const points = new Float32Array(list.length * 3), normals = new Float32Array(list.length * 3)
+    const vertex = new Int32Array(list.length), paint = new Uint8Array(list.length)
+    list.forEach((group, k) => {
+      points.set(group.p, k * 3); normals.set(group.transferred, k * 3)
+      vertex[k] = group.vertex; paint[k] = group.layer === 0 ? 1 : 0
+    })
+    const triangles = new Int32Array(faces.length * 3), faceOk = new Uint8Array(faces.length)
+    faces.forEach((face, f) => { face.fans.forEach((fan, k) => { triangles[f * 3 + k] = index.get(fan.group) }); faceOk[f] = face.layer === 0 ? 1 : 0 })
+    const { normals: faired } = fairPaintNormals({ points, normals, vertex, paint, faces: triangles, faceOk }, paintFairing === true ? {} : paintFairing)
+    list.forEach((group, k) => { if (paint[k]) group.transferred = Array.from(faired.subarray(k * 3, k * 3 + 3)) })
   }
   for (const fan of fans.values()) fan.transferred = fan.group.transferred
 
@@ -1437,6 +1452,173 @@ export function fairNormals({ normals, points, links, iterations, lambda, mu, si
     from = to
   }
   return from
+}
+
+/** Defaults the patrol and the Richter K3 were checked with (vehicle-pipeline skill). */
+export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepDeg: 18, reweights: 3, minNeighbours: 12, creaseDeg: 35, priorDeg: 8 })
+
+/**
+ * Fairs a per-vertex paint normal field by a robust local fit (#584). Every `paint` group takes the normal of a
+ * quadric height field fitted, by weighted least squares on slopes, to the normals of the paint groups within
+ * `radius` (fine cells) of it, reached over paint faces only, so the flood stops at glass, trim, lamps and chrome.
+ * A quadric holds a panel's own curvature (no flat blotches on a curved tailgate) while waves shorter than about
+ * the radius fall out. Neighbours far off the fit are down-weighted on their residual (`residualDeg`, `reweights`
+ * passes, the first leaning toward neighbours facing as the centre does by `priorDeg`), so a soft character line
+ * beside a vertex never bends it; a vertex far off its own neighbourhood's fit sits on such a feature and keeps its
+ * normal in proportion (`keepDeg`). Positions never move.
+ *
+ * points, normals: group positions and unit normals (n x 3); `vertex[i]`: the mesh vertex group i sits on (groups
+ * on one corner share it); `paint[i]`: smooth and read group i; `faces`: group triangles, `faceOk[f]` when face f is
+ * paint. At each vertex the flood reads the paint group facing most nearly as the centre does, within `creaseDeg`.
+ */
+export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk }, options = {}) {
+  const { radius, residualDeg, keepDeg, reweights, minNeighbours, creaseDeg, priorDeg } = { ...PAINT_FAIRING, ...options }
+  const n = points.length / 3, fcount = faces.length / 3
+  let vn = 0
+  for (let i = 0; i < n; i++) vn = Math.max(vn, vertex[i] + 1)
+  const paintFace = (f) => faceOk[f] && paint[faces[f * 3]] && paint[faces[f * 3 + 1]] && paint[faces[f * 3 + 2]]
+  // Group areas (a third of each paint face) and the vertex graph over paint faces (CSR, duplicates harmless).
+  const area = new Float64Array(n), vdeg = new Int32Array(vn), gdeg = new Int32Array(vn)
+  for (let i = 0; i < n; i++) if (paint[i]) gdeg[vertex[i]]++
+  for (let f = 0; f < fcount; f++) {
+    if (!paintFace(f)) continue
+    const a = faces[f * 3], b = faces[f * 3 + 1], c = faces[f * 3 + 2]
+    const ux = points[b * 3] - points[a * 3], uy = points[b * 3 + 1] - points[a * 3 + 1], uz = points[b * 3 + 2] - points[a * 3 + 2]
+    const vx = points[c * 3] - points[a * 3], vy = points[c * 3 + 1] - points[a * 3 + 1], vz = points[c * 3 + 2] - points[a * 3 + 2]
+    const third = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 6
+    area[a] += third; area[b] += third; area[c] += third
+    vdeg[vertex[a]] += 2; vdeg[vertex[b]] += 2; vdeg[vertex[c]] += 2
+  }
+  const off = new Int32Array(vn + 1), goff = new Int32Array(vn + 1)
+  for (let v = 0; v < vn; v++) { off[v + 1] = off[v] + vdeg[v]; goff[v + 1] = goff[v] + gdeg[v] }
+  const adj = new Int32Array(off[vn]), fill = off.slice(0, vn), groupsAt = new Int32Array(goff[vn]), gfill = goff.slice(0, vn)
+  for (let i = 0; i < n; i++) if (paint[i]) groupsAt[gfill[vertex[i]]++] = i
+  for (let f = 0; f < fcount; f++) {
+    if (!paintFace(f)) continue
+    for (let k = 0; k < 3; k++) {
+      const a = vertex[faces[f * 3 + k]]
+      adj[fill[a]++] = vertex[faces[f * 3 + (k + 1) % 3]]
+      adj[fill[a]++] = vertex[faces[f * 3 + (k + 2) % 3]]
+    }
+  }
+
+  const out = Float32Array.from(normals)
+  const seen = new Int32Array(vn).fill(-1), queue = new Int32Array(vn)
+  const creaseCos = Math.cos(creaseDeg * Math.PI / 180)
+  const inv2s = 1 / (2 * Math.tan(residualDeg * Math.PI / 180) ** 2), keep2 = 2 * Math.tan(keepDeg * Math.PI / 180) ** 2
+  const M = new Float64Array(25), rhs = new Float64Array(5), sol = new Float64Array(5)
+  let U = new Float64Array(256), V = new Float64Array(256), GU = new Float64Array(256), GV = new Float64Array(256), W0 = new Float64Array(256), W = new Float64Array(256), C = new Float64Array(256)
+  const stats = { paint: 0, fitted: 0, sparse: 0, widened: 0, kept: 0, stamp: 0 }
+  for (let i = 0; i < n; i++) {
+    if (!paint[i] || !(area[i] > 0)) continue
+    stats.paint++
+    const px = points[i * 3], py = points[i * 3 + 1], pz = points[i * 3 + 2]
+    const nx = normals[i * 3], ny = normals[i * 3 + 1], nz = normals[i * 3 + 2]
+    // A tangent frame on the centre's own normal.
+    const ax = Math.abs(nx) < 0.9 ? 1 : 0, ay = 1 - ax
+    let t1x = -ay * nz, t1y = ax * nz, t1z = ay * nx - ax * ny
+    const l1 = Math.hypot(t1x, t1y, t1z); t1x /= l1; t1y /= l1; t1z /= l1
+    const t2x = ny * t1z - nz * t1y, t2y = nz * t1x - nx * t1z, t2z = nx * t1y - ny * t1x
+    // Flood within the radius; widen up to twice (by 1.6x) where the reduced mesh is too sparse to fit.
+    let m = 0, grown = 0
+    for (let reach = radius; ; reach *= 1.6, grown++) {
+      const stamp = stats.stamp++, reach2 = reach * reach, spread = 1 / (2 * (reach / 2) ** 2)
+      let head = 0, tail = 0
+      m = 0
+      queue[tail++] = vertex[i]; seen[vertex[i]] = stamp
+      while (head < tail) {
+        const v = queue[head++]
+        let j = -1, best = creaseCos
+        for (let e = goff[v]; e < goff[v + 1]; e++) {
+          const g = groupsAt[e], c = normals[g * 3] * nx + normals[g * 3 + 1] * ny + normals[g * 3 + 2] * nz
+          if (c > best) { best = c; j = g }
+        }
+        if (j >= 0 && area[j] > 0) {
+          if (m === U.length) [U, V, GU, GV, W0, W, C] = [U, V, GU, GV, W0, W, C].map((a) => { const b = new Float64Array(a.length * 2); b.set(a); return b })
+          const dx = points[j * 3] - px, dy = points[j * 3 + 1] - py, dz = points[j * 3 + 2] - pz
+          const mx = normals[j * 3], my = normals[j * 3 + 1], mz = normals[j * 3 + 2]
+          U[m] = dx * t1x + dy * t1y + dz * t1z; V[m] = dx * t2x + dy * t2y + dz * t2z
+          GU[m] = -(mx * t1x + my * t1y + mz * t1z) / best; GV[m] = -(mx * t2x + my * t2y + mz * t2z) / best
+          W0[m] = area[j] * Math.exp(-(dx * dx + dy * dy + dz * dz) * spread); C[m] = best
+          m++
+        }
+        for (let e = off[v]; e < off[v + 1]; e++) {
+          const k = adj[e]
+          if (seen[k] === stamp) continue
+          seen[k] = stamp
+          const g = groupsAt[goff[k]] // any group of k: they share the position
+          const ex = points[g * 3] - px, ey = points[g * 3 + 1] - py, ez = points[g * 3 + 2] - pz
+          if (ex * ex + ey * ey + ez * ez <= reach2) queue[tail++] = k
+        }
+      }
+      if (m >= minNeighbours || grown >= 2) break
+    }
+    if (m < minNeighbours) { stats.sparse++; continue }
+    if (grown) stats.widened++
+    // Slopes of h(u, v) = a u + b v + c u²/2 + d uv + e v²/2: h_u = a + c u + d v, h_v = b + d u + e v.
+    // The first pass leans toward neighbours facing as the centre does, so a fit beside a soft character line
+    // starts on the centre's own side of it; later passes weigh by residual to the fit alone.
+    const prior = 1 / (2 * (priorDeg * Math.PI / 180) ** 2)
+    for (let j = 0; j < m; j++) W[j] = W0[j] * Math.exp(-2 * (1 - C[j]) * prior)
+    let ok = false
+    for (let pass = 0; pass <= reweights; pass++) {
+      M.fill(0); rhs.fill(0)
+      for (let j = 0; j < m; j++) {
+        const u = U[j], v = V[j], w = W[j], gu = GU[j], gv = GV[j]
+        // Row u: [1, 0, u, v, 0]; row v: [0, 1, 0, u, v].
+        M[0] += w; M[2] += w * u; M[3] += w * v
+        M[6] += w; M[8] += w * u; M[9] += w * v
+        M[12] += w * u * u; M[13] += w * u * v
+        M[18] += w * (v * v + u * u); M[19] += w * u * v
+        M[24] += w * v * v
+        rhs[0] += w * gu; rhs[1] += w * gv; rhs[2] += w * u * gu; rhs[3] += w * (v * gu + u * gv); rhs[4] += w * v * gv
+      }
+      for (let r = 0; r < 5; r++) for (let c = 0; c < r; c++) M[r * 5 + c] = M[c * 5 + r]
+      const ridge = 1e-6 * (M[0] + M[6] + M[12] + M[18] + M[24])
+      M[12] += ridge; M[18] += ridge; M[24] += ridge
+      if (!(ok = solve5(M, rhs, sol))) break
+      if (pass === reweights) break
+      for (let j = 0; j < m; j++) {
+        const u = U[j], v = V[j]
+        const r = (GU[j] - sol[0] - sol[2] * u - sol[3] * v) ** 2 + (GV[j] - sol[1] - sol[3] * u - sol[4] * v) ** 2
+        W[j] = W0[j] * Math.exp(-r * inv2s)
+      }
+    }
+    if (!ok) { stats.sparse++; continue }
+    const a = sol[0], b = sol[1]
+    let ox = nx - a * t1x - b * t2x, oy = ny - a * t1y - b * t2y, oz = nz - a * t1z - b * t2z
+    let l = Math.hypot(ox, oy, oz)
+    ox /= l; oy /= l; oz /= l
+    // A centre far off its neighbourhood's fit sits on a feature (an arch lip's roll, a character line the crease
+    // split kept whole) and keeps its own normal in proportion, so the fit never paints the panel over it.
+    const keep = 1 - Math.exp(-(a * a + b * b) / keep2)
+    if (keep > 0.5) stats.kept++
+    ox += (nx - ox) * keep; oy += (ny - oy) * keep; oz += (nz - oz) * keep
+    l = Math.hypot(ox, oy, oz)
+    out[i * 3] = ox / l; out[i * 3 + 1] = oy / l; out[i * 3 + 2] = oz / l
+    stats.fitted++
+  }
+  delete stats.stamp
+  return { normals: out, stats }
+}
+
+/** Solves the 5 x 5 system M x = y in place (Gaussian elimination, partial pivoting); false when singular. */
+function solve5(M, y, x) {
+  const A = new Float64Array(30)
+  for (let r = 0; r < 5; r++) { for (let c = 0; c < 5; c++) A[r * 6 + c] = M[r * 5 + c]; A[r * 6 + 5] = y[r] }
+  for (let c = 0; c < 5; c++) {
+    let p = c
+    for (let r = c + 1; r < 5; r++) if (Math.abs(A[r * 6 + c]) > Math.abs(A[p * 6 + c])) p = r
+    if (!(Math.abs(A[p * 6 + c]) > 1e-12)) return false
+    if (p !== c) for (let k = 0; k < 6; k++) { const t = A[c * 6 + k]; A[c * 6 + k] = A[p * 6 + k]; A[p * 6 + k] = t }
+    for (let r = 0; r < 5; r++) {
+      if (r === c) continue
+      const f = A[r * 6 + c] / A[c * 6 + c]
+      if (f) for (let k = c; k < 6; k++) A[r * 6 + k] -= f * A[c * 6 + k]
+    }
+  }
+  for (let r = 0; r < 5; r++) x[r] = A[r * 6 + 5] / A[r * 6 + r]
+  return true
 }
 
 const smooth = (lo, hi, x) => {

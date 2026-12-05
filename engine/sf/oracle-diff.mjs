@@ -8,6 +8,7 @@
 //     depth of the source).
 //   - `analyzeCapture`: three channels (normalised paint/trim albedo, normal angle, silhouette/depth) into error maps,
 //     8-connected blobs ranked by area x contrast, and overlay images.
+//   - `reflectionStraightness`: how much the strip-light reflections on paint wobble (reported beside smoothness);
 //   - `surfaceSmoothness` / `smoothnessChannel`: crumple on paint (min-over-directions second difference of the normal,
 //     crumpled where most paint around is rough), scored on the bake and on the source, which the channels cannot see.
 //   - `compareWithBaseline`: new / fixed / worse / improved / unchanged against an earlier defects.json.
@@ -631,10 +632,82 @@ export function smoothnessChannel(capture, f, opts = {}) {
   const o = { ...SMOOTHNESS_DEFAULTS, ...opts }
   const result = {}
   for (const [side, plane] of [['baked', capture.bakedNormal], ['raw', capture.rawNormal]]) {
-    const { map, ...scores } = surfaceSmoothness(unpackNormals(plane, f.N), f.paint, f.W, f.H, f.ss, o)
-    result[side] = { ...scores, pass: scores.fine === null || scores.fine <= o.maxCrumple, map }
+    const normals = unpackNormals(plane, f.N)
+    const { map, ...scores } = surfaceSmoothness(normals, f.paint, f.W, f.H, f.ss, o)
+    // Reported, not gated: how straight the strip-light reflections run (`reflectionStraightness`).
+    const straightness = reflectionStraightness(normals, f.paint, f.W, f.H, f.ss)
+    result[side] = { ...scores, straightness, pass: scores.fine === null || scores.fine <= o.maxCrumple, map }
   }
   return result
+}
+
+// ── Reflection-line straightness (#584) ──
+
+/**
+ * Scales (px at 1280 wide) and gradient knee, calibrated on the patrol bake-off frames (Blender, side / 3q): raw 14.7 /
+ * 18.7, positions Laplacian 150 13.2 / -, normal-only fair 11.6 / 15.3, positions Laplacian 600 11.1 / 15.3 degrees.
+ */
+export const STRAIGHTNESS_DEFAULTS = Object.freeze({ erodePx: 3, smallPx: 6, largePx: 60, minGrad: 0.004, up: 1 })
+
+/** Masked Gaussian (three box passes each way) of a scalar plane: sum(mask f) / sum(mask). */
+function maskedBlur(src, mask, W, H, sigma) {
+  const r = Math.max(1, Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2))
+  const pass = (f, horiz) => {
+    const out = new Float32Array(W * H), n = horiz ? W : H, lines = horiz ? H : W
+    for (let line = 0; line < lines; line++) {
+      const at = (k) => (horiz ? line * W + k : k * W + line)
+      let s = 0
+      for (let k = 0; k <= Math.min(r, n - 1); k++) s += f[at(k)]
+      for (let k = 0; k < n; k++) {
+        out[at(k)] = s
+        if (k + r + 1 < n) s += f[at(k + r + 1)]
+        if (k - r >= 0) s -= f[at(k - r)]
+      }
+    }
+    return out
+  }
+  let a = new Float32Array(W * H), b = new Float32Array(W * H)
+  for (let p = 0; p < W * H; p++) if (mask[p]) { a[p] = src[p]; b[p] = 1 }
+  for (let k = 0; k < 3; k++) for (const horiz of [true, false]) { a = pass(a, horiz); b = pass(b, horiz) }
+  for (let p = 0; p < W * H; p++) a[p] = b[p] > 1e-6 ? a[p] / b[p] : 0
+  return a
+}
+
+/**
+ * How much the reflection lines on paint wobble: the isophotes of the normal's `up` component (the lines a long
+ * horizontal strip light draws on gloss paint), read as a doubled-angle orientation at `smallPx` and compared with
+ * their own direction at `largePx`. `wobbleDeg` is the weighted mean angle between the two over eroded paint
+ * (straight, parallel highlights score low however the panel curves; 10-20 cm waves score high).
+ * `surfaceSmoothness` scores fine crumple and does not separate a position-faired panel from a normal-faired one.
+ */
+export function reflectionStraightness(normals, paint, W, H, ss = 1, opts = {}) {
+  const o = { ...STRAIGHTNESS_DEFAULTS, ...opts }, N = W * H
+  const valid = erode(paint, W, H, Math.round(o.erodePx * ss))
+  const up = new Float32Array(N)
+  for (let p = 0; p < N; p++) up[p] = normals[p * 3 + o.up]
+  const s = maskedBlur(up, paint, W, H, o.smallPx * ss)
+  // Each pixel weighs by how clear its isophote's direction is: full past `minGrad` of `up` per 1280-wide pixel,
+  // fading below it (a hard floor let the measured population shrink as fairing flattened a panel).
+  const cx = new Float32Array(N), cy = new Float32Array(N), wt = new Float32Array(N)
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const p = y * W + x
+    if (!valid[p]) continue
+    const gx = (s[p + 1] - s[p - 1]) / 2, gy = (s[p + W] - s[p - W]) / 2, g2 = gx * gx + gy * gy
+    if (!(g2 > 1e-14)) continue
+    wt[p] = Math.min(1, Math.sqrt(g2) * ss / o.minGrad)
+    cx[p] = (gx * gx - gy * gy) / g2; cy[p] = 2 * gx * gy / g2
+  }
+  const lx = maskedBlur(cx.map((v, p) => v * wt[p]), valid, W, H, o.largePx * ss)
+  const ly = maskedBlur(cy.map((v, p) => v * wt[p]), valid, W, H, o.largePx * ss)
+  let sum = 0, weight = 0
+  for (let p = 0; p < N; p++) {
+    if (!wt[p]) continue
+    const l = Math.hypot(lx[p], ly[p])
+    if (l < 1e-6) continue
+    sum += wt[p] * Math.acos(Math.max(-1, Math.min(1, (cx[p] * lx[p] + cy[p] * ly[p]) / l))) * 90 / Math.PI
+    weight += wt[p]
+  }
+  return weight ? { wobbleDeg: +(sum / weight).toFixed(2), weight: +(weight / (ss * ss)).toFixed(0) } : { wobbleDeg: null, weight: 0 }
 }
 
 // ── Pick blame ──
