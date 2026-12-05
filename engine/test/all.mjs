@@ -246,6 +246,7 @@ let checks = [
   ['racing-abilities', 'node', ['test/racing-abilities.mjs'], false],
   ['racing-ui', 'node', ['test/racing-ui.mjs'], false],
   ['racing-feature', 'node', ['test/racing-feature.mjs'], false],
+  ['racing-rivals', 'node', ['test/racing-rivals.mjs'], false],
   ['street-macro', 'node', ['test/street-macro.mjs'], false],
   ['racing-breakers', 'node', ['test/racing-breakers.mjs'], false],
   ['map-search', 'node', ['test/map-search.mjs'], false],

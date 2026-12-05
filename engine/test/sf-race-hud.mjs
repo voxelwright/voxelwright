@@ -94,7 +94,7 @@ try {
   const opened = await until(page, () => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), 300_000)
   check(opened && !(await page.evaluate(() => document.documentElement?.dataset?.failed === '1')), 'the realm opened')
   // (Street life off and kept off: no traffic, no router, so the race is the player alone.)
-  await page.evaluate(() => { const st = globalThis.engine.street; if (st) { st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }) } void globalThis.engine.explore.go() })
+  await page.evaluate(() => { const st = globalThis.engine.street; if (st) { st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }); st.macro.load = async () => 'off' } void globalThis.engine.explore.go() })
   check(await until(page, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 90_000), 'in the realm, on foot')
 
   // Enter is the Make bar's (hud.ts): the race once claimed it for its menu, and Enter stopped opening the bar here.
@@ -116,12 +116,26 @@ try {
     // Every frame from the start until well into the race: the card and the plates are measured on each.
     await page.evaluate(async (course) => {
       const f = globalThis.engine.features.get('racing'), seen = (globalThis.__raceSeen = [])
-      const starts = new Map((await (await fetch(new URL('races/sf-courses.json', location.href))).json()).courses.map((c) => [c.id, c.start.at]))
+      const courses = (await (await fetch(new URL('races/sf-courses.json', location.href))).json()).courses
+      const starts = new Map(courses.map((c) => [c.id, c.start.at])), heads = new Map(courses.map((c) => [c.id, c.start.headingDeg]))
       const look = () => {
-        const card = document.querySelector('#card'), at = starts.get(f.config?.course.id), p = globalThis.engine.pose
+        const card = document.querySelector('#card'), id = f.config?.course.id, at = starts.get(id), p = globalThis.engine.pose
         // (How far the eye is from the start, metres, on a frame of the count.)
         const off = f.state === 'countdown' && at ? Math.round(Math.hypot(p.x - at[0], p.z - at[1])) : null
-        seen.push({ state: f.state, card: !!card?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), off })
+        // (Where the player's car stands on a frame of the count, against its slot: the street's grid's first where the race
+        // has one (`grid`), else the course's own first slot, race-core `gridSlots`, 3.5 m left of the start facing the
+        // start's heading. Metres, degrees.)
+        let slotOff = null, slotTurn = null
+        const car = globalThis.engine.alive?.riding, w = car && globalThis.engine.alive.where(car)
+        if (f.state === 'countdown' && at && w) {
+          const g = f.grid?.slots[0], hc = (heads.get(id) * Math.PI) / 180
+          const h = g ? Math.atan2(Math.cos(g.heading), -Math.sin(g.heading)) : hc
+          const sx = g ? g.x / 10 : at[0] - Math.cos(hc) * 3.5, sz = g ? g.z / 10 : at[1] - Math.sin(hc) * 3.5
+          slotOff = Math.hypot(w.at[0] / 10 - sx, w.at[2] / 10 - sz)
+          const d = Math.atan2(w.front[0], -w.front[2]) - h
+          slotTurn = (Math.abs(Math.atan2(Math.sin(d), Math.cos(d))) * 180) / Math.PI
+        }
+        seen.push({ state: f.state, card: !!card?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), off, slotOff, slotTurn })
         if (seen.length < 1200) requestAnimationFrame(look)
       }
       if (course) void f.start({ ...f.config, course })
@@ -154,6 +168,10 @@ try {
     // player in, and the eye rides with a car: before #704's fix the count ran 955 m away, over the sprint's end.
     const counted = frames.filter((s) => s.off !== null), far = Math.max(0, ...counted.map((s) => s.off))
     check(counted.length > 10 && far < 40, `the eye was over the start on every frame of the count (${counted.length} frames, at most ${far} m from it)`)
+    // The player's car square on its slot on every frame of the count (#704: after a start on foot it sat at an angle
+    // across the kerb; test/racing-grid.mjs holds the slot itself to the kerbs).
+    const posed = frames.filter((s) => s.slotOff !== null), drift = Math.max(0, ...posed.map((s) => s.slotOff)), turn = Math.max(0, ...posed.map((s) => s.slotTurn))
+    check(posed.length > 10 && drift < 1.5 && turn < 3, `the car stood square on its grid slot on every frame of the count (${posed.length} frames, at most ${drift.toFixed(2)} m off it and ${turn.toFixed(1)} degrees off its heading)`)
     check(frames.length > 10 && frames.every((s) => !s.card), `the card was not seen on any frame of the race from its start (${frames.filter((s) => s.card).length} of ${frames.length}, first in ${frames.find((s) => s.card)?.state ?? 'none'})`)
     return mid
   }
