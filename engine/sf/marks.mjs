@@ -7,7 +7,9 @@
 //
 // What is drawn, by the graph alone:
 //   - a double yellow line down the middle of a two-way street of the city's grid (primary, secondary, tertiary and
-//     their links), unless a track runs down its middle (Powell has its cable car, no line);
+//     their links) or of a residential street whose lanes OSM counts (street-tags.json `marked`: Chestnut Street has
+//     its line, Larkin Street north of Broadway, which nobody counted, has none), unless a track runs down its middle
+//     (Powell has its cable car, no line) or the way is one carriageway of a divided street (`dividedWays`);
 //   - dashed white lines between lanes going one way, where the graph says how many lanes (not where it guessed one);
 //   - each mapped crossing that is marked: continental bars (zebra, ladder, marked, yes) or two lines (lines), white,
 //     or yellow or in a rainbow where OSM says so of its way or of a node it ends at (crossing-colours.json);
@@ -31,20 +33,77 @@ const GRID = new Set(['primary', 'secondary', 'tertiary', 'primary_link', 'secon
 // A square's name is its south-west corner in UTM 10N kilometres; the frame's origin is 500000 E, 4250000 N, z south.
 const squareOf = (name) => { const [e, n] = name.split('_').map(Number); const x0 = Math.round((e * 1000 - 500000) * 10), z1 = Math.round((4250000 - n * 1000) * 10); return [x0, z1 - 10000, x0 + 10000, z1] }
 
+/** A one-way carriageway of the grid this near (cells) and this square with a two-way way of its name makes it one half of a divided street. */
+const DIVIDED_NEAR = 120
+const DIVIDED_ALIGN = 0.94
+
 /**
- * The marks of some squares' graphs: the squares they cover and the segments. `tags` is street-tags.json (tracks with
- * their gauge, the grid's ways and those apart from the street), `colours` crossing-colours.json.
+ * The ways (OSM ids) that are one carriageway of a divided street: a two-way way of the grid at least half of whose
+ * length runs beside a one-way way of the grid with the same name, square to it (DIVIDED_ALIGN) and within
+ * DIVIDED_NEAR of it. OSM maps the Broadway Tunnel's east approach so: way 26938247 (two-way) is its north carriageway,
+ * and the eastbound carriageway (way 1553078910, one-way) lies beyond a kerbed median 11 m south. A centre line down
+ * the two-way way ran down the middle of one carriageway, 4 to 5 m north of the median that parts the directions;
+ * in Mapillary's pictures there is no line there, the median does it (#704).
  */
-export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} } } = {}) {
-  const wayOf = (r) => Number(r.id.split('/')[0]), grid = new Set(tags?.grid ?? []), apart = new Set(tags?.apart ?? [])
+export function dividedWays(roads, { isGrid, oneWay }) {
+  const key = (x, z) => `${Math.floor(x / 200)}_${Math.floor(z / 200)}`, near = new Map()
+  for (const r of roads) {
+    if (!oneWay(r) || !isGrid(r) || !r.name) continue
+    const [a, b] = r.line
+    for (let gx = Math.floor(Math.min(a[0], b[0]) / 200); gx <= Math.floor(Math.max(a[0], b[0]) / 200); gx++) for (let gz = Math.floor(Math.min(a[1], b[1]) / 200); gz <= Math.floor(Math.max(a[1], b[1]) / 200); gz++) {
+      const k = `${gx}_${gz}`
+      if (!near.has(k)) near.set(k, [])
+      near.get(k).push(r)
+    }
+  }
+  const length = new Map(), beside = new Map()
+  for (const r of roads) {
+    if (oneWay(r) || !isGrid(r) || !r.name || r.nodes[0] > r.nodes[1]) continue
+    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), way = Number(r.id.split('/')[0])
+    if (l < 1) continue
+    length.set(way, (length.get(way) ?? 0) + l)
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+    let found = false
+    for (let i = -1; i <= 1 && !found; i++) for (let j = -1; j <= 1 && !found; j++) for (const o of near.get(key(mid[0] + i * 200, mid[1] + j * 200)) ?? []) {
+      if (o.name !== r.name) continue
+      const [c, d] = o.line, ex = d[0] - c[0], ez = d[1] - c[1], m = Math.hypot(ex, ez)
+      if (m < 1 || Math.abs((dx * ex + dz * ez) / (l * m)) < DIVIDED_ALIGN) continue
+      const u = Math.max(0, Math.min(1, ((mid[0] - c[0]) * ex + (mid[1] - c[1]) * ez) / (m * m)))
+      if (Math.hypot(mid[0] - c[0] - ex * u, mid[1] - c[1] - ez * u) <= DIVIDED_NEAR) { found = true; break }
+    }
+    if (found) beside.set(way, (beside.get(way) ?? 0) + l)
+  }
+  return new Set([...beside].filter(([way, l]) => l >= 0.5 * length.get(way)).map(([way]) => way))
+}
+
+/**
+ * What paint each road of some graphs should have, by the rules marksOf draws by and the course auditor holds the
+ * page to (scripts/audit-course.mjs): `roads` (each directed road once, by id) and `paint`, by road id, of
+ * { both (two-way), centre (a double yellow down its middle, before rails are cleared from it), lanes (lanes each
+ * way the dashes divide: 1 where the graph guessed), why (a word for why there is no centre line: 'apart', 'one-way',
+ * 'divided', 'unmarked', or null) }; `tracks` (street-tags.json's, or the graphs' own cable cars) and `trackNear`
+ * (how far a point is from the nearest, in cells, to 40: a centre line is not drawn within 25 of rails).
+ */
+export function paintPlan(graphs, { tags = null } = {}) {
+  const wayOf = (r) => Number(r.id.split('/')[0]), grid = new Set(tags?.grid ?? []), apart = new Set(tags?.apart ?? []), marked = new Set(tags?.marked ?? [])
   const isGrid = (r) => GRID.has(r.highway) || grid.has(wayOf(r)), isApart = (r) => r.tunnel === 'yes' || r.bridge === 'yes' || apart.has(wayOf(r))
-  const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
-  const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style])
   const roads = new Map()
   for (const g of graphs) for (const r of g.roads) if (!roads.has(r.id)) roads.set(r.id, r)
+  const pair = (r) => `${Math.min(...r.nodes)}/${Math.max(...r.nodes)}`
+  const directions = new Map()
+  for (const r of roads.values()) { const k = pair(r); directions.set(k, (directions.get(k) ?? 0) + 1) }
+  const oneWay = (r) => directions.get(pair(r)) === 1
+  const divided = dividedWays([...roads.values()], { isGrid, oneWay })
+  const paint = new Map()
+  for (const r of roads.values()) {
+    const both = !oneWay(r), lanes = r.lanesInferred ? 1 : r.lanes
+    const why = isApart(r) ? 'apart' : !both ? 'one-way' : !(isGrid(r) || marked.has(wayOf(r))) ? 'unmarked' : divided.has(wayOf(r)) ? 'divided' : null
+    paint.set(r.id, { both, centre: why === null, lanes, why })
+  }
+  const seen = new Set()
   const tracks = []
   if (tags) for (const t of tags.tracks) tracks.push(t)
-  else for (const g of graphs) for (const t of g.tracks ?? []) if (!seen.has(`t${t.id}`)) { seen.add(`t${t.id}`); tracks.push({ ...t, gauge: 1067 }) }
+  else for (const g of graphs) for (const t of g.tracks ?? []) if (!seen.has(t.id)) { seen.add(t.id); tracks.push({ ...t, gauge: 1067 }) }
   // Each piece of track by every square of 20 m its box covers (a piece between two of OSM's nodes runs to 287 m: filed
   // by where it starts alone, a centre line beside its far part found no track and was drawn over the rails).
   const near = new Map(), key = (x, z) => `${Math.floor(x / 200)}_${Math.floor(z / 200)}`
@@ -66,17 +125,25 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     }
     return best
   }
-  const pair = (r) => `${Math.min(...r.nodes)}/${Math.max(...r.nodes)}`
-  const directions = new Map()
-  for (const r of roads.values()) { const k = pair(r); directions.set(k, (directions.get(k) ?? 0) + 1) }
+  return { roads, paint, tracks, trackNear }
+}
+
+/**
+ * The marks of some squares' graphs: the squares they cover and the segments. `tags` is street-tags.json (tracks with
+ * their gauge, the grid's ways and those apart from the street), `colours` crossing-colours.json.
+ */
+export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} } } = {}) {
+  const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
+  const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style])
+  const { roads, paint, tracks, trackNear } = paintPlan(graphs, { tags })
   for (const r of roads.values()) {
-    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz)
-    if (l < 5 || isApart(r)) continue
-    const right = [-dz / l, dx / l], both = directions.get(pair(r)) > 1, mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
+    if (l < 5 || plan.why === 'apart') continue
+    const right = [-dz / l, dx / l], both = plan.both
     const shift = (p, by) => [p[0] + right[0] * by, p[1] + right[1] * by]
     // The middle once a street: from the direction whose first node is the lesser, every 5 m of it clear of rails (a
     // way 123 m long had rails along 37 m of it, and its middle was clear of them).
-    if (both && isGrid(r) && r.nodes[0] < r.nodes[1]) {
+    if (plan.centre && r.nodes[0] < r.nodes[1]) {
       const n = Math.max(1, Math.ceil(l / 50)), at = (k) => [a[0] + (dx * k) / n, a[1] + (dz * k) / n]
       let from = null
       for (let k = 0; k <= n; k++) {
@@ -85,8 +152,7 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
         if ((!clear || k === n) && from !== null) { const to = clear ? k : k - 1; if (to > from) add(at(from), at(to), STYLE.yellowDouble); from = null }
       }
     }
-    const n = r.lanesInferred ? 1 : r.lanes
-    for (let k = 1; k < n; k++) { const off = both ? k * LANE : (k - n / 2) * LANE; add(shift(a, off), shift(b, off), STYLE.whiteDash) }
+    for (let k = 1; k < plan.lanes; k++) { const off = both ? k * LANE : (k - plan.lanes / 2) * LANE; add(shift(a, off), shift(b, off), STYLE.whiteDash) }
   }
   const crossings = []
   for (const g of graphs) for (const c of g.crossings ?? []) {

@@ -14,8 +14,10 @@
 //      pure function over plain data (exported, and planted-defect-tested by engine/test/audit-course.mjs).
 //   3. Image pass (one headless Chrome session, through the voxelwright-game MCP server as sf/corridor-shots.mjs drives
 //      it): a full-size frame at each station at car height looking along the course, a numbered contact sheet, and
-//      MARKINGS_MISSING / MARKINGS_LOW_CONTRAST measured on the road marks the page draws (sf/marks.mjs), projected
-//      into the frame. `--no-images` skips it.
+//      MARKINGS_MISSING / MARKINGS_LOW_CONTRAST / MARKINGS_UNREAD measured where the street graph says paint belongs
+//      (sf/marks.mjs `paintPlan`: a centre line on a two-way street, lane dashes on a one-way one), projected into the
+//      frame. Every station is judged, flagged unread, or set aside with the reason no paint is expected there.
+//      `--no-images` skips it.
 //   4. Writes audit-<course>.json (stations, flags with type, station, x/z, measured value and threshold, a summary
 //      line per type) and contact-sheet-<course>.png into --out (default .check/audit/<course>, untracked).
 //
@@ -31,7 +33,7 @@ import { Breaker, GANTRY_CLEARANCE_M, KERB_GAP_M, STEP } from '../engine/page/ra
 import { ROAD_MAX_M, distanceToSegmentM, lapGates, parseCourses } from '../engine/page/racing/courses.ts'
 import { J_TUNNEL, JunctionRouter, readJunctionGraph } from '../engine/page/junction-graph.ts'
 import { COLOURS, blit, canvas, decodePng, encodePng, mcpClient, rect, shrink, text, textWidth } from '../engine/sf/corridor-shots.mjs'
-import { STYLE, marksOf } from '../engine/sf/marks.mjs'
+import { paintPlan } from '../engine/sf/marks.mjs'
 import { kerbsOf } from '../engine/sf/kerbs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -80,8 +82,16 @@ export const GROUND_SEARCH_M = 0.8
 /** FRAME_BLACK: a frame with this share of pixels near black (every channel under BLACK_LEVEL) shows nothing to judge: the camera is inside something solid or the world is not drawn there. No repo source. */
 export const BLACK_SHARE = 0.9
 export const BLACK_LEVEL = 12
-/** Fewest samples a station needs before its marks are judged. */
+/** Fewest samples a station needs before its marks are judged; a station that should show paint and gives fewer is MARKINGS_UNREAD. */
 export const MARK_MIN_SAMPLES = 12
+/** A lane dash is painted 3 m in every 9 (page/marks.ts), so a third of its samples at most: MARKINGS_MISSING under this share. */
+export const DASH_COVERAGE_MIN = 0.12
+/** A sample of a dash counts as painted when its brightest pixel is grey-white (channel spread under this, 8-bit) and MARK_CONTRAST_MIN over the asphalt beside it. */
+export const WHITE_SPREAD = 40
+/** The road under a station's camera is the graph's nearest within this (m) that runs along the view (MARK_ALIGN). */
+export const ROAD_UNDER_M = 4
+/** Lanes are 3.3 m wide (sf/marks.mjs LANE). */
+const LANE_M = 3.3
 /** The camera's height over the road (m): a car's eye. */
 export const EYE_M = 1.3
 /** CAMERA_BURIED: the engine's ground straight under the eye is less than this far below it (m): the eye is in or at the ground, whatever colour the frame came out (inside rock draws black or a flat brown). Half a car's eye; no repo source. */
@@ -93,10 +103,11 @@ export const DETECTORS = {
   FLOATING_BUILDING: { threshold: `base more than ${FLOAT_M} m above the lowest ground under the footprint`, unit: 'm' },
   BREAKER_CLIP: { threshold: `box sinks more than ${CLIP_DEPTH_M} m into a footprint, or stands less than ${CLEARANCE_M} m off the carriageway`, unit: 'm' },
   KERB_SEAM: { threshold: `kerb ends within ${KERB_SEAM_REACH_M} m that miss each other by more than ${KERB_TOL_M.toFixed(3)} m`, unit: 'm' },
-  MARKINGS_MISSING: { threshold: `fewer than ${MARK_COVERAGE_MIN * 100}% of the centre-line samples the page draws are yellow in the frame (chroma ${MARK_CHROMA})`, unit: 'share' },
+  MARKINGS_MISSING: { threshold: `fewer than ${MARK_COVERAGE_MIN * 100}% of the centre-line samples the street graph expects are yellow in the frame (chroma ${MARK_CHROMA}), or fewer than ${DASH_COVERAGE_MIN * 100}% of a one-way street's lane-dash samples are white`, unit: 'share' },
   FRAME_BLACK: { threshold: `at least ${BLACK_SHARE * 100}% of the frame's pixels under ${BLACK_LEVEL}/255 in every channel`, unit: 'share' },
   CAMERA_BURIED: { threshold: `the engine's ground straight under the eye less than ${BURIED_M} m below it`, unit: 'm' },
   MARKINGS_LOW_CONTRAST: { threshold: `median centre-line contrast over the asphalt below ${MARK_CONTRAST_MIN}:1`, unit: 'ratio' },
+  MARKINGS_UNREAD: { threshold: `the street graph puts paint under the camera (a centre line or lane dashes) and the frame gives fewer than ${MARK_MIN_SAMPLES} samples of it, or no road of the graph is under the camera`, unit: 'samples' },
 }
 
 // ── Geometry ──
@@ -668,19 +679,19 @@ export const luminance = (img, x, y) => { const o = (y * img.width + x) * 3; ret
  * searched over +-GROUND_SEARCH_M and the best fit (most painted samples) is the one judged; `groundOffsetM` says which.
  * Returns { samples, coverage (share painted), contrast (median ratio of the painted, else of all), groundOffsetM }.
  */
-export function measureMarks(img, camera, marks, ground) {
+export function measureMarks(img, camera, marks, ground, paint = 'yellow') {
   const groundAt = typeof ground === 'function' ? ground : () => ground
   let best = { samples: 0, coverage: null, contrast: null, groundOffsetM: 0 }
   if (!marks.length) return best
   for (let k = 0; k <= 2 * GROUND_SEARCH_M * 10; k++) {
     const dy = (k % 2 ? 1 : -1) * Math.ceil(k / 2) / 10 // 0, -0.1, +0.1, -0.2 ...: the least shift first
-    const m = measureAt(img, camera, marks, (x, z) => groundAt(x, z) + dy)
+    const m = measureAt(img, camera, marks, (x, z) => groundAt(x, z) + dy, paint)
     if (m.samples && (best.coverage === null || m.coverage > best.coverage + 1e-9)) best = { ...m, groundOffsetM: Math.round(dy * 10) / 10 }
   }
   return best
 }
 
-function measureAt(img, camera, marks, groundAt) {
+function measureAt(img, camera, marks, groundAt, paint) {
   const ratios = [], painted = []
   const { width: w, height: h } = img
   const px = (x, z) => { const p = project(camera, w, h, [x, groundAt(x, z), z]); return p && p[0] >= 1 && p[0] < w - 1 && p[1] >= 1 && p[1] < h - 1 ? p : null }
@@ -694,7 +705,7 @@ function measureAt(img, camera, marks, groundAt) {
       const x = a[0] + t[0] * s, z = a[1] + t[1] * s
       const ahead = (x - camera[0]) * sy - (z - camera[2]) * cy
       if (ahead < MARK_AHEAD_M[0] || ahead > MARK_AHEAD_M[1]) continue
-      let on = 0, chroma = -255
+      let on = 0, chroma = -255, spread = 255
       const beside = []
       let ok = true
       for (let o = -1.1; o <= 1.1001; o += 0.1) {
@@ -702,8 +713,8 @@ function measureAt(img, camera, marks, groundAt) {
         if (!p) { ok = false; break }
         const ix = Math.round(p[0]), iy = Math.round(p[1]), l = luminance(img, ix, iy)
         if (Math.abs(o) <= 0.5) {
-          on = Math.max(on, l)
           const q = (iy * w + ix) * 3
+          if (l > on) { on = l; spread = Math.max(img.rgb[q], img.rgb[q + 1], img.rgb[q + 2]) - Math.min(img.rgb[q], img.rgb[q + 1], img.rgb[q + 2]) }
           chroma = Math.max(chroma, Math.min(img.rgb[q], img.rgb[q + 1]) - img.rgb[q + 2])
         } else if (Math.abs(o) >= 0.7) beside.push(l)
       }
@@ -711,7 +722,7 @@ function measureAt(img, camera, marks, groundAt) {
       beside.sort((p, q) => p - q)
       const ratio = (on + 0.05) / (beside[beside.length >> 1] + 0.05)
       ratios.push(ratio)
-      if (chroma >= MARK_CHROMA) painted.push(ratio)
+      if (paint === 'yellow' ? chroma >= MARK_CHROMA : spread < WHITE_SPREAD && ratio >= MARK_CONTRAST_MIN) painted.push(ratio)
     }
   }
   if (!ratios.length) return { samples: 0, coverage: null, contrast: null }
@@ -732,22 +743,71 @@ export function blackShare(img) {
 }
 
 /** The flag a measurement earns (or null: judged fine, or too few samples to judge). */
-export function judgeMarks(m) {
+export function judgeMarks(m, paint = 'yellow') {
   if (m.samples < MARK_MIN_SAMPLES) return null
-  if (m.coverage < MARK_COVERAGE_MIN) return { type: 'MARKINGS_MISSING', value: m.coverage }
+  if (m.coverage < (paint === 'yellow' ? MARK_COVERAGE_MIN : DASH_COVERAGE_MIN)) return { type: 'MARKINGS_MISSING', value: m.coverage }
   if (m.contrast < MARK_CONTRAST_MIN) return { type: 'MARKINGS_LOW_CONTRAST', value: m.contrast }
   return null
-}
-
-/** The solid mark lines (yellow doubles) of a set of graphs, in metres: the paint the page draws (sf/marks.mjs). */
-export function solidMarks(graphs, tags) {
-  return marksOf(graphs, { tags }).segs.filter((s) => (s[4] & 15) === STYLE.yellowDouble).map(([x0, z0, x1, z1]) => [[x0 / 10, z0 / 10], [x1 / 10, z1 / 10]])
 }
 
 /** The marks in front of a station's camera, to hand to `measureMarks`. */
 export function marksAhead(marks, camera) {
   return marks.filter(([a, b]) => distanceToSegmentM([camera[0], camera[2]], a, b) < MARK_AHEAD_M[1] + 20)
 }
+
+/**
+ * What paint each station should show, from the street graph and not from the marks the page was given: the road under
+ * the camera (the nearest within ROAD_UNDER_M running along the view) and sf/marks.mjs `paintPlan`'s rule for it. A
+ * centre line is expected on a two-way street the rule paints, clear of rails, along the graph's own centre line of
+ * every such street near the route; lane dashes on a one-way street whose lanes the graph knows. Anything else says why
+ * no paint is expected ('bore', 'unmarked', 'divided', 'apart', 'one lane', 'rails'). The page drawing nothing where a
+ * line belongs reads as MARKINGS_MISSING, not as "no marks" (before #704 the auditor measured only the lines the page
+ * was given, so 49 of Course 1's 100 stations had no reading and the gaps in the centre line went unflagged).
+ * Returns (station) => { paint: 'yellow' | 'white' | null, why, lines, road }.
+ */
+export function paintExpected(graphs, tags, poly) {
+  const { roads, paint, trackNear } = paintPlan(graphs, { tags })
+  const near = (a, b) => poly.distanceTo(a) <= MARK_ROUTE_M && poly.distanceTo(b) <= MARK_ROUTE_M
+  const centre = [], dashes = [], list = []
+  for (const r of roads.values()) {
+    const [a, b] = r.line.map(([x, z]) => [x / 10, z / 10]), l = dist(a, b), plan = paint.get(r.id)
+    if (l < 0.5 || poly.distanceTo([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]) > CORRIDOR_M) continue
+    list.push({ r, a, b, l, plan })
+    const t = [(b[0] - a[0]) / l, (b[1] - a[1]) / l], right = [-t[1], t[0]]
+    if (plan.centre && r.nodes[0] < r.nodes[1]) {
+      // In pieces of 5 m, those clear of rails (the page leaves a track's middle unpainted).
+      const n = Math.max(1, Math.ceil(l / 5))
+      for (let k = 0; k < n; k++) {
+        const p = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n], q = [a[0] + ((b[0] - a[0]) * (k + 1)) / n, a[1] + ((b[1] - a[1]) * (k + 1)) / n]
+        if (trackNear([(p[0] + q[0]) * 5, (p[1] + q[1]) * 5]) > 25 && near(p, q)) centre.push([p, q])
+      }
+    }
+    if (plan.why === 'one-way' && plan.lanes > 1) for (let k = 1; k < plan.lanes; k++) {
+      const off = (k - plan.lanes / 2) * LANE_M, p = [a[0] + right[0] * off, a[1] + right[1] * off], q = [b[0] + right[0] * off, b[1] + right[1] * off]
+      if (near(p, q)) dashes.push([p, q])
+    }
+  }
+  return (s) => {
+    if (s.tunnel) return { paint: null, why: 'bore', lines: [], road: null }
+    const h = (s.headingDeg * Math.PI) / 180, v = [Math.sin(h), -Math.cos(h)]
+    let under = null, best = ROAD_UNDER_M
+    for (const e of list) {
+      if (e.plan.why === 'apart' && !s.tunnel) continue
+      if (Math.abs(((e.b[0] - e.a[0]) * v[0] + (e.b[1] - e.a[1]) * v[1]) / e.l) < MARK_ALIGN) continue
+      const d = distanceToSegmentM([s.x, s.z], e.a, e.b)
+      if (d < best) { best = d; under = e }
+    }
+    if (!under) return { paint: 'unknown', why: 'no road of the graph under the camera', lines: [], road: null }
+    const road = { id: under.r.id, name: under.r.name ?? '', highway: under.r.highway }
+    const { plan } = under
+    if (plan.centre) return trackNear([s.x * 10, s.z * 10]) > 25 ? { paint: 'yellow', why: null, lines: centre, road } : { paint: null, why: 'rails', lines: [], road }
+    if (plan.why === 'one-way') return plan.lanes > 1 ? { paint: 'white', why: null, lines: dashes, road } : { paint: null, why: 'one lane', lines: [], road }
+    return { paint: null, why: plan.why, lines: [], road }
+  }
+}
+
+/** The expectation of the old form: every station shows the given centre lines (tests, and a caller with marks alone). */
+export const expectLines = (marks) => (s) => (s.tunnel ? { paint: null, why: 'bore', lines: [], road: null } : { paint: 'yellow', why: null, lines: marks, road: null })
 
 // ── The contact sheet ──
 
@@ -1005,7 +1065,7 @@ export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
   for (const t of types) {
     const r = results[t]
     // Worst first: the lowest share or ratio for marks, the nearest to the course for roads (a dead end in view matters before one 40 m off), the largest for the rest.
-    const lowFirst = t === 'FRAME_BLACK' ? false : t === 'CAMERA_BURIED' || t === 'MARKINGS_MISSING' || t === 'MARKINGS_LOW_CONTRAST' || t === 'DEAD_END' || t === 'DISCONNECTED'
+    const lowFirst = t === 'FRAME_BLACK' ? false : t === 'CAMERA_BURIED' || t === 'MARKINGS_MISSING' || t === 'MARKINGS_LOW_CONTRAST' || t === 'MARKINGS_UNREAD' || t === 'DEAD_END' || t === 'DISCONNECTED'
     const mine = flags.filter((f) => f.type === t).sort((a, b) => (lowFirst ? a.value - b.value : b.value - a.value))
     if (!r) { lines.push(`${t}: not run`); continue }
     if (r.skipped) { lines.push(`${t}: skipped (${r.skipped})`); continue }
@@ -1016,13 +1076,16 @@ export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
 }
 
 /**
- * The image pass over kept or fresh frames: reads DIR/<n>.png for each station, measures the marks the page draws and
- * judges them. Returns { flags, frames, results }. `marks` are mark lines (metres); frames without a mark ahead are "no marks expected".
+ * The image pass over kept or fresh frames: reads DIR/<n>.png for each station, measures the paint the street graph
+ * expects there (`expect`, from `paintExpected`; or `marks`, centre lines every station should show) and judges it.
+ * Every station with a frame is judged, flagged MARKINGS_UNREAD, or set aside with why no paint is expected; the three
+ * counts are in the report. Returns { flags, frames, results }.
  */
-export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null }) {
-  const belowWcag = [], blackFrames = [], buried = []
+export function imagePass({ stations, frameDir, marks = null, expect = null, groundOf, groundAt = null }) {
+  const want = expect ?? expectLines(marks ?? [])
+  const belowWcag = [], blackFrames = [], buried = [], unread = [], notExpected = {}
   const flags = [], frames = {}
-  let judged = 0, none = 0, missing = 0, buriedExamined = 0
+  let judged = 0, missing = 0, buriedExamined = 0
   const pickErr = []
   for (const s of stations) {
     const png = join(frameDir, `${s.n}.png`), meta = existsSync(join(frameDir, `${s.n}.json`)) ? JSON.parse(readFileSync(join(frameDir, `${s.n}.json`), 'utf8')) : null
@@ -1033,18 +1096,28 @@ export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null
     const clear = meta.eyeClearM ?? null
     if (clear !== null) { buriedExamined++; if (clear < BURIED_M) { buried.push(s.n); flags.push({ type: 'CAMERA_BURIED', x: s.x, z: s.z, station: s.n, awayM: 0, value: clear, detail: { camera: cam, tunnel: s.tunnel, floorFrom: meta.floorFrom ?? null, kept: `${s.n}.png` } }) } }
     // In a bore the surface street over it is not what the car drives on: no marks are expected there.
-    const m = measureMarks(img, cam, s.tunnel ? [] : marksAhead(marks, cam), groundAt ? (x, z) => groundAt(x, z) ?? groundOf(s) : groundOf(s))
-    const flag = judgeMarks(m)
+    const e = want(s), paint = e.paint === 'white' ? 'white' : 'yellow'
+    const m = e.paint === 'yellow' || e.paint === 'white' ? measureMarks(img, cam, marksAhead(e.lines, cam), groundAt ? (x, z) => groundAt(x, z) ?? groundOf(s) : groundOf(s), paint) : { samples: 0, coverage: null, contrast: null, groundOffsetM: 0 }
     if (meta.pickErrM !== null && meta.pickErrM !== undefined) pickErr.push(meta.pickErrM)
-    frames[s.n] = { file: `${s.n}.png`, camera: cam, ...(meta.floorFrom ? { floorFrom: meta.floorFrom } : {}), eyeClearM: meta.eyeClearM ?? null, markings: m, pickErrM: meta.pickErrM ?? null, notes: meta.notes ?? [] }
-    if (m.samples < MARK_MIN_SAMPLES) none++
-    else { judged++; if (m.contrast < MARK_CONTRAST_WCAG) belowWcag.push(s.n) }
-    if (flag) flags.push({ ...flag, x: s.x, z: s.z, station: s.n, awayM: 0, detail: { samples: m.samples, coverage: m.coverage, contrast: m.contrast, pickErrM: meta.pickErrM ?? null } })
+    frames[s.n] = { file: `${s.n}.png`, camera: cam, ...(meta.floorFrom ? { floorFrom: meta.floorFrom } : {}), eyeClearM: meta.eyeClearM ?? null, markings: { ...m, expected: e.paint, why: e.why, road: e.road }, pickErrM: meta.pickErrM ?? null, notes: meta.notes ?? [] }
+    const detail = { expected: e.paint, road: e.road, samples: m.samples, coverage: m.coverage, contrast: m.contrast, pickErrM: meta.pickErrM ?? null }
+    if (e.paint === null) { (notExpected[e.why] ??= []).push(s.n); continue }
+    if (e.paint === 'unknown' || m.samples < MARK_MIN_SAMPLES) {
+      unread.push(s.n)
+      flags.push({ type: 'MARKINGS_UNREAD', x: s.x, z: s.z, station: s.n, awayM: 0, value: m.samples, detail: { ...detail, why: e.why ?? 'the expected paint is out of the frame or too short to read' } })
+      continue
+    }
+    judged++
+    if (paint === 'yellow' && m.contrast < MARK_CONTRAST_WCAG) belowWcag.push(s.n)
+    const flag = judgeMarks(m, paint)
+    if (flag) flags.push({ ...flag, x: s.x, z: s.z, station: s.n, awayM: 0, detail })
   }
+  const setAside = Object.values(notExpected).reduce((n, v) => n + v.length, 0)
   pickErr.sort((a, b) => a - b)
   const groundPick = pickErr.length ? { picks: pickErr.length, medianM: pickErr[pickErr.length >> 1], worstM: pickErr[pickErr.length - 1], note: 'how far the engine\'s ground under the pixel 15 m ahead is from where flat ground at the tiles\' height puts it: at a 5 degree look-down 0.5 m of road height reads as 5 m here, so this is the tiles\' road height, not the lens. The marks are registered by searching the height (groundOffsetM)' } : null
-  const base = { ran: true, examined: judged, extra: { stationsWithoutMarks: none, framesMissing: missing, belowWcag3Stations: belowWcag.length, wcag: `${belowWcag.length} of ${judged} judged stations measure under ${MARK_CONTRAST_WCAG}:1 (WCAG 2.1 1.4.11), sound ones included`, groundPick } }
-  return { flags, frames, results: { FRAME_BLACK: { ...DETECTORS.FRAME_BLACK, ran: true, examined: stations.length - missing, extra: { stations: blackFrames } }, CAMERA_BURIED: { ...DETECTORS.CAMERA_BURIED, ran: true, examined: buriedExamined, extra: { stations: buried, unpicked: stations.length - missing - buriedExamined } }, MARKINGS_MISSING: { ...DETECTORS.MARKINGS_MISSING, ...base }, MARKINGS_LOW_CONTRAST: { ...DETECTORS.MARKINGS_LOW_CONTRAST, ...base } } }
+  const coverage = { judged, unread: unread.length, noPaintExpected: setAside, framesMissing: missing, stations: stations.length, why: Object.fromEntries(Object.entries(notExpected).map(([k, v]) => [k, v])), note: `${judged} judged + ${unread.length} unread + ${setAside} with no paint expected + ${missing} without a frame = ${judged + unread.length + setAside + missing} of ${stations.length}` }
+  const base = { ran: true, examined: judged, extra: { coverage, framesMissing: missing, belowWcag3Stations: belowWcag.length, wcag: `${belowWcag.length} of ${judged} judged stations measure under ${MARK_CONTRAST_WCAG}:1 (WCAG 2.1 1.4.11), sound ones included`, groundPick } }
+  return { flags, frames, results: { FRAME_BLACK: { ...DETECTORS.FRAME_BLACK, ran: true, examined: stations.length - missing, extra: { stations: blackFrames } }, CAMERA_BURIED: { ...DETECTORS.CAMERA_BURIED, ran: true, examined: buriedExamined, extra: { stations: buried, unpicked: stations.length - missing - buriedExamined } }, MARKINGS_MISSING: { ...DETECTORS.MARKINGS_MISSING, ...base }, MARKINGS_LOW_CONTRAST: { ...DETECTORS.MARKINGS_LOW_CONTRAST, ...base }, MARKINGS_UNREAD: { ...DETECTORS.MARKINGS_UNREAD, ran: true, examined: judged + unread.length, extra: { coverage } } } }
 }
 
 /** Runs the whole audit; returns the report (and writes it, with the sheet, when `out` is given). */
@@ -1080,7 +1153,7 @@ export async function audit({ courseId, images = true, out, release, graphs, dis
   let frames = null
   if (images || reanalyse) {
     if (!tiles) {
-      for (const t of ['FRAME_BLACK', 'CAMERA_BURIED', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
+      for (const t of ['FRAME_BLACK', 'CAMERA_BURIED', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST', 'MARKINGS_UNREAD']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
       notes.push('image pass skipped: it needs a staged release for the ground height')
     } else {
       const todo = limit ? stations.slice(0, limit) : stations
@@ -1090,8 +1163,8 @@ export async function audit({ courseId, images = true, out, release, graphs, dis
         const cameras = new Map(todo.map((s) => [s.n, stationCamera(s, groundOf(s))]))
         await captureStations({ stations: todo, cameras, size: [1280, 720], out: frameDir, dist: distDir, settleMs, ...(client ? { client } : {}) })
       }
-      const marks = marksNearRoute(solidMarks(geo.graphs, JSON.parse(readFileSync(join(ROOT, 'engine/sf/street-tags.json'), 'utf8'))), route.poly)
-      const pass = imagePass({ stations: todo, frameDir, marks, groundOf, groundAt: (x, z) => tiles.groundAt(x, z) })
+      const expect = paintExpected(geo.graphs, JSON.parse(readFileSync(join(ROOT, 'engine/sf/street-tags.json'), 'utf8')), route.poly)
+      const pass = imagePass({ stations: todo, frameDir, expect, groundOf, groundAt: (x, z) => tiles.groundAt(x, z) })
       flags.push(...pass.flags)
       Object.assign(results, pass.results)
       frames = pass.frames
