@@ -32,6 +32,15 @@ export function all(option, argv = process.argv.slice(2)) {
   return values
 }
 
+/** The radio uses these site-root URLs for its lock-screen artwork (page/pwa.ts). */
+export function copyRadioIcons(out) {
+  const dir = join(out, 'icons')
+  mkdirSync(dir, { recursive: true })
+  for (const icon of ['icon-192.png', 'icon-512.png']) {
+    copyFileSync(join(root, '..', 'deploy', 'icons', icon), join(dir, icon))
+  }
+}
+
 /** Every content-named sidecar a baked car's JSON names, wherever in it (heroMesh, heroLod1, subMeshes, the mask). */
 export function carSidecars(doc) {
   const found = new Set()
@@ -81,6 +90,7 @@ async function main() {
 
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
+  copyRadioIcons(out)
   const { bundleCount, entryFiles } = await bundlePage({ root, out, esbuild, extra: { podium: 'page/podium.ts' }, fail })
   const cars = carFiles.map((source, i) => {
     const dir = i === 0 ? 'car' : `car/${i + 1}`

@@ -16,7 +16,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { all } from '../engine/podium/build.mjs'
+import { all, copyRadioIcons } from '../engine/podium/build.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
@@ -208,6 +208,7 @@ export function writeSite(out, builds, { keep = 40 } = {}) {
     cpSync(b.dir, to, { recursive: true })
   }
   // The landing page wears the newest build's kit (its stylesheet and fonts), copied to /kit/.
+  copyRadioIcons(out)
   const newest = join(out, 'b', index.latest.slice(0, 12))
   cpSync(join(newest, 'kit'), join(out, 'kit'), { recursive: true })
   const kitCss = readdirSync(join(out, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))

@@ -114,6 +114,7 @@ test('the site holds each kept build under /b/, the index, the landing, headers 
       { dir: two, entry: buildEntry(raw(sha('b2'), 'feature/podium', '2026-12-05T00:00:00Z')) },
       { dir: old, entry: buildEntry(raw(sha('c3'), 'main', '2026-11-01T00:00:00Z')) },
     ], { keep: 2 })
+    for (const name of ['icon-192.png', 'icon-512.png']) assert.ok(readFileSync(join(out, 'icons', name)).length > 0)
     assert.equal(made.index.latest, sha('b2'))
     const index = JSON.parse(readFileSync(join(out, 'index.json'), 'utf8'))
     assert.deepEqual(index.builds.map((b) => b.path), ['/b/b2b2b2b2b2b2/', '/b/a1a1a1a1a1a1/'])
