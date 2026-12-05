@@ -385,6 +385,9 @@ fn overgrown(x: i32, z: i32) -> f32 {
 
 /// How high the ground is at a column: its top cell.
 pub fn ground(x: i32, z: i32) -> i32 {
+    if crate::podium::on() {
+        return crate::podium::ground(x, z);
+    }
     // Where packs of the Bay are loaded (#373) the land is theirs.
     if crate::bay::on() {
         return crate::bay::ground(x, z);

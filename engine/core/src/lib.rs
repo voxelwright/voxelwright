@@ -13,9 +13,16 @@ pub mod bay;
 pub mod beams;
 pub mod bridges;
 pub mod heroes;
+mod hero_topology;
+mod hero_preqem;
+mod hero_qem;
+mod hero_surface;
+mod hero_format;
+mod hero_cut;
 pub mod bodies;
 pub mod broadphase;
 pub mod city;
+pub mod crash_field;
 pub mod eqs;
 pub mod fine;
 pub mod fire;
@@ -27,6 +34,7 @@ pub mod melee;
 mod melee_ffi;
 pub mod nav;
 pub mod perception;
+pub mod podium;
 pub mod ragdoll;
 pub mod scratch;
 pub mod solver;
@@ -749,6 +757,12 @@ fn prune_phone_ground_edits(i: &mut Instance) {
     }
 }
 
+/// Current material weight without changing the world table.
+#[unsafe(no_mangle)]
+pub extern "C" fn material_weight(material: u32) -> f32 {
+    kinds::weighs((material & 255) as u8)
+}
+
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
 /// data). 0 or less puts back the engine's own. Returns what it weighs now.
 #[unsafe(no_mangle)]
@@ -1118,10 +1132,27 @@ pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
     (sort == heroes::CONSERVATORY && heroes::valley_palm_return(u, w)) as i32
 }
 
-/// Generated-town shop nearest the requested column, or null in the Bay or outside a town block.
+/// Switches this instance into or out of pure Studio Podium mode (#630): an infinite flat studio floor at
+/// `y = 255` with a flush circular turntable at `(0, 0)` and zero buildings, roads, trees, or poles.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_podium(on: u32) {
+    let want = on != 0;
+    if podium::on() == want {
+        return;
+    }
+    podium::set(want);
+    INSTANCE.with_borrow_mut(|i| {
+        i.finer_of = None;
+        i.bodies = None;
+        i.out_pending = false;
+        i.nav.reset();
+    });
+}
+
+/// Generated-town shop nearest the requested column, or null in the Bay, on the podium, or outside a town block.
 #[unsafe(no_mangle)]
 pub extern "C" fn town_shop_front(x: i32, z: i32, shop: u32) -> *const i32 {
-    if bay::on() || shop >= 5 || x.unsigned_abs() > 10_000_000 || z.unsigned_abs() > 10_000_000 {
+    if podium::on() || bay::on() || shop >= 5 || x.unsigned_abs() > 10_000_000 || z.unsigned_abs() > 10_000_000 {
         return std::ptr::null();
     }
     let Some(front) = city::shop_front(x, z, shop) else { return std::ptr::null() };
@@ -1141,10 +1172,16 @@ pub extern "C" fn feet_at(x: i32, z: i32) -> i32 {
 }
 
 /// Where the ground's surface is at a column of the Bay, in quarter cells (2.5 cm): what a wheel meets on a graded road
-/// (bay.rs `surface4`). In the town, the top of its top cell.
+/// (bay.rs `surface4`). On the podium or in the town, the top of its top cell.
 #[unsafe(no_mangle)]
 pub extern "C" fn surface4_at(x: i32, z: i32) -> i32 {
-    if bay::on() { bay::surface4(x, z) } else { city::footing(x, z).0 * 4 }
+    if podium::on() {
+        (podium::FLOOR_Y + 1) * 4
+    } else if bay::on() {
+        bay::surface4(x, z)
+    } else {
+        city::footing(x, z).0 * 4
+    }
 }
 
 /// What is under someone on foot at a column by the town's rule: the sort of block (0 open country, 1 shore, 2 park,
@@ -1548,7 +1585,9 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
         inst.rubble_cols.resize(count, empty_col);
         inst.rubble_heights.resize(count, 0.0);
 
-        if bay::on() {
+        if podium::on() {
+            podium::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);
+        } else if bay::on() {
             bay::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);
         } else {
             city::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);
@@ -2570,7 +2609,7 @@ pub extern "C" fn bake_mr_room(bytes: usize) -> *mut u8 {
 }
 
 /// Runs the true-surface mesh baker on `bake_buf.verts` and `bake_buf.indices`.
-/// `flags`: bit 0 = flip_front, bit 1 = symmetrize.
+/// `flags`: bit 0 = flip_front, bit 1 = symmetrize, bit 2 = bake only the largest closed component.
 /// Writes cells into `fine_buf.out_cells`, surface `[idx, word]` pairs into `fine_buf.surface`,
 /// posed vertices into `bake_buf.posed_verts`, and metrics into `bake_buf.metrics`.
 /// Returns `1` on success or `0` on invalid input.
@@ -2599,11 +2638,12 @@ pub extern "C" fn bake_mesh(
             crease_cos,
             paint_kind: paint_kind as u16,
         };
-        let Some(out) = bake::bake_mesh_data(&i.bake_buf.verts, &i.bake_buf.indices, &spec) else {
+        let Some(out) = bake::bake_selected_mesh(&i.bake_buf.verts, &i.bake_buf.indices, &spec, (flags & 4) != 0) else {
             return 0;
         };
         i.bake_buf.size = out.size;
         i.bake_buf.posed_verts = out.posed_verts;
+        i.bake_buf.normal_axes = out.normal_axes;
         i.fine_buf.out_size = out.size;
         i.fine_buf.out_cells = out.cells;
         i.fine_buf.surface = out.surface;
@@ -2634,6 +2674,11 @@ pub extern "C" fn bake_mesh(
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_posed_verts_ptr() -> *const f32 {
     INSTANCE.with_borrow(|i| i.bake_buf.posed_verts.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_normal_axes_ptr() -> *const [f32; 3] {
+    INSTANCE.with_borrow(|i| i.bake_buf.normal_axes.as_ptr())
 }
 
 #[unsafe(no_mangle)]

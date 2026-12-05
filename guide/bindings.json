@@ -245,6 +245,12 @@
     "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
     "engine/page/mover.ts": "lines:living_(motor|drive_aux)"
   },
+  ".agents/skills/vehicle-pipeline/SKILL.md": {
+    "engine/sf/hero-grille.mjs": "lines:^export function (grilleNoseX|recessGrilleCavity|buildHeroGrille)",
+    "engine/sf/hero-bake.mjs": "lines:^const recipeVersion =|^export function bakeReviewedHero",
+    "engine/sf/workbench-suites.mjs": "lines:^export const RICHTER_ROI_CROPS =",
+    "engine/page/hero-mesh.ts": "lines:^fn frontOptics\\(|^export const HERO_SHADER ="
+  },
   ".agents/skills/village-home-stack/SKILL.md": {
     "home/package.json": [
       "dependencies.three",

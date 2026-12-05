@@ -105,20 +105,23 @@ fn shattered_vehicle_shards_pass_to_dust_and_extinguish_lamps() {
     bodies.shatter(whole);
     assert!(!bodies.list.is_empty(), "shattered vehicle should spawn tumbling shards");
     for shard in &bodies.list {
-        assert!(shard.passing, "vehicle wreck shards must be marked passing so they never bake into roads");
+        assert!(shard.persist_sleep && !shard.passing, "vehicle wreck pieces must persist_sleep without baking into roads");
         assert!(
             !shard.cells.iter().any(|&c| material(c) == crate::kinds::LAMP),
             "vehicle wreck shards must extinguish LAMP voxels"
         );
     }
-    // Advance until all shards come to rest and verify zero permanent road edits were baked.
+    // Advance until all shards come to rest sleeping in place and verify zero permanent road edits were baked.
     for _ in 0..400 {
         bodies.advance(0.05);
-        if bodies.list.is_empty() {
+        if !bodies.list.is_empty() && bodies.list.iter().all(|b| b.asleep) {
             break;
         }
     }
-    assert!(bodies.list.is_empty(), "passing vehicle shards should settle into dust and clear");
+    assert!(
+        !bodies.list.is_empty() && bodies.list.iter().all(|b| b.asleep),
+        "persistent vehicle wreck pieces should settle asleep intact in place"
+    );
     assert_eq!(
         bodies.ground.edits.len(),
         edits_before,

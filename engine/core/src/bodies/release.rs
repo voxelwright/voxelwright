@@ -117,33 +117,77 @@ impl Bodies {
         if self.list[idx].live.as_ref().is_some_and(|l| l.figure || l.ghost) {
             return 0;
         }
-        let (old_pos, old_rot, old_com, old_radius, old_born) = {
+        let (old_pos, old_rot, old_com, old_radius, old_born, orig_born, skin_parent) = {
             let b = &self.list[idx];
-            (b.pos, b.rot, b.com, b.radius, b.born)
+            let sp = if b.skin_parent != 0 {
+                b.skin_parent
+            } else if b.live.as_ref().is_some_and(|l| l.rides()) {
+                b.id
+            } else {
+                0
+            };
+            (b.pos, b.rot, b.com, b.radius, b.born, b.orig_born, sp)
         };
+        let is_skinned = skin_parent != 0;
+        let pre_off = [
+            old_born[0].wrapping_sub(orig_born[0]) as f32,
+            old_born[1].wrapping_sub(orig_born[1]) as f32,
+            old_born[2].wrapping_sub(orig_born[2]) as f32,
+        ];
         let mut next = self.next;
         let report = f(&mut self.list[idx], &mut next);
         self.next = next;
         if report.removed == 0 {
             return 0;
         }
+        let mut orig_params = report.cut_params;
+        match report.cut_kind {
+            SKIN_CUT_SPHERE | SKIN_CUT_PLANE => {
+                orig_params[0] += pre_off[0];
+                orig_params[1] += pre_off[1];
+                orig_params[2] += pre_off[2];
+            }
+            SKIN_CUT_CAPSULE => {
+                orig_params[0] += pre_off[0];
+                orig_params[1] += pre_off[1];
+                orig_params[2] += pre_off[2];
+                orig_params[3] += pre_off[0];
+                orig_params[4] += pre_off[1];
+                orig_params[5] += pre_off[2];
+            }
+            _ => {}
+        }
         self.broadphase_stale = true;
         // Its fire is in its old cells: it is taken, and given back to whichever piece each burning cell is now in.
         let burning = self.fire.take_body(body_id);
-        let n = report.removed_cells.len();
-        let chunks = (n / 16).clamp(1, 8);
-        let step = n.div_ceil(chunks);
-        for chunk in report.removed_cells.chunks(step) {
-            let mut sum = [0.0f32; 3];
-            for &(c, _) in chunk {
-                let local = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
-                let world = add(old_pos, turn(old_rot, sub(local, old_com)));
-                sum = add(sum, world);
+        let emit_dust_group = |bodies: &mut Bodies, cells: &[([usize; 3], Kind)]| {
+            if cells.is_empty() {
+                return;
             }
-            let p = scale(sum, 1.0 / chunk.len() as f32);
-            let kind = chunk[0].1;
-            let p = self.origin.words(p);
-            self.record(DUST, &[p[0], p[1], p[2], kind as u32, chunk.len() as u32]);
+            let n = cells.len();
+            let chunks = (n / 16).clamp(1, 8);
+            let step = n.div_ceil(chunks);
+            for chunk in cells.chunks(step) {
+                let mut sum = [0.0f32; 3];
+                for &(c, _) in chunk {
+                    let local = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                    let world = add(old_pos, turn(old_rot, sub(local, old_com)));
+                    sum = add(sum, world);
+                }
+                let p = scale(sum, 1.0 / chunk.len() as f32);
+                let kind = chunk[0].1;
+                let p = bodies.origin.words(p);
+                bodies.record(DUST, &[p[0], p[1], p[2], kind as u32, chunk.len() as u32]);
+            }
+        };
+        if is_skinned {
+            // Keep MAT_GLASS dust chunks separate from steel/paint dust on vehicles so the page spawns sparkling glass shards (#584).
+            let (glass_cells, other_cells): (Vec<_>, Vec<_>) =
+                report.removed_cells.iter().copied().partition(|&(_, k)| material(k) == GLASS);
+            emit_dust_group(self, &glass_cells);
+            emit_dust_group(self, &other_cells);
+        } else {
+            emit_dust_group(self, &report.removed_cells);
         }
         let reach = old_radius.ceil() as i32 + 2;
         let center = self.origin.cell(old_pos);
@@ -171,11 +215,19 @@ impl Bodies {
         self.keep_joints_on(idx, old_born, old_com);
         // It lives on, cut: told as born again under its own id (the page draws it anew, and a car keeps its rider and
         // its look). It did not break: `BROKE` would tell the page it is no more (#332).
-        let (id, count, size, com, born, faces) = {
+        let (id, count, size, com, born, faces, skin_words) = {
             let b = &self.list[idx];
-            (b.id, b.count, b.size, b.com, b.born, carve::rebuild_faces(b))
+            let sw = if is_skinned {
+                build_skin_clip_words(b, skin_parent, report.cut_kind, orig_params)
+            } else {
+                None
+            };
+            (b.id, b.count, b.size, b.com, b.born, carve::rebuild_faces(b), sw)
         };
         self.emit_born(id, count, size, com, born, faces);
+        if let Some(words) = skin_words {
+            self.record(SKIN_CLIP, &words);
+        }
         let mut placed: Vec<u32> = Vec::with_capacity(8 * (1 + report.split_bodies.len()));
         placed.extend(self.origin.placed(&self.list[idx]));
         let mut kept: Vec<(u32, [i32; 3], [usize; 3])> = vec![(id, born, size)];
@@ -206,9 +258,18 @@ impl Bodies {
                 self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
                 continue;
             }
+            if is_skinned {
+                island.passing = false;
+                island.persist_sleep = true;
+            }
             island.rouse();
             let faces = carve::rebuild_faces(&island);
             self.emit_born(island.id, island.count, island.size, island.com, island.born, faces);
+            if is_skinned {
+                if let Some(words) = build_skin_clip_words(&island, skin_parent, report.cut_kind, orig_params) {
+                    self.record(SKIN_CLIP, &words);
+                }
+            }
             placed.extend(self.origin.placed(&island));
             kept.push((island.id, island.born, island.size));
             debris += 1;

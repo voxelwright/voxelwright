@@ -56,7 +56,7 @@ Press `F2` or `Cmd/Ctrl+Shift+I` to toggle the dockable Studio IDE drawer (Right
 
 `game_session_spawn` takes the page to test and the screen to test it on:
 
-- **`realm`**: `"city"` (the default) opens the page server's `/city`. `"sf"` serves an assembled San Francisco build at `/sf/index.html` from a host of plain files (`engine/player/serve.mjs`), as a static site would. A release build carries no Studio code and its page never loads Studio, so the hub answers `/__vw-studio/` with this checkout's `engine/page/studio` modules and boots them into the page itself. With `url` as well, `"sf"` opens that address as it is (an SF page from `serve.mjs --release`, which loads Studio on its own). Any other value is a server realm, passed as `?realm=<id>`.
+- **`realm`**: `"city"` (the default) opens the page server's `/city`. `"workbench"` opens the pure **Studio Podium** (`?stage=workbench`, infinite flat floor + 13 m flush turntable, zero buildings/roads/clutter, configurable NFS-style analytical LED light-tube rigs & direct sunlight presets, toggleable to `env=city`) with the generalized **Asset Workbench** loaded. `"sf"` serves an assembled San Francisco build at `/sf/index.html` from a host of plain files (`engine/player/serve.mjs`), as a static site would. A release build carries no Studio code and its page never loads Studio, so the hub answers `/__vw-studio/` with this checkout's `engine/page/studio` modules and boots them into the page itself. With `url` as well, `"sf"` opens that address as it is (an SF page from `serve.mjs --release`, which loads Studio on its own). Any other value is a server realm, passed as `?realm=<id>`.
 - **`distDir`**: the SF build to serve. Without it the hub takes `engine/dist-sf` in the checkout (or in `worktreePath`); when a non-main worktree has no `engine/dist-sf`, `game_session_spawn` throws instead of silently serving main's build — run `node engine/sf/build.mjs` (or `node engine/sf/build.mjs --fast --out /tmp/sf-qa`) first, or pass `url` explicitly. SF opens in its first view, so `realm: "sf"` waits up to 180 s for the page to connect. Then use `game_wait_for` with `expression: "engine.explore"`, and `game_act` with `action: "explore"` to walk in.
 - **`device`**: `desktop` is 1280×720 at 1×. `iphone-portrait` is 390×844 at 3× with touch, with a 59 px top and 34 px bottom safe area. `iphone-landscape` is 844×390 at 3×, with 59 px sides and a 21 px bottom. The safe area is set with CDP `Emulation.setSafeAreaInsetsOverride`, so CSS `env(safe-area-inset-*)` reads it, as in `engine/test/sf-hud.mjs`. `viewport` still overrides the size.
 - **`url` and `path`**: an explicit `url` keeps its own path and query. `path` replaces both and may carry a query of its own.
@@ -97,11 +97,25 @@ node sf/build.mjs --fast --reuse dist-sf --out /tmp/sf-qa
 - `createCutawayController` holds the cut plane's state, and `CUTAWAY_WGSL` has the clip and back-face shading functions for a shader to include.
 - `composeContactSheet` lays four equal RGBA frames out two by two with captions.
 
+## Asset Workbench (`?stage=workbench`)
+
+The generalized **Asset Workbench** (`engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/tube-lights.ts`, `engine/page/studio/workbench-ext.ts`, plus the `vehicle` specialization in `engine/page/workbench-vehicle.ts`) speeds up sculpting, surfacing, and reflection verification on fine-voxel / smooth / detail-atlas assets:
+
+- **Pure Studio Podium (`env=podium` default, `env=city` optional)**: `engine/core/src/podium.rs` generates a flat infinite studio floor (`y = 255`, top `25.6 m` exact power-of-2 across LOD 0..8) with a flush 13 m brushed-steel turntable and zero buildings, roads, trees, or poles. Interactive `?stage=workbench` auto-opens the Studio Workbench lighting deck without locking 3D viewport navigation.
+- **NFS Heat–style analytical LED light-tube rigs & configurable studio lighting**: `engine/page/tube-lights.ts` evaluates Karis (UE4) representative-point linear tube specular ribbons and 3-tap diffuse fill across clearcoat paint, glass panes, metallic rims, and mottled glossy epoxy floor, plus renders depth-tested 3D glowing HDR LED bars with anodized end-caps (drawn before glass so bars refract through tinted windows). Presets include `nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel` (Class-A surfacing defect inspector), `sunlight`, `golden-hour`, `overcast`, and `street-night`, with live 360° rig rotation, sun azimuth/elevation, floor gloss, dark void backdrop, and per-light on/off, color, intensity, and add/remove controls.
+- **Shader debug views**: `game_frame` adds `beauty`, `role`, `material`, `atlas`, `normal`, and `deform` false-color modes (`engine/page/pieces.ts`) alongside `heat` and `farIds`.
+- **Pixel-to-Source 3D DDA pick & provenance**: `game_pick` returns `assetPick` (voxel cell, smooth normal, detail atlas view/texel/RGBA) joined against optional `.prov.json` / `.prov.bin` bake provenance sidecars written by `engine/sf/bake-mesh.mjs`.
+- **Cached Stage-1 GLB bake & 5-view semantic masks**: `engine/sf/bake-mesh.mjs` caches slow mesh voxelization & 5-view rasterization in `~/.village/engine/bake-cache` (`useCache: true`), while `engine/sf/asset-masks.mjs` exports and patches locked 5-view semantic override masks (`rect`, `circle`, `polygon`, `flood`).
+- **Warm CLI daemon & fast car shots**: `node engine/sf/workbench.mjs serve|bake|load|shot|light|env|pick|state|mask|batch|stop` holds one headless WebGPU session for sub-second hot-swap, studio lighting sweeps, camera presets, destruction staging, and false-color captures; `node engine/sf/car-shots.mjs` adds `--baked`, `--debug`, and `--fast`.
+- **City reflection probe**: in `env=city` a hero car reflects an HDR cubemap traced around it (`engine/page/env-probe.ts`), 64 px a face on phones, 128 on tablets and XR, 256 on desktops (`?probeSize=64|128|256` overrides; `engine.setEnvProbeSize(n)` rebuilds it live). While driving it re-traces one face a frame from the car's current position; only the first frame, a camera cut, a weather change or a different car re-trace all six. `workbench.mjs shot --probe-size <n>` (or `probeSize` on a run spec's shot) sets the size and records the page's probe stats with the shot.
+- **Extensible MCP tools**: `game_ext_workbench_load`, `env`, `bake`, `mask_patch`, `debug_view`, `camera`, `lighting`, `action`, `pick`, and `status`.
+
 ## Check
 
 ```sh
 cd engine
 npm run typecheck
-node test/studio.mjs     # add --shots <dir> to keep the UI and phone snapshots
-node test/maker-qa.mjs   # the cutaway cameras and contact sheet, with the maker's probes
+node test/studio.mjs            # add --shots <dir> to keep the UI and phone snapshots
+node test/asset-workbench.mjs   # Stage-1 cache, semantic masks, false-color modes & hot-swap
+node test/maker-qa.mjs          # the cutaway cameras and contact sheet, with the maker's probes
 ```

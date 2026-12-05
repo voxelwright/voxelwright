@@ -631,7 +631,8 @@ impl Bodies {
             return None;
         }
         let cutting = self.cutting.as_deref().unwrap_or(&[]);
-        let any_sleeping_loose = self.list.iter().any(|b| b.asleep && b.live.is_none() && !b.persist_sleep);
+        let persist_protected = |b: &Body| b.persist_sleep && b.skin_parent == 0;
+        let any_sleeping_loose = self.list.iter().any(|b| b.asleep && b.live.is_none() && !persist_protected(b));
         if any_sleeping_loose {
             let bay_on = crate::bay::on();
             let mut scratch = std::mem::take(&mut self.sleep_scratch);
@@ -648,7 +649,7 @@ impl Bodies {
                 }
                 let protected = !b.asleep
                     || b.live.is_some()
-                    || b.persist_sleep
+                    || persist_protected(b)
                     || spared.contains(&b.id)
                     || cutting.contains(&b.id)
                     || self.held(b.id)
@@ -683,7 +684,7 @@ impl Bodies {
                 let b = &self.list[v];
                 if !b.asleep
                     || b.live.is_some()
-                    || b.persist_sleep
+                    || persist_protected(b)
                     || scratch.retire_supports[v]
                     || spared.contains(&b.id)
                     || cutting.contains(&b.id)
@@ -694,7 +695,7 @@ impl Bodies {
                     continue;
                 }
                 let has_dep = (0..n).any(|u| u != v && body_depends_on(&self.list[u], b));
-                let tier_rank: u8 = if has_dep { 1 } else { 0 };
+                let tier_rank: u8 = if has_dep { 2 } else if b.skin_parent != 0 { 1 } else { 0 };
                 let dist_bucket: i64 = if let Some(fc) = focus {
                     let wp = self.origin.world(b.pos);
                     let dx = wp[0] - fc[0] as f64;
@@ -716,14 +717,14 @@ impl Bodies {
             }
         }
 
-        // Fallback: oldest eligible awake loose debris body (`persist_sleep` props stay protected awake too).
+        // Fallback: oldest eligible awake loose debris body (`persist_sleep` non-vehicle props stay protected awake too).
         self.list
             .iter()
             .enumerate()
             .filter(|(_, b)| {
                 b.live.is_none()
                     && !b.asleep
-                    && !b.persist_sleep
+                    && !persist_protected(b)
                     && !spared.contains(&b.id)
                     && !cutting.contains(&b.id)
                     && !self.held(b.id)

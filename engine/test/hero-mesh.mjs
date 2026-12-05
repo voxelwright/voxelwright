@@ -1,0 +1,852 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { inflateRawSync } from 'node:zlib'
+import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
+import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
+import { vehicleHero } from '../page/hero-vehicle.ts'
+import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
+import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
+import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '../sf/hero-bake.mjs'
+import { deriveGenericVehicleCuts, detectVehicleLandmarks } from '../sf/hero-landmarks.mjs'
+import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.mjs'
+import { heroSilhouette } from '../sf/hero-check.mjs'
+import { DEFAULT_RICHTER_GLB } from '../sf/workbench-suites.mjs'
+import { unrun } from '../page/runs.ts'
+import { readPng, writePng } from '../sf/detail.mjs'
+import { HERO_INSTANCE_BYTES, HERO_SHADER, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
+import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
+import { ENGINE_FIRE } from '../page/deform.ts'
+
+const tetra = [
+  [0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2],
+]
+const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+const corners = faces.flatMap((face) => face.flatMap((id) => tetra[id]))
+
+test('unwelded source attribute corners share geometric topology', () => {
+  const indices = Uint32Array.from({ length: 12 }, (_, i) => i)
+  const { components, membership } = inspectHeroTopology(Float32Array.from(corners), indices)
+  assert.deepEqual(components, [{
+    triangles: 4, vertices: 4, edges: 6, invalidEdges: 0, firstTriangle: 0, euler: 2,
+  }])
+  assert.deepEqual([...membership], [0, 0, 0, 0])
+  assert.deepEqual(inspectHeroTopology(Float32Array.from(corners), indices), { components, membership })
+  indices[11] = 99
+  assert.throws(() => inspectHeroTopology(Float32Array.from(corners), indices), /invalid vertices/)
+})
+
+test('mask votes see only the closest face and preserve a single visible badge texel', () => {
+  const points = Float32Array.of(0, 0, 1, 2, 0, 1, 0, 2, 1, 0, 0, 2, 2, 0, 2, 0, 2, 2)
+  const faces = Uint32Array.of(0, 1, 2, 3, 4, 5)
+  const mask = new Uint8Array(16).fill(MASK_ID.GLASS)
+  mask[0] = MASK_ID.BADGE
+  const evidence = heroViewEvidence(points, faces, [4, 4, 4], 1, { right: { W: 4, H: 4, mask } })
+  assert.equal(evidence.views.right.ids[0], 1)
+  assert.equal(evidence.votes[HERO_LAYER.GLASS], 0)
+  assert.ok(evidence.votes[7 + HERO_LAYER.GLASS] > 0)
+  assert.equal(evidence.votes[7 + HERO_LAYER.BADGE_PLATE], 1)
+  assert.deepEqual(heroViewEvidence(points, faces, [4, 4, 4], 1, { right: { W: 4, H: 4, mask } }), evidence)
+})
+
+test('metadata respects explicit names and transmission without treating alpha as glass', () => {
+  assert.equal(heroMaterialLayer({ name: 'Dark rubber', alphaMode: 'BLEND' }, { 'Dark rubber': 'TRIM_MATTE' }), HERO_LAYER.TRIM_MATTE)
+  assert.equal(heroMaterialLayer({ alphaMode: 'MASK' }), HERO_UNKNOWN)
+  assert.equal(heroMaterialLayer({ alphaMode: 'BLEND' }), HERO_UNKNOWN)
+  assert.equal(heroMaterialLayer({ extensions: { KHR_materials_transmission: { transmissionFactor: 1 } } }), HERO_LAYER.GLASS)
+})
+
+test('reviewed trim seeds hold against a conflicting glass mask', () => {
+  const positions = Float32Array.of(0, 0, 1, 2, 0, 1, 0, 2, 1, 2, 2, 1)
+  const indices = Uint32Array.of(0, 1, 2, 2, 1, 3)
+  const mask = new Uint8Array(16).fill(MASK_ID.GLASS)
+  const input = { positions, indices, size: [4, 4, 4], scale: 1, masks: { right: { W: 4, H: 4, mask } } }
+  assert.deepEqual([...segmentHeroMesh(input).labels], [1, 1])
+  const withTrim = { ...input, overrides: [{ face: 0, layer: HERO_LAYER.TRIM_MATTE }] }
+  const labels = segmentHeroMesh(withTrim).labels
+  assert.equal(labels[0], HERO_LAYER.TRIM_MATTE)
+  assert.deepEqual(segmentHeroMesh(withTrim).labels, labels)
+})
+
+function fixtureGlb() {
+  const pos = Buffer.from(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, -1).buffer)
+  const normals = Buffer.from(Float32Array.of(0, 1, 1, 0, 1, 1, 0, 1, 1).buffer)
+  const indices = Buffer.from(Uint16Array.of(0, 1, 2).buffer)
+  const bin = Buffer.concat([pos, normals, indices, Buffer.alloc(2)])
+  const doc = {
+    asset: { version: '2.0' },
+    scenes: [{ nodes: [0] }],
+    nodes: [{ translation: [2, 3, 4], children: [1] }, { mesh: 0, scale: [-2, 3, 4] }],
+    meshes: [{ primitives: [
+      { attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 },
+      { attributes: { POSITION: 0, NORMAL: 1 }, material: 1 },
+    ] }],
+    materials: [{ name: 'Steel' }, { name: 'Glass' }],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: pos.length },
+      { buffer: 0, byteOffset: pos.length, byteLength: normals.length },
+      { buffer: 0, byteOffset: pos.length + normals.length, byteLength: indices.length },
+    ],
+    accessors: [
+      { bufferView: 0, type: 'VEC3', componentType: 5126, count: 3 },
+      { bufferView: 1, type: 'VEC3', componentType: 5126, count: 3 },
+      { bufferView: 2, type: 'SCALAR', componentType: 5123, count: 3 },
+    ],
+  }
+  const json = JSON.stringify(doc)
+  const payload = Buffer.from(json.padEnd(Math.ceil(Buffer.byteLength(json) / 4) * 4))
+  const head = Buffer.alloc(20)
+  head.write('glTF')
+  head.writeUInt32LE(2, 4)
+  head.writeUInt32LE(28 + payload.length + bin.length, 8)
+  head.writeUInt32LE(payload.length, 12)
+  head.write('JSON', 16)
+  const binHead = Buffer.alloc(8)
+  binHead.writeUInt32LE(bin.length)
+  binHead.write('BIN\0', 4)
+  return Buffer.concat([head, payload, binHead, bin])
+}
+
+test('optional GLB metadata preserves indexed and unindexed mirrored primitives', () => {
+  const bytes = fixtureGlb()
+  const { hero, ...legacy } = readGlb(bytes, { hero: true })
+  assert.deepEqual(readGlb(bytes), legacy)
+  assert.deepEqual([...legacy.indices], [0, 2, 1, 3, 5, 4])
+  assert.deepEqual([...legacy.verts.slice(0, 9)], [2, 3, 4, 0, 3, 4, 2, 6, 0])
+  assert.deepEqual(hero.primitives, [
+    { firstTriangle: 0, triangleCount: 1, material: 0 },
+    { firstTriangle: 1, triangleCount: 1, material: 1 },
+  ])
+  assert.equal(hero.materials[1].material.name, 'Glass')
+  assert.ok(Math.abs(hero.normals[1] - 0.8) < 1e-7)
+  assert.ok(Math.abs(hero.normals[2] - 0.6) < 1e-7)
+})
+
+const mesh = {
+  vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1),
+  ranges: Uint32Array.of(0, 3, 6, 5),
+  tags: Uint8Array.of(6, 0, 5, 0, 6, 0, 5, 0, 6, 0, 5, 0),
+  indices: Uint16Array.of(0, 1, 2),
+  atlas: new Uint8Array(128 * 128 * 4),
+}
+
+test('HMS1 packing is deterministic and rejects corrupt length, index, and detailed chart', () => {
+  const bytes = packHeroMesh(mesh)
+  assert.deepEqual(packHeroMesh(mesh), bytes)
+  validateHeroMesh(bytes)
+  const view = new DataView(bytes.buffer)
+  assert.equal(view.getUint32(4, true), 32 + 16 + 3 * 20 + 8 + 128 * 128 * 4)
+  assert.equal(view.getUint16(48 + 20, true), 0x3c00)
+  assert.throws(() => validateHeroMesh(bytes.subarray(0, bytes.length - 1)), /invalid HMS1/)
+  view.setUint16(32 + 16 + 3 * 20, 99, true)
+  assert.throws(() => validateHeroMesh(bytes), /invalid HMS1/)
+  const vertices = mesh.vertices.slice()
+  vertices[23] = 0
+  assert.throws(() => packHeroMesh({ ...mesh, vertices }), /packing rejected/)
+  const overBudgetIndices = new Uint16Array((MAX_HMS_TRIANGLES + 1) * 3)
+  for (let i = 0; i < overBudgetIndices.length; i += 3) overBudgetIndices.set(mesh.indices, i)
+  const atLimit = overBudgetIndices.subarray(3)
+  validateHeroMesh(packHeroMesh({ ...mesh, indices: atLimit, ranges: Uint32Array.of(0, atLimit.length, 6, 5) }))
+  assert.throws(() => packHeroMesh({
+    ...mesh, indices: overBudgetIndices, ranges: Uint32Array.of(0, overBudgetIndices.length, 6, 5),
+  }), /packing rejected/)
+  // Part IDs 0..=31 pack and validate; 32+ is rejected.
+  for (const part of [0, 1, HERO_PART_ID.LAMPS_REAR, MAX_HERO_PART_ID]) {
+    const tagged = packHeroMesh({ ...mesh, tags: Uint8Array.of(6, 0, 5, part, 6, 0, 5, part, 6, 0, 5, part) })
+    validateHeroMesh(tagged)
+    assert.equal(tagged[32 + 16 + 19], part)
+  }
+  assert.throws(() => packHeroMesh({
+    ...mesh, tags: Uint8Array.of(6, 0, 5, MAX_HERO_PART_ID + 1, 6, 0, 5, MAX_HERO_PART_ID + 1, 6, 0, 5, MAX_HERO_PART_ID + 1),
+  }), /packing rejected/)
+  const badPart = packHeroMesh(mesh)
+  badPart[32 + 16 + 19] = MAX_HERO_PART_ID + 1
+  assert.throws(() => validateHeroMesh(badPart), /invalid HMS1/)
+})
+
+test('baked manifest publishes its addressed sidecar and refuses an inconsistent descriptor', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-hms-'))
+  try {
+    const heroBytes = packHeroMesh(mesh)
+    writeBakedCar(dir, 'test', { name: 'Fixture', variants: [] }, { heroBytes })
+    const record = JSON.parse(readFileSync(join(dir, 'test.json')))
+    const { version, url, sha256, byteLength } = record.heroMesh
+    assert.equal(version, 1)
+    assert.equal(byteLength, heroBytes.length)
+    assert.equal(url, `${sha256}.hms`)
+    assert.equal(createHash('sha256').update(readFileSync(join(dir, url))).digest('hex'), sha256)
+    assert.throws(() => writeBakedCar(dir, 'test', { ...record, heroMesh: { ...record.heroMesh, byteLength: 1 } }), /does not match/)
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'test.json'))), record)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('paired semantic loops survive a deterministic closed reduction', () => {
+  const points = Float32Array.of(0,0,0, 1,0,0, 1,0,1, 0,0,1, 0.5,0.4,0.5, 0.5,-0.4,0.5)
+  const indices = Uint32Array.of(0,1,4, 1,2,4, 2,3,4, 3,0,4, 1,0,5, 2,1,5, 3,2,5, 0,3,5)
+  const labels = Uint8Array.of(0,0,0,0,1,1,1,1)
+  const reduced = reduceHeroExterior(points, indices, labels, 4)
+  assert.deepEqual(reduced, reduceHeroExterior(points, indices, labels, 4))
+  const topology = inspectHeroTopology(reduced.positions, reduced.indices).components[0]
+  assert.equal(topology.euler, 2)
+  assert.equal(topology.invalidEdges, 0)
+  assert.ok(topology.triangles < 8)
+  for (let id=0; id<4; id++) {
+    const expected = points.subarray(id*3,id*3+3)
+    const at = reduced.positions.findIndex((_,i,p) => i%3===0 && p[i]===expected[0] && p[i+1]===expected[1] && p[i+2]===expected[2])
+    assert.ok(at >= 0, 'all sharp seam corners remain fixed')
+    const touching = reduced.labels.filter((_,i) => reduced.indices.subarray(i*3,i*3+3).includes(at/3))
+    assert.ok(touching.includes(0) && touching.includes(1))
+  }
+})
+
+test('reviewed full-size masks reject a glass and trim swap', () => {
+  const dir = new URL('../sf/masks/suv/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('mask.json', dir)))
+  for (const [name, dimensions] of Object.entries(manifest.views)) {
+    const png = readFileSync(new URL(`${name}.png`, dir))
+    const { W, H, mask } = decodeReviewedHeroMask(name, png, manifest.maskSha256[name])
+    assert.deepEqual({ W,H }, dimensions)
+    const image = readPng(png)
+    const glass = MASK_CLASSES.find(({ id }) => id === MASK_ID.GLASS).rgba
+    const trim = MASK_CLASSES.find(({ id }) => id === MASK_ID.TRIM).rgba
+    let changes = 0
+    for (let i=0; i<mask.length; i++) {
+      if (mask[i]===MASK_ID.TRIM) { image.data.set(glass, i*4); changes++ }
+      if (mask[i]===MASK_ID.GLASS) { image.data.set(trim, i*4); changes++ }
+    }
+    assert.ok(changes > 0)
+    assert.throws(
+      () => decodeReviewedHeroMask(name, writePng(W,H,image.data), manifest.maskSha256[name]),
+      /differs from the reviewed sheet/,
+    )
+  }
+})
+
+function assertRearReflectorsMatchMask(bytes, size) {
+  const dir = new URL('../sf/masks/suv/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('mask.json', dir)))
+  const { mask, W, H } = decodeReviewedHeroMask('rear', readFileSync(new URL('rear.png', dir)), manifest.maskSha256.rear)
+  const firstLamp = Math.floor(mask.indexOf(MASK_ID.LAMP) / W)
+  assert.ok(firstLamp >= 0, 'reviewed rear mask contains the reflector strip')
+  let aboveStrip = firstLamp
+  while (aboveStrip < H && mask.subarray(aboveStrip*W,(aboveStrip+1)*W).includes(MASK_ID.LAMP)) aboveStrip++
+
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const verts = data.getUint32(8,true)
+  const vertexStart = 32 + 16*data.getUint32(16,true)
+  const indexStart = vertexStart + 20*verts
+  const positions = Float32Array.from({length:verts*3},(_,i) =>
+    data.getFloat16(vertexStart + 20*Math.floor(i/3) + 2*(i%3),true))
+  const indices = Uint32Array.from({length:data.getUint32(12,true)},(_,i) => data.getUint16(indexStart+2*i,true))
+  const { views: { rear } } = heroViewEvidence(positions, indices, size, manifest.projection.scale)
+  for (let row = aboveStrip; row < H && !mask.subarray(row*W,(row+1)*W).includes(MASK_ID.LAMP); row++) {
+    for (let pixel = row*W; pixel < (row+1)*W; pixel++) {
+      const face = rear.ids[pixel]
+      if (face === 0xffffffff || mask[pixel] !== MASK_ID.PAINT) continue
+      const corner = vertexStart + 20*indices[3*face]
+      assert.ok(data.getUint8(corner+16) !== HERO_LAYER.LAMP || data.getUint8(corner+18) !== HERO_SUBROLE.GENERIC,
+        `Rear reflector extends onto paint at (${pixel%W}, ${row})`)
+    }
+  }
+}
+
+test('front air dams and intake bevels are satin trim in the reviewed masks', () => {
+  const dir = new URL('../sf/masks/suv/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('mask.json', dir)))
+  const mask = (view) => decodeReviewedHeroMask(view, readFileSync(new URL(view+'.png', dir)), manifest.maskSha256[view])
+  const front = mask('front'), left = mask('left'), right = mask('right')
+  const at = ({W,mask}, x,y) => mask[y*W+x]
+  // Air curtains, lower intake corners and the centre intake (mirrored pairs), and the curtain seen from the side.
+  for (const [x,y] of [[56,80],[303,80],[57,61],[302,61],[140,60],[219,60]]) assert.equal(at(front,x,y), MASK_ID.TRIM)
+  assert.equal(at(left,705,80), MASK_ID.TRIM)
+  assert.deepEqual(left.mask,right.mask)
+})
+
+/**
+ * Measures left-vs-right face area across `MID = size[2] * 0.5` for `CHROME_METAL` (3),
+ * `TRIM_MATTE` (2), and `LAMP` (4) on front (`x > 0.78 * w`) and rear (`x < 0.22 * w`) faces.
+ */
+function measureLeftRightMaterialSymmetry(bytes, size) {
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const verts = data.getUint32(8, true)
+  const idxCount = data.getUint32(12, true)
+  const vertexStart = 32 + 16 * data.getUint32(16, true)
+  const indexStart = vertexStart + 20 * verts
+  const midZ = size[2] * 0.5
+  const frontCut = size[0] * 0.78
+  const rearCut = size[0] * 0.22
+  const tracked = [HERO_LAYER.TRIM_MATTE, HERO_LAYER.CHROME_METAL, HERO_LAYER.LAMP]
+  const names = { [HERO_LAYER.TRIM_MATTE]: 'TRIM_MATTE', [HERO_LAYER.CHROME_METAL]: 'CHROME_METAL', [HERO_LAYER.LAMP]: 'LAMP' }
+  const area = {
+    front: Object.fromEntries(tracked.map((l) => [names[l], { left: 0, right: 0 }])),
+    rear: Object.fromEntries(tracked.map((l) => [names[l], { left: 0, right: 0 }])),
+  }
+  const pos = (vIdx) => {
+    const o = vertexStart + 20 * vIdx
+    return [data.getFloat16(o, true), data.getFloat16(o + 2, true), data.getFloat16(o + 4, true)]
+  }
+  for (let i = 0; i < idxCount; i += 3) {
+    const i0 = data.getUint16(indexStart + 2 * i, true)
+    const i1 = data.getUint16(indexStart + 2 * (i + 1), true)
+    const i2 = data.getUint16(indexStart + 2 * (i + 2), true)
+    const o0 = vertexStart + 20 * i0
+    const layer = data.getUint8(o0 + 16)
+    const part = data.getUint8(o0 + 19)
+    if (!names[layer] || part === HERO_PART_ID.ENGINE_BAY || part === HERO_PART_ID.COCKPIT) continue
+    const a = pos(i0), b = pos(i1), c = pos(i2)
+    const cx = (a[0] + b[0] + c[0]) / 3
+    const zone = cx > frontCut ? 'front' : cx < rearCut ? 'rear' : null
+    if (!zone) continue
+    const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    const e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
+    const triArea = 0.5 * Math.hypot(
+      e1[1] * e2[2] - e1[2] * e2[1],
+      e1[2] * e2[0] - e1[0] * e2[2],
+      e1[0] * e2[1] - e1[1] * e2[0],
+    )
+    if (!(triArea > 0)) continue
+    const cz = (a[2] + b[2] + c[2]) / 3
+    const bucket = area[zone][names[layer]]
+    if (Math.abs(cz - midZ) < 0.05) {
+      bucket.left += triArea * 0.5
+      bucket.right += triArea * 0.5
+    } else if (cz < midZ) {
+      bucket.left += triArea
+    } else {
+      bucket.right += triArea
+    }
+  }
+  const summary = {}
+  for (const zone of ['front', 'rear']) {
+    summary[zone] = {}
+    for (const key of Object.keys(area[zone])) {
+      const { left, right } = area[zone][key]
+      const peak = Math.max(left, right)
+      const imbalance = peak > 1e-6 ? Math.abs(left - right) / peak : 0
+      summary[zone][key] = { left: +left.toFixed(2), right: +right.toFixed(2), imbalance: +imbalance.toFixed(4) }
+    }
+  }
+  return summary
+}
+
+test('non-bypassable 5-view silhouette fidelity and front/rear material symmetry gates reject defects', () => {
+  // 1. Silhouette gate must pass exact match (0.0 <= 0.5) and fail a > 0.5 cell protrusion.
+  const boxVerts = Float32Array.of(
+    2, 2, 2, 10, 2, 2, 10, 10, 2, 2, 10, 2,
+    2, 2, 10, 10, 2, 10, 10, 10, 10, 2, 10, 10,
+  )
+  const boxIdx = Uint32Array.of(
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6,
+    0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+  )
+  const exactSil = heroSilhouette({ positions: boxVerts, indices: boxIdx }, { positions: boxVerts, indices: boxIdx }, [12, 12, 12])
+  assert.ok(Object.values(exactSil).every((e) => e <= 0.5), `exact silhouette passes: ${JSON.stringify(exactSil)}`)
+  const shifted = Float32Array.from(boxVerts)
+  for (let i = 0; i < shifted.length; i += 3) if (shifted[i] === 10) shifted[i] = 11.2
+  const badSil = heroSilhouette({ positions: boxVerts, indices: boxIdx }, { positions: shifted, indices: boxIdx }, [12, 12, 12])
+  assert.ok(Math.max(...Object.values(badSil)) > 0.5, `> 0.5-cell protrusion fails silhouette gate: ${JSON.stringify(badSil)}`)
+
+  // 2. Symmetry gate must pass balanced front chrome and reject a one-sided asymmetric chrome slat (> 8%).
+  const makePair = (rightSpan) => {
+    const v = Float32Array.of(
+      // Left front chrome quad (x=18, z=2..4)
+      18, 4, 2, 1, 0, 0, 0, 0,  18, 8, 2, 1, 0, 0, 0, 1,  18, 8, 4, 1, 0, 0, 1, 1,  18, 4, 4, 1, 0, 0, 1, 0,
+      // Right front chrome quad (x=18, z=6..6+rightSpan)
+      18, 4, 6, 1, 0, 0, 0, 0,  18, 8, 6, 1, 0, 0, 0, 1,  18, 8, 6 + rightSpan, 1, 0, 0, 1, 1,  18, 4, 6 + rightSpan, 1, 0, 0, 1, 0,
+    )
+    const t = Uint8Array.from({ length: 8 * 4 }, (_, k) => (k % 4 === 0 ? HERO_LAYER.CHROME_METAL : 0))
+    const idx = Uint16Array.of(0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7)
+    return packHeroMesh({ vertices: v, tags: t, ranges: Uint32Array.of(0, idx.length, HERO_LAYER.CHROME_METAL, 0), indices: idx, atlas: new Uint8Array(128 * 128 * 4) })
+  }
+  const sym = measureLeftRightMaterialSymmetry(makePair(2), [20, 12, 10])
+  assert.ok(sym.front.CHROME_METAL.imbalance <= 0.08, `symmetric pair passes: ${JSON.stringify(sym.front.CHROME_METAL)}`)
+  const asym = measureLeftRightMaterialSymmetry(makePair(3.2), [20, 12, 10])
+  assert.ok(asym.front.CHROME_METAL.imbalance > 0.08, `asymmetric chrome slat fails gate: ${JSON.stringify(asym.front.CHROME_METAL)}`)
+})
+
+test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 for Richter K3 and synthetic sedan', () => {
+  const expectedCutParts = [
+    HERO_PART_ID.FRONT_BUMPER, HERO_PART_ID.REAR_BUMPER, HERO_PART_ID.HOOD, HERO_PART_ID.TAILGATE,
+    HERO_PART_ID.DOOR_FL, HERO_PART_ID.DOOR_FR, HERO_PART_ID.DOOR_RL, HERO_PART_ID.DOOR_RR,
+    HERO_PART_ID.GLASS_FIXED, HERO_PART_ID.LAMPS_FRONT, HERO_PART_ID.LAMPS_REAR,
+    HERO_PART_ID.FENDER_FL, HERO_PART_ID.FENDER_FR,
+  ]
+  const collectSpecParts = (spec) => {
+    // BODY (0) is the base shell, ENGINE_BAY (9) comes from spec.engineBay, COCKPIT (10) comes from buildHeroCabin.
+    const parts = new Set([HERO_PART_ID.BODY, HERO_PART_ID.COCKPIT])
+    if (spec.engineBay) parts.add(HERO_PART_ID.ENGINE_BAY)
+    for (const c of spec.cuts) {
+      if (c.targetType === 'part') {
+        parts.add(c.target)
+        if (c.mirrorTarget !== undefined) parts.add(c.mirrorTarget)
+      }
+    }
+    return parts
+  }
+
+  // 1. Richter K3 [188, 70, 90] using its real reviewed masks + wheels/wells.
+  const suvDir = new URL('../sf/masks/suv/', import.meta.url)
+  const suvManifest = JSON.parse(readFileSync(new URL('mask.json', suvDir)))
+  const suvMasks = Object.fromEntries(
+    MASK_VIEWS.map((v) => [v, decodeReviewedHeroMask(v, readFileSync(new URL(`${v}.png`, suvDir)), suvManifest.maskSha256[v])]),
+  )
+  const k3Wheels = [
+    { x: 40.0, y: 14.3, z: 14.2, r: 14.3, ground: 0, width: 10.8 },
+    { x: 40.0, y: 14.3, z: 75.8, r: 14.3, ground: 0, width: 10.8 },
+    { x: 151.4, y: 14.4, z: 14.2, r: 14.4, ground: 0, width: 10.8 },
+    { x: 151.4, y: 14.4, z: 75.8, r: 14.4, ground: 0, width: 10.8 },
+  ]
+  const k3Wells = [
+    { x: 40.0, y: 14.3, r: 14.3, ground: 0 },
+    { x: 151.4, y: 14.4, r: 14.4, ground: 0 },
+  ]
+  const k3Landmarks = detectVehicleLandmarks({ size: [188, 70, 90], wheels: k3Wheels, wells: k3Wells, masks: suvMasks, scale: 4 })
+  assert.equal(k3Landmarks.midZ, 45)
+  assert.ok(Math.abs(k3Landmarks.rearAxleX - 40.0) < 0.5)
+  assert.ok(Math.abs(k3Landmarks.frontAxleX - 151.4) < 0.5)
+  assert.ok(k3Landmarks.windshieldFootX > 130 && k3Landmarks.windshieldFootX < 142, `unexpected K3 windshieldFootX ${k3Landmarks.windshieldFootX}`)
+  assert.ok(k3Landmarks.beltlineY > 42 && k3Landmarks.beltlineY < 48, `unexpected K3 beltlineY ${k3Landmarks.beltlineY}`)
+  const k3Spec = buildRichterK3Cuts(k3Landmarks)
+  const k3Parts = collectSpecParts(k3Spec)
+  for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(k3Parts.has(p), `K3 spec missing partId ${p}`)
+  assert.ok(RICHTER_K3_CUTS.grille && RICHTER_K3_CUTS.badges && RICHTER_K3_CUTS.cuts.length === k3Spec.cuts.length)
+
+  // 2. Synthetic low-slung sedan [184, 56, 76] with synthetic left/top GLASS masks (and fallback without masks).
+  const sedanSize = [184, 56, 76]
+  const sScale = 2
+  const leftW = sedanSize[0] * sScale, leftH = sedanSize[1] * sScale
+  const leftMask = new Uint8Array(leftW * leftH)
+  for (let y = Math.round(7.5 * sScale); y <= Math.round(52 * sScale); y++) {
+    for (let x = Math.round(2 * sScale); x <= Math.round(181 * sScale); x++) leftMask[y * leftW + x] = MASK_ID.PAINT
+  }
+  for (let y = Math.round(36 * sScale); y <= Math.round(50 * sScale); y++) {
+    for (let x = Math.round(48 * sScale); x <= Math.round(126 * sScale); x++) leftMask[y * leftW + x] = MASK_ID.GLASS
+  }
+  const topW = sedanSize[0] * sScale, topH = sedanSize[2] * sScale
+  const topMask = new Uint8Array(topW * topH)
+  for (let z = Math.round(18 * sScale); z <= Math.round(58 * sScale); z++) {
+    for (let x = Math.round(50 * sScale); x <= Math.round(132 * sScale); x++) topMask[z * topW + x] = MASK_ID.GLASS
+  }
+  const sedanWheels = [
+    { x: 38.0, y: 12.2, z: 12.0, r: 12.2, ground: 0, width: 9.2 },
+    { x: 38.0, y: 12.2, z: 64.0, r: 12.2, ground: 0, width: 9.2 },
+    { x: 147.0, y: 12.2, z: 12.0, r: 12.2, ground: 0, width: 9.2 },
+    { x: 147.0, y: 12.2, z: 64.0, r: 12.2, ground: 0, width: 9.2 },
+  ]
+  const sedanWells = [
+    { x: 38.0, y: 12.2, r: 12.2, ground: 0 },
+    { x: 147.0, y: 12.2, r: 12.2, ground: 0 },
+  ]
+  const sedanLandmarks = detectVehicleLandmarks({
+    size: sedanSize,
+    wheels: sedanWheels,
+    wells: sedanWells,
+    masks: { left: { W: leftW, H: leftH, mask: leftMask }, top: { W: topW, H: topH, mask: topMask } },
+    scale: sScale,
+  })
+  assert.equal(sedanLandmarks.midZ, 38)
+  assert.equal(sedanLandmarks.rearAxleX, 38)
+  assert.equal(sedanLandmarks.frontAxleX, 147)
+  assert.equal(sedanLandmarks.windshieldFootX, 132)
+  assert.equal(sedanLandmarks.beltlineY, 36)
+
+  const sedanSpec = resolveHeroCutSpec('sedan_demo', sedanLandmarks)
+  assert.equal(sedanSpec.id, 'sedan_demo')
+  assert.equal(sedanSpec.mid, 38)
+  assert.ok(sedanSpec.engineBay.x0 < sedanSpec.engineBay.x1 && sedanSpec.engineBay.halfW < 38)
+  assert.ok(sedanSpec.wheelArchLiners.innerOffset < sedanSpec.wheelArchLiners.outerOffset && sedanSpec.wheelArchLiners.outerOffset < 38)
+  const sedanParts = collectSpecParts(sedanSpec)
+  for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(sedanParts.has(p), `sedan spec missing partId ${p}`)
+  for (const p of expectedCutParts) assert.ok(sedanParts.has(p), `sedan cuts missing partId ${p}`)
+
+  // Also verify geometric fallback with no masks produces valid landmarks & all parts 0..=15.
+  const noMaskLandmarks = detectVehicleLandmarks({ size: sedanSize, wheels: sedanWheels, wells: sedanWells, masks: null })
+  assert.ok(noMaskLandmarks.windshieldFootX > 100 && noMaskLandmarks.windshieldFootX < 147)
+  assert.ok(noMaskLandmarks.beltlineY > 25 && noMaskLandmarks.beltlineY < 45)
+  const fallbackSpec = deriveGenericVehicleCuts(noMaskLandmarks)
+  const fbParts = collectSpecParts(fallbackSpec)
+  for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(fbParts.has(p), `fallback spec missing partId ${p}`)
+})
+
+test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cleanly when absent', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vw-hero-masks-'))
+  try {
+    const id = 'coupe_gt'
+    const dir = join(root, id)
+    mkdirSync(dir, { recursive: true })
+    const fakeGlb = Uint8Array.from([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 1, 2, 3, 4])
+    const glbSha = createHash('sha256').update(fakeGlb).digest('hex')
+    const paintRgba = MASK_CLASSES.find((c) => c.id === MASK_ID.PAINT).rgba
+    const pix = new Uint8Array(4 * 4 * 4)
+    for (let i = 0; i < pix.length; i += 4) pix.set(paintRgba, i)
+    const png = writePng(4, 4, pix)
+    const pngSha = createHash('sha256').update(png).digest('hex')
+    const maskSha256 = {}
+    for (const view of MASK_VIEWS) {
+      writeFileSync(join(dir, `${view}.png`), png)
+      maskSha256[view] = pngSha
+    }
+    const pose = { long: 184, pad: 2, fitTall: 0.31, fitWide: 0.41, bilateralIters: 5 }
+    writeFileSync(join(dir, 'mask.json'), JSON.stringify({
+      version: 1,
+      assetId: id,
+      sourceSha256: glbSha,
+      projection: { pose, scale: 4, size: [188, 56, 76] },
+      maskSha256,
+      marks: [],
+    }))
+
+    const loaded = reviewedHeroRecipe(id, fakeGlb, { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root })
+    assert.ok(loaded, 'arbitrary vehicle id folder should load cleanly')
+    assert.equal(loaded.id, id)
+    assert.equal(loaded.sourceSha256, glbSha)
+    assert.deepEqual(Object.keys(loaded.masks).sort(), [...MASK_VIEWS].sort())
+    assert.equal(loaded.masks.front.mask[0], MASK_ID.PAINT)
+
+    // Missing id, mismatched GLB hash, and path-traversal ids all return null cleanly.
+    assert.equal(reviewedHeroRecipe('nonexistent_car', fakeGlb, { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root }), null)
+    assert.equal(reviewedHeroRecipe(id, Uint8Array.from([1, 2, 3]), { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root }), null)
+    assert.equal(reviewedHeroRecipe('../suv', fakeGlb, { ...pose, flipFront: false, creaseCos: 0.72, symmetrize: true }, { masksRoot: root }), null)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+/** The coarse far exterior (#584): <= 10K shell triangles, nothing from the cabin, bay, liners or rims, published
+ * beside heroMesh and resolved by the page. */
+function assertHeroLod1(t, bake) {
+  const { lod1 } = bake.stats.hero
+  t.diagnostic(`lod1=${JSON.stringify(lod1)}`)
+  assert.ok(bake.heroLod1Bytes instanceof Uint8Array, 'the hero bake publishes a coarse far exterior')
+  validateHeroMesh(bake.heroLod1Bytes)
+  const packed = new DataView(bake.heroLod1Bytes.buffer, bake.heroLod1Bytes.byteOffset, bake.heroLod1Bytes.byteLength)
+  const vertices = packed.getUint32(8, true), triangles = packed.getUint32(12, true) / 3, first = 32 + 16 * packed.getUint32(16, true)
+  assert.deepEqual([triangles, vertices, bake.heroLod1Bytes.length], [lod1.triangles, lod1.vertices, lod1.byteLength])
+  assert.ok(triangles > 0 && triangles <= MAX_HERO_LOD1_TRIANGLES, `lod1 has ${triangles} triangles`)
+  assert.ok(bake.heroLod1Bytes.length <= MAX_HMS_BYTES)
+  let chrome = 0
+  for (let i = 0; i < vertices; i++) {
+    const at = first + 20 * i
+    const [layer, flags, part] = [packed.getUint8(at + 16), packed.getUint8(at + 17), packed.getUint8(at + 19)]
+    assert.notEqual(layer, HERO_LAYER.CABIN_SHELL, `lod1 vertex ${i} is cabin shell`)
+    assert.ok(part !== HERO_PART_ID.ENGINE_BAY && part !== HERO_PART_ID.COCKPIT, `lod1 vertex ${i} is part ${part}`)
+    assert.equal(flags & HERO_FLAG_DOUBLE_SIDED, 0, `lod1 vertex ${i} is a liner or rim flange`)
+    if (layer === HERO_LAYER.CHROME_METAL) chrome++
+  }
+  // The K3's chrome is all procedural grille: without it the kidneys turn flat black across the 26 m switch.
+  assert.ok(chrome > 0 && lod1.layers[HERO_LAYER.CHROME_METAL].triangles > 0, `lod1 keeps the chrome grille (${chrome} chrome vertices)`)
+  assert.ok(bake.record.heroLod1Charts.length > 0, 'lamps, badges and plates keep their own charts')
+  const dir = mkdtempSync(join(tmpdir(), 'vw-k3-lod1-'))
+  try {
+    writeBakedCar(dir, 'suv', bake.record, { heroBytes: bake.heroBytes, heroSubMeshes: bake.heroSubMeshes ?? null, heroLod1Bytes: bake.heroLod1Bytes })
+    const record = JSON.parse(readFileSync(join(dir, 'suv.json')))
+    assert.deepEqual(readFileSync(join(dir, record.heroLod1.url)), Buffer.from(bake.heroLod1Bytes))
+    globalThis.location ??= { href: 'http://localhost/' }
+    const hero = vehicleHero(record, 'http://localhost/cars/suv.json')
+    assert.equal(hero.lod1.sha256, record.heroLod1.sha256)
+    assert.deepEqual(hero.lod1Charts, bake.record.heroLod1Charts)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+const opt = process.argv.indexOf('--glb')
+const path = opt < 0 ? (existsSync(DEFAULT_RICHTER_GLB) ? DEFAULT_RICHTER_GLB : null) : process.argv[opt + 1]
+const available = Boolean(path && existsSync(path))
+test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels', { skip: available ? false : 'real-asset check unavailable without --glb' }, (t) => {
+  const bake = bakeGlbToCar({
+    glbPath: path, id: 'suv', hero: true, cabin: 'suv', long: 184, pad: 2,
+    fitTall: 0.357, fitWide: 0.4013, bilateralIters: 5, panoramicRoof: false,
+  })
+  assert.ok(bake.heroBytes, 'the supplied GLB must match the reviewed fingerprint')
+  const { hero } = bake.stats
+  t.diagnostic(JSON.stringify(hero))
+  validateHeroMesh(bake.heroBytes)
+  assert.equal(hero.source, 'curve-sliced')
+  const packed = new DataView(bake.heroBytes.buffer, bake.heroBytes.byteOffset, bake.heroBytes.byteLength)
+  const vertices = packed.getUint32(8,true), first = 32 + 16*packed.getUint32(16,true)
+  const seenParts = new Set()
+  for (let i=0; i<vertices; i++) {
+    const part = packed.getUint8(first + 20*i + 19)
+    assert.ok(part >= 0 && part <= MAX_HERO_PART_ID, `vertex ${i} part ${part} outside 0..${MAX_HERO_PART_ID}`)
+    seenParts.add(part)
+  }
+  // With the Richter K3 module pack on disk the engine bay is its own sub-mesh, not exterior triangles.
+  const modularBay = typeof hero.modules === 'object' && hero.modules.subs.some(({ slot }) => slot === 'engineBay')
+  if (modularBay) {
+    assert.ok(!seenParts.has(HERO_PART_ID.ENGINE_BAY), 'a modular bay replaces the procedural one')
+    assert.ok(bake.heroSubMeshes?.some(({ slot }) => slot === 'engineBay'), 'the modular bay is published')
+  }
+  for (let part = 0; part <= HERO_PART_ID.FENDER_FR; part++) {
+    if (modularBay && part === HERO_PART_ID.ENGINE_BAY) continue
+    assert.ok(seenParts.has(part), `missing authored partId ${part}`)
+    assert.ok(hero.parts[part] > 0, `empty triangle count for partId ${part}`)
+  }
+  assert.ok(bake.record.looks.every(({ palette }) => !palette.includes(1292)), 'all looks avoid the reserved steel kind')
+  assertRearReflectorsMatchMask(bake.heroBytes, bake.record.looks[0].size)
+  assert.ok(hero.byteLength <= MAX_HMS_BYTES)
+  assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
+  assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
+  // Bake-time panel rim flanges ride beside the exterior without crowding the u16 vertex space.
+  assert.ok(hero.panelRimTriangles > 0, 'opening/breakaway panels get rim flanges')
+  assert.ok(hero.vertices <= 63_000, `packed vertices ${hero.vertices} exceed 63,000`)
+  assert.ok(hero.layers.every(({ triangles }) => triangles > 0))
+  assert.deepEqual(hero.components.map(({ triangles }) => triangles), [321786, 140, 140, 140, 140])
+  assert.ok(hero.components.every(({ invalidEdges }) => invalidEdges === 0))
+  assert.equal(hero.cabin.rays, 234)
+  assert.equal(hero.cabin.clear, hero.cabin.rays)
+  assert.equal(hero.cabin.panesClear, 8)
+  assert.equal(hero.cabin.joins, 7)
+  assert.deepEqual([hero.cabin.clear40Cm, hero.cabin.rays40Cm], [117,117])
+  assert.deepEqual([hero.cabin.clearEye, hero.cabin.raysEye], [117,117])
+  assert.ok(hero.cabin.enclosed)
+  const roles = new Set(bake.record.heroCharts.map(([, role]) => role))
+  for (const role of [1,2,3,4,5,7,8,9]) assert.ok(roles.has(role), `missing HMS1 subrole ${role}`)
+  const maxSilErr = Math.max(...Object.values(hero.silhouette))
+  assert.ok(maxSilErr <= 0.5, `five-view silhouette distance ${maxSilErr} exceeds 0.5 (${JSON.stringify(hero.silhouette)})`)
+  assert.ok(hero.deform.deformedSurface <= 0.5, 'crashed-fl surface distance')
+  // Front/Rear Left-Right Material Symmetry Gate (<= 8% relative imbalance across MID).
+  const symmetry = measureLeftRightMaterialSymmetry(bake.heroBytes, bake.record.looks[0].size)
+  t.diagnostic(`symmetry=${JSON.stringify(symmetry)}`)
+  for (const zone of ['front', 'rear']) {
+    for (const mat of ['CHROME_METAL', 'TRIM_MATTE', 'LAMP']) {
+      const m = symmetry[zone][mat]
+      assert.ok(
+        m.imbalance <= 0.08,
+        `${zone} ${mat} left/right imbalance ${(m.imbalance * 100).toFixed(2)}% exceeds 8% (left=${m.left}, right=${m.right})`,
+      )
+    }
+  }
+  assertHeroLod1(t, bake)
+  assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
+  const { encoding, low, size, bits } = bake.record.mechanical
+  assert.equal(encoding, 'deflate-z-bitset')
+  const owned = inflateRawSync(Buffer.from(bits,'base64'))
+  const [w,h,d] = bake.record.looks[0].size
+  const cells = unrun(bake.record.looks[0].runs, w*h*d, bake.record.looks[0].palette)
+  for (const [x,y,z] of [[24,55,66],[24,57,65],[21,52,68]]) {
+    assert.notEqual(cells[x + w*(z + d*y)], 2316, 'rear pane sightline clears voxel pillar steel')
+  }
+  const row = Math.ceil(size[2]/8)
+  assert.equal(owned.length,size[0]*size[1]*row)
+  let count = 0
+  for (let x=0; x<size[0]; x++) for (let y=0; y<size[1]; y++) for (let z=0; z<size[2]; z++) {
+    if (!(owned[(x*size[1]+y)*row + (z>>3)] & (1<<(z%8)))) continue
+    const at = x+low[0] + w * (z+low[2] + d*(y+low[1]))
+    assert.ok(cells[at] && cells[at]!==1292)
+    count++
+  }
+  assert.equal(count,bake.stats.chassisCells)
+})
+
+// ── Crash stage 2 (#584): the rig's input from a mesh, the shader's rigid parts, hinge, seams and lamp, cold-crash soot ──
+
+/** A mesh of bare vertices: `[x, y, z, layer, subrole, part]` each, positions as half floats (the HMS1 layout). */
+function rigMesh(rows) {
+  const vertices = new Uint8Array(rows.length * 20)
+  const v = new DataView(vertices.buffer)
+  rows.forEach(([x, y, z, layer, sub, part], i) => {
+    const o = i * 20
+    v.setFloat16(o, x, true); v.setFloat16(o + 2, y, true); v.setFloat16(o + 4, z, true); v.setFloat16(o + 6, 1, true)
+    v.setUint8(o + 16, layer); v.setUint8(o + 18, sub); v.setUint8(o + 19, part)
+  })
+  return { vertices }
+}
+/** Eight corners of a box, all with one layer, subrole and part. */
+const boxRows = (lo, hi, layer, sub, part) => [0, 1, 2, 3, 4, 5, 6, 7].map(c =>
+  [c & 1 ? hi[0] : lo[0], c & 2 ? hi[1] : lo[1], c & 4 ? hi[2] : lo[2], layer, sub, part])
+const P = HERO_PART_ID, CHROME = 3, LAMP = 4, PAINT = 0, TRIM = 2
+function frontCar(flip = false) {
+  // A car facing +x (or -x when flipped): kidneys either side of z = 45, lamps outboard, hood from the cowl to the lip.
+  const x = (n) => flip ? 188 - n : n
+  const lohi = (a, b) => [Math.min(x(a[0]), x(b[0])), a[1], a[2]]
+  const hilo = (a, b) => [Math.max(x(a[0]), x(b[0])), b[1], b[2]]
+  const box = (a, b, ...rest) => boxRows(lohi(a, b), hilo(a, b), ...rest)
+  return rigMesh([
+    ...box([166, 9, 9], [185, 35, 81], PAINT, 0, P.FRONT_BUMPER),
+    ...box([181, 24, 28], [185, 35, 44], CHROME, 0, P.FRONT_BUMPER),
+    ...box([181, 24, 46], [185, 35, 62], CHROME, 0, P.FRONT_BUMPER),
+    ...box([2, 12, 10], [24, 35, 80], PAINT, 0, P.REAR_BUMPER),
+    ...box([137, 35, 17], [183, 45, 73], PAINT, 0, P.HOOD),
+    ...box([128, 13, 8], [174, 45, 26], PAINT, 0, P.FENDER_FL),
+    ...box([165, 31, 10], [181, 37, 27], LAMP, 1, P.LAMPS_FRONT),
+    ...box([165, 31, 63], [181, 37, 80], LAMP, 2, P.LAMPS_FRONT),
+    // The left kidney's dark slats and backing, 3 cells behind its chrome; trim further back is not the grille's.
+    ...box([178, 26, 30], [181, 33, 42], TRIM, 0, P.FRONT_BUMPER),
+    ...box([160, 26, 30], [165, 33, 42], TRIM, 9, P.FRONT_BUMPER),
+    ...box([60, 10, 8], [126, 45, 82], PAINT, 0, P.DOOR_FL),
+  ])
+}
+
+test('the crash rig finds each kidney, each headlamp, the hood hinge and the fenders\' rear edge', () => {
+  const rig = heroCrashRig(frontCar())
+  assert.equal(rig.length, CRASH_RIG_IN_FLOATS)
+  // Kidneys: the bumper chrome split at its lateral middle, low side first, as box centre and half extent; the left
+  // one deepened to its slats and backing (x 178), not to the trim 16 cells back.
+  assert.deepEqual([...rig.slice(0, 6)], [181.5, 29.5, 36, 3.5, 5.5, 8])
+  assert.deepEqual([...rig.slice(6, 12)], [183, 29.5, 54, 2, 5.5, 8])
+  // Headlamps by subrole.
+  assert.deepEqual([...rig.slice(12, 15)], [173, 34, 18.5])
+  assert.deepEqual([...rig.slice(18, 21)], [173, 34, 71.5])
+  // Hood: hinge 137 and lip 183 along +x, lateral 17..73, top 45, axis code 0; fenders end at 128, the doors at 60.
+  assert.deepEqual([...rig.slice(24, 32)], [137, 183, 17, 73, 45, 0, 128, 60])
+  // Facing -x: the along coordinate is negated, so the hinge still comes before the lip.
+  const back = heroCrashRig(frontCar(true))
+  assert.deepEqual([...back.slice(24, 32)], [-51, -5, 17, 73, 45, 1, -60, -128])
+  assert.deepEqual([...back.slice(0, 3)], [6.5, 29.5, 36])
+  // A sub-mesh with neither bumper (cockpit, engine bay) has no rig; a car with no chrome has no kidneys.
+  assert.equal(heroCrashRig(rigMesh(boxRows([0, 0, 0], [9, 9, 9], PAINT, 0, P.COCKPIT))), null)
+  const plain = heroCrashRig(rigMesh([
+    ...boxRows([166, 9, 9], [185, 35, 81], PAINT, 0, P.FRONT_BUMPER), ...boxRows([2, 12, 10], [24, 35, 80], PAINT, 0, P.REAR_BUMPER)]))
+  assert.ok(plain.slice(0, 24).every(v => v === 0), 'no kidneys, lamps: every group absent')
+  assert.ok(Number.isNaN(plain[CRASH_RIG_IN_FLOATS - 2]), 'no fenders: no feather')
+  assert.ok(Number.isNaN(plain[CRASH_RIG_IN_FLOATS - 1]), 'no doors: no cabin')
+})
+
+test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
+  const src = HERO_SHADER
+  assert.match(src, /rig: array<vec4f, 24>/)
+  assert.equal(HERO_INSTANCE_BYTES, 752 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig')
+  // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
+  assert.match(src, /if \(crash\) \{ bent = crashMove\(p, n, tags\); \}/)
+  assert.match(src, /if \(crash\) \{ prevP = bent\.pos; \}/)
+  assert.doesNotMatch(src, /crashPosition\(/)
+  // A rigid group's normal turns with its rotation, not with the field's gradient.
+  assert.match(src, /return DeformResult\(obj\.crash\.xyz \+ moved \* obj\.crash\.w, r \* n, 0\.0, 0\.0\);/)
+  // The hood lifts by t (0 at the hinge) times the corners' lifts, which the core caps.
+  assert.match(src, /let t = clamp\(\(along - hood\.x\) \/ span, 0\.0, 1\.0\);/)
+  assert.match(src, /let lift = t \* mix\(hood\.z, hood\.w, s\);/)
+  // An opened front panel's inner face draws as dark primed steel instead of letting the eye through the car.
+  assert.match(src, /&& !crashOpened\(in\)\) \{ return false; \}/)
+  assert.match(src, /let matteBack = !front && \(\(obj\.sizeMode\.w & 4u\) != 0u \|\| m\.charAmt > 0\.5 \|\| openedBack\);/)
+})
+
+test('a smashed front headlamp shades as a cracked lens over broken internals, the tail lamps keep their cavity', () => {
+  const src = HERO_SHADER
+  const lamp = src.slice(src.indexOf('if (shattered && !rear) {'), src.indexOf('} else if (shattered) {'))
+  assert.ok(lamp.length > 200, 'the front shattered branch exists ahead of the rear one')
+  for (const piece of ['lampShards(vec2f(outward, uv.y), lampAA)', 'frontOptics(uv, outward, parallax, footprint)', 'm.coat = 0.75 * (1.0 - gone)', 'm.normal = normalize(m.normal + tUnit * tilt.x + bUnit * tilt.y)']) {
+    assert.ok(lamp.includes(piece), `the smashed lamp uses ${piece}`)
+  }
+  assert.match(src, /fn lampShards\(q: vec2f, aa: f32\) -> vec4f \{/)
+})
+
+test('a cold crash leaves no soot, and debug views draw no smoke', () => {
+  assert.equal(ENGINE_FIRE, 0.78)
+  const living = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
+  // The blow's heat deposit (the only one outside a fire) waits for the engine to burn.
+  const deposit = living.indexOf('w.piece.hero.skin.heat.deposit(at')
+  const gate = living.lastIndexOf('if (w.piece.hero && speed > 50', deposit)
+  assert.ok(gate > 0 && deposit - gate < 400, 'the blow deposit sits under its gate')
+  assert.match(living.slice(gate, deposit), /state\.hoodDamage >= ENGINE_FIRE/)
+  const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  assert.match(main, /if \(!indoors && !off\.has\('puffs'\) && falling\.debugView === 'beauty'\) smoke\.draw\(/)
+  const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(puffs, /if \(level < 0\.78\)|\(level - 0\.78\)/, 'puffs read the fire stage from ENGINE_FIRE')
+})
+
+// ── Crash stage 2 polish (#584): bumper crease, hood gap, lamp, door notch, kidney trim, rig cache ──
+
+test('the bumper cover springs back by position only, so a crease\'s split vertices never tear apart', () => {
+  const src = HERO_SHADER
+  assert.match(src, /bent\.pos -= \(bent\.pos - p\) \* min\(seam\.y, seam\.x \/ max\(len, 1e-4\)\);/)
+  assert.doesNotMatch(src, /bent\.pos \+= bent\.norm \* min\(seam\.y/, 'no pop along the vertex normal')
+  // The rule itself: two vertices of one crease (same rest point and field move, different normals) land together,
+  // and the spring back is the gain of the move, capped (fine cells), and never past the rest point.
+  const pop = (rest, bentPos, gain, cap) => {
+    const d = bentPos.map((v, a) => v - rest[a]), len = Math.hypot(...d), k = Math.min(gain, cap / Math.max(len, 1e-4))
+    return bentPos.map((v, a) => v - d[a] * k)
+  }
+  const rest = [10, 5, 3], moved = [8, 5.4, 3.2]
+  const a = pop(rest, moved, 0.12, 0.6), b = pop(rest, moved, 0.12, 0.6)
+  assert.deepEqual(a, b)
+  const back = Math.hypot(...a.map((v, i) => v - moved[i])), len = Math.hypot(...moved.map((v, i) => v - rest[i]))
+  assert.ok(Math.abs(back - Math.min(0.12 * len, 0.6)) < 1e-9)
+  const far = pop(rest, [-40, 5, 3], 0.12, 0.6)
+  assert.ok(Math.abs(Math.hypot(...far.map((v, i) => v - [-40, 5, 3][i])) - 0.6) < 1e-9, 'the cap holds on a deep crush')
+})
+
+test('the cabin around the doors follows the doors\' still rule, feathered at the fenders and behind the doors', () => {
+  const src = HERO_SHADER
+  assert.match(src, /let isCabin = !isDoor && !isFender && !isFrontEnd && obj\.rig\[19\]\.w > 1\.5;/)
+  assert.match(src, /if \(\(isDoor \|\| \(isFender && obj\.rig\[19\]\.w > 0\.5\) \|\| isCabin\) && seam\.w > seam\.z\) \{/)
+  assert.match(src, /if \(isCabin\) \{ free = max\(free, smoothstep\(0\.0, 1\.0, \(obj\.rig\[19\]\.z - along\) \/ feather\)\); \}/)
+  // The body (sill, pillars), glass and mirrors are cabin; the bumper, hood, front lamps and engine bay are not.
+  const front = src.slice(src.indexOf('let isFrontEnd ='), src.indexOf('let isCabin ='))
+  for (const part of ['FRONT_BUMPER', 'HOOD', 'LAMPS_FRONT', 'ENGINE_BAY']) assert.ok(front.includes(`== ${P[part]}u`), `${part} is front end`)
+  for (const part of ['BODY', 'GLASS_FIXED', 'BOLT_MIRROR_L']) assert.ok(!front.includes(`== ${P[part]}u`), `${part} is cabin`)
+})
+
+test('an opened panel\'s inner face is primed grey steel in soft shadow, never a flat black slot', () => {
+  const src = HERO_SHADER
+  assert.doesNotMatch(src, /m\.ao \*= 0\.45/)
+  const opened = src.slice(src.indexOf('if (openedBack) {'), src.indexOf('let n = m.normal;', src.indexOf('if (openedBack) {')))
+  assert.match(opened, /m\.ao \*= 0\.7;/)
+  assert.match(opened, /m\.metal = 0\.35;/)
+})
+
+test('a smashed headlamp is dense hairline cracks over visible internals, not a stained-glass mosaic', () => {
+  const src = HERO_SHADER
+  assert.match(src, /const LAMP_CELLS = vec2f\(11\.0, 4\.4\);/)
+  assert.match(src, /let width = 0\.0018 \+ 0\.0015 \* near;/)
+  const lamp = src.slice(src.indexOf('if (shattered && !rear) {'), src.indexOf('} else if (shattered) {'))
+  assert.ok(lamp.includes('vec3f(0.58, 0.59, 0.61), crack * (1.0 - gone)'), 'crack lines read clearly on smoked lens')
+  assert.ok(lamp.includes('(1.0 - gone) * (1.0 - crack)'), 'cracks drop clearcoat gloss')
+  assert.ok(lamp.includes('(shards.yw - vec2f(0.5)) * 0.18 * (1.0 - gone)'), 'shards tilt gently')
+  assert.doesNotMatch(lamp, /0\.72, 0\.74, 0\.76/)
+})
+
+test('a kidney carries its matte slats, backing and surrounding bumper paint, fading to the field just past its box', () => {
+  const src = HERO_SHADER
+  assert.match(src, /fn rigGroup\(q: vec3f, tags: vec4u\) -> vec2f \{/)
+  // The two kidneys blend across their bisector within a texel, so the bridge between them never tears.
+  assert.match(src, /let s = smoothstep\(-obj\.crashInfo\.x, obj\.crashInfo\.x, side\);/)
+  assert.match(src, /tags\.x == CHROME_METAL \|\| tags\.x == TRIM_MATTE \|\| tags\.x == BODY_PAINT\)\) \{/)
+  assert.match(src, /w = 1\.0 - smoothstep\(0\.5 \* texel, 1\.5 \* texel, max\(max\(outside\.x, outside\.y\), outside\.z\)\);/)
+  assert.match(src, /else if \(tags\.x == BODY_PAINT\) \{/)
+  assert.match(src, /w = 1\.0 - smoothstep\(0\.0, 1\.5 \* texel, max\(max\(outside\.x, outside\.y\), outside\.z\)\);/)
+  assert.match(src, /return DeformResult\(mix\(bent\.pos, whole\.pos, rigid\.y\), normalize\(mix\(bent\.norm, whole\.norm, rigid\.y\)\)/)
+  // The fade mixes with the sprung-back field move, so a trim vertex leaving the box does not jump by the pop.
+  const tail = src.slice(src.indexOf('bent.pos -= (bent.pos - p) * min(seam.y'))
+  assert.ok(tail.indexOf('mix(bent.pos, whole.pos, rigid.y)') < tail.indexOf('} else if (tags.w == ${P.HOOD}u'.replace('${P.HOOD}', P.HOOD)), 'the mix follows the spring-back')
+})
+
+test('the local rig is made once per mesh and frame, and the doors\' edge moves into the field\'s cells', () => {
+  const mesh = frontCar()
+  const a = crashRigLocalOf(mesh, [10, 2, 4], 2)
+  assert.equal(crashRigLocalOf(mesh, [10, 2, 4], 2), a, 'same mesh, origin and scale: no new array')
+  const b = crashRigLocalOf(mesh, [10, 2, 4], 1)
+  assert.notEqual(b, a, 'a new scale makes a new local rig')
+  assert.equal(crashRigLocalOf(mesh, [10, 2, 4], 1), b)
+  assert.equal(crashRigLocalOf(rigMesh(boxRows([0, 0, 0], [9, 9, 9], PAINT, 0, P.COCKPIT)), [0, 0, 0], 1), null)
+  // rest = field * scale + origin along the forward axis: the fenders' 128 and the doors' 60 at origin 10, scale 2.
+  const h = 24
+  assert.deepEqual([...a.slice(h + 6, h + 8)], [59, 25])
+  assert.deepEqual([...crashRigLocal(heroCrashRig(frontCar(true)), [10, 2, 4], 2).slice(h + 6, h + 8)], [-25, -59])
+})
+
+test('a skin with no rig drawing first after a new impact reuses the last rig, so the grid builds once', () => {
+  const rig = new Float32Array(4), builds = []
+  let entry
+  const draw = (revision, skinRig) => {
+    if (!entry || crashGridStale(entry, revision, 0, skinRig)) {
+      const rigIn = crashRigInput(skinRig, entry?.rigIn)
+      builds.push({ revision, rigged: !!rigIn })
+      entry = { revision, settings: 0, rigAsked: !!rigIn, rigIn }
+    }
+  }
+  // First impact: the engine bay draws first, so the very first build is rigless and the exterior builds again.
+  draw(1, null); draw(1, rig); draw(1, null); draw(1, rig)
+  assert.deepEqual(builds, [{ revision: 1, rigged: false }, { revision: 1, rigged: true }])
+  // Every later impact: one build, with the kept rig, whoever draws first.
+  draw(2, null); draw(2, rig); draw(3, null); draw(3, rig)
+  assert.deepEqual(builds.slice(2), [{ revision: 2, rigged: true }, { revision: 3, rigged: true }])
+})

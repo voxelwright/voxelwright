@@ -45,7 +45,8 @@ use breakup::*;
 use cleave::*;
 use settle::*;
 use vehicle::*;
-pub use living::{Foot, Live, Struck};
+pub use living::{Foot, Live, Struck, panel_local_box};
+pub(crate) use living::{crush_cells, impact_severity};
 
 /// How fast things fall faster: cells a second, each second.
 pub const G: f32 = 98.0;
@@ -524,6 +525,11 @@ pub struct Body {
     pub passing: bool,
     /// Where its low corner was in the world when it came loose: its cells keep the shades they had.
     pub born: [i32; 3],
+    /// Original uncropped low corner (`born` on spawn) kept across repeated carves/splits so `SKIN_CLIP`
+    /// offsets and cut primitives always live in the original vehicle's 10 cm local frame (#584).
+    pub orig_born: [i32; 3],
+    /// Root skinned vehicle id (`0` for non-skinned bodies; parent vehicle id on carved/detached vehicle pieces, #584).
+    pub skin_parent: u32,
     /// What makes it a living thing (living.rs), if it is one: it is then never put down as cells for lying still.
     pub live: Option<Box<Live>>,
     /// Whether it sleeps: a living thing or persistent rigid body left alone is not stepped until something stirs it.
@@ -590,7 +596,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1079,8 +1085,54 @@ pub const LIVE: u32 = 11; // for each living thing awake: id, speed along its fr
 pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, size (3), middle of mass (3 floats). It is in MOVES as every body is, and is drawn by whoever draws people
 pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
 pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
+pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
+pub const SKIN_CUT_MASK_ONLY: u32 = 0;
+pub const SKIN_CUT_SPHERE: u32 = 1;
+pub const SKIN_CUT_PLANE: u32 = 2;
+pub const SKIN_CUT_CAPSULE: u32 = 3;
+pub const SKIN_CUT_WRECK_HULK: u32 = 4;
+pub const SKIN_CUT_BREAKAWAY_PANEL: u32 = 5;
 pub const BURST: u32 = 9; // where (3, as floats), radius: a blast the solver set off itself (something went up), for its fire and smoke
 pub const POSE: u32 = 14; // ragdoll pose: ragdoll_id, followed by 17 u32 words packing the 67-byte ragdoll::pack_pose buffer (padded to 68 bytes)
+
+/// Builds the payload words for a `SKIN_CLIP = 16` wire record: 17-word fixed header plus packed
+/// `ceil((sx * sy * sz) / 32)` occupancy bitmask (`bit x + sx * (z + sz * y)` = 1 when solid).
+pub(crate) fn build_skin_clip_words(child: &Body, parent_id: u32, cut_kind: u32, params: [f32; 8]) -> Option<Vec<u32>> {
+    let [sx, sy, sz] = child.size;
+    if sx == 0 || sy == 0 || sz == 0 || sx > 256 || sy > 256 || sz > 256 {
+        return None;
+    }
+    let total = sx * sy * sz;
+    let mask_words = total.div_ceil(32);
+    let off = [
+        child.born[0].wrapping_sub(child.orig_born[0]),
+        child.born[1].wrapping_sub(child.orig_born[1]),
+        child.born[2].wrapping_sub(child.orig_born[2]),
+    ];
+    let mut words = Vec::with_capacity(17 + mask_words);
+    words.extend_from_slice(&[
+        child.id,
+        parent_id,
+        off[0] as u32,
+        off[1] as u32,
+        off[2] as u32,
+        sx as u32,
+        sy as u32,
+        sz as u32,
+        cut_kind,
+    ]);
+    for p in params {
+        words.push(p.to_bits());
+    }
+    let mask_start = words.len();
+    words.resize(mask_start + mask_words, 0);
+    for (i, &k) in child.cells.iter().enumerate() {
+        if k != 0 {
+            words[mask_start + (i >> 5)] |= 1u32 << (i & 31);
+        }
+    }
+    Some(words)
+}
 
 /// High-bit tag identifying a ragdoll bone target in `ballistics::DynamicTarget` / `beams::BeamTarget`.
 const RAGDOLL_TARGET_BIT: u32 = 1 << 31;

@@ -322,7 +322,7 @@ impl Bodies {
         let crossed: Vec<u32> = self
             .list
             .iter()
-            .filter(|b| b.live.is_none() && b.count > 0 && !self.held(b.id))
+            .filter(|b| b.count > 0 && !self.held(b.id) && !b.live.as_ref().is_some_and(|l| l.figure || l.ghost))
             .map(|b| (b, self.origin.told(b.pos)))
             .filter(|(b, at)| dot(n, sub(*at, eye)).abs() <= b.radius + KERF && near.in_wedge(*at, b.radius))
             .map(|(b, _)| b.id)

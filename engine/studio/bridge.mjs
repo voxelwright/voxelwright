@@ -11,7 +11,7 @@
 //   - Requires per-launch secret (X-Studio-Secret header or WS ?secret= query param)
 //   - Never bundled into public voxelwright.world deploys
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
@@ -28,6 +28,10 @@ import { acceptWebSocket, rejectUpgrade } from './ws-server.mjs'
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const MAX_BODY_BYTES = 24 << 20 // 24 MiB (WebM clips / screenshots)
+
+const canonicalPath = (p) => {
+  try { return realpathSync.native(p) } catch { return resolve(p) }
+}
 
 function isLocalOrigin(origin) {
   if (!origin) return true
@@ -208,7 +212,7 @@ export async function createStudioBridge({
   const WASM_TOKENS_MAX = 32
   const wasmTokens = new Map() // token -> worktree (resolved path)
   const issueWasmToken = (worktreePath) => {
-    const abs = resolve(worktreePath)
+    const abs = canonicalPath(worktreePath)
     for (const [tok, wt] of wasmTokens) {
       if (wt === abs) {
         // Refresh LRU order and reuse stable token for this worktree while bridge stays up.
@@ -232,7 +236,7 @@ export async function createStudioBridge({
     if (!tok || !wt) return false
     const allowed = wasmTokens.get(tok)
     if (!allowed) return false
-    return allowed === resolve(wt)
+    return allowed === canonicalPath(wt)
   }
 
   const authorized = (req, url) => {
@@ -507,8 +511,8 @@ export async function createStudioBridge({
         const wt = url.searchParams.get('worktree')
         if (!wt) return sendJson(req, res, 400, { error: 'worktree query parameter required' })
         const known = await hub.listWorktrees()
-        const abs = resolve(wt)
-        if (!known.some((w) => resolve(w.path) === abs)) {
+        const abs = canonicalPath(wt)
+        if (!known.some((w) => canonicalPath(w.path) === abs)) {
           return sendJson(req, res, 403, { error: 'Not a registered git worktree of this repo' })
         }
         const wasmPath = join(abs, 'engine', 'page', 'core.wasm')
