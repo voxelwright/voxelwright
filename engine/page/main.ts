@@ -1207,7 +1207,7 @@ async function main() {
   // With the frame-pace probe on (`?pace=1`, #704) the clock is also the probe's: a fifth phase (pace-probe.ts
   // `PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs time the probe's GPU buckets. The probe
   // stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
-  paceProbe.start({ on: query.get('pace') === '1', rate: () => pacing.rate, clocked: gpu.canTime })
+  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, rate: () => pacing.rate, clocked: gpu.canTime })
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
     resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),

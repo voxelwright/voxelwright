@@ -38,8 +38,21 @@ import type { StudioExtension } from './studio/types.ts'
 
 /** Frames the ring holds: two minutes at 30 fps, one at 60. */
 export const PACE_FRAMES = 3600
+/** The most a page may ask for (`?pace-frames=`): ten minutes at 60 fps, about 3.5 MB. */
+export const PACE_FRAMES_MAX = 36_000
 
-/** Event bits (`mark`). The racing ones (BREAKER_SMASH, CHECKPOINT_BURST, HUD_REFLOW) are wired by the racing stitch. */
+/**
+ * Event bits (`mark`), each raised at its one source:
+ *   TILE_SWAP         world.ts `take` (a worker's sector taken in) and far.ts (a far tile's faces uploaded)
+ *   ENV_PROBE_WARMUP  march.ts, a warm-up frame of the hero's environment probe
+ *   BREAKER_SMASH     racing/pursuit-breakers.ts `Breaker.trigger`: a breaker knocked down (its fall begins)
+ *   BODY_SPAWN        pieces.ts `add` (any body made on the GPU: every street car drawn, debris, props), and
+ *                     street.ts for a race's cars: a rival or police car put on the road (`putOnRoad`) or its body
+ *                     taken down by the street (`hide`)
+ *   SHADER_COMPILE    march.ts, a pipeline the frame needed and had to wait for
+ *   CHECKPOINT_BURST  racing/race-core.ts: the player took a gate (race-core's `checkpoint`, the beacon's burst)
+ *   HUD_REFLOW        racing/race-hud.ts: a plate shown or hidden, or the HUD built or taken down (not a number's text)
+ */
 export const TILE_SWAP = 1 << 0
 export const ENV_PROBE_WARMUP = 1 << 1
 export const BREAKER_SMASH = 1 << 2
@@ -151,6 +164,8 @@ const CELLS_PER_M = 10
 export interface PaceStart {
   /** Whether the page was asked for the probe (`?pace=1`). */
   readonly on: boolean
+  /** Frames the ring holds (`?pace-frames=`), PACE_FRAMES unless a run longer than two minutes at 30 fps asks for more. */
+  readonly frames?: number
   /** Frames a second the pacer locks drawing at, 0 for every refresh (features/pacing.ts `rate`). */
   readonly rate?: () => number
   /** Whether the page has a frame clock to read GPU times from (`timestamp-query`; main.ts `gpu.canTime`). */
@@ -260,7 +275,7 @@ export const paceProbe = {
     if (!opts.on || on) return
     on = true
     startedAt = new Date().toISOString()
-    ring = createPaceRing()
+    ring = createPaceRing(opts.frames && opts.frames > 0 ? Math.min(Math.floor(opts.frames), PACE_FRAMES_MAX) : PACE_FRAMES)
     rate = opts.rate ?? (() => 0)
     clocked = opts.clocked === true
     measureDisplay()

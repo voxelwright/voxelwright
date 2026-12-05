@@ -20,6 +20,7 @@
 // `takedowns`) does not. A smash (`hit` or `roar` bringing one down) may: it happens once a breaker.
 import type { JunctionRouter } from '../junction-graph.ts'
 import { MATRIX, type Mixer, type RacingFlag } from '../sound/mixer.ts'
+import { BREAKER_SMASH, mark } from '../pace-probe.ts'
 
 // ── Units and rules ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -558,6 +559,7 @@ export class Breaker {
   private trigger(nowMs: number, kmh: number, dirX: number, dirZ: number, by: number): void {
     const bp = this.blueprint, v = kmh / 3.6, len = Math.hypot(dirX, dirZ) || 1, hx = dirX / len, hz = dirZ / len
     this.state = 'collapsing'; this.by = by; this.triggeredAt = nowMs; this.smashes++
+    mark(BREAKER_SMASH)
     this.releaseAt = nowMs + Math.round(bp.releaseSec * 1000)
     this.takenCount = 0
     // Where it falls: a topple over the fall side, a little the way it was hit; a burst the way it was hit.
