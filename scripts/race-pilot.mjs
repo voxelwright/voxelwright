@@ -37,7 +37,7 @@ export function installRacePilot() {
   const st = {
     running: true, error: null, idx: 0, s: 0, taken: 0, total: gates.length, standingsAt: 0,
     steerAccum: 0, steering: 0, gas: false, brake: false, boost: false,
-    stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
+    stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
     lastTick: performance.now(), distM: 0, lastPos: null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [],
   }
   const hold = (code, on) => e.input.hold(code, on)
@@ -59,8 +59,11 @@ export function installRacePilot() {
     const cx = w.at[0], cz = w.at[2], heading = Math.atan2(w.front[2], w.front[0])
     const kmh = Math.abs(e.alive.telemetry?.kmh ?? 0)
     st.maxKmh = Math.max(st.maxKmh, kmh); st.kmhSum += kmh; st.kmhN++
-    if (st.lastPos) { const d = Math.hypot(cx - st.lastPos[0], cz - st.lastPos[1]) / 10; if (d < 60) st.distM += d }
+    // Ground speed from where the car is, not the telemetry's (which reads the wheels: spinning against a wall it is not 0).
+    let ground = kmh
+    if (st.lastPos) { const d = Math.hypot(cx - st.lastPos[0], cz - st.lastPos[1]) / 10; if (d < 60) { st.distM += d; ground = (d / dt) * 3.6 } }
     st.lastPos = [cx, cz]
+    st.groundKmh += (ground - st.groundKmh) * Math.min(1, dt * 4)
     // Gates taken, from the race's standings (a new list each time, so four times a second).
     if (now - st.standingsAt > 250) {
       st.standingsAt = now
@@ -82,7 +85,7 @@ export function installRacePilot() {
     // again within 15 m of the last time, it backs further with the wheel the other way.
     st.drivenS += dt
     if (now < st.backUntil) { setGas(false); setBoost(false); setBrake(true); setSteer(st.backDir); return }
-    if (kmh < 8) {
+    if (st.groundKmh < 6) {
       st.stuckS += dt
       if (st.stuckS > 2) {
         const again = st.s - st.lastBackS < 150
