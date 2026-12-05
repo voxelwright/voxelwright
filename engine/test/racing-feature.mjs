@@ -73,7 +73,7 @@ const init = {
         handleKey() { return false }, destroy() {}, start() { opts.onStart(buildRaceConfig({}, opts.courses)) },
       }
     },
-    hud: () => ({ update() {}, finish() {}, handleKey: () => false, destroy() {}, root: null, view: null }),
+    hud: () => ({ update(st) { page.arrow = st.checkpoint }, finish() {}, handleKey: () => false, destroy() {}, root: null, view: null }),
   },
 }
 // The page's root and head, as the feature hides the free-roam chrome through them (#704: the "Car ▸ Controls" card
@@ -158,8 +158,11 @@ console.log('a drive to the finish (metres and cells at the edge)')
       if (to === path[2] && k === Math.floor(n / 2)) {
         check(page.drive.keep === true, 'racing: the core is asked to keep the car (a blow that would break it marks it wrecked instead)')
         const a = last, clockAt = racingFeature.race.clockMs, takenAt = taken
+        racingFeature.onOverlay()
+        const arrowBefore = page.arrow
         page.wrecked = true
-        tick(1 / 60)
+        tick(1 / 60); racingFeature.onOverlay()
+        check(arrowBefore !== null && page.arrow === null && page.notices.at(-1) === 'Wrecked!', '"Wrecked!" is said, and the arrow plate is put away for it so nothing covers it')
         check(racingFeature.wrecked && page.drive.hold === true && page.drive.boost === false && page.resets.length === 0, 'a wreck while racing holds the car (no throttle, no nitrous) and is not put back at once')
         ticks(WRECK_S - 0.2)
         check(page.resets.length === 0, `it burns for about ${WRECK_S} s first`)
@@ -169,6 +172,8 @@ console.log('a drive to the finish (metres and cells at the edge)')
         const facing = r && Math.cos(r.heading - Math.atan2(to[0] - a[0], -(to[1] - a[1])))
         check(page.resets.length === 1 && page.car && leg.off < 1 && leg.u > 0 && leg.u < 1, `within 3 s the car is back on the course, on the line between the last gate and the next (${leg?.off.toFixed(2)} m off it, ${(leg?.u * 100).toFixed(0)}% along)`)
         check(facing > 0.99 && near(r.wear, RESET_WEAR) && r.yM === null, `facing the next gate (cos ${facing?.toFixed(3)}), partly repaired (wear ${r?.wear})`)
+        racingFeature.onOverlay()
+        check(page.arrow !== null, 'the arrow plate is back once "Wrecked!" has been said')
         check(!racingFeature.wrecked && racingFeature.state === 'racing' && page.drive.hold === false && racingFeature.race.clockMs > clockAt && taken === takenAt, 'and the race runs on: no restart, its clock kept, no gate taken or lost')
         check(racingFeature.wrecks === 1 && racingFeature.resets === 1, 'one wreck, one reset counted')
         // R while racing is the manual reset, not a restart; a held key's repeats are not presses.

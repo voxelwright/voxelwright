@@ -241,6 +241,23 @@ try {
   await page.keyboard.press('KeyR')
   const reset = await until(page, () => globalThis.engine.features.get('racing').resets >= 1, 10_000)
   check(reset && await page.evaluate(() => globalThis.engine.features.get('racing').state === 'racing' && !!globalThis.engine.alive.riding), 'R while racing puts the car back on the course, still racing, still driving')
+  // A wreck (a small blast at the car): "Wrecked!" stands top centre, and no plate of the race covers it (#704: the arrow
+  // plate hid its top half). Then the car is put back, still racing.
+  await until(page, () => globalThis.engine.features.get('racing').resets >= 1 && !globalThis.engine.features.get('racing').wrecked, 5_000)
+  await page.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.riding); e.replayEdit({ op: 'strike', at: [w.at[0], w.at[1], w.at[2]], radius: 6, spark: false }) })
+  const said = await until(page, () => [...document.querySelectorAll('body *')].some((e) => !e.children.length && e.textContent === 'Wrecked!' && e.checkVisibility()), 5_000)
+  if (shots) writeFileSync(join(shots, 'wrecked.png'), await page.screenshot())
+  const wreckLook = await page.evaluate(() => {
+    const vis = (e) => !!e && e.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    const r = (e) => e.getBoundingClientRect(), meets = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    const note = [...document.querySelectorAll('body *')].find((e) => !e.children.length && e.textContent === 'Wrecked!' && vis(e))
+    if (!note) return { note: null, under: [] }
+    const nr = r(note)
+    const under = [...document.querySelectorAll('.race-hud .plate')].filter((p) => vis(p) && meets(nr, r(p))).map((p) => p.className)
+    return { note: { left: Math.round(nr.left), top: Math.round(nr.top), width: Math.round(nr.width), height: Math.round(nr.height) }, centre: Math.round(nr.left + nr.width / 2 - innerWidth / 2), under }
+  })
+  check(said && wreckLook.note && wreckLook.note.top < 120 && Math.abs(wreckLook.centre) < 40 && !wreckLook.under.length, `"Wrecked!" stands top centre, under no plate (${JSON.stringify(wreckLook)})`)
+  check(await until(page, () => { const f = globalThis.engine.features.get('racing'); return f.resets >= 2 && f.state === 'racing' && !!globalThis.engine.alive.riding }, 10_000), 'after the wreck the car is put back on the course, still racing, still driving')
   await page.evaluate(() => globalThis.engine.features.get('racing').race.restart())
   const again = await until(page, () => globalThis.engine.features.get('racing').state === 'countdown', 10_000) && await until(page, () => globalThis.engine.features.get('racing').state === 'racing', 30_000)
   const back = await fromStart()

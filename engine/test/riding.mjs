@@ -340,6 +340,12 @@ console.log('9b. a race keeps the driven car')
   check(keeps().join() === `${car.id}:true`, `a race keeps the driven car, told once (${keeps()})`)
   h.alive.heard(said(0), { ...told, live: [{ ...told.live?.[0], id: car.id, wrecked: true, needsRepair: true, frame: [0, 0, 0, 1] }] })
   check(h.alive.riding === car && car.state?.wrecked === true && h.notices.length === 0, 'a kept car told wrecked keeps its driver, with no wrecked notice')
+  // F (and the Repair button) repair nothing in a race: the race's repair is its reset, partial (#704).
+  const repairs = () => h.sent.filter((a) => a.repair === car.id).length
+  const mountedKeys = () => h.modes.findLast((mode) => mode.name === 'mounted')
+  const before = repairs()
+  mountedKeys()?.key('KeyF', { repeat: false })
+  check(repairs() === before, `in a race F repairs nothing (${repairs() - before} repairs asked)`)
   h.alive.refit(car, 0.5)
   check(h.sent.some((a) => a.repair === car.id && a.wear?.id === car.id && a.wear.wear === 0.5), 'a refit asks for a repair leaving half the wear')
   h.alive.mount(other)
@@ -348,6 +354,9 @@ console.log('9b. a race keeps the driven car')
   h.alive.race.keep = false
   h.alive.frame(1 / 60)
   check(keeps().at(-1) === `${other.id}:false`, `the race over, the car is let go and breaks as any other (${keeps()})`)
+  const otherRepairs = () => h.sent.filter((a) => a.repair === other.id).length, was = otherRepairs()
+  mountedKeys()?.key('KeyF', { repeat: false })
+  check(otherRepairs() === was + 1, 'out of a race F repairs the car as before')
 }
 
 // 7. One seat, two pages (#410): in a shared world the world says whether there is a seat. Got on at once as ever; told
