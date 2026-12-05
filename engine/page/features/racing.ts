@@ -22,9 +22,14 @@
 //
 // Rivals and police need the street's junction-graph router (street.ts `macro.router`), which the first race asks for
 // (`macro.load`, the release's `bay/junctions.bin`); without one a race is the player against the clock and the best
-// time. Rivals are street cars (`spawnRacer`): rivals.ts sets their speed, the street's macro routing takes them gate to
-// gate. Police are the street's emergency cars, sent where pursuit.ts's planner says. Sight lines are not cast: a cop
-// in range sees the player.
+// time. The grid is the street's (`racerGrid`): slots in the lanes running the race's way whose footprint is all asphalt,
+// the player's first; from the grid to GO the street's own traffic is held off it and the kilometre ahead (`holdGrid`).
+// Rivals are street cars where the street can carry them (`spawnRacer`, each in its own colour of the coupe, none in
+// the player's red): rivals.ts sets their speed, the street's macro routing takes them gate to gate. Where the street
+// lets one go (out of sight or out of its reach) rivals.ts drives it on along its route, and it is given a street car
+// again once it is in reach and out of sight: every rival races from the grid to the finish or a restart. Police are
+// the street's emergency cars, sent where pursuit.ts's planner says. Sight lines are not cast: a cop in range sees the
+// player.
 //
 // Strictly erasable TypeScript: Node tests it with stand-ins for the DOM, the GPU and the street (test/racing-feature.mjs).
 import type { EngineFrame, Feature } from '../feature-registry.ts'
@@ -38,6 +43,8 @@ import { Breaker, BreakerField, Q_ACROSS, Q_ALONG, Q_X, Q_Z, stampBoxes, type Br
 import { createNitro, type Nitro, type RacingBody } from '../racing/nitro.ts'
 import { PURSUIT_BUSTED, PURSUIT_CHASE, PURSUIT_COOLDOWN, PURSUIT_EVADE, PursuitDirector, SUSPECT_EDGE, SUSPECT_SPEED, SUSPECT_T, SUSPECT_X, SUSPECT_Y, SUSPECT_Z, UNIT_EMPTY, UNIT_WRECKED, CRASH_TRAFFIC } from '../racing/pursuit.ts'
 import { createRace, gridSlots, restartKey, type Race, type RacePhase, type RaceStorage } from '../racing/race-core.ts'
+import { J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
+import type { GridSlot } from '../street.ts'
 import { NITRO_PIPS, raceHud, type FinishAction, type RaceHud, type RaceHudState } from '../racing/race-hud.ts'
 import { MENU_KEY, menuCourses, raceMenu, type RaceConfig, type RaceMenu } from '../racing/race-menu.ts'
 import { drawRaceMapLayer, type RaceMapContext, type RaceMapState, type RaceMapTransform } from '../racing/race-minimap.ts'
@@ -58,6 +65,15 @@ export const RACE_HIDES = ['[data-panel="drive-hud"]', '[data-panel="stunts"]', 
 export const GATE_SNAP = 600
 /** How far (cells) a car may be from the junction graph and still be on it. */
 const CAR_SNAP = 250
+/** Cells of road ahead of the grid the street's own traffic is held off until GO (the brief's first 100 m). */
+export const HOLD_AHEAD = 1000
+/** How long the start waits for the street to hold the roads under the grid (ms), and how often it asks. */
+const GRID_WAIT_MS = 8000, GRID_ASK_MS = 150
+/** Milliseconds between asks for a street car for a rival the street is not carrying. */
+const RETAKE_MS = 250
+/** A rival's street car that has gone less than STALL_CELLS in STALL_MS of racing while it wants to go (stuck in a
+ * knot of traffic the street cannot untie in sight) is taken off the street, and the pack drives the rival on. */
+const STALL_MS = 12_000, STALL_CELLS = 30
 /** Pursuit breakers stand in a race when they are this close to its route (metres): the corridor it drives. */
 export const BREAKER_CORRIDOR_M = 120
 /** The player's car as a hit on a breaker's pillars: its half-width, cells. */
@@ -78,7 +94,7 @@ export interface RaceCar {
 }
 
 /** What the race asks of the street: rival cars, police cars, and the router they drive by. */
-export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro'>
+export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro' | 'racerGrid' | 'holdGrid' | 'warmAt'>
 
 type Kit = { adopt(root?: Element): void }
 /** A keyboard event as far as the race reads it. */
@@ -92,6 +108,9 @@ export interface RacingInit {
   readonly kit?: Kit
   /** Street height (metres) under [x, z] metres, or null where it is not loaded yet. */
   readonly ground: GroundAt
+  /** The floor (metres) of a bore under [x, z] metres (the Broadway Tunnel), or null where there is none: where a rival
+   * the street is not carrying drives through a tunnel. */
+  readonly bore?: (xM: number, zM: number) => number | null
   /** The car the player drives, or null on foot. */
   car(): RaceCar | null
   /** Puts the player in a car on the grid at [x, z] metres, heading radians clockwise from north. Whether it is there. */
@@ -131,7 +150,9 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   readonly menu: RaceMenu | null
   /** Multiplies the world's pace: the Zone's slow-down (abilities.ts). main.ts folds it into its one `worldPace`. */
   readonly timeScale: number
+  /** Rivals in the race (every one lives from the grid to the finish or a restart), and those a street car carries now. */
   readonly rivals: number
+  readonly rivalsOnStreet: number
   readonly cops: number
   /** The one start path: the menu's config, to a course by id, to the grid, to `createRace`. Whether a race began. */
   start(config: RaceConfig): Promise<boolean>
@@ -190,11 +211,20 @@ const selfAt: [number, number, number] = [0, 0, 0], selfVel: [number, number, nu
 const self: RacingBody = { id: 'player', at: selfAt, vel: selfVel, forward: selfFwd }
 const lastSelf = new Float64Array(4) // x, z (m), seconds of the last sample, whether it holds one
 
-// Rivals and police.
+// Rivals and police. A rival is in the race while the pack holds it (`rivalCount`); `rivalIds` is its street car, -1
+// while the street is not carrying it (the pack drives it then).
 let pack: RivalPack | null = null
 const rivalIds = new Int32Array(RIVALS).fill(-1)
-const rivalNext = new Int32Array(RIVALS).fill(-1)
+const rivalPaint = new Int32Array(RIVALS).fill(-1)
+/** The junction each rival's street car was last sent to (`aimRival`), -1 when it has yet to be. */
+const rivalGoal = new Int32Array(RIVALS).fill(-1)
+/** Where each rival's street car was when it last made STALL_CELLS of headway (x, z, race clock ms). */
+const rivalHeadway = new Float64Array(RIVALS * 3)
 let rivalCount = 0
+let retakeAt = 0
+/** The race's grid on the street (`racerGrid`), the player's slot first; null where the street had none. */
+let grid: { slots: GridSlot[]; against: boolean } | null = null
+let held = false
 const others: RacingBody[] = []
 const otherAt: Array<[number, number, number]> = [], otherVel: Array<[number, number, number]> = []
 let cops: PursuitDirector | null = null
@@ -262,60 +292,136 @@ function hideChrome(on: boolean): void {
 /** A gate's centre, cells. */
 const gateCells = (g: Gate, axis: 0 | 1) => g.at[axis] * CELLS_PER_M
 
-function spawnRivals(street: RaceStreet, c: Course, slots: readonly (readonly [number, number])[]): void {
+/** A car's heading (radians from +x, the street's) as the courses have one: clockwise from north. */
+const fromNorth = (h: number) => Math.atan2(Math.cos(h), -Math.sin(h))
+
+/** The street's grid for course `c`, once the street holds its roads (it is asked to load them), or null. */
+async function findGrid(street: RaceStreet, c: Course, mine: number): Promise<{ slots: GridSlot[]; against: boolean } | null> {
+  const at = [c.start.at[0] * CELLS_PER_M, c.start.at[1] * CELLS_PER_M] as const
+  const h = (c.start.headingDeg * Math.PI) / 180, heading = Math.atan2(-Math.cos(h), Math.sin(h))
+  street.warmAt(at[0], at[1])
+  for (const t0 = Date.now(); Date.now() - t0 < GRID_WAIT_MS && mine === run;) {
+    const g = street.racerGrid(at, heading, 1 + RIVALS)
+    if (g && g.slots.length >= 1 + RIVALS) return g
+    await new Promise((r) => setTimeout(r, GRID_ASK_MS))
+  }
+  return null
+}
+
+/**
+ * The junctions a rival races to, one a gate: the end of the road under the gate (one way or the other along it) whose
+ * racer's route from the junction before passes through the gate, the shorter if both do, so the rival drives through
+ * the gate on its way there and not to a junction behind it; every lap's (a circuit's rivals race all its laps). Null
+ * when a gate is off the graph.
+ */
+export function gateNodes(router: JunctionRouter, c: Course, from: number): number[] | null {
+  const g = router.graph, nodes: number[] = []
+  const route = new Int32Array(4096)
+  for (let lap = 0; lap < c.laps; lap++) for (const gate of lapGates(c)) {
+    const x = gateCells(gate, 0), z = gateCells(gate, 1)
+    const e = router.nearest(x, z, GATE_SNAP)
+    if (e < 0) return null
+    let pick = g.edgeTo[e], best = Infinity
+    for (const cand of [e, g.reverseOf[e]]) {
+      if (cand < 0) continue
+      const n = router.route(from, g.edgeTo[cand], 'racer', route)
+      if (n < 0) continue
+      let near = Infinity
+      for (let i = 0; i < n; i++) near = Math.min(near, router.distanceTo(route[i], x, z))
+      const cost = router.cost
+      if (near <= gate.radiusM * CELLS_PER_M && cost < best) { best = cost; pick = g.edgeTo[cand] }
+    }
+    nodes.push(pick)
+    from = pick
+  }
+  return nodes
+}
+
+/** The rivals on the grid's slots after the player's: street cars where the street can carry them (each in its own
+ * colour), the pack driving the rest from their slots. */
+function spawnRivals(street: RaceStreet, c: Course): void {
   const router = street.macro.router
   if (!router) return
-  const nodes: number[] = []
-  for (const g of lapGates(c)) {
-    const e = router.nearest(gateCells(g, 0), gateCells(g, 1), GATE_SNAP)
-    if (e < 0) return // a gate off the graph: no rivals rather than rivals that cannot finish
-    nodes.push(router.graph.edgeTo[e])
-  }
-  const specs = []
-  for (let i = 0; i < RIVALS; i++) specs.push({ archetype: RIVAL_ARCHETYPES[i % RIVAL_ARCHETYPES.length], seed: 101 + i * 17 })
   const startEdge = router.nearest(c.start.at[0] * CELLS_PER_M, c.start.at[1] * CELLS_PER_M, GATE_SNAP)
   if (startEdge < 0) return
-  for (let i = 0; i < RIVALS; i++) {
-    const slot = slots[i + 1]
-    const car = slot ? street.spawnRacer({ at: [slot[0] * CELLS_PER_M, slot[1] * CELLS_PER_M], lane: i % 2 }) : null
-    rivalIds[i] = car ? car.id : -1
-    rivalNext[i] = 0
-  }
-  rivalCount = RIVALS
+  const nodes = gateNodes(router, c, router.graph.edgeFrom[startEdge])
+  if (!nodes) return // a gate off the graph: no rivals rather than rivals that cannot finish
+  const specs = []
+  for (let i = 0; i < RIVALS; i++) specs.push({ archetype: RIVAL_ARCHETYPES[i % RIVAL_ARCHETYPES.length], seed: 101 + i * 17 })
   pack = new RivalPack(router, specs)
   pack.start(nodes, router.graph.edgeFrom[startEdge], -1, Math.round(clock))
+  rivalCount = RIVALS
+  placeRivals(street)
   for (let i = 0; i < RIVALS; i++) {
     if (!otherAt[i]) { otherAt[i] = [0, 0, 0]; otherVel[i] = [0, 0, 0]; others.push({ id: `rival-${i}`, at: otherAt[i], vel: otherVel[i] }) }
   }
 }
 
+/** Puts every rival on its grid slot again (the start, a restart): its street car if the street will carry it there,
+ * and the pack's own place on the junction graph either way. */
+function placeRivals(street: RaceStreet): void {
+  if (!pack || !course) return
+  const router = pack.router
+  const slots = grid?.slots ?? gridSlots(course, 1 + RIVALS).map(([x, z]) => ({ x: x * CELLS_PER_M, z: z * CELLS_PER_M, heading: Math.atan2(-Math.cos((course!.start.headingDeg * Math.PI) / 180), Math.sin((course!.start.headingDeg * Math.PI) / 180)), road: '', lane: 0, s: 0 }))
+  for (let i = 0; i < RIVALS; i++) {
+    if (rivalIds[i] >= 0) street.remove(rivalIds[i])
+    rivalIds[i] = -1
+    rivalGoal[i] = -1
+    rivalHeadway[i * 3 + 2] = clock
+    const slot = slots[i + 1] ?? slots[slots.length - 1]
+    const car = slot && !grid?.against ? street.spawnRacer({ at: [slot.x, slot.z], heading: slot.heading, road: slot.road || undefined, lane: slot.lane, s: slot.s, paint: rivalPaint[i] >= 0 ? rivalPaint[i] : i }) : null
+    if (car) { rivalIds[i] = car.id; rivalPaint[i] = car.paints > 0 ? i % car.paints : -1 }
+    else if (rivalPaint[i] < 0) rivalPaint[i] = i
+    // The pack's place: the slot on the graph, facing the race.
+    const e = slot ? router.nearest(slot.x, slot.z, CAR_SNAP, 0, Math.cos(slot.heading), Math.sin(slot.heading)) : -1
+    pack.street[i] = rivalIds[i] >= 0 ? 1 : 0
+    pack.edge[i] = e; pack.t[i] = e >= 0 ? router.nearT : 0
+    if (slot) { pack.x[i] = slot.x; pack.z[i] = slot.z; pack.heading[i] = slot.heading }
+  }
+}
+
+/** Sends rival i's street car to the junction the pack races it to next (`gateNodes`: past its next gate, by a way
+ * through it), when that has changed or the car is new. */
 function aimRival(street: RaceStreet, i: number): void {
-  if (!race || !course || rivalIds[i] < 0) return
-  const t = race.targets(`rival-${i}`)
-  const g = t.next[0]
-  if (g) street.macro.route(rivalIds[i], gateCells(g, 0), gateCells(g, 1), 'racer')
+  if (!pack || rivalIds[i] < 0) return
+  const goal = pack.rivals[i].goal, g = pack.router.graph
+  if (goal < 0 || goal === rivalGoal[i]) return
+  if (street.macro.route(rivalIds[i], g.nodeX[goal], g.nodeZ[goal], 'racer')) rivalGoal[i] = goal
 }
 
 function clearCars(): void {
   const street = o?.street() ?? null
+  holdGrid(street, false)
   for (let i = 0; i < rivalIds.length; i++) { if (rivalIds[i] >= 0) street?.remove(rivalIds[i]); rivalIds[i] = -1 }
   for (let u = 0; u < copIds.length; u++) { if (copIds[u] >= 0) street?.remove(copIds[u]); copIds[u] = -1; copTarget[u] = -1 }
   pack = null; cops = null; rivalCount = 0; copsMost = 0
+  rivalPaint.fill(-1)
   others.length = 0; otherAt.length = 0; otherVel.length = 0
+}
+
+/** The street's own traffic held off the grid and the road ahead (on), or let back (off). */
+function holdGrid(street: RaceStreet | null, on: boolean): void {
+  if (on === held && !on) return
+  held = on
+  street?.holdGrid(on && grid ? { slots: grid.slots, against: grid.against, ahead: HOLD_AHEAD } : null)
 }
 
 function stepRivals(street: RaceStreet, car: RaceCar | null): void {
   if (!pack || !race) return
-  const router = pack.router
+  const router = pack.router, g = router.graph
   const p = pack.player
   if (car) {
     const e = router.nearest(car.x, car.z, CAR_SNAP, 0, Math.sin(car.yaw), -Math.cos(car.yaw))
     p[P_X] = car.x; p[P_Z] = car.z; p[P_SPEED] = car.kmh / 3.6; p[P_EDGE] = e; p[P_T] = e >= 0 ? router.nearT : 0; p[P_LANE] = 0
   }
   p[P_CHECKPOINT] = mine.taken
+  pack.held = race.controlsLocked
   for (let i = 0; i < rivalCount; i++) {
     const id = rivalIds[i]
-    if (id < 0 || !street.where(id, pose)) { rivalIds[i] = -1; continue }
+    // The street let it go (out of sight or out of its reach, a crash, a blast): the pack drives it on from where it was.
+    if (id >= 0 && !street.where(id, pose)) { rivalIds[i] = -1; pack.leaveStreet(i, pack.edge[i], pack.t[i], Math.round(clock)) }
+    if (rivalIds[i] < 0) continue
+    pack.street[i] = 1
     const hx = Math.cos(pose[3]), hz = Math.sin(pose[3])
     const e = router.nearest(pose[0], pose[2], CAR_SNAP, 0, hx, hz)
     pack.edge[i] = e; pack.t[i] = e >= 0 ? router.nearT : 0; pack.speed[i] = pose[4] / CELLS_PER_M; pack.lane[i] = 0
@@ -324,10 +430,39 @@ function stepRivals(street: RaceStreet, car: RaceCar | null): void {
     race.report(`rival-${i}`, otherAt[i][0], otherAt[i][2], otherAt[i][1])
   }
   pack.step(Math.round(clock))
+  const retake = clock >= retakeAt
+  if (retake) retakeAt = clock + RETAKE_MS
   for (let i = 0; i < rivalCount; i++) {
-    if (rivalIds[i] < 0) continue
-    // On the grid they hold, as the player does.
-    if (!street.pace(rivalIds[i], race.controlsLocked ? 0 : pack.targetSpeed[i] * CELLS_PER_M)) rivalIds[i] = -1
+    if (rivalIds[i] >= 0) {
+      // On the grid they hold, as the player does.
+      street.pace(rivalIds[i], race.controlsLocked ? 0 : pack.targetSpeed[i] * CELLS_PER_M)
+      aimRival(street, i)
+      const h = i * 3, cx = otherAt[i][0] * CELLS_PER_M, cz = otherAt[i][2] * CELLS_PER_M
+      if (race.controlsLocked || pack.targetSpeed[i] < 2 || Math.hypot(cx - rivalHeadway[h], cz - rivalHeadway[h + 1]) > STALL_CELLS) { rivalHeadway[h] = cx; rivalHeadway[h + 1] = cz; rivalHeadway[h + 2] = clock }
+      else if (clock - rivalHeadway[h + 2] > STALL_MS) {
+        street.remove(rivalIds[i])
+        rivalIds[i] = -1
+        pack.leaveStreet(i, pack.edge[i], pack.t[i], Math.round(clock))
+      }
+      continue
+    }
+    // Driven by the pack: where it is goes to the race (at the bore's floor in a tunnel), and the street is asked to
+    // carry it again where it would not be seen appearing.
+    const xM = pack.x[i] / CELLS_PER_M, zM = pack.z[i] / CELLS_PER_M, e = pack.edge[i]
+    const y = (e >= 0 && g.edgeFlags[e] & J_TUNNEL ? o?.bore?.(xM, zM) : null) ?? o?.ground(xM, zM) ?? undefined
+    const v = pack.speed[i]
+    otherAt[i][0] = xM; otherAt[i][1] = y ?? 0; otherAt[i][2] = zM
+    otherVel[i][0] = Math.cos(pack.heading[i]) * v; otherVel[i][1] = 0; otherVel[i][2] = Math.sin(pack.heading[i]) * v
+    race.report(`rival-${i}`, xM, zM, y)
+    if (!retake || race.controlsLocked || pack.finished(i)) continue
+    const back = street.spawnRacer({ at: [pack.x[i], pack.z[i]], heading: pack.heading[i], paint: rivalPaint[i], hidden: true })
+    if (!back) continue
+    rivalIds[i] = back.id
+    rivalGoal[i] = -1
+    rivalHeadway[i * 3] = back.x; rivalHeadway[i * 3 + 1] = back.z; rivalHeadway[i * 3 + 2] = clock
+    pack.street[i] = 1
+    street.pace(back.id, pack.targetSpeed[i] * CELLS_PER_M)
+    aimRival(street, i)
   }
 }
 
@@ -448,7 +583,8 @@ export const racingFeature: RacingFeature = {
   get config() { return config },
   get menu() { return menu },
   get timeScale() { return timeScale },
-  get rivals() { let n = 0; for (let i = 0; i < rivalCount; i++) if (rivalIds[i] >= 0) n++; return n },
+  get rivals() { return rivalCount },
+  get rivalsOnStreet() { let n = 0; for (let i = 0; i < rivalCount; i++) if (rivalIds[i] >= 0) n++; return n },
   get cops() { return countCops() },
 
   init(init: RacingInit) {
@@ -473,17 +609,20 @@ export const racingFeature: RacingFeature = {
     gates = lapGates(found)
     standingsAt = -1
     restoreLook = o.look(c)
-    const slots = gridSlots(found, 1 + RIVALS)
-    const heading = (found.start.headingDeg * Math.PI) / 180
+    const street = o.street()
+    // Rivals and police drive the city's junction graph, fetched and measured off this thread when a race first starts
+    // (guide/macro-routing.md): asked for now, so it is made while the grid is found and the car put on it.
+    const routingAsk = street ? street.macro.load() : Promise.resolve('off' as const)
+    // The grid is the street's: the lanes at the start that run the race's way, clear of kerbs (`racerGrid`).
+    grid = street ? await findGrid(street, found, mine) : null
+    if (mine !== run) return false
     let placed = false
-    try { placed = await o.grid(slots[0][0], slots[0][1], heading) } catch (e) { console.warn('racing: the car could not be put on the grid', e) }
+    try { placed = await putOnGrid() } catch (e) { console.warn('racing: the car could not be put on the grid', e) }
     if (mine !== run) return false // ended, or started again, while the car was on its way
     if (!placed) { say('The car could not be put on the grid here.'); racingFeature.end(); return false }
     if (!beacons && o.beacons) { try { beacons = await o.beacons() } catch (e) { console.warn('racing: no beacons', e) } }
     if (mine !== run) return false
-    const street = o.street()
-    // Rivals and police drive the city's junction graph, fetched when a race first starts (guide/macro-routing.md).
-    const routing = street ? await street.macro.load() : 'off'
+    const routing = await routingAsk
     if (mine !== run) return false
     if (routing === 'failed') say('The city’s roads did not load, so this race has no rivals or police.')
     const racers = [{ id: 'player', name: 'You', player: true }]
@@ -493,7 +632,6 @@ export const racingFeature: RacingFeature = {
     restart = restartKey(race)
     offs.push(bindFlares(race, flares, 'player', () => seconds * 1000))
     offs.push(race.on('launch', (e) => { if (e.racerId === 'player' && e.boost > 0) launchUntil = clock + e.boostMs }))
-    offs.push(race.on('checkpoint', (e) => { if (e.racerId.startsWith('rival-') && street) aimRival(street, Number(e.racerId.slice(6))) }))
     offs.push(race.on('reset', () => { nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
     offs.push(race.on('finish', (e) => {
       if (e.racerId !== 'player' || !hud) return
@@ -501,8 +639,9 @@ export const racingFeature: RacingFeature = {
       finishedShown = true
       if (e.newBest && e.saved) say('A new best time.')
     }))
+    if (street) holdGrid(street, true)
     if (street && withRivals) {
-      spawnRivals(street, found, slots)
+      spawnRivals(street, found)
       for (let i = 0; i < rivalCount; i++) aimRival(street, i)
       copsMost = Math.round(c.police.density * 6)
       if (copsMost > 0 && street.macro.router) cops = new PursuitDirector(street.macro.router)
@@ -528,8 +667,9 @@ export const racingFeature: RacingFeature = {
     for (const f of offs) { try { f() } catch { /* each is let go */ } }
     offs = []
     if (race) { race.abort(); race.reset() }
-    race = null; restart = null; course = null; gates = []
+    race = null; restart = null; gates = []
     clearCars()
+    course = null; grid = null
     clearBreakers()
     flares.clear()
     nitro.reset(); abilities.reset(); timeScale = 1
@@ -602,8 +742,9 @@ export const racingFeature: RacingFeature = {
     if (field && car && live.phase === 'racing') field.hit(car.x, car.z, CAR_HIT_RADIUS, car.kmh, Math.sin(car.yaw), -Math.cos(car.yaw), Math.round(clock))
     stepBreakers(Math.round(clock))
     if (cops?.state === PURSUIT_BUSTED) { say('Busted.'); racingFeature.end(); return }
-    // Phase from the race (race-core owns it).
+    // Phase from the race (race-core owns it). GO lets the street's own traffic back onto the grid.
     state = live.phase
+    if (held && !live.controlsLocked) holdGrid(street, false)
     o.drive.hold = live.controlsLocked
     // Nitrous and the abilities run in the race proper.
     const nk = o.nitroKey()
@@ -683,11 +824,31 @@ export const racingFeature: RacingFeature = {
   },
 }
 
-/** After a restart the car goes back on the grid (race-core takes its next report as being put there). */
+/** The player's car onto the grid's first slot (the street's, else the course's own). */
+function putOnGrid(): Promise<boolean> {
+  if (!o || !course) return Promise.resolve(false)
+  const slot = grid?.slots[0]
+  if (slot) return o.grid(slot.x / CELLS_PER_M, slot.z / CELLS_PER_M, fromNorth(slot.heading))
+  const slots = gridSlots(course, 1)
+  return o.grid(slots[0][0], slots[0][1], (course.start.headingDeg * Math.PI) / 180)
+}
+
+/** After a restart everyone goes back on the grid (race-core takes the player's next report as being put there), and
+ * the street's traffic is held off it again until GO. */
 async function regrid(): Promise<void> {
   if (!o || !course) return
-  const slots = gridSlots(course, 1)
   const mine = run
-  try { await o.grid(slots[0][0], slots[0][1], (course.start.headingDeg * Math.PI) / 180) } catch { /* it drives from where it is */ }
-  if (mine !== run) return
+  try { await putOnGrid() } catch { /* it drives from where it is */ }
+  if (mine !== run || !o) return
+  const street = o.street()
+  if (!street) return
+  holdGrid(street, true)
+  if (pack) {
+    const router = pack.router, c = course
+    const startEdge = router.nearest(c.start.at[0] * CELLS_PER_M, c.start.at[1] * CELLS_PER_M, GATE_SNAP)
+    const nodes = startEdge >= 0 ? gateNodes(router, c, router.graph.edgeFrom[startEdge]) : null
+    if (startEdge >= 0 && nodes) pack.start(nodes, router.graph.edgeFrom[startEdge], -1, Math.round(clock))
+    placeRivals(street)
+    for (let i = 0; i < rivalCount; i++) aimRival(street, i)
+  }
 }

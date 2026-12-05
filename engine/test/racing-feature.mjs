@@ -1,8 +1,9 @@
 // The race as a feature (page/features/racing.ts, #704), in Node with stand-ins for the page: the one start path (the
 // menu's config, to the course by id, to the grid, to createRace), F6 and R and the finish card's keys, the countdown's
 // hold, the race clock on world time, metres and cells at the edge, a straight drive through Bay to Broadway to its
-// finish, and that every way out puts the car, the sky and the keys back. No GPU, no DOM, no street: rivals and police
-// need the street's junction graph and are not started here (test/racing-ai.mjs covers them).
+// finish, and that every way out puts the car, the sky and the keys back. No GPU, no DOM, no real street: rivals and
+// police need the street's junction graph and are not started here (test/racing-rivals.mjs runs them on the real street,
+// test/racing-ai.mjs their driving).
 //
 //   node test/racing-feature.mjs
 import { readFileSync } from 'node:fs'
@@ -200,13 +201,22 @@ console.log('the junction graph, asked for by a race')
 {
   // A street whose graph does not load (street.ts `macro.load`): the race runs alone and says so once.
   let asked = 0
-  const street = { macro: { router: null, load: async () => { asked++; return 'failed' } }, spawnRacer: () => null, spawnEmergency: () => null, pace: () => false, remove: () => false, where: () => false }
+  // (Its grid: the course's own slots, as a street that holds the roads there gives one.)
+  const h = (bay.start.headingDeg * Math.PI) / 180
+  const slots = gridSlots(bay, 5).map(([x, z]) => ({ x: x * CELLS_PER_M, z: z * CELLS_PER_M, heading: Math.atan2(-Math.cos(h), Math.sin(h)), road: 'r', lane: 0, s: 0 }))
+  const holds = []
+  const street = { macro: { router: null, load: async () => { asked++; return 'failed' } }, spawnRacer: () => null, spawnEmergency: () => null, pace: () => false, remove: () => false, where: () => false, warmAt() {}, racerGrid: () => ({ slots, against: false }), holdGrid: (g) => { holds.push(g); return g ? ['r'] : [] } }
   racingFeature.init({ ...init, street: () => street }, { frame, perf: null })
   check(asked === 0, 'nothing asks for the junction graph before a race starts')
   const before = page.notices.length
   const ok = await racingFeature.start(buildRaceConfig({ course: 'bay-to-broadway' }, courses))
   const said = page.notices.slice(before).filter((n) => n.includes('no rivals or police'))
   check(ok && asked === 1 && racingFeature.race.standings().length === 1 && said.length === 1, `a graph that fails to load: the race starts with the player alone and one notice says why (${asked} asked, ${said.length} said: ${JSON.stringify(said[0] ?? null)})`)
+  const g = page.grids.at(-1)
+  check(near(g[0] * CELLS_PER_M, slots[0].x, 1e-6) && near(g[1] * CELLS_PER_M, slots[0].z, 1e-6) && near(g[2], h, 1e-9), 'the car goes on the street\'s first grid slot, facing the way the street\'s lane runs')
+  check(holds.length === 1 && holds[0]?.slots === slots && holds[0].ahead === 1000, 'the street\'s traffic is held off the grid and the 100 m ahead from the countdown')
+  for (let i = 0; i < 5 * 60 && racingFeature.state === 'countdown'; i++) tick(1 / 60)
+  check(racingFeature.state === 'racing' && holds.length === 2 && holds[1] === null, 'GO lets it back')
   racingFeature.end()
   racingFeature.destroy()
 }
