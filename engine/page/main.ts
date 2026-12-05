@@ -5628,6 +5628,8 @@ async function main() {
         wake: () => { bodies = Math.max(bodies, 1) },
       }))
       Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
+      // A person at the podium orbits with the mouse; headless capture sessions keep the plain pose.
+      if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
       // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
       if (stageWorkbench) {
         const oracleMod = ['./oracle-glb', 'ts'].join('.')
