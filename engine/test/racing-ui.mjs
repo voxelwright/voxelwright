@@ -1,0 +1,352 @@
+// The race's screens, checked in Node with a stand-in DOM and a recording canvas (no browser, no GPU): the HUD's
+// numbers and how they are formatted, the split delta's colour, the countdown and the finish card, the minimap's race
+// layer by the calls it makes, and the Quick Race Selector's config. What this does not show is how it looks: that is
+// seen in the realm, at full size.
+//
+//   node test/racing-ui.mjs
+import {
+  ON_COURSE, checkpointGuide, countdownLabel, deriveFinish, deriveHud, finishActionForKey, formatDelta, formatDistance, formatLap, formatPosition,
+  formatSpeed, formatTime, raceHud,
+} from '../page/racing/race-hud.ts'
+import { RACE_MAP_COLORS, copFlash, drawRaceMapLayer } from '../page/racing/race-minimap.ts'
+import { COURSES, DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+// ── A stand-in DOM: just what the three files touch ────────────────────────────────────────────────────────────────
+let writes = 0
+class Node {
+  constructor(tag, doc) {
+    this.tagName = tag.toUpperCase(); this.ownerDocument = doc; this.children = []; this.parent = null; this.attrs = new Map(); this.listeners = new Map()
+    this.className = ''; this.hidden = false; this._text = ''; this.checked = false; this.value = ''; this.type = ''; this.name = ''; this.id = ''
+    const props = new Map()
+    this.style = { setProperty: (k, v) => { writes++; props.set(k, v) }, getPropertyValue: (k) => props.get(k) ?? '' }
+  }
+  append(...nodes) { for (const n of nodes) { n.parent?.children.splice(n.parent.children.indexOf(n), 1); n.parent = this; this.children.push(n) } }
+  remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null } }
+  setAttribute(k, v) { writes++; this.attrs.set(k, String(v)); if (k === 'class') this.className = String(v) }
+  getAttribute(k) { return this.attrs.get(k) ?? null }
+  removeAttribute(k) { this.attrs.delete(k) }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join('') }
+  set textContent(v) { writes++; this._text = String(v); this.children = [] }
+  addEventListener(type, fn) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]) }
+  removeEventListener(type, fn) { this.listeners.set(type, (this.listeners.get(type) ?? []).filter((f) => f !== fn)) }
+  dispatch(type, extra = {}) { for (const fn of this.listeners.get(type) ?? []) fn({ type, target: this, ...extra }) }
+  click() { this.dispatch('click') }
+  find(pred) { for (const c of this.children) { if (pred(c)) return c; const f = c.find?.(pred); if (f) return f } return null }
+  all(pred, out = []) { for (const c of this.children) { if (pred(c)) out.push(c); c.all?.(pred, out) } return out }
+  hasClass(cls) { return this.className.split(/\s+/).includes(cls) }
+}
+class Dialog extends Node {
+  constructor(tag, doc) { super(tag, doc); this.open = false }
+  showModal() { this.open = true }
+  close() { if (!this.open) return; this.open = false; this.dispatch('close') } // the real one fires `close`, later; here at once, the harder case for a state that is already false
+}
+const makeDoc = () => {
+  const doc = {
+    createElement: (tag) => (tag === 'dialog' ? new Dialog(tag, doc) : new Node(tag, doc)),
+    createElementNS: (_ns, tag) => new Node(tag, doc),
+    createTextNode: (text) => { const n = new Node('#text', doc); n._text = text; return n },
+  }
+  doc.head = new Node('head', doc); doc.body = new Node('body', doc)
+  return doc
+}
+const byClass = (root, cls) => root.find((n) => n.hasClass?.(cls))
+const byAttr = (root, k, v) => root.find((n) => n.getAttribute?.(k) === v)
+
+// ── 1. Formatting ──────────────────────────────────────────────────────────────────────────────────────────────────
+console.log('formatting')
+check(formatSpeed(30, 'kmh') === '108' && formatSpeed(30, 'mph') === '67', 'speed: 30 m/s is 108 km/h and 67 mph')
+check(formatSpeed(-4, 'kmh') === '0' && formatSpeed(NaN, 'mph') === '0', 'speed never shows a negative or NaN')
+check(formatPosition(1, 6) === '1/6' && formatPosition(0, 0) === '1/1', 'position: 1/6, and never 0')
+check(formatLap(2, 2) === '2/2' && formatLap(3, 2) === '2/2' && formatLap(0, 3) === '1/3', 'lap: 2/2, kept inside the race')
+check(formatTime(42.349) === '42.34' && formatTime(62.35) === '1:02.35' && formatTime(0) === '0.00' && formatTime(NaN) === '0.00', 'time: truncated hundredths, minutes past 60 s')
+check(formatDistance(42, 'kmh') === '42 m' && formatDistance(480, 'kmh') === '480 m' && formatDistance(1250, 'kmh') === '1.3 km', 'distance in metres and kilometres')
+check(formatDistance(100, 'mph') === '330 ft' && formatDistance(2000, 'mph') === '1.2 mi', 'distance in feet and miles for mph')
+
+console.log('split delta')
+{
+  const ahead = formatDelta(-0.42), behind = formatDelta(1.07), level = formatDelta(0.001), none = formatDelta(null), long = formatDelta(75.5)
+  check(same(ahead, { text: '-0.42', tone: 'ahead' }), 'ahead is "-0.42" and tone ahead (green)')
+  check(same(behind, { text: '+1.07', tone: 'behind' }), 'behind is "+1.07" and tone behind (red)')
+  check(level.tone === 'even' && level.text === '0.00', 'within 5 ms is level')
+  check(none.text === '--' && none.tone === 'even' && formatDelta(NaN).tone === 'even', 'no split yet is "--", neutral')
+  check(long.text === '+1:15.50', 'a delta over a minute is read as a time')
+}
+
+console.log('guide')
+{
+  const east = checkpointGuide({ x: 0, z: 0, yaw: 0 }, { x: 100, z: 0 }), ahead = checkpointGuide({ x: 0, z: 0, yaw: 0 }, { x: 0, z: -50 })
+  const left = checkpointGuide({ x: 0, z: 0, yaw: Math.PI / 2 }, { x: 0, z: -50 }), behind = checkpointGuide({ x: 0, z: 0, yaw: 0 }, { x: 0, z: 30 })
+  check(near(east.bearing, Math.PI / 2) && near(east.distance, 100), 'facing north, a checkpoint to the east is to the right (+90°)')
+  check(near(ahead.bearing, 0) && near(ahead.distance, 50), 'straight ahead is 0')
+  check(near(left.bearing, -Math.PI / 2), 'facing east, one to the north is to the left (-90°)')
+  check(near(Math.abs(behind.bearing), Math.PI) && Math.abs(behind.bearing) <= Math.PI, 'behind is ±180° and stays in range')
+  check(Math.abs(checkpointGuide({ x: 0, z: 0, yaw: 6 * Math.PI }, { x: 0, z: -1 }).bearing) < 1e-9, 'a yaw of many turns is wrapped')
+}
+
+console.log('countdown labels')
+{
+  const g = (c) => countdownLabel({ phase: 'grid', countdown: c, raceTime: 0 }), r = (t) => countdownLabel({ phase: 'racing', countdown: 0, raceTime: t })
+  check(same([g(3), g(2.4), g(2), g(1.01), g(0.5), g(0)], ['3', '3', '2', '2', '1', 'GO!']), 'grid: 3 - 2 - 1 - GO!')
+  check(r(0) === 'GO!' && r(0.89) === 'GO!' && r(0.9) === null && r(30) === null, 'GO! holds 0.9 s after the start, then goes')
+  check(countdownLabel({ phase: 'finished', countdown: 0, raceTime: 0.1 }) === null, 'no countdown after the finish')
+}
+
+// ── 2. The view ────────────────────────────────────────────────────────────────────────────────────────────────────
+const racing = () => ({
+  phase: 'racing', countdown: 0, raceTime: 42.5, position: 1, racers: 6, lap: 2, laps: 2, speed: 30, rpm: 0.5, nitro: 2.4, nitroActive: false,
+  ability: { kind: 'roar', charge: 1, active: false }, splitDelta: -0.42, heat: { status: 'evading', level: 0.6 }, checkpoint: { bearing: 0.1, distance: 480 }, unit: 'mph',
+})
+console.log('view')
+{
+  const v = deriveHud(racing())
+  check(v.position === '1/6' && v.lap === '2/2' && v.speed === '67' && v.unit === 'MPH', 'a racing state reads 1/6, 2/2, 67 MPH')
+  check(same(v.pips.map((p) => +p.toFixed(2)), [1, 1, 0.4]), 'nitro 2.4 is two full pips and a pip 40% full')
+  check(v.ability.name === 'ROAR' && v.ability.ready && !v.ability.active, 'a full ability is ready')
+  check(v.heat.visible && v.heat.name === 'EVADING' && near(v.heat.level, 0.6), 'heat: EVADING with its bar')
+  check(v.checkpoint.visible && v.checkpoint.text === '0.3 mi' && v.checkpoint.onCourse, 'the checkpoint is shown in miles for mph, and is on course within ±0.2 rad')
+  const wild = deriveHud({ ...racing(), rpm: NaN, nitro: 9, ability: { kind: 'agro', charge: -3, active: true }, heat: { status: 'busted', level: 4 }, checkpoint: { bearing: ON_COURSE + 0.5, distance: NaN } })
+  check(wild.rpm === 0 && same(wild.pips, [1, 1, 1]) && wild.ability.charge === 0 && !wild.ability.ready && wild.heat.level === 1 && wild.heat.name === 'BUSTED' && !wild.checkpoint.visible, 'NaN, out-of-range and a checkpoint with no distance are clamped, not shown')
+  check(deriveHud({ ...racing(), heat: { status: 'clear', level: 0.3 } }).heat.visible === false, 'no heat plate while clear')
+  check(deriveHud({ ...racing(), heat: { status: 'cooldown', level: 0.3 } }).heat.name === 'COOLDOWN', 'COOLDOWN')
+  check(deriveHud({ ...racing(), rpm: 0.95 }).redline && !deriveHud({ ...racing(), rpm: 0.5 }).redline, 'redline from 90%')
+  const f = deriveFinish({ position: 1, racers: 6, totalTime: 125.5, bestLap: 60.25, copsWrecked: 3 }), f2 = deriveFinish({ position: 12, racers: 12, totalTime: 9, bestLap: null, copsWrecked: 0 })
+  check(f.place === '1st' && f.of === 'of 6' && f.total === '2:05.50' && f.bestLap === '1:00.25' && f.cops === '3' && f.podium, 'finish card: 1st of 6, 2:05.50, best lap 1:00.25, 3 cops')
+  check(f2.place === '12th' && f2.bestLap === '--' && !f2.podium && deriveFinish({ position: 22, racers: 30, totalTime: 1, bestLap: 1, copsWrecked: 0 }).place === '22nd', 'ordinals: 12th, 22nd; no best lap is "--"')
+  check(finishActionForKey('KeyR') === 'retry' && finishActionForKey('KeyN') === 'next' && finishActionForKey('KeyF') === 'free' && finishActionForKey('KeyX') === null, 'finish keys R, N, F')
+}
+
+// ── 3. The HUD in a DOM ────────────────────────────────────────────────────────────────────────────────────────────
+console.log('HUD')
+{
+  const doc = makeDoc(), mount = new Node('div', doc), actions = []
+  const adopted = []
+  const hud = raceHud({ mount, document: doc, onAction: (a) => actions.push(a), kit: { adopt: (r) => adopted.push(r) } })
+  const root = hud.root
+  const text = (cls) => byClass(root, cls).textContent
+  check(mount.children.includes(root) && doc.head.find((n) => n.id === 'race-ui-style') && adopted[0] === root, 'it mounts in the panel, adds its style once and hands itself to the kit')
+  check(root.hidden, 'hidden until a state arrives')
+  check(root.all((n) => n.hasClass?.('plate')).length === 6 && root.all((n) => n.hasClass?.('plate')).every((n) => n.hasClass('vx-card')), 'every plate is a kit card')
+  check(root.all((n) => n.hasClass?.('vx-kbd')).map((n) => n.textContent).join() === 'R,N,F', 'the finish keys are named by kit key caps')
+
+  hud.update({ ...racing(), phase: 'grid', countdown: 2.4, raceTime: 0 })
+  check(!root.hidden && byClass(root, 'countdown').textContent === '3' && !byClass(root, 'countdown').hidden, 'grid, 2.4 s: the countdown says 3')
+  check(byClass(root, 'where').hidden && byClass(root, 'drive').hidden && byClass(root, 'split').hidden, 'the race plates are away while on the grid')
+  hud.update({ ...racing(), phase: 'grid', countdown: 0.4, raceTime: 0 })
+  check(byClass(root, 'countdown').textContent === '1', 'then 1')
+  hud.update({ ...racing(), raceTime: 0.2 })
+  check(byClass(root, 'countdown').textContent === 'GO!' && byClass(root, 'countdown').getAttribute('data-go') === 'true' && !byClass(root, 'where').hidden, 'the start: GO! in green, and the plates come up')
+  hud.update({ ...racing(), raceTime: 1.5 })
+  check(byClass(root, 'countdown').hidden, 'GO! goes after 0.9 s')
+
+  hud.update(racing())
+  const plate = (cls) => byClass(root, cls)
+  check(text('where').includes('1/6') && text('where').includes('2/2'), 'position and lap are shown')
+  check(byClass(byClass(root, 'speedo'), 'big').textContent === '67' && text('speedo').includes('MPH'), 'the speed and its unit')
+  check(plate('rpm').style.getPropertyValue('--rpm') === '0.500' && plate('rpm').getAttribute('data-redline') === 'false', 'the RPM bar at half')
+  const pipFills = root.all((n) => n.tagName === 'I').map((n) => n.style.getPropertyValue('--fill'))
+  check(same(pipFills, ['1.000', '1.000', '0.400']), 'three nitro pips: full, full, 40%')
+  check(plate('ability').getAttribute('data-ready') === 'true' && text('ability') === 'ROAR', 'the ability ring is ready and says ROAR')
+  const arc = root.find((n) => n.hasClass?.('arc'))
+  check(arc.getAttribute('stroke-dashoffset') === '0.0', 'a full ability ring has no gap')
+  check(plate('split').getAttribute('data-tone') === 'ahead' && byClass(plate('split'), 'big').textContent === '-0.42', 'split ahead: green tone, -0.42')
+  hud.update({ ...racing(), splitDelta: 1.07 })
+  check(plate('split').getAttribute('data-tone') === 'behind' && byClass(plate('split'), 'big').textContent === '+1.07', 'split behind: red tone, +1.07')
+  check(byClass(plate('heat'), 'vx-lamp').getAttribute('data-vx-light') === 'accent' && byClass(plate('heat'), 'vx-badge'), 'the heat status is a kit badge with a lamp')
+  check(!plate('heat').hidden && plate('heat').getAttribute('data-status') === 'evading' && byClass(plate('heat'), 'name').textContent === 'EVADING', 'heat plate: EVADING')
+  hud.update({ ...racing(), heat: { status: 'busted', level: 0.8 } })
+  check(plate('heat').getAttribute('data-status') === 'busted' && byClass(plate('heat'), 'name').textContent === 'BUSTED' && byClass(plate('heat'), 'vx-lamp').getAttribute('data-vx-light') === 'stop', 'heat plate: BUSTED, the lamp red')
+  hud.update({ ...racing(), heat: { status: 'clear', level: 0 } })
+  check(plate('heat').hidden, 'heat plate goes when clear')
+  check(!plate('guide').hidden && text('dist') === formatDistance(480, 'mph') && plate('guide').getAttribute('data-on-course') === 'true', 'checkpoint chevron and distance')
+  hud.update({ ...racing(), checkpoint: { bearing: -1.2, distance: 90 } })
+  check(plate('guide').getAttribute('data-on-course') === 'false' && plate('chevron').style.getPropertyValue('--bearing') === '-1.200', 'turned off course: the chevron turns with the bearing')
+  hud.update({ ...racing(), checkpoint: null })
+  check(plate('guide').hidden, 'no checkpoint, no chevron')
+
+  // Writes follow change, not frames.
+  hud.update(racing()); const before = writes
+  for (let i = 0; i < 5; i++) hud.update(racing())
+  check(writes === before, 'the same state five more times writes nothing to the DOM')
+
+  // The finish.
+  check(plate('finish').hidden, 'no finish card while racing')
+  hud.update({ ...racing(), phase: 'finished' })
+  check(plate('finish').hidden && byClass(root, 'where').hidden, 'finished but with no result yet: the plates go, no card')
+  hud.finish({ position: 2, racers: 6, totalTime: 83.4, bestLap: 40.1, copsWrecked: 2 })
+  const card = plate('finish')
+  const dds = card.all((n) => n.tagName === 'DD').map((n) => n.textContent)
+  check(!card.hidden && text('place') === '2nd' && same(dds, ['1:23.40', '40.10', '2']), 'finish card: 2nd, 1:23.40, best lap 40.10, 2 cops wrecked')
+  hud.update({ ...racing(), phase: 'finished' })
+  check(!plate('finish').hidden, 'an update that still says finished keeps the card')
+  for (const [action, label] of [['retry', 'Retry'], ['next', 'Next Race'], ['free', 'Free Roam']]) {
+    const b = byAttr(card, 'data-action', action)
+    b.click()
+    check(b.textContent === label && b.hasClass('vx-button') && actions.at(-1) === action, `the ${label} key makes "${action}"`)
+  }
+  actions.length = 0
+  check(hud.handleKey('KeyR') && hud.handleKey('KeyN') && hud.handleKey('KeyF') && same(actions, ['retry', 'next', 'free']), 'R, N and F do the same from the keyboard')
+  check(!hud.handleKey('KeyQ') && actions.length === 3, 'other keys are not taken')
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
+  check(plate('finish').hidden && !hud.handleKey('KeyR') && actions.length === 3, 'a retry (racing again) takes the card away and its keys with it')
+  hud.destroy()
+  check(!mount.children.includes(root), 'destroy takes it out')
+
+  // A finish that arrives before any frame (a restored race) shows the card, not an empty screen.
+  {
+    const fresh = raceHud({ mount: new Node('div', doc), document: doc })
+    fresh.finish({ position: 1, racers: 2, totalTime: 10, bestLap: null, copsWrecked: 0 })
+    check(!fresh.root.hidden && !byClass(fresh.root, 'finish').hidden && byClass(fresh.root, 'where').hidden, 'finish() before any update shows the card over no plates')
+  }
+
+  // Two HUDs on one page add one style.
+  raceHud({ mount, document: doc }); check(doc.head.all((n) => n.id === 'race-ui-style').length === 1, 'the style is added once per page')
+}
+
+// ── 4. The minimap's race layer ────────────────────────────────────────────────────────────────────────────────────
+console.log('minimap layer')
+const recorder = () => {
+  const calls = [], sets = []
+  const ctx = new Proxy({}, {
+    get: (_t, name) => (name === 'calls' ? calls : name === 'sets' ? sets : (...args) => { calls.push([name, ...args]) }),
+    set: (_t, name, value) => { sets.push([name, value]); return true },
+  })
+  return ctx
+}
+const count = (ctx, name) => ctx.calls.filter((c) => c[0] === name).length
+const map = { project: (x, z) => [x, z], pxPerMetre: 1, bounds: { cx: 0, cy: 0, r: 100 } }
+const base = () => ({
+  route: [{ x: -50, z: 0 }, { x: 0, z: 40 }, { x: 50, z: 0 }], loop: false, checkpoints: [{ x: 10, z: 10 }, { x: 40, z: -20 }, { x: 60, z: 60 }], next: 0,
+  rivals: [{ x: 5, z: 5 }, { x: -30, z: 20, color: '#fff' }, { x: 500, z: 500 }], cops: [{ x: 20, z: -30, yaw: 0, range: 40, fov: 1, alert: false }], markers: [{ x: 0, z: -10, kind: 'shortcut', broken: false }, { x: 10, z: -10, kind: 'breaker', broken: true }], time: 0,
+})
+{
+  const ctx = recorder(), d = drawRaceMapLayer(ctx, map, base())
+  check(d.route && count(ctx, 'stroke') >= 2 && ctx.calls.filter((c) => c[0] === 'lineTo').length >= 2, 'the route is a stroked ribbon (edge and body)')
+  check(ctx.sets.some(([k, v]) => k === 'strokeStyle' && v === RACE_MAP_COLORS.ribbon), 'in the ribbon colour')
+  check(d.checkpoints === 2, 'only the next two checkpoints are drawn')
+  check(d.rivals === 2, 'rivals on the map are dots; one outside the disc is skipped')
+  check(d.cops === 1 && d.cones === 1, 'a cop has an icon and a vision cone')
+  const cone = ctx.calls.find((c) => c[0] === 'arc' && c[4] === -Math.PI / 2 - 0.5 && c[5] === -Math.PI / 2 + 0.5)
+  check(cone && cone[1] === 0 && cone[2] === 0, 'the cone is a wedge across the cop\'s fov, drawn from the cop')
+  check(cone && cone[3] === 40, 'with 40 px of reach at 1 px/m for a 40 m range')
+  check(d.markers === 2, 'both the shortcut and breaker markers are drawn')
+  check(ctx.calls.filter((c) => c[0] === 'moveTo' || c[0] === 'lineTo').length > 0 && ctx.sets.some(([k, v]) => k === 'globalAlpha' && v === 0.55), 'a broken one is dimmed')
+  check(count(ctx, 'save') === count(ctx, 'restore'), 'every save is restored')
+  const clip = ctx.calls.findIndex((c) => c[0] === 'clip'), firstStroke = ctx.calls.findIndex((c) => c[0] === 'stroke' || c[0] === 'fill')
+  check(count(ctx, 'clip') === 1 && clip > 0 && clip < firstStroke && same(ctx.calls[clip - 1], ['arc', 0, 0, 100, 0, Math.PI * 2]), 'everything is clipped to the map\'s disc before anything is drawn')
+  const free = recorder(); drawRaceMapLayer(free, { ...map, bounds: null }, base())
+  check(count(free, 'clip') === 0, 'with no disc there is no clip (the caller clips a rectangle itself)')
+}
+{
+  // A place behind the camera (project gives null) is left out, and breaks the ribbon rather than joining across it.
+  const gone = (bad) => ({ ...map, project: (x, z) => (bad(x, z) ? null : [x, z]) })
+  const ctx = recorder()
+  const d = drawRaceMapLayer(ctx, gone((x) => x === 7), {
+    ...base(), route: [{ x: 0, z: 0 }, { x: 10, z: 0 }, { x: 7, z: 5 }, { x: 20, z: 0 }], checkpoints: [{ x: 7, z: 1 }, { x: 8, z: 1 }], rivals: [{ x: 7, z: 2 }, { x: 9, z: 2 }], cops: [{ x: 7, z: 3, yaw: 0, range: 20, fov: 1, alert: false }], markers: [{ x: 7, z: 4, kind: 'breaker', broken: false }],
+  })
+  const body = ctx.calls.filter((c) => c[0] === 'moveTo' || c[0] === 'lineTo').slice(0, 3).map((c) => c[0])
+  check(same(body, ['moveTo', 'lineTo', 'moveTo']), 'a null point breaks the ribbon: the far side starts a new stroke')
+  check(d.rivals === 1 && d.cops === 0 && d.cones === 0 && d.markers === 0 && d.checkpoints === 1, 'rivals, cops, markers and the next checkpoint that cannot be projected are left out')
+  const heading = recorder(); const h = drawRaceMapLayer(heading, gone((x, z) => z === -1 && x === 0), { ...base(), route: [], markers: [], rivals: [], checkpoints: [], cops: [{ x: 0, z: 0, yaw: 0, range: 20, fov: 1, alert: false }] })
+  check(h.cops === 0, 'a cop whose heading cannot be projected is skipped, not drawn pointing nowhere')
+}
+{
+  // Laps: the checkpoint after the last is the first.
+  const cps = [{ x: 0, z: 0 }, { x: 10, z: 0 }, { x: 20, z: 0 }], only = { ...base(), route: [], markers: [], rivals: [], cops: [], checkpoints: cps, next: 2 }
+  check(drawRaceMapLayer(recorder(), map, { ...only, loop: true }).checkpoints === 2 && drawRaceMapLayer(recorder(), map, { ...only, loop: false }).checkpoints === 1, 'on a lapped course the next two wrap past the last; on a point-to-point one they stop')
+  check(drawRaceMapLayer(recorder(), map, { ...only, loop: true, checkpoints: [cps[0]], next: 0 }).checkpoints === 1, 'one checkpoint is drawn once, not twice')
+}
+{
+  // The flash: the cop's colour changes with the race clock.
+  const colorAt = (t) => { const ctx = recorder(); drawRaceMapLayer(ctx, map, { ...base(), route: [], markers: [], rivals: [], checkpoints: [], time: t }); return ctx.sets.filter(([k]) => k === 'fillStyle').at(-1)[1] }
+  check(copFlash(0, false) === 'red' && copFlash(0.34, false) === 'blue' && copFlash(0.17, true) === 'blue', 'police flash red and blue; an alert one at twice the rate')
+  check(colorAt(0) === RACE_MAP_COLORS.copRed && colorAt(0.34) === RACE_MAP_COLORS.copBlue && colorAt(0.67) === RACE_MAP_COLORS.copRed, 'the cop icon alternates red and blue as the clock runs')
+  const alertCtx = recorder(); drawRaceMapLayer(alertCtx, map, { ...base(), route: [], markers: [], rivals: [], checkpoints: [], cops: [{ x: 0, z: 0, yaw: 0, range: 30, fov: 1, alert: true }] })
+  check(alertCtx.sets.some(([k, v]) => k === 'globalAlpha' && v === 0.3), 'an alert cop\'s cone is filled stronger')
+  // The cone follows the heading: yaw 90° (east) rotates the canvas a quarter turn clockwise.
+  const east = recorder(); drawRaceMapLayer(east, map, { ...base(), route: [], markers: [], rivals: [], checkpoints: [], cops: [{ x: 0, z: 0, yaw: Math.PI / 2, range: 30, fov: 1, alert: false }] })
+  check(east.calls.some((c) => c[0] === 'rotate' && near(c[1], Math.PI / 2)), 'a cop facing east turns the cone a quarter turn')
+  // The map may be turned (the minimap keeps the player's heading up): the cone turns with it.
+  const turned = { ...map, project: (x, z) => [-z, x] } // the map is turned a quarter: north (-z) is drawn pointing right
+  const rot = recorder(); drawRaceMapLayer(rot, turned, { ...base(), route: [], markers: [], rivals: [], checkpoints: [], cops: [{ x: 0, z: 0, yaw: 0, range: 30, fov: 1, alert: false }] })
+  check(rot.calls.some((c) => c[0] === 'rotate' && near(c[1], Math.atan2(1, 0))), 'on a turned map the cone turns with the map, not the world')
+}
+{
+  // An off-map next checkpoint is pinned to the rim; a later one is not.
+  const ctx = recorder(), d = drawRaceMapLayer(ctx, map, { ...base(), route: [], markers: [], rivals: [], cops: [], checkpoints: [{ x: 300, z: 0 }, { x: 400, z: 0 }], next: 0 })
+  const t = ctx.calls.find((c) => c[0] === 'translate')
+  check(d.pinned && d.checkpoints === 1 && t && near(t[1], 93) && near(t[2], 0), 'a next checkpoint off the map is pinned to the rim as an arrow; the one after is left off')
+  const none = drawRaceMapLayer(recorder(), map, { ...base(), route: [], markers: [], rivals: [], cops: [], checkpoints: [{ x: 5, z: 5 }], next: 1 })
+  check(none.checkpoints === 0 && !none.route, 'with no checkpoint left, none is drawn; a route of fewer than two points is not a ribbon')
+  const empty = drawRaceMapLayer(recorder(), { ...map, bounds: null }, { route: [], loop: true, checkpoints: [], next: 0, rivals: [], cops: [], markers: [], time: 0 })
+  check(empty.rivals === 0 && empty.cops === 0 && empty.markers === 0, 'an empty race draws nothing and does not throw')
+  const loop = recorder(); drawRaceMapLayer(loop, map, { ...base(), loop: true, checkpoints: [], rivals: [], cops: [], markers: [] })
+  check(count(loop, 'closePath') >= 2, 'a lapped course closes its ribbon')
+}
+
+// ── 5. The Quick Race Selector ─────────────────────────────────────────────────────────────────────────────────────
+console.log('race menu')
+check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset,10 PM Neon,Foggy Dawn', 'three courses, three times of day')
+{
+  const c = buildRaceConfig(DEFAULT_SELECTION)
+  check(c.course.id === 'embarcadero-sprint' && c.timeOfDay.hour === 22 && !c.weather.wet && c.ability === 'zone' && c.traffic.density === 0.66 && c.police.level === 'medium', 'the default config')
+  const n = normalizeSelection({ course: 'nope', time: 7, weather: 'snow', ability: 'roar', traffic: 'high', extra: 1 })
+  check(n.course === DEFAULT_SELECTION.course && n.time === DEFAULT_SELECTION.time && n.weather === 'dry' && n.ability === 'roar' && n.traffic === 'high' && !('extra' in n), 'a value that is not a choice falls back to its default')
+  check(same(normalizeSelection(null), DEFAULT_SELECTION) && same(normalizeSelection('x'), DEFAULT_SELECTION), 'anything but an object gives the defaults')
+}
+{
+  const doc = makeDoc(), mount = new Node('div', doc), started = [], opens = []
+  const menu = raceMenu({ mount, document: doc, onStart: (c) => started.push(c), onOpenChange: (o) => opens.push(o) })
+  const dialog = menu.root
+  const radios = (name) => dialog.all((n) => n.tagName === 'INPUT' && n.name === `race-${name}`)
+  check(dialog.tagName === 'DIALOG' && dialog.hasClass('vx-dialog') && mount.children.includes(dialog) && !menu.isOpen, 'a closed kit dialog in the mount')
+  check(dialog.all((n) => n.hasClass?.('vx-toggle-group')).length === 6 && dialog.all((n) => n.getAttribute?.('role') === 'radiogroup').length === 6, 'six kit toggle groups of real radios')
+  check(radios('course').length === 3 && radios('time').length === 3 && radios('weather').length === 2 && radios('ability').length === 3 && radios('traffic').length === 4 && radios('police').length === 4, 'with every choice in its group')
+  check(dialog.all((n) => n.hasClass?.('vx-kbd')).map((n) => n.textContent).join() === 'F6,Enter,Esc', 'its keys are named by kit key caps')
+  check(radios('time').find((r) => r.checked).value === 'neon-10pm' && byClass(dialog, 'note').textContent.includes('Waterfront'), 'the defaults are checked and the course note is shown')
+
+  let prevented = 0
+  const f6 = { code: 'F6', preventDefault: () => prevented++ }
+  check(menu.handleKey(f6) && menu.isOpen && dialog.open && opens.at(-1) === true && prevented === 1, 'F6 opens it and is taken')
+  check(menu.handleKey({ code: 'F6', repeat: true }) && menu.isOpen, 'a held F6 does not flicker it shut')
+  check(menu.handleKey(f6) && !menu.isOpen && !dialog.open && opens.at(-1) === false && opens.length === 2, 'F6 again closes it, and the page is told once each way')
+  check(!menu.handleKey({ code: 'Escape' }) && !menu.handleKey({ code: 'Enter' }), 'closed, Escape and Enter are not taken (the car\'s keys)')
+
+  menu.open()
+  const choose = (name, value) => { const r = radios(name).find((x) => x.value === value); radios(name).forEach((x) => { x.checked = x === r }); r.dispatch('change') }
+  choose('course', 'twin-peaks-downhill'); choose('time', 'foggy-dawn'); choose('weather', 'wet'); choose('ability', 'agro'); choose('traffic', 'high'); choose('police', 'off')
+  check(same(menu.selection, { course: 'twin-peaks-downhill', time: 'foggy-dawn', weather: 'wet', ability: 'agro', traffic: 'high', police: 'off' }), 'picking in each group changes the selection')
+  check(byClass(dialog, 'note').textContent.includes('summit'), 'the course note follows the pick')
+  const go = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Start Race')
+  go.click()
+  const cfg = started[0]
+  check(started.length === 1 && cfg.course.id === 'twin-peaks-downhill' && cfg.course.laps === 1 && cfg.timeOfDay.hour === 6 && cfg.timeOfDay.fog === 0.75 && cfg.weather.wet && cfg.weather.rain === 0.8 && cfg.ability === 'agro' && cfg.traffic.density === 1 && cfg.police.density === 0 && cfg.police.level === 'off', 'Start Race hands over the resolved config')
+  check(!menu.isOpen && !dialog.open && opens.at(-1) === false, 'and closes the menu')
+  go.click()
+  check(started.length === 1, 'a Start press with the menu shut starts nothing')
+
+  menu.open(); menu.handleKey({ code: 'Escape' })
+  check(!menu.isOpen && started.length === 1, 'Escape closes without starting')
+  menu.open(); check(menu.handleKey({ code: 'Enter', target: { tagName: 'DIALOG' } }) && started.length === 2 && !menu.isOpen, 'Enter starts it')
+  menu.open(); check(!menu.handleKey({ code: 'Enter', target: { tagName: 'BUTTON' } }) && menu.isOpen && started.length === 2, 'Enter on a key presses that key, not the race')
+  const cancel = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Cancel'); cancel.click()
+  check(!menu.isOpen && started.length === 2, 'Cancel closes it')
+  menu.open(); dialog.open = false; dialog.dispatch('close') // the browser closed it (Escape in a native dialog)
+  check(!menu.isOpen && opens.at(-1) === false, 'a close by the browser itself is followed')
+  menu.select({ weather: 'dry', ability: 'nope' })
+  check(menu.selection.weather === 'dry' && menu.selection.ability === 'agro' && radios('weather').find((r) => r.checked).value === 'dry', 'select() changes picks from code, ignoring a bad one')
+
+  const listeners = new Map(), target = { addEventListener: (t, f) => listeners.set(t, f), removeEventListener: (t) => listeners.delete(t) }
+  const stop = menu.attach(target)
+  listeners.get('keydown')({ code: 'F6', preventDefault() {} })
+  check(menu.isOpen && listeners.has('keydown'), 'attach() listens for F6 on the window')
+  stop(); check(!listeners.has('keydown'), 'and lets go when told')
+  menu.destroy(); check(!mount.children.includes(dialog) && !menu.isOpen, 'destroy takes it out')
+}
+
+console.log(failures.length ? `\n${failures.length} FAILED` : '\nall racing-ui checks passed')
+process.exit(failures.length ? 1 : 0)
