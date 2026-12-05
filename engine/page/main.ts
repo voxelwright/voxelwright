@@ -5278,7 +5278,8 @@ async function main() {
   })
   if (far) remembering.hold('shared', true)
   if (scenarioAsked) remembering.hold('scenario', true)
-  remembering.visit()
+  if (globalThis.VW_LANDING) remembering.hold('landing', true)
+  else remembering.visit()
   watchers.add(() => { remembering.hold('first', !!first && !first.engaged); remembering.tick() })
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
   const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, replayIntro: () => replayIntro(save) }
