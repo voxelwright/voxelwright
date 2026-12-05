@@ -1269,9 +1269,14 @@ function resolveBaselinePng(baselineArg, shotFileName) {
 /** Throws unless the staged asset wears the paint a shot asked for (`variant`, a name or an index): a later staging
  * step (an environment switch reloads the asset) must never silently repaint the car before the frame (#584). */
 export function assertStagedVariant(asset, variant) {
-  if (variant === undefined || !asset || !Array.isArray(asset.variants) || !asset.variants.length) return
-  const want = typeof variant === 'number' ? Math.max(0, Math.min(asset.variants.length - 1, Math.floor(variant))) : asset.variants.indexOf(String(variant))
-  if (want < 0) throw new Error(`unknown variant ${JSON.stringify(variant)} (asset has ${asset.variants.join(', ')})`)
+  if (variant === undefined) return
+  // A shot that names a paint the staged asset cannot show fails too: a car with no variants, or an index past them,
+  // would otherwise be photographed in some other paint.
+  if (!asset) throw new Error(`shot asked for variant ${JSON.stringify(variant)}, but the page reported no staged asset`)
+  const variants = Array.isArray(asset.variants) ? asset.variants : []
+  if (!variants.length) throw new Error(`shot asked for variant ${JSON.stringify(variant)}, but the staged asset has no paint variants`)
+  const want = typeof variant === 'number' ? variant : variants.indexOf(String(variant))
+  if (!Number.isInteger(want) || want < 0 || want >= variants.length) throw new Error(`unknown variant ${JSON.stringify(variant)} (asset has ${variants.join(', ')})`)
   if (asset.variant !== want) {
     throw new Error(`shot staged variant ${JSON.stringify(asset.variants[asset.variant] ?? asset.variant)}, asked for ${JSON.stringify(asset.variants[want])}`)
   }
@@ -1313,7 +1318,8 @@ async function stageShotWithFallback(st, stageArgs) {
         ...(stageArgs.fov !== undefined ? { fov: stageArgs.fov } : {}),
       })
     }
-    return null
+    // What the page now stages, so the shot can check its paint as on the one-call path.
+    return await invokeTool(st, 'game_ext_workbench_status', {})
   }
 }
 

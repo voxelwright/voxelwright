@@ -139,11 +139,6 @@ const isInsideDir = (rootDir, targetPath, allowEqual = false) => {
   return !r.startsWith('..') && !r.startsWith('/') && !r.startsWith('\\') && !r.includes(':')
 }
 
-// The hero cars' presets (pose, cabin, paints, handling) are their sf/hero-vehicles.mjs entries (`heroBakeOptions`).
-const WORKBENCH_VEHICLE_PRESETS = {
-  saloon: { long: 184, fitTall: 0.307, fitWide: 0.3945, cabin: 'saloon', bilateralIters: 3, panoramicRoof: true, colours: ['white', 'black', 'red', 'navy', 'silver'] },
-}
-
 async function runWorkbenchBake(body) {
   const glb = typeof body.glb === 'string' ? resolve(body.glb) : ''
   const id = typeof body.id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(body.id) ? body.id : ''
@@ -165,10 +160,11 @@ async function runWorkbenchBake(body) {
   mkdirSync(outDir, { recursive: true })
   const { bakeGlbToCar, writeBakedCar, writeProvenance } = await import('./sf/bake-mesh.mjs')
   const useProvenance = body.provenance !== false
-  const { heroBakeOptions } = await import('./sf/hero-vehicles.mjs')
+  // The presets (pose, cabin, paints, handling) by asset id, else by style, are sf/hero-vehicles.mjs's (`bakeDefaults`).
+  const { bakeDefaults, heroBakeOptions } = await import('./sf/hero-vehicles.mjs')
   const styleKey = String(body.cabin ?? body.style ?? id).toLowerCase()
   const hero = heroBakeOptions(id)
-  const styleDefaults = hero ?? WORKBENCH_VEHICLE_PRESETS[styleKey] ?? {}
+  const styleDefaults = bakeDefaults(id, styleKey)
   const heroOnly = Boolean(body.heroOnly)
   const baked = bakeGlbToCar({
     ...styleDefaults,

@@ -65,3 +65,26 @@ export function heroBakeOptions(id) {
     ...(h.badges === false ? { badges: false } : {}),
   }
 }
+
+/** Bake presets for cars baked in a style that is no hero's (serve.mjs's workbench bake). */
+const STYLE_PRESETS = Object.freeze({
+  saloon: Object.freeze({ long: 184, fitTall: 0.307, fitWide: 0.3945, cabin: 'saloon', bilateralIters: 3, panoramicRoof: true, colours: Object.freeze(['white', 'black', 'red', 'navy', 'silver']) }),
+})
+
+/**
+ * The bake options a workbench bake of asset `id` in `style` starts from: hero `id`'s own entry; else the shape,
+ * cabin, paints, tail and handling of the hero or preset named `style`, without becoming that hero (no `hero` flag, no
+ * name); else none. A custom asset baked in the `suv` style takes the Richter K3's proportions and paints this way.
+ */
+export function bakeDefaults(id, style) {
+  const own = heroBakeOptions(id)
+  if (own) return own
+  const shaped = heroBakeOptions(style)
+  if (shaped) {
+    const { hero: _hero, name: _name, ...shape } = shaped
+    return shape
+  }
+  if (!Object.hasOwn(STYLE_PRESETS, style)) return {}
+  const { colours, ...preset } = STYLE_PRESETS[style]
+  return { ...preset, colours: [...colours] }
+}

@@ -84,6 +84,7 @@ import {
   WORKBENCH_KNOBS_BYTES,
   WORKBENCH_KNOBS_FLOATS,
 } from '../page/workbench-knobs.ts'
+import { bakeDefaults } from '../sf/hero-vehicles.mjs'
 import {
   SHADER_PROBE_SAMPLE_FLOATS,
   unpackShaderProbeSample,
@@ -1188,8 +1189,25 @@ try {
     assert.doesNotThrow(() => assertStagedVariant({ ...asset, variant: 2 }, 'white'))
     assert.doesNotThrow(() => assertStagedVariant({ ...asset, variant: 2 }, 2))
     assert.doesNotThrow(() => assertStagedVariant(asset, undefined))
-    assert.doesNotThrow(() => assertStagedVariant({ variants: [], variant: 0 }, 'white'))
+    // A named paint the staged asset cannot show fails loudly: no variants, an index past them, or no asset at all.
+    assert.throws(() => assertStagedVariant({ variants: [], variant: 0 }, 'white'), /has no paint variants/)
+    assert.throws(() => assertStagedVariant({ variant: 0 }, 'white'), /has no paint variants/)
+    assert.throws(() => assertStagedVariant(asset, 3), /unknown variant 3/)
+    assert.throws(() => assertStagedVariant(asset, -1), /unknown variant -1/)
+    assert.throws(() => assertStagedVariant(asset, 1.5), /unknown variant 1.5/)
+    assert.throws(() => assertStagedVariant(null, 'white'), /no staged asset/)
+    assert.doesNotThrow(() => assertStagedVariant(null, undefined))
     console.log('  ok   assertStagedVariant (a shot wears the paint it asked for)')
+
+    // A custom asset baked in a hero's style takes that hero's shape and paints, but is not that hero (serve.mjs).
+    const suvStyle = bakeDefaults('my-suv', 'suv')
+    assert.deepEqual([suvStyle.fitTall, suvStyle.fitWide, suvStyle.bilateralIters, suvStyle.tail, suvStyle.cabin], [0.357, 0.4013, 5, 'loop', 'suv'])
+    assert.ok(suvStyle.colours.includes('beige') && !('hero' in suvStyle) && !('name' in suvStyle))
+    assert.equal(bakeDefaults('suv', 'saloon').name, 'Richter K3', 'a hero id keeps its own entry')
+    assert.equal(bakeDefaults('my-patrol', 'patrol').handling, 'patrol')
+    assert.deepEqual([bakeDefaults('my-saloon', 'saloon').cabin, bakeDefaults('my-saloon', 'saloon').bilateralIters], ['saloon', 3])
+    assert.deepEqual(bakeDefaults('thing', 'thing'), {})
+    console.log('  ok   bakeDefaults (a workbench bake inherits its style)')
   }
 
   {
