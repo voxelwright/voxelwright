@@ -91,7 +91,7 @@ if (parts.includes('marks')) {
   const covered = (sq) => { const [e, n] = sq.split('_').map(Number), x = Math.round((e * 1000 - 500000) * 10) + 5000, z = Math.round((4250000 - n * 1000) * 10) - 5000; return covers.some((c) => x >= c[0] && z >= c[1] && x < c[2] && z < c[3]) }
   const bare = squares.filter((r) => !covered(r.square)).map((r) => r.place)
   check(!bare.length && nc >= 150, `${nc} squares covered, the panel's ${squares.length} places among them${bare.length ? ` but for ${bare.join(', ')}` : ''}`)
-  const count = (f) => segs.filter((s) => f(s[4] & 15, s[4] >> 4)).length
+  const count = (f) => segs.filter((s) => f(s[4] & 15, (s[4] >> 4) & 3)).length
   check(count((k) => k === 3) > 5000, `${count((k) => k === 3)} segments of centre line (the city's grid, two ways)`)
   check(count((k, c) => k === 4 && c === 1) >= 50, `${count((k, c) => k === 4 && c === 1)} segments of yellow crossing`)
   check(count((k) => k === 7) > 1000 && count((k) => k === 6) > 500, `${count((k) => k === 7)} segments of streetcar rails, ${count((k) => k === 6)} of cable car rails`)
