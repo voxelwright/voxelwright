@@ -12,7 +12,24 @@ import {
   type StudioLightPresetId,
   type StudioLightingPatch,
 } from '../workbench.ts'
+import { WORKBENCH_KNOB_SPECS, type WorkbenchKnobSpec } from '../workbench-knobs.ts'
 import type { StudioCtx, StudioExtension } from './types.ts'
+
+// Body paint finishes in hero-mesh's OEM catalog (ids 0..4); "Default" leaves the variant's own.
+const PAINT_FINISHES: readonly (readonly [number | null, string])[] = [
+  [null, 'Default'], [4, 'Solid gloss'], [0, 'Metallic flake'], [1, 'Pearl'], [2, 'Satin wrap'], [3, 'Brushed alloy'],
+]
+const KNOB_LABELS: Record<string, string> = {
+  exposure: 'Exposure', sunIntensity: 'Sun brightness', ambientScale: 'Ambient', tubeIntensity: 'All tubes brightness',
+  pointIntensity: 'All points brightness', paintRoughScale: 'Paint roughness ×', paintRoughBias: 'Paint roughness +',
+  clearcoatStrength: 'Clearcoat strength', clearcoatRough: 'Clearcoat roughness (−1 auto)', metallicScale: 'Metallic ×',
+  fresnelGain: 'Fresnel', envReflectGain: 'Reflections', podiumReflGain: 'Floor reflection',
+}
+const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+const hexToPaint = (hex: string): [number, number, number] => {
+  const n = parseInt(hex.replace('#', ''), 16)
+  return [srgbToLinear(((n >> 16) & 255) / 255), srgbToLinear(((n >> 8) & 255) / 255), srgbToLinear((n & 255) / 255)]
+}
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
   const n = document.createElement(tag)
@@ -59,6 +76,61 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           tuneCard.append(el('div', 'st-card-title', 'Reflection & Environment Tuning'))
           const slidersBox = el('div', 'st-list')
           tuneCard.append(slidersBox)
+
+          // 3b. Paint colour & finish (live, no re-bake) and the paint / brightness knobs
+          const paintCard = el('div', 'st-card st-accent-card')
+          paintCard.append(el('div', 'st-card-title', 'Paint'))
+          const paintRow = el('div', 'st-row')
+          const finishPills = el('div', 'st-pills')
+          const knobBox = el('div', 'st-list')
+          paintCard.append(el('div', 'st-muted', 'Drag the car to orbit, scroll to zoom (Shift+drag for free look).'), paintRow, el('div', 'st-label', 'Finish'), finishPills, el('div', 'st-label', 'Paint & brightness knobs'), knobBox)
+          let paintFinish: number | null = null
+          let paintHex = ''
+          const sendPaint = (patch: Record<string, unknown>) => {
+            const wb = ctx.engine.workbench
+            if (!wb) return
+            void wb.action('setPaint', patch).catch((err) => { statusOut.textContent = String(err) })
+          }
+          const paintIn = el('input', 'st-wb-color')
+          paintIn.type = 'color'
+          paintIn.value = '#c8ccd0'
+          paintIn.title = 'Paint colour'
+          paintIn.oninput = () => { paintHex = paintIn.value; sendPaint({ colour: hexToPaint(paintIn.value) }) }
+          const paintReset = el('button', 'st-btn sm', 'Variant colour')
+          paintReset.onclick = () => { paintHex = ''; paintFinish = null; sendPaint({ reset: true }); renderPaint() }
+          paintRow.append(paintIn, el('span', 'st-muted', 'Custom colour'), paintReset)
+          const renderPaint = () => {
+            finishPills.replaceChildren()
+            for (const [id, label] of PAINT_FINISHES) {
+              const b = el('button', `st-pill ${paintFinish === id ? 'on' : ''}`, label)
+              b.onclick = () => { paintFinish = id; sendPaint({ material: id }); renderPaint() }
+              finishPills.append(b)
+            }
+          }
+          const knobSpecs: readonly WorkbenchKnobSpec[] = WORKBENCH_KNOB_SPECS.filter((k) => k.key in KNOB_LABELS)
+          const renderKnobs = () => {
+            const wb = ctx.engine.workbench
+            knobBox.replaceChildren()
+            if (!wb) return
+            const knobs = wb.getKnobs() as unknown as Record<string, number>
+            for (const spec of knobSpecs) {
+              const row = el('div', 'st-wb-slider')
+              const top = el('div', 'st-row st-space')
+              const val = el('span', 'st-tag', knobs[spec.key].toFixed(2))
+              top.append(el('span', 'st-muted', KNOB_LABELS[spec.key]), val)
+              const input = el('input', 'st-wb-range')
+              input.type = 'range'
+              input.min = String(spec.min); input.max = String(spec.max); input.step = '0.01'
+              input.value = String(knobs[spec.key])
+              input.oninput = () => { val.textContent = Number(input.value).toFixed(2); void wb.patchKnobs({ [spec.key]: Number(input.value) }) }
+              input.ondblclick = () => { input.value = String(spec.defaultValue); input.oninput?.(new Event('input')) }
+              row.append(top, input)
+              knobBox.append(row)
+            }
+            const reset = el('button', 'st-btn sm', 'Reset knobs')
+            reset.onclick = () => { void wb.resetKnobs().then(renderKnobs) }
+            knobBox.append(reset)
+          }
 
           // 4. Configurable Light Sources (per-tube / per-point toggles, color, intensity, add/remove)
           const sourcesCard = el('div', 'st-card')
@@ -154,7 +226,13 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
               for (let i = 0; i < asset.variants.length; i++) {
                 const name = asset.variants[i]
                 const b = el('button', `st-pill ${asset.variant === i ? 'on' : ''}`, name)
-                b.onclick = () => { void wb.setVariant(i).then(render) }
+                b.onclick = () => {
+                  void wb.setVariant(i).then(() => {
+                    if (paintHex) sendPaint({ colour: hexToPaint(paintHex) })
+                    if (paintFinish !== null) sendPaint({ material: paintFinish })
+                    render()
+                  })
+                }
                 variantRow.append(b)
               }
             }
@@ -328,11 +406,12 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           refreshBtn.onclick = render
           pickRow.append(pickBtn, refreshBtn)
 
-          root.append(stageCard, presetCard, tuneCard, sourcesCard, inspectCard)
+          root.append(stageCard, paintCard, presetCard, sourcesCard, tuneCard, inspectCard)
           container.replaceChildren(root)
           render()
+          renderPaint()
           // Refresh once shortly after boot so async asset + default preset load appear immediately in UI.
-          const initTimer = setTimeout(render, 900)
+          const initTimer = setTimeout(() => { render(); renderKnobs() }, 900)
           return () => { clearTimeout(initTimer); container.replaceChildren() }
         },
       },

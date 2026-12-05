@@ -536,7 +536,38 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       ]
   }
 
+  const paintOriginal = new WeakMap<object, { tint: VehicleHero['tint']; paintMaterialId: number | undefined }>()
   const actions: NonNullable<AssetWorkbenchAdapter['actions']> = {
+      /** Live paint override for the viewer: `colour` is linear RGB 0..1 (omit for the variant's own),
+       *  `material` an OEM paint id (0 fine flake, 1 pearl, 2 satin wrap, 3 brushed alloy, 4 solid gloss) or null for the default. */
+      async setPaint(handle, params) {
+        const st = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state
+        const pieces = [st.primaryPiece, ...alive.chunks().filter((c) => c.parentId === st.thing.id).map((c) => c.piece)]
+        const colour = Array.isArray(params.colour) ? params.colour.map(Number) : null
+        if (colour && (colour.length !== 3 || colour.some((v) => !Number.isFinite(v)))) throw new Error('setPaint colour must be [r,g,b]')
+        const material = params.material === null ? null : params.material === undefined ? undefined : Number(params.material)
+        if (material !== undefined && material !== null && !(Number.isInteger(material) && material >= 0 && material <= 4)) throw new Error('setPaint material must be 0..4 or null')
+        let painted = 0
+        for (const piece of pieces) {
+          // A viewer-only override: the worn hero is read each frame by heroInstance, and the paint is never baked back.
+          const hero = piece?.hero as { tint?: VehicleHero['tint']; paintMaterialId?: number } | undefined
+          if (!hero) continue
+          if (!paintOriginal.has(hero)) paintOriginal.set(hero, { tint: hero.tint, paintMaterialId: hero.paintMaterialId })
+          if (params.reset) {
+            const orig = paintOriginal.get(hero)!
+            hero.tint = orig.tint
+            hero.paintMaterialId = orig.paintMaterialId
+            painted++
+            continue
+          }
+          // Exactly [1,1,1] reads as "no custom colour" in hero-mesh, so nudge a pure white just below it.
+          if (colour) hero.tint = [Math.min(colour[0], 0.999), colour[1], colour[2], 1]
+          if (material === null) hero.paintMaterialId = undefined
+          else if (material !== undefined) hero.paintMaterialId = material
+          painted++
+        }
+        return { ok: painted > 0, painted }
+      },
       async setDamage(handle, params) {
         const st = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state
         const w = alive.where(st.thing)
