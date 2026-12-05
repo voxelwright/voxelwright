@@ -411,7 +411,7 @@ test('bakeHeroRimCenter packs a wheel rim centre that replaces only the procedur
   assert.throws(() => decodeRimMesh({ count: 3, dataB64: rim.dataB64 }), /Invalid wheel rimMesh/)
 })
 
-test("every hero's drawn tyres are rough rubber darker than its rims (#584)", () => {
+test("every hero's drawn tyres are rough near-black rubber that gives back less light than its rims (#584)", () => {
   // The patrol's gloss-black and the steiner's graphite spokes were tinted metal whose near-black albedo was also its
   // reflectance: they reflected nothing and drew as holes darker than tyres whose rubber (rough 0.62) wore a grey
   // sheen. A rim gives back its diffuse share plus a reflected image (the shader's f0, never below 4%); a tyre's sheen
