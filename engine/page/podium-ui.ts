@@ -43,6 +43,8 @@ body:has(#podium-panel) { background: #131921; }
 #podium-panel { position: fixed; z-index: 7; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); bottom: max(16px, env(safe-area-inset-bottom));
   inline-size: min(calc(var(--vx) * 84), calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: calc(var(--vx) * 2);
   padding: calc(var(--vx) * 4) calc(var(--vx) * 4) calc(var(--vx) * 3); font: 400 14px/1.4 var(--vx-font); color: var(--vx-ink); pointer-events: auto; overflow: clip; } /* clip: focus and scrollIntoView cannot scroll the header away */
+#podium-name { position: fixed; z-index: 6; left: max(14px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); margin: 0;
+  font: 500 12px/1.4 var(--vx-font); letter-spacing: .04em; color: #eff2fa; text-shadow: 0 1px 3px #060910, 0 0 6px #060910; pointer-events: none; }
 #podium-gear { position: fixed; z-index: 7; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); }
 #podium-gear, #podium-panel .fold { --vx: 3px; min-inline-size: 44px; min-block-size: 44px; }
 #podium-gear[hidden], #podium-panel[hidden] { display: none; }
@@ -123,7 +125,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       </div></details>
       <details open><summary>Car</summary><div>
         ${record.cars && record.cars.length > 1 ? `<label>Model <span class="vx-select"><select class="model">
-          ${record.cars.map((model) => `<option value="${esc(model.car)}"${model.car === record.car ? ' selected' : ''}>${esc(model.carName)}</option>`).join('')}
+          ${record.cars.map((model) => `<option value="${esc(model.car)}"${model.car === record.car ? ' selected' : ''}${model.unavailable ? ' disabled' : ''}>${esc(model.carName)}${model.unavailable ? ' (unavailable)' : ''}</option>`).join('')}
         </select></span></label>` : ''}
         <div class="vx-toggle-group grid3 variants" role="radiogroup" aria-label="Variant"></div>
         ${paintPickerHtml({ name: 'podium' })}
@@ -151,7 +153,10 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     </div>
     <footer><a href="/">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a></footer>
   `
-  document.body.append(gear, root)
+  const caption = document.createElement('p')
+  caption.id = 'podium-name'
+  caption.textContent = record.carName
+  document.body.append(caption, gear, root)
   const fitStage = () => {
     if (root.hidden) return
     const panel = root.getBoundingClientRect()
@@ -170,6 +175,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   const close = $<HTMLButtonElement>('.fold')
   const showControls = (open: boolean) => {
     root.hidden = !open
+    caption.hidden = open
     gear.hidden = open
     gear.setAttribute('aria-expanded', String(open))
     fitStage()
@@ -237,12 +243,13 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   const finishes = new Map<string, { colour: string; finish: number | null; lamps: boolean }>()
   if (model) model.onchange = () => {
     const next = record.cars?.find(item => item.car === model.value)
-    if (!next) return
+    if (!next || next.unavailable) return
     const swap = () => {
       if (model.value !== next.car || record.car === next.car) return
       finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked })
       choose(next.car)
       Object.assign(record, next)
+      caption.textContent = next.carName
       $('header h1').textContent = next.carName
       document.title = `Car Podium · ${next.carName}`
       const restored = finishes.get(next.car)

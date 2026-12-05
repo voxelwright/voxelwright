@@ -297,7 +297,7 @@ export interface AssetWorkbench {
   registerAdapter(adapter: AssetWorkbenchAdapter): void
   adapters(): string[]
   load(spec: AssetLoadSpec): Promise<Record<string, unknown>>
-  preloadShowroom(urls: string[]): Promise<(url: string) => void>
+  preloadShowroom(urls: string[], unavailable: (url: string, error: unknown) => void): Promise<(url: string) => void>
   hotSwap(spec: AssetLoadSpec): Promise<Record<string, unknown>>
   bakeAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
   patchMaskAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
@@ -1554,7 +1554,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       await nextFrames(2)
       return workbench.status()
     },
-    async preloadShowroom(urls) {
+    async preloadShowroom(urls, unavailable) {
       const adapter = adapters.get('vehicle')
       if (!active?.setShowroomX || !lastSpec?.url || !adapter) throw new Error('The showroom needs an active vehicle')
       const initial = lastSpec.url
@@ -1563,17 +1563,16 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       // view range leave the stage clear while the meshes, wheels and paint stay resident.
       const baySpacing = 32768
       showroom.set(initial, { asset: active, spec: lastSpec, bay: baySpacing })
-      try {
-        for (const url of urls) {
-          if (showroom.has(url)) continue
-          const bay = (showroom.size + 1) * baySpacing
-          const spec: AssetLoadSpec = { url, type: 'vehicle', provenanceUrl: '', at: [bay, floor + 1, z] }
+      for (const url of urls) {
+        if (showroom.has(url)) continue
+        const bay = (showroom.size + 1) * baySpacing
+        const spec: AssetLoadSpec = { url, type: 'vehicle', provenanceUrl: '', at: [bay, floor + 1, z] }
+        try {
           const asset = await adapter.load(spec, host)
           showroom.set(url, { asset, spec, bay })
+        } catch (error) {
+          unavailable(url, error)
         }
-      } catch (error) {
-        await workbench.unload()
-        throw error
       }
       let selected = initial
       return (url) => {

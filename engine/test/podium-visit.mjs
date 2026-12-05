@@ -42,19 +42,45 @@ try {
     const token = await page.evaluateHandle(() => document)
     const missed = []
     await page.route('**/car/**', route => { missed.push(route.request().url()); return route.abort() })
+    const waitForStaged = car => page.waitForFunction(car => {
+      const { record } = engine.podium
+      const onStage = engine.alive.things.filter(thing => thing.alive && Math.abs(engine.alive.where(thing)?.at[0]) < 40)
+      const asset = engine.workbench.status().asset
+      return record.car === car && onStage.length === 1 && onStage[0].name === record.carName &&
+        onStage[0].id === asset.thingId && asset.heroMesh.status === 'ready'
+    }, car)
     for (const car of [...choices.filter(value => value !== original), original]) {
       await models.selectOption(car)
-      await page.waitForFunction(car => {
-        const asset = engine.workbench.status().asset
-        return engine.podium.record.car === car && asset.heroMesh.status === 'ready' && Math.abs(asset.origin[0]) < 40
-      }, car)
+      await waitForStaged(car)
       assert.equal(await token.evaluate(doc => doc === document), true)
       assert.equal(await page.locator('#podium-load').count(), 0)
     }
+    // Force several selections into the same input turn while orbit is held.
+    await page.keyboard.down('KeyD')
+    await models.evaluate((select, values) => {
+      for (const value of values) {
+        select.value = value
+        select.dispatchEvent(new Event('change'))
+      }
+    }, choices)
+    await waitForStaged(choices.at(-1))
+    await page.keyboard.up('KeyD')
+    const pose = await page.evaluate(() => engine.workbench.status().pose)
+    assert.ok(Math.hypot(pose.x, pose.z) < 50, 'orbit stayed on the turntable')
+    await models.selectOption(original)
+    await waitForStaged(original)
     assert.deepEqual(missed, [])
     await page.unroute('**/car/**')
     const returned = await page.evaluate(() => engine.workbench.status().asset)
     assert.deepEqual([returned.thingId, returned.variant], [initial.asset.thingId, 1])
+    // A missing alternate still leaves the selected car available.
+    const alt = choices.find(value => value !== original)
+    await page.route(new URL(alt, url).href, route => route.fulfill({ status: 503, body: 'Unavailable' }))
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.locator('#podium-load').waitFor({ state: 'detached' })
+    assert.ok(await models.locator('option:disabled').count() >= 1)
+    await waitForStaged(original)
+    await page.getByRole('button', { name: 'Podium settings' }).click()
     console.log(`podium lineup: switched through ${choices.length} prepared models with zero car requests`)
   }
   await page.getByRole('button', { name: 'Close podium settings' }).click()

@@ -28,7 +28,7 @@ export interface PodiumRecord {
   /** The car's name (Richter K3). */
   carName: string
   /** Models included in this build, in display order. Older records have only car and carName. */
-  cars?: { car: string; carName: string }[]
+  cars?: { car: string; carName: string; unavailable?: boolean }[]
 }
 
 export interface PodiumHost {
@@ -80,7 +80,11 @@ const host: PodiumHost = {
     const path = (car: string) => new URL(car, location.href).pathname
     const cars = record.cars ?? []
     if (cars.length > 1) message.textContent = 'Preparing the showroom…'
-    const choose = cars.length > 1 ? await workbench.preloadShowroom(cars.map(item => path(item.car))) : undefined
+    const choose = cars.length > 1 ? await workbench.preloadShowroom(cars.map(item => path(item.car)), (url, error) => {
+      const item = cars.find(item => path(item.car) === url)
+      if (item) item.unavailable = true
+      console.warn(`Podium could not prepare ${url}`, error)
+    }) : undefined
     ui.mountPodium(workbench, record, graphics, camera, car => choose?.(path(car)))
   },
 }

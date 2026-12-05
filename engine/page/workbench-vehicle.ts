@@ -320,9 +320,12 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         disposed: false,
       }
 
+      // Placement is asynchronous. Keep orbit and shot targets on the requested mark while
+      // the solver still reports the car in its previous bay.
+      let showroomX: number | undefined
       const getCenter = (): [number, number, number] => {
         const w = alive.where(st.thing)
-        if (w) return [w.at[0], w.at[1], w.at[2]]
+        if (w) return [showroomX ?? w.at[0], w.at[1], w.at[2]]
         const hulk = alive.chunks().find((c) => c.parentId === st.thing.id && c.cutKind === 4)
         if (hulk) return [hulk.piece.pos[0], hulk.piece.pos[1], hulk.piece.pos[2]]
         return [
@@ -356,7 +359,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         setShowroomX(x) {
           const pose = alive.where(st.thing)
           if (!pose) throw new Error(`Showroom vehicle unavailable: ${id}`)
-          alive.place(st.thing, [stageX + x, pose.at[1], pose.at[2]], pose.rot)
+          showroomX = stageX + x
+          alive.place(st.thing, [showroomX, pose.at[1], pose.at[2]], pose.rot)
         },
 
         inspectPieces(): readonly InspectablePiece[] {
