@@ -67,6 +67,10 @@ const PATROL_LIVERY_SHOTS = [
   { name: 'patrol-city-noon', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'pristine', preset: 'three-quarter', variant: 'patrol' },
   { name: 'patrol-night-front', env: 'city', scenario: 'night-front', preset: 'night-front', variant: 'patrol' },
 ]
+/** The Interceptor in civilian gloss black (no livery), where dented-looking reflections show first (#584 B2). */
+const PATROL_BLACK_SHOTS = ['3q', 'front', 'rear', 'side'].map((view) => ({
+  ...PODIUM_SHOTS.find((s) => s.name === `podium-white-${view}`), name: `podium-black-${view}`, variant: 'black',
+}))
 /**
  * The Interceptor's own 4x crops, read off its frames (car2-patrol-109be2bb, 1280 x 720): the long low coupe frames
  * differently from the Richter, whose wheel-corner box showed its splitter and neon-glass box its spoiler. The livery
@@ -112,7 +116,8 @@ const civilian = (paint, { badges = true } = {}) => [
  * Optional: `shelf` (its kept shelf record, else it is baked only from its GLB and left out where `--baked` has
  * none), `modules` (its modular GLB pack), `paints` (its own paint names, each to the colour its voxel looks take),
  * `tail`, `powertrain`, `badges` (false: none), `panoramicRoof`, `bakeHandlingTraits` (false: its bake keeps no sport
- * or heavy trait).
+ * or heavy trait), `sourceFix` (`from`, the generated GLB, and the `erase` boxes and `fair` options
+ * `source-fair.mjs --id <id>` turns it into `glb` with).
  */
 const HEROES = {
   suv: {
@@ -194,14 +199,21 @@ const HEROES = {
     // The Bay Highway Patrol livery's own black (the hero draws its white doors and roof; voxel looks stay black).
     paints: { patrol: 'black' },
     colours: ['patrol', 'black', 'white', 'red', 'blue', 'silver'],
-    glbs: ['patrol-v1-split.glb', 'patrol.glb'],
-    glb: join(BENCH, 'patrol-v1', 'out', 'patrol-v1-split.glb'),
+    glbs: ['patrol-v1-fair.glb', 'patrol.glb'],
+    glb: join(BENCH, 'patrol-v1', 'out', 'patrol-v1-fair.glb'),
+    // `glb` is made from the Tripo split by `node engine/sf/source-fair.mjs --id patrol`: paint normals faired (the
+    // source's crumple read as dented bodywork on black) and the second door handle the generator put under each
+    // mirror, at the hinge end, flattened and painted over. Boxes are posed fine cells, mirrored across mid z.
+    sourceFix: {
+      from: join(BENCH, 'patrol-v1', 'out', 'patrol-v1-split.glb'),
+      erase: [[112.5, 125, 31.3, 35.8, 70, 79, true]],
+    },
     refs: join(BENCH, 'patrol-refs'),
     workbench: {
       suites: {
         'patrol-livery': PATROL_LIVERY_SHOTS,
         // The livery, then the pearl-white civilian paint (no livery, no kit) on the podium and the noon street.
-        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false })],
+        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false }), ...PATROL_BLACK_SHOTS],
       },
       crops: PATROL_CROPS,
     },
