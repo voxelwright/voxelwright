@@ -1,0 +1,1677 @@
+{
+  "base": "04a9952eaf61969ec4b035770af61f057b82b4ce",
+  "classes": {
+    "metadata": 1526,
+    "judgment": 1746,
+    "reference": 7337,
+    "enforceable": 885,
+    "restatement": 2384
+  },
+  "mapping_methods": {
+    "structural": 2533,
+    "routing": 48,
+    "inferred": 5512,
+    "context": 2689,
+    "section": 236,
+    "candidate": 2115,
+    "symbol": 331,
+    "reviewed": 392,
+    "disputed": 5,
+    "overlap": 16,
+    "mixed": 1
+  },
+  "files": [
+    {
+      "id": 1,
+      "path": ".agents/skills/adversarial-review/SKILL.md",
+      "blob": "89c742ebcfd68216e6c847c7394fa470a0a6709c",
+      "lines": 72,
+      "rows": 56,
+      "classes": {
+        "metadata": 11,
+        "judgment": 3,
+        "reference": 9,
+        "enforceable": 33
+      }
+    },
+    {
+      "id": 2,
+      "path": ".agents/skills/agentic-development/SKILL.md",
+      "blob": "7f85a4b193e1dc9de8a906b33232074938dab3dd",
+      "lines": 214,
+      "rows": 203,
+      "classes": {
+        "metadata": 53,
+        "judgment": 75,
+        "reference": 64,
+        "restatement": 5,
+        "enforceable": 6
+      }
+    },
+    {
+      "id": 3,
+      "path": ".agents/skills/agentic-development/references/facts.md",
+      "blob": "221458783c7fae4ac40db0cc417e1d92107ceb83",
+      "lines": 75,
+      "rows": 61,
+      "classes": {
+        "metadata": 7,
+        "reference": 32,
+        "restatement": 18,
+        "enforceable": 2,
+        "judgment": 2
+      }
+    },
+    {
+      "id": 4,
+      "path": ".agents/skills/agentic-development/references/reviews-and-evals.md",
+      "blob": "c02d1b9e67554052106ba05556033a5dcdfc2460",
+      "lines": 73,
+      "rows": 57,
+      "classes": {
+        "metadata": 8,
+        "reference": 38,
+        "judgment": 6,
+        "enforceable": 3,
+        "restatement": 2
+      }
+    },
+    {
+      "id": 5,
+      "path": ".agents/skills/agentic-development/sources.md",
+      "blob": "810f23546bdd7d37c342510352b2255b70cbb329",
+      "lines": 29,
+      "rows": 27,
+      "classes": {
+        "metadata": 6,
+        "reference": 20,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 6,
+      "path": ".agents/skills/bay-sources/SKILL.md",
+      "blob": "ee12121062420ca07155861d5d03e7419f78467e",
+      "lines": 180,
+      "rows": 150,
+      "classes": {
+        "metadata": 21,
+        "judgment": 11,
+        "reference": 104,
+        "enforceable": 3,
+        "restatement": 11
+      }
+    },
+    {
+      "id": 7,
+      "path": ".agents/skills/cell-engine/SKILL.md",
+      "blob": "43c4e92889fecb367dfb0051592c4ab155b33e4a",
+      "lines": 3220,
+      "rows": 2527,
+      "classes": {
+        "metadata": 119,
+        "judgment": 109,
+        "reference": 1345,
+        "restatement": 909,
+        "enforceable": 45
+      }
+    },
+    {
+      "id": 8,
+      "path": ".agents/skills/claude-agent-sdk/SKILL.md",
+      "blob": "f80febe4a41cc7ee3e90dc83b8415c4f9e3175f7",
+      "lines": 83,
+      "rows": 53,
+      "classes": {
+        "metadata": 10,
+        "judgment": 1,
+        "restatement": 10,
+        "reference": 32
+      }
+    },
+    {
+      "id": 9,
+      "path": ".agents/skills/claude-code-headless/SKILL.md",
+      "blob": "79b30b5b18ef15569922101e8bbeae8ab3b5f54b",
+      "lines": 129,
+      "rows": 93,
+      "classes": {
+        "metadata": 15,
+        "judgment": 6,
+        "reference": 65,
+        "restatement": 5,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 10,
+      "path": ".agents/skills/code-craft/SKILL.md",
+      "blob": "ae91ed939b5b452c7d08a6636804bea16dc56b13",
+      "lines": 220,
+      "rows": 193,
+      "classes": {
+        "metadata": 16,
+        "judgment": 56,
+        "reference": 70,
+        "enforceable": 20,
+        "restatement": 31
+      }
+    },
+    {
+      "id": 11,
+      "path": ".agents/skills/code-craft/references/edges.md",
+      "blob": "582e437b9e419f794bd0c85e2e965e4b88c57657",
+      "lines": 77,
+      "rows": 57,
+      "classes": {
+        "metadata": 8,
+        "reference": 39,
+        "restatement": 5,
+        "judgment": 4,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 12,
+      "path": ".agents/skills/code-craft/references/rust.md",
+      "blob": "110bf07755a487611dbc4205340d6090ca72a1f5",
+      "lines": 129,
+      "rows": 95,
+      "classes": {
+        "metadata": 13,
+        "reference": 64,
+        "restatement": 7,
+        "judgment": 8,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 13,
+      "path": ".agents/skills/code-craft/references/typescript.md",
+      "blob": "b83acb22ef23b790e5675e8096d7e0daacff6e41",
+      "lines": 119,
+      "rows": 75,
+      "classes": {
+        "metadata": 9,
+        "reference": 48,
+        "restatement": 9,
+        "judgment": 7,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 14,
+      "path": ".agents/skills/code-craft/sources.md",
+      "blob": "546b9c662bcf49a86258951df58969b45315a017",
+      "lines": 49,
+      "rows": 44,
+      "classes": {
+        "metadata": 10,
+        "reference": 33,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 15,
+      "path": ".agents/skills/debugging/SKILL.md",
+      "blob": "3afd298e97e9267d4bcb619f1a74d1e1ad0a6296",
+      "lines": 220,
+      "rows": 211,
+      "classes": {
+        "metadata": 11,
+        "judgment": 86,
+        "reference": 71,
+        "enforceable": 27,
+        "restatement": 16
+      }
+    },
+    {
+      "id": 16,
+      "path": ".agents/skills/debugging/references/cases.md",
+      "blob": "20d3b470c4872afaca356d925cd6284645f53ac1",
+      "lines": 111,
+      "rows": 117,
+      "classes": {
+        "metadata": 26,
+        "reference": 74,
+        "judgment": 9,
+        "restatement": 6,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 17,
+      "path": ".agents/skills/debugging/references/faults.md",
+      "blob": "89424d02fdc2e2df115fe2b7f9202f3315b04154",
+      "lines": 117,
+      "rows": 121,
+      "classes": {
+        "metadata": 7,
+        "reference": 83,
+        "judgment": 19,
+        "enforceable": 4,
+        "restatement": 8
+      }
+    },
+    {
+      "id": 18,
+      "path": ".agents/skills/debugging/references/method.md",
+      "blob": "f2975d172ee13687d7a93cde209aedf2b74acec9",
+      "lines": 112,
+      "rows": 72,
+      "classes": {
+        "metadata": 8,
+        "reference": 50,
+        "judgment": 8,
+        "restatement": 3,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 19,
+      "path": ".agents/skills/debugging/references/tools.md",
+      "blob": "086e7f4647bbf896c7d4da820bd5ac35f5c0797f",
+      "lines": 187,
+      "rows": 126,
+      "classes": {
+        "metadata": 12,
+        "judgment": 4,
+        "reference": 61,
+        "restatement": 47,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 20,
+      "path": ".agents/skills/debugging/sources.md",
+      "blob": "99b605487628d4daffd6d186cc206b125bdb7cbc",
+      "lines": 59,
+      "rows": 55,
+      "classes": {
+        "metadata": 10,
+        "reference": 43,
+        "enforceable": 1,
+        "judgment": 1
+      }
+    },
+    {
+      "id": 21,
+      "path": ".agents/skills/developer-experience/SKILL.md",
+      "blob": "b57e9bbf0d7efec3d5311f9176dc5fcec99a1e9e",
+      "lines": 212,
+      "rows": 205,
+      "classes": {
+        "metadata": 50,
+        "judgment": 65,
+        "reference": 59,
+        "restatement": 16,
+        "enforceable": 15
+      }
+    },
+    {
+      "id": 22,
+      "path": ".agents/skills/developer-experience/references/checks-and-flakes.md",
+      "blob": "feeb11d97c1748be4dc67f327c6514fb8b072ba6",
+      "lines": 51,
+      "rows": 48,
+      "classes": {
+        "metadata": 6,
+        "reference": 35,
+        "restatement": 2,
+        "judgment": 3,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 23,
+      "path": ".agents/skills/developer-experience/references/errors-and-apis.md",
+      "blob": "f55f7d46b1fd8d8e076075df62312e6d183dd04f",
+      "lines": 61,
+      "rows": 45,
+      "classes": {
+        "metadata": 7,
+        "reference": 28,
+        "judgment": 4,
+        "restatement": 6
+      }
+    },
+    {
+      "id": 24,
+      "path": ".agents/skills/developer-experience/references/facts.md",
+      "blob": "f955dd1729f8ed7fca298ab62e531c07e6039b57",
+      "lines": 107,
+      "rows": 72,
+      "classes": {
+        "metadata": 14,
+        "reference": 14,
+        "restatement": 43,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 25,
+      "path": ".agents/skills/developer-experience/sources.md",
+      "blob": "c0784db7360b5cc261ff566e8b70149bbdc46991",
+      "lines": 27,
+      "rows": 24,
+      "classes": {
+        "metadata": 6,
+        "reference": 16,
+        "enforceable": 1,
+        "restatement": 1
+      }
+    },
+    {
+      "id": 26,
+      "path": ".agents/skills/documentation-maintenance/SKILL.md",
+      "blob": "3c9e67ca9b2cae076869e85e9bbb7de98f984a9c",
+      "lines": 20,
+      "rows": 27,
+      "classes": {
+        "metadata": 6,
+        "restatement": 10,
+        "enforceable": 1,
+        "judgment": 10
+      }
+    },
+    {
+      "id": 27,
+      "path": ".agents/skills/facade-evidence/SKILL.md",
+      "blob": "fde79cbf38341fdb1e943a6534ae546a8b078f38",
+      "lines": 166,
+      "rows": 142,
+      "classes": {
+        "metadata": 21,
+        "judgment": 12,
+        "reference": 91,
+        "restatement": 14,
+        "enforceable": 4
+      }
+    },
+    {
+      "id": 28,
+      "path": ".agents/skills/fal-model-api/SKILL.md",
+      "blob": "7ce96549b27995a2f9cda622cbd2a1c41474209e",
+      "lines": 81,
+      "rows": 60,
+      "classes": {
+        "metadata": 14,
+        "judgment": 2,
+        "reference": 37,
+        "enforceable": 3,
+        "restatement": 4
+      }
+    },
+    {
+      "id": 29,
+      "path": ".agents/skills/game-design/SKILL.md",
+      "blob": "eb94fa20a00990cb98ef135423767e6fcc8fb37a",
+      "lines": 223,
+      "rows": 201,
+      "classes": {
+        "metadata": 13,
+        "judgment": 79,
+        "reference": 57,
+        "restatement": 38,
+        "enforceable": 14
+      }
+    },
+    {
+      "id": 30,
+      "path": ".agents/skills/game-design/references/feel.md",
+      "blob": "98c04c70bb0ad9285d9e0313077991a8f87ac149",
+      "lines": 149,
+      "rows": 115,
+      "classes": {
+        "metadata": 14,
+        "reference": 73,
+        "judgment": 10,
+        "restatement": 12,
+        "enforceable": 6
+      }
+    },
+    {
+      "id": 31,
+      "path": ".agents/skills/game-design/references/loops-pacing.md",
+      "blob": "1ff23bb15fd2323dfd8961a0b09cec4f99400b51",
+      "lines": 135,
+      "rows": 99,
+      "classes": {
+        "metadata": 16,
+        "reference": 64,
+        "judgment": 5,
+        "restatement": 13,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 32,
+      "path": ".agents/skills/game-design/references/social-creation.md",
+      "blob": "ce9f8886290d4c9fe7b6d3906fe92915b1335970",
+      "lines": 184,
+      "rows": 146,
+      "classes": {
+        "metadata": 11,
+        "reference": 110,
+        "restatement": 17,
+        "judgment": 5,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 33,
+      "path": ".agents/skills/game-design/references/systemic.md",
+      "blob": "ba19d852d74e7df424c7dd4436946d15105e3eb2",
+      "lines": 114,
+      "rows": 76,
+      "classes": {
+        "metadata": 5,
+        "reference": 47,
+        "judgment": 13,
+        "restatement": 10,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 34,
+      "path": ".agents/skills/game-design/sources.md",
+      "blob": "0b18c06976f37c2153278977d5b6fa751e5d5b75",
+      "lines": 88,
+      "rows": 74,
+      "classes": {
+        "metadata": 17,
+        "reference": 55,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 35,
+      "path": ".agents/skills/game-hud/SKILL.md",
+      "blob": "fed998e4854f014d759664d7ded50c80bdf1c0a1",
+      "lines": 256,
+      "rows": 220,
+      "classes": {
+        "metadata": 14,
+        "judgment": 27,
+        "reference": 126,
+        "enforceable": 38,
+        "restatement": 15
+      }
+    },
+    {
+      "id": 36,
+      "path": ".agents/skills/game-hud/sources.md",
+      "blob": "095299ec38c5d4bc2a2855774048df9dd0cff635",
+      "lines": 24,
+      "rows": 21,
+      "classes": {
+        "metadata": 3,
+        "reference": 17,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 37,
+      "path": ".agents/skills/game-math/SKILL.md",
+      "blob": "f8969e296d8f572bbdd1712daa81c7838b5712b0",
+      "lines": 176,
+      "rows": 165,
+      "classes": {
+        "metadata": 12,
+        "judgment": 41,
+        "reference": 67,
+        "enforceable": 24,
+        "restatement": 21
+      }
+    },
+    {
+      "id": 38,
+      "path": ".agents/skills/game-math/references/curves-noise.md",
+      "blob": "60c91e740a681414e575a7214c9ede283f61a32b",
+      "lines": 94,
+      "rows": 76,
+      "classes": {
+        "metadata": 7,
+        "reference": 58,
+        "judgment": 7,
+        "restatement": 2,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 39,
+      "path": ".agents/skills/game-math/references/frames.md",
+      "blob": "019776d6da16a90d75a24ac6e2b547a3817a9d1d",
+      "lines": 72,
+      "rows": 57,
+      "classes": {
+        "metadata": 10,
+        "reference": 39,
+        "restatement": 8
+      }
+    },
+    {
+      "id": 40,
+      "path": ".agents/skills/game-math/references/geometry.md",
+      "blob": "c0c9000b7d882a390991bac5f544dd99cb6176ee",
+      "lines": 76,
+      "rows": 55,
+      "classes": {
+        "metadata": 8,
+        "reference": 41,
+        "enforceable": 2,
+        "judgment": 4
+      }
+    },
+    {
+      "id": 41,
+      "path": ".agents/skills/game-math/sources.md",
+      "blob": "358711cc2358d1e6148d53b6e36f0c35c0264b11",
+      "lines": 58,
+      "rows": 52,
+      "classes": {
+        "metadata": 13,
+        "reference": 38,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 42,
+      "path": ".agents/skills/game-mechanics/SKILL.md",
+      "blob": "f88f9569ef5d42c714d43f729e19c80c8b3989ef",
+      "lines": 207,
+      "rows": 193,
+      "classes": {
+        "metadata": 12,
+        "judgment": 69,
+        "reference": 69,
+        "enforceable": 33,
+        "restatement": 10
+      }
+    },
+    {
+      "id": 43,
+      "path": ".agents/skills/game-mechanics/references/facts.md",
+      "blob": "084bc4e9ff295d822c5e465cd9025e9ae28b16aa",
+      "lines": 181,
+      "rows": 154,
+      "classes": {
+        "metadata": 14,
+        "reference": 47,
+        "restatement": 93
+      }
+    },
+    {
+      "id": 44,
+      "path": ".agents/skills/game-mechanics/references/interactions.md",
+      "blob": "12f62d4b156c83a676062611792d26f7de31fd46",
+      "lines": 107,
+      "rows": 81,
+      "classes": {
+        "metadata": 11,
+        "reference": 45,
+        "restatement": 13,
+        "judgment": 9,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 45,
+      "path": ".agents/skills/game-mechanics/references/spec-tune-test.md",
+      "blob": "a24d44ce3e72070603fa2aadd9de688b7c3c4e8b",
+      "lines": 105,
+      "rows": 106,
+      "classes": {
+        "metadata": 8,
+        "reference": 68,
+        "restatement": 14,
+        "judgment": 12,
+        "enforceable": 4
+      }
+    },
+    {
+      "id": 46,
+      "path": ".agents/skills/game-mechanics/sources.md",
+      "blob": "46468e404d29687838e7598f27f637617a049863",
+      "lines": 43,
+      "rows": 36,
+      "classes": {
+        "metadata": 13,
+        "reference": 21,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 47,
+      "path": ".agents/skills/game-sound/SKILL.md",
+      "blob": "2d26d4bd32a7c0c16057d812278b09370c8be07f",
+      "lines": 383,
+      "rows": 326,
+      "classes": {
+        "metadata": 29,
+        "judgment": 9,
+        "restatement": 99,
+        "reference": 187,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 48,
+      "path": ".agents/skills/game-studio/SKILL.md",
+      "blob": "7a783aeb2572d50d6d68d82de8cdcd1f281f3221",
+      "lines": 50,
+      "rows": 53,
+      "classes": {
+        "metadata": 9,
+        "judgment": 8,
+        "restatement": 15,
+        "reference": 19,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 49,
+      "path": ".agents/skills/game-ux/SKILL.md",
+      "blob": "080412d51a82e51dcec6f5b9ca6ee2f88945d22f",
+      "lines": 257,
+      "rows": 255,
+      "classes": {
+        "metadata": 21,
+        "judgment": 51,
+        "reference": 106,
+        "restatement": 10,
+        "enforceable": 67
+      }
+    },
+    {
+      "id": 50,
+      "path": ".agents/skills/game-ux/references/access.md",
+      "blob": "5ab803d1bad95fdfa040e71fb978d52362b573ec",
+      "lines": 99,
+      "rows": 77,
+      "classes": {
+        "metadata": 11,
+        "reference": 60,
+        "judgment": 3,
+        "enforceable": 1,
+        "restatement": 2
+      }
+    },
+    {
+      "id": 51,
+      "path": ".agents/skills/game-ux/references/facts.md",
+      "blob": "ff271b8a0726bec9bf4762eabc3d0f1e6537333b",
+      "lines": 140,
+      "rows": 168,
+      "classes": {
+        "metadata": 16,
+        "reference": 26,
+        "judgment": 7,
+        "restatement": 117,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 52,
+      "path": ".agents/skills/game-ux/references/feedback.md",
+      "blob": "c55b56e27fa7c3da02e51c84ca4da7cc0f8a0dad",
+      "lines": 98,
+      "rows": 65,
+      "classes": {
+        "metadata": 8,
+        "reference": 39,
+        "judgment": 5,
+        "enforceable": 5,
+        "restatement": 8
+      }
+    },
+    {
+      "id": 53,
+      "path": ".agents/skills/game-ux/references/input.md",
+      "blob": "40820b9d0eb44826cf087e821470c9359d4d7c5c",
+      "lines": 81,
+      "rows": 62,
+      "classes": {
+        "metadata": 8,
+        "reference": 41,
+        "enforceable": 3,
+        "restatement": 8,
+        "judgment": 2
+      }
+    },
+    {
+      "id": 54,
+      "path": ".agents/skills/game-ux/sources.md",
+      "blob": "12b43444d6724be18bd09e1174cc313977d25ce7",
+      "lines": 152,
+      "rows": 132,
+      "classes": {
+        "metadata": 35,
+        "reference": 93,
+        "judgment": 2,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 55,
+      "path": ".agents/skills/google-ai-audio/SKILL.md",
+      "blob": "2469af0ab5bed2e8f636f62562effd0cee2c68b7",
+      "lines": 60,
+      "rows": 50,
+      "classes": {
+        "metadata": 12,
+        "judgment": 2,
+        "reference": 22,
+        "restatement": 14
+      }
+    },
+    {
+      "id": 56,
+      "path": ".agents/skills/jolt-physics/SKILL.md",
+      "blob": "beddc7eaed423bc1e38dc20804c8c06de18ffa9e",
+      "lines": 129,
+      "rows": 72,
+      "classes": {
+        "metadata": 9,
+        "judgment": 11,
+        "reference": 29,
+        "restatement": 21,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 57,
+      "path": ".agents/skills/lead-orchestration/SKILL.md",
+      "blob": "300ef98efe978696561645d9a0ecf3d3d8d558fe",
+      "lines": 164,
+      "rows": 120,
+      "classes": {
+        "metadata": 13,
+        "judgment": 27,
+        "reference": 57,
+        "restatement": 16,
+        "enforceable": 7
+      }
+    },
+    {
+      "id": 58,
+      "path": ".agents/skills/lobby-transport/SKILL.md",
+      "blob": "043f082583ac67d286dcc59fac18a5bb528ae940",
+      "lines": 140,
+      "rows": 102,
+      "classes": {
+        "metadata": 13,
+        "judgment": 6,
+        "reference": 70,
+        "restatement": 9,
+        "enforceable": 4
+      }
+    },
+    {
+      "id": 59,
+      "path": ".agents/skills/master-server/SKILL.md",
+      "blob": "d3cd42e32327581394ae3b436e131950e210a57f",
+      "lines": 78,
+      "rows": 68,
+      "classes": {
+        "metadata": 10,
+        "judgment": 5,
+        "reference": 44,
+        "restatement": 9
+      }
+    },
+    {
+      "id": 60,
+      "path": ".agents/skills/mintlify-docs/SKILL.md",
+      "blob": "7a224181b34f681f018651b91264d88e73b93579",
+      "lines": 36,
+      "rows": 32,
+      "classes": {
+        "metadata": 8,
+        "reference": 15,
+        "restatement": 1,
+        "judgment": 6,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 61,
+      "path": ".agents/skills/npc-ai/SKILL.md",
+      "blob": "58153c55d8b72df56b52ae0c5897f1a414069a5a",
+      "lines": 239,
+      "rows": 213,
+      "classes": {
+        "metadata": 15,
+        "judgment": 61,
+        "reference": 78,
+        "restatement": 20,
+        "enforceable": 39
+      }
+    },
+    {
+      "id": 62,
+      "path": ".agents/skills/npc-ai/references/decisions.md",
+      "blob": "d63d2ee7505fddfb6bcb6728c8b56d403d87331c",
+      "lines": 66,
+      "rows": 46,
+      "classes": {
+        "metadata": 5,
+        "restatement": 6,
+        "judgment": 3,
+        "reference": 32
+      }
+    },
+    {
+      "id": 63,
+      "path": ".agents/skills/npc-ai/references/facts.md",
+      "blob": "35f27e0a9abbe1109fc044a7b929a1a4e6d1dcc0",
+      "lines": 167,
+      "rows": 122,
+      "classes": {
+        "metadata": 12,
+        "restatement": 102,
+        "judgment": 3,
+        "reference": 5
+      }
+    },
+    {
+      "id": 64,
+      "path": ".agents/skills/npc-ai/references/language-models.md",
+      "blob": "a7f77574ccc52392c0b863f2e51de8618ef130d8",
+      "lines": 55,
+      "rows": 51,
+      "classes": {
+        "metadata": 4,
+        "reference": 41,
+        "restatement": 3,
+        "enforceable": 2,
+        "judgment": 1
+      }
+    },
+    {
+      "id": 65,
+      "path": ".agents/skills/npc-ai/references/movement.md",
+      "blob": "d7a34b05e22b1efcd40421a90eb3bc8ca05a403e",
+      "lines": 93,
+      "rows": 78,
+      "classes": {
+        "metadata": 6,
+        "judgment": 5,
+        "reference": 60,
+        "restatement": 7
+      }
+    },
+    {
+      "id": 66,
+      "path": ".agents/skills/npc-ai/references/scale-and-authority.md",
+      "blob": "842e5af71f0e3bb3e6d9726a7db917f55bd7757f",
+      "lines": 43,
+      "rows": 36,
+      "classes": {
+        "metadata": 3,
+        "enforceable": 1,
+        "reference": 28,
+        "restatement": 3,
+        "judgment": 1
+      }
+    },
+    {
+      "id": 67,
+      "path": ".agents/skills/npc-ai/references/traffic.md",
+      "blob": "ba146065d9b134f236d3659ce53d03ae3bc8151d",
+      "lines": 59,
+      "rows": 38,
+      "classes": {
+        "metadata": 5,
+        "reference": 25,
+        "restatement": 5,
+        "judgment": 3
+      }
+    },
+    {
+      "id": 68,
+      "path": ".agents/skills/npc-ai/sources.md",
+      "blob": "210a4efb68debeee4ce42d86db931b177988cc64",
+      "lines": 117,
+      "rows": 85,
+      "classes": {
+        "metadata": 7,
+        "reference": 78
+      }
+    },
+    {
+      "id": 69,
+      "path": ".agents/skills/performance/SKILL.md",
+      "blob": "366ac631096e645450c9ddc74391fafc7cfe055f",
+      "lines": 237,
+      "rows": 174,
+      "classes": {
+        "metadata": 11,
+        "judgment": 59,
+        "reference": 45,
+        "enforceable": 34,
+        "restatement": 25
+      }
+    },
+    {
+      "id": 70,
+      "path": ".agents/skills/performance/references/city-scale-algorithms.md",
+      "blob": "758f11d60efa438b753ea3e05d514c3d8bb60702",
+      "lines": 38,
+      "rows": 48,
+      "classes": {
+        "metadata": 7,
+        "reference": 21,
+        "judgment": 4,
+        "restatement": 12,
+        "enforceable": 4
+      }
+    },
+    {
+      "id": 71,
+      "path": ".agents/skills/performance/references/js-wasm-workers-gpu.md",
+      "blob": "df4401b1aa914127ea4e7a337aa9b38facf2bb6c",
+      "lines": 77,
+      "rows": 80,
+      "classes": {
+        "metadata": 10,
+        "reference": 41,
+        "judgment": 12,
+        "restatement": 12,
+        "enforceable": 5
+      }
+    },
+    {
+      "id": 72,
+      "path": ".agents/skills/performance/references/measurement-and-budgets.md",
+      "blob": "310469815dbfcd1ee0a29f3f2ee7f817e5b62721",
+      "lines": 37,
+      "rows": 43,
+      "classes": {
+        "metadata": 8,
+        "reference": 18,
+        "restatement": 11,
+        "enforceable": 3,
+        "judgment": 3
+      }
+    },
+    {
+      "id": 73,
+      "path": ".agents/skills/performance/references/memory-and-rust-wasm.md",
+      "blob": "401c396a873bedbbf076d6ff612283cb465024f3",
+      "lines": 52,
+      "rows": 82,
+      "classes": {
+        "metadata": 7,
+        "reference": 52,
+        "enforceable": 4,
+        "restatement": 9,
+        "judgment": 10
+      }
+    },
+    {
+      "id": 74,
+      "path": ".agents/skills/performance/sources.md",
+      "blob": "a5fb55028b16f59a2d1aec6ea2f728a869150f17",
+      "lines": 40,
+      "rows": 38,
+      "classes": {
+        "metadata": 10,
+        "reference": 26,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 75,
+      "path": ".agents/skills/quickjs-sandbox/SKILL.md",
+      "blob": "4b2e2f6810e033a4bca24e132f9ac90a95aebf94",
+      "lines": 117,
+      "rows": 85,
+      "classes": {
+        "metadata": 13,
+        "judgment": 6,
+        "reference": 61,
+        "restatement": 3,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 76,
+      "path": ".agents/skills/raw-webgpu/SKILL.md",
+      "blob": "f24bb3c5a6d7cff95e4c4a678e7eb342af61d6fa",
+      "lines": 141,
+      "rows": 125,
+      "classes": {
+        "metadata": 17,
+        "judgment": 13,
+        "reference": 77,
+        "restatement": 9,
+        "enforceable": 9
+      }
+    },
+    {
+      "id": 77,
+      "path": ".agents/skills/rendering/SKILL.md",
+      "blob": "2ffe1f243b6befd1bfaaf4d3cebe02f1286dfcdc",
+      "lines": 224,
+      "rows": 202,
+      "classes": {
+        "metadata": 11,
+        "judgment": 73,
+        "reference": 72,
+        "enforceable": 28,
+        "restatement": 18
+      }
+    },
+    {
+      "id": 78,
+      "path": ".agents/skills/rendering/references/facts.md",
+      "blob": "4efc9e991e6715572f7c2e307e7d2978ccb28a62",
+      "lines": 139,
+      "rows": 76,
+      "classes": {
+        "metadata": 9,
+        "judgment": 1,
+        "reference": 16,
+        "enforceable": 5,
+        "restatement": 45
+      }
+    },
+    {
+      "id": 79,
+      "path": ".agents/skills/rendering/references/light.md",
+      "blob": "e6d09f6521dc089a9100069d353b0d5dc9596f53",
+      "lines": 94,
+      "rows": 70,
+      "classes": {
+        "metadata": 9,
+        "reference": 52,
+        "judgment": 4,
+        "restatement": 2,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 80,
+      "path": ".agents/skills/rendering/references/media-and-lod.md",
+      "blob": "5b6f7021ea1aa0f6f7ba4493f16bdbdd0d91b66f",
+      "lines": 67,
+      "rows": 49,
+      "classes": {
+        "metadata": 6,
+        "reference": 34,
+        "restatement": 6,
+        "judgment": 2,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 81,
+      "path": ".agents/skills/rendering/references/temporal.md",
+      "blob": "8a9a3ef5c08e461e1598bee4b2816eea9a47d22a",
+      "lines": 86,
+      "rows": 66,
+      "classes": {
+        "metadata": 9,
+        "reference": 44,
+        "restatement": 9,
+        "judgment": 3,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 82,
+      "path": ".agents/skills/rendering/sources.md",
+      "blob": "ee588d8da6fba91368b41c4dac503d3cad4ced63",
+      "lines": 64,
+      "rows": 52,
+      "classes": {
+        "metadata": 17,
+        "reference": 34,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 83,
+      "path": ".agents/skills/rigid-bodies/SKILL.md",
+      "blob": "ea738d32416386f1c34dd2e81f9f0f374cce94c6",
+      "lines": 291,
+      "rows": 223,
+      "classes": {
+        "metadata": 15,
+        "judgment": 70,
+        "reference": 77,
+        "enforceable": 31,
+        "restatement": 30
+      }
+    },
+    {
+      "id": 84,
+      "path": ".agents/skills/rigid-bodies/references/contacts.md",
+      "blob": "66c2ec49f192e3b2d6942bbf80550047b383d98a",
+      "lines": 108,
+      "rows": 62,
+      "classes": {
+        "metadata": 6,
+        "reference": 40,
+        "restatement": 11,
+        "judgment": 5
+      }
+    },
+    {
+      "id": 85,
+      "path": ".agents/skills/rigid-bodies/references/destruction.md",
+      "blob": "b00bcb9159a6d8f623a0beeabb3c1ea6c56bdca6",
+      "lines": 120,
+      "rows": 77,
+      "classes": {
+        "metadata": 7,
+        "reference": 56,
+        "restatement": 10,
+        "judgment": 4
+      }
+    },
+    {
+      "id": 86,
+      "path": ".agents/skills/rigid-bodies/references/solvers.md",
+      "blob": "35c507e8ddba3e7241c1d2bab533bb67602b1700",
+      "lines": 111,
+      "rows": 72,
+      "classes": {
+        "metadata": 12,
+        "reference": 49,
+        "judgment": 4,
+        "restatement": 6,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 87,
+      "path": ".agents/skills/rigid-bodies/references/state.md",
+      "blob": "a02edb06f92363ca7aaefffb82bf87191afebf40",
+      "lines": 168,
+      "rows": 104,
+      "classes": {
+        "metadata": 7,
+        "reference": 66,
+        "restatement": 26,
+        "judgment": 5
+      }
+    },
+    {
+      "id": 88,
+      "path": ".agents/skills/rigid-bodies/sources.md",
+      "blob": "02bc7e8192a206c049db9bc5348afa184e5547f0",
+      "lines": 47,
+      "rows": 45,
+      "classes": {
+        "metadata": 7,
+        "reference": 36,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 89,
+      "path": ".agents/skills/rust-wasm-core/SKILL.md",
+      "blob": "c7cefd76d8b44f846e9f37d29ecea27822ccc4c7",
+      "lines": 128,
+      "rows": 80,
+      "classes": {
+        "metadata": 14,
+        "judgment": 8,
+        "reference": 34,
+        "restatement": 21,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 90,
+      "path": ".agents/skills/sandbox-runtime/SKILL.md",
+      "blob": "0bea820841d4563170e4be063652dd3a99a10606",
+      "lines": 74,
+      "rows": 43,
+      "classes": {
+        "metadata": 9,
+        "judgment": 1,
+        "restatement": 5,
+        "reference": 26,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 91,
+      "path": ".agents/skills/sdf-sculpting/SKILL.md",
+      "blob": "3e8a5bb92aada2b2b48eb0d7928f3b9153bce68c",
+      "lines": 105,
+      "rows": 94,
+      "classes": {
+        "metadata": 10,
+        "judgment": 10,
+        "reference": 71,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 92,
+      "path": ".agents/skills/seat-transport/SKILL.md",
+      "blob": "157f5d96f16952af102e131388dc06551cd8e47a",
+      "lines": 83,
+      "rows": 57,
+      "classes": {
+        "metadata": 11,
+        "judgment": 4,
+        "reference": 37,
+        "restatement": 4,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 93,
+      "path": ".agents/skills/sf-sky/SKILL.md",
+      "blob": "01fe024c4e97f1636047dd788565f92ac9a79ff0",
+      "lines": 46,
+      "rows": 43,
+      "classes": {
+        "metadata": 8,
+        "judgment": 4,
+        "reference": 19,
+        "restatement": 8,
+        "enforceable": 4
+      }
+    },
+    {
+      "id": 94,
+      "path": ".agents/skills/simulation-numerics/SKILL.md",
+      "blob": "3f0563e6c1edb9b98e6eb772a5fe2c0641c451a4",
+      "lines": 236,
+      "rows": 180,
+      "classes": {
+        "metadata": 14,
+        "judgment": 63,
+        "reference": 46,
+        "restatement": 27,
+        "enforceable": 30
+      }
+    },
+    {
+      "id": 95,
+      "path": ".agents/skills/simulation-numerics/references/determinism-and-wasm.md",
+      "blob": "19afd65ff28b443eddac0588396d7c7e4e51a1eb",
+      "lines": 36,
+      "rows": 53,
+      "classes": {
+        "metadata": 7,
+        "reference": 30,
+        "restatement": 8,
+        "judgment": 7,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 96,
+      "path": ".agents/skills/simulation-numerics/references/floating-point-at-scale.md",
+      "blob": "fd2730153b64443643e4c0f894a71fbdb9cb163d",
+      "lines": 84,
+      "rows": 88,
+      "classes": {
+        "metadata": 11,
+        "reference": 56,
+        "restatement": 13,
+        "enforceable": 1,
+        "judgment": 7
+      }
+    },
+    {
+      "id": 97,
+      "path": ".agents/skills/simulation-numerics/references/integration-and-stepping.md",
+      "blob": "b20974a234a6142b9ce639ee25fc5611665a1f5f",
+      "lines": 76,
+      "rows": 51,
+      "classes": {
+        "metadata": 10,
+        "reference": 37,
+        "restatement": 2,
+        "judgment": 2
+      }
+    },
+    {
+      "id": 98,
+      "path": ".agents/skills/simulation-numerics/sources.md",
+      "blob": "6648b4ec7365c5fa4a230406daa6c93469d2c35f",
+      "lines": 40,
+      "rows": 38,
+      "classes": {
+        "metadata": 10,
+        "reference": 26,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 99,
+      "path": ".agents/skills/site-craft/SKILL.md",
+      "blob": "08c0d63cc04d66fc5561c83da082a2146361d9ca",
+      "lines": 229,
+      "rows": 180,
+      "classes": {
+        "metadata": 21,
+        "judgment": 32,
+        "reference": 6,
+        "enforceable": 121
+      }
+    },
+    {
+      "id": 100,
+      "path": ".agents/skills/sound-judge/SKILL.md",
+      "blob": "7af7998cd0d0827c8b6abcc790d3f26ac3b9bb09",
+      "lines": 116,
+      "rows": 105,
+      "classes": {
+        "metadata": 19,
+        "judgment": 14,
+        "reference": 64,
+        "restatement": 8
+      }
+    },
+    {
+      "id": 101,
+      "path": ".agents/skills/sound-judge/literature.md",
+      "blob": "5332ac6637ad7848895541c539dc5f9e6d4b5054",
+      "lines": 96,
+      "rows": 231,
+      "classes": {
+        "metadata": 10,
+        "reference": 202,
+        "judgment": 16,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 102,
+      "path": ".agents/skills/streaming-music/SKILL.md",
+      "blob": "132b8ffb5bbb4fc0c621ae09e3221c0adb299d1b",
+      "lines": 55,
+      "rows": 49,
+      "classes": {
+        "metadata": 10,
+        "judgment": 5,
+        "reference": 26,
+        "restatement": 5,
+        "enforceable": 3
+      }
+    },
+    {
+      "id": 103,
+      "path": ".agents/skills/technology-grounding/SKILL.md",
+      "blob": "db251bd00e2bf38e0d3c167a5106a25e7e1649f3",
+      "lines": 129,
+      "rows": 81,
+      "classes": {
+        "metadata": 8,
+        "judgment": 33,
+        "reference": 22,
+        "enforceable": 14,
+        "restatement": 4
+      }
+    },
+    {
+      "id": 104,
+      "path": ".agents/skills/tsl-stylised-post/SKILL.md",
+      "blob": "4e0a67ebe182b6b3e8c33cfe155925bc59391412",
+      "lines": 161,
+      "rows": 128,
+      "classes": {
+        "metadata": 19,
+        "judgment": 15,
+        "reference": 86,
+        "restatement": 8
+      }
+    },
+    {
+      "id": 105,
+      "path": ".agents/skills/tsl-stylised-post/probe/index.html",
+      "blob": "d5197ea8e03a372eaf20909c5abc8a3def0ccc3b",
+      "lines": 8,
+      "rows": 1,
+      "classes": {
+        "reference": 1
+      }
+    },
+    {
+      "id": 106,
+      "path": ".agents/skills/tsl-stylised-post/probe/probe.js",
+      "blob": "fc7d83d38cbeac6a96ac1fb454c141026020ef41",
+      "lines": 175,
+      "rows": 1,
+      "classes": {
+        "reference": 1
+      }
+    },
+    {
+      "id": 107,
+      "path": ".agents/skills/ui-craft/SKILL.md",
+      "blob": "78afb19923e67b98b2c7a2bd68fcc49d44d2cb6a",
+      "lines": 251,
+      "rows": 192,
+      "classes": {
+        "metadata": 14,
+        "judgment": 57,
+        "reference": 102,
+        "restatement": 5,
+        "enforceable": 14
+      }
+    },
+    {
+      "id": 108,
+      "path": ".agents/skills/vehicle-dynamics/SKILL.md",
+      "blob": "88d6911e0dcc9aaa022ecb95f16498f8fbe3486b",
+      "lines": 227,
+      "rows": 179,
+      "classes": {
+        "metadata": 17,
+        "judgment": 50,
+        "reference": 70,
+        "restatement": 14,
+        "enforceable": 28
+      }
+    },
+    {
+      "id": 109,
+      "path": ".agents/skills/vehicle-dynamics/references/chassis.md",
+      "blob": "317d1909ed682d7fb67ad6f38c1d888b360743a4",
+      "lines": 72,
+      "rows": 52,
+      "classes": {
+        "metadata": 11,
+        "reference": 37,
+        "judgment": 4
+      }
+    },
+    {
+      "id": 110,
+      "path": ".agents/skills/vehicle-dynamics/references/engines-and-games.md",
+      "blob": "fc5eca9a6da3653b92ad0cb72f0da357b8718ff5",
+      "lines": 71,
+      "rows": 53,
+      "classes": {
+        "metadata": 10,
+        "reference": 40,
+        "judgment": 3
+      }
+    },
+    {
+      "id": 111,
+      "path": ".agents/skills/vehicle-dynamics/references/surfaces.md",
+      "blob": "7cb898183eaaab9a261d5c28cb765590e7d89d95",
+      "lines": 75,
+      "rows": 53,
+      "classes": {
+        "metadata": 10,
+        "reference": 39,
+        "judgment": 2,
+        "restatement": 2
+      }
+    },
+    {
+      "id": 112,
+      "path": ".agents/skills/vehicle-dynamics/references/tyres.md",
+      "blob": "f3c54bdbe8672de85e1bd65d0fd3c9c5cc8efa4a",
+      "lines": 101,
+      "rows": 76,
+      "classes": {
+        "metadata": 10,
+        "reference": 63,
+        "judgment": 3
+      }
+    },
+    {
+      "id": 113,
+      "path": ".agents/skills/vehicle-dynamics/sources.md",
+      "blob": "0a08faeaf95a3d4a5245f4e0fc92755dc200e561",
+      "lines": 45,
+      "rows": 43,
+      "classes": {
+        "metadata": 7,
+        "reference": 34,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 114,
+      "path": ".agents/skills/village-home-stack/SKILL.md",
+      "blob": "c196831bee148cce3628e98584fdefc945c16b8e",
+      "lines": 64,
+      "rows": 43,
+      "classes": {
+        "metadata": 7,
+        "judgment": 6,
+        "restatement": 4,
+        "reference": 25,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 115,
+      "path": ".agents/skills/visual-effects/SKILL.md",
+      "blob": "2114c9c9e4fb027e5d1724c84fa6c6ee3862154b",
+      "lines": 202,
+      "rows": 187,
+      "classes": {
+        "metadata": 11,
+        "judgment": 62,
+        "reference": 77,
+        "restatement": 6,
+        "enforceable": 31
+      }
+    },
+    {
+      "id": 116,
+      "path": ".agents/skills/visual-effects/references/facts.md",
+      "blob": "ff76366d745305473d840c5399d6892063d3127d",
+      "lines": 87,
+      "rows": 60,
+      "classes": {
+        "metadata": 9,
+        "judgment": 2,
+        "reference": 19,
+        "enforceable": 1,
+        "restatement": 29
+      }
+    },
+    {
+      "id": 117,
+      "path": ".agents/skills/visual-effects/references/marks-and-screen.md",
+      "blob": "b88df0219e06fba5e1c877dd5d2ae76bfff38b5e",
+      "lines": 62,
+      "rows": 41,
+      "classes": {
+        "metadata": 6,
+        "reference": 20,
+        "restatement": 7,
+        "enforceable": 2,
+        "judgment": 6
+      }
+    },
+    {
+      "id": 118,
+      "path": ".agents/skills/visual-effects/references/particles.md",
+      "blob": "bfa60441d2611210697dd5b3d138662d3112d45b",
+      "lines": 79,
+      "rows": 58,
+      "classes": {
+        "metadata": 8,
+        "reference": 40,
+        "judgment": 6,
+        "enforceable": 2,
+        "restatement": 2
+      }
+    },
+    {
+      "id": 119,
+      "path": ".agents/skills/visual-effects/references/smoke-and-fire.md",
+      "blob": "2da34ed1cda52106dd356c6c3342dfe241e431fe",
+      "lines": 58,
+      "rows": 35,
+      "classes": {
+        "metadata": 5,
+        "reference": 21,
+        "restatement": 2,
+        "judgment": 5,
+        "enforceable": 2
+      }
+    },
+    {
+      "id": 120,
+      "path": ".agents/skills/visual-effects/sources.md",
+      "blob": "e9ee196e32cfb003ba8c88660af6d0311bfca6b3",
+      "lines": 46,
+      "rows": 39,
+      "classes": {
+        "metadata": 13,
+        "reference": 25,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 121,
+      "path": ".agents/skills/voxel-world/SKILL.md",
+      "blob": "45397ed7f5e43319a1e139ea5255b6483727b010",
+      "lines": 106,
+      "rows": 91,
+      "classes": {
+        "metadata": 12,
+        "judgment": 9,
+        "reference": 63,
+        "restatement": 6,
+        "enforceable": 1
+      }
+    },
+    {
+      "id": 122,
+      "path": ".agents/skills/web-audio-voice/SKILL.md",
+      "blob": "cecc584c8f200599ea9654b64933797cb6808eb1",
+      "lines": 197,
+      "rows": 136,
+      "classes": {
+        "metadata": 10,
+        "judgment": 14,
+        "reference": 92,
+        "restatement": 14,
+        "enforceable": 6
+      }
+    },
+    {
+      "id": 123,
+      "path": ".agents/skills/webkit-footprint/SKILL.md",
+      "blob": "7d237047340117c91a9f20cbf66bca6a5b0e1280",
+      "lines": 84,
+      "rows": 70,
+      "classes": {
+        "metadata": 13,
+        "judgment": 5,
+        "reference": 41,
+        "restatement": 7,
+        "enforceable": 4
+      }
+    }
+  ]
+}

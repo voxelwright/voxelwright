@@ -1,0 +1,1117 @@
+basis_id	evidence_target_or_rationale
+1	Frontmatter structure or skill name
+2	Startup description or YAML field
+3	Decide whether the task matches this startup routing condition.
+4	Section locator
+5	Scope or navigation
+6	Technical background, mechanism or worked example
+7	Attributed observation, example or failure sequence
+8	Inspect the frozen SHA, reviewer/critic verdicts, code citations, round count and dispatch records for this step.
+9	Assess whether model independence is practical for this review.
+10	Evidence status, date or scope
+11	Citation or link in span
+12	Related skill reference: .agents/skills/agentic-development/references/facts.md
+13	Related skill reference: .agents/skills/agentic-development/references/reviews-and-evals.md
+14	Choose context, review independence and effort for the task risk.
+15	scripts/skills.mjs
+16	engine/core/src/sports.rs
+17	scripts/dispatch-log.test.mjs @ VOXELWRIGHT_DISPATCH_LOG
+18	Rhetorical label
+19	A reviewer decides which constraints and context the brief must carry.
+20	Determine whether the stated exception applies to this case.
+21	Select the context after considering whether it primes the reader.
+22	Weigh missing context against attention and token cost.
+23	Stated limit of evidence
+24	Route representative file changes and compare the exposed skill descriptions to expected triggers.
+25	AGENTS.md#delivery
+26	Trace a summary to the underlying artifact and judge whether it supports the conclusion.
+27	Choose review independence and reviewer context for the risk in this change.
+28	Evaluate whether a tool exposes enough state for recovery.
+29	Weigh risk, uncertainty and the cost of another review.
+30	Reported observation; parameters and provenance in source
+31	Choose representative outcomes and sample size for the decision.
+32	Compare delegate start events with model, settings and work-unit entries in the dispatch log.
+33	AGENTS.md
+34	Inspect the named path or built artifact for the prescribed structure or value.
+35	engine/core/src/bodies/living.rs
+36	Historical per-checkout destination; contradicted by .claude/hooks/dispatch-log.mjs:83.
+37	Historical effort parsing; .claude/hooks/dispatch-log.mjs:27 recognizes thought_level.
+38	Replay the named input and inspect resulting state and focus on each applicable device.
+39	Inspect Git and dispatch/review records for the specified order, identity and artifacts.
+40	Table schema or separator
+41	Reference table row
+42	Author interpretation of the reviewed trial; causal inference was not independently verified.
+43	Execute the stated operation on passing and failing fixtures and inspect the actual result.
+44	Evidence status or observation provenance in source
+45	Join each quoted value or precedent to its cited source and require the specified verification status.
+46	Tabulated provenance, measurement or reference entry
+47	Assess the suitability of the bay sources approach for the stated conditions.
+48	guide/city-pipeline.md:98
+49	engine/bay/places_sources.py
+50	engine/bay/earth.py
+51	Data licensing section locator
+52	engine/bay/street_detail_sources.py @ map_features
+53	engine/bay/frontage.py @ computed_altitude
+54	engine/bay/fetch.py
+55	engine/bay/fetch.py @ CA_SanFrancisco_1_B23
+56	engine/bay/fetch.py @ the_geom
+57	engine/bay/fetch.py @ within_box
+58	engine/sf/release.md
+59	engine/core/src/kinds.rs
+60	engine/page/march.ts
+61	engine/core/src/tree.rs
+62	guide/cells.md
+63	engine/core/src/city.rs
+64	engine/page/edits.ts
+65	engine/page/world.ts
+66	Assess the suitability of the cell engine approach for the stated conditions.
+67	engine/page/sun.ts
+68	engine/page/sun.ts @ wholeFrom
+69	engine/core/src/support.rs
+70	guide/engine-core.md:45
+71	engine/test/tools.mjs
+72	engine/core/src/support.rs @ loose_bits_pruned
+73	Instrument peak counts or bytes at the stated workload and compare against the prescribed bound.
+74	engine/page/mover.ts
+75	guide/bindings.json @ DEBRIS
+76	engine/core/src/fire.rs
+77	engine/page/puffs.ts
+78	engine/page/glow.ts
+79	engine/test/clip.mjs
+80	engine/test/city.mjs
+81	engine/sf-walks.mjs @ SHOPS
+82	engine/page/march-shade.ts @ leaveAt
+83	Measure the named viewport, computed style or rendered-pixel property on a fixture.
+84	engine/test/drive-smooth.mjs
+85	engine/test/bench.mjs
+86	engine/test/versus.mjs
+87	engine/test/aims.mjs
+88	engine/test/rows.mjs
+89	engine/live.mjs
+90	engine/test/shadows.mjs
+91	engine/test/hours.mjs
+92	engine/test/kit.mjs
+93	engine/test/sea.mjs
+94	engine/core/src/land.rs
+95	engine/core/src/city.rs @ stamp_country
+96	engine/page/march.ts @ HOLDS
+97	engine/core/src/bodies/tests/resting.rs @ a_heap_holds_up_nothing_beside_it
+98	engine/page/puffs.ts @ LASTS
+99	engine/core/src/water.rs
+100	engine/core/src/water.rs @ a_tank_with_a_hole_in_it_empties_over_the_yard
+101	engine/page/space.ts
+102	engine/page/main.ts @ SPACE
+103	engine/test/kit.mjs @ masonry_that_stops_askew_lies_as_a_heap
+104	engine/world.mjs
+105	engine/page/link.ts
+106	engine/test/shared.mjs
+107	Exercise the specified operation against engine/test/shared.mjs
+108	engine/page/people.ts
+109	engine/test/lineup.mjs
+110	engine/test/people.mjs
+111	engine/page/person.ts
+112	engine/page/residents.ts
+113	engine/page/arrival.ts @ LANES
+114	scripts/core-tests.mjs @ what_grows_on_the_reefs_is_at_rest
+115	engine/make.mjs
+116	engine/core/src/land.rs @ continent
+117	engine/test/far.mjs
+118	engine/core/src/lib.rs @ release_far
+119	engine/core/src/support.rs @ loose_how
+120	scripts/core-tests.mjs @ what_the_solver_keeps_is_the_world
+121	scripts/core-tests.mjs @ one_charge_brings_down_nothing_it_did_not_reach
+122	engine/page/told.ts
+123	engine/test/chain.mjs
+124	engine/core/src/city.rs @ REFUGE
+125	engine/core/src/city.rs @ SHAPES_TO
+126	engine/core/src/city.rs @ stamp_fence
+127	engine/core/src/city.rs @ stamp_oak
+128	engine/core/src/city.rs @ stamp_tree
+129	engine/core/src/city.rs @ is_open
+130	engine/core/src/bodies/hull.rs @ way_out
+131	engine/core/src/bodies/living.rs @ way_back
+132	engine/page/living.ts
+133	Repeat at different frame intervals and compare state after equal simulated time.
+134	engine/test/driven.mjs
+135	engine/core/src/lib.rs @ stir_edit
+136	engine/test/finer.mjs
+137	engine/page/fine.ts
+138	engine/page/worker.ts @ make_finer
+139	engine/serve.mjs
+140	engine/core/src/tree.rs @ fineWord
+141	engine/page/march.ts @ fs_sun
+142	engine/core/src/lib.rs @ any_numbers_are_edits_that_do_no_harm
+143	Force failure at the named boundary, repeat the request, and compare result and durable state.
+144	engine/core/src/bay.rs @ encode_fine
+145	engine/core/src/scratch.rs
+146	engine/core/src/scratch.rs @ PLAIN_WORDS
+147	engine/page/main.ts @ fineRest
+148	engine/README.md
+149	engine/page/crumbs.ts
+150	engine/page/wand.ts
+151	engine/rules/box.mjs
+152	engine/text.mjs
+153	engine/make/model.mjs
+154	engine/serve.mjs @ recordOf
+155	engine/test/realms.mjs
+156	engine/world.mjs:594
+157	engine/page/presence.ts
+158	engine/test/taken.mjs
+159	engine/page/told.ts @ FIGURE
+160	engine/rules/bodies.mjs
+161	engine/page/moves.ts
+162	engine/page/people.ts @ runningAt
+163	engine/page/people.ts @ strideAt
+164	engine/page/wear.ts
+165	engine/page/realms.ts
+166	engine/plugins.mjs
+167	Exercise valid, missing and invalid values at the named interface and inspect returned state.
+168	engine/make/rules.mjs
+169	engine/test/plugkit.mjs
+170	engine/test/plugins.mjs
+171	engine/about.mjs
+172	engine/test/about.mjs
+173	engine/rules/blows.mjs
+174	engine/test/ghost.mjs
+175	engine/core/src/lib.rs @ bodies_passing
+176	engine/page/shots.ts
+177	engine/mind/think.mjs
+178	engine/mind/model.mjs
+179	engine/mind/form.mjs
+180	engine/mind/form.mjs @ userEmail
+181	engine/mind/talk.rule.js
+182	guide/living.md:144
+183	engine/helper.mjs
+184	engine/test/portal.mjs
+185	engine/page/portal.ts
+186	engine/page/sun.ts @ spoilAll
+187	engine/workshop/route.mjs
+188	engine/test/apart.mjs
+189	engine/page/hands.ts
+190	engine/page/wheel.ts
+191	engine/plug.mjs
+192	engine/test/upright.mjs
+193	engine/plugins/paint/bench.mjs
+194	engine/test/able.mjs
+195	engine/rules/built.mjs
+196	engine/plugins/ground/check.mjs @ surveying
+197	engine/make/realm.mjs
+198	engine/test/shot.mjs
+199	engine/test/core-time.mjs
+200	engine/core/src/bay.rs @ fine_runs
+201	engine/test/all.mjs
+202	engine/test/far-edits.mjs
+203	engine/make/plan.mjs
+204	engine/test/helper.mjs
+205	guide/making.md:108
+206	engine/make/program.mjs
+207	engine/make/fine.mjs
+208	guide/making.md:110
+209	engine/rules/holding.mjs
+210	engine/page/main.ts @ bricksLater
+211	engine/test/paired.mjs
+212	engine/core/src/bay.rs
+213	engine/bay/bake.py
+214	engine/page/bay.ts
+215	engine/test/sitting.mjs
+216	engine/bay/tiles.py
+217	engine/core/src/bodies/hull.rs
+218	engine/core/src/bodies/hull.rs @ YIELDS
+219	engine/page/street.ts @ railGap
+220	host/package.json
+221	README.md
+222	host/src/villager-agent.ts @ SDKMessage
+223	host/src/reminders.ts @ createSdkMcpServer
+224	host/src/proc.ts
+225	host/src/villager-agent.ts @ session_id
+226	home/README.md
+227	host/src/villager-agent.ts @ maxTurns
+228	host/test/turn-bench.ts
+229	Fenced example, command transcript or recipe literal
+230	home/scripts/props/score.mjs @ structured_output
+231	engine/make/form.mjs
+232	Assess the suitability of the claude code headless approach for the stated conditions.
+233	engine/test/make.mjs
+234	engine/page/sound/radio-providers.ts @ duration_ms
+235	External interface attributed to the cited vendor documentation.
+236	engine/test/models.mjs @ thinking_delta
+237	Weigh ownership, failure semantics and readability at the actual interface.
+238	Related skill reference: .agents/skills/code-craft/references/rust.md
+239	Related skill reference: .agents/skills/code-craft/references/typescript.md
+240	Related skill reference: .agents/skills/code-craft/references/edges.md
+241	scripts/core-tests.mjs
+242	.github/workflows/check.yml
+243	engine/core/src/melee_ffi.rs
+244	engine/core/src/fine.rs
+245	engine/tsconfig.json
+246	engine/page/worker-recovery.ts
+247	AGENTS.md#engineering
+248	Feed invalid public export inputs to the built Wasm and check return status and instance usability.
+249	Exercise nonfinite, out-of-range and signed boundary values in release mode.
+250	Decide which invalid combinations warrant a distinct type.
+251	Assess identity lifetime and borrowing at the mutation boundary.
+252	Inspect each unsafe block for an associated SAFETY justification; review the proof separately.
+253	Inspect each unsafe block for the associated SAFETY comment.
+254	Review the ownership and lifetime argument at every use; a SAFETY comment only attests its presence.
+255	Choose the narrowest visibility that accommodates actual consumers.
+256	Choose invariants and generators that expose the failure modes.
+257	engine/core/src/hash.rs
+258	Recorded tool coverage; inspect engine/core and the CI job definitions.
+259	host/src/persona.ts @ suspicious
+260	Typecheck variant-invalid message fixtures and require rejection.
+261	Assess whether a cast's representation assumption has independent support.
+262	Lint floating promises and exercise rejecting asynchronous handlers.
+263	engine/page/recorder.ts
+264	Enumerate shipped TypeScript entries against effective tsc project coverage.
+265	engine/page/main.ts @ moverAge
+266	engine/page/lent.ts @ messageerror
+267	engine/core/src/support.rs @ try_borrow_mut
+268	Example or section label
+269	engine/core/src/fire.rs @ swap_remove
+270	engine/core/src/water_ffi.rs
+271	engine/core/src/lib.rs @ water_ffi
+272	host/tsconfig.json @ verbatimModuleSyntax
+273	engine/page/recorder.ts @ unhandledrejection
+274	Choose discriminating observations and a reproducer that preserves the fault.
+275	Related skill reference: .agents/skills/debugging/references/tools.md
+276	Related skill reference: .agents/skills/debugging/references/cases.md
+277	Related skill reference: .agents/skills/debugging/references/method.md
+278	Related skill reference: .agents/skills/debugging/references/faults.md
+279	engine/scan.mjs
+280	engine/scan.mjs @ memory_pressure
+281	engine/studio/mcp.mjs @ game_flight_recorder
+282	Choose the smallest reproducer retaining the original failure.
+283	Choose observations that discriminate the causal theories.
+284	Assess whether a proposed prediction can distinguish the hypotheses.
+285	Determine which costs or populations the instrument includes.
+286	Choose a split that preserves the failure while shrinking the search.
+287	Identify environmental controls needed to compare the runs.
+288	Determine which race, ordering or timing evidence can explain the change.
+289	Distinguish removing a trigger from repairing its underlying cause.
+290	Force each recovery path and assert a visible reason and incremented counter.
+291	AGENTS.md#quality
+292	Induce a device error and inspect its label, error scope and lost reason.
+293	Force a trap and memory growth; assert diagnostic delivery and reads from current memory.
+294	Select a faithful device memory load and reproduction path.
+295	Replay identical state messages and locate the first divergent snapshot.
+296	Distinguish independent evidence from an agent reproducing its own assumption.
+297	Compare advertised debugging tool arguments and output against real calls.
+298	engine/test/client-security.mjs
+299	engine/page/main.ts @ presentWaitMs
+300	engine/test/smoke-grid.mjs
+301	engine/test/stress-memory.mjs
+302	Record the host identity and competing workload for each load experiment.
+303	engine/scan.mjs @ console_error
+304	engine/test/phone-memory.mjs
+305	engine/serve.mjs @ STATE
+306	engine/replay.mjs
+307	guide/bindings.json @ AnomalyKind
+308	engine/page/recorder.ts @ checkMemory
+309	engine/page/recorder.ts @ isExplosionJump
+310	engine/page/main.ts @ noteUnreplayableEdit
+311	engine/qa-sweep.mjs @ endHold
+312	engine/page/main.ts @ deviceLost
+313	engine/page/recorder.ts @ beacon_dropped
+314	engine/inbox.mjs
+315	engine/studio/mcp.mjs @ game_assert
+316	engine/replay.mjs @ reproduced
+317	engine/page/rewind.ts @ onUndoEdits
+318	engine/page/scenarios.ts
+319	engine/test/chaos-soak.mjs
+320	engine/test/drive-soak.mjs
+321	engine/studio/mcp.mjs @ stepFrames
+322	engine/studio/mcp.mjs @ game_world
+323	engine/studio/mcp.mjs @ game_frame
+324	engine/studio/mcp.mjs @ game_eval
+325	engine/studio/mcp.mjs @ game_record_start
+326	engine/page/main.ts @ volClouds
+327	engine/page/recorder.ts @ ensureConsoleErrorHook
+328	engine/scan.mjs @ worker_lost
+329	engine/core/Cargo.toml
+330	engine/probe/gpu.ts
+331	engine/test/deform.mjs
+332	engine/test/iphone-perf-fixes.mjs
+333	scripts/check.mjs
+334	engine/test/crash-blackbox.mjs
+335	engine/sf/realm.json
+336	Related skill reference: .agents/skills/developer-experience/references/facts.md
+337	Assess whether the workflow gives this developer timely, actionable feedback.
+338	Related skill reference: .agents/skills/developer-experience/references/checks-and-flakes.md
+339	Related skill reference: .agents/skills/developer-experience/references/errors-and-apis.md
+340	scripts/worktree-link.mjs
+341	scripts/check-remote.mjs
+342	Assess whether a newcomer can predict the command's scope from its name.
+343	Fail a quarantine entry lacking an owner and a reproducing issue.
+344	Exercise a skipped dependency and assert it cannot yield a passing check.
+345	Mutate the consumed artifact and require the corresponding gate to fail.
+346	Judge whether the intended reader can recover using the error text.
+347	Change a bound source and inspect the stale-page report from scripts/docs.mjs.
+348	guide/documentation.md
+349	Assess which invalid states the creator-facing API still allows.
+350	Choose timing and experience measures for the developer task.
+351	DESIGN.md
+352	scripts/checks.mjs
+353	guide/kit.md
+354	engine/test/changed.mjs
+355	engine/test/sf-suite.mjs
+356	.github/workflows/master.yml
+357	guide/bindings.json
+358	guide/stamps.json
+359	guide/documentation.md:39
+360	scripts/doc-coverage.mjs
+361	scripts/docs.mjs
+362	engine/studio/bridge.mjs
+363	engine/studio/mcp.mjs
+364	engine/kit/SPEC.md
+365	scripts/doc-options.mjs
+366	Procedure or rubric lead-in
+367	Exercise the specified operation against scripts/doc-coverage.mjs
+368	Judge whether the intended reader can operate the changed feature.
+369	AGENTS.md#privacy-and-authority
+370	Navigation to independent documentation
+371	engine/bay/facade_evidence.py @ coremltools
+372	engine/bay/facade_evidence.py @ EVIDENCE_THREADS
+373	engine/bay/facade_evidence.py
+374	engine/bay/facade_evidence.py @ get_image_features
+375	engine/bay/facade_evidence.py @ pooler_output
+376	engine/bay/facade_evidence.py @ windowpane
+377	Judge which visible evidence supports the proposed façade attribute.
+378	engine/probe/gpu.ts @ SHADE
+379	engine/bay/evidence_eye.json
+380	engine/bay/evidence_proof.py
+381	engine/bay/evidence_run.py
+382	engine/bay/evidence-reviewed-sf.json
+383	engine/sf/release.py
+384	engine/bay/evidence_check.py
+385	Assess whether a change in the stated dependency invalidates the recorded evidence.
+386	Reported time for ten provider outputs on November 16–17.
+387	engine/make/drawn.mjs @ sync_mode
+388	guide/bindings.json @ SHEET
+389	engine/draw/sheet.py
+390	Judge the choices, feedback and consequences in play.
+391	engine/rules/living-city.mjs
+392	Related skill reference: .agents/skills/game-design/sources.md
+393	Related skill reference: .agents/skills/game-design/references/systemic.md
+394	Related skill reference: .agents/skills/game-design/references/loops-pacing.md
+395	Related skill reference: .agents/skills/game-design/references/social-creation.md
+396	engine/rules/hands.mjs
+397	engine/rules/run.mjs
+398	engine/rules/things.mjs
+399	engine/page/main.ts
+400	engine/door.mjs
+401	guide/multiplayer.md
+402	engine/make/maker.mjs
+403	engine/make/best.mjs
+404	engine/make/director.mjs
+405	Choose a property or verb that gives the new feature meaningful interactions.
+406	Exercise the same object type in different systems and compare behavior.
+407	Play the interaction through to its consequence and assess the feedback.
+408	Play through nested loops to judge pacing and variety.
+409	Time from physical input to the first visible response within the stated frame budget.
+410	Tune forgiveness to player intent and choose the window in play.
+411	Evaluate whether the feedback still communicates when embellishments are disabled.
+412	Playtest whether the situation provides interesting choices.
+413	Tune encounter pacing against the intended experience.
+414	Exercise each resource source and sink to check its accumulation ceiling.
+415	Try conflicting local and authoritative updates and assert peers converge.
+416	Assess griefing and appeal across different play styles.
+417	Judge the standalone play experience and what remix authors can use.
+418	Decide which unsupported requests deserve API additions.
+419	Assert character memory and spend limits and reject model-granted authority.
+420	engine/page/keys.ts
+421	engine/page/steer.ts
+422	engine/page/cleave.ts
+423	guide/gameplay.md
+424	engine/page/build-tools.ts
+425	engine/page/combat-tools.ts
+426	Related skill reference: .agents/skills/game-design/references/feel.md
+427	engine/page/delivery-ui.ts
+428	guide/making.md
+429	guide/multiplayer.md:123
+430	guide/living.md
+431	AGENTS.md:209
+432	engine/rules/sight.mjs
+433	engine/page/street.ts @ WEIGHS
+434	engine/test/whole.mjs
+435	Owner-selected visual direction. Numeric material and placement settings inside the same sentence can be tested separately.
+436	Measure HUD and enclosure voxel pitch, key travel and the specified material coefficients.
+437	Inspect visible Make trigger, expansion state, Credits placement and mobile visibility while steering.
+438	engine/page/drive-touch.ts
+439	Judge control visibility, reach and obstruction in representative play.
+440	engine/test/drive-touch.mjs
+441	engine/test/sf-hud.mjs
+442	engine/page/phone.ts
+443	engine/page/play-hud.ts
+444	Exercise each Make dismissal and inspect reachable controls, panel sections and placement on desktop and phone.
+445	Owner selected the wheel as the default HUD.
+446	Start with default, context and quiet HUD settings and inspect the selected layout and wand binding.
+447	Historical removal of the classic layout.
+448	Compare the wheel artwork, contrast and emphasis with the intended buy-wheel reference.
+449	Exercise hold, release and tap-to-latch on desktop and touch and inspect the selected wedge.
+450	Exercise keyboard, pointer, touch and pad wheel bindings, grouped slots and previous/pinned-tool selection.
+451	Intersect the avatar bounds with overlay bounds across poses and viewport sizes.
+452	Measure control bounds against edge and center safe regions.
+453	Choose segment count after observing selection performance.
+454	Send each number key and check its selected slot.
+455	Select every wheel item using digital input alone.
+456	Exercise hold, release and tap-to-latch across pointer and touch.
+457	Historical account of other games; the cited examples have unequal verification.
+458	Related skill reference: .agents/skills/game-hud/sources.md
+459	Disable each action and check whether its control is visible.
+460	Assess whether spatial placement unambiguously identifies the target.
+461	Choose which action variants can share a binding without ambiguity.
+462	Judge whether the world signal is legible in play.
+463	Toggle minimal mode and check control availability and persistence.
+464	Evidence status and local fade measurements are distinct.
+465	Start a touch at distinct positions and measure stick visibility and origin.
+466	Assess reachability and overlap on handheld devices.
+467	Read rendered hit areas at target device scales and compare with the specified minima.
+468	Check whether feedback remains perceptible under a player's thumb.
+469	Compare touch targets against viewport safe-area insets on device.
+470	Prioritize user-customizable placement against implementation cost.
+471	Choose floating or fixed behavior for the game's touch tasks.
+472	Population observation attributed to Hoober.
+473	Traverse and remap every action by keyboard alone.
+474	Enable reduced motion and measure the controls' translation while toggling.
+475	Render representative backgrounds and measure HUD text size and contrast.
+476	Related skill reference: .agents/skills/game-hud/SKILL.md
+477	Related skill reference: .agents/skills/game-math/references/frames.md
+478	Related skill reference: .agents/skills/game-math/references/geometry.md
+479	Related skill reference: .agents/skills/game-math/references/curves-noise.md
+480	engine/core/src/joints.rs
+481	engine/core/src/solver.rs
+482	engine/core/src/ballistics.rs
+483	Inspect frame and unit semantics at each conversion boundary.
+484	Choose representations and error tolerances for the relevant coordinate scale.
+485	Round-trip cardinal headings through each angle conversion.
+486	Compose known noncommuting rotations and compare transformed basis vectors.
+487	Assert translation, nonuniform scale and normals transform correctly.
+488	Inspect stored rotations and verify Euler conversions stay at input/output boundaries.
+489	Check midpoint and end orientations including antipodal quaternions.
+490	Exercise parallel, inside, grazing and zero-direction ray/box cases.
+491	Compare visited cells with analytic rays at face, corner and zero-axis boundaries.
+492	Choose tolerances from the quantity's units and useful range.
+493	Curve parameterization is mathematical reference.
+494	Select noise spectra and filtering from the intended appearance.
+495	Repeat sample queries in different orders and assert identical results for a seed.
+496	Sample across distance and bound aliasing against a filtered reference.
+497	engine/page/neighborhood.ts
+498	engine/core/src/lib.rs @ quat_conj
+499	Judge player intent and the interaction among mechanics in the scenario.
+500	Related skill reference: .agents/skills/game-mechanics/sources.md
+501	Related skill reference: .agents/skills/game-mechanics/references/facts.md
+502	Related skill reference: .agents/skills/game-mechanics/references/interactions.md
+503	Related skill reference: .agents/skills/game-mechanics/references/spec-tune-test.md
+504	engine/page/main.ts @ resetInProgress
+505	engine/page/modes.ts
+506	Inspect the PR for a spec with verbs, transitions, units and tuning bounds.
+507	Interrupt each mechanic via pause, reload, detach, reset and resume; inspect terminal state.
+508	Exercise each public input against authority and compare replicated state.
+509	Give distinct IDs identical properties and compare behavior.
+510	Enumerate eligible pairs and check each has a disposition in the interaction matrix.
+511	Compare maximum per-sample travel with the thinnest detectable target.
+512	Replay the same ordered action twice and compare resulting state.
+513	End the owner through each exit and assert owned state is removed.
+514	Force refusal and capacity failure and inspect user-visible result.
+515	Decide whether a parameter's units, bound and rationale explain its tuning.
+516	Vary wall and simulation clocks independently and verify which drives the mechanic.
+517	engine/world.mjs @ simNow
+518	Playtest changes to pacing and misuse before changing strength.
+519	Determine whether a measured change improves the experience.
+520	Compare observed behavior to the spec and assess tuning separately.
+521	Choose invariant-based scenarios and judge enjoyment in play.
+522	engine/page/stunts.ts
+523	engine/page/sports-court.ts
+524	engine/page/eggs.ts
+525	engine/page/input.ts
+526	engine/world.mjs @ bodies_ignite
+527	engine/test/hold.mjs
+528	engine/test/blows.mjs
+529	engine/page/spells.ts
+530	engine/test/spells.mjs
+531	engine/test/cleave-clock.mjs
+532	engine/test/stunts.mjs
+533	engine/test/sf-eggs.mjs
+534	engine/page/runs.ts
+535	engine/sf/fleet.mjs
+536	engine/page/stunts.ts @ collectImpacts
+537	engine/test/blows-swap.mjs
+538	guide/bindings.json @ BLAST_MOST
+539	Exercise the specified operation against engine/page/stunts.ts
+540	Exercise allowed and denied actors and inspect observable side effects and output for disclosure.
+541	engine/page/delivery.ts @ onCrashEvent
+542	engine/rules/hands.mjs @ ACTS_A_SECOND
+543	engine/test/powers.mjs
+544	engine/core/src/fire.rs @ phone_fire_cap_holds_under_spread
+545	engine/page/sound/ai.ts
+546	Judge the audible cue and mix in the intended scene.
+547	engine/test/judged.mjs
+548	engine/page/sound/dsp.ts @ HILL_LATE
+549	guide/sound.md
+550	engine/page/sound/patch.ts
+551	engine/page/sound/dsp.ts
+552	engine/page/sound/tap.ts
+553	engine/page/sound/music/compose.ts
+554	engine/page/sound/music/conductor.ts
+555	engine/page/sound/instrument.ts
+556	engine/instrument.mjs
+557	engine/page/sound/brief.ts
+558	engine/voice.mjs
+559	engine/page/sound/likes.ts
+560	engine/plugins/sound/check.mjs
+561	engine/test/sounded.mjs
+562	engine/test/tuned.mjs
+563	engine/page/sound/voice.ts
+564	engine/page/sound/voice.ts @ SpeechSynthesis
+565	engine/page/sound/radio.ts
+566	guide/sound.md:31
+567	engine/test/sound.mjs
+568	engine/test/listen.mjs
+569	engine/test/ears.mjs
+570	Exercise the specified operation against engine/page/sound/lab.html
+571	engine/page/sound/kinds.ts @ bodyBump
+572	engine/page/main.ts @ carEvent
+573	engine/test/inrealm.mjs
+574	engine/test/follows.mjs
+575	scripts/antigravity-mcp.mjs
+576	Assess the suitability of the game studio approach for the stated conditions.
+577	engine/studio/mcp.mjs @ game_session_list
+578	engine/studio/mcp.mjs @ game_worktree_verify
+579	engine/sf/build.mjs
+580	engine/studio/game-hub.mjs @ servedFrom
+581	guide/studio.md:60
+582	engine/studio/mcp.mjs:305
+583	Pair each spawned session ID with a close and assert GPU lease release.
+584	Judge discoverability, comfort and recovery for the player and device.
+585	Related skill reference: .agents/skills/game-ux/references/facts.md
+586	Related skill reference: .agents/skills/game-ux/references/input.md
+587	Related skill reference: .agents/skills/game-ux/references/access.md
+588	Related skill reference: .agents/skills/game-ux/references/feedback.md
+589	engine/page/gamepad.ts
+590	engine/page/radial.ts
+591	engine/page/loading.html
+592	engine/page/main.ts @ failCard
+593	Remap an action and exercise it through each supported device.
+594	Use differing key layouts and compare physical bindings and displayed labels.
+595	Alternate input devices and inspect active prompts without reloading.
+596	Navigate every menu with keyboard alone and controller alone.
+597	Reject a pointer-lock request and assert the UI exposes recovery.
+598	Choose which remapping and assist features satisfy the target players.
+599	Open, traverse and dismiss each menu and assert focus visibility and restoration.
+600	Dismiss every overlay separately with every supported input device.
+601	Assess whether a context change follows intent or is adequately explained.
+602	Remove color differences and check that each state retains a distinguishing cue.
+603	Measure nontext contrast against representative backgrounds.
+604	Measure HUD plate coverage, text size and contrast on moving backgrounds.
+605	Scale to 200 percent and check for clipping and unreachable controls.
+606	Inspect viewport zoom settings and computed input sizes on mobile.
+607	Time action response, flow continuation and progress indication.
+608	Judge message clarity and recovery; test preservation of input separately.
+609	Cancel pending actions and undo completed actions through visible controls.
+610	Observe a first session to judge whether a player learns each action in safety.
+611	Start a fresh profile and reach assist settings before the first dependent interaction.
+612	Round-trip settings and exercise corrupt and unavailable storage.
+613	Test operating-system preferences with and without user overrides.
+614	Measure luminance transitions over time and affected screen area.
+615	Mute audio and traverse each important cue for a visual or tactile equivalent.
+616	Assess whether creators understand the limits, progress and consequences of Make.
+617	engine/page/drive-cam.ts
+618	engine/page/realm-ui.ts
+619	engine/page/hud.ts
+620	engine/page/volumetric-clouds.ts @ remapClamp
+621	Exercise the specified operation against engine/page/gamepad.ts
+622	engine/page/connect.ts
+623	engine/page/radio-ui.ts
+624	engine/page/feedback.ts
+625	engine/page/minimap.ts
+626	engine/kit/src/core/stage.js
+627	engine/page/index.html
+628	engine/kit/voxelmorphism.css
+629	engine/kit/src/looks/slim.js
+630	engine/page/entry.ts
+631	engine/kit/src/index.js
+632	engine/page/main.ts @ moverPatience
+633	engine/page/door.ts
+634	engine/page/lobbies.ts
+635	engine/page/making.ts
+636	engine/page/maker.ts
+637	engine/page/loading.ts
+638	engine/page/first.ts
+639	deploy/alpha.js
+640	engine/page/nav-data.ts
+641	engine/kit/src/plain.js
+642	engine/page/taa.ts
+643	engine/page/explore.ts
+644	AGENTS.md:170
+645	engine/page/main.ts @ moverLost
+646	engine/page/gamepad.ts @ gamepadconnected
+647	Bibliographic record and verification status
+648	engine/sound/ai-catalog.mjs
+649	engine/sound/generate-ai-audio.mjs @ output_audio
+650	engine/sound/generate-ai-audio.mjs
+651	engine/sound/generate-ai-audio.mjs @ GOOGLE_API_KEY
+652	engine/page/sound/world.ts @ worldBus
+653	engine/page/sound/radio.ts @ RADIO_PATCHES
+654	Assess the suitability of the google ai audio approach for the stated conditions.
+655	engine/sound/generate-ai-audio.mjs @ silenceremove
+656	engine/test/ai-audio.mjs
+657	engine/sound/workbench/mcp.mjs
+658	home/src/engine/jolt.ts
+659	Assess the suitability of the jolt physics approach for the stated conditions.
+660	home/vite.config.ts
+661	home/src/engine/jolt.ts @ locateFile
+662	home/scripts/check-engine-no-page.mjs
+663	home/src/engine/jolt.ts @ BroadPhaseLayerInterfaceTable
+664	home/src/engine/jolt.ts @ RVec3
+665	home/src/engine/jolt.ts @ JoltInterface
+666	home/src/engine/jolt.ts @ BodyCreationSettings
+667	home/src/engine/jolt.ts @ SetGravityFactor
+668	home/src/engine/jolt.ts @ HingeConstraintSettings
+669	home/src/engine/jolt.ts @ ContactListenerJS
+670	home/src/engine/jolt.ts @ OnContactAdded
+671	home/bench/physics/jolt.ts @ HEAPF32
+672	home/bench/physics/jolt.ts @ mMaxHeightValue
+673	home/bench/physics/jolt.ts @ ArrayFloat
+674	home/bench/physics/jolt.ts @ CollideShapeBodyCollectorJS
+675	home/src/engine/jolt.ts @ mPenetrationSlop
+676	home/src/engine/jolt.ts @ SetTargetVelocity
+677	home/src/engine/world.ts
+678	home/src/engine/jolt.ts @ mAllowedDOFs
+679	home/src/engine/jolt.ts @ SetObjectLayer
+680	Choose routing, timing or review effort from dependencies and delivery risk.
+681	AGENTS.md#agents-and-models
+682	engine/bay/panel_gate.py
+683	scripts/hygiene.sh
+684	AGENTS.md:96
+685	Requires an owner decision about scope, authority or the intended experience.
+686	master/src/host.rs:1
+687	engine/door.mjs:462
+688	engine/door.mjs:469
+689	probes/lobby-transport/results/
+690	probes/lobby-transport/results/ (inferred timings and NAT extrapolations require separate verification)
+691	Choose a join payload size from latency and throughput at the target network distance.
+692	Exercise no-complete gathering, IPv4-only STUN and fixed ICE-port cases in probes/lobby-transport.
+693	Assess the suitability of the lobby transport approach for the stated conditions.
+694	probes/lobby-transport/helper.mjs
+695	probes/lobby-transport/loads.mjs
+696	guide/master.md
+697	Assess the suitability of the master server approach for the stated conditions.
+698	master/src/lib.rs
+699	master/src/host.rs @ read_buffer_size
+700	master/src/stall.rs
+701	master/src/lib.rs @ TimeoutLayer
+702	master/src/lib.rs @ map_response
+703	master/src/lib.rs @ expose_headers
+704	master/src/api.rs @ to_bytes
+705	guide/docs.json
+706	Choose structure and navigation based on what the reader is trying to find.
+707	Exercise the specified operation against guide/bindings.json
+708	Exercise the specified operation against scripts/docs.mjs
+709	Judge whether the observed behavior remains believable within the simulation budget.
+710	Related skill reference: .agents/skills/npc-ai/references/facts.md
+711	Related skill reference: .agents/skills/npc-ai/references/movement.md
+712	Related skill reference: .agents/skills/npc-ai/references/traffic.md
+713	Related skill reference: .agents/skills/npc-ai/references/decisions.md
+714	Related skill reference: .agents/skills/npc-ai/references/scale-and-authority.md
+715	engine/core/src/bodies/mod.rs
+716	engine/sf-walks.mjs
+717	Trace the public update path and compare its active method with the named algorithm.
+718	Decide where action selection, steering and movement should meet.
+719	Vary sim speed and wall time independently and inspect AI state progression.
+720	Evict and reconstruct a procedural crowd and compare identity and pose.
+721	Connect two pages to one world and compare observed authoritative decisions.
+722	Measure velocity and deceleration on approach to the destination.
+723	Cross reciprocal and nonreciprocal actors and measure collisions and separation.
+724	Repeat the same crowd scene near and far from the origin and compare relative poses.
+725	engine/core/src/nav/rvo.rs
+726	Carve a route after planning and check for invalidation and replanning.
+727	engine/core/src/lib.rs @ nav_mark_dirty
+728	Test agent-radius and headroom boundaries on narrow corridors and steps.
+729	guide/bindings.json @ string_pull
+730	Compare car following to the stated IDM law at zero gap and approach-speed extremes.
+731	Try a lane change that would force unsafe braking on the follower.
+732	engine/page/street.ts @ isLaneClear
+733	Judge whether a player notices or understands a gridlock recovery.
+734	Alternate near-tied scores and measure switching against the hold threshold.
+735	engine/rules/statetree.mjs @ scoreAction
+736	guide/bindings.json @ rainClear
+737	Lose, cancel, interrupt and complete a claim; assert release for the next actor.
+738	Count perception rays per update and test visibility behind occluders.
+739	Measure worst-case work and continuity as actors change simulation tiers.
+740	Delay the model response and require the frame loop to continue.
+741	engine/mind/form.mjs @ BEHAVIOR_NOTES
+742	engine/rules/statetree.mjs
+743	engine/rules/statetree.mjs @ createStateTree
+744	engine/rules/living-city.mjs @ releaseAllFor
+745	engine/rules/stimulus.mjs
+746	engine/core/src/perception.rs
+747	engine/page/street.ts
+748	engine/page/traffic-ai.ts
+749	engine/page/social.ts
+750	engine/mind/voice.mjs
+751	engine/core/src/nav/flow.rs
+752	engine/core/src/nav/astar.rs
+753	engine/core/src/bay.rs @ SPAN_RUBBLE
+754	engine/core/src/nav/tiles.rs
+755	engine/page/street.ts @ stepLateralShift
+756	engine/page/street.ts @ planLocalDetour
+757	engine/sf-walks.mjs @ lightFor
+758	engine/page/street.ts @ rtStuck
+759	engine/rules/smart-objects.mjs
+760	engine/rules/dispatch.mjs
+761	engine/rules/memory.mjs
+762	engine/rules/barks.mjs
+763	engine/core/src/lib.rs @ max_speed
+764	engine/page/bay.ts @ tileSize
+765	engine/core/src/nav/astar.rs @ coarse_hpa_corridor
+766	engine/page/street.ts @ followGapCells
+767	engine/page/street.ts @ rainDrivingFactors
+768	engine/page/street.ts @ crosswalkYieldBuffer
+769	Choose representative device, load, budget and acceptable trade-offs.
+770	Related skill reference: .agents/skills/performance/sources.md
+771	Related skill reference: .agents/skills/performance/references/measurement-and-budgets.md
+772	Related skill reference: .agents/skills/performance/references/memory-and-rust-wasm.md
+773	Related skill reference: .agents/skills/performance/references/js-wasm-workers-gpu.md
+774	Related skill reference: .agents/skills/performance/references/city-scale-algorithms.md
+775	engine/test/webkit-footprint.mjs
+776	engine/core/.cargo/config.toml
+777	engine/core/build.mjs
+778	engine/core/src/lib.rs
+779	Choose a representative workload and quiet baseline for the budget.
+780	Compare measured cache behavior before choosing a data layout.
+781	Measure branch behavior and dispatch cost on representative hot paths.
+782	Choose the packing axis from workload and measured SIMD throughput.
+783	Count allocator calls and inspect generated Wasm for bounds checks and libm in hot loops.
+784	engine/core/src/fine.rs @ get_unchecked
+785	Check the release profile and compare artifact bytes to a recorded budget.
+786	Record allocations during steady-state JS frames.
+787	engine/test/webkit.mjs @ phys_footprint
+788	engine/test/bay-wasm-camera.mjs @ TypedArray
+789	Inspect hot arrays and shape transitions under a representative workload.
+790	guide/bindings.json @ PACKED
+791	Force memory growth during a Wasm call and assert reads use the new buffer.
+792	engine/page/fine-core.ts
+793	Verify buffer transfer and test shared-memory capability with and without isolation.
+794	engine/serve.mjs @ credentialless
+795	Capture upload and pipeline creation calls during interactive updates.
+796	Record per-frame upload, readback and allocation counts against bounds.
+797	Record writeBuffer calls to the same range between command submissions and verify distinct draw values.
+798	Select a scale fixture and compare complexity and worst-frame latency.
+799	Measure peak WebContent footprint on the specified host against its budget.
+800	engine/core/src/broadphase.rs
+801	engine/page/gi.ts @ SunMaps
+802	engine/page/main.ts @ sunMost
+803	engine/page/main.ts @ resetWarmFrames
+804	engine/sf/brands.json @ DOUBLE
+805	Exercise the specified operation against engine/page/bay.ts
+806	engine/page/wasm.ts @ SharedArrayBuffer
+807	engine/page/avbd-rubble.ts
+808	engine/test/look.mjs
+809	engine/core/src/lib.rs @ FineBuf
+810	home/src/invent/prelude.ts
+811	home/scripts/check-invent.mjs
+812	Assess the suitability of the quickjs sandbox approach for the stated conditions.
+813	Assess the suitability of the raw webgpu approach for the stated conditions.
+814	engine/test/webkit.mjs @ WebContent
+815	engine/page/sun.ts @ baseArrayLayer
+816	host/tsconfig.json @ erasableSyntaxOnly
+817	engine/page/wasm.ts @ ArrayBufferLike
+818	engine/page/worker.ts
+819	engine/blocks/stage.ts @ GPUCanvasContext
+820	engine/blocks/pass.ts @ textureSampleCompareLevel
+821	Judge visible errors against the intended lighting and temporal behavior.
+822	Related skill reference: .agents/skills/rendering/references/facts.md
+823	Related skill reference: .agents/skills/rendering/references/temporal.md
+824	Related skill reference: .agents/skills/rendering/references/light.md
+825	Related skill reference: .agents/skills/rendering/references/media-and-lod.md
+826	engine/page/gi.ts
+827	engine/page/far.ts
+828	engine/page/march.ts @ envSpec
+829	engine/page/restir.ts @ evalClusterLightGGX
+830	Vary one light input and compare all dependent lighting passes.
+831	Trace linear buffers and count tone-map, encode and dither operations in final output.
+832	Render identical local scenes at large world offsets and compare subpixel stability.
+833	Round-trip near, far and invalid depths for each attachment.
+834	Move the camera and objects and compare pixel motion with the vector buffer.
+835	Render coincident edges across passes through a jitter cycle.
+836	Exercise disocclusion, cut and resize and check temporal history resets.
+837	Run with TAA disabled and inspect pass output for unresolved sampling.
+838	Compare sun and moon positions against sky, shadows and scattering.
+839	engine/page/main.ts @ lightBy
+840	Judge the shadow artifacts during motion against the cost of bias and resolution.
+841	Evaluate material identity across lighting within measured ranges.
+842	engine/page/water.ts
+843	Compare a narrow highlight at several sample footprints against a filtered reference.
+844	Compare falloff and BRDF outputs for the same lamp in all paths.
+845	engine/page/lights.ts
+846	engine/page/restir.ts @ retroReturn
+847	engine/page/march-shade.ts @ retroLocalLights
+848	Evaluate continuity between sky, fog and clouds under the same lighting.
+849	Measure screen-space changes through a level-of-detail transition.
+850	Trace actual passes and decide whether the named method describes them.
+851	engine/page/main.ts @ ensureFroxelFog
+852	engine/page/sky-lut.ts
+853	engine/page/fog.ts
+854	engine/page/main.ts @ rawSun
+855	engine/page/march-shade.ts
+856	engine/page/wheels.ts
+857	engine/page/dynamic-shadows.ts
+858	engine/page/volumetric-clouds.ts
+859	engine/page/march.ts @ specEnergy
+860	engine/page/weather.ts
+861	engine/page/march-shade.ts @ STEP_WALLS
+862	engine/page/taa.ts @ jitterPhaseCount
+863	engine/page/taa.ts @ cs_resolve
+864	engine/page/taa.ts @ clipTowardMu
+865	Choose stability and realism tolerances for this solver and scene.
+866	Related skill reference: .agents/skills/rigid-bodies/references/state.md
+867	Related skill reference: .agents/skills/rigid-bodies/references/contacts.md
+868	Related skill reference: .agents/skills/rigid-bodies/references/solvers.md
+869	Related skill reference: .agents/skills/rigid-bodies/references/destruction.md
+870	engine/core/src/bodies/living.rs @ BELLY_CRUSH_FROM
+871	engine/page/mover.ts @ living_repair
+872	Compare inertia and center of mass through rotated fixtures and rebuilds.
+873	Step a known fixture at varied render intervals and compare fixed-tick state.
+874	Integrate sustained angular velocity and bound quaternion norm drift.
+875	Compare damping over a fixed duration at multiple step sizes.
+876	Check total impulse constraints after each iterative contact solve.
+877	Reuse persistent contacts at changed step sizes and inspect starting impulses.
+878	guide/bindings.json @ contact_feature_key
+879	Compare post-impact normal velocity against the pre-solve restitution target.
+880	Initialize overlap at rest and bound separation velocity and correction.
+881	Measure tangent impulse against each contact's own normal impulse and friction.
+882	guide/bindings.json @ push_touch
+883	Tune iterations against measured convergence for supported mass ratios.
+884	guide/bindings.json @ SETTLED
+885	engine/core/src/bodies/mod.rs @ PILE_WORK
+886	Discrete contact sampling bound; verify against the stated step and thickness.
+887	Remove support under a sleeping body and inspect wake and subsequent motion.
+888	Compare coupled contact and joint residuals after a shared update.
+889	Replay one destruction decision across peers and compare resulting bodies.
+890	Compare total momentum before and after breakup including declared impulses.
+891	engine/core/src/bodies/carve.rs
+892	Saturate debris through each spawn route and assert caps and cleanup.
+893	Compare active solver operations with the method claimed in comments.
+894	engine/core/src/bodies/mod.rs @ DynamicBvh
+895	engine/core/src/bodies/mod.rs @ rebuild_broadphase_hash
+896	engine/core/src/bodies/solver_step.rs @ is_big
+897	engine/core/src/bodies/vehicle.rs @ ride_slope_contact
+898	home/src/engine/jolt.ts @ LinearCast
+899	engine/core/src/support.rs @ tall_far_loose
+900	engine/core/src/bodies/solver_step.rs @ crush_gap
+901	engine/core/src/bodies/mod.rs @ lift_step
+902	engine/core/src/bodies/settle.rs @ stiff_stays_whole
+903	engine/core/src/bodies/mod.rs @ queue_owed
+904	engine/core/src/bodies/settle.rs @ HEAP_CLIMB
+905	engine/page/crash-opening.ts
+906	engine/core/src/bodies/solver_step.rs @ spins_a
+907	engine/core/src/joints.rs @ evaluate_plastic_yield
+908	engine/core/src/ragdoll.rs
+909	engine/core/src/ragdoll.rs @ collide_ragdolls
+910	engine/core/src/lib.rs @ inv_inertia
+911	engine/core/src/lib.rs @ set_weighs
+912	engine/core/src/bodies/mod.rs @ LIFT_CELLS
+913	guide/bindings.json @ set_pose
+914	guide/engine-core.md:24
+915	engine/core/src/bodies/mod.rs @ rest_budget
+916	engine/core/src/bodies/mod.rs @ recent_contacts
+917	engine/core/src/bodies/sleep.rs @ anchors_bracket
+918	guide/bindings.json @ HUNG_SPEED
+919	guide/bindings.json @ STILL_FOR
+920	engine/core/src/bodies/sleep.rs
+921	guide/bindings.json @ propagate_wakes
+922	guide/bindings.json @ wake_in_aabb
+923	engine/core/src/bodies/cleave.rs @ hang_above
+924	engine/core/src/bodies/cleave.rs @ take_held
+925	engine/core/src/water.rs @ gained_gen
+926	engine/core/src/bodies/far.rs @ lumps_from_map
+927	engine/core/src/bodies/sleep.rs @ take_out_retired_sleeper
+928	engine/core/src/bodies/sleep.rs @ known_under
+929	guide/bindings.json @ busy_now
+930	engine/core/src/bodies/mod.rs @ GhostMove
+931	engine/core/src/bodies/sleep.rs @ corner_down_inward_local
+932	engine/core/src/lib.rs @ no_mangle
+933	Assess the suitability of the rust wasm core approach for the stated conditions.
+934	engine/core/src/abi_check.rs
+935	engine/test/wasm-parity.mjs
+936	guide/engine-core.md:71
+937	engine/page/worker.ts @ tree_words
+938	engine/core/src/fine.rs @ encodeRuns
+939	engine/page/sound/music/rules.ts
+940	engine/sf/fleet.mjs @ sculptOjai
+941	host/src/sandbox.ts @ filesystem
+942	host/src/sandbox.ts @ allowRead
+943	host/src/sandbox.ts @ denyWrite
+944	host/src/sandbox.ts @ allowLocalBinding
+945	Assess the suitability of the sdf sculpting approach for the stated conditions.
+946	An intended progression for creators; validate the sequence with first-session observation.
+947	street/client/main.ts @ serverCertificateHashes
+948	street/src/agents.ts @ McpServer
+949	Assess the suitability of the seat transport approach for the stated conditions.
+950	street/test/resident.ts @ CLAUDECODE
+951	guide/bindings.json @ Http3Server
+952	Cited NWS API user-agent guidance.
+953	Historical implementation claim contradicted by deploy/worker.test.mjs:72.
+954	Assess the suitability of the sf sky approach for the stated conditions.
+955	deploy/worker.mjs:82
+956	deploy/worker.mjs:84
+957	engine/page/almanac.ts:97
+958	Compare the airport observation with a foggy city morning before generalizing.
+959	Weigh provider reliability, licensing and need before reopening this choice.
+960	engine/page/almanac.ts
+961	engine/test/almanac.mjs
+962	engine/test/sf-modes.mjs
+963	site/test/sf-night.test.mjs
+964	Compare service schema, probe availability and realm location with the recorded baseline.
+965	Choose error bounds and determinism guarantees appropriate to the simulation.
+966	Related skill reference: .agents/skills/simulation-numerics/sources.md
+967	Related skill reference: .agents/skills/simulation-numerics/references/integration-and-stepping.md
+968	Related skill reference: .agents/skills/simulation-numerics/references/floating-point-at-scale.md
+969	Related skill reference: .agents/skills/simulation-numerics/references/determinism-and-wasm.md
+970	engine/core/src/bodies/solver_step.rs
+971	engine/bay/sf-squares.json
+972	Vary frame intervals and stalls and verify coupled subsystems share bounded fixed steps.
+973	Feed irregular display intervals and bound pose interpolation or extrapolation.
+974	engine/page/main.ts @ drawAhead
+975	Sweep spring stiffness and step size and measure bounded energy.
+976	Compare substeps and iterations at equal CPU cost for the actual solver.
+977	Compare damping and smoothing after equal elapsed time at different rates.
+978	Advance clocks past the f32 precision horizon and measure tick resolution.
+979	Translate the fixture to city-scale coordinates and compare local deltas.
+980	Select scale-aware error tolerances and inspect cancellation at extreme inputs.
+981	Inject nonfinite and out-of-domain inputs and assert finite state or explicit failure.
+982	Exercise long spins and huge angles and bound norm error and wrapping time.
+983	Identify which peers and architectures must reproduce the result.
+984	engine/core/src/solver.rs @ FastMix
+985	Dimension-check formulas and exercise known conversions at module boundaries.
+986	engine/core/src/bodies/mod.rs @ manifold_cache
+987	engine/core/src/beams.rs
+988	engine/core/src/bodies/tests/crashes.rs @ slow_things_move_as_far_in_san_francisco_as_at_the_first_cell
+989	engine/core/src/ragdoll.rs @ DetachedLimb
+990	Comparison of integration formulas and costs
+991	Judge visual style, hierarchy and readability against the intended site experience.
+992	Inspect the fixture, screenshot matrix, reviewer record and reported CSS metrics.
+993	Check the specified computed style, interaction or timing in the rendered site at desktop and mobile sizes.
+994	Judge typography, hierarchy and motion in the rendered page.
+995	Measure computed motion durations; exempt sheets and modals.
+996	Choose reference sounds and perceptually meaningful comparisons.
+997	engine/ears/ranges.json
+998	engine/ears/bench.mjs
+999	engine/ears/compare.py
+1000	engine/ears/damage.json
+1001	engine/ears/score.py
+1002	Related skill reference: .agents/skills/sound-judge/literature.md
+1003	engine/test/music.mjs
+1004	engine/page/sound/radio-providers.ts
+1005	guide/bindings.json @ ENABLED_STREAMING_PROVIDERS
+1006	engine/page/sound/radio-providers.ts @ client_secret
+1007	Assess the suitability of the streaming music approach for the stated conditions.
+1008	Exercise playback activation with and without a user gesture on the target browser.
+1009	Scan tracked assets and public bundles for provider secrets or signed private tokens.
+1010	Capture network requests on startup and in headless mode before any explicit playback.
+1011	Decide which unknown affects the next change and whether evidence resolves it.
+1012	Retry a persisted checkpoint before restoring missing state; assert prior receipts and native values survive.
+1013	Enumerate configured roles and compare them to the roles exercised in registration tests.
+1014	Keep all other inputs valid; assert exact-limit acceptance and first-byte-over rejection at the public boundary.
+1015	Require the mutation to fail the designated assertion, and distinguish unrelated test errors.
+1016	Keep a reproducing fixture for the observed failure and compare source identity across verification steps.
+1017	Assess the suitability of the tsl stylised post approach for the stated conditions.
+1018	street/client/main.ts @ toneMapping
+1019	home/src/plugins/postfx.ts @ renderOutput
+1020	home/src/engine/flames.ts @ screenUV
+1021	home/src/engine/heat.ts @ depthBuffer
+1022	home/src/villagers/rig.ts
+1023	home/src/plugins/postfx.ts @ RenderPipeline
+1024	Executable probe fixture; implementation, not instruction prose.
+1025	Review full-size output against the reference and intended interaction.
+1026	Interpret the visible fault and choose the repair while operating the control.
+1027	Judge contact, clearance and light response between the control and mounting surface.
+1028	engine/kit/tools/physical-specimens.mjs
+1029	Inspect artifact dimensions, themes, camera poses, before/after pair and independent reviewer identities.
+1030	home/notes/build/look-log.md
+1031	engine/core/src/bodies/living.rs @ boost_ask
+1032	Judge handling feel and fidelity against the intended vehicle and driving conditions.
+1033	Related skill reference: .agents/skills/vehicle-dynamics/references/tyres.md
+1034	Related skill reference: .agents/skills/vehicle-dynamics/references/surfaces.md
+1035	Related skill reference: .agents/skills/vehicle-dynamics/references/chassis.md
+1036	Related skill reference: .agents/skills/vehicle-dynamics/references/engines-and-games.md
+1037	guide/bindings.json @ GRIPS
+1038	engine/core/src/bodies/living.rs @ impact_cool
+1039	Sweep simultaneous braking and cornering and bound resultant impulse by tyre grip.
+1040	Choose tyre fidelity from the handling target and compare slip/force curves.
+1041	Sweep forward speed through zero with drive and braking and assert finite forces.
+1042	Compare axle loads against measured acceleration and rule out duplicate transfer.
+1043	Tyre load-sensitivity relation and measured examples are reference physics.
+1044	Choose whether the vehicle model needs wheel inertia and torque state.
+1045	Interrupt an assist at impact and verify its input or bounded impulse path.
+1046	Sweep spring frequency against the fixed step and bound oscillation.
+1047	Measure grip on dry and wet surfaces as speed and water depth vary.
+1048	Record stopping distance, acceleration and steady cornering against handling bounds.
+1049	Detach a wheel and inspect contact count, center of mass and remaining drive.
+1050	Release throttle on flat ground and compare coast-down and top-speed equilibrium.
+1051	Sweep input across zero and let commands expire; check continuity and release.
+1052	Permute wheel order and compare resulting chassis impulses.
+1053	engine/core/src/bodies/living.rs @ low_loss
+1054	home/package.json
+1055	home/scripts/measure.mjs
+1056	Assess the suitability of the village home stack approach for the stated conditions.
+1057	home/src/kernel.ts @ WebGPURenderer
+1058	Compare pinned versions and probe outcomes against the recorded versions and outcomes.
+1059	Judge cue timing, readability and the cost of the effect in play.
+1060	Related skill reference: .agents/skills/visual-effects/references/facts.md
+1061	Related skill reference: .agents/skills/visual-effects/references/particles.md
+1062	Related skill reference: .agents/skills/visual-effects/references/smoke-and-fire.md
+1063	Related skill reference: .agents/skills/visual-effects/references/marks-and-screen.md
+1064	engine/page/gpu-particles.ts
+1065	Suppress cosmetic effects and assert authoritative simulation results are identical.
+1066	Pause and vary sim speed and verify emission and aging follow the same clock.
+1067	Compare equal-duration effects across frame rates and check population caps.
+1068	Measure particle falls against world gravity or the declared effect-specific value.
+1069	Measure GPU time and covered pixels at worst overlap for each tier.
+1070	Composite known colors over test backgrounds and compare premultiplied results.
+1071	Move particles through known depths and measure edge fade.
+1072	Compare compositing orders where differently colored translucent effects overlap.
+1073	Inspect temporal rejection or motion data at moving effect pixels.
+1074	Judge whether exposure preserves the relative emphasis of impact and aftermath.
+1075	Compare illumination beside an emitter and particles inside and outside shadow.
+1076	Judge anticipation, peak and dissipation while the effect plays.
+1077	Saturate each pool on each tier and trace eviction, caps and allocations.
+1078	Decide whether the intended phenomenon needs fluid simulation or directed motion.
+1079	Move or remove a marked surface and advance past mark expiry.
+1080	Measure flash frequency, region and intensity during the worst full-screen effect.
+1081	Compare active effect operations to the method advertised by the interface.
+1082	engine/page/gpu-particles.ts @ createGpuParticles
+1083	engine/page/smoke-grid.ts
+1084	engine/page/crumbs.ts @ depthSize
+1085	engine/page/main.ts @ rainTime
+1086	engine/page/main.ts @ lastBlast
+1087	engine/page/marks.ts
+1088	engine/page/glow.ts @ lastFx
+1089	engine/page/glow.ts @ tonemapAgX
+1090	engine/page/glow.ts @ lastRgb
+1091	engine/page/puffs.ts @ fireOpac
+1092	home/src/engine/voxels.ts
+1093	Assess the suitability of the voxel world approach for the stated conditions.
+1094	home/scripts/check-voxels.mjs
+1095	street/src/wire.ts @ CutRecord
+1096	street/test/cells.ts
+1097	home/src/engine/cells.ts @ cellsFrom
+1098	home/src/voice/context.ts @ sinkId
+1099	home/src/voice/engine.ts @ PeriodicWave
+1100	Assess the suitability of the web audio voice approach for the stated conditions.
+1101	home/src/voice/buses.ts @ WaveShaperNode
+1102	home/src/voice/buses.ts @ DynamicsCompressorNode
+1103	home/src/voice/context.ts
+1104	engine/page/summon.ts @ requestIdleCallback
+1105	engine/page/input.ts @ mousedown
+1106	home/scripts/check-sound.mjs
+1107	home/scripts/demo-babble.mjs @ blackdetect
+1108	home/scripts/demo-babble.mjs
+1109	home/src/voice/buses.ts
+1110	home/src/sound/contract.ts
+1111	home/sound-lab.html
+1112	engine/kit/src/core/sound.js @ webkitAudioContext
+1113	engine/test/webkit-footprint.mjs @ WKWebView
+1114	engine/test/sf-phone.mjs
+1115	Assess the suitability of the webkit footprint approach for the stated conditions.
+1116	guide/bindings.json @ BUDGET_MB
