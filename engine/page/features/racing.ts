@@ -711,7 +711,8 @@ export const racingFeature: RacingFeature = {
     restart = restartKey(race)
     offs.push(bindFlares(race, flares, 'player', () => seconds * 1000))
     offs.push(race.on('launch', (e) => { if (e.racerId === 'player' && e.boost > 0) launchUntil = clock + e.boostMs }))
-    offs.push(race.on('reset', () => { nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
+    offs.push(race.on('checkpoint', (e) => { if (e.racerId === 'player') hudState.splitDelta = e.deltaMs === null ? null : e.deltaMs / 1000 })) // the split plate's delta (null until there is a best run to compare against)
+    offs.push(race.on('reset', () => { hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
     offs.push(race.on('finish', (e) => {
       if (e.racerId !== 'player' || !hud) return
       hud.finish({ position: e.place, racers: race?.standings().length ?? 1, totalTime: e.totalMs / 1000, bestLap: race?.best()?.lapMs != null ? race.best()!.lapMs! / 1000 : null, copsWrecked: cops?.takedowns ?? 0 })
@@ -733,6 +734,7 @@ export const racingFeature: RacingFeature = {
     if (mine !== run) return false
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
     hudState.ability.kind = c.ability
+    hudState.splitDelta = null // (the last race's delta is not this race's)
     hudState.laps = found.laps
     hudState.circuit = found.mode === 'circuit'
     hudState.racers = race.standings().length
