@@ -11,6 +11,8 @@ const PATCH_STEPS = 2
 const MASK_SIDE = 2048
 // Largest coarse-to-source distance (source units, 2.5 cm) at which a mask pixel trusts the source texture.
 const MASK_MAX_GAP = 0.1
+// Minimum chart-projection depth excess (cells, 25 mm) for an overhanging trim face to yield its mask chart spot.
+const OVERHANG_GAP = 2.5
 // How far (mask pixels) a trusted texel's trim spreads over untrusted pixels before they keep their coarse layer.
 const MASK_FILL = 48
 // Width (mask pixels) of the band beside a paint/trim label border where the 4K texture alone decides trim.
@@ -909,12 +911,14 @@ function offSurfaceFaces(faces, size) {
 }
 
 /**
- * Faces of the shared paint/trim charts that lose more than 8% of their own pixels to a sheet nearer than 2.5 mm
- * in the chart's projection (rasterized at 1024 x 1024 over each chart's projected extent): a wheel-well face under
- * its arch would read the fender's mask, a door panel behind the mirror the mirror's. Faces sharing an edge meet
- * at equal depth there, so they never count against each other.
+ * Faces of the shared paint/trim charts that lose more than 8% of their own pixels to a sheet nearer than 2.5 mm in
+ * the chart's projection (rasterized at 1024 x 1024 over each chart's projected extent), or overhanging trim faces
+ * sitting more than OVERHANG_GAP (2.5 cells, ~62.5 mm) proud in front of paint: a wheel-well face under its arch
+ * would read the fender's mask, and an overhanging mirror bottom would stamp black trim onto the door behind it, so
+ * either takes a chart of its own instead. Faces sharing an edge meet at equal depth there, so they never count against
+ * each other.
  */
-function hiddenSurfaceFaces(faces) {
+export function hiddenSurfaceFaces(faces) {
   const R = 1024
   const byChart = new Map()
   faces.forEach((face, f) => {
@@ -933,8 +937,10 @@ function hiddenSurfaceFaces(faces) {
     }
     const scale = [0, 1].map((i) => (R - 1) / Math.max(max[i] - min[i], 1e-6))
     const nearest = new Float32Array(R * R).fill(-Infinity)
+    const winner = new Int32Array(R * R).fill(-1)
+    const overhang = new Uint8Array(list.length)
     const covered = new Int32Array(list.length), beaten = new Int32Array(list.length)
-    // Visits every pixel of face k with its depth; the first pass keeps the nearest, the second counts losses.
+    // Visits every pixel of face k with its depth; keeps the nearest depth and winning face, or counts losses.
     const raster = (k, visit) => {
       const tri = projected[k].map((p) => [(p[0] - min[0]) * scale[0], (p[1] - min[1]) * scale[1]])
       const [a, b, c] = tri
@@ -950,12 +956,44 @@ function hiddenSurfaceFaces(faces) {
         visit(y * R + x, depths[0]*w0 + depths[1]*w1 + depths[2]*w2)
       }
     }
-    list.forEach((_, k) => raster(k, (i, d) => { if (d > nearest[i]) nearest[i] = d }))
     list.forEach((_, k) => raster(k, (i, d) => {
-      covered[k]++
-      if (nearest[i] > d + MASK_MAX_GAP) beaten[k]++
+      if (d > nearest[i]) { nearest[i] = d; winner[i] = k }
     }))
-    list.forEach((f, k) => { if (covered[k] && covered[k] - beaten[k] < covered[k] * 0.92) hidden.push(f) })
+    // Pass 1: proud overhanging trim faces (layer 2) sitting > OVERHANG_GAP in front of paint (layer 0) yield first.
+    list.forEach((_, k) => {
+      if (faces[list[k]].layer !== 0) return
+      raster(k, (i, d) => {
+        const win = winner[i]
+        if (win >= 0 && win !== k && faces[list[win]].layer === 2 && nearest[i] > d + OVERHANG_GAP) overhang[win] = 1
+      })
+    })
+    let hadOverhang = false
+    for (let k = 0; k < list.length; k++) {
+      if (!overhang[k]) continue
+      hidden.push(list[k])
+      hadOverhang = true
+    }
+    if (hadOverhang) {
+      nearest.fill(-Infinity)
+      winner.fill(-1)
+      list.forEach((_, k) => {
+        if (overhang[k]) return
+        raster(k, (i, d) => {
+          if (d > nearest[i]) { nearest[i] = d; winner[i] = k }
+        })
+      })
+    }
+    // Pass 2: drop remaining faces losing > 8% of their pixels to a nearer face.
+    list.forEach((_, k) => {
+      if (overhang[k]) return
+      raster(k, (i, d) => {
+        covered[k]++
+        if (nearest[i] > d + MASK_MAX_GAP) beaten[k]++
+      })
+    })
+    list.forEach((f, k) => {
+      if (!overhang[k] && covered[k] && covered[k] - beaten[k] < covered[k] * 0.92) hidden.push(f)
+    })
   }
   return hidden
 }

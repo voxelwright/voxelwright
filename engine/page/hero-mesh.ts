@@ -19,6 +19,8 @@ export const HERO_SOOT = [0.082,0.084,0.090] as const
 export const HERO_COWL_BACKING = [-3, 2, 0] as const
 /** Rest-normal offsets for exterior paint, trim, and fascia whose primary backing is recessed. */
 export const HERO_BACKING_OFFSETS = [-.5,-1,-1.5,-2,1,-2.5,2,-3,3,-4] as const
+/** GPU-only vertex copy flag marking intact triangles backed by `heroSurfaceOccupancy` (bit 3, outside HMS1). */
+export const HERO_GPU_FLAG_BASELINE_SUPPORTED = 8
 const VERTEX_BYTES = 20
 const CAP_VERTEX_BYTES = 36
 const align = (bytes: number, step: number) => Math.ceil(bytes / step) * step
@@ -336,6 +338,87 @@ function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint8Array,
   }
   return result
 }
+
+/**
+ * Mark vertices of intact triangles whose corners and centroid all find support in `backing` (+ `HERO_BACKING_OFFSETS`)
+ * with `HERO_GPU_FLAG_BASELINE_SUPPORTED` on the GPU vertex copy (never mutating wire HMS1 bytes).
+ */
+export function markBaselineSupported(
+  vertices: Uint8Array<ArrayBuffer>,
+  indices: Uint8Array<ArrayBuffer>,
+  backing: Uint8Array,
+  size: V3,
+): Uint8Array<ArrayBuffer> {
+  const [sx, sy, sz] = size
+  const vCount = vertices.byteLength / VERTEX_BYTES
+  // decodeMesh aligns the index buffer slice to 4 bytes, so odd triangle counts carry 2 trailing pad bytes.
+  const triCount = Math.floor(indices.byteLength / 6)
+  const v = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength)
+  const idx = new DataView(indices.buffer, indices.byteOffset, indices.byteLength)
+  const hasCell = (px: number, py: number, pz: number) => {
+    const ox = Math.floor(px), oy = Math.floor(py), oz = Math.floor(pz)
+    for (let dy = -1; dy <= 1; dy++) {
+      const y = oy + dy
+      if (y < 0 || y >= sy) continue
+      for (let dz = -1; dz <= 1; dz++) {
+        const z = oz + dz
+        if (z < 0 || z >= sz) continue
+        const row = (y * sz + z) * sx
+        for (let dx = -1; dx <= 1; dx++) {
+          const x = ox + dx
+          if (x >= 0 && x < sx && backing[row + x]) return true
+        }
+      }
+    }
+    return false
+  }
+  const hasSupport = (px: number, py: number, pz: number, nx: number, ny: number, nz: number, layer: number) => {
+    if (hasCell(px, py, pz)) return true
+    if (layer === 0 || layer === 2 || layer === 3 || layer === 4 || layer === 5) {
+      for (let k = 0; k < HERO_BACKING_OFFSETS.length; k++) {
+        const off = HERO_BACKING_OFFSETS[k]
+        if (hasCell(px + nx * off, py + ny * off, pz + nz * off)) return true
+      }
+    }
+    return false
+  }
+  const pos = new Float32Array(vCount * 3)
+  const norm = new Float32Array(vCount * 3)
+  const vOk = new Uint8Array(vCount)
+  for (let i = 0; i < vCount; i++) {
+    const off = i * VERTEX_BYTES
+    const px = readHalf(v.getUint16(off, true))
+    const py = readHalf(v.getUint16(off + 2, true))
+    const pz = readHalf(v.getUint16(off + 4, true))
+    const [nx, ny, nz] = readNormal(v, off)
+    pos[i * 3] = px; pos[i * 3 + 1] = py; pos[i * 3 + 2] = pz
+    norm[i * 3] = nx; norm[i * 3 + 1] = ny; norm[i * 3 + 2] = nz
+    vOk[i] = hasSupport(px, py, pz, nx, ny, nz, v.getUint8(off + 16)) ? 1 : 0
+  }
+  const sup = Uint8Array.from(vOk)
+  for (let t = 0; t < triCount; t++) {
+    const a = idx.getUint16(t * 6, true), b = idx.getUint16(t * 6 + 2, true), c = idx.getUint16(t * 6 + 4, true)
+    if (!vOk[a] || !vOk[b] || !vOk[c]) {
+      sup[a] = 0; sup[b] = 0; sup[c] = 0
+      continue
+    }
+    const cx = (pos[a * 3] + pos[b * 3] + pos[c * 3]) / 3
+    const cy = (pos[a * 3 + 1] + pos[b * 3 + 1] + pos[c * 3 + 1]) / 3
+    const cz = (pos[a * 3 + 2] + pos[b * 3 + 2] + pos[c * 3 + 2]) / 3
+    const nxs = norm[a * 3] + norm[b * 3] + norm[c * 3]
+    const nys = norm[a * 3 + 1] + norm[b * 3 + 1] + norm[c * 3 + 1]
+    const nzs = norm[a * 3 + 2] + norm[b * 3 + 2] + norm[c * 3 + 2]
+    const nl = Math.hypot(nxs, nys, nzs) || 1
+    const layer = v.getUint8(a * VERTEX_BYTES + 16)
+    if (!hasSupport(cx, cy, cz, nxs / nl, nys / nl, nzs / nl, layer)) {
+      sup[a] = 0; sup[b] = 0; sup[c] = 0
+    }
+  }
+  for (let i = 0; i < vCount; i++) {
+    if (sup[i]) vertices[i * VERTEX_BYTES + 17] |= HERO_GPU_FLAG_BASELINE_SUPPORTED
+  }
+  return vertices
+}
 /** Box-filtered mip chain of a square RGBA8 mask, level 0 first. */
 function maskMips(pixels: Uint8Array<ArrayBuffer>, side: number) {
   const levels = [pixels]
@@ -397,7 +480,7 @@ function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput, m
   if (extent(device, baseline.size) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
   const { draws, rects } = resolveDrawCharts(mesh, charts)
   const backing = heroSurfaceOccupancy(baseline)
-  const vertex = uploadBuffer(device, 'hero-vertices', vertexOcclusion(mesh.vertices,backing,baseline.size), GPUBufferUsage.VERTEX)
+  const vertex = uploadBuffer(device, 'hero-vertices', markBaselineSupported(vertexOcclusion(mesh.vertices,backing,baseline.size), mesh.indices, backing, baseline.size), GPUBufferUsage.VERTEX)
   const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
   const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
   const mips = Math.log2(mesh.atlasSide) + 1
@@ -915,6 +998,7 @@ fn covered(in: SurfaceVertex, front: bool) -> bool {
     let own = vec3i(floor(in.rest)) - obj.crop.xyz;
     return all(own >= vec3i(0)) && all(own < vec3i(obj.sizeMode.xyz));
   }
+  if ((obj.sizeMode.w & 1u) == 0u && (in.tags.y & ${HERO_GPU_FLAG_BASELINE_SUPPORTED}u) != 0u) { return true; }
   var cell = supportedCell(in.supportScuff.xyz);
   // Rounded inward fascia and recessed trim may sit farther from the primary
   // backing than a plain exterior face. Resolve the backing using the source
@@ -1219,10 +1303,12 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     && in.tags.w != ${HERO_PART_ID.ENGINE_BAY}u && !CAP;
   var surfaceTexel = vec4f(0);
   if (maskFace) {
-    // Keep the footprint within the mask's four-pixel chart gutter, so a trim border stays crisp, not mipped grey.
-    // A phone's 1024 mask has a two-pixel gutter, and the coverage weight below undoes the empty share past it.
-    let footprint = min(1.0, (4.0/f32(textureDimensions(surfaceMask).x)) / max(max(length(atlasDx),length(atlasDy)),1e-7));
-    surfaceTexel = textureSampleGrad(surfaceMask,atlasSampler,in.uv,atlasDx*footprint,atlasDy*footprint);
+    // Drop 2x2 quad-seam UV discontinuities straight to mip 0 so a chart seam never pulls mip 2+ shut lines or
+    // trim across 16 texels into clean paint, and cap smooth footprints at 1.5 texels (inside the 2 px phone gutter).
+    let texelSize = 1.0 / f32(textureDimensions(surfaceMask).x);
+    let gradMax = max(length(atlasDx), length(atlasDy));
+    let footprint = select(min(1.0, (1.5 * texelSize) / max(gradMax, 1e-7)), 0.0, gradMax > 6.0 * texelSize);
+    surfaceTexel = textureSampleGrad(surfaceMask, atlasSampler, in.uv, atlasDx * footprint, atlasDy * footprint);
   }
   let masked = surfaceTexel.a > .001;
   // Mip and bilinear footprints at a chart edge average in the empty gutter (all zero): undo that weight.
@@ -2078,25 +2164,29 @@ fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
 }
 struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn colour(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let keep = covered(in,front);
   let m = material(in,front);
-  if (!covered(in,front)) { discard; }
+  if (!keep) { discard; }
   return display(in,m,front);
 }
 @fragment fn colourVel(in: SurfaceVertex,@builtin(front_facing) front: bool) -> WithVelocity {
+  let keep = covered(in,front);
   let m = material(in,front);
-  if (!covered(in,front)) { discard; }
+  if (!keep) { discard; }
   return WithVelocity(display(in,m,front),motion(in));
 }
 @fragment fn aux(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let keep = covered(in,front);
   let m = material(in,front);
-  if (!covered(in,front)) { discard; }
+  if (!keep) { discard; }
   let optic = in.tags.x==1u || m.metal>=.6 || in.tags.x==CUT_CORE || dot(m.emission,m.emission)>1e-6;
   return vec4f(select(clamp(m.albedo,vec3f(.25),vec3f(1)),vec3f(1),optic),m.reactive);
 }
 @fragment fn probe(in: SurfaceVertex,@builtin(front_facing) front: bool) {
+  let keep = covered(in,front);
   let m = material(in,front);
   let slot = findProbeSlot(in.position.xy);
-  if (slot < 0 || !covered(in,front)) { return; }
+  if (slot < 0 || !keep) { return; }
   let depth = textureLoad(finalDepth,vec2i(in.position.xy),0);
   if (abs(depth-in.position.z)>0.00000018) { return; }
   let terms = shade(in,m,front);

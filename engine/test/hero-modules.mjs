@@ -14,9 +14,9 @@ import { writePng } from '../sf/detail.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
 import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
 import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
-import { decodeMesh, HERO_SHADER, heroSurfaceMaskOn, loadSurfaceMask, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
+import { decodeMesh, HERO_GPU_FLAG_BASELINE_SUPPORTED, HERO_SHADER, heroSurfaceMaskOn, heroSurfaceOccupancy, loadSurfaceMask, markBaselineSupported, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
-import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
+import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, hiddenSurfaceFaces, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
 function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
@@ -1108,4 +1108,81 @@ test('triangleDistance measures to the face, not its box (#584)', () => {
   assert.equal(triangleDistance([2, 2, 3], a, b, c), 3)
   assert.ok(Math.abs(triangleDistance([8, 8, 0], a, b, c) - Math.hypot(3, 3)) < 1e-9, 'beyond the hypotenuse, inside the box')
   assert.equal(triangleDistance([-4, 0, 3], a, b, c), 5)
+})
+
+test('surfaceMask drops quad-seam UV jumps to mip 0 and caps smooth footprints at 1.5 texels (#584)', () => {
+  assert.match(HERO_SHADER, /let texelSize = 1\.0 \/ f32\(textureDimensions\(surfaceMask\)\.x\);/)
+  assert.match(HERO_SHADER, /let gradMax = max\(length\(atlasDx\), length\(atlasDy\)\);/)
+  assert.match(HERO_SHADER, /let footprint = select\(min\(1\.0, \(1\.5 \* texelSize\) \/ max\(gradMax, 1e-7\)\), 0\.0, gradMax > 6\.0 \* texelSize\);/)
+  assert.doesNotMatch(HERO_SHADER, /\(4\.0\/f32\(textureDimensions\(surfaceMask\)\.x\)\)/)
+})
+
+test('covered() uses HERO_GPU_FLAG_BASELINE_SUPPORTED for intact pieces before material() in fragment entrypoints and markBaselineSupported tags only full triangles (#584)', () => {
+  assert.match(HERO_SHADER, /if \(\(obj\.sizeMode\.w & 1u\) == 0u && \(in\.tags\.y & 8u\) != 0u\) \{ return true; \}/)
+  assert.doesNotMatch(HERO_SHADER, /fn hasBaselineSupport\(/)
+  for (const fn of ['colour', 'colourVel', 'aux', 'probe']) {
+    const idx = HERO_SHADER.indexOf(`@fragment fn ${fn}(`)
+    assert.ok(idx >= 0, `missing fragment entrypoint ${fn}`)
+    const body = HERO_SHADER.slice(idx, idx + 320)
+    const keepPos = body.indexOf('let keep = covered(in,front);')
+    const matPos = body.indexOf('let m = material(in,front);')
+    assert.ok(keepPos >= 0 && matPos > keepPos, `${fn} must evaluate covered() before material()`)
+  }
+  const size = [12, 12, 12]
+  const kinds = new Uint8Array(12 * 12 * 12)
+  // Solid backing strip along x = 2..=4, y = 2..=4, z = 2 (floating quad at z=10 stays unsupported, straddling tri clears all 3 verts).
+  for (let y = 2; y <= 4; y++) for (let x = 2; x <= 4; x++) kinds[(y * 12 + 2) * 12 + x] = 1
+  const backing = heroSurfaceOccupancy({ size, kinds })
+  const atlas = new Uint8Array(128 * 128 * 4)
+  const packed = packHeroMesh({
+    vertices: Float32Array.of(
+      // Supported tri corners (0,1,2)
+      2.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      3.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      3.0, 3.5, 2.5, 0, 0, 1, 0, 0,
+      // Floating unsupported tri corners (3,4,5)
+      2.5, 2.5, 10.5, 0, 0, 1, 0, 0,
+      3.5, 2.5, 10.5, 0, 0, 1, 0, 0,
+      3.0, 3.5, 10.5, 0, 0, 1, 0, 0,
+      // Straddling tri corners (6,7,8): v6 & v7 sit inside backing x=2..3,y=2..4, v8 sits far outside at x=10
+      2.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      3.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      10.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+    ),
+    tags: Uint8Array.from({ length: 9 * 4 }, () => 0),
+    ranges: Uint32Array.of(0, 9, 0, 0),
+    indices: Uint16Array.of(0, 1, 2, 3, 4, 5, 6, 7, 8),
+    atlas,
+  })
+  const mesh = decodeMesh(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength))
+  const marked = markBaselineSupported(mesh.vertices.slice(), mesh.indices, backing, size)
+  const flagAt = (i) => marked[i * 20 + 17]
+  assert.ok([0, 1, 2].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) !== 0), 'fully backed tri receives support bit')
+  assert.ok([3, 4, 5].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) === 0), 'floating tri keeps support bit clear')
+  assert.ok([6, 7, 8].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) === 0), 'straddling tri clears support bit on all 3 corners')
+})
+
+test('hiddenSurfaceFaces drops overhanging trim above 2.5 cells while preserving flush window trim and roof rails (#584)', () => {
+  const chart = { surface: true, projected: (p) => [p[0], p[1]], depth: (p) => p[2] }
+  const tri = (layer, pts) => ({ chart, layer, points: pts })
+  // a) Proud overhanging L=2 trim (z=5, >2.5 cells ahead of L=0 paint at z=0) is hidden; L=0 paint behind it stays.
+  const proud = [
+    tri(0, [[0, 0, 0], [10, 0, 0], [0, 10, 0]]),
+    tri(2, [[1, 1, 5], [4, 1, 5], [1, 4, 5]]),
+  ]
+  assert.deepEqual(hiddenSurfaceFaces(proud), [1])
+
+  // b) Low-profile raised L=2 trim (z=1.5, <OVERHANG_GAP=2.5) overlapping ~3% of L=0 keeps both faces.
+  const lowProfileOverlap = [
+    tri(0, [[0, 0, 0], [10, 0, 0], [0, 10, 0]]),
+    tri(2, [[1, 1, 1.5], [2.2, 1, 1.5], [1, 2.2, 1.5]]),
+  ]
+  assert.deepEqual(hiddenSurfaceFaces(lowProfileOverlap), [])
+
+  // c) Recessed L=2 trim behind L=0 paint (>8% beaten) is hidden while front L=0 paint stays.
+  const recessed = [
+    tri(0, [[0, 0, 1], [10, 0, 1], [0, 10, 1]]),
+    tri(2, [[1, 1, 0], [4, 1, 0], [1, 4, 0]]),
+  ]
+  assert.deepEqual(hiddenSurfaceFaces(recessed), [1])
 })
