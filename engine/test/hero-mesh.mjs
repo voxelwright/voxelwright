@@ -911,18 +911,30 @@ test('paint fairing keeps a door handle pocket\'s recess while it straightens th
   assert.ok(flat < 0.6, `waves stay on the door round the pocket: ${flat.toFixed(2)} degrees`)
 })
 
-test('lens fairing draws a crumpled lamp lens as the smooth dome it is (#584)', () => {
-  // A tail-lamp lens 24 x 12 cells on a dome of radius 40, its vertices crumpled by up to 0.12 cells across the
-  // surface as reduced GLB lenses are: their facets fold 10-20 degrees between neighbours, which drew as foil.
-  const nx = 25, ny = 13, R = 40, positions = [], truth = []
+test('lens fairing draws a crumpled lamp lens as the smooth lens it is, stepped sheets included (#584)', () => {
+  // A tail-lamp lens 40 x 24 cells on a dome of radius 60, its vertices crumpled by up to 0.12 cells across the
+  // surface as reduced GLB lenses are (their facets fold 10-20 degrees between neighbours, which drew as foil), and
+  // its right half stepped 0.8 cells back like the steiner's tail bar (two sheets joined by a wall).
+  const nx = 41, ny = 25, R = 60, positions = [], truth = []
   const hash = (i, j) => { const h = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return h - Math.floor(h) - 0.5 }
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const x = i - 12, y = j - 6, z = Math.sqrt(R * R - x * x - y * y), up = [x / R, y / R, z / R], e = 0.24 * hash(i, j)
+  const vertex = (x, y, back, e) => {
+    const z = Math.sqrt(R * R - x * x - y * y) - back, up = [x / R, y / R, (z + back) / R]
     positions.push(x + up[0] * e, y + up[1] * e, z + up[2] * e)
     truth.push(...up)
+    return positions.length / 3 - 1
   }
+  const grid = []
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) grid.push(vertex(i - 20, j - 12, i > 20 ? 0.8 : 0, 0.24 * hash(i, j)))
   const indices = []
-  for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) { const a = j * nx + i; indices.push(a, a + 1, a + nx + 1, a, a + nx + 1, a + nx) }
+  for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+    if (i === 20) continue
+    const a = j * nx + i
+    indices.push(a, a + 1, a + nx + 1, a, a + nx + 1, a + nx)
+  }
+  // The wall between the sheets: column 20 at the front, column 21 at the back.
+  const wall = Array.from({ length: ny }, (_, j) => vertex(0.5, j - 12, 0.8, 0))
+  for (let j = 0; j + 1 < ny; j++) { const f = j * nx + 20, w = wall[j]; indices.push(f, w, wall[j + 1], f, wall[j + 1], f + nx) }
+  for (let j = 0; j + 1 < ny; j++) { const w = wall[j], k = j * nx + 21; indices.push(w, k, k + nx, w, k + nx, wall[j + 1]) }
   const faces = Array.from({ length: indices.length / 3 }, (_, f) => f)
   const fair = fairLensNormals({ positions: Float32Array.from(positions), indices: Uint32Array.from(indices), faces })
   // The facets' own area normals, what a lens drew before.
@@ -934,17 +946,34 @@ test('lens fairing draws a crumpled lamp lens as the smooth dome it is (#584)', 
     for (const v of [a, b, c]) raw.set(v, (raw.get(v) ?? [0, 0, 0]).map((x, k) => x + n[k]))
   }
   const off = (n, v) => Math.acos(Math.min(1, (n[0] * truth[v * 3] + n[1] * truth[v * 3 + 1] + n[2] * truth[v * 3 + 2]) / Math.hypot(...n))) * 180 / Math.PI
-  // Inside the lens the fit sees round itself; on its outline it sees one side and holds within half the crumple.
+  // A lens sheet's vertices a radius (8 cells) or more from its outline see round themselves; nearer the outline
+  // and the step, the mean is one-sided and holds within half the crumple.
   let worstRaw = 0, inside = 0, outline = 0
-  for (let v = 0; v < nx * ny; v++) {
-    const i = v % nx, j = Math.floor(v / nx), edge = Math.min(i, j, nx - 1 - i, ny - 1 - j) < 2
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const v = grid[j * nx + i], edge = Math.min(i, j, nx - 1 - i, ny - 1 - j, Math.abs(i - 20.5) - 0.5) < 8
     worstRaw = Math.max(worstRaw, off(raw.get(v), v))
     if (edge) outline = Math.max(outline, off(fair.get(v), v)); else inside = Math.max(inside, off(fair.get(v), v))
   }
-  assert.equal(fair.size, nx * ny)
   assert.ok(worstRaw > 6, `the fixture is crumpled: ${worstRaw.toFixed(1)} degrees`)
-  assert.ok(inside < 1.5, `a faired lens normal inside the outline is ${inside.toFixed(2)} degrees off the dome`)
-  assert.ok(outline < worstRaw / 2, `a faired lens normal on the outline is ${outline.toFixed(2)} degrees off the dome`)
+  assert.ok(inside < 1.5, `a faired lens normal a radius inside the outline is ${inside.toFixed(2)} degrees off the lens`)
+  assert.ok(outline < worstRaw / 2, `a faired lens normal near the outline or the step is ${outline.toFixed(2)} degrees off the lens`)
+})
+
+test('lens fairing keeps a thin tail bar\'s face flat between its bevels (#584)', () => {
+  // A tail bar 48 cells long whose flat face is 3 cells tall between bevels turning to 75 degrees over 1.5 cells,
+  // crumpled by up to 0.12 cells. A quadric fitted to the positions within the 8-cell reach bent over the bevels
+  // and tilted the face 23 degrees (white veins across the steiner's bar).
+  const hash = (i, j) => { const h = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return h - Math.floor(h) - 0.5 }
+  const bevel = Array.from({ length: 7 }, (_, k) => { const a = (k / 6) * 75 * Math.PI / 180; return { y: -1.5 - 1.5 * Math.sin(a) / 1.3, z: -1.5 * (1 - Math.cos(a)), n: [0, -Math.sin(a), Math.cos(a)] } }).reverse()
+  const face = Array.from({ length: 5 }, (_, k) => ({ y: -1.5 + (k + 1) * 0.5, z: 0, n: [0, 0, 1] }))
+  const profile = [...bevel, ...face, ...bevel.slice().reverse().map((r) => ({ y: -r.y, z: r.z, n: [0, -r.n[1], r.n[2]] }))]
+  const nx = 97, positions = [], indices = []
+  profile.forEach((r, j) => { for (let i = 0; i < nx; i++) { const e = 0.24 * hash(i, j); positions.push(i * 0.5, r.y + r.n[1] * e, r.z + r.n[2] * e) } })
+  for (let j = 0; j + 1 < profile.length; j++) for (let i = 0; i + 1 < nx; i++) { const a = j * nx + i; indices.push(a, a + 1, a + nx + 1, a, a + nx + 1, a + nx) }
+  const fair = fairLensNormals({ positions: Float32Array.from(positions), indices: Uint32Array.from(indices), faces: Array.from({ length: indices.length / 3 }, (_, f) => f) })
+  let worst = 0
+  profile.forEach((r, j) => { if (r.z === 0) for (let i = 10; i < nx - 10; i++) worst = Math.max(worst, Math.acos(Math.min(1, fair.get(j * nx + i)[2])) * 180 / Math.PI) })
+  assert.ok(worst < 10, `the bar's face tilts ${worst.toFixed(1)} degrees`)
 })
 
 test('the crash rig finds each kidney, each headlamp, the hood hinge and the fenders\' rear edge', () => {

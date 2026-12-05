@@ -1470,16 +1470,19 @@ export function fairNormals({ normals, points, links, iterations, lambda, mu, si
 /** Defaults the patrol and the Richter K3 were checked with (vehicle-pipeline skill). */
 export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepFromDeg: 8, keepDeg: 14, reweights: 3, minNeighbours: 12, creaseDeg: 35, priorDeg: 8 })
 
-/** Lamp lenses: the fit's reach in fine cells (a tail lamp is 8-12 cells tall). */
-export const LENS_FAIRING = Object.freeze({ radius: 8 })
+/** Lamp lenses: the mean's reach in fine cells (a tail lamp is 8-12 cells tall) and the facing gate in degrees. */
+export const LENS_FAIRING = Object.freeze({ radius: 8, facingDeg: 50 })
 
 /**
- * Smooth lens normals (#584): for every vertex of the given `faces` (triangle ids into `indices`), the normal of a
- * quadric height field fitted by Gaussian-weighted least squares to the positions of the lens vertices within
- * `radius` (reached over the lens faces), in the frame of their area-weighted normal. Positions alone decide, so
- * folded facets and scattered source normals fall out and the lens's own curvature stays. Returns vertex -> normal.
+ * Smooth lens normals (#584): every vertex of the given `faces` (triangle ids into `indices`) takes the
+ * Gaussian-weighted (sigma radius/2) mean of the unit area normals of the lens vertices within `radius`, reached over
+ * the lens faces, counting only those facing within `facingDeg` of the neighbourhood's own mean. Crumpled facets
+ * average out; a lens that wraps a corner or turns over a bevel keeps each face apart. A quadric fitted to the
+ * positions instead (tried first) bent over the bevels of the steiner's thin tail bar, a few cells tall, and drew
+ * white veins across it. Returns vertex -> normal.
  */
-export function fairLensNormals({ positions, indices, faces }, { radius } = LENS_FAIRING) {
+export function fairLensNormals({ positions, indices, faces }, { radius = LENS_FAIRING.radius, facingDeg = LENS_FAIRING.facingDeg } = LENS_FAIRING) {
+  const facing = Math.cos(facingDeg * Math.PI / 180)
   const sum = new Map(), adj = new Map()
   for (const f of faces) {
     const ids = [indices[f * 3], indices[f * 3 + 1], indices[f * 3 + 2]]
@@ -1492,9 +1495,9 @@ export function fairLensNormals({ positions, indices, faces }, { radius } = LENS
       for (const other of ids) if (other !== id) adj.get(id).add(other)
     }
   }
+  const own = new Map([...sum].map(([v, s]) => [v, unit(s)]))
   const out = new Map(), spread = 1 / (2 * (radius / 2) ** 2)
-  const M = new Float64Array(36), rhs = new Float64Array(6), sol = new Float64Array(6)
-  for (const [v, own] of sum) {
+  for (const v of sum.keys()) {
     const p = pointAt(positions, v)
     const near = [v], seen = new Set(near)
     for (let k = 0; k < near.length; k++) for (const j of adj.get(near[k])) {
@@ -1504,22 +1507,18 @@ export function fairLensNormals({ positions, indices, faces }, { radius } = LENS
       if (Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) <= radius) near.push(j)
     }
     const weight = near.map((j) => { const q = pointAt(positions, j); return Math.exp(-((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2) * spread) })
-    const n0 = [0, 0, 0]
-    near.forEach((j, k) => { const s = sum.get(j), l = Math.hypot(...s) || 1; for (let i = 0; i < 3; i++) n0[i] += s[i] / l * weight[k] })
-    if (near.length < 9 || !(Math.hypot(...n0) > 1e-9)) { out.set(v, unit(own)); continue }
-    const n = unit(n0)
-    const t1 = unit(Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0])), t2 = cross(n, t1)
-    // h(u, v) = c0 + a u + b v + c u^2/2 + d uv + e v^2/2 about the centre; its slope there is (a, b).
-    M.fill(0); rhs.fill(0)
-    near.forEach((j, k) => {
-      const d = difference(pointAt(positions, j), p), u = dot(d, t1), w = dot(d, t2), h = dot(d, n)
-      const row = [1, u, w, u * u / 2, u * w, w * w / 2]
-      for (let r = 0; r < 6; r++) { rhs[r] += weight[k] * row[r] * h; for (let c = 0; c < 6; c++) M[r * 6 + c] += weight[k] * row[r] * row[c] }
-    })
-    const ridge = 1e-6 * (M[0] + M[7] + M[14] + M[21] + M[28] + M[35])
-    for (let r = 3; r < 6; r++) M[r * 7] += ridge
-    if (!solveN(M, rhs, sol, 6)) { out.set(v, unit(own)); continue }
-    out.set(v, unit([0, 1, 2].map((i) => n[i] - sol[1] * t1[i] - sol[2] * t2[i])))
+    const mean = (ref) => {
+      const n = [0, 0, 0]
+      near.forEach((j, k) => {
+        const s = own.get(j)
+        if (ref && j !== v && s[0] * ref[0] + s[1] * ref[1] + s[2] * ref[2] < facing) return
+        for (let i = 0; i < 3; i++) n[i] += s[i] * weight[k]
+      })
+      return n
+    }
+    const ref = mean(null)
+    const n = Math.hypot(...ref) > 1e-9 ? mean(unit(ref)) : own.get(v)
+    out.set(v, Math.hypot(...n) > 1e-9 ? unit(n) : own.get(v))
   }
   return out
 }
