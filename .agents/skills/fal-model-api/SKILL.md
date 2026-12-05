@@ -17,7 +17,7 @@ uses the Python `fal_client` and its queue-backed `subscribe`; the engine does n
   village-fal -w` on macOS; `secret-tool lookup service village-fal` on Linux). Read in the process that calls fal, at the call, held in memory only, sent only to
   `https://fal.run` / `https://queue.fal.run`, never printed, logged, journalled or written to a file. Child processes (the builder) are
   started without it.
-- **3D multi-view queue (`engine/sf/generate-car-glb.mjs`)**: uses the same `village-fal` keyring entry and `X-Fal-Store-IO: 0` policy on `https://queue.fal.run` for `fal-ai/hunyuan-3d/v3.1/pro/image-to-3d`, `fal-ai/hyper3d/rodin/v2`, `tripo3d/h3.1/multiview-to-3d`, and `tripo3d/h3.5/multiview-to-3d` ($0.50 detailed textures + $0.15 detailed geometry = $0.65; synthetic studio renders only).
+- **3D multi-view queue (`engine/sf/generate-car-glb.mjs`)**: uses the same `village-fal` keyring entry and `X-Fal-Store-IO: 0` policy on `https://queue.fal.run` for `fal-ai/hunyuan-3d/v3.1/pro/image-to-3d`, `fal-ai/hyper3d/rodin/v2`, `tripo3d/h3.1/multiview-to-3d`, and `tripo3d/h3.5/multiview-to-3d` (flagship up to 5M faces: `$0.50` detailed textures or `$0.60` `extreme` 8K textures + `$0.15` detailed geometry = `$0.65`–`$0.75`; synthetic studio renders only). Stage 0 vehicle studio views use `fal-ai/nano-banana-pro` and `fal-ai/nano-banana-pro/edit` (`$0.15` per 2K image, `X-Fal-Store-IO: 0`, `sync_mode: true`).
 
 ## The call (`engine/make/drawn.mjs` `falDrawer`)
 
