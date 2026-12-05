@@ -6045,7 +6045,7 @@ async function main() {
         })
       }
       const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
-      const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-neon' : stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
+      const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
       const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim()
       if (stageWorkbench && (assetAsked || defaultLightPreset)) {
         void firstPicture.then(async () => {

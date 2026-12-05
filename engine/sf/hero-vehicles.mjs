@@ -210,8 +210,8 @@ const HEROES = {
         foot: [[129.0, 25.8, 24.5], [124.0, 25.8, 29.0], [114.5, 25.8, 31.4], [98.0, 25.8, 31.8], [80.0, 25.8, 31.8]],
       },
     },
-    // Split five-spoke Y wheels in matte black over red calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Split five-spoke Y wheels in satin black paint over red calipers.
+    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
     // A rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h).
     handling: { power: 150, top: 600, grip: 1.30, steer: 0.58, tough: 460, sport: 0.85, heavy: 0.10 },
     panoramicRoof: false,
@@ -267,7 +267,7 @@ const HEROES = {
       },
     },
     // Ten thin graphite spokes in five pairs over yellow calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.16, 0.165, 0.17], caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    wheels: { spokes: 5, paired: true, rim: [0.32, 0.33, 0.345], caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034], size: 0.72 },
     // Rear-engine, all-wheel grip, the quickest off the line (209 km/h).
     handling: { power: 160, top: 580, grip: 1.52, steer: 0.62, tough: 400, sport: 0.95, heavy: 0.0 },
     panoramicRoof: false,

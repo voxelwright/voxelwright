@@ -55,6 +55,7 @@ let checks = [
   ['race-tuner', 'node', ['test/race-tuner.mjs'], false, here, { noCore: true }],
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
   ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
+  ['intro-route', 'node', ['test/intro-route.mjs'], false, here],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['res-governor', 'node', ['test/res-governor.mjs'], false, here, { noCore: true }],
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],

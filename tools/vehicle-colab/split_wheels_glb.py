@@ -216,7 +216,19 @@ def estimate_tire_radius_from_lobe(coords, side_sign, lon_c, z_bot, lat_inner, l
     if candidates:
         candidates.sort()
         return max(0.16 * H, min(0.28 * H, percentile(candidates, 0.25)))
-    return 0.218 * H
+    return None
+
+
+def pick_tire_radius(own, others, H):
+    """An axle's tire radius estimate: its own reading (12-o'clock gap, else lobe chords), else the mean of the
+    other axles' 12-o'clock readings, else 0.218 H. A haunch that covers the tire at 12 o'clock leaves no gap, and
+    on a low car every chord near the ground reads over 0.30 H (the contact patch widens it), so adler's rear axle
+    fell to 0.218 H: 0.0603 against 0.0726 measured at the front (#584). Front and rear tires differ far less."""
+    if own is not None:
+        return own, 'own'
+    if others:
+        return sum(others) / len(others), 'other axle'
+    return 0.218 * H, 'default'
 
 
 def refine_arch_radii_from_faces(
@@ -473,17 +485,22 @@ def auto_detect_wheels(car_obj, lum_fn, has_texture, cfg):
     wheel_width = float(cfg.get('wheel_width', max(0.08 * W, lat_outer_med - lat_inner_med)))
 
     # Refine per-wheel hub height, wheel radius, and stepped arch carve radii.
-    detected = {}
+    gaps = {}
     for tag, s_lat, _s_lon in quad_specs:
         q = raw_quads[tag]
-        gap = detect_12oclock_arch_gap(
+        gaps[tag] = detect_12oclock_arch_gap(
             coords, s_lat, q['lon_c'], q['z_bot'],
             q['lat_inner'], q['lat_outer'], q['tire_w'], H, L,
             lat_axis, lon_axis, lat_mid, lon_mid,
         )
+    measured = {tag: 0.5 * (g[0] - raw_quads[tag]['z_bot']) for tag, g in gaps.items() if g is not None}
+    detected = {}
+    for tag, s_lat, _s_lon in quad_specs:
+        q = raw_quads[tag]
+        gap = gaps[tag]
         if gap is not None:
             z_tire_top, z_fender_lip = gap
-            r_est = 0.5 * (z_tire_top - q['z_bot'])
+            r_est = measured[tag]
             bz_c, r_wheel_rad, r_outer_rad, _r_in_rad = refine_arch_radii_from_faces(
                 face_samples, s_lat, q['lon_c'], q['z_bot'], r_est,
                 q['lat_inner'], q['lat_outer'], q['tire_w'], H, has_texture, body_lum,
@@ -495,10 +512,13 @@ def auto_detect_wheels(car_obj, lum_fn, has_texture, cfg):
             r_outer = max(r_wheel * 1.03, min(r_wheel * 1.11, min(r_outer_rad, max(gap_outer, r_wheel * 1.045))))
             r_inner = max(r_outer + 0.045 * r_wheel, r_wheel * 1.105)
         else:
-            r_est = estimate_tire_radius_from_lobe(
+            chord = estimate_tire_radius_from_lobe(
                 coords, s_lat, q['lon_c'], q['z_bot'],
                 q['lat_inner'], q['lat_outer'], H, L, lat_axis, lon_axis, lat_mid, lon_mid,
             )
+            r_est, source = pick_tire_radius(chord, [r for t, r in measured.items() if t[0] != tag[0]], H)
+            if source != 'own':
+                print(f'split_wheels: {tag} tire radius from the {source} ({r_est:.4f}): no 12-o\'clock gap and no lobe chord', file=sys.stderr)
             bz_c, r_wheel, r_outer, r_inner = refine_arch_radii_from_faces(
                 face_samples, s_lat, q['lon_c'], q['z_bot'], r_est,
                 q['lat_inner'], q['lat_outer'], q['tire_w'], H, has_texture, body_lum,
