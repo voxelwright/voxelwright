@@ -320,7 +320,7 @@ export const garagesFeature: GaragesFeature = {
     const car = o.riding(), seen = car ? o.where(car) : null, w = seen && (!work.bay || inBay(work.bay, seen.at, 0)) ? seen : null
     cutBays(o, w?.at ?? o.eye().at, frame.seconds)
     work.tick(dt)
-    // The work as it is seen: sparks off the dents while it is mended, a mist of the colour while it is sprayed.
+    // The work as it is seen: sparks at the mechanic's wrench while it is mended, a mist of the colour while it is sprayed.
     const phase = work.phase
     if (w && (phase === 'repair' || phase === 'spraying')) {
       // The spray starts with a cloud down both flanks (the coat goes on in the first second, `SPRAY_S`), then thinner.
@@ -328,7 +328,8 @@ export const garagesFeature: GaragesFeature = {
       nextBit -= dt
       if (nextBit <= 0) {
         const r = Math.random(), side = Math.random() < 0.5 ? -1 : 1
-        if (phase === 'repair') { o.sparks(onFlank(w.at, w.front, r * 2 - 1, side, 2 + Math.random() * 6)); nextBit = 0.18 + Math.random() * 0.3 }
+        // (Sparks fly where the mechanic's wrench is, at their hand on the car, not off a far flank against the bay's wall.)
+        if (phase === 'repair') { o.sparks(mechanic ? [mechanic.at[0] + Math.sin(mechanic.yaw) * 7, mechanic.at[1] + 9 + r * 4, mechanic.at[2] - Math.cos(mechanic.yaw) * 7] : onFlank(w.at, w.front, r * 2 - 1, side, 2 + Math.random() * 6)); nextBit = 0.18 + Math.random() * 0.3 }
         else { o.mist(onFlank(w.at, w.front, r * 2 - 1, side * 1.15, 4 + Math.random() * 8), mistColour(work.picked)); nextBit = 0.22 }
       }
       // The spray gun's jet, from the mechanic's hand onto the car, swept nose to tail and back.

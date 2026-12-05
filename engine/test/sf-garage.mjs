@@ -221,14 +221,15 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await shot('map')
 
   // The garage from across the street (its cars put away): the shop's front, the door cut through it, the bay behind.
-  const front = async (site, what) => {
+  /** A frame of the garage's front from the street, `far` metres out from its door. */
+  const front = async (site, what, far = mobile ? 19 : 16.5) => {
     await page.evaluate(({ site, far }) => {
       const e = globalThis.engine, b = e.garages.bays.find((b) => b.site.name === site), f = b?.fit
       e.map?.toggle(false)
       for (const car of [e.alive.riding, e.carSummon?.car]) if (car?.alive) e.alive.vanish(car)
       e.me.walk(false)
       if (f) { const dl = (b.lane - f.doorLocalX * 10) / 10, x = f.doorX - f.nz * dl, z = f.doorZ + f.nx * dl; Object.assign(e.pose, { x: x + f.nx * far, y: f.floorYCells / 10 + 2.2, z: z + f.nz * far, yaw: Math.atan2(-f.nx, f.nz), pitch: -0.02 }) }
-    }, { site, far: mobile ? 19 : 16.5 })
+    }, { site, far })
     await page.waitForTimeout(3000)
     await shot(what)
   }
@@ -261,7 +262,7 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
       const route = [at(8, -12), at(6.5, -4), at(3.5, -1), at(0.5, 0), at(-6, 0)]
       const drove2 = await drive(page, route, (e) => e.garages.phase !== 'idle', 60_000)
       await work(page, { site: second, shot: (what) => shot(`second-${what}`), mobile, drove: drove2, colour: TEAL })
-      await front(second, 'second-front')
+      // (No frame of its front from across the street: at 45° to Folsom Street the building across is too near the door.)
     }
   }
   if (reload) {

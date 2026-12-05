@@ -3280,8 +3280,9 @@ async function main() {
         debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.16, 0.21, 0.24], 0.11, 2.2, 0.48 + strength * 0.25, true)
       },
       engine: (at, level, dt, source) => {
-        // (A car held in a garage's bay has its engine off while it is mended: no steam over the mechanic at its nose.)
-        if (features.started('garages') && ['arriving', 'repair'].includes(features.get('garages').phase)) return
+        // (A car coming into a garage, and held in its bay while it is mended, lets off no steam: none hangs over the
+        // mechanic at its nose, nor drifts after it through the door.)
+        if (features.started('garages') && (['arriving', 'repair'].includes(features.get('garages').phase) || beforeDoor(garagesOpen, at[0] / M, at[2] / M, 20, 14))) return
         const hero = source?.hero
         const thermal = source && hero ? { field: hero.skin.heat, mirror: hero.lod1?.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
           bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined

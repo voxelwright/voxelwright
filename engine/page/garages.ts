@@ -82,13 +82,14 @@ export const openGarages = (): string[] => GARAGES.map((g) => g.id)
 /**
  * Whether a point (metres) is before an open garage's front: up to 8 m out (the pavement and the parking lane at its
  * kerb) and a metre past either side. Nothing is set down there (neighborhood.ts: a shop's planter or A-frame would
- * stand in the way in) and no car is parked there (street.ts), as at a driveway.
+ * stand in the way in) and no car is parked there (street.ts), as at a driveway. `inside` and `reach` (metres) widen
+ * it into the building and out into the street: the way a car comes in (main.ts: its engine quiet on the way in).
  */
-export function beforeDoor(open: readonly string[], xM: number, zM: number): boolean {
+export function beforeDoor(open: readonly string[], xM: number, zM: number, inside = 1, reach = 8): boolean {
   for (const g of GARAGES) {
     if (!open.includes(g.id)) continue
     const dx = xM - g.x, dz = zM - g.z, out = dx * g.nx + dz * g.nz, along = dz * g.nx - dx * g.nz
-    if (out > -1 && out < 8 && Math.abs(along) < g.widthM / 2 + 1) return true
+    if (out > -inside && out < reach && Math.abs(along) < g.widthM / 2 + 1) return true
   }
   return false
 }
