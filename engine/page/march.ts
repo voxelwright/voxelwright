@@ -15,7 +15,7 @@ import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
-import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_MIPS, ENV_PROBE_PARAMS_BYTES, ENV_PROBE_SIZE, type EnvProbe, type EnvProbeStats } from './env-probe.ts'
+import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
 import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
@@ -1309,16 +1309,29 @@ export interface Marcher {
   renderAuxView(encoder: GPUCommandEncoder, to: Target, view: View, flags?: number, time?: number, options?: AuxViewOptions): void
   /** Reads back linear scene color, `surfaceAux`, `velocityView`, and packed `vis0` via `buffer-qa.ts` (`captureBufferFrame`). */
   captureBuffers(options?: BufferCaptureOptions): Promise<BufferFrame>
-  /** Updates the 64x64x6 HDR environment reflection cubemap around `worldPos` (lifted +12 fine cells = +1.2 m). Returns null in darkroom studio or when unavailable. */
+  /** Updates the tiered (64/128/256) HDR environment reflection cubemap around `worldPos` (lifted +12 fine cells = +1.2 m). Returns null in darkroom studio or when unavailable. */
   updateEnvProbe(
     encoder: GPUCommandEncoder,
     worldPos: readonly [number, number, number],
     opts?: { cameraCut?: boolean; fog?: number; shadows?: boolean; podiumDarkroom?: boolean; timing?: GPUComputePassTimestampWrites },
   ): { readonly texture: GPUTextureView; readonly sampler: GPUSampler; readonly maxMip: number; readonly stats: EnvProbeStats } | null
-  /** Current 64x64x6 HDR environment reflection cubemap stats, or null if unavailable. */
+  /** Current HDR environment reflection cubemap stats, or null if unavailable. */
   readonly envProbeStats: EnvProbeStats | null
   /** Forces a synchronous 6-face warmup on the next env probe update. */
   invalidateEnvProbe(): void
+  /**
+   * Rebuilds the environment probe at a new face size (64/128/256). The new probe is swapped in at the start
+   * of the next `updateEnvProbe` and warms all 6 faces; the old one is destroyed once queued GPU work drains.
+   * Resolves to the size in use afterwards (unchanged when no probe is available).
+   */
+  setEnvProbeSize(size: EnvProbeSize): Promise<EnvProbeSize | null>
+}
+
+export interface MarcherOptions {
+  /** Env-probe cubemap face size; defaults to 64 (the phone tier). */
+  readonly envProbeSize?: EnvProbeSize
+  /** Faces traced per frame in steady state (1..6, default 1). */
+  readonly envProbeFacesPerFrame?: number
 }
 
 export interface Moon {
@@ -1355,7 +1368,9 @@ interface TargetAux {
 }
 
 /** `behind` allows a look to begin at a window plane. A released city's first view can draw while Metal compiles its mirrors. */
-export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false, deferMirrors = false, maxSize?: readonly [number, number]): Promise<Marcher> {
+export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false, deferMirrors = false, maxSize?: readonly [number, number], options?: MarcherOptions): Promise<Marcher> {
+  const envProbeFacesPerFrame = options?.envProbeFacesPerFrame
+  const envProbeOpts = (size: EnvProbeSize | undefined) => ({ size, facesPerFrame: envProbeFacesPerFrame })
   const grid = world.options.grid
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const canF16 = device.features?.has?.('shader-f16') ?? false
@@ -1851,7 +1866,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     makeReflDenoisePipeline(initMods.reflMod),
     makeEnvProbePipeline(initMods.reflMod, false),
     makeEnvProbePipeline(initMods.reflMod, true),
-    initMods.reflMod && hasCompute ? createEnvProbe(device) : Promise.resolve<EnvProbe | null>(null),
+    initMods.reflMod && hasCompute ? createEnvProbe(device, envProbeOpts(options?.envProbeSize)) : Promise.resolve<EnvProbe | null>(null),
     makeSunUpdater(),
     gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true, temporal: BUDGET.taaMeta }) : Promise.resolve<GtaoPass | null>(null),
     makeVoxelizer(),
@@ -1872,8 +1887,20 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let reflDenoisePipe: GPUComputePipeline | null = initReflDenoise
   let envProbeDayPipe: GPUComputePipeline | null = initEnvProbeDay
   let envProbeNightPipe: GPUComputePipeline | null = initEnvProbeNight
-  const envProbe: EnvProbe | null = initEnvProbe
+  let envProbe: EnvProbe | null = initEnvProbe
+  // A resized probe waits here until the next `updateEnvProbe`, so it never swaps mid-encode.
+  let pendingEnvProbe: EnvProbe | null = null
+  let envProbeResize = 0
   let envProbeBind1: GPUBindGroup | null = null
+  const adoptPendingEnvProbe = () => {
+    if (!pendingEnvProbe) return
+    const old = envProbe
+    envProbe = pendingEnvProbe
+    pendingEnvProbe = null
+    envProbeBind1 = null
+    // Frames already submitted may still sample the old cubemap; destroy it once that work drains.
+    if (old) void device.queue.onSubmittedWorkDone().then(() => old.destroy(), () => old.destroy())
+  }
   const lastDrawAnchor: [number, number, number] = [0, 0, 0]
   let reflLoading: Promise<void> | null = null
   const ensureReflPipelines = () => {
@@ -4898,9 +4925,24 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         hasPrevView = true
       }
     },
-    get envProbeStats() { return envProbe?.stats ?? null },
-    invalidateEnvProbe() { envProbe?.invalidate() },
+    get envProbeStats() { return (pendingEnvProbe ?? envProbe)?.stats ?? null },
+    invalidateEnvProbe() { envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
+    async setEnvProbeSize(size) {
+      if (!isEnvProbeSize(size)) throw new Error(`env probe size must be 64, 128 or 256 (got ${String(size)})`)
+      if (!envProbe || !hasCompute) return null
+      // Every call takes a ticket, so an in-flight build from an earlier call never lands over a later one.
+      const ticket = ++envProbeResize
+      const current = pendingEnvProbe ?? envProbe
+      if (current.size === size) return size
+      const next = await createEnvProbe(device, envProbeOpts(size))
+      // A later resize won the race; drop this one.
+      if (ticket !== envProbeResize) { next.destroy(); return (pendingEnvProbe ?? envProbe)?.size ?? null }
+      pendingEnvProbe?.destroy()
+      pendingEnvProbe = next
+      return size
+    },
     updateEnvProbe(encoder, worldPos, opts) {
+      adoptPendingEnvProbe()
       if (opts?.podiumDarkroom || !envProbe || !hasCompute) return null
       const useNight = lightsNow() > 0 || screen.up > 0
       const pipe = useNight ? envProbeNightPipe : envProbeDayPipe
@@ -4939,10 +4981,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       pass.setBindGroup(0, reflWorldBind0)
       pass.setBindGroup(1, envProbeBind1)
       pass.setBindGroup(2, reflSkyBind2)
-      pass.dispatchWorkgroups(ENV_PROBE_SIZE >> 3, ENV_PROBE_SIZE >> 3, plan.faceCount)
+      pass.dispatchWorkgroups(envProbe.size >> 3, envProbe.size >> 3, plan.faceCount)
       pass.end()
       envProbe.prefilterMips(encoder)
-      return { texture: envProbe.cubeView, sampler: envProbe.sampler, maxMip: ENV_PROBE_MIPS - 1, stats: envProbe.stats }
+      return { texture: envProbe.cubeView, sampler: envProbe.sampler, maxMip: envProbe.mips - 1, stats: envProbe.stats }
     },
   }
   return self

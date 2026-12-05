@@ -2168,7 +2168,7 @@ struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
 struct EnvProbeParams {
   // xyz: probe origin in march anchor-relative fine cells, w: t0 start distance
   originT0: vec4f,
-  // x: faceStart (0..5), y: faceCount (1 or 6), z: shadowsFlag (0 or 1), w: pad
+  // x: faceStart (0..5), y: faceCount (1..6, wraps 5 -> 0), z: shadowsFlag (0 or 1), w: face size (0 = legacy 64)
   faceInfo: vec4u,
   // x: fogStrength (0..1), yzw: linear RGB coastal fog tint
   fogInfo: vec4f,
@@ -2989,20 +2989,24 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
 
 ${CUBE_FACE_DIR_WGSL}
 
-// Stage 4: 64x64x6 HDR City Environment Reflection Cubemap raytracer (#584).
+// Stage 4: tiered (64/128/256) HDR City Environment Reflection Cubemap raytracer (#584).
 // Traces mip 0 directly through the static 64-tree world around the active hero vehicle (lifted +1.2 m).
+// Rolling faces wrap modulo 6 so a 2-face slice starting at face 5 covers faces 5 and 0.
 @compute @workgroup_size(8, 8, 1)
 fn cs_env_probe(@builtin(global_invocation_id) gid: vec3u) {
   let faceCount = envProbeParams.faceInfo.y;
-  let face = envProbeParams.faceInfo.x + gid.z;
-  if (gid.x >= ${ENV_PROBE_SIZE}u || gid.y >= ${ENV_PROBE_SIZE}u || gid.z >= faceCount || face >= 6u) { return; }
-  let uv = (vec2f(gid.xy) + vec2f(0.5)) / f32(${ENV_PROBE_SIZE}u);
+  let probeSize = select(${ENV_PROBE_SIZE}u, envProbeParams.faceInfo.w, envProbeParams.faceInfo.w != 0u);
+  let face = (envProbeParams.faceInfo.x + gid.z) % 6u;
+  if (gid.x >= probeSize || gid.y >= probeSize || gid.z >= faceCount) { return; }
+  let uv = (vec2f(gid.xy) + vec2f(0.5)) / f32(probeSize);
   let rd = cubeFaceDir(face, uv);
   let safe = select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
   let ro = envProbeParams.originT0.xyz;
   let t0 = envProbeParams.originT0.w;
 
-  let hitR = reflTrace(ro, safe, t0, 0u, 52u, 0.25, 0.016, true, false);
+  // Cone footprint per texel: 0.016 rad/cell-distance was tuned for a 64 px face; scale it with the face size.
+  let coneSpread = 0.016 * ${ENV_PROBE_SIZE}.0 / f32(probeSize);
+  let hitR = reflTrace(ro, safe, t0, 0u, 52u, 0.25, coneSpread, true, false);
   let reflectCloud = select(0.55, 0.35, shadeExtra.atmoInfo.y > 0.5);
   var seen = reflSky(safe, reflectCloud);
   let fogLvl = envProbeParams.fogInfo.x;

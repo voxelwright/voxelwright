@@ -91,7 +91,7 @@ export function formatUsage() {
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -1328,6 +1328,16 @@ async function cmdShot(opts = {}) {
     ...(lookRaw ? { look: Array.isArray(lookRaw) ? lookRaw : String(lookRaw).split(',').map(Number) } : {}),
     ...(fov !== undefined ? { fov: Number(fov) } : {}),
   }
+  // Env-probe cubemap face size (#584): rebuilt on the page, swapped in and warmed on the next frame.
+  const probeSizeRaw = opts.probeSize ?? flag('probe-size')
+  let envProbeSize = null
+  if (probeSizeRaw !== undefined) {
+    const n = Number(probeSizeRaw)
+    if (![64, 128, 256].includes(n)) throw new Error(`--probe-size must be 64, 128 or 256 (got ${probeSizeRaw})`)
+    const set = await invokeOp(st, 'eval', { expression: `engine.setEnvProbeSize(${n})`, awaitPromise: true }, 'act')
+    if (set?.value !== n) throw new Error(`engine.setEnvProbeSize(${n}) returned ${JSON.stringify(set?.value)} (no env probe on this page?)`)
+    envProbeSize = n
+  }
   const stagedStatus = await stageShotWithFallback(st, stageArgs)
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
@@ -1408,6 +1418,13 @@ async function cmdShot(opts = {}) {
     }
   }
 
+  // Prove the capture used the asked probe: the page's own stats, read after the frame.
+  let envProbe = null
+  if (envProbeSize) {
+    envProbe = (await invokeOp(st, 'eval', { expression: 'engine.envProbe.stats()', awaitPromise: false }, 'observe'))?.value ?? null
+    if (envProbe?.size !== envProbeSize || !envProbe?.warmed) throw new Error(`env probe is ${JSON.stringify(envProbe)} after asking for ${envProbeSize}`)
+  }
+
   const ms = Math.round(performance.now() - t0)
   const info = {
     ok: true,
@@ -1419,6 +1436,7 @@ async function cmdShot(opts = {}) {
     ...(cropsMap ? { crops: cropsMap } : {}),
     ...(contactSheetPath ? { contactSheet: contactSheetPath } : {}),
     ...(diffInfo ? { diff: diffInfo } : {}),
+    ...(envProbe ? { envProbe } : {}),
     ...(opts.returnRoiTiles ? { _roiTiles: roiTiles, _stagedAsset: stagedStatus?.asset ?? null } : {}),
     ms,
   }
@@ -1707,6 +1725,7 @@ async function cmdRun() {
       look: shot.look,
       fov: shot.fov,
       variant: shot.variant ?? suiteDefaultVariant,
+      probeSize: shot.probeSize,
       debug: shot.debug,
       crop: shot.crop ?? cropSpec,
       crops: wantAutoCrops,

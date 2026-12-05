@@ -1,10 +1,12 @@
-// 64x64x6 HDR City Environment Reflection Cubemap + Seamless Mip Prefilter (#584).
+// Tiered HDR City Environment Reflection Cubemap + Seamless Mip Prefilter (#584).
 //
 // Raytraces the static 64-tree voxel world around the active hero vehicle (lifted +12 fine cells = +1.2 m)
-// into mip 0 of a 64x64x6 rgba16float cubemap (5 mips: 64, 32, 16, 8, 4; 261,888 bytes cubemap + 65,280 bytes
-// mip-prefilter scratch = 327,168 bytes total VRAM). Amortizes 1 face/frame during steady-state play and
-// executes a synchronous 6-face warmup on first frame, cameraCut, probe movement > 30 fine cells, or
-// sun/weather changes so frame-1 captures always see all 6 faces valid.
+// into mip 0 of a SIZE x SIZE x 6 rgba16float cubemap, SIZE by budget tier (phone 64, tablet/xr 128,
+// desktop/ultra 256; mips run down to 4 px: 5, 6 or 7 levels). The 64 tier costs 261,888 bytes cubemap +
+// 65,280 bytes mip-prefilter scratch = 327,168 bytes VRAM; 256 costs about 5.2 MB.
+// Rolls `facesPerFrame` faces per frame (wrapping 5 -> 0) from the probe's current position, so driving
+// never causes a 6-face spike; a synchronous 6-face warmup runs only on the first frame, a camera cut,
+// or a sun/weather change so frame-1 captures always see all 6 faces valid.
 //
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 
@@ -13,6 +15,7 @@ import { shader } from '../probe/gpu.ts'
 export const ENV_PROBE_SIZE = 64
 export const ENV_PROBE_MIPS = 5
 export const ENV_PROBE_FACES = 6
+/** Legacy: probe movement no longer forces a warmup (the rolling schedule re-centres every frame). */
 export const ENV_PROBE_MOVE_THRESHOLD = 30 // fine cells (3.0 m)
 export const ENV_PROBE_LIFT_CELLS = 12 // +1.2 m above hero center
 export const ENV_PROBE_T0 = 4.0 // start rays outside vehicle core (dynamic pieces are not in 64-tree)
@@ -32,6 +35,38 @@ function mipChainBytes(baseSize: number, mips: number, faces: number, bytesPerTe
 export const ENV_PROBE_CUBEMAP_BYTES = mipChainBytes(ENV_PROBE_SIZE, ENV_PROBE_MIPS, ENV_PROBE_FACES, 8)
 export const ENV_PROBE_SCRATCH_BYTES = mipChainBytes(ENV_PROBE_SIZE >> 1, ENV_PROBE_MIPS - 1, ENV_PROBE_FACES, 8)
 export const ENV_PROBE_VRAM_BYTES = ENV_PROBE_CUBEMAP_BYTES + ENV_PROBE_SCRATCH_BYTES
+
+export type EnvProbeSize = 64 | 128 | 256
+export type EnvProbeTier = 'phone' | 'tablet' | 'xr' | 'desktop' | 'ultra'
+
+/** Cubemap face size for a budget tier: phone 64, tablet/xr 128, desktop/ultra 256. */
+export function envProbeSizeForTier(tier: EnvProbeTier): EnvProbeSize {
+  if (tier === 'phone') return 64
+  if (tier === 'tablet' || tier === 'xr') return 128
+  return 256
+}
+
+/** Whether `v` is one of the supported cubemap face sizes. */
+export function isEnvProbeSize(v: unknown): v is EnvProbeSize {
+  return v === 64 || v === 128 || v === 256
+}
+
+/** Mip count so the chain always ends at a 4 px face: 64 -> 5, 128 -> 6, 256 -> 7. */
+export function envProbeMipsForSize(size: EnvProbeSize): number {
+  return Math.log2(size) - 1
+}
+
+/** Cubemap + prefilter-scratch VRAM bytes for a face size (64 -> ENV_PROBE_VRAM_BYTES). */
+export function envProbeBytesForSize(size: EnvProbeSize): number {
+  const mips = envProbeMipsForSize(size)
+  return mipChainBytes(size, mips, ENV_PROBE_FACES, 8) + mipChainBytes(size >> 1, mips - 1, ENV_PROBE_FACES, 8)
+}
+
+/**
+ * Per-destination-size angular spread (tangent-disc radius) for the incremental prefilter. Keyed by the
+ * destination face size, so the 32..4 px tail blurs the same at every tier and the 64 tier is unchanged.
+ */
+const PREFILTER_SPREAD_BY_SIZE: Readonly<Record<number, number>> = { 128: 0.009, 64: 0.02, 32: 0.045, 16: 0.11, 8: 0.24, 4: 0.46 }
 
 /** Canonical Vulkan/WebGPU cubemap face direction (+X, -X, +Y, -Y, +Z, -Z; +Y-down UV in [0, 1]). */
 export const CUBE_FACE_DIR_WGSL = /* wgsl */ `
@@ -155,6 +190,80 @@ export interface EnvProbePlanResult {
   readonly originAnchorRel: [number, number, number]
 }
 
+/** Mutable schedule state owned by one probe; `planEnvProbe` advances it. */
+export interface EnvProbePlanState {
+  warmed: boolean
+  nextFace: number
+  warmups: number
+  faceUpdates: number
+  lastTraceFaces: number
+  lastSun: [number, number, number]
+  lastDay: number
+  lastFog: number
+  lastRain: number
+  lastCloud: number
+}
+
+export function createEnvProbePlanState(): EnvProbePlanState {
+  return {
+    warmed: false,
+    nextFace: 0,
+    warmups: 0,
+    faceUpdates: 0,
+    lastTraceFaces: 0,
+    lastSun: [NaN, NaN, NaN],
+    lastDay: NaN,
+    lastFog: NaN,
+    lastRain: NaN,
+    lastCloud: NaN,
+  }
+}
+
+/** Clamps a requested faces-per-frame to an integer in 1..6 (non-finite -> 1). */
+export function clampFacesPerFrame(n: number): number {
+  return Number.isFinite(n) ? Math.max(1, Math.min(ENV_PROBE_FACES, Math.floor(n))) : 1
+}
+
+/**
+ * Pure (CPU-testable) rolling schedule. Warmup (all 6 faces) only on the first plan, a camera cut or a
+ * sun/weather change; probe movement never forces one. Otherwise traces `facesPerFrame` faces starting at
+ * `state.nextFace`, wrapping modulo 6. Every face is traced from the probe's current position, so the
+ * origin re-centres continuously; faces traced on earlier frames lag by at most 6 / facesPerFrame frames.
+ */
+export function planEnvProbe(state: EnvProbePlanState, input: EnvProbePlanInput, facesPerFrame: number): EnvProbePlanResult {
+  const sunChanged = !Number.isFinite(state.lastSun[0])
+    || Math.hypot(input.sunDir[0] - state.lastSun[0], input.sunDir[1] - state.lastSun[1], input.sunDir[2] - state.lastSun[2]) > 0.04
+    || Math.abs(input.day - state.lastDay) > 0.04
+    || Math.abs(input.fog - state.lastFog) > 0.04
+    || Math.abs(input.rain - state.lastRain) > 0.04
+    || Math.abs(input.cloud - state.lastCloud) > 0.05
+  const isWarmup = !state.warmed || input.cameraCut || sunChanged
+  const rolling = clampFacesPerFrame(facesPerFrame)
+  const faceStart = isWarmup ? 0 : state.nextFace
+  const faceCount = isWarmup ? ENV_PROBE_FACES : rolling
+  if (isWarmup) {
+    state.warmed = true
+    state.nextFace = 0
+    state.warmups++
+    state.lastSun = [input.sunDir[0], input.sunDir[1], input.sunDir[2]]
+    state.lastDay = input.day
+    state.lastFog = input.fog
+    state.lastRain = input.rain
+    state.lastCloud = input.cloud
+  } else {
+    state.nextFace = (faceStart + faceCount) % ENV_PROBE_FACES
+  }
+  state.faceUpdates += faceCount
+  state.lastTraceFaces = faceCount
+  const s = input.fineScale
+  const originAnchorRel: [number, number, number] = [
+    input.worldPos[0] * s - input.anchor[0],
+    input.worldPos[1] * s - input.anchor[1],
+    input.worldPos[2] * s - input.anchor[2],
+  ]
+  return { faceStart, faceCount, isWarmup, originAnchorRel }
+}
+
 export interface EnvProbeStats {
   readonly active: boolean
   readonly warmed: boolean
@@ -167,9 +276,14 @@ export interface EnvProbeStats {
   readonly faceUpdates: number
   readonly lastTraceFaces: number
   readonly nextFace: number
+  readonly facesPerFrame: number
 }
 
 export interface EnvProbe {
+  /** Cubemap face size in texels (64, 128 or 256). */
+  readonly size: EnvProbeSize
+  /** Mip count (5, 6 or 7); the last mip is always a 4 px face. */
+  readonly mips: number
   readonly cubeTexture: GPUTexture
   readonly cubeView: GPUTextureView
   readonly mip0StorageView: GPUTextureView
@@ -192,7 +306,12 @@ export interface EnvProbe {
   destroy(): void
 }
 
-export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
+export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbeSize; facesPerFrame?: number }): Promise<EnvProbe> {
+  const size: EnvProbeSize = isEnvProbeSize(opts?.size) ? opts.size : ENV_PROBE_SIZE
+  const mips = envProbeMipsForSize(size)
+  const facesPerFrame = clampFacesPerFrame(opts?.facesPerFrame ?? 1)
+  const cubemapBytes = mipChainBytes(size, mips, ENV_PROBE_FACES, 8)
+  const scratchBytes = mipChainBytes(size >> 1, mips - 1, ENV_PROBE_FACES, 8)
   const prefilterMod = await shader(device, 'env-probe-prefilter', PREFILTER_WGSL)
   const bgl = device.createBindGroupLayout({
     label: 'env-probe-prefilter-bgl',
@@ -210,18 +329,18 @@ export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
   })
 
   const cubeTexture = device.createTexture({
-    label: 'env-probe-cubemap',
-    size: [ENV_PROBE_SIZE, ENV_PROBE_SIZE, ENV_PROBE_FACES],
-    mipLevelCount: ENV_PROBE_MIPS,
+    label: `env-probe-cubemap-${size}`,
+    size: [size, size, ENV_PROBE_FACES],
+    mipLevelCount: mips,
     format: 'rgba16float',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
   })
-  // Distinct scratch 2D-array texture (mips 1..4 -> 32, 16, 8, 4) so no compute pass binds cubeTexture
+  // Distinct scratch 2D-array texture (mips 1..N-1 -> size/2 .. 4) so no compute pass binds cubeTexture
   // as both sampled and storage simultaneously (WebGPU resource usage rule).
   const scratchTexture = device.createTexture({
-    label: 'env-probe-prefilter-scratch',
-    size: [ENV_PROBE_SIZE >> 1, ENV_PROBE_SIZE >> 1, ENV_PROBE_FACES],
-    mipLevelCount: ENV_PROBE_MIPS - 1,
+    label: `env-probe-prefilter-scratch-${size}`,
+    size: [size >> 1, size >> 1, ENV_PROBE_FACES],
+    mipLevelCount: mips - 1,
     format: 'rgba16float',
     usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
   })
@@ -230,7 +349,7 @@ export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
     label: 'env-probe-cube-view',
     dimension: 'cube',
     baseMipLevel: 0,
-    mipLevelCount: ENV_PROBE_MIPS,
+    mipLevelCount: mips,
     baseArrayLayer: 0,
     arrayLayerCount: ENV_PROBE_FACES,
   })
@@ -258,13 +377,12 @@ export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
   const paramsF32 = new Float32Array(paramsRaw)
   const paramsU32 = new Uint32Array(paramsRaw)
 
-  // Distinct constant uniform buffer + bind group for each destination mip (1..4).
-  const mipSpreads = [0.045, 0.11, 0.24, 0.46] as const
+  // Distinct constant uniform buffer + bind group for each destination mip (1..mips-1).
   const mipBuffers: GPUBuffer[] = []
   const mipGroups: GPUBindGroup[] = []
   const mipSizes: number[] = []
-  for (let m = 1; m < ENV_PROBE_MIPS; m++) {
-    const dstSize = ENV_PROBE_SIZE >> m
+  for (let m = 1; m < mips; m++) {
+    const dstSize = size >> m
     mipSizes.push(dstSize)
     const uBuf = device.createBuffer({
       label: `env-probe-pf-u-mip${m}`,
@@ -272,7 +390,7 @@ export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       mappedAtCreation: true,
     })
-    new Float32Array(uBuf.getMappedRange()).set([dstSize, m - 1, mipSpreads[m - 1] ?? 0.3, 0])
+    new Float32Array(uBuf.getMappedRange()).set([dstSize, m - 1, PREFILTER_SPREAD_BY_SIZE[dstSize] ?? 0.3, 0])
     uBuf.unmap()
     mipBuffers.push(uBuf)
     const scratchView = scratchTexture.createView({
@@ -295,78 +413,36 @@ export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
     }))
   }
 
-  let warmed = false
-  let nextFace = 0
-  let warmups = 0
-  let faceUpdates = 0
-  let lastTraceFaces = 0
-  let lastPos: [number, number, number] = [NaN, NaN, NaN]
-  let lastSun: [number, number, number] = [NaN, NaN, NaN]
-  let lastDay = NaN
-  let lastFog = NaN
-  let lastRain = NaN
-  let lastCloud = NaN
+  const state = createEnvProbePlanState()
   let destroyed = false
 
   return {
+    size,
+    mips,
     cubeTexture,
     cubeView,
     mip0StorageView,
     sampler,
     paramsBuffer,
-    get ready() { return warmed && !destroyed },
+    get ready() { return state.warmed && !destroyed },
     get stats(): EnvProbeStats {
       return {
-        active: warmed && !destroyed,
-        warmed,
-        size: ENV_PROBE_SIZE,
-        mips: ENV_PROBE_MIPS,
-        cubemapBytes: ENV_PROBE_CUBEMAP_BYTES,
-        scratchBytes: ENV_PROBE_SCRATCH_BYTES,
-        vramBytes: ENV_PROBE_VRAM_BYTES,
-        warmups,
-        faceUpdates,
-        lastTraceFaces,
-        nextFace,
+        active: state.warmed && !destroyed,
+        warmed: state.warmed,
+        size,
+        mips,
+        cubemapBytes,
+        scratchBytes,
+        vramBytes: cubemapBytes + scratchBytes,
+        warmups: state.warmups,
+        faceUpdates: state.faceUpdates,
+        lastTraceFaces: state.lastTraceFaces,
+        nextFace: state.nextFace,
+        facesPerFrame,
       }
     },
     plan(input) {
-      const wx = input.worldPos[0]
-      const wy = input.worldPos[1]
-      const wz = input.worldPos[2]
-      const moved = !Number.isFinite(lastPos[0])
-        || Math.hypot(wx - lastPos[0], wy - lastPos[1], wz - lastPos[2]) > ENV_PROBE_MOVE_THRESHOLD
-      const sunChanged = !Number.isFinite(lastSun[0])
-        || Math.hypot(input.sunDir[0] - lastSun[0], input.sunDir[1] - lastSun[1], input.sunDir[2] - lastSun[2]) > 0.04
-        || Math.abs(input.day - lastDay) > 0.04
-        || Math.abs(input.fog - lastFog) > 0.04
-        || Math.abs(input.rain - lastRain) > 0.04
-        || Math.abs(input.cloud - lastCloud) > 0.05
-      const isWarmup = !warmed || input.cameraCut || moved || sunChanged
-      const faceStart = isWarmup ? 0 : nextFace
-      const faceCount = isWarmup ? ENV_PROBE_FACES : 1
-      if (isWarmup) {
-        warmed = true
-        nextFace = 0
-        warmups++
-        lastPos = [wx, wy, wz]
-        lastSun = [input.sunDir[0], input.sunDir[1], input.sunDir[2]]
-        lastDay = input.day
-        lastFog = input.fog
-        lastRain = input.rain
-        lastCloud = input.cloud
-      } else {
-        nextFace = (nextFace + 1) % ENV_PROBE_FACES
-      }
-      faceUpdates += faceCount
-      lastTraceFaces = faceCount
-      const s = input.fineScale
-      const originAnchorRel: [number, number, number] = [
-        wx * s - input.anchor[0],
-        wy * s - input.anchor[1],
-        wz * s - input.anchor[2],
-      ]
-      return { faceStart, faceCount, isWarmup, originAnchorRel }
+      return planEnvProbe(state, input, facesPerFrame)
     },
     writeParams(originAnchorRel, faceStart, faceCount, shadows, fogLvl, fogTint, t0 = ENV_PROBE_T0) {
       paramsF32[0] = originAnchorRel[0]
@@ -376,7 +452,7 @@ export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
       paramsU32[4] = faceStart >>> 0
       paramsU32[5] = faceCount >>> 0
       paramsU32[6] = shadows ? 1 : 0
-      paramsU32[7] = 0
+      paramsU32[7] = size
       paramsF32[8] = fogLvl
       paramsF32[9] = fogTint[0]
       paramsF32[10] = fogTint[1]
@@ -402,8 +478,8 @@ export async function createEnvProbe(device: GPUDevice): Promise<EnvProbe> {
       }
     },
     invalidate() {
-      warmed = false
-      nextFace = 0
+      state.warmed = false
+      state.nextFace = 0
     },
     destroy() {
       if (destroyed) return
