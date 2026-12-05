@@ -1455,7 +1455,7 @@ export function fairNormals({ normals, points, links, iterations, lambda, mu, si
 }
 
 /** Defaults the patrol and the Richter K3 were checked with (vehicle-pipeline skill). */
-export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepDeg: 18, reweights: 3, minNeighbours: 12, creaseDeg: 35 })
+export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepDeg: 18, reweights: 3, minNeighbours: 12, creaseDeg: 35, priorDeg: 8 })
 
 /**
  * Fairs a per-vertex paint normal field by a robust local fit (#584). Every `paint` group takes the normal of a
@@ -1463,15 +1463,16 @@ export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepDeg
  * `radius` (fine cells) of it, reached over paint faces only, so the flood stops at glass, trim, lamps and chrome.
  * A quadric holds a panel's own curvature (no flat blotches on a curved tailgate) while waves shorter than about
  * the radius fall out. Neighbours far off the fit are down-weighted on their residual (`residualDeg`, `reweights`
- * passes), so a soft character line beside a vertex never bends it; a vertex far off its own neighbourhood's fit
- * sits on such a feature and keeps its normal in proportion (`keepDeg`). Positions never move.
+ * passes, the first leaning toward neighbours facing as the centre does by `priorDeg`), so a soft character line
+ * beside a vertex never bends it; a vertex far off its own neighbourhood's fit sits on such a feature and keeps its
+ * normal in proportion (`keepDeg`). Positions never move.
  *
  * points, normals: group positions and unit normals (n x 3); `vertex[i]`: the mesh vertex group i sits on (groups
  * on one corner share it); `paint[i]`: smooth and read group i; `faces`: group triangles, `faceOk[f]` when face f is
  * paint. At each vertex the flood reads the paint group facing most nearly as the centre does, within `creaseDeg`.
  */
 export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk }, options = {}) {
-  const { radius, residualDeg, keepDeg, reweights, minNeighbours, creaseDeg } = { ...PAINT_FAIRING, ...options }
+  const { radius, residualDeg, keepDeg, reweights, minNeighbours, creaseDeg, priorDeg } = { ...PAINT_FAIRING, ...options }
   const n = points.length / 3, fcount = faces.length / 3
   let vn = 0
   for (let i = 0; i < n; i++) vn = Math.max(vn, vertex[i] + 1)
@@ -1506,7 +1507,7 @@ export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk
   const creaseCos = Math.cos(creaseDeg * Math.PI / 180)
   const inv2s = 1 / (2 * Math.tan(residualDeg * Math.PI / 180) ** 2), keep2 = 2 * Math.tan(keepDeg * Math.PI / 180) ** 2
   const M = new Float64Array(25), rhs = new Float64Array(5), sol = new Float64Array(5)
-  let U = new Float64Array(256), V = new Float64Array(256), GU = new Float64Array(256), GV = new Float64Array(256), W0 = new Float64Array(256), W = new Float64Array(256)
+  let U = new Float64Array(256), V = new Float64Array(256), GU = new Float64Array(256), GV = new Float64Array(256), W0 = new Float64Array(256), W = new Float64Array(256), C = new Float64Array(256)
   const stats = { paint: 0, fitted: 0, sparse: 0, widened: 0, kept: 0, stamp: 0 }
   for (let i = 0; i < n; i++) {
     if (!paint[i] || !(area[i] > 0)) continue
@@ -1533,12 +1534,12 @@ export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk
           if (c > best) { best = c; j = g }
         }
         if (j >= 0 && area[j] > 0) {
-          if (m === U.length) [U, V, GU, GV, W0, W] = [U, V, GU, GV, W0, W].map((a) => { const b = new Float64Array(a.length * 2); b.set(a); return b })
+          if (m === U.length) [U, V, GU, GV, W0, W, C] = [U, V, GU, GV, W0, W, C].map((a) => { const b = new Float64Array(a.length * 2); b.set(a); return b })
           const dx = points[j * 3] - px, dy = points[j * 3 + 1] - py, dz = points[j * 3 + 2] - pz
           const mx = normals[j * 3], my = normals[j * 3 + 1], mz = normals[j * 3 + 2]
           U[m] = dx * t1x + dy * t1y + dz * t1z; V[m] = dx * t2x + dy * t2y + dz * t2z
           GU[m] = -(mx * t1x + my * t1y + mz * t1z) / best; GV[m] = -(mx * t2x + my * t2y + mz * t2z) / best
-          W0[m] = area[j] * Math.exp(-(dx * dx + dy * dy + dz * dz) * spread)
+          W0[m] = area[j] * Math.exp(-(dx * dx + dy * dy + dz * dz) * spread); C[m] = best
           m++
         }
         for (let e = off[v]; e < off[v + 1]; e++) {
@@ -1555,7 +1556,10 @@ export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk
     if (m < minNeighbours) { stats.sparse++; continue }
     if (grown) stats.widened++
     // Slopes of h(u, v) = a u + b v + c u²/2 + d uv + e v²/2: h_u = a + c u + d v, h_v = b + d u + e v.
-    W.set(W0.subarray(0, m))
+    // The first pass leans toward neighbours facing as the centre does, so a fit beside a soft character line
+    // starts on the centre's own side of it; later passes weigh by residual to the fit alone.
+    const prior = 1 / (2 * (priorDeg * Math.PI / 180) ** 2)
+    for (let j = 0; j < m; j++) W[j] = W0[j] * Math.exp(-2 * (1 - C[j]) * prior)
     let ok = false
     for (let pass = 0; pass <= reweights; pass++) {
       M.fill(0); rhs.fill(0)
