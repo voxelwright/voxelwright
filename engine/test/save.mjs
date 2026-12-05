@@ -84,6 +84,19 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   check(Object.keys(PREFS).every((k) => !/ai$|secret|token|helper/i.test(k)), 'no kept setting is a secret')
 }
 
+// ── A setting a later build moves into the save is still read from its old key, once, while the save has no record of it.
+{
+  const b = browser()
+  b.map.set(SAVE_KEY, JSON.stringify({ v: 1, records: { 'pref:village.graphics': { at: 5, value: 'high' }, 'pref:vw.tier': { at: 5, gone: true } } }))
+  b.map.set('vw.motionblur', '0.4')
+  b.map.set('vw.tier', 'phone')
+  b.map.set('village.graphics', 'low')
+  const t = b.tab()
+  check(t.save.prefs.getItem('vw.motionblur') === '0.4' && stored(b).records['pref:vw.motionblur']?.value === '0.4', 'a setting the save has no record of is read from its old key and kept')
+  check(t.save.prefs.getItem('village.graphics') === 'high', 'a setting the save has is not read from its old key')
+  check(t.save.prefs.getItem('vw.tier') === null, 'a setting cleared in the save stays cleared')
+}
+
 // ── A blob that does not parse never blocks boot, and is kept aside.
 {
   const b = browser()

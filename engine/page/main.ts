@@ -130,6 +130,8 @@ import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
+import { save } from './save.ts'
+import { forgetPlace, remember, replayIntro } from './remember.ts'
 
 // The landing (#708, landing.ts): this page as zahynailo.dev's front page, the realm's first view and nothing of the
 // game. `globalThis.VW_LANDING` is a constant in each bundle (sf/build.mjs `define`: true in the landing's, false in the
@@ -5109,6 +5111,7 @@ async function main() {
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
+      saved: { forget: () => savedGame.forget(), replayIntro: () => savedGame.replayIntro() },
       ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
     realmUiRef = realmUi
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
@@ -5264,6 +5267,22 @@ async function main() {
   })
   const garageChoice = { ...defaultCar }
   const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon(garageChoice) }
+  // What the game remembers of where the player was (#709, remember.ts): the place on foot, the last car and where it
+  // was left, the visits. Not in a shared world, a scenario, or the first view (the intro, #712, and the arrival, #711, hold it too).
+  const remembering = remember({
+    save,
+    pinned: () => ({ realm: LOCAL?.id ?? null, release: released?.release ?? null }),
+    feet: () => { const f = me.on && !alive.riding ? me.feet : null; return f ? { x: f.at[0], y: f.at[1], z: f.at[2], yaw: f.yaw } : null },
+    riding: () => { const r = alive.riding; return r ? { thing: r, car: r === carSummon.car ? { from: 'summon', model: garageChoice.model, color: garageChoice.color } : { from: 'other', name: (r.name || 'car').slice(0, 128) } } : null },
+    where: (t) => { const w = t.alive ? alive.where(t) : null; return w ? { x: w.at[0], y: w.at[1], z: w.at[2], yaw: Math.atan2(w.front[0], -w.front[2]) } : null },
+  })
+  if (far) remembering.hold('shared', true)
+  if (scenarioAsked) remembering.hold('scenario', true)
+  remembering.visit()
+  watchers.add(() => { remembering.hold('first', !!first && !first.engaged); remembering.tick() })
+  // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
+  const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, replayIntro: () => replayIntro(save) }
+  Object.assign((globalThis as unknown as { engine: object }).engine, { save, remembering, savedGame })
   watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside ✦ Make at bottom-left (play-hud.ts).

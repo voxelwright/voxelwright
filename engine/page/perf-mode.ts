@@ -67,12 +67,12 @@ export function perfProfile(tier: BudgetTier, mode: PerfMode): PerfProfile {
 export const DEFAULT_MODE: PerfMode = 'performance'
 export const parseMode = (said: unknown): PerfMode | null => (said === 'quality' || said === 'performance' ? said : null)
 const KEY = 'vw.perfmode'
-/** Reads the stored mode (`storage` is a `localStorage` or anything with `getItem`); a blocked or empty store is the default. */
-export function readMode(storage: { getItem(k: string): string | null } | null | undefined = (globalThis as { localStorage?: Storage }).localStorage): PerfMode {
+/** Reads the stored mode (`storage` is the save's `save.prefs` on the page, a Map-backed stand-in in a check); a blocked or empty store is the default. */
+export function readMode(storage: { getItem(k: string): string | null } | null | undefined): PerfMode {
   try { return parseMode(storage?.getItem(KEY)) ?? DEFAULT_MODE } catch { return DEFAULT_MODE }
 }
 /** Stores the mode; says whether it was kept (private windows refuse). */
-export function writeMode(mode: PerfMode, storage: { setItem(k: string, v: string): void } | null | undefined = (globalThis as { localStorage?: Storage }).localStorage): boolean {
+export function writeMode(mode: PerfMode, storage: { setItem(k: string, v: string): void } | null | undefined): boolean {
   try { if (!storage) return false; storage.setItem(KEY, mode); return true } catch { return false }
 }
 
@@ -82,11 +82,11 @@ export const TIER_NAMES: readonly BudgetTier[] = ['phone', 'tablet', 'desktop', 
 export const parseTier = (said: unknown): TierChoice | null => (said === 'auto' || (TIER_NAMES as readonly unknown[]).includes(said) ? (said as TierChoice) : null)
 const TIER_KEY = 'vw.tier'
 /** The saved tier choice; `auto` when none is saved, it is not a tier, or the store is blocked. */
-export function readTier(storage: { getItem(k: string): string | null } | null | undefined = (globalThis as { localStorage?: Storage }).localStorage): TierChoice {
+export function readTier(storage: { getItem(k: string): string | null } | null | undefined): TierChoice {
   try { return parseTier(storage?.getItem(TIER_KEY)) ?? 'auto' } catch { return 'auto' }
 }
 /** Saves the tier choice (`auto` clears it); says whether it was kept. */
-export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: string): void; removeItem?(k: string): void } | null | undefined = (globalThis as { localStorage?: Storage }).localStorage): boolean {
+export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: string): void; removeItem?(k: string): void } | null | undefined): boolean {
   try {
     if (!storage || parseTier(tier) === null) return false
     if (tier === 'auto' && storage.removeItem) storage.removeItem(TIER_KEY); else storage.setItem(TIER_KEY, tier)

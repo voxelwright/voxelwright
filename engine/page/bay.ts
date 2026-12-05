@@ -7,6 +7,7 @@ import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
+import { save } from './save.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -570,7 +571,7 @@ export const TIER_OVERRIDE: string | null = query.get('tier')
 export interface TierHints {
   /** `?tier=`: wins over everything. Defaults to the page's own `TIER_OVERRIDE`. `auto` (or anything else) is no override. */
   override?: string | null
-  /** The player's saved choice (`readTier()`); `auto` leaves it to the hardware. Defaults to the stored one. */
+  /** The player's saved choice (`readTier(save.prefs)`); `auto` leaves it to the hardware. Defaults to the stored one. */
   saved?: string | null
   xr?: boolean
   /** `adapter.info` (`GPUAdapterInfo`): the description or device names the card. */
@@ -592,7 +593,7 @@ export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierH
   const asked = parseTier(hints.override === undefined ? TIER_OVERRIDE : hints.override)
   if (asked && asked !== 'auto') return asked
   if (asked !== 'auto') {
-    const kept = hints.saved === undefined ? readTier() : parseTier(hints.saved)
+    const kept = hints.saved === undefined ? readTier(save.prefs) : parseTier(hints.saved)
     if (kept && kept !== 'auto') return kept
   }
   if (hints.xr) return 'xr'

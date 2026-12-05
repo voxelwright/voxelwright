@@ -13,6 +13,7 @@
 // cannot jump one), at the time interpolated along that path. A jump longer than TELEPORT_M between two reports is a
 // respawn, not driving, and takes nothing.
 import { lapGates, type Course, type Gate, type XZ } from './courses.ts'
+import { save } from '../save.ts'
 
 export type RacePhase = 'idle' | 'countdown' | 'racing' | 'finished' | 'aborted'
 
@@ -125,7 +126,7 @@ export interface RaceListeners {
   onPhase(e: PhaseEvent): void
 }
 
-/** Where best times are kept: `localStorage` on the page, a Map in a check. */
+/** Where best times are kept: the save on the page (`pageStorage`), a Map in a check. */
 export interface RaceStorage {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
@@ -142,7 +143,7 @@ export interface BestRun {
 
 export interface RaceOptions {
   readonly racers: readonly RacerSpec[]
-  /** Defaults to the page's `localStorage` where there is a window; null keeps nothing. */
+  /** Defaults to the save (`pageStorage`) where there is a window; null keeps nothing. */
   readonly storage?: RaceStorage | null
   readonly listeners?: Partial<RaceListeners>
 }
@@ -227,9 +228,24 @@ function writeBest(storage: RaceStorage | null, course: Course, best: BestRun): 
   try { storage.setItem(bestKey(course), JSON.stringify(best)); return true } catch { return false }
 }
 
+/**
+ * The page's best times: every course's under one kept setting (`save.prefs` `voxelwright.race.best.v1`, a map from
+ * `bestKey` to the run's JSON). A course kept under its own localStorage key before the save (#709) is still read
+ * from there until it is next beaten.
+ */
 function pageStorage(): RaceStorage | null {
   if (typeof window === 'undefined') return null
-  try { return window.localStorage } catch { return null }
+  const all = (): Record<string, string> => {
+    try { const m: unknown = JSON.parse(save.prefs.getItem(BEST_KEY) ?? '{}'); return m && typeof m === 'object' && !Array.isArray(m) ? m as Record<string, string> : {} } catch { return {} }
+  }
+  return {
+    getItem(key) {
+      const kept = all()[key]
+      if (typeof kept === 'string') return kept
+      try { return window.localStorage.getItem(key) } catch { return null }
+    },
+    setItem(key, value) { save.prefs.setItem(BEST_KEY, JSON.stringify({ ...all(), [key]: value })) },
+  }
 }
 
 /** Where `n` cars line up: two columns behind the start, 7 m apart across and 9 m back per row. [x, z] metres. */

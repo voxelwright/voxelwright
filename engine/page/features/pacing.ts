@@ -15,6 +15,7 @@
 // Strictly erasable TypeScript, so Node tests it as it is (engine/test/feature-registry.mjs).
 import { createFixedStep, createFramePacer, parseMode, perfProfile, type BudgetTier, type FixedStep, type FramePacer, type PerfMode, type PerfProfile } from '../perf-mode.ts'
 import type { EngineFrame, EnginePerf, Feature } from '../feature-registry.ts'
+import { save } from '../save.ts'
 
 type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void }
 const BLUR_KEY = 'vw.motionblur'
@@ -28,7 +29,7 @@ export interface PacingInit {
   blur(strength: number, maxPx: number): void
   /** Whether the person asked for reduced motion: blur is then zero whatever the strength says. */
   readonly reducedMotion?: () => boolean
-  /** Where the Motion blur strength is kept (`localStorage` by default); null keeps it for this visit only. */
+  /** Where the Motion blur strength is kept (the save's `save.prefs` by default); null keeps it for this visit only. */
   readonly storage?: Store | null
 }
 
@@ -61,7 +62,7 @@ let fixed: FixedStep = createFixedStep(profile.simHz)
 let blurStrength = 1
 let opts: PacingInit | null = null
 
-const store = (): Store | null | undefined => (opts?.storage === undefined ? (globalThis as { localStorage?: Store }).localStorage : opts.storage)
+const store = (): Store | null | undefined => (opts?.storage === undefined ? save.prefs : opts.storage)
 
 /** A kept strength: a number 0..1, or the old switch's `off` (0) and `on` (1); anything else is 1. */
 const parseBlur = (raw: string | null | undefined): number => {

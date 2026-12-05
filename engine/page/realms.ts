@@ -5,6 +5,7 @@
 // it looks as the realm says. Nothing here names a realm: each is data the server lists.
 import { readSnapshotEdit, type Edit } from './edits.ts'
 import type { Link, Realm } from './link.ts'
+import { save } from './save.ts'
 
 /** A realm as the server lists it. */
 export interface Listed extends Realm { id: string; home: boolean; awake: boolean; pages: number; /** When it was made, ms since 1970 (0 if the server cannot say). */ made?: number }
@@ -51,7 +52,7 @@ export function realms(o: {
   const at = /^\/realm\/([^/]+)\/world$/.exec(o.far.base)
   const first = at ? decodeURIComponent(at[1]) : HOME
   let here = first, arrived = false, selected = ''
-  try { selected = localStorage.getItem('village.realm') ?? '' } catch { /* a page that may keep nothing */ }
+  try { selected = save.prefs.getItem('village.realm') ?? '' } catch { /* a page that may keep nothing */ }
   // What a realm says of how it looks is shown when it is first read and whenever someone changes it. A page loaded
   // straight into a realm arrives where the realm says, unless its address said where.
   o.far.onrealm = (realm) => {
@@ -63,7 +64,7 @@ export function realms(o: {
   return {
     get here() { return here },
     get selected() { return selected },
-    set selected(id: string) { selected = id; try { localStorage.setItem('village.realm', id) } catch { /* the same */ } },
+    set selected(id: string) { selected = id; try { save.prefs.setItem('village.realm', id) } catch { /* the same */ } },
     first,
     // Through a door (#526) only an admin may read /realms, and a page can only be in home: anyone else gets an empty list.
     list: () => o.far.fetch('/realms').then((r) => (r.status === 403 ? { realms: [] } : r.json())).then((all: { realms: Listed[] }) => all.realms),

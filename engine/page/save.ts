@@ -20,8 +20,9 @@
 //   - A browser that keeps nothing (private mode, blocked storage) gets a store that holds this visit only
 //     (`state` 'this-visit'); nothing throws.
 //
-// The old keys (`village.graphics`, `vw.perfmode`, …, listed in PREFS, and `voxelwright.loader`) are read once, when
-// no readable save exists, and never written again. They are left in place, so an older build still finds them.
+// The old keys (`village.graphics`, `vw.perfmode`, …, listed in PREFS, and `voxelwright.loader`) are read once, for
+// each setting the save has no record of, and never written again. They are left in place, so an older build still
+// finds them.
 //
 // A page that cannot import this module (the loading page, before the bundle runs) reads a record directly:
 //
@@ -271,14 +272,18 @@ export function openSave(o: SaveOptions): Save {
     }
   }
 
-  /** Reads the old keys once, into records written now. */
+  /**
+   * Reads the old keys into records written now, for each setting the save has no record of (not even a cleared one):
+   * all of them the first time, and later a key a newer build added to PREFS, so a setting moved in later is not lost.
+   */
   const migrate = () => {
     const at = now()
     for (const key of Object.keys(PREFS)) {
+      if (mem.has(PREF + key)) continue
       const v = readRaw(key)
       if (v !== null) { mem.set(PREF + key, { at, value: v }); dirty.add(PREF + key) }
     }
-    const loader = readRaw(LEGACY_LOADER)
+    const loader = mem.has('loader') ? null : readRaw(LEGACY_LOADER)
     if (loader !== null && CHECKS.loader({ id: loader })) { mem.set('loader', { at, value: { id: loader } }); dirty.add('loader') }
   }
 
@@ -302,6 +307,7 @@ export function openSave(o: SaveOptions): Save {
     case 'ok':
       for (const [name, e] of opened.bad) aside(`record ${name}`, JSON.stringify(e))
       adopt(opened.blob.records, false)
+      migrate()
       if (opened.bad.length) problem = `${opened.bad.length} saved record(s) could not be read and were kept aside`
       break
     default: { const _: never = opened; throw new Error(`unknown read ${String(_)}`) }
