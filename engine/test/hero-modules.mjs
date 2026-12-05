@@ -14,6 +14,7 @@ import { writePng } from '../sf/detail.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
 import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
 import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
+import { HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
 import { decodeMesh, HERO_GPU_FLAG_BASELINE_SUPPORTED, HERO_SHADER, heroSurfaceMaskOn, heroSurfaceOccupancy, loadSurfaceMask, markBaselineSupported, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, hiddenSurfaceFaces, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
@@ -410,6 +411,29 @@ test('bakeHeroRimCenter packs a wheel rim centre that replaces only the procedur
   assert.throws(() => decodeRimMesh({ count: 3, dataB64: rim.dataB64 }), /Invalid wheel rimMesh/)
 })
 
+test("every hero's drawn tyres are rough rubber darker than its rims (#584)", () => {
+  // The patrol's gloss-black and the steiner's graphite spokes were tinted metal whose near-black albedo was also its
+  // reflectance: they reflected nothing and drew as holes darker than tyres whose rubber (rough 0.62) wore a grey
+  // sheen. A rim gives back its diffuse share plus a reflected image (the shader's f0, never below 4%); a tyre's sheen
+  // is spread thin by its roughness, so it gives back its diffuse colour.
+  const give = (c, metal) => c * (1 - metal) + Math.max(0.04, 0.04 + (c - 0.04) * metal)
+  for (const hero of Object.values(HERO_VEHICLES)) {
+    const look = hero.wheels, mesh = buildWheelMesh(look)
+    const alloy = look.rim.map((c) => c ** 2.2)
+    let tyre = 0, tyres = 0, rim = 0, rims = 0, roughest = 1
+    for (let o = 0; o < mesh.length; o += 15) {
+      const [r, g, b] = mesh.subarray(o + 6, o + 9), metal = mesh[o + 11], kind = mesh[o + 13]
+      if (kind === 1 || kind === 2) { tyre += 0.2126 * r + 0.7152 * g + 0.0722 * b; tyres++; roughest = Math.min(roughest, mesh[o + 12]) }
+      else if (r === Math.fround(alloy[0]) && g === Math.fround(alloy[1]) && b === Math.fround(alloy[2])) {
+        rim += 0.2126 * give(r, metal) + 0.7152 * give(g, metal) + 0.0722 * give(b, metal); rims++
+      }
+    }
+    assert.ok(tyres > 0 && rims > 0, `${hero.id}: found tyre and spokes`)
+    assert.ok(roughest >= 0.85, `${hero.id}: tyre roughness ${roughest}`)
+    assert.ok(rim / rims > 1.2 * tyre / tyres, `${hero.id}: rims give back ${(rim / rims).toFixed(4)}, tyres ${(tyre / tyres).toFixed(4)}`)
+  }
+})
+
 /** The vertex UVs and the 128x128 RGBA atlas of an HMS1 payload. */
 function readHmsAtlas(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -802,6 +826,25 @@ test('mask trim follows the 4K texture inside a band along the label border, nev
     assert.equal(trim[40 * 80 + 10], 0, 'a dark shadow on paint far from trim labels stays paint')
     assert.equal(trim[40 * 80 + 60], 1, 'a bright highlight deep inside trim stays trim')
     assert.ok(32 - band < 24 && 32 + band > 36, 'the band covers the border ramp')
+  }
+  // Paint the texture shades grey toward a sill (lum 128, as on the patrol's rocker and the steiner's wing underside)
+  // with a few dark trim-labelled spots along its lower edge: the spots are trim, the shaded paint round them is not.
+  // A fixed 185..115 ramp grew a trim tooth round every spot (#584 sawtooth).
+  {
+    const grid = maskGrid(96)
+    const lum = new Float32Array(96 * 96).fill(128)
+    const trimLabel = new Uint8Array(96 * 96)
+    for (const x0 of [10, 40, 70]) for (let y = 92; y < 96; y++) for (let x = x0; x < x0 + 6; x++) {
+      lum[y * 96 + x] = 30
+      trimLabel[y * 96 + x] = 1
+    }
+    // Shaded paint the labels call trim (the facet staircase) beside one spot: it looks like the paint, so it is paint.
+    for (let y = 88; y < 92; y++) for (let x = 40; x < 46; x++) trimLabel[y * 96 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    let teeth = 0
+    for (const i of grid.pixels) if (lum[i] > 100 && trim[i] > 0.5) teeth++
+    assert.equal(teeth, 0, `shaded paint beside dark trim spots reads as trim at ${teeth} px`)
+    assert.equal(trim[94 * 96 + 12], 1, 'the dark spot itself is trim')
   }
   // The chart's edge is a wall, not paint: a trim strip against glass reads deep however bright the texel.
   {

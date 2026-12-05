@@ -263,7 +263,9 @@ fn evalFs(in: Out) -> vec4f {
   let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * in.arch;
   // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
   let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
-  let f0 = mix(vec3f(0.04), albedo, metal);
+  // (Never below a dielectric's 4%: a black or graphite wheel is clear-coated, and a metal tinted near black would
+  // otherwise reflect nothing and draw as a hole darker than its tyre, #584.)
+  let f0 = max(mix(vec3f(0.04), albedo, metal), vec3f(0.04));
   let fres = (f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0)) * select(1.0, 0.28, charred);
   let a2 = max(rough * rough * rough * rough, 0.0006);
   let shininess = 2.0 / a2 - 2.0;
@@ -582,8 +584,8 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   const scale = (c: V3, k: number): V3 => [c[0] * k, c[1] * k, c[2] * k]
 
   // Linear colours: matte rubber a little lighter than the arch liner behind it, the alloy the look's own.
-  const RUBBER_TREAD: V3 = [0.020, 0.021, 0.023]
-  const RUBBER_SIDE: V3 = [0.030, 0.031, 0.034]
+  const RUBBER_TREAD: V3 = [0.016, 0.017, 0.018]
+  const RUBBER_SIDE: V3 = [0.024, 0.025, 0.027]
   const ALLOY: V3 = look.rim ? lin(look.rim) : [0.40, 0.44, 0.49]
   const LIP: V3 = look.rim ? lin(look.rim.map((v) => Math.min(1, v * 1.1))) : [0.50, 0.53, 0.58]
   const BARREL: V3 = scale(ALLOY, 0.32)
@@ -596,10 +598,13 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   const DUST_SHIELD: V3 = [0.024, 0.025, 0.028]
 
   // Per vertex: [spins, glowWeight, metallic, rough].
-  const M_RUBBER: Meta = [1, 0, 0, 0.62]
-  const M_TREAD: Meta = [1, 0, 0, 0.8]
-  const M_ALLOY: Meta = [1, 0, 0.78, 0.36]
-  const M_LIP: Meta = [1, 0, 0.92, 0.26]
+  // Rubber is rough (#584): at 0.62 its broad sheen of the sky and the studio's tubes drew tyres mid-grey, lighter than
+  // a black rim.
+  const M_RUBBER: Meta = [1, 0, 0, 0.86]
+  const M_TREAD: Meta = [1, 0, 0, 0.93]
+  // The spokes' and lip's finish, the look's own when it has one (a painted wheel: [0, 0.5]).
+  const M_ALLOY: Meta = look.rimFinish ? [1, 0, look.rimFinish[0], look.rimFinish[1]] : [1, 0, 0.78, 0.36]
+  const M_LIP: Meta = look.rimFinish ? M_ALLOY : [1, 0, 0.92, 0.26]
   const M_BARREL: Meta = [1, 0.28, 0.6, 0.5]
   const M_DUST: Meta = [0, 0, 0.25, 0.78]
   const M_ROTOR: Meta = [1, 1, 0.85, 0.42]

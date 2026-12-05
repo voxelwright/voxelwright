@@ -30,7 +30,7 @@ import { heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
-import { fairPaintNormals } from '../sf/hero-atlas.mjs'
+import { fairLensNormals, fairPaintNormals } from '../sf/hero-atlas.mjs'
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE } from '../page/deform.ts'
@@ -872,6 +872,79 @@ test('paint fairing straightens waves and keeps curvature, a soft character line
   // Trim (not paint) normals never move.
   const fixed = fairPaintNormals(input(waves)).normals
   for (let k = 0; k < n; k++) if (strip(points[k * 3])) for (let a = 0; a < 3; a++) assert.equal(fixed[k * 3 + a], waves[k * 3 + a])
+})
+
+test('paint fairing keeps a door handle pocket\'s recess while it straightens the waves round it (#584)', () => {
+  // A door sheet with 3-degree waves 8 cells long and a handle pocket 7 x 3 cells, 0.9 cells deep (walls 20-35
+  // degrees): the pocket's normals are the recess shading, so they stay; the waves go.
+  const step = 0.75, nx = 61, ny = 33, n = nx * ny
+  const points = new Float32Array(n * 3), truth = new Float32Array(n * 3), pocket = new Uint8Array(n)
+  const cx = 22, cy = 12, rx = 3.5, ry = 1.5, depth = 0.9
+  const dip = (x, y) => { const q = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2; return q < 1 ? -depth * Math.cos(Math.PI / 2 * Math.sqrt(q)) ** 2 : 0 }
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, x = i * step, y = j * step, e = 1e-3
+    points.set([x, y, dip(x, y)], k * 3)
+    const gx = (dip(x + e, y) - dip(x - e, y)) / (2 * e), gy = (dip(x, y + e) - dip(x, y - e)) / (2 * e), l = Math.hypot(gx, gy, 1)
+    truth.set([-gx / l, -gy / l, 1 / l], k * 3)
+    pocket[k] = Math.acos(1 / l) * 180 / Math.PI > 18 ? 1 : 0
+  }
+  const faces = []
+  for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) { const a = j * nx + i; faces.push(a, a + 1, a + nx + 1, a, a + nx + 1, a + nx) }
+  const waves = Float32Array.from({ length: n * 3 }, (_, q) => {
+    const k = Math.floor(q / 3), x = points[k * 3], y = points[k * 3 + 1], w = 3 * Math.PI / 180
+    const v = [truth[k * 3] + w * Math.sin(2 * Math.PI * x / 8 + 1.3 * y), truth[k * 3 + 1] + w * Math.cos(2 * Math.PI * y / 8 - 0.7 * x), truth[k * 3 + 2]]
+    return v[q % 3] / Math.hypot(...v)
+  })
+  const { normals } = fairPaintNormals({ points, normals: waves, vertex: Int32Array.from({ length: n }, (_, k) => k), paint: new Uint8Array(n).fill(1),
+    faces: Int32Array.from(faces), faceOk: new Uint8Array(faces.length / 3).fill(1) })
+  const angle = (a, k) => Math.acos(Math.min(1, a[k * 3] * truth[k * 3] + a[k * 3 + 1] * truth[k * 3 + 1] + a[k * 3 + 2] * truth[k * 3 + 2])) * 180 / Math.PI
+  // How much of each wall's tilt off the door survives (1: all of it), worst wall.
+  const tilt = (a, k) => Math.acos(Math.min(1, a[k * 3 + 2]))
+  let wall = Infinity, flat = 0, walls = 0
+  for (let k = 0; k < n; k++) {
+    const x = points[k * 3], y = points[k * 3 + 1]
+    if (pocket[k]) { wall = Math.min(wall, tilt(normals, k) / tilt(truth, k)); walls++ }
+    else if (Math.hypot((x - cx) / (rx + 6), (y - cy) / (ry + 6)) > 1 && x > 6 && x < 39 && y > 4 && y < 20) flat = Math.max(flat, angle(normals, k))
+  }
+  assert.ok(walls > 10, `${walls} pocket wall vertices`)
+  assert.ok(wall > 0.8, `a pocket wall kept ${(wall * 100).toFixed(0)}% of its tilt: the recess shading is gone`)
+  assert.ok(flat < 0.6, `waves stay on the door round the pocket: ${flat.toFixed(2)} degrees`)
+})
+
+test('lens fairing draws a crumpled lamp lens as the smooth dome it is (#584)', () => {
+  // A tail-lamp lens 24 x 12 cells on a dome of radius 40, its vertices crumpled by up to 0.12 cells across the
+  // surface as reduced GLB lenses are: their facets fold 10-20 degrees between neighbours, which drew as foil.
+  const nx = 25, ny = 13, R = 40, positions = [], truth = []
+  const hash = (i, j) => { const h = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return h - Math.floor(h) - 0.5 }
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const x = i - 12, y = j - 6, z = Math.sqrt(R * R - x * x - y * y), up = [x / R, y / R, z / R], e = 0.24 * hash(i, j)
+    positions.push(x + up[0] * e, y + up[1] * e, z + up[2] * e)
+    truth.push(...up)
+  }
+  const indices = []
+  for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) { const a = j * nx + i; indices.push(a, a + 1, a + nx + 1, a, a + nx + 1, a + nx) }
+  const faces = Array.from({ length: indices.length / 3 }, (_, f) => f)
+  const fair = fairLensNormals({ positions: Float32Array.from(positions), indices: Uint32Array.from(indices), faces })
+  // The facets' own area normals, what a lens drew before.
+  const raw = new Map()
+  for (const f of faces) {
+    const [a, b, c] = [0, 1, 2].map((k) => indices[f * 3 + k]), p = (v) => positions.slice(v * 3, v * 3 + 3)
+    const u = p(b).map((x, k) => x - p(a)[k]), w = p(c).map((x, k) => x - p(a)[k])
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+    for (const v of [a, b, c]) raw.set(v, (raw.get(v) ?? [0, 0, 0]).map((x, k) => x + n[k]))
+  }
+  const off = (n, v) => Math.acos(Math.min(1, (n[0] * truth[v * 3] + n[1] * truth[v * 3 + 1] + n[2] * truth[v * 3 + 2]) / Math.hypot(...n))) * 180 / Math.PI
+  // Inside the lens the fit sees round itself; on its outline it sees one side and holds within half the crumple.
+  let worstRaw = 0, inside = 0, outline = 0
+  for (let v = 0; v < nx * ny; v++) {
+    const i = v % nx, j = Math.floor(v / nx), edge = Math.min(i, j, nx - 1 - i, ny - 1 - j) < 2
+    worstRaw = Math.max(worstRaw, off(raw.get(v), v))
+    if (edge) outline = Math.max(outline, off(fair.get(v), v)); else inside = Math.max(inside, off(fair.get(v), v))
+  }
+  assert.equal(fair.size, nx * ny)
+  assert.ok(worstRaw > 6, `the fixture is crumpled: ${worstRaw.toFixed(1)} degrees`)
+  assert.ok(inside < 1.5, `a faired lens normal inside the outline is ${inside.toFixed(2)} degrees off the dome`)
+  assert.ok(outline < worstRaw / 2, `a faired lens normal on the outline is ${outline.toFixed(2)} degrees off the dome`)
 })
 
 test('the crash rig finds each kidney, each headlamp, the hood hinge and the fenders\' rear edge', () => {

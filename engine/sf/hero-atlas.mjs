@@ -19,6 +19,11 @@ const LAYER_PAINT = 0, LAYER_TRIM = 2
 const MASK_FILL = 48
 // Width (mask pixels) of the band beside a paint/trim label border where the 4K texture alone decides trim.
 export const MASK_TRIM_BAND = 10
+// Inside the band, paint a band clear of any trim label within three bands is the local paint reference, and a
+// neighbourhood whose paint and trim references differ by MASK_TRIM_CONTRAST or more draws the border halfway between
+// them; with less contrast only a texel clearly darker than the local paint is trim, and with no paint reference the
+// fixed 185..115 ramp stands.
+const MASK_TRIM_CONTRAST = 40
 // Narrowest trim island (mask pixels across, about 4 cm on the Richter's side) the mask keeps.
 const MASK_TRIM_MIN_SPAN = 16
 // `pruneMaskSpecks` defaults: a component spanning fewer than MASK_SPECK_MIN_SPAN pixels is a speck, and one with over
@@ -412,6 +417,14 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     faces.forEach((face, f) => { face.fans.forEach((fan, k) => { triangles[f * 3 + k] = index.get(fan.group) }); faceOk[f] = face.layer === 0 ? 1 : 0 })
     const { normals: faired } = fairPaintNormals({ points, normals, vertex, paint, faces: triangles, faceOk }, paintFairing === true ? {} : paintFairing)
     list.forEach((group, k) => { if (paint[k]) group.transferred = Array.from(faired.subarray(k * 3, k * 3 + 3)) })
+  }
+  // Lamp lenses (#584): a lens is one smooth moulding, but the generated sources' lens facets fold and their normals
+  // scatter (16 degrees between neighbours on the patrol's tail lamps), which the coated lamp shading drew as crumpled
+  // foil. Every lamp vertex takes the normal of a quadric fitted to the lens positions round it (`fairLensNormals`).
+  {
+    const lensNormals = fairLensNormals({ positions: exterior.positions, indices: exterior.indices,
+      faces: faces.flatMap((face, f) => face.layer === 4 ? [f] : []) })
+    for (const group of shades.values()) if (group.layer === 4 && lensNormals.has(group.vertex)) group.transferred = lensNormals.get(group.vertex)
   }
   for (const fan of fans.values()) fan.transferred = fan.group.transferred
 
@@ -1455,7 +1468,61 @@ export function fairNormals({ normals, points, links, iterations, lambda, mu, si
 }
 
 /** Defaults the patrol and the Richter K3 were checked with (vehicle-pipeline skill). */
-export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepDeg: 18, reweights: 3, minNeighbours: 12, creaseDeg: 35, priorDeg: 8 })
+export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepFromDeg: 8, keepDeg: 14, reweights: 3, minNeighbours: 12, creaseDeg: 35, priorDeg: 8 })
+
+/** Lamp lenses: the fit's reach in fine cells (a tail lamp is 8-12 cells tall). */
+export const LENS_FAIRING = Object.freeze({ radius: 8 })
+
+/**
+ * Smooth lens normals (#584): for every vertex of the given `faces` (triangle ids into `indices`), the normal of a
+ * quadric height field fitted by Gaussian-weighted least squares to the positions of the lens vertices within
+ * `radius` (reached over the lens faces), in the frame of their area-weighted normal. Positions alone decide, so
+ * folded facets and scattered source normals fall out and the lens's own curvature stays. Returns vertex -> normal.
+ */
+export function fairLensNormals({ positions, indices, faces }, { radius } = LENS_FAIRING) {
+  const sum = new Map(), adj = new Map()
+  for (const f of faces) {
+    const ids = [indices[f * 3], indices[f * 3 + 1], indices[f * 3 + 2]]
+    const [a, b, c] = ids.map((id) => pointAt(positions, id))
+    const n = cross(difference(b, a), difference(c, a))
+    for (const id of ids) {
+      const s = sum.get(id)
+      sum.set(id, s ? s.map((x, i) => x + n[i]) : n)
+      if (!adj.has(id)) adj.set(id, new Set())
+      for (const other of ids) if (other !== id) adj.get(id).add(other)
+    }
+  }
+  const out = new Map(), spread = 1 / (2 * (radius / 2) ** 2)
+  const M = new Float64Array(36), rhs = new Float64Array(6), sol = new Float64Array(6)
+  for (const [v, own] of sum) {
+    const p = pointAt(positions, v)
+    const near = [v], seen = new Set(near)
+    for (let k = 0; k < near.length; k++) for (const j of adj.get(near[k])) {
+      if (seen.has(j)) continue
+      seen.add(j)
+      const q = pointAt(positions, j)
+      if (Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) <= radius) near.push(j)
+    }
+    const weight = near.map((j) => { const q = pointAt(positions, j); return Math.exp(-((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2) * spread) })
+    const n0 = [0, 0, 0]
+    near.forEach((j, k) => { const s = sum.get(j), l = Math.hypot(...s) || 1; for (let i = 0; i < 3; i++) n0[i] += s[i] / l * weight[k] })
+    if (near.length < 9 || !(Math.hypot(...n0) > 1e-9)) { out.set(v, unit(own)); continue }
+    const n = unit(n0)
+    const t1 = unit(Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0])), t2 = cross(n, t1)
+    // h(u, v) = c0 + a u + b v + c u^2/2 + d uv + e v^2/2 about the centre; its slope there is (a, b).
+    M.fill(0); rhs.fill(0)
+    near.forEach((j, k) => {
+      const d = difference(pointAt(positions, j), p), u = dot(d, t1), w = dot(d, t2), h = dot(d, n)
+      const row = [1, u, w, u * u / 2, u * w, w * w / 2]
+      for (let r = 0; r < 6; r++) { rhs[r] += weight[k] * row[r] * h; for (let c = 0; c < 6; c++) M[r * 6 + c] += weight[k] * row[r] * row[c] }
+    })
+    const ridge = 1e-6 * (M[0] + M[7] + M[14] + M[21] + M[28] + M[35])
+    for (let r = 3; r < 6; r++) M[r * 7] += ridge
+    if (!solveN(M, rhs, sol, 6)) { out.set(v, unit(own)); continue }
+    out.set(v, unit([0, 1, 2].map((i) => n[i] - sol[1] * t1[i] - sol[2] * t2[i])))
+  }
+  return out
+}
 
 /**
  * Fairs a per-vertex paint normal field by a robust local fit (#584). Every `paint` group takes the normal of a
@@ -1465,14 +1532,16 @@ export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepDeg
  * the radius fall out. Neighbours far off the fit are down-weighted on their residual (`residualDeg`, `reweights`
  * passes, the first leaning toward neighbours facing as the centre does by `priorDeg`), so a soft character line
  * beside a vertex never bends it; a vertex far off its own neighbourhood's fit sits on such a feature and keeps its
- * normal in proportion (`keepDeg`). Positions never move.
+ * normal: none of it up to `keepFromDeg` off the fit (the waves: a few degrees), all of it from `keepDeg` (a door
+ * handle's pocket walls, 15-35 degrees, whose recess shading a softer keep wiped out), smoothly between. Positions
+ * never move.
  *
  * points, normals: group positions and unit normals (n x 3); `vertex[i]`: the mesh vertex group i sits on (groups
  * on one corner share it); `paint[i]`: smooth and read group i; `faces`: group triangles, `faceOk[f]` when face f is
  * paint. At each vertex the flood reads the paint group facing most nearly as the centre does, within `creaseDeg`.
  */
 export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk }, options = {}) {
-  const { radius, residualDeg, keepDeg, reweights, minNeighbours, creaseDeg, priorDeg } = { ...PAINT_FAIRING, ...options }
+  const { radius, residualDeg, keepFromDeg, keepDeg, reweights, minNeighbours, creaseDeg, priorDeg } = { ...PAINT_FAIRING, ...options }
   const n = points.length / 3, fcount = faces.length / 3
   let vn = 0
   for (let i = 0; i < n; i++) vn = Math.max(vn, vertex[i] + 1)
@@ -1505,7 +1574,7 @@ export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk
   const out = Float32Array.from(normals)
   const seen = new Int32Array(vn).fill(-1), queue = new Int32Array(vn)
   const creaseCos = Math.cos(creaseDeg * Math.PI / 180)
-  const inv2s = 1 / (2 * Math.tan(residualDeg * Math.PI / 180) ** 2), keep2 = 2 * Math.tan(keepDeg * Math.PI / 180) ** 2
+  const inv2s = 1 / (2 * Math.tan(residualDeg * Math.PI / 180) ** 2)
   const M = new Float64Array(25), rhs = new Float64Array(5), sol = new Float64Array(5)
   let U = new Float64Array(256), V = new Float64Array(256), GU = new Float64Array(256), GV = new Float64Array(256), W0 = new Float64Array(256), W = new Float64Array(256), C = new Float64Array(256)
   const stats = { paint: 0, fitted: 0, sparse: 0, widened: 0, kept: 0, stamp: 0 }
@@ -1576,7 +1645,7 @@ export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk
       for (let r = 0; r < 5; r++) for (let c = 0; c < r; c++) M[r * 5 + c] = M[c * 5 + r]
       const ridge = 1e-6 * (M[0] + M[6] + M[12] + M[18] + M[24])
       M[12] += ridge; M[18] += ridge; M[24] += ridge
-      if (!(ok = solve5(M, rhs, sol))) break
+      if (!(ok = solveN(M, rhs, sol, 5))) break
       if (pass === reweights) break
       for (let j = 0; j < m; j++) {
         const u = U[j], v = V[j]
@@ -1591,7 +1660,7 @@ export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk
     ox /= l; oy /= l; oz /= l
     // A centre far off its neighbourhood's fit sits on a feature (an arch lip's roll, a character line the crease
     // split kept whole) and keeps its own normal in proportion, so the fit never paints the panel over it.
-    const keep = 1 - Math.exp(-(a * a + b * b) / keep2)
+    const keep = smooth(keepFromDeg, keepDeg, Math.atan(Math.hypot(a, b)) * 180 / Math.PI)
     if (keep > 0.5) stats.kept++
     ox += (nx - ox) * keep; oy += (ny - oy) * keep; oz += (nz - oz) * keep
     l = Math.hypot(ox, oy, oz)
@@ -1602,22 +1671,22 @@ export function fairPaintNormals({ points, normals, vertex, paint, faces, faceOk
   return { normals: out, stats }
 }
 
-/** Solves the 5 x 5 system M x = y in place (Gaussian elimination, partial pivoting); false when singular. */
-function solve5(M, y, x) {
-  const A = new Float64Array(30)
-  for (let r = 0; r < 5; r++) { for (let c = 0; c < 5; c++) A[r * 6 + c] = M[r * 5 + c]; A[r * 6 + 5] = y[r] }
-  for (let c = 0; c < 5; c++) {
+/** Solves the n x n system M x = y (Gaussian elimination, partial pivoting); false when singular. */
+function solveN(M, y, x, n) {
+  const w = n + 1, A = new Float64Array(n * w)
+  for (let r = 0; r < n; r++) { for (let c = 0; c < n; c++) A[r * w + c] = M[r * n + c]; A[r * w + n] = y[r] }
+  for (let c = 0; c < n; c++) {
     let p = c
-    for (let r = c + 1; r < 5; r++) if (Math.abs(A[r * 6 + c]) > Math.abs(A[p * 6 + c])) p = r
-    if (!(Math.abs(A[p * 6 + c]) > 1e-12)) return false
-    if (p !== c) for (let k = 0; k < 6; k++) { const t = A[c * 6 + k]; A[c * 6 + k] = A[p * 6 + k]; A[p * 6 + k] = t }
-    for (let r = 0; r < 5; r++) {
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r * w + c]) > Math.abs(A[p * w + c])) p = r
+    if (!(Math.abs(A[p * w + c]) > 1e-12)) return false
+    if (p !== c) for (let k = 0; k < w; k++) { const t = A[c * w + k]; A[c * w + k] = A[p * w + k]; A[p * w + k] = t }
+    for (let r = 0; r < n; r++) {
       if (r === c) continue
-      const f = A[r * 6 + c] / A[c * 6 + c]
-      if (f) for (let k = c; k < 6; k++) A[r * 6 + k] -= f * A[c * 6 + k]
+      const f = A[r * w + c] / A[c * w + c]
+      if (f) for (let k = c; k < w; k++) A[r * w + k] -= f * A[c * w + k]
     }
   }
-  for (let r = 0; r < 5; r++) x[r] = A[r * 6 + 5] / A[r * 6 + r]
+  for (let r = 0; r < n; r++) x[r] = A[r * w + n] / A[r * w + r]
   return true
 }
 
@@ -1675,9 +1744,37 @@ export function maskTrim({ side, pixels, chart, lum, trimLabel, band = MASK_TRIM
   const paintDistance = maskChartDistance({ side, pixels, chart, seed: (i) => valid(i) && !trimLabel[i], max: band })
   const trimLabelDistance = maskChartDistance({ side, pixels, chart, seed: (i) => valid(i) && trimLabel[i] === 1, max: band })
   const trim = new Float32Array(side * side)
+  const reach = 3 * band
   for (const i of pixels) {
     if (!valid(i)) continue
-    trim[i] = trimLabelDistance[i] >= band ? 0 : paintDistance[i] >= band ? 1 : smooth(185, 115, lum[i])
+    if (trimLabelDistance[i] >= band) { trim[i] = 0; continue }
+    if (paintDistance[i] >= band) { trim[i] = 1; continue }
+    // The border is drawn against this neighbourhood's own paint and trim, not at a fixed grey: the generated
+    // textures shade paint darker toward a sill or under a wing (patrol rocker ~128, steiner wing ~150), and a fixed
+    // 185..115 ramp read that shading as trim in a blob round every stray trim-labelled spot (#584 sawtooth). The
+    // paint reference is paint a band or more clear of any trim label (paint by the rule above), so a dark window
+    // surround the labels half call paint never lowers it.
+    const x = i % side, y = (i - x) / side
+    let paintSum = 0, paintCount = 0, trimSum = 0, trimCount = 0
+    for (let dy = -reach; dy <= reach; dy += 3) for (let dx = -reach; dx <= reach; dx += 3) {
+      const xx = x + dx, yy = y + dy
+      if (xx < 0 || yy < 0 || xx >= side || yy >= side || dx * dx + dy * dy > reach * reach) continue
+      const j = yy * side + xx
+      if (chart[j] !== chart[i] || !valid(j)) continue
+      if (trimLabel[j]) { trimSum += lum[j]; trimCount++ }
+      else if (trimLabelDistance[j] >= band) { paintSum += lum[j]; paintCount++ }
+    }
+    const paintLum = paintCount ? paintSum / paintCount : NaN, trimLum = trimCount ? trimSum / trimCount : NaN
+    if (paintLum - trimLum >= MASK_TRIM_CONTRAST) {
+      const mid = (paintLum + trimLum) / 2, half = Math.max(8, (paintLum - trimLum) * 0.12)
+      trim[i] = smooth(mid + half, mid - half, lum[i])
+    } else if (paintCount) {
+      // The trim labels here look like the paint round them (the label staircase over shaded paint): only a texel
+      // clearly darker than that paint is trim.
+      trim[i] = smooth(paintLum - MASK_TRIM_CONTRAST * 0.6, paintLum - MASK_TRIM_CONTRAST * 1.8, lum[i])
+    } else {
+      trim[i] = smooth(185, 115, lum[i])
+    }
   }
   return trim
 }
