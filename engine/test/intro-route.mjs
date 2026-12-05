@@ -19,7 +19,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, openSteps, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
+import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, KINK_GRADE, KINK_M, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, openSteps, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
 import { bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../sf/bridges.mjs'
 
 const here = new URL('..', import.meta.url).pathname
@@ -142,6 +142,18 @@ test('deckHumps: a dip and a hump no step shows, and a grade or a gentle crest i
   assert.deepEqual(runs.map((f) => f.kind), ['DIP', 'CREST'], JSON.stringify(runs))
   assert.ok(runs[0].from >= 290 && runs[0].to <= 312 && runs[1].from >= 308 && runs[1].to <= 335 && Math.abs(runs[1].value) >= HUMP_GRADE, JSON.stringify(runs))
 })
+test('deckHumps over KINK_M: two grades meeting at a joint, which the 16 m reading passes', () => {
+  const flat = { x: [0, 0], z: [0, 600], at: [0, 600], spans: [{ from: 0, lanes: 4, layer: 1 }], metres: 600 }
+  // (Level to 300 m, then down 4%: the Bay Bridge's west span met its tower so.)
+  const joint = (x, z) => 800 - Math.round(Math.max(0, z / 10 - 300) * 0.4)
+  assert.deepEqual(deckHumps(flat, joint), [], 'under HUMP_GRADE over HUMP_M')
+  const runs = stretches(deckHumps(flat, joint, 0, flat.metres, { m: KINK_M, grade: KINK_GRADE }).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
+  assert.deepEqual(runs.map((f) => f.kind), ['CREST'], JSON.stringify(runs))
+  assert.ok(runs[0].from >= 296 && runs[0].to <= 304, JSON.stringify(runs))
+  // (The same two grades joined by a curve 100 m long: 0.04% a metre.)
+  const curved = (x, z) => { const m = z / 10 - 250; return 800 - Math.round(m <= 0 ? 0 : m < 100 ? m * m * 0.002 : (m - 50) * 0.4) }
+  assert.deepEqual(deckHumps(flat, curved, 0, flat.metres, { m: KINK_M, grade: KINK_GRADE }), [], 'a vertical curve')
+})
 test('fairedSpans: a waved run comes out even between its two ends, with the joint a ramp shares and the pier under it', () => {
   // Two ways of 100 m each along z, the second stored against the drive; down 4% with a 1.2 m shelf at their joint.
   const y = (m) => 2000 - Math.round(m * 1.6) + (m >= 80 && m <= 120 ? 48 : 0)
@@ -232,6 +244,19 @@ if (existsSync(wasm)) {
     // an 11% crest at 3,187 m on the upper deck's approach, and a 9% crest at 3,910 m on I-80.
     const runs = stretches(deckHumps(route, deckAt).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
     assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% in the lane ${f.lat} m right of the line`), [])
+  })
+  test('the decks the road rides have no kink a car at chase speed goes light or bottoms out over, but those listed', () => {
+    // Read over KINK_M at KINK_GRADE. Before the fixes (sf/bridges.mjs PROFILE_FIXES, core heroes.rs bb_road) eleven
+    // stood here, in every lane: on the Bay Bridge a crest of 4% at the Rincon tower (2,499 to 2,503 m) and a dip of
+    // 3.8% at its west joint (2,855 m); a dip of 3% on the upper deck's approach (3,253 m); on I-80 dips of 3.5%,
+    // 3.5% and 3.2% and a crest of 3.8% (4,119 to 4,209 m) and a crest of 3% (4,866 m); on 101 a crest of 3.7% and
+    // a dip of 3% (9,444 to 9,469 m) and a crest of 3.3% before Paul Avenue (11,052 m).
+    // Any left is listed by kind and the nearest 50 m, so a fix takes its line out and a new one fails here.
+    const KINKS_LEFT = []
+    const runs = stretches(deckHumps(route, deckAt, 0, route.metres, { m: KINK_M, grade: KINK_GRADE }).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
+    const found = runs.map((f) => `${f.kind} near ${Math.round(f.from / 50) * 50} m`)
+    assert.deepEqual(found.filter((k) => !KINKS_LEFT.includes(k)), [], `a kink not listed: ${runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% at ${f.lat} m`).join('; ')}`)
+    assert.deepEqual(KINKS_LEFT.filter((k) => !found.includes(k)), [], 'listed as a kink and smooth now: take it off the list')
   })
   test('no deck beside the road is open onto a step, but those listed as not fixed yet', () => {
     // Every side the survey leaves open, of every span within 12 m of the line, against the deck beside it (openSteps).
