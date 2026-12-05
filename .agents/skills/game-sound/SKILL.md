@@ -5,6 +5,8 @@ description: How Voxelwright's engine makes sound (#247), all of it synthesised 
 
 # Sound in the engine
 
+> **Changed by #715 (December 5, 2026), read `engine-sim`.** Each combustion car now plays its own engine, rendered by engine-sim into rpm/load loops (`engine/page/sound/sim-engine.ts`); the shared `engine`/`engine_high` beds and the synth engine play only until it loads or for a car with none.
+>
 > **Changed by #267 (November 29, 2026), read `google-ai-audio` for the AI sample/music layer.** Built-in place music, FM car radio stations, ambient/vehicle beds, and built-in SFX now play from the pre-generated AI pack (`engine/page/sound/ai.ts`) when `engine/page/sound/ai/manifest.json` is present (Lyria 3 for music/radio, fal.ai ElevenLabs SFX v3 for beds/SFX). The AudioWorklet synth documented below still runs playable instruments, custom realm-rule patches/modes, and the `?audio=synth` fallback.
 >
 > **Changed by #410 (November 14, 2026), read `sound-judge` first.** The music now plays at 0.95 (not half) through a
