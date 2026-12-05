@@ -43,6 +43,12 @@ const saved = (records) => JSON.stringify({ v: 1, records: Object.fromEntries(Ob
 /** Opens the page with a save, watches the arrival, and saves a frame every `every` ms while it plays. */
 async function arrive(name, { records = null, viewport = { width: 1280, height: 720 }, reduced = false, every = 300, mobile = false } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(mobile ? { isMobile: true, hasTouch: true } : {}), ...(reduced ? { reducedMotion: 'reduce' } : {}) })
+  // The eye's height on every frame while it comes down: it never goes back up (as it did when the body was set down, #711).
+  await ctx.addInitScript(() => {
+    const eyes = globalThis.__eyes = []
+    const tick = () => { const e = globalThis.engine; if (e?.pose && e.explore?.state === 'going') eyes.push(e.pose.y); requestAnimationFrame(tick) }
+    requestAnimationFrame(tick)
+  })
   if (records) await ctx.addInitScript((blob) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('voxelwright.save', blob); sessionStorage.setItem('seeded', '1') } }, saved(records))
   const page = await ctx.newPage()
   const errors = []
@@ -51,11 +57,13 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   await page.waitForFunction(() => globalThis.engine?.homecoming, null, { timeout: 120_000 })
   const began = Date.now()
   const frames = [], held = new Set(), states = new Set()
-  let n = 0
-  while (!(await page.evaluate(() => globalThis.engine.homecoming.landed)) && Date.now() - began < 40_000) {
-    const s = await page.evaluate(() => ({ held: globalThis.engine.remembering.held, state: globalThis.engine.explore?.state, picking: !!globalThis.engine.map?.picking }))
+  let n = 0, hudShown = 0, builtAtLanding = null
+  while (Date.now() - began < 40_000) {
+    const s = await page.evaluate(() => ({ landed: globalThis.engine.homecoming.landed, built: globalThis.engine.neighborhood?.built ?? null, held: globalThis.engine.remembering.held, state: globalThis.engine.explore?.state, picking: !!globalThis.engine.map?.picking, hud: !document.documentElement.classList.contains('arriving') }))
+    if (s.landed) { builtAtLanding = s.built; break }
     for (const h of s.held) held.add(h)
     states.add(s.state + (s.picking ? '+picking' : ''))
+    if (s.state === 'going' && s.hud) hudShown++
     const file = join(shots, `${name}-${String(n++).padStart(2, '0')}.png`)
     await page.screenshot({ path: file })
     frames.push(file)
@@ -68,7 +76,8 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
     const e = globalThis.engine, h = e.homecoming, f = e.me.feet, car = e.carSummon?.car ?? null, w = car ? e.alive.where(car) : null
     return { goal: { from: h.goal.from, x: h.goal.x, z: h.goal.z }, spot: h.spot, car: h.car, dropped: h.dropped, landed: h.landed, feet: f ? f.at : null, carAt: w ? w.at : null, sit: e.me.limbs?.move?.name ?? null, phone: e.me.phoneReading, engaged: e.first.engaged, state: e.explore.state, held: e.remembering.held, saved: e.save.get('car') }
   })
-  return { page, ctx, got, ms, held: [...held], states: [...states], errors, frames }
+  const rise = await page.evaluate(() => { const y = globalThis.__eyes; let worst = 0; for (let i = 1; i < y.length; i++) worst = Math.max(worst, y[i] - y[i - 1]); return { worst, frames: y.length } })
+  return { page, ctx, got, ms, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise }
 }
 
 try {
@@ -84,10 +93,13 @@ try {
     const d = got.feet ? Math.hypot(got.feet[0] - PLACE.x, got.feet[2] - PLACE.z) : Infinity
     check(d <= SEAT_REACH + 20, `the player is within ${SEAT_REACH / 10 + 2} m of where they were, at most a seat away (${(d / 10).toFixed(1)} m)`)
     check(got.spot?.kind === 'bench' || got.spot?.kind === 'patio', `a seat is found near (${JSON.stringify(got.spot && { kind: got.spot.kind, name: got.spot.name })})`)
-    check(got.sit === 'sit', `they are sitting (${got.sit})`)
+    check(got.sit === 'sit' && got.phone === true, `they are sitting, reading their phone (${got.sit}, ${got.phone})`)
+    check(r.rise.frames > 30 && r.rise.worst < 3, `the camera only ever comes down, from the map to the street (${r.rise.frames} frames; the most it rose between two was ${r.rise.worst.toFixed(1)} m)`)
+    check(r.hudShown === 0, `the game's controls stay hidden while the camera comes down (${r.hudShown} looks showed them)`)
+    check(r.builtAtLanding === true, `the squares and shops round them were all built before the map gave way (${r.builtAtLanding})`)
     check(got.car === 'parked' && !!got.carAt, `the last car is made again and parked (${got.car})`)
     const c = got.feet && got.carAt ? Math.hypot(got.feet[0] - got.carAt[0], got.feet[2] - got.carAt[2]) : Infinity
-    check(c <= 600, `the car is beside them, within 60 m (${(c / 10).toFixed(1)} m)`)
+    check(c <= 300, `the car is beside them, within 30 m (${(c / 10).toFixed(1)} m)`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     // Off they go: up from the bench.
     await r.page.keyboard.down('KeyW'); await r.page.waitForTimeout(1200); await r.page.keyboard.up('KeyW')
@@ -118,7 +130,8 @@ try {
   {
     const r = await arrive('phone', { records: { place: PLACE, car: CAR }, viewport: { width: 390, height: 844 }, mobile: true })
     const d = r.got.feet ? Math.hypot(r.got.feet[0] - PLACE.x, r.got.feet[2] - PLACE.z) : Infinity
-    check(r.got.landed && d <= SEAT_REACH + 20 && r.got.car === 'parked', `lands beside their car on a phone (${(d / 10).toFixed(1)} m, ${r.got.car})`)
+    const c = r.got.feet && r.got.carAt ? Math.hypot(r.got.feet[0] - r.got.carAt[0], r.got.feet[2] - r.got.carAt[2]) : Infinity
+    check(r.got.landed && d <= SEAT_REACH + 20 && r.got.car === 'parked' && c <= 300, `lands beside their car on a phone (${(d / 10).toFixed(1)} m from the place, the car ${(c / 10).toFixed(1)} m away, ${r.got.car})`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     await r.ctx.close()
   }

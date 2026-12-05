@@ -54,7 +54,7 @@ export interface CarSummon {
    * when that is clear street within `near` of `by`, else at the kerb nearest `by` (a few metres off, as `summon`
    * does). It becomes the one car this keeps (`car`). Quiet: no notice. Null if it could not be made or parked.
    */
-  restore(car: Remade, by: { x: number; z: number }, left?: { x: number; z: number; yaw: number }, near?: number): Promise<Thing | null>
+  restore(car: Remade, by: { x: number; z: number; /** The way the player faces (summon's heading): a kerb in front of them is chosen over one behind. */ ahead?: number }, left?: { x: number; z: number; yaw: number }, near?: number): Promise<Thing | null>
   /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) for the default selection. */
   prewarm(): void
   /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
@@ -189,7 +189,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   /** Finds the nearest clear street asphalt spot within ~60 m (600 cells) at true street level. */
-  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number]) => {
+  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number], ahead?: number) => {
     const MAX_R = 600 // 60 m in 10 cm cells
     const candidates: { x: number; z: number; heading: number; far: number }[] = []
 
@@ -232,8 +232,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       }
     }
 
-    // Sort nearest first, slightly preferring 4..60 m so the car lands beside the player rather than on their feet.
-    candidates.sort((a, b) => Math.abs(a.far - 55) - Math.abs(b.far - 55))
+    // Sort nearest first, slightly preferring 4..60 m so the car lands beside the player rather than on their feet; with
+    // `ahead`, a kerb behind the player counts as 6 m further than it is (#711: the car is in the view they arrive to).
+    const behind = (c: { x: number; z: number }) => (ahead !== undefined && (c.x - ox) * Math.cos(ahead) + (c.z - oz) * Math.sin(ahead) < 0 ? 60 : 0)
+    candidates.sort((a, b) => Math.abs(a.far - 55) + behind(a) - (Math.abs(b.far - 55) + behind(b)))
     for (const c of candidates) {
       const hit = tryRoadPoint(c.x, c.z, c.heading, size)
       if (hit) return hit
@@ -342,7 +344,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (!data || request !== generation) return null
       // Where it was left, if that is still clear street (its own kerb, its own heading); else beside the player.
       const was = left && Math.hypot(left.x - by.x, left.z - by.z) <= near ? spotAt(left.x, left.z, headingOf(left.yaw), data.size) : null
-      const spot = was ?? await findStreetSpot(by.x, by.z, data.size)
+      const spot = was ?? await findStreetSpot(by.x, by.z, data.size, by.ahead)
       if (!spot || request !== generation) return null
       const thing = await deliver(data, spot)
       if (!thing) return null

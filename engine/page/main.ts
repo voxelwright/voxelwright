@@ -5329,6 +5329,8 @@ async function main() {
       footing: (x, z) => footing(ground, x, z),
       spots: (xM, zM, r) => neighborhood?.spots(xM, zM, r) ?? [],
       claim: (at) => neighborhood?.claim(at),
+      hold: (at) => neighborhood?.hold(at),
+      settled: () => neighborhood?.built ?? true,
       restore: async ({ kind, left }, by) => {
         const fleet = (m: string): m is keyof typeof fleetModels => Object.hasOwn(fleetModels, m)
         const ask = kind.from === 'summon' ? (Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color) ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors } : null)

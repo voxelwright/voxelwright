@@ -17,7 +17,7 @@
 // Fetched lazily after `seen.near`, adding zero bytes to cold load and zero `/bay/map.bin` fetches before EXPLORE click.
 import type { Explore, Needs as ExploreNeeds } from './explore.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
-import { drops, type Cam } from './homecoming.ts'
+import { DISSOLVE, drops, type Cam, type Drop } from './homecoming.ts'
 import { behindAt } from './person.ts'
 import { cameraMatrices, type MapCamera } from './map-gpu.ts'
 import { sampleElevation } from './nav-data.ts'
@@ -75,9 +75,11 @@ export interface Arrival {
   /** The tiles round the goal are in: where the player will stand (cells). The last car is made again from here. */
   ready?(stand: { at: V3; yaw: number }): void
   /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
-  spot?(stand: { at: V3; yaw: number }): { at: V3; yaw: number } | null
+  spot?(stand: { at: V3; yaw: number }): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
   /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
   landed?(at: { at: V3; yaw: number }, spotted: boolean): void
+  /** Whether what stands round the place (squares, shops, their tables and planters) is all built: the map waits for it before it gives way. */
+  settled?(): boolean
   /** Each drop of the camera begins (its number from 0): a sound. */
   drop?(i: number): void
   /** The map has drawn over the world (or the arrival gave way to the dive): a cover over the page may go. */
@@ -108,6 +110,8 @@ html.entry-going #realm .cue,
 html.entry-going #minimap { opacity: 0 !important; pointer-events: none !important; }
 html.map-dive #first .corner,
 html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !important; }
+/* The arrival (#711): nothing of the game's own over the picture until the player is down. */
+html.arriving :is(#realm, #minimap, #first .corner) { opacity: 0 !important; pointer-events: none !important; }
 
 /* Back to the view wraps neatly inside the Sky settings panel footer, and keeps a 44 px touch target on coarse pointers. */
 #realm .sky .foot { flex-wrap: wrap; row-gap: calc(var(--vx) * 3); min-inline-size: 0; }
@@ -749,6 +753,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     let resolvePending: (() => void) | null = null
     const entering = !o.first.engaged
     const g = a.goal
+    const arriving = (on: boolean) => document.documentElement.classList.toggle('arriving', on)
     const cleanup = () => {
       if (cancelled) return
       cancelled = true
@@ -757,6 +762,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.focus(null)
       o.map?.setDive(null)
       setGoing(false)
+      arriving(false)
       if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { o.setFov(o.home().fov); state = 'idle' }
       a.shown?.()
       resolvePending?.()
@@ -765,6 +771,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     cancelRun = cleanup
     state = 'going'
     setGoing(true)
+    arriving(true)
     times.went = performance.now()
     o.alight()
     if (o.me.on) o.me.walk(false)
@@ -775,25 +782,33 @@ export function createEntry(o: EntryNeeds): EntryController {
     // The arrival opens on the map: it waits for it (it is fetched as the page loads), and without it is the dive.
     const mapOk = await Promise.race([o.ensureMap(), new Promise<false>((r) => setTimeout(() => r(false), 9000))])
     if (cancelled) return
-    if (!mapOk || !o.map?.ready) { cancelRun = null; a.shown?.(); return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }) }
+    if (!mapOk || !o.map?.ready) { cancelRun = null; arriving(false); a.shown?.(); return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }) }
 
     // Where they will be: the goal itself where a saved place has footing, else the nearest clear street place; and
     // what they are doing near there (a seat, a shop's front), found as soon as the tiles are in, so that the last
     // car is parked beside that.
-    let stood: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null, spotted = false
+    let stood: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null, spotted = false, placeName: string | null = null
+    // The street where they will be is drawn up close before the map gives way to it (streamed with the eye's own
+    // focus, on the ground there): what is not, comes in all at once as they arrive.
+    let nearDone = false
     const standing = () => {
       if (stood) return stood
       const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
       const st = f !== null ? { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN, onFoot: true } : findStreetSpot(g.x, g.z, g.yaw)
       const sp = st.onFoot ? a.spot?.({ at: st.at, yaw: st.yaw }) ?? null : null
       spotted = !!sp
+      placeName = sp?.name ?? null
       stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN, onFoot: true } : st
       if (stood.onFoot) a.ready?.({ at: stood.at, yaw: stood.yaw })
+      void streamTarget(stood.at[0] / M, stood.at[2] / M, stood.at[1] / M + 2).then(() => { nearDone = true })
       return stood
     }
     const reduced = still.matches
-    const plan = drops(a.from, g, reduced)
-    const OPEN = reduced ? 1.0 : 0.85, SWING = 0.62, WAIT_MOST = 3.2
+    // The map never turns (a drifting opening, then drops straight down); the swing into the body turns to their facing.
+    let plan: Drop[] = []
+    const OPEN = reduced ? 1.0 : 1.3, OPEN_MOST = 2.6, SWING = 1.1, WAIT_MOST = 3.2
+    let yawNow = a.from.yaw
+    const pinName = () => (placeName && g.pin && g.pin !== g.name ? `${g.pin} · ${placeName}` : g.pin ?? g.name)
     const aspect = () => Math.max(0.4, (o.canvas.clientWidth || innerWidth) / Math.max(1, o.canvas.clientHeight || innerHeight))
     const groundAt = (xM: number, zM: number) => {
       const c = o.terrainAt(Math.round(xM * M), Math.round(zM * M)) / M
@@ -806,7 +821,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       playerX: g.x, playerZ: g.z, routeAlong: 0, routeFadeLen: 0, time: t, destActive: true, destX: g.x, destZ: g.z,
       night: clamp(1 - o.day(), 0, 1),
     })
-    const dissolveHi = 680, dissolveLo = 165
+    const dissolveHi = DISSOLVE.hi, dissolveLo = DISSOLVE.lo
     /** Draws the map at a camera, and puts the world's eye exactly where the map's is (so the street is under it as it fades). */
     const show = (c: Cam, fade?: number) => {
       const cam = camOf(c, performance.now() / 1000)
@@ -815,7 +830,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       setPose([eye[0] * M, (eye[1] + groundM) * M, eye[2] * M], c.yaw, clamp(c.tilt - Math.PI / 2, -1.48, -0.1))
       o.setFov(36)
       const shown = fade ?? (c.span > dissolveHi ? 1 : c.span < dissolveLo ? 0 : smooth((c.span - dissolveLo) / (dissolveHi - dissolveLo)))
-      if (shown > 0.005) o.map!.setDive({ cam, opacity: shown, target: { x: g.x, z: g.z, name: g.pin ?? g.name } })
+      if (shown > 0.005) o.map!.setDive({ cam, opacity: shown, target: { x: g.x, z: g.z, name: pinName() } })
       else o.map!.setDive(null)
     }
     const between = (p: Cam, q: Cam, u: number): Cam => {
@@ -827,7 +842,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     await new Promise<void>((resolve) => {
       resolvePending = resolve
       // Segments: the opening (-1), each drop, then the swing into the body.
-      let seg = -1, began = performance.now(), cutRequested = false, waited = 0
+      let seg = -1, began = performance.now(), cutRequested = false, waited = 0, last = began
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
       let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
       const camAt = (i: number) => (i < 0 ? a.from : plan[i].to)
@@ -839,6 +854,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         o.focus(null)
         o.map?.setDive(null)
         setGoing(false)
+        arriving(false)
         for (const s of stops.splice(0)) s()
         const sp = settle()
         if (!swingFrom) { spawnAtSpot(sp); if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted) }
@@ -855,10 +871,13 @@ export function createEntry(o: EntryNeeds): EntryController {
       const down = () => {
         o.map?.setDive(null)
         const sp = settle()
+        // From where the map's camera is (before the body is set down, which puts the eye at the body's own).
+        swingFrom = { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
         spawnAtSpot(sp)
         // (Already sitting, or at the shop, as the camera comes to them.)
         if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted)
-        swingFrom = { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
+        // This frame too is drawn from where the map's camera was, not from the body's eyes.
+        setPose(swingFrom.at, swingFrom.yaw, swingFrom.pitch)
         seg = plan.length
         began = performance.now()
       }
@@ -866,18 +885,23 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.shot({
         after() {
           if (cancelled) return
-          const now = performance.now(), t = (now - began) / 1000
+          const now = performance.now(), t = (now - began) / 1000, dt = Math.min(0.1, (now - last) / 1000)
+          last = now
           if (streamDone) standing()
           if (seg === -1) {
-            // The opening: the map over downtown, turning a little as it waits.
-            show({ ...a.from, yaw: a.from.yaw + 0.05 * t }, 1)
+            // The opening: the map over downtown, drifting round a little as it waits (and finds where they will be).
+            yawNow += 0.05 * dt
+            show({ ...a.from, yaw: yawNow }, 1)
             // (The map has drawn for a while now: the cover over the page may go.)
             if (t > 0.3) a.shown?.()
-            if (t >= OPEN || cutRequested) { seg = 0; began = now; a.drop?.(0) }
+            if ((t >= OPEN && (stood || t >= OPEN_MOST)) || cutRequested) {
+              plan = drops({ ...a.from, yaw: yawNow }, { x: g.x, z: g.z, yaw: yawNow }, reduced)
+              seg = 0; began = now; a.drop?.(0)
+            }
             return
           }
           if (seg < plan.length) {
-            const d = plan[seg], from = seg === 0 ? { ...a.from, yaw: a.from.yaw + 0.05 * OPEN } : camAt(seg - 1)
+            const d = plan[seg], from = seg === 0 ? { ...a.from, yaw: yawNow } : camAt(seg - 1)
             if (reduced) {
               // Still pictures, one after the next: no camera motion; the last fades into the street.
               const last = seg === plan.length - 1
@@ -886,7 +910,7 @@ export function createEntry(o: EntryNeeds): EntryController {
             const done = t >= d.s + d.hold || (cutRequested && streamDone)
             // The last drop turns the map into the street: not before the street is there (at most WAIT_MOST more).
             const next = seg + 1
-            if (done && next === plan.length - 1 && !streamDone && waited < WAIT_MOST) { waited = Math.max(waited, t - d.s - d.hold); return }
+            if (done && next === plan.length - 1 && !(streamDone && nearDone && (a.settled?.() ?? true)) && waited < WAIT_MOST) { waited = Math.max(waited, t - d.s - d.hold); return }
             if (done && next < plan.length) { seg = next; began = now; a.drop?.(next); return }
             if (done && (streamDone || t > d.s + d.hold + WAIT_MOST)) {
               down()
@@ -894,7 +918,7 @@ export function createEntry(o: EntryNeeds): EntryController {
             }
             return
           }
-          const u = clamp(t / SWING, 0, 1), e = easeOutCubic(u), sp = spot!
+          const u = clamp(t / SWING, 0, 1), e = easeInOutCubic(u), sp = spot!
           const targetEye = sp.onFoot ? behindAt(sp.at, sp.yaw, sp.pitch, 0) : sp.at
           setPose(mix3(swingFrom!.at, targetEye, e), swingFrom!.yaw + turnTo(swingFrom!.yaw, sp.yaw) * e, swingFrom!.pitch + (sp.pitch - swingFrom!.pitch) * e)
           o.setFov(swingFrom!.fov + (openFov() - swingFrom!.fov) * e)

@@ -69,25 +69,29 @@ export interface Drop { to: Cam; s: number; hold: number }
 const SPANS = [1050, 400, 150]
 const turnTo = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from))
 
+/** Where the map is still all map (span, metres), and where it has given way to the street: only the last drop crosses between. */
+export const DISSOLVE = { hi: 360, lo: 175 } as const
+
 /**
  * The drops from the opening camera down to the goal (metres): three, or four when the goal is far from the opening
- * (one more, high, to cross the city); each is swift (well under a second) with a short rest between, and the
- * camera turns a share of the way to the goal's facing on each. With reduced motion there are two, slower, which
- * entry.ts shows as still pictures that fade one into the next. The swing into the body after the last is entry.ts's.
+ * (one more, high, to cross the city); each is swift (under a second) with a short rest between. None turns (to
+ * `to.yaw`, which entry.ts keeps to the opening's, so the map never spins): a drop only comes down, and the last, a
+ * little slower, is where the map gives way to the street (DISSOLVE); the swing into the body turns to their facing. With reduced motion there are two, which entry.ts shows
+ * as still pictures that fade one into the next. The swing into the body after the last is entry.ts's.
  */
 export function drops(from: Cam, to: { x: number; z: number; yaw: number }, reduced = false): Drop[] {
   const far = Math.hypot(to.x - from.cx, to.z - from.cz)
-  const turn = turnTo(from.yaw, to.yaw)
+  const yaw = from.yaw + turnTo(from.yaw, to.yaw)
   if (reduced) return [
-    { to: { cx: to.x, cz: to.z, yaw: from.yaw + turn * 0.5, tilt: 0.88, span: 420 }, s: 0, hold: 0.9 },
-    { to: { cx: to.x, cz: to.z, yaw: from.yaw + turn, tilt: 0.94, span: 150 }, s: 0, hold: 0.5 },
+    { to: { cx: to.x, cz: to.z, yaw, tilt: 0.88, span: 420 }, s: 0, hold: 0.9 },
+    { to: { cx: to.x, cz: to.z, yaw, tilt: 0.94, span: 150 }, s: 0, hold: 0.5 },
   ]
   const spans = far > 3000 ? [Math.min(from.span, 1800), ...SPANS] : SPANS
   return spans.map((span, i, all) => {
-    const share = (i + 1) / all.length
-    // The first drop also crosses the city (a little longer the further it goes); the rest only come down.
-    const s = i === 0 ? 0.62 + Math.min(0.38, far / 12000) : 0.5
-    return { to: { cx: to.x, cz: to.z, yaw: from.yaw + turn * share, tilt: 0.84 + 0.1 * share, span }, s, hold: i === all.length - 1 ? 0 : 0.16 }
+    const share = (i + 1) / all.length, last = i === all.length - 1
+    // The first drop also crosses the city (a little longer the further it goes); the last melts the map into the street.
+    const s = i === 0 ? 0.62 + Math.min(0.38, far / 12000) : last ? 0.85 : 0.55
+    return { to: { cx: to.x, cz: to.z, yaw, tilt: 0.84 + 0.1 * share, span }, s, hold: last ? 0 : 0.16 }
   })
 }
 
@@ -142,9 +146,12 @@ export interface Needs {
   /** Seats and shop fronts round a place (neighborhood.ts `spots`), and keeping the neighbour off the one taken. */
   spots?(xM: number, zM: number, radiusM: number): Spot[]
   claim?(at: { x: number; z: number } | null): void
+  /** Squares and shops built round this place (metres) rather than round the camera while it comes down, until null; and whether all are built. */
+  hold?(atM: { x: number; z: number } | null): void
+  settled?(): boolean
   /** Makes the last car again and parks it by `by` (cells); main.ts keeps what kind it is. */
-  restore?(car: NonNullable<Goal['car']>, by: { x: number; z: number }): Promise<unknown>
-  /** The body sits (a bench, a café's table), or reads its phone (at a shop's front); off again as it moves. */
+  restore?(car: NonNullable<Goal['car']>, by: { x: number; z: number; ahead?: number }): Promise<unknown>
+  /** The body sits (a bench, a café's table), and reads its phone (there or at a shop's front); off again as it moves. */
   sit(on: boolean): void
   phone(on: boolean): void
   /** Whether the player has set off (walking, flying, driving): they stand up. Not asked in the first `SETTLE_MS` after they are set down. */
@@ -174,34 +181,43 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
   const g = goal(n.place, n.car, n.realm, n.inside)
   const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car ? 'asked' : 'none', dropped: 0, landed: false }
   const arrival: Arrival = {
-    goal: { x: g.x, z: g.z, yaw: g.yaw, name: g.name, sub: g.from === 'first' ? 'San Francisco' : undefined, pin: g.from === 'first' ? g.name : 'You', exact: g.from !== 'first' },
+    // Standing (not seated), facing the way the map looks from the opening (downtown): the swing need not turn round to them.
+    goal: { x: g.x, z: g.z, yaw: SCENIC.yaw, name: g.name, sub: g.from === 'first' ? 'San Francisco' : undefined, pin: g.from === 'first' ? g.name : 'You', exact: g.from !== 'first' },
     from: SCENIC,
     ready(stand) {
       arrived.stand = { at: [stand.at[0], stand.at[1], stand.at[2]], yaw: stand.yaw }
+      if (!arrived.spot) n.hold?.({ x: stand.at[0] / M, z: stand.at[2] / M })
       if (!g.car || !n.restore) return
-      void n.restore(g.car, { x: stand.at[0], z: stand.at[2] }).then((t) => { arrived.car = t ? 'parked' : 'failed' }, () => { arrived.car = 'failed' })
+      // By the nearest kerb, one in front of them rather than behind: in the view they arrive to.
+      void n.restore(g.car, { x: stand.at[0], z: stand.at[2], ahead: headingOf(stand.yaw) }).then((t) => { arrived.car = t ? 'parked' : 'failed' }, () => { arrived.car = 'failed' })
     },
     spot(stand) {
       const s = n.spots ? pick({ x: stand.at[0], z: stand.at[2] }, n.spots(stand.at[0] / M, stand.at[2] / M, Math.max(SEAT_REACH, SHOP_REACH) / M + 5), n.footing) : null
       arrived.spot = s
       if (!s) return null
       n.claim?.(s)
-      return { at: [s.x, s.y, s.z], yaw: s.yaw }
+      n.hold?.({ x: s.x / M, z: s.z / M })
+      return { at: [s.x, s.y, s.z], yaw: s.yaw, name: s.name }
     },
     landed() {
       arrived.landed = true
       const s = arrived.spot
-      if (!s) return
-      if (s.kind === 'shop') n.phone(true); else n.sit(true)
-      // Up again as soon as they set off (not while the body settles); the neighbour who sits there may come back once they have gone.
+      // Reading their phone: on a bench or at a café's table, sitting; at a shop's front, standing.
+      if (s && s.kind !== 'shop') n.sit(true)
+      if (s) n.phone(true)
+      // Up again as soon as they set off (not while the body settles); the neighbour who sits there may come back once
+      // they have gone, and the squares and shops are built round wherever they go from then on.
       const now = n.now ?? (() => performance.now()), down = now()
       const stop = n.watch(() => {
         if (now() - down < SETTLE_MS || !n.moving()) return
         stop()
-        if (s.kind === 'shop') n.phone(false); else n.sit(false)
-        n.claim?.(null)
+        if (s) n.phone(false)
+        if (s && s.kind !== 'shop') n.sit(false)
+        if (s) n.claim?.(null)
+        n.hold?.(null)
       })
     },
+    settled: () => n.settled?.() ?? true,
     drop: (i) => { arrived.dropped++; n.drop?.(i) },
     shown: () => n.shown?.(),
   }

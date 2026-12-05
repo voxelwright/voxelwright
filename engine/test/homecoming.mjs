@@ -5,7 +5,7 @@
 // The page check (test/sf-arrival.mjs) runs it in San Francisco.
 //
 //   node test/homecoming.mjs
-import { CAR_FAR, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, drops, goal, headingOf, homecoming, pick } from '../page/homecoming.ts'
+import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, drops, goal, headingOf, homecoming, pick } from '../page/homecoming.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -44,7 +44,10 @@ console.log('drops')
   check(d.slice(0, -1).every((x) => x.hold > 0 && x.hold < 0.3) && d.at(-1).hold === 0, 'a short rest between drops, none after the last')
   check(d.at(-1).to.span <= 165, `the last is low enough that the map has turned into the street (${d.at(-1).to.span} m across)`)
   check(d.every((x) => x.to.cx === to.x && x.to.cz === to.z), 'every drop is over the goal')
-  check(near(d.at(-1).to.yaw, SCENIC.yaw + Math.atan2(Math.sin(to.yaw - SCENIC.yaw), Math.cos(to.yaw - SCENIC.yaw))), 'the camera turns to face the way the player faces')
+  const facing = SCENIC.yaw + Math.atan2(Math.sin(to.yaw - SCENIC.yaw), Math.cos(to.yaw - SCENIC.yaw))
+  check(d.every((x) => near(x.to.yaw, facing)), 'no drop turns: each faces the way the player will (the opening has turned to it)')
+  check(d.slice(0, -1).every((x) => x.to.span >= DISSOLVE.hi) && d.at(-1).to.span <= DISSOLVE.lo, `only the last drop crosses from the map into the street (${DISSOLVE.hi} to ${DISSOLVE.lo} m)`)
+  check(d.at(-1).s > d[1].s, `the last drop, where the map melts away, is the slowest after the first (${d.at(-1).s} s)`)
   const across = drops(SCENIC, { x: SCENIC.cx + 6000, z: SCENIC.cz + 2000, yaw: 0 })
   check(across.length === d.length + 1 && across.length + 1 <= 5, `across the city: one more, high, drop (${across.length})`)
   const total = d.reduce((t, x) => t + x.s + x.hold, 0)
@@ -87,27 +90,27 @@ console.log('wiring')
     place, car: summonCar, realm: 'sf', inside: () => true, footing: () => 50,
     spots: () => [{ x: place.x + 40, y: 40, z: place.z, yaw: 0.5, kind: 'bench', name: 'Square' }],
     claim: (a) => log.push(a ? 'claim' : 'unclaim'),
-    restore: async (car, by) => { log.push(`restore ${car.kind.from} by ${by.x},${by.z}`); return {} },
+    restore: async (car, by) => { log.push(`restore ${car.kind.from} by ${by.x},${by.z} ahead ${by.ahead.toFixed(2)}`); return {} },
     sit: (on) => log.push(on ? 'sit' : 'stand'), phone: (on) => log.push(on ? 'phone' : 'pocket'),
     moving: () => moving, watch: (f) => { watchers.add(f); return () => watchers.delete(f) },
   }
   const { arrival, arrived } = homecoming(needs)
-  check(arrival.goal.exact === true && arrival.from === SCENIC, 'a saved place is stood on exactly, from the scenic opening')
-  arrival.ready({ at: [place.x, 50, place.z], yaw: 1.1 })
+  check(arrival.goal.exact === true && arrival.from === SCENIC && arrival.goal.yaw === SCENIC.yaw, 'a saved place is stood on exactly, from the scenic opening, facing the way it looks')
+  arrival.ready({ at: [place.x, 50, place.z], yaw: Math.PI / 2 })
   await new Promise((r) => setTimeout(r, 0))
-  check(log[0] === `restore summon by ${place.x},${place.z}` && arrived.car === 'parked', `the last car is made again beside where they stand (${log[0]}, ${arrived.car})`)
+  check(log[0] === `restore summon by ${place.x},${place.z} ahead ${headingOf(Math.PI / 2).toFixed(2)}` && arrived.car === 'parked', `the last car is made again beside where they stand, at a kerb in front of them (${log[0]}, ${arrived.car})`)
   const s = arrival.spot({ at: [place.x, 50, place.z], yaw: 1.1 })
-  check(s && s.at[0] === place.x + 40 && arrived.spot?.kind === 'bench' && log.includes('claim'), 'the bench is taken, and its neighbour kept off it')
+  check(s && s.at[0] === place.x + 40 && s.name === 'Square' && arrived.spot?.kind === 'bench' && log.includes('claim'), "the bench is taken, its neighbour kept off it, and its square's name given for the pin")
   arrival.landed({ at: s.at, yaw: s.yaw }, true)
-  check(log.at(-1) === 'sit' && arrived.landed, 'they are found sitting')
+  check(log.slice(-2).join() === 'sit,phone' && arrived.landed, 'they are found sitting, reading their phone')
   for (const f of [...watchers]) f()
-  check(log.at(-1) === 'sit', 'still sitting while they do nothing')
+  check(log.at(-1) === 'phone', 'still sitting while they do nothing')
   moving = true
   for (const f of [...watchers]) f()
-  check(log.at(-1) === 'sit', 'a body still settling as it is set down does not count as setting off')
+  check(log.at(-1) === 'phone', 'a body still settling as it is set down does not count as setting off')
   clock = SETTLE_MS + 1
   for (const f of [...watchers]) f()
-  check(log.slice(-2).join() === 'stand,unclaim' && watchers.size === 0, 'up as they set off, and the bench is given back')
+  check(log.slice(-3).join() === 'pocket,stand,unclaim' && watchers.size === 0, 'up as they set off, the phone put away, and the bench given back')
   const first = homecoming({ ...needs, place: null, car: null })
   check(first.arrival.goal.name === 'North Beach' && first.arrival.goal.sub === 'San Francisco' && !first.arrival.goal.exact && first.arrived.car === 'none', 'a first visit: North Beach, San Francisco, the nearest place with a view')
 }
