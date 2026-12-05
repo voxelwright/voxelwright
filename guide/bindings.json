@@ -1084,6 +1084,8 @@
     "engine/page/race-ai.ts": "lines:^export const (RACE_LOOKAHEAD|CLOG_THRESHOLD|REPLAN_COOLDOWN_MS)|^export (function|class) ",
     "engine/page/traffic-ai.ts": "types:MacroRouteView,MacroRouteCursor",
     "engine/page/street.ts": "lines:^const MACRO_[A-Z_]+ =|^export (class StreetMacro|function acceptMacroRoad)|^  (junctions|velocity)\\?:",
-    "engine/test/all.mjs": "lines:'junction-graph'"
+    "engine/page/racing/rivals.ts": "lines:^export const (MAX_RIVALS|PACE_RANGE|PACE_DEAD_ZONE|BIAS_SLEW|DRAFT_RANGE|STOP_SHORT)|^(apexRunner|shortcutHunter|draftCloser|brawler): \\{|^(start|roadsChanged|hazard|step)\\(|^export class ",
+    "engine/page/racing/pursuit.ts": "lines:^export const (HEAT_MAX|UNITS_FOR_HEAT|EVADE_SECONDS|COOLDOWN_SECONDS|SPEEDING_GRACE|HEAT_CRASH|HEAT_COP_CRASH|DISABLE_REACH|DISABLE_MS|BUST_SPEED|BUST_RADIUS|BUST_SECONDS|PLAN_MS|MAX_DT)|^(step|breakerCollapse|collision|emitLights|takeNitroBonus|reset)\\(|^export (function|class) ",
+    "engine/test/all.mjs": "lines:'(junction-graph|racing-ai)'"
   }
 }

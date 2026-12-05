@@ -229,6 +229,7 @@ let checks = [
   ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
   ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
+  ['racing-ai', 'node', ['test/racing-ai.mjs'], false],
   ['street-macro', 'node', ['test/street-macro.mjs'], false],
   ['map-search', 'node', ['test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
