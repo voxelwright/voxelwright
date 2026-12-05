@@ -46,6 +46,7 @@ use cleave::*;
 use settle::*;
 use vehicle::*;
 pub use living::{Foot, Live, Struck, panel_local_box};
+pub(crate) use living::{crush_cells, impact_severity};
 
 /// How fast things fall faster: cells a second, each second.
 pub const G: f32 = 98.0;

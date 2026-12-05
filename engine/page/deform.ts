@@ -52,11 +52,39 @@ export interface DeformState {
   /** Persistent union of supplied survival boxes; do not modify externally. */
   readonly cabin: Float64Array
   maxCrushCells: number
+  /** Every accepted blow in order (#584 crash field), CRASH_IMPACT_FLOATS each: local fine point, inward direction,
+   * closing speed, impulse. Unlike the six dents it never merges or drops one; `crash-field.ts` builds the grid from it. */
+  impacts?: Float32Array
+  impactCount?: number
+  /** The struck mesh's fine extent and fine cells per 10 cm body cell, as the last impact gave them. */
+  readonly fineSize?: Float64Array
+  per?: number
 }
+/** Floats in one impact record: core `crash_field.rs` `IMPACT_FLOATS`. */
+export const CRASH_IMPACT_FLOATS = 8
+/** Where each field of an impact record starts, in floats (`test/ffi-abi.mjs` holds these against the core's reader). */
+export const CRASH_IMPACT_LANES = { point: 0, inward: 3, closingSpeed: 6, impulse: 7 } as const
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
 const finite3 = (v: ArrayLike<number>) => Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2])
 function fresh(): DeformState {
-  return { dents: Array.from({ length: MAX_DENTS }, () => ({ center: new Float64Array(3), radius: 0, dir: new Float64Array(3), depth: 0 })), dentCount: 0, revision: 0, front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+  return { dents: Array.from({ length: MAX_DENTS }, () => ({ center: new Float64Array(3), radius: 0, dir: new Float64Array(3), depth: 0 })), dentCount: 0, revision: 0, front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0,
+    impacts: new Float32Array(CRASH_IMPACT_FLOATS * 8), impactCount: 0, fineSize: new Float64Array(3), per: 0 }
+}
+function pushImpact(s: DeformState, point: DeformVec3, inward: DeformVec3, closingSpeed: number, impulse: number) {
+  const count = s.impactCount ?? 0
+  let list = s.impacts ?? new Float32Array(CRASH_IMPACT_FLOATS * 8)
+  if ((count + 1) * CRASH_IMPACT_FLOATS > list.length) {
+    const grown = new Float32Array(list.length * 2)
+    grown.set(list)
+    list = grown
+  }
+  const r = count * CRASH_IMPACT_FLOATS, L = CRASH_IMPACT_LANES
+  list.set(point, r + L.point)
+  list.set(inward, r + L.inward)
+  list[r + L.closingSpeed] = closingSpeed
+  list[r + L.impulse] = impulse
+  s.impacts = list
+  s.impactCount = count + 1
 }
 function distanceToCabin(p: ArrayLike<number>, box: Float64Array) {
   return Math.hypot(Math.max(box[0] - p[0], 0, p[0] - box[3]), Math.max(box[1] - p[1], 0, p[1] - box[4]), Math.max(box[2] - p[2], 0, p[2] - box[5]))
@@ -110,7 +138,7 @@ export class VehicleDeformation {
     const s = this.vehicles.get(id)
     if (!s) return
     s.revision++; s.dentCount = 0; s.health = 1; s.hoodDamage = 0; s.scuff = 0; s.maxCrushCells = 0
-    s.glassCrack.fill(0); s.cornerDamage.fill(0); s.cabin.fill(0)
+    s.glassCrack.fill(0); s.cornerDamage.fill(0); s.cabin.fill(0); s.impactCount = 0
     for (let i = 0; i < MAX_DENTS; i++) { const d = s.dents[i]; d.center.fill(0); d.dir.fill(0); d.radius = 0; d.depth = 0 }
   }
   /** Moves dents from a fine look or earlier crop into the surviving grid's coordinates. */
@@ -125,10 +153,17 @@ export class VehicleDeformation {
     }
     for (let a = 0; a < s.cabin.length; a++) s.cabin[a] = s.cabin[a] * scale + offset[a % 3]
     s.maxCrushCells *= scale
+    const list = s.impacts
+    if (list) for (let i = 0; i < (s.impactCount ?? 0); i++) {
+      const r = i * CRASH_IMPACT_FLOATS
+      for (let a = 0; a < 3; a++) list[r + a] = list[r + a] * scale + offset[a]
+    }
+    if (s.fineSize) for (let a = 0; a < 3; a++) s.fineSize[a] *= scale
+    if (s.per) s.per *= scale
     s.revision++
   }
-  /** Allocates only on the first accepted impact for an ID. Bounded six-slot work;
-   * no frame/update method, timers, arrays or garbage in repeated impacts/packing.
+  /** Allocates on the first accepted impact for an ID, and doubles the impact list past each 8, 16, 32 ... blows.
+   * Bounded six-slot dent work; no frame/update method, timers or garbage in packing.
    * Invalid input is rejected without changing damage; gentle rubs create no state.
    * Call reframeVehicle when the grid corner or cell size changes (pose alone needs no update).
    */
@@ -183,6 +218,9 @@ export class VehicleDeformation {
     d.depth += crushDepthForImpact(closingSpeed, push) / body.cell
     protect(d, s)
     limitConnected(s)
+    pushImpact(s, [px, py, pz], [dx, dy, dz], closingSpeed, push)
+    if (s.fineSize) for (let a = 0; a < 3; a++) s.fineSize[a] = size[a]
+    s.per = 1 / body.cell
     s.health = Math.max(0, s.health - (0.002 + severity * severity * 0.3))
     s.scuff = clamp(s.scuff + 0.04 + severity * 0.5)
     const front = body.front ?? 0, axis = front < 2 ? 0 : 2, sign = front % 2 === 0 ? 1 : -1

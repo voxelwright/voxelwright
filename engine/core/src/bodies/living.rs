@@ -165,8 +165,19 @@ fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
     if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push <= 0.0 {
         return 0.0;
     }
-    let severity = ((closing_speed - 18.0) / 110.0).clamp(0.0, 1.0) * (0.85 + 0.15 * push / (push + 8000.0));
-    (0.08 + 2.5 * severity) * 0.9
+    crush_cells(closing_speed, push) * 0.9
+}
+
+/// How far a hit pushes a fine look's skin in, in cells: the page's `crushDepthForImpact` (`deform.ts`). The hull
+/// crush above is 0.9 of it; the crash field (`crash_field.rs`) uses it whole.
+pub(crate) fn crush_cells(closing_speed: f32, push: f32) -> f32 {
+    0.08 + 2.5 * impact_severity(closing_speed, push)
+}
+
+/// 0..1 for how hard a hit was, from how fast it closed (cells a second) and its impulse: the page's `impactSeverity`
+/// (`deform.ts`). The one Rust owner of that curve: the hull crush above and the crash field (`crash_field.rs`) read it.
+pub(crate) fn impact_severity(closing_speed: f32, push: f32) -> f32 {
+    ((closing_speed - 18.0) / 110.0).clamp(0.0, 1.0) * (0.85 + 0.15 * push / (push + 8000.0))
 }
 
 /// [`crush_depth_for_impact`] for `test/wasm-parity.mjs`, which holds it against the page's `recordImpact` curve

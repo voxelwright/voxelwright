@@ -91,7 +91,7 @@ export function formatUsage() {
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode legacy|field] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -1338,6 +1338,11 @@ async function cmdShot(opts = {}) {
     if (set?.value !== n) throw new Error(`engine.setEnvProbeSize(${n}) returned ${JSON.stringify(set?.value)} (no env probe on this page?)`)
     envProbeSize = n
   }
+  // Crash shape (#584): set on every shot, so a warm page never carries the last shot's mode into an A/B.
+  const crashMode = String(opts.crashMode ?? flag('crash-mode') ?? 'field')
+  if (crashMode !== 'legacy' && crashMode !== 'field') throw new Error(`--crash-mode must be legacy or field (got ${crashMode})`)
+  const crashSet = await invokeOp(st, 'eval', { expression: `engine.setCrashMode(${JSON.stringify(crashMode)})` }, 'act')
+  if (crashSet?.value !== crashMode) throw new Error(`engine.setCrashMode(${crashMode}) returned ${JSON.stringify(crashSet?.value)} (reload the page?)`)
   const stagedStatus = await stageShotWithFallback(st, stageArgs)
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
@@ -1425,11 +1430,15 @@ async function cmdShot(opts = {}) {
     if (envProbe?.size !== envProbeSize || !envProbe?.warmed) throw new Error(`env probe is ${JSON.stringify(envProbe)} after asking for ${envProbeSize}`)
   }
 
+  // What the frame drew of the crash: the page's own record of its last grid.
+  const crash = (await invokeOp(st, 'eval', { expression: 'engine.crash.status()', awaitPromise: false }, 'observe'))?.value ?? null
   const ms = Math.round(performance.now() - t0)
   const info = {
     ok: true,
     out: outFile,
     mode: frame.mode,
+    crashMode,
+    ...(crash?.impacts ? { crash } : {}),
     size: outSize,
     luma,
     ...(cropRect ? { crop: cropRect } : {}),

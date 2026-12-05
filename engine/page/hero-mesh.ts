@@ -9,8 +9,9 @@ import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
+import { buildCrashField, crashSettings, crashSettingsRevision } from './crash-field.ts'
 
-export const HERO_INSTANCE_BYTES = 720
+export const HERO_INSTANCE_BYTES = 752
 export const HERO_VIEW_BYTES = 256
 export const HERO_CUT_CORE = 7
 export const HERO_SOOT = [0.082,0.084,0.090] as const
@@ -620,6 +621,8 @@ struct Instance {
   worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
   deform: Deform, prevDeform: Deform, paintTint: vec4f, lampMask: vec4f, state: vec4f,
   crop: vec4i, sizeMode: vec4u, crackCenter: vec4f, parts: vec4u,
+  // #584 crash field: rest = local*crash.w + crash.xyz; crashInfo = (fine cells a texel, grid on, noise detail on, 0).
+  crash: vec4f, crashInfo: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -644,6 +647,8 @@ ${localLightsEval()}
 @group(2) @binding(0) var<uniform> obj: Instance;
 @group(2) @binding(1) var occupancy: texture_3d<u32>;
 @group(2) @binding(2) var heatGrid: texture_3d<f32>;
+@group(2) @binding(3) var crashGrid: texture_3d<f32>;
+@group(2) @binding(4) var crashSampler: sampler;
 @group(3) @binding(0) var<uniform> probeQuery: ProbeQuery;
 @group(3) @binding(1) var<storage, read_write> probeOut: array<ProbeSample>;
 @group(3) @binding(2) var finalDepth: texture_depth_2d;
@@ -676,13 +681,50 @@ fn octNormal(o: vec2f) -> vec3f {
   if (n.z < 0.0) { n = vec3f((1.0-abs(o.yx))*select(vec2f(-1), vec2f(1), o >= vec2f(0)), n.z); }
   return normalize(n);
 }
+// #584 crash field: an undamaged car binds a 1x1x1 dummy and keeps the analytic dents.
+fn crashActive() -> bool {
+  return obj.crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u;
+}
+// Wrinkle and scratch noise on compressed metal: always with the dents, never on a phone's field.
+fn crashDetail() -> bool {
+  return obj.crashInfo.y < 0.5 || obj.crashInfo.z > 0.5;
+}
+// (dx, dy, dz, strain) at a rest point, displacement in the struck mesh's own fine cells.
+fn crashAt(p: vec3f) -> vec4f {
+  let local = (p - obj.crash.xyz) / obj.crash.w;
+  let uvw = local / (obj.crashInfo.x * vec3f(textureDimensions(crashGrid)));
+  return textureSampleLevel(crashGrid, crashSampler, uvw, 0.0);
+}
+fn crashPosition(p: vec3f) -> vec3f {
+  return p + crashAt(p).xyz * obj.crash.w;
+}
+// Moves p by the grid and carries n through the local deformation gradient F = I + J (central differences half a
+// texel apart): n' is the cofactor of F applied to n, so a fold turns the normal as sharply as the grid bends.
+fn crashBend(p: vec3f, n: vec3f) -> DeformResult {
+  let here = crashAt(p);
+  let h = 0.5 * obj.crashInfo.x * obj.crash.w;
+  let k = obj.crash.w / (2.0 * h);
+  let f0 = vec3f(1, 0, 0) + (crashAt(p + vec3f(h, 0, 0)).xyz - crashAt(p - vec3f(h, 0, 0)).xyz) * k;
+  let f1 = vec3f(0, 1, 0) + (crashAt(p + vec3f(0, h, 0)).xyz - crashAt(p - vec3f(0, h, 0)).xyz) * k;
+  let f2 = vec3f(0, 0, 1) + (crashAt(p + vec3f(0, 0, h)).xyz - crashAt(p - vec3f(0, 0, h)).xyz) * k;
+  let c0 = cross(f1, f2);
+  let turned = n.x * c0 + n.y * cross(f2, f0) + n.z * cross(f0, f1);
+  let flip = select(1.0, -1.0, dot(f0, c0) < 0.0);
+  let len2 = dot(turned, turned);
+  let norm = select(n, normalize(turned) * flip, len2 > 1e-12);
+  return DeformResult(p + here.xyz * obj.crash.w, norm, clamp(here.w, 0.0, 1.0), 0.0);
+}
 fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: vec3f, bakedAO: f32) -> SurfaceVertex {
-  let bent = deformSmooth(p, n, obj.deform, obj.state.w > 0.5);
+  let crash = crashActive();
+  var bent: DeformResult;
+  if (crash) { bent = crashBend(p, n); } else { bent = deformSmooth(p, n, obj.deform, obj.state.w > 0.5); }
   let world = obj.worldMat * vec4f(bent.pos, 1);
   let cur = view.vp * world;
   var prev = vec4f(0);
   if (PREVIOUS && obj.state.x > 0.5 && tags.x != CUT_CORE) {
-    let prevP = deformPosition(p, obj.prevDeform, obj.state.w > 0.5);
+    // The grid has no previous frame: a crash frame's own bend reads as still, never as a dent-shaped jump.
+    var prevP: vec3f;
+    if (crash) { prevP = crashPosition(p); } else { prevP = deformPosition(p, obj.prevDeform, obj.state.w > 0.5); }
     prev = view.prevVP * (obj.prevWorldMat * vec4f(prevP, 1));
   }
   let clip = vec4f(cur.xy - view.jitterSize.xy * cur.w, cur.zw);
@@ -1106,7 +1148,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.coat *= 1.0 - .7 * shut;
         m.normal = normalize(n + .05*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
       }
-      if (front && in.supportScuff.w > 0.12) {
+      if (front && in.supportScuff.w > 0.12 && crashDetail()) {
         let foldAmt = smoothstep(0.10, 0.52, in.supportScuff.w);
         // Sharp creased sheet-metal buckling folds catching crisp specular highlights along crumple ridges.
         let crinkleA = deformNoise(in.rest * vec3f(0.16, 0.24, 0.18)) - 0.5;
@@ -2384,8 +2426,8 @@ const vStage = () => GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
 const fStage = () => GPUShaderStage.FRAGMENT
 const uniform = (binding: number, minBindingSize: number, visibility: GPUShaderStageFlags, hasDynamicOffset = false): GPUBindGroupLayoutEntry =>
   ({ binding, visibility, buffer: { type: 'uniform', minBindingSize, hasDynamicOffset } })
-const tex = (binding: number, sampleType: GPUTextureSampleType, viewDimension: GPUTextureViewDimension = '2d'): GPUBindGroupLayoutEntry =>
-  ({ binding, visibility: fStage(), texture: { sampleType, viewDimension } })
+const tex = (binding: number, sampleType: GPUTextureSampleType, viewDimension: GPUTextureViewDimension = '2d', visibility = fStage()): GPUBindGroupLayoutEntry =>
+  ({ binding, visibility, texture: { sampleType, viewDimension } })
 const meshLayout: GPUVertexBufferLayout[] = [
   { arrayStride: VERTEX_BYTES, attributes: [
     { shaderLocation: 0, offset: 0, format: 'float16x4' },
@@ -2430,6 +2472,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   ] })
   const objectLayout = device.createBindGroupLayout({ label: 'hero-object', entries: [
     uniform(0,HERO_INSTANCE_BYTES,vStage(),true), tex(1,'uint','3d'), tex(2,'unfilterable-float','3d'),
+    tex(3,'float','3d',GPUShaderStage.VERTEX), { binding: 4, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
   ] })
   const probeLayout = device.createBindGroupLayout({ label: 'hero-probe', entries: [
     uniform(0,SHADER_PROBE_QUERY_BYTES,fStage()), { binding: 1, visibility: fStage(), buffer: { type: 'storage' } }, tex(2,'depth'),
@@ -2446,6 +2489,43 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const dummyDetail = device.createTexture({ label: 'hero-no-detail', size: [1,1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummyDetailView = dummyDetail.createView()
   const dummyOccView = dummyOcc.createView(), dummyHeatView = dummyHeat.createView(), dummySceneView = dummyScene.createView()
+  // Every undamaged vehicle shares one zero texel; a crashed one has its own grid, shared by its sub-meshes and LOD.
+  const dummyCrash = device.createTexture({ label: 'hero-no-crash', size: [1,1,1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummyCrashView = dummyCrash.createView()
+  const crashSampler = device.createSampler({ label: 'hero-crash', minFilter: 'linear', magFilter: 'linear' })
+  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly texel: number; used: number }
+  const crashGrids = new Map<DeformState,CrashEntry>()
+  let crashFrame = 0
+  /** The state's grid, rebuilt in the core only when its impacts or the settings change. */
+  function crashGridFor(state: DeformState | undefined): CrashEntry | undefined {
+    if (!state || !(state.impactCount ?? 0) || crashSettings().mode !== 'field') return undefined
+    let entry = crashGrids.get(state)
+    const settingsRevision = crashSettingsRevision()
+    if (!entry || entry.revision !== state.revision || entry.settings !== settingsRevision) {
+      const built = buildCrashField(state,crashSettings().halfRes)
+      let gpu: Held<GPUTexture> | null = null
+      if (built) {
+        const texture = device.createTexture({ label: 'hero-crash-field', size: built.dims, dimension: '3d', format: 'rgba16float',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        // `built.view` lives in the core's memory: upload before anything else calls the core.
+        device.queue.writeTexture({ texture }, built.view, { bytesPerRow: built.dims[0]*8, rowsPerImage: built.dims[1] }, built.dims)
+        gpu = hold(texture,t => t.destroy())
+      }
+      entry?.gpu?.release()
+      entry = { revision: state.revision, settings: settingsRevision, gpu, texel: built?.texel ?? 0, used: crashFrame }
+      crashGrids.set(state,entry)
+    }
+    entry.used = crashFrame
+    // A grid the core refused leaves the dents to draw the damage.
+    return entry.gpu ? entry : undefined
+  }
+  function forgetCrashGrids(all: boolean) {
+    for (const [state, entry] of crashGrids) {
+      if (!all && crashFrame - entry.used < 600) continue
+      entry.gpu?.release()
+      crashGrids.delete(state)
+    }
+  }
   const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const dummyLights = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const dummySun = device.createTexture({ size: [1,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -2525,7 +2605,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     freeSlots.length = 0
     pipes.clear()
     history.clear()
-    dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy(); dummyDetail.destroy()
+    forgetCrashGrids(true)
+    dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy(); dummyDetail.destroy(); dummyCrash.destroy()
     dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy(); dummySkySh.destroy(); dummyEnvProbe.destroy()
   }
   void device.lost.then(destroy)
@@ -2628,6 +2709,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         { binding: 11, resource: view.envProbe?.sampler ?? sampler },
       ] })
 
+      crashFrame++
+      if ((crashFrame & 63) === 0) forgetCrashGrids(false)
       const words = new Float32Array(required/4)
       const ints = new Int32Array(words.buffer)
       const uints = new Uint32Array(words.buffer)
@@ -2718,6 +2801,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           const partMask = instance.partMask ?? HERO_ALL_PARTS
           if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
           uints.set([partMask >>> 0,0,0,0],base+176)
+          const crash = crashGridFor(instance.deform)
+          words.set([...(instance.deformOrigin ?? [0,0,0]),instance.deformScale ?? 1],base+180)
+          words.set([crash?.texel ?? 1,Number(!!crash),Number(crashSettings().detail),0],base+184)
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [...origin], lamps: [...lamps] })
 
@@ -2727,11 +2813,14 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           releases.push(state.lineage.retain())
           if (occupancy) releases.push(occupancy.retain())
           if (heatGpu) releases.push(heatGpu.retain())
+          if (crash?.gpu) releases.push(crash.gpu.retain())
           if (cap) releases.push(cap.retain())
           const objectGroup = device.createBindGroup({ layout: objectLayout, entries: [
             { binding: 0, resource: { buffer: slot.instances, size: HERO_INSTANCE_BYTES } },
             { binding: 1, resource: occupancy?.value.createView() ?? dummyOccView },
             { binding: 2, resource: heatGpu?.value.createView() ?? dummyHeatView },
+            { binding: 3, resource: crash?.gpu?.value.createView() ?? dummyCrashView },
+            { binding: 4, resource: crashSampler },
           ] })
           draws.push({ asset, skin: instance.skin, opaqueGroup: groupFor(asset,dummySceneView), glassGroup: groupFor(asset,target.opaqueScene ?? dummySceneView),
             objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass })

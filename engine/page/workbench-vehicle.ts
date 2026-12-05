@@ -8,6 +8,7 @@ import type { Living, Making, Motor, Thing } from './living.ts'
 import type { Ask } from './mover.ts'
 import type { Piece } from './pieces.ts'
 import { releaseBuffer } from './wasm.ts'
+import { crashFieldStatus } from './crash-field.ts'
 import {
   decodeImageRgba,
   defaultStageAnchor,
@@ -463,6 +464,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           needsRepair: st.thing.state?.needsRepair ?? false,
           dentCount: alive.damage(st.thing)?.dentCount ?? 0,
           hoodDamage: Number((alive.damage(st.thing)?.hoodDamage ?? 0).toFixed(3)),
+          impactCount: alive.damage(st.thing)?.impactCount ?? 0,
+          crash: crashFieldStatus(),
           chunkCount: alive.chunks().filter((c) => c.parentId === st.thing.id).length,
           hasProvenance: !!st.provenance,
         }),

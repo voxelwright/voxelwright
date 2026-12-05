@@ -1,0 +1,88 @@
+// The crash displacement field (#584, proposal 3A): a crashed vehicle's shape as a 10 cm grid the core builds from the
+// impact list `deform.ts` keeps (`DeformState.impacts`), drawn by `hero-mesh.ts` (`crashGrid`). Pages share the
+// impacts, never the grid. This module owns the switch between it and the six analytic dents (`legacy`), the phone
+// settings, and the one call into `core.wasm` (`engine/core/src/crash_field.rs`).
+
+import { CRASH_IMPACT_FLOATS, type DeformState } from './deform.ts'
+import { getFineCore } from './fine-core.ts'
+import { wasmPtr, wasmView } from './wasm.ts'
+
+export type CrashMode = 'legacy' | 'field'
+export const CRASH_MODES: readonly CrashMode[] = ['legacy', 'field']
+export interface CrashSettings {
+  /** `field` draws the grid; `legacy` the six analytic dents. A field that cannot be built falls back to the dents. */
+  readonly mode: CrashMode
+  /** Half the texels on each axis (a phone): about 25 kB a car instead of 155 kB. */
+  readonly halfRes: boolean
+  /** The fragment's wrinkle and scratch noise on compressed metal (off on a phone). */
+  readonly detail: boolean
+}
+let settings: CrashSettings = { mode: 'field', halfRes: false, detail: true }
+let revision = 0
+export const crashSettings = (): CrashSettings => settings
+/** Changes whenever the settings do, so a renderer knows to rebuild its grids. */
+export const crashSettingsRevision = (): number => revision
+export function setCrashMode(mode: string): CrashMode {
+  if (!CRASH_MODES.includes(mode as CrashMode)) throw new RangeError(`crash mode must be legacy or field (got ${mode})`)
+  if (settings.mode !== mode) { settings = { ...settings, mode: mode as CrashMode }; revision++ }
+  return settings.mode
+}
+/** A phone builds half-resolution grids and draws no wrinkle or scratch noise. */
+export function setCrashTier(phone: boolean): void {
+  if (settings.halfRes === phone && settings.detail === !phone) return
+  settings = { ...settings, halfRes: phone, detail: !phone }
+  revision++
+}
+
+interface CrashCore {
+  readonly memory: WebAssembly.Memory
+  crash_field_impacts_room(count: number): number
+  crash_field_build(bx: number, by: number, bz: number, per: number, minX: number, minY: number, minZ: number,
+    maxX: number, maxY: number, maxZ: number, halfRes: number, count: number): number
+  crash_field_out_ptr(): number
+  crash_field_dim(axis: number): number
+}
+function crashCore(): CrashCore | null {
+  // `main.ts` registers (and on a new device re-registers) its core with fine-core; read it fresh every build.
+  const core = getFineCore() as unknown as Partial<CrashCore> | null
+  return core && typeof core.crash_field_build === 'function' && typeof core.crash_field_impacts_room === 'function'
+    && typeof core.crash_field_out_ptr === 'function' && typeof core.crash_field_dim === 'function' ? core as CrashCore : null
+}
+
+export interface CrashBuild {
+  /** Texels on each axis. */
+  readonly dims: readonly [number, number, number]
+  /** Fine cells of the struck mesh from one texel centre to the next. */
+  readonly texel: number
+  /** `(dx, dy, dz, strain)` half floats, x fastest. A view on the core's memory: valid only until the next core call. */
+  readonly view: Uint16Array<ArrayBuffer>
+}
+/** One build: how many impacts, the grid it made (null when refused) and why it was refused. */
+export interface CrashBuildRecord { readonly halfRes: boolean; readonly impacts: number; readonly dims: readonly number[] | null; readonly failed: string | null }
+let last: CrashBuildRecord | null = null
+/** The settings now and the last build (made under whatever settings held then), for the workbench and checks. */
+export const crashFieldStatus = (): { mode: CrashMode; halfRes: boolean; impacts: number; last: CrashBuildRecord | null } =>
+  ({ mode: settings.mode, halfRes: settings.halfRes, impacts: last?.impacts ?? 0, last })
+
+/** Builds `state`'s grid in the core. Null when there is nothing to build or the core refused it (the caller draws the
+ * dents instead). Upload `view` before anything else calls the core. */
+export function buildCrashField(state: DeformState, halfRes: boolean): CrashBuild | null {
+  const count = state.impactCount ?? 0, impacts = state.impacts, size = state.fineSize, per = state.per ?? 0
+  const fail = (why: string) => { last = { halfRes, impacts: count, dims: null, failed: why }; return null }
+  if (!count || !impacts || !size || !(per > 0)) return null
+  const core = crashCore()
+  if (!core) return fail('core.wasm has no crash_field exports')
+  const room = core.crash_field_impacts_room(count)
+  if (!room) return fail(`${count} impacts is more than the core takes`)
+  wasmView(Float32Array, core.memory, room, count * CRASH_IMPACT_FLOATS).set(impacts.subarray(0, count * CRASH_IMPACT_FLOATS))
+  const c = state.cabin
+  const texels = core.crash_field_build(Math.ceil(size[0] / per), Math.ceil(size[1] / per), Math.ceil(size[2] / per), per,
+    c[0], c[1], c[2], c[3], c[4], c[5], Number(halfRes), count)
+  if (!texels) return fail('the core refused the impacts')
+  const dims = [core.crash_field_dim(0), core.crash_field_dim(1), core.crash_field_dim(2)] as const
+  // Call the export, then read `memory.buffer` (it moves when the memory grows).
+  const out = wasmPtr(core.crash_field_out_ptr())
+  const view = new Uint16Array(core.memory.buffer, out, texels * 4)
+  last = { halfRes, impacts: count, dims, failed: null }
+  return { dims, texel: per * (halfRes ? 2 : 1), view }
+}

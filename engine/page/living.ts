@@ -993,6 +993,8 @@ export function living(o: {
   /** The lamps each thing was last given (`setLamps`), for a piece made again under it. */
   const lampsOf = new WeakMap<Thing, [number, number, number, number] | undefined>()
   /** Impacts on a drivable car before its fine look arrives (#61): replayed as soon as `wear` finishes. */
+  // Blows that land before a fine look has loaded, replayed onto it (#584: the crash field keeps every one, not six).
+  const PENDING_IMPACTS = 64
   const pendingDents = new Map<Thing, { at: readonly [number, number, number]; normal?: readonly [number, number, number]; speed: number; push: number; pose?: Placed }[]>()
   const fineShiftOf = (orig: OrigSkin, parentId: number): [number, number, number] => {
     const ob = origBorns.get(parentId) ?? orig.thingLow
@@ -1421,7 +1423,7 @@ export function living(o: {
       if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
         const list = pendingDents.get(thing) ?? []
         const snap: Placed | undefined = pose ? { id: pose.id, pos: [pose.pos[0], pose.pos[1], pose.pos[2]], rot: [pose.rot[0], pose.rot[1], pose.rot[2], pose.rot[3]] } : (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
-        if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
+        if (list.length < PENDING_IMPACTS) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
         if (thing === riding) syncRepairBtn()
       }
       return

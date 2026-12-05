@@ -22,6 +22,7 @@ mod hero_cut;
 pub mod bodies;
 pub mod broadphase;
 pub mod city;
+pub mod crash_field;
 pub mod eqs;
 pub mod fine;
 pub mod fire;

@@ -7,7 +7,7 @@
 //   node test/ffi-abi.mjs      (after npm run core)
 import { readFile } from 'node:fs/promises'
 import { ROOM_FLOATS, PATH_FLOATS } from '../page/sound/acoustics.ts'
-import { DEFORM_BYTES, DEFORM_STRUCT } from '../page/deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, DEFORM_BYTES, DEFORM_STRUCT } from '../page/deform.ts'
 import { BVH_TLAS_NODE_BYTES, BVH_INSTANCE_BYTES, BVH_PARAMS_BYTES, VOXEL_BVH_WGSL } from '../page/voxel-bvh.ts'
 import { CLUSTER_LIGHT_BYTES, CLUSTER_LIGHTS_WGSL } from '../page/lights-cluster.ts'
 import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
@@ -70,6 +70,12 @@ eq('PathSignature floats vs PATH_FLOATS', path.floats, PATH_FLOATS)
 eq('PathSignature size vs PATH_FLOATS * 4', path.size, PATH_FLOATS * 4)
 ;['transmission', 'occlusion', 'diffraction', 'cutoff_hz', 'direct_transmission', 'apparent_dir'].forEach((f, i) => eq(`PathSignature.${f} offset (documented lane [${i}])`, path.offsets[f], i * 4))
 eq('PathSignature apparent_dir ends the buffer (3 floats)', path.offsets.apparent_dir + 12, PATH_FLOATS * 4)
+
+// ── The crash field's impact record (#584): the core's reader against the lanes deform.ts writes ──
+const impact = S('CrashImpact')
+eq('CrashImpact floats vs CRASH_IMPACT_FLOATS', impact.floats, CRASH_IMPACT_FLOATS)
+eq('CrashImpact size vs CRASH_IMPACT_FLOATS * 4', impact.size, CRASH_IMPACT_FLOATS * 4)
+for (const [field, lane] of Object.entries(CRASH_IMPACT_LANES)) eq(`CrashImpact.${field} offset vs CRASH_IMPACT_LANES`, impact.offsets[snake(field)], lane * 4)
 
 // ── The GPU structs: Rust mirror, TypeScript constant and WGSL text must all agree ──
 const gpu = [
