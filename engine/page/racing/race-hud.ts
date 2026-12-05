@@ -1,7 +1,7 @@
 // The Race HUD: what a racer reads at speed, kept to a few plates in the corners (game-hud rules 1 and 2: the middle,
 // and the bottom centre where the car is, stay the world's). Top left: Position (only against other racers) and Lap
 // (only on a circuit), the plate gone when it has neither (game-hud rule 8). Top centre: the next
-// checkpoint's chevron and distance. Top right: the Heat plate. Top left, under them: the split delta (the bottom left is the corner map's). Bottom right: the
+// checkpoint's chevron and distance. Top right: the Heat plate. Top left, under them: the split delta, once there is one to read (the bottom left is the corner map's). Bottom right: the
 // speedometer with its RPM bar, three Nitro pips and the Ability ring. Over everything for a moment: the countdown on
 // the grid, and the finish card after the line.
 //
@@ -147,6 +147,8 @@ export interface HudView {
   showPosition: boolean
   /** The lap is shown only on a circuit. */
   showLap: boolean
+  /** The split plate is shown only once there is a delta to read: with no best run to compare against it would say "--" all race. */
+  showSplit: boolean
   speed: string
   unit: string
   /** 0 to 1. */
@@ -179,6 +181,7 @@ export function deriveHud(s: RaceHudState): HudView {
     lap: formatLap(s.lap, s.laps),
     showPosition: s.racers > 1,
     showLap: s.circuit,
+    showSplit: s.splitDelta !== null && Number.isFinite(s.splitDelta),
     speed: formatSpeed(s.speed, s.unit),
     unit: unitLabel(s.unit),
     rpm,
@@ -481,7 +484,7 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   function paint(view: HudView) {
     root.hidden = false
     const plates = view.racing
-    vis('vis:split', split, plates)
+    vis('vis:split', split, plates && view.showSplit)
     vis('vis:drive', drive, plates)
     const showWhere = plates && (view.showPosition || view.showLap)
     vis('vis:where', where, showWhere)

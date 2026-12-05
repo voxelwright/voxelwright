@@ -212,6 +212,8 @@ try {
     const frames = await page.evaluate(() => globalThis.__raceSeen.filter((s) => s.state !== 'idle'))
     check(mid.state === 'racing' && mid.plates.length >= 2 && !mid.card && !mid.over.length, `racing: the controls card is not seen and nothing meets a race plate (${JSON.stringify({ plates: mid.plates, card: mid.card, over: mid.over })})`)
     chrome('racing', mid)
+    // (#704, the lead's look at 2110 m: with no best run to compare against the split plate said "--" all race.)
+    check(!mid.plates.some((p) => /split/.test(p)), `${label}: no split plate before there is a delta to show (${mid.plates.join(', ')})`)
     // The picture is over the start on every frame of the count. The circuit starts from the car the sprint left the
     // player in, and the eye rides with a car: before #704's fix the count ran 955 m away, over the sprint's end.
     const counted = frames.filter((s) => s.off !== null), far = Math.max(0, ...counted.map((s) => s.off))
@@ -241,6 +243,13 @@ try {
   check(again && away > 40 && back < 40, `R ${away} m down the course restarts it, and at GO the eye is over the start (${back} m from it)`)
   const sprintCard = await finishCard('bay-to-broadway', false)
   check(!!sprintCard.toast, 'the first finish of a course says "A new best time."')
+  // The sprint's best is kept now: R from the card runs it again, and at its first gate the split plate has a delta to read.
+  await page.keyboard.press('KeyR')
+  const second = await until(page, () => globalThis.engine.features.get('racing').state === 'countdown', 10_000) && await until(page, () => globalThis.engine.features.get('racing').state === 'racing', 30_000)
+  await page.evaluate(() => { const race = globalThis.engine.features.get('racing').race, g = race.course.checkpoints[0]; for (let k = -2; k <= 2; k++) race.report('player', g.at[0] + k * 10, g.at[1], g.floorM) })
+  await page.waitForTimeout(600)
+  const splitText = await page.evaluate(() => { const e = document.querySelector('.race-hud .split'); return e && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? e.innerText.replace(/\s+/g, ' ').trim() : '' })
+  check(second && /^SPLIT [+-]?\d/.test(splitText), `a second run, past its first gate, shows the split plate with a delta (reads "${splitText}")`)
   await page.evaluate(() => globalThis.engine.features.get('racing').end())
   check(await page.evaluate(() => !document.documentElement.classList.contains('racing')), 'the race ended: the free-roam chrome is no longer hidden')
 

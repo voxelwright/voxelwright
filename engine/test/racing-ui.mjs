@@ -94,6 +94,15 @@ console.log('guide')
   check(near(left.bearing, -Math.PI / 2), 'facing east, one to the north is to the left (-90°)')
   check(near(Math.abs(behind.bearing), Math.PI) && Math.abs(behind.bearing) <= Math.PI, 'behind is ±180° and stays in range')
   check(Math.abs(checkpointGuide({ x: 0, z: 0, yaw: 6 * Math.PI }, { x: 0, z: -1 }).bearing) < 1e-9, 'a yaw of many turns is wrapped')
+  // #704 (the lead's look at 2110 m): in a straight tunnel the arrow pointed down-right at "750 m". The bearing is the
+  // straight line to the gate off the car's nose; Bay to Broadway's tunnel runs west and its next gate, Washington Square,
+  // lies east of the bore, so from the tunnel's far end the gate really is behind the car.
+  {
+    const west = (3 * Math.PI) / 2, car = { x: 51170, z: 66567, yaw: west }, gate = { x: 51921.6, z: 66175.7 }
+    const g = checkpointGuide(car, gate), expected = Math.atan2(gate.x - car.x, -(gate.z - car.z)) - west
+    check(near(Math.cos(g.bearing), Math.cos(expected)) && near(Math.sin(g.bearing), Math.sin(expected)) && Math.abs(g.bearing) > 2.5 && near(g.distance, Math.hypot(gate.x - car.x, gate.z - car.z)), `heading west with the gate to the east, the arrow points behind (bearing ${g.bearing.toFixed(2)} rad, ${Math.round(g.distance)} m)`)
+    check(Math.abs(checkpointGuide({ ...car, yaw: Math.PI / 2 }, gate).bearing) < 0.7, 'and turned to face the gate, it points ahead')
+  }
 }
 
 console.log('countdown labels')
@@ -187,6 +196,12 @@ console.log('HUD')
   check(plate('split').getAttribute('data-tone') === 'ahead' && byClass(plate('split'), 'big').textContent === '-0.42', 'split ahead: green tone, -0.42')
   hud.update({ ...racing(), splitDelta: 1.07 })
   check(plate('split').getAttribute('data-tone') === 'behind' && byClass(plate('split'), 'big').textContent === '+1.07', 'split behind: red tone, +1.07')
+  // #704 (the lead's look at 2110 m): with no best run to compare against the plate said "--" for the whole race.
+  hud.update({ ...racing(), splitDelta: null })
+  check(plate('split').hidden && !/SPLIT|--/.test(seenText(root)) && !deriveHud({ ...racing(), splitDelta: null }).showSplit && !deriveHud({ ...racing(), splitDelta: NaN }).showSplit, `no delta, no split plate (reads "${seenText(root).slice(0, 50)}")`)
+  hud.update({ ...racing(), splitDelta: 0 })
+  check(!plate('split').hidden && deriveHud({ ...racing(), splitDelta: 0 }).showSplit && byClass(plate('split'), 'big').textContent === '0.00', 'a delta of exactly 0 is a delta: the plate shows, level')
+  hud.update({ ...racing(), splitDelta: 1.07 })
   check(byClass(plate('heat'), 'vx-lamp').getAttribute('data-vx-light') === 'accent' && byClass(plate('heat'), 'vx-badge'), 'the heat status is a kit badge with a lamp')
   check(!plate('heat').hidden && plate('heat').getAttribute('data-status') === 'evading' && byClass(plate('heat'), 'name').textContent === 'EVADING', 'heat plate: EVADING')
   hud.update({ ...racing(), heat: { status: 'busted', level: 0.8 } })
