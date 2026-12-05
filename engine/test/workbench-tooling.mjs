@@ -778,6 +778,14 @@ try {
       /GPU validation\/device fault/,
       'WebGPU faults fail loudly',
     )
+    {
+      // The dev server's kit 404 (a page module's optional, caught kit import) alone passes; with any other error it fails.
+      const kit = 'http://127.0.0.1:4000/kit/src/index.js'
+      const res = (extra = []) => ({ passed: false, failures: ['Expected 0 console errors, found 1: Failed to load resource', `Expected 0 failed requests, found 1: 404 ${kit}`, ...extra.map(e => `Expected 0 failed requests: 404 ${e.url}`)],
+        diagnostics: { consoleErrors: 1, pageErrors: 0, httpErrors: 1 + extra.length, recent: { consoleErrors: [{ text: 'Failed to load resource', url: kit }], pageErrors: [], httpErrors: [{ status: 404, url: kit }, ...extra] } } })
+      assert.equal(assertZeroSessionErrors(res(), 'kit').ok, true)
+      assert.throws(() => assertZeroSessionErrors(res([{ status: 404, url: 'http://127.0.0.1:4000/page/core.wasm' }]), 'kit+core'), /core\.wasm/)
+    }
     console.log('  ok   assertZeroSessionErrors passes clean sessions and fails loudly on HTTP/console/page/WebGPU errors')
   }
 
