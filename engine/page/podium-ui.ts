@@ -109,7 +109,7 @@ body:has(#podium-panel) { background: #131921; }
 `
 
 /** Puts the podium's controls on the page and keeps them in step with the workbench. */
-export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: PodiumGraphics, camera: PodiumCamera): { root: HTMLElement } {
+export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: PodiumGraphics, camera: PodiumCamera, choose: (car: string) => void): { root: HTMLElement } {
   const style = document.createElement('style')
   style.textContent = STYLE
   const sheet = document.createElement('link')
@@ -249,12 +249,25 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── Car: variants, paint, finish, lamps ──
   const model = root.querySelector<HTMLSelectElement>('.model')
+  const finishes = new Map<string, { colour: string; finish: number | null; lamps: boolean }>()
   if (model) model.onchange = () => {
+    const next = record.cars?.find(item => item.car === model.value)
+    if (!next) return
+    finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked })
+    choose(next.car)
+    Object.assign(record, next)
+    $('header h1').textContent = next.carName
+    document.title = `Car Podium · ${next.carName}`
+    const restored = finishes.get(next.car)
+    picked.set(restored ?? null)
+    lamps.checked = restored?.lamps ?? false
+    renderVariants()
+    renderCameras()
     const url = new URL(location.href)
     url.searchParams.set('model', model.value)
     url.searchParams.delete('asset')
     url.searchParams.delete('variant')
-    location.assign(url.href)
+    history.replaceState(history.state, '', url)
   }
   const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
   const factory = $<HTMLButtonElement>('.paint-reset')

@@ -292,7 +292,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         doc.detail?.png ? decodeImageRgba(doc.detail.png) : Promise.resolve(null),
         fetchProvenance(spec.provenanceUrl ?? (spec.url ?? '')),
       ])
-      const detailId = detail ? host.pieces.detail('workbench:active', detail.bitmap, true) : 0
+      const detailId = detail ? host.pieces.detail(deps.previewPaint && spec.url ? spec.url : 'workbench:active', detail.bitmap, true) : 0
       const looks = (doc.looks?.length ? doc.looks : doc.fine) ?? []
       const primaryLook = looks.find((l) => l.per >= 4) ?? looks[0]
       const counts = deps.previewPaint && doc.heroMesh && primaryLook ? new Uint32Array(primaryLook.palette.length) : undefined
@@ -341,6 +341,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         }
       }
 
+      const rest = alive.where(st.thing)
+      const stageX = rest ? rest.at[0] - (spec.at?.[0] ?? 0) : 0
       const handle: LoadedAssetHandle & { __state: VehicleInternalState } = {
         type: 'vehicle',
         id,
@@ -350,6 +352,12 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         yaw: spec.yaw ?? 0,
         boundsM: [doc.size[0] / 10, doc.size[1] / 10, doc.size[2] / 10],
         __state: st,
+
+        setShowroomX(x) {
+          const pose = alive.where(st.thing)
+          if (!pose) throw new Error(`Showroom vehicle unavailable: ${id}`)
+          alive.place(st.thing, [stageX + x, pose.at[1], pose.at[2]], pose.rot)
+        },
 
         inspectPieces(): readonly InspectablePiece[] {
           const out: InspectablePiece[] = []

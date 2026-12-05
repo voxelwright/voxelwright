@@ -29,8 +29,7 @@ export interface PodiumRecord {
   carName: string
   /** Models included in this build, in display order. Older records have only car and carName. */
   cars?: { car: string; carName: string }[]
-  /** The index of published builds (deploy/studio.mjs), absolute on the studio host; absent on a lone local build. */
-  index?: string
+
 }
 
 export interface PodiumHost {
@@ -79,7 +78,11 @@ const host: PodiumHost = {
   asset: new URL(record.car, location.href).pathname,
   async ready(workbench, graphics) {
     const ui = await import('./podium-ui.ts')
-    ui.mountPodium(workbench, record, graphics, camera)
+    const path = (car: string) => new URL(car, location.href).pathname
+    const cars = record.cars ?? []
+    if (cars.length > 1) message.textContent = 'Preparing the showroom…'
+    const choose = cars.length > 1 ? await workbench.preloadShowroom(cars.map(item => path(item.car))) : undefined
+    ui.mountPodium(workbench, record, graphics, camera, car => choose?.(path(car)))
   },
 }
 ;(globalThis as unknown as { vwPodium: PodiumHost }).vwPodium = host
