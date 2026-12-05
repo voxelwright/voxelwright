@@ -82,6 +82,8 @@ export const OUTSIDE_RUNNERS = {
   'soak-faults.mjs': { kind: 'helper', reason: 'shared soak anomaly fault gate imported by drive-soak, chaos-soak, and sleep-watch' },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
+  'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
+  'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },

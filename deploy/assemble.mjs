@@ -1,6 +1,8 @@
 // Builds the two static asset folders from one realm and one site build:
-//   - deploy/dist (zahynailo.dev): the site alone (site/dist, from `npm run build` in site/): the personal page at "/",
-//     the blog under "/blog/", robots.txt, 404.html and the site's own _headers. No realm files and no alpha notice.
+//   - deploy/dist (zahynailo.dev): the site (site/dist, from `npm run build` in site/): the personal page at "/" and
+//     "/lite/", the blog under "/blog/", robots.txt, 404.html and the site's own _headers; and the realm's first view at
+//     "/" (#708): the realm build's landing/ (engine/sf/landing.mjs) beside them, its page laid over the personal one
+//     (landing.mjs). No other realm files and no alpha notice.
 //   - deploy/dist-world (voxelwright.world): the SF realm (engine/dist-sf, from `node engine/sf/build.mjs`) at the root:
 //     its sf/ folder (the page, the release pointer, the release, kept things, eggs, credits) becomes "/", beside the
 //     engine's page/, kit/, blocks/ and bay/, with the alpha notice, the world's own share card (og-world.png at
@@ -14,6 +16,7 @@ import { createHash } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
 import { withNotice } from './notice.mjs'
 import { securityHeaders } from './worker.mjs'
 
@@ -45,6 +48,7 @@ for (const file of files(realm)) {
   if (path.endsWith('.br') && !SENT_BY_WORKER(path)) continue
   if (BROTLI_ONLY_BINARY(path) && existsSync(`${file}.br`)) continue
   if (UNUSED(path)) continue
+  if (path.startsWith('landing/')) continue // zahynailo.dev's (below)
   placeWorld(file, path)
 }
 placeWorld(join(here, 'alpha.js'), 'alpha.js')
@@ -62,6 +66,22 @@ for (const file of files(site)) {
   if (path === '_headers') { siteHeaders = readFileSync(file, 'utf8'); continue }
   siteFiles.set(path, file)
 }
+// zahynailo.dev's "/" is the realm's first view (#708, landing.mjs): the landing's files beside the site's, its page laid
+// over the front page (which /lite/ keeps as it was), and their caching. Without a landing (a realm built before it), "/"
+// is the front page as the site built it.
+const landingAt = join(realm, 'landing')
+if (existsSync(join(landingAt, 'index.html'))) {
+  for (const [path, from] of landingFiles(landingAt)) {
+    if (siteFiles.has(path)) fail(`/${path} comes from both the site and the landing (${relative(repo, landingAt)})`)
+    siteFiles.set(path, from)
+  }
+  if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd site && npm run build`)
+  siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), readFileSync(join(landingAt, 'index.html'), 'utf8')) })
+  siteHeaders = `${siteHeaders.trimEnd()}
+
+${LANDING_HEADERS}`
+} else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
+
 // The site's favicon, as its build published it under the blog.
 const favicon = siteFiles.get('blog/favicon.svg')
 if (!favicon) fail(`${relative(repo, site)} holds no blog/favicon.svg: cd site && npm run build`)
@@ -74,7 +94,9 @@ const CARD_ALT = 'The Voxelwright plate over San Franciscoâ€™s voxel skyline: â€
 const attr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 function worldPage(html) {
   // The built realm embeds its board destinations as JSON. Leave third-party and realm asset URLs alone.
+  // It opens on the map, as if PLAY had been pressed (#708, main.ts): the first view is zahynailo.dev's landing now.
   const page = html.replace(/(["'])\/blog\//g, `$1${personal}/blog/`)
+    .replace(/<html lang="en"/, '<html lang="en" data-opens="map"')
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(TITLE)}</title>`)
     .replace('<link rel="icon" href="data:,">', '<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
   const themeMeta = /<meta\s+name="theme-color"/i.test(page) ? '' : '<meta name="theme-color" content="#10141a">\n'
@@ -148,6 +170,7 @@ function assemble(folder, entries, headers, world) {
   }
   for (const [path, from] of entries) {
     mkdirSync(dirname(join(out, path)), { recursive: true })
+    if (typeof from === 'object') { writeFileSync(join(out, path), from.text); continue }
     if (!world || !path.endsWith('.html')) { cloneOrCopy(from, join(out, path)); continue }
     const html = readFileSync(from, 'utf8')
     page(path, path === 'index.html' ? worldPage(html) : html)

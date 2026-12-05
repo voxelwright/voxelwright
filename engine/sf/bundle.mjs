@@ -2,17 +2,18 @@
 // Car Podium (podium/build.mjs): page/main.ts and the modules it starts by address (its workers, the AudioWorklet, the
 // kit's fonts), each `new URL('<relative>', import.meta.url)` rewritten to its bundled file, under `<out>/assets/`.
 // `extra` adds entries of the caller's own (the podium's page, which the realm never ships), split against the same
-// chunks as main.
+// chunks as main. `landing` adds zahynailo.dev's landing (#708, page/landing.ts): the same page bundled apart with
+// `globalThis.VW_LANDING` true, so the game's modules fold out of it; every other bundle has it false.
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 /**
- * @param {{ root: string, out: string, esbuild: any, extra?: Record<string, string>, fail: (why: string) => never }} o
- * @returns {Promise<{ mainScriptHref: string, bundleCount: number, entryFiles: Record<string, string> }>} hrefs relative to `<out>/<any one folder>/`
+ * @param {{ root: string, out: string, esbuild: any, extra?: Record<string, string>, landing?: boolean, fail: (why: string) => never }} o
+ * @returns {Promise<{ mainScriptHref: string, bundleCount: number, entryFiles: Record<string, string>, landingScript: string | null }>} hrefs relative to `<out>/<any one folder>/`; `landingScript` is the landing's entry under assets/
  */
-export async function bundlePage({ root, out, esbuild, extra = {}, fail }) {
+export async function bundlePage({ root, out, esbuild, extra = {}, landing = false, fail }) {
   const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
   const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
   const coreBytes = readFileSync(join(root, 'page/core.wasm'))
@@ -117,6 +118,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, fail }) {
     metafile: true,
     entryNames: '[name]-[hash]',
     chunkNames: 'c-[name]-[hash]',
+    // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) folds away.
+    define: { 'globalThis.VW_LANDING': 'false' },
     plugins: [rewritePlugin],
   })
   const resolvedTargets = {}
@@ -162,5 +165,58 @@ export async function bundlePage({ root, out, esbuild, extra = {}, fail }) {
     const file = target.replace(/^\.\//, '')
     entryFiles[token.slice('__VW_ASSET_'.length, -2)] = renames.get(file) ?? file
   }
-  return { mainScriptHref: `../assets/${entryFiles.main}`, bundleCount: jsFiles().length, entryFiles }
+  const landingScript = landing ? await bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fail }) : null
+  return { mainScriptHref: `../assets/${entryFiles.main}`, bundleCount: jsFiles().length, entryFiles, landingScript }
+}
+
+/**
+ * The landing's bundle (#708, page/landing.ts, sf/landing.mjs): the same page with `globalThis.VW_LANDING` true, so the
+ * game's modules fold out of it. Built apart (its own chunks, hashed as the realm's are) into assets/; the workers, the
+ * kit and the fonts it names by address are the realm's own files (`entryFiles`). Returns its entry's file name.
+ */
+async function bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fail }) {
+  const assetDir = join(out, 'assets'), apart = join(out, '.landing-build')
+  const landingBuilt = await esbuild.build({
+    absWorkingDir: root,
+    entryPoints: { landing: 'page/landing.ts' },
+    outdir: apart,
+    bundle: true,
+    splitting: true,
+    format: 'esm',
+    minify: true,
+    target: 'es2022',
+    platform: 'browser',
+    external: ['node:*'],
+    metafile: true,
+    entryNames: '[name]-[hash]',
+    // Named apart from the realm's chunks (`c-`): a chunk's name is hashed before the names it holds are, so the two
+    // builds' chunks of one name can differ.
+    chunkNames: 'l-[name]-[hash]',
+    define: { 'globalThis.VW_LANDING': 'true' },
+    plugins: [rewritePlugin],
+  })
+  const realmNamed = Object.fromEntries(Object.entries(entryFiles).map(([key, file]) => [`__VW_ASSET_${key}__`, `./${file}`]))
+  const apartFiles = () => readdirSync(apart).filter((f) => f.endsWith('.js'))
+  for (const file of apartFiles()) {
+    let text = readFileSync(join(apart, file), 'utf8')
+    for (const [token, target] of Object.entries(realmNamed)) text = text.replaceAll(token, target)
+    if (text.includes('__VW_ASSET_')) fail(`unresolved asset token in the landing's ${file}`)
+    writeFileSync(join(apart, file), text)
+  }
+  const landingRenames = new Map()
+  for (const file of apartFiles()) {
+    const m = /^(.+)-([A-Z0-9]{8})\.js$/.exec(file)
+    if (m) landingRenames.set(file, `${m[1]}-${createHash('sha256').update(readFileSync(join(apart, file))).digest('hex').slice(0, 8)}.js`)
+  }
+  let landingFile = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === 'page/landing.ts'))
+  landingFile = landingRenames.get(landingFile) ?? landingFile
+  for (const file of apartFiles()) {
+    let text = readFileSync(join(apart, file), 'utf8')
+    for (const [oldName, newName] of landingRenames) text = text.replaceAll(oldName, newName)
+    const to = join(assetDir, landingRenames.get(file) ?? file)
+    if (existsSync(to)) fail(`the landing's ${basename(to)} is named as a file of the realm's`)
+    writeFileSync(to, text)
+  }
+  rmSync(apart, { recursive: true, force: true })
+  return landingFile
 }

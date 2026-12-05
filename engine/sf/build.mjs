@@ -40,6 +40,7 @@ import { releaseCredits } from '../page/release-credits.ts'
 import { seated } from './boards.mjs'
 import { bundlePage } from './bundle.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
+import { writeLanding } from './landing.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -118,12 +119,15 @@ if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
+/** The landing's bundle under assets/ (#708): written only where the page is bundled. */
+let landingScript = null
 let bundleCount = 0
 
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
-  ;({ mainScriptHref, bundleCount } = await bundlePage({ root, out, esbuild, fail }))
+  // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
+  ;({ mainScriptHref, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
@@ -469,6 +473,14 @@ put('sf/CREDITS.txt', [
   '',
 ].join('\n'))
 
+// ── The landing (#708, sf/landing.mjs): zahynailo.dev's front page, the first view alone, in landing/ ──
+// Its own folder, never part of the realm's: deploy/assemble.mjs puts it under the site, and nothing in it is Brotli'd
+// (its host sends its binary files as .gz, page/landing-setup.ts).
+if (landingScript) {
+  const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS })
+  console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
+} else console.log('  no landing: it needs the bundled page (esbuild)')
+
 // ── --fast: no Brotli, and what was linked counted apart ──
 if (fast) {
   let own = 0, ownBytes = 0, linked = 0
@@ -496,7 +508,7 @@ mkdirSync(CACHE, { recursive: true })
 // a deploy keeps no other .br (deploy/assemble.mjs drops them), so compressing the rest is wasted work.
 const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
 const wantsBr = (f) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
-const allFiles = files(out).filter((f) => !f.endsWith('.br') && wantsBr(f))
+const allFiles = files(out).filter((f) => !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
 const uncached = []
 const entries = []
 for (const file of allFiles) {

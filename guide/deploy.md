@@ -37,10 +37,10 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
 
 [assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html`, `site/dist/index.html` and `site/dist/blog/index.html` exist.
 
-- **`deploy/dist`** is `site/dist` as it is: the front page at `/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`. See [the site](/site).
+- **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, gzipped as `<file>.gz` because this Worker runs no code), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A realm built without a `landing/` folder leaves `/` as the plain front page. See [the site](/site#the-realms-first-view-at-).
 - **`deploy/dist-world`** is `engine/dist-sf` with its `sf/` folder lifted to the root, beside the engine's own folders. Assembly then:
   - adds the early-alpha notice (`alpha.js`) to every HTML page through [notice.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/notice.mjs), and publishes the sign it shows, `deploy/alpha-sign.webp`, at `/alpha-sign.webp`;
-  - gives `index.html` the title `Voxelwright — San Francisco`, a description, the site's favicon (`/favicon.svg`, from the site build), its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
+  - marks `index.html` `data-opens="map"`, so the realm opens straight on the map (the first view is zahynailo.dev's now; `?first=1` keeps it), gives it the title `Voxelwright — San Francisco`, a description, the site's favicon (`/favicon.svg`, from the site build), its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
   - publishes the world's own share card, `deploy/og-world.png` (1200 × 630, the voxel skyline under the Voxelwright plate), at `/og.png`;
   - adds the PWA manifest (`/manifest.webmanifest`, `display: "fullscreen"` with `standalone` fallback, `focus-existing` launch handler, and Explore / Night Drive / Golden Hour shortcuts), Voxelmorphism PNG icons under `/icons/` (`192`, `512`, `maskable` and `apple-touch-icon`), iOS/mobile web-app meta tags and a build-stamped `/sw.js` service worker (precaching the engine shell, caching visited `/releases/*` tiles in a bounded LRU bucket with a 12 s fetch timeout and single-pass buffering that prunes superseded releases when `/current.json` advances, serving `/bay/*` stale-while-revalidate and keeping `/weather` cached for offline fallback);
   - writes `/robots.txt`, a dark `/404.html` in the realm's `#10141a`, and `_headers` (below);
@@ -202,7 +202,7 @@ Four rules are kept as JSON in `deploy/` and were installed with the `cf` CLI. T
 | `world-www-rule.json` | voxelwright.world | www.voxelwright.world to the apex |
 | `zahynailo-realm-rule-a.json`, `zahynailo-realm-rule-b.json` | zahynailo.dev | `/` with any of the realm's old query keys to `https://voxelwright.world/` |
 
-All four are `301` and keep the query string. The realm keys are split over two rules because the pinned `cf` CLI dies without a message when one `--body` carries the whole list. zahynailo.dev also has a www-to-apex rule that is not kept in the repository.
+All four are `301` and keep the query string. The realm's first view at zahynailo.dev's `/` left them as they were: a link with the realm's keys still goes to voxelwright.world. The realm keys are split over two rules because the pinned `cf` CLI dies without a message when one `--body` carries the whole list. zahynailo.dev also has a www-to-apex rule that is not kept in the repository.
 
 ## Studio
 

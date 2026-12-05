@@ -141,6 +141,27 @@ await check('#543b: Pool best-fit avoids splintering large free runs under small
   })
 })
 
+// ── 2b. #708: a resting world's pool is cut to what it holds and grows back ───────────────────
+await check('#708: Pool.end and resize keep what is held, cut or grow the free end, refuse to cut below it', async () => {
+  await withMockWorld({ poolWords: 64 + 1024, levels: 1, grid: [4, 4, 4] }, async ({ world }) => {
+    const pool = world.pool
+    const a = pool.take(256), b = pool.take(128)
+    assert.equal(pool.end(), 64 + 384)
+    pool.give(a, 256) // a hole below what is held: the end stays
+    assert.equal(pool.end(), 64 + 384)
+    pool.resize(64 + 384)
+    assert.equal(pool.capacity, 384)
+    assert.equal(pool.freeWords(), 256)
+    assert.equal(pool.take(512), -1, 'nothing past the cut end')
+    assert.throws(() => pool.resize(64 + 320), /cannot keep/)
+    pool.resize(64 + 2048)
+    assert.equal(pool.largestFree(), 2048 - 384)
+    assert.ok(pool.take(1024) >= 64 + 384, 'the grown end is taken')
+    pool.give(b, 128)
+    assert.ok(pool.take(384) === 64, 'the hole joins with its neighbour after a resize')
+  })
+})
+
 // ── 3. #543: World.take reuses slot's own range safely on full pool (topBuffer written first) ────
 await check('#543c: World.take reuses stale slot own pool range after flushing topBuffer when pool is full', async () => {
   // Pool capacity = 512 words. Fill 2 slots of 256 words each (100% full), then rebuild slot 0 with a new 256-word tree.

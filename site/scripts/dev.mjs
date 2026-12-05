@@ -8,6 +8,7 @@ import path from "node:path";
 import { startServer } from "./serve.mjs";
 import { personalHomeOn } from "../generator/front.mjs";
 import { normalizeBase } from "../lib/paths.mjs";
+import { overlayLanding } from "../../deploy/landing.mjs";
 import site from "../site.config.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -17,7 +18,16 @@ const BASE = personalHomeOn(process.env, true) ? "/" : normalizeBase(site.base);
 const RELOAD_PORT = PORT + 1; // the dev pages listen here (see generator/pages.mjs)
 const WATCH = ["posts", "static", "generator", "lib", "src", "site.config.mjs"];
 
-const rebuild = () => spawnSync(process.execPath, ["scripts/build.mjs", "--dev"], { cwd: ROOT, stdio: "inherit" }).status === 0;
+// The realm's first view at "/" (#708, deploy/landing.mjs), where the engine's build has made it (node engine/sf/build.mjs, or
+// SITE_LANDING=<its landing/ folder>); SITE_LANDING=0 serves the plain front page there.
+const LANDING = process.env.SITE_LANDING === "0" ? null : path.resolve(ROOT, process.env.SITE_LANDING ?? "../engine/dist-sf/landing");
+const landed = BASE === "/" && LANDING && fs.existsSync(path.join(LANDING, "index.html"));
+const rebuild = () => {
+  if (spawnSync(process.execPath, ["scripts/build.mjs", "--dev"], { cwd: ROOT, stdio: "inherit" }).status !== 0) return false;
+  if (landed) overlayLanding(path.join(ROOT, DEV_DIR), LANDING);
+  return true;
+};
+if (BASE === "/" && LANDING && !landed) console.log(`No landing at ${path.relative(ROOT, LANDING)}: "/" is the plain front page (node engine/sf/build.mjs makes it).`);
 
 if (!rebuild()) console.error("First build failed; fix the content and save to retry.");
 
