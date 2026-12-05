@@ -302,6 +302,21 @@ try {
   assert.equal(pTripo.body.quad, false, 'quad: false required so Tripo emits GLB instead of FBX')
   assert.equal(pTripo.body.pbr, true)
 
+  const pTripo35 = buildProviderPayload('tripo-h35', views)
+  assert.equal(pTripo35.endpoint, 'tripo3d/h3.5/multiview-to-3d')
+  assert.equal(pTripo35.body.image_urls.length, 4)
+  assert.equal(pTripo35.body.geometry_quality, 'detailed')
+  assert.equal(pTripo35.body.texture_quality, 'detailed')
+  assert.equal(pTripo35.body.orientation, 'default')
+  assert.equal('quad' in pTripo35.body, false, 'tripo-h35 schema has no quad flag')
+  assert.deepEqual(
+    extractModelOutputUrls('tripo-h35', {
+      model_urls: { pbr_model: { url: 'https://v3.fal.media/files/h35-pbr.glb' } },
+      rendered_image: { url: 'https://v3.fal.media/files/h35-preview.png' },
+    }),
+    { glbUrl: 'https://v3.fal.media/files/h35-pbr.glb', previewUrl: 'https://v3.fal.media/files/h35-preview.png' },
+  )
+
   // 3. Queue flow: X-Fal-Store-IO: 0, IN_QUEUE -> IN_PROGRESS -> COMPLETED, and error redaction.
   const calls = []
   let pollN = 0

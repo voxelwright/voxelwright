@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Scalable multi-view image -> clean PNG-normalized GLB generator & inspector (#584).
 // Used for Richter K3 and Cars #2-#11 to turn consistent synthetic studio orthos into
-// PNG-textured GLBs via fal.ai queue endpoints (`hunyuan3d-pro`, `rodin-v2`, `tripo-h31`),
+// PNG-textured GLBs via fal.ai queue endpoints (`hunyuan3d-pro`, `rodin-v2`, `tripo-h31`, `tripo-h35`),
 // then verify topology, component segmentation, orientation, and 5-view orthographic rasters.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -34,6 +34,10 @@ export const CAR_GLB_PROVIDERS = Object.freeze({
   'tripo-h31': Object.freeze({
     endpoint: 'tripo3d/h3.1/multiview-to-3d',
     label: 'Tripo H3.1 (multi-view)',
+  }),
+  'tripo-h35': Object.freeze({
+    endpoint: 'tripo3d/h3.5/multiview-to-3d',
+    label: 'Tripo H3.5 (multi-view, detailed)',
   }),
 })
 
@@ -316,7 +320,7 @@ export function buildProviderPayload(provider, views, { prompt = '' } = {}) {
     return { endpoint: cfg.endpoint, body }
   }
 
-  // tripo3d/h3.1/multiview-to-3d expects [front, left, back, right]; keep `quad: false` so Tripo returns GLB (not FBX).
+  // tripo3d/h3.1 and h3.5 multiview-to-3d expect [front, left, back, right].
   const tripoUrls = [
     views.front.dataUri,
     views.left?.dataUri,
@@ -324,20 +328,23 @@ export function buildProviderPayload(provider, views, { prompt = '' } = {}) {
     views.right?.dataUri,
   ].filter(Boolean)
   if (tripoUrls.length < 2) {
-    throw new Error('tripo-h31 requires at least 2 view images (front + left/rear/right)')
+    throw new Error(`${provider} requires at least 2 view images (front + left/rear/right)`)
   }
-  return {
-    endpoint: cfg.endpoint,
-    body: {
-      image_urls: tripoUrls,
-      texture: true,
-      pbr: true,
-      geometry_quality: 'detailed',
-      texture_quality: 'detailed',
-      texture_alignment: 'original_image',
-      quad: false,
-    },
+  const body = {
+    image_urls: tripoUrls,
+    texture: true,
+    pbr: true,
+    geometry_quality: 'detailed',
+    texture_quality: 'detailed',
+    texture_alignment: 'original_image',
   }
+  if (provider === 'tripo-h35') {
+    body.orientation = 'default'
+  } else {
+    // Keep `quad: false` on h3.1 so Tripo returns GLB (not FBX); h3.5 has no `quad` option.
+    body.quad = false
+  }
+  return { endpoint: cfg.endpoint, body }
 }
 
 /** Extracts downloadable GLB and optional preview image URLs from a completed fal.ai queue result. */
@@ -353,8 +360,14 @@ export function extractModelOutputUrls(provider, result) {
   } else if (provider === 'rodin-v2') {
     glbUrl = result.model_mesh?.url ?? result.model_meshes?.[0]?.url ?? null
     previewUrl = result.preview_render?.url ?? result.thumbnail?.url ?? null
-  } else if (provider === 'tripo-h31') {
-    glbUrl = result.model_mesh?.url ?? result.model_urls?.pbr?.url ?? result.model_urls?.glb?.url ?? null
+  } else if (provider === 'tripo-h31' || provider === 'tripo-h35') {
+    const candidates = [
+      result.model_mesh?.url,
+      result.model_urls?.pbr_model?.url,
+      result.model_urls?.pbr?.url,
+      result.model_urls?.glb?.url,
+    ].filter((u) => typeof u === 'string' && u.length > 0)
+    glbUrl = candidates.find((u) => !u.toLowerCase().includes('.fbx')) ?? candidates[0] ?? null
     previewUrl = result.rendered_image?.url ?? null
   }
   if (!glbUrl || typeof glbUrl !== 'string') {
@@ -780,7 +793,7 @@ export function inspectGlbAsset({
 function usage() {
   console.error([
     'Usage:',
-    '  node engine/sf/generate-car-glb.mjs --provider <hunyuan3d-pro|rodin-v2|tripo-h31> --views <dir> --out <out.glb> [--split-wheels] [--blender <path>] [--fal-key-file <path>] [--prompt "..."] [--flip-front]',
+    '  node engine/sf/generate-car-glb.mjs --provider <hunyuan3d-pro|rodin-v2|tripo-h31|tripo-h35> --views <dir> --out <out.glb> [--split-wheels] [--blender <path>] [--fal-key-file <path>] [--prompt "..."] [--flip-front]',
     '  node engine/sf/generate-car-glb.mjs --split-wheels <in.glb> [--out <dir|out.glb>] [--out-dir <dir>] [--blender <path>] [--flip-front] [--no-symmetrize]',
     '  node engine/sf/generate-car-glb.mjs --inspect <file.glb> [--out-dir <dir>] [--flip-front] [--no-symmetrize]',
   ].join('\n'))
