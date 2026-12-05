@@ -97,6 +97,8 @@ let checks = [
   ['doorsmash-ui', 'node', ['test/doorsmash-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download; broken on main #431)' }],
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
+  ['save', 'node', ['test/save.mjs'], false, here, { noCore: true }],
+  ['save-page', 'node', ['test/save-page.mjs'], true],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],
