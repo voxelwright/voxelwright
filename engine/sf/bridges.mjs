@@ -62,7 +62,8 @@ export const SPAN_FIXES = [
  * order they are driven; `from` and `to` are the vertices (x, z, y4) the fairing runs between, both kept as surveyed
  * so the joints beyond them do not move; `window` is the metres each height is averaged over (less near either end,
  * down to nothing at the end itself). A vertex another span shares with the run moves with it, and so does a pier
- * that stood under the deck. A fix names its ends, so a survey that has moved on fails here instead of being bent.
+ * that stood under the deck. `shut` lists vertices of the run (x, z) where the survey opened a barrier for a merge and
+ * nothing joins. A fix names its ends, so a survey that has moved on fails here instead of being bent.
  */
 export const PROFILE_FIXES = [
   {
@@ -70,7 +71,8 @@ export const PROFILE_FIXES = [
     // surveyed as a staircase with a hump on each tread (0.7 m at 2,985 m and 3,082 m; a 1.1 m dip and a 1.4 m hump
     // at 3,166 to 3,190 m), which threw a car at 160 km/h into the air and across the lanes. The lower deck under
     // it, and its piers, fall evenly.
-    wids: ['8921938', '1343738800'], from: [538466, 674949, 2113], to: [535511, 678126, 1600], window: 100,
+    // Where the second way begins (3,166 m) the survey opened the right-hand barrier for 2 m, over the lower deck.
+    wids: ['8921938', '1343738800'], from: [538466, 674949, 2113], to: [535511, 678126, 1600], window: 100, shut: [[536474, 677310]],
   },
   {
     // I-80 West over Fourth Street (#712, at 3,834 to 4,018 m): one span ends level for 18 m and the next begins
@@ -108,6 +110,10 @@ export function fairedSpans(survey, fixes = PROFILE_FIXES) {
     /** The surveyed height (quarter cells) `d` metres along the run. */
     const was = (d) => { let i = 1; while (i < m.length - 1 && m[i] < d) i++; return run[i - 1][2] + ((run[i][2] - run[i - 1][2]) * (d - m[i - 1])) / (m[i] - m[i - 1] || 1) }
     const faired = (d) => { const h = Math.floor(Math.min(f.window / 2, d, length - d)); let sum = 0; for (let o = -h; o <= h; o++) sum += was(d + o); return sum / (2 * h + 1) }
+    for (const at of f.shut ?? []) {
+      if (!ways.some((s) => s.v.some((p) => meets(p, at) && p[5] & 3))) throw new Error(`bridges: the run of ways ${f.wids.join(', ')} has no open vertex at ${at}: redo the profile fix`)
+      spans = spans.map((s) => (ways.includes(s) && s.v.some((p) => meets(p, at) && p[5] & 3) ? { ...s, v: s.v.map((p) => (meets(p, at) ? [...p.slice(0, 5), p[5] & ~3, ...p.slice(6)] : p)) } : s))
+    }
     const moved = new Map()
     run.forEach((p, i) => { const y = Math.round(faired(m[i])); if (y !== p[2]) moved.set(`${p[0]},${p[1]},${p[2]}`, y) })
     spans = spans.map((s) => (s.v.some((p) => moved.has(`${p[0]},${p[1]},${p[2]}`)) ? { ...s, v: s.v.map((p) => { const y = moved.get(`${p[0]},${p[1]},${p[2]}`); return y === undefined ? p : [p[0], p[1], y, ...p.slice(3)] }) } : s))

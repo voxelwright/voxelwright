@@ -459,10 +459,10 @@ Each detector is a pure function over plain data, and `engine/test/intro-route.m
 What the first full pass found and what was done about it is in [#712](https://github.com/voxelwright/voxelwright/issues/712). These fixes are in the city:
 
 - Both Bay Bridge roadways are painted as five lanes one way, 3.3 m each, so traffic fills the four right-hand lanes and the left one stays clear, and the towers' legs stand 0.3 m outside the edge lines (they stood 0.35 m into each outer lane) (`engine/core/src/heroes.rs`).
-- The bridge's upper roadway meets the surveyed span at the San Francisco anchorage level (it stood 0.3 m above it across all five lanes), and a road on the upper roadway is no longer given the lower one's height there (`BB_WEST_ROAD` in `heroes.rs`, `bridge_y` in `engine/core/src/bay.rs`).
+- The bridge's upper roadway meets the surveyed span at the San Francisco anchorage level (it stood 0.3 m above it across all five lanes) and runs on to it with its rail (a metre of the road between them had no cells: a slot across all five lanes), and a road on the upper roadway is no longer given the lower one's height there (`BB_WEST_ROAD` and `BB_WEST_REACH` in `heroes.rs`, `bridge_y` in `engine/core/src/bay.rs`).
 - Overlapping decks of one level blend into one driving surface (`engine/core/src/bridges.rs`). Ramps on I-80 stood up to 0.7 m above the lanes they crossed; they now meet them as a cross slope.
 - 101 South reaches its bridge over Paul Avenue on a deck (`SPAN_FIXES` in `engine/sf/bridges.mjs`). The road fell into a 5 m trench before it.
-- The upper deck falls evenly from the Rincon anchorage to the Fremont Street ramps, and I-80 over Fourth Street has no crest (`PROFILE_FIXES` in `engine/sf/bridges.mjs`). The survey gave the first a staircase with a 1.4 m hump at 3,187 m, which threw a car at 160 km/h into the air and across the lanes, and the second a level shelf before a 9% fall.
+- The upper deck falls evenly from the Rincon anchorage to the Fremont Street ramps, and I-80 over Fourth Street has no crest (`PROFILE_FIXES` in `engine/sf/bridges.mjs`). The survey gave the first a staircase with a 1.4 m hump at 3,187 m, which threw a car at 160 km/h into the air and across the lanes, and the second a level shelf before a 9% fall. The same fix shuts a 2 m opening the survey left in the upper deck's right-hand barrier at 3,166 m.
 
 Where 101 South runs on the ground it still follows the measured terrain, with its faults: that is listed in #712 and not fixed yet.
 

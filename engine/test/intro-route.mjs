@@ -164,6 +164,10 @@ test('fairedSpans: a waved run comes out even between its two ends, with the joi
   assert.equal(survey.spans[0].v.at(-1)[2], y(100), 'the survey itself is left alone')
   assert.throws(() => fairedSpans(survey, [{ ...fix, from: [0, 0, y(0) + 1] }]), /redo the profile fix/)
   assert.throws(() => fairedSpans(survey, [{ ...fix, wids: ['1', 'ramp'] }]), /redo the profile fix/)
+  // (A barrier the survey opened at the joint, where nothing joins: shut, and a fix that names a closed vertex fails.)
+  const opened = { ...survey, spans: [survey.spans[0], { ...survey.spans[1], v: survey.spans[1].v.map((p, i, all) => (i === all.length - 1 ? [...p.slice(0, 5), 1] : p)) }, survey.spans[2]] }
+  assert.equal(fairedSpans(opened, [{ ...fix, shut: [[0, 1000]] }]).spans[1].v.at(-1)[5], 0)
+  assert.throws(() => fairedSpans(survey, [{ ...fix, shut: [[0, 1000]] }]), /no open vertex/)
 })
 const wasm = join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
