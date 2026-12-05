@@ -125,7 +125,7 @@ fn evalTubeLights(
   let omV5 = omV2 * omV2 * omV;
   let baseFres = baseF0 + (vec3f(1.0) - baseF0) * omV5;
   // Wet-lacquer automotive clearcoat Fresnel: realistic dielectric F0 ~0.055 so obsidian black stays pitch-deep
-  // while angled surfaces reflect razor-sharp, high-contrast mirror LED tube ribbons (matching NFS Heat Refs A & C).
+  // while angled surfaces reflect razor-sharp, high-contrast mirror LED tube ribbons (matching garage refs A & C).
   let coatFres = 0.055 + 0.945 * pow(omV, 4.2);
   let alphaBase = clamp(rough * rough + nSpread * 0.20, 0.014, 0.96);
   let alphaCoat = clamp(0.011 + nSpread * 0.048, 0.010, 0.044);

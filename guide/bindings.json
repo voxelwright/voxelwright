@@ -340,7 +340,9 @@
     "deploy/worker.mjs": "lines:pathname\\.",
     "deploy/ship.mjs": "lines:const known =",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_OPTIONS =",
-    ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs"
+    ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs",
+    "deploy/studio.mjs": "lines:^//   node deploy/studio\\.mjs",
+    ".github/workflows/studio.yml": "lines:vars\\.STUDIO_SITE"
   },
   "deploy/yt-egg-server/README.md": {
     "deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",
@@ -479,6 +481,9 @@
     "engine/player/build.mjs": "lines:^const pages =",
     "engine/landing/landing.ts": "lines:e.key ===|^const MEND_AFTER"
   },
+  "engine/podium/README.md": {
+    "engine/podium/build.mjs": "lines:^export function|^//   node podium/build\\.mjs"
+  },
   "engine/sf/far/README.md": {
     "engine/sf/far/check.mjs": "lines:arg\\('only'",
     "engine/page/far.ts": "lines:query.get\\('far|^const NARROW",
@@ -591,7 +596,8 @@
     "deploy/zahynailo-realm-rule-a.json": [
       "expression",
       "action_parameters.from_value.status_code"
-    ]
+    ],
+    "deploy/studio.mjs": "lines:^export (const|function)|'--keep', '40'|'--replace'"
   },
   "guide/documentation.md": {
     "scripts/docs.mjs": "lines:^const usage =|^const STAMPS =|^if \\(selector|^if \\(Array.isArray\\(selector\\)|^if \\(!selector.startsWith|^const schema = ",
@@ -902,7 +908,9 @@
     "engine/studio/session-control.mjs": "lines:^export class SessionControl",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
-    "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+"
+    "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
+    "engine/podium/build.mjs": "lines:^export function|^  const record =",
+    "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)"
   },
   "guide/village.md": {
     "scripts/checks.mjs": "lines:cwd: '(home|host|street)'",

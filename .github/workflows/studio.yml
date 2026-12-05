@@ -1,0 +1,75 @@
+name: studio
+
+# studio.voxelwright.world: the landing page, and every podium build published as a `studio-<12 hex>` prerelease by
+# `node deploy/studio.mjs publish` on the machine that bakes the car. That command starts this workflow; a change to
+# how the site is assembled starts it too. Nothing runs until the owner sets the repository variable STUDIO_SITE to
+# `on`: a new public hostname is his call.
+on:
+  push:
+    branches: [main]
+    paths: [deploy/studio.mjs, deploy/cloudflare.config.ts, deploy/wrangler.config.ts, .github/workflows/studio.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.STUDIO_SITE == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: deploy/package-lock.json
+      # Each release unpacks to a folder named by its tag and publish time, so a cached one is never stale.
+      - name: cache unpacked builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/vw-studio
+          key: studio-builds-${{ github.run_id }}
+          restore-keys: studio-builds-
+      - run: npm ci
+        working-directory: deploy
+      - name: assemble
+        run: node studio.mjs assemble
+        working-directory: deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: deploy and check
+        working-directory: deploy
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          worker=voxelwright-studio origin=https://studio.voxelwright.world deployed=false
+          finish() {
+            local code=$?
+            if (( code != 0 )) && [[ "$deployed" == true ]]; then
+              npx wrangler rollback --name "$worker" -y -m "live check failed for $GITHUB_SHA" && echo "- $worker failed its live check and rolled back." >> "$GITHUB_STEP_SUMMARY" || echo "- $worker failed its live check and rollback failed." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          trap finish EXIT
+          npx cf deploy --mode studio --message "$GITHUB_SHA"
+          deployed=true
+          latest=$(node -p "'/b/' + require('./dist-studio/index.json').latest.slice(0, 12) + '/'")
+          for page in / /index.json "$latest" "${latest}build.json"; do
+            for attempt in $(seq 1 15); do
+              status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "$origin$page" || true)
+              [[ "$status" == 200 ]] && break
+              sleep 3
+            done
+            echo "$origin$page $status"
+            test "$status" = 200
+          done
+          echo "- $worker deployed and passed the live check ($latest)." >> "$GITHUB_STEP_SUMMARY"

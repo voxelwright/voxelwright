@@ -792,7 +792,7 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
   return mix(analytic, phys, lutBlend);
 }
 
-// Analytical backlit translucent magenta V-wall cyclorama standing on the podium floor in nfs-neon (NFS Heat Ref B).
+// Analytical backlit translucent magenta V-wall cyclorama standing on the podium floor in nfs-neon (garage ref B).
 // Evaluates cleanly BOTH above and below the horizon so the wall reaches y = 0.0 seamlessly with zero mid-air cutoff!
 fn evalNeonVWall(ro: vec3f, rd: vec3f, maxT: f32) -> vec4f {
   if (tubeLights.header.y <= 0.5 || tubeLights.header.x < 8.0) { return vec4f(0.0); }
@@ -1623,7 +1623,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
     if (studioDark > 0.5 && n.y > 0.5) {
       // If the camera ray hits the physical backlit nfs-neon V-wall BEFORE the floor behind it, draw the glowing
-      // cyclorama wall cleanly all the way down to y = 0.0 with zero mid-air horizon cutoff (NFS Heat Ref B)!
+      // cyclorama wall cleanly all the way down to y = 0.0 with zero mid-air horizon cutoff (garage ref B)!
       let wallHit = evalNeonVWall(g.eye, rd, hit.t);
       if (wallHit.a > 0.5) {
         return PrimaryLit(wallHit.rgb, vec3f(-1.0, 0.0, 0.0), 0.9, outAlpha, wallHit.rgb, 0.0);
@@ -1641,7 +1641,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let m2 = noise2(wxz * 0.32 + vec2f(41.7, 23.4));
       let puddle = smoothstep(0.26, 0.74, m0 * 0.62 + m1 * 0.38);
       let mottle = clamp(puddle * 0.74 + m2 * 0.26, 0.0, 1.0);
-      // Damp troweled dark concrete matching NFS Heat Refs A & B: organic wet streaks alternating with satin damp concrete.
+      // Damp troweled dark concrete matching garage refs A & B: organic wet streaks alternating with satin damp concrete.
       let epTone = mix(vec3f(0.012, 0.013, 0.016), vec3f(0.040, 0.043, 0.050), m2 * 0.65 + m1 * 0.35);
       let baseFloor = select(albedo, vec3f(0.11, 0.115, 0.13), studioDark > 0.5);
       tubeAlbedo = mix(baseFloor, baseFloor * epTone, studioDark * 0.96);
@@ -2185,7 +2185,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       col = mix(col, voidCol, voidFade);
       // Composite physical backlit nfs-neon V-wall cyclorama AFTER voidFade so it stands seamlessly on the podium floor
-      // all the way down to y = 0.0 with zero horizontal horizon cutoff (NFS Heat Ref B)!
+      // all the way down to y = 0.0 with zero horizontal horizon cutoff (garage ref B)!
       let wallHitFs = evalNeonVWall(g.eye, rd, first);
       if (wallHitFs.a > 0.5) {
         col = wallHitFs.rgb;
