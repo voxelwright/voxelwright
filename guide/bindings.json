@@ -21,6 +21,12 @@
     "AGENTS.md": "lines:^- Change docs|^- Keep README commands",
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
   },
+  ".agents/skills/engine-sim/SKILL.md": {
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS)|^const (FOLD_SECONDS|WARMUP|HOLD)|^export function targetDb|-b:a",
+    "tools/engine-sim/render/render.cpp": "lines:v_theta = -units::rpm|startFixedFrame|renderOffline",
+    "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|Math.min\\(1.6|last.load - 0.12",
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04"
+  },
   ".agents/skills/facade-evidence/SKILL.md": {
     "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument"
   },
@@ -828,7 +834,7 @@
     "world": "file",
     "scripts/world.mjs": "lines:^step|const site =|console.log\\(`Open",
     "deploy/data.mjs": "lines:^throw new Error\\('VOXELWRIGHT_DATA_URL requires",
-    "engine/page/realm-ui.ts": "lines:Your AI…",
+    "engine/page/realm-ui.ts": "lines:Your AI\u2026",
     ".devcontainer/devcontainer.json": [
       "forwardPorts"
     ],
@@ -885,7 +891,10 @@
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(click|static|whoosh|whooshTail): \\{ how|^const (MIN_WHOOSH_KMH|TOAST_MS) =|^const (targetGain|amt) =|^let remembered =|^autoStartDelay = 0\\.|^for \\(const lateral of|^if \\(absSide > |^nearCarCool\\.set|^if \\(scanAcc <|^if \\(s [<>] 0\\) whooshCool",
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
-    "engine/test/ai-audio.mjs": "lines:^const check ="
+    "engine/test/ai-audio.mjs": "lines:^const check =",
+    "engine/page/sound/sim-engine.ts": "lines:^export function rungs|last.load - 0.12|Math.min\\(1.6",
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3"
   },
   "guide/studio.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
@@ -1077,6 +1086,11 @@
     "engine/make/rules.mjs": "lines:^export const FIRST ",
     "engine/door.mjs": "lines:^const LIMITS = ",
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns)\\("
+  },
+  "tools/engine-sim/README.md": {
+    "tools/engine-sim/CMakeLists.txt": "lines:^add_executable|find_package",
+    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|v_theta = -units::rpm",
+    "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
   },
   "tools/hms1/README.md": {
     "tools/hms1/fit.py": "lines:^def training|^def fit|^HALF_PAIRS|parser.add_argument",

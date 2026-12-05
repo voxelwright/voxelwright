@@ -8,7 +8,7 @@ exhaust. All of the simulator, its `.mr` engine language and the engines in
 
 - Upstream: <https://github.com/ange-yaghi/engine-sim> at
   `85f7c3b959a908ed5232ede4f1a4ac7eafe6b630` (January 22, 2023). His own
-  README is kept as [UPSTREAM-README.md](UPSTREAM-README.md); the newer
+  README is kept as [README.upstream.md](README.upstream.md); the newer
   community edition is <https://github.com/Engine-Simulator/engine-sim-community-edition>.
 - His submodules, also MIT and also his:
   [csv-io](https://github.com/ange-yaghi/csv-io) `2112c55`,

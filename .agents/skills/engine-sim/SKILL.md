@@ -9,7 +9,7 @@ Version 1, December 5, 2026 (#715). Verified on knz-omarchy (Arch, GCC, x86-64).
 
 ## What we have
 
-- **Upstream**: github.com/ange-yaghi/engine-sim at `85f7c3b` (2023-01-22), MIT, Copyright 2022 AngeTheGreat. Submodules kept: csv-io `2112c55`, simple-2d-constraint-solver `e009f4f`, piranha `432f0b1` (GitHub says MIT; ships no LICENSE file). Dropped: delta-studio, direct-to-video, Discord, the Windows UI, `art/`, `assets/sound-library` (unused by the scripts; `es/sound-library` is the one the `.mr` files load).
+- **Upstream**: github.com/ange-yaghi/engine-sim at `85f7c3b` (2023-01-22), MIT, Copyright 2022 AngeTheGreat. Submodules kept: csv-io `2112c55`, simple-2d-constraint-solver `e009f4f`, piranha `432f0b1` (GitHub says MIT; ships no LICENSE file). Dropped: delta-studio, direct-to-video, Discord, the Windows UI, the art folder, `assets/sound-library` (unused by the scripts; `es/sound-library` is the one the `.mr` files load).
 - The author calls this public version older than an already old release. The newer community edition (github.com/Engine-Simulator/engine-sim-community-edition) has no licence in its API metadata; do not copy from it without one.
 - Commit `1712ba9c` is upstream unchanged; every later change under `tools/engine-sim` is ours. `tools/engine-sim/README.md` lists them and credits him. CREDITS.md and NOTICE carry the credit.
 
@@ -26,7 +26,7 @@ Needs GCC (C++17), flex and bison; no Boost. About 40 s cold on 32 cores. Our po
 
 `build/engine-sim-render <engine.mr> --out <dir> --points rpm:throttle,... [--seconds s] [--warmup s] [--sweep rpm0:rpm1:throttle] [--seed n] [--gain g] [--frequency hz]`
 
-- The `.mr` must define `public node main { set_engine(...) [set_vehicle(...)] [set_transmission(...)] }`; the renderer writes a wrapper that imports it and calls `main()`. Search paths: `es/`, the file's own folder, `assets/`.
+- The `.mr` must define a public node named `main` that calls `set_engine(...)` and optionally `set_vehicle(...)` and `set_transmission(...)`; the renderer writes a wrapper that imports it and calls `main()`. Search paths: `es/`, the file's own folder, `assets/`.
 - Each point: a fresh `Simulator`, crank seeded at the target speed, dyno enabled with hold at that rpm, ignition on, `setSpeedControl(throttle)`, frames of exactly `frequency/100` steps (`Simulator::startFixedFrame`), audio rendered on the same thread (`Synthesizer::renderOffline`) with no leveller. Writes mono float32 44.1 kHz, prints peak and rms.
 - **Deterministic**: same arguments, same bytes (checked with `cmp`). `rand()` is seeded per point.
 - **Speed**: a six at its 10 kHz simulation frequency renders about 1.7x real time on one core; `engine-loops.mjs` runs one process per point, so a whole car (about 20 loops) takes about 6 s on 32 cores.
