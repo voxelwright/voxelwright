@@ -13,7 +13,8 @@
 // manifest has no engines yet.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -62,6 +63,24 @@ const fail = (msg) => { failed++; console.log(`  FAIL ${msg}`) }
   console.log(`  the game's cars: ${real.filter((c) => c.name && !/rack|deck|mount|e-scooter/i.test(c.name)).map((c) => `${c.name} -> ${powertrainOf(c) === 'combustion' ? engineFor(all, c.name, fallback) : powertrainOf(c)}`).join(', ')}`)
   if (!real.some((c) => c.name === 'Richter K3')) fail('no car in the game is called Richter K3 any more')
   for (const made of ['flying bathtub', 'a red dragon cart?', '']) if (engineFor(all, made, fallback) !== fallback && engineFor(all, made, fallback) !== 'kart_single') fail(`made car "${made}" plays ${engineFor(all, made, fallback)}, want ${fallback}`)
+}
+
+// What engine-sim-render writes for a person to hear is at a safe level: its raw units reach millions, and a raw
+// sweep handed over to listen to clipped to a full-scale square wave in the owner's earphones (#715).
+{
+  const bin = join(ROOT, 'tools/engine-sim/build/engine-sim-render')
+  if (!existsSync(bin)) console.log('  engine-sim-render is not built here: its output level is not checked')
+  else {
+    const dir = mkdtempSync(join(tmpdir(), 'engine-level-'))
+    try {
+      execFileSync(bin, [join(ROOT, 'tools/engine-sim/engines/voxelwright/city_i4.mr'), '--out', dir, '--points', '3000:1', '--seconds', '0.3', '--warmup', '0.3'], { stdio: 'ignore', cwd: dir })
+      const b = readFileSync(join(dir, '03000_100.wav'))
+      const x = new Float32Array(b.buffer.slice(b.byteOffset + 44))
+      const top = db(x.reduce((m, v) => Math.max(m, Math.abs(v)), 0))
+      console.log(`  engine-sim-render writes a point at a peak of ${top.toFixed(1)} dBFS`)
+      if (!(top <= -6)) fail(`engine-sim-render wrote a file peaking at ${top.toFixed(1)} dBFS: anything handed to a person must be -6 or under`)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
 }
 
 const manifest = JSON.parse(readFileSync(join(PACK, 'manifest.json'), 'utf8'))

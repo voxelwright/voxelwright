@@ -28,7 +28,10 @@ exhaust. All of the simulator, its `.mr` engine language and the engines in
 - `render/render.cpp` (`engine-sim-render`): holds an engine at an rpm and
   throttle on the dynamometer and writes float WAV, offline, on one thread,
   the same file from the same arguments. The synthesizer gained an offline
-  path with no automatic levelling, so loudness between renders is kept.
+  path with no automatic levelling. Files are written at a -12 dBFS peak
+  (the simulator's units reach millions and would clip to a full-scale
+  square wave); `--raw` writes raw samples for tools that level them, and the
+  printed peak and rms are always raw.
 - Fixes: each exhaust channel filters its own air noise; piranha's path no
   longer leaks or reads freed memory; the renderer starts the crank turning
   the engine's way (the dyno holds whichever way it already turns).

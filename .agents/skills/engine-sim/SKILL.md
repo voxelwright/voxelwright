@@ -24,7 +24,9 @@ Needs GCC (C++17), flex and bison; no Boost. About 40 s cold on 32 cores. Our po
 
 ## engine-sim-render
 
-`build/engine-sim-render <engine.mr> --out <dir> --points rpm:throttle,... [--seconds s] [--warmup s] [--sweep rpm0:rpm1:throttle] [--seed n] [--gain g] [--frequency hz]`
+`build/engine-sim-render <engine.mr> --out <dir> --points rpm:throttle,... [--seconds s] [--warmup s] [--sweep rpm0:rpm1:throttle] [--seed n] [--gain g] [--frequency hz] [--raw]`
+
+- **Output level**: WAVs are scaled to a -12 dBFS peak unless `--raw`; the printed peak and rms are always raw. Raw units reach millions, and a raw float WAV played as it is clips to a full-scale square wave: one handed to the owner to listen to nearly deafened him on earphones (#715). Only tools that level the file themselves pass `--raw` (`engine-loops.mjs` does). Measure any audio file before handing it to a person (`ffmpeg -af volumedetect`); `engine-loops.mjs` checks the renderer's default level.
 
 - The `.mr` must define a public node named `main` that calls `set_engine(...)` and optionally `set_vehicle(...)` and `set_transmission(...)`; the renderer writes a wrapper that imports it and calls `main()`. Search paths: `es/`, the file's own folder, `assets/`.
 - Each point: a fresh `Simulator`, crank seeded at the target speed, dyno enabled with hold at that rpm, ignition on, `setSpeedControl(throttle)`, frames of exactly `frequency/100` steps (`Simulator::startFixedFrame`), audio rendered on the same thread (`Synthesizer::renderOffline`) with no leveller. Writes mono float32 44.1 kHz, prints peak and rms.

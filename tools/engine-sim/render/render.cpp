@@ -2,13 +2,16 @@
 // no audio device and no threads, so the same arguments give the same file.
 //
 //   engine-sim-render <engine.mr> --out <dir> [--points rpm:throttle,...]
-//       [--seconds 4] [--warmup 1.5] [--seed 1] [--gain 1] [--frequency hz]
+//       [--seconds 4] [--warmup 1.5] [--seed 1] [--gain 1] [--frequency hz] [--raw]
 //
 // Each point holds the crank at `rpm` on the dynamometer with the throttle at
 // `throttle` (0 closed, 1 wide open) and writes <dir>/<rpm>_<throttle*100>.wav,
-// mono 32-bit float at 44.1 kHz. Nothing is levelled: loudness between points
-// of one engine is as the simulator made it, so a set can be normalised
-// together. With --sweep rpm0:rpm1:throttle it instead writes one sweep.wav
+// mono 32-bit float at 44.1 kHz, scaled so its peak is -12 dBFS: the
+// simulator's own units reach millions, and a raw file played as it is clips
+// to a full-scale square wave (it nearly deafened the owner on headphones,
+// #715). The printed peak and rms are always raw, so levels between points of
+// one engine can still be compared; --raw writes the raw samples (only for
+// tools that level the file themselves, like engine/sound/engine-loops.mjs). With --sweep rpm0:rpm1:throttle it instead writes one sweep.wav
 // with the dyno ramped across the range over --seconds.
 //
 // The engine file must define `public node main` that calls set_engine (and
@@ -94,7 +97,7 @@ bool writeWavFloat(const std::string &path, const std::vector<float> &s, int rat
     std::fprintf(stderr, "engine-sim-render: %s\n"
         "usage: engine-sim-render <engine.mr> --out <dir> [--points rpm:throttle,...]\n"
         "       [--sweep rpm0:rpm1:throttle] [--seconds s] [--warmup s] [--seed n]\n"
-        "       [--gain g] [--frequency hz]\n", why);
+        "       [--gain g] [--frequency hz] [--raw]\n", why);
     std::exit(2);
 }
 
@@ -106,6 +109,7 @@ int main(int argc, char **argv) {
     std::string outDir, pointsArg = "1000:0,1000:1", sweepArg;
     double seconds = 4.0, warmup = 1.5, gain = 1.0;
     int seed = 1, frequencyOverride = 0;
+    bool raw = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { if (i + 1 >= argc) usage(("missing value for " + a).c_str()); return argv[++i]; };
@@ -117,6 +121,7 @@ int main(int argc, char **argv) {
         else if (a == "--seed") seed = std::atoi(next().c_str());
         else if (a == "--gain") gain = std::atof(next().c_str());
         else if (a == "--frequency") frequencyOverride = std::atoi(next().c_str());
+        else if (a == "--raw") raw = true;
         else usage(("unknown option " + a).c_str());
     }
     if (outDir.empty()) usage("--out is required");
@@ -151,6 +156,7 @@ int main(int argc, char **argv) {
                 "--seconds", std::to_string(seconds), "--warmup", std::to_string(warmup),
                 "--seed", std::to_string(seed), "--gain", std::to_string(gain) };
             if (frequencyOverride > 0) { a.push_back("--frequency"); a.push_back(std::to_string(frequencyOverride)); }
+            if (raw) a.push_back("--raw");
             std::vector<char *> av;
             for (std::string &x : a) av.push_back(x.data());
             av.push_back(nullptr);
@@ -274,6 +280,7 @@ int main(int argc, char **argv) {
         for (float v : kept) { peak = std::max(peak, (double)std::fabs(v)); sum += (double)v * v; }
         const double rms = kept.empty() ? 0 : std::sqrt(sum / kept.size());
         const fs::path out = fs::path(outDir) / (name + ".wav");
+        if (!raw && peak > 0) for (float &v : kept) v = (float)(v * (0.25 / peak));
         const bool ok = writeWavFloat(out.string(), kept, audioRate);
         std::printf("%s rpm %.0f->%.0f (measured %.0f) throttle %.2f: %.2f s, peak %.1f, rms %.1f\n",
             out.c_str(), rpm0, rpm1, engine->getRpm(), throttle, kept.size() / (double)audioRate, peak, rms);

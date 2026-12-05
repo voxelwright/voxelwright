@@ -113,7 +113,7 @@ export function cutLoop(x, rpm, rate = RATE) {
 function renderPoint(mr, rpm, throttle, dir) {
   return new Promise((ok, fail) => {
     const name = `${String(rpm).padStart(5, '0')}_${String(Math.round(throttle * 100)).padStart(3, '0')}`
-    const p = spawn(RENDER, [mr, '--out', dir, '--points', `${rpm}:${throttle}`, '--seconds', String(HOLD), '--warmup', String(warmup(rpm, throttle))], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] })
+    const p = spawn(RENDER, [mr, '--out', dir, '--points', `${rpm}:${throttle}`, '--seconds', String(HOLD), '--warmup', String(warmup(rpm, throttle)), '--raw'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] })
     let err = ''
     p.stderr.on('data', (d) => { err += d })
     p.on('close', (code) => code === 0 ? ok(join(dir, `${name}.wav`)) : fail(new Error(`${mr} ${rpm}:${throttle} exited ${code}: ${err.trim()}`)))
