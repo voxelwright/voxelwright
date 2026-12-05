@@ -66,6 +66,8 @@ export function studioHeaders() {
     '  Strict-Transport-Security: max-age=31536000; includeSubDomains',
     '  Permissions-Policy: camera=(), microphone=(), geolocation=()',
     `  Content-Security-Policy: ${studioCsp()}`,
+    '/index.json',
+    '  Cache-Control: no-cache',
     '/podium/*',
     '  Cache-Control: no-cache',
     '/landing.js',
@@ -176,7 +178,11 @@ export function writeSite(out, builds) {
   writeFileSync(join(out, 'index.html'), landingHtml(`/kit/${kitCss}`))
   writeFileSync(join(out, 'landing.js'), landingScript(`/podium/assets/${kitModule}`))
   writeFileSync(join(out, '_headers'), studioHeaders())
-  writeFileSync(join(out, '_redirects'), '/b/:commit/ /podium/ 302\n/b/:commit /podium/ 302\n')
+  // The deployment health check reads index.latest and probes the versioned page and build.json.
+  // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.
+  const buildPrefix = `/b/${latest.commit.slice(0, 12)}/`
+  writeFileSync(join(out, 'index.json'), `${JSON.stringify({ latest: latest.commit })}\n`)
+  writeFileSync(join(out, '_redirects'), `${buildPrefix}* /podium/:splat 200\n/b/:commit/ /podium/ 302\n/b/:commit /podium/ 302\n`)
   writeFileSync(join(out, '404.html'), '<!doctype html><meta charset="utf-8"><title>Not here</title><style>body{background:#10141a;color:#e8ecf1;font:16px system-ui;padding:40px}</style><p>Nothing here. <a style="color:inherit" href="/">Voxelwright Studio</a></p>\n')
   writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
   const all = files(out)

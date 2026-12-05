@@ -83,6 +83,8 @@ test('the site serves only the latest showroom at the stable podium URL', () => 
     ])
     for (const name of ['icon-192.png', 'icon-512.png']) assert.ok(readFileSync(join(out, 'icons', name)).length > 0)
     assert.equal(made.commit, sha('b2'))
+    assert.equal(JSON.parse(readFileSync(join(out, 'index.json'))).latest, sha('b2'))
+    assert.match(readFileSync(join(out, '_redirects'), 'utf8'), /^\/b\/b2b2b2b2b2b2\/\* \/podium\/:splat 200$/m)
     assert.equal(JSON.parse(readFileSync(join(out, 'podium', 'build.json'))).commit, sha('b2'))
     assert.throws(() => readFileSync(join(out, 'b', 'a1a1a1a1a1a1', 'car', 'suv.json')), /ENOENT/)
     assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /href="\/kit\/voxelmorphism-12345678\.css"/)
