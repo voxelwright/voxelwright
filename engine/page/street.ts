@@ -851,6 +851,8 @@ export interface Street {
   raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
   /** Tells a race's car what speed to hold (cells a second). False when that car is no longer driving here (the street let it go). */
   pace(carId: number, cellsPerSecond: number): boolean
+  /** Whether a kept model is in and ready to put on the road (`spawnRacer` `model`). */
+  hasModel(id: string): boolean
   /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
   remove(carId: number): boolean
   /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. */
@@ -7355,6 +7357,7 @@ export function street(o: {
       }
       return [...held]
     },
+    hasModel: (id) => ready.has(id),
     pace(carId, cellsPerSecond) {
       const c = traffic.find((t) => t.id === carId)
       if (!c || c.racer === undefined) return false

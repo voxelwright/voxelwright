@@ -136,6 +136,7 @@ import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
 import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
+import { HANDOVER_M, Route, START_M } from './intro/chase.ts'
 import { coatOf, paintName, type Respray } from './paint.ts'
 import { forgetPlace, introAddress, remember, replayIntro } from './remember.ts'
 
@@ -148,6 +149,11 @@ declare global { var VW_LANDING: boolean | undefined }
 const query = new URLSearchParams(location.search)
 // `?delivery=1` (#711) opens on South Van Ness, where the K3's delivery starts (garages.ts `DELIVERY_START`).
 if (query.get('delivery') === '1' && !query.has('at')) { query.set('at', `${DELIVERY_START.x},8,${DELIVERY_START.z}`); query.set('look', '0,-8') }
+// `?intro=1` (#712) opens on the Bay Bridge where the chase starts (intro/chase.ts `START_M`, or `?from=<metres>`).
+if (query.get('intro') === '1' && !query.has('at')) {
+  const p = new Route().spot(Number(query.get('from') ?? START_M) * 10)
+  query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`); query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
+}
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
 const canvas = document.querySelector('canvas')!
 // The canvas's size on the page (CSS pixels), kept as the page lays it out (#73). Asked of the canvas in the middle of
@@ -726,8 +732,10 @@ async function main() {
   // until the intro (#712) hands it over; the settings' "Play the intro" asks for it. Every garage in the city is open
   // (#733) unless `?garages=0` (the landing has none).
   const deliveryAsked = query.get('delivery') === '1'
-  const garagesOpen = !globalThis.VW_LANDING && (deliveryAsked || query.get('garages') !== '0') ? openGarages() : []
-  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
+  // The intro's chase (#712, features/intro.ts): `?intro=1` plays it from the Bay Bridge, then hands over to the delivery.
+  const introAsked = query.get('intro') === '1' && !deliveryAsked && !globalThis.VW_LANDING
+  const garagesOpen = !globalThis.VW_LANDING && (deliveryAsked || introAsked || query.get('garages') !== '0') ? openGarages() : []
+  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && !introAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
@@ -5223,7 +5231,7 @@ async function main() {
     // panel is as it is unasked (explore.ts folds it again on the roof).
     // In a lobby it stays folded, as it is on the roof alone (#526).
     first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-    if (joined || directLL || deliveryAsked) realmUi.fold(true)
+    if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'engineSound', { get: () => ({ setting: engineSound, playing: soundVoice?.ai ? (soundVoice.ai.simEngines ? 'sim' : 'shared') : null, simEngine: soundVoice?.ai?.simEngine ?? null }), set: (m: EngineSound) => setEngineSound(m), configurable: true, enumerable: true })
@@ -5674,6 +5682,57 @@ async function main() {
     garages.deliver()
   }
   if (garages && deliveryAsked) void firstPicture.then(startDelivery)
+  /**
+   * `?intro=1` (#712): the chase. The K3 is made black on the Bay Bridge with the player at its wheel and driven for
+   * them by the core until the handover; the police are the Caliber Interceptor (`?police=` names another model, for a
+   * check that must fail on it). Escaping calls the delivery.
+   */
+  const startIntro = () => {
+    if (!garages) return
+    me.walk(false)
+    const solid = (x: number, y: number, z: number) => { const k = core.world_kind(x, y, z) & 15; return k !== 0 && k !== 5 }
+    const intro = features.start('intro', {
+      police: query.get('police') || 'patrol',
+      from: Number(query.get('from') ?? START_M),
+      handover: Number(query.get('handover') ?? HANDOVER_M),
+      street: () => streetLife,
+      ready: (x, z) => holds(inner, Math.floor(x) - 260, Math.floor(z) - 260, Math.ceil(x) + 260, Math.ceil(z) + 260, 1),
+      roadTop: (x, z, layer) => {
+        const deck = layer >= 1 ? core.bay_bridge_y?.(x, z, layer) ?? -1e9 : -1e9
+        const guess = deck > -1e8 ? deck : core.ground_at(x, z)
+        for (let y = guess + 25; y >= guess - 40; y--) if (solid(x, y, z)) return y + 1
+        return guess
+      },
+      solid,
+      makeK3: async (at) => {
+        const gx = Math.round(at.x), gz = Math.round(at.z)
+        mover.postMessage({ bay: [gx, gz] } as never)
+        shadow?.postMessage({ bay: [gx, gz] } as never)
+        if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+        // Black: the darkest grey on its paint (decodeKept takes the colour from the coat's high byte).
+        const coat = 15 << 8
+        const thing = await carSummon.remake({ model: 'suv', coat }, { x: gx, y: at.y, z: gz, yaw: at.yaw })
+        if (!thing) return null
+        carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv, coat })
+        alive.mount(thing)
+        return thing
+      },
+      alive: {
+        pilot: (t, line, offset, speed) => alive.pilot(t, line, offset, speed),
+        unpilot: (t) => alive.unpilot(t),
+        where: (t) => (t.alive ? alive.where(t) : null),
+        place: (t, at, heading) => alive.place(t, at, headingQuat(t.motor.front, heading)),
+        kick: (t, speed) => alive.kick(t, speed),
+        refit: (t, wear) => alive.refit(t, wear),
+        race: alive.race,
+      },
+      lay: layCells,
+      deliver: () => garages.deliver(),
+      notice: (text, ms) => over.notice(text, ms),
+    })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { intro })
+  }
+  if (garages && introAsked) void firstPicture.then(startIntro)
   if (!far) {
     controls.always('KeyP', (e) => {
       if (resetInProgress) return true
