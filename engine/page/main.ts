@@ -723,9 +723,9 @@ async function main() {
   const chosen = !!joined && (!!ticket || askedYes)
   const scenarioAsked = query.get('scenario')?.trim() || ''
   // The K3's delivery (#711, features/garages.ts): `?delivery=1` starts it in the K3 down the street from the garage
-  // until the intro (#712) hands it over; `?garages=1` opens every garage in the city.
+  // until the intro (#712) hands it over. It opens every garage in the city (#733), as `?garages=1` does without it.
   const deliveryAsked = query.get('delivery') === '1', garagesAsked = query.get('garages') === '1'
-  const garagesOpen = deliveryAsked || garagesAsked ? openGarages(garagesAsked) : []
+  const garagesOpen = deliveryAsked || garagesAsked ? openGarages() : []
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
@@ -3295,6 +3295,9 @@ async function main() {
         debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.16, 0.21, 0.24], 0.11, 2.2, 0.48 + strength * 0.25, true)
       },
       engine: (at, level, dt, source) => {
+        // (A car coming into a garage, and held in its bay while it is mended, lets off no steam: none hangs over the
+        // mechanic at its nose, nor drifts after it through the door.)
+        if (features.started('garages') && (['arriving', 'repair'].includes(features.get('garages').phase) || beforeDoor(garagesOpen, at[0] / M, at[2] / M, 20, 14))) return
         const hero = source?.hero
         const thermal = source && hero ? { field: hero.skin.heat, mirror: hero.lod1?.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
           bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined
@@ -4939,7 +4942,9 @@ async function main() {
         }))
     const junctionsFile = LOCAL.street.junctions
     const life = streetOf({
-      life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core, fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
+      life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core,
+      noParking: garagesOpen.length ? (x, z) => beforeDoor(garagesOpen, x / M, z / M) : undefined,
+      fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
       facePool,
       robotaxis,
@@ -5313,7 +5318,7 @@ async function main() {
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate } }))
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, get street() { return streetLife }, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })
   const carSummon = createCarSummon({
@@ -5592,6 +5597,7 @@ async function main() {
   const garages = !far && (deliveryAsked || garagesAsked) ? features.start('garages', {
     land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
     open: garagesOpen,
+    places: ensurePlacesPayload,
     ready: (x, z) => holds(inner, Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
     lay: layCells,
     retained: laidStill,
@@ -5618,8 +5624,8 @@ async function main() {
     setFov: (v) => { fov = v },
     sound: (patch, at, force = 0.7) => ears?.voice.play(patch, { at: [at[0], at[1], at[2]], force, size: 1, reach: 40, travels: false }),
     sparks: (at) => smoke.emitMoltenSparks([at[0], at[1], at[2]], 3, [0, 0.6, 0], [1, 0.92, 0.76]),
-    mist: (at, colour) => smoke.tireSmoke([at[0], at[1], at[2]], [0, 0, 0], 0.9, colour),
-    jet: (at, toward, colour) => smoke.tireSmoke([at[0], at[1], at[2]], [toward[0], toward[1], toward[2]], 1, colour),
+    mist: (at, colour) => smoke.paint([at[0], at[1], at[2]], [0, 0, 0], colour, true),
+    jet: (at, toward, colour) => smoke.paint([at[0], at[1], at[2]], [toward[0], toward[1], toward[2]], colour),
     route: (x, z, name) => ensureMap().then((ok) => !!ok && !!mapSys?.setDestination(x, z, name)),
     unroute: () => mapSys?.clearDestination(),
     openMap: () => mapSys?.toggle(true),
@@ -5627,7 +5633,7 @@ async function main() {
   if (garages) {
     resetting.add(() => garages.reset())
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => garages.folk(seconds)))
-    Object.assign((globalThis as unknown as { engine: object }).engine, { garages })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { garages, carSummon })
   }
   /**
    * `?delivery=1` (#711): the K3 on South Van Ness, dented from the chase, the player at the wheel and the goal set,

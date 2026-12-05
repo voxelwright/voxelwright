@@ -75,7 +75,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 /** The picker's markup: the colour (swatches, when given, and a well for any other), a factory reset and the finishes. */
 export function paintPickerHtml(o: { name: string; swatches?: boolean }): string {
   const sw = o.swatches ? `<div class="paint-swatches" role="radiogroup" aria-label="Colour">${SWATCHES.map(([name, c]) => { const hex = colourHex(c); return `<label class="paint-swatch" title="${esc(name)}" style="--paint:${hex}"><input type="radio" name="${o.name}-colour" value="${hex}" aria-label="${esc(name)}"><i></i></label>` }).join('')}</div>` : ''
-  return `${sw}<div class="row"><input type="color" class="paint" value="#c8ccd0" aria-label="Paint colour"><span class="grow note paint-name">${o.swatches ? 'As it is now' : 'Paint colour'}</span><button class="vx-button paint-reset" type="button">Factory colour</button></div>
+  return `${sw}<div class="row"><input type="color" class="paint" value="#c8ccd0" aria-label="Paint colour"><span class="grow note paint-name">${o.swatches ? 'Factory colour' : 'Paint colour'}</span><button class="vx-button paint-reset" type="button">Factory colour</button></div>
 <div class="vx-toggle-group grid2 finishes" role="radiogroup" aria-label="Finish">${FINISHES.map(([id, name]) => `<label><input type="radio" name="${o.name}-finish" value="${id ?? ''}"${id === null ? ' checked' : ''}>${name}</label>`).join('')}</div>`
 }
 
@@ -89,7 +89,7 @@ export interface PaintChange { colour?: string; finish?: number | null; reset?: 
 export function paintPicker(root: ParentNode, name: string, change: (c: PaintChange) => void): { readonly colour: string; readonly finish: number | null; set(r: Respray | null): void } {
   let colour = '', finish: number | null = null
   const well = root.querySelector<HTMLInputElement>('input.paint')!
-  const label = root.querySelector<HTMLElement>('.paint-name')
+  const label = root.querySelector<HTMLElement>('.paint-name'), reset = root.querySelector<HTMLButtonElement>('.paint-reset')!
   const swatches = [...root.querySelectorAll<HTMLInputElement>(`input[name="${name}-colour"]`)]
   const finishes = [...root.querySelectorAll<HTMLInputElement>(`input[name="${name}-finish"]`)]
   const show = () => {
@@ -98,11 +98,13 @@ export function paintPicker(root: ParentNode, name: string, change: (c: PaintCha
     if (colour) well.value = colour
     // No colour picked: the well shows no paint of its own (the car keeps the one it wears), not a grey.
     well.toggleAttribute('data-own', !colour)
-    if (label && swatches.length) label.textContent = swatches.find((s) => s.checked)?.getAttribute('aria-label') ?? (colour ? 'Your own colour' : 'As it is now')
+    if (label && swatches.length) label.textContent = swatches.find((s) => s.checked)?.getAttribute('aria-label') ?? (colour ? 'Your own colour' : 'Factory colour')
+    // (With swatches, as a garage's: the way back to the factory paint is offered once there is something to go back from.)
+    if (swatches.length) reset.hidden = !colour && finish === null
   }
   well.oninput = () => { colour = well.value; show(); change({ colour }) }
   for (const s of swatches) s.onchange = () => { if (!s.checked) return; colour = s.value; show(); change({ colour }) }
-  root.querySelector<HTMLButtonElement>('.paint-reset')!.onclick = () => { colour = ''; finish = null; show(); change({ reset: true }) }
+  reset.onclick = () => { colour = ''; finish = null; show(); change({ reset: true }) }
   for (const f of finishes) f.onchange = () => { if (!f.checked) return; finish = f.value === '' ? null : Number(f.value); show(); change({ finish }) }
   return {
     get colour() { return colour },

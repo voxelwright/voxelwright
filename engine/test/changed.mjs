@@ -21,7 +21,7 @@ export const RULES = [
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
-  [/^engine\/page\/(garages|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
+  [/^engine\/page\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'podium', ...REALM]],
   [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
   [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'sf-junctions', 'sf-grid']],
@@ -53,7 +53,7 @@ export const RULES = [
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]
 /** The scripts that check one part of the SF realm more closely, by what the part is called. Not part of `npm run sf`. */
-const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival'], homecoming: ['homecoming', 'sf-arrival'], garages: ['garages', 'sf-garage'], 'garage-ui': 'sf-garage', paint: ['garages', 'podium', 'sf-garage'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
+const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival'], homecoming: ['homecoming', 'sf-arrival'], garages: ['garages', 'sf-garage', 'sf-garage-doors'], 'garage-sites': 'sf-garage-doors', 'garage-ui': 'sf-garage', paint: ['garages', 'podium', 'sf-garage'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
 
 /**
  * Every `engine/test/*.mjs` file intentionally outside `all.mjs`, `sf-suite.mjs` and `lobby-suite.mjs`, with its kind
@@ -95,7 +95,8 @@ export const OUTSIDE_RUNNERS = {
   'sf-eggs.mjs': { kind: 'sf-closer', reason: 'closer SF easter eggs check (needs dist-sf)' },
   'sf-entry.mjs': { kind: 'sf-closer', reason: 'closer SF 3D map picker and optical dive check (needs dist-sf)' },
   'sf-arrival.mjs': { kind: 'sf-closer', reason: 'closer SF arrival check: the map over downtown, the drops, the seat and the last car (#711, needs dist-sf)' },
-  'sf-garage.mjs': { kind: 'sf-closer', reason: 'closer SF garage check: the K3 delivered through the door, mended, resprayed, the paint saved and worn again after a reload (#711, needs dist-sf)' },
+  'sf-garage.mjs': { kind: 'sf-closer', reason: 'closer SF garage check: the K3 delivered through the door, mended, resprayed, the paint saved and worn again after a reload, then a second garage driven into (#711, #733, needs dist-sf)' },
+  'sf-garage-doors.mjs': { kind: 'sf-closer', reason: 'every SF garage\'s bay fitted in the release tiles: each door drivable once cut, a planted block found, the list the page opens (#733, needs dist-sf)' },
   'sf-explore.mjs': { kind: 'sf-closer', reason: 'closer SF explore entry/return check (needs dist-sf)' },
   'sf-hud.mjs': { kind: 'sf-closer', reason: 'closer SF HUD layout and safe-area check across 3 viewports (needs dist-sf, exclusive GPU)' },
   'sf-race-hud.mjs': { kind: 'sf-closer', reason: 'closer SF race HUD check: the race plates against the free-roam HUD, and what Position and Lap say (needs dist-sf)' },

@@ -33,6 +33,11 @@ const STYLE = /* css */ `
 #garage-card .vx-toggle-group { inline-size: 100%; }
 #garage-card .grid2 { grid-auto-flow: row !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 #garage-card .vx-toggle-group > label { white-space: nowrap; min-inline-size: 0; }
+/* (A finish's name inside its bevel with room either side, Metallic and Brushed the longest: 13px, as on a phone.) */
+#garage-card .grid2 > label { font-size: 13px; padding-inline: 2px; }
+/* (The way back to the factory paint, a small key the size of a finish's beside the colour's name, not a big one.) */
+#garage-card .paint-reset { font-size: 13px; min-block-size: 36px; padding-inline: 12px; }
+#garage-card .paint-reset[hidden] { display: none; }
 #garage-card .keys { display: flex; gap: 8px; margin-block-start: 4px; }
 #garage-card .keys > button { flex: 1; min-block-size: 44px; justify-content: center; }
 #garage-card kbd { font: 600 11px/1 var(--vx-mono, ui-monospace, monospace); opacity: 0.7; margin-inline-start: 6px; }
@@ -42,7 +47,6 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
   #garage-card[data-phase="paint"] .note:not(.paint-name) { display: none; }
   #garage-card .paint-swatch { block-size: 36px; }
   #garage-card .paint-box { gap: 10px; }
-  #garage-card .grid2 > label { font-size: 13px; padding-inline: 2px; }
   #garage-card { top: auto; transform: none; left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); inline-size: auto; max-block-size: 62vh; overflow-y: auto; }
 }
 #garage-goal { position: fixed; z-index: 7; left: 50%; top: max(14px, calc(env(safe-area-inset-top) + 10px)); transform: translateX(-50%);

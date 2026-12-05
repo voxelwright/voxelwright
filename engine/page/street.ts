@@ -1280,6 +1280,8 @@ export function street(o: {
   land: Ground
   /** Whether the finest terrain tiles covering `(x, z)` are loaded, so parked cars re-settle once fine ground arrives. */
   fine?: (x: number, z: number) => boolean
+  /** Kerbs no car is parked at (cells): before a garage's door (#733, garages.ts `beforeDoor`), as at a driveway. */
+  noParking?: (x: number, z: number) => boolean
   hour: () => number; rain: () => number
   /** How far lamps and headlights are on (0 by day to 1 at night/rain/fog, march.lights). */
   lights?: () => number
@@ -1501,6 +1503,7 @@ export function street(o: {
           const end = Math.min(s.park.length, parkIdx + 1024)
           for (; parkIdx < end; parkIdx += 4) {
             const px = s.park[parkIdx], pz = s.park[parkIdx + 1]
+            if (o.noParking?.(px, pz)) continue
             const slot: Slot = { x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz), key: slotKey(px, pz), square: name }
             const n = nextSlotId++
             slots.set(n, slot)
