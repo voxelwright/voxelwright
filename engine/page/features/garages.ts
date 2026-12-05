@@ -47,13 +47,16 @@ export interface GaragesInit {
   /** Whether the picture is taller than wide (a phone held upright: the card is a sheet at its foot). */
   tall(): boolean
   setEye(at: readonly number[], yaw: number, pitch: number): void
+  /** The camera's lens (degrees up and down), and setting it. */
+  fov(): number
+  setFov(degrees: number): void
   /** A sound at a place (cells). */
   sound(patch: Patch, at: readonly number[], force?: number): void
   /** The work as it is seen (cells): a welder's sparks off the car, and a puff of paint (sRGB 0..1) as it is sprayed. */
   sparks(at: readonly number[]): void
   mist(at: readonly number[], colour: readonly [number, number, number]): void
-  /** A small, quick puff of paint in the spray gun's jet. */
-  jet(at: readonly number[], colour: readonly [number, number, number]): void
+  /** A small, quick puff of paint in the spray gun's jet, thrown `toward` (cells a second). */
+  jet(at: readonly number[], toward: readonly number[], colour: readonly [number, number, number]): void
   /** The map: a route to a place (false while the map is not in), its clearing, and opening it. */
   route(xM: number, zM: number, name: string): Promise<boolean>
   unroute(): void
@@ -93,7 +96,9 @@ const EYE_IN = 0.9, EYE_OUT = 0.7
 /** How fast the eye goes to a new place in the bay, once in (per second): the car made again facing the other way. */
 const EYE_FOLLOW = 3
 /** How far the eye is turned off the car (radians) so the card does not cover it: to the right of a wide picture, up from a tall one. */
-const CARD_YAW = 0.26, CARD_PITCH = -0.2
+const CARD_YAW = 0.26, CARD_PITCH = -0.34
+/** The bay's lens in a tall picture (degrees up and down): wide enough across for the whole car and the mechanic beside it. */
+const TALL_FOV = 74
 
 const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2)
 const turn = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }
@@ -115,6 +120,9 @@ let eyeFrom: { at: number[]; yaw: number; pitch: number } | null = null
 let eyeLast: { at: number[]; yaw: number; pitch: number } | null = null
 let eyeT = 0, eyeLeaving = false
 let shotOn = false
+/** The lens before the bay's eye took over, given back as it lets go, and the one the bay last set (degrees). */
+let fovWas: number | null = null, fovNow: number | null = null
+const lensBack = (o: GaragesInit) => { if (fovWas !== null) o.setFov(fovWas); fovWas = fovNow = null }
 let markers: MapMarker[] = []
 let paintShown: Respray | null = null
 /** Seconds to the next spark or puff of paint. */
@@ -163,7 +171,8 @@ function cutBays(o: GaragesInit, at: readonly number[] | null) {
 function takeEye(o: GaragesInit, on: boolean) {
   if (on === shotOn) return
   shotOn = on
-  if (!on) { o.shot(null); return }
+  if (!on) { lensBack(o); o.shot(null); return }
+  fovWas = fovNow = o.fov()
   const e = o.eye()
   eyeFrom = { at: [...e.at], yaw: e.yaw, pitch: e.pitch }
   eyeT = 0
@@ -176,7 +185,8 @@ function takeEye(o: GaragesInit, on: boolean) {
       if (eyeLeaving) {
         // Back to the chase eye the car's own frame has just put (the pose now), from where the bay's eye was.
         const u = ease(Math.min(1, eyeT / EYE_OUT)), now = o.eye(), from = eyeLast
-        if (!from || u >= 1) { shotOn = false; o.shot(null); return }
+        if (!from || u >= 1) { shotOn = false; lensBack(o); o.shot(null); return }
+        if (fovWas !== null && fovNow !== null) o.setFov(fovNow + (fovWas - fovNow) * u)
         o.setEye(from.at.map((v, i) => v + (now.at[i] - v) * u), from.yaw + turn(from.yaw, now.yaw) * u, from.pitch + (now.pitch - from.pitch) * u)
         return
       }
@@ -184,11 +194,14 @@ function takeEye(o: GaragesInit, on: boolean) {
       const tall = o.tall(), to = bayEye(bay, w.at, w.front, tall)
       to.yaw += tall ? 0 : CARD_YAW
       to.pitch += tall ? CARD_PITCH : 0
+      const lens = fovWas === null ? null : tall ? Math.max(fovWas, TALL_FOV) : fovWas
       if (eyeT < EYE_IN || !eyeLast) {
         // Into the bay from the chase eye, eased.
         const from = eyeFrom ?? to, u = ease(Math.min(1, eyeT / EYE_IN))
         eyeLast = { at: from.at.map((v, i) => v + (to.at[i] - v) * u), yaw: from.yaw + turn(from.yaw, to.yaw) * u, pitch: from.pitch + (to.pitch - from.pitch) * u }
+        if (lens !== null && fovWas !== null) o.setFov(fovNow = fovWas + (lens - fovWas) * u)
       } else {
+        if (lens !== null && lens !== fovNow) o.setFov(fovNow = lens)
         // Then after the car wherever it is: the car made again facing out has its nose to the other end.
         const k = 1 - Math.exp(-EYE_FOLLOW * dt), was = eyeLast
         eyeLast = { at: was.at.map((v, i) => v + (to.at[i] - v) * k), yaw: was.yaw + turn(was.yaw, to.yaw) * k, pitch: was.pitch + (to.pitch - was.pitch) * k }
@@ -303,15 +316,18 @@ export const garagesFeature: GaragesFeature = {
       if (nextBit <= 0) {
         const r = Math.random(), side = Math.random() < 0.5 ? -1 : 1
         if (phase === 'repair') { o.sparks(onFlank(w.at, w.front, r * 2 - 1, side, 2 + Math.random() * 6)); nextBit = 0.18 + Math.random() * 0.3 }
-        else { o.mist(onFlank(w.at, w.front, r * 2 - 1, side * 1.15, 4 + Math.random() * 8), mistColour(work.picked)); nextBit = 0.4 }
+        else { o.mist(onFlank(w.at, w.front, r * 2 - 1, side * 1.15, 4 + Math.random() * 8), mistColour(work.picked)); nextBit = 0.22 }
       }
-      // The spray gun's jet, from the mechanic's hand to the car.
+      // The spray gun's jet, from the mechanic's hand onto the car, swept nose to tail and back.
       if (phase === 'spraying' && mechanic) {
         nextJet -= dt
         if (nextJet <= 0) {
-          nextJet = 0.15
-          const hand = [mechanic.at[0] + Math.sin(mechanic.yaw) * 6, mechanic.at[1] + 14, mechanic.at[2] - Math.cos(mechanic.yaw) * 6], u = 0.25 + Math.random() * 0.75
-          o.jet([hand[0] + (w.at[0] - hand[0]) * u, hand[1] + (w.at[1] + 4 - hand[1]) * u, hand[2] + (w.at[2] - hand[2]) * u], mistColour(work.picked))
+          nextJet = 0.035
+          const hand = [mechanic.at[0] + Math.sin(mechanic.yaw) * 6, mechanic.at[1] + 14, mechanic.at[2] - Math.cos(mechanic.yaw) * 6]
+          const to = onFlank(w.at, w.front, Math.sin(frame.seconds * 2.4) * 0.8, 0, 6), dx = to[0] - hand[0], dy = to[1] - hand[1], dz = to[2] - hand[2], d = Math.hypot(dx, dy, dz) || 1
+          // (Along the line from the gun to the car, so it reads as a cone of spray widening onto the paint.)
+          const u = 0.12 + Math.random() * 0.78
+          o.jet([hand[0] + dx * u, hand[1] + dy * u, hand[2] + dz * u], [dx / d * 140, dy / d * 140, dz / d * 140], mistColour(work.picked))
         }
       }
     } else nextBit = 0
@@ -329,7 +345,7 @@ export const garagesFeature: GaragesFeature = {
   destroy() {
     work?.cancel()
     ui?.destroy()
-    if (shotOn) init?.shot(null)
+    if (shotOn && init) { lensBack(init); init.shot(null) }
     ui = null; work = null; init = null; shotOn = false
     fitted.clear(); cut.clear(); bays = []; sites = []; markers = []
     delivery = 'none'; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null

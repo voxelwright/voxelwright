@@ -31,7 +31,7 @@ const STYLE = /* css */ `
 #garage-card .row > .grow { flex: 1; min-inline-size: 0; font-size: 12.5px; color: var(--vx-ink-quiet); }
 #garage-card input[type="color"] { inline-size: 40px; block-size: 32px; padding: 0; border: 2px solid color-mix(in srgb, var(--vx-ink) 30%, transparent); border-radius: 4px; background: none; cursor: pointer; }
 #garage-card .vx-toggle-group { inline-size: 100%; }
-#garage-card .grid2 { grid-auto-flow: row !important; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#garage-card .grid2 { grid-auto-flow: row !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 #garage-card .vx-toggle-group > label { white-space: nowrap; min-inline-size: 0; }
 #garage-card .keys { display: flex; gap: 8px; margin-block-start: 4px; }
 #garage-card .keys > button { flex: 1; min-block-size: 44px; justify-content: center; }
@@ -39,7 +39,7 @@ const STYLE = /* css */ `
 html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"]) { opacity: 0 !important; pointer-events: none !important; }
 @media (pointer: coarse) { #garage-card kbd { display: none; } }
 @media (max-width: 640px), (pointer: coarse) and (orientation: portrait) {
-  #garage-card[data-phase="paint"] .note { display: none; }
+  #garage-card[data-phase="paint"] .note:not(.paint-name) { display: none; }
   #garage-card .paint-swatch { block-size: 36px; }
   #garage-card .paint-box { gap: 10px; }
   #garage-card .grid2 > label { font-size: 13px; padding-inline: 2px; }
@@ -51,7 +51,8 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
 #garage-goal[hidden] { display: none; }
 #garage-goal b { display: block; font: 800 13px/1.2 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.18em; text-transform: uppercase; }
 #garage-goal span { display: block; font: 600 12px/1.3 var(--vx-font, system-ui, sans-serif); opacity: 0.9; }
-@media (pointer: coarse) and (orientation: portrait) { #garage-goal { top: calc(env(safe-area-inset-top, 0px) + 104px); } }
+/* (On a phone held upright, under the car's two rows of keys along the top, as the tip is.) */
+@media (pointer: coarse) and (orientation: portrait) { #garage-goal { top: calc(env(safe-area-inset-top, 0px) + 192px); } }
 html.garage-work #garage-goal, html.arriving #garage-goal { display: none; }
 #garage-tip { position: fixed; z-index: 8; left: 50%; top: max(16px, calc(env(safe-area-inset-top) + 12px)); transform: translateX(-50%);
   inline-size: min(440px, calc(100vw - 32px)); box-sizing: border-box; display: grid; gap: 10px; padding: 14px 18px;
@@ -164,7 +165,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
         h2.textContent = at.name
         where.textContent = at.street
         const [title, words] = LINES[phase] ?? ['', '']
-        line.textContent = phase === 'arriving' ? (o.delivered ? 'K3 delivered. They’ve been waiting for this one, and it’s yours to keep.' : 'Welcome in.') : title
+        line.textContent = phase === 'arriving' ? (o.delivered ? 'K3 delivered, and it’s yours to keep. First, a fix and a fresh coat.' : 'Welcome in.') : title
         note.textContent = words
         work.hidden = !(phase === 'arriving' || phase === 'repair' || phase === 'spraying' || phase === 'finishing')
         paintBox.hidden = keys.hidden = phase !== 'paint'

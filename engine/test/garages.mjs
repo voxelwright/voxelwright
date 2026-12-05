@@ -111,8 +111,12 @@ let bay = null
     // The mechanic: on the floor in the room, by the front corner on the side away from the eye, facing the car.
     const mech = mechanicAt(bay, car, [-fit.nx, 0, -fit.nz], back.at), [mlx, mlz] = toRoom(fit, mech.at[0], mech.at[2]), [elx2] = toRoom(fit, back.at[0], back.at[2])
     const mlook = [Math.sin(mech.yaw), -Math.cos(mech.yaw)], mto = [car[0] - mech.at[0], car[2] - mech.at[2]], mtl = Math.hypot(mto[0], mto[1])
-    const mt = mechanicAt(bay, car, [-fit.nx, 0, -fit.nz], tall.at, true), [mtx] = toRoom(fit, mt.at[0], mt.at[2])
-    check(Math.abs(mtx - clx) > 12 && Math.abs(mtx - fit.widthM * 5) <= Math.abs(clx - fit.widthM * 5) + 17 && mtx >= 5 && mtx <= fit.widthM * 10 - 5, `seen from behind (upright), the mechanic stands beside the car where the room is wider (${mtx.toFixed(0)} by ${clx.toFixed(0)})`)
+    const mt = mechanicAt(bay, car, [-fit.nx, 0, -fit.nz], tall.at, true), [mtx, mtz] = toRoom(fit, mt.at[0], mt.at[2]), clz = toRoom(fit, car[0], car[2])[1]
+    check(Math.abs(mtx - clx) > 12 && Math.abs(mtx - fit.widthM * 5) <= Math.abs(clx - fit.widthM * 5) + 20 && mtx >= 5 && mtx <= fit.widthM * 10 - 5, `seen from behind (upright), the mechanic stands beside the car where the room is wider (${mtx.toFixed(0)} by ${clx.toFixed(0)})`)
+    check(mtz < clz && mtz > tlz, `seen from behind, they stand beside its rear door, between the eye and the car's middle (${mtz.toFixed(0)}; the car's middle ${clz.toFixed(0)}, the eye ${tlz.toFixed(0)})`)
+    const nearEye = bayEye(bay, [toWorld(fit, clx, 30)[0], car[1], toWorld(fit, clx, 30)[1]], [-fit.nx, 0, -fit.nz], true), deep = bayEye(bay, [toWorld(fit, clx, 70)[0], car[1], toWorld(fit, clx, 70)[1]], [-fit.nx, 0, -fit.nz], true)
+    const [, nlz] = toRoom(fit, nearEye.at[0], nearEye.at[2]), [, dlz] = toRoom(fit, deep.at[0], deep.at[2])
+    check(nlz === -50 && dlz === -36, `upright, the eye keeps 8 m back from the car's middle wherever it stops, at most 6.4 m out and at least 3.6 (${nlz}, ${dlz})`)
     check(mech.at[1] === fit.floorYCells && mlx >= 5 && mlx <= fit.widthM * 10 - 5 && mlz > toRoom(fit, car[0], car[2])[1] && Math.sign(mlx - clx) === -Math.sign(elx2 - clx) && (mlook[0] * mto[0] + mlook[1] * mto[1]) / mtl > 0.8, `the mechanic stands on the floor by the car's front corner, across from the eye, facing it (${mlx.toFixed(0)}, ${mlz.toFixed(0)})`)
   }
 }

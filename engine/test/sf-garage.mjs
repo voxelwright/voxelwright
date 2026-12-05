@@ -100,10 +100,18 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   const start = await page.evaluate(() => {
     const e = globalThis.engine, car = e.alive.riding, d = e.alive.damage(car)
     const goal = document.getElementById('garage-goal')
-    return { goal: goal && !goal.hidden ? goal.textContent.trim() : null, route: e.map?.destination?.name ?? null, dents: d?.dentCount ?? 0, bays: e.garages.bays.length, pins: e.garages.markers().length }
+    // (Anything the player can press that the goal lies over.)
+    const g = goal?.getBoundingClientRect(), over = !g ? [] : [...document.querySelectorAll('button, [role="button"], a')].filter((b) => {
+      const r = b.getBoundingClientRect()
+      // (Seen: neither it nor anything round it hidden or faded out, as a toast waiting to show is.)
+      for (let el = b; el; el = el.parentElement) { const css = getComputedStyle(el); if (css.visibility === 'hidden' || Number(css.opacity) <= 0.05) return false }
+      return r.width > 0 && r.height > 0 && r.left < g.right && r.right > g.left && r.top < g.bottom && r.bottom > g.top
+    }).map((b) => b.getAttribute('aria-label') || b.textContent.trim() || b.className)
+    return { goal: goal && !goal.hidden ? goal.textContent.trim() : null, over, route: e.map?.destination?.name ?? null, dents: d?.dentCount ?? 0, bays: e.garages.bays.length, pins: e.garages.markers().length }
   })
   await shot('start')
   check(start.goal?.startsWith('Deliver the K3'), `the goal is shown: "${start.goal}"`)
+  check(start.over.length === 0, `the goal covers none of the keys (${start.over.join(', ') || 'none'})`)
   check(start.route === 'Avenue Body Shop', `the map routes to the garage (${start.route})`)
   check(start.dents > 0, `the K3 starts dented from the chase (${start.dents} dents)`)
   check(start.pins === 1, `the garage is pinned on the map (${start.pins} pin)`)
@@ -120,8 +128,19 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await shot('arriving')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'repair', null, { timeout: 5000 }).catch(() => {})
   await page.waitForTimeout(1000)
-  const mechanic = await page.evaluate(() => { const e = globalThis.engine, [m] = e.garages.folk(1), b = e.garages.bays[0], w = e.alive.where(e.alive.riding); return m ? { at: m.at, floor: b.fit.floorYCells, move: !!m.move, near: Math.hypot(m.at[0] - w.at[0], m.at[2] - w.at[2]) } : null })
-  check(!!mechanic && mechanic.at[1] === mechanic.floor && mechanic.move && mechanic.near < 40, `a mechanic works on the car, on the floor beside it (${mechanic ? `${(mechanic.near / 10).toFixed(1)} m from its middle` : 'none'})`)
+  const mechanic = await page.evaluate(() => {
+    const e = globalThis.engine, [m] = e.garages.folk(1), b = e.garages.bays[0], w = e.alive.where(e.alive.riding)
+    // (Where a point in cells falls in the picture, -1 to 1 across and up: the eye's pose in metres, its lens up and down.)
+    const p = e.pose, cp = Math.cos(p.pitch), f = [Math.sin(p.yaw) * cp, Math.sin(p.pitch), -Math.cos(p.yaw) * cp], r = [Math.cos(p.yaw), 0, Math.sin(p.yaw)]
+    const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], k = Math.tan((e.fov * Math.PI) / 360), aspect = innerWidth / innerHeight
+    const seen = (at) => { const d = [at[0] / 10 - p.x, at[1] / 10 - p.y, at[2] / 10 - p.z], z = d[0] * f[0] + d[1] * f[1] + d[2] * f[2]; return z <= 0 ? null : [(d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / (z * k * aspect), (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / (z * k)] }
+    // (Standing: not knocked over by the car as it came in, ragdoll-live.ts.)
+    const down = !!m && !!e.ragdolls?.poseFor?.(m.seed)
+    return m ? { at: m.at, floor: b.fit.floorYCells, move: !!m.move, standing: !down, near: Math.hypot(m.at[0] - w.at[0], m.at[2] - w.at[2]), fov: e.fov, chest: seen([m.at[0], m.at[1] + 12, m.at[2]]), feet: seen(m.at), car: seen(w.at) } : null
+  })
+  check(!!mechanic && mechanic.at[1] === mechanic.floor && mechanic.move && mechanic.near < 40 && mechanic.standing, `a mechanic works on the car, standing on the floor beside it (${mechanic ? `${(mechanic.near / 10).toFixed(1)} m from its middle${mechanic.standing ? "" : ", knocked over"}` : "none"})`)
+  const inPicture = (q) => !!q && Math.abs(q[0]) < 0.92 && Math.abs(q[1]) < 0.92
+  check(!!mechanic && inPicture(mechanic.chest) && inPicture(mechanic.feet) && inPicture(mechanic.car), `the mechanic and the car are in the picture (mechanic ${JSON.stringify(mechanic?.chest?.map((v) => +v.toFixed(2)))} to ${JSON.stringify(mechanic?.feet?.map((v) => +v.toFixed(2)))}, car ${JSON.stringify(mechanic?.car?.map((v) => +v.toFixed(2)))}, lens ${mechanic?.fov?.toFixed?.(0)}°)`)
   await page.waitForTimeout(600)
   await shot('repair')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 8000 }).catch(() => {})
@@ -135,7 +154,8 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await page.locator(`#garage-card input[aria-label="${RED[0]}"]`).locator('..')[pick]()
   await page.locator(`#garage-card input[name="garage-finish"][value="${SATIN}"]`).locator('..')[pick]()
   await page.locator('#garage-card .spray')[pick]()
-  await page.waitForTimeout(1300)
+  // (Before the coat shows, garages.ts COATED_S: the jet of red on the car's own paint.)
+  await page.waitForTimeout(800)
   const during = await page.evaluate(() => { const e = globalThis.engine, b = e.garages.bays[0], w = e.alive.riding && e.alive.where(e.alive.riding); return { phase: e.garages.phase, inside: !!w && w.at[1] > b.fit.floorYCells - 10 } })
   check(during.phase === 'spraying' && during.inside, `while the paint goes on, the car stands in the bay with the player in it (${during.phase})`)
   await shot('spraying')

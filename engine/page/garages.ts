@@ -175,10 +175,12 @@ export function standing(bay: Bay): { x: number; y: number; z: number; yaw: numb
  */
 export function bayEye(bay: Bay, car: readonly number[], front: readonly number[], tall = false): { at: [number, number, number]; yaw: number; pitch: number } {
   const { fit } = bay, W = fit.widthM * M, D = fit.depthM * M, H = fit.heightM * M
-  const [lx] = toRoom(fit, car[0], car[2])
+  const [lx, lz] = toRoom(fit, car[0], car[2])
   const inward = -(front[0] * fit.nx + front[2] * fit.nz) > 0
+  // (Seen from behind in a tall picture: 8 m back from the car's middle, so all of its width shows wherever it stopped,
+  // and never more than 6.4 m out into the street.)
   const [x, z] = tall
-    ? toWorld(fit, Math.min(W - 8, Math.max(8, lx)), inward ? -48 : D - 3)
+    ? toWorld(fit, Math.min(W - 8, Math.max(8, lx)), inward ? Math.max(-64, Math.min(-36, lz - 80)) : D - 3)
     : toWorld(fit, lx > W / 2 ? 6 : W - 6, inward ? D - 6 : 5)
   const y = fit.floorYCells + (tall ? (inward ? Math.min(bay.door.high - 10, 22) : Math.min(H - 3, 34)) : Math.min(H - 6, 26))
   const dx = car[0] - x, dy = car[1] - y, dz = car[2] - z
@@ -189,14 +191,14 @@ export function bayEye(bay: Bay, car: readonly number[], front: readonly number[
 export type Phase = 'idle' | 'arriving' | 'repair' | 'paint' | 'spraying' | 'finishing' | 'leaving'
 /** How long each timed step takes (seconds): the car settles and the eye goes in, the mechanic works, the paint goes on. */
 export const ARRIVE_S = 0.8, REPAIR_S = 2.8, SPRAY_S = 2.4
-/** How far into a spray the car is made again in its new paint (seconds): the coat shows while the mist is thick. */
-export const COATED_S = 0.3
+/** How far into a spray the car is made again in its new paint (seconds): the old paint is seen under the jet first, and the coat shows while the mist is thick. */
+export const COATED_S = 1.1
 
 /**
  * Where the mechanic stands while the car is worked on, and which way they face (cells, feet on the floor; facing 0
  * north): by the car's front corner on the side away from the eye, so the whole of them shows past the bonnet and
- * none of the car is behind them. Seen from behind the car (a tall picture, `bayEye`), at its side where the room is
- * wider, so they stand beside it in the picture.
+ * none of the car is behind them. Seen from behind the car (a tall picture, `bayEye`), beside its rear door on the side
+ * where the room is wider, far enough out that the car's tail never hides them.
  */
 export function mechanicAt(bay: Bay, car: readonly number[], front: readonly number[], eye: readonly number[], tall = false): { at: [number, number, number]; yaw: number } {
   const fl = Math.hypot(front[0], front[2]) || 1, fx = front[0] / fl, fz = front[2] / fl, sx = -fz, sz = fx
@@ -204,13 +206,14 @@ export function mechanicAt(bay: Bay, car: readonly number[], front: readonly num
   // (Across the room: which way +side goes, and the car's place in it.)
   const [lx0] = toRoom(bay.fit, car[0], car[2]), [lx1] = toRoom(bay.fit, car[0] + sx * 10, car[2] + sz * 10)
   const away = tall ? ((lx1 > lx0) === (lx0 < W / 2) ? 1 : -1) : sx * (car[0] - eye[0]) + sz * (car[2] - eye[2]) >= 0 ? 1 : -1
-  // (Seen from behind, by the front wheel and close in: further off would put them out of a narrow picture.)
-  const along = tall ? 14 : 17, side = tall ? 13 : 17
+  // (Seen from behind, beside the rear door: nearer the eye, the edge of a narrow picture cuts them. Either way 17 cells or more off the car's middle line: nearer, a car still
+  // settling as it comes in knocks them over.)
+  const along = tall ? -8 : 17, side = tall ? 18 : 17
   // Clear of the wall: the room's own measure across, kept 5 cells in.
   let x = car[0] + fx * along + sx * away * side, z = car[2] + fz * along + sz * away * side
   const [lx, lz] = toRoom(bay.fit, x, z), [cx, cz] = toWorld(bay.fit, Math.min(W - 5, Math.max(5, lx)), lz)
   x = cx; z = cz
-  const tx = car[0] + fx * 14 - x, tz = car[2] + fz * 14 - z
+  const aim = tall ? -6 : 14, tx = car[0] + fx * aim - x, tz = car[2] + fz * aim - z
   return { at: [x, bay.fit.floorYCells, z], yaw: Math.atan2(tx, -tz) }
 }
 
