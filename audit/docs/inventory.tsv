@@ -1,0 +1,575 @@
+path	bytes	audience	reviewed_claims
+.agents/plugins/voxelwright-audio/mcp_config.json	133	agent tool configuration	0
+.agents/plugins/voxelwright-audio/plugin.json	257	agent tool configuration	0
+.agents/plugins/voxelwright-game/mcp_config.json	123	agent tool configuration	0
+.agents/plugins/voxelwright-game/plugin.json	185	agent tool configuration	0
+.claude/hooks/dispatch-log.mjs	3681	agent tool configuration	0
+.claude/settings.json	411	agent tool configuration	0
+.claude/skills/adversarial-review	39	skill loader	0
+.claude/skills/agentic-development	40	skill loader	0
+.claude/skills/bay-sources	32	skill loader	0
+.claude/skills/cell-engine	32	skill loader	0
+.claude/skills/claude-agent-sdk	37	skill loader	0
+.claude/skills/claude-code-headless	41	skill loader	0
+.claude/skills/code-craft	31	skill loader	0
+.claude/skills/debugging	30	skill loader	0
+.claude/skills/developer-experience	41	skill loader	0
+.claude/skills/documentation-maintenance	46	skill loader	0
+.claude/skills/facade-evidence	36	skill loader	0
+.claude/skills/fal-model-api	34	skill loader	0
+.claude/skills/game-design	32	skill loader	0
+.claude/skills/game-hud	29	skill loader	0
+.claude/skills/game-math	30	skill loader	0
+.claude/skills/game-mechanics	35	skill loader	0
+.claude/skills/game-sound	31	skill loader	0
+.claude/skills/game-studio	32	skill loader	0
+.claude/skills/game-ux	28	skill loader	0
+.claude/skills/google-ai-audio	36	skill loader	0
+.claude/skills/jolt-physics	33	skill loader	0
+.claude/skills/lead-orchestration	39	skill loader	0
+.claude/skills/lobby-transport	36	skill loader	0
+.claude/skills/master-server	34	skill loader	0
+.claude/skills/mintlify-docs	34	skill loader	0
+.claude/skills/npc-ai	27	skill loader	0
+.claude/skills/performance	32	skill loader	0
+.claude/skills/quickjs-sandbox	36	skill loader	0
+.claude/skills/raw-webgpu	31	skill loader	0
+.claude/skills/rendering	30	skill loader	0
+.claude/skills/rigid-bodies	33	skill loader	0
+.claude/skills/rust-wasm-core	35	skill loader	0
+.claude/skills/sandbox-runtime	36	skill loader	0
+.claude/skills/sdf-sculpting	34	skill loader	0
+.claude/skills/seat-transport	35	skill loader	0
+.claude/skills/sf-sky	27	skill loader	0
+.claude/skills/simulation-numerics	40	skill loader	0
+.claude/skills/site-craft	31	skill loader	0
+.claude/skills/sound-judge	32	skill loader	0
+.claude/skills/streaming-music	36	skill loader	0
+.claude/skills/technology-grounding	41	skill loader	0
+.claude/skills/tsl-stylised-post	38	skill loader	0
+.claude/skills/ui-craft	29	skill loader	0
+.claude/skills/vehicle-dynamics	37	skill loader	0
+.claude/skills/village-home-stack	39	skill loader	0
+.claude/skills/visual-effects	35	skill loader	0
+.claude/skills/voxel-world	32	skill loader	0
+.claude/skills/web-audio-voice	36	skill loader	0
+.claude/skills/webkit-footprint	37	skill loader	0
+.codex/config.toml	237	agent tool configuration	0
+.devcontainer/Dockerfile	583	CI / machine policy	0
+.devcontainer/devcontainer.json	267	CI / machine policy	0
+.github/pull_request_template.md	513	PR author	6
+.github/workflows/check.yml	4973	CI / machine policy	0
+.github/workflows/deploy.yml	6558	CI / machine policy	0
+.github/workflows/master.yml	3117	CI / machine policy	0
+.gitignore	183	CI / machine policy	0
+.mcp.json	231	agent tool configuration	0
+CLA.md	7227	legal / attribution	0
+CODE_OF_CONDUCT.md	983	community participant	0
+CONTRIBUTING.md	5140	author / review procedure	15
+CREDITS.md	21544	legal / attribution	0
+DATA-LICENSES.md	6968	legal / attribution	0
+DESIGN.md	2550	author / review procedure	10
+LICENSE	11358	legal / attribution	0
+NOTICE	5236	legal / attribution	0
+README.md	4880	public project overview	0
+SECURITY.md	264	vulnerability reporter	0
+deploy/.gitignore	83	CI / machine policy	0
+deploy/README.md	13602	operator / component reference	3
+deploy/audio-server/README.md	2337	operator / component reference	0
+deploy/audio-server/voxelwright-audio.service	1163	CI / machine policy	0
+deploy/cloudflare.config.ts	2819	CI / machine policy	0
+deploy/package.json	515	CI / machine policy	0
+deploy/world-blog-rule.json	506	runtime / executable rules	0
+deploy/world-www-rule.json	414	runtime / executable rules	0
+deploy/wrangler.config.ts	439	CI / machine policy	0
+deploy/yt-egg-server/README.md	2373	operator / component reference	0
+deploy/yt-egg-server/voxelwright-yt-egg.service	1055	CI / machine policy	0
+deploy/zahynailo-realm-rule-a.json	884	runtime / executable rules	0
+deploy/zahynailo-realm-rule-b.json	891	runtime / executable rules	0
+engine/.gitignore	58	CI / machine policy	0
+engine/README.md	14669	operator / component reference	0
+engine/bay/README.md	15631	operator / component reference	2
+engine/bay/evidence-reviewed-sf.json	3467	reference / measurements	0
+engine/bay/evidence_eye.json	4737	reference / measurements	0
+engine/bay/facade_evidence.py	41062	model evaluation harness	0
+engine/bay/neighbourhoods.json	2445	reference / measurements	0
+engine/bay/panel-floors.json	647	reference / measurements	0
+engine/bay/recognition.py	6311	model evaluation harness	0
+engine/bay/render_checks.py	12512	model evaluation harness	3
+engine/blocks/README.md	2938	operator / component reference	0
+engine/blocks/proof/check.html	10432	public page / example	0
+engine/blocks/proof/index.html	2938	public page / example	0
+engine/core/.cargo/config.toml	197	CI / machine policy	0
+engine/core/Cargo.toml	794	CI / machine policy	0
+engine/core/src/abi_check.rs	8890	API / data specification	0
+engine/draw/.gitignore	7	CI / machine policy	0
+engine/draw/README.md	2696	operator / component reference	0
+engine/draw/pyproject.toml	296	CI / machine policy	0
+engine/ears/.gitignore	20	CI / machine policy	0
+engine/ears/README.md	7510	operator / component reference	1
+engine/ears/baseline.json	5637	reference / measurements	0
+engine/ears/damage.json	42734	reference / measurements	0
+engine/ears/pyproject.toml	353	CI / machine policy	0
+engine/ears/ranges.json	18792	reference / measurements	0
+engine/kit/.gitignore	379	CI / machine policy	0
+engine/kit/BUILDING.md	19829	API / data specification	120
+engine/kit/HILL.md	5338	author / review procedure	37
+engine/kit/LICENSE	11358	legal / attribution	0
+engine/kit/NOTICE	339	legal / attribution	0
+engine/kit/README.md	3968	operator / component reference	5
+engine/kit/SPEC.md	32274	API / data specification	90
+engine/kit/fonts/atkinson-hyperlegible-mono/OFL.txt	4436	legal / attribution	0
+engine/kit/fonts/atkinson-hyperlegible-next/OFL.txt	4431	legal / attribution	0
+engine/kit/fonts/b612/OFL.txt	4470	legal / attribution	0
+engine/kit/fonts/barlow/OFL.txt	4377	legal / attribution	0
+engine/kit/fonts/chakra-petch/OFL.txt	4396	legal / attribution	0
+engine/kit/fonts/departure-mono/OFL.txt	4357	legal / attribution	0
+engine/kit/fonts/geist-pixel/OFL.txt	4384	legal / attribution	0
+engine/kit/fonts/ibm-plex-mono/OFL.txt	4456	legal / attribution	0
+engine/kit/fonts/ibm-plex-sans/OFL.txt	4456	legal / attribution	0
+engine/kit/fonts/overpass-mono/OFL.txt	4391	legal / attribution	0
+engine/kit/fonts/overpass/OFL.txt	4507	legal / attribution	0
+engine/kit/fonts/vox-block/OFL.txt	4510	legal / attribution	0
+engine/kit/fonts/vox-block/README.md	811	operator / component reference	0
+engine/kit/fonts/vox-sign/OFL.txt	4510	legal / attribution	0
+engine/kit/fonts/vox-sign/README.md	775	operator / component reference	0
+engine/kit/fonts/vox-text/OFL.txt	4510	legal / attribution	0
+engine/kit/fonts/vox-text/README.md	745	operator / component reference	0
+engine/kit/fonts/vox-zakon/OFL.txt	4510	legal / attribution	0
+engine/kit/fonts/vox-zakon/README.md	1461	operator / component reference	0
+engine/kit/package.json	740	CI / machine policy	0
+engine/kit/showcase/behave.html	2327	public page / example	0
+engine/kit/showcase/directions.html	9530	public page / example	0
+engine/kit/showcase/index.html	5732	public page / example	0
+engine/kit/showcase/lab.html	11175	public page / example	0
+engine/kit/showcase/landing.html	4285	public page / example	0
+engine/kit/showcase/lit.html	6040	public page / example	0
+engine/kit/showcase/parts/accordion.html	3860	public page / example	0
+engine/kit/showcase/parts/alert-dialog.html	7029	public page / example	0
+engine/kit/showcase/parts/aspect-ratio.html	14774	public page / example	0
+engine/kit/showcase/parts/attachment.html	9755	public page / example	0
+engine/kit/showcase/parts/avatar.html	10751	public page / example	0
+engine/kit/showcase/parts/badge.html	6766	public page / example	0
+engine/kit/showcase/parts/breadcrumb.html	6012	public page / example	0
+engine/kit/showcase/parts/bubble.html	6650	public page / example	0
+engine/kit/showcase/parts/button-group.html	5800	public page / example	0
+engine/kit/showcase/parts/calendar.html	8217	public page / example	0
+engine/kit/showcase/parts/callout.html	5277	public page / example	0
+engine/kit/showcase/parts/carousel.html	15597	public page / example	0
+engine/kit/showcase/parts/chart.html	10926	public page / example	0
+engine/kit/showcase/parts/checkbox.html	2819	public page / example	0
+engine/kit/showcase/parts/close-button.html	6252	public page / example	0
+engine/kit/showcase/parts/code-block.html	6223	public page / example	0
+engine/kit/showcase/parts/code-input.html	5364	public page / example	0
+engine/kit/showcase/parts/collapsible.html	4206	public page / example	0
+engine/kit/showcase/parts/combobox.html	8395	public page / example	0
+engine/kit/showcase/parts/command-palette.html	8767	public page / example	0
+engine/kit/showcase/parts/context-menu.html	6904	public page / example	0
+engine/kit/showcase/parts/data-table.html	20134	public page / example	0
+engine/kit/showcase/parts/date-picker.html	7155	public page / example	0
+engine/kit/showcase/parts/dialog.html	6020	public page / example	0
+engine/kit/showcase/parts/direction.html	18890	public page / example	0
+engine/kit/showcase/parts/drawer.html	9829	public page / example	0
+engine/kit/showcase/parts/empty-state.html	5251	public page / example	0
+engine/kit/showcase/parts/figure.html	11644	public page / example	0
+engine/kit/showcase/parts/floating-label.html	6281	public page / example	0
+engine/kit/showcase/parts/hover-card.html	5037	public page / example	0
+engine/kit/showcase/parts/index.html	6435	public page / example	0
+engine/kit/showcase/parts/input-group.html	7713	public page / example	0
+engine/kit/showcase/parts/item.html	10036	public page / example	0
+engine/kit/showcase/parts/kbd.html	6047	public page / example	0
+engine/kit/showcase/parts/label.html	5253	public page / example	0
+engine/kit/showcase/parts/lettering.html	5600	public page / example	0
+engine/kit/showcase/parts/list-group.html	8006	public page / example	0
+engine/kit/showcase/parts/list.html	5842	public page / example	0
+engine/kit/showcase/parts/marker.html	7228	public page / example	0
+engine/kit/showcase/parts/menu.html	5424	public page / example	0
+engine/kit/showcase/parts/menubar.html	7686	public page / example	0
+engine/kit/showcase/parts/message-scroller.html	19811	public page / example	0
+engine/kit/showcase/parts/message.html	10657	public page / example	0
+engine/kit/showcase/parts/navbar.html	12605	public page / example	0
+engine/kit/showcase/parts/navigation-menu.html	7543	public page / example	0
+engine/kit/showcase/parts/navs.html	6335	public page / example	0
+engine/kit/showcase/parts/pagination.html	14176	public page / example	0
+engine/kit/showcase/parts/popover.html	5782	public page / example	0
+engine/kit/showcase/parts/prose.html	5347	public page / example	0
+engine/kit/showcase/parts/questionnaire.html	11074	public page / example	0
+engine/kit/showcase/parts/radio.html	5579	public page / example	0
+engine/kit/showcase/parts/resizable.html	11771	public page / example	0
+engine/kit/showcase/parts/scroll-area.html	9447	public page / example	0
+engine/kit/showcase/parts/scroll-spy.html	9644	public page / example	0
+engine/kit/showcase/parts/select.html	6551	public page / example	0
+engine/kit/showcase/parts/separator.html	6716	public page / example	0
+engine/kit/showcase/parts/sheet.html	11600	public page / example	0
+engine/kit/showcase/parts/sidebar.html	10827	public page / example	0
+engine/kit/showcase/parts/skeleton.html	11261	public page / example	0
+engine/kit/showcase/parts/slider.html	3885	public page / example	0
+engine/kit/showcase/parts/spinner.html	5739	public page / example	0
+engine/kit/showcase/parts/stepper.html	8671	public page / example	0
+engine/kit/showcase/parts/table.html	7547	public page / example	0
+engine/kit/showcase/parts/theme-picker.html	11690	public page / example	0
+engine/kit/showcase/parts/toast.html	3406	public page / example	0
+engine/kit/showcase/parts/toggle-button.html	5788	public page / example	0
+engine/kit/showcase/parts/toggle-group.html	8295	public page / example	0
+engine/kit/showcase/parts/tooltip.html	4944	public page / example	0
+engine/kit/showcase/parts/trace.html	11131	public page / example	0
+engine/kit/showcase/parts/validation.html	7653	public page / example	0
+engine/kit/showcase/principles.html	16752	public page / example	0
+engine/kit/showcase/seam.html	3175	public page / example	0
+engine/kit/showcase/skeuo.html	6640	public page / example	0
+engine/kit/showcase/tide.html	2247	public page / example	0
+engine/kit/showcase/type.html	8982	public page / example	0
+engine/kit/src/core/audio/LICENSE	1071	legal / attribution	0
+engine/kit/src/core/audio/README.md	1114	operator / component reference	0
+engine/kit/src/core/fonts/OFL.txt	4510	legal / attribution	0
+engine/landing/ina/README.md	4571	operator / component reference	0
+engine/landing/site/blog/index.html	734	public page / example	0
+engine/landing/site/fonts/literata/OFL.txt	4506	legal / attribution	0
+engine/landing/site/fonts/overpass/OFL.txt	4507	legal / attribution	0
+engine/landing/site/index.html	4187	public page / example	0
+engine/landing/site/index.md	219	public page / example	0
+engine/landing/site/llms.txt	356	public page / example	0
+engine/landing/site/tags/index.html	737	public page / example	0
+engine/landing/site/tags/village/index.html	756	public page / example	0
+engine/make/brief.mjs	16994	in-game model / plugin API	0
+engine/make/drawn.mjs	20030	in-game model / plugin API	0
+engine/make/kept/0782ba87f3267813204077d0.json	106877	saved model output / runtime data	0
+engine/make/kept/151af7166f3f5a75eaac261c.json	5501	saved model output / runtime data	0
+engine/make/kept/233fd6f25c17fb144693e00b.json	18501	saved model output / runtime data	0
+engine/make/kept/33ab97c0fcac6bbc4b216886.json	258836	saved model output / runtime data	0
+engine/make/kept/45438d56faa77caa23024f68.json	74280	saved model output / runtime data	0
+engine/make/kept/6d776f94d760a37feb8ea464.json	8108	saved model output / runtime data	0
+engine/make/kept/70e55ac40c7f51f2833473b9.json	6603	saved model output / runtime data	0
+engine/make/kept/785fc83f41b81ad97dd914f2.json	38903	saved model output / runtime data	0
+engine/make/kept/ade7b09f29413fd93d6b7747.json	26957	saved model output / runtime data	0
+engine/make/plan.mjs	13887	in-game model / plugin API	0
+engine/make/realm.mjs	17099	in-game model / plugin API	0
+engine/make/rules.mjs	40725	in-game model / plugin API	0
+engine/mind/README.md	4428	operator / component reference	0
+engine/mind/form.mjs	17334	in-game model / plugin API	0
+engine/mind/talk.rule.js	9062	in-game model / plugin API	0
+engine/package.json	1121	CI / machine policy	0
+engine/page/sound/README.md	7154	operator / component reference	2
+engine/page/sound/brief.ts	6042	in-game model / plugin API	0
+engine/page/sound/kept/church-bell.json	1630	saved model output / runtime data	0
+engine/page/sound/kept/duck.json	1032	saved model output / runtime data	0
+engine/page/sound/kept/kalimba.json	3974	saved model output / runtime data	0
+engine/page/sound/kept/steel-drum.json	3797	saved model output / runtime data	0
+engine/page/sound/kept/theremin.json	2065	saved model output / runtime data	0
+engine/page/sound/kept/vase.json	1148	saved model output / runtime data	0
+engine/page/sound/kept/wind-chime.json	609	saved model output / runtime data	0
+engine/page/sound/music/rules.ts	21712	runtime / executable rules	0
+engine/page/studio/bug-capture.ts	21573	engineering agent / generated task	2
+engine/page/studio/extensions.ts	28297	engineering agent / generated task	10
+engine/page/studio/views-ops.ts	18026	engineering agent / generated task	0
+engine/player/README.md	6374	operator / component reference	0
+engine/plugins.mjs	8720	in-game model / plugin API	0
+engine/plugins/ask/guide.txt	1195	in-game model / plugin API	0
+engine/plugins/build/guide.txt	3987	in-game model / plugin API	0
+engine/plugins/gone/guide.txt	34	in-game model / plugin API	0
+engine/plugins/ground/guide.txt	3241	in-game model / plugin API	0
+engine/plugins/look/guide.txt	1497	in-game model / plugin API	0
+engine/plugins/make/guide.txt	867	in-game model / plugin API	0
+engine/plugins/matter/guide.txt	540	in-game model / plugin API	0
+engine/plugins/music/guide.txt	2259	in-game model / plugin API	0
+engine/plugins/paint/guide.txt	1573	in-game model / plugin API	0
+engine/plugins/sound/guide.txt	4808	in-game model / plugin API	0
+engine/plugins/write/guide.txt	1154	in-game model / plugin API	0
+engine/rules/barks.mjs	16678	in-game model / plugin API	0
+engine/rules/blows.mjs	22869	runtime / executable rules	0
+engine/rules/bodies.mjs	7296	runtime / executable rules	0
+engine/rules/box.mjs	10038	runtime / executable rules	0
+engine/rules/built.mjs	16880	runtime / executable rules	0
+engine/rules/dispatch.mjs	27511	runtime / executable rules	0
+engine/rules/hands.mjs	14047	runtime / executable rules	0
+engine/rules/holding.mjs	11304	runtime / executable rules	0
+engine/rules/kept.mjs	6377	runtime / executable rules	0
+engine/rules/living-city.mjs	49981	runtime / executable rules	0
+engine/rules/memory.mjs	22155	runtime / executable rules	0
+engine/rules/run.mjs	15022	runtime / executable rules	0
+engine/rules/sight.mjs	9002	runtime / executable rules	0
+engine/rules/smart-objects.mjs	25965	runtime / executable rules	0
+engine/rules/statetree.mjs	39002	runtime / executable rules	0
+engine/rules/stimulus.mjs	20822	runtime / executable rules	0
+engine/rules/things.mjs	35676	runtime / executable rules	0
+engine/rules/thread.mjs	835	runtime / executable rules	0
+engine/scan.mjs	21095	engineering agent / generated task	10
+engine/serve.mjs	183391	in-game model / plugin API	0
+engine/sf/far/README.md	8471	operator / component reference	0
+engine/sf/release.md	7117	operator / component reference	0
+engine/sf/streets.md	5122	operator / component reference	0
+engine/sound/workbench/mcp.mjs	26118	agent tool / interface reference	0
+engine/studio/README.md	6549	operator / component reference	2
+engine/studio/mcp.mjs	34976	agent tool / interface reference	0
+engine/test/baseline.json	503	reference / measurements	0
+engine/test/fixtures/sessions/sf-blasts-foot.json	154260	test harness / fixture	0
+engine/test/fixtures/sessions/sf-drive-coupe-crashes.json	197274	test harness / fixture	0
+engine/test/fixtures/sessions/sf-drive-suv-night.json	192957	test harness / fixture	0
+engine/test/fixtures/sessions/sf-unclean-exit-drive.json	3261	test harness / fixture	0
+engine/test/judge.md	2224	author / review procedure	12
+engine/test/made-cars/card.mjs	1124	test harness / fixture	0
+engine/test/made-cars/hatchback.json	882	test harness / fixture	0
+engine/test/made-cars/roadster.js	983	test harness / fixture	0
+engine/test/mind-cases.mjs	8893	test harness / fixture	0
+engine/test/mind-kept.json	6971	test harness / fixture	0
+engine/test/words-base.json	162929	test harness / fixture	0
+engine/tsconfig.json	487	CI / machine policy	0
+engine/workshop/README.md	4593	operator / component reference	4
+engine/workshop/route.mjs	20371	engineering agent / generated task	25
+guide/bindings.json	72039	documentation tooling	0
+guide/blocks-and-fonts.md	13500	published guide	0
+guide/building.md	11103	published guide	32
+guide/cells.md	8318	published guide	0
+guide/check-cli.md	848	published guide	0
+guide/checks.md	2469	published guide	0
+guide/city-pipeline.md	37553	published guide	0
+guide/deploy.md	21990	published guide	0
+guide/docs.json	1329	documentation tooling	0
+guide/documentation.md	7554	published guide	27
+guide/engine-core.md	71211	published guide	1
+guide/engine-looks.md	7586	published guide	0
+guide/engine-page.md	126464	published guide	0
+guide/engine-plugins.md	17102	published guide	8
+guide/engine.md	23694	published guide	0
+guide/gameplay.md	103357	published guide	0
+guide/hosting.md	12132	published guide	0
+guide/index.md	4830	published guide	0
+guide/kit.md	16515	published guide	0
+guide/living.md	22734	published guide	0
+guide/macro-routing.md	9718	published guide	3
+guide/making.md	19058	published guide	0
+guide/master.md	14589	published guide	0
+guide/mention-ignores.json	10206	documentation tooling	0
+guide/multiplayer.md	19190	published guide	0
+guide/plugin-types.md	987	published guide	0
+guide/project.md	6638	published guide	1
+guide/quickstart.md	3706	published guide	0
+guide/render-passes.md	1258	published guide	2
+guide/sf-release.md	23343	published guide	1
+guide/site.md	10861	published guide	1
+guide/sound.md	49105	published guide	0
+guide/stamps.json	53634	documentation tooling	0
+guide/studio.md	15276	published guide	3
+guide/village.md	6894	published guide	1
+home/.gitignore	162	CI / machine policy	0
+home/README.md	10258	operator / component reference	0
+home/bench/physics/.gitignore	14	CI / machine policy	0
+home/bench/physics/README.md	3917	operator / component reference	0
+home/bench/physics/RESULTS.md	11827	reference / measurements	0
+home/bench/physics/package.json	247	CI / machine policy	0
+home/notes/build/look-log.md	11582	reference / measurements	0
+home/notes/themes/learning-log.md	39752	reference / measurements	0
+home/notes/villager-gen/LEARNING-look.md	32060	reference / measurements	0
+home/notes/villager-gen/regroup-look-2/kit/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/regroup-look-2/kit/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/regroup-look-2/kit/readability.md	3944	reference / measurements	0
+home/notes/villager-gen/regroup-look-2/r7/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/regroup-look-2/r7/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/regroup-look-2/r7/readability.md	3936	reference / measurements	0
+home/notes/villager-gen/regroup-look-3/r8/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/regroup-look-3/r8/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/regroup-look-3/r8/readability.md	3927	reference / measurements	0
+home/notes/villager-gen/regroup-look-3/skin/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/regroup-look-3/skin/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/regroup-look-3/skin/readability.md	3927	reference / measurements	0
+home/notes/villager-gen/regroup-look/a/readability-key.md	779	reference / measurements	0
+home/notes/villager-gen/regroup-look/a/readability.md	1918	reference / measurements	0
+home/notes/villager-gen/regroup-look/b/readability-key.md	779	reference / measurements	0
+home/notes/villager-gen/regroup-look/b/readability.md	1927	reference / measurements	0
+home/notes/villager-gen/regroup-look/c/readability-key.md	779	reference / measurements	0
+home/notes/villager-gen/regroup-look/c/readability.md	1945	reference / measurements	0
+home/notes/villager-gen/regroup-look/r4/readability-key.md	783	reference / measurements	0
+home/notes/villager-gen/regroup-look/r4/readability.md	1958	reference / measurements	0
+home/notes/villager-gen/round2/personas-readability.md	9986	reference / measurements	0
+home/notes/villager-gen/round2/personas-rerun.md	3099	reference / measurements	0
+home/notes/villager-gen/round2/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round3/personas-readability.md	10379	reference / measurements	0
+home/notes/villager-gen/round3/personas-rerun.md	2771	reference / measurements	0
+home/notes/villager-gen/round3/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round3/readability.md	3411	reference / measurements	0
+home/notes/villager-gen/round4/personas-readability.md	10327	reference / measurements	0
+home/notes/villager-gen/round4/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round4/readability.md	3414	reference / measurements	0
+home/notes/villager-gen/round4/role-legend.md	264	reference / measurements	0
+home/notes/villager-gen/round5/personas-readability.md	26628	reference / measurements	0
+home/notes/villager-gen/round5/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/round5/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round5/readability.md	3913	reference / measurements	0
+home/notes/villager-gen/round5/repairs.md	1285	reference / measurements	0
+home/notes/villager-gen/round6/personas-readability.md	24903	reference / measurements	0
+home/notes/villager-gen/round6/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/round6/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round6/readability.md	3923	reference / measurements	0
+home/notes/villager-gen/round6/repairs.md	1209	reference / measurements	0
+home/notes/villager-gen/round7/personas-readability.md	23688	reference / measurements	0
+home/notes/villager-gen/round7/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/round7/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round7/readability.md	3938	reference / measurements	0
+home/notes/villager-gen/round7/repairs.md	1439	reference / measurements	0
+home/notes/villager-gen/round8/personas.md	24023	reference / measurements	0
+home/notes/villager-gen/round8/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/round8/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round8/readability.md	3930	reference / measurements	0
+home/notes/villager-gen/round8/repairs.md	1798	reference / measurements	0
+home/notes/villager-gen/round9/readability-colour-key.md	2019	reference / measurements	0
+home/notes/villager-gen/round9/readability-key.md	1804	reference / measurements	0
+home/notes/villager-gen/round9/readability.md	3925	reference / measurements	0
+home/notes/villager-gen/setup/LEARNING.md	29505	reference / measurements	0
+home/notes/villager-gen/setup/NOTES.md	11485	reference / measurements	0
+home/package.json	711	CI / machine policy	0
+home/public/audio/CREDITS.md	1004	legal / attribution	0
+home/public/audio/sfx/CREDITS.md	3640	legal / attribution	0
+home/scripts/check-villager-gen.mjs	40785	test harness / fixture	0
+home/scripts/plan-import/prompt.mjs	2541	benchmark model / prompt template	0
+home/scripts/plan-import/score.mjs	11490	model evaluation harness	0
+home/scripts/props/arm-code.md	2556	benchmark model / prompt template	0
+home/scripts/props/arm-spec.md	2884	benchmark model / prompt template	0
+home/scripts/props/run.mjs	6433	model evaluation harness	0
+home/scripts/props/score.mjs	2339	model evaluation harness	0
+home/scripts/props/style.md	614	benchmark model / prompt template	0
+home/scripts/villagers/arm-code.md	9481	benchmark model / prompt template	0
+home/scripts/villagers/arm-spec.md	4165	benchmark model / prompt template	0
+home/scripts/villagers/descriptions.json	5483	test harness / fixture	0
+home/scripts/villagers/fixture-voices.json	1363	test harness / fixture	0
+home/scripts/villagers/fixtures/round1-bear.code.txt	3883	test harness / fixture	0
+home/scripts/villagers/fixtures/round1-frog.code.txt	3509	test harness / fixture	0
+home/scripts/villagers/fixtures/round1-tortoise.code.txt	5045	test harness / fixture	0
+home/scripts/villagers/fixtures/round2-mouse-teddy.code.txt	4929	test harness / fixture	0
+home/scripts/villagers/fixtures/round2-tortoise-noshell.code.txt	5055	test harness / fixture	0
+home/scripts/villagers/fixtures/round2a-frog-brim.code.txt	3513	test harness / fixture	0
+home/scripts/villagers/fixtures/round3-heron.code.txt	5479	test harness / fixture	0
+home/scripts/villagers/fixtures/round5-badger-toque.code.txt	3815	test harness / fixture	0
+home/scripts/villagers/fixtures/round5-elephant-board.code.txt	4306	test harness / fixture	0
+home/scripts/villagers/fixtures/round5-giraffe-duster.code.txt	4296	test harness / fixture	0
+home/scripts/villagers/fixtures/round5-ox-lens.code.txt	4771	test harness / fixture	0
+home/scripts/villagers/fixtures/round5-sheep-pompom.code.txt	4097	test harness / fixture	0
+home/scripts/villagers/fixtures/round6-elephant-board.code.txt	4341	test harness / fixture	0
+home/scripts/villagers/fixtures/round6-hedgehog-duster.code.txt	3556	test harness / fixture	0
+home/scripts/villagers/fixtures/round6-hippo-brim.code.txt	3628	test harness / fixture	0
+home/scripts/villagers/fixtures/round7-arm-code.md	11881	archived prompt / test harness	0
+home/scripts/villagers/readability-voices.json	880	test harness / fixture	0
+home/scripts/villagers/readability.mjs	14556	model evaluation harness	0
+home/scripts/villagers/round1-voices.json	706	test harness / fixture	0
+home/scripts/villagers/run.mjs	11475	model evaluation harness	0
+home/scripts/villagers/style.md	9003	benchmark model / prompt template	0
+home/src/build/fixtures.ts	4496	test harness / fixture	0
+home/src/engine/rules.ts	7490	runtime / executable rules	0
+home/src/invent/contract.ts	3760	API / data specification	0
+home/src/invent/limits.ts	898	API / data specification	0
+home/src/props/spec.ts	10849	API / data specification	0
+home/src/sound/contract.ts	7408	API / data specification	0
+home/src/villagers/gen/setup-persona.ts	5114	in-game model / plugin API	0
+home/src/villagers/gen/spec.ts	6482	API / data specification	0
+home/tsconfig.json	346	CI / machine policy	0
+home/vite.config.ts	10731	CI / machine policy	0
+host/README.md	11019	operator / component reference	0
+host/package.json	1303	CI / machine policy	0
+host/src/candidate.ts	6553	enforcement / contributor tooling	0
+host/src/persona.ts	26887	in-game model / plugin API	0
+host/src/run.ts	9638	engineering agent / generated task	9
+host/src/sandbox.ts	3944	enforcement / contributor tooling	0
+host/src/sketch.ts	12285	in-game model / plugin API	0
+host/src/toy-examples.ts	9140	in-game model / plugin API	0
+host/src/villager-agent.ts	24428	in-game model / plugin API	0
+host/src/villager-input.ts	30579	in-game model / plugin API	0
+host/src/villager-invent.ts	17255	in-game model / plugin API	0
+host/src/villager-make.ts	46156	in-game model / plugin API	0
+host/src/villager-physics.ts	26499	in-game model / plugin API	0
+host/src/villager-theme.ts	12287	in-game model / plugin API	0
+host/src/villager-voice.ts	10348	in-game model / plugin API	0
+host/test/persona-eval.ts	11944	model evaluation harness	0
+host/test/persona-identify.ts	7413	model evaluation harness	0
+host/test/persona-judge.ts	5536	benchmark model / prompt template	0
+host/test/physics-prompt.ts	5188	test harness / fixture	0
+host/tsconfig.json	371	CI / machine policy	0
+master/.dockerignore	18	CI / machine policy	0
+master/.gitignore	8	CI / machine policy	0
+master/Cargo.toml	1476	CI / machine policy	0
+master/README.md	4650	operator / component reference	0
+package.json	424	CI / machine policy	0
+probes/lobby-transport/.gitignore	39	CI / machine policy	0
+probes/lobby-transport/README.md	6054	operator / component reference	3
+probes/lobby-transport/far-end.workflow.yml	1878	CI / machine policy	0
+probes/lobby-transport/package.json	472	CI / machine policy	0
+probes/lobby-transport/results/nat-B-chromium-sctp8m.json	1654	reference / measurements	0
+probes/lobby-transport/results/nat-B-chromium.json	1660	reference / measurements	0
+probes/lobby-transport/results/nat-B-safari-sctp8m.json	1618	reference / measurements	0
+probes/lobby-transport/results/nat-B-safari.json	1632	reference / measurements	0
+probes/lobby-transport/results/nat-mac-r1.json	3198	reference / measurements	0
+probes/lobby-transport/results/nat-mac-r2.json	1354	reference / measurements	0
+probes/lobby-transport/results/t1-rtc-chromium.json	1640	reference / measurements	0
+probes/lobby-transport/results/t1-rtc-safari.json	1614	reference / measurements	0
+probes/lobby-transport/results/t1-wt-chromium.json	1118	reference / measurements	0
+probes/lobby-transport/results/t1-wt-safari.json	1086	reference / measurements	0
+probes/lobby-transport/results/t4-chromium-public-origin-granted.json	999	reference / measurements	0
+probes/lobby-transport/results/t4-chromium-public-origin-rtc-to-lan.json	1631	reference / measurements	0
+probes/lobby-transport/results/t4-chromium-public-origin-wt-to-lan.json	305	reference / measurements	0
+probes/lobby-transport/results/t4-chromium-public-origin.json	798	reference / measurements	0
+probes/lobby-transport/results/t4-chromium-tailnet-origin.json	994	reference / measurements	0
+probes/lobby-transport/results/t4-safari-page-on-loopback.json	921	reference / measurements	0
+probes/lobby-transport/results/t4-safari.json	904	reference / measurements	0
+probes/lobby-transport/run.txt	13	reference / measurements	0
+scripts/check.mjs	12756	enforcement / contributor tooling	0
+scripts/checks.mjs	17948	enforcement / contributor tooling	0
+scripts/doc-coverage.mjs	12619	documentation tooling	0
+scripts/doc-coverage.test.mjs	26736	documentation tooling	0
+scripts/doc-mentions.mjs	9349	documentation tooling	0
+scripts/doc-mentions.test.mjs	2417	documentation tooling	0
+scripts/doc-options.mjs	4490	documentation tooling	0
+scripts/doc-python-options.py	1086	documentation tooling	0
+scripts/doc-site.mjs	2953	documentation tooling	0
+scripts/docs.mjs	13320	documentation tooling	0
+scripts/hygiene.sh	8773	enforcement / contributor tooling	0
+scripts/mint.mjs	1014	documentation tooling	0
+scripts/packages.mjs	23225	enforcement / contributor tooling	0
+scripts/skills.mjs	14187	documentation tooling	0
+site/.gitignore	188	CI / machine policy	0
+site/README.md	5898	operator / component reference	3
+site/cloudflare.config.ts	1308	CI / machine policy	0
+site/designs/support-button/.gitignore	6	CI / machine policy	0
+site/designs/support-button/README.md	4805	operator / component reference	0
+site/features/README.md	7340	operator / component reference	16
+site/lib/session/format.mjs	8270	API / data specification	0
+site/notes/ai-session-format.md	6997	API / data specification	0
+site/notes/easter-eggs.md	2171	reference / measurements	0
+site/notes/editor.md	5918	reference / measurements	0
+site/notes/voxelmorphism-dogfood.md	6202	reference / measurements	0
+site/notes/voxelmorphism.md	2444	API / data specification	2
+site/notes/writing-store-auth.md	11572	reference / measurements	0
+site/package.json	981	CI / machine policy	0
+site/posts/NOTICE	157	legal / attribution	0
+site/posts/ai-sessions-as-blocks/decision-sample.session.json	2937	public page / example	0
+site/posts/ai-sessions-as-blocks/founding.session.json	22629	public page / example	0
+site/posts/ai-sessions-as-blocks/index.md	1105	public page / example	0
+site/posts/kitchen-sink/index.md	1942	public page / example	0
+site/scripts/flag-proof.mjs	24619	enforcement / contributor tooling	0
+site/scripts/landing/README.md	8907	operator / component reference	0
+site/scripts/seed-commit.mjs	4306	enforcement / contributor tooling	0
+site/scripts/seed-test.mjs	3844	enforcement / contributor tooling	0
+site/site.config.mjs	1870	CI / machine policy	0
+site/static/_headers	1705	runtime / executable rules	0
+site/static/fonts/fraunces/OFL.txt	4504	legal / attribution	0
+site/static/fonts/overpass-mono/OFL.txt	4391	legal / attribution	0
+site/static/fonts/overpass/OFL.txt	4507	legal / attribution	0
+site/static/fonts/source-serif-4/OFL.txt	4400	legal / attribution	0
+site/static/support/fonts/OFL-fraunces.txt	4504	legal / attribution	0
+site/static/support/fonts/OFL-overpass-mono.txt	4391	legal / attribution	0
+site/static/support/fonts/fraunces-OFL.txt	4504	legal / attribution	0
+site/static/support/fonts/overpass-mono-OFL.txt	4391	legal / attribution	0
+site/test/fixtures/claude-code-decision.jsonl	3943	test harness / fixture	0
+site/wrangler.config.ts	466	CI / machine policy	0
+site/writing/NOTICE	181	legal / attribution	0
+site/writing/package.json	337	CI / machine policy	0
+site/writing/worker/cloudflare.config.ts	514	CI / machine policy	0
+site/writing/worker/package.json	289	CI / machine policy	0
+street/.gitignore	33	CI / machine policy	0
+street/README.md	7785	operator / component reference	1
+street/package.json	857	CI / machine policy	0
+street/src/agents.ts	17940	agent tool / interface reference	0
+street/tsconfig.json	462	CI / machine policy	0
+street/vite.config.ts	1229	CI / machine policy	0
+tools/hms1/README.md	6918	operator / component reference	0
+tools/hms1/SHA256SUMS	385	CI / machine policy	0
+tools/hms1/baseline.json	1089	reference / measurements	0
+tools/hms1/requirements.txt	42	CI / machine policy	0
+tools/hms1/results/residuals.json	2341	reference / measurements	0
