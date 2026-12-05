@@ -7,6 +7,13 @@ const GUTTER = 2
 const CREASE = Math.cos(35 * Math.PI / 180)
 // Source samples per incident face when averaging the 322K source normal over a vertex's patch.
 const PATCH_STEPS = 2
+// Side of the per-pixel exterior surface mask (`surfaceMask`, #584): 16 mask pixels per atlas texel.
+const MASK_SIDE = 2048
+// Largest coarse-to-source distance (source units, 2.5 cm) at which a mask pixel trusts the source texture.
+const MASK_MAX_GAP = 0.1
+// How far (mask pixels) a trusted texel's trim spreads over untrusted pixels before they keep their coarse layer.
+const MASK_FILL = 48
+export const HERO_SURFACE_MASK_SIDE = MASK_SIDE
 
 function paintChart({ min, max, rect, projected, sign }, p) {
   return projected(p).map((value, i) => {
@@ -117,7 +124,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null }) {
+export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -138,7 +145,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   const lensRoles = lensComponents(exterior,roles,size,geometricNormals)
   const shutlineBySide = new Map(marks.filter(({ role }) => role === 'SHUTLINE')
     .map(({ view, line }) => [view === 'left' ? -1 : 1, line]))
-  const chartFor = (layer, role, normal, centroid) => {
+  const chartFor = (layer, role, normal, centroid, hidden = false) => {
     let axis = 0
     for (let i = 1; i < 3; i++) if (Math.abs(normal[i]) > Math.abs(normal[axis])) axis = i
     let sign = normal[axis] < 0 ? -1 : 1
@@ -174,11 +181,17 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
         return [x - (ax + t*(bx-ax))/4, y]
       }
     }
-    const key = layer * 100 + role * 10 + axis * 2 + (sign > 0 ? 1 : 0)
+    // With a surface mask, exterior paint and plain trim share one chart per orientation, so a triangle
+    // pair across a paint/trim border meets with no UV seam and the mask draws the border per pixel.
+    // A face the shared chart's projection would hide behind another sheet (a wheel-well return under its
+    // arch, a door panel behind the mirror) would read that sheet's mask: it takes a chart of its own layer.
+    const surface = surfaceMask && role === 0 && (layer === 0 || layer === 2) && !hidden
+    const chartLayer = surface ? 0 : layer
+    const key = chartLayer * 100 + role * 10 + axis * 2 + (sign > 0 ? 1 : 0) + (hidden ? 1000 : 0)
     let chart = charts.get(key)
     if (!chart) {
       const axes = [[2,1],[0,2],[0,1]][axis]
-      chart = { key, layer, role, axis, sign, projected: projected ?? ((p) => axes.map((i) => p[i])), min: [Infinity,Infinity], max: [-Infinity,-Infinity], area: 0 }
+      chart = { key, layer: chartLayer, role, axis, sign, surface, projected: projected ?? ((p) => axes.map((i) => p[i])), min: [Infinity,Infinity], max: [-Infinity,-Infinity], area: 0 }
       charts.set(key, chart)
     }
     return chart
@@ -192,18 +205,29 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     const layer = exterior.labels[face]
     const part = exteriorParts[face]
     const centroid = blend(points, [1/3,1/3,1/3])
-    const role = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size)
+    const marked = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size)
+    // The mask draws the source's own shut lines per pixel, so the traced seam strip becomes plain paint.
+    const role = surfaceMask && layer === 0 && marked === HERO_SUBROLE.SHUTLINE ? 0 : marked
     const region = role || layer === 4
       ? [centroid[0] < size[0] * 0.5 ? -1 : 1,0,0]
       : unit(blend(ids.map((id) => patchNormals.get(id * 8 + layer)), [1/3,1/3,1/3]))
     const chart = chartFor(layer, role, region, centroid)
-    chart.area += Math.hypot(...n) * 0.5
+    faces.push({ ids, points, normal, chart, layer, part, role, region, centroid, area: Math.hypot(...n) * 0.5, fans: [] })
+  }
+  if (surfaceMask) {
+    for (const f of hiddenSurfaceFaces(faces)) {
+      const face = faces[f]
+      face.chart = chartFor(face.layer, face.role, face.region, face.centroid, true)
+    }
+  }
+  for (const { chart, points, area } of faces) {
+    chart.area += area
     for (const p of points) for (const [i, value] of chart.projected(p).entries()) {
       chart.min[i] = Math.min(chart.min[i], value)
       chart.max[i] = Math.max(chart.max[i], value)
     }
-    faces.push({ ids, points, normal, chart, part, fans: [] })
   }
+  for (const [key, chart] of charts) if (!chart.area) charts.delete(key)
 
   // Two corner unions over the same edges. `parent` joins same-(layer, part) corners below the crease
   // threshold into emitted fans, so every vertex carries the exact partId of its triangles (tags[3] in
@@ -223,7 +247,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   const vertexCount = exterior.positions.length / 3
   const edges = new Map()
   for (let f = 0; f < faces.length; f++) {
-    const { ids, chart, part, normal } = faces[f]
+    const { ids, layer, part, normal } = faces[f]
     for (let i = 0; i < 3; i++) {
       const j = (i + 1) % 3
       const key = Math.min(ids[i],ids[j]) * vertexCount + Math.max(ids[i],ids[j])
@@ -233,7 +257,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
         continue
       }
       const other = faces[edge.f]
-      if (other.chart.layer !== chart.layer || dot(other.normal,normal) < CREASE) continue
+      if (other.layer !== layer || dot(other.normal,normal) < CREASE) continue
       shade[find(shade, 3*f+i)] = find(shade, 3*edge.f+edge.j)
       shade[find(shade, 3*f+j)] = find(shade, 3*edge.f+edge.i)
       if (other.part !== part) continue
@@ -245,8 +269,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   const shades = new Map()
   for (let f = 0; f < faces.length; f++) {
     const face = faces[f]
-    const layer = face.chart.layer
-    const part = face.part
+    const { layer, part } = face
     for (let i = 0; i < 3; i++) {
       const key = root(3*f+i)
       let fan = fans.get(key)
@@ -391,7 +414,10 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
       chart.max[0] = span
     }
     const dx = chart.max[0] - chart.min[0], dy = chart.max[1] - chart.min[1]
-    const ratio = Math.max(1/3, Math.min(3, dx / Math.max(dy, 1e-5)))
+    // A shared paint/trim side chart is unrolled by angle, so its v extent is radians: size it by its metric
+    // height (area over length) or the mask gets a third of the pixels up the side that it gets along it.
+    const metric = chart.surface && chart.axis === 2 ? dx * dx / Math.max(chart.area, 1e-5) : dx / Math.max(dy, 1e-5)
+    const ratio = Math.max(1/3, Math.min(3, metric))
     const budget = chart.area / totalArea * 10000
     chart.w = Math.min(92, Math.max(9, Math.round(Math.sqrt(budget * ratio) + 4)))
     chart.h = Math.min(92, Math.max(9, Math.round(Math.sqrt(budget / ratio) + 4)))
@@ -402,9 +428,11 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   const texelSamples = []
   const unmarked = new Map()
 
-  for (const { points, normal, chart, part, fans: corners } of faces) {
-    const { layer, role } = chart
+  const maskFaces = []
+  for (const { points, normal, chart, layer, part, fans: corners } of faces) {
+    const { role } = chart
     const uv = points.map((p) => paintChart(chart,p))
+    if (chart.surface) maskFaces.push({ points, normal, uv, layer, chart })
     const indices = corners.map((fan, i) => {
       let index = fan.charts.get(chart.key)
       if (index === undefined) {
@@ -532,6 +560,8 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     }
   }
 
+  const mask = surfaceMask && maskFaces.length ? rasterSurfaceMask({ maskFaces, source, glb, size }) : null
+
   const appendExtra = (extra, defaultFlags = 0) => {
     if (!extra || !extra.triangles?.length) return
     const base = vertices.length / 8
@@ -591,5 +621,287 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     ranges: Uint32Array.from(ranges),
     indices: Uint16Array.from(indices),
     atlas, layers, parts,
+    ...(mask ? { surfaceMask: mask } : {}),
   }
+}
+
+/**
+ * Faces of the shared paint/trim charts that lose most of their own pixels to a nearer sheet in the chart's
+ * projection (rasterized at 512 x 512 over each chart's projected extent, nearest along the chart axis wins).
+ */
+function hiddenSurfaceFaces(faces) {
+  const R = 512
+  const byChart = new Map()
+  faces.forEach((face, f) => {
+    if (!face.chart.surface) return
+    if (!byChart.has(face.chart)) byChart.set(face.chart, [])
+    byChart.get(face.chart).push(f)
+  })
+  const hidden = []
+  const edge = (a,b,c) => (b[0]-a[0]) * (c[1]-a[1]) - (b[1]-a[1]) * (c[0]-a[0])
+  for (const [chart, list] of byChart) {
+    const projected = list.map((f) => faces[f].points.map((p) => chart.projected(p)))
+    const min = [Infinity, Infinity], max = [-Infinity, -Infinity]
+    for (const tri of projected) for (const p of tri) for (let i = 0; i < 2; i++) {
+      min[i] = Math.min(min[i], p[i])
+      max[i] = Math.max(max[i], p[i])
+    }
+    const scale = [0, 1].map((i) => (R - 1) / Math.max(max[i] - min[i], 1e-6))
+    const depth = new Float32Array(R * R).fill(-Infinity)
+    const owner = new Int32Array(R * R).fill(-1)
+    const covered = new Int32Array(list.length)
+    list.forEach((f, k) => {
+      const tri = projected[k].map((p) => [(p[0] - min[0]) * scale[0], (p[1] - min[1]) * scale[1]])
+      const [a, b, c] = tri
+      const area = edge(a, b, c)
+      if (Math.abs(area) < 1e-9) return
+      const pts = faces[f].points
+      const x0 = Math.max(0, Math.ceil(Math.min(a[0],b[0],c[0]))), x1 = Math.min(R - 1, Math.floor(Math.max(a[0],b[0],c[0])))
+      const y0 = Math.max(0, Math.ceil(Math.min(a[1],b[1],c[1]))), y1 = Math.min(R - 1, Math.floor(Math.max(a[1],b[1],c[1])))
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const p = [x, y]
+        const w0 = edge(b,c,p)/area, w1 = edge(c,a,p)/area, w2 = 1 - w0 - w1
+        if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue
+        covered[k]++
+        const d = (pts[0][chart.axis]*w0 + pts[1][chart.axis]*w1 + pts[2][chart.axis]*w2) * chart.sign
+        const i = y * R + x
+        if (depth[i] >= d) continue
+        depth[i] = d
+        owner[i] = k
+      }
+    })
+    const won = new Int32Array(list.length)
+    for (const k of owner) if (k >= 0) won[k]++
+    list.forEach((f, k) => { if (covered[k] && won[k] < covered[k] * 0.5) hidden.push(f) })
+  }
+  return hidden
+}
+
+/**
+ * The 2048 x 2048 RGBA8 exterior surface mask over the shared paint/trim charts (#584), rasterized per pixel
+ * from the 322K source and its 4K base colour texture: R trim (0 paint .. 255 black trim), G shut-line
+ * darkness, B piano-black trim (255 gloss, 0 satin), A 255 inside a chart (dilated four pixels into its gutter)
+ * and 0 outside. Paint colour itself stays flat: only the paint/trim split and the panel gaps come from the texture.
+ */
+function rasterSurfaceMask({ maskFaces, source, glb, size }) {
+  const side = MASK_SIDE
+  const owner = new Int32Array(side * side).fill(-1)
+  const depth = new Float32Array(side * side).fill(-Infinity)
+  const bary = new Float32Array(side * side * 3)
+  const edge = (a,b,c) => (b[0]-a[0]) * (c[1]-a[1]) - (b[1]-a[1]) * (c[0]-a[0])
+  // A face seen edge-on by its chart (a mirror housing's flank) smears the texture into streaks: it keeps
+  // its coarse layer instead of the texture.
+  const density = maskFaces.map(({ points, uv }) => {
+    const world = Math.hypot(...cross(difference(points[1], points[0]), difference(points[2], points[0])))
+    return Math.abs(edge(...uv)) / Math.max(world, 1e-9)
+  })
+  const typical = new Map()
+  for (const [f, { chart }] of maskFaces.entries()) {
+    if (!typical.has(chart)) typical.set(chart, [])
+    typical.get(chart).push(density[f])
+  }
+  for (const [chart, values] of typical) typical.set(chart, values.sort((a,b) => a-b)[values.length >> 1])
+  const stretched = maskFaces.map(({ chart }, f) => density[f] < 0.3 * typical.get(chart))
+  for (let f = 0; f < maskFaces.length; f++) {
+    const { points, uv, chart } = maskFaces[f]
+    const [a,b,c] = uv.map((p) => p.map((x) => x * side - 0.5))
+    const area = edge(a,b,c)
+    if (Math.abs(area) < 1e-9) continue
+    const x0 = Math.max(0, Math.ceil(Math.min(a[0],b[0],c[0]))), x1 = Math.min(side - 1, Math.floor(Math.max(a[0],b[0],c[0])))
+    const y0 = Math.max(0, Math.ceil(Math.min(a[1],b[1],c[1]))), y1 = Math.min(side - 1, Math.floor(Math.max(a[1],b[1],c[1])))
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const p = [x,y]
+      const w0 = edge(b,c,p)/area, w1 = edge(c,a,p)/area, w2 = 1 - w0 - w1
+      if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue
+      const d = (points[0][chart.axis]*w0 + points[1][chart.axis]*w1 + points[2][chart.axis]*w2) * chart.sign
+      const i = y * side + x
+      if (depth[i] >= d) continue
+      depth[i] = d
+      owner[i] = f
+      bary.set([w0,w1,w2], i * 3)
+    }
+  }
+  const pixels = []
+  for (let i = 0; i < owner.length; i++) if (owner[i] >= 0) pixels.push(i)
+  const queries = new Float32Array(pixels.length * 7)
+  const positions = new Float32Array(pixels.length * 3)
+  pixels.forEach((i, k) => {
+    const { points, normal } = maskFaces[owner[i]]
+    const w = bary.subarray(i * 3, i * 3 + 3)
+    for (let axis = 0; axis < 3; axis++) {
+      positions[k*3+axis] = queries[k*7+axis] = points[0][axis]*w[0] + points[1][axis]*w[1] + points[2][axis]*w[2]
+      queries[k*7+3+axis] = normal[axis]
+    }
+  })
+  // One lookup across paint and trim source faces (trim relabelled as paint), so the nearest source face
+  // decides, whichever side of the coarse border the pixel's own triangle sits on.
+  const merged = Uint8Array.from(source.labels, (label) => label === 2 ? 0 : label)
+  const hits = heroSurface(source.positions, source.indices, merged)(queries, CREASE)
+
+  // Per pixel: texture luminance (sRGB 0..255) and whether the source face is labelled trim. NaN marks a
+  // pixel that keeps its coarse layer.
+  const lum = new Float32Array(side * side).fill(NaN)
+  const trimLabel = new Uint8Array(side * side)
+  pixels.forEach((i, k) => {
+    const face = hits[k*5]
+    // A coarse facet more than 2.5 mm off the source surface (a cowl, an arch return) maps to a neighbouring
+    // source face and would smear its texels: it keeps its coarse layer.
+    if (face < 0 || stretched[owner[i]] || hits[k*5+4] > MASK_MAX_GAP) return
+
+    const ids = source.indices.subarray(face*3, face*3+3)
+    const w = hits.subarray(k*5+1, k*5+4)
+    let u = 0, v = 0
+    for (let j = 0; j < 3; j++) {
+      u += glb.uvs[ids[j]*2] * w[j]
+      v += glb.uvs[ids[j]*2+1] * w[j]
+    }
+    const [r,g,b] = texture(glb.baseTex, [u,v], [255,255,255])
+    lum[i] = 0.213*r + 0.715*g + 0.072*b
+    trimLabel[i] = source.labels[face] === 2 ? 1 : 0
+  })
+  // Separable square max/min filters over the valid pixels only.
+  const filter = (values, radius, pick, empty) => {
+    let from = values
+    for (const [dx, dy] of [[1,0],[0,1]]) {
+      const to = new Float32Array(side * side).fill(NaN)
+      for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+        const i = y * side + x
+        if (Number.isNaN(values[i])) continue
+        let best = empty
+        for (let t = -radius; t <= radius; t++) {
+          const xx = x + dx*t, yy = y + dy*t
+          if (xx < 0 || yy < 0 || xx >= side || yy >= side) continue
+          const value = from[yy * side + xx]
+          if (!Number.isNaN(value)) best = pick(best, value)
+        }
+        to[i] = best
+      }
+      from = to
+    }
+    return from
+  }
+  // Trim needs both a dark texel and a trim-labelled source face within three pixels: a body-colour mirror cap
+  // or rocker drawn dark in the texture stays paint, and the label's own facet staircase never shows.
+  const labels = Float32Array.from(trimLabel, (t, i) => Number.isNaN(lum[i]) ? NaN : t)
+  const nearTrim = filter(labels, 3, Math.max, 0)
+  // The source's own trim faces (2.5 mm to 1 cm, a hundredth of a coarse facet), box-filtered for anti-aliasing:
+  // trim the texture draws light (a body-colour-looking arch lip) stays the trim the source modelled.
+  const labelTrim = labels.slice()
+  for (const [dx, dy] of [[1,0],[0,side]]) {
+    const from = labelTrim.slice()
+    for (const i of pixels) {
+      if (Number.isNaN(from[i])) continue
+      let sum = 0, weight = 0
+      for (let t = -1; t <= 1; t++) {
+        const j = i + (dx + dy) * t
+        if (j < 0 || j >= from.length || Number.isNaN(from[j]) || (dx && Math.floor(j / side) !== Math.floor(i / side))) continue
+        sum += from[j]
+        weight++
+      }
+      labelTrim[i] = sum / weight
+    }
+  }
+  // A shut line is a dark feature narrower than seven pixels: the black top-hat of a 7 x 7 closing.
+  const closed = filter(filter(lum, 3, Math.max, -Infinity), 3, Math.min, Infinity)
+  // The 4K texture draws a panel gap as a one- or two-texel line whose contrast flickers along it; a small
+  // binomial blur of the top-hat joins it into one continuous line before it is thresholded.
+  const hat = Float32Array.from(lum, (value, i) => value - closed[i])
+  for (const [dx, dy] of [[1,0],[0,side]]) {
+    const from = hat.slice()
+    for (const i of pixels) {
+      if (Number.isNaN(from[i])) continue
+      let sum = 0, weight = 0
+      for (const [t, w] of [[-2,1],[-1,4],[0,6],[1,4],[2,1]]) {
+        const j = i + (dx + dy) * t
+        if (j < 0 || j >= from.length || Number.isNaN(from[j]) || (dx && Math.floor(j / side) !== Math.floor(i / side))) continue
+        sum += from[j] * w
+        weight += w
+      }
+      hat[i] = sum / weight
+    }
+  }
+  const smooth = (lo, hi, x) => {
+    const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)))
+    return t * t * (3 - 2 * t)
+  }
+  // Pixels from a mask chart's edge (where glass, a lamp or a badge begins), up to eight: no shut line is drawn
+  // within four, where the source's seal and outline lines sit beside the coarse border.
+  const edgeDistance = new Uint8Array(side * side)
+  for (const i of pixels) edgeDistance[i] = 8
+  for (let pass = 0; pass < 8; pass++) {
+    const next = edgeDistance.slice()
+    for (const i of pixels) {
+      const x = i % side, y = (i - x) / side
+      let low = edgeDistance[i]
+      for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+        const xx = x + dx, yy = y + dy
+        low = Math.min(low, xx < 0 || yy < 0 || xx >= side || yy >= side ? 0 : edgeDistance[yy * side + xx] + 1)
+      }
+      next[i] = low
+    }
+    edgeDistance.set(next)
+  }
+  const out = new Uint8Array(side * side * 4)
+  const belt = size[1] * 0.42
+  pixels.forEach((i, k) => {
+    const f = owner[i]
+    const { layer, normal } = maskFaces[f]
+    // Coarse faces leave the mask empty (A = 0), so the shader keeps their own layer.
+    if (stretched[f]) return
+    let trim, shut = 0
+    if (Number.isNaN(lum[i])) {
+      trim = layer === 2 ? 1 : 0
+    } else {
+      // Hysteresis on the coarse layer: coarse trim turns paint only where the texture is plainly paint-white
+      // (the A-pillar slash), so a grey wheel-well or sill return the texture half-paints stays trim.
+      const dark = layer === 2 ? 1 - smooth(185, 215, lum[i]) : smooth(160, 120, lum[i]) * nearTrim[i]
+      trim = Math.max(dark, labelTrim[i])
+      shut = smooth(6, 22, -hat[i]) * (1 - trim) * smooth(3, 6, edgeDistance[i])
+    }
+    // Window surround, pillar trim and breather above the belt are piano black; arch, sill and bumper trim satin.
+    const gloss = positions[k*3+1] > belt && Math.abs(normal[1]) < 0.7 ? 1 : 0
+    out.set([Math.round(trim * 255), Math.round(shut * 255), gloss * 255, 255], i * 4)
+  })
+  // A pixel without a trusted source texel takes the trim of the nearest one within MASK_FILL pixels in its chart,
+  // so the coarse facet staircase never reappears in a patch; only patches out of reach keep the coarse layer.
+  const fill = new Int32Array(side * side).fill(-1)
+  let frontier = []
+  for (const i of pixels) if (!Number.isNaN(lum[i])) { fill[i] = i; frontier.push(i) }
+  for (const i of pixels) if (stretched[owner[i]]) fill[i] = -2
+  for (let step = 0; step < MASK_FILL && frontier.length; step++) {
+    const next = []
+    for (const i of frontier) {
+      const x = i % side, y = (i - x) / side
+      for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+        const xx = x + dx, yy = y + dy
+        if (xx < 0 || yy < 0 || xx >= side || yy >= side) continue
+        const j = yy * side + xx
+        if (fill[j] !== -1 || owner[j] < 0 || maskFaces[owner[j]].chart !== maskFaces[owner[i]].chart) continue
+        fill[j] = fill[i]
+        next.push(j)
+      }
+    }
+    frontier = next
+  }
+  for (const i of pixels) {
+    if (!Number.isNaN(lum[i]) || fill[i] < 0) continue
+    out[i*4] = out[fill[i]*4]
+    out[i*4+1] = 0
+  }
+  // Grow each chart four pixels into its gutter so bilinear and mip footprints never read an empty texel.
+  for (let pass = 0; pass < 4; pass++) {
+    const grown = []
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+      const i = y * side + x
+      if (out[i*4+3]) continue
+      for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+        const xx = x + dx, yy = y + dy
+        if (xx < 0 || yy < 0 || xx >= side || yy >= side) continue
+        const j = yy * side + xx
+        if (out[j*4+3]) { grown.push(i, j); break }
+      }
+    }
+    for (let g = 0; g < grown.length; g += 2) out.copyWithin(grown[g]*4, grown[g+1]*4, grown[g+1]*4 + 4)
+  }
+  return out
 }

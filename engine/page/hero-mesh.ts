@@ -35,6 +35,18 @@ export interface HeroDescriptor {
   readonly sha256: string
   readonly byteLength: number
 }
+/**
+ * Lossless square RGBA8 PNG over the LOD0 atlas UVs (`heroSurfaceMask`): R trim (0 paint .. 1 black trim),
+ * G shut-line darkness, B piano-black trim, A 1 inside a paint/trim chart. Absent for sub-meshes and the LOD1.
+ */
+export interface HeroSurfaceMaskDescriptor {
+  readonly url: string
+  readonly sha256: string
+  readonly byteLength: number
+  readonly side: number
+}
+export const MAX_SURFACE_MASK_BYTES = 16 << 20
+export const MAX_SURFACE_MASK_SIDE = 4096
 export type HeroChart = readonly [layer: number, subrole: number, u: number, v: number, width: number, height: number]
 export interface HeroGrid {
   readonly size: V3
@@ -52,6 +64,8 @@ export interface HeroAssetInput {
   readonly descriptor: HeroDescriptor
   readonly baseline: HeroGrid
   readonly charts?: readonly HeroChart[]
+  /** The LOD0's per-pixel paint/trim mask; sub-meshes and the LOD1 have none and bind a zero texel. */
+  readonly surfaceMask?: HeroSurfaceMaskDescriptor
 }
 interface DrawRange {
   readonly first: number
@@ -217,6 +231,7 @@ export interface HeroArchetypeBytes {
   readonly atlas: number
   readonly charts: number
   readonly baseline: number
+  readonly surfaceMask: number
   readonly total: number
 }
 interface Asset {
@@ -227,6 +242,7 @@ interface Asset {
   readonly index: GPUBuffer
   readonly chart: GPUBuffer
   readonly atlas: GPUTexture
+  readonly surfaceMask: GPUTexture | null
   readonly backing: Uint8Array<ArrayBuffer>
   readonly baseline: GPUTexture
   readonly bytes: HeroArchetypeBytes
@@ -303,7 +319,43 @@ function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint8Array,
   }
   return result
 }
-function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput): Asset {
+/** Box-filtered mip chain of a square RGBA8 mask, level 0 first. */
+function maskMips(pixels: Uint8Array<ArrayBuffer>, side: number) {
+  const levels = [pixels]
+  for (let size = side; size > 1; size >>= 1) {
+    const from = levels[levels.length - 1], half = size >> 1, to = new Uint8Array(half * half * 4)
+    for (let y = 0; y < half; y++) for (let x = 0; x < half; x++) for (let c = 0; c < 4; c++) {
+      const at = (dx: number, dy: number) => from[((2 * y + dy) * size + 2 * x + dx) * 4 + c]
+      to[(y * half + x) * 4 + c] = (at(0,0) + at(1,0) + at(0,1) + at(1,1) + 2) >> 2
+    }
+    levels.push(to)
+  }
+  return levels
+}
+/** Decode the PNG mask without premultiplying or colour-converting it; its alpha is 0 or 255 only. */
+async function decodeSurfaceMask(payload: ArrayBuffer, side: number) {
+  const image = await createImageBitmap(new Blob([payload], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+  try {
+    if (image.width !== side || image.height !== side) throw new Error('Hero surface mask size mismatch')
+    const canvas = new OffscreenCanvas(side, side)
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) throw new Error('Hero surface mask cannot be decoded')
+    context.drawImage(image, 0, 0)
+    return new Uint8Array(context.getImageData(0, 0, side, side).data.buffer)
+  } finally {
+    image.close()
+  }
+}
+async function fetchVerified(get: typeof fetch, url: string, byteLength: number, sha256: string, signal: AbortSignal, what: string) {
+  const response = await get(url, { signal })
+  if (!response.ok) throw new Error(`${what} fetch failed (${response.status})`)
+  const payload = await response.arrayBuffer()
+  if (payload.byteLength !== byteLength) throw new Error(`${what} byte length mismatch`)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload))
+  if (Array.from(digest, v => v.toString(16).padStart(2, '0')).join('') !== sha256) throw new Error(`${what} SHA-256 mismatch`)
+  return payload
+}
+function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput, mask: Uint8Array<ArrayBuffer> | null = null): Asset {
   const { baseline, charts = [] } = input
   if (extent(device, baseline.size) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
   const { draws, rects } = resolveDrawCharts(mesh, charts)
@@ -321,10 +373,22 @@ function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput): 
     mipBytes += mip.byteLength
     if (side > 1) mip = atlasMip(mip, side, mesh.hasAlbedoAtlas)
   }
+  let surfaceMask: GPUTexture | null = null, maskBytes = 0
+  if (mask && input.surfaceMask) {
+    const side = input.surfaceMask.side
+    const levels = maskMips(mask, side)
+    surfaceMask = device.createTexture({ label: 'hero-surface-mask', size: [side, side], mipLevelCount: levels.length,
+      format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    levels.forEach((level, i) => {
+      const size = side >> i
+      device.queue.writeTexture({ texture: surfaceMask!, mipLevel: i }, level, { bytesPerRow: size * 4 }, [size, size])
+      maskBytes += level.byteLength
+    })
+  }
   const baselineTexture = volume(device, baseline.size, 'r8uint', backing)
-  const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: baseline.kinds.length }
-  return { mesh, draws, vertex, index, chart, atlas, backing, baseline: baselineTexture, size: [...baseline.size],
-    bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline } }
+  const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: baseline.kinds.length, surfaceMask: maskBytes }
+  return { mesh, draws, vertex, index, chart, atlas, surfaceMask, backing, baseline: baselineTexture, size: [...baseline.size],
+    bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }
 }
 
 function destroyAsset(asset: Asset) {
@@ -332,6 +396,7 @@ function destroyAsset(asset: Asset) {
   asset.index.destroy()
   asset.chart.destroy()
   asset.atlas.destroy()
+  asset.surfaceMask?.destroy()
   asset.baseline.destroy()
 }
 
@@ -364,17 +429,23 @@ function acquire(device: GPUDevice, input: HeroAssetInput, get: typeof fetch) {
       || !Number.isSafeInteger(descriptor.byteLength) || descriptor.byteLength < 32 || descriptor.byteLength > MAX_HMS_BYTES) {
     throw new Error('Invalid HMS1 descriptor')
   }
-  const cache = cacheFor(device), key = descriptor.sha256
+  const { surfaceMask } = input
+  if (surfaceMask !== undefined && (!/^[a-f0-9]{64}$/.test(surfaceMask.sha256) || !Number.isSafeInteger(surfaceMask.byteLength)
+      || surfaceMask.byteLength < 1 || surfaceMask.byteLength > MAX_SURFACE_MASK_BYTES
+      || !Number.isSafeInteger(surfaceMask.side) || surfaceMask.side < 1 || surfaceMask.side > MAX_SURFACE_MASK_SIDE)) {
+    throw new Error('Invalid hero surface mask descriptor')
+  }
+  // The same HMS1 with and without its mask are different GPU assets.
+  const cache = cacheFor(device), key = surfaceMask ? `${descriptor.sha256}:${surfaceMask.sha256}` : descriptor.sha256
   let entry = cache.get(key)
   if (!entry) {
     const abort = new AbortController()
     const created: CacheEntry = { abort, refs: 0, loaded: Promise.resolve().then(async () => {
-      const response = await get(descriptor.url, { signal: abort.signal })
-      if (!response.ok) throw new Error(`HMS1 fetch failed (${response.status})`)
-      const payload = await response.arrayBuffer()
-      if (payload.byteLength !== descriptor.byteLength) throw new Error('HMS1 byte length mismatch')
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload))
-      if (Array.from(digest, v => v.toString(16).padStart(2, '0')).join('') !== key) throw new Error('HMS1 SHA-256 mismatch')
+      const [payload, maskPayload] = await Promise.all([
+        fetchVerified(get, descriptor.url, descriptor.byteLength, descriptor.sha256, abort.signal, 'HMS1'),
+        surfaceMask ? fetchVerified(get, surfaceMask.url, surfaceMask.byteLength, surfaceMask.sha256, abort.signal, 'Hero surface mask') : null,
+      ])
+      const mask = maskPayload ? await decodeSurfaceMask(maskPayload, surfaceMask!.side) : null
       // Entry identity is the generation tag. An abandoned fetch can never publish to a replacement.
       if (cache.get(key) !== created || abort.signal.aborted) throw new Error('HMS1 load superseded')
       const mesh = decodeMesh(payload)
@@ -383,7 +454,7 @@ function acquire(device: GPUDevice, input: HeroAssetInput, get: typeof fetch) {
       let asset: Asset | undefined
       let failure: unknown
       try {
-        asset = uploadAsset(device,mesh,input)
+        asset = uploadAsset(device,mesh,input,mask)
       } catch (error) {
         failure = error
       }
@@ -644,6 +715,7 @@ ${localLightsEval()}
 @group(1) @binding(1) var atlasSampler: sampler;
 @group(1) @binding(2) var opaqueScene: texture_2d<f32>;
 @group(1) @binding(3) var baseline: texture_3d<u32>;
+@group(1) @binding(4) var surfaceMask: texture_2d<f32>;
 @group(2) @binding(0) var<uniform> obj: Instance;
 @group(2) @binding(1) var occupancy: texture_3d<u32>;
 @group(2) @binding(2) var heatGrid: texture_3d<f32>;
@@ -1100,9 +1172,22 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let localY = dpdy(in.rest);
   let aa = length(du)+length(dv);
   let mode = obj.sizeMode.w;
-  let semantic = min(layer,BADGE_PLATE);
+  // Exterior paint and plain trim read the per-pixel surface mask (#584): A says the pixel lies in a mask chart,
+  // R how much of it is black trim, G a shut line, B piano-black trim. A masked face shades as paint and blends
+  // to trim by R, so the border follows the 4K source instead of the coarse triangles. No mask keeps the layer.
+  let maskFace = (layer == BODY_PAINT || layer == TRIM_MATTE) && sub == 0u && (in.tags.y & 4u) == 0u
+    && in.tags.w != ${HERO_PART_ID.ENGINE_BAY}u && !CAP;
+  var surfaceTexel = vec4f(0);
+  if (maskFace) {
+    // Keep the footprint within the mask's four-pixel chart gutter, so a trim border stays crisp, not mipped grey.
+    let footprint = min(1.0, (4.0/f32(textureDimensions(surfaceMask).x)) / max(max(length(atlasDx),length(atlasDy)),1e-7));
+    surfaceTexel = textureSampleGrad(surfaceMask,atlasSampler,in.uv,atlasDx*footprint,atlasDy*footprint);
+  }
+  let masked = surfaceTexel.a > .001;
+  let shadeLayer = select(layer,BODY_PAINT,masked);
+  let semantic = min(shadeLayer,BADGE_PLATE);
   let roundelPaint = layer == BADGE_PLATE && sub == 5u;
-  let painted = layer == BODY_PAINT || roundelPaint;
+  let painted = shadeLayer == BODY_PAINT || roundelPaint;
   let materialLayer = select(semantic,BODY_PAINT,roundelPaint);
   let materialId = select(OEM_LAYER_MATERIAL_ID[materialLayer], (mode >> ${PAINT_MATERIAL_SHIFT}u) & 255u,
     painted && (mode & ${HAS_PAINT_MATERIAL}u) != 0u);
@@ -1133,7 +1218,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     m.metal = clamp(m.metal * knobs.paint1.x,0,1);
     m.coat = clamp(m.coat * obj.paintTint.w * knobs.paint0.z,0,1);
   }
-  switch layer {
+  switch shadeLayer {
     case BODY_PAINT: {
       if (sub == 9u) {
         let seam = abs(uv.x-0.5);
@@ -1488,6 +1573,36 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       m = Material(steelCol,vec3f(0),vec3f(0),mix(.30,.82,recessed),mix(.78,.24,recessed),0,mix(1.0,0.45,recessed),.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
         vec3f(1.0),0,400.0,1.5,0,0,0.0);
     }
+  }
+  if (masked) {
+    // Mip and bilinear footprints at a chart edge average in the empty gutter (all zero): undo that weight.
+    let coverage = surfaceTexel.a;
+    let inv = 1.0 / max(coverage, 1e-3);
+    // Paint is near white and trim near black, so a tenth of either reads as grey: resolve R to a narrow edge.
+    let trimAmt = mix(select(0.0,1.0,layer == TRIM_MATTE), smoothstep(.3, .7, surfaceTexel.r*inv), coverage);
+    let gloss = clamp(surfaceTexel.b*inv, 0.0, 1.0);
+    let shut = clamp(surfaceTexel.g*inv, 0.0, 1.0) * coverage * (1.0 - trimAmt);
+    let trimPreset = unpackOem(OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[TRIM_MATTE]]);
+    // Piano-black window surround, pillar trim and breather; satin arch, sill and bumper trim.
+    let trimAlbedo = mix(trimPreset.baseColor, vec3f(.010,.011,.013), gloss);
+    let trimCoat = pow(mix(trimPreset.coatRoughness, .06, gloss), 4.0);
+    m.albedo = mix(m.albedo, trimAlbedo, trimAmt);
+    m.flopColor = mix(m.flopColor, trimAlbedo, trimAmt);
+    m.flopPower *= 1.0 - trimAmt;
+    m.rough = mix(m.rough, mix(trimPreset.roughness, .22, gloss), trimAmt);
+    m.metal = mix(m.metal, trimPreset.metallic, trimAmt);
+    m.coat = mix(m.coat, mix(trimPreset.coatWeight, .8, gloss), trimAmt);
+    m.coatRough = mix(m.coatRough, sqrt(sqrt(trimCoat + variance)), trimAmt);
+    m.coatTint = mix(m.coatTint, trimPreset.coatTint, trimAmt);
+    m.iridescence = mix(m.iridescence, trimPreset.iridescence, trimAmt);
+    m.anisotropy = mix(m.anisotropy, trimPreset.anisotropy, trimAmt);
+    m.reactive = mix(m.reactive, LAYER_REACTIVE[TRIM_MATTE], trimAmt);
+    // The panel gap along the source's own shut line, darkened as the traced seam strip was.
+    let darkening = 1.0 - clamp(.62 * knobs.paint1.z,0,.9) * shut;
+    m.albedo *= darkening;
+    m.flopColor *= darkening;
+    m.ao -= .22 * shut;
+    m.coat *= 1.0 - .7 * shut;
   }
   if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && !CAP && layer != CUT_CORE) {
     // Textured modular sub-mesh: the atlas holds its own sRGB albedo + roughness in 2x2 per-triangle-pair
@@ -2469,6 +2584,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   ] })
   const assetLayout = device.createBindGroupLayout({ label: 'hero-asset', entries: [
     tex(0,'float'), { binding: 1, visibility: fStage(), sampler: { type: 'filtering' } }, tex(2,'unfilterable-float'), tex(3,'uint','3d'),
+    tex(4,'float'),
   ] })
   const objectLayout = device.createBindGroupLayout({ label: 'hero-object', entries: [
     uniform(0,HERO_INSTANCE_BYTES,vStage(),true), tex(1,'uint','3d'), tex(2,'unfilterable-float','3d'),
@@ -2569,6 +2685,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     return device.createBindGroup({ layout: assetLayout, entries: [
       { binding: 0, resource: asset.atlas.createView() }, { binding: 1, resource: sampler },
       { binding: 2, resource: scene }, { binding: 3, resource: asset.baseline.createView() },
+      // No mask (sub-meshes, the LOD1, older bakes): the shared zero texel, whose alpha keeps the coarse layers.
+      { binding: 4, resource: asset.surfaceMask?.createView() ?? dummyDetailView },
     ] })
   }
 

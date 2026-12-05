@@ -4140,7 +4140,7 @@ function withHeroModules(record, hero) {
  * publishes its sidecar descriptor. Any earlier `heroLod1` is dropped, so a stale one never sits beside a new LOD0.
  */
 function withHeroLod1(record, hero) {
-  const { heroLod1: _descriptor, heroLod1Charts: _charts, ...rest } = record
+  const { heroLod1: _descriptor, heroLod1Charts: _charts, heroSurfaceMask: _mask, ...rest } = record
   return hero.heroLod1Bytes ? { ...rest, heroLod1Charts: hero.heroLod1Charts } : rest
 }
 
@@ -4517,6 +4517,7 @@ export function bakeGlbToCar(opts) {
           record,
           heroBytes: hero.heroBytes,
           ...(hero.heroLod1Bytes ? { heroLod1Bytes: hero.heroLod1Bytes } : {}),
+          ...(hero.heroSurfaceMaskBytes ? { heroSurfaceMaskBytes: hero.heroSurfaceMaskBytes } : {}),
           ...(hero.heroSubMeshes ? { heroSubMeshes: hero.heroSubMeshes } : {}),
           stats: {
             ms: totalMs,
@@ -5484,6 +5485,7 @@ export function bakeGlbToCar(opts) {
     record,
     ...(hero ? { heroBytes: hero.heroBytes } : {}),
     ...(hero?.heroLod1Bytes ? { heroLod1Bytes: hero.heroLod1Bytes } : {}),
+    ...(hero?.heroSurfaceMaskBytes ? { heroSurfaceMaskBytes: hero.heroSurfaceMaskBytes } : {}),
     ...(hero?.heroSubMeshes ? { heroSubMeshes: hero.heroSubMeshes } : {}),
     ...(builtProvenance ? { provenance: builtProvenance } : {}),
     ...(builtClassified ? { classified: builtClassified } : {}),
@@ -5544,15 +5546,45 @@ function writeHmsSidecar(outDir, bytes) {
   return { version: 1, url, sha256, byteLength: bytes.byteLength }
 }
 
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+
+/** A surface mask sidecar is a square RGBA8 PNG (`side` from its IHDR) named by its SHA-256. */
+function surfaceMaskSide(bytes) {
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE) || buf.toString('latin1', 12, 16) !== 'IHDR') throw new Error('hero surface mask is not a PNG')
+  const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20)
+  if (width !== height || width < 1 || width > 4096 || buf[24] !== 8 || buf[25] !== 6) throw new Error('hero surface mask must be a square 8-bit RGBA PNG')
+  return width
+}
+
+function checkSurfaceMaskSidecar(outDir, descriptor) {
+  const { url, sha256, byteLength, side } = descriptor ?? {}
+  if (!/^[\da-f]{64}$/.test(sha256) || url !== `${sha256}.png`) throw new Error('invalid hero surface mask descriptor')
+  const bytes = readFileSync(join(outDir, url))
+  if (bytes.byteLength !== byteLength || createHash('sha256').update(bytes).digest('hex') !== sha256 || surfaceMaskSide(bytes) !== side) {
+    throw new Error('hero surface mask descriptor does not match the local sidecar')
+  }
+}
+
+function writeSurfaceMaskSidecar(outDir, bytes) {
+  const side = surfaceMaskSide(bytes)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const url = `${sha256}.png`
+  writeAtomic(join(outDir, url), bytes)
+  return { url, sha256, byteLength: bytes.byteLength, side }
+}
+
 /**
  * Publish a baked car: `<id>.json` plus its content-addressed HMS1 sidecars. `heroSubMeshes`
  * (`bakeHeroSubMesh` results: `{ slot, id, bytes, transform?, maxDistCells?, visibility? }`) are
  * independent buffers, each in its own 65,535-vertex space; the field is omitted when empty.
  * `heroLod1Bytes` is the coarse far exterior (`record.heroLod1`, charts in `record.heroLod1Charts`): a new
  * `heroBytes` without it drops any earlier `heroLod1`, so a far skin never outlives the LOD0 it was baked with.
+ * `heroSurfaceMaskBytes` is the LOD0's lossless PNG surface mask (`record.heroSurfaceMask`, `<sha256>.png`); like
+ * the lod1, a new `heroBytes` without one drops the old mask, since it addresses that LOD0's atlas UVs.
  * Merges/updates `index.json` in `outDir`.
  */
-export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMeshes = null, heroLod1Bytes = null } = {}) {
+export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMeshes = null, heroLod1Bytes = null, heroSurfaceMaskBytes = null } = {}) {
   let published = record
   if (heroSubMeshes) {
     if (!Array.isArray(heroSubMeshes)) throw new Error('heroSubMeshes must be an array')
@@ -5594,6 +5626,15 @@ export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMes
     if (!Array.isArray(record.heroLod1Charts)) throw new Error('a hero lod1 needs heroLod1Charts')
     checkHmsSidecar(outDir, record.heroLod1)
   }
+  if (heroSurfaceMaskBytes) {
+    if (!heroBytes && !record.heroMesh) throw new Error('a hero surface mask needs a hero mesh')
+    published = { ...published, heroSurfaceMask: writeSurfaceMaskSidecar(outDir, heroSurfaceMaskBytes) }
+  } else if (heroBytes) {
+    const { heroSurfaceMask: _mask, ...rest } = published
+    published = rest
+  } else if (record.heroSurfaceMask !== undefined) {
+    checkSurfaceMaskSidecar(outDir, record.heroSurfaceMask)
+  }
   const body = JSON.stringify(published)
   writeAtomic(join(outDir, `${id}.json`), body)
   const entry = {
@@ -5632,7 +5673,7 @@ if (isMain) {
     process.exit(1)
   }
   const outAbs = resolve(outDir)
-  const { record, provenance, stats, heroBytes, heroSubMeshes, heroLod1Bytes } = bakeGlbToCar({
+  const { record, provenance, stats, heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes } = bakeGlbToCar({
     glbPath: resolve(glbPath),
     id,
     hero: id === 'suv',
@@ -5658,7 +5699,7 @@ if (isMain) {
     ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
     provenance: !flag('no-provenance'),
   })
-  const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes })
+  const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes })
   if (provenance) writeProvenance(join(outAbs, id), provenance)
   console.log(`baked ${id} (${record.name}) in ${stats.ms} ms (${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms) -> ${join(outAbs, entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
   if (!stats.heroOnly) {

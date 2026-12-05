@@ -1,6 +1,6 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
 import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
-import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin } from './hero-mesh.ts'
+import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
@@ -74,6 +74,8 @@ export interface VehicleHero {
   /** The coarse far exterior (`record.heroLod1`, <= 10K triangles, shell only) and its detail charts. */
   lod1?: HeroDescriptor
   lod1Charts?: readonly HeroChart[]
+  /** The LOD0's per-pixel paint/trim, shut-line and gloss-trim mask (`record.heroSurfaceMask`). */
+  surfaceMask?: HeroSurfaceMaskDescriptor
 }
 
 const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]
@@ -112,10 +114,19 @@ export function parseHeroSubMeshes(raw: unknown, base: URL, url: string): HeroSu
   })
 }
 
+/** A content-addressed square PNG mask sidecar, at most 16 MiB and 4096 pixels a side. */
+function validSurfaceMaskDescriptor(raw: unknown): raw is HeroSurfaceMaskDescriptor {
+  if (!raw || typeof raw !== 'object') return false
+  const { url, sha256, byteLength, side } = raw as Record<string, unknown>
+  return typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256) && url === `${sha256}.png`
+    && typeof byteLength === 'number' && Number.isSafeInteger(byteLength) && byteLength > 0 && byteLength <= 16 << 20
+    && typeof side === 'number' && Number.isSafeInteger(side) && side >= 1 && side <= 4096
+}
+
 const validCharts = (raw: unknown): raw is HeroChart[] => Array.isArray(raw)
   && raw.every(c => Array.isArray(c) && c.length === 6 && c.every(Number.isFinite))
 
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown }, url: string): VehicleHero | undefined {
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown }, url: string): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -137,7 +148,12 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
     if (!validHeroDescriptor(doc.heroLod1) || !validCharts(doc.heroLod1Charts)) throw new Error(`Invalid heroLod1 sidecar for ${url}`)
     lod1 = { ...doc.heroLod1, url: new URL(doc.heroLod1.url, base).href }
   }
-  return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href },
+  let surfaceMask: HeroSurfaceMaskDescriptor | undefined
+  if (doc.heroSurfaceMask !== undefined) {
+    if (!validSurfaceMaskDescriptor(doc.heroSurfaceMask)) throw new Error(`Invalid heroSurfaceMask sidecar for ${url}`)
+    surfaceMask = { ...doc.heroSurfaceMask, url: new URL(doc.heroSurfaceMask.url, base).href }
+  }
+  return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }

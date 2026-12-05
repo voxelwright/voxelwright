@@ -1105,7 +1105,8 @@ export function living(o: {
         // The coarse far exterior loads last, so the sub roots keep their places.
         const lod1Config = config.lod1
         const settled = await Promise.allSettled([
-          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig }),
+          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig,
+            ...(config.surfaceMask ? { surfaceMask: config.surfaceMask } : {}) }),
           ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline: orig })),
           ...(lod1Config ? [renderer.loadSkin(lod1RootId(thing.id), generation, { descriptor: lod1Config, charts: config.lod1Charts, baseline: orig })] : []),
         ])

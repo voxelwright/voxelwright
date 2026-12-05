@@ -529,6 +529,11 @@ for (const k of realm.kept ?? []) {
         if (url !== `${c.heroLod1.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(url)) fail(`Invalid hero lod1 sidecar for ${k.file}`)
         copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
       }
+      if (c.heroSurfaceMask) {
+        const url = c.heroSurfaceMask.url
+        if (url !== `${c.heroSurfaceMask.sha256}.png` || !/^[a-f0-9]{64}\.png$/.test(url)) fail(`Invalid hero surface mask sidecar for ${k.file}`)
+        copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
+      }
       for (const sub of c.heroSubMeshes ?? []) {
         const url = sub?.descriptor?.url
         if (url !== `${sub.descriptor.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(url)) fail(`Invalid hero sub-mesh sidecar for ${k.file}`)
@@ -544,7 +549,7 @@ for (const k of realm.kept ?? []) {
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
       ...(c.detail ? { detail: c.detail } : {}),
-      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}), ...(c.heroLod1 ? { heroLod1: c.heroLod1, heroLod1Charts: c.heroLod1Charts } : {}), ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}) } : {}),
+      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}), ...(c.heroLod1 ? { heroLod1: c.heroLod1, heroLod1Charts: c.heroLod1Charts } : {}), ...(c.heroSurfaceMask ? { heroSurfaceMask: c.heroSurfaceMask } : {}), ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}) } : {}),
       fine,
     }))
     console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)

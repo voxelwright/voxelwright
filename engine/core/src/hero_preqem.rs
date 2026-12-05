@@ -1302,6 +1302,85 @@ fn signed_dist_poly(p: [f32; 2], poly: &[[f32; 2]]) -> f32 {
     if inside { -d } else { d }
 }
 
+/// Exterior faces bucketed on a coarse grid, for "does this short inward segment cross the shell" tests.
+struct ShellSegments<'a> {
+    points: &'a [Point],
+    faces: &'a [[u32; 3]],
+    cell: f32,
+    cells: HashMap<[i32; 3], Vec<u32>>,
+}
+
+impl<'a> ShellSegments<'a> {
+    fn new(points: &'a [Point], faces: &'a [[u32; 3]], reach: f32) -> Self {
+        let cell = reach.max(0.5) * 2.0;
+        let mut cells = HashMap::<[i32; 3], Vec<u32>>::new();
+        for (fi, f) in faces.iter().enumerate() {
+            let [a, b, c] = f.map(|i| points[i as usize]);
+            let lo: [i32; 3] = std::array::from_fn(|k| (a[k].min(b[k]).min(c[k]) / cell).floor() as i32);
+            let hi: [i32; 3] = std::array::from_fn(|k| (a[k].max(b[k]).max(c[k]) / cell).floor() as i32);
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        cells.entry([x, y, z]).or_default().push(fi as u32);
+                    }
+                }
+            }
+        }
+        Self { points, faces, cell, cells }
+    }
+
+    /// Smallest `t` in `(0, len]` where `p + t * dir` (unit `dir`) crosses a face not incident to `v`.
+    fn first_hit(&self, v: u32, p: Point, dir: Point, len: f32) -> Option<f32> {
+        let q = [p[0] + dir[0] * len, p[1] + dir[1] * len, p[2] + dir[2] * len];
+        let lo: [i32; 3] = std::array::from_fn(|k| (p[k].min(q[k]) / self.cell).floor() as i32);
+        let hi: [i32; 3] = std::array::from_fn(|k| (p[k].max(q[k]) / self.cell).floor() as i32);
+        let mut best: Option<f32> = None;
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    for &fi in self.cells.get(&[x, y, z]).map_or(&[][..], Vec::as_slice) {
+                        let f = self.faces[fi as usize];
+                        if f.contains(&v) {
+                            continue;
+                        }
+                        let [a, b, c] = f.map(|i| self.points[i as usize]);
+                        if let Some(t) = segment_triangle(p, dir, len, a, b, c)
+                            && best.is_none_or(|b| t < b)
+                        {
+                            best = Some(t);
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Moller-Trumbore: the ray parameter in `(1e-5, len]` where `p + t * dir` meets triangle `abc`.
+fn segment_triangle(p: Point, dir: Point, len: f32, a: Point, b: Point, c: Point) -> Option<f32> {
+    let e1 = v_sub(b, a);
+    let e2 = v_sub(c, a);
+    let h = v_cross(dir, e2);
+    let det = v_dot(e1, h);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = v_sub(p, a);
+    let u = v_dot(s, h) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = v_cross(s, e1);
+    let w = v_dot(dir, q) * inv;
+    if w < 0.0 || u + w > 1.0 {
+        return None;
+    }
+    let t = v_dot(e2, q) * inv;
+    (t > 1e-5 && t <= len).then_some(t)
+}
+
 /// Bake-time panel rim flanges (#584): an inward return wall along every
 /// opening/breakaway panel border, emitted as a separate double-sided mesh so
 /// the reduced exterior's manifold topology, euler and silhouette are untouched.
@@ -1385,12 +1464,20 @@ pub(crate) fn panel_rims(
     if borders.is_empty() {
         return Some(out);
     }
+    // Ring slots per selected (vertex, part). The flange pushes along the vertex's combined shell
+    // normal over every incident face of every part: a part-only average at a recessed cavity lip
+    // (the kidney opening's downward top wall) tilts up and drove the flange through the hood nose.
+    let mut shell_normal = vec![[0.0f32; 3]; points.len()];
     for (fi, f) in faces.iter().enumerate() {
+        let n = face_normal(f);
+        for &v in f {
+            let acc = &mut shell_normal[v as usize];
+            *acc = [acc[0] + n[0], acc[1] + n[1], acc[2] + n[2]];
+        }
         let part = parts[fi];
         if !selected(part) {
             continue;
         }
-        let n = face_normal(f);
         for &v in f {
             let next = ring_normal.len() as u32;
             let s = *ring.entry((v, part)).or_insert(next) as usize;
@@ -1402,6 +1489,7 @@ pub(crate) fn panel_rims(
             *acc = [acc[0] + n[0], acc[1] + n[1], acc[2] + n[2]];
         }
     }
+    let shell = ShellSegments::new(points, faces, depth);
     for &(a, b, part, outward) in &borders {
         for v in [a, b] {
             if let Some(&s) = ring.get(&(v, part)) {
@@ -1412,17 +1500,28 @@ pub(crate) fn panel_rims(
     }
     // Two ring vertices (lip start, flange back) per border (vertex, part), created on first use.
     let mut emitted = vec![u32::MAX; ring_normal.len()];
+    let mut refused = vec![false; ring_normal.len()];
     let mut ring_vertex = |v: u32, part: u8, out: &mut PanelRims| -> Option<u32> {
         let s = *ring.get(&(v, part))? as usize;
         if emitted[s] != u32::MAX {
             return Some(emitted[s]);
         }
-        let n = unit(ring_normal[s])?;
+        if refused[s] {
+            return None;
+        }
+        refused[s] = true;
+        let n = unit(shell_normal[v as usize]).or_else(|| unit(ring_normal[s]))?;
         let side = unit(ring_edge[s]).unwrap_or(n);
         let p = points[v as usize];
+        // Stop short of any other sheet of the shell the flange would cross (a hood nose a few
+        // millimetres above a cavity lip); a flange with no room past its inset is not built.
+        let reach = shell.first_hit(v, p, [-n[0], -n[1], -n[2]], depth).map_or(depth, |t| t * 0.5);
+        if reach <= inset {
+            return None;
+        }
         let base = out.points.len() as u32;
         out.points.push([p[0] - n[0] * inset, p[1] - n[1] * inset, p[2] - n[2] * inset]);
-        out.points.push([p[0] - n[0] * depth, p[1] - n[1] * depth, p[2] - n[2] * depth]);
+        out.points.push([p[0] - n[0] * reach, p[1] - n[1] * reach, p[2] - n[2] * reach]);
         out.normals.push(side);
         out.normals.push(side);
         emitted[s] = base;
@@ -1763,6 +1862,41 @@ mod tests {
         for n in &rims.normals {
             assert!(n[0] > 0.5, "shared edge normal {n:?} should point away from the panel");
         }
+    }
+
+    /// A hood (part 3, y = 2) over a front fascia bar (part 1, x = 10) whose kidney cavity top wall
+    /// (part 1, y = 1.5, facing down) ends in an open lip at x = 9. Optionally without the hood.
+    fn recessed_nose(with_hood: bool) -> (Vec<f32>, Vec<u32>, Vec<u8>) {
+        let points: Vec<Point> = vec![
+            [10.0, 1.5, 0.0], [10.0, 2.0, 0.0], [10.0, 2.0, 4.0], [10.0, 1.5, 4.0], // fascia bar, +x
+            [9.0, 1.5, 0.0], [9.0, 1.5, 4.0],                                     // cavity lip
+            [0.0, 2.0, 0.0], [0.0, 2.0, 4.0],                                     // hood back edge
+        ];
+        let mut faces: Vec<[u32; 3]> = vec![[0, 1, 2], [0, 2, 3], [4, 0, 3], [4, 3, 5]];
+        let mut parts = vec![1u8; 4];
+        if with_hood {
+            faces.extend([[6, 7, 2], [6, 2, 1]]);
+            parts.extend([3, 3]);
+        }
+        (points.concat(), faces.concat(), parts)
+    }
+
+    #[test]
+    fn panel_rims_at_a_recessed_cavity_lip_never_cross_the_hood_above() {
+        let mask = (1 << 1) | (1 << 3);
+        // Without the hood the lip's downward wall pushes its flange straight up, past where the hood sits.
+        let (positions, indices, parts) = recessed_nose(false);
+        let open = panel_rims(&positions, &indices, &parts, 1.0, 0.08, mask).expect("valid input");
+        assert!(open.points.iter().any(|p| p[1] > 2.0), "the lip flange should rise past y = 2 with no hood");
+        // With the hood the same flange stops short of it, and no rim vertex leaves the nose.
+        let (positions, indices, parts) = recessed_nose(true);
+        let rims = panel_rims(&positions, &indices, &parts, 1.0, 0.08, mask).expect("valid input");
+        assert!(!rims.faces.is_empty());
+        for p in &rims.points {
+            assert!(p[1] < 2.0 - 1e-4 && p[0] < 10.0 - 1e-4, "rim vertex {p:?} pokes out through the hood or fascia");
+        }
+        let lip = rims.points.iter().filter(|p| p[0] > 8.9 && p[0] < 9.1 && p[1] > 1.5 + 1e-3).count();
+        assert!(lip > 0, "the lip flange should be shortened, not dropped, when it has room past its inset");
     }
 
     #[test]

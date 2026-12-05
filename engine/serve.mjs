@@ -188,7 +188,7 @@ async function runWorkbenchBake(body) {
     cache: body.cache !== false,
     provenance: useProvenance,
   })
-  writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes, heroSubMeshes: baked.heroSubMeshes ?? null, heroLod1Bytes: baked.heroLod1Bytes ?? null })
+  writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes, heroSubMeshes: baked.heroSubMeshes ?? null, heroLod1Bytes: baked.heroLod1Bytes ?? null, heroSurfaceMaskBytes: baked.heroSurfaceMaskBytes ?? null })
   if (baked.provenance && useProvenance) writeProvenance(join(outDir, id), baked.provenance)
   const hasExistingProv = existsSync(join(outDir, `${id}.prov.json`)) && existsSync(join(outDir, `${id}.prov.bin`))
   const relOut = relative(workbenchDir, outDir)

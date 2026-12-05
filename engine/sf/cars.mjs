@@ -241,9 +241,9 @@ function runCli(argv = process.argv.slice(2)) {
   const missingShelf = []
   // Hero cars publish their exterior HMS1, its coarse far exterior (`heroLod1`) and any independent sub-mesh
   // buffers (`heroSubMeshes`) as sidecars.
-  const wrote = (id, record, heroBytes, heroSubMeshes = null, heroLod1Bytes = null) => {
+  const wrote = (id, record, heroBytes, heroSubMeshes = null, heroLod1Bytes = null, heroSurfaceMaskBytes = null) => {
     if (heroBytes) {
-      library.push(writeBakedCar(out, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes }))
+      library.push(writeBakedCar(out, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes }))
       return
     }
     const body = JSON.stringify(record)
@@ -268,7 +268,7 @@ function runCli(argv = process.argv.slice(2)) {
         }
         const skipCabin = Boolean(existingCabin)
         const t0 = performance.now()
-        const { record: rawRecord, provenance, stats, heroBytes, heroSubMeshes, heroLod1Bytes } = bakeGlbToCar({
+        const { record: rawRecord, provenance, stats, heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes } = bakeGlbToCar({
           glbPath,
           id,
           hero: spec.hero,
@@ -305,7 +305,7 @@ function runCli(argv = process.argv.slice(2)) {
           ? `reused per=8 cabin (${existingCabin.look.size.join('x')}, skipped cabin rebuild)`
           : `${stats.cabinCells} cabin cells`
         console.log(`  ${id}: baked from GLB ${glbPath}${skipCabin ? ' [--primary-only]' : ''}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${cabinSummary} (${totalMs} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
-        wrote(id, record, heroBytes, heroSubMeshes ?? null, heroLod1Bytes ?? null)
+        wrote(id, record, heroBytes, heroSubMeshes ?? null, heroLod1Bytes ?? null, heroSurfaceMaskBytes ?? null)
         if (provenance) writeProvenance(join(out, id), provenance)
         return
       }

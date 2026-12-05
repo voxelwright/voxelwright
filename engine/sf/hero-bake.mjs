@@ -4,7 +4,8 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { decodeSemanticMask, MASK_VIEWS } from './asset-masks.mjs'
-import { chartHeroMesh } from './hero-atlas.mjs'
+import { chartHeroMesh, HERO_SURFACE_MASK_SIDE } from './hero-atlas.mjs'
+import { writePng } from './detail.mjs'
 import { crashedFrontLeft, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
 import { buildHeroCabin } from './hero-cabin.mjs'
 import { buildHeroEngineBay, buildHeroExhaustTips, buildHeroWheelArchLiners, mergeHeroExtras } from './hero-engine-bay.mjs'
@@ -304,6 +305,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     marks: recipe.marks ?? [],
     normalSmoothZones: resolvedCutSpec.normalSmoothZones,
     badges: resolvedCutSpec.badges,
+    surfaceMask: true,
   })
   const triangles = mesh.indices.length / 3
   if (triangles < 12000 || triangles > MAX_HMS_TRIANGLES || mesh.layers.some((layer) => !layer.triangles)) {
@@ -322,9 +324,12 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     throw new Error(`Hero "${vehicleId}" mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
   }
   const lod1 = bakeHeroLod1({ reduced, source, labels: rawLabels, glb, baked, recipe, cutSpec: resolvedCutSpec, grille: grilleOnly, vehicleId })
+  // Lossless per-pixel paint/trim, shut-line and gloss-trim mask over the LOD0 atlas UVs (`heroSurfaceMask`).
+  const heroSurfaceMaskBytes = mesh.surfaceMask ? writePng(HERO_SURFACE_MASK_SIDE, HERO_SURFACE_MASK_SIDE, mesh.surfaceMask) : null
   const tEnd = performance.now()
   return {
     heroBytes,
+    ...(heroSurfaceMaskBytes ? { heroSurfaceMaskBytes } : {}),
     heroCharts: mesh.detailCharts,
     heroLod1Bytes: lod1.bytes,
     heroLod1Charts: lod1.charts,
@@ -341,6 +346,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
       source: 'curve-sliced',
       landmarks,
       byteLength: heroBytes.length,
+      surfaceMaskBytes: heroSurfaceMaskBytes?.length ?? 0,
       immutableBytes,
       triangles,
       vertices: mesh.vertices.length / 8,
