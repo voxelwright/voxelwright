@@ -5521,6 +5521,21 @@ async function main() {
       streetLife?.warmAt(x, z)
       // The eye goes over the start first, so the ground there is made (the car follows it once it is placed).
       if (!alive.riding) { me.walk(false); pose.x = xM; pose.z = zM; pose.y = Math.max(pose.y, core.ground_at(x, z) / M + 30) }
+      const ridden = alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null
+      // Driving already (F6 from a car, or the finish card's next race), the eye rides with the car and cannot go
+      // ahead of it: the start's land is fetched, the car goes there, and the world is made round it before the grid.
+      // (Before, the countdown began over the old place and the start was made round the car as it counted.)
+      if (ridden) {
+        mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never)
+        await Promise.race([nearMain(inner, x, z), new Promise((r) => setTimeout(r, 8000))])
+        const g0 = core.ground_at(x, z)
+        if (!(g0 > -25) || !ridden.alive) return false
+        alive.place(ridden, [x, g0 + 8, z], headingQuat(ridden.motor.front, heading - Math.PI / 2))
+        alive.kick(ridden, [0, 0, 0])
+        for (const until = performance.now() + 8000; performance.now() < until && Math.hypot(pose.x - xM, pose.z - zM) > 40;) await new Promise((r) => setTimeout(r, 50))
+        // (The eye never came: the count would run over the old place. Better said than raced there.)
+        if (Math.hypot(pose.x - xM, pose.z - zM) > 40) return false
+      }
       const t0 = performance.now()
       let g = core.ground_at(x, z)
       while (performance.now() - t0 < 8000) {
@@ -5529,7 +5544,6 @@ async function main() {
         await new Promise((r) => setTimeout(r, 150))
       }
       if (!(g > -25)) return false
-      const ridden = alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null
       const car = ridden ?? await alive.spawn(fineCar([x, g + 5, z]))
       if (!car?.alive) return false
       // (`heading` is clockwise from north, as the courses have it; headingQuat takes the angle of (dx, dz) from +x.)

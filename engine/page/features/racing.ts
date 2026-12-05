@@ -12,8 +12,7 @@
 //   racing     race-core's. The player's finish leaves it for finished; busted (pursuit.ts) ends the race.
 //   finished   race-core's, with the finish card up: R races again, F (or F6, or N with nowhere next) ends it.
 // While a race is anything but idle, R restarts it (race-core `restartKey`) before rain or the radio hear it, and the
-// free-roam chrome that would sit where the race's plates are (the drive panel's speedometer, the stunt banner, the
-// controls card) is hidden from `starting` until `end`. `end` is every way out: it takes away the rivals, the police, the beacons and the HUD, gives the car its own
+// free-roam chrome (`RACE_HIDES`) is hidden from `starting` until `end`. `end` is every way out: it takes away the rivals, the police, the beacons and the HUD, gives the car its own
 // boost back and puts the hour and the weather as they were.
 //
 // Clocks: the race runs on world time (the frame's `dt` times `worldRate`), so the Zone, which slows the world, does not
@@ -49,10 +48,12 @@ export const CELLS_PER_M = 10
 /** Rivals a race puts on the grid when it can (rivals.ts holds at most six). */
 export const RIVALS = 4
 /**
- * The free-roam HUD hidden while a race runs, as selectors: they sit where the race's plates are (the drive panel's
- * speedometer under the race's, the stunt banner under the checkpoint chevron, the controls card under Position and Lap).
+ * The free-roam HUD hidden while a race runs, as selectors: what sits where the race's plates are (the drive panel's
+ * speedometer under the race's, the stunt banner under the checkpoint chevron, the controls card under Position and Lap)
+ * and free roam's own (the phone's key and its toasts, the street's name over the corner map, the neighbourhood's title
+ * under the count). Radio and the Settings gear stay. test/sf-race-hud.mjs holds what is seen to that.
  */
-export const RACE_HIDES = ['[data-panel="drive-hud"]', '[data-panel="stunts"]', '#card'] as const
+export const RACE_HIDES = ['[data-panel="drive-hud"]', '[data-panel="stunts"]', '#card', '[data-panel="phone-trigger"]', '[data-panel="phone-toast"]', '#where', '#entry-title'] as const
 /** How far (cells) a gate's junction may be from it, for the rivals' routes. */
 const GATE_SNAP = 600
 /** How far (cells) a car may be from the junction graph and still be on it. */

@@ -258,6 +258,10 @@ export const RACE_STYLE = /* css */ `
 .race-hud .split[data-tone="behind"] .big { color: var(--race-behind); }
 .race-hud .split[data-tone="even"] .big { color: var(--vx-ink-quiet, #9eb0ca); }
 .race-hud .drive { bottom: 18px; right: 14px; display: grid; grid-template-columns: auto auto; gap: 8px 14px; align-items: end; }
+/* The lit look draws a card one shoulder (its transparent top border, voxelmorphism.css) below its box: the drive plate
+   stands that much higher, so its solid ends on the corner map's line and not past the picture's bottom edge. */
+[data-vx-look="lit"] .race-hud .drive { margin-block-end: calc(var(--vx) * 7); }
+@media (max-width: 600px) { [data-vx-look="lit"] .race-hud .drive { margin-block-end: calc(var(--vx) * 4); } }
 .race-hud .speedo { grid-column: 1; text-align: right; }
 .race-hud .speedo .big { font-size: 44px; line-height: 1; }
 .race-hud .rpm { display: block; block-size: 6px; margin-block-start: 6px; border-radius: 2px; background: var(--vx-floor, #111620); overflow: hidden; }
