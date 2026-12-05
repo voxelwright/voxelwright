@@ -893,33 +893,51 @@ def orient_new_faces(new_faces):
     return len(new_set) - len(done)
 
 
-def fill_uvs_from_neighbours(new_faces, uv_layer):
+def fill_uvs_from_neighbours(new_faces, uv_layer, max_span=0.01):
     """Give fill faces the UVs of the kept faces around them instead of holes_fill's (0, 0).
 
-    Each corner takes the UV of a kept corner on the same vertex, picking the one
-    closest to the patch's reference UV so a fill never stretches across a seam
-    between texture islands. A corner with no kept neighbour takes the reference.
+    Each fill face takes a reference UV from a kept face across one of its edges
+    (or, failing that, from a fill face that already has one). Each corner then
+    takes the kept UV on its vertex closest to that reference. A face whose
+    corners would still span more than `max_span` (a seam between texture
+    islands, such as a cutter wall's dark UV beside paint) takes the reference
+    alone, so it never smears the atlas across islands.
     """
     new_set = set(new_faces)
-    rim = [
-        l for f in new_faces for corner in f.loops for l in corner.vert.link_loops
-        if l.face not in new_set
-    ]
-    if not rim:
-        return 0
-    us = sorted(l[uv_layer].uv.x for l in rim)
-    vs = sorted(l[uv_layer].uv.y for l in rim)
-    ref = (us[len(us) // 2], vs[len(vs) // 2])
+    refs = {}
+    for f in new_faces:
+        for corner in f.loops:
+            across = next((l for l in corner.edge.link_loops if l.face not in new_set), None)
+            if across is not None:
+                uv = across[uv_layer].uv
+                refs[f] = (uv.x, uv.y)
+                break
+    frontier = list(refs)
+    while frontier:
+        f = frontier.pop()
+        for corner in f.loops:
+            for l in corner.edge.link_loops:
+                g = l.face
+                if g in new_set and g not in refs:
+                    refs[g] = refs[f]
+                    frontier.append(g)
     set_count = 0
     for f in new_faces:
+        ref = refs.get(f)
+        if ref is None:
+            continue
+        picked = []
         for corner in f.loops:
             kept = [l[uv_layer].uv for l in corner.vert.link_loops if l.face not in new_set]
             if kept:
                 best = min(kept, key=lambda uv: (uv.x - ref[0]) ** 2 + (uv.y - ref[1]) ** 2)
-                corner[uv_layer].uv = (best.x, best.y)
+                picked.append((best.x, best.y))
             else:
-                corner[uv_layer].uv = ref
-            set_count += 1
+                picked.append(ref)
+        span = max(max(p[0] for p in picked) - min(p[0] for p in picked), max(p[1] for p in picked) - min(p[1] for p in picked))
+        for corner, uv in zip(f.loops, picked):
+            corner[uv_layer].uv = uv if span <= max_span else ref
+        set_count += 1
     return set_count
 
 
@@ -1150,8 +1168,9 @@ def main():
     body_check = check_posed_topology(car, pose_scale=pose_scale)
     repairs = []
     if body_check['bad_edges'] or body_check['collapsed_edges'] or body_check['degenerate_tris']:
-        # A few Tripo sources leave a pinhole, a doubled sliver on one edge or a
-        # zero-area cap that the global passes above cycle on; mend just that spot.
+        # The source or the Boolean carve can leave a pinhole, a doubled sliver on
+        # one edge, two sheets crossing on one edge or a zero-area cap that the
+        # global passes above cycle on; mend just that spot.
         first = body_check
         repairs = repair_posed_defects(car, pose_scale)
         body_check = check_posed_topology(car, pose_scale=pose_scale)
