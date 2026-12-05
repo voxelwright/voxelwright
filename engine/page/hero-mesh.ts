@@ -1355,6 +1355,20 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let forwardN = select(axialN,-axialN,(mode & 8u) != 0u);
         m.dielectric = mix(.048,.072,smoothstep(.28,.5,forwardN));
         m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
+        // OEM ceramic frit: an opaque gloss-black band round the windscreen (about 10 cm along the glass at the cowl,
+        // 8 cm at the header, 6 cm down each A-pillar) fading out over a dot-matrix's worth inward, so the bonded edge
+        // never shows. Fractions of the Richter's rest box, measured from its baked pane: foot at .614 of the height,
+        // header .874, half-width .331 of the width up to .70 of the height and narrowing .36 cells per cell above,
+        // and 1.9 cells along the raked glass per cell of height. A pane outline from the bake would generalise it.
+        if (forwardN > .3 && towardRear < .45) {
+          let wide = obj.state.w > .5;
+          let lateral = abs(select(in.rest.z - size.z*.5, in.rest.x - size.x*.5, wide));
+          let halfW = .331*select(size.z,size.x,wide) - max(0.0, in.rest.y - .70*size.y)*.36;
+          let edge = min(min((in.rest.y - .614*size.y)*1.9/4.0, (.874*size.y - in.rest.y)*1.9/3.2), (halfW - lateral)/2.4);
+          let frit = 1.0 - smoothstep(1.0, 1.6, edge);
+          m.dispersion = mix(m.dispersion, vec3f(.012), frit);
+          m.albedo = mix(m.albedo, vec3f(.012), frit);
+        }
       }
       if (obj.state.y > 0.0) {
         let delta = in.rest-obj.crackCenter.xyz;

@@ -56,10 +56,14 @@ export const RICHTER_K3_OVERRIDES = Object.freeze({
   }),
   reduceTarget: 42_000,
 
-  // Undertray flap clip zones lifting front air-dam tabs and rocker tabs flush to the belly.
+  // Undertray flap clip zones lifting hanging tabs flush to the belly. The front air-dam corners clip only below
+  // y 7.8: lifting them from 9.3 erased the source's forward-facing lower lip under each bumper corner (it hangs to
+  // y 6.6; diff-oracle front silhouette #1 and #2, 811 and 751 px), which the G01 M Sport has. The floor is fragile:
+  // no clip, 7.0, 7.2, 7.5 and 8.3 each leave a triangle the bake's crash pose reverses at float16
+  // (`quantizeHeroExterior` throws); 7.8 and 9.3 bake.
   undertrayClips: Object.freeze([
-    [170.5, 177.0, 10.5, 25.0, 9.3, 1.6, 1.6, 2],
-    [170.5, 177.0, 65.0, 79.5, 9.3, 1.6, 1.6, 2],
+    [170.5, 177.0, 10.5, 25.0, 7.8, 1.6, 1.6, 2],
+    [170.5, 177.0, 65.0, 79.5, 7.8, 1.6, 1.6, 2],
     [129.0, 134.5, 6.5, 12.5, 9.2, 1.2, 1.2, 2],
     [129.0, 134.5, 77.5, 83.5, 9.2, 1.2, 1.2, 2],
   ]),
@@ -154,23 +158,25 @@ export const RICHTER_K3_OVERRIDES = Object.freeze({
       targetType: 'label',
       target: 2,
       poly: [
-        [25.1, 23.05], [64.9, 23.05], [68.0, 20.1], [68.4, 19.1], [65.75, 16.4], [62.4, 12.75],
-        [62.4, 11.5], [61.5, 8.5], [28.5, 8.5], [27.6, 11.5], [27.6, 12.75], [24.25, 16.4],
-        [21.6, 19.1], [22.0, 20.1],
+        // The lower outer corners follow the source's dark side walls down and out: the old inward slant left a
+        // paint wedge on each wall that the mask tore into white shards (diff-oracle front albedo).
+        [25.1, 23.05], [64.9, 23.05], [68.0, 20.1], [68.6, 19.1], [68.8, 17.0], [66.4, 13.6], [64.0, 11.0],
+        [62.4, 10.5], [61.5, 8.5], [28.5, 8.5], [27.6, 10.5], [26.0, 11.0], [23.6, 13.6], [21.2, 17.0],
+        [21.4, 19.1], [22.0, 20.1],
       ],
     },
     {
       name: 'front-air-curtains',
       plane: 'ZY',
-      bounds: [170.0, 182.0, 13.8, 26.0, 69.0, 79.0],
+      bounds: [170.0, 182.0, 13.0, 26.0, 69.0, 79.0],
       labelMask: (1 << 0) | (1 << 3),
       targetType: 'label',
       target: 2,
       mirrorZ: MID,
       mirrorTarget: 2,
       poly: [
-        [78.0, 25.6], [74.4, 25.4], [73.9, 21.5], [73.25, 19.4], [70.0, 15.25], [69.6, 14.25],
-        [75.0, 14.4], [77.5, 15.4], [78.1, 17.0],
+        [78.0, 25.6], [74.4, 25.4], [73.9, 21.5], [73.25, 19.4], [70.0, 15.25], [69.4, 13.6],
+        [75.0, 13.5], [77.6, 14.6], [78.1, 17.0],
       ],
     },
     {
