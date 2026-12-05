@@ -22,10 +22,14 @@
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
   },
   ".agents/skills/engine-sim/SKILL.md": {
-    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS)|^const (FOLD_SECONDS|WARMUP|HOLD)|^export function targetDb|-b:a",
-    "tools/engine-sim/render/render.cpp": "lines:v_theta = -units::rpm|startFixedFrame|renderOffline",
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const (FOLD_SECONDS|DRIFT_MAX|SEED_TRIES|HOLD)|^export function targetDb|-b:a|measured.rpm / q.rpm",
+    "tools/engine-sim/render/render.cpp": "lines:v_theta = -units::rpm|startFixedFrame|renderOffline|^//       \\[--|constexpr double (DRIVELINE_HZ|GOVERNOR_GAIN)",
+    "tools/engine-sim/include/combustion_chamber.h": "lines:static constexpr double (SPEED_SIGMA|KERNEL_DELAY|PARTIAL|MISFIRE|EFFICIENCY_SHARE|JET_)",
+    "tools/engine-sim/include/synthesizer.h": "lines:static constexpr float FlowNoise",
+    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
+    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle",
     "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|Math.min\\(1.6|last.load - 0.12",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04"
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) ="
   },
   ".agents/skills/facade-evidence/SKILL.md": {
     "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument"
@@ -899,8 +903,9 @@
     "engine/test/radio.mjs": "lines:^b?check\\(",
     "engine/test/ai-audio.mjs": "lines:^const check =",
     "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|^export const throttleOf|village-engine|postMessage",
-    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB) ="
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) =",
+    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
@@ -1097,7 +1102,8 @@
   },
   "tools/engine-sim/README.md": {
     "tools/engine-sim/CMakeLists.txt": "lines:^add_executable|find_package",
-    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|v_theta = -units::rpm",
+    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|^//       \\[--|v_theta = -units::rpm",
+    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
     "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
   },
   "tools/hms1/README.md": {

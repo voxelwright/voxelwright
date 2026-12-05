@@ -197,6 +197,8 @@
     "--out": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
     "--points": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
     "--seconds": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
+    "--warmup": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
+    "--load": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
     "tools/engine-sim/build": "CMake's build folder, made by the commands above it; not in the repository."
   },
   "guide/sound.md": {
