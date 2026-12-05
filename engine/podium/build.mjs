@@ -1,7 +1,7 @@
 // The hosted Car Podium as a static folder (studio.voxelwright.world): the engine's page bundled from this checkout
 // (sf/bundle.mjs) with page/podium.ts in front of it, and the published cars beside it. Any host of plain files serves it.
 //
-//   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>] [--index /index.json]
+//   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>]
 //
 // The car is what the workbench bake wrote (`<workbench dir>/suv.json`): its JSON and every content-named sidecar it
 // names (`<sha256>.hms`, `<sha256>.png`), each checked against its name, copied to `car/`. Provenance and the bake's
@@ -86,7 +86,6 @@ async function main() {
   const branch = arg('branch', null) ?? git('rev-parse', '--abbrev-ref', 'HEAD')
   const subject = git('log', '-1', '--format=%s', commit)
   const date = git('log', '-1', '--format=%cI', commit)
-  const index = arg('index', null)
 
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
@@ -101,7 +100,7 @@ async function main() {
   const page = readFileSync(join(root, 'page/index.html'), 'utf8')
   const script = '<script type="module" src="/page/main.ts"></script>'
   if (!page.includes(script)) fail('page/index.html no longer loads /page/main.ts as its one script: change the build')
-  const record = { commit, branch, subject, date, ...cars[0], cars, ...(index ? { index } : {}) }
+  const record = { commit, branch, subject, date, ...cars[0], cars }
   cpSync(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'), { recursive: true })
   const loader = readFileSync(join(root, 'podium/loading.html'), 'utf8')
   const html = page

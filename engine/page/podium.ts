@@ -29,7 +29,6 @@ export interface PodiumRecord {
   carName: string
   /** Models included in this build, in display order. Older records have only car and carName. */
   cars?: { car: string; carName: string }[]
-
 }
 
 export interface PodiumHost {

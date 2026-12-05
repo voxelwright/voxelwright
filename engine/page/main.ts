@@ -2123,7 +2123,10 @@ async function main() {
       // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
       // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
       // frame, a cut, a weather change, or when the probed car changes (its origin jumps without a camera cut).
-      const probeHero = heroPieces[0]
+      // Resident podium cars keep their skins in offstage bays. Reflections follow the one on the turntable.
+      const probeHero = podiumHost && heroPieces.length > 1
+        ? heroPieces.reduce((nearest, piece) => Math.abs(piece.pos[0]) < Math.abs(nearest.pos[0]) ? piece : nearest)
+        : heroPieces[0]
       const probeHeroChanged = probeHero !== undefined && probeHero !== lastProbeHero
       if (probeHero !== undefined) lastProbeHero = probeHero
       const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain

@@ -1,6 +1,6 @@
 name: studio
 
-# studio.voxelwright.world: the landing page, and every podium build published as a `studio-<12 hex>` prerelease by
+# studio.voxelwright.world: the landing page, and the latest podium build published as a `studio-<12 hex>` prerelease by
 # `node deploy/studio.mjs publish` on the machine that bakes the car. That command starts this workflow; a change to
 # how the site is assembled starts it too. Nothing runs until the owner sets the repository variable STUDIO_SITE to
 # `on`: a new public hostname is his call.
@@ -62,8 +62,7 @@ jobs:
           trap finish EXIT
           npx cf deploy --mode studio --message "$GITHUB_SHA"
           deployed=true
-          latest=$(node -p "'/b/' + require('./dist-studio/index.json').latest.slice(0, 12) + '/'")
-          for page in / /index.json "$latest" "${latest}build.json"; do
+          for page in / /podium/ /podium/build.json; do
             for attempt in $(seq 1 15); do
               status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "$origin$page" || true)
               [[ "$status" == 200 ]] && break
@@ -72,4 +71,4 @@ jobs:
             echo "$origin$page $status"
             test "$status" = 200
           done
-          echo "- $worker deployed and passed the live check ($latest)." >> "$GITHUB_STEP_SUMMARY"
+          echo "- $worker deployed and passed the live check." >> "$GITHUB_STEP_SUMMARY"

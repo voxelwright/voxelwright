@@ -1207,7 +1207,10 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   let customSeq = 1
 
   const stageFloorCenter = (): [number, number, number] => {
-    if (showroom.size) return defaultStageAnchor(host, {}).map((v, i) => v + Number(i === 1)) as [number, number, number]
+    if (showroom.size) {
+      const [x, y, z] = defaultStageAnchor(host, {})
+      return [x, y + 1, z]
+    }
     if (active) {
       const gx = active.origin[0]
       const gz = active.origin[2]

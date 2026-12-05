@@ -29,6 +29,10 @@ const title = (s: string) => s.replace(/(^|[-_ ])(\w)/g, (_, sep: string, c: str
 
 const STYLE = /* css */ `
 /* The panel has its own space so it never covers the inspected car. */
+html:has(#podium-panel) { view-transition-name: none; }
+body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-stage; }
+::view-transition { pointer-events: none; }
+::view-transition-old(podium-stage), ::view-transition-new(podium-stage) { animation-duration: 150ms; }
 body:has(#podium-panel) { background: #131921; }
 @media (min-width: 641px) {
   body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: calc(100vw - var(--podium-rail, 352px)); }
@@ -234,21 +238,27 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   if (model) model.onchange = () => {
     const next = record.cars?.find(item => item.car === model.value)
     if (!next) return
-    finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked })
-    choose(next.car)
-    Object.assign(record, next)
-    $('header h1').textContent = next.carName
-    document.title = `Car Podium · ${next.carName}`
-    const restored = finishes.get(next.car)
-    picked.set(restored ?? null)
-    lamps.checked = restored?.lamps ?? false
-    renderVariants()
-    renderCameras()
-    const url = new URL(location.href)
-    url.searchParams.set('model', model.value)
-    url.searchParams.delete('asset')
-    url.searchParams.delete('variant')
-    history.replaceState(history.state, '', url)
+    const swap = () => {
+      if (model.value !== next.car || record.car === next.car) return
+      finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked })
+      choose(next.car)
+      Object.assign(record, next)
+      $('header h1').textContent = next.carName
+      document.title = `Car Podium · ${next.carName}`
+      const restored = finishes.get(next.car)
+      picked.set(restored ?? null)
+      lamps.checked = restored?.lamps ?? false
+      renderVariants()
+      renderCameras()
+      const url = new URL(location.href)
+      url.searchParams.set('model', model.value)
+      url.searchParams.delete('asset')
+      url.searchParams.delete('variant')
+      history.replaceState(history.state, '', url)
+    }
+    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.startViewTransition(swap)
+    } else swap()
   }
   const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
   const factory = $<HTMLButtonElement>('.paint-reset')

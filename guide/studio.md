@@ -115,11 +115,11 @@ The generalized **Asset Workbench** (`engine/page/workbench.ts`, `engine/page/wo
 
 The same stage, for visitors, at [studio.voxelwright.world](https://studio.voxelwright.world/) (live once the owner turns it on). The landing page has two doors: **Car Podium** and **Audio Studio** (a link to [audio.voxelwright.world](https://audio.voxelwright.world/)).
 
-- **One commit, one folder.** `node engine/podium/build.mjs --car <baked car json>` bundles this checkout's page (`engine/sf/bundle.mjs`, shared with the realm's build) with `engine/page/podium.ts` in front of `main.ts`, and copies each selected car's JSON and the content-named sidecars it names into the folder's car directory, each checked against its hash. Repeat `--car` to include another model. The first opens by default and the Model selector opens another on demand. The page carries a `#podium` record (commit, branch, cars) and no realm record, so `main.ts` runs the workbench stage, loads the car, and never boots the workshop's Studio. The realm's build never starts at `podium.ts`, so the workbench stays out of voxelwright.world.
+- **One commit, one folder.** `node engine/podium/build.mjs --car <baked car json>` bundles this checkout's page (`engine/sf/bundle.mjs`, shared with the realm's build) with `engine/page/podium.ts` in front of `main.ts`, and copies each selected car's JSON and the content-named sidecars it names into the folder's car directory, each checked against its hash. Repeat `--car` to include another model. The first opens by default. The podium prepares the full lineup on the opening screen so the Model selector can switch cars in place. The page carries a `#podium` record (commit, branch, cars) and no realm record, so `main.ts` runs the workbench stage, loads the car, and never boots the workshop's Studio. The realm's build never starts at `podium.ts`, so the workbench stays out of voxelwright.world.
 - The opening screen fades after the GPU draws the selected car under Heat Neon. The Scene menu uses the Studio IDE’s lighting presets, with the same rig, sun and backdrop controls. The game’s FM radio starts on Bay Drive FM when the browser permits audio. The Radio button opens its station, playback and volume controls.
 - Pick a factory paint or use the garage colour and finish controls for a live respray. Drag, swipe or hold A/D to orbit. Scroll or pinch to zoom. Camera keys glide to the selected angle. Turn on Free camera to fly.
 - Graphics controls apply the game’s quality presets, upscaler and render resolution in place. The podium opens in TSR Quality on a fresh visit.
-- **Settings** picks a branch and a commit from `/index.json` and opens that build: its own engine code with its own car.
+- The small gear opens the controls. Close them to give the car the full screen. The showroom always opens the latest published fleet.
 - **Publishing** is `node deploy/studio.mjs publish --car <worktree>/.voxelwright/workbench/assets/suv.json`, run on the machine with the bake after the commit is pushed (see [Deploy](/deploy#studio)).
 
 ## Check
@@ -130,5 +130,5 @@ npm run typecheck
 node test/studio.mjs            # add --shots <dir> to keep the UI and phone snapshots
 node test/asset-workbench.mjs   # Stage-1 cache, semantic masks, false-color modes & hot-swap
 node test/maker-qa.mjs          # the cutaway cameras and contact sheet, with the maker's probes
-node test/podium.mjs            # the hosted podium's build, its car sidecars, Settings' order and scene names
+node test/podium.mjs            # the hosted podium's build, its car sidecars, camera transitions and scene names
 ```
