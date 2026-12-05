@@ -7,8 +7,9 @@ import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { vehicleHero } from '../page/hero-vehicle.ts'
-import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { heroPaintFinish, vehicleHero } from '../page/hero-vehicle.ts'
+import { palette } from '../page/march.ts'
+import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '../sf/hero-bake.mjs'
@@ -17,10 +18,16 @@ import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.
 import { buildPatrolCuts } from '../sf/cars/patrol-cuts.mjs'
 import { buildHeroEquipment, STROBE_SUBROLE } from '../sf/hero-equipment.mjs'
 import { buildHeroExhaustTips } from '../sf/hero-engine-bay.mjs'
-import { HERO_VEHICLES, heroBakeOptions } from '../sf/hero-vehicles.mjs'
+import { defineHeroVehicles, HERO_VEHICLES, heroBakeOptions, REQUIRED } from '../sf/hero-vehicles.mjs'
+import { heroKeptLines } from '../sf/cars.mjs'
+import { CABINS } from '../sf/cabin.mjs'
+import { WHEEL_PRESETS } from '../sf/bake-mesh.mjs'
+import { HANDLING } from '../sf/fleet.mjs'
+import { CUT_SPECS } from '../sf/hero-bake.mjs'
+import { WORKBENCH_SUITE_ASSETS } from '../sf/workbench-suites.mjs'
 import { packLivery, parseHeroLivery } from '../page/hero-livery.ts'
 import { heroSilhouette } from '../sf/hero-check.mjs'
-import { DEFAULT_RICHTER_GLB } from '../sf/workbench-suites.mjs'
+import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
@@ -256,7 +263,7 @@ function assertRearReflectorsMatchMask(bytes, size) {
       const face = rear.ids[pixel]
       if (face === 0xffffffff || mask[pixel] !== MASK_ID.PAINT) continue
       const corner = vertexStart + 20*indices[3*face]
-      assert.ok(data.getUint8(corner+16) !== HERO_LAYER.LAMP || data.getUint8(corner+18) !== HERO_SUBROLE.GENERIC,
+      assert.ok(data.getUint8(corner+16) !== HERO_LAYER.LAMP || data.getUint8(corner+18) !== 0,
         `Rear reflector extends onto paint at (${pixel%W}, ${row})`)
     }
   }
@@ -490,13 +497,17 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   for (const p of [HERO_PART_ID.DOOR_RL, HERO_PART_ID.DOOR_RR]) {
     assert.ok(!spec.requiredParts.includes(p) && !parts.has(p), `a coupe has no rear door part ${p}`)
   }
-  // Its door-card seals drop below the 39-cell beltline: at the Richter's 45.2 they showed through the door glass.
-  assert.deepEqual(spec.cabin, { panes: 4, dPillarBaffles: false, doorSealTop: 38 })
+  // Its cabin is its registry entry's: four panes, no D-pillar baffles, and seals 7.2 cells under the Richter's so
+  // they stay below the 39-cell beltline (at the Richter's 45.2 they showed through the door glass).
+  const cabin = HERO_VEHICLES.patrol.cabin
+  assert.deepEqual([cabin.panes, cabin.dPillarBaffles], [4, false])
+  assert.ok(cabin.seals.top.every(([, y], i) => Math.abs(y - (HERO_VEHICLES.suv.cabin.seals.top[i][1] - 7.2)) < 1e-9 && y < 39))
+  assert.equal(spec.cabin, undefined, 'the cabin spec lives in the registry, not the cut spec')
   // Dark-chrome tips: every chrome face carries the DARK_CHROME sub-role with UVs HMS1 accepts; the default stays bright.
   const tips = buildHeroExhaustTips(spec.exhaustTips)
   const chrome = tips.triangles.filter((t) => t.layer === 3)
   assert.equal(chrome.length, 2 * 2 * 2 * 16 * 2)
-  assert.ok(chrome.every((t) => t.sub === HERO_SUBROLE.DARK_CHROME))
+  assert.ok(chrome.every((t) => t.sub === HERO_SUBROLES.CHROME_METAL.DARK_CHROME))
   for (const { ids } of chrome) {
     const [u0, u1, u2] = ids.map((i) => tips.vertices[i].uv.map((x) => Math.round(x * 65535)))
     assert.notEqual((u1[0] - u0[0]) * (u2[1] - u0[1]), (u1[1] - u0[1]) * (u2[0] - u0[0]), 'a dark-chrome face has degenerate UVs')
@@ -553,12 +564,53 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   globalThis.location ??= { href: 'http://localhost/' }
   const sha = 'a'.repeat(64)
   const record = { heroMesh: { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: 1 }, heroLivery: { ...spec.livery } }
-  for (const [paint, on] of [[undefined, true], [{ variant: 'patrol' }, true], [{ variant: 'red' }, false], [{}, false]]) {
-    const hero = vehicleHero(record, 'http://localhost/cars/patrol.json', paint)
+  // A civilian paint takes the same finish on every path (heroPaintFinish): its own colour, the one most of its
+  // outside look's paint cells (kind bit 128) are, never the hero's default white.
+  const RED = 16 + 0 * 10 + 4, rgb = palette()
+  const outside = Uint16Array.from([0, 9, (RED << 8) | 128 | 12, (RED << 8) | 128 | 12, (3 << 8) | 128 | 12, 3 << 8 | 12])
+  const redTint = [rgb[RED * 4], rgb[RED * 4 + 1], rgb[RED * 4 + 2], 1]
+  for (const [paint, on, tint] of [[undefined, true], [{ variant: 'patrol' }, true], [{ variant: 'red' }, false, redTint], [{}, false, redTint],
+    [{ variant: 'white' }, false, undefined], [{ variant: 'black' }, false, [0.014, 0.015, 0.018, 1]]]) {
+    const hero = vehicleHero(record, 'http://localhost/cars/patrol.json', paint, outside)
     assert.equal(hero.liveryOn, on, `paint ${JSON.stringify(paint)} wears the livery: ${hero.liveryOn}`)
-    assert.deepEqual(hero.tint, on ? [...spec.livery.primary, 1] : undefined, `paint ${JSON.stringify(paint)} tint`)
+    assert.deepEqual(hero.tint, on ? [...spec.livery.primary, 1] : tint, `paint ${JSON.stringify(paint)} tint`)
   }
-  assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }).liveryOn, undefined)
+  assert.equal(vehicleHero(record, 'http://localhost/cars/patrol.json', { variant: 'black' }, outside).paintMaterialId, 4)
+  assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).liveryOn, undefined)
+  assert.deepEqual(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).tint, redTint)
+  assert.deepEqual(heroPaintFinish({ variant: 'red' }, undefined), {}, 'no outside cells: the hero keeps its own white')
+})
+
+test('a hero is one registry entry: every table reads it, and a missing field throws at load', () => {
+  // A registered car missing a required field throws, naming the car and the field.
+  const dummy = () => structuredClone({ ...HERO_VEHICLES.patrol, cuts: undefined, modules: undefined, id: 'dummy' })
+  for (const field of ['cuts', 'cabin.seals', 'workbench.crops', 'handling.grip', 'glbs']) {
+    const car = { ...dummy(), cuts: HERO_VEHICLES.patrol.cuts }
+    const path = field.split('.'), last = path.pop()
+    delete path.reduce((o, f) => o[f], car)[last]
+    assert.throws(() => defineHeroVehicles({ dummy: car }), new RegExp(`Hero vehicle "dummy" is missing required field "${field.replace('.', '\\.')}"`))
+  }
+  assert.throws(() => defineHeroVehicles({ dummy: { ...dummy(), cuts: HERO_VEHICLES.patrol.cuts, workbench: { suites: {}, crops: { 'podium-wheel': [] } } } }), /crops for shot "podium-wheel"/)
+  assert.ok(REQUIRED.includes('cabin.seals') && REQUIRED.includes('workbench.crops'))
+  // Every table a hero used to need a line in is read from its entry.
+  for (const h of Object.values(HERO_VEHICLES)) {
+    assert.equal(CUT_SPECS[h.id], h.cuts, `${h.id} cut spec`)
+    assert.equal(CABINS[h.id], h.cabin.look, `${h.id} cabin colours`)
+    assert.equal(WHEEL_PRESETS[h.id], h.wheels, `${h.id} wheels`)
+    assert.equal(HANDLING[h.id], h.handling, `${h.id} handling`)
+    assert.ok(Object.keys(h.workbench.suites).every((suite) => WORKBENCH_SUITE_ASSETS[suite] === h.id), `${h.id} suites`)
+    // A registered hero with no reviewed mask would bake as a plain car without complaint.
+    assert.ok(existsSync(new URL(`../sf/masks/${h.id}/mask.json`, import.meta.url)), `${h.id} has reviewed masks`)
+  }
+  // The kept library's lines come from the table: a GLB-only car joins when --baked has its GLB, with no line of its own.
+  const glbOnly = { ...dummy(), cuts: HERO_VEHICLES.patrol.cuts, glbs: ['dummy-v1.glb'], colours: ['white', 'red'] }
+  const heroes = { ...HERO_VEHICLES, dummy: glbOnly }
+  const has = (files) => (path) => files.some((f) => path.endsWith(`/${f}`))
+  const lines = heroKeptLines(heroes, { shelf: '/shelf', bakedDir: '/baked', exists: has(['dummy-v1.glb']) })
+  assert.deepEqual(lines.map((l) => l.id), ['suv', 'dummy'], 'shelf heroes always, GLB-only heroes when their GLB is there')
+  assert.deepEqual(lines[1], { id: 'dummy', file: '', name: 'Caliber Interceptor', colours: ['white', 'red'] })
+  assert.equal(lines[0].file, '/shelf/3fa7e950af55009f59480a4c.json')
+  assert.deepEqual(heroKeptLines(heroes, { shelf: '/shelf', bakedDir: '', exists: () => true }).map((l) => l.id), ['suv'])
 })
 
 test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cleanly when absent', () => {
@@ -644,7 +696,7 @@ function assertHeroLod1(t, bake) {
 }
 
 const opt = process.argv.indexOf('--glb')
-const path = opt < 0 ? (existsSync(DEFAULT_RICHTER_GLB) ? DEFAULT_RICHTER_GLB : null) : process.argv[opt + 1]
+const path = opt < 0 ? (existsSync(DEFAULT_HERO_GLB) ? DEFAULT_HERO_GLB : null) : process.argv[opt + 1]
 const available = Boolean(path && existsSync(path))
 test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels', { skip: available ? false : 'real-asset check unavailable without --glb' }, (t) => {
   const bake = bakeGlbToCar({

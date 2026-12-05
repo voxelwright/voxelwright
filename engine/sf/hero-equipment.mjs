@@ -2,14 +2,14 @@
 // pods, built from a car's `equipment` spec (sf/cars/<id>-cuts.mjs) in fine cells of its rest grid (+x front, +y up,
 // z across, `mid` the centreline). Everything is one bolt-on part (`part`, BOLT_ANTENNA by default) so a civilian
 // paint hides it with the instance's part mask, and it rides the grille extras into both LOD0 and the coarse LOD1.
-// Lenses are LAMP triangles with the strobe sub-roles hero-mesh.ts lights (5 red, 6 blue, 7 amber); housings and
+// Lenses are LAMP triangles with the strobe sub-roles hero-mesh.ts lights (`HERO_SUBROLES.LAMP.STROBE_*`); housings and
 // antennas are matte trim.
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
 
 const TRIM_MATTE = 2
 const LAMP = 4
-/** LAMP sub-roles hero-mesh.ts draws as police strobes (sub 1..4 are the car's own lamps). */
-export const STROBE_SUBROLE = Object.freeze({ red: 5, blue: 6, amber: 7 })
+/** LAMP sub-roles hero-mesh.ts draws as police strobes, by colour (page/hero-limits.mjs `HERO_SUBROLES.LAMP`). */
+export const STROBE_SUBROLE = Object.freeze({ red: HERO_SUBROLES.LAMP.STROBE_RED, blue: HERO_SUBROLES.LAMP.STROBE_BLUE, amber: HERO_SUBROLES.LAMP.STROBE_AMBER })
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]

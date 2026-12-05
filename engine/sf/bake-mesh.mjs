@@ -38,6 +38,8 @@ import { cabinOf, packWord } from './cabin.mjs'
 import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
+import { HERO_VEHICLES } from './hero-vehicles.mjs'
+import { paintBase, paintColour } from './paints.mjs'
 import { clipInteriorToShell, fillPockets, hollowShell, lightOf, paintOf } from './sculpt-cars.mjs'
 
 export const BAKE_CACHE_VERSION = 1
@@ -130,25 +132,11 @@ const SEAM_LONG = 24, SEAM_WIDE = 6
 
 const MAT_PLASTER = 9, MAT_GLASS = 11, MAT_STEEL = 12, MAT_ROOFING = 14, MAT_LAMP = 15
 
-const COLOURS = {
-  white: (g) => 1 + Math.max(0, Math.min(14, g - 7)),
-  silver: (g) => 1 + Math.max(0, Math.min(14, g - 3)),
-  black: (g) => 1 + Math.min(14, g + 4),
-  // The Bay Highway Patrol livery's own black (the hero draws its white doors and roof; voxel looks stay black).
-  patrol: (g) => 1 + Math.min(14, g + 4),
-  red: (g) => 16 + 0 * 10 + (g < 5 ? 3 : g < 9 ? 4 : g < 11 ? 5 : 6),
-  navy: (g) => 16 + 16 * 10 + (g < 4 ? 5 : 6),
-  green: (g) => 16 + 9 * 10 + (g < 4 ? 8 : 9),
-  beige: (g) => 16 + 3 * 10 + (g < 4 ? 0 : g < 9 ? 7 : 8),
-  blue: (g) => 16 + 15 * 10 + (g < 5 ? 3 : g < 9 ? 4 : 5),
-  taxi: (g) => 16 + 4 * 10 + (g < 9 ? 4 : 5),
-}
 
+/** Drawn wheels by cabin (page/wheels.ts): the Marconi 3's silver turbine wheels, and each hero's own (sf/hero-vehicles.mjs). */
 export const WHEEL_PRESETS = {
   saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-  suv: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
-  // The Caliber Interceptor's split five-spoke Y wheels in matte black over red calipers.
-  patrol: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, h.wheels])),
 }
 
 // ── Zero-dependency GLB v2 reader ──
@@ -3824,7 +3812,7 @@ const matOf = (k) => k & 15
 const colOf = (k) => (k >> 8) & 255
 const darkRubber = (k) => matOf(k) === MAT_ROOFING && colOf(k) >= 13 && colOf(k) <= 15
 const rolesOf = (pal, isPaint) => pal.map((k) => !k ? '' : matOf(k) === MAT_GLASS ? 'glass' : matOf(k) === MAT_LAMP ? 'lamp' : isPaint(k) ? 'paint' : darkRubber(k) ? 'tyre' : 'trim')
-const repaint = (pal, isPaint, name, shift = 0) => pal.map((k) => (k && isPaint(k) ? matOf(k) | (COLOURS[name](Math.max(0, Math.min(14, lightOf(k) + (name === 'black' || name === 'patrol' ? 0 : shift)))) << 8) : k))
+const repaint = (pal, isPaint, name, shift = 0) => pal.map((k) => (k && isPaint(k) ? matOf(k) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8) : k))
 function shiftOf(cells, isPaint) {
   const n = new Map()
   for (const k of cells) if (k && isPaint(k)) n.set(k, (n.get(k) ?? 0) + 1)

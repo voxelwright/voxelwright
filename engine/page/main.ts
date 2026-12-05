@@ -4682,7 +4682,7 @@ async function main() {
     })) : undefined
     let hero: VehicleHero | undefined
     // A paint laid over its roles (the Valet's) is none of its variants: the car's livery comes off.
-    try { hero = vehicleHero(m, file, paint === undefined ? undefined : {}) }
+    try { hero = vehicleHero(m, file, paint === undefined ? undefined : {}, fine?.[0]?.cells) }
     catch (error) { console.warn(`${file}: ${String(error)}`) }
     return { ...m, cells, fine, hero }
   }

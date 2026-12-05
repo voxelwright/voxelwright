@@ -62,14 +62,13 @@ import {
   latestPageSourceMtimeMs,
   parseCropRect,
   parseWorkbenchArgs,
-  RICHTER_BAKE_POSE,
+  DEFAULT_HERO_POSE,
   upscaleNearestRgba,
   WORKBENCH_ROOT,
   WORKTREE_ROOT,
 } from '../sf/workbench.mjs'
 import {
-  DEFAULT_RICHTER_GLB,
-  RICHTER_ROI_CROPS,
+  DEFAULT_HERO_GLB,
   resolveShotRoiCrops,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
@@ -84,7 +83,7 @@ import {
   WORKBENCH_KNOBS_BYTES,
   WORKBENCH_KNOBS_FLOATS,
 } from '../page/workbench-knobs.ts'
-import { bakeDefaults } from '../sf/hero-vehicles.mjs'
+import { bakeDefaults, HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
 import {
   SHADER_PROBE_SAMPLE_FLOATS,
   unpackShaderProbeSample,
@@ -876,7 +875,7 @@ try {
     console.log('  ok   hero crop pins three rest points, preserves exposed core, and uploads a bounded occupancy change')
   }
 
-  // ── 11. RICHTER_ROI_CROPS, 4x nearest-neighbor upscaling, contact sheet, and new CLI flags ──
+  // ── 11. Per-car crops, 4x nearest-neighbor upscaling, contact sheet, and new CLI flags ──
   {
     const expectedShotKeys = [
       'city-day-3q',
@@ -895,15 +894,20 @@ try {
       'trackb-wreck-front',
       'trackb-wreck-rear',
     ]
-    assert.deepEqual(Object.keys(RICHTER_ROI_CROPS), expectedShotKeys, 'RICHTER_ROI_CROPS defines all 15 canonical shots')
-    assert.equal(RICHTER_ROI_CROPS['driver-seat'].length, 3, 'driver-seat has 3 ROIs (seat-left, seat-wheel, seat-right)')
-    assert.deepEqual(RICHTER_ROI_CROPS['driver-seat'].map((r) => r.roi), ['seat-left', 'seat-wheel', 'seat-right'])
+    const RICHTER_CROPS = HERO_VEHICLES.suv.workbench.crops
+    assert.deepEqual(Object.keys(RICHTER_CROPS), expectedShotKeys, 'the Richter K3 has crops for all 15 canonical shots')
+    assert.equal(RICHTER_CROPS['driver-seat'].length, 3, 'driver-seat has 3 ROIs (seat-left, seat-wheel, seat-right)')
+    assert.deepEqual(RICHTER_CROPS['driver-seat'].map((r) => r.roi), ['seat-left', 'seat-wheel', 'seat-right'])
+    // Crops are per car: the same framing lands elsewhere on the long low Interceptor, and the asset is required.
+    assert.notDeepEqual(resolveShotRoiCrops('patrol', 'podium-wheel'), resolveShotRoiCrops('suv', 'podium-wheel'))
+    assert.deepEqual(resolveShotRoiCrops('patrol', 'driver-seat'), [], 'no crops the car does not list')
+    assert.throws(() => resolveShotRoiCrops(undefined, 'podium-wheel'), /asset id/)
 
     // Proportional scaling when viewport differs from 1280x720.
-    const scaled = resolveShotRoiCrops('podium-neon-rear', 640, 360)
+    const scaled = resolveShotRoiCrops('suv', 'podium-neon-rear', 640, 360)
     assert.equal(scaled.length, 1)
     assert.deepEqual(scaled[0], { roi: 'neon-glass', x: 380, y: 85, w: 100, h: 70, scale: 4 })
-    assert.deepEqual(resolveShotRoiCrops('podium-white-3q', 1280, 720), [], 'unlisted shot returns empty ROI list')
+    assert.deepEqual(resolveShotRoiCrops('suv', 'podium-white-3q', 1280, 720), [], 'unlisted shot returns empty ROI list')
 
     // Nearest-neighbor 4x upscaling: exact pixel blocks with zero blurring.
     const srcW = 4, srcH = 3
@@ -946,7 +950,7 @@ try {
       }
     }
     const cropsDir = join(tmp, 'roi-crops')
-    const tiles = extractAndWriteShotRoiCrops({ width: frameW, height: frameH, data: frameData }, 'driver-seat', cropsDir)
+    const tiles = extractAndWriteShotRoiCrops({ width: frameW, height: frameH, data: frameData }, 'suv', 'driver-seat', cropsDir)
     assert.equal(tiles.length, 3, 'driver-seat extracts 3 upscaled crop PNGs')
     for (const t of tiles) {
       assert.equal(existsSync(t.path), true, `crop PNG written: ${t.roi}`)
@@ -976,7 +980,7 @@ try {
     assert.match(formatUsage(), /--bake-hero/, 'usage mentions --bake-hero')
     assert.match(formatUsage(), /--hero-only/, 'usage mentions --hero-only')
     assert.match(formatUsage(), /--crops/, 'usage mentions --crops')
-    console.log('  ok   RICHTER_ROI_CROPS, nearest-neighbor 4x upscaling, contact sheet, and --crops/--bake-hero/--hero-only CLI parsing')
+    console.log('  ok   per-car crops, nearest-neighbor 4x upscaling, contact sheet, and --crops/--bake-hero/--hero-only CLI parsing')
   }
 
   {
@@ -993,8 +997,8 @@ try {
     assert.match(formatUsage(), /--baseline <defects\.json>/, 'usage documents the oracle baseline')
     assert.deepEqual(DIFF_ORACLE_SHOTS, ['podium-white-3q', 'podium-white-front', 'podium-white-rear'])
     assert.ok(DIFF_ORACLE_ROOT.endsWith(join('vw-workbench', 'diff-oracle')))
-    assert.deepEqual({ ...RICHTER_BAKE_POSE }, { long: 184, pad: 2, fitTall: 0.357, fitWide: 0.4013, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 })
-    assert.ok(Object.isFrozen(RICHTER_BAKE_POSE))
+    assert.deepEqual({ ...DEFAULT_HERO_POSE }, { long: 184, pad: 2, fitTall: 0.357, fitWide: 0.4013, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 })
+    assert.ok(Object.isFrozen(DEFAULT_HERO_POSE))
     console.log('  ok   diff-oracle CLI parsing, usage, default shots and the shared Richter bake pose')
   }
 
@@ -1085,11 +1089,11 @@ try {
     const enc = encodeRuns(sample)
     assert.deepEqual([...decodeRuns(enc, sample.length)], [...sample], 'decodeRuns is exact inverse of encodeRuns')
 
-    if (existsSync(DEFAULT_RICHTER_GLB)) {
+    if (existsSync(DEFAULT_HERO_GLB)) {
       const heroDir = join(tmp, 'hero-only-parity')
       mkdirSync(heroDir, { recursive: true })
       const suvOpts = {
-        glbPath: DEFAULT_RICHTER_GLB,
+        glbPath: DEFAULT_HERO_GLB,
         id: 'suv',
         name: 'Richter K3',
         kind: 'car',
@@ -1124,15 +1128,15 @@ try {
 
   // ── 14. Expanded focal ROI crops (headlight-l, grille, taillight-l) + --refs ref-compare.png generator ──
   {
-    const frontRois = resolveShotRoiCrops('podium-white-front', 1280, 720).map((r) => r.roi)
+    const frontRois = resolveShotRoiCrops('suv', 'podium-white-front', 1280, 720).map((r) => r.roi)
     assert.ok(frontRois.includes('headlight-l'), 'podium-white-front includes headlight-l crop')
     assert.ok(frontRois.includes('grille'), 'podium-white-front includes grille crop')
     assert.ok(frontRois.includes('front-bumper'), 'podium-white-front includes front-bumper crop')
-    const frontBumper = resolveShotRoiCrops('podium-white-front', 1280, 720).find((r) => r.roi === 'front-bumper')
+    const frontBumper = resolveShotRoiCrops('suv', 'podium-white-front', 1280, 720).find((r) => r.roi === 'front-bumper')
     assert.ok(frontBumper.y <= 350 && frontBumper.y + frontBumper.h >= 600, 'front-bumper encompasses full headlights + grille without slicing')
-    const hl3qRois = resolveShotRoiCrops('podium-headlight', 1280, 720).map((r) => r.roi)
+    const hl3qRois = resolveShotRoiCrops('suv', 'podium-headlight', 1280, 720).map((r) => r.roi)
     assert.ok(hl3qRois.includes('headlight-l-3q'), 'podium-headlight includes headlight-l-3q crop')
-    const rearRois = resolveShotRoiCrops('podium-white-rear', 1280, 720).map((r) => r.roi)
+    const rearRois = resolveShotRoiCrops('suv', 'podium-white-rear', 1280, 720).map((r) => r.roi)
     assert.ok(rearRois.includes('taillight-l'), 'podium-white-rear includes taillight-l crop')
 
     const parsedRefs = parseWorkbenchArgs(['run', 'richter-all', '--crops', '--refs', join(tmp, 'refs')])

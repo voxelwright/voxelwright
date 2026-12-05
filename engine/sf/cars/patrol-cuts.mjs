@@ -30,9 +30,6 @@ export const PATROL_OVERRIDES = Object.freeze({
   panelRecessCells: 0.0,
   reduceTarget: 42_000,
   intake: Object.freeze({ minX: 173.5, maxY: 28.6 }),
-  // A coupe's four panes (windscreen, backlight, two door glasses); its roof is under the Richter's D-pillar baffles,
-  // and its door-card seals drop below the 39-cell beltline so they never show through the door glass.
-  cabin: Object.freeze({ panes: 4, dPillarBaffles: false, doorSealTop: 38.0 }),
   replaceCuts: Object.freeze({
     'front-bumper': {
       name: 'front-bumper',

@@ -2,6 +2,7 @@
 import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
 import { parseHeroLivery, type HeroLivery } from './hero-livery.ts'
+import { palette } from './march.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
@@ -139,8 +140,39 @@ export type HeroPaint = { readonly variant?: string } | undefined
 /** Whether a car in `paint` wears `livery`: in its own paint or the livery's variant only; any other is plain, its kit hidden. */
 export const wearsLivery = (livery: HeroLivery, paint: HeroPaint): boolean => paint === undefined || paint.variant === livery.variant
 
-/** The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule). */
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown }, url: string, paint: HeroPaint): VehicleHero | undefined {
+/** Kind bit 128 (kinds.rs POLISHED, page/spells.ts): a cell of a car's paint. */
+const PAINT_BIT = 128
+let paletteRgb: Float32Array | undefined
+/**
+ * The finish a hero takes in a plain paint (#584), the one rule every spawn path shares (the workbench, the street's
+ * woken cars, kept and Valet cars): white keeps the hero's own pearl white; navy, green and black are their OEM
+ * finishes (paint material and tint); any other paint is the colour most of the outside look's paint cells
+ * (`outside`, kinds with the paint bit) are. A car wearing its livery takes the livery's tint instead (`vehicleHero`).
+ */
+export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | undefined): { tint?: HeroInstance['paintTint']; paintMaterialId?: number } {
+  if (paint === undefined || paint.variant === 'white') return {}
+  // Pacific Blue Pearl metallic (EPFL RGL [1] Pearl flake tinted to Pacific Blue).
+  if (paint.variant === 'navy') return { paintMaterialId: 1, tint: [0.05, 0.16, 0.42, 1] }
+  // Military Olive Satin wrap (EPFL RGL [2] Military green wrap with native Beer coatTint).
+  if (paint.variant === 'green') return { paintMaterialId: 2 }
+  // Jet Black deep obsidian gloss (EPFL RGL [4] Solid gloss + obsidian tint).
+  if (paint.variant === 'black') return { paintMaterialId: 4, tint: [0.014, 0.015, 0.018, 1] }
+  if (!outside) return {}
+  const counts = new Uint32Array(256)
+  for (let i = 0; i < outside.length; i++) if (outside[i] & PAINT_BIT) counts[outside[i] >>> 8]++
+  let most = 0
+  for (let i = 1; i < counts.length; i++) if (counts[i] > counts[most]) most = i
+  if (!counts[most]) return {}
+  const rgb = paletteRgb ??= palette()
+  return { tint: [rgb[most * 4], rgb[most * 4 + 1], rgb[most * 4 + 2], 1] }
+}
+
+/**
+ * The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule),
+ * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
+ * caller has none: a plain paint then keeps the hero's own white unless it is a named OEM finish).
+ */
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -170,6 +202,7 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   const livery = parseHeroLivery(doc.heroLivery, url)
   const worn = livery !== undefined && wearsLivery(livery, paint)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
+    ...(worn ? {} : heroPaintFinish(paint, outside)),
     ...(livery ? { livery, liveryOn: worn, ...(worn ? { tint: [...livery.primary, 1] as const } : {}) } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }

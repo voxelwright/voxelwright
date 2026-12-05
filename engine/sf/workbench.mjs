@@ -23,8 +23,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng, writePng } from './detail.mjs'
 import {
-  DEFAULT_RICHTER_GLB,
-  RICHTER_ROI_CROPS,
+  DEFAULT_HERO_GLB,
   WORKBENCH_SUITES,
   resolveShotRoiCrops,
   resolveWorkbenchShot,
@@ -33,6 +32,18 @@ import {
 import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * The commit a workbench run was made from and whether its tree had changes (`git status --porcelain`), read in this
+ * checkout (never the caller's cwd), so a manifest says what made its frames. `sha` null outside a git checkout.
+ */
+export function gitStamp(cwd = here) {
+  const git = (...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })
+  const head = git('rev-parse', 'HEAD')
+  if (head.status !== 0) return { sha: null, dirty: null }
+  const status = git('status', '--porcelain')
+  return { sha: head.stdout.trim(), dirty: status.status === 0 ? status.stdout.trim().length > 0 : null }
+}
 export const ENGINE_ROOT = resolve(here, '..')
 export const WORKTREE_ROOT = resolve(ENGINE_ROOT, '..')
 export const WORKBENCH_ROOT = join(WORKTREE_ROOT, '.voxelwright', 'workbench')
@@ -41,7 +52,8 @@ export const DEFAULT_LOG = join(WORKBENCH_ROOT, 'daemon.log')
 export const DEFAULT_ASSETS_DIR = join(WORKBENCH_ROOT, 'assets')
 export const DEFAULT_RENDERS_DIR = join(WORKBENCH_ROOT, 'renders')
 /** The Richter K3 (`suv`) bake pose (#696); every hero's own is its sf/hero-vehicles.mjs entry's `pose`. */
-export const RICHTER_BAKE_POSE = HERO_VEHICLES.suv.pose
+/** The pose a source that is no hero is baked and oracled in: the Richter K3's. */
+export const DEFAULT_HERO_POSE = HERO_VEHICLES.suv.pose
 export const DIFF_ORACLE_ROOT = join(tmpdir(), 'vw-workbench', 'diff-oracle')
 export const DIFF_ORACLE_SHOTS = Object.freeze(['podium-white-3q', 'podium-white-front', 'podium-white-rear'])
 
@@ -337,11 +349,11 @@ export function buildContactSheetRgba(tiles, { cols, gap = 16, pad = 16, headerH
 }
 
 /**
- * Extracts all canonical `RICHTER_ROI_CROPS` matching `shotName`, upscales each 4x with exact nearest-neighbor,
- * writes `<cropsDir>/<roi>.png`, and returns generated tile metadata + RGBA buffers.
+ * Extracts hero `assetId`'s crops of `shotName` (its entry's `workbench.crops`), upscales each 4x with exact
+ * nearest-neighbor, writes `<cropsDir>/<roi>.png`, and returns generated tile metadata + RGBA buffers.
  */
-export function extractAndWriteShotRoiCrops(decodedImg, shotName, cropsDir) {
-  const rois = resolveShotRoiCrops(shotName, decodedImg.width, decodedImg.height)
+export function extractAndWriteShotRoiCrops(decodedImg, assetId, shotName, cropsDir) {
+  const rois = resolveShotRoiCrops(assetId, shotName, decodedImg.width, decodedImg.height)
   if (!rois.length) return []
   mkdirSync(cropsDir, { recursive: true })
   const tiles = []
@@ -1420,7 +1432,9 @@ async function cmdShot(opts = {}) {
   let contactSheetPath = null
   if (wantAutoCrops) {
     const cropsDir = resolve(opts.cropsDir ?? join(dirname(outFile), 'crops'))
-    roiTiles = extractAndWriteShotRoiCrops(fullDecoded, shotName, cropsDir)
+    const assetId = opts.assetId ?? flag('id')
+    if (!assetId) throw new Error(`--crops for "${shotName}" needs the hero it was taken of (--id <id>): crops are per car`)
+    roiTiles = extractAndWriteShotRoiCrops(fullDecoded, assetId, shotName, cropsDir)
     if (roiTiles.length) {
       cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
       if (!opts.deferContactSheet) {
@@ -1605,6 +1619,7 @@ async function cmdSweep(opts = {}) {
 
   const summary = {
     ok: true,
+    git: gitStamp(),
     knob,
     shot: shotSpec.name,
     crop: cropSpec ?? null,
@@ -1671,7 +1686,7 @@ async function cmdRun() {
   const wantBakeHero = hasFlag('bake-hero')
   const wantAutoCrops = hasFlag('crops')
   const refsArg = flag('refs')
-  const glbPath = resolve(flag('glb', resolved.glb || DEFAULT_RICHTER_GLB))
+  const glbPath = resolve(flag('glb', resolved.glb || DEFAULT_HERO_GLB))
   const baselineArg = flag('baseline')
   const cropSpec = flag('crop')
   const knobsArg = flag('knobs')
@@ -1725,6 +1740,7 @@ async function cmdRun() {
   const saveRun = () => {
     const manifest = {
       ok: rendered.length === resolved.shots.length,
+      git: gitStamp(),
       suite: resolved.suite,
       assetId: resolved.assetId,
       assetPath,
@@ -1762,6 +1778,7 @@ async function cmdRun() {
       st,
       out: outFile,
       shotName: shot.name,
+      assetId: resolved.assetId,
       allowBlank: shot.allowBlank ?? allowBlankRun,
       env: shot.env,
       light: shot.light,
@@ -1974,7 +1991,7 @@ async function cmdDiffOracle() {
   const shots = String(flag('shots', DIFF_ORACLE_SHOTS.join(','))).split(',').map((s) => s.trim()).filter(Boolean).map(resolveWorkbenchShot)
   const outDir = resolve(flag('out', join(DIFF_ORACLE_ROOT, `run-${Date.now()}`)))
   const id = String(flag('id', 'suv'))
-  const glbPath = resolve(flag('glb', heroVehicle(id)?.glb ?? DEFAULT_RICHTER_GLB))
+  const glbPath = resolve(flag('glb', heroVehicle(id)?.glb ?? DEFAULT_HERO_GLB))
   const ss = Math.max(1, Math.min(4, Math.round(Number(flag('ss', '2')))))
   const top = Math.max(1, Math.round(Number(flag('top', '8'))))
   const baselinePath = flag('baseline') ? resolve(flag('baseline')) : null
@@ -1987,7 +2004,7 @@ async function cmdDiffOracle() {
   }
   const record = JSON.parse(readFileSync(assetPath, 'utf8'))
   if (!record.heroMesh) throw new Error(`${assetPath} has no heroMesh: the oracle compares hero cars only`)
-  const pack = await oracle.buildOraclePack({ glbPath, outDir: assetDir, id, pose: heroVehicle(id)?.pose ?? RICHTER_BAKE_POSE })
+  const pack = await oracle.buildOraclePack({ glbPath, outDir: assetDir, id, pose: heroVehicle(id)?.pose ?? DEFAULT_HERO_POSE })
   const hero = await oracle.loadHeroLookup(assetPath)
   const heroMeshUrl = `/workbench/asset/${record.heroMesh.url}`
   await oracle.prepareOverlays({ drawText: drawBitmapText })
@@ -2034,7 +2051,7 @@ async function cmdDiffOracle() {
     console.error(`diff-oracle ${shot.name}: ${analysis.blobs.filter(oracle.isListed).length} listed of ${analysis.blobs.length} blobs, depth residual p50 ${analysis.alignment.depthP50} p95 ${analysis.alignment.depthP95} fine cells (${cap.ms} ms capture)`)
   }
   const report = {
-    ok: true, version: 1, asset: assetPath, glb: glbPath, pack: pack.path, ss, top, outDir,
+    ok: true, version: 1, git: gitStamp(), asset: assetPath, glb: glbPath, pack: pack.path, ss, top, outDir,
     at: new Date().toISOString(), totalMs: Math.round(performance.now() - t0), shots: results,
   }
   if (baseline) report.baseline = { path: baselinePath, ...oracle.compareWithBaseline(baseline, report) }
