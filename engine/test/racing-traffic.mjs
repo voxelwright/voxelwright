@@ -7,8 +7,9 @@
 //   2. `raceTraffic` with a line through the bore holds the bore and the roads that lead only into it, and for a minute
 //      none of the street's own cars is on them, though the street keeps making cars round it;
 //   3. the race's density (the menu's Traffic) makes fewer cars: Low carries well under the street's own number;
-//   4. let go (null), the bore carries cars again.
-// Sections 2 and 3 fail on the code before this check (no `raceTraffic`: the bore keeps its cars, the menu's Traffic
+//   4. a robotaxi frozen in a junction drives on, and none freezes while the race runs;
+//   5. let go (null), the bore carries cars again.
+// Sections 2 to 4 fail on the code before this check (no `raceTraffic`: the bore keeps its cars, the menu's Traffic
 // changed nothing).
 //
 //   node test/racing-traffic.mjs
@@ -128,7 +129,16 @@ st.raceTraffic({ line, density: 0.33 })
 const low = visit()
 check(full > 0 && low <= Math.ceil(full * 0.5), `Low (0.33) carries well under the street's own number (${low} against ${full})`)
 
-console.log('4. let go')
+console.log('4. no robotaxi stands frozen in a race')
+// (The race is on, Low, from section 3; the eye where it last came to.)
+const frozen = st.robotaxis.triggerStuck('intersection')
+check(!!frozen, `a robotaxi is frozen in a junction as the race runs (${frozen ? frozen.serviceName : 'none could be'})`)
+let still = 0, later = 0
+run(2, () => { still = st.robotaxis.stuck.length })
+run(120, () => { later = Math.max(later, st.robotaxis.stuck.length) })
+check(still === 0 && later === 0, `it drives on within two seconds, and none freezes in two minutes of racing (frozen after 2 s: ${still}, most later: ${later})`)
+
+console.log('5. let go')
 st.raceTraffic(null)
 // The eye 150 m off the bore's side, looking away: where the street makes cars.
 view.eye = [mx - (tz / tl) * 1500, 60, mz + (tx / tl) * 1500]; view.forward = [tz / tl, 0, -tx / tl]
