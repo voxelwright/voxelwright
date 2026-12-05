@@ -35,6 +35,7 @@ import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { brandForCar } from './badges.mjs'
 import { cabinOf } from './cabin.mjs'
 import { bakeGlbToCar, WHEEL_PRESETS, writeBakedCar, writeProvenance } from './bake-mesh.mjs'
+import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
 
 const hereDir = dirname(fileURLToPath(import.meta.url))
 const root = dirname(hereDir)
@@ -170,6 +171,8 @@ const COLOURS = {
   white: (g) => 1 + Math.max(0, Math.min(14, g - 7)),
   silver: (g) => 1 + Math.max(0, Math.min(14, g - 3)),
   black: (g) => 1 + Math.min(14, g + 4),
+  // The Bay Highway Patrol livery's own black (the hero draws its white doors and roof; voxel looks stay black).
+  patrol: (g) => 1 + Math.min(14, g + 4),
   red: (g) => 16 + 0 * 10 + (g < 5 ? 3 : g < 9 ? 4 : g < 11 ? 5 : 6),
   navy: (g) => 16 + 16 * 10 + (g < 4 ? 5 : 6),
   green: (g) => 16 + 9 * 10 + (g < 4 ? 8 : 9),
@@ -193,7 +196,7 @@ const darkRubber = (k) => material(k) === ROOFING && colourOf(k) >= 13 && colour
  * it was darker (a seam, a shadow under a crease), rather than grey all over. Black is not shifted: the SUV's own dark
  * grey would land it on the grey it already is.
  */
-const repaint = (kinds, paint, name, shift = 0) => kinds.map((k) => (k && paint(k) ? material(k) | (COLOURS[name](Math.max(0, Math.min(14, lightOf(k) + (name === 'black' ? 0 : shift)))) << 8) : k))
+const repaint = (kinds, paint, name, shift = 0) => kinds.map((k) => (k && paint(k) ? material(k) | (COLOURS[name](Math.max(0, Math.min(14, lightOf(k) + (name === 'black' || name === 'patrol' ? 0 : shift)))) << 8) : k))
 /** How far a look's paint is from step 8: what `repaint` shifts it by. Its paint is the kind most of its paint cells are. */
 function shiftOf(kinds, paint) {
   const n = new Map()
@@ -214,10 +217,13 @@ function tuneMotor(id, motor) {
 const TAIL = { suv: 'loop' }
 /** The kind most of a look's painted cells are. */
 const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
-/** Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). */
+/**
+ * Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). The hero cars' pose, cabin
+ * and handling come from their entry in sf/hero-vehicles.mjs.
+ */
 const BAKED_SPECS = {
   saloon: { glbs: ['marconi-3.glb', 'saloon.glb', 'tesla-views2-colour.glb'], fitTall: 0.307, fitWide: 0.3945, panoramicRoof: true, bilateralIters: 3 },
-  suv: { glbs: ['richter-k3-lci.glb', 'richter-k3.glb', 'suv.glb', 'bmw-views2-colour.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5, hero: true },
+  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, { glbs: h.glbs }])),
 }
 
 function runCli(argv = process.argv.slice(2)) {
@@ -230,8 +236,8 @@ function runCli(argv = process.argv.slice(2)) {
   const resolveMaskDir = (id) => {
     const candidates = [
       ...(masksRoot ? [join(resolve(masksRoot), id)] : []),
-      // Richter's checked-in traces belong to its fingerprinted hero recipe.
-      ...(id === 'suv' ? [] : [join(hereDir, 'masks', id)]),
+      // A hero's checked-in traces belong to its fingerprinted hero recipe.
+      ...(heroVehicle(id) ? [] : [join(hereDir, 'masks', id)]),
       ...(bakedDir ? [join(resolve(bakedDir), `${id}-masks`)] : []),
     ]
     return candidates.find((p) => existsSync(p)) ?? ''
@@ -267,24 +273,21 @@ function runCli(argv = process.argv.slice(2)) {
           console.log(`  ${id}: --primary-only fallback to full build (no existing per=8 cabin in ${join(out, `${id}.json`)})`)
         }
         const skipCabin = Boolean(existingCabin)
+        const hero = heroBakeOptions(id)
+        const cabin = hero?.cabin ?? id
         const t0 = performance.now()
         const { record: rawRecord, provenance, stats, heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes } = bakeGlbToCar({
           glbPath,
           id,
-          hero: spec.hero,
+          ...(hero ?? { long: 184, fitTall: spec.fitTall, fitWide: spec.fitWide, bilateralIters: spec.bilateralIters, panoramicRoof: spec.panoramicRoof }),
           name,
           kind,
-          long: 184,
-          fitTall: spec.fitTall,
-          fitWide: spec.fitWide,
-          bilateralIters: spec.bilateralIters,
-          cabin: skipCabin ? '__skip__' : id,
-          ...(skipCabin ? { wheels: WHEEL_PRESETS[id] ?? WHEEL_PRESETS.saloon, powertrain: id === 'saloon' ? 'electric' : 'combustion' } : {}),
+          cabin: skipCabin ? '__skip__' : cabin,
+          ...(skipCabin ? { wheels: WHEEL_PRESETS[cabin] ?? WHEEL_PRESETS.saloon, powertrain: hero?.powertrain ?? (id === 'saloon' ? 'electric' : 'combustion') } : {}),
           colours,
-          badges: !noBadges,
+          badges: !noBadges && hero?.badges !== false,
           brand: brandForCar(id),
-          tail: TAIL[id],
-          panoramicRoof: spec.panoramicRoof,
+          tail: TAIL[id] ?? hero?.tail,
           cache: useCache,
           cacheDir,
           ...(maskDir ? { maskDir } : {}),
@@ -424,6 +427,9 @@ function runCli(argv = process.argv.slice(2)) {
   }
   kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'Marconi 3', 'car', ['white', 'black', 'red', 'navy', 'silver'])
   kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'Richter K3', 'car', ['white', 'black', 'green', 'beige', 'navy', 'red'])
+  // Car #2 has no kept shelf record: it is baked only from its GLB, and left out quietly when `--baked` lacks one.
+  const patrol = HERO_VEHICLES.patrol
+  if (bakedDir && patrol.glbs.some((g) => existsSync(join(bakedDir, g)))) kept('patrol', '', patrol.name, 'car', [...patrol.colours])
   kept('hatch', join(root, 'make/kept/0782ba87f3267813204077d0.json'), 'blue saloon', 'car', ['red', 'silver', 'white', 'taxi', 'green'])
 
   // ── The fleet, written by hand (sf/fleet.mjs): what no kept record has ──

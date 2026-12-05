@@ -89,10 +89,11 @@ function tangentFrame(points, uv, n) {
   return [a, dot(b,bitangent) < 0 ? b.map((x) => -x) : b, n]
 }
 
-function roleOf(layer, point, size) {
+function roleOf(layer, point, size, intake = null) {
   if (layer === 4) return (point[0] >= size[0] / 2 ? HERO_SUBROLE.LAMP_FL : HERO_SUBROLE.LAMP_RL) + Number(point[2] >= size[2] / 2)
-  // Front lower intakes use procedural louver/honeycomb shading without detailAtlas smear.
-  if (layer === 2 && point[0] > size[0] - 20 && point[1] < 26.5) return HERO_SUBROLE.GRILLE_INTAKE
+  // Front grille and intakes use procedural louver/honeycomb shading without detailAtlas smear (the cut spec's
+  // `intake` box; the Richter's lower intakes by default).
+  if (layer === 2 && point[0] > (intake?.minX ?? size[0] - 20) && point[1] < (intake?.maxY ?? 26.5)) return HERO_SUBROLE.GRILLE_INTAKE
   // The rear plate sits below the hatch roundel in the reviewed rest pose.
   if (layer === 6) return point[0] < size[0] / 2 && point[1] < size[1] * .57 ? HERO_SUBROLE.PLATE_REAR : HERO_SUBROLE.ROUNDEL
   return 0
@@ -141,7 +142,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false }) {
+export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -229,7 +230,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     const layer = exterior.labels[face]
     const part = exteriorParts[face]
     const centroid = blend(points, [1/3,1/3,1/3])
-    const marked = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size)
+    const marked = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size, intake)
     // The mask draws the source's own shut lines per pixel, so the traced seam strip becomes plain paint.
     const role = surfaceMask && layer === 0 && marked === HERO_SUBROLE.SHUTLINE ? 0 : marked
     const region = role || layer === 4
@@ -450,7 +451,8 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
 
   // Match both sides of the roundel seam to the receiving panel. Its
   // raised source boss has bevel normals that would outline the polygon.
-  const roundelPanels = [
+  // A spec with `badges: false` (no roundels) bends nothing; with none it keeps the Richter's two.
+  const roundelPanels = badges === false ? [null, null] : [
     { center: badges?.front?.centre ?? [182.65,37.8,46], normal: unit(badges?.front?.normal ?? [.38,.925,0]) },
     { center: badges?.rear?.centre ?? [3.64,43.06,46], normal: unit(badges?.rear?.normal ?? [-.98,-.20,0]) },
   ]
@@ -458,6 +460,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   for (const fan of fans.values()) {
     if (fan.layer !== 0 && !badgeFans.has(fan)) continue
     const panel = roundelPanels[Number(fan.p[0] < size[0] * .5)]
+    if (!panel) continue
     const radius = Math.hypot(...difference(fan.p,panel.center))
     const t = Math.min(1, Math.max(0, (5.5 - radius) / 2.7))
     const weight = badgeFans.has(fan) ? 1 : t*t*(3-2*t)

@@ -99,10 +99,17 @@ function intersection(origin, target, a, b, c) {
   return t > 1e-5 && t < 1 - 1e-5
 }
 
-/** Form rounded inward returns along the reviewed glass sockets in fine cells. */
-export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined }) {
+/**
+ * Form rounded inward returns along the reviewed glass sockets in fine cells. `spec` is the cut spec's `cabin`: how
+ * many pane sockets the car has (`panes`, the Richter K3's eight by default) and whether it takes the Richter's
+ * D-pillar baffles behind its rear quarter glass (`dPillarBaffles`), and the top of its A-pillar door-card seals
+ * (`doorSealTop`, the Richter's 45.2): a car with a lower beltline drops them so they never show through door glass.
+ */
+export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined, spec = {} }) {
+  const { panes = 8, dPillarBaffles = true, doorSealTop = 45.2 } = spec
+  const sealDrop = doorSealTop - 45.2
   const loops = paneLoops(exterior)
-  if (loops.length < 8) throw new Error(`expected the eight Richter pane sockets, found ${loops.length}`)
+  if (loops.length < panes) throw new Error(`expected ${panes} pane sockets, found ${loops.length}`)
   const vertices = [], triangles = [], innerRings = []
   const profiles = [[0.02, 0.15], [0.05, 0.50], [0.20, 1.05], [0.65, 1.65]]
   const samplesPerLoop = 48
@@ -216,8 +223,9 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
       [80.0, 33.0, midZ + side * 31.8],
     ]
     for (let i = 0; i < cols.length; i++) {
-      vertices.push({ p: cols[i].map(Math.f16round), n: nIn })
-      vertices.push({ p: bots[i].map(Math.f16round), n: nIn })
+      const drop = (q) => [q[0], q[1] + sealDrop, q[2]].map(Math.f16round)
+      vertices.push({ p: drop(cols[i]), n: nIn })
+      vertices.push({ p: drop(bots[i]), n: nIn })
     }
     for (let i = 0; i < cols.length - 1; i++) {
       const a = base + i * 2, b = base + i * 2 + 1, c = base + (i + 1) * 2, d = base + (i + 1) * 2 + 1
@@ -226,6 +234,7 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     }
     // Opaque interior D-pillar trim baffle tucked behind the rear quarter window Hofmeister kink
     // so studio lights behind the rear hatch never leak as a bright white sliver along the quarter glass edge.
+    if (!dPillarBaffles) continue
     const dBase = vertices.length
     const dNorm = unit([0.65, -0.15, -side * 0.74])
     const dTop = [

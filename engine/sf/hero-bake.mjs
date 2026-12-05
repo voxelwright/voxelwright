@@ -18,6 +18,8 @@ import {
 import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
+import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
+import { buildHeroEquipment } from './hero-equipment.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
 const DEFAULT_MASKS_ROOT = new URL('./masks/', import.meta.url)
@@ -62,7 +64,7 @@ export function selectHeroBody(glb, baked, recipe) {
       || components.some((c) => c.invalidEdges)
       || sha256(new Uint8Array(membership.buffer)) !== recipe.componentSha256
       || !baked.size.every((n,i) => n === recipe.projection.size[i])) {
-    throw new Error('Richter posed component identity does not match the reviewed recipe')
+    throw new Error(`Hero "${recipe.id ?? recipe.assetId}" posed component identity does not match the reviewed recipe`)
   }
   const indices = new Uint32Array(components[0].triangles * 3)
   const materials = new Uint32Array(components[0].triangles)
@@ -119,6 +121,7 @@ function markRoles(exterior, size, marks) {
 
 export const CUT_SPECS = Object.freeze({
   suv: buildRichterK3Cuts,
+  patrol: buildPatrolCuts,
 })
 
 /** Per-vehicle modular GLB packs (#584): `(modulesDir?) => { subs, rim?, cockpit?, eye } | null`. */
@@ -186,7 +189,7 @@ export const HERO_LOD1_TARGET = 8_500
  * far from the eye: the shell is one part (BODY), the grille FRONT_BUMPER, with its own detail charts for the lamps,
  * badges and plates. Its panes draw as opaque smoked glass (`HeroInstance.opaqueGlass`), since no cabin is behind them.
  */
-export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutSpec, grille = null, vehicleId = 'vehicle' }) {
+export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutSpec, grille = null, equipment = null, vehicleId = 'vehicle' }) {
   const target = cutSpec.lod1Target ?? HERO_LOD1_TARGET
   const coarseShell = quantizeHeroExterior(reduceHeroExterior(reduced.positions, reduced.indices, reduced.labels, target))
   const coarse = grille ? recessGrilleCavity(coarseShell, cutSpec.grille) : coarseShell
@@ -195,13 +198,14 @@ export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutS
     source: { ...source, labels },
     exterior: coarse,
     roles,
-    cabin: null, engineBay: null, wheelLiners: null, grille, panelRims: null,
+    cabin: null, engineBay: null, wheelLiners: null, grille: mergeHeroExtras(grille, equipment), panelRims: null,
     glb,
     normalAxes: baked.normalAxes,
     size: baked.size,
     marks: recipe.marks ?? [],
     normalSmoothZones: cutSpec.normalSmoothZones,
     badges: cutSpec.badges,
+    intake: cutSpec.intake,
   })
   const triangles = mesh.indices.length / 3
   if (!(triangles > 0 && triangles <= MAX_HERO_LOD1_TRIANGLES)) {
@@ -274,7 +278,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
 
   const moduleBake = bakeHeroModules(modules, { eye })
   const modularBay = Boolean(moduleBake?.heroSubMeshes.some((s) => s.slot === 'engineBay'))
-  const cabin = buildHeroCabin(exterior, { outside, eye, seats, screenAnchor: moduleBake?.cockpit?.screen })
+  const cabin = buildHeroCabin(exterior, { outside, eye, seats, screenAnchor: moduleBake?.cockpit?.screen, spec: resolvedCutSpec.cabin })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
     throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, eye ${JSON.stringify(eye)})`)
   }
@@ -286,8 +290,9 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   // Solid inward return flanges along every opening/breakaway panel border (separate double-sided extra).
   const rimSpec = resolvedCutSpec.panelRims
   const panelRims = rimSpec === false ? null : buildHeroPanelRims(exteriorClean, rimSpec ?? {})
-  // Procedural trim (grille, exhaust tips) shares one draw path through the atlas.
-  const grille = mergeHeroExtras(grilleOnly, resolvedCutSpec.exhaustTips ? buildHeroExhaustTips(resolvedCutSpec.exhaustTips) : null)
+  // Procedural trim (grille, exhaust tips, livery equipment) shares one draw path through the atlas.
+  const equipment = buildHeroEquipment(resolvedCutSpec.equipment)
+  const grille = mergeHeroExtras(grilleOnly, resolvedCutSpec.exhaustTips ? buildHeroExhaustTips(resolvedCutSpec.exhaustTips) : null, equipment)
 
   const roles = markRoles(exteriorClean, baked.size, recipe.marks)
   const mesh = chartHeroMesh({
@@ -305,13 +310,14 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     marks: recipe.marks ?? [],
     normalSmoothZones: resolvedCutSpec.normalSmoothZones,
     badges: resolvedCutSpec.badges,
+    intake: resolvedCutSpec.intake,
     surfaceMask: true,
   })
   const triangles = mesh.indices.length / 3
   if (triangles < 12000 || triangles > MAX_HMS_TRIANGLES || mesh.layers.some((layer) => !layer.triangles)) {
     throw new Error(`Hero "${vehicleId}" triangle budget or layer coverage failed (${triangles} triangles)`)
   }
-  for (let part = 0; part <= HERO_PART_ID.FENDER_FR; part++) {
+  for (const part of resolvedCutSpec.requiredParts ?? Array.from({ length: HERO_PART_ID.FENDER_FR + 1 }, (_, p) => p)) {
     if (part === HERO_PART_ID.ENGINE_BAY && modularBay) continue
     if (!mesh.parts[part]) throw new Error(`Hero "${vehicleId}" curve-sliced mesh is missing part ${part}`)
   }
@@ -323,7 +329,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   if (immutableBytes > MAX_HMS_BYTES) {
     throw new Error(`Hero "${vehicleId}" mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
   }
-  const lod1 = bakeHeroLod1({ reduced, source, labels: rawLabels, glb, baked, recipe, cutSpec: resolvedCutSpec, grille: grilleOnly, vehicleId })
+  const lod1 = bakeHeroLod1({ reduced, source, labels: rawLabels, glb, baked, recipe, cutSpec: resolvedCutSpec, grille: grilleOnly, equipment, vehicleId })
   // Lossless per-pixel paint/trim, shut-line and gloss-trim mask over the LOD0 atlas UVs (`heroSurfaceMask`).
   const heroSurfaceMaskBytes = mesh.surfaceMask ? writePng(HERO_SURFACE_MASK_SIDE, HERO_SURFACE_MASK_SIDE, mesh.surfaceMask) : null
   const tEnd = performance.now()
@@ -339,7 +345,10 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
         centerLat: wheel.z / 4, restHubY: wheel.y / 4, minY: wheel.ground / 4,
         radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
       })),
-    heroBadges: resolvedCutSpec.badges,
+    heroBadges: resolvedCutSpec.badges || null,
+    // The livery (page/hero-livery.ts) with the bolt-on part its equipment rides, which plain paints hide.
+    ...(resolvedCutSpec.livery ? { heroLivery: { ...resolvedCutSpec.livery,
+      equipmentParts: resolvedCutSpec.equipment ? [resolvedCutSpec.equipment.part ?? HERO_PART_ID.BOLT_ANTENNA] : [] } } : {}),
     ...(moduleBake ? { heroSubMeshes: moduleBake.heroSubMeshes, rimMesh: moduleBake.rimMesh, heroCockpit: moduleBake.cockpit } : {}),
     stats: {
       modules: moduleBake ? moduleBake.stats : 'procedural',
@@ -360,6 +369,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
       engineBayTriangles: engineBay?.triangles.length ?? 0,
       wheelLinerTriangles: wheelLiners.triangles.length,
       grilleTriangles: grille?.triangles.length ?? 0,
+      equipmentTriangles: equipment?.triangles.length ?? 0,
       panelRimTriangles: panelRims?.triangles.length ?? 0,
       panelRimVertices: panelRims?.vertices.length ?? 0,
       lod1: lod1.stats,

@@ -51,6 +51,15 @@ export const CABINS = {
     rim: k(grey(14)), spoke: k(grey(11)), hub: k(grey(13)), accent: k(grey(6)),
     screen: 'richter', spokes: 'three', headrest: 'apart',
   },
+  // The Caliber Interceptor: an all-black patrol cockpit, charcoal cloth seats with darker bolsters, a matte dash
+  // with a dark-red strip, the Richter-style wide screen and a three-spoke wheel, one-piece sport headrests.
+  patrol: {
+    seat: k(grey(12)), bolster: k(grey(13)), seam: k(grey(10)), base: k(grey(13)),
+    dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(hue(0, 6)), slot: k(grey(14)), lower: k(grey(14)),
+    card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(14)),
+    rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
+    screen: 'richter', spokes: 'three', headrest: 'one-piece',
+  },
 }
 const SCREEN_FACE = k(grey(13)), SCREEN_PANEL = k(grey(12)), SCREEN_DARK = k(grey(14)), SCREEN_LIGHT = k(grey(6))
 const SCREEN_ROAD = k(grey(11)), SCREEN_ROUTE = k(hue(14, 3)), SCREEN_WATER = k(hue(16, 7)), SCREEN_PARK = k(hue(9, 8))

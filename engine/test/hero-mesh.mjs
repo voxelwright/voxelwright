@@ -14,6 +14,11 @@ import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '../sf/hero-bake.mjs'
 import { deriveGenericVehicleCuts, detectVehicleLandmarks } from '../sf/hero-landmarks.mjs'
 import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.mjs'
+import { buildPatrolCuts } from '../sf/cars/patrol-cuts.mjs'
+import { buildHeroEquipment, STROBE_SUBROLE } from '../sf/hero-equipment.mjs'
+import { buildHeroExhaustTips } from '../sf/hero-engine-bay.mjs'
+import { HERO_VEHICLES, heroBakeOptions } from '../sf/hero-vehicles.mjs'
+import { packLivery, parseHeroLivery } from '../page/hero-livery.ts'
 import { heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_RICHTER_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
@@ -372,6 +377,19 @@ test('non-bypassable 5-view silhouette fidelity and front/rear material symmetry
   assert.ok(asym.front.CHROME_METAL.imbalance > 0.08, `asymmetric chrome slat fails gate: ${JSON.stringify(asym.front.CHROME_METAL)}`)
 })
 
+/** The parts a cut spec makes: BODY is the base shell, ENGINE_BAY its `engineBay`, COCKPIT the hero cabin. */
+function collectSpecParts(spec) {
+  const parts = new Set([HERO_PART_ID.BODY, HERO_PART_ID.COCKPIT])
+  if (spec.engineBay) parts.add(HERO_PART_ID.ENGINE_BAY)
+  for (const c of spec.cuts) {
+    if (c.targetType === 'part') {
+      parts.add(c.target)
+      if (c.mirrorTarget !== undefined) parts.add(c.mirrorTarget)
+    }
+  }
+  return parts
+}
+
 test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 for Richter K3 and synthetic sedan', () => {
   const expectedCutParts = [
     HERO_PART_ID.FRONT_BUMPER, HERO_PART_ID.REAR_BUMPER, HERO_PART_ID.HOOD, HERO_PART_ID.TAILGATE,
@@ -379,18 +397,6 @@ test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 
     HERO_PART_ID.GLASS_FIXED, HERO_PART_ID.LAMPS_FRONT, HERO_PART_ID.LAMPS_REAR,
     HERO_PART_ID.FENDER_FL, HERO_PART_ID.FENDER_FR,
   ]
-  const collectSpecParts = (spec) => {
-    // BODY (0) is the base shell, ENGINE_BAY (9) comes from spec.engineBay, COCKPIT (10) comes from buildHeroCabin.
-    const parts = new Set([HERO_PART_ID.BODY, HERO_PART_ID.COCKPIT])
-    if (spec.engineBay) parts.add(HERO_PART_ID.ENGINE_BAY)
-    for (const c of spec.cuts) {
-      if (c.targetType === 'part') {
-        parts.add(c.target)
-        if (c.mirrorTarget !== undefined) parts.add(c.mirrorTarget)
-      }
-    }
-    return parts
-  }
 
   // 1. Richter K3 [188, 70, 90] using its real reviewed masks + wheels/wells.
   const suvDir = new URL('../sf/masks/suv/', import.meta.url)
@@ -474,6 +480,73 @@ test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 
   const fallbackSpec = deriveGenericVehicleCuts(noMaskLandmarks)
   const fbParts = collectSpecParts(fallbackSpec)
   for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(fbParts.has(p), `fallback spec missing partId ${p}`)
+})
+
+test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its livery and its patrol kit', () => {
+  const spec = buildPatrolCuts()
+  assert.equal(spec.doors, 2)
+  const parts = collectSpecParts(spec)
+  for (const p of spec.requiredParts) assert.ok(parts.has(p), `patrol spec missing partId ${p}`)
+  for (const p of [HERO_PART_ID.DOOR_RL, HERO_PART_ID.DOOR_RR]) {
+    assert.ok(!spec.requiredParts.includes(p) && !parts.has(p), `a coupe has no rear door part ${p}`)
+  }
+  // Its door-card seals drop below the 39-cell beltline: at the Richter's 45.2 they showed through the door glass.
+  assert.deepEqual(spec.cabin, { panes: 4, dPillarBaffles: false, doorSealTop: 38 })
+  // Dark-chrome tips: every chrome face carries the DARK_CHROME sub-role with UVs HMS1 accepts; the default stays bright.
+  const tips = buildHeroExhaustTips(spec.exhaustTips)
+  const chrome = tips.triangles.filter((t) => t.layer === 3)
+  assert.equal(chrome.length, 2 * 2 * 2 * 16 * 2)
+  assert.ok(chrome.every((t) => t.sub === HERO_SUBROLE.DARK_CHROME))
+  for (const { ids } of chrome) {
+    const [u0, u1, u2] = ids.map((i) => tips.vertices[i].uv.map((x) => Math.round(x * 65535)))
+    assert.notEqual((u1[0] - u0[0]) * (u2[1] - u0[1]), (u1[1] - u0[1]) * (u2[0] - u0[0]), 'a dark-chrome face has degenerate UVs')
+  }
+  assert.ok(buildHeroExhaustTips({ ...spec.exhaustTips, finish: undefined }).triangles.every((t) => t.sub === 0))
+  assert.throws(() => buildHeroExhaustTips({ ...spec.exhaustTips, finish: 'gold' }), /finish/)
+  assert.equal(spec.badges, false)
+  assert.ok(spec.intake.minX > 170 && spec.intake.maxY < 30)
+  // Its pose is the one the reviewed masks are bound to, and the bake takes its handling with sport and heavy.
+  assert.deepEqual({ ...HERO_VEHICLES.patrol.pose }, { long: 191, pad: 2, fitTall: 0.282, fitWide: 0.397, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 })
+  const mask = JSON.parse(readFileSync(new URL('../sf/masks/patrol/mask.json', import.meta.url), 'utf8'))
+  for (const key of ['long', 'fitTall', 'fitWide', 'bilateralIters']) assert.equal(mask.projection.pose[key], HERO_VEHICLES.patrol.pose[key])
+  assert.equal(heroBakeOptions('patrol').handling, 'patrol')
+  assert.equal(heroBakeOptions('coupe'), null)
+
+  // The kit is one bolt-on part; its lenses are LAMP faces with strobe sub-roles, and every face is wound outward.
+  const kit = buildHeroEquipment(spec.equipment)
+  assert.ok(kit.triangles.every((t) => t.part === HERO_PART_ID.BOLT_ANTENNA))
+  const lenses = kit.triangles.filter((t) => t.layer === 4)
+  assert.ok(lenses.length >= 16 && lenses.every((t) => Object.values(STROBE_SUBROLE).includes(t.sub)))
+  for (const colour of Object.values(STROBE_SUBROLE)) assert.ok(lenses.some((t) => t.sub === colour), `no strobe lens of sub-role ${colour}`)
+  for (const { ids } of kit.triangles) {
+    const [a, b, c] = ids.map((i) => kit.vertices[i].p)
+    const n = kit.vertices[ids[0]].n
+    const e = [[b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]]
+    const face = [e[0][1] * e[1][2] - e[0][2] * e[1][1], e[0][2] * e[1][0] - e[0][0] * e[1][2], e[0][0] * e[1][1] - e[0][1] * e[1][0]]
+    assert.ok(face[0] * n[0] + face[1] * n[1] + face[2] * n[2] > 0, 'an equipment face is wound inward')
+  }
+  // Mirrored strobes keep their colours: blue on the grille's left, red and blue pods on both rockers.
+  const grilleLens = lenses.filter((t) => kit.vertices[t.ids[0]].p[0] > 186)
+  assert.deepEqual([...new Set(grilleLens.map((t) => t.sub))].sort(), [STROBE_SUBROLE.red, STROBE_SUBROLE.blue])
+
+  // The record's livery validates, packs its parts and boxes only while worn, and refuses bad input.
+  const livery = parseHeroLivery({ ...spec.livery, equipmentParts: [HERO_PART_ID.BOLT_ANTENNA] }, 'patrol.json')
+  assert.equal(livery.secondaryParts, (1 << HERO_PART_ID.DOOR_FL | 1 << HERO_PART_ID.DOOR_FR) >>> 0)
+  assert.equal(livery.equipmentParts, 1 << HERO_PART_ID.BOLT_ANTENNA)
+  const [maskOn, worn, roof, doors] = packLivery(0xffffffff, livery, true)
+  assert.equal(maskOn, 0xffffffff)
+  assert.equal(worn & 0xffff, livery.secondaryParts)
+  assert.ok(worn & (1 << 16) && worn & (1 << 17) && worn >>> 24 === 1)
+  assert.deepEqual([roof & 255, roof >>> 8 & 255, roof >>> 16 & 255, roof >>> 24], [53, 104, 49, 58])
+  assert.deepEqual([doors & 255, doors >>> 8 & 255, doors >>> 16 & 255, doors >>> 24], [71, 127, 8, 40])
+  const [, plain, plainRoof, plainDoors] = packLivery(0xffffffff, livery, false)
+  assert.equal(plain & 0x1ffff, 0, 'a plain paint carries no second colour')
+  assert.ok(plain & (1 << 17) && plain >>> 24 === 1, 'its grille and blank plates stay the car\'s')
+  assert.deepEqual([plainRoof, plainDoors], [0, 0])
+  assert.throws(() => parseHeroLivery({ ...spec.livery, variant: 'Bad Name' }, 'x'), /variant/)
+  assert.throws(() => parseHeroLivery({ ...spec.livery, roof: [10, 5, 0, 1] }, 'x'), /roof/)
+  assert.throws(() => parseHeroLivery({ ...spec.livery, secondaryParts: [16] }, 'x'), /secondaryParts/)
+  assert.throws(() => parseHeroLivery({ ...spec.livery, grille: 'chrome' }, 'x'), /grille/)
 })
 
 test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cleanly when absent', () => {

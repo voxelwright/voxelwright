@@ -36,6 +36,8 @@ export function inspectHeroTopology(positions, indices) {
 
 export const HERO_SUBROLE = Object.freeze({
   GENERIC: 0, LAMP_FL: 1, LAMP_FR: 2, LAMP_RL: 3, LAMP_RR: 4, ROUNDEL: 5, PLATE_FRONT: 6, PLATE_REAR: 7, FRIT: 8, SHUTLINE: 9, COCKPIT_DISPLAY: 8, GRILLE_INTAKE: 9,
+  // CHROME_METAL: smoked dark chrome (a patrol car's exhaust tips, #584).
+  DARK_CHROME: 2,
 })
 
 const ATLAS_LENGTHS = HMS1_ATLAS_SIDES.map((side) => side * side * 4)

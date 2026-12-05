@@ -168,7 +168,14 @@ function buildMakingFromDoc(
   })
 
   const hero = vehicleHero(doc, url)
-  if (hero && variant?.name === 'navy') {
+  // A livery is worn by its own variant only: any other paint is plain, with its kit hidden (#584).
+  if (hero?.livery && variant && variant.name !== hero.livery.variant) {
+    hero.liveryOn = false
+    hero.tint = undefined
+  }
+  if (hero?.liveryOn) {
+    // The livery's primary paint is already the hero's tint.
+  } else if (hero && variant?.name === 'navy') {
     // Pacific Blue Pearl metallic (EPFL RGL [1] Pearl flake tinted to Pacific Blue)
     hero.paintMaterialId = 1
     hero.tint = [0.05, 0.16, 0.42, 1]
@@ -454,6 +461,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
               bytes: h.skin.bytes, occupancyRevision: h.live?.revision ?? 0,
               occupancyBytes: h.live?.kinds.length ?? 0,
               lastDirtyBytes: h.live?.dirty?.size.reduce((a, b) => a * b, 1) ?? h.live?.kinds.length ?? 0,
+              ...(h.livery ? { livery: h.livery.variant, liveryOn: !!h.liveryOn } : {}),
+              ...(h.partMask !== undefined ? { partMask: h.partMask } : {}),
             })),
           } } : {}),
           thingId: st.thing.id,

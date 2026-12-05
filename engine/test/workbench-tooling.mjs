@@ -58,6 +58,7 @@ import {
   formatUsage,
   generateRefCompareFromDir,
   latestDaemonSourceMtimeMs,
+  assertStagedVariant,
   latestPageSourceMtimeMs,
   parseCropRect,
   parseWorkbenchArgs,
@@ -1179,11 +1180,24 @@ try {
   }
 
   {
+    // A shot must wear the paint it asked for: an environment switch that reloaded the patrol from its load-time
+    // spec staged its livery (variant 0) for `podium-white-3q` (#584).
+    const asset = { variants: ['patrol', 'black', 'white'], variant: 0 }
+    assert.throws(() => assertStagedVariant(asset, 'white'), /staged variant "patrol", asked for "white"/)
+    assert.throws(() => assertStagedVariant(asset, 'teal'), /unknown variant "teal"/)
+    assert.doesNotThrow(() => assertStagedVariant({ ...asset, variant: 2 }, 'white'))
+    assert.doesNotThrow(() => assertStagedVariant({ ...asset, variant: 2 }, 2))
+    assert.doesNotThrow(() => assertStagedVariant(asset, undefined))
+    assert.doesNotThrow(() => assertStagedVariant({ variants: [], variant: 0 }, 'white'))
+    console.log('  ok   assertStagedVariant (a shot wears the paint it asked for)')
+  }
+
+  {
     // Stale-daemon detection: page sources of every served kind and the daemon's own code are tracked.
     const root = join(tmp, 'mtime-engine')
     const pageDir = join(root, 'page')
     mkdirSync(join(pageDir, 'sub'), { recursive: true })
-    mkdirSync(join(root, 'sf'), { recursive: true })
+    mkdirSync(join(root, 'sf', 'cars'), { recursive: true })
     const stamp = (file, sec) => { writeFileSync(file, 'x'); utimesSync(file, sec, sec) }
     stamp(join(pageDir, 'a.ts'), 1000)
     stamp(join(pageDir, 'notes.txt'), 9000)
@@ -1196,7 +1210,8 @@ try {
     stamp(join(root, 'sf', 'workbench.mjs'), 200)
     stamp(join(root, 'sf', 'workbench-suites.mjs'), 300)
     stamp(join(root, 'sf', 'notes.md'), 9999)
-    stamp(join(root, 'sf', 'cars'), 9999)
+    stamp(join(root, 'sf', 'cars.json'), 9999)
+    stamp(join(root, 'sf', 'cars', 'notes.md'), 9999)
     assert.equal(latestDaemonSourceMtimeMs(root), 300_000, 'tracks workbench*.mjs and ignores non-module sf files')
     stamp(join(root, 'serve.mjs'), 400)
     assert.equal(latestDaemonSourceMtimeMs(root), 400_000, 'serve.mjs edits mark the daemon stale')
@@ -1207,9 +1222,11 @@ try {
     assert.equal(latestDaemonSourceMtimeMs(root), 600_000, 'hero-atlas.mjs edits mark the daemon stale')
     stamp(join(root, 'sf', 'bake-mesh.mjs'), 700)
     assert.equal(latestDaemonSourceMtimeMs(root), 700_000, 'bake-mesh.mjs edits mark the daemon stale')
+    stamp(join(root, 'sf', 'cars', 'patrol-cuts.mjs'), 800)
+    assert.equal(latestDaemonSourceMtimeMs(root), 800_000, 'a car cut spec (sf/cars/*.mjs) edit marks the daemon stale')
     assert.equal(latestDaemonSourceMtimeMs(join(tmp, 'no-such-engine')), 0, 'missing sources read as 0')
     assert.ok(latestDaemonSourceMtimeMs() > 0 && latestPageSourceMtimeMs() > 0, 'real engine sources are found')
-    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs)')
+    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs, sf/cars/*.mjs)')
   }
 
   console.log('workbench-tooling: ok')

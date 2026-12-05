@@ -696,6 +696,11 @@ pub(crate) struct Reduced {
     pub parts: Vec<u8>,
 }
 
+/// Room kept free in the QEM heap for one collapse's re-pushed candidates (both directions around the new vertex).
+const PUSH_SLACK: usize = 1 << 16;
+/// Most bytes the QEM heap reserves: one wasm32 allocation stops at 2 GiB, and the mesh needs the rest of the 4 GiB.
+const HEAP_BYTES_MAX: usize = 3 << 29;
+
 pub(crate) fn reduce(
     points: &[Point],
     faces: &[[u32; 3]],
@@ -712,7 +717,17 @@ pub(crate) fn reduce(
         return None;
     }
     let mut mesh = Mesh::new(points, faces, labels, parts)?;
-    let mut heap = BinaryHeap::new();
+    // The heap is reserved once and never grows: at millions of source faces a doubling would need the old and new
+    // buffers at once, past wasm32's 4 GB (#584). Twice the first fill (at most `HEAP_BYTES_MAX`) leaves room for the
+    // re-pushed candidates; the purge below keeps it inside, and only drops entries the pop loop skips anyway, so the
+    // result does not change.
+    let first: usize = (0..mesh.vertices.len()).map(|a| mesh.neighbors(a).len()).sum();
+    let cap = first
+        .saturating_mul(2)
+        .min(HEAP_BYTES_MAX / std::mem::size_of::<Collapse>())
+        .max(first)
+        .saturating_add(PUSH_SLACK);
+    let mut heap = BinaryHeap::with_capacity(cap);
     // Consider both directions since a protected endpoint may only survive.
     for a in 0..mesh.vertices.len() {
         for b in mesh.neighbors(a) {
@@ -739,8 +754,8 @@ pub(crate) fn reduce(
                     }
                 }
             }
-            // Stale heap entries outnumber current edges late in the bake.
-            if heap.len() > remaining * 10 {
+            // Stale heap entries outnumber current edges late in the bake, or fill its fixed room.
+            if heap.len() > remaining * 10 || heap.len() + PUSH_SLACK > cap {
                 heap.retain(|c| {
                     c.generations == [mesh.vertices[c.a].generation, mesh.vertices[c.b].generation]
                 });

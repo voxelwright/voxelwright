@@ -1,19 +1,11 @@
-// Built-in canonical Richter K3 17-shot Asset Workbench suites (#584).
+// Built-in canonical Asset Workbench suites (#584): the Richter K3's 17 shots and the Caliber Interceptor's.
 // Matches exact presets, scenarios, and lighting names in `engine/page/workbench-vehicle.ts`
 // and `engine/page/workbench-lights.ts`.
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
+import { HERO_VEHICLES } from './hero-vehicles.mjs'
 
-export const DEFAULT_RICHTER_GLB = join(
-  homedir(),
-  '.village',
-  'engine',
-  'asset-bench',
-  'richter-k3-v2',
-  'out',
-  'richter-k3-lci.glb',
-)
+export const DEFAULT_RICHTER_GLB = HERO_VEHICLES.suv.glb
 
 export const RICHTER_PODIUM_SHOTS = [
   { name: 'podium-white-3q', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'three-quarter' },
@@ -41,15 +33,40 @@ export const RICHTER_TRACKB_SHOTS = [
   { name: 'trackb-wreck-rear', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'wreck', preset: 'wreck-rear' },
 ]
 
+/**
+ * The Caliber Interceptor (`patrol`): its Bay Highway Patrol livery (variant `patrol`, light bar and strobes on) from
+ * the reference's angles, then the plain white paint (equipment hidden) on the Richter's podium and city shots.
+ */
+export const PATROL_LIVERY_SHOTS = [
+  { name: 'patrol-livery-3q', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'three-quarter', variant: 'patrol' },
+  { name: 'patrol-livery-front', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'front', variant: 'patrol' },
+  { name: 'patrol-livery-rear', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'rear', variant: 'patrol' },
+  { name: 'patrol-livery-side', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'side', variant: 'patrol' },
+  { name: 'patrol-city-noon', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'pristine', preset: 'three-quarter', variant: 'patrol' },
+  { name: 'patrol-night-front', env: 'city', scenario: 'night-front', preset: 'night-front', variant: 'patrol' },
+]
+
+export const PATROL_SHOTS = [
+  ...PATROL_LIVERY_SHOTS,
+  // The pearl-white civilian paint (no livery, no kit) on the Richter's podium framings.
+  ...RICHTER_PODIUM_SHOTS.filter((s) => !s.name.startsWith('podium-badge')).map((s) => ({ ...s, variant: 'white' })),
+  { ...RICHTER_CITY_SHOTS[0], variant: 'patrol' },
+]
+
 export const WORKBENCH_SUITES = {
   'richter-podium': RICHTER_PODIUM_SHOTS,
   'richter-city': RICHTER_CITY_SHOTS,
   'richter-trackb': RICHTER_TRACKB_SHOTS,
   'richter-all': [...RICHTER_PODIUM_SHOTS, ...RICHTER_CITY_SHOTS, ...RICHTER_TRACKB_SHOTS],
+  'patrol-livery': PATROL_LIVERY_SHOTS,
+  'patrol-all': PATROL_SHOTS,
 }
 
+/** The hero each built-in suite bakes and loads (the Richter K3 when unlisted). */
+export const WORKBENCH_SUITE_ASSETS = Object.freeze({ 'patrol-livery': 'patrol', 'patrol-all': 'patrol' })
+
 export const RICHTER_SHOTS_BY_NAME = Object.fromEntries(
-  WORKBENCH_SUITES['richter-all'].map((s) => [s.name, s]),
+  [...WORKBENCH_SUITES['richter-all'], ...PATROL_LIVERY_SHOTS].map((s) => [s.name, s]),
 )
 
 export const RICHTER_ROI_REF_SIZE = [1280, 720]
@@ -88,10 +105,18 @@ export const RICHTER_ROI_CROPS = {
   'trackb-wreck-front': [{ roi: 'b-wfront', x: 180, y: 210, w: 920, h: 420, scale: 4 }],
   'trackb-wreck-rear': [{ roi: 'b-wrear', x: 220, y: 210, w: 860, h: 420, scale: 4 }],
 }
+// The patrol livery's views frame like the white ones: the same crops under a `livery-` name (crops are files by ROI
+// name), plus its light bar and door.
+const liveryCrops = (shot) => RICHTER_ROI_CROPS[shot].map((c) => ({ ...c, roi: `livery-${c.roi}` }))
+export const PATROL_ROI_CROPS = {
+  'patrol-livery-front': [...liveryCrops('podium-white-front'), { roi: 'livery-lightbar', x: 430, y: 150, w: 420, h: 120, scale: 4 }],
+  'patrol-livery-rear': liveryCrops('podium-white-rear'),
+  'patrol-livery-side': [...liveryCrops('podium-white-side'), { roi: 'livery-door', x: 420, y: 230, w: 420, h: 260, scale: 4 }],
+}
 
 /** Resolves canonical ROI crops for a shot name, proportionally scaled and clamped to `(width, height)`. */
 export function resolveShotRoiCrops(shotName, width = RICHTER_ROI_REF_SIZE[0], height = RICHTER_ROI_REF_SIZE[1]) {
-  const defs = RICHTER_ROI_CROPS[String(shotName)]
+  const defs = RICHTER_ROI_CROPS[String(shotName)] ?? PATROL_ROI_CROPS[String(shotName)]
   if (!defs || !defs.length || !(width > 0) || !(height > 0)) return []
   const sx = width / RICHTER_ROI_REF_SIZE[0]
   const sy = height / RICHTER_ROI_REF_SIZE[1]
@@ -125,6 +150,8 @@ export function resolveWorkbenchSuite(suiteOrPath, shotFilter = null) {
 
   if (Object.prototype.hasOwnProperty.call(WORKBENCH_SUITES, suiteName)) {
     shots = WORKBENCH_SUITES[suiteName].map((s) => ({ ...s }))
+    assetId = WORKBENCH_SUITE_ASSETS[suiteName] ?? 'suv'
+    glb = HERO_VEHICLES[assetId].glb
   } else {
     const abs = resolve(suiteName)
     if (!existsSync(abs)) {
@@ -136,6 +163,7 @@ export function resolveWorkbenchSuite(suiteOrPath, shotFilter = null) {
     } else if (raw && typeof raw === 'object' && Array.isArray(raw.shots)) {
       shots = raw.shots.map((s, idx) => ({ name: s.name ?? `shot-${idx + 1}`, ...s }))
       if (typeof raw.assetId === 'string' && raw.assetId) assetId = raw.assetId
+      if (Object.hasOwn(HERO_VEHICLES, assetId)) glb = HERO_VEHICLES[assetId].glb
       if (typeof raw.glb === 'string' && raw.glb) glb = resolve(raw.glb)
       if (typeof raw.name === 'string' && raw.name) suiteName = raw.name
     } else {

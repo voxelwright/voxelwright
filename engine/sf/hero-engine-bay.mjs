@@ -2,6 +2,7 @@
 // arch liners / undertray sealing for curve-sliced multi-part hero vehicles (#584).
 // Parameterized by bay box and wheel wells so Cars #2-#11 share the exact same builder.
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_SUBROLE } from './hero-mesh.mjs'
 
 const TRIM_MATTE = 2
 const CHROME_METAL = 3
@@ -54,15 +55,16 @@ function createBuilder() {
     const base = vertices.length
     for (let j = 0; j <= nv; j++) {
       for (let i = 0; i < cols; i++) {
-        const { p, n } = fn(i / nu, j / nv)
+        const { p, n, uv } = fn(i / nu, j / nv)
         vertices.push({
           p: [Math.f16round(p[0]), Math.f16round(p[1]), Math.f16round(p[2])],
           n: norm(n),
           layer,
           part,
           sub: role,
-          // Sub-role ranges must carry non-degenerate UVs (HMS1 packing); an oblique planar projection suffices.
-          ...(role ? { uv: [
+          // Sub-role ranges must carry non-degenerate UVs (HMS1 packing): the patch's own, or an oblique planar
+          // projection over the engine bay.
+          ...(role && uv ? { uv } : role ? { uv: [
             clamp(((p[0] - 130) / 52) * 0.72 + ((p[2] - 15) / 64) * 0.26, 0, 1),
             clamp(((p[1] - 10) / 32) * 0.66 + ((p[2] - 15) / 64) * 0.22 + ((p[0] - 130) / 52) * 0.1, 0, 1),
           ] } : {}),
@@ -295,8 +297,10 @@ export function buildHeroWheelArchLiners({
  * mirror across `mid`. Built procedurally because reducing the source rings left one tip with 12% more chrome.
  * `x` is the lip's rearmost face (fine cells, rear at 0); the sleeve and bore run forward into the bumper by `depth`.
  */
-export function buildHeroExhaustTips({ tips, x, depth = 1.6, mid, segments = 16, part = HERO_PART_ID.REAR_BUMPER }) {
+export function buildHeroExhaustTips({ tips, x, depth = 1.6, mid, segments = 16, part = HERO_PART_ID.REAR_BUMPER, finish = 'chrome' }) {
+  if (finish !== 'chrome' && finish !== 'dark') throw new Error(`unknown exhaust tip finish ${finish}`)
   const b = createBuilder()
+  const chromeSub = finish === 'dark' ? HERO_SUBROLE.DARK_CHROME : 0
   for (const { z, y, r, rIn } of tips) {
     for (const side of [-1, 1]) {
       const zc = mid + side * Math.abs(z - mid)
@@ -304,14 +308,15 @@ export function buildHeroExhaustTips({ tips, x, depth = 1.6, mid, segments = 16,
         const a = u * Math.PI * 2
         return [xr, y + Math.sin(a) * radius, zc + Math.cos(a) * radius]
       }
-      const strip = (inner, outer, normal, layer) => b.gridPatch(segments, 1, (u, v) => {
+      // A sub-role strip carries a small ring UV of its own (the bay's planar projection clamps flat back here).
+      const strip = (inner, outer, normal, layer, role = 0) => b.gridPatch(segments, 1, (u, v) => {
         const p = v === 0 ? inner(u) : outer(u)
         const a = u * Math.PI * 2
-        return { p, n: normal(a) }
-      }, { layer, part, closedU: true })
+        return { p, n: normal(a), uv: [0.002 + u * 0.03, 0.002 + v * 0.01] }
+      }, { layer, part, closedU: true, sub: role })
       // Sleeve (outward-facing), lip (rear-facing), bore (inward-facing, dark).
-      strip(ring(r, x + depth), ring(r, x), (a) => [0, Math.sin(a), Math.cos(a)], CHROME_METAL)
-      strip(ring(r, x), ring(rIn, x), () => [-1, 0, 0], CHROME_METAL)
+      strip(ring(r, x + depth), ring(r, x), (a) => [0, Math.sin(a), Math.cos(a)], CHROME_METAL, chromeSub)
+      strip(ring(r, x), ring(rIn, x), () => [-1, 0, 0], CHROME_METAL, chromeSub)
       strip(ring(rIn, x), ring(rIn, x + depth), (a) => [0, -Math.sin(a), -Math.cos(a)], TRIM_MATTE)
     }
   }

@@ -1,6 +1,7 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
 import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
+import { parseHeroLivery, type HeroLivery } from './hero-livery.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
@@ -68,6 +69,9 @@ export interface VehicleHero {
   wheels?: WheelProfile
   tint?: HeroInstance['paintTint']
   paintMaterialId?: number
+  /** The car's own livery (`record.heroLivery`), worn by default: `liveryOn` false paints it plain and hides its kit. */
+  livery?: HeroLivery
+  liveryOn?: boolean
   subMeshes?: readonly HeroSubMeshDescriptor[]
   /** Live screen anchors over a modular cockpit GLB (`record.heroCockpit`). */
   cockpit?: HeroCockpitAnchors
@@ -126,7 +130,7 @@ function validSurfaceMaskDescriptor(raw: unknown): raw is HeroSurfaceMaskDescrip
 const validCharts = (raw: unknown): raw is HeroChart[] => Array.isArray(raw)
   && raw.every(c => Array.isArray(c) && c.length === 6 && c.every(Number.isFinite))
 
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown }, url: string): VehicleHero | undefined {
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown }, url: string): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -153,7 +157,9 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
     if (!validSurfaceMaskDescriptor(doc.heroSurfaceMask)) throw new Error(`Invalid heroSurfaceMask sidecar for ${url}`)
     surfaceMask = { ...doc.heroSurfaceMask, url: new URL(doc.heroSurfaceMask.url, base).href }
   }
+  const livery = parseHeroLivery(doc.heroLivery, url)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
+    ...(livery ? { livery, liveryOn: true, tint: [...livery.primary, 1] as const } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
@@ -223,6 +229,8 @@ export interface WornHero {
   readonly front: number
   readonly tint?: HeroInstance['paintTint']
   readonly paintMaterialId?: number
+  readonly livery?: HeroLivery
+  readonly liveryOn?: boolean
   readonly ejected?: boolean
   readonly hulk?: boolean
   partMask?: number
@@ -412,6 +420,9 @@ export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): He
     // The coarse skin has no cabin behind its panes: they draw as opaque smoked glass, never see-through.
     skin, opaqueGlass: skin === hero.lod1, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
+    // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
+    ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
+      ...(hero.liveryOn ? {} : { partMask: ((hero.partMask ?? HERO_ALL_PARTS) & ~hero.livery.equipmentParts) >>> 0 }) } : {}),
     paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,

@@ -6,6 +6,7 @@ import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRes
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
+import { LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY, packLivery, type HeroLivery } from './hero-livery.ts'
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
@@ -1474,6 +1475,22 @@ fn plateGlyph(p: vec2f, letter: i32) -> f32 {
     }
   }
 }
+fn liveryBox(packed: u32, p: vec2f) -> bool {
+  let lo = vec2f(f32(packed & 255u), f32((packed >> 16u) & 255u));
+  let hi = vec2f(f32((packed >> 8u) & 255u), f32(packed >> 24u));
+  return hi.x > lo.x && all(p >= lo) && all(p <= hi);
+}
+/**
+ * Whether a painted fragment takes the livery's second colour (#584): its part is listed (the full skin), it lies in
+ * the door box facing sideways (the coarse skin, which has one part), or it lies in the roof box facing up.
+ */
+fn liverySecondary(in: SurfaceVertex, mode: u32) -> bool {
+  let part = in.tags.w;
+  let coarse = (mode & ${OPAQUE_GLASS}u) != 0u;
+  if (!coarse && part < 16u && ((obj.parts.y >> part) & 1u) != 0u) { return true; }
+  if (coarse && abs(in.restNormal.z) > .45 && liveryBox(obj.parts.w, in.rest.xy)) { return true; }
+  return in.restNormal.y > .55 && liveryBox(obj.parts.z, in.rest.xy);
+}
 fn plateColour(uv: vec2f, footprint: vec2f, paper: vec3f) -> vec3f {
   let x = (uv.x - .095) * 7.0 / .81;
   let aa = max(footprint.x * 7.0 / .81, footprint.y * 1.85);
@@ -1664,6 +1681,11 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     }
     // The legacy dents' scuff roughens the paint broadly. The crash field's strain does not: buckled lacquer stays
     // glossy so the folds catch highlights, and only its scrape streaks below lose the coat.
+    if ((obj.parts.y & ${LIVERY_ON}u) != 0u && liverySecondary(in, mode)) {
+      m.albedo = vec3f(${LIVERY_SECONDARY.slice(0, 3).join(',')});
+      m.flopColor = m.albedo;
+      m.iridescence = 0.0;
+    }
     m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + select(in.supportScuff.w*.4, 0.0, crashShaded());
     m.metal = clamp(m.metal * knobs.paint1.x,0,1);
     m.coat = clamp(m.coat * obj.paintTint.w * knobs.paint0.z,0,1);
@@ -1800,6 +1822,25 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let frit = max(aaEdge(edge-0.32,aa),aaEdge(edge-0.45,aa)*dots);
         m.albedo = mix(m.albedo,vec3f(.009,.011,.013),frit);
         m.rough = mix(preset.roughness,.29,frit);
+      } else if (sub == 9u && (obj.parts.y >> ${LIVERY_GRILLE_SHIFT}u) == ${LIVERY_GRILLE.honeycomb}u) {
+        // #584 a wide honeycomb grille (style 1): a fine hex mesh on the forward faces, satin black around it.
+        let facing = smoothstep(.35, .62, abs(in.restNormal.x));
+        let hp = vec2f(in.rest.z * 0.62, in.rest.y * 0.95);
+        let rowShift = floor(hp.y) * 0.5;
+        let cell = abs(fract(vec2f(hp.x + rowShift, hp.y)) - vec2f(0.5));
+        let hexD = max(cell.x * 1.15 + cell.y * 0.55, cell.y);
+        // Filtered by the pixel's footprint in hex cells: where the bar turns away (or is far) a cell spans a few
+        // pixels or less, and the unfiltered ribs alias into a row of bright glyphs. There it fades to satin.
+        let hexFoot = length(vec2f(localX.z * 0.62, localX.y * 0.95)) + length(vec2f(localY.z * 0.62, localY.y * 0.95));
+        let resolved = 1.0 - smoothstep(0.18, 0.42, hexFoot);
+        let sharp = smoothstep(0.30 - hexFoot * 0.5, 0.40 + hexFoot * 0.5, hexD);
+        let rib = mix(1.0, mix(0.55, sharp, resolved), facing);
+        m.albedo = mix(vec3f(0.004, 0.005, 0.006), vec3f(0.020, 0.022, 0.026), rib);
+        m.flopColor = m.albedo;
+        m.rough = mix(0.86, 0.44, rib);
+        m.metal = 0.03;
+        m.coat = 0.2 * rib * facing * resolved;
+        m.ao *= mix(0.40, 0.92, rib);
       } else if (sub == 9u) {
         // Crisp procedural dark recessed horizontal louver / honeycomb shading for front intakes & grille shutters.
         // Normalized ratios of baseline size so upper grille, lower intake, splitter bar, and side curtains scale to any car.
@@ -1888,7 +1929,14 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         }
       }
     }
-    case CHROME_METAL: {}
+    case CHROME_METAL: {
+      // Smoked dark chrome (HERO_SUBROLE.DARK_CHROME, a patrol car's exhaust tips): a dim, still-mirror metal.
+      if (sub == 2u) {
+        m.albedo *= vec3f(0.28, 0.285, 0.30);
+        m.flopColor = m.albedo;
+        m.rough = max(m.rough, 0.18);
+      }
+    }
     case LAMP: {
       m.optics = 2;
       m.dielectric = .05054;
@@ -1904,6 +1952,17 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let frontHalf = (longitudinal >= .5) != ((obj.sizeMode.w & 8u) != 0u);
         m.albedo = select(vec3f(.32,.009,.016),vec3f(.64,.20,.015),frontHalf);
         m.rough = .14;
+      } else if (sub >= 5u) {
+        // #584 patrol strobes (sf/hero-equipment.mjs): red 5, blue 6 and amber 7 lenses glowing low and flashing in
+        // double pulses, red and blue and each side out of phase.
+        let lens = select(select(vec3f(1.0,.32,.02),vec3f(.03,.12,1.0),sub == 6u),vec3f(1.0,.02,.015),sub == 5u);
+        m.albedo = lens*.22 + vec3f(.006);
+        m.flopColor = m.albedo;
+        m.rough = .12;
+        let side = select(0.0, .25, in.rest.z < f32(textureDimensions(baseline).z)*.5);
+        let beat = fract(g.time*1.25 + select(0.0, .5, sub == 6u) + side);
+        let flash = max(step(beat, .12), step(abs(beat - .2), .06));
+        m.emission = lens*(.55 + 5.5*flash)*knobs.lamps0.x;
       } else if (sub <= 4u) {
         let rawLamp = select(obj.lampMask[sub-1u],0.0,(obj.sizeMode.w&4u)!=0u);
         let shattered = rawLamp < -0.5;
@@ -2073,7 +2132,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.anisotropy *= 1.0-mark.disc;
         m.flopPower *= 1.0-mark.disc;
       } else if (sub == 6u || sub == 7u) {
-        m.albedo = plateColour(vec2f(select(uv.x,1.0-uv.x,sub == 7u),uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75));
+        // An exempt car's blank white plates (the livery's blankPlates) carry no characters.
+        let blankPlate = (obj.parts.y & ${LIVERY_BLANK_PLATES}u) != 0u;
+        m.albedo = select(plateColour(vec2f(select(uv.x,1.0-uv.x,sub == 7u),uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75)),vec3f(.80,.81,.80),blankPlate);
         m.flopColor = m.albedo;
         m.metal = 0;
         m.rough = .38;
@@ -2149,7 +2210,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     if (layer == CABIN_SHELL && sub == 8u) {
       zone = vec2f(.5,0);
       focal = true;
-    } else if (layer == BADGE_PLATE && (sub == 6u || sub == 7u)) {
+    } else if (layer == BADGE_PLATE && (sub == 6u || sub == 7u) && (obj.parts.y & ${LIVERY_BLANK_PLATES}u) == 0u) {
       zone = vec2f(.5,.5);
       tile = vec2f(f32(sub-6u)*.25,0);
       scale = vec2f(.25,.5);
@@ -2947,6 +3008,9 @@ export interface HeroInstance {
   readonly partMask?: number
   /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (a coarse skin with no cabin). */
   readonly opaqueGlass?: boolean
+  /** The hero's livery; its grille and plates always apply, its second colour only while `liveryOn`. */
+  readonly livery?: HeroLivery
+  readonly liveryOn?: boolean
 }
 export interface HeroView {
   readonly vp: ArrayLike<number>
@@ -3460,7 +3524,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           words.set(instance.crackCenter ?? [0,0,0,0],base+172)
           const partMask = instance.partMask ?? HERO_ALL_PARTS
           if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
-          uints.set([partMask >>> 0,0,0,0],base+176)
+          uints.set(packLivery(partMask, instance.livery, instance.liveryOn),base+176)
           const deformOrigin = instance.deformOrigin ?? [0,0,0], deformScale = instance.deformScale ?? 1
           const crash = crashGridFor(instance.deform, crashRigLocalOf(asset.mesh, deformOrigin, deformScale))
           words.set([...deformOrigin,deformScale],base+180)
