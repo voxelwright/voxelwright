@@ -60,6 +60,8 @@ const makeDoc = () => {
   return doc
 }
 const byClass = (root, cls) => root.find((n) => n.hasClass?.(cls))
+/** What a person reads in `node`: the text of every part not put away (`hidden`), its own and its children's. */
+const seenText = (node) => (node.hidden ? '' : node._text + node.children.map(seenText).join(' ')).replace(/\s+/g, ' ').trim()
 const byAttr = (root, k, v) => root.find((n) => n.getAttribute?.(k) === v)
 
 // ── 1. Formatting ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -103,7 +105,7 @@ console.log('countdown labels')
 
 // ── 2. The view ────────────────────────────────────────────────────────────────────────────────────────────────────
 const racing = () => ({
-  phase: 'racing', countdown: 0, raceTime: 42.5, position: 1, racers: 6, lap: 2, laps: 2, speed: 30, rpm: 0.5, nitro: 2.4, nitroActive: false,
+  phase: 'racing', countdown: 0, raceTime: 42.5, position: 1, racers: 6, lap: 2, laps: 2, circuit: true, speed: 30, rpm: 0.5, nitro: 2.4, nitroActive: false,
   ability: { kind: 'roar', charge: 1, active: false }, splitDelta: -0.42, heat: { status: 'evading', level: 0.6 }, checkpoint: { bearing: 0.1, distance: 480 }, unit: 'mph',
 })
 console.log('view')
@@ -151,6 +153,21 @@ console.log('HUD')
   hud.update(racing())
   const plate = (cls) => byClass(root, cls)
   check(text('where').includes('1/6') && text('where').includes('2/2'), 'position and lap are shown')
+  check(seenText(root).includes('POSITION 1/6') && seenText(root).includes('LAP 2/2'), 'a circuit against five others reads POSITION 1/6 and LAP 2/2')
+
+  // #704 (the lead's look at Bay to Broadway): a sprint said LAP 1/1, and a race alone said POSITION 1/1. The place
+  // is shown only against others, the lap only on a circuit, and the plate goes when it has neither.
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 1, circuit: false })
+  check(plate('where').hidden && !/POSITION|LAP|1\/1/.test(seenText(root)), `a sprint alone shows neither POSITION nor LAP (reads "${seenText(root).slice(0, 60)}")`)
+  hud.update({ ...racing(), racers: 5, lap: 1, laps: 1, circuit: false })
+  check(!plate('where').hidden && seenText(plate('where')) === 'POSITION 1/5', `a sprint against four rivals shows the place and no lap (reads "${seenText(plate('where'))}")`)
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 2, circuit: true })
+  check(!plate('where').hidden && seenText(plate('where')) === 'LAP 1/2', `a circuit alone shows the lap and no place (reads "${seenText(plate('where'))}")`)
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 1, circuit: false, phase: 'grid', countdown: 2 })
+  check(plate('where').hidden, 'and on the grid the plate is away whatever it would hold')
+  const hiddenRule = doc.head.find((n) => n.id === 'race-ui-style').textContent.match(/\.race-hud \[hidden\]\s*\{[^}]*display:\s*none\s*!important/)
+  check(!!hiddenRule, 'a part put away stays away in the page: "[hidden]" beats the display its class gives it (.cap, .big)')
+  hud.update(racing())
   check(byClass(byClass(root, 'speedo'), 'big').textContent === '67' && text('speedo').includes('MPH'), 'the speed and its unit')
   check(plate('rpm').style.getPropertyValue('--rpm') === '0.500' && plate('rpm').getAttribute('data-redline') === 'false', 'the RPM bar at half')
   const pipFills = root.all((n) => n.tagName === 'I').map((n) => n.style.getPropertyValue('--fill'))
@@ -198,6 +215,12 @@ console.log('HUD')
   check(!hud.handleKey('KeyQ') && actions.length === 3, 'other keys are not taken')
   hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   check(plate('finish').hidden && !hud.handleKey('KeyR') && actions.length === 3, 'a retry (racing again) takes the card away and its keys with it')
+  // Alone, the card says the race is done, not "1st of 1" (#704).
+  hud.finish({ position: 1, racers: 1, totalTime: 83.4, bestLap: null, copsWrecked: 0 })
+  check(seenText(byClass(plate('finish'), 'card')).startsWith('Finished Total time') && !/1st|of 1/.test(seenText(plate('finish'))) && plate('finish').getAttribute('data-podium') === 'false', `alone, the finish card says Finished, with no place (reads "${seenText(plate('finish')).slice(0, 40)}")`)
+  hud.finish({ position: 2, racers: 6, totalTime: 83.4, bestLap: 40.1, copsWrecked: 2 })
+  check(seenText(plate('finish')).startsWith('2nd of 6'), 'and against others it says the place again')
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   hud.destroy()
   check(!mount.children.includes(root), 'destroy takes it out')
 
@@ -339,8 +362,20 @@ check(same(COURSES.map((c) => c.id), ['bay-to-broadway', 'neon-alley-circuit', '
   check(!menu.isOpen && started.length === 1, 'Escape closes without starting')
   menu.open(); check(menu.handleKey({ code: 'Enter', target: { tagName: 'DIALOG' } }) && started.length === 2 && !menu.isOpen, 'Enter starts it')
   menu.open(); check(!menu.handleKey({ code: 'Enter', target: { tagName: 'BUTTON' } }) && menu.isOpen && started.length === 2, 'Enter on a key presses that key, not the race')
+  // #704: F6 then Enter did not start a race in the page. The focus is in the menu's dialog, and the page's input gives
+  // no key to a focused dialog, so the menu takes its keys on the dialog itself, and a key it took goes no further.
+  {
+    const course = radios('course')[0], stopped = []
+    const key = (code, target) => dialog.dispatch('keydown', { code, target, preventDefault() {}, stopPropagation() { stopped.push(code) } })
+    menu.close(); menu.open(); key('Enter', course)
+    check(started.length === 3 && !menu.isOpen && stopped.includes('Enter'), 'Enter pressed with the focus on a course in the dialog starts the race, and goes no further')
+    menu.open(); key('F6', course)
+    check(!menu.isOpen && stopped.includes('F6'), 'F6 pressed in the dialog closes it, and goes no further (the page\'s F6 would open it again)')
+    menu.open(); key('KeyW', course)
+    check(menu.isOpen && !stopped.includes('KeyW'), 'other keys in the dialog are left to it')
+  }
   const cancel = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Cancel'); cancel.click()
-  check(!menu.isOpen && started.length === 2, 'Cancel closes it')
+  check(!menu.isOpen && started.length === 3, 'Cancel closes it')
   menu.open(); dialog.open = false; dialog.dispatch('close') // the browser closed it (Escape in a native dialog)
   check(!menu.isOpen && opens.at(-1) === false, 'a close by the browser itself is followed')
   menu.select({ weather: 'dry', ability: 'nope' })

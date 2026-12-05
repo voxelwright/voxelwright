@@ -88,6 +88,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-entry.mjs': { kind: 'sf-closer', reason: 'closer SF 3D map picker and optical dive check (needs dist-sf)' },
   'sf-explore.mjs': { kind: 'sf-closer', reason: 'closer SF explore entry/return check (needs dist-sf)' },
   'sf-hud.mjs': { kind: 'sf-closer', reason: 'closer SF HUD layout and safe-area check across 3 viewports (needs dist-sf, exclusive GPU)' },
+  'sf-race-hud.mjs': { kind: 'sf-closer', reason: 'closer SF race HUD check: the race plates against the free-roam HUD, and what Position and Lap say (needs dist-sf)' },
   'sf-leaving.mjs': { kind: 'sf-closer', reason: 'closer SF external logo leaving card check (needs dist-sf)' },
   'sf-life.mjs': { kind: 'sf-closer', reason: 'closer SF street life check (needs dist-sf)' },
   'sf-live.mjs': { kind: 'sf-closer', reason: 'post-deploy live check against voxelwright.world (needs network/live deploy)' },

@@ -13,8 +13,7 @@
 //   finished   race-core's, with the finish card up: R races again, F (or F6, or N with nowhere next) ends it.
 // While a race is anything but idle, R restarts it (race-core `restartKey`) before rain or the radio hear it, and the
 // free-roam chrome that would sit where the race's plates are (the drive panel's speedometer, the stunt banner, the
-// controls card) is
-// hidden. `end` is every way out: it takes away the rivals, the police, the beacons and the HUD, gives the car its own
+// controls card) is hidden from `starting` until `end`. `end` is every way out: it takes away the rivals, the police, the beacons and the HUD, gives the car its own
 // boost back and puts the hour and the weather as they were.
 //
 // Clocks: the race runs on world time (the frame's `dt` times `worldRate`), so the Zone, which slows the world, does not
@@ -214,7 +213,7 @@ const fallQ = new Float64Array(9)
 
 // The HUD's state, rewritten in place each frame.
 const hudState: RaceHudState = {
-  phase: 'grid', countdown: 3, raceTime: 0, position: 1, racers: 1, lap: 1, laps: 1, speed: 0, rpm: 0, nitro: NITRO_PIPS,
+  phase: 'grid', countdown: 3, raceTime: 0, position: 1, racers: 1, lap: 1, laps: 1, circuit: false, speed: 0, rpm: 0, nitro: NITRO_PIPS,
   nitroActive: false, ability: { kind: 'zone', charge: 0, active: false }, splitDelta: null, heat: { status: 'clear', level: 0 },
   checkpoint: null, unit: 'kmh',
 }
@@ -466,6 +465,8 @@ export const racingFeature: RacingFeature = {
     if (state !== 'idle') racingFeature.end()
     const mine = ++run
     state = 'starting'
+    // The free-roam chrome goes as the race begins, not once the car is on the grid: it would show through the wait.
+    hideChrome(true)
     config = c
     course = found
     gates = lapGates(found)
@@ -506,9 +507,9 @@ export const racingFeature: RacingFeature = {
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
     hudState.ability.kind = c.ability
     hudState.laps = found.laps
+    hudState.circuit = found.mode === 'circuit'
     hudState.racers = race.standings().length
     nitro.reset(); abilities.reset()
-    hideChrome(true)
     mapState.route = [{ x: found.start.at[0], z: found.start.at[1] }, ...gates.map((g) => ({ x: g.at[0], z: g.at[1] }))]
     mapState.loop = found.mode === 'circuit'
     mapState.checkpoints = gates.map((g) => ({ x: g.at[0], z: g.at[1] }))
