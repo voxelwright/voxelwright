@@ -24,11 +24,12 @@ try {
     scale: engine.scale,
     asset: engine.workbench.status().asset,
   }))
-  assert.equal(initial.light, 'nfs-neon')
+  assert.equal(initial.light, 'nfs-cyber')
   assert.deepEqual([initial.mode, initial.preset, initial.scale], ['tsr', 'quality', 0.67])
   assert.equal(initial.asset.heroMesh.status, 'ready')
   assert.equal(await page.locator('.free-camera').isChecked(), false)
   await page.getByRole('button', { name: 'Podium settings' }).click()
+  assert.equal(await page.getByRole('combobox', { name: 'Scene', exact: true }).inputValue(), 'nfs-cyber')
   const variants = page.locator('input[name="podium-variant"]')
   await variants.nth(1).evaluate(input => input.click())
   const changed = await page.evaluate(() => engine.workbench.status().asset)
