@@ -116,17 +116,16 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   await shot('arriving')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'repair', null, { timeout: 5000 }).catch(() => {})
   await page.waitForTimeout(1000)
-  const mechanic = await page.evaluate((site) => {
-    const e = globalThis.engine, [m] = e.garages.folk(1), b = e.garages.bays.find((b) => b.site.name === site), w = e.alive.where(e.alive.riding)
-    // (Where a point in cells falls in the picture, -1 to 1 across and up, by the lens it is drawn with.)
+  // The mechanic is hidden for now (owner, 2026-12-05, features/garages.ts `MECHANIC_SHOWN`): no one stands in the bay,
+  // and the car is still in the picture. (Turned back on, the old checks are in git: #751's sf-garage.mjs.)
+  const bayView = await page.evaluate(() => {
+    const e = globalThis.engine, w = e.alive.where(e.alive.riding)
     const seen = (at) => { const q = e.project(at); return q && [q[0] / innerWidth * 2 - 1, 1 - q[1] / innerHeight * 2] }
-    // (Standing: not knocked over by the car as it came in, ragdoll-live.ts.)
-    const down = !!m && !!e.ragdolls?.poseFor?.(m.seed)
-    return m && b ? { at: m.at, floor: b.fit.floorYCells, move: !!m.move, standing: !down, near: Math.hypot(m.at[0] - w.at[0], m.at[2] - w.at[2]), chest: seen([m.at[0], m.at[1] + 12, m.at[2]]), feet: seen(m.at), car: seen(w.at) } : null
-  }, site)
-  check(!!mechanic && mechanic.at[1] === mechanic.floor && mechanic.move && mechanic.near < 40 && mechanic.standing, `a mechanic works on the car, standing on the floor beside it (${mechanic ? `${(mechanic.near / 10).toFixed(1)} m from its middle${mechanic.standing ? "" : ", knocked over"}` : "none"})`)
+    return { folk: e.garages.folk(1).length, car: w ? seen(w.at) : null }
+  })
   const inPicture = (q) => !!q && Math.abs(q[0]) < 0.92 && Math.abs(q[1]) < 0.92
-  check(!!mechanic && inPicture(mechanic.chest) && inPicture(mechanic.feet) && inPicture(mechanic.car), `the mechanic and the car are in the picture (mechanic ${JSON.stringify(mechanic?.chest?.map((v) => +v.toFixed(2)))} to ${JSON.stringify(mechanic?.feet?.map((v) => +v.toFixed(2)))}, car ${JSON.stringify(mechanic?.car?.map((v) => +v.toFixed(2)))})`)
+  check(bayView.folk === 0, `no mechanic stands in the bay while they are hidden (${bayView.folk})`)
+  check(inPicture(bayView.car), `the car is in the picture in the bay (${JSON.stringify(bayView.car?.map((v) => +v.toFixed(2)))})`)
   await page.waitForTimeout(600)
   await shot('repair')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 8000 }).catch(() => {})
@@ -272,14 +271,10 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
     // (The last car resprayed: the second garage's, in its colour, when there was one.)
     const last = second ? TEAL : RED, again = await paintOf(page), shine = await shines(page, last[1])
     check(wears(again, last[1]) && shine.on === 0, `after a reload the car made again wears its respray (${last[0]}: ${JSON.stringify(again?.colours.slice(0, 4))}, ${shine.on} polished)`)
-    // The car as it was left, seen from beside it.
-    await page.evaluate(() => {
-      const e = globalThis.engine, w = e.alive.where(e.carSummon.car)
-      if (!w) return
-      const [fx, , fz] = w.front, sx = -fz, sz = fx, x = w.at[0] / 10 + fx * 4 + sx * 5, z = w.at[2] / 10 + fz * 4 + sz * 5
-      e.me.walk(false)
-      Object.assign(e.pose, { x, y: w.at[1] / 10 + 1.6, z, yaw: Math.atan2(w.at[0] / 10 - x, -(w.at[2] / 10 - z)), pitch: -0.18 })
-    })
+    // What the player sees as the arrival ends, by the game's own eye. (A frame placed 4 m ahead of and 5 m beside the
+    // car stood in a street tree's crown at Fix Auto Folsom, #752: the fault was the check's camera, not the arrival.)
+    const notice = await page.evaluate(() => [...document.querySelectorAll('*')].map((n) => n.childElementCount ? '' : n.textContent ?? '').find((t) => /parked nearby/.test(t)) ?? '')
+    check(!notice || new RegExp(last[0], 'i').test(notice), `the "parked nearby" notice names the colour it wears now ("${notice}")`)
     await page.waitForTimeout(2500)
     await shot('restored')
   }

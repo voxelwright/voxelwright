@@ -102,8 +102,8 @@ export interface RealmPage extends RealmLookOptions {
   install?: { available(): boolean; prompt(): Promise<unknown>; subscribe(fn: () => void): () => void }
   /** Called when the Settings drawer opens or closes (for telemetry / crash breadcrumbs, #255). */
   onSettings?(open: boolean): void
-  /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro again next visit. Without it the panel has no such row. */
-  saved?: { forget(): void; replayIntro(): void }
+  /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
+  saved?: { forget(): void; playIntro(): void }
 }
 
 const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
@@ -426,7 +426,7 @@ export function realmControls(page: RealmPage) {
       <header class="g"><h2>Saved game</h2></header>
       <div class="saved-keys">
         <button class="vx-button forget" type="button" title="Forget where you were and the car you last drove">Reset saved place &amp; car</button>
-        <button class="vx-button replay" type="button" title="Show the intro again the next time you come">Replay intro next visit</button>
+        <button class="vx-button replay" type="button" title="Play the intro from the start">Play the intro</button>
       </div>
       <output class="saved-said" aria-live="polite"></output>
       </div>` : ''}
@@ -536,7 +536,7 @@ export function realmControls(page: RealmPage) {
   if (page.saved) {
     const saved = page.saved, said = $<HTMLOutputElement>('.saved-said')
     $<HTMLButtonElement>('.saved .forget').addEventListener('click', () => { saved.forget(); said.value = 'Forgotten. Nothing more is saved until your next visit.' })
-    $<HTMLButtonElement>('.saved .replay').addEventListener('click', () => { saved.replayIntro(); said.value = 'The intro plays on your next visit.' })
+    $<HTMLButtonElement>('.saved .replay').addEventListener('click', () => { said.value = 'Starting the intro…'; saved.playIntro() })
   }
   // (Folded first where the panel is a drawer, as Say… does: the dialog is to be read.)
   root.querySelector('button.lobbies')?.addEventListener('click', () => { if (coarse.matches) folded(true); page.servers?.() })

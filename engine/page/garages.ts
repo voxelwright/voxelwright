@@ -77,7 +77,7 @@ export function garageSites(shops: readonly PlaceShop[]): GarageSite[] {
 
 /** The garage the K3 is delivered to. */
 export const DELIVERY_GARAGE = 'avenue-body-shop'
-/** The garages open in this page (`?delivery=1` or `?garages=1`): all of them, mechanics all over the city. */
+/** The garages open in this page (all of them, unless `?garages=0`): mechanics all over the city. */
 export const openGarages = (): string[] => GARAGES.map((g) => g.id)
 /**
  * Whether a point (metres) is before an open garage's front: up to 8 m out (the pavement and the parking lane at its

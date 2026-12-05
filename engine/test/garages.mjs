@@ -5,7 +5,7 @@
 // The page check (test/sf-garage.mjs) drives the K3 through Avenue Body Shop's door in San Francisco.
 //
 //   node test/garages.mjs
-import { FINISHES, SWATCHES, coatOf, colourHex, hexToPaint, isRespray, nearestColour } from '../page/paint.ts'
+import { FINISHES, SWATCHES, coatOf, colourHex, hexToPaint, isRespray, nearestColour, paintName } from '../page/paint.ts'
 import { parseSave } from '../page/save.ts'
 import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, WAY_OUT, bayEdit, bayEye, beforeDoor, fitBay, garageSites, inBay, isMechanic, mechanicAt, openGarages, outOf, service, standing, toRoom, toWorld, wayIn } from '../page/garages.ts'
 
@@ -301,6 +301,17 @@ if (bay) {
     w.spray(); w.finish(); w.pick({ colour: '#000000', finish: null })
     check(w.phase === 'leaving' && w.picked === null, 'nothing on the card works once it is over')
   }
+}
+
+{
+  // The "parked nearby" notice names a resprayed car by the colour it wears (#752: a Teal coupe was called red).
+  const named = SWATCHES.every(([name, c]) => paintName({ colour: colourHex(c), finish: 1 }) === name)
+  check(named && paintName(null) === null && paintName({ colour: '', finish: null }) === null, 'a respray is named by its swatch (Teal, Signal red, …); none, or the factory colour, by none')
+}
+{
+  // The mechanic is hidden for now (owner, 2026-12-05): the garage works with no one in the bay.
+  const { MECHANIC_SHOWN } = await import('../page/features/garages.ts')
+  check(MECHANIC_SHOWN === false, 'the mechanic is hidden')
 }
 
 if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
