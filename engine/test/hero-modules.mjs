@@ -846,6 +846,20 @@ test('mask trim follows the 4K texture inside a band along the label border, nev
     assert.equal(teeth, 0, `shaded paint beside dark trim spots reads as trim at ${teeth} px`)
     assert.equal(trim[94 * 96 + 12], 1, 'the dark spot itself is trim')
   }
+  // White paint (247) shaded toward an arch lip whose facets the labels call trim but whose texels are shaded paint
+  // (203, as on the steiner's front arch): 44 apart is shading on bright paint, not trim. The old rule drew a black
+  // blob on the wing above the arch (#584).
+  {
+    const grid = maskGrid(96)
+    const lum = new Float32Array(96 * 96).fill(247)
+    const trimLabel = new Uint8Array(96 * 96)
+    for (let y = 70; y < 96; y++) for (let x = 0; x < 96; x++) lum[y * 96 + x] = y < 80 ? 210 : 203
+    for (let y = 80; y < 96; y++) for (let x = 0; x < 96; x++) trimLabel[y * 96 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    let dark = 0
+    for (const i of grid.pixels) if (!trimLabel[i] && trim[i] > 0.1) dark++
+    assert.equal(dark, 0, `shaded white paint beside paint-coloured trim labels reads as trim at ${dark} px`)
+  }
   // The chart's edge is a wall, not paint: a trim strip against glass reads deep however bright the texel.
   {
     const grid = maskGrid(64, (x) => x < 4)

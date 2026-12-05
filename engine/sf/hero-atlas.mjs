@@ -22,8 +22,11 @@ export const MASK_TRIM_BAND = 10
 // Inside the band, paint a band clear of any trim label within three bands is the local paint reference, and a
 // neighbourhood whose paint and trim references differ by MASK_TRIM_CONTRAST or more draws the border halfway between
 // them; with less contrast only a texel clearly darker than the local paint is trim, and with no paint reference the
-// fixed 185..115 ramp stands.
+// fixed 185..115 ramp stands. On bright paint, contrast is also a ratio: a trim reference above MASK_TRIM_RATIO of
+// the paint is shaded paint the labels call trim (the steiner's front arch lip: 203 beside 247), not trim, and a
+// texel is only "clearly darker" below 0.7 of the paint (#584).
 const MASK_TRIM_CONTRAST = 40
+const MASK_TRIM_RATIO = 0.75
 // Narrowest trim island (mask pixels across, about 4 cm on the Richter's side) the mask keeps.
 const MASK_TRIM_MIN_SPAN = 16
 // `pruneMaskSpecks` defaults: a component spanning fewer than MASK_SPECK_MIN_SPAN pixels is a speck, and one with over
@@ -1766,13 +1769,13 @@ export function maskTrim({ side, pixels, chart, lum, trimLabel, band = MASK_TRIM
       else if (trimLabelDistance[j] >= band) { paintSum += lum[j]; paintCount++ }
     }
     const paintLum = paintCount ? paintSum / paintCount : NaN, trimLum = trimCount ? trimSum / trimCount : NaN
-    if (paintLum - trimLum >= MASK_TRIM_CONTRAST) {
+    if (paintLum - trimLum >= MASK_TRIM_CONTRAST && trimLum <= paintLum * MASK_TRIM_RATIO) {
       const mid = (paintLum + trimLum) / 2, half = Math.max(8, (paintLum - trimLum) * 0.12)
       trim[i] = smooth(mid + half, mid - half, lum[i])
     } else if (paintCount) {
       // The trim labels here look like the paint round them (the label staircase over shaded paint): only a texel
       // clearly darker than that paint is trim.
-      trim[i] = smooth(paintLum - MASK_TRIM_CONTRAST * 0.6, paintLum - MASK_TRIM_CONTRAST * 1.8, lum[i])
+      trim[i] = smooth(Math.min(paintLum - MASK_TRIM_CONTRAST * 0.6, paintLum * 0.7), Math.min(paintLum - MASK_TRIM_CONTRAST * 1.8, paintLum * 0.5), lum[i])
     } else {
       trim[i] = smooth(185, 115, lum[i])
     }
