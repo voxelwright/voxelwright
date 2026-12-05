@@ -1276,6 +1276,54 @@ mod tests {
     }
 
     #[test]
+    fn no_point_between_the_suv_texels_reaches_a_tyre() {
+        // The tyre clamp lets a texel's move along a tyre run to half again its room, so check what the page draws: a
+        // point every fine cell through the SUV, displaced by the trilinear mix of its texels, stays out of every tyre.
+        // Its real blows, then a harder low one driven at the front-left tyre.
+        let spec = suv();
+        let mut hits = suv_hits();
+        hits.push(Impact { point: [182.0, 12.0, 8.0], inward: [-0.9, 0.0, 0.45], closing_speed: 128.0, impulse: 16000.0 });
+        let mut f = Field::default();
+        f.build(&spec, &hits).unwrap();
+        let inside = |q: [f32; 3]| spec.wheels.iter().any(|w| w.away(q).0 <= 0.0);
+        let (mut near, mut closest) = (0, f32::MAX);
+        for iz in 0..92 {
+            for iy in 0..72 {
+                for ix in 0..188 {
+                    let p = [ix as f32 + 0.5, iy as f32 + 0.5, iz as f32 + 0.5];
+                    if inside(p) {
+                        continue;
+                    }
+                    let u = f.sample(p);
+                    let q = [p[0] + u[0], p[1] + u[1], p[2] + u[2]];
+                    if dot(u, u) > 0.25 && spec.wheels.iter().any(|w| w.away(p).0 < 8.0) {
+                        near += 1;
+                        closest = spec.wheels.iter().map(|w| w.away(q).0).fold(closest, f32::min);
+                    }
+                    assert!(!inside(q), "{p:?} moved by {u:?} into a tyre");
+                }
+            }
+        }
+        assert!(near > 200, "only {near} moved points within 20 cm of a tyre: the test does not reach one");
+        // Without wheels the same blows drive skin into the tyre: the clamp is what keeps it out.
+        let mut bare = Field::default();
+        bare.build(&Spec { wheels: vec![], ..suv() }, &hits).unwrap();
+        let mut entered = 0;
+        for iz in 0..92 {
+            for iy in 0..72 {
+                for ix in 0..188 {
+                    let p = [ix as f32 + 0.5, iy as f32 + 0.5, iz as f32 + 0.5];
+                    let u = bare.sample(p);
+                    if !inside(p) && inside([p[0] + u[0], p[1] + u[1], p[2] + u[2]]) {
+                        entered += 1;
+                    }
+                }
+            }
+        }
+        assert!(entered > 0, "the blows never reach the tyre envelope");
+    }
+
+    #[test]
     fn the_struck_corner_goes_in_past_the_fascia_beside_it() {
         let mut f = Field::default();
         f.build(&suv(), &suv_hits()).unwrap();
