@@ -1,13 +1,36 @@
 ---
 title: Races in San Francisco
-description: The race courses on real San Francisco streets, the race's phases, launch window, checkpoints, standings and best times, and the beacons that show the way over the hills.
+description: How to start a race in San Francisco (F6), the courses on its real streets, the race's phases, launch window, checkpoints, standings and best times, the beacons over the hills, and the rivals, police and pursuit breakers along the way.
 ---
 
-A race is a course on the city's real streets and a set of racers driving it. The racing modules in [engine/page/racing](https://github.com/voxelwright/voxelwright/tree/main/engine/page/racing) hold the rules and draw the beacons. They move no car, read no key and draw no HUD. Whoever owns the car, the keyboard and the HUD steps the race, reports where each car is, and listens to its events.
+A race is a course on the city's real streets and a set of racers driving it. The racing modules in [engine/page/racing](https://github.com/voxelwright/voxelwright/tree/main/engine/page/racing) hold the rules and draw the beacons. They move no car, read no key and draw no HUD. One feature, [features/racing.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/features/racing.ts), puts them together in the San Francisco realm: it owns the car, the keys and the HUD while a race runs.
 
-<Warning>
-Nothing calls these modules yet. The page's `main.ts` does not create a race or draw beacons, so no race can be played in the realm. The beacon shader passes naga's WGSL validation but has not been compiled or drawn in a browser.
-</Warning>
+## Playing
+
+| Key | What it does |
+| --- | --- |
+| F6 | Opens the Quick Race menu, and closes it. During a race it ends the race. |
+| Enter | Starts the race picked in the menu. Escape closes the menu. |
+| R | While a race runs (countdown, racing or finished), restarts it from the grid. R wins over rain and the radio then, and is theirs again once the race has ended. |
+| Shift | Fires a nitrous charge while racing. |
+| X | Fires the special ability picked in the menu (Zone, Roar or Agro) once its meter is full. |
+| R, N, F on the finish card | Race again, the next course, or free roam. |
+
+The menu offers the courses in [sf-courses.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/races/sf-courses.json) by their own ids and names, the hour, the weather, the special ability, and how much traffic and police there are. Start hands its config to the feature's one start path: the course id goes to `courseById`, the player's car is put on the first grid slot facing the start's heading (warming the ground there first), and `createRace` makes the race. A course id the file does not have starts nothing and says so. Races run only on a page that runs its world alone, not in a shared world. The traffic setting is not wired to the street yet.
+
+While a race runs, the free-roam plates that sit where the race's plates are (the drive panel's speedometer and the stunt banner) are hidden, and the race's HUD and its layer on the corner map are shown. Ending the race in any way (F6, free roam, busted) takes away the rivals, the police, the beacons, the stamped breakers and the HUD, gives the car its own boost back, and puts the hour and the weather back as they were.
+
+The race clock runs on world time, so the Zone, which slows the world, does not cost race time. The Zone's slow-down is folded into the page's one world pace (`worldPace` in `main.ts`), and the racing mix hears the Zone from that pace alone. Near misses come from the street's one detector (`onNearMiss`); nitrous pays for the ones it is told of.
+
+### Rivals and police
+
+Rivals and police need the street's junction-graph router, which the page has only when it is given a junction graph (`?junctions=`, see [macro routing](/macro-routing)). Without one, a race is the player against the clock and the best time. With one, four rivals start on the grid behind the player as street cars (`spawnRacer`): [rivals.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/rivals.ts) sets each one's speed and the street's routing takes it from gate to gate. The police are the street's emergency cars, sent where [pursuit.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/pursuit.ts)'s planner says, up to the number the menu allows. Sight lines are not cast yet: a cop in range sees the player. Busted ends the race.
+
+### Pursuit breakers
+
+The breakers in [breakers.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/races/breakers.json) within 120 m of the course's route are put into the world when the race starts. `stampBoxes` in [pursuit-breakers.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/pursuit-breakers.ts) writes each 20 cm voxel of a blueprint as one box of 10 cm cells, turned to the road, through the world's box edit. The blueprints are 736 to 44,460 voxels at 20 cm and 5,888 to 355,680 cells at 10 cm; the stamp walks only the filled 20 cm voxels, so the dense 10 cm grid is never made. A box covers its voxel's 20 cm footprint on both axes, so neighbouring boxes leave no hole at any bearing.
+
+The player's car clips a pillar by driving into its weak band fast enough, and a Roar clips any pillar in its reach. The clipped pillar is cut out of the world, and the world's own support brings the rest down. Where the fall lands, the police inside it are wrecked and those at its edge disabled (`breakerCollapse`), its rubble becomes a crater on the street's router, and the racing mix is pulsed. Each smash refills nitrous.
 
 ## Courses
 
@@ -58,7 +81,7 @@ stateDiagram-v2
 
 Events are `countdown`, `launch`, `checkpoint`, `lap`, `finish`, `reset` and `phase`, through `race.on(type, fn)` or the `listeners` option (`onCountdown`, `onCheckpoint` and so on). A listener that throws is logged, and the race and the other listeners carry on.
 
-R is already the page's key for rain and, while driving, the radio ([keys.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/keys.ts)). Whoever wires races in decides which wins while a race is running.
+R is also the page's key for rain and, while driving, the radio ([keys.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/keys.ts)). While a race runs, the race takes R first.
 
 ## Beacons
 
@@ -72,13 +95,16 @@ R is already the page's key for rain and, while driving, the radio ([keys.ts](ht
 
 A column is nearly as bright at its top as at the street, since the top is the part seen over a hill. It fades out over its last fifth. The next gate is cyan and the finish is amber. In an open race every remaining gate glows, the nearest brightest. A covered gate, such as the tunnel bore, gets a 4.5 m beacon on the bore's floor rather than a column through Russian Hill. Far away, a column widens so its core stays about 2.5 pixels wide. Close up it fades: from 32 m away, and gone at 8 m.
 
-`beaconLooks`, `createFlares` and `buildBeaconMesh` are plain logic. `bindFlares(race, flares, racerId, now)` bursts the gates a racer takes and puts the bursts out on a restart. It times them on the page's clock, because the race clock stops at the finish. `checkpointBeacons(device, format)` uploads the triangles and draws them as [tracks.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/tracks.ts) draws skidmarks: depth-tested against the world without writing depth, with additive blending, and with no GPU work when nothing is shown. A hill therefore hides the foot of a column and not its top. The street height comes from a `ground(xM, zM)` callback. A gate whose ground is not loaded yet is not drawn.
+`beaconLooks`, `createFlares` and `buildBeaconMesh` are plain logic. `bindFlares(race, flares, racerId, now)` bursts the gates a racer takes and puts the bursts out on a restart. It times them on the page's clock, because the race clock stops at the finish. `checkpointBeacons(device, format)` uploads the triangles and draws them as [tracks.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/tracks.ts) draws skidmarks: depth-tested against the world without writing depth, with additive blending, and with no GPU work when nothing is shown. A hill therefore hides the foot of a column and not its top. The street height comes from a `ground(xM, zM)` callback. A gate whose ground is not loaded yet is not drawn. In the realm the beacons are recorded into the frame's shared overlay pass, after the crumbs and before the glass.
 
 ## Checks
 
 ```sh
 node engine/test/racing-core.mjs
+node engine/test/racing-feature.mjs
 ```
+
+`racing-feature.mjs` runs the feature with stand-ins for the page, the GPU and the street. It covers the one start path, F6 and R, a course id the file does not have, a shared world, a car that cannot be put on the grid, the countdown's hold, the race clock on world time, a straight drive through Bay to Broadway to its finish (which clips a breaker's pillar on the way), the breakers stamped and taken back out, and a start overtaken by an end.
 
 The check runs in [all.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/all.mjs) without a GPU or a browser. It validates the three courses and holds `SF_WORLD_BOX` to the projection in `engine/sf/places.mjs`. It checks every gate, start and shortcut against the whole staged release's street graph, or against the pilot squares in the repository where no release is staged. A gate outside the squares it read is counted as unchecked. It also covers:
 
