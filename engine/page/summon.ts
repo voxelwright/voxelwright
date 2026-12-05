@@ -3,6 +3,7 @@
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
 import { fleetModels } from './valet-models.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
+import type { Coat } from './paint.ts'
 import { POLISHED } from './spells.ts'
 import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
 import type { Foot, Living, Making, Thing } from './living.ts'
@@ -36,16 +37,19 @@ export interface SummonOptions {
   street(): Street | null
   /** Optional citywide OSM street ways lookup (bay.ts `names`) for all 155 squares of San Francisco. */
   ways?(at: readonly [number, number], radius: number): Promise<{ ways: { line: readonly (readonly [number, number])[] }[] }[]>
-  /** Loads the requested street or courier model with its original handling and cabin. */
-  loadFleetCar(model: keyof typeof fleetModels, paint?: number): Promise<Omit<Making, 'low'>>
+  /** Loads the requested street or courier model with its original handling and cabin; `paint` is a kind whose colour its paint takes, and a `matte` one does not shine. */
+  loadFleetCar(model: keyof typeof fleetModels, paint?: number, matte?: boolean): Promise<Omit<Making, 'low'>>
   /** Off-thread sculpt and smooth face bake for the coupe and kart. */
   bakeCar?(model: 'coupe' | 'kart', paint: number): Promise<BakedCar>
   /** Optional hook called once when the sculpted sports coupe data is pre-warmed (lets caller register or pre-build smooth faces off-thread). */
   onPrewarm?(data: Omit<Making, 'low'>, prebaked?: BakedCar): void
 }
 
-/** A car to make again (#711): the garage's (a model and a colour), or a street model in the paint word it was drawn in. */
-export type Remade = { model: CarModel; color: keyof typeof carColors } | { model: keyof typeof fleetModels; coat?: number }
+/**
+ * A car to make again (#711): the garage's (a model and a colour), or a street model in the paint word it was drawn
+ * in; `respray` is the coat a garage sprayed it since (paint.ts `coatOf`), which it wears instead.
+ */
+export type Remade = ({ model: CarModel; color: keyof typeof carColors } | { model: keyof typeof fleetModels; coat?: number }) & { respray?: Coat }
 
 export interface CarSummon {
   summon(choice?: CarChoice): Promise<Thing | null>
@@ -55,6 +59,12 @@ export interface CarSummon {
    * does). It becomes the one car this keeps (`car`). Quiet: no notice. Null if it could not be made or parked.
    */
   restore(car: Remade, by: { x: number; z: number; /** The way the player faces (summon's heading): a kerb in front of them is chosen over one behind. */ ahead?: number }, left?: { x: number; z: number; yaw: number }, near?: number): Promise<Thing | null>
+  /**
+   * Makes the player's car again in a garage (#711, garages.ts): `car` in its paint, standing `at` (cells, `y` the
+   * floor's top, facing `yaw`, 0 north), as the one car this keeps. `swap` is called once it is made and before the
+   * old car (`old`, and the car this kept) goes: the player gets out of it there. Null if it could not be made.
+   */
+  remake(car: Remade, at: { x: number; y: number; z: number; yaw: number }, old?: Thing, swap?: () => void): Promise<Thing | null>
   /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) for the default selection. */
   prewarm(): void
   /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
@@ -297,6 +307,12 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     return data
   }
 
+  /** A car's data in its own paint, or in a garage's respray (a fresh build: a respray is not kept in the cache). */
+  const dataOf = (car: Remade): Promise<Omit<Making, 'low'>> => {
+    const r = car.respray
+    if ('color' in car) return r ? buildCar(car.model, 12 | ((r.colour ?? carColors[car.color]) << 8) | (r.matte ? 0 : POLISHED)) : loadCar(car)
+    return r ? opts.loadFleetCar(car.model, r.colour !== null ? r.colour << 8 : car.coat, r.matte) : opts.loadFleetCar(car.model, car.coat)
+  }
   /** Spawns a car's data at a street spot and turns it along the street; null if the body did not come alive. */
   const deliver = async (data: Omit<Making, 'low'>, spot: { x: number; y: number; z: number; heading: number }) => {
     const low: [number, number, number] = [Math.round(spot.x - data.size[0] / 2), spot.y + 3, Math.round(spot.z - data.size[2] / 2)]
@@ -340,7 +356,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     async restore(car, by, left, near = LEFT_NEAR) {
       const request = ++generation
       dismissNotice()
-      const data = await ('color' in car ? loadCar(car) : opts.loadFleetCar(car.model, car.coat)).catch((e: unknown) => { console.warn(`the last car could not be made again: ${String(e)}`); return null })
+      const data = await dataOf(car).catch((e: unknown) => { console.warn(`the last car could not be made again: ${String(e)}`); return null })
       if (!data || request !== generation) return null
       // Where it was left, if that is still clear street (its own kerb, its own heading); else beside the player.
       const was = left && Math.hypot(left.x - by.x, left.z - by.z) <= near ? spotAt(left.x, left.z, headingOf(left.yaw), data.size) : null
@@ -350,6 +366,21 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (!thing) return null
       if (request !== generation) { opts.alive.vanish(thing); return null }
       if (active?.alive && opts.alive.riding !== active) opts.alive.vanish(active)
+      active = thing
+      return thing
+    },
+    async remake(car, at, old, swap) {
+      const request = ++generation
+      dismissNotice()
+      const data = await dataOf(car).catch((e: unknown) => { console.warn(`the car could not be made again: ${String(e)}`); return null })
+      if (!data || request !== generation) return null
+      swap?.()
+      if (old?.alive) opts.alive.vanish(old)
+      if (active?.alive && active !== old) opts.alive.vanish(active)
+      active = null
+      const thing = await deliver(data, { x: at.x, y: at.y, z: at.z, heading: headingOf(at.yaw) })
+      if (!thing) return null
+      if (request !== generation) { opts.alive.vanish(thing); return null }
       active = thing
       return thing
     },
