@@ -9,6 +9,13 @@
 //       server's /city. --sf serves an SF release build (engine/dist-sf, or --dist) and boots Studio into it as the game
 //       hub does; --url opens any page (the probe must be in what it serves). --require-timed visTrace,shade,...
 //       fails the run unless each named GPU bucket got at least one time from the frame clock.
+//   node scripts/frame-pace.mjs --race <course-id> [--mode quality|performance] [--timeout 600] [--dist DIR] [--out DIR] [--label TEXT]
+//       A race with no human (#704): boots the SF realm (as --sf), presses F6 and Enter as a player does with the course
+//       picked, records from the countdown to the player's finish, and drives the player's car with the race pilot
+//       below: the racer's route through every gate (features/racing.ts `racingLine`, the route the rivals are sent),
+//       steered and throttled by key holds as test/scenarios.mjs's driver does. The report gains `race`: the finish
+//       time, gates taken, the rivals' standings and the pilot's own figures, and each hitch its course distance and SF
+//       x, z. A run that does not finish (time out, busted, a gate missed, the ring overrun, the device lost) exits 1.
 //   node scripts/frame-pace.mjs --dump ring.json [--target-ms N] [--out DIR]
 //       Judges a ring already dumped (the Studio tool `game_ext_pace_dump`, or a run's ring.json).
 //   node scripts/frame-pace.mjs --compare before.json after.json
@@ -26,6 +33,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
 const { analysePace, CPU_BUCKETS, GPU_BUCKETS, EVENT_NAMES, PACE_SCHEMA } = await import(join(engine, 'page', 'pace-probe.ts'))
 const { encodePng, canvas, rect, text } = await import(join(engine, 'sf', 'corridor-shots.mjs'))
+const { installRacePilot, courseDistanceM } = await import(join(root, 'scripts', 'race-pilot.mjs'))
 
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
@@ -34,6 +42,8 @@ const { values: opt, positionals } = parseArgs({
     dist: { type: 'string', description: 'the SF release build to serve with --sf (default engine/dist-sf, else the main checkout\'s)' },
     url: { type: 'string', description: 'record on this page instead (it must serve the probe)' },
     mode: { type: 'string', description: 'quality (locked 30) or performance (every refresh)' },
+    race: { type: 'string', description: 'drive this course (sf-courses.json id) with the race pilot and record it, countdown to finish' },
+    timeout: { type: 'string', default: '600', description: 'with --race: seconds from the countdown before an unfinished race is a failed run' },
     fps: { type: 'string', description: 'lock drawing at this rate (engine.perf.rate: 30, 60, 0 for every refresh)' },
     seconds: { type: 'string', default: '60', description: 'how long to record' },
     settle: { type: 'string', default: '90', description: 'seconds to wait for the world round the eye before recording' },
@@ -99,13 +109,28 @@ const INK = { back: hex('#0d1017'), panel: hex('#151a24'), text: hex('#e8ecff'),
 const CPU_INK = ['#5b8def', '#9b6bea', '#47c1a8', '#e8b04a', '#e8735a', '#c04a6a', '#7f8aa3'].map(hex)
 const GPU_INK = ['#4aa3ff', '#6ee7b7', '#f6c453', '#f78c6b', '#c084fc', '#64748b', '#f472b6', '#a3e635'].map(hex)
 const EVENT_INK = ['#4aa3ff', '#a3e635', '#ff5a4a', '#f6c453', '#c084fc', '#6ee7b7', '#f472b6'].map(hex)
+/** Events drawn as a dotted line through the frame panel as well as a tick in their row. */
+const SPARSE_EVENTS = new Set(['BREAKER_SMASH', 'CHECKPOINT_BURST'])
 
 function drawStrip(dump, report, label = '') {
   const n = dump.frames
   const cols = Math.max(1, Math.min(n, 1200))
   const per = Math.max(1, Math.ceil(n / cols))
   const W = cols + 80, PAD = 70
-  const topH = 160, gpuH = 80, evH = EVENT_NAMES.length * 4, legendH = 34, titleH = 18
+  // The title in as many lines as the strip's width needs (a short run's strip is narrow): 6 px a character.
+  const title = `PACE STRIP${label ? ` - ${label}` : ''} - TARGET ${report.targetMs} MS - LOCK ${report.lockPct ?? '-'}% - SAW P95 ${report.sawtoothP95 ?? '-'} - HITCH 1.5X ${report.hitches15x} 2.5X ${report.hitches25x} - ${n} FRAMES${per > 1 ? ` (${per}/PX)` : ''}`
+  const perLine = Math.max(10, Math.floor((W - 8) / 6)), titleLines = []
+  for (const part of title.split(' - ')) {
+    const last = titleLines.length - 1
+    if (last >= 0 && titleLines[last].length + 3 + part.length <= perLine) titleLines[last] += ` - ${part}`
+    else for (let k = 0; k < part.length; k += perLine) titleLines.push(part.slice(k, k + perLine))
+  }
+  const EV_ROW = 6
+  // The legend's lines, laid out as `legend` below lays them: as many as the width needs.
+  const legendWords = [...CPU_BUCKETS.filter((b) => b !== 'gapMs').map((name) => name.replace(/Ms$/, '')), ...GPU_BUCKETS, ...EVENT_NAMES.map((name) => name.replaceAll('_', '-'))]
+  let legendLines = 1
+  for (let lx = 4, k = 0; k < legendWords.length; k++) { const w = legendWords[k].length * 6 + 10; if (lx + w > W) { lx = 4; legendLines++ } lx += w + 6 }
+  const topH = 160, gpuH = 80, evH = EVENT_NAMES.length * EV_ROW, legendH = 10 * legendLines + 14, titleH = 8 + 10 * titleLines.length
   const H = titleH + topH + 8 + gpuH + 8 + evH + 6 + legendH
   const img = canvas(W, H, INK.back)
   const target = report.targetMs
@@ -147,11 +172,14 @@ function drawStrip(dump, report, label = '') {
     for (let b = 0; b < EVENT_NAMES.length; b++) {
       let any = false
       for (let i = c * per; i < Math.min(n, (c + 1) * per); i++) if ((dump.events[i] ?? 0) & (1 << b)) any = true
-      if (any) rect(img, x, yEv + b * 4, 1, 3, EVENT_INK[b])
+      if (!any) continue
+      rect(img, x, yEv + b * EV_ROW, 1, EV_ROW - 1, EVENT_INK[b])
+      // The rare events (a breaker knocked down, a gate taken) are a line through the frame panel too, so where they fell
+      // in the run is read against the frame times above them.
+      if (SPARSE_EVENTS.has(EVENT_NAMES[b])) for (let y = yTop; y < yTop + topH; y += 3) rect(img, x, y, 1, 2, EVENT_INK[b])
     }
   }
-  const title = `PACE STRIP${label ? ` - ${label}` : ''} - TARGET ${target} MS - LOCK ${report.lockPct ?? '-'}% - SAW P95 ${report.sawtoothP95 ?? '-'} - HITCH 1.5X ${report.hitches15x} 2.5X ${report.hitches25x} - ${n} FRAMES${per > 1 ? ` (${per}/PX)` : ''}`
-  text(img, 4, 5, title.slice(0, Math.floor((W - 8) / 6)), INK.text)
+  titleLines.forEach((line, k) => text(img, 4, 5 + 10 * k, line, INK.text))
   text(img, 4, yTop + 2, 'FRAME', INK.dim); text(img, 4, yTop + 11, 'MS', INK.dim)
   text(img, 4, yOf(target) - 3, `${Math.round(target * 10) / 10}`, INK.dim)
   text(img, 4, yOf(2.5 * target) - 3, '2.5X', INK.bad)
@@ -168,14 +196,23 @@ function drawStrip(dump, report, label = '') {
 }
 
 const out = resolve(opt.out)
-const finish = (dump, extra) => {
+/** Writes the report and the strip. `race` (a --race run): the result, and the racing line each hitch is placed on. */
+const finish = (dump, extra, race = null) => {
   mkdirSync(out, { recursive: true })
   const targetMs = opt['target-ms'] ? Number(opt['target-ms']) : undefined
-  const report = { ...analysePace(dump, { targetMs }), run: { ...extra, label: opt.label ?? null, probe: dump.meta } }
+  const report = { ...analysePace(dump, { targetMs, top: race ? 50 : undefined }), run: { ...extra, label: opt.label ?? null, probe: dump.meta } }
+  if (race) {
+    const { line, ...result } = race
+    // Each hitch's place on the course: metres along the racing line from the start, and SF x, z metres.
+    if (line) for (const h of report.topHitches) { const c = courseDistanceM(line, h.at[0], h.at[2]); h.courseM = c.alongM; h.offLineM = c.offM; h.sf = { x: h.at[0], z: h.at[2] } }
+    report.race = result
+    report.definitions.courseM = 'metres along the racing line (features/racing.ts racingLine) from its first point to the point nearest where the eye was when the late interval began; offLineM is how far the eye was from that point'
+  }
   writeFileSync(join(out, 'pace-report.json'), `${JSON.stringify(report, null, 1)}\n`)
   writeFileSync(join(out, 'pace-strip.png'), drawStrip(dump, report, opt.label ? opt.label.toUpperCase() : ''))
   say(`${dump.frames} frames, target ${report.targetMs} ms (${report.targetFrom}): lock ${report.lockPct}%, sawtooth p95 ${report.sawtoothP95} ms, hitches ${report.hitches15x} over 1.5x and ${report.hitches25x} over 2.5x`)
-  for (const h of report.topHitches) say(`  frame ${h.frame}: ${h.presentDtMs} ms (${h.ratio}x) blamed on ${h.blame ? `${h.blame.kind} ${h.blame.bucket} (+${h.blame.excessMs} ms)` : 'nothing over its median'}${h.events.length ? `, events ${h.events.join(' ')}` : ''}, at ${h.at.join(', ')} m`)
+  for (const h of report.topHitches.slice(0, 12)) say(`  frame ${h.frame}: ${h.presentDtMs} ms (${h.ratio}x) blamed on ${h.blame ? `${h.blame.kind} ${h.blame.bucket} (+${h.blame.excessMs} ms)` : 'nothing over its median'}${h.events.length ? `, events ${h.events.join(' ')}` : ''}, at ${h.at.join(', ')} m${h.courseM !== undefined ? ` (${h.courseM} m along the course)` : ''}`)
+  if (report.topHitches.length > 12) say(`  ... ${report.topHitches.length - 12} more in the report`)
   say(`wrote ${join(out, 'pace-report.json')} and ${join(out, 'pace-strip.png')}`)
 }
 
@@ -188,6 +225,70 @@ if (opt.dump) {
 }
 
 // ── a run in a headed Chrome ──
+/**
+ * --race: F6 and Enter as a player presses them with the course picked, the ring emptied as the countdown begins, the
+ * pilot driving from GO, and the page watched once a second until the player finishes, the race ends, or the time out.
+ * Returns the result (what the report's `race` holds), the racing line, and every reason the run failed.
+ */
+async function driveRace(page, tool) {
+  const id = opt.race, failed = []
+  const racing = (fn, arg) => page.evaluate(fn, arg)
+  // In the realm on foot first, as a player is when they press F6 (test/sf-race-hud.mjs waits the same): the landing
+  // view's Explore is pressed once the realm has drawn (pressed before, as the --sf boot may, it is not taken).
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
+  if (await racing(() => globalThis.engine.explore.state !== 'in')) await racing(() => globalThis.engine.explore.go())
+  const inRealm = await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 }).then(() => true, () => false)
+  if (!inRealm) throw new Error(`not in the realm on foot (explore ${await racing(() => globalThis.engine.explore?.state)})`)
+  await page.bringToFront()
+  let opened = false
+  for (let tries = 0; tries < 3 && !opened; tries++) {
+    await page.keyboard.press('F6')
+    opened = await page.waitForFunction(() => globalThis.engine.features.get('racing').menu?.isOpen, null, { timeout: 15_000 }).then(() => true, () => false)
+  }
+  if (!opened) throw new Error(`F6 did not open the Quick Race menu (racing ${await racing(() => globalThis.engine.features.get('racing').state)})`)
+  const picked = await racing((id) => { const m = globalThis.engine.features.get('racing').menu; m.select({ course: id }); return m.selection.course }, id)
+  if (picked !== id) throw new Error(`the menu has no course ${id} (it picked ${picked}); see engine/sf/races/sf-courses.json`)
+  await page.keyboard.press('Enter')
+  const counting = await page.waitForFunction(() => { const s = globalThis.engine.features.get('racing').state; return s === 'countdown' || s === 'racing' }, null, { timeout: 180_000, polling: 16 }).then(() => true, () => false)
+  await tool('reset')
+  const course = await racing(() => globalThis.engine.features.get('racing').config?.course?.id ?? null)
+  if (!counting) throw new Error(`the race never reached its countdown (state ${await racing(() => globalThis.engine.features.get('racing').state)})`)
+  if (course !== id) throw new Error(`the race started is ${course}, not ${id}`)
+  const startedAt = Date.now()
+  say(`racing ${id}: recording from the countdown, time out ${seconds} s`)
+  const pilotError = await page.evaluate(installRacePilot)
+  if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
+  const line = await page.evaluate(() => globalThis.__racePilot.line)
+  let state = 'countdown', last = 0, pilot = null
+  while (Date.now() - startedAt < seconds * 1000) {
+    await page.waitForTimeout(1000)
+    ;({ state, pilot } = await page.evaluate(() => ({ state: globalThis.engine.features.get('racing').state, pilot: globalThis.__racePilot?.status() ?? null })))
+    if (state === 'finished' || state === 'idle' || pilot?.error) break
+    if (Date.now() - last > 10_000) { last = Date.now(); say(`  ${Math.round((Date.now() - startedAt) / 1000)} s: ${state}, gate ${pilot?.taken}/${pilot?.total}, ${pilot?.alongM}/${pilot?.lineM} m along the line, ${pilot?.recoveries} recoveries`) }
+  }
+  const recordedS = Math.round((Date.now() - startedAt) / 100) / 10
+  pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
+  const after = await page.evaluate(() => {
+    const f = globalThis.engine.features.get('racing'), r = f.race
+    const standings = r ? r.standings().map((s) => ({ racerId: s.racerId, name: s.name, place: s.place, finished: s.finished, finishS: s.finishMs === null ? null : s.finishMs / 1000, taken: s.taken, total: s.total, distanceM: Math.round(s.distanceM) })) : []
+    return { state: f.state, standings, rivals: f.rivals, rivalsOnStreet: f.rivalsOnStreet, cops: f.cops, clockS: r ? r.clockMs / 1000 : null }
+  })
+  const me = after.standings.find((s) => s.racerId === 'player')
+  const finished = after.state === 'finished' && !!me?.finished
+  if (pilot?.error) failed.push(`the pilot failed: ${pilot.error.split('\n')[0]}`)
+  if (after.state === 'idle') failed.push('the race ended before the finish (busted, or ended)')
+  else if (!finished) failed.push(`not finished in ${seconds} s (state ${after.state})`)
+  if (me && me.taken < me.total) failed.push(`${me.taken} of ${me.total} gates taken`)
+  // A pilot that had to back off a wall still finished by driving; the count says how cleanly.
+  return {
+    failed, line,
+    result: {
+      course: id, finished, finishS: me?.finishS ?? null, place: me?.place ?? null, gatesTaken: me?.taken ?? pilot?.taken ?? 0, gatesTotal: me?.total ?? pilot?.total ?? 0,
+      standings: after.standings, rivals: after.rivals, cops: after.cops, recordedS, pilot,
+    },
+  }
+}
+
 /** What macOS says of its displays (name, pixels, refresh), so a report says what its intervals were measured on. */
 const displays = () => {
   if (process.platform !== 'darwin') return null
@@ -198,12 +299,16 @@ const displays = () => {
 }
 
 const kit = await import(join(engine, 'test', 'kit.mjs'))
-const seconds = Number(opt.seconds)
+const seconds = opt.race ? Number(opt.timeout) : Number(opt.seconds)
 const [vw, vh] = opt.size.split('x').map(Number)
-const query = 'pace=1&rest=0&studio=1&headless=1'
+if (opt.mode && opt.mode !== 'quality' && opt.mode !== 'performance') { console.error('--mode is quality or performance'); process.exit(2) }
+if (opt.race) opt.sf = true
+// A race records from the countdown to the finish: the ring is sized for the time out at 60 fps (pace-probe.ts caps it).
+const ringFrames = opt.race ? Math.ceil(seconds * 62) + 600 : 0
+const query = `pace=1&rest=0&studio=1&headless=1${opt.mode ? `&mode=${opt.mode}` : ''}${ringFrames ? `&pace-frames=${ringFrames}` : ''}`
 let back = () => {}, stopServer = () => {}, browser = null
 try {
-  back = await kit.turn({ maxMs: (seconds + Number(opt.settle) + 300) * 1000 })
+  back = await kit.turn({ maxMs: (seconds + Number(opt.settle) + 600) * 1000 })
   let address
   if (opt.url) address = `${opt.url}${opt.url.includes('?') ? '&' : '?'}${query}`
   else if (opt.sf) {
@@ -245,24 +350,36 @@ try {
   if (opt.mode) await page.evaluate((m) => { globalThis.engine.perf.mode = m }, opt.mode)
   if (opt.fps !== undefined) await page.evaluate((f) => { globalThis.engine.perf.rate = f }, Number(opt.fps))
   if (opt.eval) await page.evaluate(async (body) => { await new Function(`return (async () => { ${body} })()`)() }, opt.eval)
-  await tool('reset')
-  say(`recording ${seconds} s`)
-  await page.waitForTimeout(seconds * 1000)
+  const race = opt.race ? await driveRace(page, tool) : null
+  if (!race) {
+    await tool('reset')
+    say(`recording ${seconds} s`)
+    await page.waitForTimeout(seconds * 1000)
+  }
+  const status = await tool('status')
   const dump = await tool('dump')
   const perf = await page.evaluate(() => ({ mode: globalThis.engine.perf?.mode ?? null, rate: globalThis.engine.perf?.rate ?? null, tier: globalThis.engine.perf?.tier ?? null }))
   const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, 'ring.json'), JSON.stringify(dump))
-  finish(dump, { address: address.replace(/#.*/, ''), seconds, settled, perf, gpuFaults, viewport: [vw, vh], headed: true, displays: displays(), chrome: browser.version() })
-  // A run that drew nothing says why, and fails: a report of 0 frames is not a clean bill.
+  // A run that drew nothing says why, and fails: a report of 0 frames is not a clean bill. Nor is a ring that wrapped
+  // (its first frames are gone), nor a race that was not finished.
   const lost = gpuFaults.some((f) => String(f).startsWith('lost'))
-  if (!dump.frames || lost) { say(`FAILED: ${dump.frames} frames recorded${lost ? ', the GPU device was lost' : ''}${gpuFaults.length ? `; GPU faults: ${gpuFaults.join(' | ')}` : ''}`); process.exitCode = 1 }
+  const failed = []
+  if (!dump.frames) failed.push(`${dump.frames} frames recorded`)
+  if (lost) failed.push('the GPU device was lost')
+  if (status.framesRecorded > status.capacity) failed.push(`${status.framesRecorded} frames recorded into a ring of ${status.capacity}: the first ${status.framesRecorded - status.capacity} are lost`)
+  if (race) failed.push(...race.failed)
+  if (race) race.result.failed = race.failed
+  finish(dump, { address: address.replace(/#.*/, ''), seconds: race ? race.result.recordedS : seconds, settled, perf, gpuFaults, viewport: [vw, vh], headed: true, displays: displays(), chrome: browser.version() }, race ? { ...race.result, line: race.line } : null)
+  if (race) say(`race: ${race.result.finished ? `finished in ${race.result.finishS} s, place ${race.result.place} of ${race.result.standings.length}` : 'NOT finished'}, gates ${race.result.gatesTaken}/${race.result.gatesTotal}, pilot ${JSON.stringify(race.result.pilot)}`)
   // A run that passes only because nothing was stamped proves nothing about the clock: --require-timed names the buckets
   // that must each have been timed.
   const report = analysePace(dump)
   say(`GPU buckets timed / untimed / idle: ${GPU_BUCKETS.map((b) => `${b} ${report.gpu[b].timed}/${report.gpu[b].untimed}/${report.gpu[b].idle}`).join(', ')}; clock frames ${dump.meta.clockFrames ?? '-'}, tick GCD ${dump.meta.gpuTickNs ?? '-'} ns`)
   const never = (opt['require-timed'] ?? '').split(',').filter(Boolean).filter((b) => !(report.gpu[b]?.timed > 0))
-  if (never.length) { say(`FAILED: never timed: ${never.join(', ')}`); process.exitCode = 1 }
+  if (never.length) failed.push(`never timed: ${never.join(', ')}`)
+  if (failed.length) { say(`FAILED: ${failed.join('; ')}${gpuFaults.length ? `; GPU faults: ${gpuFaults.join(' | ')}` : ''}`); process.exitCode = 1 }
 } finally {
   await browser?.close().catch(() => {})
   stopServer()

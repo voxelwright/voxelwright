@@ -14,6 +14,7 @@
 // respawn, not driving, and takes nothing.
 import { lapGates, type Course, type Gate, type XZ } from './courses.ts'
 import { save } from '../save.ts'
+import { CHECKPOINT_BURST, mark } from '../pace-probe.ts'
 
 export type RacePhase = 'idle' | 'countdown' | 'racing' | 'finished' | 'aborted'
 
@@ -405,6 +406,7 @@ export function createRace(course: Course, options: RaceOptions): Race {
     r.lastSplitMs = splitMs
     r.taken++
     const isPlayer = r === player
+    if (isPlayer) mark(CHECKPOINT_BURST)
     const k = r.splits.length
     r.splits.push(splitMs)
     const bestSplitMs = isPlayer && k < bestSplits.length ? bestSplits[k] : null

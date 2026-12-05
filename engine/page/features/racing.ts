@@ -158,6 +158,8 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   readonly rivals: number
   readonly rivalsOnStreet: number
   readonly cops: number
+  /** The racer's route through every gate of the race's course (`racingLine`), x, z cells, or null with no router. */
+  racingLine(): Float64Array | null
   /** The one start path: the menu's config, to a course by id, to the grid, to `createRace`. Whether a race began. */
   start(config: RaceConfig): Promise<boolean>
   /** Ends the race (if any) and puts everything back. */
@@ -345,6 +347,31 @@ export function gateNodes(router: JunctionRouter, c: Course, from: number): numb
     from = pick
   }
   return nodes
+}
+
+/**
+ * The racer's route from the course's start through every gate, as the rivals are sent (`gateNodes`, the router's
+ * 'racer' routes leg by leg), flattened to the junction graph's road points: x, z cells, in order. What a check's
+ * autopilot drives (scripts/frame-pace.mjs --race). Null when the start or a gate is off the graph. Allocates.
+ */
+export function racingLine(router: JunctionRouter, c: Course): Float64Array | null {
+  const g = router.graph, hc = (c.start.headingDeg * Math.PI) / 180
+  const startEdge = router.nearest(c.start.at[0] * CELLS_PER_M, c.start.at[1] * CELLS_PER_M, GATE_SNAP, 0, Math.cos(hc), Math.sin(hc))
+  if (startEdge < 0) return null
+  const nodes = gateNodes(router, c, g.edgeFrom[startEdge])
+  if (!nodes) return null
+  const route = new Int32Array(4096), xz: number[] = []
+  const add = (e: number) => {
+    for (let k = g.pointStart[e]; k < g.pointStart[e + 1]; k++) if (xz.length < 2 || xz[xz.length - 2] !== g.pointX[k] || xz[xz.length - 1] !== g.pointZ[k]) xz.push(g.pointX[k], g.pointZ[k])
+  }
+  let at = g.edgeFrom[startEdge], after = -1
+  for (const node of nodes) {
+    const n = router.route(at, node, 'racer', route, after)
+    if (n < 0) return null
+    for (let i = 0; i < n; i++) add(route[i])
+    if (n > 0) { after = route[n - 1]; at = -1 }
+  }
+  return xz.length >= 4 ? Float64Array.from(xz) : null
 }
 
 /** The rivals on the grid's slots after the player's: street cars where the street can carry them (each in its own
@@ -630,6 +657,7 @@ export const racingFeature: RacingFeature = {
   get rivals() { return rivalCount },
   get rivalsOnStreet() { let n = 0; for (let i = 0; i < rivalCount; i++) if (rivalIds[i] >= 0) n++; return n },
   get cops() { return countCops() },
+  racingLine() { const router = o?.street()?.macro.router; return router && course ? racingLine(router, course) : null },
 
   init(init: RacingInit) {
     o = init

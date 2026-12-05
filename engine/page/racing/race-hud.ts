@@ -17,6 +17,7 @@
 // turn red, and it has no ring. (Not yet seen in the realm: see the guide.)
 
 import { ABILITY_NAMES, type AbilityKind } from './abilities.ts'
+import { HUD_REFLOW, mark } from '../pace-probe.ts'
 
 export type SpeedUnit = 'mph' | 'kmh'
 export type HeatStatus = 'clear' | 'evading' | 'busted' | 'cooldown'
@@ -444,6 +445,7 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   keyHint(doc, card, [['R', 'Retry'], ['N', 'Next Race'], ['F', 'Free Roam']])
 
   options.mount.append(root)
+  mark(HUD_REFLOW)
   options.kit?.adopt(root)
 
   // Only what changed is written: the DOM is touched at the rate the numbers change, not at the frame rate.
@@ -452,6 +454,8 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   const attr = (key: string, node: Element, name: string, value: string | number | boolean) => put(key, String(value), (v) => node.setAttribute(name, v))
   const text = (key: string, node: Element, value: string) => put(key, value, (v) => { node.textContent = v })
   const css = (key: string, node: HTMLElement, name: string, value: number) => put(key, value.toFixed(3), (v) => node.style.setProperty(name, v))
+  /** A part shown or put away: the one place the HUD's layout changes after it is built (the frame-pace probe's HUD_REFLOW). */
+  const vis = (key: string, node: HTMLElement, show: boolean) => put(key, String(show), () => { node.hidden = !show; mark(HUD_REFLOW) })
 
   let last: HudView | null = null
   let result: FinishResult | null = null
@@ -459,11 +463,12 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   function paint(view: HudView) {
     root.hidden = false
     const plates = view.racing
-    for (const [k, node] of [['split', split], ['drive', drive]] as const) put(`vis:${k}`, String(plates), () => { node.hidden = !plates })
+    vis('vis:split', split, plates)
+    vis('vis:drive', drive, plates)
     const showWhere = plates && (view.showPosition || view.showLap)
-    put('vis:where', String(showWhere), () => { where.hidden = !showWhere })
-    put('vis:pos', String(view.showPosition), () => { posBox.hidden = !view.showPosition })
-    put('vis:lap', String(view.showLap), () => { lapBox.hidden = !view.showLap })
+    vis('vis:where', where, showWhere)
+    vis('vis:pos', posBox, view.showPosition)
+    vis('vis:lap', lapBox, view.showLap)
     text('position', position, view.position)
     text('lap', lap, view.lap)
     text('speed', speed, view.speed)
@@ -479,18 +484,18 @@ export function raceHud(options: RaceHudOptions): RaceHud {
     attr('ability-label', ability, 'aria-label', `${view.ability.name} ${Math.round(view.ability.charge * 100)} percent`)
     text('delta', delta, view.delta.text)
     attr('delta-tone', split, 'data-tone', view.delta.tone)
-    put('vis:heat', String(plates && view.heat.visible), () => { heat.hidden = !(plates && view.heat.visible) })
+    vis('vis:heat', heat, plates && view.heat.visible)
     text('heat-name', heatName, view.heat.name)
     attr('heat-status', heat, 'data-status', view.heat.status)
     attr('heat-lamp', heatLamp, 'data-vx-light', HEAT_LIGHTS[view.heat.status])
     css('heat-level', heatFill, '--level', view.heat.level)
-    put('vis:guide', String(view.checkpoint.visible), () => { guide.hidden = !view.checkpoint.visible })
+    vis('vis:guide', guide, view.checkpoint.visible)
     text('dist', dist, view.checkpoint.text)
     css('bearing', chev as unknown as HTMLElement, '--bearing', view.checkpoint.bearing)
     attr('on-course', guide, 'data-on-course', view.checkpoint.onCourse)
-    put('vis:countdown', String(view.countdown !== null), () => { countdown.hidden = view.countdown === null })
+    vis('vis:countdown', countdown, view.countdown !== null)
     if (view.countdown !== null) { text('countdown', countdown, view.countdown); attr('go', countdown, 'data-go', view.countdown === 'GO!') }
-    put('vis:finish', String(view.finished && result !== null), () => { finishLayer.hidden = !(view.finished && result !== null) })
+    vis('vis:finish', finishLayer, view.finished && result !== null)
   }
 
   return {
@@ -507,12 +512,12 @@ export function raceHud(options: RaceHudOptions): RaceHud {
       const f = deriveFinish(r)
       text('place', place, f.place)
       text('place-of', placeOf, f.of)
-      put('vis:place-of', String(f.of !== ''), () => { placeOf.hidden = f.of === '' })
+      vis('vis:place-of', placeOf, f.of !== '')
       attr('podium', finishLayer, 'data-podium', f.podium)
       text('total', total, f.total)
       text('best', best, f.bestLap)
       text('cops', cops, f.cops)
-      put('vis:finish', 'true', () => { finishLayer.hidden = false })
+      vis('vis:finish', finishLayer, true)
       if (last) last = { ...last, finished: true, racing: false }
     },
     handleKey(code) {
@@ -522,6 +527,6 @@ export function raceHud(options: RaceHudOptions): RaceHud {
       fire(action)
       return true
     },
-    destroy() { root.remove() },
+    destroy() { root.remove(); mark(HUD_REFLOW) },
   }
 }

@@ -65,6 +65,7 @@ import {
 } from './traffic-ai.ts'
 import { type JunctionRouter, type MacroArchetype, type RouterOptions } from './junction-graph.ts'
 import { createRival, REPLAN_COOLDOWN_MS, RIVAL_REPLANNED, RIVAL_STRANDED, updateRival, type RivalState } from './race-ai.ts'
+import { BODY_SPAWN, mark } from './pace-probe.ts'
 
 /** What street life asks of the land (the core's exports). */
 export interface Ground {
@@ -3751,7 +3752,7 @@ export function street(o: {
     }
     return { head: 0, brake: 0, hazard: 0 }
   }
-  const hide = (c: Car) => { c.piece?.destroy(); c.piece = null; c.shown = ''; c.placed = false; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
+  const hide = (c: Car) => { if (c.piece && (c.racer !== undefined || c.emergency)) mark(BODY_SPAWN); c.piece?.destroy(); c.piece = null; c.shown = ''; c.placed = false; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
 
   // ── Signal heads ──
   /**
@@ -5062,6 +5063,7 @@ export function street(o: {
     c.next = choose(r, m.kind)
     pose(c)
     traffic.push(c)
+    if (c.racer !== undefined || c.emergency) mark(BODY_SPAWN)
     return c
   }
   /** Retires a stalled/deadlocked/stubbed car immediately when unseen or beyond retire range, or marks it `retiring` while visible so it never pops out onscreen (#379). */

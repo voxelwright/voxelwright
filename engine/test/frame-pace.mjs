@@ -25,12 +25,14 @@ import { fileURLToPath } from 'node:url'
 const probe = await import('../page/pace-probe.ts')
 const { analysePace, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
   PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_FROXEL, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX,
-  PACE_CLOCK_PHASE, PACE_CLOCK_BUCKET_SLOTS, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP } = probe
+  PACE_CLOCK_PHASE, PACE_CLOCK_BUCKET_SLOTS, PACE_FRAMES_MAX, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP,
+  BREAKER_SMASH, CHECKPOINT_BURST, HUD_REFLOW, EVENT_NAMES } = probe
 
 // ── 5 (child): the allocation measurement ──
 if (process.argv.includes('--alloc-child')) {
   const newSpace = () => { for (const s of getHeapSpaceStatistics()) if (s.space_name === 'new_space') return s.space_used_size; return NaN }
-  paceProbe.start({ on: true, rate: () => 30 })
+  // (Asked for more than the most a page may have: the ring is held to PACE_FRAMES_MAX.)
+  paceProbe.start({ on: true, rate: () => 30, frames: PACE_FRAMES_MAX + 1000 })
   const laps = { steer: 1.25, fallOn: 0.5, street: 0.75, update: 0.25, spoil: 0, step: 0.5, tend: 0.25, draw: 3.5, present: 1.5 }
   const frame = { steps: 4, eye: [5250, 12, 6690] }
   const sink = new Array(8)
@@ -38,7 +40,14 @@ if (process.argv.includes('--alloc-child')) {
   // as heap numbers): a fresh double made here and passed in would be the harness allocating, not the recorder.
   const stamps = Array.from({ length: 3600 }, (_, i) => 1000.5 + i * 33.3)
   stamps.push('boxed')
-  const record = (i) => { paceProbe.frameStart(stamps[i % 3600]); mark(TILE_SWAP); paceRan(PACE_GPU_SHADE); sink[0] = paceProbe.frame(); paceProbe.frameEnd(laps, frame) }
+  // Every event bit is raised every frame, as a race's worst frame would raise them (a gate, a smash, a spawn, a reflow).
+  const record = (i) => {
+    paceProbe.frameStart(stamps[i % 3600])
+    mark(TILE_SWAP); mark(ENV_PROBE_WARMUP); mark(BREAKER_SMASH); mark(BODY_SPAWN); mark(SHADER_COMPILE); mark(CHECKPOINT_BURST); mark(HUD_REFLOW)
+    paceRan(PACE_GPU_SHADE)
+    sink[0] = paceProbe.frame()
+    paceProbe.frameEnd(laps, frame)
+  }
   const control = (i) => { record(i); sink[i & 7] = { at: i } }
   const empty = () => {}
   const run = (fn, n) => { globalThis.gc(); const a = newSpace(); for (let i = 0; i < n; i++) fn(i); return newSpace() - a }
@@ -50,6 +59,8 @@ if (process.argv.includes('--alloc-child')) {
     out[name] = { x1: Math.min(...x1), x10: Math.min(...x10), extraFrames: 32_400 }
   }
   out.frames = paceStatus().framesRecorded
+  out.capacity = paceStatus().capacity
+  out.lastEvents = paceDump(1).events[0]
   console.log(JSON.stringify(out))
   process.exit(0)
 }
@@ -303,6 +314,8 @@ await ok('recording allocates 0 bytes a frame, and the positive control reads ab
   // One heap number a frame would be 12+ bytes x 32,400 = 388 KB; what is left is the harness's own few bytes.
   assert.ok(m.record.x10 - m.record.x1 < 4096, `recording grew new space by ${m.record.x10 - m.record.x1} B over 32,400 frames`)
   assert.ok(m.frames > 300_000, 'the recorder ran')
+  assert.equal(m.lastEvents, (1 << EVENT_NAMES.length) - 1, 'every event bit landed in the row')
+  assert.equal(m.capacity, PACE_FRAMES_MAX, 'a ring asked for past the most is held to it')
 })
 
 console.log(`frame-pace: ok (${n} checks)`)
