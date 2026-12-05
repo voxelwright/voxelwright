@@ -1,0 +1,411 @@
+// The intro chase's road, end to end (#712): the Bay Bridge's west span, I-80 West and US-101 South to the county line
+// (page/intro/chase-route.ts), looked at and driven in the San Francisco realm from static files, in Chrome with WebGPU.
+// The owner fixed the route, so what is wrong on it is fixed in the city: this lists what is wrong.
+//
+//   node test/sf-intro-route.mjs --dist <an sf/build.mjs folder> [--out DIR] [--survey] [--drive] [--shots [--shots-every 2]]
+//                                [--kmh 160] [--from 0] [--to <metres>] [--scale 0.5] [--settle-ms 20000] [--traffic] [--guard] [--headed]
+//
+// Two passes, both by default:
+//   survey  the eye is flown down the road station by station (every STATION_M); once the world round it is whole, the
+//           road's cells are read across the carriageway every SAMPLE_M: where the surface is, and what stands on it.
+//           `surveyFaults` turns that into HOLE (no surface under a lane), STEP (a lip a wheel hits), OBSTRUCTION
+//           (something standing in a lane), NARROW (less road than its lanes) and NO_BARRIER (a raised deck's edge
+//           that is a drop). `--shots` keeps a frame at each station from chase-camera height, and contact sheets.
+//   drive   a real car (the page's own, real physics) is driven down the middle at `--kmh` by a pad's analog axes
+//           (the page reads `navigator.getGamepads`, which the run stands in for), following the line by pure pursuit.
+//           `driveFaults` reads its log: OFF_LINE, IMPACT (speed lost at once), AIRBORNE, FELL, STALL. A car that
+//           stops, falls or leaves the road is set down again RESPAWN_AHEAD_M on, so one run lists every fault.
+//           Traffic is off unless `--traffic` (street cars are their own fault class: the drive names what it hit).
+//
+// It writes route-survey.json, route-drive.json and faults.json into --out (default .check/intro-route, untracked) and
+// prints the faults as stretches of road. `--guard` fails when there are any. The detectors are pure functions over
+// plain data (exported; test/intro-route.mjs plants a defect for each).
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { arg, has, here } from './kit.mjs'
+import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
+
+// ── Thresholds, each with where it comes from ──
+
+/** Metres between stations: far enough apart to finish, near enough that the world round each is whole (sectors are made a few hundred metres out). */
+export const STATION_M = 100
+/** Metres between cross-sections: under a car's wheelbase (2.7 m), so no lip fits between two. */
+export const SAMPLE_M = 2
+/** How far each side of the line a cross-section reads (m): five lanes of 3.6 m, a shoulder and the barrier. */
+export const HALF_SPAN_M = 14
+/** A lane (m): the US interstate standard, 12 ft. */
+export const LANE_M = 3.6
+/** STEP: a rise or fall between two sections SAMPLE_M apart, in cells (10 cm). 3 cells in 2 m is a 15% grade: twice the steepest freeway ramp (8%), and a lip a tyre of 33 cm radius takes as a blow. */
+export const STEP_CELLS = 3
+/** What stands this far above the road (cells) is in a car's way: from above a kerb's height to a roof (1.5 m). */
+export const OBSTRUCTION_FROM = 3, OBSTRUCTION_TO = 15
+/** NARROW: a lane counts at 3.0 m (the narrowest urban freeway lane); less road than that for each lane is a fault. */
+export const NARROW_LANE_M = 3.0
+/** NO_BARRIER: past the road on a raised deck there must be something at least this tall (cells) within BARRIER_REACH_M: a Jersey barrier is 81 cm. */
+export const BARRIER_CELLS = 5, BARRIER_REACH_M = 4
+/** OFF_LINE: the car's middle this far (m) outside the lanes: half a car's width past the edge line. */
+export const OFF_LINE_M = 1
+/** IMPACT: speed lost in IMPACT_WINDOW_S (m/s): 6 m/s in a quarter second is 2.4 g, more than tyres brake at (about 1 g). */
+export const IMPACT_DROP = 6, IMPACT_WINDOW_S = 0.25
+/** AIRBORNE: the car's height above where it rode a moment before, beyond what the road's own grade explains (m). */
+export const AIR_M = 0.6
+/** FELL: this far (m) under the surveyed road. STALL: under STALL_MS (m/s) for STALL_S after having been at speed. */
+export const FELL_M = 3, STALL_MS = 5, STALL_S = 1.5
+/** Where a car that stopped, fell or left the road is set down again (m on). */
+export const RESPAWN_AHEAD_M = 40
+
+// ── The route as plain numbers ──
+
+/** The route's points in metres with the metres driven at each, and its spans as { from, lanes, layer }. */
+export function routeOf(route = CHASE_ROUTE) {
+  const x = [], z = [], at = [0]
+  for (let i = 0; i < route.points.length; i += 2) { x.push(route.points[i] / 10); z.push(route.points[i + 1] / 10) }
+  for (let i = 1; i < x.length; i++) at.push(at[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]))
+  const spans = []
+  for (let i = 0; i < route.spans.length; i += 3) spans.push({ from: at[route.spans[i]], lanes: route.spans[i + 1], layer: route.spans[i + 2] })
+  return { x, z, at, spans, metres: at.at(-1) }
+}
+/** Where the line is `s` metres in: the point, its unit direction, and the span it is in. */
+export function along(r, s) {
+  let i = 1
+  while (i < r.at.length - 1 && r.at[i] < s) i++
+  const seg = r.at[i] - r.at[i - 1] || 1, f = Math.max(0, Math.min(1, (s - r.at[i - 1]) / seg))
+  const dx = (r.x[i] - r.x[i - 1]) / seg, dz = (r.z[i] - r.z[i - 1]) / seg
+  let span = r.spans[0]
+  for (const sp of r.spans) if (sp.from <= s + 1e-6) span = sp
+  return { x: r.x[i - 1] + (r.x[i] - r.x[i - 1]) * f, z: r.z[i - 1] + (r.z[i] - r.z[i - 1]) * f, dx, dz, lanes: span.lanes, layer: span.layer }
+}
+
+// ── Detectors (pure) ──
+
+const NONE = -99999
+/** Runs of faults of one kind closer than `gap` metres become one stretch, with the worst value. */
+export function stretches(flags, gap = 12) {
+  const out = []
+  for (const f of [...flags].sort((a, b) => a.kind.localeCompare(b.kind) || a.s - b.s)) {
+    const last = out.at(-1)
+    if (last && last.kind === f.kind && f.s - last.to <= gap) { last.to = f.s; last.n++; if (Math.abs(f.value) > Math.abs(last.value)) { last.value = f.value; last.lat = f.lat } }
+    else out.push({ kind: f.kind, from: f.s, to: f.s, n: 1, value: f.value, lat: f.lat, note: f.note })
+  }
+  return out.sort((a, b) => a.from - b.from)
+}
+
+/**
+ * What is wrong with the road's own cells. `sections` are in drive order: { s, lanes, layer, surf, obst }, where
+ * `surf[k]` is the road's top (cells) in the column `k - HALF_SPAN_M` metres right of the line (NONE: nothing there)
+ * and `obst[k]` the height above it (cells) of the lowest thing standing in a car's way (0: clear).
+ */
+export function surveyFaults(sections) {
+  const flags = [], mid = HALF_SPAN_M
+  let prev = null
+  for (const c of sections) {
+    const half = Math.floor((c.lanes * LANE_M) / 2 - 0.5), centre = c.surf[mid]
+    if (centre === NONE) { flags.push({ kind: 'HOLE', s: c.s, lat: 0, value: 0, note: 'no road surface under the line' }); prev = null; continue }
+    // The road here: columns out from the middle that stay level with it and clear.
+    const level = (k) => c.surf[k] !== NONE && Math.abs(c.surf[k] - centre) <= 3
+    let left = 0, right = 0
+    while (left < mid && level(mid - left - 1) && !c.obst[mid - left - 1]) left++
+    while (right < mid && level(mid + right + 1) && !c.obst[mid + right + 1]) right++
+    for (let k = mid - half; k <= mid + half; k++) {
+      if (c.surf[k] === NONE) flags.push({ kind: 'HOLE', s: c.s, lat: k - mid, value: 0, note: 'no road surface under a lane' })
+      else if (c.obst[k]) flags.push({ kind: 'OBSTRUCTION', s: c.s, lat: k - mid, value: c.obst[k] / 10, note: 'something stands in a lane (m above the road)' })
+      else if (prev && prev.surf[k] !== NONE && !prev.obst[k] && Math.abs(c.surf[k] - prev.surf[k]) >= STEP_CELLS && Math.abs(k - mid) <= half) flags.push({ kind: 'STEP', s: c.s, lat: k - mid, value: (c.surf[k] - prev.surf[k]) / 10, note: `a lip in ${SAMPLE_M} m (m)` })
+    }
+    const width = left + right + 1
+    if (width < c.lanes * NARROW_LANE_M) flags.push({ kind: 'NARROW', s: c.s, lat: right - left, value: width, note: `road ${width} m wide for ${c.lanes} lanes` })
+    // (A road that stops short of its lanes is a hole, an obstruction or narrow, said above: the barrier is asked of its edge.)
+    if (c.layer >= 1) for (const side of [-1, 1]) {
+      if ((side < 0 ? left : right) < half) continue
+      const edge = mid + side * ((side < 0 ? left : right) + 1)
+      let held = false
+      for (let k = edge, n = 0; n < BARRIER_REACH_M && k >= 0 && k < c.surf.length; k += side, n++) if ((c.surf[k] !== NONE && c.surf[k] - centre >= BARRIER_CELLS) || c.obst[k]) { held = true; break }
+      if (!held && edge >= 0 && edge < c.surf.length) flags.push({ kind: 'NO_BARRIER', s: c.s, lat: edge - mid, value: side, note: `a raised deck with no barrier on its ${side < 0 ? 'left' : 'right'}` })
+    }
+    prev = c
+  }
+  return flags
+}
+
+/**
+ * What went wrong on a drive. `log` rows are { t (s), s (m in), lat (m right of the line), v (m/s), y (m), half (m:
+ * half the lanes' width), road (m: the surveyed road under the line, or null) }; `events` are what the driver itself
+ * saw ({ kind: 'RESPAWN', s, why, near }).
+ */
+export function driveFaults(log, events = []) {
+  const flags = []
+  let fast = false, slowSince = null
+  for (let i = 0; i < log.length; i++) {
+    const r = log[i]
+    if (Math.abs(r.lat) > r.half + OFF_LINE_M) flags.push({ kind: 'OFF_LINE', s: r.s, lat: r.lat, value: r.lat, note: 'the car left the lanes (m right of the line)' })
+    if (r.road !== null && r.road !== undefined && r.y < r.road - FELL_M) flags.push({ kind: 'FELL', s: r.s, lat: r.lat, value: r.y - r.road, note: 'the car is under the road (m)' })
+    let j = i
+    while (j > 0 && r.t - log[j - 1].t <= IMPACT_WINDOW_S && log[j - 1].s <= r.s) j--
+    if (j < i && log[j].v - r.v >= IMPACT_DROP) flags.push({ kind: 'IMPACT', s: r.s, lat: r.lat, value: log[j].v - r.v, note: `speed lost in ${IMPACT_WINDOW_S} s (m/s)` })
+    // Height against a line through the two rows before: a road's grade changes slowly, a launch does not.
+    if (i >= 2 && log[i - 2].s < log[i - 1].s && log[i - 1].s < r.s && r.s - log[i - 2].s < 30) {
+      const a = log[i - 2], b = log[i - 1], expect = b.y + ((b.y - a.y) / (b.s - a.s)) * (r.s - b.s)
+      if (Math.abs(r.y - expect) >= AIR_M) flags.push({ kind: 'AIRBORNE', s: r.s, lat: r.lat, value: r.y - expect, note: 'height off the grade it was riding (m)' })
+    }
+    if (r.v > 20) { fast = true; slowSince = null }
+    else if (fast && r.v < STALL_MS) { slowSince ??= r.t; if (r.t - slowSince >= STALL_S) { flags.push({ kind: 'STALL', s: r.s, lat: r.lat, value: r.v, note: 'stopped after being at speed (m/s)' }); fast = false; slowSince = null } }
+  }
+  for (const e of events) if (e.kind === 'RESPAWN') flags.push({ kind: 'RESPAWN', s: e.s, lat: e.lat ?? 0, value: 1, note: `set down again: ${e.why}${e.near ? ` (street car ${e.near} m away)` : ''}` })
+  return flags
+}
+
+// ── Contact sheets ──
+
+/**
+ * The station frames in a folder (`station-<metres>.png`) as sheets of twelve, each frame at 480 x 270 with its metres
+ * and how many fault stretches begin within its STATION_M (red where there are any): `sheet-<n>.png`. Returns the files.
+ */
+export async function contactSheets(dir, found = []) {
+  const { COLOURS, blit, canvas, decodePng, encodePng, shrink, text } = await import('../sf/corridor-shots.mjs')
+  const files = readdirSync(dir).filter((f) => /^station-\d+\.png$/.test(f)).sort(), W = 480, H = 270, COLS = 4, ROWS = 3, PAD = 6, LABEL = 18
+  const out = []
+  for (let page = 0; page * COLS * ROWS < files.length; page++) {
+    const sheet = canvas(COLS * (W + PAD) + PAD, ROWS * (H + LABEL + PAD) + PAD, COLOURS.back)
+    files.slice(page * COLS * ROWS, (page + 1) * COLS * ROWS).forEach((f, i) => {
+      const s0 = Number(f.match(/\d+/)[0]), n = found.filter((x) => x.from >= s0 && x.from < s0 + STATION_M).length
+      const x = PAD + (i % COLS) * (W + PAD), y = PAD + Math.floor(i / COLS) * (H + LABEL + PAD)
+      blit(sheet, shrink(decodePng(readFileSync(join(dir, f))), W, H), x, y + LABEL)
+      text(sheet, x + 2, y + 3, `${s0} m${n ? `  ${n} fault${n > 1 ? 's' : ''}` : ''}`, n ? COLOURS.changed : COLOURS.text, 2)
+    })
+    const file = join(dir, `sheet-${String(page + 1).padStart(2, '0')}.png`)
+    writeFileSync(file, encodePng(sheet))
+    out.push(file)
+  }
+  return out
+}
+
+// ── The run ──
+
+const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
+  const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'intro-route')))
+  const both = !has('survey') && !has('drive'), doSurvey = both || has('survey'), doDrive = both || has('drive')
+  const kmh = Number(arg('kmh', '160')), scale = arg('scale', '0.5'), route = routeOf(), shotsEvery = Math.max(1, Number(arg('shots-every', '1'))), settleMs = Number(arg('settle-ms', '20000'))
+  const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres))))
+  if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist`); process.exit(1) }
+  mkdirSync(out, { recursive: true })
+  const { launchChrome, turn, realmShot } = await import('./kit.mjs')
+  const { plain } = await import('../player/serve.mjs')
+  const site = await plain(dist, '127.0.0.1', 0)
+  const back = await turn()
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
+  const browser = await launchChrome()
+  const failures = [], errors = []
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+    // The pad the driver holds: the page asks `navigator.getGamepads` once one has connected.
+    await context.addInitScript(() => {
+      const button = () => ({ pressed: false, touched: false, value: 0 })
+      const pad = { id: 'intro-route driver', index: 0, connected: true, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, button), vibrationActuator: null }
+      globalThis.__pad = pad
+      navigator.getGamepads = () => [pad]
+    })
+    const page = await context.newPage()
+    page.on('pageerror', (e) => errors.push(e.message))
+    const start = along(route, from)
+    const q = [`first=0`, `sound=0`, `scale=${scale}`, `hour=16`, `at=${start.x.toFixed(1)},90,${start.z.toFixed(1)}`, `look=-140,-10`, ...(has('traffic') ? [] : ['street=0'])]
+    const began = Date.now()
+    await page.goto(`${site.url}/sf/index.html?${q.join('&')}`)
+    await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.alive), null, { timeout: 300_000 })
+    if (await page.evaluate(() => document.documentElement?.dataset?.failed === '1')) throw new Error('the realm did not start')
+    console.log(`the realm is up (${((Date.now() - began) / 1000).toFixed(0)} s); route ${Math.round(route.metres)} m, ${from} to ${Math.round(to)} m`)
+    await page.evaluate(() => { globalThis.dispatchEvent(new Event('gamepadconnected')); globalThis.engine.realmControls?.fold?.(true) })
+
+    // Flies the eye to a place over the road and waits for the world round it to be whole.
+    const settle = (p, y, ms = settleMs) => page.evaluate(async ({ x, z, y, yaw, ms }) => {
+      const e = globalThis.engine
+      e.me.walk(false)
+      Object.assign(e.pose, { x, z, y, yaw, pitch: -0.1 })
+      e.street?.warmAt?.(x * 10, z * 10)
+      const t0 = performance.now()
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 150))
+        const st = e.world?.stats, waited = performance.now() - t0
+        if (waited >= ms) return false
+        if (waited >= 500 && st && st.wanted === 0 && st.stale === 0) return true
+      }
+    }, { x: p.x, z: p.z, y, yaw: Math.atan2(p.dx, -p.dz), ms })
+
+    let sections = []
+    if (doSurvey) {
+      console.log('survey:')
+      let lastY = 60, unsettled = 0
+      for (let s0 = Math.floor(from / STATION_M) * STATION_M; s0 < to; s0 += STATION_M) {
+        const mid = along(route, Math.min(to, s0 + STATION_M / 2))
+        if (!(await settle(mid, lastY + 14))) unsettled++
+        const cols = []
+        for (let s = Math.max(from, s0); s < Math.min(to, s0 + STATION_M); s += SAMPLE_M) cols.push({ s, ...along(route, s) })
+        const read = await page.evaluate(({ cols, half, NONE, lo, hi }) => {
+          const e = globalThis.engine, solid = (x, y, z) => { const k = e.kind(x, y, z) & 15; return k !== 0 && k !== 5 }
+          // The road's top near `guess` (cells): the highest solid cell from a car's roof height down, with air over it.
+          // (Solid at the window's top is a wall or a bank: its top is the surface, up to a storey higher.)
+          const top = (x, z, guess) => {
+            if (solid(x, guess + 25, z)) { for (let y = guess + 26; y <= guess + 160; y++) if (!solid(x, y, z)) return y; return NONE }
+            for (let y = guess + 24; y >= guess - 40; y--) if (solid(x, y, z)) return y + 1
+            return NONE
+          }
+          const out = []
+          let carried = null
+          for (const c of cols) {
+            const cx = Math.round(c.x * 10), cz = Math.round(c.z * 10)
+            const deck = c.layer >= 1 ? e.bridgeY(cx, cz, c.layer) : -1e9
+            const ground = Math.round(e.ground(c.x, c.z) * 10) + 1
+            let centre = NONE
+            // The deck the core says the road rides, where it says one; else on from the last section; else the ground.
+            for (const guess of [deck > -1e8 ? deck : null, carried, ground]) { if (guess === null) continue; centre = top(cx, cz, guess); if (centre !== NONE) break }
+            carried = centre === NONE ? null : centre
+            const surf = [], obst = []
+            for (let k = -half; k <= half; k++) {
+              const x = Math.round(c.x * 10 - c.dz * k * 10), z = Math.round(c.z * 10 + c.dx * k * 10)
+              const y = centre === NONE ? NONE : k === 0 ? centre : top(x, z, centre)
+              let o = 0
+              if (y !== NONE) for (let h = lo; h <= hi; h++) if (solid(x, y + h - 1, z)) { o = h; break }
+              // (A column whose top is a wall's is the wall: its road is where the wall stands.)
+              surf.push(y); obst.push(o)
+            }
+            out.push({ s: c.s, lanes: c.lanes, layer: c.layer, deck: deck > -1e8 ? deck : null, ground, surf, obst })
+          }
+          return out
+        }, { cols, half: HALF_SPAN_M, NONE, lo: OBSTRUCTION_FROM, hi: OBSTRUCTION_TO })
+        sections.push(...read)
+        const known = read.map((c) => c.surf[HALF_SPAN_M]).filter((y) => y !== NONE)
+        if (known.length) lastY = known[known.length >> 1] / 10
+        if (has('shots') && (s0 / STATION_M) % shotsEvery === 0) {
+          const eye = along(route, Math.max(0, s0 - 7)), look = along(route, s0)
+          await page.evaluate(({ x, z, y, yaw }) => Object.assign(globalThis.engine.pose, { x, z, y, yaw, pitch: -0.07 }), { x: eye.x, z: eye.z, y: lastY + 2.4, yaw: Math.atan2(look.dx, -look.dz) })
+          await page.waitForTimeout(1500)
+          await realmShot(page, join(out, `station-${String(s0).padStart(5, '0')}.png`))
+        }
+        if (s0 % 1000 === 0) console.log(`  ${s0} m: road at ${lastY.toFixed(1)} m`)
+      }
+      if (unsettled) console.log(`  ${unsettled} stations were read before the world round them was whole (their faults may be the wait's)`)
+      writeFileSync(join(out, 'route-survey.json'), JSON.stringify({ schema: 'voxelwright.intro-route-survey/1', release: CHASE_ROUTE.release, from, to, sampleM: SAMPLE_M, halfSpanM: HALF_SPAN_M, sections }))
+    } else if (existsSync(join(out, 'route-survey.json'))) sections = JSON.parse(readFileSync(join(out, 'route-survey.json'), 'utf8')).sections
+
+    let drive = null
+    if (doDrive) {
+      console.log(`drive at ${kmh} km/h:`)
+      const roadAt = new Map(sections.map((c) => [Math.round(c.s / SAMPLE_M), c.surf[HALF_SPAN_M] === NONE ? null : c.surf[HALF_SPAN_M] / 10]))
+      const first = along(route, from)
+      await settle(first, (roadAt.get(Math.round(from / SAMPLE_M)) ?? 60) + 14)
+      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF }) => {
+        const e = globalThis.engine, pad = globalThis.__pad
+        const state = globalThis.__introDrive = { done: false, error: null, s: from, log: [], events: [], respawns: 0, maxV: 0 }
+        const spot = (s) => {
+          let i = 1
+          while (i < r.at.length - 1 && r.at[i] < s) i++
+          const seg = r.at[i] - r.at[i - 1] || 1, f = Math.max(0, Math.min(1, (s - r.at[i - 1]) / seg))
+          let span = r.spans[0]
+          for (const sp of r.spans) if (sp.from <= s + 1e-6) span = sp
+          return { i, x: r.x[i - 1] + (r.x[i] - r.x[i - 1]) * f, z: r.z[i - 1] + (r.z[i] - r.z[i - 1]) * f, dx: (r.x[i] - r.x[i - 1]) / seg, dz: (r.z[i] - r.z[i - 1]) / seg, lanes: span.lanes, layer: span.layer }
+        }
+        // Where a point is on the line near segment `i`: metres in, and metres right of it.
+        const project = (x, z, near) => {
+          let best = null
+          for (let i = Math.max(1, near - 3); i <= Math.min(r.at.length - 1, near + 6); i++) {
+            const ax = r.x[i - 1], az = r.z[i - 1], bx = r.x[i], bz = r.z[i], seg = Math.hypot(bx - ax, bz - az) || 1
+            const dx = (bx - ax) / seg, dz = (bz - az) / seg, t = Math.max(0, Math.min(seg, (x - ax) * dx + (z - az) * dz))
+            const px = ax + dx * t, pz = az + dz * t, d = Math.hypot(x - px, z - pz)
+            if (!best || d < best.d) best = { d, i, s: r.at[i - 1] + t, lat: (x - px) * -dz + (z - pz) * dx }
+          }
+          return best
+        }
+        const solid = (x, y, z) => { const k = e.kind(x, y, z) & 15; return k !== 0 && k !== 5 }
+        const roadTop = (p) => {
+          const cx = Math.round(p.x * 10), cz = Math.round(p.z * 10), deck = p.layer >= 1 ? e.bridgeY(cx, cz, p.layer) : -1e9
+          const guess = deck > -1e8 ? deck : Math.round(e.ground(p.x, p.z) * 10) + 1
+          for (let y = guess + 25; y >= guess - 40; y--) if (solid(cx, y, cz)) return y + 1
+          return guess
+        }
+        let car = null, seg = 1, slowSince = null, offSince = null, lastLog = -1, wasFast = false
+        const setDown = async (s, why) => {
+          const p = spot(Math.min(to, s)), heading = Math.atan2(p.dz, p.dx)
+          if (!car || !car.alive) { car = await e.alive.spawn(e.fineCar([Math.round(p.x * 10), roadTop(p), Math.round(p.z * 10)])) }
+          const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
+          e.alive.place(car, [Math.round(p.x * 10), roadTop(p) + 4, Math.round(p.z * 10)], [0, Math.sin((own - heading) / 2), 0, Math.cos((own - heading) / 2)])
+          await new Promise((res) => setTimeout(res, 250))
+          if (e.alive.riding !== car) e.alive.mount(car)
+          e.alive.kick(car, [p.dx * target * 10, 0, p.dz * target * 10])
+          seg = p.i; slowSince = null; offSince = null; wasFast = false
+          if (why) { state.respawns++; state.events.push({ kind: 'RESPAWN', s: Math.round(s - AHEAD), why }) }
+        }
+        let busy = true, prevAt = null, prevT = 0, v = target
+        const step = () => {
+          if (state.done) return
+          requestAnimationFrame(step)
+          if (busy || !car) return
+          const w = e.alive.where(car), now = performance.now() / 1000
+          if (!w) { busy = true; void setDown(state.s + AHEAD, 'the car is gone').then(() => { busy = false; prevAt = null }).catch((err) => { state.error = String(err); state.done = true }); return }
+          const x = w.at[0] / 10, y = w.at[1] / 10, z = w.at[2] / 10
+          if (prevAt && now > prevT) { const raw = Math.hypot(x - prevAt[0], z - prevAt[2]) / (now - prevT); v += (raw - v) * 0.5 }
+          prevAt = [x, y, z]; prevT = now
+          const at = project(x, z, seg)
+          seg = at.i; state.s = at.s; state.maxV = Math.max(state.maxV, v)
+          const here = spot(at.s), half = (here.lanes * LANE) / 2
+          // Pure pursuit on a point ahead, by the pad's left stick; throttle and brake on its triggers.
+          const aim = spot(at.s + Math.max(14, v * 0.7)), fx = w.front[0], fz = w.front[2]
+          const want = Math.atan2(aim.z - z, aim.x - x), facing = Math.hypot(fx, fz) > 0.2 ? Math.atan2(fz, fx) : Math.atan2(here.dz, here.dx)
+          let turn = want - facing
+          while (turn > Math.PI) turn -= 2 * Math.PI
+          while (turn < -Math.PI) turn += 2 * Math.PI
+          pad.axes[0] = Math.max(-1, Math.min(1, turn * 2.4))
+          const gas = v < target ? Math.min(1, (target - v) / 4 + 0.35) : 0, brake = v > target + 4 ? 0.5 : 0
+          pad.buttons[7].value = gas; pad.buttons[7].pressed = gas > 0.5
+          pad.buttons[6].value = brake; pad.buttons[6].pressed = brake > 0.5
+          pad.timestamp = now
+          if (now - lastLog >= 0.05) { lastLog = now; state.log.push([+now.toFixed(3), +at.s.toFixed(1), +at.lat.toFixed(2), +v.toFixed(1), +y.toFixed(2), +half.toFixed(1)]) }
+          if (at.s >= to - 5) { state.done = true; pad.axes[0] = 0; pad.buttons[7].value = 0; return }
+          if (v > 20) wasFast = true
+          slowSince = wasFast && v < STALL_MS ? slowSince ?? now : null
+          offSince = Math.abs(at.lat) > half + OFF + 6 || at.d > 60 ? offSince ?? now : null
+          const why = slowSince !== null && now - slowSince >= STALL_S ? 'it stopped' : offSince !== null && now - offSince >= 0.6 ? 'it left the road' : null
+          if (why) {
+            const near = e.street?.cars?.(w.at[0], w.at[2], 150)?.reduce((m, c) => Math.min(m, Math.hypot(c.x - w.at[0], c.z - w.at[2]) / 10), Infinity)
+            state.events.push({ kind: 'STOPPED', s: Math.round(at.s), lat: +at.lat.toFixed(1), why, y: +y.toFixed(1), near: Number.isFinite(near) ? Math.round(near) : null })
+            if (state.respawns >= 80) { state.error = 'eighty set-downs: the road is not drivable'; state.done = true; return }
+            busy = true
+            void setDown(at.s + AHEAD, why).then(() => { busy = false; prevAt = null; v = target }).catch((err) => { state.error = String(err); state.done = true })
+          }
+        }
+        void setDown(from, null).then(() => { busy = false; requestAnimationFrame(step) }).catch((err) => { state.error = String(err); state.done = true })
+      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M })
+      const t0 = Date.now(), budget = ((to - from) / (kmh / 3.6)) * 4 * 1000 + 240_000
+      let said = -1
+      for (;;) {
+        await page.waitForTimeout(2000)
+        const st = await page.evaluate(() => { const d = globalThis.__introDrive; return { done: d.done, error: d.error, s: d.s, respawns: d.respawns, rows: d.log.length } })
+        if (Math.floor(st.s / 1000) !== said) { said = Math.floor(st.s / 1000); console.log(`  ${Math.round(st.s)} m, ${st.respawns} set-downs, ${((Date.now() - t0) / 1000).toFixed(0)} s`) }
+        if (st.error) { failures.push(`the drive stopped: ${st.error}`); break }
+        if (st.done) break
+        if (Date.now() - t0 > budget) { failures.push(`the drive did not finish in ${Math.round(budget / 1000)} s (at ${Math.round(st.s)} m)`); break }
+      }
+      const got = await page.evaluate(() => { const d = globalThis.__introDrive; d.done = true; return { log: d.log, events: d.events, maxV: d.maxV, respawns: d.respawns } })
+      const log = got.log.map(([t, s, lat, v, y, half]) => ({ t, s, lat, v, y, half, road: roadAt.get(Math.round(s / SAMPLE_M)) ?? null }))
+      const seconds = log.length ? log.at(-1).t - log[0].t : 0, moving = log.filter((r) => r.v > 20)
+      drive = { schema: 'voxelwright.intro-route-drive/1', release: CHASE_ROUTE.release, kmh, from, to, seconds: +seconds.toFixed(1), meanKmh: moving.length ? +(moving.reduce((a, r) => a + r.v, 0) / moving.length * 3.6).toFixed(0) : 0, maxKmh: +(got.maxV * 3.6).toFixed(0), respawns: got.respawns, events: got.events, log }
+      writeFileSync(join(out, 'route-drive.json'), JSON.stringify(drive))
+      console.log(`  drove ${Math.round((log.at(-1)?.s ?? from) - from)} m in ${seconds.toFixed(0)} s: mean ${drive.meanKmh} km/h moving, max ${drive.maxKmh} km/h, ${got.respawns} set-downs`)
+    }
+
+    const flags = [...(sections.length ? surveyFaults(sections) : []), ...(drive ? driveFaults(drive.log, drive.events) : [])]
+    const found = stretches(flags)
+    writeFileSync(join(out, 'faults.json'), JSON.stringify({ schema: 'voxelwright.intro-route-faults/1', release: CHASE_ROUTE.release, from, to, kmh: drive ? kmh : null, stretches: found, flags }, null, 1))
+    console.log(`faults: ${found.length} stretches (${flags.length} flags) -> ${join(out, 'faults.json')}`)
+    for (const f of found) { const p = along(route, f.from); console.log(`  ${f.kind.padEnd(11)} ${String(Math.round(f.from)).padStart(5)}${f.to > f.from ? `-${Math.round(f.to)}` : ''} m  x ${Math.round(p.x * 10)} z ${Math.round(p.z * 10)}  lat ${f.lat}  ${f.value}  ${f.note}`) }
+    if (has('shots')) console.log(`contact sheets: ${(await contactSheets(out, found)).join(' ')}`)
+    if (errors.length) failures.push(`page errors: ${[...new Set(errors)].slice(0, 5).join(' | ')}`)
+    if (has('guard') && found.length) failures.push(`${found.length} stretches of the chase's road are at fault`)
+  } catch (err) { failures.push(String(err?.stack ?? err)) } finally {
+    await browser.close().catch(() => {})
+    back()
+    site.close?.()
+  }
+  for (const f of failures) console.error(`FAIL ${f}`)
+  console.log(failures.length ? `sf-intro-route: ${failures.length} failed` : 'sf-intro-route: ok')
+  process.exit(failures.length ? 1 : 0)
+}

@@ -1,12 +1,15 @@
-// The intro chase's road (#712): US-101 South from the Central Freeway's split to the county line, read out of the
-// pinned release's street graphs and written as page/intro/chase-101s.ts, a module the page imports (no fetch, nothing for a build to copy).
+// The intro chase's road (#712): the Bay Bridge's west span westbound (upper deck), I-80 west through SoMa, the ramp
+// onto US-101 South and the James Lick Freeway to the county line, read out of the pinned release's street graphs and
+// written as page/intro/chase-route.ts, a module the page imports (no fetch, nothing for a build to copy).
 //
 //   node sf/intro/route.mjs [--release <a release folder holding graph/>] [--check]
 //
-// The freeway is one-way, so its ways run the way it is driven: the chain starts at the way that begins at START and
-// follows motorway ways head to tail, keeping to the same name where the road forks. Points are the realm's cells
-// (10 to the metre, x east, z south), as the street graph has them. `--check` writes nothing and fails if the file on
-// disk differs from what the release gives.
+// The freeway is one-way, so its ways run the way it is driven. The chain is the shortest head-to-tail walk over
+// motorway ways through VIA, in order: the owner fixed the route (bridge, I-80, 101 South), so the waypoints pin it
+// and a release that no longer joins them fails here instead of sending the chase another way. Points are the realm's
+// cells (10 to the metre, x east, z south), as the street graph has them. Each exit is the off-ramp that leaves the
+// chain after it joins 101, followed down to the first street it meets. `--check` writes nothing and fails if the
+// file on disk differs from what the release gives.
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
@@ -16,80 +19,149 @@ const here = dirname(fileURLToPath(import.meta.url))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const pin = JSON.parse(readFileSync(join(here, '..', 'pilot', 'current.json'), 'utf8')).release
 const release = arg('release', join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf', 'releases', pin))
-/** Where the Central Freeway's southbound carriageway begins in the graph (Market at Octavia). */
-const START = [513975, 695892]
-/** Metres of the chain left off its head: the two-lane viaduct before the James Lick Freeway widens to four lanes. */
-const SKIP_M = 1040
+/**
+ * Where the chain is pinned, each the first point of a way: the island end of the west span's upper deck, the ramp
+ * from I-80 onto 101 South past the Central Freeway's merge, and (as the last point of a way) the Bayshore Freeway
+ * where the graph stops at the county line. The graph's road runs on east to the Yerba Buena tunnel's portal, but the
+ * island's approach is built to the lower roadway's height and meets the bridge's end 7.6 m under the upper deck
+ * (#712's fault list), so the chase's road begins where the upper deck does (heroes.rs `BB_EAST`).
+ */
+const VIA = [[556949, 652902], [523553, 696228]]
+const END = [533458, 765325]
+/**
+ * Metres of the first way left off its head: the end of the truss and the anchorage's block, so the chase starts on
+ * open deck.
+ */
+const SKIP_M = 20
+/** Named places along the chain, each where a way of that name is first driven. */
+const MARKS = [['anchorage', 'Route 80'], ['interchange', 'I-80 TO HWY 101 RAMP'], ['lick', 'James Lick Freeway']]
 
 if (!existsSync(join(release, 'graph'))) { console.error(`${release} holds no graph/: stage the release (sf/release.md) or pass --release`); process.exit(1) }
-const ways = new Map()
+const fail = (why) => { console.error(why); process.exit(1) }
+/** A road that is still the freeway's own: a motorway, a link, or a way the city's street list names as a ramp. */
+const isRamp = (r) => /^motorway|_link$/.test(r.highway) || /\b(RAMP|HWY 101|I-\d+)\b/.test(r.name ?? '')
+const ways = new Map(), ramps = new Map(), streets = new Map()
 for (const file of readdirSync(join(release, 'graph'))) {
   if (!file.endsWith('.json')) continue
-  for (const r of JSON.parse(readFileSync(join(release, 'graph', file), 'utf8')).roads) if (r.highway === 'motorway') ways.set(r.id, r)
+  for (const r of JSON.parse(readFileSync(join(release, 'graph', file), 'utf8')).roads) {
+    if (r.highway === 'motorway' || r.highway === 'motorway_link') ways.set(r.id, r)
+    if (isRamp(r)) { const k = r.nodes[0]; if (!ramps.has(k)) ramps.set(k, []); ramps.get(k).push(r) }
+    else for (const n of r.nodes) if (!streets.has(n)) streets.set(n, r.name || r.highway)
+  }
 }
+const metresOf = (line) => { let m = 0; for (let i = 1; i < line.length; i++) m += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]) / 10; return m }
 const out = new Map()
 for (const r of ways.values()) { const k = r.nodes[0]; if (!out.has(k)) out.set(k, []); out.get(k).push(r) }
-let cur = [...ways.values()].find((r) => r.line[0][0] === START[0] && r.line[0][1] === START[1])
-if (!cur) { console.error('the release has no motorway way that begins at START'); process.exit(1) }
-const seen = new Set([cur.id]), chain = [cur]
-for (;;) {
-  const next = (out.get(cur.nodes.at(-1)) ?? []).filter((r) => !seen.has(r.id)).sort((a, b) => Number(a.name !== cur.name) - Number(b.name !== cur.name))[0]
-  if (!next) break
-  seen.add(next.id); chain.push(next); cur = next
+const same = (p, q) => p[0] === q[0] && p[1] === q[1]
+const startsAt = (p) => [...ways.values()].find((r) => same(r.line[0], p)) ?? fail(`the release has no motorway way that begins at ${p}`)
+const endsAt = (p) => [...ways.values()].find((r) => same(r.line.at(-1), p)) ?? fail(`the release has no motorway way that ends at ${p}`)
+
+/** The shortest head-to-tail walk from way `a` to way `b` (both included). */
+function walk(a, b) {
+  const dist = new Map([[a.id, 0]]), prev = new Map(), done = new Set(), open = [a]
+  while (open.length) {
+    let at = 0
+    for (let i = 1; i < open.length; i++) if (dist.get(open[i].id) < dist.get(open[at].id)) at = i
+    const cur = open.splice(at, 1)[0]
+    if (done.has(cur.id)) continue
+    done.add(cur.id)
+    if (cur.id === b.id) break
+    const d = dist.get(cur.id) + metresOf(cur.line)
+    for (const n of out.get(cur.nodes.at(-1)) ?? []) if (!dist.has(n.id) || d < dist.get(n.id)) { dist.set(n.id, d); prev.set(n.id, cur); open.push(n) }
+  }
+  if (!dist.has(b.id)) fail(`the release's motorways do not join ${a.line[0]} to ${b.line[0]}: the chase's road is broken in the graph`)
+  const chain = []
+  for (let c = b; c; c = prev.get(c.id)) chain.unshift(c)
+  return chain
 }
-// One polyline; each way's lanes and layer hold from its first point.
-const points = [], spans = []
-let metres = 0
+const stops = [...VIA.map(startsAt), endsAt(END)]
+const chain = []
+for (let i = 0; i + 1 < stops.length; i++) chain.push(...walk(stops[i], stops[i + 1]).slice(i ? 1 : 0))
+
+// One polyline, begun SKIP_M along the first way; each way's lanes and layer hold from its first point. `at[i]` is
+// the metres driven at point i.
+const points = [], at = [], spans = [], firstOf = new Map(), lastOf = new Map()
+{
+  const [a, b] = chain[0].line, l = Math.hypot(b[0] - a[0], b[1] - a[1])
+  if (chain[0].line.length !== 2 || l / 10 <= SKIP_M * 2) fail(`the bridge's first way is no longer one straight piece: say again where the upper deck begins`)
+  chain[0] = { ...chain[0], line: [[Math.round(a[0] + ((b[0] - a[0]) * SKIP_M * 10) / l), Math.round(a[1] + ((b[1] - a[1]) * SKIP_M * 10) / l)], b] }
+}
 for (const r of chain) {
   const from = Math.max(0, points.length - 1)
+  firstOf.set(r.id, from)
   for (const p of r.line) {
     const last = points.at(-1)
-    if (last && last[0] === p[0] && last[1] === p[1]) continue
-    if (last) metres += Math.hypot(p[0] - last[0], p[1] - last[1]) / 10
+    if (last && same(last, p)) continue
+    at.push(last ? at.at(-1) + Math.hypot(p[0] - last[0], p[1] - last[1]) / 10 : 0)
     points.push([p[0], p[1]])
   }
+  lastOf.set(r.id, points.length - 1)
   const prev = spans.at(-1)
   const lanes = Number(r.lanes) || 2, layer = Number(r.layer) || 0
   if (!prev || prev[1] !== lanes || prev[2] !== layer) spans.push([from, lanes, layer])
 }
-// Drop the head.
-let skip = 0, d = 0
-while (skip + 1 < points.length && d < SKIP_M) { d += Math.hypot(points[skip + 1][0] - points[skip][0], points[skip + 1][1] - points[skip][1]) / 10; skip++ }
-const kept = points.slice(skip)
-const keptSpans = []
-for (const [from, lanes, layer] of spans) {
-  const at = Math.max(0, from - skip), prev = keptSpans.at(-1)
-  if (prev && prev[0] === at) { prev[1] = lanes; prev[2] = layer } else if (!prev || prev[1] !== lanes || prev[2] !== layer) keptSpans.push([at, lanes, layer])
+const metres = Math.round(at.at(-1))
+const marks = MARKS.map(([key, name]) => {
+  const r = chain.find((w) => w.name === name) ?? fail(`the chain drives no way named ${name}`)
+  return [key, Math.round(at[firstOf.get(r.id)])]
+})
+const lick = marks.find(([key]) => key === 'lick')[1]
+
+// The exits: every way that leaves the chain once it is on 101, followed down its own ramp (same name first, never
+// back onto the chain) until a node a city street shares, or its last way.
+const on = new Set(chain.map((r) => r.id))
+const exits = []
+for (const r of chain) {
+  const leaves = at[lastOf.get(r.id)]
+  if (leaves < lick) continue
+  for (const first of out.get(r.nodes.at(-1)) ?? []) {
+    if (on.has(first.id)) continue
+    const line = [], seen = new Set([first.id])
+    let cur = first, street = null
+    for (;;) {
+      for (const p of cur.line) if (!line.length || !same(line.at(-1), p)) line.push([p[0], p[1]])
+      street = cur.nodes.slice(1).map((n) => streets.get(n)).find(Boolean) ?? null
+      if (street) break
+      const next = (ramps.get(cur.nodes.at(-1)) ?? []).filter((n) => !seen.has(n.id) && !on.has(n.id)).sort((a, b) => Number(a.name !== cur.name) - Number(b.name !== cur.name))[0]
+      if (!next) break
+      seen.add(next.id); cur = next
+    }
+    exits.push({ at: Math.round(leaves), name: first.name || 'ramp', street, lanes: Number(first.lanes) || 1, metres: Math.round(metresOf(line)), points: line })
+  }
 }
-let length = 0
-for (let i = 1; i < kept.length; i++) length += Math.hypot(kept[i][0] - kept[i - 1][0], kept[i][1] - kept[i - 1][1]) / 10
-const doc = {
-  schema: 'voxelwright.intro-route/1',
-  name: 'US-101 South: James Lick Freeway to the county line',
-  release: pin,
-  metres: Math.round(length),
-  // [x, z] in cells along the carriageway's middle, in the order it is driven.
-  points: kept,
-  // [first point, lanes, street-graph layer] from that point on.
-  spans: keptSpans,
-}
+
+const q = JSON.stringify
 const text = `// Written by engine/sf/intro/route.mjs from release ${pin.slice(0, 12)}: do not edit by hand.
-/** The intro chase's road (#712): the middle of US-101 South's carriageway in the order it is driven. */
-export const CHASE_101S = {
-  name: ${JSON.stringify(doc.name)},
-  release: ${JSON.stringify(pin)},
-  metres: ${doc.metres},
+/**
+ * The intro chase's road (#712): the middle of the carriageway in the order it is driven, from the Bay Bridge's west
+ * span (upper deck, westbound) down I-80 and onto US-101 South to the county line.
+ */
+export const CHASE_ROUTE = {
+  name: 'Bay Bridge west span, I-80 West, US-101 South to the county line',
+  release: ${q(pin)},
+  metres: ${metres},
   /** x, z pairs in cells (10 to the metre; x east, z south). */
-  points: [${kept.flat().join(', ')}],
+  points: [${points.flat().join(', ')}],
   /** Triples: the first point of a span, its lanes and its street-graph layer, holding until the next span. */
-  spans: [${keptSpans.flat().join(', ')}],
+  spans: [${spans.flat().join(', ')}],
+  /** Metres driven where the bridge lands at the Rincon anchorage, where the ramp to 101 leaves I-80, and where it joins 101 South. */
+  marks: { ${marks.map(([key, m]) => `${key}: ${m}`).join(', ')} },
+  /**
+   * The off-ramps that leave 101 South, in the order they are passed: \`at\` is the metres driven where the ramp
+   * leaves, \`street\` the first city street it meets (null where the graph ends first), \`points\` its own x, z pairs.
+   */
+  exits: [
+${exits.map((e) => `    { at: ${e.at}, name: ${q(e.name)}, street: ${q(e.street)}, lanes: ${e.lanes}, metres: ${e.metres}, points: [${e.points.flat().join(', ')}] },`).join('\n')}
+  ],
 } as const
 `
-const file = join(here, '..', '..', 'page', 'intro', 'chase-101s.ts')
+const file = join(here, '..', '..', 'page', 'intro', 'chase-route.ts')
 if (process.argv.includes('--check')) {
-  if (!existsSync(file) || readFileSync(file, 'utf8') !== text) { console.error('page/intro/chase-101s.ts is not what the release gives: run node sf/intro/route.mjs'); process.exit(1) }
-  console.log(`chase-101s.ts agrees with release ${pin.slice(0, 12)}: ${kept.length} points, ${doc.metres} m`)
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== text) fail('page/intro/chase-route.ts is not what the release gives: run node sf/intro/route.mjs')
+  console.log(`chase-route.ts agrees with release ${pin.slice(0, 12)}: ${points.length} points, ${metres} m, ${exits.length} exits`)
 } else {
   writeFileSync(file, text)
-  console.log(`wrote ${file}: ${kept.length} points, ${doc.metres} m, ${keptSpans.length} spans, of ${chain.length} ways (${Math.round(metres)} m) from release ${pin.slice(0, 12)}`)
+  console.log(`wrote ${file}: ${points.length} points, ${metres} m, ${spans.length} spans, ${exits.length} exits, of ${chain.length} ways from release ${pin.slice(0, 12)}`)
+  console.log(`  marks: ${marks.map(([key, m]) => `${key} ${m} m`).join(', ')}`)
+  for (const e of exits) console.log(`  exit at ${e.at} m: ${e.name} (${e.lanes} lane${e.lanes > 1 ? 's' : ''}, ${e.metres} m) -> ${e.street ?? 'no street: the graph ends'}`)
 }

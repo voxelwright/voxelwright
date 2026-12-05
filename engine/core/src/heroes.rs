@@ -1307,6 +1307,9 @@ const BB_EAST: f32 = 1436.4;
 const BB_PLANE: f32 = 10.1;
 const BB_PANEL: f32 = 9.14;
 const BB_ROAD: f32 = 66.0;
+/// A lane's width (12 ft), and where a roadway's edge lines are: five lanes, 18 m between them in a deck of 20.2 m.
+const BB_LANE: f32 = 3.6;
+const BB_EDGE: f32 = 9.0;
 /// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249).
 const BB_WEST_ROAD: f32 = 53.2;
 /// Each tower: where it stands along the bridge, and how high.
@@ -1426,7 +1429,22 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
     for road in [0.0, -7.6] {
         let d = dy - road;
         if d <= 0.0 && d > -(0.8f32.max(s)) && aw <= BB_PLANE {
-            return if d > -(0.3f32.max(s)) { kind(ASPHALT, OWN) } else { steel };
+            if d <= -(0.3f32.max(s)) {
+                return steel;
+            }
+            // Five lanes one way on each roadway (#712): the upper runs west (to -u), the lower east. Dashed white
+            // between lanes (Caltrans' freeway dash: 12 ft of paint in every 48), a solid white line at the right
+            // edge and a yellow one at the left, as a one-way carriageway is painted.
+            if s <= 0.4 {
+                let left = if road == 0.0 { w } else { -w };
+                if (aw - BB_EDGE).abs() < 0.12 {
+                    return if left > 0.0 { kind(PLASTER, colour(3, 4)) } else { kind(PLASTER, WHITE) };
+                }
+                if ((aw - BB_LANE * 0.5).abs() < 0.08 || (aw - BB_LANE * 1.5).abs() < 0.08) && u.rem_euclid(14.6) < 3.7 {
+                    return kind(PLASTER, WHITE);
+                }
+            }
+            return kind(ASPHALT, OWN);
         }
     }
     if dy > 0.0 {
@@ -3291,6 +3309,21 @@ mod tests {
         assert!(cable > BB_ROAD + 3.0 && cable < BB_ROAD + 14.0, "the cable is {cable} m up at the middle of a span");
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 7.65, 0.05, 0.1)), ASPHALT);
+        // Each roadway is painted as five lanes one way (#712): dashes between lanes, an edge line each side (yellow
+        // on the left of the way it is driven: the upper deck runs west, to -u; the lower east), and plain asphalt
+        // in a lane's middle and between dashes. Far cells are not painted.
+        let (dash, gap) = (middle - middle.rem_euclid(14.6) + 1.0, middle - middle.rem_euclid(14.6) + 8.0);
+        for deck in [BB_ROAD - 0.05, BB_ROAD - 7.65] {
+            for lane in [-1.5, -0.5, 0.5, 1.5] {
+                assert_eq!(material(bay_bridge(dash, deck, lane * BB_LANE + 0.02, 0.1)), PLASTER, "a dash at {lane} lanes");
+                assert_eq!(material(bay_bridge(gap, deck, lane * BB_LANE + 0.02, 0.1)), ASPHALT, "a gap at {lane} lanes");
+            }
+            assert_eq!(material(bay_bridge(dash, deck, BB_LANE, 0.1)), ASPHALT, "a lane's middle");
+            assert_eq!(material(bay_bridge(dash, deck, 0.05, 0.8)), ASPHALT, "no paint in far cells");
+        }
+        let (white, yellow) = (kind(PLASTER, WHITE), kind(PLASTER, colour(3, 4)));
+        assert_eq!([bay_bridge(gap, BB_ROAD - 0.05, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 0.05, -BB_EDGE, 0.1)], [yellow, white], "upper deck, westbound");
+        assert_eq!([bay_bridge(gap, BB_ROAD - 7.65, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 7.65, -BB_EDGE, 0.1)], [white, yellow], "lower deck, eastbound");
         assert_eq!(bay_bridge(middle, BB_ROAD - 4.0, 0.05, 0.1), 0);
         assert_eq!(bay_bridge(middle, 30.0, 0.05, 0.1), 0);
     }
