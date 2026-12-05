@@ -1,0 +1,341 @@
+// truck_v8: Voxelwright's box truck. A 7.4 L big-block cross-plane V8 with
+// cast log manifolds and a dual exhaust: slow, heavy and burbling.
+//
+// Real-engine numbers: the GM Vortec 7400 (RPO L29) of 1996-2000 Chevrolet
+// and GMC trucks, as GM Powertrain published them; quoted from memory of
+// those documents, not re-opened while writing this file:
+//   - 454 cu in (7.4 L) 90 degree V8, bore x stroke 4.25 x 4.00 in
+//     (107.95 x 101.6 mm), compression 9.0:1, 290 hp at 4000 rpm,
+//     410 lb-ft at 3200 rpm, port injection, firing order 1-8-4-3-6-5-7-2.
+//   - Big-block Chevrolet rod length 6.135 in (also in engine-sim's own
+//     chev_truck_454.mr).
+// Cams, ports, flow, timing, vehicle and gearbox are our estimates. Of the
+// catalog scripts, "7.4L big block with a lopey idle" by KingAlone
+// (catalog.engine-sim.parts/parts/2626) and "Original 454 Tuned" by Zuky
+// (catalog.engine-sim.parts/parts/98) were read as references only (no
+// licence stated); no text from them is used.
+//
+// Adapted from engine-sim's assets/engines/chevrolet/chev_truck_454.mr by
+// Ange Yaghi (MIT, see tools/engine-sim/LICENSE): the crank layout and the
+// part library's big-block cam builder and distributor are his; the head,
+// cam lobes, intake, exhaust, timing and sound are ours.
+//
+// What a listener should hear: a deep, loping burble under the firing note.
+// The cross-plane crank fires each bank unevenly (90-180-270-180 degrees), and
+// each bank has its own pipe of a different length, so each pipe carries an
+// uneven pulse train and the half orders (1st and 2nd order of the crank)
+// stay strong against the 4th-order firing note. The long pipe (215 in) plays
+// through the brighter minimal_muffling_01 impulse response and the short one
+// (180 in) through minimal_muffling_02, so the two banks do not cancel each
+// other's half orders either. With the dark mild_exhaust_0_reverb on the long
+// pipe the idle put 23-27 dB less above 300 Hz than below it: silent on a phone
+// or laptop speaker (#715). Now 8 dB on load, 14 dB off load.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+private node truck_wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+    output wire5: ignition_wire();
+    output wire6: ignition_wire();
+    output wire7: ignition_wire();
+    output wire8: ignition_wire();
+}
+
+// Oval-port iron heads: good low-lift flow, run out of breath early.
+private node truck_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    input flip_display: false;
+    alias output __out: head;
+
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 32)
+        .add_flow_sample(100, 80)
+        .add_flow_sample(150, 118)
+        .add_flow_sample(200, 152)
+        .add_flow_sample(250, 184)
+        .add_flow_sample(300, 208)
+        .add_flow_sample(350, 226)
+        .add_flow_sample(400, 238)
+        .add_flow_sample(450, 244)
+        .add_flow_sample(500, 246)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 28)
+        .add_flow_sample(100, 58)
+        .add_flow_sample(150, 86)
+        .add_flow_sample(200, 112)
+        .add_flow_sample(250, 136)
+        .add_flow_sample(300, 154)
+        .add_flow_sample(350, 166)
+        .add_flow_sample(400, 174)
+        .add_flow_sample(450, 178)
+        .add_flow_sample(500, 180)
+
+    generic_cylinder_head head(
+        chamber_volume: 116 * units.cc, // 9.0:1 on 927 cc a cylinder
+        intake_runner_volume: 240 * units.cc,
+        intake_runner_cross_section_area: 2.0 * units.inch * 1.9 * units.inch,
+        exhaust_runner_volume: 110 * units.cc,
+        exhaust_runner_cross_section_area: 1.8 * units.inch * 1.6 * units.inch,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(
+            intake_camshaft: intake_camshaft,
+            exhaust_camshaft: exhaust_camshaft
+        ),
+        flip_display: flip_display
+    )
+}
+
+public node truck_v8_engine {
+    alias output __out: engine;
+
+    engine engine(
+        name: "Voxelwright Truck 7.4 V8",
+        starter_torque: 250 * units.lb_ft,
+        starter_speed: 200 * units.rpm,
+        redline: 4800 * units.rpm,
+        throttle_gamma: 1.6,
+        fuel: fuel(
+            max_turbulence_effect: 3.0,
+            burning_efficiency_randomness: 0.5,
+            max_burning_efficiency: 0.8
+        ),
+        hf_gain: 0.010,
+        noise: 1.0,
+        jitter: 0.3,     // less hiss: the idle comb is 5 Hz fine and noise smears it
+        simulation_frequency: 9000
+    )
+
+    truck_wires wires()
+
+    label stroke(4.00 * units.inch)
+    label bore(4.25 * units.inch)
+    label rod_length(6.135 * units.inch)
+    label rod_mass(800 * units.g)
+    label compression_height(1.645 * units.inch)
+    label crank_mass(34 * units.kg)
+    label flywheel_mass(18 * units.kg)
+    label flywheel_radius(7 * units.inch)
+
+    // Forged steel crank and a heavy flexplate: lazy to rev.
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 22.0 * units.lb_ft,
+        moment_of_inertia:
+            1.4 * disk_moment_of_inertia(mass: crank_mass, radius: stroke)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 10 * units.kg, radius: 1.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: constants.pi / 4
+    )
+
+    // Cross plane: pins 90 degrees apart.
+    rod_journal rj0(angle: 0.0)
+    rod_journal rj1(angle: -constants.pi / 2)
+    rod_journal rj2(angle: -3.0 * constants.pi / 2)
+    rod_journal rj3(angle: constants.pi)
+    c0
+        .add_rod_journal(rj0)
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+
+    piston_parameters piston_params(
+        mass: 820 * units.g,
+        compression_height: compression_height,
+        wrist_pin_position: 0.0,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // Port injection on a dual-plane manifold.
+    intake intake(
+        plenum_volume: 3.0 * units.L,
+        plenum_cross_section_area: 60.0 * units.cm2,
+        intake_flow_rate: k_carb(620.0),
+        runner_flow_rate: k_carb(300.0),
+        runner_length: 9.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.993,
+        velocity_decay: 1.0
+    )
+
+    // Cast log manifolds into two pipes and two mufflers; the driver's side
+    // pipe runs further back along the frame.
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(600.0),
+        primary_tube_length: 8.0 * units.inch,
+        primary_flow_rate: k_carb(250.0),
+        velocity_decay: 1.0
+    )
+    exhaust_system exhaust0(
+        es_params,
+        length: 215 * units.inch,
+        audio_volume: 4.0,
+        impulse_response: ir_lib.minimal_muffling_01)
+    exhaust_system exhaust1(
+        es_params,
+        length: 180 * units.inch,
+        audio_volume: 3.0,
+        impulse_response: ir_lib.minimal_muffling_02)
+
+    // Log manifolds: the front cylinder sits furthest from the outlet.
+    label step(4.5 * units.inch)
+    cylinder_bank b0(bank_params, angle: -45 * units.deg)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.2)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj0,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire1,
+            primary_length: step * 4, sound_attenuation: 0.9)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.5)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj1,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire3,
+            primary_length: step * 3, sound_attenuation: 1.1)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.5)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj2,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire5,
+            primary_length: step * 2, sound_attenuation: 0.85)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.3)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj3,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire7,
+            primary_length: step * 1, sound_attenuation: 0.9)
+
+    cylinder_bank b1(bank_params, angle: 45 * units.deg)
+    b1
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.2)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj0,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire2,
+            primary_length: step * 4, sound_attenuation: 0.95)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.2)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj1,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire4,
+            primary_length: step * 3, sound_attenuation: 1.05)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.5)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj2,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire6,
+            primary_length: step * 2, sound_attenuation: 0.8)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.5)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj3,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire8,
+            primary_length: step * 1, sound_attenuation: 0.8)
+
+    engine
+        .add_cylinder_bank(b0)
+        .add_cylinder_bank(b1)
+    engine.add_crankshaft(c0)
+
+    // A towing cam with a little more overlap than stock: it lopes at idle.
+    harmonic_cam_lobe intake_lobe(
+        duration_at_50_thou: 210 * units.deg,
+        gamma: 0.85,
+        lift: 430 * units.thou,
+        steps: 128
+    )
+    harmonic_cam_lobe exhaust_lobe(
+        duration_at_50_thou: 218 * units.deg,
+        gamma: 0.85,
+        lift: 450 * units.thou,
+        steps: 128
+    )
+    chevy_bbc_camshaft_builder camshaft(
+        advance: 2 * units.deg,
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe,
+        intake_lobe_center: 106 * units.deg,
+        exhaust_lobe_center: 112 * units.deg
+    )
+
+    b0.set_cylinder_head(
+        truck_head(
+            intake_camshaft: camshaft.intake_cam_0,
+            exhaust_camshaft: camshaft.exhaust_cam_0))
+    b1.set_cylinder_head(
+        truck_head(
+            intake_camshaft: camshaft.intake_cam_1,
+            exhaust_camshaft: camshaft.exhaust_cam_1,
+            flip_display: true))
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 8 * units.deg)
+        .add_sample(1000 * units.rpm, 12 * units.deg)
+        .add_sample(2000 * units.rpm, 22 * units.deg)
+        .add_sample(3000 * units.rpm, 30 * units.deg)
+        .add_sample(4000 * units.rpm, 34 * units.deg)
+        .add_sample(5000 * units.rpm, 34 * units.deg)
+        .add_sample(6000 * units.rpm, 34 * units.deg)
+
+    engine.add_ignition_module(
+        chevy_bbc_distributor(
+            wires: wires,
+            timing_curve: timing_curve,
+            rev_limit: 5100 * units.rpm
+        )
+    )
+}
+
+// A 14 ft box truck on a cutaway chassis: 5200 kg loaded, Cd 0.65, 7.0 m2
+// frontal, 225/75 R16 tyres (0.37 m). Estimates.
+private node truck_v8_vehicle {
+    alias output __out:
+        vehicle(
+            mass: 5200 * units.kg,
+            drag_coefficient: 0.65,
+            cross_sectional_area: 7.0 * units.m2,
+            diff_ratio: 4.56,
+            tire_radius: 0.37 * units.m,
+            rolling_resistance: 800 * units.N
+        );
+}
+
+// Four-speed heavy-duty automatic; ratios as commonly published for the
+// GM 4L80-E (not checked against a GM document).
+private node truck_v8_transmission {
+    alias output __out:
+        transmission(max_clutch_torque: 900 * units.Nm)
+            .add_gear(2.48)
+            .add_gear(1.48)
+            .add_gear(1.00)
+            .add_gear(0.75);
+}
+
+public node main {
+    set_engine(truck_v8_engine())
+    set_vehicle(truck_v8_vehicle())
+    set_transmission(truck_v8_transmission())
+}
