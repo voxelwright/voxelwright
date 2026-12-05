@@ -13,15 +13,13 @@ import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
-import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, prefersReducedMotion, type LookThemeId } from './looks.ts'
+import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } from './looks.ts'
 import { legends } from './typeface.ts'
 
 export interface RealmLookOptions {
   onLookTheme?(theme: LookThemeId): void
-  motionBlur?: boolean
   dof?: boolean
   frameInterp?: boolean
-  onMotionBlur?(enabled: boolean): void
   onDof?(enabled: boolean): void
   onFrameInterp?(enabled: boolean): void
   photo?(): void
@@ -37,9 +35,8 @@ export function realmLookOptions(selected: LookThemeId) {
   return LOOK_THEME_IDS.map(id => ({ id, label: themeLabels[id], checked: id === selected }))
 }
 
-export function realmPostFx(options: RealmLookOptions, reduced: boolean) {
+export function realmPostFx(options: RealmLookOptions) {
   return [
-    { id: 'motionBlur', label: 'Motion blur', checked: !reduced && (options.motionBlur ?? true), disabled: reduced, change: options.onMotionBlur },
     { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof },
     { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp },
   ].filter(effect => effect.change)
@@ -71,8 +68,8 @@ export interface RealmPage extends RealmLookOptions {
     presets: readonly string[]; get(): string; set(preset: string): void
     /** The resolution (main.ts `resolve`) and the frame rate: `target` is the frames a second drawing is held to (features/pacing.ts) and dynamic resolution steers for (0: the screen's own). */
     resolution?: { rates: readonly number[]; get(): { scale: number; auto: boolean; target: number; fixed: boolean }; set(to: { scale?: number; auto?: boolean; target?: number }): void }
-    /** The look's motion blur (features/pacing.ts), on or off. */
-    motionBlur?: { get(): boolean; set(on: boolean): void }
+    /** The look's motion blur strength (features/pacing.ts), 0 (off) to 1 (the frame rate's film shutter). Zero under reduced motion whatever it says. */
+    motionBlur?: { get(): number; set(strength: number): void }
     /** Image upscaling engine (taa.ts + main.ts): TSR/FSR temporal, FSR 1 EASU spatial, or Off, plus quality presets & RCAS sharpness. */
     upscaler?: {
       modes: readonly UpscaleMode[]
@@ -182,10 +179,10 @@ const STYLE = /* css */ `
 #realm .sky .graphics { grid-auto-flow: column; grid-template-columns: 1fr 1.4fr 1fr; }
 #realm .sky .win-fx { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky .window-fx { grid-auto-flow: column; grid-template-columns: 1.45fr 0.8fr 0.85fr; }
-/* The frame rate, a bank of keys under the graphics; Motion blur and Dynamic resolution, slide switches on their header rows; with dynamic resolution off, a resolution fader. */
-#realm .sky :is(.res-auto, .blur-switch) { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
-#realm .sky :is(.res-auto, .blur-switch) .r-title { font: 600 13px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
-#realm .sky :is(.res-fps, .res-manual, .res-upscale) { display: grid; gap: calc(var(--vx) * 2); }
+/* The frame rate, a bank of keys under the graphics; Motion blur, a strength fader, and Dynamic resolution, a slide switch on its header row; with dynamic resolution off, a resolution fader. */
+#realm .sky .res-auto { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
+#realm .sky .res-auto .r-title { font: 600 13px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
+#realm .sky :is(.res-fps, .res-manual, .res-upscale, .blur-amount) { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky h3 { margin: 0; font: 600 12px/1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 #realm .sky .sub output { font-size: 16px; }
 #realm .sky .rates { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
@@ -229,7 +226,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   html:not(.first) #realm .sky { inline-size: min(calc(100vw - 24px), 312px); }
   html:not(.first) #realm .sky .rates { grid-template-columns: repeat(3, 1fr); }
   html:not(.first) #realm .sky .rates > label:last-child { grid-column: auto; }
-  #realm .sky :is(.res-auto, .blur-switch) { min-block-size: calc(var(--vx) * 11); }
+  #realm .sky .res-auto { min-block-size: calc(var(--vx) * 11); }
   /* The line to say something on (eggs.ts) stands at the top by touch: the phone's keyboard comes up over the bottom. Its
      words are 16 px, under which Safari zooms the page to the field. */
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
@@ -370,11 +367,10 @@ export function realmControls(page: RealmPage) {
           ${page.graphics.resolution.rates.map((r) => `<label title="${RATE_TITLES[r] ?? `A steady ${r} FPS`}"><input type="radio" name="realm-rate" value="${r}">${r ? `${r} FPS` : 'Max FPS'}</label>`).join('')}
         </div>
       </div>` : ''}
-      ${page.graphics.motionBlur ? `<label class="vx-toggle blur-switch" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does">
-        <span class="r-title">Motion blur</span>
-        <input type="checkbox" role="switch" class="blur-on">
-        <span class="vx-switch"></span>
-      </label>` : ''}
+      ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
+        <header class="sub"><h3>Motion blur</h3><output class="blur" aria-live="off"></output></header>
+        <span class="vx-slider"><input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter"></span>
+      </div>` : ''}
       </div>` : ''}
       ${page.graphics?.resolution ? `<div class="part res" role="group" aria-label="Resolution">
       <label class="vx-toggle res-auto" title="Dynamic resolution: adjust resolution automatically to hold the frame rate">
@@ -439,7 +435,7 @@ export function realmControls(page: RealmPage) {
     label.prepend(radio)
     themes.append(label)
   }
-  for (const effect of realmPostFx(page, prefersReducedMotion())) {
+  for (const effect of realmPostFx(page)) {
     const label = document.createElement('label')
     label.textContent = effect.label
     const toggle = document.createElement('input')
@@ -447,21 +443,6 @@ export function realmControls(page: RealmPage) {
     toggle.checked = effect.checked
     toggle.disabled = effect.disabled
     toggle.addEventListener('change', () => effect.change?.(toggle.checked))
-    if (effect.id === 'motionBlur') {
-      const preference = matchMedia('(prefers-reduced-motion: reduce)')
-      const hint = document.createElement('span')
-      hint.textContent = ' (reduced motion)'
-      hint.hidden = !preference.matches
-      label.append(hint)
-      preference.addEventListener('change', event => {
-        hint.hidden = !event.matches
-        toggle.disabled = event.matches
-        if (event.matches && toggle.checked) {
-          toggle.checked = false
-          page.onMotionBlur?.(false)
-        }
-      })
-    }
     label.prepend(toggle)
     looks.append(label)
   }
@@ -486,7 +467,7 @@ export function realmControls(page: RealmPage) {
   const tools = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-tool]')]
   const graphics = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-graphics]')]
   const windowFx = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-window-fx]')]
-  const blurOn = root.querySelector<HTMLInputElement>('input.blur-on')
+  const blurIn = root.querySelector<HTMLInputElement>('input.blur'), blurOut = root.querySelector<HTMLOutputElement>('output.blur')
   const res = page.graphics?.resolution, up = page.graphics?.upscaler, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
   const rates = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-rate]')]
   const upscaleModes = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-upscale]')]
@@ -537,7 +518,8 @@ export function realmControls(page: RealmPage) {
   }
   for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
-  blurOn?.addEventListener('change', () => page.graphics?.motionBlur?.set(blurOn.checked))
+  const showBlur = (strength: number) => { const at = String(Math.round(strength * 100)); if (blurIn && !blurIn.matches(':active') && blurIn.value !== at) blurIn.value = at; if (blurOut) blurOut.value = at === '0' ? 'Off' : `${at}%` }
+  blurIn?.addEventListener('input', () => { page.graphics?.motionBlur?.set(Number(blurIn.value) / 100); showBlur(Number(blurIn.value) / 100) })
   // Dynamic resolution On/Off: On steers resolution to hold the frame rate; Off pins it where the slider/preset stands.
   let sizing = false, shownRes = '', shownUp = ''
   const syncRes = () => {
@@ -637,7 +619,7 @@ export function realmControls(page: RealmPage) {
   bindUseButton($<HTMLButtonElement>('.use'), page.controls)
 
   // Every frame: the sky goes on towards what was asked, and the controls show what the page has.
-  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownBlur: boolean | null = null, shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
+  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
   page.watch((gap) => {
     sky.step(gap / 1000)
     mode?.step(gap / 1000)
@@ -656,7 +638,7 @@ export function realmControls(page: RealmPage) {
     const fx = page.windowEffect?.get() ?? ''
     if (fx !== shownWindowFx) { shownWindowFx = fx; for (const el of windowFx) el.checked = el.value === fx }
     const bl = page.graphics?.motionBlur?.get() ?? null
-    if (blurOn && bl !== shownBlur) { shownBlur = bl; blurOn.checked = !!bl }
+    if (blurIn && bl !== null && bl !== shownBlur) { shownBlur = bl; showBlur(bl); kit?.refresh?.(blurIn.closest('.vx-slider')!) }
     // Dynamic resolution: Off shows the manual resolution fader.
     syncRes()
     // The kit's day and night follow the hour (SPEC: a world with a time of day sets data-theme from its clock).

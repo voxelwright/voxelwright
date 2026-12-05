@@ -125,6 +125,8 @@ node test/drive-soak.mjs --telemetry --tier phone --fps 60 --out /tmp/drive   # 
 node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--from <scenario>, --minutes 20 for nightly, files to inbox)
 node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N, files to inbox)
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
+node ../scripts/audit-course.mjs bay-to-broadway --no-images   # a race course's corridor: dead ends, floating buildings, breaker clips, kerb seams (--dist DIR adds frames, a contact sheet and the marking checks)
+node test/audit-course.mjs        # that auditor's detectors on planted defects and clean controls
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/read.mjs                # the device reports the server kept

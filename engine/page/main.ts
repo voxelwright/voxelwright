@@ -864,7 +864,7 @@ async function main() {
   const tireRubber = features.get('tireRubber'), racingMix = features.get('racingMix'), raceTuner = features.get('raceTuner')
   // The frame rate and motion blur (#659, features/pacing.ts) on the tier the hardware (or `?tier=`, or the saved
   // choice) gives: it locks drawing at the Settings' Frame rate (`resolve` below sets it), runs the fixed sim step and
-  // sets the blur, which the Motion blur switch turns off.
+  // sets the blur, which the Motion blur strength scales.
   const pacing = features.start('pacing', {
     tier: budgetTier,
     blur: (strength, maxPx) => march.setMotionBlur(strength, maxPx),
@@ -1153,7 +1153,7 @@ async function main() {
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
     resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed }), set: resolve },
-    motionBlur: { get: () => pacing.motionBlur, set: (on: boolean) => pacing.setMotionBlur(on) },
+    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => pacing.setMotionBlur(strength) },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
@@ -5491,8 +5491,8 @@ async function main() {
       steerCurve: (v) => { alive.tune.steerCurve = v },
       chaseSpring: (v) => { alive.tune.chaseSpring = v },
       chaseFov: (v) => { alive.tune.chaseFov = v },
-      // (The player's Motion blur switch, off, wins over the knob.)
-      motionBlur: (v) => march.setMotionBlur(pacing.motionBlur ? v : 0),
+      // (The player's Motion blur strength at 0, off, wins over the knob.)
+      motionBlur: (v) => march.setMotionBlur(pacing.motionBlur > 0 ? v : 0),
       neonIntensity: (v) => { march.neonGain = v },
       duckGain: (v) => { racingMix.duckScale = v },
     },
@@ -5505,7 +5505,7 @@ async function main() {
     perf: {
       get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile },
       get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) },
-      get motionBlur() { return pacing.motionBlur }, set motionBlur(on: boolean) { pacing.setMotionBlur(on) },
+      get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
     },
     rubber: { get stamped() { return tireRubber.stamped } },
   })

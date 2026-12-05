@@ -70,13 +70,75 @@ street.macro.stats()                           // state, routed cars, handoffs, 
 
 The street keeps the router's live costs in step every frame. Rain is copied across. Each street crater (a blast's, or one a car drives into) is a router crater until it leaves the list, with its square or on a reset. Every 250 ms, each edge holding a congested or blocked road is set to 0.5 congested plus the share of its length those roads cover, up to 1. None of this allocates once warm.
 
+## Rival packs and police pursuits
+
+Two controllers in `engine/page/racing/` drive a race and a chase on top of `race-ai.ts`. Neither moves a car. The game writes each car's macro edge, fraction along it, speed and lane offset into typed-array columns, calls `step(nowMs)` once a frame with the integer millisecond clock, and reads the outputs back. Nothing in the page calls them yet.
+
+[rivals.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/rivals.ts) runs a `RivalPack` of up to six rivals (a race runs four to six) through a list of checkpoint junctions. Each frame it writes each rival's target speed, its physical cap, whether it burns nitrous, and the lane offset it wants.
+
+- **Pacing.** Each archetype drives at a share of its car's limit (`pace`). It eases off by up to `ease` when ahead of the player and pushes by up to `push` when behind, never past the limit. The bias moves at most `BIAS_SLEW` per second. The cap is the car's top speed, the corner speed at braking distance over the next two junctions, the slipstream it is really in, and the nitrous it really has in its tank. A player faster than the pack's cars still pulls away. Gaps are measured along each car's own route to its checkpoint.
+- **Archetypes.** `apexRunner` takes the fastest line and has the most grip. `shortcutHunter` takes the line with the most alley and shortcut metres among those within 1.15 times the fastest line's time, the racer profile's own surcharge on shortcuts. `draftCloser` moves into the slipstream of the car ahead, then pulls out a lane and burns nitrous to pass. `brawler` leans toward the player when side by side. On the first leg the others spread over the lines as `planRivalLines` spreads them; on later legs they take the fastest line from where they are.
+- **Hazards.** After the game adds a crater or a block to the router, `hazard(x, z, radius, nowMs)` replans at once every rival whose remaining route crosses a blocked edge, past `updateRival`'s four-edge lookahead and its cooldown. A rival with the hazard ahead on its own road swerves to the far side and brakes to stop 15 m short of it; one with the hazard behind it drives on. `roadsChanged(nowMs)` does the replanning alone.
+
+[pursuit.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/pursuit.ts) is the `PursuitDirector` for up to six police units.
+
+| State | Enters when | Leaves when |
+| --- | --- | --- |
+| `IDLE` | Start, reset, or escape | A cop sees the player speeding for 2.5 s, or sees a player still wanted |
+| `CHASE` | Seen, rammed a cop, or a breaker took cops out | No cop sees the player |
+| `EVADE` | Out of sight in a chase | Seen again (back to `CHASE`), or 6, 8 or 10 s unseen (by heat level) |
+| `COOLDOWN` | Evade timer ran out; units search | Seen again, or 10, 15 or 20 s unseen: escaped, heat one level lower |
+| `BUSTED` | In a chase, under 5 km/h within 15 m of a working cop for 4 s | `reset()` |
+
+Heat is a meter whose whole part is the level, 0 to 3. In a chase, speeding where a cop sees it adds heat over time. A crash into traffic in a cop's sight or in a chase adds 0.1, and a crash into a cop adds 0.3. Each level wants more units on the road (1, 2, 4, 6 in `wanted`) and lets them see further. Sight lines are the game's: it writes 1 or 0 per unit in `sees`, and the director checks the range. Timers count at most 0.1 s per frame, so a hitch cannot bust or free anyone.
+
+While the chase is on, the director runs `InterceptPlanner` every 500 ms, and at once after a takedown or a level change. Each working unit gets a front, flank or chase role and a macro route; in `COOLDOWN` they search toward where the player was heading. `breakerCollapse(id, x, z, radius, nowMs)` wrecks units inside a breaker's radius and disables those within 1.5 times it for 8 s. Each unit wrecked or disabled adds heat, a bounty and nitrous for the player (`takeNitroBonus`). The same breaker reported twice scores once.
+
+The director writes two roof lamps per working unit, red and blue strobes, into `lightSpec`. `emitLights(sink)` hands them to `lights.ts` as point lights. `audio` holds the pursuit's sound state (chase, siren, evading, cooldown, busted, heat), and `audioLevel` the siren's nearness and the chase's intensity. On the frame after a breaker falls, `applyPursuitAudio` pulses the racing mix's `pursuitBreakerSmash` duck (`sound/mixer.ts`).
+
+Neither controller allocates in a frame. The check counts the bytes of whole races, early and warm, and finds under two bytes a frame, from route costing at leg changes and code V8 has not optimized yet. `InterceptPlanner` in `race-ai.ts` boxes a few numbers in each plan until V8 optimizes it fully. In the check that took six races, about 1,700 plans, or some 14 minutes of chase at two plans a second.
+
+## Pursuit breakers and barricaded shortcuts
+
+[pursuit-breakers.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/pursuit-breakers.ts) builds things a car can knock down onto whoever is behind it. Each is made of the engine's own cells. There are four kinds:
+
+| Kind | Stands | Comes down when | Falls |
+| --- | --- | --- | --- |
+| Giant donut on twin stilts | beside the road | either stilt is clipped at 30 km/h or more | topples across the road |
+| Neon gantry arch | over the road, legs outside the kerbs | a leg is clipped at 40 km/h or more | drops after 0.45 s, behind the car that clipped it |
+| Stacked container gate | beside the road | a lower container's road face is rammed at 45 km/h or more | the stack leans and the upper box goes into the road |
+| Timber barricade | across an alley's mouth | any post is hit at 12 km/h or more | splinters forward |
+
+A Roar clips every pillar within its reach, at any speed.
+
+A blueprint is a grid in the layout of `Region` in support.rs: kinds as kinds.rs has them, with each voxel 2 cells on a side so no grid passes 50K voxels. Every voxel is labelled as one of the pillars or as the held mass. A hit cuts the pillars whose foot band it reaches. Only when too few of a mass's pillars are left does the mass come down. The fall that follows is predicted as an inverted pendulum about the hinge the cut leaves, then a free fall. That prediction gives the race three things before the world has finished falling:
+
+- `hazardAt` answers keep-clear while the mass is coming down or lies in the road, and lethal where it is below a car's roof. `takedowns` takes each pursuer under it down once, never the car that smashed it.
+- When the mass lands, its rubble is a router crater (`addCrater`, in cells) until it is cleared.
+- A smash pulses `pursuitBreakerSmash` on the [racing mix](/sound) and hands a nitro refill to the car that did it.
+
+A barricade works the other way round. While it stands, `seal` closes its alley's edges on the router. Once it is smashed, the alley is open for every later lap. Only `resetRace` closes it again.
+
+[breakers.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/races/breakers.json) places eight breakers on the Embarcadero, Broadway, Chinatown, the Financial District, Market Street and Russian Hill. Each sits on a road line of the pinned release's street graph, in metres on the realm's frame, with a junction anchor. `validateBreakers` checks:
+
+- the coordinates, against the anchor
+- the orientation
+- the clearance: a roadside breaker stands at least 0.3 m off the carriageway, and a hit at its weakest pillar lands it across at least 2 m of road; a gantry clears 4.6 m
+- the spacing between breakers
+
+Nothing in the game calls this yet. The page still has to stamp the blueprints into the world, pass car hits to `hit`, step the field each frame, and tell the pursuit director where each one landed (`breakerCollapse`).
+
 ## Checks
 
 ```sh
 uvx pytest engine/bay/test_junction_graph.py
 node engine/test/junction-graph.mjs
 node engine/test/street-macro.mjs
+node engine/test/racing-ai.mjs
+node engine/test/racing-breakers.mjs
 ```
+
+`racing-ai.mjs` needs no SF release: it builds a ten-by-ten grid of streets with shortcuts and alleys, and runs races and chases on it.
 
 The Python test checks the folding rules on a hand-made square, and connectivity and size on the pilot squares and, where it is staged, the whole release. The node check runs on the whole pinned release and fails if it is not staged. It needs:
 

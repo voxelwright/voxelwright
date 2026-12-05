@@ -175,18 +175,18 @@ const FONT = Object.fromEntries(Object.entries({
 const hex = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16))
 export const COLOURS = { back: hex('#0d1017'), text: hex('#e8ecff'), dim: hex('#8b93ad'), clean: hex('#5fd38d'), changed: hex('#ff7a59'), missing: hex('#4a5068'), plate: hex('#05070c') }
 
-const canvas = (width, height, fill) => {
+export const canvas = (width, height, fill) => {
   const rgb = Buffer.alloc(width * height * 3)
   for (let i = 0; i < rgb.length; i += 3) { rgb[i] = fill[0]; rgb[i + 1] = fill[1]; rgb[i + 2] = fill[2] }
   return { width, height, rgb }
 }
-const rect = (img, x0, y0, w, h, c) => {
+export const rect = (img, x0, y0, w, h, c) => {
   // (whole pixels only: a fractional index would write into a neighbouring row)
   x0 = Math.round(x0); y0 = Math.round(y0); w = Math.round(w); h = Math.round(h)
   for (let y = Math.max(0, y0); y < Math.min(img.height, y0 + h); y++) for (let x = Math.max(0, x0); x < Math.min(img.width, x0 + w); x++) { const o = (y * img.width + x) * 3; img.rgb[o] = c[0]; img.rgb[o + 1] = c[1]; img.rgb[o + 2] = c[2] }
 }
 export const textWidth = (s, scale) => s.length * 6 * scale - scale
-function text(img, x, y, s, c, scale = 1) {
+export function text(img, x, y, s, c, scale = 1) {
   let cx = x
   for (const ch of s.toUpperCase()) {
     const rows = FONT[ch] ?? FONT['?']
@@ -195,7 +195,7 @@ function text(img, x, y, s, c, scale = 1) {
   }
 }
 /** `src` shrunk to w x h by averaging the source pixels under each new pixel. */
-function shrink(src, w, h) {
+export function shrink(src, w, h) {
   const out = canvas(w, h, COLOURS.back), sx = src.width / w, sy = src.height / h
   for (let y = 0; y < h; y++) {
     const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * sy))
@@ -209,7 +209,7 @@ function shrink(src, w, h) {
   }
   return out
 }
-function blit(dst, src, x0, y0) {
+export function blit(dst, src, x0, y0) {
   for (let y = 0; y < src.height; y++) src.rgb.copy(dst.rgb, ((y0 + y) * dst.width + x0) * 3, y * src.width * 3, (y + 1) * src.width * 3)
 }
 

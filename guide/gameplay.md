@@ -339,7 +339,7 @@ SF now also asks `/weather` every 10 minutes. On the public site a Worker answer
 
 `engine/page/weather.ts` eases between weathers: rain over 5 s, cloud over 6 s, fog over 12 s. Fog rolls in from the west as a bank whose top is 140 m up. Rain, fog and cloud turn more windows and lamps on.
 
-The panel also has an hour fader, weather buttons, graphics presets (Low, Medium, High), the frame rate, a motion blur switch, a dynamic resolution switch, Reset world, and a Report… key beside Credits that opens the F8 feedback dialog. Moving the fader, choosing a weather or pressing [ or ] takes the sky out of its mode. The choice is kept in the browser. `?hour=` or `?rain=` pins the sky instead. `?tier=phone|tablet|desktop|ultra|xr` (QA) forces the device class the page budgets for, over a saved choice and over detection; `?tier=auto` ignores the saved choice (`engine/page/bay.ts` `budgetTierFor`). `?mode=quality` sets the frame rate to 30 for the visit (72 in a headset) and `?mode=performance` to the screen's own rate, over the kept choice; the blur is 180° at 30, lighter above it and none on a phone (`engine/page/features/pacing.ts`). `engine.perf.rate`, `engine.perf.mode` and `engine.perf.motionBlur` change them from the console.
+The panel also has an hour fader, weather buttons, graphics presets (Low, Medium, High), the frame rate, a motion blur strength fader (0 is off, 100% is the film shutter for the frame rate), a dynamic resolution switch, Reset world, and a Report… key beside Credits that opens the F8 feedback dialog. Moving the fader, choosing a weather or pressing [ or ] takes the sky out of its mode. The choice is kept in the browser. `?hour=` or `?rain=` pins the sky instead. `?tier=phone|tablet|desktop|ultra|xr` (QA) forces the device class the page budgets for, over a saved choice and over detection; `?tier=auto` ignores the saved choice (`engine/page/bay.ts` `budgetTierFor`). `?mode=quality` sets the frame rate to 30 for the visit (72 in a headset) and `?mode=performance` to the screen's own rate, over the kept choice; the blur is 180° at 30, lighter above it and none on a phone (`engine/page/features/pacing.ts`). `engine.perf.rate`, `engine.perf.mode` and `engine.perf.motionBlur` (0 to 1) change them from the console.
 
 ## Signs and the banner planes
 
@@ -387,7 +387,7 @@ In realm settings, choose **Share snapshot…** to copy a link carrying the worl
 
 ### Look themes and photos
 
-Realm settings offer Natural, Spider-Verse, Ghibli, Noir, Blueprint, Retro 16-Bit and Retrowave. Motion blur, depth of field and frame interpolation have separate controls. Reduced motion disables the motion-blur control. Use **Cinema photo…** to capture the current view.
+Realm settings offer Natural, Spider-Verse, Ghibli, Noir, Blueprint, Retro 16-Bit and Retrowave. Depth of field and frame interpolation are switches here; motion blur is the one strength fader under Graphics, and reduced motion holds it at zero. Use **Cinema photo…** to capture the current view.
 
 ## The wand
 

@@ -1084,12 +1084,26 @@
     "tools/hms1/verify.py": "lines:^def acceptance|result\\(\"Alloy held-out log RMSE\"",
     "tools/hms1/results/residuals.json": "lines:all_log_rmse"
   },
+  "guide/racing.md": {
+    "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",
+    "engine/page/racing/race-core.ts": "lines:^export const (COUNTDOWN_MS|LAUNCH|TELEPORT_M|BEST_KEY) =|^export type (RacePhase|LaunchGrade) =|^export (function|interface) |^  (countdown|launch|checkpoint|lap|finish|reset|phase): ",
+    "engine/page/racing/checkpoints.ts": "lines:^  (heightM|coveredHeightM|glowWidthM|minCorePixels|fadeNearM|burstMs|afterStrength|otherOpenStrength): |^export const BEACON_(CYAN|AMBER)|^export (async )?function |depthWriteEnabled|srcFactor",
+    "engine/sf/races/sf-courses.json": "file",
+    "engine/page/keys.ts": "lines:KeyR:",
+    "engine/test/all.mjs": "lines:'racing-core'|'audit-course'",
+    "scripts/audit-course.mjs": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M) =",
+    "engine/sf/corridor-shots.mjs": "lines:^export (async )?function (mcpClient|decodePng|encodePng)"
+  },
   "guide/macro-routing.md": {
     "engine/bay/junction_graph.py": "lines:^J_[A-Z_, ]+ =|^SIMPLIFY =|^VERSION =|^if len\\(sys.argv\\)",
     "engine/page/junction-graph.ts": "lines:^(weight|escalateAfter|escalation) =|^export const (MACRO_ARCHETYPES|ROUTE_PROFILES)|^(emergency|racer|interceptor): \\{",
     "engine/page/race-ai.ts": "lines:^export const (RACE_LOOKAHEAD|CLOG_THRESHOLD|REPLAN_COOLDOWN_MS)|^export (function|class) ",
     "engine/page/traffic-ai.ts": "types:MacroRouteView,MacroRouteCursor",
     "engine/page/street.ts": "lines:^const MACRO_[A-Z_]+ =|^export (class StreetMacro|function acceptMacroRoad)|^  (junctions|velocity)\\?:",
-    "engine/test/all.mjs": "lines:'junction-graph'"
+    "engine/page/racing/rivals.ts": "lines:^export const (MAX_RIVALS|PACE_RANGE|PACE_DEAD_ZONE|BIAS_SLEW|DRAFT_RANGE|STOP_SHORT)|^(apexRunner|shortcutHunter|draftCloser|brawler): \\{|^(start|roadsChanged|hazard|step)\\(|^export class ",
+    "engine/page/racing/pursuit.ts": "lines:^export const (HEAT_MAX|UNITS_FOR_HEAT|EVADE_SECONDS|COOLDOWN_SECONDS|SPEEDING_GRACE|HEAT_CRASH|HEAT_COP_CRASH|DISABLE_REACH|DISABLE_MS|BUST_SPEED|BUST_RADIUS|BUST_SECONDS|PLAN_MS|MAX_DT)|^(step|breakerCollapse|collision|emitLights|takeNitroBonus|reset)\\(|^export (function|class) ",
+    "engine/test/all.mjs": "lines:'(junction-graph|racing-ai|racing-breakers)'",
+    "engine/page/racing/pursuit-breakers.ts": "lines:^export const (STEP|CAR_ROOF|KERB_GAP_M|GANTRY_CLEARANCE_M|MIN_BLOCK_M|MIN_SPACING_M|ROAR_KMH|BREAKER_KINDS|CORRIDORS)|breakKmh: \\d+|releaseSec: |^export (function|class) ",
+    "engine/sf/races/breakers.json": "lines:\"(id|kind|corridor)\":"
   }
 }
