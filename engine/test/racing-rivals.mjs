@@ -188,11 +188,17 @@ if (!st.holdGrid) {
   const grid = st.racerGrid([course.start.at[0] * 10, course.start.at[1] * 10], Math.atan2(-Math.cos((course.start.headingDeg * Math.PI) / 180), Math.sin((course.start.headingDeg * Math.PI) / 180)), 1 + RIVALS)
   const keys = st.holdGrid({ slots: grid.slots, against: grid.against, ahead: 1000 })
   for (const k of keys) held.add(k)
-  let on = 0, frames = 0
+  let on = 0, frames = 0, strayed = 0
+  const slots = racingFeature.grid.slots.slice(1)
   while (racingFeature.state === 'countdown' && frames < 200) {
     tick(1 / 20); frames++
-    for (const c of st.snapshot(view.eye[0], view.eye[2], 3000)) if (held.has(c.road) && !c.racer && !c.emergency) on++
+    for (const c of st.snapshot(view.eye[0], view.eye[2], 3000)) {
+      if (held.has(c.road) && !c.racer && !c.emergency) on++
+      // (Every rival's car stays on its slot until GO: within 1 m of one.)
+      if (c.racer && !slots.some((g) => Math.hypot(g.x - c.x, g.z - c.z) <= 10)) strayed++
+    }
   }
+  check(strayed === 0, `every rival stays on its grid slot through the countdown (${strayed} car-frames off one)`)
   check(keys.length >= 2 && on === 0, `from the countdown to GO none of the street's cars is on the ${keys.length} roads held for the grid (${on} car-frames)`)
   check(racingFeature.state === 'racing', 'GO')
   tick(1 / 20)

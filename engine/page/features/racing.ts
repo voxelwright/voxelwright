@@ -152,6 +152,8 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   readonly menu: RaceMenu | null
   /** Multiplies the world's pace: the Zone's slow-down (abilities.ts). main.ts folds it into its one `worldPace`. */
   readonly timeScale: number
+  /** The race's grid on the street (`racerGrid`, the player's slot first), or null where the race stands on the course's own slots. */
+  readonly grid: { readonly slots: readonly GridSlot[]; readonly against: boolean } | null
   /** Rivals in the race (every one lives from the grid to the finish or a restart), and those a street car carries now. */
   readonly rivals: number
   readonly rivalsOnStreet: number
@@ -379,13 +381,23 @@ function placeRivals(street: RaceStreet): void {
     rivalHeadway[i * 3 + 2] = clock
     const slot = slots[i + 1] ?? slots[slots.length - 1]
     if (rivalPaint[i] < 0) rivalPaint[i] = i
-    // The pack's place: the slot on the graph, facing the race.
-    const e = slot ? router.nearest(slot.x, slot.z, CAR_SNAP, 0, Math.cos(slot.heading), Math.sin(slot.heading)) : -1
     pack.street[i] = 0
-    pack.edge[i] = e; pack.t[i] = e >= 0 ? router.nearT : 0
-    if (slot) { pack.x[i] = slot.x; pack.z[i] = slot.z; pack.heading[i] = slot.heading }
+    slotEdge(pack, i, slot)
   }
   fillGrid(street)
+}
+
+/**
+ * Rival i's place on the junction graph at its grid slot: the edge under it running the race's way. Where none does
+ * (a grid on a one-way road raced against its way) it starts from the start's junction, on the first edge of its route.
+ */
+export function slotEdge(pack: RivalPack, i: number, slot: { x: number; z: number; heading: number } | undefined): void {
+  const router = pack.router
+  let e = slot ? router.nearest(slot.x, slot.z, CAR_SNAP, 0, Math.cos(slot.heading), Math.sin(slot.heading)) : -1
+  let t = e >= 0 ? router.nearT : 0
+  if (e < 0 && pack.rivals[i].length > 0) { e = pack.rivals[i].route[0]; t = 0 }
+  pack.edge[i] = e; pack.t[i] = t
+  if (slot) { pack.x[i] = slot.x; pack.z[i] = slot.z; pack.heading[i] = slot.heading }
 }
 
 /** A street car on its grid slot for every rival that has none (the street may not hold a slot's road the moment the
@@ -441,7 +453,10 @@ function stepRivals(street: RaceStreet, car: RaceCar | null): void {
     p[P_X] = car.x; p[P_Z] = car.z; p[P_SPEED] = car.kmh / 3.6; p[P_EDGE] = e; p[P_T] = e >= 0 ? router.nearT : 0; p[P_LANE] = 0
   }
   p[P_CHECKPOINT] = mine.taken
-  pack.held = race.controlsLocked
+  // Held on the grid until GO: before the countdown (the race made, the breakers and the grid's cars still coming) as
+  // through it, not only while race-core locks the controls.
+  const gridHeld = race.phase !== 'racing' && race.phase !== 'finished'
+  pack.held = gridHeld
   for (let i = 0; i < rivalCount; i++) {
     const id = rivalIds[i]
     // The street let it go (out of sight or out of its reach, a crash, a blast): the pack drives it on from where it was.
@@ -459,14 +474,14 @@ function stepRivals(street: RaceStreet, car: RaceCar | null): void {
   const retake = clock >= retakeAt
   if (retake) retakeAt = clock + RETAKE_MS
   // On the grid, a rival the street could not yet carry is put on its slot as soon as it can.
-  if (retake && race.controlsLocked) fillGrid(street)
+  if (retake && gridHeld) fillGrid(street)
   for (let i = 0; i < rivalCount; i++) {
     if (rivalIds[i] >= 0) {
       // On the grid they hold, as the player does.
-      street.pace(rivalIds[i], race.controlsLocked ? 0 : pack.targetSpeed[i] * CELLS_PER_M)
+      street.pace(rivalIds[i], gridHeld ? 0 : pack.targetSpeed[i] * CELLS_PER_M)
       aimRival(street, i)
       const h = i * 3, cx = otherAt[i][0] * CELLS_PER_M, cz = otherAt[i][2] * CELLS_PER_M
-      if (race.controlsLocked || pack.targetSpeed[i] < 2 || Math.hypot(cx - rivalHeadway[h], cz - rivalHeadway[h + 1]) > STALL_CELLS) { rivalHeadway[h] = cx; rivalHeadway[h + 1] = cz; rivalHeadway[h + 2] = clock }
+      if (gridHeld || pack.targetSpeed[i] < 2 || Math.hypot(cx - rivalHeadway[h], cz - rivalHeadway[h + 1]) > STALL_CELLS) { rivalHeadway[h] = cx; rivalHeadway[h + 1] = cz; rivalHeadway[h + 2] = clock }
       else if (clock - rivalHeadway[h + 2] > STALL_MS) {
         street.remove(rivalIds[i])
         rivalIds[i] = -1
@@ -482,7 +497,7 @@ function stepRivals(street: RaceStreet, car: RaceCar | null): void {
     otherAt[i][0] = xM; otherAt[i][1] = y ?? 0; otherAt[i][2] = zM
     otherVel[i][0] = Math.cos(pack.heading[i]) * v; otherVel[i][1] = 0; otherVel[i][2] = Math.sin(pack.heading[i]) * v
     race.report(`rival-${i}`, xM, zM, y)
-    if (!retake || race.controlsLocked || pack.finished(i)) continue
+    if (!retake || gridHeld || pack.finished(i)) continue
     const back = street.spawnRacer({ at: [pack.x[i], pack.z[i]], heading: pack.heading[i], paint: rivalPaint[i], hidden: true })
     if (!back) continue
     rivalIds[i] = back.id
@@ -611,6 +626,7 @@ export const racingFeature: RacingFeature = {
   get config() { return config },
   get menu() { return menu },
   get timeScale() { return timeScale },
+  get grid() { return grid },
   get rivals() { return rivalCount },
   get rivalsOnStreet() { let n = 0; for (let i = 0; i < rivalCount; i++) if (rivalIds[i] >= 0) n++; return n },
   get cops() { return countCops() },

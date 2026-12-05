@@ -5217,6 +5217,9 @@ export function street(o: {
         c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'
         continue
       }
+      // A race's car held on its grid (`pace` 0 before GO) stands in its slot: it neither drives nor goes round the car
+      // ahead, and the one behind queues for it rather than taking it for a stall (#704).
+      if (c.racer === 0) { c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'; c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; continue }
       if (c.uturn) {
         const u = c.uturn
         u.t += dt

@@ -10,8 +10,10 @@
 //   4. every car faces the course's way (within 45 degrees of the start's heading) and stands in a lane that runs that
 //      way (right of a two-way road's line);
 //   5. no two cars of the grid overlap;
-//   6. the control: #714's grid, made from the course's start point alone, is judged the same way and fails on Bay to
-//      Broadway, so this check sees the fault the lead saw.
+//   6. the player's slot from the course alone (the page without street life) is on the carriageway too;
+//   7. the control: #714's grid, made from Bay to Broadway's old start point alone, is judged the same way and fails,
+//      so this check sees the fault the lead saw;
+//   8. four rivals the street never carries, driven by the pack from their slots along the junction graph, finish.
 //
 //   node test/racing-grid.mjs [--dist <a built realm>]   (default: engine/dist-sf)
 import { existsSync, readFileSync } from 'node:fs'
@@ -19,6 +21,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseCourses } from '../page/racing/courses.ts'
 import { gridSlots } from '../page/racing/race-core.ts'
+import { RIVALS, gateNodes, slotEdge } from '../page/features/racing.ts'
+import { RIVAL_ARCHETYPES, RivalPack } from '../page/racing/rivals.ts'
+import { JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
 import { place } from '../page/bay.ts'
 import { ASPHALT_TOP, BROADWAY_BORE_WAY, GRID_HALF_L, GRID_HALF_W, footprintOn, laneGrid, laneOffset, lifeLine, lifeSquareBox, onLine, railShiftFor, roadBefore, roadUnder } from '../page/street.ts'
 
@@ -154,6 +159,10 @@ const overlap = (A, B) => {
   return true
 }
 
+// The junction graph rivals drive off the street, routed as the street routes them (the Broadway bore open).
+const graph = readJunctionGraph(new Uint8Array(readFileSync(join(dist, 'bay', 'junctions.bin'))))
+const router = new JunctionRouter(graph, { openWays: [BROADWAY_BORE_WAY] })
+
 const courses = parseCourses(JSON.parse(readFileSync(join(ENGINE, 'sf', 'races', 'sf-courses.json'), 'utf8')))
 for (const c of courses.courses) {
   console.log(`\n${c.name}`)
@@ -186,12 +195,31 @@ for (const c of courses.courses) {
   let clash = 0
   for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) if (overlap({ ...boxes[i], l: 23, w: 9.5 }, { ...boxes[j], l: 23, w: 9.5 })) clash++
   check(clash === 0, `no two cars of the grid overlap (${clash})`)
-  // The control: #714's grid (race-core `gridSlots`, offsets from the course's start point alone), judged by the same
-  // kerbs, is off the carriageway on Bay to Broadway (the lead's frame: a rival half on the kerb).
-  const old = gridSlots(c, 5).map(([gx, gz]) => [gx * 10, gz * 10])
-  const offOld = old.filter(([gx, gz]) => corners(gx, gz, Math.atan2(hz, hx), HALF_L, HALF_W).some(([px, pz]) => !kerbAt(px, pz).road)).length
-  if (c.id === 'bay-to-broadway') check(offOld > 0, `control: #714's grid from the course's point alone puts ${offOld} of 5 cars across a kerb here, and this check sees it`)
-  else console.log(`  (#714's grid from the course's point alone: ${offOld} of 5 cars across a kerb)`)
+  // Without street life (a check that turns it off, or a street that never held the start's squares) the player goes
+  // on the course's own first slot (race-core `gridSlots`): it too must be square on the carriageway.
+  const [fx, fz] = gridSlots(c, 1)[0].map((v) => v * 10)
+  const fallOff = corners(fx, fz, Math.atan2(hz, hx), HALF_L, HALF_W).map(([px, pz]) => kerbAt(px, pz))
+  check(fallOff.every((k) => k.road) && Math.min(...fallOff.map((k) => k.d)) >= 3, `the player's slot from the course alone (no street) is on the road side of every kerb, ${(Math.min(...fallOff.map((k) => k.d)) / 10).toFixed(2)} m from the nearest`)
+  // The control: #714's grid (race-core `gridSlots` from Bay to Broadway's start as it was, rev 1), judged by the same
+  // kerbs, is off the carriageway: the lead's frame, a rival half on the kerb and the player across the median.
+  if (c.id === 'bay-to-broadway') {
+    const was = { ...c, start: { ...c.start, at: [53198.4, 66538.7], headingDeg: -35.1 } }, wh = (-35.1 * Math.PI) / 180
+    const old = gridSlots(was, 5).map(([gx, gz]) => [gx * 10, gz * 10])
+    const offOld = old.filter(([gx, gz]) => corners(gx, gz, Math.atan2(-Math.cos(wh), Math.sin(wh)), HALF_L, HALF_W).some(([px, pz]) => !kerbAt(px, pz).road)).length
+    check(offOld > 0, `control: #714's grid from the old start point alone puts ${offOld} of 5 cars across a kerb here, and this check sees it`)
+  }
+  // Every rival the street never carries (the pack drives it from its slot along the junction graph) finishes.
+  const pack = new RivalPack(router, Array.from({ length: RIVALS }, (_, i) => ({ archetype: RIVAL_ARCHETYPES[i % RIVAL_ARCHETYPES.length], seed: 101 + i * 17 })))
+  const startEdge = router.nearest(x, z, 600)
+  const nodes = gateNodes(router, c, graph.edgeFrom[startEdge])
+  pack.start(nodes, graph.edgeFrom[startEdge], -1, 0)
+  for (let i = 0; i < RIVALS; i++) { pack.street[i] = 0; slotEdge(pack, i, slots[i + 1]) }
+  const placed = Array.from({ length: RIVALS }, (_, i) => pack.edge[i] >= 0)
+  pack.held = false
+  let ms = 0
+  while (ms < 20 * 60_000 && !Array.from({ length: RIVALS }, (_, i) => pack.finished(i)).every(Boolean)) { ms += 50; pack.step(ms) }
+  const done = Array.from({ length: RIVALS }, (_, i) => pack.finished(i)).filter(Boolean).length
+  check(placed.every(Boolean) && done === RIVALS, `every rival off the street starts on the graph from its slot (${placed.filter(Boolean).length} of ${RIVALS}) and finishes all ${c.laps} lap${c.laps > 1 ? 's' : ''} (${done} of ${RIVALS}, in ${(ms / 60000).toFixed(1)} min)`)
 }
 
 if (failures.length) { console.error(`\nracing-grid: ${failures.length} failed`); process.exit(1) }
