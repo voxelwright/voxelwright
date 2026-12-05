@@ -302,9 +302,11 @@ export interface Living {
   /**
    * What a race asks of the driven car (features/racing.ts): `hold` keeps it on the grid (no throttle, handbrake on)
    * through the countdown, and `boost`, when not null, is the race's say over the boost in place of Shift (its nitrous
-   * and launch own it). Off a race: false and null, and nothing is changed.
+   * and launch own it). `keep` (#704) asks the core to spare the driven car from a blow that would break it: it is
+   * marked wrecked instead (`Thing.state.wrecked`) and the race puts it back on the course (`refit`), so a race never
+   * leaves its driver on foot. Off a race: false, null and false, and nothing is changed.
    */
-  readonly race: { hold: boolean; boost: boolean | null }
+  readonly race: { hold: boolean; boost: boolean | null; keep: boolean }
   /** Live driving telemetry while driving a wheeled vehicle, or null. */
   readonly telemetry: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null
   /** First-person cockpit immersion state (inertia, windshield rain/wipers, night dash glow). */
@@ -315,6 +317,9 @@ export interface Living {
   hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number): void
   /** Restores the look and, on this page's solver, repairs its hull and wheels lost in crashes. */
   repair(thing: Thing): void
+  /** A repair that leaves `wear` (0..1) of the chassis' crumple reserve spent (#704: a racer's car put back on the
+   * course partly repaired). Its look is made whole, so a fire under the bonnet goes out. */
+  refit(thing: Thing, wear: number): void
   /** Live wheel-animation inputs while driving a wheeled vehicle, or null (wheels.ts). */
   /** How a car is driven by touch (drive-touch.ts): its scheme, its settings and the Controls sheet. */
   readonly touch: DriveTouch
@@ -661,7 +666,18 @@ export function living(o: {
   // Cinematic driving camera suite (drive-cam.ts), 6-speed gearbox, drift & audio/FX telemetry state.
   let seatRoll = 0, boostFovPunch = 0, boostEnergyPunch = 0
   const tune: DriveTune = { ...DEFAULT_DRIVE_TUNE }
-  const race: { hold: boolean; boost: boolean | null } = { hold: false, boost: null }
+  const race: { hold: boolean; boost: boolean | null; keep: boolean } = { hold: false, boost: null, keep: false }
+  /** The car the core was last told to keep (`race.keep`), 0 for none. */
+  let keptId = 0
+  /** Tells the core to keep the driven car while a race asks it to, and to let go of a car that is no longer driven. */
+  const syncKeep = () => {
+    const id = race.keep && !o.world && riding?.alive && (riding.controls ?? 'drive') === 'drive' ? riding.id : 0
+    if (id === keptId) return
+    if (keptId) o.send({ keep: { id: keptId, on: false } })
+    if (id) o.send({ keep: { id, on: true } })
+    keptId = id
+    syncRepairBtn()
+  }
   /** The car whose motor was last told a tuned grip, and by how much (1: as built). */
   let gripTold: Thing | null = null, gripToldK = 1
   const tellGrip = (thing: Thing, k: number) => { if (!o.world && thing.alive) o.send({ motor: { id: thing.id, numbers: numbers({ ...thing.motor, grip: thing.motor.grip * k }) } }) }
@@ -813,7 +829,7 @@ export function living(o: {
   }
   const syncRepairBtn = () => {
     if (!repairBtn) return
-    repairBtn.hidden = !isDamaged(riding)
+    repairBtn.hidden = race.keep || !isDamaged(riding)
   }
   const showButtons = (scheme: Scheme | null) => {
     held.rise = 0; held.horn = false
@@ -841,7 +857,7 @@ export function living(o: {
       const leaveBtn = button('leave', 'Get off', () => { once = 'leave' })
       leaveBtn.setAttribute('aria-label', 'Exit vehicle')
       util.append(leaveBtn)
-      repairBtn = button('repair', 'Repair', () => { if (riding) repairCar(riding) })
+      repairBtn = button('repair', 'Repair', () => repairByHand())
       repairBtn.dataset.vxKind = 'danger'
       repairBtn.setAttribute('aria-label', 'Repair vehicle')
       syncRepairBtn()
@@ -1291,11 +1307,13 @@ export function living(o: {
     carvedBodies.delete(thing.id)
     if (thing === riding) syncRepairBtn()
   }
-  const repairCar = (thing: Thing) => {
+  /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
+  const repairByHand = () => { if (riding && !race.keep) repairCar(riding) }
+  const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
     const { feet, steer, upright } = thing.motor
     if (!o.world && feet.length > 0 && !(steer === 0 && upright > 0)) {
-      o.send({ repair: thing.id })
+      o.send(wear === undefined ? { repair: thing.id } : { repair: thing.id, wear: { id: thing.id, wear } })
       o.wake()
     } else {
       repairLook(thing)
@@ -1808,7 +1826,7 @@ export function living(o: {
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
     reach(false)
-    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (code === 'KeyV') { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && code === 'KeyC') { nextView(); return true } if (isDrive && code === 'KeyL') { if (!e?.repeat) cycleLights(); return true } if (isDrive && code === 'KeyN') { if (!e?.repeat) o.audio?.radio?.(e?.shiftKey ? 'open' : 'cycle'); return true } if (isDrive && code === 'KeyR') { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && code === 'Period') { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && code === 'Comma') { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && code === 'KeyF') { if (!e?.repeat && riding) repairCar(riding); return true } if (isDrive && (code === 'KeyX' || code === 'KeyH')) return true; const line = scheme.lines.find((l) => l.once && l.keys[0] === code); if (line) once = line.once; return !!line } }) : null
+    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (code === 'KeyV') { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && code === 'KeyC') { nextView(); return true } if (isDrive && code === 'KeyL') { if (!e?.repeat) cycleLights(); return true } if (isDrive && code === 'KeyN') { if (!e?.repeat) o.audio?.radio?.(e?.shiftKey ? 'open' : 'cycle'); return true } if (isDrive && code === 'KeyR') { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && code === 'Period') { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && code === 'Comma') { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && code === 'KeyF') { if (!e?.repeat) repairByHand(); return true } if (isDrive && (code === 'KeyX' || code === 'KeyH')) return true; const line = scheme.lines.find((l) => l.once && l.keys[0] === code); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }
@@ -2409,7 +2427,8 @@ export function living(o: {
         o.fx?.crash?.(worldHit, strength, 12, Math.max(...(dents.get(dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05, panelHeatAt(thing, worldHit))
       }
     },
-    repair: repairCar,
+    repair: (thing) => repairCar(thing),
+    refit: (thing, wear) => repairCar(thing, wear),
     lights(sink) {
       const emitFor = (car: Thing, head: number, brake: number, rev: number, boost: number, isPlayer: boolean) => {
         if (head <= 0.01 && brake <= 0.04 && rev <= 0.05 && boost <= 0.05) return
@@ -2461,6 +2480,7 @@ export function living(o: {
     frame(dt) {
       follow()
       syncGrip()
+      syncKeep()
       const rawRate = o.rate ? o.rate() : 1
       const worldRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0
       const worldDt = dt * worldRate

@@ -335,6 +335,10 @@ pub struct Live {
     pub panel_health: [f32; 6],
     /// Remaining seconds of electrical powertrain stall caused by live wire / flooded electrical arcs (#601).
     pub elec_stall: f32,
+    /// A race keeps its driver in (#704, `Bodies::keep`): a blow that would break this vehicle leaves it whole and
+    /// marks it `wrecked` instead (told as LIVE flag 32), until a repair. Off everywhere but the racer's own car.
+    pub keep: bool,
+    pub wrecked: bool,
 }
 
 impl Live {
@@ -351,6 +355,7 @@ impl Live {
             detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
             detached_panels: 0, panel_health: [1.0; 6],
             elec_stall: 0.0,
+            keep: false, wrecked: false,
         }
     }
 
@@ -2150,6 +2155,8 @@ impl Bodies {
             live.detached_panels = 0;
             live.panel_health = [1.0; 6];
             live.elec_stall = 0.0;
+            live.hurt = false;
+            live.wrecked = false;
             if let Some(hull) = &mut live.hull {
                 hull.clear_crush();
             }
@@ -2408,6 +2415,23 @@ impl Bodies {
     /// Extra driving state for a living vehicle (#28, #307): nitrous boost (`boost > 0.5`), optional per-vehicle
     /// wetness override (`0..1`, combined via max with core `Bodies::rain_intensity`), and optional explicit surface
     /// grip override (`> 0` overrides live per-wheel `Ground` base grip while still applying rain, `<= 0` uses auto).
+    /// Whether a blow that would break a rolling vehicle spares it (#704: a race keeps its driver in the car; the
+    /// page resets the car onto the course). Turned off, a vehicle still `wrecked` stays so until repaired. Answers
+    /// whether it was a rolling vehicle.
+    pub fn keep(&mut self, id: u32, on: bool) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else { return false };
+        b.live.as_mut().unwrap().keep = on;
+        true
+    }
+
+    /// Sets how much of a rolling vehicle's crumple reserve is spent (`0` whole, `1` the next substantial blow breaks
+    /// it): after a `repair`, a car put back on a race course partly repaired (#704). Answers whether it was one.
+    pub fn set_wear(&mut self, id: u32, wear: f32) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else { return false };
+        if wear.is_finite() { b.wear = wear.clamp(0.0, 1.0); }
+        true
+    }
+
     pub fn drive_aux(&mut self, id: u32, boost: f32, wetness: f32, surface_grip: f32) -> bool {
         let Some(b) = self.living(id) else { return false };
         let live = b.live.as_mut().unwrap();
@@ -2792,6 +2816,7 @@ impl Bodies {
                 if live.launch_timer > 0.0 { flags |= 4; }
                 if live.detached_wheels & !live.carved_wheels != 0 || live.detached_panels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
                 if live.is_stalled() { flags |= 16; }
+                if live.wrecked { flags |= 32; }
                 flags |= ((live.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
                 flags |= ((live.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
                 flags |= ((live.detached_wheels & 0x0f) as u32) << 24;
@@ -2997,7 +3022,7 @@ pub mod tests {
         out
     }
 
-    fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
+    pub(super) fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
         let (mut i, mut found) = (0, Vec::new());
         while i < out.len() {
             let n = out[i + 1] as usize;
@@ -5972,6 +5997,55 @@ mod greenwich_shatter_tests {
         let b = the(&bodies, id);
         assert!(worst_k < 100.0, "21% hill at 120 km/h had wall-like knock {worst_k:.1}");
         assert!(b.vel[0] > 220.0, "SUV must keep climbing the 21% hill, not stop dead (vx={:.1})", b.vel[0]);
+    }
+
+    /// #704: a race keeps its driver in. The head-on wall crash that breaks a car (above) leaves a kept car whole and
+    /// marked wrecked (LIVE flag 32); a repair clears the mark, and the wear set after it is what stays spent.
+    #[test]
+    fn kept_car_is_spared_and_marked_wrecked() {
+        let base = 2400;
+        let mut bodies = Bodies::new();
+        let mut runs = Vec::new();
+        for dy in -4..=0 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1200, x1: 1650, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+            }
+        }
+        for dy in 1..=60 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1500, x1: 1520, y: base + dy, z, kind: kind(BRICK, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let id = suv_with_tough(&mut bodies, [1430, base + 4, 4045], 280.0);
+        assert!(bodies.keep(id, true), "a rolling vehicle can be kept");
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.asleep = false;
+            b.vel = [347.0, 0.0, 0.0];
+        }
+        let mut flagged = false;
+        for _ in 0..40 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+            assert!(bodies.list.iter().any(|b| b.id == id && b.live.is_some()), "a kept car is never broken");
+            assert!(super::tests::records(&bodies.out, BROKE).iter().all(|r| r[0] != id), "nor told broken");
+            if bodies.list.iter().find(|b| b.id == id).unwrap().live.as_ref().unwrap().wrecked { flagged = true; break; }
+        }
+        assert!(flagged, "the blow that breaks an unkept car marks a kept one wrecked");
+        let flags = |bodies: &mut Bodies| {
+            bodies.list.iter_mut().find(|b| b.id == id).unwrap().asleep = false;
+            bodies.out.clear();
+            bodies.tell_live();
+            super::tests::records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12).map(|c| c.to_vec()).collect::<Vec<_>>()).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0)
+        };
+        assert_ne!(flags(&mut bodies) & 32, 0, "LIVE tells the page it is wrecked");
+        assert!(bodies.repair(id) && bodies.set_wear(id, 0.5));
+        let b = the(&bodies, id);
+        assert!(!b.live.as_ref().unwrap().wrecked && (b.wear - 0.5).abs() < 1e-6, "a repair clears the mark; the wear set after it stays");
+        assert_eq!(flags(&mut bodies) & 32, 0, "and LIVE says so");
+        // Unkept again, the same car breaks as any other would.
+        assert!(bodies.keep(id, false));
     }
 
     /// Guardrails for #364: vertical building walls still wreck cars when physical delta-V exceeds their limit,
