@@ -227,6 +227,32 @@ function strongComponents(n: number, start: Uint32Array, list: Uint32Array, allo
   return comp
 }
 
+// ── Loading the release's graph (#704) ─────────────────────────────────────────────────────────────────────────
+
+/** How long a race waits for the graph before it runs without rivals and police (ms). */
+export const JUNCTIONS_WAIT_MS = 15_000
+const junctionLoads = new Map<string, Promise<JunctionGraph>>()
+
+/**
+ * The junction graph at `url` (the release's `bay/junctions.bin`, sf/build.mjs), fetched and read once: every later
+ * call has the same graph. It rejects, saying why, when the file is missing, cannot be read or takes longer than
+ * `waitMs`; a failure is not kept, so the next race asks again. Nothing calls this until a race starts, so free roam
+ * never fetches the graph (guide/macro-routing.md).
+ */
+export function loadJunctionGraph(url: string | URL, waitMs = JUNCTIONS_WAIT_MS): Promise<JunctionGraph> {
+  const key = String(url)
+  let load = junctionLoads.get(key)
+  if (!load) {
+    load = fetch(key, { signal: AbortSignal.timeout(waitMs) }).then(async (r) => {
+      if (!r.ok) throw new Error(`junction graph: ${key} answered ${r.status}`)
+      return readJunctionGraph(await r.arrayBuffer())
+    })
+    junctionLoads.set(key, load)
+    load.catch(() => { if (junctionLoads.get(key) === load) junctionLoads.delete(key) })
+  }
+  return load
+}
+
 // ── Who is driving ──────────────────────────────────────────────────────────────────────────────────────────────
 
 export type MacroArchetype = 'cautious' | 'commuter' | 'assertive' | 'hurried' | 'delivery' | 'emergency' | 'racer' | 'interceptor'

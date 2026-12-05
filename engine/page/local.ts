@@ -62,8 +62,9 @@ export interface Local extends Realm {
   air?: { haze?: number; clouds?: number; sky?: { zenith: [number, number, number]; horizon: [number, number, number] }; sun?: [number, number, number]; grade?: [number, number] }
   /** Its billboards and the banner its plane tows (boards.ts): sf/boards.json, put here by the build. */
   signs?: SignsFile
-  /** Street life (street.ts): where its graphs of each square (`life/index.json`) and its kept vehicles (`cars/index.json`) are, beside the page. Its people take the place of the town's residents. */
-  street?: { life: string; cars: string }
+  /** Street life (street.ts): where its graphs of each square (`life/index.json`) and its kept vehicles (`cars/index.json`) are, beside the page. Its people take the place of the town's residents.
+   * `junctions` names the city's junction graph among the bay's files (bay.ts `bayFile`; sf/build.mjs writes it), which a race asks for. */
+  street?: { life: string; cars: string; junctions?: string }
   /** Embedded Bay metadata (sf/build.mjs): landmarks and road-mark square table, avoiding extra Worker requests on load. */
   bay?: { heroes?: unknown[]; marksSquares?: string }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
