@@ -17,6 +17,7 @@ import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '
 import { deriveGenericVehicleCuts, detectVehicleLandmarks } from '../sf/hero-landmarks.mjs'
 import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.mjs'
 import { buildPatrolCuts } from '../sf/cars/patrol-cuts.mjs'
+import { buildPiousCuts, PIOUS_SHUT_LINES } from '../sf/cars/pious-cuts.mjs'
 import { buildSteinerCuts, STEINER_SHUT_LINES } from '../sf/cars/steiner-cuts.mjs'
 import { simplify, toCells, traceGap } from '../sf/hero-shut-lines.mjs'
 import { homedir } from 'node:os'
@@ -35,7 +36,7 @@ import { heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
-import { fairLensNormals, fairPaintNormals } from '../sf/hero-atlas.mjs'
+import { fairLensNormals, fairPaintNormals, roleOf } from '../sf/hero-atlas.mjs'
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE } from '../page/deform.ts'
@@ -537,6 +538,42 @@ test('a two-door rear-engine coupe takes its doors, lid and bumper seam from its
   assert.equal(spec.engine, 'rear')
   assert.ok(spec.engineBay.x1 < STEINER_LANDMARKS.rearAxleX && spec.engineBay.x0 > STEINER_LANDMARKS.rearX)
   assert.throws(() => deriveGenericVehicleCuts(STEINER_LANDMARKS, { engine: 'boot' }), /front, rear or mid/)
+})
+
+test('a four-door car takes its rear doors from traced C- and B-pillar lines, round the arch (#584)', () => {
+  // The Kensho Pious: four side doors and a hatch, its rear door's lower rear edge following the arch moulding.
+  const landmarks = {
+    size: [188, 62, 84], midZ: 42, rearAxleX: 39.7, frontAxleX: 146, windshieldFootX: 140, beltlineY: 39.5,
+    roofY: 57, sillY: 6, rearX: 2, frontX: 186, wheelRadius: 12.8, wheelInnerOffset: 26, wheelOuterOffset: 39,
+  }
+  const spec = buildPiousCuts(landmarks)
+  const cut = (name) => spec.cuts.find((c) => c.name === name)
+  const inside = (poly, [u, v]) => {
+    let hit = false
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [ui, vi] = poly[i], [uj, vj] = poly[j]
+      if ((vi > v) !== (vj > v) && u < ((uj - ui) * (v - vi)) / (vj - vi) + ui) hit = !hit
+    }
+    return hit
+  }
+  const rear = cut('rear-doors').poly, front = cut('front-doors').poly
+  assert.ok(inside(rear, [44, 34]) && !inside(rear, [40, 34]), 'rear door rear edge at the C-pillar line (x ~42.5 at y 34)')
+  assert.ok(inside(rear, [58, 20]) && !inside(rear, [52, 20]), 'rear door edge follows the arch below it')
+  assert.ok(inside(rear, [83, 25]) && !inside(rear, [88, 25]) && inside(front, [88, 25]), 'the doors meet at the B-pillar line')
+  assert.ok(inside(front, [126, 25]) && !inside(front, [131, 25]), 'front door ends at the hinge line')
+  assert.deepEqual([cut('rear-doors').target, cut('rear-doors').mirrorTarget], [HERO_PART_ID.DOOR_RR, HERO_PART_ID.DOOR_RL])
+  assert.throws(() => deriveGenericVehicleCuts(landmarks, { doors: 2, shutLines: PIOUS_SHUT_LINES }), /four-door/)
+})
+
+test('a car with no badges draws its plate pockets as plates, never the roundel (#584)', () => {
+  const size = [188, 62, 84], { ROUNDEL, PLATE_FRONT, PLATE_REAR } = HERO_SUBROLES.BADGE_PLATE
+  // The pious's front plate pocket (x ~176, y ~20) drew the Richter's red and blue roundel.
+  assert.equal(roleOf(6, [176, 20, 42], size, null, false), PLATE_FRONT)
+  assert.equal(roleOf(6, [4, 18, 42], size, null, false), PLATE_REAR)
+  // The Richter's own badges stay roundels front and rear.
+  assert.equal(roleOf(6, [182, 38, 46], size), ROUNDEL)
+  assert.equal(roleOf(6, [4, 18, 42], size), PLATE_REAR)
+  assert.equal(roleOf(6, [4, 43, 46], size), ROUNDEL)
 })
 
 test('measured cabin seals stand inside a door top that narrows, where copied hand numbers poke through (#584)', () => {

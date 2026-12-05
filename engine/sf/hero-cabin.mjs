@@ -138,11 +138,12 @@ export function heroSealClearance(exterior, size, seals) {
 /**
  * Form rounded inward returns along the reviewed glass sockets in fine cells. `spec` is the car's cabin spec (a hero's
  * `cabin` in sf/hero-vehicles.mjs): how many pane sockets it has (`panes`), whether it takes the D-pillar baffles
- * behind a rear quarter glass (`dPillarBaffles`), and its A-pillar / door-card seals (`seals`: five `[x, y, dz]`
+ * behind a rear quarter glass (`dPillarBaffles`), whether its windscreen's side returns drop an apron toward the
+ * door tops (`windscreenApron`, default true), and its A-pillar / door-card seals (`seals`: five `[x, y, dz]`
  * columns, `top` and `foot`, `dz` out from the centreline). A spec without seals throws: they are the car's own.
  */
 export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined, spec }) {
-  const { panes, dPillarBaffles } = spec ?? {}
+  const { panes, dPillarBaffles, windscreenApron = true } = spec ?? {}
   // `seals.columns` (a car without hand numbers): measured off this exterior, `inset` inside its skin.
   const seals = spec?.seals?.columns ? deriveHeroSeals(exterior, outside.size, spec.seals) : spec?.seals
   if (!Number.isInteger(panes) || typeof dPillarBaffles !== 'boolean' || !seals?.top || !seals?.foot) {
@@ -175,7 +176,9 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
       const cornerApron = loop !== windshield && p[0] > 102 && p[1] < 49.5
         ? Math.max(0, Math.min(1, (49.5 - p[1]) / 4.5, (p[0] - 102) / 8))
         : 0
-      const overlap = Math.max(cornerApron, Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20)))
+      // `windscreenApron: false` (a long raked windscreen whose side edges run beside the driver's head, the
+      // pious's): its side returns keep their profile instead of dropping into the view out of the door glass.
+      const overlap = loop === windshield && !windscreenApron ? 0 : Math.max(cornerApron, Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20)))
       const lowerCowl = loop === windshield
         ? Math.max(0, Math.min(1, (loop.centroid[1] - p[1]) / 6, (p[0] - loop.centroid[0]) / 9)) : 0
       for (const [ring, [across, depth]] of profiles.entries()) {
