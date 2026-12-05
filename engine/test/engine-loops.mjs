@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Reads the simulated engine loops as the game will (the MP3s and the
 // manifest's `engines`, decoded by ffmpeg) and holds each to what an engine
-// sounds like: the firing frequency where the engine's geometry puts it, no
+// sounds like: its sound on the harmonics of its own cycle at that rpm, no
 // click where the loop comes round, off load under on load, and louder with rpm.
 //
 //   node engine/test/engine-loops.mjs [--pack engine/page/sound/ai] [--only b58] [--node-only]
@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { peaks, rms, db } from './ears.mjs'
+import { peaks, rms, db, spectrum } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
 import { engineFor, rungs, realRpm } from '../page/sound/sim-engine.ts'
 
@@ -62,6 +62,24 @@ const decode = (file) => {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4)
 }
 
+/**
+ * How much more of the sound sits on the harmonics of the engine's cycle (every `f0` Hz, rpm/120 for a
+ * four-stroke) than halfway between them, 40 Hz to 1.5 kHz, in dB. A loop rendered or played at another
+ * rpm puts its harmonics between the comb's teeth. The firing frequency itself is no test: a single at
+ * idle fires at 13 Hz and is heard by its harmonics, and an unequal-header boxer leads on half orders.
+ * `cyclic` repeats `x` (a loop window) to fill the transform.
+ */
+export function comb(x, sr, f0, cyclic = false) {
+  const size = cyclic ? 65536 : 1 << Math.min(16, Math.floor(Math.log2(x.length)))
+  const y = cyclic ? Float32Array.from({ length: size }, (_, i) => x[i % x.length]) : x
+  const p = spectrum(y, 0, size), bin = sr / size
+  const at = (hz) => { const b = Math.round(hz / bin); return Math.max(p[b - 1], p[b], p[b + 1]) }
+  let on = 0, off = 0
+  for (let k = Math.ceil(40 / f0); k * f0 < 1500; k++) { on += at(k * f0); off += at((k + 0.5) * f0) }
+  return db(Math.sqrt(on / Math.max(off, 1e-30)))
+}
+const COMB_DB = 6
+
 /** The largest second difference within a few samples of `at`, against the 99.9th percentile of the window's own. */
 function click(x, from, to, at) {
   const d = []
@@ -83,17 +101,19 @@ for (const [id, e] of engines) {
     if (s + n + 512 > x.length) { fail(`${id} ${p.rpm} ${p.load}: window runs off the file`); continue }
     const w = x.subarray(s, s + n)
     const fire = p.rpm / 60 * e.cylinders / strokes
-    // The firing frequency, or its octave, is among the three strongest peaks below four times it.
     const size = 1 << Math.floor(Math.log2(n))
-    const top = peaks(w, SR, { size, most: 12, floor: 1e-4 }).filter((q) => q.hz > 15 && q.hz < fire * 4).slice(0, 3)
-    const fires = top.some((q) => Math.abs(q.hz / fire - 1) < 0.04 || Math.abs(q.hz / fire / 2 - 1) < 0.04)
+    const top = peaks(w, SR, { size, most: 12, floor: 1e-4 }).filter((q) => q.hz > 15).slice(0, 3)
+    // On the comb of its own cycle at this rpm, and clearly not at a semitone off.
+    const f0 = p.rpm / 60 / strokes
+    const harm = comb(w, SR, f0, true), wrong = comb(w, SR, f0 * 1.06, true)
     // Where the window comes round: the tile boundary half a loop in, and the window's own wrap.
     const seam = click(x, s, s + n, s + Math.round(n / 2))
     const wrap = db(rms(x, s, s + 256) ? Math.sqrt(x.subarray(s, s + 256).reduce((a, v, i) => a + (v - x[s + n + i]) ** 2, 0) / 256) / rms(x, s, s + 256) : 0)
     const r = db(rms(w))
     level.set(`${p.rpm}${p.load}`, r)
-    console.log(`  ${String(p.rpm).padStart(5)} ${p.load.padEnd(3)} ${r.toFixed(1).padStart(6)} dB  fire ${fire.toFixed(0).padStart(4)} Hz  peaks ${top.map((q) => q.hz.toFixed(0)).join('/')}  seam ${seam.toFixed(1)}x  wrap ${wrap.toFixed(0)} dB`)
-    if (!fires) fail(`${id} ${p.rpm} ${p.load}: no peak at the firing frequency ${fire.toFixed(1)} Hz (top ${top.map((q) => q.hz.toFixed(1)).join(', ')})`)
+    console.log(`  ${String(p.rpm).padStart(5)} ${p.load.padEnd(3)} ${r.toFixed(1).padStart(6)} dB  fire ${fire.toFixed(0).padStart(4)} Hz  peaks ${top.map((q) => q.hz.toFixed(0)).join('/')}  comb ${harm.toFixed(0)}/${wrong.toFixed(0)} dB  seam ${seam.toFixed(1)}x  wrap ${wrap.toFixed(0)} dB`)
+    if (harm < COMB_DB) fail(`${id} ${p.rpm} ${p.load}: only ${harm.toFixed(1)} dB more on its cycle's harmonics (${f0.toFixed(1)} Hz apart) than between them, want ${COMB_DB}`)
+    if (wrong > harm - COMB_DB) fail(`${id} ${p.rpm} ${p.load}: a semitone off fits nearly as well (${wrong.toFixed(1)} against ${harm.toFixed(1)} dB)`)
     if (seam > 3) fail(`${id} ${p.rpm} ${p.load}: click where the loop comes round (${seam.toFixed(1)}x the loop's own steps)`)
     if (wrap > -12) fail(`${id} ${p.rpm} ${p.load}: the window is not periodic (${wrap.toFixed(0)} dB), a decoder shift would click`)
     if (!(r > -40 && r < -12)) fail(`${id} ${p.rpm} ${p.load}: level ${r.toFixed(1)} dB outside -40..-12`)
@@ -160,12 +180,12 @@ async function inChrome() {
           return { x: Array.from(x), sr: v.context.sampleRate, id: v.ai.simEngine.id, live: v.ai.simEngine.live }
         }, [car, game(rpm)])
         const x = Float32Array.from(got.x)
-        const fire = rpm / 60 * e.cylinders * 2 / (e.stroke ?? 4)
-        const top = peaks(x, got.sr, { size: 1 << Math.floor(Math.log2(x.length)), most: 12, floor: 1e-4 }).filter((q) => q.hz > 15 && q.hz < fire * 4).slice(0, 3)
-        const hit = top.some((q) => Math.abs(q.hz / fire - 1) < 0.05 || Math.abs(q.hz / fire / 2 - 1) < 0.05)
-        console.log(`  ${car} -> ${got.id}${got.live ? '' : ' (not live)'} at ${rpm} rpm: ${db(rms(x)).toFixed(1)} dB, peaks ${top.map((q) => q.hz.toFixed(0)).join('/')} (fire ${fire.toFixed(0)})`)
+        const f0 = rpm / 60 * 2 / (e.stroke ?? 4)
+        const harm = comb(x, got.sr, f0), wrong = comb(x, got.sr, f0 * 1.06)
+        const hit = harm >= COMB_DB && wrong <= harm - COMB_DB
+        console.log(`  ${car} -> ${got.id}${got.live ? '' : ' (not live)'} at ${rpm} rpm: ${db(rms(x)).toFixed(1)} dB, comb ${harm.toFixed(0)} dB (a semitone off ${wrong.toFixed(0)})`)
         if (got.id !== id || !got.live) fail(`${car}: the page chose ${got.id} (live ${got.live}), want ${id} sounding`)
-        if (!hit) fail(`${car} at ${rpm} rpm: the page's output has no peak at the firing frequency ${fire.toFixed(1)} Hz`)
+        if (!hit) fail(`${car} at ${rpm} rpm: the page's output is not on the harmonics of the engine at that rpm (${harm.toFixed(1)} dB, a semitone off ${wrong.toFixed(1)})`)
         if (!(db(rms(x)) > -45)) fail(`${car} at ${rpm} rpm: the page is silent (${db(rms(x)).toFixed(1)} dB)`)
       }
     }

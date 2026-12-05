@@ -1,0 +1,199 @@
+// kart_single: a go-kart's 200 cc-class air-cooled OHV single. A light
+// flywheel, a short header into a small can and an open carburettor make it
+// buzzy and bright: one sharp crack per two revolutions, rising to a rasp.
+//
+// Structure adapted from Ange Yaghi's engine-sim `assets/engines/atg-video-1/
+// 01_honda_trx520.mr` (MIT, Copyright 2022 AngeTheGreat; tools/engine-sim/LICENSE),
+// scaled down. Numbers are ours.
+//
+// Real-engine numbers, from the Briggs & Stratton LO206 kart racing engine:
+//   bore 2.6875 in (68.26 mm), 204-206 cc, compression 8.5:1, 29 degrees timing,
+//   rev limiter 6100 rpm
+//   - https://dynocams.com/item/124332-8201-01 (LO206 listing: bore 2.6875 in,
+//     compression "8.5 to 1", "RPM-Digitally Limited 6,100 RPM")
+//   - stroke 55.9 mm is ours, sized for the 204-206 cc class; the listing's
+//     stroke of 2.6885 in would make about 250 cc, so it is not used
+// Estimates (no primary source): cam, flywheel inertia, port flow, idle 1600,
+// the kart's mass and gearing (a centrifugal clutch and a single chain ratio).
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+label cycle(2 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+}
+
+public node kart_single_engine {
+    alias output __out: engine;
+
+    engine engine(
+        name: "Kart 206 single",
+        starter_torque: 20 * units.lb_ft,
+        starter_speed: 500 * units.rpm,
+        redline: 6100 * units.rpm,
+        fuel: fuel(max_burning_efficiency: 0.9),
+        throttle_gamma: 1.5,
+        hf_gain: 0.003,
+        noise: 0.35,
+        jitter: 0.4,
+        simulation_frequency: 20000
+    )
+
+    wires wires()
+
+    label stroke(55.9 * units.mm)
+    label bore(68.26 * units.mm)
+    label rod_length(84.0 * units.mm)
+    label compression_height(22.0 * units.mm)
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: 1.8 * units.kg,
+        mass: 1.6 * units.kg,
+        friction_torque: 0.8 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: 1.8 * units.kg, radius: 8.5 * units.cm)
+            + disk_moment_of_inertia(mass: 1.6 * units.kg, radius: 3.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: constants.pi / 2
+    )
+
+    rod_journal rj0(angle: 0.0)
+    c0.add_rod_journal(rj0)
+
+    piston_parameters piston_params(
+        mass: 110 * units.g,
+        compression_height: compression_height,
+        wrist_pin_position: 0.0,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: 95.0 * units.g,
+        moment_of_inertia: rod_moment_of_inertia(mass: 95.0 * units.g, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    intake intake(
+        plenum_volume: 0.4 * units.L,
+        plenum_cross_section_area: 6.0 * units.cm2,
+        intake_flow_rate: k_carb(60.0),
+        runner_flow_rate: k_carb(60.0),
+        runner_length: 3.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.985,
+        velocity_decay: 0.5
+    )
+
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(120.0),
+        primary_tube_length: 8.0 * units.inch,
+        primary_flow_rate: k_carb(120.0),
+        velocity_decay: 0.5,
+        volume: 1.5 * units.L
+    )
+
+    exhaust_system exhaust0(
+        es_params,
+        length: 250 * units.mm,
+        audio_volume: 0.3,
+        impulse_response: ir_lib.minimal_muffling_01
+    )
+
+    cylinder_bank b0(bank_params, angle: 0 * units.deg)
+    b0.add_cylinder(
+        piston: piston(piston_params, blowby: k_28inH2O(0.05)),
+        connecting_rod: connecting_rod(cr_params),
+        rod_journal: rj0,
+        intake: intake,
+        exhaust_system: exhaust0,
+        ignition_wire: wires.wire1,
+        primary_length: 200 * units.mm
+    )
+
+    engine.add_cylinder_bank(b0)
+    engine.add_crankshaft(c0)
+
+    harmonic_cam_lobe intake_lobe(
+        duration_at_50_thou: 196 * units.deg,
+        gamma: 1.0,
+        lift: 6.2 * units.mm,
+        steps: 100
+    )
+    harmonic_cam_lobe exhaust_lobe(
+        duration_at_50_thou: 200 * units.deg,
+        gamma: 1.0,
+        lift: 6.2 * units.mm,
+        steps: 100
+    )
+
+    camshaft_parameters cam_params(advance: 0 * units.deg, base_radius: 12.0 * units.mm)
+    camshaft intake_cam(cam_params, lobe_profile: intake_lobe)
+    camshaft exhaust_cam(cam_params, lobe_profile: exhaust_lobe)
+    intake_cam.add_lobe(360 * units.deg + 108 * units.deg)
+    exhaust_cam.add_lobe(360 * units.deg - 108 * units.deg)
+
+    b0.set_cylinder_head(
+        generic_small_engine_head(
+            chamber_volume: 27.3 * units.cc,   // 204.6 cc / (8.5 - 1)
+            intake_camshaft: intake_cam,
+            exhaust_camshaft: exhaust_cam,
+            intake_runner_volume: 30.0 * units.cc,
+            exhaust_runner_volume: 30.0 * units.cc,
+            flow_attenuation: 0.55,
+            intake_runner_cross_section_area: 4.5 * units.cm2,
+            exhaust_runner_cross_section_area: 4.5 * units.cm2
+        )
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 22 * units.deg)
+        .add_sample(1000 * units.rpm, 22 * units.deg)
+        .add_sample(2000 * units.rpm, 29 * units.deg)
+        .add_sample(7000 * units.rpm, 29 * units.deg)
+
+    engine.add_ignition_module(
+        single_cylinder_distributor(
+            wires: wires,
+            timing_curve: timing_curve,
+            // Above the 6100 redline so the redline point renders firing, not spark cut.
+            rev_limit: 6400 * units.rpm
+        ))
+}
+
+private node kart_transmission {
+    // Centrifugal clutch, one chain reduction: modelled as a single gear.
+    alias output __out:
+        transmission(max_clutch_torque: 25 * units.lb_ft)
+            .add_gear(1.0);
+}
+
+private node kart_vehicle {
+    alias output __out:
+        vehicle(
+            mass: 165 * units.kg,          // kart and driver
+            drag_coefficient: 0.8,
+            cross_sectional_area: 0.6 * units.m2,
+            diff_ratio: 5.3,               // 12:64 chain
+            tire_radius: 0.14 * units.m,
+            rolling_resistance: 0.02 * 165 * 9.81
+        );
+}
+
+public node main {
+    set_engine(kart_single_engine())
+    set_transmission(kart_transmission())
+    set_vehicle(kart_vehicle())
+}
