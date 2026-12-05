@@ -12,7 +12,8 @@
 //   racing     race-core's. The player's finish leaves it for finished; busted (pursuit.ts) ends the race.
 //   finished   race-core's, with the finish card up: R races again, F (or F6, or N with nowhere next) ends it.
 // While a race is anything but idle, R restarts it (race-core `restartKey`) before rain or the radio hear it, and the
-// free-roam chrome that would sit where the race's plates are (the drive panel's speedometer, the stunt banner) is
+// free-roam chrome that would sit where the race's plates are (the drive panel's speedometer, the stunt banner, the
+// controls card) is
 // hidden. `end` is every way out: it takes away the rivals, the police, the beacons and the HUD, gives the car its own
 // boost back and puts the hour and the weather as they were.
 //
@@ -48,8 +49,11 @@ import { P_CHECKPOINT, P_EDGE, P_LANE, P_SPEED, P_T, P_X, P_Z, RIVAL_ARCHETYPES,
 export const CELLS_PER_M = 10
 /** Rivals a race puts on the grid when it can (rivals.ts holds at most six). */
 export const RIVALS = 4
-/** The free-roam HUD panels (hud.ts `panel` names) hidden while a race runs: they sit where the race's plates are. */
-export const RACE_HIDES = ['drive-hud', 'stunts'] as const
+/**
+ * The free-roam HUD hidden while a race runs, as selectors: they sit where the race's plates are (the drive panel's
+ * speedometer under the race's, the stunt banner under the checkpoint chevron, the controls card under Position and Lap).
+ */
+export const RACE_HIDES = ['[data-panel="drive-hud"]', '[data-panel="stunts"]', '#card'] as const
 /** How far (cells) a gate's junction may be from it, for the rivals' routes. */
 const GATE_SNAP = 600
 /** How far (cells) a car may be from the junction graph and still be on it. */
@@ -250,7 +254,7 @@ function hideChrome(on: boolean): void {
   if (on && !document.getElementById(id)) {
     const style = document.createElement('style')
     style.id = id
-    style.textContent = RACE_HIDES.map((p) => `html.racing [data-panel="${p}"]`).join(', ') + ' { display: none !important; }'
+    style.textContent = RACE_HIDES.map((sel) => `html.racing ${sel}`).join(', ') + ' { display: none !important; }'
     document.head.append(style)
   }
 }

@@ -5063,7 +5063,8 @@ async function main() {
       const ridden = alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null
       const car = ridden ?? await alive.spawn(fineCar([x, g + 5, z]))
       if (!car?.alive) return false
-      alive.place(car, [x, g + 8, z], headingQuat(car.motor.front, heading))
+      // (`heading` is clockwise from north, as the courses have it; headingQuat takes the angle of (dx, dz) from +x.)
+      alive.place(car, [x, g + 8, z], headingQuat(car.motor.front, heading - Math.PI / 2))
       alive.kick(car, [0, 0, 0])
       if (alive.riding !== car) alive.mount(car)
       return true
