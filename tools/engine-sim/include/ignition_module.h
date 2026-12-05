@@ -20,6 +20,8 @@ class IgnitionModule : public Part {
         struct SparkPlug {
             double angle = 0;
             bool ignitionEvent = false;
+            // Voxelwright: how far the crank was past this plug's spark angle at the last step; -1 before the first.
+            double past = -1.0;
             bool enabled = false;
         };
 
