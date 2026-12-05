@@ -28,6 +28,8 @@
 //                  Each number is one bucket's own stretch of GPU time, begin to end; they are not a frame's GPU time
 //                  (passes outside every bucket, and the clock's other pairs, fall between them).
 //   events         a bitmask of what happened since the last frame (`mark(bit)`).
+//   renderScale    the scale the frame was drawn at, per axis, and `shed`, the quality steps the dynamic resolution
+//                  governor had shed (res-governor.ts, #704).
 //   eye            where the eye was, SF world metres (x east, y up, z south).
 //
 // Strictly erasable TypeScript (Node strips the types): engine/test/frame-pace.mjs imports it as it is.
@@ -134,6 +136,9 @@ export interface PaceRing {
   readonly gpuStatus: Uint8Array
   /** `size * 3`, metres. */
   readonly eye: Float32Array
+  /** The scale each frame was drawn at, and the governor's shed quality steps. */
+  readonly renderScale: Float32Array
+  readonly shed: Uint8Array
 }
 
 export function createPaceRing(size = PACE_FRAMES): PaceRing {
@@ -142,13 +147,14 @@ export function createPaceRing(size = PACE_FRAMES): PaceRing {
     presentDtMs: new Float32Array(size), targetMs: new Float32Array(size),
     simSteps: new Uint16Array(size), flags: new Uint8Array(size), serial: new Uint32Array(size), events: new Uint16Array(size),
     cpu: new Float32Array(size * NC).fill(NaN), gpu: new Float32Array(size * NG).fill(NaN), gpuStatus: new Uint8Array(size * NG), eye: new Float32Array(size * 3),
+    renderScale: new Float32Array(size).fill(NaN), shed: new Uint8Array(size),
   }
 }
 
 /** Clears the ring in place (no allocation). */
 export function clearPaceRing(r: PaceRing): void {
   r.count = 0
-  r.flags.fill(0); r.serial.fill(0); r.events.fill(0); r.cpu.fill(NaN); r.gpu.fill(NaN); r.gpuStatus.fill(0)
+  r.flags.fill(0); r.serial.fill(0); r.events.fill(0); r.cpu.fill(NaN); r.gpu.fill(NaN); r.gpuStatus.fill(0); r.renderScale.fill(NaN); r.shed.fill(0)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -158,6 +164,8 @@ export function clearPaceRing(r: PaceRing): void {
 export interface PaceLaps { readonly steer?: number; readonly fallOn?: number; readonly street?: number; readonly update?: number; readonly spoil?: number; readonly step?: number; readonly tend?: number; readonly draw?: number; readonly present?: number }
 /** What frameEnd reads of main.ts's `EngineFrame`. */
 export interface PaceFrameInfo { readonly steps: number; readonly eye: readonly [number, number, number] }
+/** What frameEnd reads of the dynamic resolution (main.ts): the scale the frame was drawn at and the shed quality steps. */
+export interface PaceScaleInfo { readonly renderScale: number; readonly shed: number }
 
 const CELLS_PER_M = 10
 
@@ -310,7 +318,7 @@ export const paceProbe = {
   },
 
   /** After submit, at the frame's end: the CPU buckets from `laps`, the passes that ran, the events and where the eye is. */
-  frameEnd(laps: PaceLaps, frame: PaceFrameInfo): void {
+  frameEnd(laps: PaceLaps, frame: PaceFrameInfo, drawn?: PaceScaleInfo): void {
     if (!on || row < 0) return
     const r = ring!, t = performance.now(), c = row * NC
     const steer = laps.steer ?? 0, fallOn = laps.fallOn ?? 0, street = laps.street ?? 0, update = laps.update ?? 0
@@ -326,6 +334,8 @@ export const paceProbe = {
     r.events[row] = pendingEvents
     pendingEvents = 0
     r.simSteps[row] = frame.steps
+    r.renderScale[row] = drawn ? drawn.renderScale : NaN
+    r.shed[row] = drawn ? drawn.shed : 0
     r.eye[row * 3] = frame.eye[0] / CELLS_PER_M; r.eye[row * 3 + 1] = frame.eye[1] / CELLS_PER_M; r.eye[row * 3 + 2] = frame.eye[2] / CELLS_PER_M
     for (let b = 0; b < NG; b++) if (ran & (1 << b)) r.gpuStatus[row * NG + b] = GPU_UNTIMED
     ran = 0
@@ -420,6 +430,9 @@ export interface PaceDump {
   eye: [number, number, number][]
   cpu: Record<string, (number | null)[]>
   gpu: Record<string, { ms: (number | null)[]; status: string[] }>
+  /** The scale each frame was drawn at and the governor's shed steps (absent in dumps from before #704's governor). */
+  renderScale?: (number | null)[]
+  shed?: number[]
 }
 
 const num = (v: number): number | null => (Number.isFinite(v) ? Math.round(v * 1000) / 1000 : null)
@@ -429,7 +442,7 @@ export function dumpPaceRing(r: PaceRing, meta: Record<string, unknown> = {}, la
   const held = Math.min(r.count, r.size)
   const n = last !== undefined ? Math.max(0, Math.min(held, Math.floor(last))) : held
   const first = r.count - n
-  const out: PaceDump = { schema: PACE_SCHEMA, meta, frames: n, presentDtMs: [], targetMs: [], simSteps: [], drawn: [], events: [], eye: [], cpu: {}, gpu: {} }
+  const out: PaceDump = { schema: PACE_SCHEMA, meta, frames: n, presentDtMs: [], targetMs: [], simSteps: [], drawn: [], events: [], eye: [], cpu: {}, gpu: {}, renderScale: [], shed: [] }
   for (const name of CPU_BUCKETS) out.cpu[name] = []
   for (const name of GPU_BUCKETS) out.gpu[name] = { ms: [], status: [] }
   for (let j = 0; j < n; j++) {
@@ -440,6 +453,8 @@ export function dumpPaceRing(r: PaceRing, meta: Record<string, unknown> = {}, la
     out.drawn.push((r.flags[i] & DRAWN) !== 0)
     out.events.push(r.events[i])
     out.eye.push([num(r.eye[i * 3]) ?? 0, num(r.eye[i * 3 + 1]) ?? 0, num(r.eye[i * 3 + 2]) ?? 0])
+    out.renderScale!.push(num(r.renderScale[i]))
+    out.shed!.push(r.shed[i])
     for (let k = 0; k < NC; k++) out.cpu[CPU_BUCKETS[k]].push(num(r.cpu[i * NC + k]))
     for (let b = 0; b < NG; b++) {
       const st = r.gpuStatus[i * NG + b]
@@ -565,6 +580,8 @@ export interface PaceReport {
   cpu: Record<string, { mean: number | null; p99: number | null; frames: number }>
   gpu: Record<string, { mean: number | null; p99: number | null; timed: number; untimed: number; idle: number }>
   topHitches: BlamedHitch[]
+  /** The dynamic resolution over the run: the scale's min, median and max, the share of frames at the min, and the frames with quality steps shed (null without a scale column). */
+  scale: { min: number; p50: number; max: number; atMinPct: number; changes: number; shedFrames: number; shedMax: number } | null
   standard: { lockPct: boolean | null; sawtoothP95: boolean | null; hitches25x: boolean }
   raw: RawPace
   definitions: Record<string, string>
@@ -607,6 +624,16 @@ function rawFigures(dts: readonly number[], d: PaceDump, given: number | undefin
     if (i > 0 && valid(i - 1)) saw.push(Math.abs(dts[i] - dts[i - 1]))
   }
   return { targetMs: r3(targetMs)!, targetFrom, lockPct: intervals ? Math.round((inLock / intervals) * 10000) / 100 : null, sawtoothP95: r3(percentile(saw, 95)), hitches15x: h15, hitches25x: h25, discontinuities }
+}
+
+/** The scale column's summary (`PaceReport.scale`). */
+function scaleSummary(d: PaceDump): PaceReport['scale'] {
+  const sc = (d.renderScale ?? []).filter((v): v is number => v !== null && Number.isFinite(v))
+  if (!sc.length) return null
+  const lo = Math.min(...sc), sh = d.shed ?? []
+  let changes = 0
+  for (let i = 1; i < sc.length; i++) if (Math.abs(sc[i] - sc[i - 1]) > 1e-6) changes++
+  return { min: r3(lo)!, p50: r3(percentile(sc, 50))!, max: r3(Math.max(...sc))!, atMinPct: Math.round((sc.filter((v) => v <= lo + 1e-6).length / sc.length) * 10000) / 100, changes, shedFrames: sh.filter((v) => v > 0).length, shedMax: sh.length ? Math.max(...sh) : 0 }
 }
 
 /**
@@ -727,6 +754,7 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
     cpu,
     gpu,
     topHitches: hitches.slice(0, opts.top ?? 8),
+    scale: scaleSummary(d),
     standard: {
       lockPct: lockPct === null ? null : lockPct >= PACE_STANDARD.lockPct,
       sawtoothP95: sawtoothP95 === null ? null : sawtoothP95 <= PACE_STANDARD.sawtoothP95Ms,

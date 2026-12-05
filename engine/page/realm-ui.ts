@@ -385,7 +385,7 @@ export function realmControls(page: RealmPage) {
       </div>` : ''}
       </div>` : ''}
       ${page.graphics?.resolution ? `<div class="part res" role="group" aria-label="Resolution">
-      <label class="vx-toggle res-auto" title="Dynamic resolution: adjust resolution automatically to hold the frame rate">
+      <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so your frame rate holds. At 30 FPS it steps in only if the frame rate slips.">
         <span class="r-title">Dynamic resolution</span>
         <input type="checkbox" role="switch" class="res-auto">
         <span class="vx-switch"></span>
