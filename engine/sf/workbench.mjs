@@ -23,15 +23,27 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng, writePng } from './detail.mjs'
 import {
-  DEFAULT_RICHTER_GLB,
-  RICHTER_ROI_CROPS,
+  DEFAULT_HERO_GLB,
   WORKBENCH_SUITES,
   resolveShotRoiCrops,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
 } from './workbench-suites.mjs'
+import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * The commit a workbench run was made from and whether its tree had changes (`git status --porcelain`), read in this
+ * checkout (never the caller's cwd), so a manifest says what made its frames. `sha` null outside a git checkout.
+ */
+export function gitStamp(cwd = here) {
+  const git = (...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })
+  const head = git('rev-parse', 'HEAD')
+  if (head.status !== 0) return { sha: null, dirty: null }
+  const status = git('status', '--porcelain')
+  return { sha: head.stdout.trim(), dirty: status.status === 0 ? status.stdout.trim().length > 0 : null }
+}
 export const ENGINE_ROOT = resolve(here, '..')
 export const WORKTREE_ROOT = resolve(ENGINE_ROOT, '..')
 export const WORKBENCH_ROOT = join(WORKTREE_ROOT, '.voxelwright', 'workbench')
@@ -39,8 +51,9 @@ export const DEFAULT_STATE = join(WORKBENCH_ROOT, 'daemon.json')
 export const DEFAULT_LOG = join(WORKBENCH_ROOT, 'daemon.log')
 export const DEFAULT_ASSETS_DIR = join(WORKBENCH_ROOT, 'assets')
 export const DEFAULT_RENDERS_DIR = join(WORKBENCH_ROOT, 'renders')
-/** The Richter K3 (`suv`) bake pose: what `bake` passes and what the diff oracle poses the raw GLB with (#696). */
-export const RICHTER_BAKE_POSE = Object.freeze({ long: 184, pad: 2, fitTall: 0.357, fitWide: 0.4013, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 })
+/** The Richter K3 (`suv`) bake pose (#696); every hero's own is its sf/hero-vehicles.mjs entry's `pose`. */
+/** The pose a source that is no hero is baked and oracled in: the Richter K3's. */
+export const DEFAULT_HERO_POSE = HERO_VEHICLES.suv.pose
 export const DIFF_ORACLE_ROOT = join(tmpdir(), 'vw-workbench', 'diff-oracle')
 export const DIFF_ORACLE_SHOTS = Object.freeze(['podium-white-3q', 'podium-white-front', 'podium-white-rear'])
 
@@ -336,11 +349,11 @@ export function buildContactSheetRgba(tiles, { cols, gap = 16, pad = 16, headerH
 }
 
 /**
- * Extracts all canonical `RICHTER_ROI_CROPS` matching `shotName`, upscales each 4x with exact nearest-neighbor,
- * writes `<cropsDir>/<roi>.png`, and returns generated tile metadata + RGBA buffers.
+ * Extracts hero `assetId`'s crops of `shotName` (its entry's `workbench.crops`), upscales each 4x with exact
+ * nearest-neighbor, writes `<cropsDir>/<roi>.png`, and returns generated tile metadata + RGBA buffers.
  */
-export function extractAndWriteShotRoiCrops(decodedImg, shotName, cropsDir) {
-  const rois = resolveShotRoiCrops(shotName, decodedImg.width, decodedImg.height)
+export function extractAndWriteShotRoiCrops(decodedImg, assetId, shotName, cropsDir) {
+  const rois = resolveShotRoiCrops(assetId, shotName, decodedImg.width, decodedImg.height)
   if (!rois.length) return []
   mkdirSync(cropsDir, { recursive: true })
   const tiles = []
@@ -613,15 +626,20 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
   return Math.floor(newest)
 }
 
-/** Returns newest mtime (ms) of the daemon's own code: `engine/serve.mjs` and every `engine/sf/*.mjs` (the workbench
- * and the bake it runs in-process: hero-atlas, bake-mesh and the rest). A daemon started before the newest of these
+/** Returns newest mtime (ms) of the daemon's own code: `engine/serve.mjs`, every `engine/sf/*.mjs` (the workbench
+ * and the bake it runs in-process: hero-atlas, bake-mesh and the rest) and every car's `engine/sf/cars/*.mjs`. A daemon started before the newest of these
  * holds stale handlers or bakes with stale code and must restart; a page reload cannot refresh it. */
 export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
   let newest = 0
   const files = [join(engineDir, 'serve.mjs')]
   const sfDir = join(engineDir, 'sf')
   if (existsSync(sfDir)) {
-    for (const name of readdirSync(sfDir)) if (name.endsWith('.mjs')) files.push(join(sfDir, name))
+    // Each car's cut spec (sf/cars/*.mjs) is bake code too.
+    for (const dir of [sfDir, join(sfDir, 'cars')]) {
+      let names = []
+      try { names = readdirSync(dir) } catch { continue /* missing, or not a directory */ }
+      for (const name of names) if (name.endsWith('.mjs')) files.push(join(dir, name))
+    }
   }
   for (const p of files) {
     try {
@@ -1100,14 +1118,15 @@ async function cmdBake(opts = {}) {
 
   const outDir = resolve(opts.outDir ?? flag('out-dir', DEFAULT_ASSETS_DIR))
   const { bakeGlbToCar, writeBakedCar, writeProvenance } = await import(join(here, 'bake-mesh.mjs'))
-  const isSuv = id === 'suv'
+  const hero = heroBakeOptions(id)
   const baked = bakeGlbToCar({
     glbPath: glb,
     id,
-    name: isSuv ? 'Richter K3' : id,
+    name: id,
+    long: 184,
+    ...(hero ?? {}),
     kind: 'car',
-    long: body.targetLen ?? 184,
-    ...(isSuv ? { hero: true, fitTall: RICHTER_BAKE_POSE.fitTall, fitWide: RICHTER_BAKE_POSE.fitWide, bilateralIters: RICHTER_BAKE_POSE.bilateralIters, panoramicRoof: false, tail: 'loop', cabin: 'suv', colours: ['white', 'black', 'green', 'beige', 'navy', 'red'] } : {}),
+    ...(body.targetLen !== undefined ? { long: body.targetLen } : {}),
     ...(body.style ? { cabin: body.style } : {}),
     ...(body.maskDir ? { maskDir: body.maskDir } : {}),
     ...(body.exportMasksDir ? { exportMasksDir: body.exportMasksDir } : {}),
@@ -1259,6 +1278,22 @@ function resolveBaselinePng(baselineArg, shotFileName) {
   return existsSync(cand) ? cand : null
 }
 
+/** Throws unless the staged asset wears the paint a shot asked for (`variant`, a name or an index): a later staging
+ * step (an environment switch reloads the asset) must never silently repaint the car before the frame (#584). */
+export function assertStagedVariant(asset, variant) {
+  if (variant === undefined) return
+  // A shot that names a paint the staged asset cannot show fails too: a car with no variants, or an index past them,
+  // would otherwise be photographed in some other paint.
+  if (!asset) throw new Error(`shot asked for variant ${JSON.stringify(variant)}, but the page reported no staged asset`)
+  const variants = Array.isArray(asset.variants) ? asset.variants : []
+  if (!variants.length) throw new Error(`shot asked for variant ${JSON.stringify(variant)}, but the staged asset has no paint variants`)
+  const want = typeof variant === 'number' ? variant : variants.indexOf(String(variant))
+  if (!Number.isInteger(want) || want < 0 || want >= variants.length) throw new Error(`unknown variant ${JSON.stringify(variant)} (asset has ${variants.join(', ')})`)
+  if (asset.variant !== want) {
+    throw new Error(`shot staged variant ${JSON.stringify(asset.variants[asset.variant] ?? asset.variant)}, asked for ${JSON.stringify(asset.variants[want])}`)
+  }
+}
+
 async function stageShotWithFallback(st, stageArgs) {
   const keys = Object.keys(stageArgs)
   if (!keys.length) return null
@@ -1295,7 +1330,8 @@ async function stageShotWithFallback(st, stageArgs) {
         ...(stageArgs.fov !== undefined ? { fov: stageArgs.fov } : {}),
       })
     }
-    return null
+    // What the page now stages, so the shot can check its paint as on the one-call path.
+    return await invokeTool(st, 'game_ext_workbench_status', {})
   }
 }
 
@@ -1358,6 +1394,7 @@ async function cmdShot(opts = {}) {
   const maskSet = await invokeOp(st, 'eval', { expression: `engine.setSurfaceMask(${surfaceMask})` }, 'act')
   if (maskSet?.value !== surfaceMask) throw new Error(`engine.setSurfaceMask(${surfaceMask}) returned ${JSON.stringify(maskSet?.value)} (reload the page?)`)
   const stagedStatus = await stageShotWithFallback(st, stageArgs)
+  assertStagedVariant(stagedStatus?.asset, variant)
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
   const frame = await capture().catch(error => {
@@ -1395,7 +1432,9 @@ async function cmdShot(opts = {}) {
   let contactSheetPath = null
   if (wantAutoCrops) {
     const cropsDir = resolve(opts.cropsDir ?? join(dirname(outFile), 'crops'))
-    roiTiles = extractAndWriteShotRoiCrops(fullDecoded, shotName, cropsDir)
+    const assetId = opts.assetId ?? flag('id')
+    if (!assetId) throw new Error(`--crops for "${shotName}" needs the hero it was taken of (--id <id>): crops are per car`)
+    roiTiles = extractAndWriteShotRoiCrops(fullDecoded, assetId, shotName, cropsDir)
     if (roiTiles.length) {
       cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
       if (!opts.deferContactSheet) {
@@ -1580,6 +1619,7 @@ async function cmdSweep(opts = {}) {
 
   const summary = {
     ok: true,
+    git: gitStamp(),
     knob,
     shot: shotSpec.name,
     crop: cropSpec ?? null,
@@ -1646,7 +1686,7 @@ async function cmdRun() {
   const wantBakeHero = hasFlag('bake-hero')
   const wantAutoCrops = hasFlag('crops')
   const refsArg = flag('refs')
-  const glbPath = resolve(flag('glb', resolved.glb || DEFAULT_RICHTER_GLB))
+  const glbPath = resolve(flag('glb', resolved.glb || DEFAULT_HERO_GLB))
   const baselineArg = flag('baseline')
   const cropSpec = flag('crop')
   const knobsArg = flag('knobs')
@@ -1700,6 +1740,7 @@ async function cmdRun() {
   const saveRun = () => {
     const manifest = {
       ok: rendered.length === resolved.shots.length,
+      git: gitStamp(),
       suite: resolved.suite,
       assetId: resolved.assetId,
       assetPath,
@@ -1737,6 +1778,7 @@ async function cmdRun() {
       st,
       out: outFile,
       shotName: shot.name,
+      assetId: resolved.assetId,
       allowBlank: shot.allowBlank ?? allowBlankRun,
       env: shot.env,
       light: shot.light,
@@ -1948,8 +1990,8 @@ async function cmdDiffOracle() {
   const oracle = await import('./oracle-diff.mjs')
   const shots = String(flag('shots', DIFF_ORACLE_SHOTS.join(','))).split(',').map((s) => s.trim()).filter(Boolean).map(resolveWorkbenchShot)
   const outDir = resolve(flag('out', join(DIFF_ORACLE_ROOT, `run-${Date.now()}`)))
-  const glbPath = resolve(flag('glb', DEFAULT_RICHTER_GLB))
   const id = String(flag('id', 'suv'))
+  const glbPath = resolve(flag('glb', heroVehicle(id)?.glb ?? DEFAULT_HERO_GLB))
   const ss = Math.max(1, Math.min(4, Math.round(Number(flag('ss', '2')))))
   const top = Math.max(1, Math.round(Number(flag('top', '8'))))
   const baselinePath = flag('baseline') ? resolve(flag('baseline')) : null
@@ -1962,7 +2004,7 @@ async function cmdDiffOracle() {
   }
   const record = JSON.parse(readFileSync(assetPath, 'utf8'))
   if (!record.heroMesh) throw new Error(`${assetPath} has no heroMesh: the oracle compares hero cars only`)
-  const pack = await oracle.buildOraclePack({ glbPath, outDir: assetDir, id, pose: RICHTER_BAKE_POSE })
+  const pack = await oracle.buildOraclePack({ glbPath, outDir: assetDir, id, pose: heroVehicle(id)?.pose ?? DEFAULT_HERO_POSE })
   const hero = await oracle.loadHeroLookup(assetPath)
   const heroMeshUrl = `/workbench/asset/${record.heroMesh.url}`
   await oracle.prepareOverlays({ drawText: drawBitmapText })
@@ -2005,11 +2047,12 @@ async function cmdDiffOracle() {
     const overlays = oracle.writeOverlays(outDir, shot.name, readPng(readFileSync(beautyPath)), capture, analysis)
     await checkSessionHealth(st, `diff-oracle:${shot.name}`)
     results.push({ shot: shot.name, beauty: beautyPath, capture: capturePath, overlays, alignment: analysis.alignment,
-      channels: analysis.channels, blobs: analysis.blobs })
-    console.error(`diff-oracle ${shot.name}: ${analysis.blobs.filter(oracle.isListed).length} listed of ${analysis.blobs.length} blobs, depth residual p50 ${analysis.alignment.depthP50} p95 ${analysis.alignment.depthP95} fine cells (${cap.ms} ms capture)`)
+      channels: analysis.channels, smoothness: analysis.smoothness, blobs: analysis.blobs })
+    const sm = analysis.smoothness, side = (v) => `fine ${v.fine} mid ${v.mid} lines ${v.lines}${v.pass ? '' : ' FAIL'}`
+    console.error(`diff-oracle ${shot.name}: ${analysis.blobs.filter(oracle.isListed).length} listed of ${analysis.blobs.length} blobs, depth residual p50 ${analysis.alignment.depthP50} p95 ${analysis.alignment.depthP95} fine cells (${cap.ms} ms capture); crumple baked ${side(sm.baked)}, source ${side(sm.raw)}`)
   }
   const report = {
-    ok: true, version: 1, asset: assetPath, glb: glbPath, pack: pack.path, ss, top, outDir,
+    ok: true, version: 1, git: gitStamp(), asset: assetPath, glb: glbPath, pack: pack.path, ss, top, outDir,
     at: new Date().toISOString(), totalMs: Math.round(performance.now() - t0), shots: results,
   }
   if (baseline) report.baseline = { path: baselinePath, ...oracle.compareWithBaseline(baseline, report) }

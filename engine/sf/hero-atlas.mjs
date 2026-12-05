@@ -1,6 +1,6 @@
 // HMS1 attribute seams and texture transfer for the reviewed Richter exterior.
 import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { HERO_SUBROLE, blend, cross, difference, dot, heroSurface, pointAt, unit } from './hero-mesh.mjs'
+import { HERO_SUBROLES, blend, cross, difference, dot, heroSurface, pointAt, unit } from './hero-mesh.mjs'
 
 const SIZE = 128
 const GUTTER = 2
@@ -89,12 +89,13 @@ function tangentFrame(points, uv, n) {
   return [a, dot(b,bitangent) < 0 ? b.map((x) => -x) : b, n]
 }
 
-function roleOf(layer, point, size) {
-  if (layer === 4) return (point[0] >= size[0] / 2 ? HERO_SUBROLE.LAMP_FL : HERO_SUBROLE.LAMP_RL) + Number(point[2] >= size[2] / 2)
-  // Front lower intakes use procedural louver/honeycomb shading without detailAtlas smear.
-  if (layer === 2 && point[0] > size[0] - 20 && point[1] < 26.5) return HERO_SUBROLE.GRILLE_INTAKE
+function roleOf(layer, point, size, intake = null) {
+  if (layer === 4) return (point[0] >= size[0] / 2 ? HERO_SUBROLES.LAMP.FL : HERO_SUBROLES.LAMP.RL) + Number(point[2] >= size[2] / 2)
+  // Front grille and intakes use procedural louver/honeycomb shading without detailAtlas smear (the cut spec's
+  // `intake` box; the Richter's lower intakes by default).
+  if (layer === 2 && point[0] > (intake?.minX ?? size[0] - 20) && point[1] < (intake?.maxY ?? 26.5)) return HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE
   // The rear plate sits below the hatch roundel in the reviewed rest pose.
-  if (layer === 6) return point[0] < size[0] / 2 && point[1] < size[1] * .57 ? HERO_SUBROLE.PLATE_REAR : HERO_SUBROLE.ROUNDEL
+  if (layer === 6) return point[0] < size[0] / 2 && point[1] < size[1] * .57 ? HERO_SUBROLES.BADGE_PLATE.PLATE_REAR : HERO_SUBROLES.BADGE_PLATE.ROUNDEL
   return 0
 }
 
@@ -141,7 +142,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false }) {
+export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -168,7 +169,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     let sign = normal[axis] < 0 ? -1 : 1
     let projected, cylinder = false
     const centerY = size[1] * 0.45, centerZ = size[2] / 2
-    if (layer === 2 && role === HERO_SUBROLE.GRILLE_INTAKE) {
+    if (layer === 2 && role === HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE) {
       axis = 0
       sign = centroid[0] < size[0] * 0.5 ? -1 : 1
     } else if (layer === 0 || layer === 2 || layer === 3) {
@@ -184,12 +185,12 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
         cylinder = true
       }
     }
-    if (role === HERO_SUBROLE.ROUNDEL && sign > 0) {
+    if (role === HERO_SUBROLES.BADGE_PLATE.ROUNDEL && sign > 0) {
       // The front emblem sits on a sloped boss. Project onto its face.
       projected = ([x,y,z]) => [z, .84*y - .54*x]
       cylinder = false
     }
-    const line = layer === 0 && role === HERO_SUBROLE.SHUTLINE ? shutlineBySide.get(sign) : undefined
+    const line = layer === 0 && role === HERO_SUBROLES.BODY_PAINT.SHUTLINE ? shutlineBySide.get(sign) : undefined
     if (line) {
       // Unroll the two door charts around the traced shutline. Their UV
       // center stays on the trace even when a face extends beyond its width.
@@ -229,9 +230,9 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     const layer = exterior.labels[face]
     const part = exteriorParts[face]
     const centroid = blend(points, [1/3,1/3,1/3])
-    const marked = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size)
+    const marked = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size, intake)
     // The mask draws the source's own shut lines per pixel, so the traced seam strip becomes plain paint.
-    const role = surfaceMask && layer === 0 && marked === HERO_SUBROLE.SHUTLINE ? 0 : marked
+    const role = surfaceMask && layer === 0 && marked === HERO_SUBROLES.BODY_PAINT.SHUTLINE ? 0 : marked
     const region = role || layer === 4
       ? [centroid[0] < size[0] * 0.5 ? -1 : 1,0,0]
       : unit(blend(ids.map((id) => patchNormals.get(id * 8 + layer)), [1/3,1/3,1/3]))
@@ -450,14 +451,16 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
 
   // Match both sides of the roundel seam to the receiving panel. Its
   // raised source boss has bevel normals that would outline the polygon.
-  const roundelPanels = [
+  // A spec with `badges: false` (no roundels) bends nothing; with none it keeps the Richter's two.
+  const roundelPanels = badges === false ? [null, null] : [
     { center: badges?.front?.centre ?? [182.65,37.8,46], normal: unit(badges?.front?.normal ?? [.38,.925,0]) },
     { center: badges?.rear?.centre ?? [3.64,43.06,46], normal: unit(badges?.rear?.normal ?? [-.98,-.20,0]) },
   ]
-  const badgeFans = new Set(faces.filter(({chart}) => chart.role === HERO_SUBROLE.ROUNDEL).flatMap(({fans}) => fans))
+  const badgeFans = new Set(faces.filter(({chart}) => chart.role === HERO_SUBROLES.BADGE_PLATE.ROUNDEL).flatMap(({fans}) => fans))
   for (const fan of fans.values()) {
     if (fan.layer !== 0 && !badgeFans.has(fan)) continue
     const panel = roundelPanels[Number(fan.p[0] < size[0] * .5)]
+    if (!panel) continue
     const radius = Math.hypot(...difference(fan.p,panel.center))
     const t = Math.min(1, Math.max(0, (5.5 - radius) / 2.7))
     const weight = badgeFans.has(fan) ? 1 : t*t*(3-2*t)
@@ -472,7 +475,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   const totalArea = [...charts.values()].reduce((sum,c) => sum + weight(c), 0)
   const ordered = [...charts.values()]
   for (const chart of ordered) {
-    if (chart.layer === 0 && chart.role === HERO_SUBROLE.SHUTLINE) {
+    if (chart.layer === 0 && chart.role === HERO_SUBROLES.BODY_PAINT.SHUTLINE) {
       const span = Math.max(Math.abs(chart.min[0]),Math.abs(chart.max[0]))
       chart.min[0] = -span
       chart.max[0] = span

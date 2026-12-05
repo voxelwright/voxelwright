@@ -1,5 +1,4 @@
 import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
-import { palette } from './march.ts'
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
@@ -167,28 +166,7 @@ function buildMakingFromDoc(
     }
   })
 
-  const hero = vehicleHero(doc, url)
-  if (hero && variant?.name === 'navy') {
-    // Pacific Blue Pearl metallic (EPFL RGL [1] Pearl flake tinted to Pacific Blue)
-    hero.paintMaterialId = 1
-    hero.tint = [0.05, 0.16, 0.42, 1]
-  } else if (hero && variant?.name === 'green') {
-    // Military Olive Satin wrap (EPFL RGL [2] Military green wrap with native Beer coatTint)
-    hero.paintMaterialId = 2
-  } else if (hero && variant?.name === 'black') {
-    // Jet Black deep obsidian gloss (EPFL RGL [4] Solid gloss + obsidian tint)
-    hero.paintMaterialId = 4
-    hero.tint = [0.014, 0.015, 0.018, 1]
-  } else if (hero && variant && variant.name !== 'white' && primaryKinds) {
-    const counts = new Uint32Array(256)
-    for (const kind of primaryKinds) if (kind & 128) counts[kind >>> 8]++
-    let most = 0
-    for (let i = 1; i < counts.length; i++) if (counts[i] > counts[most]) most = i
-    if (counts[most]) {
-      const rgb = palette()
-      hero.tint = [rgb[most * 4], rgb[most * 4 + 1], rgb[most * 4 + 2], 1]
-    }
-  }
+  const hero = vehicleHero(doc, url, variant ? { variant: variant.name } : undefined, primaryKinds)
   const making: Making = {
     hero,
     name: doc.name || doc.id || 'vehicle',
@@ -454,6 +432,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
               bytes: h.skin.bytes, occupancyRevision: h.live?.revision ?? 0,
               occupancyBytes: h.live?.kinds.length ?? 0,
               lastDirtyBytes: h.live?.dirty?.size.reduce((a, b) => a * b, 1) ?? h.live?.kinds.length ?? 0,
+              ...(h.livery ? { livery: h.livery.variant, liveryOn: !!h.liveryOn } : {}),
+              ...(h.partMask !== undefined ? { partMask: h.partMask } : {}),
             })),
           } } : {}),
           thingId: st.thing.id,

@@ -407,7 +407,15 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     for (const [k, v] of Object.entries(overrides.replaceCuts)) replaceMap.set(k, v)
   }
 
-  const mergedBaseCuts = baseCuts.map((c) => (replaceMap.has(c.name) ? replaceMap.get(c.name) : c))
+  // A two-door car (a coupe) has no rear doors: its long front doors are a `replaceCuts['front-doors']` and the rear
+  // quarters stay BODY, so the bake requires parts 0..15 without DOOR_RL and DOOR_RR (`requiredParts`).
+  const doors = overrides.doors ?? 4
+  if (doors !== 2 && doors !== 4) throw new Error(`a hero vehicle has 2 or 4 doors, not ${doors}`)
+  const mergedBaseCuts = baseCuts
+    .filter((c) => doors === 4 || c.name !== 'rear-doors')
+    .map((c) => (replaceMap.has(c.name) ? replaceMap.get(c.name) : c))
+  const requiredParts = Object.freeze(Array.from({ length: HERO_PART_ID.FENDER_FR + 1 }, (_, part) => part)
+    .filter((part) => doors === 4 || (part !== HERO_PART_ID.DOOR_RL && part !== HERO_PART_ID.DOOR_RR)))
   const cuts = Object.freeze([
     ...(overrides.semanticCuts ?? []),
     ...mergedBaseCuts,
@@ -440,6 +448,8 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
   return Object.freeze({
     id: overrides.id ?? 'vehicle',
     mid: midZ,
+    doors,
+    requiredParts,
     minIslandTris: overrides.minIslandTris ?? 16,
     semanticPasses: overrides.semanticPasses ?? 6,
     panelRecessCells: overrides.panelRecessCells ?? 0.0,
@@ -456,6 +466,12 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
       ? Object.freeze({ ...defaultWheelArchLiners, ...overrides.wheelArchLiners })
       : defaultWheelArchLiners,
     badges: overrides.badges ?? null,
+    // Trim faces that take the procedural grille/intake shading (`GRILLE_INTAKE`): ahead of `minX`, below `maxY`.
+    intake: Object.freeze({ minX: round2(W - 20), maxY: 26.5, ...(overrides.intake ?? {}) }),
+    ...(overrides.lod1Target ? { lod1Target: overrides.lod1Target } : {}),
+    ...(overrides.livery ? { livery: overrides.livery } : {}),
+    ...(overrides.equipment ? { equipment: overrides.equipment } : {}),
+    ...(overrides.cabin ? { cabin: overrides.cabin } : {}),
     normalSmoothZones: Object.freeze([...(overrides.normalSmoothZones ?? [])]),
   })
 }

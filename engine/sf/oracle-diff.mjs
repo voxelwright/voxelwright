@@ -8,18 +8,20 @@
 //     depth of the source).
 //   - `analyzeCapture`: three channels (normalised paint/trim albedo, normal angle, silhouette/depth) into error maps,
 //     8-connected blobs ranked by area x contrast, and overlay images.
+//   - `surfaceSmoothness` / `smoothnessChannel`: crumple on paint (min-over-directions second difference of the normal,
+//     crumpled where most paint around is rough), scored on the bake and on the source, which the channels cannot see.
 //   - `compareWithBaseline`: new / fixed / worse / improved / unchanged against an earlier defects.json.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
 
 /** The hero layers, in `OEM_LAYER_MATERIAL_ID` order (engine/page/hero-mesh.ts); 7 is a cut core, 255 nothing. */
 export const ORACLE_LAYERS = Object.freeze(['BODY_PAINT', 'GLASS', 'TRIM_MATTE', 'CHROME_METAL', 'LAMP', 'CABIN_SHELL', 'BADGE_PLATE', 'CUT_CORE'])
 export const LAYER = Object.freeze(Object.fromEntries(ORACLE_LAYERS.map((name, i) => [name, i])))
 export const NO_LAYER = 255
-/** HERO_SUBROLE.GRILLE_INTAKE (engine/sf/hero-mesh.mjs) on TRIM_MATTE: the kidney and intake backing. */
-export const GRILLE_INTAKE_SUBROLE = 9
+/** The kidney and intake backing's sub-role on TRIM_MATTE (page/hero-limits.mjs `HERO_SUBROLES`). */
+export const GRILLE_INTAKE_SUBROLE = HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE
 /** The debug `role` colours the hero shader writes per layer (`display`, DEBUG 1): the page decodes against these. */
 export const ROLE_COLOURS = Object.freeze([[.85, .21, .24], [.08, .65, .76], [.23, .37, .71], [.54, .57, .65], [1, .67, .13], [.38, .24, .16], [.84, .18, .50], [.34, .32, .30]])
 
@@ -488,7 +490,151 @@ export function analyzeCapture(capture, { shot = 'shot', top = 8, keep = 64, ...
       })
     }
   }
-  return { shot, width: W, height: H, ss, alignment: alignmentStats(f), channels: summary, blobs, maps: channels, fields: f }
+  // Crumple on paint, scored on both planes (B2 of #584 was in the source, which the three channels cannot see).
+  const smooth = smoothnessChannel(capture, f, opts)
+  const smoothness = Object.fromEntries(Object.entries(smooth).map(([side, { map, ...v }]) => [side, v]))
+  return { shot, width: W, height: H, ss, alignment: alignmentStats(f), channels: summary, smoothness, blobs, maps: { ...channels, smoothness: smooth }, fields: f }
+}
+
+// ── Surface smoothness (#584): crumple on paint, which a dark gloss shows as zig-zag reflections ──
+
+/**
+ * Tunables, in output (canvas) pixels unless named otherwise; scaled by the capture's `ss`. Calibrated on archived
+ * oracle captures (podium-white 3q / front / rear, ss 2, i8 normals): the patrol's Tripo source scores .40 / .41 / .18
+ * fine, the Richter K3's .15 / .17 / .08 (its creases and shut lines are the rest), the patrol's faired source
+ * .02 / - / .04.
+ */
+export const SMOOTHNESS_DEFAULTS = Object.freeze({
+  /** Box mean of this radius before differencing: the capture's 8-bit normals step about .45 degrees. */
+  blurPx: 0.5,
+  /** Paint shrunk by this much, so silhouettes and paint borders never count. */
+  erodePx: 1.5,
+  /**
+   * Second difference of the normal at `stepPx` either side, the smallest over eight directions: a crease or a shut
+   * line is smooth along itself, so it scores near 0 there; a crumpled surface is rough every way. A pixel is rough
+   * past `thresholdDeg`.
+   */
+  scales: Object.freeze([
+    Object.freeze({ name: 'fine', stepPx: 3, thresholdDeg: 0.35 }),
+    Object.freeze({ name: 'mid', stepPx: 8, thresholdDeg: 0.8 }),
+  ]),
+  /** A paint pixel is crumpled when over `share` of the paint within `windowPx` is rough (a line covers far less). */
+  windowPx: 6,
+  share: 0.5,
+  /** The fine scale gates: crumpled share of paint at most this. The mid scale is reported, not gated (see below). */
+  maxCrumple: 0.2,
+  /** A line pixel: the largest directional second difference over this while the smallest stays rough-free. */
+  creaseDeg: 4,
+})
+
+/** Box sum of radius r over a W x H plane. */
+export function boxSum(v, W, H, r) {
+  const t = new Float32Array(W * H), out = new Float32Array(W * H)
+  for (let y = 0; y < H; y++) {
+    let s = 0
+    for (let x = -r; x < W; x++) {
+      if (x + r < W) s += v[y * W + x + r]
+      if (x - r - 1 >= 0) s -= v[y * W + x - r - 1]
+      if (x >= 0) t[y * W + x] = s
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let s = 0
+    for (let y = -r; y < H; y++) {
+      if (y + r < H) s += t[(y + r) * W + x]
+      if (y - r - 1 >= 0) s -= t[(y - r - 1) * W + x]
+      if (y >= 0) out[y * W + x] = s
+    }
+  }
+  return out
+}
+
+/** Unit normals averaged over a box of radius r within `valid`. */
+export function blurNormals(normals, valid, W, H, r) {
+  if (r <= 0) return normals
+  const N = W * H, out = new Float32Array(N * 3), c = new Float32Array(N)
+  for (let k = 0; k < 3; k++) {
+    for (let p = 0; p < N; p++) c[p] = valid[p] ? normals[p * 3 + k] : 0
+    const s = boxSum(c, W, H, r)
+    for (let p = 0; p < N; p++) out[p * 3 + k] = s[p]
+  }
+  for (let p = 0; p < N; p++) {
+    const l = Math.hypot(out[p * 3], out[p * 3 + 1], out[p * 3 + 2]) || 1
+    out[p * 3] /= l; out[p * 3 + 1] /= l; out[p * 3 + 2] /= l
+  }
+  return out
+}
+
+/**
+ * Per `valid` pixel, the angle (degrees) between its normal and the mean of the normals `step` pixels either side,
+ * smallest and largest over eight directions. The angle is atan2(|n x m|, n . m): acos loses about .4 degrees near 1
+ * in float.
+ */
+export function normalSecondDifference(normals, valid, W, H, step) {
+  const min = new Float32Array(W * H), max = new Float32Array(W * H)
+  const dirs = Array.from({ length: 8 }, (_, k) => [Math.round(step * Math.cos(k * Math.PI / 8)), Math.round(step * Math.sin(k * Math.PI / 8))])
+  for (let y = step; y < H - step; y++) for (let x = step; x < W - step; x++) {
+    const p = y * W + x
+    if (!valid[p]) continue
+    const nx = normals[p * 3], ny = normals[p * 3 + 1], nz = normals[p * 3 + 2]
+    let lo = Infinity, hi = 0
+    for (const [dx, dy] of dirs) {
+      const a = (y - dy) * W + x - dx, b = (y + dy) * W + x + dx
+      if (!valid[a] || !valid[b]) continue
+      const mx = normals[a * 3] + normals[b * 3], my = normals[a * 3 + 1] + normals[b * 3 + 1], mz = normals[a * 3 + 2] + normals[b * 3 + 2]
+      const cx = ny * mz - nz * my, cy = nz * mx - nx * mz, cz = nx * my - ny * mx
+      const angle = Math.atan2(Math.hypot(cx, cy, cz), nx * mx + ny * my + nz * mz) * 180 / Math.PI
+      if (angle < lo) lo = angle
+      if (angle > hi) hi = angle
+    }
+    if (lo !== Infinity) { min[p] = lo; max[p] = hi }
+  }
+  return { min, max }
+}
+
+/**
+ * Crumple of a normal plane over `paint` (0/1 per pixel): per scale, the share of (eroded) paint where most of the
+ * paint around is rough; `lines`, the share of paint on a line (a crease or a gap: rough across, smooth along), which
+ * a fix that melts creases drives down. Returns the scores and the fine scale's crumpled map.
+ */
+export function surfaceSmoothness(normals, paint, W, H, ss = 1, opts = {}) {
+  const o = { ...SMOOTHNESS_DEFAULTS, ...opts }
+  const N = W * H
+  const valid = erode(paint, W, H, Math.round(o.erodePx * ss))
+  let paintPx = 0
+  for (let p = 0; p < N; p++) paintPx += valid[p]
+  const out = { paintPx: +(paintPx / (ss * ss)).toFixed(0) }
+  if (!paintPx) return { ...out, fine: null, mid: null, lines: null, map: new Uint8Array(N) }
+  const n = blurNormals(normals, valid, W, H, Math.round(o.blurPx * ss))
+  const area = boxSum(Float32Array.from(valid), W, H, Math.round(o.windowPx * ss))
+  let map = null
+  for (const scale of o.scales) {
+    const { min, max } = normalSecondDifference(n, valid, W, H, Math.max(1, Math.round(scale.stepPx * ss)))
+    const rough = new Float32Array(N)
+    for (let p = 0; p < N; p++) if (valid[p] && min[p] > scale.thresholdDeg) rough[p] = 1
+    const near = boxSum(rough, W, H, Math.round(o.windowPx * ss)), crumpled = new Uint8Array(N)
+    let count = 0
+    for (let p = 0; p < N; p++) if (valid[p] && near[p] > o.share * area[p]) { crumpled[p] = 1; count++ }
+    out[scale.name] = +(count / paintPx).toFixed(4)
+    if (scale.name === 'fine') {
+      map = crumpled
+      let lines = 0
+      for (let p = 0; p < N; p++) if (valid[p] && max[p] > o.creaseDeg && min[p] <= scale.thresholdDeg) lines++
+      out.lines = +(lines / paintPx).toFixed(4)
+    }
+  }
+  return { ...out, map }
+}
+
+/** Smoothness of the bake and of the source over the shot's paint (`f.paint`), and whether each passes. */
+export function smoothnessChannel(capture, f, opts = {}) {
+  const o = { ...SMOOTHNESS_DEFAULTS, ...opts }
+  const result = {}
+  for (const [side, plane] of [['baked', capture.bakedNormal], ['raw', capture.rawNormal]]) {
+    const { map, ...scores } = surfaceSmoothness(unpackNormals(plane, f.N), f.paint, f.W, f.H, f.ss, o)
+    result[side] = { ...scores, pass: scores.fine === null || scores.fine <= o.maxCrumple, map }
+  }
+  return result
 }
 
 // ── Pick blame ──
@@ -745,7 +891,7 @@ export function summarizeReport(report) {
     ok: report.ok, outDir: report.outDir, totalMs: report.totalMs,
     ...(report.baseline ? { baseline: report.baseline.counts } : {}),
     shots: report.shots.map((s) => ({
-      shot: s.shot, alignment: s.alignment, overlays: s.overlays,
+      shot: s.shot, alignment: s.alignment, ...(s.smoothness ? { smoothness: s.smoothness } : {}), overlays: s.overlays,
       top: s.blobs.filter((b) => b.rank <= 3 || b.promoted === 'new')
         .map((b) => `${b.channel}#${b.rank} score ${b.score} area ${b.areaPx} at ${b.centroid.join(',')}`
           + (b.pick?.layer !== undefined ? ` ${b.pick.layer}/sub ${b.pick.subrole}/part ${b.pick.part}` : '') + (b.status ? ` [${b.status}]` : '')),

@@ -1412,6 +1412,8 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     if (active && lastSpec) {
       const reloadSpec: AssetLoadSpec = { ...lastSpec }
       delete reloadSpec.at
+      // Keep the paint chosen since the load: the load-time spec's variant would silently repaint the car (#584).
+      if (active.variants.length) reloadSpec.variant = active.variants[active.variant] ?? active.variant
       await workbench.load(reloadSpec)
       if (resetCamera) {
         try { await applyCameraPose('three-quarter') } catch {}

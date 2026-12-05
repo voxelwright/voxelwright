@@ -3136,6 +3136,8 @@ export function street(o: {
 
   // ── The kept vehicles ──
   const models = new Map<string, Promise<Model | null>>(), ready = new Map<string, Model>()
+  /** The police car, for traffic and `spawnEmergency` alike: the Caliber Interceptor once it is loaded, else the Richter K3. */
+  const patrolCar = () => ready.get('patrol') ?? ready.get('suv')
   let library: { id: string; kind: string }[] = []
   // Register every active robotaxi service from `ROBOTAXI_SERVICES` procedurally (zero extra fetches, works on every SF release).
   // When `o.robotaxis` is provided (built off the main thread in robotaxi-maker.ts), models arrive asynchronously without stalling boot.
@@ -4036,7 +4038,7 @@ export function street(o: {
     const fine = parts.map(({ l, i }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells, ...(m.detailId && outside.has(i) ? { detail: m.detailId } : {}), ...(l.surface ? { surface: l.surface } : {}) } })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
     let hero: VehicleHero | undefined
-    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href) }
+    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined, looks[parts.findIndex(({ i }) => outside.has(i))]) }
     catch (error) { console.warn(`${m.id}: ${String(error)}`) }
     const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
     c.waking = false
@@ -4593,7 +4595,7 @@ export function street(o: {
       if (m.kind !== 'robotaxi' && m.kind !== 'truck' && random() < EMERGENCY_SPAWN_SHARE && traffic.filter((t2) => !!t2.emergency).length < 3) {
         emergency = random() < 0.58 ? 'police' : 'ambulance'
         if (emergency === 'ambulance' && ready.get('van')) m = ready.get('van')!
-        else if (emergency === 'police' && ready.get('suv')) m = ready.get('suv')!
+        else if (emergency === 'police') m = patrolCar() ?? m
       }
       const paint = emergency ? -1 : !m.variants.length || random() < 0.3 ? -1 : Math.floor(random() * m.variants.length)
       if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 40, m.wide / 2, 2, true, spawnY)) continue
@@ -7174,7 +7176,7 @@ export function street(o: {
       const kind: EmergencyKind = opts.kind ?? 'police'
       const sirenActive = opts.siren ?? true
       const cars = carModels()
-      const m = (kind === 'ambulance' ? ready.get('van') : ready.get('suv') ?? ready.get('saloon')) ?? cars[0] ?? robotaxiModels.values().next().value
+      const m = (kind === 'ambulance' ? ready.get('van') : patrolCar() ?? ready.get('saloon')) ?? cars[0] ?? robotaxiModels.values().next().value
       if (!m) return null
       const c = putOnRoad(m, opts, kind, (car) => { car.emergency = kind; car.sirenActive = sirenActive })
       if (!c) return null
