@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 const probe = await import('../page/pace-probe.ts')
 const { analysePace, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
   PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_FROXEL, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX,
-  PACE_CLOCK_PHASE, PACE_CLOCK_SLOTS, PACE_CLOCK_BUCKET_SLOTS, PACE_SLOT_ENV_BEGIN, PACE_SLOT_ENV_END, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP } = probe
+  PACE_CLOCK_PHASE, PACE_CLOCK_BUCKET_SLOTS, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP } = probe
 
 // ── 5 (child): the allocation measurement ──
 if (process.argv.includes('--alloc-child')) {
@@ -199,7 +199,7 @@ await ok('a frame records its CPU buckets, events and place, and the passes that
 
 // ── 4b: the frame clock's words ──
 /** Mock resolved clock words (ns): slot k holds `at[k]`, every other slot an older frame's time (below slot 0's). */
-const clockWords = (at) => { const w = new BigUint64Array(PACE_CLOCK_SLOTS).fill(500_000n); for (const [k, v] of Object.entries(at)) w[Number(k)] = BigInt(v); return w }
+const clockWords = (at) => { const w = new BigUint64Array(18).fill(500_000n); for (const [k, v] of Object.entries(at)) w[Number(k)] = BigInt(v); return w }
 /** Records one frame whose listed buckets ran, and gives back its serial as main.ts keeps it for the readback. */
 const recordFrame = (buckets) => {
   paceProbe.frameStart(2000 + paceStatus().framesRecorded * 33.3)
@@ -210,10 +210,10 @@ const recordFrame = (buckets) => {
 }
 const newest = () => { const d = paceDump(1); return Object.fromEntries(GPU_BUCKETS.map((b) => [b, [d.gpu[b].status[0], d.gpu[b].ms[0]]])) }
 const ALL = [PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_FROXEL, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX]
-// The pace phase's stamps, 1 ms = 1,000,000 ns: the march's 0 -> 1, GI 6 -> 7, env 18 -> 19, froxel 16 -> 17, TAA 8 -> 9.
-const pacePhase = { 0: 1_000_000, 6: 3_600_000, 7: 5_100_000, 1: 7_000_000, [PACE_SLOT_ENV_BEGIN]: 7_100_000, [PACE_SLOT_ENV_END]: 7_350_000, 16: 8_200_000, 17: 8_600_000, 8: 8_700_000, 9: 9_175_000 }
+// The pace phase's stamps, 1 ms = 1,000,000 ns: the march's 0 -> 1, GI 6 -> 7, froxel 16 -> 17, TAA 8 -> 9.
+const pacePhase = { 0: 1_000_000, 6: 3_600_000, 7: 5_100_000, 1: 7_000_000, 16: 8_200_000, 17: 8_600_000, 8: 8_700_000, 9: 9_175_000 }
 
-await ok('the pace phase times gi, froxel, envProbe and postFx from the clock\'s words; the rest stay untimed, what did not run idle', () => {
+await ok('the pace phase times gi, froxel and postFx from the clock\'s words; the rest stay untimed, what did not run idle', () => {
   paceReset()
   const f = recordFrame(ALL.filter((b) => b !== PACE_GPU_FROXEL))
   assert.ok(f > 0)
@@ -221,7 +221,7 @@ await ok('the pace phase times gi, froxel, envProbe and postFx from the clock\'s
   paceClockWords(f, PACE_CLOCK_PHASE, clockWords(pacePhase))
   assert.deepEqual(newest(), {
     visTrace: ['untimed', null], shade: ['untimed', null], gi: ['timed', 1.5], restir: ['untimed', null],
-    froxel: ['idle', null], envProbe: ['timed', 0.25], piecesHero: ['untimed', null], postFx: ['timed', 0.475],
+    froxel: ['idle', null], envProbe: ['untimed', null], piecesHero: ['untimed', null], postFx: ['timed', 0.475],
   }, 'froxel did not run: its slots hold numbers, but they are another frame\'s')
   assert.equal(paceStatus().clockFrames, 1)
   assert.equal(paceStatus().gpuTickNs, 25_000, 'the GCD of the durations read (ns)')
@@ -231,12 +231,12 @@ await ok('the pace phase times gi, froxel, envProbe and postFx from the clock\'s
 })
 
 await ok('a pair from an older frame is no time, though it reads forwards; nor is a slot never written (0)', () => {
-  const f = recordFrame([PACE_GPU_GI, PACE_GPU_POST_FX, PACE_GPU_ENV_PROBE])
+  const f = recordFrame([PACE_GPU_GI, PACE_GPU_POST_FX, PACE_GPU_FROXEL])
   // GI's 6/7 hold the frame before's pair (an earlier time than this frame's slot 0); TAA's 8 was never written.
   paceClockWords(f, PACE_CLOCK_PHASE, clockWords({ ...pacePhase, 6: 400_000, 7: 900_000, 8: 0 }))
   assert.deepEqual(newest().gi, ['untimed', null])
   assert.deepEqual(newest().postFx, ['untimed', null])
-  assert.deepEqual(newest().envProbe, ['timed', 0.25])
+  assert.deepEqual(newest().froxel, ['timed', 0.4])
 })
 
 await ok('the clock\'s own phases time only what they already stamp; a frame the clock skips stays untimed', () => {
@@ -258,36 +258,36 @@ await ok('the clock\'s own phases time only what they already stamp; a frame the
   recordFrame(ALL) // the clock was busy: no words come
   assert.ok(Object.values(newest()).every(([st, ms]) => st === 'untimed' && ms === null))
   for (const phase of PACE_CLOCK_BUCKET_SLOTS) {
-    for (const [b, e] of phase) if (b >= 0) assert.ok(b < PACE_CLOCK_SLOTS && e < PACE_CLOCK_SLOTS && b !== e)
-    for (const k of [PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_RESTIR, PACE_GPU_PIECES_HERO]) assert.deepEqual(phase[k], [-1, -1], 'never stamped: see PACE_CLOCK_BUCKET_SLOTS')
+    for (const [b, e] of phase) if (b >= 0) assert.ok(b < 18 && e < 18 && b !== e, 'within the clock\'s 18 slots')
+    for (const k of [PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_RESTIR, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO]) assert.deepEqual(phase[k], [-1, -1], 'never stamped: see PACE_CLOCK_BUCKET_SLOTS')
   }
 })
 
 await ok('late words land on their own frame\'s row; a pair that reads backwards stays untimed', () => {
-  const fOld = recordFrame([PACE_GPU_ENV_PROBE])
-  const fNew = recordFrame([PACE_GPU_ENV_PROBE])
-  paceClockWords(fNew, PACE_CLOCK_PHASE, clockWords({ 0: 900_000, [PACE_SLOT_ENV_BEGIN]: 1_000_000, [PACE_SLOT_ENV_END]: 1_500_000 }))
-  paceClockWords(fOld, PACE_CLOCK_PHASE, clockWords({ 0: 900_000, [PACE_SLOT_ENV_BEGIN]: 1_000_000, [PACE_SLOT_ENV_END]: 3_000_000 }))
-  assert.deepEqual(paceDump(2).gpu.envProbe.ms, [2, 0.5], 'each frame\'s own time, in its own row')
-  const fBack = recordFrame([PACE_GPU_ENV_PROBE])
-  paceClockWords(fBack, PACE_CLOCK_PHASE, clockWords({ 0: 900_000, [PACE_SLOT_ENV_BEGIN]: 2_000_000, [PACE_SLOT_ENV_END]: 2_000_000 }))
-  assert.deepEqual(newest().envProbe, ['untimed', null])
+  const fOld = recordFrame([PACE_GPU_FROXEL])
+  const fNew = recordFrame([PACE_GPU_FROXEL])
+  paceClockWords(fNew, PACE_CLOCK_PHASE, clockWords({ 0: 900_000, 16: 1_000_000, 17: 1_500_000 }))
+  paceClockWords(fOld, PACE_CLOCK_PHASE, clockWords({ 0: 900_000, 16: 1_000_000, 17: 3_000_000 }))
+  assert.deepEqual(paceDump(2).gpu.froxel.ms, [2, 0.5], 'each frame\'s own time, in its own row')
+  const fBack = recordFrame([PACE_GPU_FROXEL])
+  paceClockWords(fBack, PACE_CLOCK_PHASE, clockWords({ 0: 900_000, 16: 2_000_000, 17: 2_000_000 }))
+  assert.deepEqual(newest().froxel, ['untimed', null])
 })
 
 await ok('words for a frame recorded before a reset, or wrapped out of the ring, are dropped', () => {
-  const env = clockWords({ 0: 900_000, [PACE_SLOT_ENV_BEGIN]: 1_000_000, [PACE_SLOT_ENV_END]: 2_000_000 })
-  const before = recordFrame([PACE_GPU_ENV_PROBE])
+  const fog = clockWords({ 0: 900_000, 16: 1_000_000, 17: 2_000_000 })
+  const before = recordFrame([PACE_GPU_FROXEL])
   paceReset()
-  const after = recordFrame([PACE_GPU_ENV_PROBE])
+  const after = recordFrame([PACE_GPU_FROXEL])
   assert.ok(after > before, 'serials go on across a reset')
-  paceClockWords(before, PACE_CLOCK_PHASE, env)
-  assert.deepEqual(newest().envProbe, ['untimed', null], 'the old frame\'s words did not land on the new row')
+  paceClockWords(before, PACE_CLOCK_PHASE, fog)
+  assert.deepEqual(newest().froxel, ['untimed', null], 'the old frame\'s words did not land on the new row')
   assert.equal(paceStatus().clockLate, 1)
-  const first = recordFrame([PACE_GPU_ENV_PROBE])
-  for (let i = 0; i < paceStatus().capacity; i++) recordFrame([PACE_GPU_ENV_PROBE])
-  paceClockWords(first, PACE_CLOCK_PHASE, env)
+  const first = recordFrame([PACE_GPU_FROXEL])
+  for (let i = 0; i < paceStatus().capacity; i++) recordFrame([PACE_GPU_FROXEL])
+  paceClockWords(first, PACE_CLOCK_PHASE, fog)
   assert.equal(paceStatus().clockLate, 2)
-  assert.equal(analysePace(paceDump()).gpu.envProbe.timed, 0, 'nothing in the ring was timed by the wrapped frame\'s words')
+  assert.equal(analysePace(paceDump()).gpu.froxel.timed, 0, 'nothing in the ring was timed by the wrapped frame\'s words')
   paceReset()
 })
 

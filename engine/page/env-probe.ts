@@ -301,8 +301,7 @@ export interface EnvProbe {
     fogTint: readonly [number, number, number],
     t0?: number,
   ): void
-  /** `timing`: written on the last mip's pass (the frame clock's end of the env-probe pair, #704). */
-  prefilterMips(encoder: GPUCommandEncoder, timing?: GPUComputePassTimestampWrites): void
+  prefilterMips(encoder: GPUCommandEncoder): void
   invalidate(): void
   destroy(): void
 }
@@ -460,14 +459,13 @@ export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbe
       paramsF32[11] = fogTint[2]
       device.queue.writeBuffer(paramsBuffer, 0, paramsRaw)
     },
-    prefilterMips(encoder, timing) {
+    prefilterMips(encoder) {
       if (destroyed) return
       for (let i = 0; i < mipGroups.length; i++) {
         const dstMip = i + 1
         const dstSize = mipSizes[i]!
         const wg = Math.max(1, (dstSize + 7) >> 3)
-        const last = timing && i === mipGroups.length - 1
-        const pass = encoder.beginComputePass(last ? { label: `env-probe-prefilter-mip${dstMip}`, timestampWrites: timing } : { label: `env-probe-prefilter-mip${dstMip}` })
+        const pass = encoder.beginComputePass({ label: `env-probe-prefilter-mip${dstMip}` })
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, mipGroups[i]!)
         pass.dispatchWorkgroups(wg, wg, ENV_PROBE_FACES)

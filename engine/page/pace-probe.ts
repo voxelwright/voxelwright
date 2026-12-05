@@ -19,12 +19,12 @@
 //                  timestamp-query on the page (`paceClockWords`). The probe writes no timestamps of its own: its own
 //                  pairs, in query sets beside the clock's, lost the device on Chrome's Metal backend (M1 Pro,
 //                  Chrome 158, December 2026: "Metal command buffer failed: Insufficient Memory" within three seconds
-//                  of the city opening) however few it wrote. With the probe on, the clock grows two slots and a fifth
-//                  phase (`PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs cover the buckets
-//                  that sit on compute passes: gi, froxel, envProbe and postFx (`PACE_CLOCK_BUCKET_SLOTS` says why
-//                  visTrace, shade, piecesHero and restir are not). A bucket is `timed` in a frame whose passes ran
+//                  of the city opening) however few it wrote. With the probe on, the clock takes a fifth phase
+//                  (`PACE_CLOCK_PHASE`) on every other frame it times, whose pairs time gi, froxel and postFx
+//                  (`PACE_CLOCK_BUCKET_SLOTS` says why visTrace, shade, envProbe, piecesHero and restir have
+//                  none). A bucket is `timed` in a frame whose passes ran
 //                  and were stamped, `untimed` when they ran unstamped (the clock skips a frame while a readback is in
-//                  flight, each phase stamps only some buckets, and four are never stamped), `idle` when they did not.
+//                  flight, each phase stamps only some buckets, and five are never stamped), `idle` when they did not.
 //                  Each number is one bucket's own stretch of GPU time, begin to end; they are not a frame's GPU time
 //                  (passes outside every bucket, and the clock's other pairs, fall between them).
 //   events         a bitmask of what happened since the last frame (`mark(bit)`).
@@ -322,28 +322,27 @@ export const paceProbe = {
 // ---------------------------------------------------------------------------------------------------------------
 // The frame clock's words (main.ts `clock`, the one timestamp owner)
 
-/** The clock's slots with the probe off, as they always were; with it on, two more for the pace phase. */
-export const CLOCK_SLOTS = 18
-export const PACE_CLOCK_SLOTS = 20
 /** The clock phase that stamps the pace buckets: main.ts takes it on every other timed frame while the probe is on
- *  (phases 0 to 3 are the clock's own round-robin, unchanged). */
+ *  (phases 0 to 3 are the clock's own round-robin, unchanged). It writes slots 0 to 5 as every phase does, and puts
+ *  the GI, TAA and froxel pairs on 6/7, 8/9 and 16/17, the slots phases 1 and 0 time them on. */
 export const PACE_CLOCK_PHASE = 4
-/** The pace phase's own slots: the env probe's trace begin and last mip's end. Slots 0 to 17 are the clock's
- *  (main.ts): the pace phase writes 0 to 5 as every phase does, and 6/7, 8/9 and 16/17 on the GI, TAA and froxel
- *  passes, which phases 1 and 0 time on those same slots. */
-export const PACE_SLOT_ENV_BEGIN = 18
-export const PACE_SLOT_ENV_END = 19
 
 /**
- * For each clock phase, which [begin, end] slots time each GPU bucket (`GPU_BUCKETS` order; -1: never in that phase).
- * The pairs follow the clock's rule (each slot written at most once a frame, every pair begun and ended on passes of
- * that frame) and one more: both ends sit on compute passes. On Chrome's Metal backend (M1 Pro, Chrome 158, December
- * 2026) a render pass's beginning is written as its vertex stage starts, ahead of the work before it: the shading
- * pass's read 0.015 ms after the march's first vis pass began, and the overlay pass "took" 14 to 17 ms. So `shade`
- * and `piecesHero`, both render passes, are never stamped. `visTrace` is not either: an end on its last pass
- * (`march-vis-edges`, an indirect dispatch) lost the device, and a stamp on an empty pass after it wrote nothing.
- * `restir` is not (#255). Phases 0 and 1 already time froxel and TAA (16/17, 8/9) and the whole GI (6/7, cascade begin
- * to SVGF end), so the probe reads those frames with no stamp of its own.
+ * For each clock phase, which [begin, end] slots of main.ts's 18-slot clock time each GPU bucket (`GPU_BUCKETS`
+ * order; -1: never in that phase). The pairs follow the clock's rule (each slot written at most once a frame, every
+ * pair begun and ended on passes of that frame) and sit on compute passes at both ends. The other buckets have none,
+ * from what Chrome's Metal backend did (M1 Pro, Chrome 158, December 2026):
+ *   shade, piecesHero  render passes. A render pass's beginning is written as its vertex stage starts, ahead of the
+ *                      work before it: the shading pass's read 0.015 ms after the march's first vis pass began, and
+ *                      the overlay pass "took" 14 to 17 ms. Stable, and wrong.
+ *   visTrace           an end on its last pass (`march-vis-edges`, an indirect dispatch, closing the range slot 0
+ *                      opened) lost the device; a stamp on an empty pass after it wrote nothing; and the next pass's
+ *                      beginning is a render pass's.
+ *   restir             stamps on its passes lost the device (#255, test/sf-device-loss.mjs).
+ *   envProbe           compute at both ends (trace, last mip), but only a hero car draws it, and no run could put
+ *                      one on the page: a stamp never run on the GPU is not shipped.
+ * Phases 0 and 1 already time froxel and TAA (16/17, 8/9) and the whole GI (6/7, cascade begin to SVGF end), so the
+ * probe reads those frames with no stamp of its own.
  */
 export const PACE_CLOCK_BUCKET_SLOTS: readonly (readonly (readonly [number, number])[])[] = [
   // visTrace, shade, gi, restir, froxel, envProbe, piecesHero, postFx
@@ -351,7 +350,7 @@ export const PACE_CLOCK_BUCKET_SLOTS: readonly (readonly (readonly [number, numb
   [[-1, -1], [-1, -1], [6, 7], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1]], // phase 1
   [[-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1]],
   [[-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1]],
-  [[-1, -1], [-1, -1], [6, 7], [-1, -1], [16, 17], [PACE_SLOT_ENV_BEGIN, PACE_SLOT_ENV_END], [-1, -1], [8, 9]], // the pace phase
+  [[-1, -1], [-1, -1], [6, 7], [-1, -1], [16, 17], [-1, -1], [-1, -1], [8, 9]], // the pace phase
 ]
 
 const gcd = (a: number, b: number): number => { while (b) { const t = a % b; a = b; b = t } return a }

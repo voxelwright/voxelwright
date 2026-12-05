@@ -323,7 +323,7 @@ While it opens, a loader that has had no step and no progress for 20 seconds (`?
 
 ## The frame-pace probe
 
-`?pace=1` turns on the frame-pace microscope (`pace-probe.ts`, #704). For every drawn frame it records how long since the last one, what the page's thread spent it on, which GPU passes ran and what happened, in a ring of the last 3,600 frames (two minutes at 30 fps). The ring is typed arrays allocated once when the probe starts. Recording allocates nothing: `node engine/test/frame-pace.mjs` measures it against a positive control that must read above zero on the same counter. With the probe off, each hook is one boolean test.
+`?pace=1` turns on the frame-pace microscope (`pace-probe.ts`, #704). For every drawn frame it records how long since the last one, what the page's thread spent it on, what its GPU passes took and what happened, in a ring of the last 3,600 frames (two minutes at 30 fps). The ring is typed arrays allocated once when the probe starts. Recording allocates nothing: `node engine/test/frame-pace.mjs` measures it against a positive control that must read above zero on the same counter. With the probe off, each hook is one boolean test.
 
 What a frame holds:
 
@@ -337,7 +337,7 @@ What a frame holds:
   - `swapWaitMs` (`present`: `getCurrentTexture` and submit, where a GPU that is behind holds the thread).
   - `domHudMs`: the rest of the frame after the draw.
   - `gapMs`: from the last drawn frame's end to this one's start. That is idle time waiting for vsync plus every other task on the thread, such as worker messages, GC and far tiles uploaded in their handlers.
-- GPU buckets say which passes ran, not how long they took. Each is raised by one `paceRan` call where its passes are encoded:
+- GPU buckets say which passes ran, and for `gi`, `froxel` and `postFx` what they took on the GPU, read from the frame clock (below). Each is raised by one `paceRan` call where its passes are encoded:
   - `visTrace`: `march-vis-podium`, or `march-beam`, `march-vis-coarse` or `march-vis` through `march-vis-edges`.
   - `shade`: the deferred shading pass (not the pick and count readback marches).
   - `gi`: `gi-vox-*` through the last `gi-svgf-atrous-*`.
@@ -347,13 +347,24 @@ What a frame holds:
   - `piecesHero`: `main.ts`'s shared `overlay-tbdr` pass, which draws every car and piece with the shades, tracks, wheels, signs, people and crumbs.
   - `postFx`: the TAA/upscale resolve.
 
-  A bucket whose passes ran is `untimed`; one that did not is `idle`. Neither carries a number, and neither is ever 0. The format and the report also know `timed`, for when GPU times arrive.
+  A bucket whose passes ran and were stamped is `timed`, with a number. One whose passes ran unstamped is `untimed`, and one whose passes did not run is `idle`. Neither of those carries a number, and neither is ever 0. Each number is that bucket's own stretch, from its first pass's beginning to its last pass's end. The buckets do not add up to the frame's GPU time: passes outside every bucket (the sun's tiles, GTAO, the half-resolution G-buffer, reflections, clouds, shadows, the blit) fall between them. The mean of a bucket's times is not the frame's GPU time either.
 - `events` is a bitmask raised with `mark(bit)`. `TILE_SWAP` comes from `world.ts` taking a made sector and `far.ts` uploading a far tile. `BODY_SPAWN` comes from `pieces.ts` `add`. `SHADER_COMPILE` comes from a synchronous pipeline compile in `march.ts`. `ENV_PROBE_WARMUP` comes from the env probe's six-face warmup (first frame, a camera cut, or a sun or weather change). `BREAKER_SMASH`, `CHECKPOINT_BURST` and `HUD_REFLOW` are the racing stitch's to wire.
 - `eye` is where the eye was, in SF world metres.
 
-The GPU buckets are untimed because the probe's own timestamps lost the device. On this M1 Pro under Chrome 158, any `timestamp-query` pair the probe added beside the frame clock's (`main.ts` `clock`) lost the device within three seconds of `/city` opening, with `Metal command buffer failed: Insufficient Memory`. That held whether it stamped every frame, only the frames the clock timed, or only the frames the clock was not timing; with one query set or eight; and with all buckets or only `visTrace` and `shade`. With the probe on but adding no timestamps, the same page ran 42 s clean. GPU times need the probe to read the frame clock's own pairs, so that the clock stays the only owner of timestamps, rather than stamping beside it. The probe reports the display rate it counted at start (`displayHz`).
+GPU times come from `main.ts`'s frame clock, the only owner of `timestamp-query` on the page. The probe writes no timestamps of its own. Its own pairs, in query sets beside the clock's, lost the device on this M1 Pro under Chrome 158 within three seconds of `/city` opening, with `Metal command buffer failed: Insufficient Memory`, however few it wrote. With the probe on, the clock takes a fifth phase (`PACE_CLOCK_PHASE`) on every other frame it times, between its own four, which keep their order. That phase writes slots 0 to 5 as every phase does. It also puts GI (6/7), TAA (8/9) and froxel fog (16/17) on the slots that phases 1 and 0 use for them. Phases 0 and 1 already time those buckets whole, so the probe reads those frames too. The clock keeps its 18 slots and its outputs, but with the probe on they update half as often. `main.ts` hands each readback to `paceClockWords` with the frame's serial (`paceProbe.frame()`), so words that arrive a frame or two later land on their own row. Words for a frame reset or wrapped away are dropped (`clockLate`). A slot nothing wrote this frame keeps the last time written to it, or 0 if it was never written. So a pair counts only in a frame where its passes ran, and only if it begins at or after that frame's slot 0.
 
-Read it through the Studio extension `pace`: `status`, `dump` and `reset`, which reach MCP as `game_ext_pace_*`. There is no global of its own. `scripts/frame-pace.mjs` drives a headed Chrome on the real display and writes a report (`pace-report.json`) and a strip (`pace-strip.png`) into `--out`. The report holds `lockPct`, `sawtoothP95`, `hitches15x`/`hitches25x`, per-bucket mean and p99, and the eight worst hitches. Each hitch names its blamed CPU or GPU bucket, its events and where it was in SF metres. The strip shows frame time against the target band, with stacked CPU buckets, a row for each GPU bucket marking the frames it ran (labelled UNTIMED), and event ticks:
+Five buckets stay `untimed` whenever they run (`PACE_CLOCK_BUCKET_SLOTS`):
+
+- `shade` and `piecesHero` are render passes. On Metal a render pass's beginning is written as its vertex stage starts, ahead of the work before it. The shading pass's beginning read 0.015 ms after the march's first vis pass began, and the overlay pass appeared to take 14 to 17 ms. Those readings are stable, and wrong.
+- `visTrace`: an end written on its last pass (`march-vis-edges`, an indirect dispatch) lost the device. A stamp on an empty pass after it wrote nothing, and the next pass's beginning is a render pass's.
+- `restir`: stamps on its passes lost the device (#255, `test/sf-device-loss.mjs`).
+- `envProbe` has compute passes at both ends, but only a hero car draws it, and no run put one on the page. A stamp that has never run on the GPU is not shipped.
+
+The clock's quantum under `test/kit.mjs`'s Chrome flags is reported as `gpuTickNs`, the GCD of every duration read.
+
+The probe reports the display rate it counted at start (`displayHz`).
+
+Read it through the Studio extension `pace`: `status`, `dump` and `reset`, which reach MCP as `game_ext_pace_*`. There is no global of its own. `scripts/frame-pace.mjs` drives a headed Chrome on the real display and writes a report (`pace-report.json`) and a strip (`pace-strip.png`) into `--out`. The report holds `lockPct`, `sawtoothP95`, `hitches15x`/`hitches25x`, per-bucket mean and p99, and the eight worst hitches. Each hitch names its blamed CPU or GPU bucket, its events and where it was in SF metres. The strip shows frame time against the target band, with stacked CPU buckets, stacked GPU bucket times (each column's frame with the most timed buckets), and event ticks. With no timed bucket (a device without `timestamp-query`), the GPU panel shows a row for each bucket marking the frames it ran, labelled UNTIMED. `--require-timed visTrace,shade,...` fails a run in which any named bucket was never timed:
 
 ```sh
 node scripts/frame-pace.mjs --mode quality --seconds 60 --out out/q30          # /city on the engine server
