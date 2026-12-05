@@ -224,7 +224,9 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   const renderVariants = () => {
     const asset = wb.status().asset as { variant?: number; variants?: string[] } | null
     const names = asset?.variants ?? []
-    if (variants.childElementCount !== names.length) {
+    // Keyed on the names: the kit's voxels add children of their own to the group.
+    if (variants.dataset.names !== names.join('|')) {
+      variants.dataset.names = names.join('|')
       variants.innerHTML = names.map((n, i) => `<label><input type="radio" name="podium-variant" value="${i}">${esc(title(n))}</label>`).join('')
       adopt(variants)
     }
@@ -244,7 +246,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   const renderCameras = () => {
     const have = new Set(wb.presets().map((p) => p.name))
     const offered = CAMERAS.filter(([id]) => have.has(id))
-    if (cameras.childElementCount === offered.length) return
+    if (cameras.dataset.names === offered.map(([id]) => id).join('|')) return
+    cameras.dataset.names = offered.map(([id]) => id).join('|')
     cameras.innerHTML = offered.map(([id, name]) => `<button class="vx-button" type="button" data-camera="${id}">${esc(name)}</button>`).join('')
     adopt(cameras)
   }
