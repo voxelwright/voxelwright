@@ -23,17 +23,20 @@ Over the 155 squares of the pinned release, 191,971 road segments fold into 19,3
 
 [sf/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/build.mjs) folds the graph from the release's own street graphs (the street graph files its manifest lists), through [sf/junctions.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/junctions.mjs). It writes the result beside the road's marks as `<out>/bay/junctions.bin` and names it in the realm record (`street.junctions`). The fold takes about 10 s. Its result is kept in `~/.village/engine/sf/junctions/`, keyed by the exporter's source and the digests of the release's graph files, so a rebuild of the same release reuses it. A build that cannot make the graph fails. The deploy serves `bay/` files Brotli-compressed with the rest of the bay's files.
 
-The page asks for the graph only when a race starts. `loadJunctionGraph` in [junction-graph.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/junction-graph.ts) fetches a file once and gives every later caller the same graph. It rejects with the reason when the answer is not 200, the file is not a `VJG1` graph, or 15 s pass. A failure is not kept, so the next race asks again.
+The page asks for the graph only when a race starts. `loadJunctionRouter` in [junction-graph.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/junction-graph.ts) has a worker ([junction-maker.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/junction-maker.ts)) fetch the file, read it and build the router's reachability and landmark tables, then transfer the arrays; the page's thread only adopts them (`new JunctionRouter(graph, { tables })`). The router is made once and every later caller has the same one. Without a worker it builds on the page's thread and warns that it does. `loadJunctionGraph` fetches the file once and rejects with the reason when the answer is not 200, the file is not a `VJG1` graph, or 15 s pass. A failure is not kept, so the next race asks again.
 
-What the pinned release's graph costs, measured in Node by `junction-release.mjs` (the two times on a Mac busy with other checks; the bytes and memory do not depend on load):
+What the pinned release's graph costs, measured in Node by `junction-release.mjs` (times on a Mac busy with other checks; the bytes and memory do not depend on load):
 
 | | |
 | --- | --- |
 | On the wire | 3,971,504 bytes (3.79 MiB) raw, 1,244,534 bytes (1.19 MiB) as Brotli at quality 11 |
-| Reading the file | about 13 ms |
-| Building the router (16 landmarks; tables for the shared floor and for racer, interceptor and emergency) | about 240 ms |
-| Held once built | 21.8 MiB: 20.1 MiB of typed arrays and 1.7 MiB of JS heap |
-| Passing through the young generation while it builds | 167 MiB, garbage once built |
+| Reading the file | about 14 ms warm |
+| Building the router (16 landmarks; tables for the shared floor and for racer, interceptor and emergency) | about 270 ms warm, about 600 ms cold, in the worker |
+| Passing through the young generation while it reads and builds | 167 MiB, in the worker |
+| The page's thread adopting what the worker sends | about 5 ms and 0.7 MiB |
+| Held once built | 21.9 MiB: 20.1 MiB of typed arrays and 1.8 MiB of JS heap |
+
+The street opens the Broadway Tunnel to the router (`openWays`, street.ts `BROADWAY_BORE_WAY`), as it opens the tunnel's road to its cars where the land has the bore; every other tunnel stays closed to routing.
 
 The 21.8 MiB counts against the phone's JS budget (the `js` entry of `BUDGET`, 450 MiB, in [phone-memory.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/phone-memory.mjs)) and its page total (`total`, 1200 MiB), from the first race on: the graph and the router stay until the page closes, so later races start without a fetch.
 
@@ -70,7 +73,7 @@ The router allocates nothing once it is warm: no objects, no strings and no boxe
 
 `macroHandoff` in [traffic-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traffic-ai.ts) gives local driving the road to take at each junction on the route. Inside an edge it returns nothing, because there is only one way on. When the route's next road is cratered or congested, it hands the junction to the existing local detour planner and marks the route for a replan from wherever the detour leads. `macroEdgeOfRoad` finds the edge a car is on, so a replan can start from it.
 
-Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader that resolves with the graph (`loadJunctionGraph` on the realm's `junctions.bin` beside the road's marks). The street does not call it as street life wakes: only `macro.load()` does, which a race calls as it starts. `load` builds the router once and resolves `ready`, `off` (the realm has no graph) or `failed` (logged as a warning; asking again tries again). Calls made while it loads share that load.
+Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader that resolves with the router for the options the street gives it (`loadJunctionRouter` on the realm's `junctions.bin` beside the road's marks). The street does not call it as street life wakes: only `macro.load()` does, which a race calls as it starts. `load` builds the router once and resolves `ready`, `off` (the realm has no graph) or `failed` (logged as a warning; asking again tries again). Calls made while it loads share that load.
 
 ```ts
 await street.macro.load()                      // 'ready' | 'off' | 'failed'
@@ -170,7 +173,7 @@ The Python test checks the folding rules on a hand-made square, and connectivity
 - every reroute round a crater valid, police fronts sent exactly when Dijkstra says a unit can make it, and local driving reaching the goal on the release's real roads;
 - no garbage collection in a 1 MB young generation over 20,000 routes and the rest.
 
-`street-macro.mjs` runs on the pilot squares. It checks which handed-off roads are taken, including escapes. It checks that routed cars reach their goal, and that a crater on the route is driven round and replanned. It checks that rain, craters and congestion reach the router and leave it again, with no allocation once warm. It also runs a police car from `spawnEmergency` to its goal inside `street()`. It checks that street life wakes without asking for the graph, that `load` asks once however often it is called, that a missing, failing or unreadable graph leaves routing off or failed without an error, and that a failed load is tried again. It checks `loadJunctionGraph` too: one fetch per file, a 404 that says so and is not kept, and a fetch that hangs given up after its wait.
+`street-macro.mjs` runs on the pilot squares. It checks which handed-off roads are taken, including escapes. It checks that routed cars reach their goal, and that a crater on the route is driven round and replanned. It checks that rain, craters and congestion reach the router and leave it again, with no allocation once warm. It also runs a police car from `spawnEmergency` to its goal inside `street()`. It checks that street life wakes without asking for the graph, that `load` asks once however often it is called, that a missing, failing or unreadable graph leaves routing off or failed without an error, and that a failed load is tried again. It checks that the street asks for its router with its dug tunnels' ways, and `loadJunctionGraph` too: one fetch per file, a 404 that says so and is not kept, and a fetch that hangs given up after its wait.
 
 `junction-release.mjs` checks the built realm: that the build wrote the graph and the realm record names it, that it covers every square of the release, and that every course's start and gates are on it with a racer route through them. It prints the costs in the table above, with the young-generation reader's positive control beside them.
 
