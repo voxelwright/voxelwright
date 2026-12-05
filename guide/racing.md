@@ -119,6 +119,15 @@ node engine/test/junction-release.mjs [--dist <a built realm>]
 
 `node engine/test/sf-race-hud.mjs` (needs `engine/dist-sf`; it builds it unless given `--no-build`) starts Bay to Broadway with F6 and Enter pressed as a player presses them, then Neon Alley Circuit, in the release at 1280 x 720. It fails when the menu does not open or the race does not start, when the controls card is seen on any frame of a race, when anything outside the race HUD meets a race plate or two plates meet, by the page's own boxes, when a sprint shows a lap, when a race alone shows a position, when anything but the race HUD, the corner map, Radio and the Settings gear is seen in a race, when a plate (its face or the kit's solid) runs past the picture's edge, when the eye is more than 40 m from the start on any frame of a count (the circuit is started from the car the sprint left), when the player's car is more than 1.5 m or 3 degrees off its grid slot on any frame of a count, or when R from down the course does not bring the car back to the start by GO. `--shots` saves the countdown and the race to `~/.village/engine/sf/race-hud`.
 
+### A race's pace, with no human
+
+```sh
+node engine/sf/build.mjs --fast --reuse engine/dist-sf --out /tmp/sf-qa      # the realm, from this branch
+node scripts/frame-pace.mjs --race bay-to-broadway --mode quality --dist /tmp/sf-qa --out out/race
+```
+
+This starts the course with F6 and Enter, drives it from the countdown to the finish with the race pilot on the racer's route through every gate, and writes the frame-pace report (`pace-report.json`, `pace-strip.png`). The report holds the finish time, the gates taken and every racer's standing. Each hitch names the race events in its frame (a gate taken, a breaker knocked down, a rival or police car spawned or taken back, the HUD laid out again) with its distance along the course and its SF x and z. A race the pilot does not finish is a failed run. The [frame-pace probe](/engine-page#the-frame-pace-probe) has the details. On a GPU shared with other work, a run is a smoke test and its frame times are not measurements.
+
 The check runs in [all.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/all.mjs) without a GPU or a browser. It validates the three courses and holds `SF_WORLD_BOX` to the projection in `engine/sf/places.mjs`. It checks every gate, start and shortcut against the whole staged release's street graph, or against the pilot squares in the repository where no release is staged. A gate outside the squares it read is counted as unchecked. It also covers:
 
 - the phases and countdown, and the launch window's grades;

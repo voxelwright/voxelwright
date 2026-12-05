@@ -215,10 +215,19 @@ if (opt.dump) {
 async function driveRace(page, tool) {
   const id = opt.race, failed = []
   const racing = (fn, arg) => page.evaluate(fn, arg)
-  // (Leaves the page's own state alone: what is read is the feature's.)
-  await page.keyboard.press('F6')
-  const opened = await page.waitForFunction(() => globalThis.engine.features.get('racing').menu?.isOpen, null, { timeout: 30_000 }).then(() => true, () => false)
-  if (!opened) throw new Error('F6 did not open the Quick Race menu')
+  // In the realm on foot first, as a player is when they press F6 (test/sf-race-hud.mjs waits the same): the landing
+  // view's Explore is pressed once the realm has drawn (pressed before, as the --sf boot may, it is not taken).
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
+  if (await racing(() => globalThis.engine.explore.state !== 'in')) await racing(() => globalThis.engine.explore.go())
+  const inRealm = await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 }).then(() => true, () => false)
+  if (!inRealm) throw new Error(`not in the realm on foot (explore ${await racing(() => globalThis.engine.explore?.state)})`)
+  await page.bringToFront()
+  let opened = false
+  for (let tries = 0; tries < 3 && !opened; tries++) {
+    await page.keyboard.press('F6')
+    opened = await page.waitForFunction(() => globalThis.engine.features.get('racing').menu?.isOpen, null, { timeout: 15_000 }).then(() => true, () => false)
+  }
+  if (!opened) throw new Error(`F6 did not open the Quick Race menu (racing ${await racing(() => globalThis.engine.features.get('racing').state)})`)
   const picked = await racing((id) => { const m = globalThis.engine.features.get('racing').menu; m.select({ course: id }); return m.selection.course }, id)
   if (picked !== id) throw new Error(`the menu has no course ${id} (it picked ${picked}); see engine/sf/races/sf-courses.json`)
   await page.keyboard.press('Enter')
