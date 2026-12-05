@@ -55,6 +55,20 @@ class Engine : public Part {
             double tailpipe = 0.0;
             double silencerLoss = 15.0;
             double flowNoise = 0.5;
+
+            // Voxelwright (#715): the engine's own noise, beside what leaves the tailpipe, all 0 (none)
+            // unless an engine asks. bodyNoise: the sound its block and covers radiate from the piston
+            // slaps, the valves seating and the rubbing of its parts, as a multiple of the estimate in
+            // PistonEngineSimulator::writeBodyToSynthesizer. intakeNoise: the same for the hiss of the
+            // air jetting past the throttle plate. engineDistance (m) and bayLoss (dB): how far the
+            // engine is from the listener, who stands a metre behind the tailpipe, and what the bonnet
+            // and body take off its sound. cylinderSpread: how much the cylinders' ports differ from one
+            // another, as a deviation (0.03 is a production engine); CombustionChamber::setTolerance.
+            double bodyNoise = 0.0;
+            double intakeNoise = 0.0;
+            double engineDistance = 4.0;
+            double bayLoss = 10.0;
+            double cylinderSpread = 0.0;
         };
 
     public:
@@ -120,6 +134,11 @@ class Engine : public Part {
         double getTailpipe() const { return m_tailpipe; }
         double getSilencerLoss() const { return m_silencerLoss; }
         double getFlowNoise() const { return m_flowNoise; }
+        double getBodyNoise() const { return m_bodyNoise; }
+        double getIntakeNoise() const { return m_intakeNoise; }
+        double getEngineDistance() const { return m_engineDistance; }
+        double getBayLoss() const { return m_bayLoss; }
+        double getCylinderSpread() const { return m_cylinderSpread; }
 
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
@@ -152,6 +171,11 @@ class Engine : public Part {
         double m_tailpipe;
         double m_silencerLoss;
         double m_flowNoise;
+        double m_bodyNoise;
+        double m_intakeNoise;
+        double m_engineDistance;
+        double m_bayLoss;
+        double m_cylinderSpread;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;

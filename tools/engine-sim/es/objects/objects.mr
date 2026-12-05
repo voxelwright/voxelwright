@@ -96,6 +96,11 @@ private node _engine => __engine_sim__engine {
     input tailpipe [float];
     input silencer_loss [float];
     input flow_noise [float];
+    input body_noise [float];
+    input intake_noise [float];
+    input engine_distance [float];
+    input bay_loss [float];
+    input cylinder_spread [float];
 
     alias output __out [engine_channel];
 }
@@ -126,6 +131,16 @@ public node engine {
     input tailpipe: 0.0;
     input silencer_loss: 15.0;
     input flow_noise: 0.5;
+    // Voxelwright: the engine's own noise, off unless asked for (see include/engine.h). body_noise:
+    // the block and covers ringing from piston slap, valves seating and rubbing parts (1 is the
+    // estimate); intake_noise: the hiss of the air past the throttle plate (1 is the estimate);
+    // engine_distance (m) and bay_loss (dB): from the engine to the listener a metre behind the
+    // tailpipe; cylinder_spread: how much the cylinders' ports differ (0.03 is a production engine).
+    input body_noise: 0.0;
+    input intake_noise: 0.0;
+    input engine_distance: 4.0;
+    input bay_loss: 10.0;
+    input cylinder_spread: 0.0;
 
     alias output __out [_engine]:
         _engine(
@@ -147,7 +162,12 @@ public node engine {
             noise: noise,
             tailpipe: tailpipe,
             silencer_loss: silencer_loss,
-            flow_noise: flow_noise
+            flow_noise: flow_noise,
+            body_noise: body_noise,
+            intake_noise: intake_noise,
+            engine_distance: engine_distance,
+            bay_loss: bay_loss,
+            cylinder_spread: cylinder_spread
         );
 }
 

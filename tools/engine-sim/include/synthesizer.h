@@ -80,11 +80,42 @@ class Synthesizer {
         static constexpr float FlowNoiseAir = 0.3f;
         static constexpr float FlowNoiseLevelCutoff = 1500.0f;
 
+        // Voxelwright (#715): the engine's own noise comes in two more inputs after the exhausts': the
+        // mean square pressure, Pa^2 at the listener, of the sound its body radiates and of its
+        // intake's hiss (PistonEngineSimulator::writeBodyToSynthesizer). Neither passes the exhaust's
+        // low-pass or its impulse response: they do not come down the pipe.
+        //
+        // The body's sound is noise at that level through the body's own ring: BodyModes resonances
+        // from BodyFirstMode up, BodyModeStep apart, each BodyQ sharp. An engine's block, sump and
+        // covers have many modes from a few hundred hertz up, and gaskets and oil that damp them. A
+        // mode's energy falls by BodySlope powers of its frequency above BodyCorner (a struck
+        // structure takes less of a blow's energy into its higher modes), and the bonnet and body pass
+        // less of the highs: two gentle corners at BodyBay. First mode and corner are for a block
+        // BodyLength long and move up for a shorter one. These numbers are a typical engine's, set so
+        // the idle's bands from 500 Hz to 4 kHz fall as a recorded idle's do; they are not measured
+        // from any one engine.
+        static constexpr int BodyChannels = 2;
+        static constexpr int BodyModes = 24;
+        static constexpr float BodyFirstMode = 300.0f;
+        static constexpr float BodyModeStep = 1.11f;
+        static constexpr float BodyQ = 10.0f;
+        static constexpr float BodyCorner = 450.0f;
+        static constexpr float BodySlope = 1.0f;
+        static constexpr float BodyBay = 1400.0f;
+        static constexpr float BodyLength = 0.55f;
+        // The intake's hiss: a jet's noise is mostly above the range of hearing and a wall passes its
+        // low end best, so what is left is broad, between two gentle corners.
+        static constexpr float IntakeHissLow = 1200.0f;
+        static constexpr float IntakeHissHigh = 5000.0f;
+
     public:
         Synthesizer();
         ~Synthesizer();
 
         void initialize(const Parameters &p);
+        // Voxelwright: the body's ring for an engine whose longest bank is `blockLength` metres. `identity`
+        // spreads the modes a little differently for each kind of engine, never by the run's seed.
+        void initializeBody(double blockLength, uint64_t identity);
         void initializeImpulseResponse(
             const int16_t *impulseResponse,
             unsigned int samples,
@@ -124,7 +155,10 @@ class Synthesizer {
         // Voxelwright: another run of the flow noise (engine-sim-render --seed).
         void seedFlowNoise(uint64_t seed) {
             for (int i = 0; i < m_inputChannelCount; ++i) m_filters[i].flowNoiseRandom.seed(seed, (uint64_t)i + 0x715);
+            m_bodyRandom.seed(seed, 0xB0D1);
+            m_intakeRandom.seed(seed, 0x1A7A);
         }
+        int channelCount() const { return 2 * m_inputChannelCount + BodyChannels; }
 
     //protected:
         ButterworthLowPassFilter<float> m_antialiasing;
@@ -156,6 +190,23 @@ class Synthesizer {
 
         // Voxelwright: the white noise's level after the band filters, so the flow noise's level is its rms.
         float m_flowNoiseNorm = 1.0f;
+
+        // Voxelwright: the engine's own noise (see BodyChannels).
+        struct BodyMode { float b0 = 0, a1 = 0, a2 = 0, gain = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0; };
+        float bodyRing(float x) {
+            float out = 0;
+            for (BodyMode &m : m_bodyModes) {
+                const float y = m.b0 * (x - m.x2) - m.a1 * m.y1 - m.a2 * m.y2;
+                m.x2 = m.x1; m.x1 = x; m.y2 = m.y1; m.y1 = y;
+                out += m.gain * y;
+            }
+            return m_bodyBay2.fast_f(m_bodyBay.fast_f(out));
+        }
+        BodyMode m_bodyModes[BodyModes];
+        SeededRandom m_bodyRandom, m_intakeRandom;
+        LowPassFilter m_intakeLow, m_intakeHigh, m_bodyBay, m_bodyBay2;
+        float m_bodyNorm = 1.0f, m_intakeNorm = 1.0f;
+        bool m_bodyOn = false;
 };
 
 #endif /* ATG_ENGINE_SIM_ENGINE_SYNTHESIZER_H */

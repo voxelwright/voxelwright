@@ -167,6 +167,11 @@ namespace es_script {
             addInput("tailpipe", &m_parameters.tailpipe);
             addInput("silencer_loss", &m_parameters.silencerLoss);
             addInput("flow_noise", &m_parameters.flowNoise);
+            addInput("body_noise", &m_parameters.bodyNoise);
+            addInput("intake_noise", &m_parameters.intakeNoise);
+            addInput("engine_distance", &m_parameters.engineDistance);
+            addInput("bay_loss", &m_parameters.bayLoss);
+            addInput("cylinder_spread", &m_parameters.cylinderSpread);
 
             ObjectReferenceNode<EngineNode>::registerInputs();
         }

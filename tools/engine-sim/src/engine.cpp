@@ -43,6 +43,11 @@ Engine::Engine() {
     m_tailpipe = 0.0;
     m_silencerLoss = 15.0;
     m_flowNoise = 0.5;
+    m_bodyNoise = 0.0;
+    m_intakeNoise = 0.0;
+    m_engineDistance = 4.0;
+    m_bayLoss = 10.0;
+    m_cylinderSpread = 0.0;
 }
 
 Engine::~Engine() {
@@ -77,6 +82,11 @@ void Engine::initialize(const Parameters &params) {
     m_tailpipe = params.tailpipe;
     m_silencerLoss = params.silencerLoss;
     m_flowNoise = params.flowNoise;
+    m_bodyNoise = params.bodyNoise;
+    m_intakeNoise = params.intakeNoise;
+    m_engineDistance = params.engineDistance;
+    m_bayLoss = params.bayLoss;
+    m_cylinderSpread = params.cylinderSpread;
 
     m_crankshafts = new Crankshaft[m_crankshaftCount];
     m_cylinderBanks = new CylinderBank[m_cylinderBankCount];

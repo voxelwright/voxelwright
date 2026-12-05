@@ -71,7 +71,20 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         void destroy();
         void setEngine(Engine *engine) { m_engine = engine; }
         // Voxelwright: every chamber draws from its own stream of one seed.
-        void seed(uint64_t seed, int cylinder) { m_random.seed(seed, (uint64_t)cylinder + 1); }
+        void seed(uint64_t seed, int cylinder) {
+            m_random.seed(seed, (uint64_t)cylinder + 1);
+            m_impactRandom.seed(seed, (uint64_t)cylinder + 0x51A9);
+        }
+        // Voxelwright (#715): no engine's cylinders are alike. Each gets its own port flows, drawn once
+        // from the cylinder's number (never from the run's seed: it is the same engine at every speed),
+        // `spread` wide as a deviation. 0 is upstream's identical cylinders.
+        void setTolerance(double spread, int cylinder);
+        // Voxelwright (#715): what the piston and the valves of this cylinder did to the engine's body
+        // in the step just taken (see mechanics()): the energy of their impacts, J, and the power its
+        // rubbing turned to heat, W.
+        void mechanics(double dt);
+        double getImpactEnergy() const { return m_impactEnergy; }
+        double getFrictionPower() const { return m_frictionPower; }
         const CycleRecord &lastCycle() const { return m_cycle; }
         virtual void apply(atg_scs::SystemState *system);
 
@@ -120,6 +133,7 @@ class CombustionChamber : public atg_scs::ForceGenerator {
 
     protected:
         double calculateFrictionForce(double v) const;
+        double scatter();
         void updateCycleStates();
 
         double m_intakeFlowRate;
@@ -166,11 +180,36 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         // render's bands above 2 kHz sat at the top of the 25 dB spread of four recordings of revving
         // engines, at 1.4 (a pressure ratio of about 3 across the valve) inside it.
         static constexpr double JET_ACOUSTIC_EFFICIENCY = 1e-4;
+
+        // Voxelwright (#715): the piston's slap and the valves' seating (mechanics()).
+        // SLAP_CLEARANCE: the gap between piston and bore as a share of the bore (about 0.05 mm on an
+        // 82 mm bore, warm). SLAP_FORCE: the side force, N, the piston must feel one way and then the
+        // other before it is taken to have crossed (the solver's force chatters about zero).
+        // VALVE_RAMP: how fast a cam's closing ramp sets a valve down, metres a radian of camshaft
+        // (0.015 mm a degree); the simulator's lobes have no ramp of their own. VALVE_MASS: a valve
+        // with its share of spring and retainer, kg; an engine here has two of each a cylinder.
+        // IMPACT_SCATTER: the oil film and the piston's rocking make every impact different; the
+        // deviation of the logarithm of its energy.
+        static constexpr double SLAP_CLEARANCE = 6e-4;
+        static constexpr double SLAP_FORCE = 20.0;
+        static constexpr double VALVE_RAMP = 8.6e-4;
+        static constexpr double VALVE_MASS = 0.08;
+        static constexpr double IMPACT_SCATTER = 0.8;
         static constexpr double JET_MACH_LIMIT = 1.4;
 
         bool m_litLastFrame;
 
         SeededRandom m_random;
+        SeededRandom m_impactRandom;
+        double m_impactEnergy = 0;
+        double m_frictionPower = 0;
+        int m_wallSide = 0;
+        double m_wallLeft = 0;
+        double m_mechanicsTime = 0;
+        double m_lastIntakeLift = 0;
+        double m_lastExhaustLift = 0;
+        double m_intakeTrim = 1.0;
+        double m_exhaustTrim = 1.0;
         CycleRecord m_cycle;
         double m_valveNoiseEnergy;
         double m_cycleWork;

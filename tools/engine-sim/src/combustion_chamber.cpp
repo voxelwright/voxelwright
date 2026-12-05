@@ -312,8 +312,79 @@ void CombustionChamber::update(double dt) {
 
     updateCycleStates();
 
-    m_intakeFlowRate = m_head->intakeFlowRate(m_piston->getCylinderIndex());
-    m_exhaustFlowRate = m_head->exhaustFlowRate(m_piston->getCylinderIndex());
+    m_intakeFlowRate = m_intakeTrim * m_head->intakeFlowRate(m_piston->getCylinderIndex());
+    m_exhaustFlowRate = m_exhaustTrim * m_head->exhaustFlowRate(m_piston->getCylinderIndex());
+}
+
+void CombustionChamber::setTolerance(double spread, int cylinder) {
+    SeededRandom random;
+    random.seed(0xB02E, (uint64_t)cylinder + 1);
+    const double z_intake = random.normal(), z_exhaust = random.normal();
+    m_intakeTrim = 1.0 + spread * clamp(z_intake, -2.5, 2.5);
+    m_exhaustTrim = 1.0 + spread * clamp(z_exhaust, -2.5, 2.5);
+}
+
+void CombustionChamber::mechanics(double dt) {
+    // Voxelwright (#715): the engine's own noise starts here. An engine heard from outside is not only
+    // its tailpipe: its block, sump and covers ring from being struck and rubbed, and at idle that is
+    // most of what is heard above a few hundred hertz. Three things the simulator already knows:
+    //
+    // 1. Piston slap. The piston sits in its bore with a little clearance, pressed against one wall by
+    //    the side force of the angled rod. When that force changes sign the piston crosses the gap and
+    //    strikes the other wall. With the force growing at F' newtons a second it arrives with the
+    //    momentum J = 1.65 (F' m^2 c^2)^(1/3) (Ungar and Ross, 1965: a mass m driven across a gap c by a
+    //    force that grows linearly) and the energy J^2 / 2m. The side force is the cylinder wall
+    //    constraint's own, so slap follows load and speed as the engine's forces do.
+    // 2. Valves seating. A cam's closing ramp sets each valve down at a speed that grows with the
+    //    engine's: VALVE_RAMP x the camshaft's speed. Its energy is m v^2 / 2 for each valve.
+    // 3. Rubbing. Rings on the bore: the friction force the simulator applies to the piston times its
+    //    speed, as power.
+    //
+    // Each impact's energy is scattered (IMPACT_SCATTER): the oil film a piston lands on and the lash
+    // a valve closes through are never the same twice. PistonEngineSimulator::writeBodyToSynthesizer
+    // turns the energy into sound.
+    m_impactEnergy = 0;
+    m_mechanicsTime += dt;
+
+    const double side = m_piston->calculateCylinderWallSideForce();
+    const int now = side > SLAP_FORCE ? 1 : side < -SLAP_FORCE ? -1 : 0;
+    if (now == 0) {
+        if (m_wallSide != 0 && m_wallLeft < 0) m_wallLeft = m_mechanicsTime;
+    }
+    else if (m_wallSide == 0) m_wallSide = now, m_wallLeft = -1;
+    else if (now == m_wallSide) m_wallLeft = -1;
+    else {
+        // Crossed: the force went from -SLAP_FORCE to +SLAP_FORCE (or back) since it left the old wall.
+        const double took = std::fmax(dt, m_wallLeft < 0 ? dt : m_mechanicsTime - m_wallLeft);
+        const double rate = 2 * SLAP_FORCE / took;
+        const double mass = m_piston->getMass() + m_piston->getRod()->getMass() / 3;
+        const double gap = SLAP_CLEARANCE * m_head->getCylinderBank()->getBore();
+        const double momentum = 1.65 * std::cbrt(rate * mass * mass * gap * gap);
+        m_impactEnergy += scatter() * momentum * momentum / (2 * mass);
+        m_wallSide = now;
+        m_wallLeft = -1;
+    }
+
+    const double camSpeed = std::abs(m_engine->getOutputCrankshaft()->m_body.v_theta) / 2;
+    const double seat = VALVE_RAMP * camSpeed;
+    const double intakeLift = m_head->intakeValveLift(m_piston->getCylinderIndex());
+    const double exhaustLift = m_head->exhaustValveLift(m_piston->getCylinderIndex());
+    // Two valves land together: 2 x m v^2 / 2.
+    constexpr double SHUT = 1e-5;
+    if (m_lastIntakeLift > SHUT && intakeLift <= SHUT) m_impactEnergy += scatter() * VALVE_MASS * seat * seat;
+    if (m_lastExhaustLift > SHUT && exhaustLift <= SHUT) m_impactEnergy += scatter() * VALVE_MASS * seat * seat;
+    m_lastIntakeLift = intakeLift;
+    m_lastExhaustLift = exhaustLift;
+
+    m_frictionPower = std::abs(getFrictionForce() * pistonSpeed());
+}
+
+double CombustionChamber::scatter() {
+    // exp(IMPACT_SCATTER z - IMPACT_SCATTER^2 / 2), mean 1, without libm: (1 + x/16)^16.
+    const double x = IMPACT_SCATTER * clamp(m_impactRandom.normal(), -3.0, 3.0) - 0.5 * IMPACT_SCATTER * IMPACT_SCATTER;
+    double e = 1.0 + x / 16.0;
+    e *= e; e *= e; e *= e; e *= e;
+    return e;
 }
 
 void CombustionChamber::flow(double dt) {

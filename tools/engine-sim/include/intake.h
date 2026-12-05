@@ -55,6 +55,9 @@ class Intake : public Part {
         double m_throttle;
 
         double m_flow;
+        // Voxelwright (#715): the sound energy of the air jetting past the throttle plate since the
+        // last reset, J (see process()).
+        double m_jetNoiseEnergy = 0;
         double m_flowRate;
         double m_totalFuelInjected;
 

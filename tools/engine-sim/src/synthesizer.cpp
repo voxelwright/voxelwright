@@ -49,8 +49,9 @@ void Synthesizer::initialize(const Parameters &p) {
 
     m_audioBuffer.initialize(p.audioBufferSize);
     // Voxelwright: two buffers an exhaust, its sound input then its flow-noise level.
-    m_inputChannels = new InputChannel[2 * (size_t)p.inputChannelCount];
-    for (int i = 0; i < 2 * p.inputChannelCount; ++i) {
+    // Then two for the engine's own noise (BodyChannels).
+    m_inputChannels = new InputChannel[(size_t)channelCount()];
+    for (int i = 0; i < channelCount(); ++i) {
         m_inputChannels[i].transferBuffer = new float[p.inputBufferSize];
         m_inputChannels[i].data.initialize(p.inputBufferSize);
     }
@@ -106,6 +107,10 @@ void Synthesizer::initialize(const Parameters &p) {
         m_flowNoiseNorm = (float)(1.0 / std::sqrt(sum / (n - 4096)));
     }
 
+    m_bodyRandom.seed(0x715, 0xB0D1);
+    m_intakeRandom.seed(0x715, 0x1A7A);
+    initializeBody(BodyLength, 0);
+
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
     m_levelingFilter.p_maxLevel = m_audioParameters.levelerMaxGain;
     m_levelingFilter.p_minLevel = m_audioParameters.levelerMinGain;
@@ -114,6 +119,60 @@ void Synthesizer::initialize(const Parameters &p) {
     for (int i = 0; i < m_audioBufferSize; ++i) {
         m_audioBuffer.write(0);
     }
+}
+
+void Synthesizer::initializeBody(double blockLength, uint64_t identity) {
+    const double pi = 3.14159265358979323846;
+    const double scale = BodyLength / std::fmin(0.9, std::fmax(0.25, blockLength));
+    SeededRandom detune;
+    detune.seed(0xB10C, identity);
+    double f = BodyFirstMode * scale;
+    for (BodyMode &m : m_bodyModes) {
+        // A band-pass of unit gain at its peak (the usual two-pole, two-zero form).
+        const double at = std::fmin(0.45 * m_audioSampleRate, f * (1 + 0.04 * detune.bipolar()));
+        const double w = 2 * pi * at / m_audioSampleRate;
+        const double alpha = std::sin(w) / (2 * BodyQ);
+        m = BodyMode();
+        m.b0 = (float)(alpha / (1 + alpha));
+        m.a1 = (float)(-2 * std::cos(w) / (1 + alpha));
+        m.a2 = (float)((1 - alpha) / (1 + alpha));
+        const double corner = BodyCorner * scale;
+        m.gain = (float)(at <= corner ? 1.0 : std::pow(corner / at, 0.5 * BodySlope));
+        f *= BodyModeStep;
+    }
+
+    m_bodyBay.setCutoffFrequency(BodyBay); m_bodyBay.m_dt = 1 / m_audioSampleRate;
+    m_bodyBay2.setCutoffFrequency(BodyBay); m_bodyBay2.m_dt = 1 / m_audioSampleRate;
+
+    // What the ring and the hiss's corners leave of white noise, measured once.
+    {
+        SeededRandom random(2);
+        double sum = 0;
+        const int n = 1 << 16;
+        for (int i = 0; i < n; ++i) {
+            const float v = bodyRing((float)random.bipolar());
+            if (i >= 4096) sum += (double)v * v;
+        }
+        m_bodyNorm = (float)(1.0 / std::sqrt(sum / (n - 4096)));
+        for (BodyMode &m : m_bodyModes) m.x1 = m.x2 = m.y1 = m.y2 = 0;
+        m_bodyBay = LowPassFilter(); m_bodyBay2 = LowPassFilter();
+        m_bodyBay.setCutoffFrequency(BodyBay); m_bodyBay.m_dt = 1 / m_audioSampleRate;
+        m_bodyBay2.setCutoffFrequency(BodyBay); m_bodyBay2.m_dt = 1 / m_audioSampleRate;
+
+        LowPassFilter low, high;
+        low.setCutoffFrequency(IntakeHissLow); low.m_dt = 1 / m_audioSampleRate;
+        high.setCutoffFrequency(IntakeHissHigh); high.m_dt = 1 / m_audioSampleRate;
+        sum = 0;
+        for (int i = 0; i < n; ++i) {
+            const float white = (float)random.bipolar();
+            const float v = high.fast_f(white - low.fast_f(white));
+            if (i >= 4096) sum += (double)v * v;
+        }
+        m_intakeNorm = (float)(1.0 / std::sqrt(sum / (n - 4096)));
+    }
+    m_intakeLow.setCutoffFrequency(IntakeHissLow); m_intakeLow.m_dt = 1 / m_audioSampleRate;
+    m_intakeHigh.setCutoffFrequency(IntakeHissHigh); m_intakeHigh.m_dt = 1 / m_audioSampleRate;
+    m_bodyOn = false;
 }
 
 void Synthesizer::initializeImpulseResponse(
@@ -157,9 +216,10 @@ void Synthesizer::endAudioRenderingThread() {
 void Synthesizer::destroy() {
     m_audioBuffer.destroy();
 
-    for (int i = 0; i < m_inputChannelCount; ++i) {
+    for (int i = 0; i < channelCount(); ++i) {
         m_inputChannels[i].data.destroy();
-        m_inputChannels[m_inputChannelCount + i].data.destroy();
+    }
+    for (int i = 0; i < m_inputChannelCount; ++i) {
         m_filters[i].convolution.destroy();
     }
 
@@ -205,8 +265,9 @@ void Synthesizer::writeInput(const double *data) {
         m_inputWriteOffset -= (double)m_inputBufferSize;
     }
 
-    for (int i = 0; i < 2 * m_inputChannelCount; ++i) {
+    for (int i = 0; i < channelCount(); ++i) {
         const bool level = i >= m_inputChannelCount;
+        const bool own = i >= 2 * m_inputChannelCount;
         RingBuffer<float> &buffer = m_inputChannels[i].data;
         const double lastInputSample = m_inputChannels[i].lastInputSample;
         const size_t baseIndex = buffer.writeIndex();
@@ -220,7 +281,9 @@ void Synthesizer::writeInput(const double *data) {
             const double f = s / distance;
             const double sample = lastInputSample * (1 - f) + data[i] * f;
 
-            buffer.write(level
+            buffer.write(own
+                ? static_cast<float>(sample)
+                : level
                 ? m_filters[i - m_inputChannelCount].flowNoiseLevel.fast_f(static_cast<float>(sample))
                 : m_filters[i].antialiasing.fast_f(static_cast<float>(sample)));
         }
@@ -234,7 +297,7 @@ void Synthesizer::writeInput(const double *data) {
 void Synthesizer::endInputBlock() {
     std::unique_lock<std::mutex> lk(m_inputLock); 
 
-    for (int i = 0; i < 2 * m_inputChannelCount; ++i) {
+    for (int i = 0; i < channelCount(); ++i) {
         m_inputChannels[i].data.removeBeginning(m_inputSamplesRead);
     }
 
@@ -270,7 +333,7 @@ void Synthesizer::renderAudio() {
         std::max(0, 2000 - (int)m_audioBuffer.size()),
         (int)m_inputChannels[0].data.size());
 
-    for (int i = 0; i < 2 * m_inputChannelCount; ++i) {
+    for (int i = 0; i < channelCount(); ++i) {
         m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
     }
     
@@ -361,6 +424,18 @@ float Synthesizer::renderSample(int inputSample) {
         signal += v;
     }
 
+    // Voxelwright: the engine's own noise, straight to the listener.
+    const float bodyPower = m_inputChannels[2 * m_inputChannelCount].transferBuffer[inputSample];
+    const float intakePower = m_inputChannels[2 * m_inputChannelCount + 1].transferBuffer[inputSample];
+    if (bodyPower > 0 || intakePower > 0) m_bodyOn = true;
+    if (m_bodyOn) {
+        // The ring goes on after the blow that started it.
+        signal += m_bodyNorm * bodyRing(std::sqrt(std::fmax(0.0f, bodyPower)) * (float)m_bodyRandom.bipolar());
+        const float white = (float)m_intakeRandom.bipolar();
+        signal += std::sqrt(std::fmax(0.0f, intakePower)) * m_intakeNorm
+            * m_intakeHigh.fast_f(white - m_intakeLow.fast_f(white));
+    }
+
     return m_antialiasing.fast_f(signal);
 }
 
@@ -413,6 +488,10 @@ int Synthesizer::renderOffline(std::vector<float> *out) {
         m_filters[i].airNoiseLowPass.setCutoffFrequency(
             static_cast<float>(m_audioParameters.airNoiseFrequencyCutoff), m_audioSampleRate);
         m_filters[i].jitterFilter.setJitterScale(m_audioParameters.inputSampleNoise);
+    }
+    for (int i = 2 * m_inputChannelCount; i < channelCount(); ++i) {
+        m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
+        m_inputChannels[i].data.removeBeginning(n);
     }
     for (int i = 0; i < n; ++i) {
         out->push_back(renderSample(i) * m_audioParameters.volume);

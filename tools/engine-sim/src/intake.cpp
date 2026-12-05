@@ -90,6 +90,22 @@ void Intake::process(double dt) {
     flowParams.k_flow = flowAttenuation * m_inputFlowK;
     m_flow = m_system.flow(flowParams);
 
+    // Voxelwright (#715): the hiss of a nearly shut throttle. At idle the manifold is at half an
+    // atmosphere or less, so the air squeezes past the plate's edge as a jet at the speed of sound,
+    // and a jet turns a share of its kinetic power into broadband noise: the same law as the exhaust
+    // valve's (CombustionChamber::flow; Lighthill, efficiency 1e-4 x Mach^5, Mach capped at 1.4). It is
+    // steady, because neither the manifold's pressure nor a choked flow moves much within a cycle, and
+    // it is gone at wide open throttle, where nothing holds the air back.
+    {
+        const double ratio = m_system.pressure() / units::pressure(1.0, units::atm);
+        if (m_flow > 0 && ratio > 0 && ratio < 1) {
+            constexpr double HCR = 1.4, AIR_MOLAR_MASS = 0.029, SOUND_SPEED = 343.0, MACH_LIMIT = 1.4;
+            const double mach_2 = std::fmin(MACH_LIMIT * MACH_LIMIT, (2 / (HCR - 1)) * (std::pow(ratio, -(HCR - 1) / HCR) - 1));
+            const double speed_2 = mach_2 * SOUND_SPEED * SOUND_SPEED / (1 + 0.5 * (HCR - 1) * mach_2);
+            m_jetNoiseEnergy += 1e-4 * mach_2 * mach_2 * std::sqrt(mach_2) * 0.5 * m_flow * AIR_MOLAR_MASS * speed_2;
+        }
+    }
+
     m_atmosphere.reset(units::pressure(1.0, units::atm), units::celcius(25.0), fuelMix);
     flowParams.system_0 = &m_atmosphere;
     flowParams.system_1 = &m_system;

@@ -387,7 +387,7 @@ int main(int argc, char **argv) {
             probeFile.open((fs::path(outDir) / (name + ".probe.csv")).string());
             probeFile.precision(12);
             probeFile << "seconds,cycle_deg,rpm,collector_pa,outlet_mol_s,plenum_pa";
-            for (int c = 0; c < engine->getCylinderCount(); ++c) probeFile << ",primary" << c << "_pa,cylinder" << c << "_pa,valve" << c << "_mol_s";
+            for (int c = 0; c < engine->getCylinderCount(); ++c) probeFile << ",primary" << c << "_pa,cylinder" << c << "_pa,valve" << c << "_mol_s,wall" << c << "_n";
             probeFile << "\n";
         }
         std::ofstream traceFile;
@@ -429,7 +429,8 @@ int main(int argc, char **argv) {
                         << ',' << engine->getIntake(0)->m_system.pressure();
                     for (int c = 0; c < engine->getCylinderCount(); ++c) {
                         CombustionChamber *ch = engine->getChamber(c);
-                        probeFile << ',' << ch->m_exhaustRunnerAndPrimary.pressure() << ',' << ch->m_system.pressure() << ',' << ch->getLastTimestepExhaustFlow() / dt;
+                        probeFile << ',' << ch->m_exhaustRunnerAndPrimary.pressure() << ',' << ch->m_system.pressure() << ',' << ch->getLastTimestepExhaustFlow() / dt
+                            << ',' << ch->getPiston()->calculateCylinderWallSideForce();
                     }
                     probeFile << '\n';
                 }

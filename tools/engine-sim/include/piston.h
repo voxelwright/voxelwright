@@ -31,6 +31,7 @@ class Piston : public Part {
         double relativeY() const;
 
         double calculateCylinderWallForce() const;
+        double calculateCylinderWallSideForce() const;
         inline ConnectingRod *getRod() const { return m_rod; }
         inline CylinderBank *getCylinderBank() const { return m_bank; }
         inline int getCylinderIndex() const { return m_cylinderIndex; }

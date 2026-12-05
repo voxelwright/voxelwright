@@ -47,6 +47,7 @@ class PistonEngineSimulator : public Simulator {
     protected:
         virtual void writeToSynthesizer() override;
         void writeTailpipeToSynthesizer();
+        void writeBodyToSynthesizer();
 
     protected:
         DelayFilter *m_delayFilters;

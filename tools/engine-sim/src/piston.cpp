@@ -50,3 +50,8 @@ double Piston::calculateCylinderWallForce() const {
         m_cylinderConstraint->F_x[0][0] * m_cylinderConstraint->F_x[0][0]
         + m_cylinderConstraint->F_y[0][0] * m_cylinderConstraint->F_y[0][0]);
 }
+
+double Piston::calculateCylinderWallSideForce() const {
+    // Voxelwright: the wall's force on the piston across the bore, signed (positive toward the bank's left).
+    return m_cylinderConstraint->F_y[0][0] * m_bank->getDx() - m_cylinderConstraint->F_x[0][0] * m_bank->getDy();
+}

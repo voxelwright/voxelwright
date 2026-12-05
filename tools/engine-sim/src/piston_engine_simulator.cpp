@@ -182,6 +182,15 @@ void PistonEngineSimulator::loadSimulation(Engine *engine, Vehicle *vehicle, Tra
 
     placeAndInitialize();
     initializeSynthesizer();
+
+    // Voxelwright: the body's modes sit lower in a long block than in a short one.
+    int longestBank = 1;
+    double bore = 0;
+    for (int i = 0; i < m_engine->getCylinderBankCount(); ++i) {
+        longestBank = std::max(longestBank, m_engine->getCylinderBank(i)->getCylinderCount());
+        bore = std::max(bore, m_engine->getCylinderBank(i)->getBore());
+    }
+    synthesizer().initializeBody(1.12 * bore * longestBank, (uint64_t)cylinderCount);
 }
 
 double PistonEngineSimulator::getAverageOutputSignal() const {
@@ -233,7 +242,13 @@ void PistonEngineSimulator::placeAndInitialize() {
     m_engine->getIgnitionModule()->reset();
 
     // Voxelwright: a sound input and a flow-noise level for each exhaust (Synthesizer::writeInput).
-    m_exhaustFlowStagingBuffer = new double[2 * (size_t)m_engine->getExhaustSystemCount()];
+    // Then the engine's own two: its body's sound and its intake's hiss (writeBodyToSynthesizer).
+    m_exhaustFlowStagingBuffer = new double[2 * (size_t)m_engine->getExhaustSystemCount() + Synthesizer::BodyChannels];
+
+    for (int i = 0; i < cylinderCount; ++i) {
+        m_engine->getChamber(i)->setTolerance(m_engine->getCylinderSpread(), i);
+    }
+
 }
 
 void PistonEngineSimulator::placeCylinder(int i) {
@@ -303,6 +318,11 @@ void PistonEngineSimulator::simulateStep_() {
         m_engine->getChamber(i)->resetLastTimestepExhaustFlow();
         m_engine->getChamber(i)->resetLastTimestepIntakeFlow();
         m_engine->getChamber(i)->resetValveNoise();
+        m_engine->getChamber(i)->mechanics(timestep);
+    }
+
+    for (int i = 0; i < m_engine->getIntakeCount(); ++i) {
+        m_engine->getIntake(i)->m_jetNoiseEnergy = 0;
     }
 
     for (int i = 0; i < m_engine->getExhaustSystemCount(); ++i) {
@@ -381,9 +401,11 @@ void PistonEngineSimulator::destroy() {
 
 void PistonEngineSimulator::writeToSynthesizer() {
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
-    for (int i = 0; i < 2 * exhaustSystemCount; ++i) {
+    for (int i = 0; i < 2 * exhaustSystemCount + Synthesizer::BodyChannels; ++i) {
         m_exhaustFlowStagingBuffer[i] = 0;
     }
+
+    writeBodyToSynthesizer();
 
     if (m_engine->getTailpipe() > 0) {
         writeTailpipeToSynthesizer();
@@ -500,4 +522,56 @@ void PistonEngineSimulator::writeTailpipeToSynthesizer() {
     }
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
+}
+
+void PistonEngineSimulator::writeBodyToSynthesizer() {
+    // Voxelwright (#715): the engine's own noise, as the mean square pressure it makes where the
+    // listener stands (a metre behind the tailpipe, engine_distance metres from the engine), in
+    // pascals squared. Two sources, each a sound power W in watts radiated over the ground,
+    // p^2 = W rho0 c0 / (2 pi d^2), less what the bonnet and body take off (bay_loss, dB):
+    //
+    // 1. The body. A machine turns a small share of the power it loses to rubbing and knocking into
+    //    sound. Rubbing: the pistons' friction and the crankshaft's (bearings, pumps, the valve gear's
+    //    drive), BODY_FRICTION_EFFICIENCY of it; a millionth is the usual order for a well-made
+    //    machine. Impacts: piston slap and the valves seating (CombustionChamber::mechanics),
+    //    BODY_IMPACT_EFFICIENCY of each blow's energy; a struck structure rings, so far more of an
+    //    impact's energy leaves as sound than of smooth rubbing's. Both are estimates of an order of
+    //    magnitude, not measurements of this engine; body_noise scales them together.
+    // 2. The intake. The throttle's jet (Intake::process) makes its noise inside the manifold, and
+    //    what is heard is what passes the manifold's wall (INTAKE_WALL_LOSS, dB) and then the bay.
+    //
+    // The synthesizer makes the noise itself at the audio rate and gives it the body's ring
+    // (Synthesizer::initializeBody); here it is given the level. Mean squares, not amplitudes, are
+    // handed over, so a blow that lasts one step keeps its energy when the synthesizer spreads it
+    // between steps.
+    const double body = m_engine->getBodyNoise(), intake = m_engine->getIntakeNoise();
+    if (body <= 0 && intake <= 0) return;
+
+    constexpr double AIR_DENSITY = 1.2, AIR_SOUND_SPEED = 343.0;
+    constexpr double BODY_FRICTION_EFFICIENCY = 1e-6, BODY_IMPACT_EFFICIENCY = 1e-4;
+    constexpr double INTAKE_WALL_LOSS = 25.0;
+    const double timestep = getTimestep();
+    const double distance = std::max(0.5, m_engine->getEngineDistance());
+    const double spread = AIR_DENSITY * AIR_SOUND_SPEED / (2 * constants::pi * distance * distance);
+    const double bay = std::pow(10.0, -m_engine->getBayLoss() / 10);
+    const double attenuation = std::min(std::abs(filteredEngineSpeed()), 40.0) / 40.0;
+    const double running = std::pow(attenuation, 6);
+    const int at = 2 * m_engine->getExhaustSystemCount();
+
+    double rubbing = 0, impacts = 0;
+    for (int i = 0; i < m_engine->getCrankshaftCount(); ++i) {
+        const Crankshaft *crank = m_engine->getCrankshaft(i);
+        rubbing += crank->getFrictionTorque() * std::abs(crank->m_body.v_theta);
+    }
+    for (int i = 0; i < m_engine->getCylinderCount(); ++i) {
+        rubbing += m_engine->getChamber(i)->getFrictionPower();
+        impacts += m_engine->getChamber(i)->getImpactEnergy();
+    }
+    m_exhaustFlowStagingBuffer[at] = body * running * bay * spread
+        * (BODY_FRICTION_EFFICIENCY * rubbing + BODY_IMPACT_EFFICIENCY * impacts / timestep);
+
+    double jets = 0;
+    for (int i = 0; i < m_engine->getIntakeCount(); ++i) jets += m_engine->getIntake(i)->m_jetNoiseEnergy;
+    m_exhaustFlowStagingBuffer[at + 1] = intake * running * bay * std::pow(10.0, -INTAKE_WALL_LOSS / 10) * spread
+        * jets / timestep;
 }

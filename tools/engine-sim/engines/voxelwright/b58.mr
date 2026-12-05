@@ -188,6 +188,11 @@ public node b58 {
         tailpipe: 1.0,
         silencer_loss: 15.0,
         flow_noise: 0.5,
+        body_noise: 1.0,
+        intake_noise: 1.0,
+        engine_distance: 4.3,
+        bay_loss: 10.0,
+        cylinder_spread: 0.05,
         simulation_frequency: 10000
     )
 
