@@ -109,13 +109,28 @@ const INK = { back: hex('#0d1017'), panel: hex('#151a24'), text: hex('#e8ecff'),
 const CPU_INK = ['#5b8def', '#9b6bea', '#47c1a8', '#e8b04a', '#e8735a', '#c04a6a', '#7f8aa3'].map(hex)
 const GPU_INK = ['#4aa3ff', '#6ee7b7', '#f6c453', '#f78c6b', '#c084fc', '#64748b', '#f472b6', '#a3e635'].map(hex)
 const EVENT_INK = ['#4aa3ff', '#a3e635', '#ff5a4a', '#f6c453', '#c084fc', '#6ee7b7', '#f472b6'].map(hex)
+/** Events drawn as a dotted line through the frame panel as well as a tick in their row. */
+const SPARSE_EVENTS = new Set(['BREAKER_SMASH', 'CHECKPOINT_BURST'])
 
 function drawStrip(dump, report, label = '') {
   const n = dump.frames
   const cols = Math.max(1, Math.min(n, 1200))
   const per = Math.max(1, Math.ceil(n / cols))
   const W = cols + 80, PAD = 70
-  const topH = 160, gpuH = 80, evH = EVENT_NAMES.length * 4, legendH = 34, titleH = 18
+  // The title in as many lines as the strip's width needs (a short run's strip is narrow): 6 px a character.
+  const title = `PACE STRIP${label ? ` - ${label}` : ''} - TARGET ${report.targetMs} MS - LOCK ${report.lockPct ?? '-'}% - SAW P95 ${report.sawtoothP95 ?? '-'} - HITCH 1.5X ${report.hitches15x} 2.5X ${report.hitches25x} - ${n} FRAMES${per > 1 ? ` (${per}/PX)` : ''}`
+  const perLine = Math.max(10, Math.floor((W - 8) / 6)), titleLines = []
+  for (const part of title.split(' - ')) {
+    const last = titleLines.length - 1
+    if (last >= 0 && titleLines[last].length + 3 + part.length <= perLine) titleLines[last] += ` - ${part}`
+    else for (let k = 0; k < part.length; k += perLine) titleLines.push(part.slice(k, k + perLine))
+  }
+  const EV_ROW = 6
+  // The legend's lines, laid out as `legend` below lays them: as many as the width needs.
+  const legendWords = [...CPU_BUCKETS.filter((b) => b !== 'gapMs').map((name) => name.replace(/Ms$/, '')), ...GPU_BUCKETS, ...EVENT_NAMES.map((name) => name.replaceAll('_', '-'))]
+  let legendLines = 1
+  for (let lx = 4, k = 0; k < legendWords.length; k++) { const w = legendWords[k].length * 6 + 10; if (lx + w > W) { lx = 4; legendLines++ } lx += w + 6 }
+  const topH = 160, gpuH = 80, evH = EVENT_NAMES.length * EV_ROW, legendH = 10 * legendLines + 14, titleH = 8 + 10 * titleLines.length
   const H = titleH + topH + 8 + gpuH + 8 + evH + 6 + legendH
   const img = canvas(W, H, INK.back)
   const target = report.targetMs
@@ -157,11 +172,14 @@ function drawStrip(dump, report, label = '') {
     for (let b = 0; b < EVENT_NAMES.length; b++) {
       let any = false
       for (let i = c * per; i < Math.min(n, (c + 1) * per); i++) if ((dump.events[i] ?? 0) & (1 << b)) any = true
-      if (any) rect(img, x, yEv + b * 4, 1, 3, EVENT_INK[b])
+      if (!any) continue
+      rect(img, x, yEv + b * EV_ROW, 1, EV_ROW - 1, EVENT_INK[b])
+      // The rare events (a breaker knocked down, a gate taken) are a line through the frame panel too, so where they fell
+      // in the run is read against the frame times above them.
+      if (SPARSE_EVENTS.has(EVENT_NAMES[b])) for (let y = yTop; y < yTop + topH; y += 3) rect(img, x, y, 1, 2, EVENT_INK[b])
     }
   }
-  const title = `PACE STRIP${label ? ` - ${label}` : ''} - TARGET ${target} MS - LOCK ${report.lockPct ?? '-'}% - SAW P95 ${report.sawtoothP95 ?? '-'} - HITCH 1.5X ${report.hitches15x} 2.5X ${report.hitches25x} - ${n} FRAMES${per > 1 ? ` (${per}/PX)` : ''}`
-  text(img, 4, 5, title.slice(0, Math.floor((W - 8) / 6)), INK.text)
+  titleLines.forEach((line, k) => text(img, 4, 5 + 10 * k, line, INK.text))
   text(img, 4, yTop + 2, 'FRAME', INK.dim); text(img, 4, yTop + 11, 'MS', INK.dim)
   text(img, 4, yOf(target) - 3, `${Math.round(target * 10) / 10}`, INK.dim)
   text(img, 4, yOf(2.5 * target) - 3, '2.5X', INK.bad)

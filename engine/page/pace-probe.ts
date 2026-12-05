@@ -46,9 +46,9 @@ export const PACE_FRAMES_MAX = 36_000
  *   TILE_SWAP         world.ts `take` (a worker's sector taken in) and far.ts (a far tile's faces uploaded)
  *   ENV_PROBE_WARMUP  march.ts, a warm-up frame of the hero's environment probe
  *   BREAKER_SMASH     racing/pursuit-breakers.ts `Breaker.trigger`: a breaker knocked down (its fall begins)
- *   BODY_SPAWN        pieces.ts `add` (any body made on the GPU: every street car drawn, debris, props), and
- *                     street.ts for a race's cars: a rival or police car put on the road (`putOnRoad`) or its body
- *                     taken down by the street (`hide`)
+ *   BODY_SPAWN        street.ts, a race's cars: a rival or police car put on the road (`putOnRoad`) or its drawn
+ *                     body taken down by the street (`hide`). Not every body made (pieces.ts `add` raised it once, and
+ *                     every street car drawn ticked it on most frames of a drive, so it blamed nothing)
  *   SHADER_COMPILE    march.ts, a pipeline the frame needed and had to wait for
  *   CHECKPOINT_BURST  racing/race-core.ts: the player took a gate (race-core's `checkpoint`, the beacon's burst)
  *   HUD_REFLOW        racing/race-hud.ts: a plate shown or hidden, or the HUD built or taken down (not a number's text)

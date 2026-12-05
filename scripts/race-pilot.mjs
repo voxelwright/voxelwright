@@ -5,7 +5,7 @@
 // test/scenarios.mjs's driver on that line instead of a road it picks: a point some metres ahead on the line, the
 // heading error to it turned into A / D held by an accumulator (binary keys, so it pulses), W held, S to slow for what
 // the line does ahead, Shift (the boost, and the race's nitrous) on the straights. Near the next gate it aims at the
-// gate's middle. Stopped for two seconds it backs off with the wheel the other way, and counts that as a recovery: it
+// gate's middle. Stopped for two seconds it backs off, the wheel turned to swing its nose back to the line, and counts that as a recovery: it
 // never moves the car by hand, so a finish is a drive.
 //
 // `installRacePilot` is evaluated in the page (no imports, nothing of Node); `courseDistanceM` runs in Node on a report.
@@ -37,7 +37,7 @@ export function installRacePilot() {
   const st = {
     running: true, error: null, idx: 0, s: 0, taken: 0, total: gates.length, standingsAt: 0,
     steerAccum: 0, steering: 0, gas: false, brake: false, boost: false,
-    stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, offLineMaxM: 0,
+    stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
     lastTick: performance.now(), distM: 0, lastPos: null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [],
   }
   const hold = (code, on) => e.input.hold(code, on)
@@ -78,11 +78,19 @@ export function installRacePilot() {
     st.s = bestS
     st.offLineMaxM = Math.max(st.offLineMaxM, best / 10)
 
-    // Backing off a wall or a car.
+    // Backing off a wall or a car: in reverse the wheel turned away from the line swings the nose back to it. Stuck
+    // again within 15 m of the last time, it backs further with the wheel the other way.
+    st.drivenS += dt
     if (now < st.backUntil) { setGas(false); setBoost(false); setBrake(true); setSteer(st.backDir); return }
     if (kmh < 8) {
       st.stuckS += dt
-      if (st.stuckS > 2) { st.stuckS = 0; st.recoveries++; st.backDir = st.recoveries % 2 ? 1 : -1; st.backUntil = now + 1300; setBrake(false); return }
+      if (st.stuckS > 2) {
+        const again = st.s - st.lastBackS < 150
+        st.stuckS = 0; st.recoveries++; st.lastBackS = st.s
+        st.backDir = again ? -st.backDir : st.lastErr > 0 ? -1 : 1
+        st.backUntil = now + (again ? 3000 : 1800)
+        setBrake(false); return
+      }
     } else st.stuckS = Math.max(0, st.stuckS - dt * 2)
 
     // Aim: a point ahead on the line (further the faster), or the next gate's middle once it is close.
@@ -95,6 +103,7 @@ export function installRacePilot() {
       if (dg < 450 && Math.cos(wrap(Math.atan2(gz - cz, gx - cx) - heading)) > 0.2) { tx = gx; tz = gz }
     }
     const err = wrap(Math.atan2(tz - cz, tx - cx) - heading)
+    st.lastErr = err
     // How hard the line turns over the stretch the car needs to slow for: the speed it may carry into it.
     const reach = (30 + kmh * 0.9) * 10
     at(st.s, Q)
@@ -102,8 +111,8 @@ export function installRacePilot() {
     for (let k = 40; k <= reach; k += 40) { at(st.s + k, P); turn = Math.max(turn, Math.abs(wrap(P[2] - Q[2]))) }
     const want = turn > 1.2 ? 45 : turn > 0.7 ? 65 : turn > 0.35 ? 95 : 150
     const aim = Math.abs(err)
-    if (kmh > want + 10) { setGas(false); setBoost(false); setBrake(true) }
-    else { setBrake(false); setGas(true); setBoost(kmh < want && aim < 0.25 && turn < 0.35) }
+    if (kmh > want + 10) { setGas(false); setBoost(false); setBrake(true); st.brakingS += dt }
+    else { setBrake(false); setGas(true); setBoost(kmh < want && aim < 0.35); if (st.boost) st.boostingS += dt }
     st.steerAccum += Math.max(-1, Math.min(1, err * 2.8))
     if (st.steerAccum > 0.42) { st.steerAccum -= 1; setSteer(1) }
     else if (st.steerAccum < -0.42) { st.steerAccum += 1; setSteer(-1) }
@@ -114,6 +123,7 @@ export function installRacePilot() {
     error: st.error, taken: st.taken, total: st.total, lineM: Math.round(cum[n - 1] / 10), alongM: Math.round(st.s / 10),
     distM: Math.round(st.distM), maxKmh: Math.round(st.maxKmh), avgKmh: st.kmhN ? Math.round(st.kmhSum / st.kmhN) : 0,
     recoveries: st.recoveries, offLineMaxM: Math.round(st.offLineMaxM), gateAtS: st.gateAtS.slice(),
+    brakingPct: st.drivenS ? Math.round((100 * st.brakingS) / st.drivenS) : 0, boostingPct: st.drivenS ? Math.round((100 * st.boostingS) / st.drivenS) : 0,
   })
   globalThis.__racePilot = {
     line: Array.from(line),
