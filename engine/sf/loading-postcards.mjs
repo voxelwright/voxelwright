@@ -8,7 +8,7 @@
 // scaled down with Lanczos and written as WebP. One card serves both framings: a window wider than tall sees most of
 // it and pans across; an upright phone sees a slice of it and pans along it, each by its own pan.
 //
-//   node sf/loading-postcards.mjs [--no-build] [--dist dist-sf] [--only <id>] [--keep DIR]
+//   node sf/loading-postcards.mjs [--no-build] [--dist dist-sf] [--only <id,id>] [--keep DIR]
 //
 // Writes sf/loaders/card-<id>.webp and sf/loaders/postcards.json: each card's file, size and pans, and the release
 // they were taken from. sf/build.mjs writes each beside the page under a name of its bytes. Needs ffmpeg with libwebp.
@@ -41,15 +41,14 @@ const SIZE = [2400, 1200], OVER = 1.5
  * covers the window.
  */
 const CARDS = [
-  { id: 'bridge', title: 'The Golden Gate from the shore at golden hour', eye: [46231.4, 65, 65379.7, -22.3, 3.5, 40], hour: 18.6, sky: 'clear', fog: 0.25, rain: 0, look: 'ghibli', pan: { wide: [[0.42, 0.5, 1.04], [0.56, 0.48, 1.12]], upright: [[0.36, 0.5, 1], [0.6, 0.5, 1.04]] } },
-  { id: 'skyline', title: 'Downtown over the water at dusk', eye: [53630, 260, 68020, -37.9, -6.4, 40], hour: 19.2, sky: 'clear', fog: 0.1, rain: 0, look: 'ghibli', pan: { wide: [[0.5, 0.5, 1.12], [0.5, 0.48, 1.02]], upright: [[0.42, 0.5, 1.02], [0.58, 0.5, 1.02]] } },
-  { id: 'ladies', title: 'Alamo Square with the skyline behind', eye: [49885, 77, 68858, 90.0, -4.8, 36], hour: 17.8, sky: 'clear', fog: 0, rain: 0, look: 'ghibli', pan: { wide: [[0.58, 0.5, 1.02], [0.44, 0.5, 1.1]], upright: [[0.62, 0.5, 1], [0.4, 0.5, 1.04]] } },
-  { id: 'chinatown', title: 'Grant Avenue at night in the rain', eye: [52311.9, 19.2, 66825.3, -9, -2, 52], hour: 22, sky: 'rain', fog: 0.1, rain: 0.9, look: 'natural', pan: { wide: [[0.5, 0.52, 1.02], [0.5, 0.48, 1.12]], upright: [[0.5, 0.5, 1], [0.5, 0.46, 1.06]] } },
-  { id: 'baybridge', title: 'The Bay Bridge lit at night', eye: [54864, 58, 67084, -7.6, 1.6, 40], hour: 21, sky: 'clear', fog: 0.05, rain: 0, look: 'natural', pan: { wide: [[0.4, 0.5, 1.08], [0.58, 0.5, 1.02]], upright: [[0.34, 0.5, 1], [0.62, 0.5, 1.02]] } },
-  { id: 'crest', title: 'Russian Hill falling away to the bay in the morning fog', eye: [51187.7, 86.4, 66013.2, -15, -3, 40], hour: 8, sky: 'fog', fog: 0.45, rain: 0, look: 'ghibli', pan: { wide: [[0.5, 0.42, 1.02], [0.5, 0.56, 1.1]], upright: [[0.44, 0.5, 1], [0.56, 0.5, 1.04]] } },
+  { id: 'ladies', title: 'Alamo Square with the skyline behind, at sunset', eye: [49885, 77, 68858, 90.0, -4.8, 36], hour: 17.8, sky: 'clear', fog: 0, rain: 0, look: 'ghibli', pan: { wide: [[0.58, 0.5, 1.02], [0.44, 0.5, 1.1]], upright: [[0.62, 0.5, 1], [0.4, 0.5, 1.04]] } },
+  { id: 'bridge', title: 'The Golden Gate from Crissy Field at sunset', eye: [47600, 25, 65150, -78, 2, 30], hour: 17.6, sky: 'clear', fog: 0.2, rain: 0, look: 'natural', pan: { wide: [[0.46, 0.52, 1.02], [0.56, 0.5, 1.12]], upright: [[0.5, 0.5, 1], [0.6, 0.5, 1.04]] } },
+  { id: 'night', title: 'Downtown lit at night', eye: [53630, 260, 68020, -37.9, -6.4, 36], hour: 20.5, sky: 'clear', fog: 0.05, rain: 0, look: 'natural', pan: { wide: [[0.5, 0.52, 1.02], [0.5, 0.5, 1.12]], upright: [[0.46, 0.5, 1], [0.54, 0.5, 1.06]] } },
+  { id: 'crest', title: 'Russian Hill above the bay in the morning', eye: [51187.7, 86.4, 66013.2, -15, -3, 40], hour: 9.5, sky: 'clear', fog: 0.2, rain: 0, look: 'ghibli', pan: { wide: [[0.5, 0.42, 1.02], [0.52, 0.52, 1.1]], upright: [[0.48, 0.5, 1], [0.6, 0.5, 1.04]] } },
+  { id: 'downtown', title: 'Over the city to the bay at golden hour', eye: [53630, 260, 68020, -37.9, -6.4, 36], hour: 17.4, sky: 'clear', fog: 0.1, rain: 0, look: 'ghibli', pan: { wide: [[0.5, 0.5, 1.12], [0.5, 0.48, 1.02]], upright: [[0.44, 0.5, 1.02], [0.56, 0.5, 1.02]] } },
 ]
 
-const keep = arg('keep', null), only = arg('only', null)
+const keep = arg('keep', null), only = arg('only', null)?.split(',')
 const site = await plain(dist, '127.0.0.1', 0, {}), back = await turn(), browser = await chromium.launch(CHROME)
 const work = mkdtempSync(join(tmpdir(), 'postcards-'))
 const file = join(here, 'sf/loaders/postcards.json'), before = (() => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return { cards: [] } } })()
@@ -58,13 +57,13 @@ try {
   const [W, H] = SIZE.map((n) => Math.round(n * OVER))
   const page = await browser.newPage({ viewport: { width: W, height: H } })
   page.on('pageerror', (e) => console.error(`  page: ${e.message}`))
-  await page.goto(`${site.url}/sf/index.html?scale=1&sound=0&loader=fog`)
-  await page.waitForFunction(() => globalThis.engine?.explore && globalThis.engine.seen?.whole > 0, null, { timeout: 300_000 })
-  await page.evaluate(() => globalThis.engine.explore.go())
-  await page.waitForFunction(() => globalThis.engine.explore.state === 'in', null, { timeout: 120_000 })
+  // (Straight into the realm, without the first view, and without the boards: a logo or the PLAY sign over a
+  // postcard is the game's furniture, not the city.)
+  await page.goto(`${site.url}/sf/index.html?scale=1&sound=0&loader=fog&first=0&boards=0`)
+  await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 300_000 })
   await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important; }' })
   for (const card of CARDS) {
-    if (only && card.id !== only) continue
+    if (only && !only.includes(card.id)) continue
     const [x, y, z, yaw, pitch, fov] = card.eye
     // Flying (the walker would hold the eye), no one about (a passer-by in the foreground is a smear at this size).
     await page.evaluate(({ x, y, z, yaw, pitch, fov, card }) => {

@@ -1,0 +1,45 @@
+{
+  "release": "00de7c8760d3db0c2e9b19201703bda1bb940081eee6b4e906297b59b5283c7e",
+  "moves": [
+    "reveal",
+    "profile",
+    "orbit",
+    "rear",
+    "nose",
+    "crane"
+  ],
+  "wide": {
+    "film": "podium-wide.mp4",
+    "poster": "podium-wide-poster.webp",
+    "stills": [
+      "podium-wide-0.webp",
+      "podium-wide-1.webp",
+      "podium-wide-2.webp",
+      "podium-wide-3.webp",
+      "podium-wide-4.webp",
+      "podium-wide-5.webp"
+    ],
+    "size": [
+      1280,
+      720
+    ],
+    "seconds": 25.4
+  },
+  "upright": {
+    "film": "podium-upright.mp4",
+    "poster": "podium-upright-poster.webp",
+    "stills": [
+      "podium-upright-0.webp",
+      "podium-upright-1.webp",
+      "podium-upright-2.webp",
+      "podium-upright-3.webp",
+      "podium-upright-4.webp",
+      "podium-upright-5.webp"
+    ],
+    "size": [
+      720,
+      1280
+    ],
+    "seconds": 25.4
+  }
+}

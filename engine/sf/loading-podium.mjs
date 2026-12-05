@@ -1,15 +1,15 @@
 // The podium loader's film (#710, page/loading.html `podium`): the Richter K3 on a turntable in a dark studio, lit by
 // magenta and cyan neon, filmed by the engine itself in six slow moves and cut into one loop that plays while the
 // realm loads. The studio is built where the city is flat and dark at night (the east end of the Marina Green, looking
-// out over the bay): a glass floor of fine cells with a lit ring round the turntable, neon tubes of lamp cells, the
-// night's fog for the dark behind. The car is the release's own K3 (cars/suv.json, its true surfaces and detail atlas),
+// out over the bay): a polished floor of fine cells with a lit ring round the turntable, neon tubes of lamp cells,
+// dark walls and the night's fog behind. The car is the release's own K3 (cars/suv.json, its true surfaces and detail atlas),
 // in white, the paint that shows the neon best.
 //
 // Each move is flown a frame at a time (set the eye, let the picture settle three frames, take it), so the film is as
-// smooth as the moves are, whatever the machine's frame rate. ffmpeg cuts the six together with dissolves and a light
-// flash, the last dissolving into the first, so that it loops without a seam however long the realm takes.
+// smooth as the moves are, whatever the machine's frame rate. ffmpeg cuts the six together with fades through black, a
+// slide and a light flash, the last fading into the first, so that it loops without a seam however long the realm takes.
 //
-//   node sf/loading-podium.mjs [--no-build] [--dist dist-sf] [--only wide|upright] [--keep DIR] [--from DIR] [--peek DIR] [--crf 27]
+//   node sf/loading-podium.mjs [--no-build] [--dist dist-sf] [--only wide|upright] [--keep DIR] [--from DIR] [--peek DIR] [--crf 29]
 //
 // Writes, for the wide frame (1280 x 720) and the upright one (720 x 1280): sf/loaders/podium-<frame>.mp4 (H.264, 24
 // frames a second), its poster (its first frame, sf/loaders/podium-<frame>-poster.webp), one still of each move
@@ -53,8 +53,8 @@ const MOVES = [
   { name: 'nose', a: { ang: -14, far: 6.6, high: 0.3, fov: 28, at: [0.4, 0, 0.6] }, b: { ang: -22, far: 5.4, high: 0.34, fov: 28, at: [0.4, 0, 0.6] }, ap: 7 },
   { name: 'crane', a: { ang: -12, far: 6.4, high: 1.1, fov: 32, at: [0.2, 0, 0.6] }, b: { ang: -4, far: 6.0, high: 2.6, fov: 32, at: [0.2, 0, 0.55] }, ap: 5 },
 ]
-/** How each cut goes: a dissolve, a soft wipe, a flash. The last goes back to the first. */
-const CUTS = ['fade', 'smoothleft', 'fade', 'fadewhite', 'fade', 'fade']
+/** How each cut goes: through black (a dissolve between two angles of one car is a double exposure), a soft wipe, a flash of light. The last goes back to the first. */
+const CUTS = ['fadeblack', 'smoothleft', 'fadeblack', 'fadewhite', 'fadeblack', 'fadeblack']
 
 /** The studio, the car and the night, made in the page; the studio's middle in world cells, and the floor's height. */
 const STUDIO = { x: 493000, z: 655300, floor: 25 }
@@ -189,7 +189,7 @@ const cut = (frame, size, dir) => {
   // (Tagged BT.709, as browsers take a film of this size, so that the poster and the film are one colour.)
   chain.push(`[${last}][tail]xfade=transition=${CUTS[MOVES.length - 1]}:duration=${FADE}:offset=${length - FADE}[loop]`, `[loop]vignette=angle=PI/5,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]`)
   const filmFile = `podium-${frame}.mp4`, poster = `podium-${frame}-poster.webp`
-  ffmpeg([...inputs, '-filter_complex', chain.join(';'), '-map', '[v]', '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'slower', '-crf', arg('crf', '27'), '-tune', 'film', '-g', String(FPS * 2), '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', '-an', join(out, filmFile)])
+  ffmpeg([...inputs, '-filter_complex', chain.join(';'), '-map', '[v]', '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'slower', '-crf', arg('crf', '29'), '-tune', 'film', '-g', String(FPS * 2), '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', '-an', join(out, filmFile)])
   ffmpeg(['-i', join(out, filmFile), '-frames:v', '1', '-c:v', 'libwebp', '-quality', '80', '-compression_level', '6', join(out, poster)])
   // A still of each move, from its middle, for a visitor who wants no motion or saves data.
   const stills = MOVES.map((_, i) => {
