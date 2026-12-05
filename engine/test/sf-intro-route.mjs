@@ -56,8 +56,12 @@ export const BARRIER_CELLS = 5, RAIL_EVERY = 4
 export const OFF_LINE_M = 1
 /** IMPACT: speed lost in IMPACT_WINDOW_S (m/s): 6 m/s in a quarter second is 2.4 g, more than tyres brake at (about 1 g). */
 export const IMPACT_DROP = 6, IMPACT_WINDOW_S = 0.25
-/** AIRBORNE: the car's height above where it rode a moment before, beyond what the road's own grade explains (m). */
-export const AIR_M = 0.6
+/**
+ * AIRBORNE: the car's height above where it rode a moment before, beyond what the road's own grade explains (m). The
+ * grade is read off two rows before it at least AIR_BASE_M apart: the page logs on its frames, so two rows can land
+ * 0.1 m apart, and their slope is noise (a centimetre between them is 10%).
+ */
+export const AIR_M = 0.6, AIR_BASE_M = 4
 /** FELL: this far (m) under the surveyed road. STALL: under STALL_MS (m/s) for STALL_S after having been at speed. */
 export const FELL_M = 3, STALL_MS = 5, STALL_S = 1.5
 /** The drive's car is the page's own with the fleet's coupe's motor (sf/fleet.mjs `coupe`: top 590 cells a second, 212 km/h), so that 160 km/h is under its top. The Richter K3 is an SUV there (top 420, 151 km/h; 187 on boost). */
@@ -165,15 +169,21 @@ export function deckSteps(r, deckAt, from = 0, to = r.metres) {
  * A dip that sharp presses it down at 2 g and throws it up the far side.
  */
 export const HUMP_M = 16, HUMP_GRADE = 5
+/**
+ * KINK: the same reading over KINK_M metres either side, at KINK_GRADE. A joint where two grades meet within a few
+ * metres turns the road faster than HUMP_M shows: 3% in 8 m is 0.375% a metre, 0.75 g off a car's wheels at 160 km/h
+ * (v² times the turn). Over one, a car at chase speed rode 0.2 m light for 15 m (#712, 11,052 m).
+ */
+export const KINK_M = 8, KINK_GRADE = 3
 
 /**
  * Crests and dips in the decks the road rides, from the core's own answer (`deckAt` as deckSteps takes it): down the
  * middle of every lane, at every metre, the least-squares grade of the HUMP_M metres before against that of the HUMP_M
- * after. Returns { s, lat, value } where they differ by HUMP_GRADE or more: `lat` is the lane's middle (m right of the
+ * after (or `m` either side at `grade`, as KINK_M and KINK_GRADE). Returns { s, lat, value } where they differ by HUMP_GRADE or more: `lat` is the lane's middle (m right of the
  * line), `value` the change in percent, negative over a crest. No single step shows these: the upper deck's approach
  * at 3,166 m fell 1.1 m and rose 1.4 m at no more than 0.8 cells a metre.
  */
-export function deckHumps(r, deckAt, from = 0, to = r.metres) {
+export function deckHumps(r, deckAt, from = 0, to = r.metres, { m: M = HUMP_M, grade: GRADE = HUMP_GRADE } = {}) {
   const first = Math.ceil(from), last = Math.floor(to), rows = new Map(), humps = []
   for (let s = first; s <= last; s++) {
     const p = along(r, s)
@@ -183,17 +193,17 @@ export function deckHumps(r, deckAt, from = 0, to = r.metres) {
       rows.get(lat)[s - first] = deckAt(Math.round(p.x * 10 - p.dz * lat * 10), Math.round(p.z * 10 + p.dx * lat * 10), p.layer)
     }
   }
-  const n = HUMP_M + 1, sx = (HUMP_M * n) / 2, sxx = (HUMP_M * n * (2 * HUMP_M + 1)) / 6
+  const n = M + 1, sx = (M * n) / 2, sxx = (M * n * (2 * M + 1)) / 6
   for (const [lat, y] of rows) {
-    // (The grade over y[a] to y[a + HUMP_M] in percent: cells a metre times ten; null where the lane has no deck there.)
+    // (The grade over y[a] to y[a + M] in percent: cells a metre times ten; null where the lane has no deck there.)
     const grade = (a) => {
       let sy = 0, sxy = 0
-      for (let k = 0; k <= HUMP_M; k++) { if (y[a + k] === null) return null; sy += y[a + k]; sxy += k * y[a + k] }
+      for (let k = 0; k <= M; k++) { if (y[a + k] === null) return null; sy += y[a + k]; sxy += k * y[a + k] }
       return ((n * sxy - sx * sy) / (n * sxx - sx * sx)) * 10
     }
-    for (let i = HUMP_M; i + HUMP_M < y.length; i++) {
-      const before = grade(i - HUMP_M), after = grade(i)
-      if (before !== null && after !== null && Math.abs(after - before) >= HUMP_GRADE) humps.push({ s: first + i, lat: Math.round(lat * 10) / 10, value: Math.round((after - before) * 10) / 10 })
+    for (let i = M; i + M < y.length; i++) {
+      const before = grade(i - M), after = grade(i)
+      if (before !== null && after !== null && Math.abs(after - before) >= GRADE) humps.push({ s: first + i, lat: Math.round(lat * 10) / 10, value: Math.round((after - before) * 10) / 10 })
     }
   }
   return humps
@@ -241,9 +251,11 @@ export function driveFaults(log, events = []) {
     let j = i
     while (j > 0 && r.t - log[j - 1].t <= IMPACT_WINDOW_S && log[j - 1].s <= r.s) j--
     if (j < i && log[j].v - r.v >= IMPACT_DROP) flags.push({ kind: 'IMPACT', s: r.s, lat: r.lat, value: log[j].v - r.v, note: `speed lost in ${IMPACT_WINDOW_S} s (m/s)` })
-    // Height against a line through the two rows before: a road's grade changes slowly, a launch does not.
-    if (i >= 2 && log[i - 2].s < log[i - 1].s && log[i - 1].s < r.s && r.s - log[i - 2].s < 30) {
-      const a = log[i - 2], b = log[i - 1], expect = b.y + ((b.y - a.y) / (b.s - a.s)) * (r.s - b.s)
+    // Height against a line through two rows before: a road's grade changes slowly, a launch does not.
+    let k = i - 2
+    while (k >= 0 && log[i - 1].s - log[k].s < AIR_BASE_M) k--
+    if (k >= 0 && log[i - 1].s < r.s && r.s - log[k].s < 30 + AIR_BASE_M) {
+      const a = log[k], b = log[i - 1], expect = b.y + ((b.y - a.y) / (b.s - a.s)) * (r.s - b.s)
       if (Math.abs(r.y - expect) >= AIR_M) flags.push({ kind: 'AIRBORNE', s: r.s, lat: r.lat, value: r.y - expect, note: 'height off the grade it was riding (m)' })
     }
     if (r.v > 20) { fast = true; slowSince = null }
