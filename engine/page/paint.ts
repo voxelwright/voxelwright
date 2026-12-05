@@ -70,6 +70,13 @@ export const SWATCHES: readonly (readonly [name: string, colour: number])[] = [
   ['Midnight blue', 16 + 16 * 10 + 6], ['Violet', 16 + 19 * 10 + 5], ['Porcelain', 1], ['Sterling', 5], ['Graphite', 11], ['Black', 14],
 ]
 
+/** A respray's colour by its swatch's name ("Teal"), or null for a colour picked off the swatches or none (#752). */
+export function paintName(r: Respray | null | undefined): string | null {
+  if (!r?.colour) return null
+  const c = nearestColour(r.colour)
+  return SWATCHES.find(([, s]) => s === c)?.[0] ?? null
+}
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 /** The picker's markup: the colour (swatches, when given, and a well for any other), a factory reset and the finishes. */

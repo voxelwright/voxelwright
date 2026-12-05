@@ -136,8 +136,8 @@ import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
 import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
-import { coatOf, type Respray } from './paint.ts'
-import { forgetPlace, remember, replayIntro } from './remember.ts'
+import { coatOf, paintName, type Respray } from './paint.ts'
+import { forgetPlace, introAddress, remember, replayIntro } from './remember.ts'
 
 // The landing (#708, landing.ts): this page as zahynailo.dev's front page, the realm's first view and nothing of the
 // game. `globalThis.VW_LANDING` is a constant in each bundle (sf/build.mjs `define`: true in the landing's, false in the
@@ -723,9 +723,10 @@ async function main() {
   const chosen = !!joined && (!!ticket || askedYes)
   const scenarioAsked = query.get('scenario')?.trim() || ''
   // The K3's delivery (#711, features/garages.ts): `?delivery=1` starts it in the K3 down the street from the garage
-  // until the intro (#712) hands it over. It opens every garage in the city (#733), as `?garages=1` does without it.
-  const deliveryAsked = query.get('delivery') === '1', garagesAsked = query.get('garages') === '1'
-  const garagesOpen = deliveryAsked || garagesAsked ? openGarages() : []
+  // until the intro (#712) hands it over; the settings' "Play the intro" asks for it. Every garage in the city is open
+  // (#733) unless `?garages=0` (the landing has none).
+  const deliveryAsked = query.get('delivery') === '1'
+  const garagesOpen = !globalThis.VW_LANDING && (deliveryAsked || query.get('garages') !== '0') ? openGarages() : []
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
@@ -5210,7 +5211,7 @@ async function main() {
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
-      saved: { forget: () => savedGame.forget(), replayIntro: () => savedGame.replayIntro() },
+      saved: { forget: () => savedGame.forget(), playIntro: () => savedGame.playIntro() },
       ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
     realmUiRef = realmUi
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
@@ -5426,7 +5427,9 @@ async function main() {
       shown: () => unveil?.(),
       pointOut: () => {
         const car = carSummon.car, k = car ? carKindOf(car) : null
-        const name = k?.from === 'summon' ? `${k.color.toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}` : k?.from === 'street' ? k.name : 'car'
+        // (In the colour it wears: a garage's respray, by its swatch's name, over the colour it was made in, #752.)
+        const sprayed = k && k.from !== 'other' ? paintName(k.respray) : null
+        const name = k?.from === 'summon' ? `${(sprayed ?? k.color).toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}` : k?.from === 'street' ? (sprayed ? `${sprayed.toLowerCase()} ${k.name}` : k.name) : 'car'
         over.notice(`Your ${name} is parked nearby`, 5000)
       },
     })
@@ -5435,7 +5438,9 @@ async function main() {
     void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
   }
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
-  const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, replayIntro: () => replayIntro(save) }
+  // "Play the intro" (#707): marks it unseen and plays it now. Until the chase (#712) lands, the intro is its last part,
+  // the K3's delivery to the garage (`?delivery=1`).
+  const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, playIntro: () => { replayIntro(save); location.assign(introAddress(location.href)) } }
   Object.assign((globalThis as unknown as { engine: object }).engine, { save, remembering, savedGame })
   watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
@@ -5599,7 +5604,7 @@ async function main() {
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })
   // Garages (#711, features/garages.ts): a bay cut into each open garage's building, where the player's car is mended
   // and resprayed, the paint kept with the car (save.ts `respray`). Not in a shared world.
-  const garages = !far && (deliveryAsked || garagesAsked) ? features.start('garages', {
+  const garages = !far && garagesOpen.length ? features.start('garages', {
     land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
     open: garagesOpen,
     places: ensurePlacesPayload,

@@ -134,6 +134,8 @@ let markers: MapMarker[] = []
 let paintShown: Respray | null = null
 /** Seconds to the next spark or puff of paint. */
 let nextBit = 0
+/** The mechanic is hidden for now (owner, 2026-12-05): the work goes on with no one in the bay, its sparks off the car. */
+export const MECHANIC_SHOWN = false
 /** Where the mechanic stood last (cells), kept as the car leaves so they wave it off from there. */
 let mechanic: { at: [number, number, number]; yaw: number } | null = null
 /** The mechanic: navy coveralls, a cap, gloves, a wrench in the hand. */
@@ -288,7 +290,7 @@ export const garagesFeature: GaragesFeature = {
   markers: () => markers,
   folk(seconds) {
     const o = init, phase = work?.phase ?? 'idle', bay = work?.bay
-    if (!o || !bay || phase === 'idle') { mechanic = null; return [] }
+    if (!MECHANIC_SHOWN || !o || !bay || phase === 'idle') { mechanic = null; return [] }
     const car = phase === 'leaving' ? null : o.riding(), seen = car ? o.where(car) : null, w = seen && inBay(bay, seen.at, 0) ? seen : null
     if (w && phase !== 'finishing') mechanic = mechanicAt(bay, w.at, w.front, o.eye().at, o.tall())
     if (!mechanic) return []

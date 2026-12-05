@@ -122,24 +122,32 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
   }
   if (nearestOff) seen.push(nearestOff)
   seen.sort((a, b) => a.d - b.d)
-  const labels: [number, number, number, number][] = []
+  // Where each pin's badge is drawn (on the full map it stands on a stem above its place). A pin whose badge would
+  // cover a nearer one's is left out until the map is zoomed in far enough to part them (#733: two shops a door apart).
+  const kept: { m: MapMarker; x: number; y: number; off: boolean }[] = []
   for (const { m, off, ...at } of seen) {
     let { x, y } = at
     if (off) { x = Math.max(r + 2, Math.min(w - r - 2, x)); y = Math.max(r + 2, Math.min(h - r - 2, y)) }
+    const by = named ? y - (r + 7) : y
+    if (named && kept.some((k) => Math.hypot(k.x - x, k.y - by) < r * 2 + 2)) continue
+    kept.push({ m, x, y: by, off })
+  }
+  // The pins first, then their names over them all, so no pin's stem or badge is drawn across a name.
+  for (const { m, x, y, off } of kept) {
     ctx.save()
     ctx.globalAlpha = off ? 0.82 : 1
     ctx.shadowColor = 'rgba(0, 0, 0, 0.4)'
     ctx.shadowBlur = 4
     // On the full map a pin stands over its place on a stem, so the player's arrow there does not hide it.
     if (named) {
+      const foot = y + r + 7
       ctx.beginPath()
-      ctx.moveTo(x - r * 0.5, y - r - 4)
-      ctx.lineTo(x + r * 0.5, y - r - 4)
-      ctx.lineTo(x, y)
+      ctx.moveTo(x - r * 0.5, foot - r - 4)
+      ctx.lineTo(x + r * 0.5, foot - r - 4)
+      ctx.lineTo(x, foot)
       ctx.closePath()
       ctx.fillStyle = m.colour
       ctx.fill()
-      y -= r + 7
     }
     ctx.beginPath()
     ctx.arc(x, y, r, 0, Math.PI * 2)
@@ -157,22 +165,37 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
     ctx.fillStyle = '#ffffff'
     ctx.fill(glyph)
     ctx.restore()
-    if (named && !off) {
-      ctx.save()
-      ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
-      const box: [number, number, number, number] = [x - r, y - 8, x + r + 7 + ctx.measureText(m.name).width, y + 8]
-      if (labels.some((b) => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])) { ctx.restore(); continue }
-      labels.push(box)
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      ctx.lineWidth = 3.6
-      ctx.strokeStyle = 'rgba(10, 15, 24, 0.92)'
-      ctx.strokeText(m.name, x + r + 5, y)
-      ctx.fillStyle = '#ffffff'
-      ctx.fillText(m.name, x + r + 5, y)
-      ctx.restore()
-    }
   }
+  if (!named) return
+  // A name goes to the right of its pin, or to its left where the right has no room on the canvas; never over
+  // another name or another pin (its badge and stem), the nearer the middle named first.
+  const pins = kept.map(({ x, y }): [number, number, number, number] => [x - r, y - r, x + r, y + r * 2 + 7])
+  const labels: [number, number, number, number][] = []
+  const hits = (box: readonly number[], own: number) => box[0] < 2 || box[2] > w - 2 || box[1] < 2 || box[3] > h - 2
+    || labels.some((b) => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])
+    || pins.some((b, i) => i !== own && b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])
+  ctx.save()
+  ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+  ctx.textBaseline = 'middle'
+  kept.forEach(({ m, x, y, off }, i) => {
+    if (off) return
+    const tw = ctx.measureText(m.name).width
+    const right: [number, number, number, number] = [x + r + 3, y - 8, x + r + 7 + tw, y + 8]
+    const left: [number, number, number, number] = [x - r - 7 - tw, y - 8, x - r - 3, y + 8]
+    const box = !hits(right, i) ? right : !hits(left, i) ? left : null
+    if (!box) return
+    labels.push(box)
+    const tx = box === right ? x + r + 5 : x - r - 5
+    // (On a dark plate, so the map's own marks, a one-way arrow or a tree, never show between its words.)
+    ctx.fillStyle = 'rgba(13, 17, 25, 0.78)'
+    ctx.beginPath()
+    ctx.roundRect(box[0], box[1] + 1, box[2] - box[0], box[3] - box[1] - 2, 4)
+    ctx.fill()
+    ctx.textAlign = box === right ? 'left' : 'right'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(m.name, tx, y)
+  })
+  ctx.restore()
 }
 
 export type MapWaypoint = GpsStop
