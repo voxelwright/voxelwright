@@ -31,6 +31,7 @@ import {
   resolveWorkbenchSuite,
 } from './workbench-suites.mjs'
 import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
+import { amberGate } from './lamp-look.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -1493,6 +1494,8 @@ async function cmdShot(opts = {}) {
     const assetId = opts.assetId ?? flag('id')
     if (!assetId) throw new Error(`--crops for "${shotName}" needs the hero it was taken of (--id <id>): crops are per car`)
     roiTiles = extractAndWriteShotRoiCrops(fullDecoded, assetId, shotName, cropsDir)
+    // A car whose lamps draw no amber fails on an amber headlamp crop (#584), after the crop is on disk to look at.
+    for (const tile of roiTiles) amberGate(assetId, tile.roi, tile.img)
     if (roiTiles.length) {
       cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
       if (!opts.deferContactSheet) {

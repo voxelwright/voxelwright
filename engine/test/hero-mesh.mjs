@@ -1185,11 +1185,33 @@ test('the hero shader moves rigid parts, the hood and the seams with one functio
   assert.match(src, /let matteBack = !front && \(\(obj\.sizeMode\.w & 4u\) != 0u \|\| m\.charAmt > 0\.5 \|\| openedBack\);/)
 })
 
+test('each car\'s lamp signature packs into parts.y with zero as the old look, and the shader reads every style (#584)', async () => {
+  const { LAMP_HEAD, LAMP_TAIL, LAMP_NO_BROW, LAMP_AUX_WHITE, LAMP_HEAD_SHIFT, LAMP_TAIL_SHIFT, LIVERY_ON, LIVERY_BLANK_PLATES, LIVERY_GRILLE_SHIFT, packLamps, parseHeroLamps } = await import('../page/hero-livery.ts')
+  const { HERO_VEHICLES, DEFAULT_HERO_LAMPS, heroLamps } = await import('../sf/hero-vehicles.mjs')
+  // A record baked before heroLamps draws the Richter's look, and so does the Richter's own entry.
+  assert.equal(packLamps(undefined), 0)
+  assert.equal(packLamps(parseHeroLamps(heroLamps('suv'), 'suv.json')), 0)
+  assert.equal(packLamps(parseHeroLamps(heroLamps('steiner'), 'steiner.json')), (LAMP_HEAD.ring << LAMP_HEAD_SHIFT | LAMP_NO_BROW | LAMP_AUX_WHITE | LAMP_TAIL.bar << LAMP_TAIL_SHIFT) >>> 0)
+  assert.equal(packLamps(parseHeroLamps(heroLamps('patrol'), 'patrol.json')), (LAMP_HEAD.strip << LAMP_HEAD_SHIFT | LAMP_NO_BROW | LAMP_AUX_WHITE | LAMP_TAIL.rings << LAMP_TAIL_SHIFT) >>> 0)
+  // Bits 18-23 never touch the livery's: second-colour parts, LIVERY_ON, blank plates, the grille byte.
+  const all = packLamps({ head: 'strip', brow: false, aux: 'white', tail: 'bar' }) | (3 << LAMP_HEAD_SHIFT) | (3 << LAMP_TAIL_SHIFT)
+  assert.equal(all & (0xffff | LIVERY_ON | LIVERY_BLANK_PLATES | (0xff << LIVERY_GRILLE_SHIFT)), 0)
+  // Every hero's lamps parse; a car with none gets the plain default; a bad record throws naming it.
+  for (const id of Object.keys(HERO_VEHICLES)) assert.ok(parseHeroLamps(heroLamps(id), `${id}.json`))
+  assert.deepEqual(DEFAULT_HERO_LAMPS, { head: 'strip', brow: false, aux: 'white', tail: 'bar' })
+  assert.throws(() => parseHeroLamps({ head: 'kidney', brow: false, aux: 'white', tail: 'bar' }, 'x.json'), /Invalid heroLamps for x.json: head/)
+  const src = HERO_SHADER
+  for (const piece of ['fn ringOptics(', 'fn stripOptics(', 'fn headOptics(', `== ${LAMP_TAIL.rings}u`, `== ${LAMP_TAIL.bar}u`, `& ${LAMP_AUX_WHITE}u`, `& ${LAMP_NO_BROW}u`]) assert.ok(src.includes(piece), `the shader reads ${piece}`)
+  // Both headlamp branches, intact and smashed, draw the car's own signature.
+  assert.equal(src.split('headOptics(uv, outward, lensAspect, parallax, footprint)').length - 1, 2)
+  assert.ok(!src.includes('let optics = frontOptics('))
+})
+
 test('a smashed front headlamp shades as a cracked lens over broken internals, the tail lamps keep their cavity', () => {
   const src = HERO_SHADER
   const lamp = src.slice(src.indexOf('if (shattered && !rear) {'), src.indexOf('} else if (shattered) {'))
   assert.ok(lamp.length > 200, 'the front shattered branch exists ahead of the rear one')
-  for (const piece of ['lampShards(vec2f(outward, uv.y), lampAA)', 'frontOptics(uv, outward, parallax, footprint)', 'm.coat = 0.75 * (1.0 - gone)', 'm.normal = normalize(m.normal + tUnit * tilt.x + bUnit * tilt.y)']) {
+  for (const piece of ['lampShards(vec2f(outward, uv.y), lampAA)', 'headOptics(uv, outward, lensAspect, parallax, footprint)', 'm.coat = 0.75 * (1.0 - gone)', 'm.normal = normalize(m.normal + tUnit * tilt.x + bUnit * tilt.y)']) {
     assert.ok(lamp.includes(piece), `the smashed lamp uses ${piece}`)
   }
   assert.match(src, /fn lampShards\(q: vec2f, aa: f32\) -> vec4f \{/)
