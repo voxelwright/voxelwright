@@ -377,7 +377,7 @@ void CombustionChamber::flow(double dt) {
     // cylinder is barely above the pipe when the valve opens and the jet is slow; under load it opens
     // on several atmospheres, the jet is supersonic and its noise many times stronger. That is why a
     // real engine's noise comes in a burst with each firing, grows with load faster than the firings
-    // themselves and almost vanishes at idle. Capped at Mach 2, where measured efficiencies level off.
+    // themselves and almost vanishes at idle. Capped at JET_MACH_LIMIT.
     const double p_cylinder = m_system.pressure(), p_runner = m_exhaustRunnerAndPrimary.pressure();
     const GasSystem &upstream = p_cylinder >= p_runner ? m_system : m_exhaustRunnerAndPrimary;
     const double p_ratio = p_cylinder >= p_runner ? p_runner / p_cylinder : p_cylinder / p_runner;
@@ -388,7 +388,7 @@ void CombustionChamber::flow(double dt) {
     const double exhaustFlow = GasSystem::flow(flowParams);
 
     if (exhaustFlow != 0 && p_ratio > 0 && p_ratio < 1) {
-        const double mach_2 = std::fmin(4.0, (2 / (hcr - 1)) * (std::pow(p_ratio, -(hcr - 1) / hcr) - 1));
+        const double mach_2 = std::fmin(JET_MACH_LIMIT * JET_MACH_LIMIT, (2 / (hcr - 1)) * (std::pow(p_ratio, -(hcr - 1) / hcr) - 1));
         const double mach = std::sqrt(mach_2);
         const double speed_2 = mach_2 * c_upstream * c_upstream / (1 + 0.5 * (hcr - 1) * mach_2);
         const double kinetic = 0.5 * std::abs(exhaustFlow) * molarMass * speed_2;   // J this step

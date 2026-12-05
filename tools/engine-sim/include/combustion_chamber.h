@@ -142,25 +142,31 @@ class CombustionChamber : public atg_scs::ForceGenerator {
 
         // Voxelwright: the cycle-to-cycle model's numbers (see ignite()); each is scaled by the fuel's
         // cyclic_variation. Deviation of the log of flame speed, the kernel's mean wait, and the chance of
-        // a partial burn or a misfire, for a clean charge and at the dilution limit. Set so the work of a
-        // burn varies about 2% under load and 7% at idle (Heywood 9.4: 1 to 3%, and 5 to 15%), and a
-        // healthy engine stumbles at idle about twice a minute and never under load; a tired one is the
-        // fuel's cyclic_variation and misfire above 1.
+        // a partial burn or a misfire, for a clean charge and at the dilution limit. Set against steady
+        // recordings of three real idles: a six idling by itself then turns within about 1% of its mean
+        // from cycle to cycle and is 0.87 to 0.91 like itself one cycle later (the recordings: 0.5 to 1%,
+        // 0.82 to 0.93), with the work of a burn varying about 5% at idle and 2% under load (Heywood
+        // 9.4: 5 to 15%, and 1 to 3%). Half as much again (0.06, 0.0002, 0.25) wandered twice as far as
+        // the recordings. A healthy engine stumbles at idle about twice a minute and never under load;
+        // a tired one is the fuel's cyclic_variation and misfire above 1.
         static constexpr double SPEED_SIGMA_CLEAN = 0.02;
-        static constexpr double SPEED_SIGMA_DILUTE = 0.06;
+        static constexpr double SPEED_SIGMA_DILUTE = 0.04;
         static constexpr double KERNEL_DELAY_CLEAN = 0.00002;
-        static constexpr double KERNEL_DELAY_DILUTE = 0.0002;
+        static constexpr double KERNEL_DELAY_DILUTE = 0.00015;
         static constexpr double PARTIAL_CLEAN = 0.0;
         static constexpr double PARTIAL_AT_LIMIT = 0.002;
         static constexpr double MISFIRE_AT_LIMIT = 0.0005;
         // The share kept of upstream's own draw of burning efficiency, which alone scattered an idling
         // engine's work by a quarter and so its speed by tens of rpm, far more than an engine's.
-        static constexpr double EFFICIENCY_SHARE = 0.25;
+        static constexpr double EFFICIENCY_SHARE = 0.1;
 
         // Voxelwright: the share of a Mach 1 jet's kinetic power that leaves as sound; times Mach^5
-        // for any other jet. Lighthill's figure for cold jets is about 1e-4 x Mach^5, and measured
-        // efficiencies level off near 1e-2 by Mach 2.
+        // for any other jet (Lighthill's figure for cold jets is about 1e-4 x Mach^5), up to
+        // JET_MACH_LIMIT. The limit is set by ear's stand-in, not derived: at Mach 2 a full-throttle
+        // render's bands above 2 kHz sat at the top of the 25 dB spread of four recordings of revving
+        // engines, at 1.4 (a pressure ratio of about 3 across the valve) inside it.
         static constexpr double JET_ACOUSTIC_EFFICIENCY = 1e-4;
+        static constexpr double JET_MACH_LIMIT = 1.4;
 
         bool m_litLastFrame;
 

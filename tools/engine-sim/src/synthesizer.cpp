@@ -77,21 +77,30 @@ void Synthesizer::initialize(const Parameters &p) {
         m_filters[i].flowNoiseLow.setCutoffFrequency(FlowNoiseLowCutoff);
         m_filters[i].flowNoiseLow.m_dt = 1 / m_audioSampleRate;
         m_filters[i].flowNoiseHigh.setCutoffFrequency(FlowNoiseHighCutoff, m_audioSampleRate);
+        m_filters[i].flowNoiseAir.setCutoffFrequency(FlowNoiseAirCutoff);
+        m_filters[i].flowNoiseAir.m_dt = 1 / m_audioSampleRate;
+        m_filters[i].flowNoiseAir2.setCutoffFrequency(FlowNoiseAirCutoff);
+        m_filters[i].flowNoiseAir2.m_dt = 1 / m_audioSampleRate;
     }
 
     // What the band filters leave of white noise, measured once with filters of its own.
     {
         SeededRandom random(1);
-        LowPassFilter low;
+        LowPassFilter low, air, air2;
         ButterworthLowPassFilter<float> high;
         low.setCutoffFrequency(FlowNoiseLowCutoff);
         low.m_dt = 1 / m_audioSampleRate;
         high.setCutoffFrequency(FlowNoiseHighCutoff, m_audioSampleRate);
+        air.setCutoffFrequency(FlowNoiseAirCutoff);
+        air.m_dt = 1 / m_audioSampleRate;
+        air2.setCutoffFrequency(FlowNoiseAirCutoff);
+        air2.m_dt = 1 / m_audioSampleRate;
         double sum = 0;
         const int n = 1 << 16;
         for (int i = 0; i < n; ++i) {
             const float white = (float)random.bipolar();
-            const float v = high.fast_f(white - low.fast_f(white));
+            const float top = white - air.fast_f(white);
+            const float v = high.fast_f(white - low.fast_f(white)) + FlowNoiseAir * (top - air2.fast_f(top));
             if (i >= 4096) sum += (double)v * v;
         }
         m_flowNoiseNorm = (float)(1.0 / std::sqrt(sum / (n - 4096)));
@@ -335,7 +344,9 @@ float Synthesizer::renderSample(int inputSample) {
         const float flowLevel = m_inputChannels[m_inputChannelCount + i].transferBuffer[inputSample];
         if (flowLevel > 0) {
             const float white = (float)m_filters[i].flowNoiseRandom.bipolar();
-            const float band = m_filters[i].flowNoiseHigh.fast_f(white - m_filters[i].flowNoiseLow.fast_f(white));
+            const float top = white - m_filters[i].flowNoiseAir.fast_f(white);
+            const float band = m_filters[i].flowNoiseHigh.fast_f(white - m_filters[i].flowNoiseLow.fast_f(white))
+                + FlowNoiseAir * (top - m_filters[i].flowNoiseAir2.fast_f(top));
             v_in += flowLevel * m_flowNoiseNorm * band;
         }
 

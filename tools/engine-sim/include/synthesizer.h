@@ -64,14 +64,20 @@ class Synthesizer {
             SeededRandom flowNoiseRandom;
             LowPassFilter flowNoiseLow;
             ButterworthLowPassFilter<float> flowNoiseHigh;
+            LowPassFilter flowNoiseAir, flowNoiseAir2;
         };
 
         // Voxelwright: the flow noise's shape before the exhaust's response: a hump from a few hundred
-        // hertz to two kilohertz, falling above. After the response it loses about five decibels an octave band
-        // from two kilohertz up, as exhaust recordings do (#715). The level may move as fast as a burst
-        // a firing.
+        // hertz to two kilohertz, and above it a share of the white noise itself (FlowNoiseAir, over two
+        // one-pole corners at FlowNoiseAirCutoff), because the hump alone left the top octave empty
+        // (-58 to -70 dB of the whole in the 8 kHz band) where every recording has air (-25 to -39).
+        // After the response the bands fall from two kilohertz up roughly as exhaust recordings do
+        // (#715); the 8 kHz band is still some 7 dB under them, which is the response's own roll-off.
+        // The level may move as fast as a burst a firing.
         static constexpr float FlowNoiseLowCutoff = 300.0f;
         static constexpr float FlowNoiseHighCutoff = 2000.0f;
+        static constexpr float FlowNoiseAirCutoff = 6000.0f;
+        static constexpr float FlowNoiseAir = 0.3f;
         static constexpr float FlowNoiseLevelCutoff = 1500.0f;
 
     public:
