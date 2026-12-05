@@ -102,8 +102,8 @@ const PATROL_CROPS = {
   'patrol-livery-side': [...livery(PATROL_WHITE_CROPS['podium-white-side']), { roi: 'livery-door', x: 420, y: 230, w: 420, h: 260, scale: 4 }],
 }
 /**
- * The Steiner's own 4x crops (1280 x 720), read off its frames (steiner-pilot): a short, low rear-engine coupe whose
- * lamps sit high in the wings and whose intakes are three openings across the front bumper.
+ * The Steiner's own 4x crops (1280 x 720): the patrol's boxes moved onto its high wing lamps and three-opening front
+ * bumper, checked against its first steiner-all frames.
  */
 const STEINER_CROPS = {
   'podium-white-front': [
