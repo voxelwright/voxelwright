@@ -129,7 +129,7 @@ A barricade works the other way round. While it stands, `seal` closes its alley'
 - the clearance: a roadside breaker stands at least 0.3 m off the carriageway, and a hit at its weakest pillar lands it across at least 2 m of road; a gantry clears 4.6 m
 - the spacing between breakers
 
-Nothing in the game calls this yet. The page still has to stamp the blueprints into the world, pass car hits to `hit`, step the field each frame, and tell the pursuit director where each one landed (`breakerCollapse`).
+A race puts the breakers near its course into the world with `stampBoxes`, which writes each 20 cm voxel as one box of 10 cm cells, and tells the pursuit director where each one landed (`breakerCollapse`). [Pursuit breakers](/racing#pursuit-breakers) in the racing page says how a car brings one down.
 
 ## Checks
 
