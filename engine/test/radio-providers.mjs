@@ -233,6 +233,16 @@ console.log('Streaming providers & unified radio (Node unit + mocked SDK adapter
       hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 0 }),
       flush: () => {},
     }
+    const podiumStore = memoryStorage()
+    const podiumRadio = createRadio(fakeVoice, { storage: podiumStore, defaultStation: 'baydrive' })
+    podiumRadio.frame([0, 0, 0], 0, 0.1, 0)
+    check(podiumRadio.state.station.id === 'baydrive' && podiumRadio.state.playing, 'a fresh podium starts Bay Drive FM on audio unlock')
+    podiumRadio.tune('off')
+    podiumRadio.dispose()
+    const quietPodium = createRadio(fakeVoice, { storage: podiumStore, defaultStation: 'baydrive' })
+    check(!quietPodium.state.active, 'the podium remembers switching the radio off')
+    quietPodium.dispose()
+
     const freshStore = memoryStorage()
     const freshRadio = createRadio(fakeVoice, { storage: freshStore })
     freshRadio.setDriving(true)

@@ -149,7 +149,7 @@ let paletteRgb: Float32Array | undefined
  * finishes (paint material and tint); any other paint is the colour most of the outside look's paint cells
  * (`outside`, kinds with the paint bit) are. A car wearing its livery takes the livery's tint instead (`vehicleHero`).
  */
-export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | undefined): { tint?: HeroInstance['paintTint']; paintMaterialId?: number } {
+export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | undefined, frequencies?: ArrayLike<number>): { tint?: HeroInstance['paintTint']; paintMaterialId?: number } {
   if (paint === undefined || paint.variant === 'white') return {}
   // Pacific Blue Pearl metallic (EPFL RGL [1] Pearl flake tinted to Pacific Blue).
   if (paint.variant === 'navy') return { paintMaterialId: 1, tint: [0.05, 0.16, 0.42, 1] }
@@ -159,12 +159,19 @@ export function heroPaintFinish(paint: HeroPaint, outside: ArrayLike<number> | u
   if (paint.variant === 'black') return { paintMaterialId: 4, tint: [0.014, 0.015, 0.018, 1] }
   if (!outside) return {}
   const counts = new Uint32Array(256)
-  for (let i = 0; i < outside.length; i++) if (outside[i] & PAINT_BIT) counts[outside[i] >>> 8]++
+  for (let i = 0; i < outside.length; i++) if (outside[i] & PAINT_BIT) counts[outside[i] >>> 8] += frequencies?.[i] ?? 1
   let most = 0
   for (let i = 1; i < counts.length; i++) if (counts[i] > counts[most]) most = i
   if (!counts[most]) return {}
   const rgb = paletteRgb ??= palette()
   return { tint: [rgb[most * 4], rgb[most * 4 + 1], rgb[most * 4 + 2], 1] }
+}
+
+/** A compact palette plus its cell counts gives the same finish as the expanded outside skin. */
+export function heroAppearance(livery: HeroLivery | undefined, paint: HeroPaint, outside?: ArrayLike<number>, frequencies?: ArrayLike<number>) {
+  const liveryOn = livery !== undefined && wearsLivery(livery, paint)
+  return livery && liveryOn ? { liveryOn, tint: [...livery.primary, 1] as const }
+    : { ...(livery ? { liveryOn } : {}), ...heroPaintFinish(paint, outside, frequencies) }
 }
 
 /**
@@ -200,10 +207,8 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
     surfaceMask = { ...doc.heroSurfaceMask, url: new URL(doc.heroSurfaceMask.url, base).href }
   }
   const livery = parseHeroLivery(doc.heroLivery, url)
-  const worn = livery !== undefined && wearsLivery(livery, paint)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
-    ...(worn ? {} : heroPaintFinish(paint, outside)),
-    ...(livery ? { livery, liveryOn: worn, ...(worn ? { tint: [...livery.primary, 1] as const } : {}) } : {}),
+    ...heroAppearance(livery, paint, outside), ...(livery ? { livery } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
