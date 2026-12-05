@@ -1314,6 +1314,7 @@ export interface Marcher {
   updateEnvProbe(
     encoder: GPUCommandEncoder,
     worldPos: readonly [number, number, number],
+    /** `timing`: its begin opens the trace; its end closes the last mip prefilter pass (the trace, with no mips). */
     opts?: { cameraCut?: boolean; fog?: number; shadows?: boolean; podiumDarkroom?: boolean; timing?: GPUComputePassTimestampWrites },
   ): { readonly texture: GPUTextureView; readonly sampler: GPUSampler; readonly maxMip: number; readonly stats: EnvProbeStats } | null
   /** Current HDR environment reflection cubemap stats, or null if unavailable. */
@@ -4985,14 +4986,20 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const fogTint: [number, number, number] = [0.68 * fogLit, 0.74 * fogLit, 0.82 * fogLit]
       paceRan(PACE_GPU_ENV_PROBE); if (plan.isWarmup) mark(ENV_PROBE_WARMUP)
       envProbe.writeParams(plan.originAnchorRel, plan.faceStart, plan.faceCount, opts?.shadows !== false, fogLvl, fogTint)
-      const pass = encoder.beginComputePass({ label: 'march-env-probe-trace', timestampWrites: opts?.timing })
+      // `timing`'s end goes on the last mip prefilter pass, so the pair spans the bucket's passes (pace-probe.ts envProbe).
+      const ts = opts?.timing
+      const endOnMips = ts?.endOfPassWriteIndex !== undefined && envProbe.mips > 1
+      const traceTs: GPUComputePassTimestampWrites | undefined = ts && endOnMips
+        ? (ts.beginningOfPassWriteIndex !== undefined ? { querySet: ts.querySet, beginningOfPassWriteIndex: ts.beginningOfPassWriteIndex } : undefined)
+        : ts
+      const pass = encoder.beginComputePass({ label: 'march-env-probe-trace', timestampWrites: traceTs })
       pass.setPipeline(pipe)
       pass.setBindGroup(0, reflWorldBind0)
       pass.setBindGroup(1, envProbeBind1)
       pass.setBindGroup(2, reflSkyBind2)
       pass.dispatchWorkgroups(envProbe.size >> 3, envProbe.size >> 3, plan.faceCount)
       pass.end()
-      envProbe.prefilterMips(encoder)
+      envProbe.prefilterMips(encoder, endOnMips ? { querySet: ts!.querySet, endOfPassWriteIndex: ts!.endOfPassWriteIndex } : undefined)
       return { texture: envProbe.cubeView, sampler: envProbe.sampler, maxMip: envProbe.mips - 1, stats: envProbe.stats }
     },
   }

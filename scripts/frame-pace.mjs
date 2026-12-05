@@ -7,7 +7,8 @@
 //       the probe on, waits for the world, sets the frame rate, runs --eval, empties the ring, records --seconds and
 //       reads the ring back through the Studio extension `pace` (no global of its own). Default page: the engine
 //       server's /city. --sf serves an SF release build (engine/dist-sf, or --dist) and boots Studio into it as the game
-//       hub does; --url opens any page (the probe must be in what it serves).
+//       hub does; --url opens any page (the probe must be in what it serves). --require-timed visTrace,shade,...
+//       fails the run unless each named GPU bucket got at least one time from the frame clock.
 //   node scripts/frame-pace.mjs --dump ring.json [--target-ms N] [--out DIR]
 //       Judges a ring already dumped (the Studio tool `game_ext_pace_dump`, or a run's ring.json).
 //   node scripts/frame-pace.mjs --compare before.json after.json
@@ -40,6 +41,7 @@ const { values: opt, positionals } = parseArgs({
     size: { type: 'string', default: '1280x720', description: 'the page\'s viewport, CSS pixels' },
     out: { type: 'string', default: 'frame-pace-out', description: 'where ring.json, pace-report.json and pace-strip.png go' },
     label: { type: 'string', description: 'a word for the report and the strip (e.g. "smoke, not a measurement")' },
+    'require-timed': { type: 'string', description: 'GPU buckets (comma-separated) that must each be timed at least once, or the run fails' },
     dump: { type: 'string', description: 'judge this dumped ring instead of recording' },
     'target-ms': { type: 'string', description: 'the interval to judge against (default: the pacer\'s lock, else the display\'s)' },
     compare: { type: 'boolean', description: 'print the deltas between two reports or rings (two paths)' },
@@ -116,9 +118,11 @@ function drawStrip(dump, report, label = '') {
   rect(img, PAD, yOf(target + 1.5), cols, Math.max(1, yOf(target - 1.5) - yOf(target + 1.5)), INK.band)
   for (let x = 0; x < cols; x += 4) { rect(img, PAD + x, yOf(1.5 * target), 2, 1, INK.warn); rect(img, PAD + x, yOf(2.5 * target), 2, 1, INK.bad) }
   const cpuNames = CPU_BUCKETS.filter((b) => b !== 'gapMs')
-  // With no GPU bucket timed (the probe's GPU side is untimed, pace-probe.ts), the GPU panel shows which passes ran:
-  // one row a bucket, never a bar of 0 ms.
+  // With GPU times (pace-probe.ts reads the frame clock), the GPU panel stacks each column's frame with the most timed
+  // buckets: the clock times its pace phase on every other frame it times, so the longest interval's frame may have
+  // none. With no GPU bucket timed (no timestamp-query), it shows which passes ran: one row a bucket, never a bar of 0 ms.
   const gpuTimed = GPU_BUCKETS.some((name) => dump.gpu[name]?.ms.some((v) => v > 0))
+  const timedIn = (i) => GPU_BUCKETS.reduce((k, name) => k + (dump.gpu[name]?.ms[i] > 0 ? 1 : 0), 0)
   const rowH = Math.floor(gpuH / GPU_BUCKETS.length)
   for (let c = 0; c < cols; c++) {
     // The frame of the column with the longest interval: a hitch is never averaged away.
@@ -129,8 +133,10 @@ function drawStrip(dump, report, label = '') {
     let acc = 0
     cpuNames.forEach((name, k) => { const v = dump.cpu[name]?.[f]; if (v > 0) { const y0 = yOf(acc + v), y1 = yOf(acc); rect(img, x, y0, 1, Math.max(1, y1 - y0), CPU_INK[k]); acc += v } })
     let gacc = 0
+    let g = f
+    for (let i = c * per; i < Math.min(n, (c + 1) * per); i++) if (timedIn(i) > timedIn(g)) g = i
     const gScale = (ms) => yGpu + gpuH - Math.round((Math.min(target, ms) / target) * gpuH)
-    if (gpuTimed) GPU_BUCKETS.forEach((name, k) => { const v = dump.gpu[name]?.ms[f]; if (v > 0) { const y0 = gScale(gacc + v), y1 = gScale(gacc); rect(img, x, y0, 1, Math.max(1, y1 - y0), GPU_INK[k]); gacc += v } })
+    if (gpuTimed) GPU_BUCKETS.forEach((name, k) => { const v = dump.gpu[name]?.ms[g]; if (v > 0) { const y0 = gScale(gacc + v), y1 = gScale(gacc); rect(img, x, y0, 1, Math.max(1, y1 - y0), GPU_INK[k]); gacc += v } })
     else GPU_BUCKETS.forEach((name, k) => { for (let i = c * per; i < Math.min(n, (c + 1) * per); i++) if (dump.gpu[name]?.status[i] === 'untimed') { rect(img, x, yGpu + k * rowH + 1, 1, rowH - 2, GPU_INK[k]); break } })
     const dt = dump.presentDtMs[f]
     if (typeof dt === 'number') {
@@ -251,6 +257,12 @@ try {
   // A run that drew nothing says why, and fails: a report of 0 frames is not a clean bill.
   const lost = gpuFaults.some((f) => String(f).startsWith('lost'))
   if (!dump.frames || lost) { say(`FAILED: ${dump.frames} frames recorded${lost ? ', the GPU device was lost' : ''}${gpuFaults.length ? `; GPU faults: ${gpuFaults.join(' | ')}` : ''}`); process.exitCode = 1 }
+  // A run that passes only because nothing was stamped proves nothing about the clock: --require-timed names the buckets
+  // that must each have been timed.
+  const report = analysePace(dump)
+  say(`GPU buckets timed / untimed / idle: ${GPU_BUCKETS.map((b) => `${b} ${report.gpu[b].timed}/${report.gpu[b].untimed}/${report.gpu[b].idle}`).join(', ')}; clock frames ${dump.meta.clockFrames ?? '-'}, tick GCD ${dump.meta.gpuTickNs ?? '-'} ns`)
+  const never = (opt['require-timed'] ?? '').split(',').filter(Boolean).filter((b) => !(report.gpu[b]?.timed > 0))
+  if (never.length) { say(`FAILED: never timed: ${never.join(', ')}`); process.exitCode = 1 }
 } finally {
   await browser?.close().catch(() => {})
   stopServer()

@@ -124,7 +124,7 @@ import { createPhone, type PhoneOS } from './phone.ts'
 import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
-import { paceProbe, paceRan, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
+import { paceClockWords, paceOn, paceProbe, paceRan, CLOCK_SLOTS, PACE_CLOCK_PHASE, PACE_CLOCK_SLOTS, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX, PACE_SLOT_ENV_BEGIN, PACE_SLOT_ENV_END } from './pace-probe.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -1204,14 +1204,20 @@ async function main() {
   // The GPU's own time for the march, where the device can say: the page's own march, and the march of the world
   // seen through an open window (#367). The picture's size is steered by their sum: by the page's own alone, a window
   // open cost a second march the steer knew nothing of, and the page ran at 30 frames a second beside it.
+  // With the frame-pace probe on (`?pace=1`, #704) the clock is also the probe's: two more slots, and a fifth phase
+  // (pace-probe.ts `PACE_CLOCK_PHASE`) taken on every other frame it times, whose pairs time the probe's GPU buckets.
+  // The probe stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
+  paceProbe.start({ on: query.get('pace') === '1', rate: () => pacing.rate, clocked: gpu.canTime })
+  const clockSlots = paceOn() ? PACE_CLOCK_SLOTS : CLOCK_SLOTS
   const clock = gpu.canTime ? {
-    set: device.createQuerySet({ type: 'timestamp', count: 18 }),
-    resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
-    read: device.createBuffer({ label: 'frame-clock-read', size: 144, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    set: device.createQuerySet({ type: 'timestamp', count: clockSlots }),
+    resolved: device.createBuffer({ label: 'frame-clock-resolved', size: clockSlots * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    read: device.createBuffer({ label: 'frame-clock-read', size: clockSlots * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
     busy: false,
     phase: 0,
+    /** Whether the next frame timed is the pace phase's (only with the probe on). */
+    paceTurn: false,
   } : null
-  paceProbe.start({ on: query.get('pace') === '1', rate: () => pacing.rate })
   // ── The sun's maps and the frame (#73) ──
   // A tile of the sun's maps is 4,096 rays through everything up-sun of them (sun.ts). Eight were drawn in any frame
   // that had eight to draw, and whenever the eye moves there are. What a tile takes of the GPU depends on the place and
@@ -1684,8 +1690,14 @@ async function main() {
     const timed = clock && !clock.busy
     // Round-robin strictly matched (begin, end) timestamp pairs across 4 phases on the 18-slot query set
     // so every Metal command buffer stays strictly non-nested and well under Apple Silicon's attachment cap.
-    const timedPhase = timed ? clock.phase : -1
+    const timedPhase = timed ? (clock.paceTurn ? PACE_CLOCK_PHASE : clock.phase) : -1
     const timedBase = timed && timedPhase === 0
+    // The pace phase (probe on only): slots 0 to 5 as every phase, the GI, TAA and froxel pairs on the slots phases 0
+    // and 1 give them, and the env probe's on the probe's own two (pace-probe.ts `PACE_CLOCK_BUCKET_SLOTS`). Each slot
+    // once a frame, and only on compute passes: a render pass's beginning came at the start of its vertex stage, ahead
+    // of the work before it, so no pair begins on one.
+    const timedPace = timed && timedPhase === PACE_CLOCK_PHASE
+    const paceFrame = timed ? paceProbe.frame() : 0
     // Whether a window's world was marched this frame: a query nothing wrote keeps what it last read, so the window's
     // time is counted only then (counted always, a window long closed went on costing the picture its size).
     let windowed = false, gtaoRan = false, taaRan = false
@@ -1981,7 +1993,7 @@ async function main() {
           giForceFull: giDoForceFull,
           giAmortizeStride: 8,
           giFlames: flames,
-          giTiming: timedPhase === 1
+          giTiming: timedPhase === 1 || timedPace
             ? {
                 cascadeBegin: { querySet: clock!.set, beginningOfPassWriteIndex: 6 },
                 svgfEnd: { querySet: clock!.set, endOfPassWriteIndex: 7 },
@@ -2074,6 +2086,7 @@ async function main() {
             fog: fogLvl,
             shadows: (flags & SHADOWS) !== 0,
             podiumDarkroom,
+            timing: timedPace ? { querySet: clock.set, beginningOfPassWriteIndex: PACE_SLOT_ENV_BEGIN, endOfPassWriteIndex: PACE_SLOT_ENV_END } : undefined,
           })
         : null
       const prepareHero = (target: Offscreen, camera: View, temporal?: OverlayTemporal, reflected = false) => {
@@ -2358,8 +2371,8 @@ async function main() {
           dt,
           temporalJitter: true,
           reset: taaReset || froxelFogNeedsReset,
-          injectTimestampWrites: timedBase ? { querySet: clock.set, beginningOfPassWriteIndex: 16 } : undefined,
-          integrateTimestampWrites: timedBase ? { querySet: clock.set, endOfPassWriteIndex: 17 } : undefined,
+          injectTimestampWrites: timedBase || timedPace ? { querySet: clock.set, beginningOfPassWriteIndex: 16 } : undefined,
+          integrateTimestampWrites: timedBase || timedPace ? { querySet: clock.set, endOfPassWriteIndex: 17 } : undefined,
         })
         froxelFogNeedsReset = false
         froxelFog.apply(encoder, {
@@ -2405,7 +2418,7 @@ async function main() {
           sharpness: taaSharpness,
           mode: upscaleMode === 'easu' ? 'easu' : 'tsr',
         },
-        timedBase ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 } : undefined,
+        timedBase || timedPace ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 } : undefined,
       )
       const cap = taaPass.stats().capacity
       taaGlowSrc.texture = taaPass.texture
@@ -2445,7 +2458,7 @@ async function main() {
         }
       : null
     blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask, pillars?.glowLookForFrame((now - started) / 1000) ?? null, march.day, worldRate, shown.low)
-    if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
+    if (timed) { encoder.resolveQuerySet(clock.set, 0, clockSlots, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, clockSlots * 8) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
     heroFrame?.submitted()
@@ -2484,7 +2497,9 @@ async function main() {
     if (timed) {
       clock.busy = true
       const sampledPhase = timedPhase
-      clock.phase = giRan ? ((clock.phase + 1) & 3) : 0
+      // The pace phase comes between two of the clock's own (probe on only); they keep their order.
+      if (timedPace) clock.paceTurn = false
+      else { clock.phase = giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
       void readMappedTimestampBuffer({
         buffer: clock.read,
         device,
@@ -2492,6 +2507,7 @@ async function main() {
         faults: gpu.faults,
         onDone: () => { clock.busy = false },
         onWords: (words) => {
+          if (paceFrame) paceClockWords(paceFrame, sampledPhase, words)
           const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
           // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
           // nothing wrote keeps what it last read: counted only where tiles were drawn). Held to what a tile can be, so
