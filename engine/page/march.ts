@@ -2909,9 +2909,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     ], GLOBALS_LIGHT_SUN_F32)
     const s = (144 + MAX_LEVELS * 128 + 128) / 4
     const lit = mix(mix([0.8, 0.82, 0.85], [0.95, 0.72, 0.6], low), [0.6, 0.62, 0.66], Math.max(rain, cloud) * 0.8)
-    // The fog's own colour (Karl's, inFog). By night it is the night horizon's, a little over it (the city's light
-    // from under it): a warm grey of its own lay over the dark Bay as a flat beige band, paler than the sky (#710).
-    f.set(mix([0.034, 0.045, 0.078], times(lit, 0.9), Math.min(1, day * 1.15)), s + 12)
+    f.set(mix([0.07, 0.065, 0.075], times(lit, 0.9), Math.min(1, day * 1.15)), s + 12)
     if (air.sky && day > 0.5 && !rain) {
       const own = Math.min(1, (day - 0.5) / 0.4)
       for (const [at, colour] of [[44, air.sky.zenith], [48, air.sky.horizon], [52, air.sky.horizon]] as const) { const i = at + MAX_LEVELS * 32; for (let k = 0; k < 3; k++) f[i + k] += (colour[k] - f[i + k]) * own }
