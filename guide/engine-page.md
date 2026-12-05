@@ -320,6 +320,57 @@ If the GPU device is lost (`probe/gpu.ts` `onLost`: a reset, a phone short of me
 
 While it opens, a loader that has had no step and no progress for 20 seconds (`?stall=` ms changes that) says it is still going and offers **Reload**. With reduced motion the card does not slide in. After a session that ended suddenly, the notice says how to send a report: F8, or Settings → Report….
 
+## The frame-pace probe
+
+`?pace=1` turns on the frame-pace microscope (`pace-probe.ts`, #704). For every drawn frame it records how long since the last one, what the page's thread spent it on, which GPU passes ran and what happened, in a ring of the last 3,600 frames (two minutes at 30 fps). The ring is typed arrays allocated once when the probe starts. Recording allocates nothing: `node engine/test/frame-pace.mjs` measures it against a positive control that must read above zero on the same counter. With the probe off, each hook is one boolean test.
+
+What a frame holds:
+
+- `presentDtMs` is the delta between this frame's `requestAnimationFrame` timestamp and the last drawn frame's. It is not a present time: Chrome gives a WebGPU canvas no present timestamp. The rAF timestamp is the frame's vsync-aligned begin time, so the interval comes in whole refreshes of the display the page is on. A 30 fps lock on a 60 Hz display is every second refresh. `targetMs` is the pacer's lock (`features/pacing.ts`), 0 when every refresh is drawn, and `simSteps` is the fixed sim steps run.
+- CPU buckets come from `main.ts`'s per-frame `laps`:
+  - `playerTickMs` (lap `steer`): input, the player or car, spells, the features' tick.
+  - `wasmSimMs` (`fallOn` + `step`): handing the mover its step (its wasm physics runs in a worker), plus bodies, debris, smoke, tracks and wheels stepped on this thread.
+  - `streetAiMs` (`street`).
+  - `tileUnpackMs` (`update` + `spoil`): sectors taken into the pool and uploaded.
+  - `gpuEncodeMs` (`tend` + `draw` less `present`).
+  - `swapWaitMs` (`present`: `getCurrentTexture` and submit, where a GPU that is behind holds the thread).
+  - `domHudMs`: the rest of the frame after the draw.
+  - `gapMs`: from the last drawn frame's end to this one's start. That is idle time waiting for vsync plus every other task on the thread, such as worker messages, GC and far tiles uploaded in their handlers.
+- GPU buckets say which passes ran, not how long they took. Each is raised by one `paceRan` call where its passes are encoded:
+  - `visTrace`: `march-vis-podium`, or `march-beam`, `march-vis-coarse` or `march-vis` through `march-vis-edges`.
+  - `shade`: the deferred shading pass (not the pick and count readback marches).
+  - `gi`: `gi-vox-*` through the last `gi-svgf-atrous-*`.
+  - `restir`: ReSTIR-DI's passes.
+  - `froxel`: the froxel fog's inject to integrate.
+  - `envProbe`: the hero's environment cubemap trace and its mip prefilter (`env-probe.ts`).
+  - `piecesHero`: `main.ts`'s shared `overlay-tbdr` pass, which draws every car and piece with the shades, tracks, wheels, signs, people and crumbs.
+  - `postFx`: the TAA/upscale resolve.
+
+  A bucket whose passes ran is `untimed`; one that did not is `idle`. Neither carries a number, and neither is ever 0. The format and the report also know `timed`, for when GPU times arrive.
+- `events` is a bitmask raised with `mark(bit)`. `TILE_SWAP` comes from `world.ts` taking a made sector and `far.ts` uploading a far tile. `BODY_SPAWN` comes from `pieces.ts` `add`. `SHADER_COMPILE` comes from a synchronous pipeline compile in `march.ts`. `ENV_PROBE_WARMUP` comes from the env probe's six-face warmup (first frame, a camera cut, or a sun or weather change). `BREAKER_SMASH`, `CHECKPOINT_BURST` and `HUD_REFLOW` are the racing stitch's to wire.
+- `eye` is where the eye was, in SF world metres.
+
+The GPU buckets are untimed because the probe's own timestamps lost the device. On this M1 Pro under Chrome 158, any `timestamp-query` pair the probe added beside the frame clock's (`main.ts` `clock`) lost the device within three seconds of `/city` opening, with `Metal command buffer failed: Insufficient Memory`. That held whether it stamped every frame, only the frames the clock timed, or only the frames the clock was not timing; with one query set or eight; and with all buckets or only `visTrace` and `shade`. With the probe on but adding no timestamps, the same page ran 42 s clean. GPU times need the probe to read the frame clock's own pairs, so that the clock stays the only owner of timestamps, rather than stamping beside it. The probe reports the display rate it counted at start (`displayHz`).
+
+Read it through the Studio extension `pace`: `status`, `dump` and `reset`, which reach MCP as `game_ext_pace_*`. There is no global of its own. `scripts/frame-pace.mjs` drives a headed Chrome on the real display and writes a report (`pace-report.json`) and a strip (`pace-strip.png`) into `--out`. The report holds `lockPct`, `sawtoothP95`, `hitches15x`/`hitches25x`, per-bucket mean and p99, and the eight worst hitches. Each hitch names its blamed CPU or GPU bucket, its events and where it was in SF metres. The strip shows frame time against the target band, with stacked CPU buckets, a row for each GPU bucket marking the frames it ran (labelled UNTIMED), and event ticks:
+
+```sh
+node scripts/frame-pace.mjs --mode quality --seconds 60 --out out/q30          # /city on the engine server
+node scripts/frame-pace.mjs --sf --dist engine/dist-sf --fps 60 --eval "..."   # an SF release, after a script starts what is measured
+node scripts/frame-pace.mjs --dump out/ring.json --target-ms 33.333           # judge a ring dumped by game_ext_pace_dump
+node scripts/frame-pace.mjs --compare out/before.json out/after.json            # two reports or two rings
+```
+
+The figures are defined once, in `pace-probe.ts` `analysePace`, and checked exactly on synthetic frames by `engine/test/frame-pace.mjs`:
+
+- `lockPct` is the share of intervals within ±1.5 ms of the target.
+- `sawtoothP95` is the nearest-rank 95th percentile of `|presentDtMs[i] - presentDtMs[i-1]|`.
+- A hitch is an interval over 1.5× or 2.5× the target.
+- A late interval ending at frame i is blamed on the largest excess over that bucket's own median, taken from frame i-1's CPU buckets and any timed GPU bucket (the work that delayed frame i) and frame i's `gapMs`.
+- An interval over 1 s is a discontinuity, such as a hidden tab, and is left out.
+
+The standards for #704 are `lockPct` ≥ 95, `sawtoothP95` ≤ 2.5 ms and no 2.5× hitch, in Quality (locked 30) and Performance (60).
+
 ## Invariants
 
 - Keys, pointer and touch for play go through `input.ts`: a lane pushes a mode on its stack and pops it, rather than reading keys itself. Some DOM panels, such as the PLAY sign's way in (`explore.ts`), world entry (`entry.ts`), and the AI dialog (`connect.ts`), still listen for their own events.

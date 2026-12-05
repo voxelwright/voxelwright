@@ -4,6 +4,7 @@
 // rg16float analytic motion vectors (prevUV - curUV), rgba16float world normals, and rgba16float panes.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET, DEVICE } from './bay.ts'
+import { mark, paceRan, ENV_PROBE_WARMUP, PACE_GPU_ENV_PROBE, PACE_GPU_FROXEL, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_SHADE, PACE_GPU_VIS_TRACE, SHADER_COMPILE } from './pace-probe.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
 import { createComputeSunUpdater, MAX_SUN_TILES, prepareSunTiles, type ComputeSunUpdater, type SunComputeStats } from './sun-compute.ts'
 import { createGtao, type GtaoPass, type GtaoStats, type GtaoTimestampWrites } from './gtao.ts'
@@ -2038,6 +2039,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const k = visKeyOf(mirrors, far, isUnder)
     let p = visPipelines.get(k)
     if (!p && visModNow) {
+      mark(SHADER_COMPILE)
       p = device.createComputePipeline(visDesc(visModNow, mirrors, far, isUnder))
       visPipelines.set(k, p)
     }
@@ -2066,6 +2068,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
     let p = shadePipelines.get(k)
     if (!p) {
+      mark(SHADER_COMPILE)
       p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics))
       shadePipelines.set(k, p)
     }
@@ -3763,6 +3766,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     },
     updateFroxelFog(encoder, params) {
       if (!extFroxelFog) return false
+      paceRan(PACE_GPU_FROXEL)
       extFroxelFog.update(encoder, {
         ...params,
         orographic: params.orographic ?? orographicFog ?? undefined,
@@ -4387,6 +4391,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       lastReflRan = false
 
       if (runCompute) {
+        paceRan(PACE_GPU_VIS_TRACE)
         ensureVisTextures(allocSize[0], allocSize[1])
         const ox = only ? only[0] : 0
         const oy = only ? only[1] : 0
@@ -4667,6 +4672,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               boundGiView = giOut
               bind1Dirty = true
             }
+            paceRan(PACE_GPU_GI)
             lastGiRan = true
           }
 
@@ -4719,6 +4725,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               boundRestirView = restirOut
               bind1Dirty = true
             }
+            paceRan(PACE_GPU_RESTIR)
             lastRestirRan = true
           }
 
@@ -4799,6 +4806,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             ]
 
       // Pass 2: Deferred shading, reflections, sky, depth, world normals, and analytic motion vectors.
+      if (!isReadback) paceRan(PACE_GPU_SHADE)
       const passTiming: GPURenderPassTimestampWrites | undefined = timing
         ? runCompute
           ? timing.endOfPassWriteIndex !== undefined
@@ -4975,6 +4983,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       })
       const fogLit = 0.16 + 0.84 * day
       const fogTint: [number, number, number] = [0.68 * fogLit, 0.74 * fogLit, 0.82 * fogLit]
+      paceRan(PACE_GPU_ENV_PROBE); if (plan.isWarmup) mark(ENV_PROBE_WARMUP)
       envProbe.writeParams(plan.originAnchorRel, plan.faceStart, plan.faceCount, opts?.shadows !== false, fogLvl, fogTint)
       const pass = encoder.beginComputePass({ label: 'march-env-probe-trace', timestampWrites: opts?.timing })
       pass.setPipeline(pipe)
