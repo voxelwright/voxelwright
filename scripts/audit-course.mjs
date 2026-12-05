@@ -77,6 +77,9 @@ export const MARK_ROUTE_M = 10
 export const MARK_ALIGN = 0.7
 /** The ground under a station is the tiles' bare earth, which can lie off the road's surface; the camera's height over the road is searched this far either way (m), and the best fit is the one judged. */
 export const GROUND_SEARCH_M = 0.8
+/** FRAME_BLACK: a frame with this share of pixels near black (every channel under BLACK_LEVEL) shows nothing to judge: the camera is inside something solid or the world is not drawn there. No repo source. */
+export const BLACK_SHARE = 0.9
+export const BLACK_LEVEL = 12
 /** Fewest samples a station needs before its marks are judged. */
 export const MARK_MIN_SAMPLES = 12
 /** The camera's height over the road (m): a car's eye. */
@@ -89,6 +92,7 @@ export const DETECTORS = {
   BREAKER_CLIP: { threshold: `box sinks more than ${CLIP_DEPTH_M} m into a footprint, or stands less than ${CLEARANCE_M} m off the carriageway`, unit: 'm' },
   KERB_SEAM: { threshold: `kerb ends within ${KERB_SEAM_REACH_M} m that miss each other by more than ${KERB_TOL_M.toFixed(3)} m`, unit: 'm' },
   MARKINGS_MISSING: { threshold: `fewer than ${MARK_COVERAGE_MIN * 100}% of the centre-line samples the page draws are yellow in the frame (chroma ${MARK_CHROMA})`, unit: 'share' },
+  FRAME_BLACK: { threshold: `at least ${BLACK_SHARE * 100}% of the frame's pixels under ${BLACK_LEVEL}/255 in every channel`, unit: 'share' },
   MARKINGS_LOW_CONTRAST: { threshold: `median centre-line contrast over the asphalt below ${MARK_CONTRAST_MIN}:1`, unit: 'ratio' },
 }
 
@@ -717,6 +721,13 @@ export function marksNearRoute(marks, poly, nearM = MARK_ROUTE_M) {
   return marks.filter(([a, b]) => poly.distanceTo(a) <= nearM && poly.distanceTo(b) <= nearM)
 }
 
+/** Share of a frame's pixels that are near black. */
+export function blackShare(img) {
+  let dark = 0
+  for (let i = 0; i < img.rgb.length; i += 3) if (img.rgb[i] < BLACK_LEVEL && img.rgb[i + 1] < BLACK_LEVEL && img.rgb[i + 2] < BLACK_LEVEL) dark++
+  return dark / (img.rgb.length / 3)
+}
+
 /** The flag a measurement earns (or null: judged fine, or too few samples to judge). */
 export function judgeMarks(m) {
   if (m.samples < MARK_MIN_SAMPLES) return null
@@ -957,7 +968,7 @@ export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
   for (const t of types) {
     const r = results[t]
     // Worst first: the lowest share or ratio for marks, the nearest to the course for roads (a dead end in view matters before one 40 m off), the largest for the rest.
-    const lowFirst = t === 'MARKINGS_MISSING' || t === 'MARKINGS_LOW_CONTRAST' || t === 'DEAD_END' || t === 'DISCONNECTED'
+    const lowFirst = t === 'FRAME_BLACK' ? false : t === 'MARKINGS_MISSING' || t === 'MARKINGS_LOW_CONTRAST' || t === 'DEAD_END' || t === 'DISCONNECTED'
     const mine = flags.filter((f) => f.type === t).sort((a, b) => (lowFirst ? a.value - b.value : b.value - a.value))
     if (!r) { lines.push(`${t}: not run`); continue }
     if (r.skipped) { lines.push(`${t}: skipped (${r.skipped})`); continue }
@@ -972,7 +983,7 @@ export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
  * judges them. Returns { flags, frames, results }. `marks` are mark lines (metres); frames without a mark ahead are "no marks expected".
  */
 export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null }) {
-  const belowWcag = []
+  const belowWcag = [], blackFrames = []
   const flags = [], frames = {}
   let judged = 0, none = 0, missing = 0
   const pickErr = []
@@ -980,6 +991,8 @@ export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null
     const png = join(frameDir, `${s.n}.png`), meta = existsSync(join(frameDir, `${s.n}.json`)) ? JSON.parse(readFileSync(join(frameDir, `${s.n}.json`), 'utf8')) : null
     if (!existsSync(png) || !meta?.camera) { missing++; frames[s.n] = { file: null, notes: meta?.notes ?? ['no frame'] }; continue }
     const img = decodePng(readFileSync(png)), cam = meta.camera
+    const black = blackShare(img)
+    if (black >= BLACK_SHARE) { blackFrames.push(s.n); flags.push({ type: 'FRAME_BLACK', x: s.x, z: s.z, station: s.n, awayM: 0, value: black, detail: { camera: cam, tunnel: s.tunnel, kept: `${s.n}.png` } }) }
     // In a bore the surface street over it is not what the car drives on: no marks are expected there.
     const m = measureMarks(img, cam, s.tunnel ? [] : marksAhead(marks, cam), groundAt ? (x, z) => groundAt(x, z) ?? groundOf(s) : groundOf(s))
     const flag = judgeMarks(m)
@@ -992,7 +1005,7 @@ export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null
   pickErr.sort((a, b) => a - b)
   const groundPick = pickErr.length ? { picks: pickErr.length, medianM: pickErr[pickErr.length >> 1], worstM: pickErr[pickErr.length - 1], note: 'how far the engine\'s ground under the pixel 15 m ahead is from where flat ground at the tiles\' height puts it: at a 5 degree look-down 0.5 m of road height reads as 5 m here, so this is the tiles\' road height, not the lens. The marks are registered by searching the height (groundOffsetM)' } : null
   const base = { ran: true, examined: judged, extra: { stationsWithoutMarks: none, framesMissing: missing, belowWcag3Stations: belowWcag.length, wcag: `${belowWcag.length} of ${judged} judged stations measure under ${MARK_CONTRAST_WCAG}:1 (WCAG 2.1 1.4.11), sound ones included`, groundPick } }
-  return { flags, frames, results: { MARKINGS_MISSING: { ...DETECTORS.MARKINGS_MISSING, ...base }, MARKINGS_LOW_CONTRAST: { ...DETECTORS.MARKINGS_LOW_CONTRAST, ...base } } }
+  return { flags, frames, results: { FRAME_BLACK: { ...DETECTORS.FRAME_BLACK, ran: true, examined: stations.length - missing, extra: { stations: blackFrames } }, MARKINGS_MISSING: { ...DETECTORS.MARKINGS_MISSING, ...base }, MARKINGS_LOW_CONTRAST: { ...DETECTORS.MARKINGS_LOW_CONTRAST, ...base } } }
 }
 
 /** Runs the whole audit; returns the report (and writes it, with the sheet, when `out` is given). */
@@ -1028,7 +1041,7 @@ export async function audit({ courseId, images = true, out, release, graphs, dis
   let frames = null
   if (images || reanalyse) {
     if (!tiles) {
-      for (const t of ['MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
+      for (const t of ['FRAME_BLACK', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
       notes.push('image pass skipped: it needs a staged release for the ground height')
     } else {
       const todo = limit ? stations.slice(0, limit) : stations

@@ -3,20 +3,20 @@
 // it must flag the defect (and only it) and must not flag the control. No GPU, no browser, no release needed.
 //
 //   1. DEAD_END, DISCONNECTED, FLOATING_BUILDING, BREAKER_CLIP (a building and the carriageway), KERB_SEAM on planted input.
-//   2. MARKINGS_MISSING and MARKINGS_LOW_CONTRAST on a synthetic PNG with and without a stripe, through the PNG codec, the
+//   2. FRAME_BLACK, MARKINGS_MISSING and MARKINGS_LOW_CONTRAST on a synthetic PNG with and without a stripe, through the PNG codec, the
 //      projection (held to a hand-worked pixel) and the whole image pass with a stand-in game client (no Chrome).
 //   3. Stations in drive order (every 50 m, gates, tunnel mouths, breakers), and the contact sheet marks flagged tiles.
 //   4. Where the staged release or the pilot squares are here, the real Bay to Broadway routes through every gate in order.
 //
 //   node engine/test/audit-course.mjs
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   CLEARANCE_M, CLIP_DEPTH_M, FLOAT_M, KERB_TOL_M, MARK_CONTRAST_MIN, Poly, STATION_EVERY_M, breakerGeometry, captureStations, clearanceOf,
   courseNodes, detectBreakerClip, detectDeadEnds, detectDisconnected, detectFloatingBuildings, detectKerbSeams, fakeClient, imagePass,
-  judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, project, readPack, renderStationSheet, stationOf, unproject,
+  blackShare, judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, project, readPack, renderStationSheet, stationOf, unproject,
 } from '../../scripts/audit-course.mjs'
 import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.mjs'
 
@@ -261,6 +261,15 @@ await test('the image pass keeps a frame a station through a stand-in client, me
       assert.deepEqual(r.flags.map((f) => f.type), painted ? [] : ['MARKINGS_MISSING', 'MARKINGS_MISSING', 'MARKINGS_MISSING'], JSON.stringify(r.frames))
       assert.ok(r.results.MARKINGS_MISSING.extra.groundPick.worstM < 0.05, 'the stand-in\'s ground is where the projection puts it')
     }
+    // A frame that is black (the camera inside rock, or nothing drawn) is flagged on its own; a lit one is not.
+    const dark = fakeClient({ marks, size: [W, H], dir })
+    const darkSnap = dark.call
+    dark.call = async (name, args) => { const r = await darkSnap(name, args); if (name === 'game_snapshot') writeFileSync(r.screenshotPath, encodePng({ width: W, height: H, rgb: Buffer.alloc(W * H * 3, 3) })); return r }
+    await captureStations({ stations, cameras, size: [W, H], out: join(dir, 'dark'), client: dark, settleMs: 0 })
+    const rd = imagePass({ stations, frameDir: join(dir, 'dark'), marks, groundOf: () => 0 })
+    assert.deepEqual(rd.flags.filter((f) => f.type === 'FRAME_BLACK').map((f) => f.station), stations.map((s) => s.n))
+    assert.ok(blackShare(frame()) < 0.01 && blackShare({ width: 4, height: 4, rgb: Buffer.alloc(48, 0) }) === 1)
+    assert.deepEqual(imagePass({ stations, frameDir: join(dir, 'painted'), marks, groundOf: () => 0 }).flags.filter((f) => f.type === 'FRAME_BLACK'), [])
     // A client that fails on one station: that station is a note, the others are kept.
     let n = 0
     const flaky = fakeClient({ marks, size: [W, H], dir })
@@ -323,7 +332,7 @@ await test('Bay to Broadway routes through every gate in order and the tunnel bo
     assert.ok(report.stations.every((s, i) => s.n === i + 1 && (i === 0 || s.dM >= report.stations[i - 1].dM)))
     assert.ok(report.lengthM > 3000, `length ${report.lengthM}`)
     for (const t of ['DEAD_END', 'DISCONNECTED', 'KERB_SEAM']) assert.ok(report.detectors[t].ran, `${t} ran`)
-    assert.equal(report.summary.length, 7, 'a line a flag type')
+    assert.equal(report.summary.length, 8, 'a line a flag type')
     console.log(`       ${report.stations.length} stations over ${report.lengthM} m (${found.whole ? 'staged release' : 'pilot squares'}): ${report.summary.slice(0, 5).join(' | ')}`)
     if (!found.whole) assert.equal(report.detectors.FLOATING_BUILDING.ran, false, 'without tiles the building detector says it was skipped, not that it found nothing')
   } finally { rmSync(dir, { recursive: true, force: true }) }
