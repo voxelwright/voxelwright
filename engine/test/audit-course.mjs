@@ -14,9 +14,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  CLEARANCE_M, CLIP_DEPTH_M, FLOAT_M, KERB_TOL_M, MARK_CONTRAST_MIN, Poly, STATION_EVERY_M, breakerGeometry, captureStations, clearanceOf,
+  BURIED_M, CLEARANCE_M, CLIP_DEPTH_M, EYE_M, FLOAT_M, KERB_TOL_M, MARK_CONTRAST_MIN, Poly, STATION_EVERY_M, breakerGeometry, captureStations, clearanceOf,
   courseNodes, detectBreakerClip, detectDeadEnds, detectDisconnected, detectFloatingBuildings, detectKerbSeams, fakeClient, imagePass,
-  blackShare, judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, project, readPack, renderStationSheet, stationOf, unproject,
+  blackShare, judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, project, readPack, renderStationSheet, stationCamera, stationOf, unproject,
 } from '../../scripts/audit-course.mjs'
 import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.mjs'
 
@@ -315,6 +315,35 @@ await test('a BAY1 pack is read for its ground and its buildings as the core rea
 // ── The real course, where the data is ──
 
 import * as data from '../../scripts/audit-course.mjs'
+await test('a bore station\'s camera stands on the engine\'s bore floor, and an eye in the ground is flagged whatever the frame looks like (#704)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'audit-course-'))
+  try {
+    // A 400 m bore climbing 15 m, as the Broadway Tunnel does from its east portal to its west one.
+    const poly = new Poly([[0, 0], [0, -600]])
+    const route = { poly, stands: [{ id: 'start', s: 0 }, { id: 'finish', s: 600 }], portals: [{ s: 100, kind: 'portal-in' }, { s: 500, kind: 'portal-out' }], tunnelAt: (s) => s > 100 && s <= 500 }
+    const boreFloor = (x, z) => (-z > 100 && -z <= 500 ? 40 + ((-z - 100) / 400) * 15 : null)
+    const stations = makeStations(route, []).filter((s) => s.tunnel)
+    assert.ok(stations.length >= 6)
+    // The old camera: one floor height (a gate's floorM, here the bore's middle) for the whole bore.
+    const oneFloor = new Map(stations.map((s) => [s.n, stationCamera(s, 47.5)]))
+    const shot = async (out, opts) => { await captureStations({ stations, cameras: oneFloor, size: [W, H], out: join(dir, out), client: fakeClient({ size: [W, H], dir, boreFloor, ...opts }), settleMs: 0 }); return imagePass({ stations, frameDir: join(dir, out), marks: [], groundOf: () => 0 }) }
+    const fixed = await shot('fixed', {})
+    for (const s of stations) {
+      const f = fixed.frames[s.n]
+      assert.equal(f.floorFrom, 'engine.tunnelY', `station ${s.n}`)
+      assert.ok(Math.abs(f.camera[1] - (boreFloor(s.x, s.z) + EYE_M)) < 0.06, `station ${s.n}: eye ${f.camera[1]} over a floor of ${boreFloor(s.x, s.z)}`)
+    }
+    assert.deepEqual(fixed.flags.filter((f) => f.type === 'CAMERA_BURIED'), [])
+    assert.equal(fixed.results.CAMERA_BURIED.examined, stations.length)
+    // An engine that cannot say where the bore is keeps the one height: the stations past where the floor climbs over the eye are flagged.
+    const old = await shot('old', { tunnelY: false })
+    const want = stations.filter((s) => oneFloor.get(s.n)[1] - boreFloor(s.x, s.z) < BURIED_M).map((s) => s.n)
+    assert.ok(want.length >= 2)
+    assert.deepEqual(old.flags.filter((f) => f.type === 'CAMERA_BURIED').map((f) => f.station), want)
+    assert.ok(old.frames[want[0]].notes.some((n) => n.includes('outside the bore')))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 await test('Bay to Broadway routes through every gate in order and the tunnel bore is a tunnel, on the staged release or the pilot squares', async () => {
   const found = data.findData()
   const dir = mkdtempSync(join(tmpdir(), 'audit-course-real-'))
@@ -332,7 +361,7 @@ await test('Bay to Broadway routes through every gate in order and the tunnel bo
     assert.ok(report.stations.every((s, i) => s.n === i + 1 && (i === 0 || s.dM >= report.stations[i - 1].dM)))
     assert.ok(report.lengthM > 3000, `length ${report.lengthM}`)
     for (const t of ['DEAD_END', 'DISCONNECTED', 'KERB_SEAM']) assert.ok(report.detectors[t].ran, `${t} ran`)
-    assert.equal(report.summary.length, 8, 'a line a flag type')
+    assert.equal(report.summary.length, 9, 'a line a flag type')
     console.log(`       ${report.stations.length} stations over ${report.lengthM} m (${found.whole ? 'staged release' : 'pilot squares'}): ${report.summary.slice(0, 5).join(' | ')}`)
     if (!found.whole) assert.equal(report.detectors.FLOATING_BUILDING.ran, false, 'without tiles the building detector says it was skipped, not that it found nothing')
   } finally { rmSync(dir, { recursive: true, force: true }) }
