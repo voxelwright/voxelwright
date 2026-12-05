@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "npm --prefix engine run dev",
     "audio": "npm --prefix engine run audio",
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "verify": "node scripts/verify.mjs"
   }
 }
