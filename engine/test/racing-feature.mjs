@@ -219,6 +219,15 @@ console.log('a reset on a two-way road')
   const past = resetPlace(line, 0, g1.at[0] * CELLS_PER_M, g1.at[1] * CELLS_PER_M, null, (k) => lapGates(bay)[k].radiusM * CELLS_PER_M, null)
   const toG0 = Math.hypot(past.x - g0.at[0] * CELLS_PER_M, past.z - g0.at[1] * CELLS_PER_M) / CELLS_PER_M
   check(toG0 >= g0.radiusM && legOf(past.x / CELLS_PER_M, past.z / CELLS_PER_M, bay.start.at, g0.at).u < 1, `a car past its next gate is put back short of it, outside its ${g0.radiusM} m radius (${toG0.toFixed(1)} m from it)`)
+  // A tunnel is one long segment of the graph: a gate inside it is placed along that segment, not at its portal's end,
+  // and a wreck in the bore short of the gate is put back where it is (#704: one was put back 196 m, at the portal).
+  {
+    const g = { at: [100, 0], radiusM: 12 }, c = { ...bay, laps: 1, start: { ...bay.start, at: [0, 0] }, checkpoints: [{ ...bay.checkpoints[0], at: [10, 0], radiusM: 10 }, { ...bay.checkpoints[0], ...g }], finish: { ...bay.finish, at: [300, 0], radiusM: 10 } }
+    const bore = Float64Array.of(0, 0, 100, 0, 2000, 0, 3000, 0) // start, east portal (10 m), a 190 m bore to 200 m, then on
+    const tunnelLine = resetLine(null, c, bore)
+    const inBore = resetPlace(tunnelLine, 1, 700, 3, null, (k) => [10, 12, 10][k] * CELLS_PER_M, null)
+    check(inBore && near(inBore.x, 700, 1e-6) && near(inBore.z, 0, 1e-6), `a wreck in the bore short of its gate is put back where it is, not at the portal (${inBore?.x} cells along, portal at 100)`)
+  }
   const back = resetPlace(line, 1, bay.start.at[0] * CELLS_PER_M, bay.start.at[1] * CELLS_PER_M, null, (k) => lapGates(bay)[k].radiusM * CELLS_PER_M, null)
   check(legOf(back.x / CELLS_PER_M, back.z / CELLS_PER_M, g0.at, g1.at).u >= -1e-9 && at(back), 'a car behind the gate it took is put back at or after that gate')
 }

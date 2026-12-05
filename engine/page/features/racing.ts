@@ -240,10 +240,11 @@ let launchUntil = -1
 let nearMisses = 0, crashed = false
 let finishedShown = false
 // Wrecks and resets. The line a reset stands on (`resetLine`: x, z cells, the racer's route through every gate, else
-// the start and gates in straight lines), its length at each point (cells), and each gate's point on it, in race order.
+// the start and gates in straight lines), its length at each point (cells), and how far along it (cells) each gate is,
+// in race order.
 let line: Float64Array | null = null
 let lineCum = new Float64Array(0)
-let lineGates = new Int32Array(0)
+let lineGates = new Float64Array(0)
 /** When (`seconds`) a wreck's hold ends and the car is put back; -1 while none is. */
 let wreckUntil = -1
 /** A reset under way (the page is putting the car back); its run, so one overtaken by `end` or a restart stops. */
@@ -1038,8 +1039,7 @@ function typing(e: RaceKey): boolean {
  * the start and every gate of every lap in straight lines; with each gate's point on it, in race order (cached here:
  * `racingLine` routes and allocates). Sets `lineCum` and `lineGates`.
  */
-export function resetLine(router: JunctionRouter | null, c: Course): Float64Array {
-  const routed = router ? racingLine(router, c) : null
+export function resetLine(router: JunctionRouter | null, c: Course, routed: Float64Array | null = router ? racingLine(router, c) : null): Float64Array {
   const order: Gate[] = []
   for (let lap = 0; lap < c.laps; lap++) order.push(...lapGates(c))
   let xz = routed
@@ -1051,15 +1051,22 @@ export function resetLine(router: JunctionRouter | null, c: Course): Float64Arra
   const n = xz.length / 2
   lineCum = new Float64Array(n)
   for (let i = 1; i < n; i++) lineCum[i] = lineCum[i - 1] + Math.hypot(xz[2 * i] - xz[2 * i - 2], xz[2 * i + 1] - xz[2 * i - 1])
-  // Each gate's nearest point at or after the last gate's (a circuit passes its gates once a lap: the first wins).
-  lineGates = new Int32Array(order.length)
-  let from = 0
+  // Each gate's nearest point on the line at or after the last gate's, as a length along it (a circuit passes its gates
+  // once a lap: the first wins). On the segments, not the points: a tunnel's edge is one long segment, and the bore's
+  // gate is nearest its portal's point.
+  lineGates = new Float64Array(order.length)
+  let from = 0, fromS = 0
   order.forEach((g, k) => {
     const gx = gateCells(g, 0), gz = gateCells(g, 1)
-    let best = Infinity, at = from
-    for (let i = from; i < n; i++) { const d = Math.hypot(xz![2 * i] - gx, xz![2 * i + 1] - gz); if (d < best) { best = d; at = i } }
+    let best = Infinity, seg = from, at = fromS
+    for (let i = from; i < n - 1; i++) {
+      const ax = xz![2 * i], az = xz![2 * i + 1], dx = xz![2 * i + 2] - ax, dz = xz![2 * i + 3] - az, l2 = dx * dx + dz * dz
+      const u = l2 > 0 ? Math.max(0, Math.min(1, ((gx - ax) * dx + (gz - az) * dz) / l2)) : 0
+      const sAt = Math.max(fromS, lineCum[i] + u * Math.sqrt(l2)), d = Math.hypot(ax + dx * u - gx, az + dz * u - gz)
+      if (d < best) { best = d; seg = i; at = sAt }
+    }
     lineGates[k] = at
-    from = at
+    from = seg; fromS = at
   })
   return xz
 }
@@ -1090,16 +1097,20 @@ function lineAt(xz: Float64Array, s: number, out: Float64Array): void {
 export function resetPlace(xz: Float64Array, taken: number, x: number, z: number, street: RaceStreet | null, gateRadius: (k: number) => number, router: Pick<JunctionRouter, 'nearest' | 'graph'> | null = street?.macro.router ?? null): { x: number; z: number; heading: number } | null {
   const n = xz.length / 2
   if (n < 2) return null
-  const lo = taken > 0 && taken - 1 < lineGates.length ? lineGates[taken - 1] : 0
-  const hi = taken < lineGates.length ? lineGates[taken] : n - 1
-  let best = Infinity, s0 = lineCum[lo]
-  for (let i = lo; i < Math.max(lo + 1, hi); i++) {
-    const ax = xz[2 * i], az = xz[2 * i + 1], dx = xz[2 * i + 2] - ax, dz = xz[2 * i + 3] - az, l2 = dx * dx + dz * dz
-    const u = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0
+  // The stretch from the last gate taken to the next (lengths along the line), and the point on it nearest the car.
+  const sLo = taken > 0 && taken - 1 < lineGates.length ? lineGates[taken - 1] : 0
+  const sGate = taken < lineGates.length ? lineGates[taken] : lineCum[n - 1]
+  let best = Infinity, s0 = sLo
+  for (let i = 0; i < n - 1; i++) {
+    if (lineCum[i + 1] < sLo || lineCum[i] > sGate) continue
+    const ax = xz[2 * i], az = xz[2 * i + 1], dx = xz[2 * i + 2] - ax, dz = xz[2 * i + 3] - az, l2 = dx * dx + dz * dz, l = Math.sqrt(l2)
+    let u = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0
+    if (l > 0) u = Math.max((sLo - lineCum[i]) / l, Math.min((sGate - lineCum[i]) / l, u))
+    u = Math.max(0, Math.min(1, u))
     const d = Math.hypot(ax + dx * u - x, az + dz * u - z)
-    if (d < best) { best = d; s0 = lineCum[i] + u * Math.sqrt(l2) }
+    if (d < best) { best = d; s0 = lineCum[i] + u * l }
   }
-  const sLo = lineCum[lo], sHi = Math.max(sLo, lineCum[hi] - (taken < lineGates.length ? gateRadius(taken) + RESET_GATE_MARGIN : 0))
+  const sHi = Math.max(sLo, sGate - (taken < lineGates.length ? gateRadius(taken) + RESET_GATE_MARGIN : 0))
   const s = Math.max(sLo, Math.min(sHi, s0))
   const tries = [s]
   for (let k = 1; k <= 4; k++) tries.push(s - k * RESET_STEP)
