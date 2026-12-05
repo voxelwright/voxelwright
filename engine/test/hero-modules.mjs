@@ -16,6 +16,7 @@ import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
 import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
 import { decodeMesh, HERO_SHADER, heroSurfaceMaskOn, loadSurfaceMask, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { MASK_TRIM_BAND, maskTrim, pruneMaskSpecks } from '../sf/hero-atlas.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
 function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
@@ -749,4 +750,93 @@ test('masked trim takes no paint crash wrinkle or scrape, and piano-black trim i
   for (const part of ['mix(trimPreset.coatRoughness, .14, gloss)', 'mix(trimPreset.roughness, .28, gloss)', 'mix(trimPreset.coatWeight, .35, gloss)']) {
     assert.ok(HERO_SHADER.includes(part), `Shadowline trim: ${part}`)
   }
+})
+
+/** A side x side mask grid: one chart (0) everywhere, or -1 where `outside(x, y)`. */
+function maskGrid(side, outside = () => false) {
+  const chart = new Int32Array(side * side)
+  const pixels = []
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+    const i = y * side + x
+    chart[i] = outside(x, y) ? -1 : 0
+    if (chart[i] === 0) pixels.push(i)
+  }
+  return { side, chart, pixels }
+}
+
+test('mask trim follows the 4K texture inside a band along the label border, never the label staircase (#584)', () => {
+  const band = MASK_TRIM_BAND
+  // A 3 px trim-labelled strip (the facet staircase the A-pillar slash came from) over plain white paint stays paint.
+  {
+    const grid = maskGrid(64)
+    const lum = new Float32Array(64 * 64).fill(230)
+    const trimLabel = new Uint8Array(64 * 64)
+    for (let y = 0; y < 64; y++) for (let x = 30; x < 33; x++) trimLabel[y * 64 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    assert.equal(Math.max(...grid.pixels.map((i) => trim[i])), 0, 'a mislabelled trim strip over white paint')
+  }
+  // Paint labels left of x = 32, trim right of it. The texture's own border (lum 230 -> 60 over x 26..34) is drawn,
+  // a dark shadow deep in paint stays paint and a bright highlight deep in trim stays trim.
+  {
+    const grid = maskGrid(80)
+    const lum = new Float32Array(80 * 80)
+    const trimLabel = new Uint8Array(80 * 80)
+    for (let y = 0; y < 80; y++) for (let x = 0; x < 80; x++) {
+      const i = y * 80 + x
+      lum[i] = x <= 26 ? 230 : x >= 34 ? 60 : 230 - (x - 26) * 170 / 8
+      trimLabel[i] = x >= 32 ? 1 : 0
+    }
+    lum[40 * 80 + 10] = 40 // shadow, 22 px from any trim label
+    lum[40 * 80 + 60] = 245 // highlight, 28 px from any paint label
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    const row = Array.from({ length: 80 }, (_, x) => trim[20 * 80 + x])
+    assert.equal(row[24], 0)
+    assert.equal(row[36], 1)
+    for (let x = 25; x < 36; x++) assert.ok(row[x + 1] >= row[x], `trim rises with the texture across the border at x = ${x}`)
+    assert.ok(row[30] > 0.2 && row[30] < 0.8, `the border itself is anti-aliased from luminance: ${row[30]}`)
+    assert.equal(trim[40 * 80 + 10], 0, 'a dark shadow on paint far from trim labels stays paint')
+    assert.equal(trim[40 * 80 + 60], 1, 'a bright highlight deep inside trim stays trim')
+    assert.ok(32 - band < 24 && 32 + band > 36, 'the band covers the border ramp')
+  }
+  // The chart's edge is a wall, not paint: a trim strip against glass reads deep however bright the texel.
+  {
+    const grid = maskGrid(64, (x) => x < 4)
+    const lum = new Float32Array(64 * 64).fill(240)
+    const trimLabel = new Uint8Array(64 * 64)
+    for (let y = 0; y < 64; y++) for (let x = 4; x < 4 + band + 2; x++) trimLabel[y * 64 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    assert.equal(trim[30 * 64 + 4], 1, 'the trim pixel against the chart edge')
+  }
+})
+
+test('mask speck pruning keeps whole panel gaps and drops badge letters, dots and edge outlines (#584)', () => {
+  const side = 200
+  const grid = maskGrid(side)
+  const at = (x, y) => y * side + x
+  const shut = new Float32Array(side * side)
+  const edgeDistance = new Uint8Array(side * side).fill(8)
+  // A door gap whose strength flickers above and below what reads as a line, 120 px long.
+  for (let y = 20; y < 140; y++) shut[at(20, y)] = y % 9 < 4 ? 0.04 : 0.6
+  // Two rows of badge letters 41 x 2, a row apart.
+  for (const y0 of [40, 43]) for (let y = y0; y < y0 + 2; y++) for (let x = 60; x < 101; x++) shut[at(x, y)] = 1
+  // A dot with a soft rim.
+  for (let y = 80; y < 84; y++) for (let x = 60; x < 64; x++) shut[at(x, y)] = 1
+  shut[at(59, 81)] = 0.01
+  // An outline 150 px along a chart edge whose bumps reach past the edge ramp.
+  for (let x = 30; x < 180; x++) { shut[at(x, 180)] = 0.3; edgeDistance[at(x, 180)] = 3 }
+  for (const x of [60, 100, 140]) for (let y = 174; y < 180; y++) shut[at(x, y)] = 1
+  const before = shut.slice()
+  const pruned = pruneMaskSpecks({ ...grid, values: shut, edgeDistance })
+  assert.equal(pruned, 4, 'two badge rows, the dot and the edge outline')
+  for (let y = 20; y < 140; y++) assert.equal(shut[at(20, y)], before[at(20, y)], `the door gap stays whole at y = ${y}`)
+  assert.equal(shut[at(80, 41)] + shut[at(80, 44)], 0, 'badge letters')
+  assert.equal(shut[at(61, 81)] + shut[at(59, 81)], 0, 'the dot and its rim')
+  assert.equal(shut[at(100, 180)] + shut[at(100, 176)], 0, 'the edge outline and its bumps')
+  // A small trim island touching a coarse pixel (`keep`) stays.
+  const trim = new Float32Array(side * side)
+  for (let y = 10; y < 14; y++) for (let x = 150; x < 154; x++) trim[at(x, y)] = 1
+  pruneMaskSpecks({ ...grid, values: trim, keep: (i) => i === at(150, 10), threshold: 0.1, minSpan: 16, edgeShare: Infinity })
+  assert.equal(trim[at(152, 12)], 1, 'kept beside a coarse pixel')
+  pruneMaskSpecks({ ...grid, values: trim, threshold: 0.1, minSpan: 16, edgeShare: Infinity })
+  assert.equal(trim[at(152, 12)], 0, 'cleared alone')
 })

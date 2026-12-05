@@ -13,6 +13,17 @@ const MASK_SIDE = 2048
 const MASK_MAX_GAP = 0.1
 // How far (mask pixels) a trusted texel's trim spreads over untrusted pixels before they keep their coarse layer.
 const MASK_FILL = 48
+// Width (mask pixels) of the band beside a paint/trim label border where the 4K texture alone decides trim.
+export const MASK_TRIM_BAND = 10
+// Narrowest trim island (mask pixels across, about 4 cm on the Richter's side) the mask keeps.
+const MASK_TRIM_MIN_SPAN = 16
+// A shut-line component (every eight-connected pixel of one chart that draws any shut line) spanning fewer than
+// MASK_SHUT_MIN_SPAN pixels is a badge letter, a dot or a dash, not a panel gap; one with over MASK_SHUT_EDGE_SHARE
+// of its pixels within six of a chart edge is the outline of a lamp, the glass or the chart's own border.
+const MASK_SHUT_MIN_SPAN = 60
+const MASK_SHUT_EDGE_SHARE = 0.5
+// Darkness the mask stores (G) at full shut-line strength.
+const MASK_SHUT_GAIN = 0.75
 export const HERO_SURFACE_MASK_SIDE = MASK_SIDE
 
 function paintChart({ min, max, rect, projected, sign }, p) {
@@ -732,6 +743,115 @@ function hiddenSurfaceFaces(faces) {
   return hidden
 }
 
+const smooth = (lo, hi, x) => {
+  const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * Pixels (four-neighbour steps, capped at `max`) from the nearest `seed` pixel, over a `side` x `side` grid where
+ * `chart[i]` names each pixel's chart (-1 outside every chart). A neighbour in another chart or outside them all is
+ * a seed when `outside` is set (a chart's edge), and a wall otherwise.
+ */
+export function maskChartDistance({ side, pixels, chart, seed, max, outside = false }) {
+  const d = new Uint8Array(side * side).fill(max)
+  const steps = (i, visit) => {
+    const x = i % side, y = (i - x) / side
+    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      const xx = x + dx, yy = y + dy
+      visit(xx < 0 || yy < 0 || xx >= side || yy >= side ? -1 : yy * side + xx)
+    }
+  }
+  // Breadth-first from the seeds (step 0) and the chart's edge pixels (step 1), in step order.
+  const ring = Array.from({ length: max + 1 }, () => [])
+  for (const i of pixels) {
+    if (seed(i)) { d[i] = 0; ring[0].push(i); continue }
+    if (!outside || max < 1) continue
+    let edge = false
+    steps(i, (j) => { if (j < 0 || chart[j] !== chart[i]) edge = true })
+    if (edge) { d[i] = 1; ring[1].push(i) }
+  }
+  for (let step = 0; step < max; step++) {
+    for (const i of ring[step]) {
+      if (d[i] !== step) continue
+      steps(i, (j) => {
+        if (j < 0 || chart[j] !== chart[i] || d[j] <= step + 1) return
+        d[j] = step + 1
+        ring[step + 1].push(j)
+      })
+    }
+  }
+  return d
+}
+
+/**
+ * Trim amount per pixel with a trusted 4K texel (`lum`, sRGB luminance; NaN elsewhere, left 0). The source's
+ * paint/trim labels only say where a border may be: more than `band` pixels from any trim-labelled texel is paint
+ * (a dark shadow on a door or a mirror cap stays paint), more than `band` from any paint-labelled texel is trim (a
+ * bright highlight inside a bumper or diffuser stays trim), and between them the texture's own luminance draws the
+ * border, so the labels' facet staircase never shows. Distances stay inside a chart: its edge is a wall, so a thin
+ * trim strip against glass or another chart still reads deep.
+ */
+export function maskTrim({ side, pixels, chart, lum, trimLabel, band = MASK_TRIM_BAND }) {
+  const valid = (i) => !Number.isNaN(lum[i])
+  const paintDistance = maskChartDistance({ side, pixels, chart, seed: (i) => valid(i) && !trimLabel[i], max: band })
+  const trimLabelDistance = maskChartDistance({ side, pixels, chart, seed: (i) => valid(i) && trimLabel[i] === 1, max: band })
+  const trim = new Float32Array(side * side)
+  for (const i of pixels) {
+    if (!valid(i)) continue
+    trim[i] = trimLabelDistance[i] >= band ? 0 : paintDistance[i] >= band ? 1 : smooth(185, 115, lum[i])
+  }
+  return trim
+}
+
+/**
+ * Clears mask specks in place and returns how many it cleared. A component is every eight-connected pixel of one
+ * chart with `values > threshold`; it is cleared when its bounding box spans fewer than `minSpan` pixels (a badge
+ * letter, a hatch dot, a cowl dash) or when over `edgeShare` of its pixels sit within six of a chart edge
+ * (`edgeDistance`): the dark outline the texture draws round a lamp, the glass or a hatch lip, which the per-pixel
+ * edge ramp only thins to a line of bumps. A component with any pixel `keep` accepts stays whole; a cleared one
+ * takes the fainter pixels touching it along.
+ */
+export function pruneMaskSpecks({ side, pixels, chart, values, edgeDistance = null, keep = null, threshold = 0.02, minSpan = MASK_SHUT_MIN_SPAN, edgeShare = MASK_SHUT_EDGE_SHARE }) {
+  const seen = new Uint8Array(side * side)
+  let pruned = 0
+  for (const start of pixels) {
+    if (seen[start] || !(values[start] > threshold)) continue
+    const members = [start]
+    seen[start] = 1
+    let minX = side, maxX = 0, minY = side, maxY = 0, nearEdge = 0, kept = false
+    for (let k = 0; k < members.length; k++) {
+      const i = members[k], x = i % side, y = (i - x) / side
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y)
+      if (edgeDistance && edgeDistance[i] < 6) nearEdge++
+      if (keep && keep(i)) kept = true
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy
+        if (xx < 0 || yy < 0 || xx >= side || yy >= side) continue
+        const j = yy * side + xx
+        if (seen[j] || chart[j] !== chart[i] || !(values[j] > threshold)) continue
+        seen[j] = 1
+        members.push(j)
+      }
+    }
+    if (!kept && (Math.max(maxX - minX, maxY - minY) < minSpan || nearEdge > members.length * edgeShare)) {
+      // With its soft rim: the fainter pixels touching it.
+      for (const i of members) {
+        const x = i % side, y = (i - x) / side
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy
+          if (xx < 0 || yy < 0 || xx >= side || yy >= side) continue
+          const j = yy * side + xx
+          if (chart[j] === chart[i] && values[j] <= threshold) values[j] = 0
+        }
+      }
+      for (const i of members) values[i] = 0
+      pruned++
+    }
+  }
+  return pruned
+}
+
 /**
  * The 2048 x 2048 RGBA8 exterior surface mask over the shared paint/trim charts (#584), rasterized per pixel
  * from the 322K source and its 4K base colour texture: R trim (0 paint .. 255 black trim), G shut-line
@@ -822,27 +942,6 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
     }
     return from
   }
-  // Trim needs both a dark texel and a trim-labelled source face within three pixels: a body-colour mirror cap
-  // or rocker drawn dark in the texture stays paint, and the label's own facet staircase never shows.
-  const labels = Float32Array.from(trimLabel, (t, i) => Number.isNaN(lum[i]) ? NaN : t)
-  const nearTrim = filter(labels, 3, Math.max, 0)
-  // The source's own trim faces (2.5 mm to 1 cm, a hundredth of a coarse facet), box-filtered for anti-aliasing:
-  // trim the texture draws light (a body-colour-looking arch lip) stays the trim the source modelled.
-  const labelTrim = labels.slice()
-  for (const [dx, dy] of [[1,0],[0,side]]) {
-    const from = labelTrim.slice()
-    for (const i of pixels) {
-      if (Number.isNaN(from[i])) continue
-      let sum = 0, weight = 0
-      for (let t = -1; t <= 1; t++) {
-        const j = i + (dx + dy) * t
-        if (j < 0 || j >= from.length || Number.isNaN(from[j]) || (dx && Math.floor(j / side) !== Math.floor(i / side))) continue
-        sum += from[j]
-        weight++
-      }
-      labelTrim[i] = sum / weight
-    }
-  }
   // A shut line is a dark feature narrower than five pixels: the black top-hat of a 5 x 5 closing. A wider one
   // (the broad AO the 4K texture bakes along the cowl, an arch lip, the rocker or a roof rail) stays paint.
   const closed = filter(filter(lum, 2, Math.max, -Infinity), 2, Math.min, Infinity)
@@ -863,59 +962,46 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
       hat[i] = sum / weight
     }
   }
-  const smooth = (lo, hi, x) => {
-    const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)))
-    return t * t * (3 - 2 * t)
+  // Each pixel's chart, so distances, fills and shut-line components never cross from one chart into another.
+  const chartIds = new Map()
+  const chart = new Int32Array(side * side).fill(-1)
+  for (const i of pixels) {
+    const c = maskFaces[owner[i]].chart
+    if (!chartIds.has(c)) chartIds.set(c, chartIds.size)
+    chart[i] = chartIds.get(c)
   }
-  // Pixels (four-neighbour steps, up to `max`) from the nearest seed. A neighbour outside every mask chart is a seed
-  // when `outside` is set (a chart's edge), and a wall otherwise.
-  const distance = (seed, max, outside) => {
-    const d = new Uint8Array(side * side)
-    for (const i of pixels) d[i] = seed(i) ? 0 : max
-    for (let pass = 0; pass < max; pass++) {
-      const next = d.slice()
-      for (const i of pixels) {
-        const x = i % side, y = (i - x) / side
-        let low = d[i]
-        for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-          const xx = x + dx, yy = y + dy
-          const j = yy * side + xx
-          if (xx < 0 || yy < 0 || xx >= side || yy >= side || owner[j] < 0) {
-            if (outside) low = Math.min(low, 1)
-            continue
-          }
-          low = Math.min(low, d[j] + 1)
-        }
-        next[i] = low
-      }
-      d.set(next)
-    }
-    return d
-  }
+  const distance = (seed, max, outside) => maskChartDistance({ side, pixels, chart, seed, max, outside })
   // Pixels from a mask chart's edge (where glass, a lamp or a badge begins), up to eight: no shut line is drawn
   // within four, where the source's seal and outline lines sit beside the coarse border.
   const edgeDistance = distance(() => false, 8, true)
-  const trim = new Float32Array(side * side)
-  for (const i of pixels) {
-    const { layer } = maskFaces[owner[i]]
-    // Hysteresis on the coarse layer: coarse trim turns paint only where the texture is plainly paint-white
-    // (the A-pillar slash), so a grey wheel-well or sill return the texture half-paints stays trim.
-    trim[i] = Number.isNaN(lum[i]) ? (layer === 2 ? 1 : 0)
-      : Math.max(layer === 2 ? 1 - smooth(185, 215, lum[i]) : smooth(160, 120, lum[i]) * nearTrim[i], labelTrim[i])
-  }
+  // Trim from the 4K texture inside a band along the source's paint/trim label border; a pixel without a trusted
+  // texel keeps its coarse layer.
+  const trim = maskTrim({ side, pixels, chart, lum, trimLabel })
+  for (const i of pixels) if (Number.isNaN(lum[i])) trim[i] = maskFaces[owner[i]].layer === 2 ? 1 : 0
+  // A trim island of trusted texels under MASK_TRIM_MIN_SPAN pixels across is a badge letter or a dark texel beside a
+  // stray trim-labelled source facet, never a part: it turns paint. One touching a coarse pixel stays.
+  pruneMaskSpecks({ side, pixels, chart, values: trim, keep: (i) => Number.isNaN(lum[i]), threshold: 0.1, minSpan: MASK_TRIM_MIN_SPAN, edgeShare: Infinity })
   // Nor within four pixels of trim: the shadow the texture bakes beside an arch, sill or rail trim is no panel gap,
   // and drawn it outlines the trim with a second dark line.
   const trimDistance = distance((i) => trim[i] > 0.1, 5, false)
+  // A door gap's top-hat is only 10 to 16 deep in the 4K texture (an arch flare seam 55 to 60, the hatch lip 80 to 95,
+  // a badge letter 100), so the ramp starts just over the 0 to 3 of plain paint and saturates at 22; the mask
+  // stores it at MASK_SHUT_GAIN.
+  const shut = new Float32Array(side * side)
+  for (const i of pixels) {
+    if (Number.isNaN(lum[i])) continue
+    shut[i] = smooth(5, 22, -hat[i]) * (1 - trim[i]) * smooth(3, 6, edgeDistance[i]) * smooth(3, 5, trimDistance[i])
+  }
+  // The texture's badge letters, cowl dashes and lamp outlines pass the top-hat too; only long lines are panel gaps.
+  pruneMaskSpecks({ side, pixels, chart, values: shut, edgeDistance })
   const out = new Uint8Array(side * side * 4)
   const belt = size[1] * 0.42
   pixels.forEach((i, k) => {
     const { normal } = maskFaces[owner[i]]
-    const shut = Number.isNaN(lum[i]) ? 0
-      : smooth(13, 32, -hat[i]) * (1 - trim[i]) * smooth(3, 6, edgeDistance[i]) * smooth(3, 5, trimDistance[i])
     // Window surround, pillar trim and breather above the belt are piano black; arch, sill and bumper trim satin.
     // Gloss eases in over the belt and off as the face turns up, so a roof rail's top shows no specular seam.
     const gloss = smooth(belt - 2, belt + 4, positions[k*3+1]) * smooth(0.76, 0.48, Math.abs(normal[1]))
-    out.set([Math.round(trim[i] * 255), Math.round(shut * 255), Math.round(gloss * 255), 255], i * 4)
+    out.set([Math.round(trim[i] * 255), Math.round(shut[i] * MASK_SHUT_GAIN * 255), Math.round(gloss * 255), 255], i * 4)
   })
   // A pixel without a trusted source texel takes the trim of the nearest one within MASK_FILL pixels in its chart,
   // so the coarse facet staircase never reappears in a patch; only patches out of reach keep the coarse layer.
@@ -930,7 +1016,7 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
         const xx = x + dx, yy = y + dy
         if (xx < 0 || yy < 0 || xx >= side || yy >= side) continue
         const j = yy * side + xx
-        if (fill[j] !== -1 || owner[j] < 0 || maskFaces[owner[j]].chart !== maskFaces[owner[i]].chart) continue
+        if (fill[j] !== -1 || chart[j] !== chart[i]) continue
         fill[j] = fill[i]
         next.push(j)
       }
