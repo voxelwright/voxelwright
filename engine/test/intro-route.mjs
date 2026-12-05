@@ -19,8 +19,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
-import { fairedSpans } from '../sf/bridges.mjs'
+import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, openSteps, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
+import { bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../sf/bridges.mjs'
 
 const here = new URL('..', import.meta.url).pathname
 const failures = []
@@ -164,10 +164,48 @@ test('fairedSpans: a waved run comes out even between its two ends, with the joi
   assert.equal(survey.spans[0].v.at(-1)[2], y(100), 'the survey itself is left alone')
   assert.throws(() => fairedSpans(survey, [{ ...fix, from: [0, 0, y(0) + 1] }]), /redo the profile fix/)
   assert.throws(() => fairedSpans(survey, [{ ...fix, wids: ['1', 'ramp'] }]), /redo the profile fix/)
-  // (A barrier the survey opened at the joint, where nothing joins: shut, and a fix that names a closed vertex fails.)
-  const opened = { ...survey, spans: [survey.spans[0], { ...survey.spans[1], v: survey.spans[1].v.map((p, i, all) => (i === all.length - 1 ? [...p.slice(0, 5), 1] : p)) }, survey.spans[2]] }
-  assert.equal(fairedSpans(opened, [{ ...fix, shut: [[0, 1000]] }]).spans[1].v.at(-1)[5], 0)
-  assert.throws(() => fairedSpans(survey, [{ ...fix, shut: [[0, 1000]] }]), /no open vertex/)
+})
+test('joinedSpans: a ramp takes the height of the road beside it over the stretch named, and eases back past it', () => {
+  // A road down z climbing 2%, and a ramp of two ways that comes in 10 m to its right, 0.5 m high, to end on it.
+  const road = (m) => 800 + Math.round(m * 0.8)
+  const survey = { spans: [
+    { wid: 'road', v: [0, 50, 100, 150, 200].map((m) => [0, m * 10, road(m), 70, 70, 1]) },
+    { wid: 'r1', v: [[100, 0, road(0) - 40, 40, 40, 2], [100, 300, road(30) + 12, 40, 40, 2], [100, 600, road(60) + 20, 40, 40, 2]] },
+    { wid: 'r2', v: [[100, 600, road(60) + 20, 40, 40, 2], [80, 1000, road(100) + 20, 40, 40, 2], [0, 2000, road(200), 40, 40, 2]] },
+  ], piers: [] }
+  const fix = { wids: ['r1', 'r2'], onto: 'road', from: [100, 600, road(60) + 20] }
+  const out = joinedSpans(survey, [fix]), r1 = out.spans[1].v, r2 = out.spans[2].v
+  assert.deepEqual([r1[2][2], r2[0][2], r2[1][2], r2[2][2]], [road(60), road(60), road(100), road(200)], 'level with the road from the vertex named, in both ways that share it')
+  assert.equal(r1[1][2], road(30) + 12 - 5, 'the vertex 30 m before comes a quarter of the way down')
+  assert.equal(r1[0][2], road(0) - 40, 'and 60 m before, the ramp is as surveyed')
+  assert.equal(survey.spans[2].v[1][2], road(100) + 20, 'the survey itself is left alone')
+  // (A ramp that leaves: level with the road as far as `to`, then back up to its own height.)
+  const leaves = joinedSpans(survey, [{ wids: ['r1'], onto: 'road', to: [100, 300, road(30) + 12] }]).spans[1].v
+  assert.deepEqual(leaves.map((p) => p[2]), [road(0), road(30), road(60) + 20 - 3])
+  assert.throws(() => joinedSpans(survey, [{ ...fix, from: [100, 600, 1] }]), /redo the join fix/)
+  assert.throws(() => joinedSpans({ spans: [survey.spans[0], { wid: 'r1', v: [[900, 0, 800, 40, 40, 0], [900, 300, 800, 40, 40, 0]] }] }, [{ wids: ['r1'], onto: 'road' }]), /90 m from way road/)
+  assert.throws(() => joinedSpans(survey, [{ ...fix, onto: 'gone' }]), /no span for way gone/)
+})
+test('shutSpans: a side the survey opened is shut at the vertices named, and only that side', () => {
+  const survey = { spans: [{ wid: 'a', v: [[0, 0, 800, 70, 70, 3], [0, 500, 800, 70, 70, 3], [0, 1000, 800, 70, 70, 1]] }, { wid: 'b', v: [[0, 0, 800, 70, 70, 3], [200, 500, 800, 70, 70, 3]] }] }
+  const out = shutSpans(survey, [{ wid: 'a', side: 2, at: [[0, 0], [0, 500]] }])
+  assert.deepEqual(out.spans[0].v.map((p) => p[5]), [1, 1, 1])
+  assert.deepEqual(out.spans[1].v.map((p) => p[5]), [3, 3], 'another way that shares the vertex keeps its own say')
+  assert.deepEqual(survey.spans[0].v.map((p) => p[5]), [3, 3, 1], 'the survey itself is left alone')
+  assert.throws(() => shutSpans(survey, [{ wid: 'a', side: 2, at: [[0, 1000]] }]), /no vertex at 0,1000 open on side 2/)
+  assert.throws(() => shutSpans(survey, [{ wid: 'gone', side: 1, at: [[0, 0]] }]), /no span for way gone/)
+})
+test('openSteps: an open side with a deck a step away beside it, and a level merge or a shut side is none', () => {
+  // A span down z, 7 m to each side, 20 m up; beside it on the right (x under -70) a deck, on the left nothing.
+  const span = (flags) => [{ wid: 'a', layer: 1, v: [[0, 0, 800, 70, 70, flags], [0, 400, 800, 70, 70, flags]] }]
+  const beside = (by) => (x, z, layer) => (layer === 1 && x < -70 ? 200 + by : x > 70 ? null : 200)
+  assert.deepEqual(openSteps(span(1), beside(0)), [], 'a merge at one height')
+  assert.deepEqual(openSteps(span(1), beside(2)), [], 'a 0.2 m difference')
+  assert.deepEqual(openSteps(span(0), beside(-8)), [], 'a barrier stands there')
+  assert.deepEqual(openSteps(span(2), beside(-8)), [], 'open on the other side, over nothing')
+  assert.deepEqual(openSteps(span(1), beside(60)), [], 'another road passing 6 m over')
+  const found = openSteps(span(1), beside(-8))
+  assert.ok(found.length >= 20 && found.every((f) => f.side === 1 && f.value === -0.8 && f.x === -76), JSON.stringify(found.slice(0, 2)))
 })
 const wasm = join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
@@ -194,6 +232,40 @@ if (existsSync(wasm)) {
     // an 11% crest at 3,187 m on the upper deck's approach, and a 9% crest at 3,910 m on I-80.
     const runs = stretches(deckHumps(route, deckAt).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
     assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% in the lane ${f.lat} m right of the line`), [])
+  })
+  test('no deck beside the road is open onto a step, but those listed as not fixed yet', () => {
+    // Every side the survey leaves open, of every span within 12 m of the line, against the deck beside it (openSteps).
+    // Before the fixes (sf/bridges.mjs JOIN_FIXES, SHUT_FIXES) fourteen more sides of twelve ways stood here: the left
+    // off-ramp 0.2 to 0.7 m under the lanes it shares (3,914 to 4,074 m), an on-ramp 1.4 m under the road it was open
+    // to (4,264 to 4,350 m), the off-ramp at 4,945 m 0.5 to 0.8 m over it (4,955 to 5,015 m), the next on-ramp 1.9 m
+    // under and then 0.75 m over it (5,176 to 5,330 m), the median open onto the eastbound road 0.5 to 1.0 m below
+    // (5,309 to 5,430 m), and the ramp to 101 with its branch 0.4 m under it (5,544 to 5,596 m) and 101 South 0.6 m
+    // under its open right side (5,875 to 5,905 m).
+    // What is left is listed by way and side, so a fix takes its line out and a new one fails here.
+    const STILL_OPEN = [
+      '661905445 side 2', // 3,238 to 3,256 m, 7 m left: an off-ramp 1.0 m under the deck beside it
+      '619027325 side 2', '31129372 side 1', // 3,322 to 3,444 m: the eastbound on-ramps of the level below, 0.3 to 0.7 m apart
+      '123741465 side 2', '617730081 side 2', // 5,312 to 5,430 m: the eastbound road's own side of the median (I-80 West's is shut)
+      '27167756 side 2', // 5,590 m: the ramp's right-hand branch, past where it leaves
+      '765856920 side 2', '26944068 side 2', '1464489028 side 2', '256787734 side 2', // 5,866 to 5,930 m: 101 South's own side (the ramp's is shut)
+      '27183366 side 2', // 7,956 to 7,982 m, 10 m left, 0.4 m
+      '28326948 side 2', // 9,144 to 9,200 m: the other carriageway's deck laid 10 m into this one, up to 0.9 m off
+      '48037053 side 2', '48037054 side 2', '397577935 side 2', // 9,338 to 9,622 m, 8 m left, up to 1.2 m
+      '596914982 side 2', '681479541 side 2', // 10,000 m: Silver Avenue's bridge
+      '48582245 side 2', // 10,542 m, 0.4 m
+      '48191416 side 1', '48191416 side 2', // 11,036 to 11,084 m: the off-ramp at Paul Avenue, 0.5 m
+      '48101183 side 2', // 11,550 to 11,610 m, 8 m left, 0.7 m
+    ]
+    const line = Array.from({ length: Math.floor(route.metres / 2) + 1 }, (_, i) => along(route, i * 2))
+    const by = new Map()
+    for (const f of openSteps(bridgesSurvey().spans, deckAt)) {
+      if (!line.some((p) => Math.hypot(f.x / 10 - p.x, f.z / 10 - p.z) <= 12)) continue
+      const k = `${f.wid} side ${f.side}`, was = by.get(k)
+      by.set(k, !was || Math.abs(f.value) > Math.abs(was) ? f.value : was)
+    }
+    const said = (keys) => keys.sort().map((k) => (by.has(k) ? `${k}: ${by.get(k)} m` : `${k}: level now`))
+    assert.deepEqual(said([...by.keys()]), said(STILL_OPEN).filter((k) => !k.endsWith('level now')), 'a side open onto a step that is not listed')
+    assert.deepEqual(STILL_OPEN.filter((k) => !by.has(k)), [], 'listed as open and level now: take it off the list')
   })
   test('101 South reaches its bridge over Paul Avenue on a deck, for a road of either layer', () => {
     // Before the fix (sf/bridges.mjs SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.

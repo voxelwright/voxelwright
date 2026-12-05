@@ -3,7 +3,7 @@
 // The owner fixed the route, so what is wrong on it is fixed in the city: this lists what is wrong.
 //
 //   node test/sf-intro-route.mjs --dist <an sf/build.mjs folder> [--out DIR] [--survey] [--drive] [--shots [--shots-every 2]]
-//                                [--kmh 160] [--from 0] [--to <metres>] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
+//                                [--kmh 160] [--from 0] [--to <metres>] [--lane-offset 0] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
 //
 // Two passes, both by default:
 //   survey  the eye is flown down the road station by station (every STATION_M); once the world round it is whole, the
@@ -12,7 +12,8 @@
 //           (something standing in a lane), NARROW (less road than its lanes) and NO_BARRIER (a raised deck's edge
 //           that is a drop). `--shots` keeps a frame at each station from chase-camera height, and contact sheets.
 //   drive   a real car (the page's own, real physics) is driven down the middle at `--kmh` by a pad's analog axes
-//           (the page reads `navigator.getGamepads`, which the run stands in for), following the line by pure pursuit.
+//           (the page reads `navigator.getGamepads`, which the run stands in for), following the line by pure pursuit,
+//           or a line `--lane-offset` metres to its right (negative: left), no farther out than the outer lane's middle.
 //           `driveFaults` reads its log: OFF_LINE, IMPACT (speed lost at once), AIRBORNE, FELL, STALL. A car that
 //           stops, falls or leaves the road is set down again RESPAWN_AHEAD_M on, so one run lists every fault.
 //           Traffic is off unless `--traffic` (street cars are their own fault class: the drive names what it hit).
@@ -197,6 +198,33 @@ export function deckHumps(r, deckAt, from = 0, to = r.metres) {
   return humps
 }
 
+/** OPEN_STEP: a deck's open side with the deck beside it this far or more above or below (cells); further than OPEN_STEP_PAST is another road passing over or under. */
+export const OPEN_STEP_CELLS = 3, OPEN_STEP_PAST = 30
+
+/**
+ * Open sides with a step beside them, from the survey's own spans and the core's answer (`deckAt` as deckSteps takes
+ * it): every 2 m along each of `spans`, on each side its vertex flags leave open (1 the right as driven, 2 the left;
+ * a vertex's say holds halfway to the next), the deck 0.6 m beyond the edge against the span's own height there.
+ * Returns { wid, x, z, side, value (m: the deck beside, over the span's) } for each. The survey opens a side wherever
+ * another deck of its level lies against it: a merge when the two are level, a ledge with no barrier when not.
+ */
+export function openSteps(spans, deckAt) {
+  const out = []
+  for (const sp of spans) for (let i = 1; i < sp.v.length; i++) {
+    const a = sp.v[i - 1], b = sp.v[i], dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz)
+    for (let d = 0; l && d <= l; d += 20) {
+      const t = d / l, flags = t < 0.5 ? a[5] : b[5], own = (a[2] + (b[2] - a[2]) * t) / 4
+      for (const [side, sign, k] of [[1, 1, 3], [2, -1, 4]]) {
+        if (!(flags & side)) continue
+        const reach = (a[k] + (b[k] - a[k]) * t + 6) * sign
+        const x = Math.round(a[0] + dx * t - (dz / l) * reach), z = Math.round(a[1] + dz * t + (dx / l) * reach), beside = deckAt(x, z, sp.layer)
+        if (beside !== null && Math.abs(beside - own) >= OPEN_STEP_CELLS && Math.abs(beside - own) <= OPEN_STEP_PAST) out.push({ wid: String(sp.wid), x, z, side, value: Math.round(beside - own) / 10 })
+      }
+    }
+  }
+  return out
+}
+
 /**
  * What went wrong on a drive. `log` rows are { t (s), s (m in), lat (m right of the line), v (m/s), y (m), half (m:
  * half the lanes' width), road (m: the surveyed road under the line, or null) }; `events` are what the driver itself
@@ -257,7 +285,7 @@ if (isMain) {
   const both = !has('survey') && !has('drive'), doSurvey = both || has('survey'), doDrive = both || has('drive')
   const kmh = Number(arg('kmh', '160')), scale = arg('scale', '0.5'), route = routeOf(), shotsEvery = Math.max(1, Number(arg('shots-every', '1'))), settleMs = Number(arg('settle-ms', '20000'))
   const [width, height] = arg('size', '1280x720').split('x').map(Number)
-  const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres))))
+  const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres)))), laneOffset = Number(arg('lane-offset', '0'))
   if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist`); process.exit(1) }
   mkdirSync(out, { recursive: true })
   const { launchChrome, turn, realmShot } = await import('./kit.mjs')
@@ -384,7 +412,7 @@ if (isMain) {
       const roadAt = new Map(sections.map((c) => [Math.round(c.s / SAMPLE_M), c.surf[HALF_SPAN_M] === NONE ? null : c.surf[HALF_SPAN_M] / 10]))
       const first = along(route, from)
       await settle(first, (roadAt.get(Math.round(from / SAMPLE_M)) ?? 60) + 14)
-      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF, MOTOR }) => {
+      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF, MOTOR, OFFSET }) => {
         const e = globalThis.engine, pad = globalThis.__pad
         const state = globalThis.__introDrive = { done: false, error: null, s: from, log: [], events: [], respawns: 0, maxV: 0, wall: 0, clock: 0 }
         const spot = (s) => {
@@ -414,8 +442,11 @@ if (isMain) {
           return guess
         }
         let car = null, seg = 1, slowSince = null, offSince = null, lastLog = -1, wasFast = false
+        // (The point OFFSET metres right of the line, no farther out than the middle of the outer lane: 1.2 m inside the
+        // lanes put the car's side 0.1 m from the barrier, and it scraped along it on any build.)
+        const lane = (p) => { const most = Math.max(0, ((p.lanes - 1) * LANE) / 2), o = Math.max(-most, Math.min(most, OFFSET)); return o ? { ...p, x: p.x - p.dz * o, z: p.z + p.dx * o } : p }
         const setDown = async (s, why) => {
-          const p = spot(Math.min(to, s)), heading = Math.atan2(p.dz, p.dx)
+          const p = lane(spot(Math.min(to, s))), heading = Math.atan2(p.dz, p.dx)
           // (The page's own car tops out at 72 km/h: it is given the fleet's coupe's motor, sf/fleet.mjs, which reaches 212.)
           if (!car || !car.alive) { const making = e.fineCar([Math.round(p.x * 10), roadTop(p), Math.round(p.z * 10)]); making.motor = { ...making.motor, ...MOTOR }; car = await e.alive.spawn(making) }
           const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
@@ -449,7 +480,7 @@ if (isMain) {
           seg = at.i; state.s = at.s; state.maxV = Math.max(state.maxV, v)
           const here = spot(at.s), half = (here.lanes * LANE) / 2
           // Pure pursuit on a point ahead, by the pad's left stick; throttle and brake on its triggers.
-          const aim = spot(at.s + Math.max(14, v * 0.7)), fx = w.front[0], fz = w.front[2]
+          const aim = lane(spot(at.s + Math.max(14, v * 0.7))), fx = w.front[0], fz = w.front[2]
           const want = Math.atan2(aim.z - z, aim.x - x), facing = Math.hypot(fx, fz) > 0.2 ? Math.atan2(fz, fx) : Math.atan2(here.dz, here.dx)
           let turn = want - facing
           while (turn > Math.PI) turn -= 2 * Math.PI
@@ -474,7 +505,7 @@ if (isMain) {
           }
         }
         void setDown(from, null).then(() => { busy = false; requestAnimationFrame(step) }).catch((err) => { state.error = String(err); state.done = true })
-      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M, MOTOR: DRIVE_MOTOR })
+      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M, MOTOR: DRIVE_MOTOR, OFFSET: laneOffset })
       // (Twelve times the drive's own time: this host's integrated GPU runs the world at about an eighth of real time at 1280x720.)
       const t0 = Date.now(), budget = ((to - from) / (kmh / 3.6)) * 12 * 1000 + 240_000
       let said = -1
@@ -490,7 +521,7 @@ if (isMain) {
       const log = got.log.map(([t, s, lat, v, y, half]) => ({ t, s, lat, v, y, half, road: roadAt.get(Math.round(s / SAMPLE_M)) ?? null }))
       const seconds = log.length ? log.at(-1).t - log[0].t : 0, moving = log.filter((r) => r.v > 20)
       const pace = got.wall > 0 ? +(got.clock / got.wall).toFixed(2) : 1
-      drive = { schema: 'voxelwright.intro-route-drive/1', release: CHASE_ROUTE.release, kmh, from, to, seconds: +seconds.toFixed(1), pace, meanKmh: moving.length ? +(moving.reduce((a, r) => a + r.v, 0) / moving.length * 3.6).toFixed(0) : 0, maxKmh: +(got.maxV * 3.6).toFixed(0), respawns: got.respawns, events: got.events, log }
+      drive = { schema: 'voxelwright.intro-route-drive/1', release: CHASE_ROUTE.release, kmh, from, to, laneOffset, seconds: +seconds.toFixed(1), pace, meanKmh: moving.length ? +(moving.reduce((a, r) => a + r.v, 0) / moving.length * 3.6).toFixed(0) : 0, maxKmh: +(got.maxV * 3.6).toFixed(0), respawns: got.respawns, events: got.events, log }
       writeFileSync(join(out, 'route-drive.json'), JSON.stringify(drive))
       console.log(`  drove ${Math.round((log.at(-1)?.s ?? from) - from)} m in ${seconds.toFixed(0)} s of the world's clock (it ran at ${pace} of real time): mean ${drive.meanKmh} km/h moving, max ${drive.maxKmh} km/h, ${got.respawns} set-downs`)
       // A drive that did not hold the speed asked says nothing of the road at that speed (the first full run held 72 km/h: its car's top).
