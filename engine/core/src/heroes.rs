@@ -1307,9 +1307,12 @@ const BB_EAST: f32 = 1436.4;
 const BB_PLANE: f32 = 10.1;
 const BB_PANEL: f32 = 9.14;
 const BB_ROAD: f32 = 66.0;
-/// A lane's width (12 ft), and where a roadway's edge lines are: five lanes, 18 m between them in a deck of 20.2 m.
-const BB_LANE: f32 = 3.6;
-const BB_EDGE: f32 = 9.0;
+/// A lane's width, and where a roadway's edge lines are: five lanes of 3.3 m, the street's own lane (street.ts
+/// `LANE`), with the edge lines 0.35 m outside the outer two. The map draws each roadway's way 1.4 to 1.8 m right of
+/// the deck's middle and traffic rides four lanes about it, so it fills the four right-hand lanes to within 5 cm and
+/// the left one stays clear (#712).
+const BB_LANE: f32 = 3.3;
+const BB_EDGE: f32 = 8.6;
 /// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249).
 const BB_WEST_ROAD: f32 = 53.2;
 /// Each tower: where it stands along the bridge, and how high.

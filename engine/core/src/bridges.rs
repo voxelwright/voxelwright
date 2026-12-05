@@ -131,6 +131,10 @@ pub struct BridgeHit {
     pub ramp_in: bool,
     /// Span flags (motorway, lanes, layer, two-way).
     pub flags: u16,
+    /// The driving surface in quarter-cells before rounding, and how far inside its deck this column is (cells in from
+    /// the nearer edge, fading over a junction's end overlap): what decks that share a level blend their heights by.
+    pub y4: f32,
+    pub weight: f32,
 }
 
 impl BridgeHit {
@@ -854,6 +858,10 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
     let y4_f = e.y4_a + (e.y4_b - e.y4_a) * t;
     let top_g = (y4_f * 0.25 + 0.5).floor() as i32;
     let top4 = (y4_f + 4.0).round() as i32;
+    // A span's own end at an elevated junction overlaps its neighbour by `ext` each way: its say fades in across
+    // that overlap, so two spans that meet end to end share the joint and sum to one deck's worth.
+    let fade = |d: f32, ext: f32| if ext > 1.0 { ((d + ext) / (2.0 * ext)).clamp(0.0, 1.0) } else { 1.0 };
+    let weight = edge_dist * fade(d_a, e.ext_start) * fade(d_b, e.ext_end);
     let vf = if t < 0.5 { e.vf_a } else { e.vf_b };
     let ramp_in = (vf & VFLAG_RAMP_IN) != 0;
     let left_open = (vf & VFLAG_LEFT_OPEN) != 0 || (e.flags & FLAG_BARRIER_L == 0);
@@ -887,6 +895,8 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
         on_sidewalk,
         ramp_in,
         flags: e.flags,
+        y4: y4_f,
+        weight,
     };
 
     // Merge with an existing deck hit at the same vertical level (within 1.8 m = 18 cells) so curved joints and
@@ -899,12 +909,20 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
                 let merged_edge = prev.edge_dist.max(hit.edge_dist);
                 let merged_soffit = prev.soffit.min(hit.soffit);
                 let merged_ramp = prev.ramp_in || hit.ramp_in;
-                // Prefer mainline motorway surface/lane markings over merging link ramp when overlapping
-                let keep_new = hit.top4 > prev.top4 || (hit.is_motorway() && !prev.is_motorway());
+                // One driving surface where decks overlap (#712): each deck's height counts by how far inside it the
+                // column is, so the surface is a deck's own at its middle, its neighbour's at its edge, and a cross
+                // slope between. (Taking the higher deck outright left a lip of up to 0.7 m along a ramp's edge
+                // wherever it joined a mainline it had not yet come level with.) Two edges at once: the higher.
+                let weight = prev.weight + hit.weight;
+                let y4 = if weight > 1e-3 { (prev.y4 * prev.weight + hit.y4 * hit.weight) / weight } else { prev.y4.max(hit.y4) };
+                // The paint, lanes and arc are the deck's the column is deeper inside (a motorway's over a street's).
+                let keep_new = if hit.is_motorway() != prev.is_motorway() { hit.is_motorway() } else { hit.weight > prev.weight };
                 let base = if keep_new { hit } else { prev };
                 out.decks[i] = Some(BridgeHit {
-                    top_g: prev.top_g.max(hit.top_g),
-                    top4: prev.top4.max(hit.top4),
+                    top_g: (y4 * 0.25 + 0.5).floor() as i32,
+                    top4: (y4 + 4.0).round() as i32,
+                    y4,
+                    weight,
                     soffit: merged_soffit,
                     edge_dist: merged_edge,
                     on_barrier: merged_barrier,
@@ -1239,6 +1257,59 @@ mod tests {
         // True outer edge at z=281 STILL has its Jersey barrier
         let cb_outer = br.eval_point(200.5, 281.5, 1);
         assert_ne!(kind_at(&cb_outer, 100, 165, 1), 0, "outer ramp edge keeps Jersey barrier");
+    }
+
+    #[test]
+    fn a_ramp_joining_higher_than_its_mainline_meets_it_without_a_lip() {
+        // I-80 West at 5th Street (#712): the on-ramp's deck is surveyed 0.5 m above the mainline's where its edge
+        // already lies across the right lanes. Mainline along z=200 (z in [150, 250]) at 16.0 m; the ramp along
+        // z=240 (z in [205, 275]) at 16.5 m.
+        let f = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | (2 << 6) | (3 << 9);
+        let bin = make_test_bin(
+            &[
+                (f, 14, &[(0, 200, 640, 50, 50, 0), (400, 200, 640, 50, 50, 0)]),
+                (f, 14, &[(0, 240, 660, 35, 35, 0), (400, 240, 660, 35, 35, 0)]),
+            ],
+            &[],
+        );
+        let br = Bridges::parse(&bin).unwrap();
+        let top4 = |z: i32| {
+            let cb = br.eval_point(200.5, z as f32 + 0.5, 1);
+            assert_eq!(cb.deck_n, 1, "one deck at z {z}");
+            cb.decks[0].unwrap().top4
+        };
+        assert_eq!(top4(180), 644, "the mainline alone keeps its height");
+        assert_eq!(top4(204), 644, "and still does at the ramp's edge");
+        assert_eq!(top4(260), 664, "the ramp alone keeps its own");
+        assert_eq!(top4(251), 664, "and does past the mainline's edge");
+        for z in 150..274 {
+            let (here, next) = (top4(z), top4(z + 1));
+            assert!(next >= here, "the surface only climbs toward the ramp: {here} then {next} at z {z}");
+            assert!(next - here <= 2, "a lip of {} quarter cells at z {z}", next - here);
+        }
+        // Where the ramp's deck starts across a lane, the cars' own height query follows the same surface.
+        assert_eq!(br.deck_y_for_layer(200, 204, 1), 161);
+        assert_eq!(br.deck_y_for_layer(200, 206, 1), 161);
+    }
+
+    #[test]
+    fn spans_that_meet_end_to_end_share_the_joint() {
+        // Two spans of one road meet at x=400 a quarter metre apart in height (surveyed separately): the deck crosses
+        // the joint as a short grade inside the overlap, not a step, and a ramp beside it does not pull it up there.
+        let f = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | FLAG_CAP_START | FLAG_CAP_END | (2 << 6) | (3 << 9);
+        let bin = make_test_bin(
+            &[
+                (f, 14, &[(0, 200, 640, 50, 50, 0), (400, 200, 640, 50, 50, 0)]),
+                (f, 14, &[(400, 200, 650, 50, 50, 0), (800, 200, 650, 50, 50, 0)]),
+            ],
+            &[],
+        );
+        let br = Bridges::parse(&bin).unwrap();
+        let top4 = |x: i32| br.eval_point(x as f32 + 0.5, 200.5, 1).decks[0].unwrap().top4;
+        assert_eq!((top4(380), top4(420)), (644, 654));
+        for x in 380..420 {
+            assert!((top4(x + 1) - top4(x)).abs() <= 1, "a step of {} quarter cells at x {x}", top4(x + 1) - top4(x));
+        }
     }
 
     #[test]

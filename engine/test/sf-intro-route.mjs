@@ -3,7 +3,7 @@
 // The owner fixed the route, so what is wrong on it is fixed in the city: this lists what is wrong.
 //
 //   node test/sf-intro-route.mjs --dist <an sf/build.mjs folder> [--out DIR] [--survey] [--drive] [--shots [--shots-every 2]]
-//                                [--kmh 160] [--from 0] [--to <metres>] [--scale 0.5] [--settle-ms 20000] [--traffic] [--guard] [--headed]
+//                                [--kmh 160] [--from 0] [--to <metres>] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
 //
 // Two passes, both by default:
 //   survey  the eye is flown down the road station by station (every STATION_M); once the world round it is whole, the
@@ -16,6 +16,8 @@
 //           `driveFaults` reads its log: OFF_LINE, IMPACT (speed lost at once), AIRBORNE, FELL, STALL. A car that
 //           stops, falls or leaves the road is set down again RESPAWN_AHEAD_M on, so one run lists every fault.
 //           Traffic is off unless `--traffic` (street cars are their own fault class: the drive names what it hit).
+//           Speed and time are the world's own (the solver's speed for the car, and seconds of the world's clock): a
+//           slow GPU runs the world in slow motion, and the drive says how slow. `--size 640x360` keeps it near real time.
 //
 // It writes route-survey.json, route-drive.json and faults.json into --out (default .check/intro-route, untracked) and
 // prints the faults as stretches of road. `--guard` fails when there are any. The detectors are pure functions over
@@ -42,8 +44,10 @@ export const STEP_CELLS = 3
 export const OBSTRUCTION_FROM = 3, OBSTRUCTION_TO = 15
 /** NARROW: a lane counts at 3.0 m (the narrowest urban freeway lane); less road than that for each lane is a fault. */
 export const NARROW_LANE_M = 3.0
-/** NO_BARRIER: past the road on a raised deck there must be something at least this tall (cells) within BARRIER_REACH_M: a Jersey barrier is 81 cm. */
-export const BARRIER_CELLS = 5, BARRIER_REACH_M = 4
+/** The road runs on sideways while the next metre is within this of the last (cells): 2 in a metre is a 20% bank, past any road's crossfall. */
+export const ACROSS_CELLS = 2
+/** NO_BARRIER: a raised deck's side must hold something at least this tall over the road (cells): a Jersey barrier is 81 cm. Its sides are read every RAIL_EVERY sections, a cell at a time (a barrier is 0.4 m thick: a column a metre misses it). */
+export const BARRIER_CELLS = 5, RAIL_EVERY = 4
 /** OFF_LINE: the car's middle this far (m) outside the lanes: half a car's width past the edge line. */
 export const OFF_LINE_M = 1
 /** IMPACT: speed lost in IMPACT_WINDOW_S (m/s): 6 m/s in a quarter second is 2.4 g, more than tyres brake at (about 1 g). */
@@ -92,9 +96,10 @@ export function stretches(flags, gap = 12) {
 }
 
 /**
- * What is wrong with the road's own cells. `sections` are in drive order: { s, lanes, layer, surf, obst }, where
- * `surf[k]` is the road's top (cells) in the column `k - HALF_SPAN_M` metres right of the line (NONE: nothing there)
- * and `obst[k]` the height above it (cells) of the lowest thing standing in a car's way (0: clear).
+ * What is wrong with the road's own cells. `sections` are in drive order: { s, lanes, layer, surf, obst, rail }, where
+ * `surf[k]` is the road's top (cells) in the column `k - HALF_SPAN_M` metres right of the line (NONE: nothing there),
+ * `obst[k]` the height above it (cells) of the lowest thing standing in a car's way (0: clear), and `rail` (on the
+ * sections that read it) the tallest thing over the road on its left and its right, out to the span's end (cells).
  */
 export function surveyFaults(sections) {
   const flags = [], mid = HALF_SPAN_M
@@ -102,11 +107,12 @@ export function surveyFaults(sections) {
   for (const c of sections) {
     const half = Math.floor((c.lanes * LANE_M) / 2 - 0.5), centre = c.surf[mid]
     if (centre === NONE) { flags.push({ kind: 'HOLE', s: c.s, lat: 0, value: 0, note: 'no road surface under the line' }); prev = null; continue }
-    // The road here: columns out from the middle that stay level with it and clear.
-    const level = (k) => c.surf[k] !== NONE && Math.abs(c.surf[k] - centre) <= 3
+    // The road here: columns out from the middle while each runs on from the one before (a crossfall is road, a kerb
+    // or a bank is not) and is clear.
+    const on = (k, from) => c.surf[k] !== NONE && Math.abs(c.surf[k] - c.surf[from]) <= ACROSS_CELLS && !c.obst[k]
     let left = 0, right = 0
-    while (left < mid && level(mid - left - 1) && !c.obst[mid - left - 1]) left++
-    while (right < mid && level(mid + right + 1) && !c.obst[mid + right + 1]) right++
+    while (left < mid && on(mid - left - 1, mid - left)) left++
+    while (right < mid && on(mid + right + 1, mid + right)) right++
     for (let k = mid - half; k <= mid + half; k++) {
       if (c.surf[k] === NONE) flags.push({ kind: 'HOLE', s: c.s, lat: k - mid, value: 0, note: 'no road surface under a lane' })
       else if (c.obst[k]) flags.push({ kind: 'OBSTRUCTION', s: c.s, lat: k - mid, value: c.obst[k] / 10, note: 'something stands in a lane (m above the road)' })
@@ -114,13 +120,8 @@ export function surveyFaults(sections) {
     }
     const width = left + right + 1
     if (width < c.lanes * NARROW_LANE_M) flags.push({ kind: 'NARROW', s: c.s, lat: right - left, value: width, note: `road ${width} m wide for ${c.lanes} lanes` })
-    // (A road that stops short of its lanes is a hole, an obstruction or narrow, said above: the barrier is asked of its edge.)
-    if (c.layer >= 1) for (const side of [-1, 1]) {
-      if ((side < 0 ? left : right) < half) continue
-      const edge = mid + side * ((side < 0 ? left : right) + 1)
-      let held = false
-      for (let k = edge, n = 0; n < BARRIER_REACH_M && k >= 0 && k < c.surf.length; k += side, n++) if ((c.surf[k] !== NONE && c.surf[k] - centre >= BARRIER_CELLS) || c.obst[k]) { held = true; break }
-      if (!held && edge >= 0 && edge < c.surf.length) flags.push({ kind: 'NO_BARRIER', s: c.s, lat: edge - mid, value: side, note: `a raised deck with no barrier on its ${side < 0 ? 'left' : 'right'}` })
+    if (c.layer >= 1 && c.rail) for (const side of [0, 1]) {
+      if (c.rail[side] < BARRIER_CELLS) flags.push({ kind: 'NO_BARRIER', s: c.s, lat: side ? right + 1 : -left - 1, value: c.rail[side] / 10, note: `a raised deck with nothing over ${(c.rail[side] / 10).toFixed(1)} m tall on its ${side ? 'right' : 'left'}` })
     }
     prev = c
   }
@@ -186,6 +187,7 @@ if (isMain) {
   const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'intro-route')))
   const both = !has('survey') && !has('drive'), doSurvey = both || has('survey'), doDrive = both || has('drive')
   const kmh = Number(arg('kmh', '160')), scale = arg('scale', '0.5'), route = routeOf(), shotsEvery = Math.max(1, Number(arg('shots-every', '1'))), settleMs = Number(arg('settle-ms', '20000'))
+  const [width, height] = arg('size', '1280x720').split('x').map(Number)
   const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres))))
   if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist`); process.exit(1) }
   mkdirSync(out, { recursive: true })
@@ -197,7 +199,7 @@ if (isMain) {
   const browser = await launchChrome()
   const failures = [], errors = []
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+    const context = await browser.newContext({ viewport: { width, height } })
     // The pad the driver holds: the page asks `navigator.getGamepads` once one has connected.
     await context.addInitScript(() => {
       const button = () => ({ pressed: false, touched: false, value: 0 })
@@ -222,12 +224,15 @@ if (isMain) {
       e.me.walk(false)
       Object.assign(e.pose, { x, z, y, yaw, pitch: -0.1 })
       e.street?.warmAt?.(x * 10, z * 10)
+      // Whole: nothing wanted, or (with the street's own asks never quite done) nothing new made for two seconds.
       const t0 = performance.now()
+      let made = -1, since = t0
       for (;;) {
         await new Promise((r) => setTimeout(r, 150))
-        const st = e.world?.stats, waited = performance.now() - t0
+        const st = e.world?.stats, now = performance.now(), waited = now - t0
+        if (st && st.made !== made) { made = st.made; since = now }
         if (waited >= ms) return false
-        if (waited >= 500 && st && st.wanted === 0 && st.stale === 0) return true
+        if (waited >= 500 && st && ((st.wanted === 0 && st.stale === 0) || now - since >= 2000)) return true
       }
     }, { x: p.x, z: p.z, y, yaw: Math.atan2(p.dx, -p.dz), ms })
 
@@ -240,7 +245,7 @@ if (isMain) {
         if (!(await settle(mid, lastY + 14))) unsettled++
         const cols = []
         for (let s = Math.max(from, s0); s < Math.min(to, s0 + STATION_M); s += SAMPLE_M) cols.push({ s, ...along(route, s) })
-        const read = await page.evaluate(({ cols, half, NONE, lo, hi }) => {
+        const read = await page.evaluate(({ cols, half, NONE, lo, hi, railEvery, sample }) => {
           const e = globalThis.engine, solid = (x, y, z) => { const k = e.kind(x, y, z) & 15; return k !== 0 && k !== 5 }
           // The road's top near `guess` (cells): the highest solid cell from a car's roof height down, with air over it.
           // (Solid at the window's top is a wall or a bank: its top is the surface, up to a storey higher.)
@@ -268,10 +273,21 @@ if (isMain) {
               // (A column whose top is a wall's is the wall: its road is where the wall stands.)
               surf.push(y); obst.push(o)
             }
-            out.push({ s: c.s, lanes: c.lanes, layer: c.layer, deck: deck > -1e8 ? deck : null, ground, surf, obst })
+            // The deck's sides, a cell at a time from the lanes' edge outward: the tallest thing over the road.
+            let rail = null
+            if (c.layer >= 1 && centre !== NONE && Math.round(c.s / sample) % railEvery === 0) {
+              rail = [0, 0]
+              for (const side of [0, 1]) for (let d = Math.floor(c.lanes * 18) - 20; d <= half * 10; d++) {
+                const x = Math.round(c.x * 10 - c.dz * d * (side ? 1 : -1)), z = Math.round(c.z * 10 + c.dx * d * (side ? 1 : -1))
+                for (let h = 12; h > rail[side]; h--) if (solid(x, centre + h - 1, z)) { rail[side] = h; break }
+                // (Road still there at the span's end is a merge or the other carriageway: no edge to guard.)
+                if (d === half * 10 && rail[side] < 5 && Math.abs(top(x, z, centre) - centre) <= 6) rail[side] = 99
+              }
+            }
+            out.push({ s: c.s, lanes: c.lanes, layer: c.layer, deck: deck > -1e8 ? deck : null, ground, surf, obst, ...(rail ? { rail } : {}) })
           }
           return out
-        }, { cols, half: HALF_SPAN_M, NONE, lo: OBSTRUCTION_FROM, hi: OBSTRUCTION_TO })
+        }, { cols, half: HALF_SPAN_M, NONE, lo: OBSTRUCTION_FROM, hi: OBSTRUCTION_TO, railEvery: RAIL_EVERY, sample: SAMPLE_M })
         sections.push(...read)
         const known = read.map((c) => c.surf[HALF_SPAN_M]).filter((y) => y !== NONE)
         if (known.length) lastY = known[known.length >> 1] / 10
@@ -295,7 +311,7 @@ if (isMain) {
       await settle(first, (roadAt.get(Math.round(from / SAMPLE_M)) ?? 60) + 14)
       await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF }) => {
         const e = globalThis.engine, pad = globalThis.__pad
-        const state = globalThis.__introDrive = { done: false, error: null, s: from, log: [], events: [], respawns: 0, maxV: 0 }
+        const state = globalThis.__introDrive = { done: false, error: null, s: from, log: [], events: [], respawns: 0, maxV: 0, wall: 0, clock: 0 }
         const spot = (s) => {
           let i = 1
           while (i < r.at.length - 1 && r.at[i] < s) i++
@@ -334,16 +350,25 @@ if (isMain) {
           seg = p.i; slowSince = null; offSince = null; wasFast = false
           if (why) { state.respawns++; state.events.push({ kind: 'RESPAWN', s: Math.round(s - AHEAD), why }) }
         }
-        let busy = true, prevAt = null, prevT = 0, v = target
+        // `v` is the solver's own speed for the car (m/s of the world's time); `now` the world's clock, which runs
+        // behind the wall's on a slow GPU: wall seconds times how fast the car is seen to move against how fast the
+        // solver says it goes.
+        let busy = true, prevAt = null, prevT = 0, v = target, rate = 1, now = 0
         const step = () => {
           if (state.done) return
           requestAnimationFrame(step)
           if (busy || !car) return
-          const w = e.alive.where(car), now = performance.now() / 1000
+          const w = e.alive.where(car), wall = performance.now() / 1000
           if (!w) { busy = true; void setDown(state.s + AHEAD, 'the car is gone').then(() => { busy = false; prevAt = null }).catch((err) => { state.error = String(err); state.done = true }); return }
           const x = w.at[0] / 10, y = w.at[1] / 10, z = w.at[2] / 10
-          if (prevAt && now > prevT) { const raw = Math.hypot(x - prevAt[0], z - prevAt[2]) / (now - prevT); v += (raw - v) * 0.5 }
-          prevAt = [x, y, z]; prevT = now
+          const told = Number.isFinite(car.state?.speed) ? Math.abs(car.state.speed) / 10 : null
+          if (prevAt && wall > prevT) {
+            const dt = Math.min(0.5, wall - prevT), seen = Math.hypot(x - prevAt[0], z - prevAt[2]) / dt
+            if (told !== null && told > 5) rate += (Math.max(0.02, Math.min(1.5, seen / told)) - rate) * 0.1
+            now += dt * rate; state.wall += dt; state.clock = now
+            v = told ?? v + (seen - v) * 0.5
+          }
+          prevAt = [x, y, z]; prevT = wall
           const at = project(x, z, seg)
           seg = at.i; state.s = at.s; state.maxV = Math.max(state.maxV, v)
           const here = spot(at.s), half = (here.lanes * LANE) / 2
@@ -374,7 +399,8 @@ if (isMain) {
         }
         void setDown(from, null).then(() => { busy = false; requestAnimationFrame(step) }).catch((err) => { state.error = String(err); state.done = true })
       }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M })
-      const t0 = Date.now(), budget = ((to - from) / (kmh / 3.6)) * 4 * 1000 + 240_000
+      // (Twelve times the drive's own time: this host's integrated GPU runs the world at about an eighth of real time at 1280x720.)
+      const t0 = Date.now(), budget = ((to - from) / (kmh / 3.6)) * 12 * 1000 + 240_000
       let said = -1
       for (;;) {
         await page.waitForTimeout(2000)
@@ -384,12 +410,13 @@ if (isMain) {
         if (st.done) break
         if (Date.now() - t0 > budget) { failures.push(`the drive did not finish in ${Math.round(budget / 1000)} s (at ${Math.round(st.s)} m)`); break }
       }
-      const got = await page.evaluate(() => { const d = globalThis.__introDrive; d.done = true; return { log: d.log, events: d.events, maxV: d.maxV, respawns: d.respawns } })
+      const got = await page.evaluate(() => { const d = globalThis.__introDrive; d.done = true; return { log: d.log, events: d.events, maxV: d.maxV, respawns: d.respawns, wall: d.wall, clock: d.clock } })
       const log = got.log.map(([t, s, lat, v, y, half]) => ({ t, s, lat, v, y, half, road: roadAt.get(Math.round(s / SAMPLE_M)) ?? null }))
       const seconds = log.length ? log.at(-1).t - log[0].t : 0, moving = log.filter((r) => r.v > 20)
-      drive = { schema: 'voxelwright.intro-route-drive/1', release: CHASE_ROUTE.release, kmh, from, to, seconds: +seconds.toFixed(1), meanKmh: moving.length ? +(moving.reduce((a, r) => a + r.v, 0) / moving.length * 3.6).toFixed(0) : 0, maxKmh: +(got.maxV * 3.6).toFixed(0), respawns: got.respawns, events: got.events, log }
+      const pace = got.wall > 0 ? +(got.clock / got.wall).toFixed(2) : 1
+      drive = { schema: 'voxelwright.intro-route-drive/1', release: CHASE_ROUTE.release, kmh, from, to, seconds: +seconds.toFixed(1), pace, meanKmh: moving.length ? +(moving.reduce((a, r) => a + r.v, 0) / moving.length * 3.6).toFixed(0) : 0, maxKmh: +(got.maxV * 3.6).toFixed(0), respawns: got.respawns, events: got.events, log }
       writeFileSync(join(out, 'route-drive.json'), JSON.stringify(drive))
-      console.log(`  drove ${Math.round((log.at(-1)?.s ?? from) - from)} m in ${seconds.toFixed(0)} s: mean ${drive.meanKmh} km/h moving, max ${drive.maxKmh} km/h, ${got.respawns} set-downs`)
+      console.log(`  drove ${Math.round((log.at(-1)?.s ?? from) - from)} m in ${seconds.toFixed(0)} s of the world's clock (it ran at ${pace} of real time): mean ${drive.meanKmh} km/h moving, max ${drive.maxKmh} km/h, ${got.respawns} set-downs`)
     }
 
     const flags = [...(sections.length ? surveyFaults(sections) : []), ...(drive ? driveFaults(drive.log, drive.events) : [])]
@@ -403,7 +430,7 @@ if (isMain) {
   } catch (err) { failures.push(String(err?.stack ?? err)) } finally {
     await browser.close().catch(() => {})
     back()
-    site.close?.()
+    site.stop()
   }
   for (const f of failures) console.error(`FAIL ${f}`)
   console.log(failures.length ? `sf-intro-route: ${failures.length} failed` : 'sf-intro-route: ok')

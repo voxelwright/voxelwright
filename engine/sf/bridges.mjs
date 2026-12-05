@@ -32,12 +32,41 @@ export const MAGIC = 0x47445242 // 'BRDG'
 const VERSION = 1
 const MAX_DELTA = 30000
 
-/** Read a `.json.br` (or plain `.json`) bridges survey from disk. */
+/**
+ * Spans the survey draws shorter than the structure is, each made good by vertices added at one end (x, z, y4, hl, hr,
+ * vflags, as the survey writes them). The survey takes a span's ends from the street graph's bridge way; where the
+ * ground was cut away for longer than that way, the road met the cut as a trench and then the deck's end as a wall.
+ * A fix names the survey's own first or last vertex, so a survey that has moved on fails here instead of being bent.
+ */
+export const SPAN_FIXES = [
+  {
+    // US-101 South over Paul Avenue (#712, the intro chase's road at 11,010 m): the ground falls 5 m in the 22 m
+    // before the surveyed span begins, and the deck's end stood 5.6 m over the bottom. The deck now begins on the
+    // last whole ground north of the cut (24.0 m up, a 3.5% grade to the old end), as a grounded ramp-in.
+    wid: '48191417', end: 'start', was: [527488, 746499, 990], add: [[527418, 746275, 956, 140, 116, 6]],
+  },
+]
+
+/** `survey` with SPAN_FIXES applied (a new object; the survey itself is left alone). */
+export function fixedSpans(survey, fixes = SPAN_FIXES) {
+  const spans = (survey?.spans ?? []).map((s) => ({ ...s }))
+  for (const f of fixes) {
+    const s = spans.find((x) => String(x.wid) === f.wid)
+    if (!s) throw new Error(`bridges: the survey has no span for way ${f.wid}: drop or redo its fix`)
+    const at = f.end === 'start' ? s.v[0] : s.v.at(-1)
+    if (at[0] !== f.was[0] || at[1] !== f.was[1] || at[2] !== f.was[2]) throw new Error(`bridges: way ${f.wid}'s ${f.end} is ${at.slice(0, 3)}, not the ${f.was} its fix was written for: redo the fix`)
+    s.v = f.end === 'start' ? [...f.add, ...s.v] : [...s.v, ...f.add]
+  }
+  return { ...survey, spans }
+}
+
+/** Read a `.json.br` (or plain `.json`) bridges survey from disk, with SPAN_FIXES applied to the committed one. */
 export function bridgesSurvey(path = DEFAULT_SURVEY) {
   if (!path || !existsSync(path)) return { version: 1, frame: '10n4250', spans: [], piers: [] }
   const raw = readFileSync(path)
   const text = path.endsWith('.br') ? brotliDecompressSync(raw).toString('utf8') : raw.toString('utf8')
-  return JSON.parse(text)
+  const survey = JSON.parse(text)
+  return path === DEFAULT_SURVEY ? fixedSpans(survey) : survey
 }
 
 /** Subdivide any span segment whose delta exceeds int16 range. */

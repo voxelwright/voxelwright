@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, driveFaults, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
+import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, driveFaults, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
 
 const here = new URL('..', import.meta.url).pathname
 const failures = []
@@ -75,7 +75,7 @@ const NONE = -99999, W = HALF_SPAN_M * 2 + 1, MID = HALF_SPAN_M
 /** A clean raised deck: four lanes level at 500, a barrier 8 cells tall each side at 9 m, nothing beyond. */
 const section = (s, change = () => {}) => {
   const surf = Array.from({ length: W }, (_, k) => (Math.abs(k - MID) <= 8 ? 500 : Math.abs(k - MID) === 9 ? 508 : NONE)), obst = new Array(W).fill(0)
-  const c = { s, lanes: 4, layer: 1, surf, obst }
+  const c = { s, lanes: 4, layer: 1, surf, obst, rail: [8, 8] }
   change(c)
   return c
 }
@@ -97,14 +97,17 @@ test('OBSTRUCTION: something standing in a lane', () => {
   const flags = surveyFaults(road((c, i) => { if (i === 5) c.obst[MID - 2] = 6 }))
   assert.deepEqual(flags.filter((f) => f.kind === 'OBSTRUCTION').map((f) => [f.s, f.lat, f.value]), [[10, -2, 0.6]])
 })
-test('NARROW: less road than its lanes', () => {
+test('NARROW: less road than its lanes, and a road with a crossfall is not narrow', () => {
   const flags = surveyFaults(road((c, i) => { if (i === 5) for (const k of [MID - 4, MID + 4]) c.surf[k] = 500 + BARRIER_CELLS + 3 }))
   assert.ok(flags.some((f) => f.kind === 'NARROW' && f.s === 10 && f.value === 7), JSON.stringify(flags))
+  // 101 on the ground banks 5 to 10% across: 1 cell a metre, 8 cells from the line to the edge.
+  assert.deepEqual(surveyFaults(road((c) => { for (let k = 0; k < W; k++) if (c.surf[k] !== NONE) c.surf[k] += (k - MID) * (ACROSS_CELLS - 1) })), [])
 })
-test('NO_BARRIER: a raised deck whose edge is a drop, and the same edge on the ground is not one', () => {
-  const open = (c, i) => { if (i === 5) c.surf[MID + 9] = NONE }
-  assert.deepEqual(surveyFaults(road(open)).map((f) => [f.kind, f.s, f.value]), [['NO_BARRIER', 10, 1]])
+test('NO_BARRIER: a raised deck with a low side, and the same side on the ground is not one', () => {
+  const open = (c, i) => { if (i === 5) c.rail = [8, BARRIER_CELLS - 1] }
+  assert.deepEqual(surveyFaults(road(open)).map((f) => [f.kind, f.s, f.value]), [['NO_BARRIER', 10, (BARRIER_CELLS - 1) / 10]])
   assert.deepEqual(surveyFaults(road((c, i) => { c.layer = 0; open(c, i) })), [])
+  assert.deepEqual(surveyFaults(road((c) => { delete c.rail })), [], 'a section that did not read its sides says nothing of them')
 })
 
 // ── The drive's detectors ──
