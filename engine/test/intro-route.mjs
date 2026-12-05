@@ -189,7 +189,7 @@ if (existsSync(wasm)) {
     // Before the fix (sf/bridges.mjs PROFILE_FIXES): crests of 9% at 2,989 m and 3,086 m, a 14% dip at 3,166 m and
     // an 11% crest at 3,187 m on the upper deck's approach, and a 9% crest at 3,910 m on I-80.
     const runs = stretches(deckHumps(route, deckAt).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
-    assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}%`), [])
+    assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% in the lane ${f.lat} m right of the line`), [])
   })
   test('101 South reaches its bridge over Paul Avenue on a deck, for a road of either layer', () => {
     // Before the fix (sf/bridges.mjs SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.
