@@ -8,7 +8,9 @@
 //
 //   node test/racing-feature.mjs
 import { readFileSync } from 'node:fs'
-import { racingFeature, CELLS_PER_M, RACE_HIDES, RESET_WEAR, WRECK_S } from '../page/features/racing.ts'
+import { racingFeature, resetLine, resetPlace, CELLS_PER_M, RACE_HIDES, RESET_WEAR, WRECK_S } from '../page/features/racing.ts'
+import { J_ONEWAY } from '../page/junction-graph.ts'
+import { LANE_WIDTH_CELLS } from '../page/traffic-ai.ts'
 import { emptyFrame } from '../page/feature-registry.ts'
 import { courseById, lapGates, parseCourses } from '../page/racing/courses.ts'
 import { gridSlots } from '../page/racing/race-core.ts'
@@ -193,6 +195,19 @@ console.log('a drive to the finish (metres and cells at the edge)')
   check(page.wrecked === false && page.resets.length === 3, 'a car wrecked on the finish card is mended where it is, not reset')
   check(chromeHidden(), 'finished, under the finish card: the free-roam chrome is still hidden')
   check(racingFeature.key({ code: 'KeyR' }) && racingFeature.state === 'countdown', 'R from the finish races again')
+}
+
+console.log('a reset on a two-way road')
+{
+  // The junction graph's line is a two-way road's middle: with no street lane to stand in, the car goes to the middle
+  // lane of the race's half, to the right of the way it faces; a one-way road keeps it on the line (#704: a reset put
+  // the car on the double yellow).
+  const line = resetLine(null, bay), router = (flags) => ({ nearest: () => 0, graph: { edgeFlags: [flags], edgeLanes: [4] } })
+  const a = bay.start.at, x = line[0] + 5, z = line[1] + 5
+  const two = resetPlace(line, 0, x, z, null, () => 0, router(0)), one = resetPlace(line, 0, x, z, null, () => 0, router(J_ONEWAY)), none = resetPlace(line, 0, x, z, null, () => 0, null)
+  const right = [Math.cos(none.heading), Math.sin(none.heading)]
+  const across = (p) => (p.x - none.x) * right[0] + (p.z - none.z) * right[1]
+  check(near(across(two), LANE_WIDTH_CELLS * 1.5, 1e-6) && near(across(one), 0, 1e-6) && a, `two lanes each way: the outer lane of the race's half (${across(two).toFixed(1)} cells right of the middle); one-way: on the line (${across(one).toFixed(1)})`)
 }
 
 console.log('every way out')

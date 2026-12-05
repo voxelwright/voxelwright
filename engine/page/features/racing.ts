@@ -49,7 +49,8 @@ import { Breaker, BreakerField, Q_ACROSS, Q_ALONG, Q_X, Q_Z, stampBoxes, type Br
 import { createNitro, type Nitro, type RacingBody } from '../racing/nitro.ts'
 import { PURSUIT_BUSTED, PURSUIT_CHASE, PURSUIT_COOLDOWN, PURSUIT_EVADE, PursuitDirector, SUSPECT_EDGE, SUSPECT_SPEED, SUSPECT_T, SUSPECT_X, SUSPECT_Y, SUSPECT_Z, UNIT_EMPTY, UNIT_WRECKED, CRASH_TRAFFIC } from '../racing/pursuit.ts'
 import { createRace, gridSlots, restartKey, type Race, type RacePhase, type RaceStorage } from '../racing/race-core.ts'
-import { J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
+import { J_ONEWAY, J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
+import { LANE_WIDTH_CELLS } from '../traffic-ai.ts'
 import type { GridSlot } from '../street.ts'
 import { routeGuide, type RouteGuide } from '../racing/race-route.ts'
 import { NITRO_PIPS, raceHud, type FinishAction, type RaceHud, type RaceHudState } from '../racing/race-hud.ts'
@@ -1081,10 +1082,12 @@ function lineAt(xz: Float64Array, s: number, out: Float64Array): void {
 /**
  * Where a car at [x, z] cells is put back: on the reset line at the point nearest it between the last gate taken and
  * the next (so a reset neither takes a gate nor loses one), on the first place there or behind it, else ahead, clear
- * of the street's cars, in the lane running the race's way where the street has one (`racerGrid`). x, z cells,
- * heading radians clockwise from north; null with no line.
+ * of the street's cars, in the lane running the race's way where the street has one (`racerGrid`). Where it has none
+ * (its squares not all in, a slot kept back from a junction) the junction graph's line is a two-way road's middle, so
+ * the car goes out to the right of it, to the middle lane of the race's half (`edgeLanes`); a one-way road keeps it.
+ * x, z cells, heading radians clockwise from north; null with no line.
  */
-export function resetPlace(xz: Float64Array, taken: number, x: number, z: number, street: RaceStreet | null, gateRadius: (k: number) => number): { x: number; z: number; heading: number } | null {
+export function resetPlace(xz: Float64Array, taken: number, x: number, z: number, street: RaceStreet | null, gateRadius: (k: number) => number, router: Pick<JunctionRouter, 'nearest' | 'graph'> | null = street?.macro.router ?? null): { x: number; z: number; heading: number } | null {
   const n = xz.length / 2
   if (n < 2) return null
   const lo = taken > 0 && taken - 1 < lineGates.length ? lineGates[taken - 1] : 0
@@ -1110,6 +1113,11 @@ export function resetPlace(xz: Float64Array, taken: number, x: number, z: number
     // The lane: the street's grid slot under the point, facing the race's way (`racerGrid` heading is from +x).
     const slot = street?.racerGrid([px, pz], Math.atan2(-Math.cos(heading), Math.sin(heading)), 1)?.slots[0]
     if (slot && Math.hypot(slot.x - px, slot.z - pz) < 80) { px = slot.x; pz = slot.z; heading = fromNorth(slot.heading) }
+    else if (router) {
+      const e = router.nearest(px, pz, CAR_SNAP, 0, Math.sin(heading), -Math.cos(heading)), g = router.graph
+      const half = e >= 0 && !(g.edgeFlags[e] & J_ONEWAY) ? Math.floor(g.edgeLanes[e] / 2) : 0
+      if (half >= 1) { const off = LANE_WIDTH_CELLS * (Math.floor(half / 2) + 0.5); px += Math.cos(heading) * off; pz += Math.sin(heading) * off }
+    }
     const place = { x: px, z: pz, heading }
     first ??= place
     if (!street || street.cars(px, pz, RESET_CLEAR).length === 0) return place
