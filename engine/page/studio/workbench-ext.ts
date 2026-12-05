@@ -3,15 +3,14 @@
 // T3 bug context collector, and `game_ext_workbench_*` MCP tools.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { PieceDebugView } from '../pieces.ts'
+import type { AssetWorkbench, StudioLightingPatch } from '../workbench.ts'
 import {
   STUDIO_LIGHT_PRESETS,
   WORKBENCH_DEBUG_VIEWS,
   hexToLinearRgb,
   linearRgbToHex,
-  type AssetWorkbench,
   type StudioLightPresetId,
-  type StudioLightingPatch,
-} from '../workbench.ts'
+} from './workbench-presets.ts'
 import type { StudioCtx, StudioExtension } from './types.ts'
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
