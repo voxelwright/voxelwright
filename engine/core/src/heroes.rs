@@ -1334,14 +1334,26 @@ const BB_LEG: f32 = 1.2;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
 
-/// Upper-deck height along the Bay Bridge western span: descends evenly west of the Rincon tower to meet I-80 at 53.2 m (#249).
+/// Where the upper roadway comes level with BB_ROAD: this far into the main span past the Rincon tower (m).
+const BB_CREST_PAST: f32 = 100.0;
+/// The upper roadway's grade where it meets the surveyed span at the west end (rise per metre eastward): the surveyed
+/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.mjs PROFILE_FIXES).
+const BB_WEST_GRADE: f32 = 0.012;
+
+/// Upper-deck height along the Bay Bridge western span: from the surveyed span's height and grade at the west end up
+/// to BB_ROAD, level from BB_CREST_PAST metres past the Rincon tower, on one cubic (#249). The straight 3.75% it was
+/// broke 3.75% at the tower and 2.7% at the west joint, each within a metre: a crest and a dip a car at 160 km/h goes
+/// light or bottoms out over (#712).
 fn bb_road(u: f32) -> f32 {
-    if u < BB_TOWERS[0].0 {
-        let t = ((BB_TOWERS[0].0 - u) / (BB_TOWERS[0].0 - BB_WEST)).clamp(0.0, 1.0);
-        BB_ROAD + (BB_WEST_ROAD - BB_ROAD) * t
-    } else {
-        BB_ROAD
+    let end = BB_TOWERS[0].0 + BB_CREST_PAST;
+    if u >= end {
+        return BB_ROAD;
     }
+    let span = end - BB_WEST;
+    let t = ((u - BB_WEST) / span).clamp(0.0, 1.0);
+    // Hermite: height BB_WEST_ROAD and grade BB_WEST_GRADE at t = 0, BB_ROAD and level at t = 1.
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * BB_WEST_ROAD + (t3 - 2.0 * t2 + t) * span * BB_WEST_GRADE + (3.0 * t2 - 2.0 * t3) * BB_ROAD
 }
 
 /// How high a cable's middle is: hung between the towers' tops, and from each end tower and each inner tower down
@@ -3467,6 +3479,15 @@ mod tests {
             }
             assert_eq!(counts.into_iter().collect::<Vec<_>>(), vec![2], "the bridge turned {degrees} degrees");
         }
+        // The roadway turns no faster than 1% in 8 m anywhere, and leaves the west end at the surveyed span's grade
+        // (#712: a straight 3.75% broke at the Rincon tower and at the west joint, each a crest or a dip at 160 km/h).
+        let mut u = BB_WEST + 8.0;
+        while u <= BB_EAST - 8.0 {
+            let turn = (bb_road(u + 8.0) - bb_road(u)) / 8.0 - (bb_road(u) - bb_road(u - 8.0)) / 8.0;
+            assert!(turn.abs() < 0.01, "the roadway turns {:.2}% in 8 m at {u} m", turn * 100.0);
+            u += 1.0;
+        }
+        assert!(((bb_road(BB_WEST + 4.0) - bb_road(BB_WEST)) / 4.0 - BB_WEST_GRADE).abs() < 0.002);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_up - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_lo - 0.05, 0.05, 0.1)), ASPHALT);
         // The upper roadway's cells run on past the west end to the surveyed span's (#712: a metre had none).

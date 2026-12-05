@@ -31,7 +31,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { marksBytes, marksIn, said, squaresBytes } from './marks.mjs'
+import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
 import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { buildMap } from './map.mjs'
@@ -248,7 +248,9 @@ writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 // 50 cm blocks of paint, so a build without them fails.
 const GRAPHS = arg('graphs', join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph'))
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
-const marksMade = marksIn(GRAPHS), marks = marksBytes(marksMade)
+const bridges = bridgesBin()
+// Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
+const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: readFileSync(join(root, 'page/core.wasm')), bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
 writeFileSync(join(out, 'bay/marks.bin'), marks)
 // The squares they cover alone, embedded in the page record (page/bay.ts) and written beside tiles; marks come later.
 const squaresBin = squaresBytes(marksMade)
@@ -258,7 +260,6 @@ console.log(`  road marks: ${said(marks)}`)
 const kerbs = kerbsBytes(kerbsIn(GRAPHS))
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
-const bridges = bridgesBin()
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
 // The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
