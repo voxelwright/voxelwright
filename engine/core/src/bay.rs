@@ -5758,7 +5758,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
             let up = (y - h.at[1]) as f32 * 0.1 + size as f32 * 0.05;
-            let made = heroes::kind_at_world(h.sort, u, up, over_g, w, s_m);
+            let made = heroes::kind_at_world_on(h.sort, u, up, over_g, w, s_m, h.along[0].abs().max(h.along[1].abs()));
             if made != 0 {
                 return made;
             }

@@ -12,7 +12,7 @@
 //     [3] nVerts  = total vertices across all spans
 //     [4] nPiers  = number of concrete viaduct piers
 //   Then `nSpans` span records, each:
-//     uint16  flags    (0:motorway, 1:barL, 2:barR, 3:piers, 4:capS, 5:capE, 6..8:lanes, 9..11:layer+2, 12:twoWay)
+//     uint16  flags    (0:motorway, 1:barL, 2:barR, 3:piers, 4:capS, 5:capE, 6..8:lanes, 9..11:layer+2, 12:twoWay, 13:against)
 //     uint8   thick    (structural box-girder slab thickness in 10 cm cells)
 //     uint8   reserved (0)
 //     uint16  m        (vertex count >= 2)
@@ -268,6 +268,22 @@ export function shutSpans(survey, fixes = SHUT_FIXES) {
   return { ...survey, spans }
 }
 
+/**
+ * One-way spans whose vertices the survey lists against their traffic (OSM way ids), from the city run's street graphs
+ * (each one-way road is the graph's in the direction it is driven): the survey joins its chains either way round. A
+ * deck is painted by its traffic's left and right (core bridges.rs `deck_marking`: the yellow edge on the left), so
+ * each carries the flag AGAINST (#712). `engine/test/intro-route.mjs` derives the list again where the graphs are.
+ */
+export const AGAINST_TRAFFIC = ['27652088', '27660104', '31487923', '31487927', '31609103', '48582250', '59766616', '119237653', '154966358', '510583844', '617730086', '778988054', '778988068', '876616474', '8915263', '930251366', '983283669']
+const AGAINST = 1 << 13
+
+/** `survey` with AGAINST_TRAFFIC's spans flagged (a new object; the survey itself is left alone). */
+export function againstSpans(survey, ways = AGAINST_TRAFFIC) {
+  const spans = [...(survey?.spans ?? [])]
+  for (const wid of ways) if (!spans.some((x) => String(x.wid) === wid)) throw new Error(`bridges: the survey has no span for way ${wid}: drop it from AGAINST_TRAFFIC`)
+  return { ...survey, spans: spans.map((x) => (ways.includes(String(x.wid)) ? { ...x, flags: (x.flags ?? 0) | AGAINST } : x)) }
+}
+
 /** `survey` with SPAN_FIXES' spans added (a new object; the survey itself is left alone). */
 export function fixedSpans(survey, fixes = SPAN_FIXES) {
   const spans = [...(survey?.spans ?? [])]
@@ -288,7 +304,7 @@ export function bridgesSurvey(path = DEFAULT_SURVEY) {
   const raw = readFileSync(path)
   const text = path.endsWith('.br') ? brotliDecompressSync(raw).toString('utf8') : raw.toString('utf8')
   const survey = JSON.parse(text)
-  return path === DEFAULT_SURVEY ? fixedSpans(shutSpans(joinedSpans(fairedSpans(survey)))) : survey
+  return path === DEFAULT_SURVEY ? fixedSpans(againstSpans(shutSpans(joinedSpans(fairedSpans(survey))))) : survey
 }
 
 /** Subdivide any span segment whose delta exceeds int16 range. */
