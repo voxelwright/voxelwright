@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { vehicleHero } from '../page/hero-vehicle.ts'
+import { heroPaintFinish, vehicleHero } from '../page/hero-vehicle.ts'
+import { palette } from '../page/march.ts'
 import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
@@ -553,12 +554,21 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   globalThis.location ??= { href: 'http://localhost/' }
   const sha = 'a'.repeat(64)
   const record = { heroMesh: { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: 1 }, heroLivery: { ...spec.livery } }
-  for (const [paint, on] of [[undefined, true], [{ variant: 'patrol' }, true], [{ variant: 'red' }, false], [{}, false]]) {
-    const hero = vehicleHero(record, 'http://localhost/cars/patrol.json', paint)
+  // A civilian paint takes the same finish on every path (heroPaintFinish): its own colour, the one most of its
+  // outside look's paint cells (kind bit 128) are, never the hero's default white.
+  const RED = 16 + 0 * 10 + 4, rgb = palette()
+  const outside = Uint16Array.from([0, 9, (RED << 8) | 128 | 12, (RED << 8) | 128 | 12, (3 << 8) | 128 | 12, 3 << 8 | 12])
+  const redTint = [rgb[RED * 4], rgb[RED * 4 + 1], rgb[RED * 4 + 2], 1]
+  for (const [paint, on, tint] of [[undefined, true], [{ variant: 'patrol' }, true], [{ variant: 'red' }, false, redTint], [{}, false, redTint],
+    [{ variant: 'white' }, false, undefined], [{ variant: 'black' }, false, [0.014, 0.015, 0.018, 1]]]) {
+    const hero = vehicleHero(record, 'http://localhost/cars/patrol.json', paint, outside)
     assert.equal(hero.liveryOn, on, `paint ${JSON.stringify(paint)} wears the livery: ${hero.liveryOn}`)
-    assert.deepEqual(hero.tint, on ? [...spec.livery.primary, 1] : undefined, `paint ${JSON.stringify(paint)} tint`)
+    assert.deepEqual(hero.tint, on ? [...spec.livery.primary, 1] : tint, `paint ${JSON.stringify(paint)} tint`)
   }
-  assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }).liveryOn, undefined)
+  assert.equal(vehicleHero(record, 'http://localhost/cars/patrol.json', { variant: 'black' }, outside).paintMaterialId, 4)
+  assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).liveryOn, undefined)
+  assert.deepEqual(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).tint, redTint)
+  assert.deepEqual(heroPaintFinish({ variant: 'red' }, undefined), {}, 'no outside cells: the hero keeps its own white')
 })
 
 test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cleanly when absent', () => {
