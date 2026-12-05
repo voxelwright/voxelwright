@@ -1,21 +1,30 @@
-// The SF realm's loader, checked (#450, page/loading.html): the folder `node sf/build.mjs` writes, served as plain
-// files, opened cold on a throttled link (25 Mbit/s, 40 ms) in Chrome with WebGPU, wide and on an upright phone.
+// The SF realm's loaders, checked (#450, #710, page/loading.html): the folder `node sf/build.mjs` writes, served as
+// plain files, opened cold on a throttled link (25 Mbit/s, 40 ms) in Chrome with WebGPU, wide and on an upright phone.
 //
-//   node test/sf-loader.mjs [--no-build] [--dist dist-sf]
+//   node test/sf-loader.mjs [--no-build] [--dist dist-sf] [--only fog|podium|postcards]
 //
-// It fails unless:
+// The fog (`?loader=fog`) fails unless:
 //   - no frame of it is blocky: of its picture's 4 x 4 pixel squares, sampled every 0.4 s until the park is shown,
 //     never half or more are one flat colour (the owner's fault with the cells it had before, whose first frames were
 //     0.93 flat wide and 0.96 on a phone; under the fog 0.19 and 0.31 at worst, the phone's calm sky the most);
 //   - the page asks for the one picture its window frames and not the other, and draws it under the fog (the top of
 //     the frame, sky over the fog, is opaque);
 //   - keys are held while it loads and are the page's once the place is ready, and it is gone within two seconds of that.
+// The podium and the postcards (and the podium with no address at all, the one shown unless chosen) fail unless:
+//   - its first picture (the podium's poster, the first card) has come within a second of the page's first paint;
+//   - the podium's film plays, dropping few of its frames while the page's own thread is busy starting the engine;
+//   - it asks for its own framing's files alone (the podium), or for a card only once the one before it has come;
+//   - keys are held while it loads and are the page's once ready; it is gone within two seconds of that;
+//   - it dissolves into the live picture with no flash: no frame taken during the handoff is darker or lighter than
+//     both the reel before it and the live picture after it, by more than a margin.
+// Each visit says how long the place took to be shown, so that the loaders' cost to the page can be compared.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
+import { decodePng } from '../sf/corridor-shots.mjs'
 
 const dist = join(here, arg('dist', 'dist-sf'))
 const failures = []
@@ -26,6 +35,9 @@ if (!has('no-build')) {
 }
 const page0 = readFileSync(join(dist, 'sf/index.html'), 'utf8'), files = { wide: /loading-wide-[0-9a-f]+\.webp/.exec(page0)?.[0], upright: /loading-upright-[0-9a-f]+\.webp/.exec(page0)?.[0] }
 check(!!files.wide && !!files.upright, `the page names both pictures (${files.wide}, ${files.upright})`)
+check(/loader-podium-wide-[0-9a-f]+\.mp4/.test(page0) && /loader-podium-upright-[0-9a-f]+\.mp4/.test(page0), 'the page names the podium\'s films, wide and upright')
+check(/loader-card-0-[0-9a-f]+\.webp/.test(page0), 'the page names the postcards')
+const only = arg('only', null)
 const back = await turn()
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
@@ -37,7 +49,7 @@ const visit = async (name, view, mobile) => {
     const page = await context.newPage(), link = await context.newCDPSession(page)
     await link.send('Network.enable')
     await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
-    await page.goto(`${site.url}/sf/index.html`)
+    await page.goto(`${site.url}/sf/index.html?loader=fog`)
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
     let pressed = false
     // The share of the loader's 4 x 4 squares that are one flat colour, as often as the page lets, until the park is shown.
@@ -65,6 +77,7 @@ const visit = async (name, view, mobile) => {
       if (r.shown) break
       await page.waitForTimeout(400)
     }
+    console.log(`  .... ${name}: the place shown at ${await page.evaluate(() => Math.round(performance.now()))} ms`)
     const worst = flat.reduce((m, [, f]) => Math.max(m, f), 0)
     check(flat.length >= 5 && worst < 0.5, `${name}: no frame is blocky (at worst ${worst} of its 4 x 4 squares one flat colour, bound 0.5; ${flat.length} frames)`)
     // (The page says `done` on its next tick after the park is shown.)
@@ -83,9 +96,84 @@ const visit = async (name, view, mobile) => {
   } finally { await context.close(); site.stop() }
 }
 
+/** The mean light of a screenshot (0 to 255), every eighth pixel each way. */
+const light = (png) => {
+  const { width, height, rgb } = decodePng(png)
+  let sum = 0, n = 0
+  for (let y = 0; y < height; y += 8) for (let x = 0; x < width; x += 8) { const o = (y * width + x) * 3; sum += 0.2126 * rgb[o] + 0.7152 * rgb[o + 1] + 0.0722 * rgb[o + 2]; n++ }
+  return sum / n
+}
+
+/** One cold visit to a reel (`?loader=<kind>`, or none for the one shown unless chosen): when its first picture came, how its film played, what it asked for, and how it left. */
+const reel = async (name, kind, ask, view, mobile) => {
+  const site = await plain(dist, '127.0.0.1', 0, {})
+  const context = await browser.newContext({ viewport: view, ...(mobile ? { deviceScaleFactor: 3, isMobile: true, hasTouch: true } : {}) })
+  try {
+    const page = await context.newPage(), link = await context.newCDPSession(page)
+    await link.send('Network.enable')
+    await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
+    await page.goto(`${site.url}/sf/index.html${ask}`)
+    await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
+    const loader = await page.evaluate(() => document.getElementById('loading')?.dataset.loader)
+    check(loader === kind, `${name}: the loader is the ${kind} (${loader})`)
+    let pressed = false, first = null, film = null
+    const until = Date.now() + 120_000
+    for (;;) {
+      if (Date.now() > until) { check(false, `${name}: the place is shown within 120 s`); return }
+      const r = await page.evaluate(() => {
+        const shown = globalThis.engine?.seen?.near > 0, video = document.querySelector('#loading .reel video')
+        // The first picture: when its bytes had come (the loader shows it as soon as it is decoded), after the first paint.
+        const paint = performance.getEntriesByName('first-contentful-paint')[0]?.startTime
+        const img = document.querySelector('#loading .reel img')
+        const came = img?.complete && img.naturalWidth ? performance.getEntriesByName(img.src)[0]?.responseEnd : undefined
+        const q = video?.getVideoPlaybackQuality?.()
+        return { shown, paint, came, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
+      })
+      if (first === null && r.came !== undefined && r.paint !== undefined) first = { paint: Math.round(r.paint), came: Math.round(r.came) }
+      if (r.film) film = r.film
+      if (!pressed && r.at > 3000) { await page.keyboard.press('Shift'); pressed = true }
+      if (r.shown) break
+      await page.waitForTimeout(250)
+    }
+    const ready = await page.evaluate(() => Math.round(performance.now()))
+    console.log(`  .... ${name}: the place shown at ${ready} ms`)
+    check(!!first && first.came - first.paint < 1000, `${name}: its first picture came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
+    if (kind === 'podium') check(!!film && film.time > 1 && film.total > 24 && film.dropped / film.total < 0.1, `${name}: the film plays while the engine starts (at ${film?.time.toFixed(1)} s, ${film?.dropped} of ${film?.total} frames dropped)`)
+    // The handoff, looked at: from the reel as it was, through the dissolve, to the live picture.
+    const looks = [light(await page.screenshot())]
+    const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
+    const held = await page.evaluate(() => globalThis.keysHeard)
+    for (let i = 0; i < 12 && (await page.evaluate(() => !!document.getElementById('loading'))); i++) looks.push(light(await page.screenshot()))
+    const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
+    await page.waitForTimeout(200)
+    looks.push(light(await page.screenshot()))
+    await page.keyboard.press('Shift')
+    const heard = await page.evaluate(() => globalThis.keysHeard)
+    check(pressed && doneAt && held === 0 && heard === 1, `${name}: a key while it loads is held, and one once it is ready is the page's (${held} heard while loading, ${heard - held} after)`)
+    check(gone, `${name}: the loader is gone within 2 s of the place being shown`)
+    const ends = [looks[0], looks[looks.length - 1]], low = Math.min(...ends) - 14, high = Math.max(...ends) + 14
+    check(looks.length >= 3 && looks.every((l) => l >= low && l <= high), `${name}: no flash in the handoff (light ${looks.map((l) => Math.round(l)).join(' → ')}, bounds ${Math.round(low)} to ${Math.round(high)})`)
+    const asked = site.asked.filter((a) => /\/sf\/load(?:ing|er)-/.test(a.path)).map((a) => a.path.split('/').pop())
+    if (kind === 'podium') {
+      const mine = mobile ? 'upright' : 'wide', other = mobile ? 'wide' : 'upright'
+      check(asked.some((a) => a.startsWith(`loader-podium-${mine}`)) && !asked.some((a) => a.startsWith(`loader-podium-${other}`) || a.startsWith('loading-') || a.startsWith('loader-card')), `${name}: asks for its own framing's films alone (${asked.join(', ')})`)
+    } else check(asked.some((a) => a.startsWith('loader-card-0')) && !asked.some((a) => a.startsWith('loader-podium') || a.startsWith('loading-')), `${name}: asks for the cards alone (${asked.join(', ')})`)
+  } finally { await context.close(); site.stop() }
+}
+
 try {
-  await visit('wide (1280 x 720)', { width: 1280, height: 720 }, false)
-  await visit('upright phone (390 x 844)', { width: 390, height: 844 }, true)
+  if (!only || only === 'fog') {
+    await visit('fog, wide (1280 x 720)', { width: 1280, height: 720 }, false)
+    await visit('fog, upright phone (390 x 844)', { width: 390, height: 844 }, true)
+  }
+  if (!only || only === 'podium') {
+    await reel('podium, wide (1280 x 720), unchosen', 'podium', '', { width: 1280, height: 720 }, false)
+    await reel('podium, upright phone (390 x 844)', 'podium', '?loader=podium', { width: 390, height: 844 }, true)
+  }
+  if (!only || only === 'postcards') {
+    await reel('postcards, wide (1280 x 720)', 'postcards', '?loader=postcards', { width: 1280, height: 720 }, false)
+    await reel('postcards, upright phone (390 x 844)', 'postcards', '?loader=postcards', { width: 390, height: 844 }, true)
+  }
 } finally {
   await browser.close()
   back()
