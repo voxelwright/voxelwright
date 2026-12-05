@@ -372,11 +372,10 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     group.samples = null
     group.transferred = dot(sum, sum) > 1e-12 ? unit(sum) : group.normal
   }
-  // Class-A fairing of the exterior paint: the transferred 322K normal carries the source's own ripples (the AI mesh's
-  // crumpled-foil dents), so a feature-preserving Taubin pass smooths each continuous paint patch. Shade groups already
-  // stop at 35-degree facet creases and at every label border, and bridge part seams, so doors meet fenders with no step.
-  // The same pass, stronger, smooths each glass pane, whose shattered streaks were the source's own facets.
-  for (const [layer, fairing] of [[0, PAINT_FAIRING], [1, GLASS_FAIRING]]) {
+  // Exterior paint keeps the transferred 322K source normals (bilateral Taubin staircased curved tailgate panels into
+  // flat blotches and smeared the black door reflection). Smooth each glass pane with GLASS_FAIRING instead, whose
+  // shattered streaks came from the source's own facets.
+  for (const [layer, fairing] of [[1, GLASS_FAIRING]]) {
     const patch = [...shades.values()].filter((group) => group.layer === layer)
     const index = new Map(patch.map((group, k) => [group, k]))
     const links = patch.map(() => new Set())
@@ -1058,10 +1057,9 @@ export function shutLineCoverage(lines, points, normals, pixel) {
   return coverage
 }
 
-// Paint fairing (#584 Wave 6A), tuned on the Richter's mirror zebra: 8 rounds barely moved the crumple, 120 at 25
-// degrees flowed best but flattened the hood (hood count 9 to 5), and sigma 8 stair-stepped into flat blobs. 40 rounds
-// at 20 degrees keeps door 16/14 and hood 7/8 transitions. Glass panes have no character lines and take twice that.
-export const PAINT_FAIRING = Object.freeze({ iterations: 40, lambda: 0.6, mu: -0.63, sigma: 20 })
+// Glass fairing (#584 Wave 6A): paint fairing (40 bilateral Taubin rounds at 20 degrees) staircased curved
+// tailgate panels into blotches and smeared black door reflections, so exterior paint keeps the transferred 322K
+// source normals while glass panes (no character lines) keep 80 rounds at 30 degrees.
 export const GLASS_FAIRING = Object.freeze({ iterations: 80, lambda: 0.6, mu: -0.63, sigma: 30 })
 
 /**
