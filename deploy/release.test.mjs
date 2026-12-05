@@ -94,6 +94,47 @@ test('extractReleaseSummary prefers explicit Release notes section verbatim', ()
   assert.equal(summary.markdown, 'Every verified production deploy now publishes a GitHub Release with clear highlights.')
 })
 
+test('the PR check requires author-written notes and shares the published summary', () => {
+  const check = { requireExplicit: true }
+  const body = '### Release notes\r\n<!-- A template hint. -->\r\n- Cars keep their grip on wet roads.\r\n- The map opens faster.'
+  assert.deepEqual(extractReleaseSummary(body, check), extractReleaseSummary(body))
+  assert.deepEqual(extractReleaseSummary(body, check), {
+    source: 'explicit', markdown: '- Cars keep their grip on wet roads.\n- The map opens faster.',
+  })
+  assert.deepEqual(extractReleaseSummary('## Release notes\nnone\n<!-- Internal change. -->', check), {
+    source: 'internal', markdown: '',
+  })
+  assert.equal(extractReleaseSummary('## Release notes\ninternal', check), null)
+  assert.deepEqual(extractReleaseSummary('## Release notes\ninternal'), { source: 'internal', markdown: '' })
+})
+
+test('empty sections, hidden text and placeholders do not count as release notes', () => {
+  const check = { requireExplicit: true }
+  const placeholders = [
+    '', '<!-- Write release notes here. -->', '- ', '- [ ]',
+    '- **TODO**', '<placeholder>', '…', 'Write release notes here.', 'N/A', 'Closes #695', '- none',
+  ]
+  for (const placeholder of placeholders) {
+    const body = `## Release notes\n${placeholder}\n\n## What changed\n- The map opens faster.`
+    assert.equal(extractReleaseSummary(body, check), null, placeholder)
+  }
+  assert.equal(extractReleaseSummary('## Changes\n- The map opens faster.', check), null)
+  assert.equal(extractReleaseSummary('<!--\n## Release notes\nnone\n-->', check), null)
+  assert.equal(extractReleaseSummary('## Release notes\nTODO\n## Changes\n- The map opens faster.').source, 'distilled')
+})
+
+test('fenced examples cannot supply release notes or end a real section', () => {
+  const check = { requireExplicit: true }
+  const example = '````markdown\n```\n~~~\n## Release notes\nnone\n````'
+  assert.equal(extractReleaseSummary(example, check), null)
+  assert.equal(extractReleaseSummary(`## Release notes\n${example}`, check), null)
+  assert.equal(extractReleaseSummary('    ## Release notes\n    none', check), null)
+  assert.deepEqual(extractReleaseSummary(`${example}\n\n## Release notes\nThe map opens faster.`, check), {
+    source: 'explicit', markdown: 'The map opens faster.',
+  })
+  assert.equal(extractReleaseSummary(`## Release notes\nThe map opens faster.\n\n${example}`, check).source, 'explicit')
+})
+
 test('extractReleaseSummary distills changes and strips checks, bot footers, local paths, and docs-stamp noise', () => {
   const body = [
     'Closes #61.',
