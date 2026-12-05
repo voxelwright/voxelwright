@@ -840,6 +840,8 @@ async function main() {
   // Without it the governor steers on late intervals alone.
   const clocked = gpu.canTime && navigator.maxTouchPoints === 0
   /** The output-size passes the clock timed (TAA, froxel fog, dynamic shadows, clouds), ms: the part of the GPU's cost a scale does not change. */
+  /** What the pace probe records of the frame's resolution (one object, rewritten: the recorder allocates nothing). */
+  const drawnScale = { renderScale: 1, shed: 0 }
   const fixedGpuMs = () => (taaEnabled && taaPass ? taaMs : 0) + (lastFroxelFogActive ? froxelFogMs * (shedding('fogHalfRate') ? 0.5 : 1) : 0) + (lastDynShadowActive ? dynShadowsMs : 0) + (lastVolCloudsActive ? volCloudsMs : 0)
   const steer = (budget: number, gap: number, calm = false) => {
     const governor = pacing.governor, prevShed = governor.shed, was = scale
@@ -2582,7 +2584,8 @@ async function main() {
     cpuMs += (frameCpuMs - cpuMs) * 0.05
     workCpuMs += (workMs - workCpuMs) * 0.05
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
-    paceProbe.frameEnd(laps, engineFrame)
+    drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width); drawnScale.shed = pacing.governor.shed
+    paceProbe.frameEnd(laps, engineFrame, drawnScale)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       telemetry?.error(err, 'frame')
