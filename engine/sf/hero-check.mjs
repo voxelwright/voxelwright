@@ -195,17 +195,25 @@ export function refineHeroAttributes(mesh, state, { limit = 0.32, passes = 6, sk
   return { deformedSurface: worst, samples }
 }
 
-/** Compare the interpolated displacement to the labelled high-resolution source. */
+/**
+ * Compare the reduced mesh's interpolated displacement to the dent field itself at the labelled high-resolution
+ * source's face centres. The reference is the field at the point, not the source face's own linear blend of its
+ * warped corners: a large flat source face (the Marconi Polygon's panels, #584) bends under a dent that its corners
+ * cannot follow, and its blend missed the field by 0.63 cells whatever the reduced mesh did (42K and 48K triangles
+ * failed with the same number at the same point). `sourceLinear` reports that source-side error, for reading only.
+ */
 export function heroDeformError(source, reduced, state) {
   const lookup = heroSurface(reduced.positions, reduced.indices, reduced.labels)
   const samples = []
   const query = []
+  let sourceLinear = 0
   for (let f=0; f<source.labels.length; f++) {
     const at = f*3
     const points = Array.from(source.indices.subarray(at,at+3), (id) => pointAt(source.positions,id))
     const p = blend(points, [1/3,1/3,1/3])
     if (!active(p,state,2)) continue
-    const moved = blend(points.map((v) => warp(v,state)), [1/3,1/3,1/3])
+    const moved = warp(p,state)
+    sourceLinear = Math.max(sourceLinear, Math.hypot(...difference(blend(points.map((v) => warp(v,state)), [1/3,1/3,1/3]), moved)))
     samples.push({ p,moved })
     query.push(...p,0,0,0,source.labels[f])
   }
@@ -223,5 +231,5 @@ export function heroDeformError(source, reduced, state) {
       worst = { at: samples[i].p.map((x) => +x.toFixed(2)), label: query[i*7+6] }
     }
   }
-  return { displacement, deformedSurface, samples: samples.length, worst }
+  return { displacement, deformedSurface, samples: samples.length, worst, sourceLinear }
 }

@@ -151,12 +151,16 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
   const loops = paneLoops(exterior)
   if (loops.length < panes) throw new Error(`expected ${panes} pane sockets, found ${loops.length}`)
   const vertices = [], triangles = [], innerRings = []
+  // Where each run of triangles came from, so a blocked display ray can say what blocked it.
+  const sections = []
+  const section = (name) => sections.push({ from: triangles.length, name })
   const profiles = [[0.02, 0.15], [0.05, 0.50], [0.20, 1.05], [0.65, 1.65]]
   const samplesPerLoop = 48
   const cowlReach = [0,1.4,3.1,5.2], cowlDrop = [0,-.85,-.4,2.2]
   const windshield = loops.filter(({centroid}) => Math.abs(centroid[2] - outside.size[2] / 2) < 5)
     .reduce((front, loop) => !front || loop.centroid[0] > front.centroid[0] ? loop : front, null)
   for (const loop of loops) {
+    section(`socket ${loop === windshield ? 'windscreen' : `at ${loop.centroid.map((x) => Math.round(x)).join(',')}`}`)
     const samples = fairSocket(resample(loop, samplesPerLoop))
     const base = vertices.length
     innerRings.push(samples.map((_,i) => base + i * profiles.length + profiles.length - 1))
@@ -231,6 +235,7 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     if (best) joins.push(best)
   }
   joins.sort((a,b) => a.score-b.score)
+  section('pillar joins')
   const used = new Set()
   let joined = 0
   for (const { i, j, pair: [a,b,c,d] } of joins) {
@@ -248,6 +253,7 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     const nIn = unit([-0.32, 0.12, -side * 0.94])
     const base = vertices.length
     const at = ([x, y, dz]) => [x, y, midZ + side * dz].map(Math.f16round)
+    section(`seals ${side < 0 ? 'low z' : 'high z'}`)
     const cols = seals.top
     for (let i = 0; i < cols.length; i++) {
       vertices.push({ p: at(seals.top[i]), n: nIn })
@@ -261,6 +267,7 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     // Opaque interior D-pillar trim baffle tucked behind the rear quarter window Hofmeister kink
     // so studio lights behind the rear hatch never leak as a bright white sliver along the quarter glass edge.
     if (!dPillarBaffles) continue
+    section(`D-pillar baffle ${side < 0 ? 'low z' : 'high z'}`)
     const dBase = vertices.length
     const dNorm = unit([0.65, -0.15, -side * 0.74])
     const dTop = [
@@ -295,6 +302,12 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
   const aim = unit(difference(eyeFine, center))
   const nearEye = center.map((x, i) => x + aim[i] * 4 * per)
   const hits = (a, b) => triangles.some((ids) => intersection(a, b, ...ids.map((id) => vertices[id].p)))
+  const blockedBy = {}
+  const blame = (a, b) => {
+    const t = triangles.findIndex((ids) => intersection(a, b, ...ids.map((id) => vertices[id].p)))
+    const name = sections.findLast(({ from }) => from <= t)?.name ?? 'unknown'
+    blockedBy[name] = (blockedBy[name] ?? 0) + 1
+  }
   let clear = 0, rays = 0, clear40Cm = 0, rays40Cm = 0
   for (const origin of [eyeFine, nearEye]) {
     for (let row = 0; row <= 8; row++) for (let column = 0; column <= 12; column++) {
@@ -303,6 +316,7 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
       const unobstructed = !hits(origin, target)
       rays++
       if (unobstructed) clear++
+      else blame(origin, target)
       if (origin === nearEye) {
         rays40Cm++
         if (unobstructed) clear40Cm++
@@ -315,6 +329,6 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     layer: CABIN_SHELL, part: HERO_PART_ID.COCKPIT, vertices, triangles,
     panesClear, panes: loops.length, clear, rays, clear40Cm, rays40Cm,
     clearEye: clear - clear40Cm, raysEye: rays - rays40Cm, joined, enclosed: fit.enclosed,
-    blockedPanes: blocked.map(({ centroid }) => centroid.map((x) => +x.toFixed(1))),
+    blockedPanes: blocked.map(({ centroid }) => centroid.map((x) => +x.toFixed(1))), blockedBy,
   }
 }

@@ -31,7 +31,7 @@ import { HANDLING } from '../sf/fleet.mjs'
 import { CUT_SPECS } from '../sf/hero-bake.mjs'
 import { WORKBENCH_SUITE_ASSETS } from '../sf/workbench-suites.mjs'
 import { packLivery, parseHeroLivery } from '../page/hero-livery.ts'
-import { heroSilhouette } from '../sf/hero-check.mjs'
+import { heroDeformError, heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
@@ -45,6 +45,25 @@ const tetra = [
 ]
 const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
 const corners = faces.flatMap((face) => face.flatMap((id) => tetra[id]))
+
+test('the deform gate reads the dent field at a large flat source face, not the face\'s own blend', () => {
+  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside a dent, so their blend
+  // of warped corners stays flat while the field pushes their middle in. A reduced mesh that follows the field passes.
+  const state = { dentCount: 1, front: 0, dents: [{ center: [0, 0, 0], radius: 10, depth: 3, dir: [0, 0, 1] }] }
+  const source = { positions: Float32Array.of(-30, -10, 0, 30, -10, 0, 0, 20, 0), indices: Uint32Array.of(0, 1, 2), labels: Uint8Array.of(0) }
+  const n = 48, step = 0.75, positions = [], indices = []
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(-18 + i * step, -18 + j * step, 0)
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const a = j * (n + 1) + i
+    indices.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1)
+  }
+  const grid = { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), labels: new Uint8Array(indices.length / 3) }
+  const error = heroDeformError(source, grid, state)
+  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the dent: ${JSON.stringify(error)}`)
+  assert.ok(error.deformedSurface < 0.5, `a dense grid on the field passes: ${JSON.stringify(error)}`)
+  const flat = heroDeformError(source, source, state)
+  assert.ok(flat.deformedSurface > 1, `the undented face itself fails: ${JSON.stringify(flat)}`)
+})
 
 test('unwelded source attribute corners share geometric topology', () => {
   const indices = Uint32Array.from({ length: 12 }, (_, i) => i)
