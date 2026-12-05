@@ -47,6 +47,18 @@ exhaust. All of the simulator, its `.mr` engine language and the engines in
   flow passing the silencers as a wave (`silencer_loss`), and the valve
   jets' hiss (`flow_noise`); `tailpipe: 0` is upstream's path. The
   dynamometer can command a torque, which the soft and free loads use.
+- The engine's own noise (#715), for an engine with `body_noise` or
+  `intake_noise` above 0. Behind a car you also hear the engine itself:
+  pistons slapping across their bores (from the side force the solver
+  already computes, Ungar and Ross's impact energy), valves seating, the
+  rubbing of pistons and crank, and the throttle's jet through the
+  manifold's wall. A small share of that power is radiated to the listener
+  at `engine_distance`, less `bay_loss`, as noise through the block's
+  resonances (`combustion_chamber`, `piston_engine_simulator`,
+  `synthesizer`). `cylinder_spread` makes the cylinders breathe a few
+  percent differently, as cast ports do, so one firing is not the next.
+  All of it is off unless the engine asks, and an engine that does not
+  renders the same bytes as before.
 - Fixes: each exhaust channel filters its own air noise; piranha's path no
   longer leaks or reads freed memory; the renderer starts the crank turning
   the engine's way (the dyno holds whichever way it already turns); the
