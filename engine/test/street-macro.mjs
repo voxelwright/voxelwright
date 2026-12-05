@@ -415,7 +415,8 @@ console.log('5. City routing in street()')
   }
 
   let asked = 0
-  const errors = await mount(async () => { asked++; return readJunctionGraph(vjgBytes) }, async ({ st, view, step }) => {
+  let given = null
+  const errors = await mount(async (opts) => { asked++; given = opts; return new JunctionRouter(readJunctionGraph(vjgBytes), opts) }, async ({ st, view, step }) => {
     // The pilot's middle: Russian Hill to North Beach.
     const b = lifeSquareBox('551.7_4183.5')
     view.eye = [(b[0] + b[2]) / 2, 80, (b[1] + b[3]) / 2]
@@ -424,6 +425,7 @@ console.log('5. City routing in street()')
     const both = await Promise.all([st.macro.load(), st.macro.load()])
     const again = await st.macro.load()
     check(both.every((s) => s === 'ready') && again === 'ready' && asked === 1, `macro.load reads it once, however often it is asked (${asked} asked)`)
+    check(Array.isArray(given?.openWays), `the street asks for its router with its dug tunnels' ways (${JSON.stringify(given)})`)
     check(st.macro.ready && st.macro.stats().state === 'ready', `the junction graph is ready once loaded (${st.macro.stats().state}, ${st.squares} squares)`)
     // A police car on a core edge, routed to a junction 400 to 900 m of driving off (as this test's own router plans it).
     let routed = null, metres = 0
@@ -464,7 +466,7 @@ console.log('5. City routing in street()')
   })
   check(errors.length === 0, `no console errors with routing on (${errors.length}${errors.length ? `: ${errors[0].slice(0, 120)}` : ''})`)
 
-  for (const [what, loader, want] of [['no graph given', undefined, 'off'], ['a failing loader', async () => { throw new Error('404') }, 'failed'], ['an unreadable graph', async () => readJunctionGraph(new Uint8Array(64)), 'failed']]) {
+  for (const [what, loader, want] of [['no graph given', undefined, 'off'], ['a failing loader', async () => { throw new Error('404') }, 'failed'], ['an unreadable graph', async (opts) => new JunctionRouter(readJunctionGraph(new Uint8Array(64)), opts), 'failed']]) {
     const quiet = await mount(loader, async ({ st, view, step }) => {
       await settle(st, view, step)
       const said = await st.macro.load()
@@ -497,7 +499,7 @@ console.log('5. City routing in street()')
   }
   // A failure is not kept: the next race asks again.
   let tries = 0
-  await mount(async () => { if (++tries === 1) throw new Error('offline'); return readJunctionGraph(vjgBytes) }, async ({ st }) => {
+  await mount(async (opts) => { if (++tries === 1) throw new Error('offline'); return new JunctionRouter(readJunctionGraph(vjgBytes), opts) }, async ({ st }) => {
     const first = await st.macro.load(), second = await st.macro.load()
     check(first === 'failed' && second === 'ready' && tries === 2 && st.macro.ready, `a load that failed is tried again on the next ask (${first}, then ${second})`)
   })

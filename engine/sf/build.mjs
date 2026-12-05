@@ -166,6 +166,7 @@ if (esbuild) {
     mover: 'page/mover.ts',
     streetfaces: 'page/streetfaces.ts',
     'robotaxi-maker': 'page/robotaxi-maker.ts',
+    'junction-maker': 'page/junction-maker.ts',
     'far-unpack': 'page/far-unpack.ts',
     'music-worker': 'page/sound/music/worker.ts',
     kit: 'kit/src/index.js',

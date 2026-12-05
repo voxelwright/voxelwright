@@ -94,7 +94,7 @@ import { hud } from './hud.ts'
 import { things } from './things.ts'
 import { asker, later } from './ask.ts'
 import { LOCAL, MAKING, MASTER, MASTER_NAMED, RULES } from './local.ts'
-import { loadJunctionGraph } from './junction-graph.ts'
+import { loadJunctionRouter } from './junction-graph.ts'
 import { realmControls } from './realm-ui.ts'
 import { playHud } from './play-hud.ts'
 import { making } from './making.ts'
@@ -4831,7 +4831,8 @@ async function main() {
       // the city's junction graph (#669, guide/macro-routing.md), which the build folds from the release's street graphs
       // (sf/build.mjs, `bay/junctions.bin`). Only a race asks for it (`macro.load`): free roam never fetches it.
       velocity: () => engineFrame.eyeVelocity,
-      junctions: junctionsFile ? () => loadJunctionGraph(bayFile(junctionsFile)) : undefined,
+      // Read and measured in junction-maker.ts, off this thread: the page only adopts the router's tables.
+      junctions: junctionsFile ? (opts) => loadJunctionRouter(bayFile(junctionsFile), opts, () => new Worker(new URL('./junction-maker.ts', import.meta.url), { type: 'module' })) : undefined,
       onNearMiss: (info) => {
         const intensity = Math.min(1, Math.max(0.35, (info.speedKmh - 55) / 110) * (1.2 - info.clearance * 0.25))
         ears?.voice.play(nearMissWhoosh, { at: info.at, force: intensity, size: 1.15, reach: 16, travels: false })
@@ -5565,6 +5566,7 @@ async function main() {
       mount: over.panel('race'),
       kit: { adopt: (root) => { void import(/* @vite-ignore */ new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(root)).catch(() => {}) } },
       ground: (xM, zM) => { const g = core.ground_at(Math.round(xM * M), Math.round(zM * M)); return g > -25 ? g / M : null },
+      bore: (xM, zM) => { const y = core.bay_tunnel_y?.(Math.round(xM * M), Math.round(zM * M)) ?? -1_000_000_000; return y > -1_000_000 ? y / M : null },
       car: () => {
         const r = alive.riding
         if (!r || (r.controls ?? 'drive') !== 'drive') return null

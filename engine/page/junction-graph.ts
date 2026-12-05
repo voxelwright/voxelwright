@@ -253,6 +253,55 @@ export function loadJunctionGraph(url: string | URL, waitMs = JUNCTIONS_WAIT_MS)
   return load
 }
 
+const routerLoads = new Map<string, Promise<JunctionRouter>>()
+
+/** What junction-maker.ts asks for and answers: the graph's file, the router's options, and the graph read with the
+ * router's tables built (`JunctionRouter.tables`), or why not. */
+export interface JunctionMakerAsk { readonly url: string; readonly waitMs: number; readonly opts: RouterOptions }
+export type JunctionMakerAnswer = { readonly graph: JunctionGraph; readonly tables: RouterTables } | { readonly error: string }
+
+/** Every buffer under a graph and its tables, once each, for `postMessage`'s transfer list. */
+export function junctionBuffers(graph: JunctionGraph, tables?: RouterTables): ArrayBuffer[] {
+  const seen = new Set<ArrayBuffer>()
+  const add = (v: unknown) => { if (ArrayBuffer.isView(v) && v.buffer instanceof ArrayBuffer) seen.add(v.buffer) }
+  for (const v of Object.values(graph)) add(v)
+  if (tables) for (const v of Object.values(tables)) Array.isArray(v) ? v.forEach(add) : add(v)
+  return [...seen]
+}
+
+/**
+ * The router for the junction graph at `url`, read and built off the page's thread when `worker` makes one
+ * (junction-maker.ts): reading the city's graph and measuring its landmark tables takes about half a second and
+ * passes some 170 MB through the young generation (test/junction-release.mjs), which the page's thread must not pay
+ * during a race. The page's thread only adopts the tables it is sent. Without a worker (Node, or one that fails to
+ * start) it builds here and says so. Once made, every later call has the same router; a failure is not kept.
+ */
+export function loadJunctionRouter(url: string | URL, opts: RouterOptions = {}, worker?: () => Worker, waitMs = JUNCTIONS_WAIT_MS): Promise<JunctionRouter> {
+  const key = `${String(url)} ${JSON.stringify(opts)}`
+  let load = routerLoads.get(key)
+  if (!load) {
+    const here = (why: string) => {
+      console.warn(`junction graph: the router is built on the page's thread (${why}), a stall of about half a second`)
+      return loadJunctionGraph(url, waitMs).then((g) => new JunctionRouter(g, opts))
+    }
+    let w: Worker | null = null
+    try { w = worker ? worker() : null } catch (e) { w = null; console.warn('junction graph: no worker', e) }
+    load = !w ? here(worker ? 'the worker did not start' : 'no worker here') : new Promise<JunctionRouter>((resolve, reject) => {
+      const made = w!
+      made.onmessage = (e: MessageEvent<JunctionMakerAnswer>) => {
+        made.terminate()
+        const a = e.data
+        if ('error' in a) reject(new Error(a.error))
+        else resolve(new JunctionRouter(a.graph, { ...opts, tables: a.tables }))
+      }
+      made.onerror = (e) => { e.preventDefault?.(); made.terminate(); here(`the worker failed: ${e.message}`).then(resolve, reject) }
+      made.postMessage({ url: new URL(String(url), typeof location !== 'undefined' ? location.href : undefined).href, waitMs, opts } satisfies JunctionMakerAsk)
+    })
+    routerLoads.set(key, load)
+    load.catch(() => { if (routerLoads.get(key) === load) routerLoads.delete(key) })
+  }
+  return load
+}
 // ── Who is driving ──────────────────────────────────────────────────────────────────────────────────────────────
 
 export type MacroArchetype = 'cautious' | 'commuter' | 'assertive' | 'hurried' | 'delivery' | 'emergency' | 'racer' | 'interceptor'
@@ -324,6 +373,24 @@ export interface RouterOptions {
   readonly maxCraters?: number
   /** Unexcavated tunnels are dead ends until opened. Default true. */
   readonly closedTunnels?: boolean
+  /** OSM ways of tunnels that are dug and drivable (street.ts `BORE_WAYS`, the Broadway Tunnel): their edges are open
+   * however `closedTunnels` is set, as the street opens their roads. */
+  readonly openWays?: readonly number[]
+  /** Tables measured already (`tables` of a router over the same graph with the same options, junction-maker.ts):
+   * adopted as they are, so building the router costs only its scratch. */
+  readonly tables?: RouterTables
+}
+
+/** What a router measures when it is built (reachability and landmark tables), handed between threads. */
+export interface RouterTables {
+  readonly reach0: Uint8Array
+  readonly reach1: Uint8Array
+  readonly landmarkNode: Int32Array
+  readonly floorFrom: Float32Array
+  readonly floorTo: Float32Array
+  /** Per archetype (`MACRO_ARCHETYPES` order), or null where it shares the floor. */
+  readonly tableFrom: readonly (Float32Array | null)[]
+  readonly tableTo: readonly (Float32Array | null)[]
 }
 
 const DEFAULT_PREPARED: readonly MacroArchetype[] = ['racer', 'interceptor', 'emergency']
@@ -414,6 +481,8 @@ export class JunctionRouter {
   private readonly tableTo: (Float32Array | undefined)[]
   private readonly dist: Float64Array
   private openTunnels: boolean
+  /** 1 on edges of a dug tunnel (`RouterOptions.openWays`): open whatever `openTunnels` says. */
+  private readonly boreOpen: Uint8Array
   // The profile in use. `pf`: 0 alley, 1 shortcut, 2 4 x congestion weight, 3 rain x rain weight, 4 rubble,
   // 5 left, 6 right, 7 hairpin, 8 1 + narrow, 9 heuristic scale, 10 speed. `pInv`: seconds per cell by class.
   private readonly pf = new Float64Array(11)
@@ -456,23 +525,49 @@ export class JunctionRouter {
     this.craterLayer = new Int8Array(maxCraters)
     this.craterLive = new Uint8Array(maxCraters)
     this.openTunnels = opts.closedTunnels === false
-    this.reachBits = [new Uint8Array(e), new Uint8Array(e)]
+    this.boreOpen = new Uint8Array(e)
+    if (opts.openWays?.length) {
+      const ways = new Set(opts.openWays)
+      for (let i = 0; i < e; i++) if (ways.has(graph.edgeFirstWay[i]) || ways.has(graph.edgeLastWay[i])) this.boreOpen[i] = 1
+    }
     this.landmarkCount = Math.max(0, Math.min(32, opts.landmarks ?? 16))
-    this.landmarkNode = new Int32Array(this.landmarkCount)
-    this.floorFrom = new Float32Array(this.landmarkCount * n)
-    this.floorTo = new Float32Array(this.landmarkCount * n)
     this.tableFrom = new Array(MACRO_ARCHETYPES.length)
     this.tableTo = new Array(MACRO_ARCHETYPES.length)
     this.dist = new Float64Array(n)
+    const t = opts.tables
+    if (t) {
+      if (t.reach0.length !== e || t.landmarkNode.length !== this.landmarkCount || t.floorFrom.length !== this.landmarkCount * n) throw new Error('junction router: the tables were measured for another graph or landmark count')
+      this.reachBits = [t.reach0, t.reach1]
+      this.landmarkNode = t.landmarkNode
+      this.floorFrom = t.floorFrom
+      this.floorTo = t.floorTo
+      for (let i = 0; i < MACRO_ARCHETYPES.length; i++) { this.tableFrom[i] = t.tableFrom[i] ?? undefined; this.tableTo[i] = t.tableTo[i] ?? undefined }
+    } else {
+      this.reachBits = [new Uint8Array(e), new Uint8Array(e)]
+      this.landmarkNode = new Int32Array(this.landmarkCount)
+      this.floorFrom = new Float32Array(this.landmarkCount * n)
+      this.floorTo = new Float32Array(this.landmarkCount * n)
+    }
     this.hFrom = this.floorFrom
     this.hTo = this.floorTo
-    this.computeReach()
-    if (this.landmarkCount) {
-      this.pickLandmarks()
-      this.measure(-1, this.floorFrom, this.floorTo)
-      for (const a of opts.prepare ?? DEFAULT_PREPARED) this.prepare(a)
+    if (!t) {
+      this.computeReach()
+      if (this.landmarkCount) {
+        this.pickLandmarks()
+        this.measure(-1, this.floorFrom, this.floorTo)
+        for (const a of opts.prepare ?? DEFAULT_PREPARED) this.prepare(a)
+      }
     }
     this.useProfile(1)
+  }
+
+  /** The tables this router measured when it was built, to hand to another thread's `new JunctionRouter(graph,
+   * { tables })` (junction-maker.ts). They are this router's own arrays, not copies. */
+  tables(): RouterTables {
+    return {
+      reach0: this.reachBits[0], reach1: this.reachBits[1], landmarkNode: this.landmarkNode, floorFrom: this.floorFrom, floorTo: this.floorTo,
+      tableFrom: this.tableFrom.map((a) => a ?? null), tableTo: this.tableTo.map((a) => a ?? null),
+    }
   }
 
   /** Seconds of the last route found. */
@@ -753,7 +848,7 @@ export class JunctionRouter {
   /** Static seconds to drive edge e for profile i (-1: the speed-only floor), Infinity where it may not. */
   private staticCost(e: number, i: number): number {
     const g = this.graph, flags = g.edgeFlags[e]
-    if (flags & J_TUNNEL && !this.openTunnels) return Infinity
+    if (flags & J_TUNNEL && !this.openTunnels && !this.boreOpen[e]) return Infinity
     if (i < 0) return g.edgeFloor[e]
     const p = ROUTE_PROFILES[MACRO_ARCHETYPES[i]]
     let mult = Math.max(1, p.classCost[g.edgeCls[e]] ?? 1)
@@ -770,7 +865,7 @@ export class JunctionRouter {
     const g = this.graph, pf = this.pf
     if (this.blocked[f] > 0) return false
     const flags = g.edgeFlags[f]
-    if (flags & J_TUNNEL && !this.openTunnels) return false
+    if (flags & J_TUNNEL && !this.openTunnels && !this.boreOpen[f]) return false
     const cls = g.edgeCls[f]
     let mult = this.pClass[cls]
     if (flags & J_SHORTCUT) {
@@ -1094,7 +1189,7 @@ export class JunctionRouter {
       const allowed = new Uint8Array(e)
       for (let i = 0; i < e; i++) {
         const f = g.edgeFlags[i]
-        allowed[i] = (f & J_TUNNEL && !this.openTunnels) || (mode === 0 && f & J_SHORTCUT) ? 0 : 1
+        allowed[i] = (f & J_TUNNEL && !this.openTunnels && !this.boreOpen[i]) || (mode === 0 && f & J_SHORTCUT) ? 0 : 1
       }
       const comp = strongComponents(e, g.turnStart, g.turnTo, allowed)
       const size = new Map<number, number>()
