@@ -7,8 +7,8 @@ type V4 = readonly [number, number, number, number]
 
 /**
  * Instance `parts.y` (#584 livery): the low 16 bits are the parts painted in the livery's second colour, then whether
- * the livery is on, whether the plates are blank, and the grille style in the top byte. `parts.z` and `parts.w` hold
- * the roof and door boxes (`packLiveryBox`).
+ * the livery is on, whether the plates are blank, the lamp signature in bits 18-23 (`packLamps`), and the grille style
+ * in the top byte. `parts.z` and `parts.w` hold the roof and door boxes (`packLiveryBox`).
  */
 export const LIVERY_ON = 1 << 16
 export const LIVERY_BLANK_PLATES = 1 << 17
@@ -78,4 +78,43 @@ export function parseHeroLivery(raw: unknown, url: string): HeroLivery | undefin
     blankPlates: blankPlates === true,
     equipmentParts: bits(equipmentParts, MAX_HERO_PART_ID, 'equipmentParts'),
   }
+}
+
+/**
+ * The lamp signature hero-mesh.ts draws in a car's lenses (#584, `record.heroLamps`, its registry entry's `lamps`,
+ * sf/hero-vehicles.mjs `HERO_LAMP_STYLES`). Packed into `parts.y` bits 18-23 so that all zero is the look every hero
+ * drew before cars carried one (blade headlamps, amber brow, amber side lenses, pincer tail lamps): a record baked
+ * before `heroLamps` keeps it.
+ */
+export interface HeroLamps {
+  readonly head: keyof typeof LAMP_HEAD
+  readonly brow: boolean
+  readonly aux: 'white' | 'amber'
+  readonly tail: keyof typeof LAMP_TAIL
+}
+export const LAMP_HEAD_SHIFT = 18
+export const LAMP_HEAD = { blade: 0, ring: 1, strip: 2 } as const
+export const LAMP_NO_BROW = 1 << 20
+export const LAMP_AUX_WHITE = 1 << 21
+export const LAMP_TAIL_SHIFT = 22
+export const LAMP_TAIL = { pincer: 0, rings: 1, bar: 2 } as const
+
+/** `parts.y` bits for `lamps`; none (a record baked before lamp signatures) is 0, the old look. */
+export function packLamps(lamps: HeroLamps | undefined): number {
+  if (!lamps) return 0
+  return (LAMP_HEAD[lamps.head] << LAMP_HEAD_SHIFT | (lamps.brow ? 0 : LAMP_NO_BROW) | (lamps.aux === 'white' ? LAMP_AUX_WHITE : 0)
+    | LAMP_TAIL[lamps.tail] << LAMP_TAIL_SHIFT) >>> 0
+}
+
+/** Validates `record.heroLamps` as the bake writes it (sf/hero-bake.mjs), or throws naming `url`. */
+export function parseHeroLamps(raw: unknown, url: string): HeroLamps | undefined {
+  if (raw === undefined) return undefined
+  const fail = (why: string) => new Error(`Invalid heroLamps for ${url}: ${why}`)
+  if (!raw || typeof raw !== 'object') throw fail('not an object')
+  const { head, brow, aux, tail } = raw as Record<string, unknown>
+  if (typeof head !== 'string' || !Object.hasOwn(LAMP_HEAD, head)) throw fail('head')
+  if (typeof brow !== 'boolean') throw fail('brow')
+  if (aux !== 'white' && aux !== 'amber') throw fail('aux')
+  if (typeof tail !== 'string' || !Object.hasOwn(LAMP_TAIL, tail)) throw fail('tail')
+  return { head: head as HeroLamps['head'], brow, aux, tail: tail as HeroLamps['tail'] }
 }
