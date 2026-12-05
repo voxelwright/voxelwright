@@ -223,6 +223,7 @@ export function parseGenerateCarGlbArgs(argv = process.argv.slice(2)) {
   const outDir = flag('out-dir')
   const falKeyFile = flag('fal-key-file')
   const prompt = flag('prompt', '')
+  const textureQuality = flag('texture-quality', 'detailed')
   const flipFront = has('flip-front') && !has('no-flip-front')
   const symmetrize = !has('no-symmetrize')
   const long = Number(flag('long', '184'))
@@ -239,7 +240,7 @@ export function parseGenerateCarGlbArgs(argv = process.argv.slice(2)) {
 
   return {
     inspect, splitWheels, splitWheelsInput, blender,
-    provider, viewsDir, out, outDir, falKeyFile, prompt,
+    provider, viewsDir, out, outDir, falKeyFile, prompt, textureQuality,
     flipFront, symmetrize, long, fitTall, fitWide, help,
   }
 }
@@ -275,10 +276,16 @@ export function loadViewDataUris(viewsDir) {
 }
 
 /** Builds the verified fal.ai queue payload for a supported 3D provider without triggering extra surcharge fields. */
-export function buildProviderPayload(provider, views, { prompt = '' } = {}) {
+export function buildProviderPayload(provider, views, { prompt = '', textureQuality = 'detailed' } = {}) {
   const cfg = CAR_GLB_PROVIDERS[provider]
   if (!cfg) {
     throw new Error(`Unknown provider "${provider}". Expected one of: ${Object.keys(CAR_GLB_PROVIDERS).join(', ')}`)
+  }
+  if (!['standard', 'detailed', 'extreme'].includes(textureQuality)) {
+    throw new Error(`Invalid --texture-quality "${textureQuality}". Expected: standard, detailed, extreme`)
+  }
+  if (provider === 'tripo-h31' && textureQuality === 'extreme') {
+    throw new Error('tripo-h31 does not support texture_quality "extreme" (use "standard" or "detailed", or tripo-h35 for 8K "extreme")')
   }
   if (!views?.front?.dataUri) {
     throw new Error('Front view dataUri is required to build 3D generation payload')
@@ -335,7 +342,7 @@ export function buildProviderPayload(provider, views, { prompt = '' } = {}) {
     texture: true,
     pbr: true,
     geometry_quality: 'detailed',
-    texture_quality: 'detailed',
+    texture_quality: textureQuality,
     texture_alignment: 'original_image',
   }
   if (provider === 'tripo-h35') {
@@ -793,7 +800,7 @@ export function inspectGlbAsset({
 function usage() {
   console.error([
     'Usage:',
-    '  node engine/sf/generate-car-glb.mjs --provider <hunyuan3d-pro|rodin-v2|tripo-h31|tripo-h35> --views <dir> --out <out.glb> [--split-wheels] [--blender <path>] [--fal-key-file <path>] [--prompt "..."] [--flip-front]',
+    '  node engine/sf/generate-car-glb.mjs --provider <hunyuan3d-pro|rodin-v2|tripo-h31|tripo-h35> --views <dir> --out <out.glb> [--split-wheels] [--blender <path>] [--fal-key-file <path>] [--texture-quality <standard|detailed|extreme>] [--prompt "..."] [--flip-front]',
     '  node engine/sf/generate-car-glb.mjs --split-wheels <in.glb> [--out <dir|out.glb>] [--out-dir <dir>] [--blender <path>] [--flip-front] [--no-symmetrize]',
     '  node engine/sf/generate-car-glb.mjs --inspect <file.glb> [--out-dir <dir>] [--flip-front] [--no-symmetrize]',
   ].join('\n'))
@@ -895,7 +902,7 @@ async function main() {
   mkdirSync(outDir, { recursive: true })
 
   const views = loadViewDataUris(opts.viewsDir)
-  const { endpoint, body } = buildProviderPayload(opts.provider, views, { prompt: opts.prompt })
+  const { endpoint, body } = buildProviderPayload(opts.provider, views, { prompt: opts.prompt, textureQuality: opts.textureQuality })
   console.log(`submitting ${opts.provider} (${endpoint}) with views [${Object.keys(views).join(', ')}] (X-Fal-Store-IO: 0)...`)
   const t0 = performance.now()
   const result = await runFalQueue3d({

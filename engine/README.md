@@ -39,7 +39,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--port` | 5740 | The port, on 127.0.0.1 only |
 | `--studio` | off | Start the loopback Studio Bridge alongside the page server and load Studio automatically on `/city` |
 | `--studio-port` | 5764 | Port for the Studio Bridge when `--studio` is enabled |
-| `--workbench` | off | Enable loopback `/workbench/asset/*`, `/workbench/bake`, and `/workbench/mask` routes even without `--studio` |
+| `--workbench` | off | Enable loopback `/workbench/asset/*`, `/workbench/bake`, and `/workbench/mask` routes even without `--studio`; `/workbench/bake` takes a hero car's pose and options from `sf/hero-vehicles.mjs` by its id |
 | `--workbench-dir` | system temp (`vw-workbench`) | Directory served and written by the Asset Workbench routes |
 | `--reports` | `~/.village/engine/reports.jsonl` | Where device reports from pages are kept |
 | `--inbox` | `~/.village/engine/inbox` | Where in-game feedback (`/api/feedback`), play-session traces (`/api/session`) and inbox summaries (`/api/inbox`) are kept |

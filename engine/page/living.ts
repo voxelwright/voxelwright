@@ -900,7 +900,7 @@ export function living(o: {
     detail?: number
   }
   interface OrigSkin {
-    hero?: { root: HeroSkin; subs: { sub: HeroSubMeshDescriptor; root: HeroSkin }[]; lod1?: HeroSkin; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId'> }
+    hero?: { root: HeroSkin; subs: { sub: HeroSubMeshDescriptor; root: HeroSkin }[]; lod1?: HeroSkin; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId' | 'livery' | 'liveryOn'> }
     heroGeneration?: number
     /** Renderer ids of the sub-mesh roots loading or loaded under `heroGeneration`, so a release cancels them too. */
     heroSubIds?: string[]
@@ -1128,7 +1128,7 @@ export function living(o: {
         const [root, ...subRoots] = loaded
         const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
         orig.exteriorAir ??= outsideAir(orig.kinds, orig.size)
-        orig.hero = { root, subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })), ...(lod1 ? { lod1 } : {}), paint: { tint: config.tint, paintMaterialId: config.paintMaterialId }, original: { kinds: orig.kinds, size: orig.size, mechanical,
+        orig.hero = { root, subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })), ...(lod1 ? { lod1 } : {}), paint: { tint: config.tint, paintMaterialId: config.paintMaterialId, livery: config.livery, liveryOn: config.liveryOn }, original: { kinds: orig.kinds, size: orig.size, mechanical,
           exteriorAir: orig.exteriorAir, cabinSill } }
         const worn = looks.get(thing)?.[0]
         if (config.wheels && orig.motor.feet.length === config.wheels.feet.length) {

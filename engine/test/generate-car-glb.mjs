@@ -309,6 +309,11 @@ try {
   assert.equal(pTripo35.body.texture_quality, 'detailed')
   assert.equal(pTripo35.body.orientation, 'default')
   assert.equal('quad' in pTripo35.body, false, 'tripo-h35 schema has no quad flag')
+  const pTripo35Extreme = buildProviderPayload('tripo-h35', views, { textureQuality: 'extreme' })
+  assert.equal(pTripo35Extreme.body.texture_quality, 'extreme')
+  assert.equal(parseGenerateCarGlbArgs(['--texture-quality', 'extreme']).textureQuality, 'extreme')
+  assert.throws(() => buildProviderPayload('tripo-h31', views, { textureQuality: 'extreme' }), /does not support/)
+  assert.throws(() => buildProviderPayload('tripo-h35', views, { textureQuality: 'ultra' }), /Invalid --texture-quality/)
   assert.deepEqual(
     extractModelOutputUrls('tripo-h35', {
       model_urls: { pbr_model: { url: 'https://v3.fal.media/files/h35-pbr.glb' } },

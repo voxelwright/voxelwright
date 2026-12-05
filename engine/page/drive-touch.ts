@@ -18,12 +18,13 @@
 // second, as on a phone racing game, without lifting. Every key is let go when its touch ends or is cancelled, the
 // page is hidden or loses focus, the keys are put away, or anything is opened over them.
 //
-// The settings are kept in this browser (`localStorage`, key `vw.drive-touch.v1`), read defensively: anything out of
+// The settings are kept in this browser (the save's `save.prefs`, key `vw.drive-touch.v1`), read defensively: anything out of
 // range is brought back in range and anything unknown is the default. The Controls sheet (Settings → Controls…) sets
 // them, and the keys behind it change as it is used.
 
 import { touchSteerCurve } from './gamepad.ts'
 import type { Input } from './input.ts'
+import { save as gameSave } from './save.ts'
 
 export type Steer = 'arrows' | 'wheel' | 'slide' | 'tilt'
 export type Gas = 'pedals' | 'auto'
@@ -326,10 +327,10 @@ type Asking = { requestPermission?: () => Promise<'granted' | 'denied' | 'defaul
 
 export function driveTouch(o: {
   input: Input
-  /** Where the settings are kept: the page's localStorage unless given (null keeps them for this page only). */
+  /** Where the settings are kept: the save (save.prefs) unless given (null keeps them for this page only). */
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
 }): DriveTouch {
-  const store = o.storage === undefined ? (() => { try { return globalThis.localStorage ?? null } catch { return null } })() : o.storage
+  const store = o.storage === undefined ? gameSave.prefs : o.storage
   let settings: DriveTouchSettings = (() => { try { return parseSettings(JSON.parse(store?.getItem(KEY) ?? 'null')) } catch { return parseSettings(null) } })()
   const save = () => { try { store?.setItem(KEY, JSON.stringify(settings)) } catch { /* private mode, or full: kept for this page */ } }
   if (typeof document !== 'undefined' && !document.getElementById('drive-touch-style')) {

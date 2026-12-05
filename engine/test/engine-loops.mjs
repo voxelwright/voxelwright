@@ -110,6 +110,24 @@ export function comb(x, sr, f0, cyclic = false) {
 }
 const COMB_DB = 6
 
+/**
+ * How alike a loop is to itself one engine cycle later (normalised autocorrelation, the lag searched within
+ * 3% of the cycle). An engine idling by itself wanders by about a percent, so a cycle later it is like itself
+ * but not the same: steady recordings of three real idles measure 0.82 to 0.93, and the B58's idle before
+ * #715, which did not burn and was held rigidly, 0.98. A loop of noise would be near 0.
+ */
+export function cycleLater(w, sr, f0) {
+  const lag = sr / f0
+  let best = -1
+  for (let L = Math.round(lag * 0.97); L <= Math.round(lag * 1.03); L++) {
+    let ab = 0, aa = 0, bb = 0
+    for (let i = 0; i + L < w.length; i++) { ab += w[i] * w[i + L]; aa += w[i] * w[i]; bb += w[i + L] * w[i + L] }
+    best = Math.max(best, ab / Math.sqrt(aa * bb))
+  }
+  return best
+}
+const IDLE_ALIKE = [0.6, 0.93]
+
 /** The largest second difference within a few samples of `at`, against the 99.9th percentile of the window's own. */
 function click(x, from, to, at) {
   const d = []
@@ -133,8 +151,11 @@ for (const [id, e] of engines) {
     const fire = p.rpm / 60 * e.cylinders / strokes
     const size = 1 << Math.floor(Math.log2(n))
     const top = peaks(w, SR, { size, most: 12, floor: 1e-4 }).filter((q) => q.hz > 15).slice(0, 3)
-    // On the comb of its own cycle at this rpm, and clearly not at a semitone off.
-    const f0 = p.rpm / 60 / strokes
+    // The loop holds `cycles` whole cycles, cut on the renderer's crank marks, so its own cycle rate is
+    // cycles / length; that must be the rpm it is played as, or it sounds at the wrong pitch.
+    const f0 = p.cycles / p.length
+    if (Math.abs(f0 / (p.rpm / 60 / strokes) - 1) > 0.02) fail(`${id} ${p.rpm} ${p.load}: the loop turns at ${(f0 * 60 * strokes).toFixed(0)} rpm`)
+    // On the comb of its own cycle, and clearly not at a semitone off.
     const harm = comb(w, SR, f0, true), wrong = comb(w, SR, f0 * 1.06, true)
     // Where the window comes round: the tile boundary half a loop in, and the window's own wrap.
     const seam = click(x, s, s + n, s + Math.round(n / 2))
@@ -142,11 +163,22 @@ for (const [id, e] of engines) {
     const r = db(rms(w))
     level.set(`${p.rpm}${p.load}`, r)
     console.log(`  ${String(p.rpm).padStart(5)} ${p.load.padEnd(3)} ${r.toFixed(1).padStart(6)} dB  fire ${fire.toFixed(0).padStart(4)} Hz  peaks ${top.map((q) => q.hz.toFixed(0)).join('/')}  comb ${harm.toFixed(0)}/${wrong.toFixed(0)} dB  seam ${seam.toFixed(1)}x  wrap ${wrap.toFixed(0)} dB`)
-    if (harm < COMB_DB) fail(`${id} ${p.rpm} ${p.load}: only ${harm.toFixed(1)} dB more on its cycle's harmonics (${f0.toFixed(1)} Hz apart) than between them, want ${COMB_DB}`)
-    if (wrong > harm - COMB_DB) fail(`${id} ${p.rpm} ${p.load}: a semitone off fits nearly as well (${wrong.toFixed(1)} against ${harm.toFixed(1)} dB)`)
+    // The comb is for a crank held or driven at one speed. An engine idling by itself wanders about 1% from cycle
+    // to cycle, which moves its 48th harmonic half a tooth: steady recordings of three real idles score 0 to
+    // 23 dB on this comb and the B58's free idle 6, so that loop is held to its pitch by `cycleLater` instead
+    // (the lag is searched within 3% of the cycle, and a semitone is 6%).
+    const free = e.freeIdle === true && p.rpm === e.idle && p.load === 'off'
+    if (!free && harm < COMB_DB) fail(`${id} ${p.rpm} ${p.load}: only ${harm.toFixed(1)} dB more on its cycle's harmonics (${f0.toFixed(1)} Hz apart) than between them, want ${COMB_DB}`)
+    if (!free && wrong > harm - COMB_DB) fail(`${id} ${p.rpm} ${p.load}: a semitone off fits nearly as well (${wrong.toFixed(1)} against ${harm.toFixed(1)} dB)`)
     if (seam > 3) fail(`${id} ${p.rpm} ${p.load}: click where the loop comes round (${seam.toFixed(1)}x the loop's own steps)`)
     if (wrap > -12) fail(`${id} ${p.rpm} ${p.load}: the window is not periodic (${wrap.toFixed(0)} dB), a decoder shift would click`)
     if (!(r > -40 && r < -12)) fail(`${id} ${p.rpm} ${p.load}: level ${r.toFixed(1)} dB outside -40..-12`)
+    // An engine that idles by itself is alive: a cycle later it is like itself, not the same.
+    if (free) {
+      const alike = cycleLater(w, SR, f0)
+      console.log(`        idling by itself: ${alike.toFixed(2)} like itself one cycle later`)
+      if (!(alike >= IDLE_ALIKE[0] && alike <= IDLE_ALIKE[1])) fail(`${id} idle: ${alike.toFixed(2)} like itself one cycle later, want ${IDLE_ALIKE[0]} to ${IDLE_ALIKE[1]} (a held or motored engine is 0.98, noise near 0)`)
+    }
   }
   const rpms = [...new Set(e.points.map((p) => p.rpm))]
   for (let i = 0; i < rpms.length; i++) {
@@ -158,10 +190,14 @@ for (const [id, e] of engines) {
 // The player itself (dsp.ts EngineLoops), between every pair of rungs at three start phases: no hole where two rungs
 // overlap (the independent listen of #715 measured up to -17.5 dB with each loop at a random phase).
 const RIPPLE_DB = 3
+// Between a free idle and the rung above it. The idle is an engine firing by itself and the rung above an engine
+// driven with its throttle shut: two different sounds, and two unlike loops crossfaded by amplitude lose 3 dB at
+// the midpoint by arithmetic, where two alike lose nothing. Measured -3.5 dB at worst over 300 start phases (#715).
+const RIPPLE_IDLE_DB = 4
 function ripple(e, x, scramble) {
   const loops = e.points.map((p) => ({ rpm: p.rpm, on: p.load === 'on', cycles: p.cycles, data: x.slice(Math.round(p.start * SR), Math.round((p.start + p.length) * SR)) }))
   const level = (d) => rms(d)
-  let worst = 0, most = 0
+  let worst = 0, most = 0, idle = 0
   for (const on of [true, false]) {
     const set = loops.filter((l) => l.on === on).sort((a, b) => a.rpm - b.rpm)
     const eng = new EngineLoops(SR)
@@ -178,20 +214,23 @@ function ripple(e, x, scramble) {
           const out = new Float32Array(Math.round(0.5 * SR))
           eng.render(out, out.length)
           const d = db(rms(out) / want)
-          worst = Math.min(worst, d); most = Math.max(most, d)
+          most = Math.max(most, d)
+          if (e.freeIdle === true && !on && k === 0) idle = Math.min(idle, d)
+          else worst = Math.min(worst, d)
         }
       }
     }
   }
-  return { worst, most }
+  return { worst, most, idle }
 }
 let scrambledWorst = 0
 for (const [id, e] of engines) {
   const x = decode(e.file)
   const r = ripple(e, x, false), bad = ripple(e, x, true)
   scrambledWorst = Math.min(scrambledWorst, bad.worst)
-  console.log(`${id}: between rungs ${r.worst.toFixed(1)} to +${r.most.toFixed(1)} dB (out of step: ${bad.worst.toFixed(1)})`)
+  console.log(`${id}: between rungs ${r.worst.toFixed(1)} to +${r.most.toFixed(1)} dB (out of step: ${bad.worst.toFixed(1)})${e.freeIdle === true ? `; from its free idle to the rung above ${r.idle.toFixed(1)}` : ''}`)
   if (r.worst < -RIPPLE_DB || r.most > RIPPLE_DB) fail(`${id}: the level between rungs swings ${r.worst.toFixed(1)} to +${r.most.toFixed(1)} dB, want within ${RIPPLE_DB}`)
+  if (r.idle < -RIPPLE_IDLE_DB) fail(`${id}: the level dips ${r.idle.toFixed(1)} dB between its free idle and the rung above, want within ${RIPPLE_IDLE_DB}`)
 }
 // The check must see the fault it is for: with the rungs out of step it fails.
 if (engines.length >= 3 && scrambledWorst > -RIPPLE_DB) fail(`the ripple check cannot see rungs out of step (worst ${scrambledWorst.toFixed(1)} dB)`)

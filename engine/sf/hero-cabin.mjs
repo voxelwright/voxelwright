@@ -99,10 +99,19 @@ function intersection(origin, target, a, b, c) {
   return t > 1e-5 && t < 1 - 1e-5
 }
 
-/** Form rounded inward returns along the reviewed glass sockets in fine cells. */
-export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined }) {
+/**
+ * Form rounded inward returns along the reviewed glass sockets in fine cells. `spec` is the car's cabin spec (a hero's
+ * `cabin` in sf/hero-vehicles.mjs): how many pane sockets it has (`panes`), whether it takes the D-pillar baffles
+ * behind a rear quarter glass (`dPillarBaffles`), and its A-pillar / door-card seals (`seals`: five `[x, y, dz]`
+ * columns, `top` and `foot`, `dz` out from the centreline). A spec without seals throws: they are the car's own.
+ */
+export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined, spec }) {
+  const { panes, dPillarBaffles, seals } = spec ?? {}
+  if (!Number.isInteger(panes) || typeof dPillarBaffles !== 'boolean' || !seals?.top || !seals?.foot) {
+    throw new Error(`hero cabin spec needs panes, dPillarBaffles and seals (got ${JSON.stringify(spec ?? null)})`)
+  }
   const loops = paneLoops(exterior)
-  if (loops.length < 8) throw new Error(`expected the eight Richter pane sockets, found ${loops.length}`)
+  if (loops.length < panes) throw new Error(`expected ${panes} pane sockets, found ${loops.length}`)
   const vertices = [], triangles = [], innerRings = []
   const profiles = [[0.02, 0.15], [0.05, 0.50], [0.20, 1.05], [0.65, 1.65]]
   const samplesPerLoop = 48
@@ -194,30 +203,17 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     joined++
     triangles.push([a,b,c], [a,c,d])
   }
-  // Seal the lower-left and lower-right A-pillar / door-card / sill corners down
-  // behind the dash endcaps so the driver camera never sees a bright street slit.
-  // Strictly tucked >= 2.8 fine cells INSIDE the exterior door skin (outer z ~ MID +/- 34.6).
+  // Seal the lower-left and lower-right A-pillar / door-card / sill corners down behind the dash endcaps so the
+  // driver camera never sees a bright street slit: the car's own seal columns (`seals`), mirrored about the middle.
   const midZ = outside.size[2] * 0.5
   for (const side of [-1, 1]) {
     const nIn = unit([-0.32, 0.12, -side * 0.94])
     const base = vertices.length
-    const cols = [
-      [130.0, 45.2, midZ + side * 24.5],
-      [125.0, 45.2, midZ + side * 29.2],
-      [115.0, 44.8, midZ + side * 31.6],
-      [98.0, 44.4, midZ + side * 32.0],
-      [80.0, 44.2, midZ + side * 32.0],
-    ]
-    const bots = [
-      [129.0, 33.0, midZ + side * 24.5],
-      [124.0, 33.0, midZ + side * 29.0],
-      [114.5, 33.0, midZ + side * 31.4],
-      [98.0, 33.0, midZ + side * 31.8],
-      [80.0, 33.0, midZ + side * 31.8],
-    ]
+    const at = ([x, y, dz]) => [x, y, midZ + side * dz].map(Math.f16round)
+    const cols = seals.top
     for (let i = 0; i < cols.length; i++) {
-      vertices.push({ p: cols[i].map(Math.f16round), n: nIn })
-      vertices.push({ p: bots[i].map(Math.f16round), n: nIn })
+      vertices.push({ p: at(seals.top[i]), n: nIn })
+      vertices.push({ p: at(seals.foot[i]), n: nIn })
     }
     for (let i = 0; i < cols.length - 1; i++) {
       const a = base + i * 2, b = base + i * 2 + 1, c = base + (i + 1) * 2, d = base + (i + 1) * 2 + 1
@@ -226,6 +222,7 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     }
     // Opaque interior D-pillar trim baffle tucked behind the rear quarter window Hofmeister kink
     // so studio lights behind the rear hatch never leak as a bright white sliver along the quarter glass edge.
+    if (!dPillarBaffles) continue
     const dBase = vertices.length
     const dNorm = unit([0.65, -0.15, -side * 0.74])
     const dTop = [

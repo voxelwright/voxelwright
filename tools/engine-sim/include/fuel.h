@@ -23,6 +23,10 @@ class Fuel {
             double maxBurningEfficiency = 0.8;
             double maxTurbulenceEffect = 2.0;
             double maxDilutionEffect = 50.0;
+            // Voxelwright: scales on the cycle-to-cycle model (CombustionChamber::ignite). 1 is a healthy
+            // modern port- or direct-injected engine; a carburetted or cammed one is rougher; 0 turns it off.
+            double cyclicVariation = 1.0;
+            double misfire = 1.0;
             Function *turbulenceToFlameSpeedRatio = nullptr;
         };
 
@@ -39,6 +43,8 @@ class Fuel {
         inline double getMaxBurningEfficiency() const { return m_maxBurningEfficiency; }
         inline double getMaxTurbulenceEffect() const { return m_maxTurbulenceEffect; }
         inline double getMaxDilutionEffect() const { return m_maxDilutionEffect; }
+        inline double getCyclicVariation() const { return m_cyclicVariation; }
+        inline double getMisfire() const { return m_misfire; }
 
         double flameSpeed(
             double turbulence,
@@ -62,6 +68,8 @@ class Fuel {
         double m_lowEfficiencyAttenuation;
         double m_maxTurbulenceEffect;
         double m_maxDilutionEffect;
+        double m_cyclicVariation;
+        double m_misfire;
 
         Function *m_turbulenceToFlameSpeedRatio;
 };

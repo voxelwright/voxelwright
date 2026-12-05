@@ -1,5 +1,4 @@
 import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
-import { palette } from './march.ts'
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
@@ -167,28 +166,7 @@ function buildMakingFromDoc(
     }
   })
 
-  const hero = vehicleHero(doc, url)
-  if (hero && variant?.name === 'navy') {
-    // Pacific Blue Pearl metallic (EPFL RGL [1] Pearl flake tinted to Pacific Blue)
-    hero.paintMaterialId = 1
-    hero.tint = [0.05, 0.16, 0.42, 1]
-  } else if (hero && variant?.name === 'green') {
-    // Military Olive Satin wrap (EPFL RGL [2] Military green wrap with native Beer coatTint)
-    hero.paintMaterialId = 2
-  } else if (hero && variant?.name === 'black') {
-    // Jet Black deep obsidian gloss (EPFL RGL [4] Solid gloss + obsidian tint)
-    hero.paintMaterialId = 4
-    hero.tint = [0.014, 0.015, 0.018, 1]
-  } else if (hero && variant && variant.name !== 'white' && primaryKinds) {
-    const counts = new Uint32Array(256)
-    for (const kind of primaryKinds) if (kind & 128) counts[kind >>> 8]++
-    let most = 0
-    for (let i = 1; i < counts.length; i++) if (counts[i] > counts[most]) most = i
-    if (counts[most]) {
-      const rgb = palette()
-      hero.tint = [rgb[most * 4], rgb[most * 4 + 1], rgb[most * 4 + 2], 1]
-    }
-  }
+  const hero = vehicleHero(doc, url, variant ? { variant: variant.name } : undefined, primaryKinds)
   const making: Making = {
     hero,
     name: doc.name || doc.id || 'vehicle',
@@ -454,6 +432,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
               bytes: h.skin.bytes, occupancyRevision: h.live?.revision ?? 0,
               occupancyBytes: h.live?.kinds.length ?? 0,
               lastDirtyBytes: h.live?.dirty?.size.reduce((a, b) => a * b, 1) ?? h.live?.kinds.length ?? 0,
+              ...(h.livery ? { livery: h.livery.variant, liveryOn: !!h.liveryOn } : {}),
+              ...(h.partMask !== undefined ? { partMask: h.partMask } : {}),
             })),
           } } : {}),
           thingId: st.thing.id,
@@ -536,7 +516,38 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       ]
   }
 
+  const paintOriginal = new WeakMap<object, { tint: VehicleHero['tint']; paintMaterialId: number | undefined }>()
   const actions: NonNullable<AssetWorkbenchAdapter['actions']> = {
+      /** Live paint override for the viewer: `colour` is linear RGB 0..1 (omit for the variant's own),
+       *  `material` an OEM paint id (0 fine flake, 1 pearl, 2 satin wrap, 3 brushed alloy, 4 solid gloss) or null for the default. */
+      async setPaint(handle, params) {
+        const st = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state
+        const pieces = [st.primaryPiece, ...alive.chunks().filter((c) => c.parentId === st.thing.id).map((c) => c.piece)]
+        const colour = Array.isArray(params.colour) ? params.colour.map(Number) : null
+        if (colour && (colour.length !== 3 || colour.some((v) => !Number.isFinite(v)))) throw new Error('setPaint colour must be [r,g,b]')
+        const material = params.material === null ? null : params.material === undefined ? undefined : Number(params.material)
+        if (material !== undefined && material !== null && !(Number.isInteger(material) && material >= 0 && material <= 4)) throw new Error('setPaint material must be 0..4 or null')
+        let painted = 0
+        for (const piece of pieces) {
+          // A viewer-only override: the worn hero is read each frame by heroInstance, and the paint is never baked back.
+          const hero = piece?.hero as { tint?: VehicleHero['tint']; paintMaterialId?: number } | undefined
+          if (!hero) continue
+          if (!paintOriginal.has(hero)) paintOriginal.set(hero, { tint: hero.tint, paintMaterialId: hero.paintMaterialId })
+          if (params.reset) {
+            const orig = paintOriginal.get(hero)!
+            hero.tint = orig.tint
+            hero.paintMaterialId = orig.paintMaterialId
+            painted++
+            continue
+          }
+          // Exactly [1,1,1] reads as "no custom colour" in hero-mesh, so nudge a pure white just below it.
+          if (colour) hero.tint = [Math.min(colour[0], 0.999), colour[1], colour[2], 1]
+          if (material === null) hero.paintMaterialId = undefined
+          else if (material !== undefined) hero.paintMaterialId = material
+          painted++
+        }
+        return { ok: painted > 0, painted }
+      },
       async setDamage(handle, params) {
         const st = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state
         const w = alive.where(st.thing)

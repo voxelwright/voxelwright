@@ -345,6 +345,36 @@ def refine_arch_radii_from_faces(
     return bz_c, r_wheel, r_outer, r_inner
 
 
+def trim_lobe_to_contact(low, L, H, tag):
+    """Drops a low bumper lip or splitter from one wheel's ground-band vertices.
+
+    A lip that hangs into the band beside the tyre (steiner's front lip, lon 0.35-0.47 at 5-8% of
+    the height, beside a tyre at 0.22-0.33) drags the 5-95 percentile centre of the band forward:
+    the wheel component and the arch carve landed 5% of the length off the arch and left the
+    source wheel inside it. The tyre is what touches the ground, so the centre of the vertices
+    within 2% of the height of the lowest one is the wheel's. When the band's centre sits more
+    than 1% of the length from it, keep the band symmetric about the contact centre, as wide as
+    its side away from the lip. Otherwise the band is returned as it was.
+    """
+    zs = sorted(p[2] for p in low)
+    z_bot = percentile(zs, 0.01)
+    contact = sorted(p[1] for p in low if p[2] <= z_bot + 0.02 * H)
+    if len(contact) < 20:
+        return low
+    lons = sorted(p[1] for p in low)
+    c0 = percentile(contact, 0.50)
+    lo, hi = percentile(lons, 0.05), percentile(lons, 0.95)
+    if abs(0.5 * (lo + hi) - c0) <= 0.01 * L:
+        return low
+    half = 1.05 * min(c0 - lo, hi - c0)
+    kept = [p for p in low if abs(p[1] - c0) <= half]
+    if len(kept) < 40:
+        return low
+    print(f'split_wheels: {tag} lobe trimmed to the ground contact (centre {0.5 * (lo + hi):.4f} -> {c0:.4f}, '
+          f'{len(low)} -> {len(kept)} vertices)', file=sys.stderr, flush=True)
+    return kept
+
+
 def auto_detect_wheels(car_obj, lum_fn, has_texture, cfg):
     """Auto-detect longitudinal axis, 4 wheel axles, track, width, and stepped arch radii."""
     coords = [v.co for v in car_obj.data.vertices]
@@ -411,6 +441,7 @@ def auto_detect_wheels(car_obj, lum_fn, has_texture, cfg):
             if len(low) >= 40:
                 break
         assert low, f'Could not detect ground-contact wheel lobe for {tag} in bbox {bb_min}..{bb_max}'
+        low = trim_lobe_to_contact(low, L, H, tag)
         lons = sorted(p[1] for p in low)
         lats = sorted(abs(p[0]) for p in low)
         zs = sorted(p[2] for p in low)
@@ -835,6 +866,163 @@ def check_posed_topology(mesh_obj, pose_scale=160.14):
     }
 
 
+def posed_defect_verts(bm, pose_scale):
+    """BMesh verts on faces `check_posed_topology` rejects (bad welded edges, collapsed edges, zero-area tris)."""
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    weld = {}
+    welded = []
+    for v in bm.verts:
+        g = (v.co.x, v.co.z, -v.co.y)
+        key = tuple(math.floor(c * pose_scale * 1000.0 + 0.5) for c in g)
+        welded.append(weld.setdefault(key, len(weld)))
+    area_eps = 1e-12 / max(1.0, (pose_scale / 160.0) ** 4)
+    incidences = defaultdict(list)
+    seeds = set()
+    for f in bm.faces:
+        vs = f.verts
+        if (vs[1].co - vs[0].co).cross(vs[2].co - vs[0].co).length <= area_eps:
+            seeds.update(vs)
+        w_ids = [welded[v.index] for v in vs]
+        for ia, ib in ((0, 1), (1, 2), (2, 0)):
+            lo, hi = w_ids[ia], w_ids[ib]
+            if lo == hi:
+                seeds.update(vs)
+                continue
+            incidences[(min(lo, hi), max(lo, hi))].append((f, lo < hi))
+    for inc in incidences.values():
+        if len(inc) != 2 or inc[0][1] == inc[1][1]:
+            for f, _fwd in inc:
+                seeds.update(f.verts)
+    return seeds
+
+
+def orient_new_faces(new_faces):
+    """Wind each new fill face opposite to the face across a shared edge, spreading inward."""
+    new_set = set(new_faces)
+    done = set()
+    frontier = []
+    for f in new_faces:
+        for loop in f.loops:
+            other = next((l for l in loop.edge.link_loops if l.face is not f and l.face not in new_set), None)
+            if other is not None:
+                if other.vert is loop.vert:
+                    f.normal_flip()
+                done.add(f)
+                frontier.append(f)
+                break
+    while frontier:
+        f = frontier.pop()
+        for loop in f.loops:
+            for other in loop.edge.link_loops:
+                g = other.face
+                if g in new_set and g not in done:
+                    if other.vert is loop.vert:
+                        g.normal_flip()
+                    done.add(g)
+                    frontier.append(g)
+    return len(new_set) - len(done)
+
+
+def fill_uvs_from_neighbours(new_faces, uv_layer, max_span=0.01):
+    """Give fill faces the UVs of the kept faces around them instead of holes_fill's (0, 0).
+
+    Each fill face takes a reference UV from a kept face across one of its edges
+    (or, failing that, from a fill face that already has one). Each corner then
+    takes the kept UV on its vertex closest to that reference. A face whose
+    corners would still span more than `max_span` (a seam between texture
+    islands, such as a cutter wall's dark UV beside paint) takes the reference
+    alone, so it never smears the atlas across islands.
+    """
+    new_set = set(new_faces)
+    refs = {}
+    for f in new_faces:
+        for corner in f.loops:
+            across = next((l for l in corner.edge.link_loops if l.face not in new_set), None)
+            if across is not None:
+                uv = across[uv_layer].uv
+                refs[f] = (uv.x, uv.y)
+                break
+    frontier = list(refs)
+    while frontier:
+        f = frontier.pop()
+        for corner in f.loops:
+            for l in corner.edge.link_loops:
+                g = l.face
+                if g in new_set and g not in refs:
+                    refs[g] = refs[f]
+                    frontier.append(g)
+    set_count = 0
+    for f in new_faces:
+        ref = refs.get(f)
+        if ref is None:
+            continue
+        picked = []
+        for corner in f.loops:
+            kept = [l[uv_layer].uv for l in corner.vert.link_loops if l.face not in new_set]
+            if kept:
+                best = min(kept, key=lambda uv: (uv.x - ref[0]) ** 2 + (uv.y - ref[1]) ** 2)
+                picked.append((best.x, best.y))
+            else:
+                picked.append(ref)
+        span = max(max(p[0] for p in picked) - min(p[0] for p in picked), max(p[1] for p in picked) - min(p[1] for p in picked))
+        for corner, uv in zip(f.loops, picked):
+            corner[uv_layer].uv = uv if span <= max_span else ref
+        set_count += 1
+    return set_count
+
+
+def repair_posed_defects(car_obj, pose_scale, max_rounds=4, max_faces=400):
+    """Cut out and refill only the faces around defects the posed check rejects.
+
+    Runs only after `clean_body_manifold` leaves a defect, so a clean car keeps its
+    exact output. Each round deletes the faces within `round` edge rings of every
+    defect vertex, drops the now-loose verts, refills each hole, winds the fill
+    to match its neighbours and gives it their UVs.
+    """
+    log = []
+    for rnd in range(1, max_rounds + 1):
+        bm = bmesh.new()
+        bm.from_mesh(car_obj.data)
+        seeds = posed_defect_verts(bm, pose_scale)
+        if not seeds:
+            bm.free()
+            break
+        region = {f for v in seeds for f in v.link_faces}
+        for _ in range(rnd - 1):
+            region |= {g for f in list(region) for v in f.verts for g in v.link_faces}
+        assert len(region) <= max_faces, f'Defect repair would replace {len(region)} faces (> {max_faces})'
+        uv_layer = bm.loops.layers.uv.active
+        centre = sum((v.co for v in seeds), Vector()) / len(seeds)
+        bmesh.ops.delete(bm, geom=list(region), context='FACES_ONLY')
+        loose_edges = [e for e in bm.edges if not e.link_faces]
+        if loose_edges:
+            bmesh.ops.delete(bm, geom=loose_edges, context='EDGES')
+        loose = [v for v in bm.verts if not v.link_faces]
+        if loose:
+            bmesh.ops.delete(bm, geom=loose, context='VERTS')
+        boundary = [e for e in bm.edges if e.is_boundary]
+        filled = bmesh.ops.holes_fill(bm, edges=boundary, sides=0)['faces']
+        tri = bmesh.ops.triangulate(bm, faces=filled)['faces'] if filled else []
+        new_faces = list({f for f in tri} | {f for f in filled if f.is_valid})
+        unoriented = orient_new_faces(new_faces)
+        if uv_layer is not None:
+            fill_uvs_from_neighbours(new_faces, uv_layer)
+        log.append({
+            'round': rnd,
+            'seed_verts': len(seeds),
+            'removed_faces': len(region),
+            'boundary_edges': len(boundary),
+            'new_faces': len(new_faces),
+            'unoriented': unoriented,
+            'pos': [round(c, 4) for c in centre],
+        })
+        bm.to_mesh(car_obj.data)
+        bm.free()
+        car_obj.data.update()
+    return log
+
+
 def read_glb_chunks(path):
     """Parse GLB v2 JSON dict and raw BIN bytes."""
     with open(path, 'rb') as fp:
@@ -1009,6 +1197,15 @@ def main():
     dark_uv_faces = paint_wheel_well_walls_dark(car, frame, dark_uv, lum_fn)
 
     body_check = check_posed_topology(car, pose_scale=pose_scale)
+    repairs = []
+    if body_check['bad_edges'] or body_check['collapsed_edges'] or body_check['degenerate_tris']:
+        # The source or the Boolean carve can leave a pinhole, a doubled sliver on
+        # one edge, two sheets crossing on one edge or a zero-area cap that the
+        # global passes above cycle on; mend just that spot.
+        first = body_check
+        repairs = repair_posed_defects(car, pose_scale)
+        body_check = check_posed_topology(car, pose_scale=pose_scale)
+        print(f'split_wheels: repaired {json.dumps(repairs)} from {json.dumps(first)}', file=sys.stderr, flush=True)
     assert body_check['islands'] == 1, f'Expected 1 body island, got {body_check}'
     assert body_check['bad_edges'] == 0, f'Body has non-manifold/bad edges: {body_check}'
     assert body_check['collapsed_edges'] == 0, f'Body has collapsed edges under 1/1000-cell weld: {body_check}'
@@ -1096,6 +1293,7 @@ def main():
         ],
         'dark_uv': [round(v, 5) for v in dark_uv],
         'dark_uv_faces_fixed': dark_uv_faces,
+        'defect_repairs': repairs,
         'body': body_check,
         'wheels': wheel_checks,
         'exported_glb': glb_info,

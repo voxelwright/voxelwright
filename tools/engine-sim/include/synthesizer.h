@@ -8,6 +8,7 @@
 #include "jitter_filter.h"
 #include "ring_buffer.h"
 #include "butterworth_low_pass_filter.h"
+#include "seeded_random.h"
 
 #include <cinttypes>
 #include <thread>
@@ -29,6 +30,8 @@ class Synthesizer {
             float levelerTarget = 30000.0f;
             float levelerMaxGain = 1.9f;
             float levelerMinGain = 0.00001f;
+            // Low-pass on each exhaust input before synthesis (upstream fd005fe hard-coded 1900 Hz, no reason given).
+            float inputLowPass = 1900.0f;
         };
 
         struct Parameters {
@@ -53,7 +56,29 @@ class Synthesizer {
             ButterworthLowPassFilter<float> airNoiseLowPass;
             LowPassFilter inputDcFilter;
             ButterworthLowPassFilter<double> antialiasing;
+
+            // Voxelwright: the exhaust's flow noise (the hiss of the gas through the valves), made here
+            // at the audio rate from its own seeded generator and shaped to the band that gets through a
+            // silencer; the simulator gives its level in the exhaust's second input.
+            ButterworthLowPassFilter<double> flowNoiseLevel;
+            SeededRandom flowNoiseRandom;
+            LowPassFilter flowNoiseLow;
+            ButterworthLowPassFilter<float> flowNoiseHigh;
+            LowPassFilter flowNoiseAir, flowNoiseAir2;
         };
+
+        // Voxelwright: the flow noise's shape before the exhaust's response: a hump from a few hundred
+        // hertz to two kilohertz, and above it a share of the white noise itself (FlowNoiseAir, over two
+        // one-pole corners at FlowNoiseAirCutoff), because the hump alone left the top octave empty
+        // (-58 to -70 dB of the whole in the 8 kHz band) where every recording has air (-25 to -39).
+        // After the response the bands fall from two kilohertz up roughly as exhaust recordings do
+        // (#715); the 8 kHz band is still some 7 dB under them, which is the response's own roll-off.
+        // The level may move as fast as a burst a firing.
+        static constexpr float FlowNoiseLowCutoff = 300.0f;
+        static constexpr float FlowNoiseHighCutoff = 2000.0f;
+        static constexpr float FlowNoiseAirCutoff = 6000.0f;
+        static constexpr float FlowNoiseAir = 0.3f;
+        static constexpr float FlowNoiseLevelCutoff = 1500.0f;
 
     public:
         Synthesizer();
@@ -71,6 +96,8 @@ class Synthesizer {
 
         int readAudioOutput(int samples, int16_t *buffer);
 
+        // Voxelwright: `data` holds two numbers an input channel: the sound input for each exhaust, then
+        // the flow-noise level for each (0 for none).
         void writeInput(const double *data);
         void endInputBlock();
 
@@ -94,6 +121,10 @@ class Synthesizer {
         double getLevelerGain();
         AudioParameters getAudioParameters();
         void setAudioParameters(const AudioParameters &params);
+        // Voxelwright: another run of the flow noise (engine-sim-render --seed).
+        void seedFlowNoise(uint64_t seed) {
+            for (int i = 0; i < m_inputChannelCount; ++i) m_filters[i].flowNoiseRandom.seed(seed, (uint64_t)i + 0x715);
+        }
 
     //protected:
         ButterworthLowPassFilter<float> m_antialiasing;
@@ -122,6 +153,9 @@ class Synthesizer {
         std::condition_variable m_cv0;
 
         ProcessingFilters *m_filters;
+
+        // Voxelwright: the white noise's level after the band filters, so the flow noise's level is its rms.
+        float m_flowNoiseNorm = 1.0f;
 };
 
 #endif /* ATG_ENGINE_SIM_ENGINE_SYNTHESIZER_H */

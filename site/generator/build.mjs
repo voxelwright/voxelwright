@@ -10,7 +10,7 @@ import { personalHomeOn, buildFrontAssets, frontPage } from "./front.mjs";
 import { voxelmorphismPage } from "./voxelmorphism.mjs";
 import { layout, blogPage, tagsPage, tagPage, postPage, notFoundPage } from "./pages.mjs";
 import { llmsTxt, atomFeed, sitemap, robotsTxt } from "./feeds.mjs";
-import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders } from "../lib/paths.mjs";
+import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders, HOME, LITE, frontTwin } from "../lib/paths.mjs";
 import { loadFeatures, inject } from "./features.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -138,17 +138,22 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
 
   // Optional personal front page at "/" while the blog stays mounted under its base. The sitemap and llms.txt
   // list it first: it is the origin's own page, though it lives outside the base.
-  let home = null;
+  // The same page again at /lite/ (#708): "/" is the realm's first view once deploy/assemble.mjs lays it over this one
+  // (deploy/landing.mjs), and /lite/ stays the quick, plain page.
+  const homes = [];
   if (front) {
     const frontCss = await buildFrontAssets(outDir, base);
-    home = frontPage(site, { dev, css: frontCss });
-    write(outDir, "index.html", home.html);
-    write(outDir, "index.md", home.markdown);
+    for (const at of [HOME, LITE]) {
+      const page = frontPage(site, { dev, css: frontCss, at });
+      write(outDir, path.join(at, "index.html"), page.html);
+      write(outDir, frontTwin(at), page.markdown);
+      homes.push(page);
+    }
   }
 
-  write(outDir, sitePath(base, "/llms.txt"), llmsTxt(site, posts, pages, home));
+  write(outDir, sitePath(base, "/llms.txt"), llmsTxt(site, posts, pages, homes));
   write(outDir, sitePath(base, "/feed.xml"), atomFeed(site, posts, rendered));
-  write(outDir, sitePath(base, "/sitemap.xml"), sitemap(site, pages, posts, home));
+  write(outDir, sitePath(base, "/sitemap.xml"), sitemap(site, pages, posts, homes));
   // crawlers read robots.txt only at the origin's root, wherever the site is mounted
   write(outDir, "robots.txt", robotsTxt(site));
 

@@ -1,100 +1,43 @@
-// Built-in canonical Richter K3 17-shot Asset Workbench suites (#584).
-// Matches exact presets, scenarios, and lighting names in `engine/page/workbench-vehicle.ts`
-// and `engine/page/workbench-lights.ts`.
+// Built-in Asset Workbench suites (#584): each hero's own suites and 4x crop boxes, from its entry in
+// sf/hero-vehicles.mjs (`workbench`), over the shared framings of sf/workbench-shots.mjs. Names match the presets,
+// scenarios and lights in `engine/page/workbench-vehicle.ts` and `engine/page/workbench-lights.ts`.
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
+import { HERO_VEHICLES } from './hero-vehicles.mjs'
+import { CITY_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS } from './workbench-shots.mjs'
 
-export const DEFAULT_RICHTER_GLB = join(
-  homedir(),
-  '.village',
-  'engine',
-  'asset-bench',
-  'richter-k3-v2',
-  'out',
-  'richter-k3-lci.glb',
-)
+export { CITY_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS }
 
-export const RICHTER_PODIUM_SHOTS = [
-  { name: 'podium-white-3q', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'three-quarter' },
-  { name: 'podium-white-front', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'front' },
-  { name: 'podium-white-rear', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'rear' },
-  { name: 'podium-white-side', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'side' },
-  { name: 'podium-neon-rear', env: 'podium', light: 'nfs-neon', scenario: 'pristine', preset: 'close-rear' },
-  { name: 'podium-headlight', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-front' },
-  { name: 'podium-badge-front', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-badge-front' },
-  { name: 'podium-badge-rear', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-badge-rear' },
-  { name: 'podium-wheel', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-wheel' },
-]
+/** The workbench's default asset when a suite names none: the Richter K3's source GLB. */
+export const DEFAULT_HERO_GLB = HERO_VEHICLES.suv.glb
 
-export const RICHTER_CITY_SHOTS = [
-  { name: 'city-day-3q', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'pristine', preset: 'three-quarter' },
-  { name: 'city-night-front', env: 'city', scenario: 'night-front', preset: 'night-front' },
-  { name: 'city-night-braking', env: 'city', scenario: 'night-braking', preset: 'night-braking' },
-  { name: 'driver-seat', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'driver-seat', preset: 'seat' },
-]
+/** Every hero's built-in suites, by name. */
+export const WORKBENCH_SUITES = Object.freeze(Object.fromEntries(Object.values(HERO_VEHICLES).flatMap((h) => Object.entries(h.workbench.suites))))
 
-export const RICHTER_TRACKB_SHOTS = [
-  { name: 'trackb-crashed-fl', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'crashed-fl', preset: 'close-front-left' },
-  { name: 'trackb-sliced-engine', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'sliced-engine', preset: 'engine-bay' },
-  { name: 'trackb-wreck-front', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'wreck', preset: 'wreck-front' },
-  { name: 'trackb-wreck-rear', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'wreck', preset: 'wreck-rear' },
-]
-
-export const WORKBENCH_SUITES = {
-  'richter-podium': RICHTER_PODIUM_SHOTS,
-  'richter-city': RICHTER_CITY_SHOTS,
-  'richter-trackb': RICHTER_TRACKB_SHOTS,
-  'richter-all': [...RICHTER_PODIUM_SHOTS, ...RICHTER_CITY_SHOTS, ...RICHTER_TRACKB_SHOTS],
-}
-
-export const RICHTER_SHOTS_BY_NAME = Object.fromEntries(
-  WORKBENCH_SUITES['richter-all'].map((s) => [s.name, s]),
-)
-
-export const RICHTER_ROI_REF_SIZE = [1280, 720]
+/** The hero each built-in suite bakes and loads. */
+export const WORKBENCH_SUITE_ASSETS = Object.freeze(Object.fromEntries(Object.values(HERO_VEHICLES).flatMap((h) => Object.keys(h.workbench.suites).map((suite) => [suite, h.id]))))
 
 /**
- * Canonical 4x zoomed ROI crop boxes for Richter K3 Track A + Track B inspection (#584).
- * Coordinates are defined at 1280x720 and scaled proportionally if the capture viewport differs.
+ * Single shots by name (`--shot`): the shared framings, then each hero's own (its livery views). A shared name keeps
+ * the shared framing, with no paint of its own.
  */
-export const RICHTER_ROI_CROPS = {
-  'city-day-3q': [{ roi: 'day-bumper', x: 640, y: 440, w: 180, h: 110, scale: 4 }],
-  'podium-white-front': [
-    { roi: 'front-bumper', x: 335, y: 335, w: 610, h: 285, scale: 4 },
-    { roi: 'headlight-l', x: 345, y: 350, w: 155, h: 105, scale: 4 },
-    { roi: 'grille', x: 475, y: 375, w: 330, h: 130, scale: 4 },
-  ],
-  'podium-headlight': [
-    { roi: 'headlight-l-3q', x: 470, y: 295, w: 175, h: 90, scale: 4 },
-  ],
-  'podium-wheel': [{ roi: 'wheel-corner', x: 620, y: 340, w: 260, h: 170, scale: 4 }],
-  'podium-white-side': [{ roi: 'side-paint', x: 340, y: 270, w: 600, h: 220, scale: 4 }],
-  'podium-white-rear': [
-    { roi: 'rear-paint', x: 380, y: 200, w: 520, h: 320, scale: 4 },
-    { roi: 'taillight-l', x: 295, y: 290, w: 210, h: 105, scale: 4 },
-  ],
-  'podium-neon-rear': [{ roi: 'neon-glass', x: 760, y: 170, w: 200, h: 140, scale: 4 }],
-  'driver-seat': [
-    { roi: 'seat-left', x: 0, y: 120, w: 240, h: 260, scale: 4 },
-    { roi: 'seat-wheel', x: 180, y: 310, w: 460, h: 410, scale: 4 },
-    { roi: 'seat-right', x: 1020, y: 380, w: 260, h: 340, scale: 4 },
-  ],
-  'podium-badge-front': [{ roi: 'badge-front', x: 480, y: 200, w: 320, h: 320, scale: 4 }],
-  'podium-badge-rear': [{ roi: 'badge-rear', x: 480, y: 200, w: 320, h: 320, scale: 4 }],
-  'city-night-front': [{ roi: 'night-road', x: 240, y: 320, w: 800, h: 360, scale: 4 }],
-  'trackb-crashed-fl': [{ roi: 'b-crash', x: 360, y: 220, w: 560, h: 320, scale: 4 }],
-  'trackb-sliced-engine': [{ roi: 'b-slice', x: 340, y: 210, w: 600, h: 320, scale: 4 }],
-  'trackb-wreck-front': [{ roi: 'b-wfront', x: 180, y: 210, w: 920, h: 420, scale: 4 }],
-  'trackb-wreck-rear': [{ roi: 'b-wrear', x: 220, y: 210, w: 860, h: 420, scale: 4 }],
-}
+export const SHOTS_BY_NAME = Object.freeze(Object.fromEntries([
+  ...Object.values(HERO_VEHICLES).flatMap((h) => Object.values(h.workbench.suites).flat()),
+  ...PODIUM_SHOTS, ...CITY_SHOTS, ...TRACKB_SHOTS,
+].map((s) => [s.name, s])))
 
-/** Resolves canonical ROI crops for a shot name, proportionally scaled and clamped to `(width, height)`. */
-export function resolveShotRoiCrops(shotName, width = RICHTER_ROI_REF_SIZE[0], height = RICHTER_ROI_REF_SIZE[1]) {
-  const defs = RICHTER_ROI_CROPS[String(shotName)]
+/**
+ * The 4x crops of shot `shotName` on hero `assetId` (its entry's `workbench.crops`), scaled from `ROI_REF_SIZE` and
+ * clamped to `(width, height)`; none for a shot it lists none for or an asset that is no hero. The asset is required:
+ * the same framing lands on different parts of different cars.
+ */
+export function resolveShotRoiCrops(assetId, shotName, width = ROI_REF_SIZE[0], height = ROI_REF_SIZE[1]) {
+  if (typeof assetId !== 'string' || !assetId) throw new Error('resolveShotRoiCrops needs the asset id the shot was taken of')
+  const crops = Object.hasOwn(HERO_VEHICLES, assetId) ? HERO_VEHICLES[assetId].workbench.crops : {}
+  const defs = Object.hasOwn(crops, String(shotName)) ? crops[String(shotName)] : null
   if (!defs || !defs.length || !(width > 0) || !(height > 0)) return []
-  const sx = width / RICHTER_ROI_REF_SIZE[0]
-  const sy = height / RICHTER_ROI_REF_SIZE[1]
+  const sx = width / ROI_REF_SIZE[0]
+  const sy = height / ROI_REF_SIZE[1]
   return defs.map((d) => {
     const x = Math.max(0, Math.min(width - 1, Math.round(d.x * sx)))
     const y = Math.max(0, Math.min(height - 1, Math.round(d.y * sy)))
@@ -105,15 +48,15 @@ export function resolveShotRoiCrops(shotName, width = RICHTER_ROI_REF_SIZE[0], h
 }
 
 export function resolveWorkbenchShot(name) {
-  const shot = RICHTER_SHOTS_BY_NAME[String(name)]
+  const shot = Object.hasOwn(SHOTS_BY_NAME, String(name)) ? SHOTS_BY_NAME[String(name)] : null
   if (!shot) {
-    throw new Error(`Unknown canonical shot "${name}". Available: ${Object.keys(RICHTER_SHOTS_BY_NAME).join(', ')}`)
+    throw new Error(`Unknown canonical shot "${name}". Available: ${Object.keys(SHOTS_BY_NAME).join(', ')}`)
   }
   return { ...shot }
 }
 
 /**
- * Resolves a named built-in suite (`richter-podium`, `richter-city`, `richter-trackb`, `richter-all`)
+ * Resolves a named built-in suite (any hero's: `richter-podium`, `richter-all`, `patrol-livery`, `patrol-all`, ...)
  * or a JSON spec file (`{ assetId?, glb?, shots: [...] }` or array of shot definitions),
  * optionally filtered by a comma-separated shot name list.
  */
@@ -121,10 +64,12 @@ export function resolveWorkbenchSuite(suiteOrPath, shotFilter = null) {
   let suiteName = String(suiteOrPath ?? 'richter-all').trim()
   let shots = null
   let assetId = 'suv'
-  let glb = DEFAULT_RICHTER_GLB
+  let glb = DEFAULT_HERO_GLB
 
   if (Object.prototype.hasOwnProperty.call(WORKBENCH_SUITES, suiteName)) {
     shots = WORKBENCH_SUITES[suiteName].map((s) => ({ ...s }))
+    assetId = WORKBENCH_SUITE_ASSETS[suiteName] ?? 'suv'
+    glb = HERO_VEHICLES[assetId].glb
   } else {
     const abs = resolve(suiteName)
     if (!existsSync(abs)) {
@@ -136,6 +81,7 @@ export function resolveWorkbenchSuite(suiteOrPath, shotFilter = null) {
     } else if (raw && typeof raw === 'object' && Array.isArray(raw.shots)) {
       shots = raw.shots.map((s, idx) => ({ name: s.name ?? `shot-${idx + 1}`, ...s }))
       if (typeof raw.assetId === 'string' && raw.assetId) assetId = raw.assetId
+      if (Object.hasOwn(HERO_VEHICLES, assetId)) glb = HERO_VEHICLES[assetId].glb
       if (typeof raw.glb === 'string' && raw.glb) glb = resolve(raw.glb)
       if (typeof raw.name === 'string' && raw.name) suiteName = raw.name
     } else {

@@ -307,6 +307,8 @@ export interface AssetWorkbench {
   getEnvironment(): 'podium' | 'city'
   setDebugView(mode: PieceDebugView): PieceDebugView
   setCamera(presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number }): Promise<Record<string, unknown>>
+  /** Orbit the camera around the loaded asset: drag deltas in degrees, `zoom` multiplies the distance; `reset` starts from the current eye. */
+  orbit(opts: { dAzimuthDeg?: number; dElevationDeg?: number; zoom?: number; reset?: boolean }): { azimuthDeg: number; elevationDeg: number; distanceM: number } | null
   stageShot(opts: WorkbenchStageShotOptions): Promise<Record<string, unknown>>
   action(name: string, params?: Record<string, unknown>): Promise<unknown>
   pick(u?: number, v?: number): Promise<AssetPickResult>
@@ -1350,6 +1352,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     applyLightingToHost(useHour)
   }
 
+  let orbitState: { azimuth: number; elevation: number; distance: number } | null = null
   const applyCameraPose = async (
     presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number },
   ) => {
@@ -1409,6 +1412,8 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     if (active && lastSpec) {
       const reloadSpec: AssetLoadSpec = { ...lastSpec }
       delete reloadSpec.at
+      // Keep the paint chosen since the load: the load-time spec's variant would silently repaint the car (#584).
+      if (active.variants.length) reloadSpec.variant = active.variants[active.variant] ?? active.variant
       await workbench.load(reloadSpec)
       if (resetCamera) {
         try { await applyCameraPose('three-quarter') } catch {}
@@ -1648,7 +1653,38 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     async setCamera(presetOrPose) {
       await applyCameraPose(presetOrPose)
       await nextFrames(2)
+      orbitState = null
       return workbench.status()
+    },
+    orbit(opts) {
+      if (!active) return null
+      // Target: the asset's centre, raised to half its height. Origin is in decimetre cells, pose in metres.
+      const tx = active.origin[0] / 10
+      const ty = active.origin[1] / 10
+      const tz = active.origin[2] / 10
+      if (!orbitState || opts.reset) {
+        const dx = host.pose.x - tx, dy = host.pose.y - ty, dz = host.pose.z - tz
+        orbitState = {
+          azimuth: Math.atan2(dz, dx),
+          elevation: Math.atan2(dy, Math.max(0.001, Math.hypot(dx, dz))),
+          distance: Math.max(1, Math.hypot(dx, dy, dz)),
+        }
+      }
+      const o = orbitState
+      o.azimuth += ((opts.dAzimuthDeg ?? 0) * Math.PI) / 180
+      o.elevation = clamp(o.elevation + ((opts.dElevationDeg ?? 0) * Math.PI) / 180, (-5 * Math.PI) / 180, (85 * Math.PI) / 180)
+      const span = Math.max(...active.boundsM)
+      o.distance = clamp(o.distance * (opts.zoom ?? 1), Math.max(0.6, span * 0.25), span * 12)
+      const ce = Math.cos(o.elevation)
+      const ex = tx + Math.cos(o.azimuth) * ce * o.distance
+      const ey = ty + Math.sin(o.elevation) * o.distance
+      const ez = tz + Math.sin(o.azimuth) * ce * o.distance
+      host.pose.x = ex
+      host.pose.y = ey
+      host.pose.z = ez
+      host.pose.yaw = Math.atan2(tx - ex, -(tz - ez))
+      host.pose.pitch = Math.atan2(ty - ey, Math.max(0.001, Math.hypot(tx - ex, tz - ez)))
+      return { azimuthDeg: (o.azimuth * 180) / Math.PI, elevationDeg: (o.elevation * 180) / Math.PI, distanceM: o.distance }
     },
     async stageShot(opts) {
       let envChanged = false
@@ -1804,4 +1840,68 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   }
 
   return workbench
+}
+
+/** Mouse/touch orbit for a person viewing the podium (#584): left-drag orbits the loaded asset, wheel or pinch
+ *  zooms. It takes the canvas's pointer before the player's pointer-lock look; hold Shift to fall through to it. */
+export function attachOrbitControls(canvas: HTMLCanvasElement, workbench: AssetWorkbench): () => void {
+  const touches = new Map<number, [number, number]>()
+  let last: [number, number] | null = null
+  let pinch = 0
+  const onCanvas = (e: Event) => e.target === canvas && !(e as MouseEvent).shiftKey
+  const swallow = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation() }
+  const down = (e: PointerEvent) => {
+    if (!onCanvas(e) || e.button !== 0) return
+    swallow(e)
+    if (document.pointerLockElement) document.exitPointerLock()
+    try { canvas.setPointerCapture(e.pointerId) } catch { /* a pointer the browser no longer tracks */ }
+    touches.set(e.pointerId, [e.clientX, e.clientY])
+    last = [e.clientX, e.clientY]
+    if (touches.size === 2) { const [a, b] = [...touches.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]) }
+    workbench.orbit({ reset: touches.size === 1 })
+  }
+  const move = (e: PointerEvent) => {
+    if (!touches.has(e.pointerId)) return
+    swallow(e)
+    touches.set(e.pointerId, [e.clientX, e.clientY])
+    if (touches.size >= 2) {
+      const [a, b] = [...touches.values()]
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1])
+      if (pinch > 0 && d > 0) workbench.orbit({ zoom: pinch / d })
+      pinch = d
+      return
+    }
+    if (!last) return
+    const dx = e.clientX - last[0], dy = e.clientY - last[1]
+    last = [e.clientX, e.clientY]
+    workbench.orbit({ dAzimuthDeg: dx * 0.35, dElevationDeg: dy * 0.25 })
+  }
+  const up = (e: PointerEvent) => {
+    if (!touches.delete(e.pointerId)) return
+    swallow(e)
+    last = touches.size ? [...touches.values()][0] : null
+    pinch = 0
+  }
+  const wheel = (e: WheelEvent) => {
+    if (!onCanvas(e)) return
+    swallow(e)
+    workbench.orbit({ zoom: Math.exp(e.deltaY * 0.0015) })
+  }
+  // Capture on window runs before input.ts's canvas mousedown (pointer lock) and its window wheel listener.
+  const mouseDown = (e: MouseEvent) => { if (onCanvas(e) && e.button === 0) swallow(e) }
+  addEventListener('pointerdown', down, true)
+  addEventListener('pointermove', move, true)
+  addEventListener('pointerup', up, true)
+  addEventListener('pointercancel', up, true)
+  addEventListener('mousedown', mouseDown, true)
+  addEventListener('wheel', wheel, { capture: true, passive: false })
+  canvas.style.touchAction = 'none'
+  return () => {
+    removeEventListener('pointerdown', down, true)
+    removeEventListener('pointermove', move, true)
+    removeEventListener('pointerup', up, true)
+    removeEventListener('pointercancel', up, true)
+    removeEventListener('mousedown', mouseDown, true)
+    removeEventListener('wheel', wheel, true)
+  }
 }

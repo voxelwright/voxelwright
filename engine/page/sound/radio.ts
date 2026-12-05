@@ -27,6 +27,7 @@ import {
   type TrackInfo,
   type YouTubeProvider,
 } from './radio-providers.ts'
+import { save } from '../save.ts'
 
 export {
   CURATED_PLAYLISTS,
@@ -207,7 +208,7 @@ export function createRadio(
     query?: URLSearchParams
     /** Optional pre-configured streaming providers (for dependency injection / tests). */
     providers?: Partial<Record<ExternalProviderId, MusicProvider>>
-    /** Optional storage adapter for deterministic persistence tests (defaults to localStorage). */
+    /** Optional storage adapter for deterministic persistence tests (defaults to the save's `save.prefs`). */
     storage?: StorageLike | null
   } = {},
 ): Radio {
@@ -222,7 +223,7 @@ export function createRadio(
   const isWebdriver = typeof navigator !== 'undefined' && navigator.webdriver === true
   const store: StorageLike | null = opts.storage !== undefined
     ? opts.storage
-    : (!isWebdriver && typeof window !== 'undefined' && typeof localStorage !== 'undefined' ? localStorage : null)
+    : (!isWebdriver && typeof window !== 'undefined' ? save.prefs : null)
   let fmStations: Station[] = [...STATIONS]
 
   const parseStation = (raw: string | null | undefined): number => {

@@ -27,6 +27,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { PerformanceObserver } from 'node:perf_hooks'
+import { BREAKER_SMASH, paceDump, paceProbe } from '../page/pace-probe.ts'
 import {
   BREAKER_KINDS, Breaker, BreakerField, CAR_ROOF, CELLS_PER_M, CORRIDORS, HAZARD_LETHAL, HAZARD_NONE, HAZARD_WARN, PART_EMPTY,
   PART_HEAD, Q_LOW, Q_X, Q_Z, SMASH_FLAG, SMASH_HOLD_MS, STEP, blueprintFor, containerGate, donutSign, neonGantry, overlaps,
@@ -243,6 +244,17 @@ ok('the smash flag reaches the real racing mix and drops after its hold', () => 
   assert.equal(mx.racing.pursuitBreakerSmash, true)
   mx.step(0.2)
   assert.equal(mx.racing.pursuitBreakerSmash, false)
+})
+
+ok('a smash raises the frame-pace probe\'s BREAKER_SMASH in its frame, and a hit too soft to bring it down raises nothing', async () => {
+  const { paceProbe, paceDump, BREAKER_SMASH } = await import('../page/pace-probe.ts')
+  paceProbe.start({ on: true })
+  const frame = (t, fn) => { paceProbe.frameStart(t); fn(); paceProbe.frameEnd({}, { steps: 1, eye: [0, 0, 0] }); return paceDump(1).events[0] }
+  const field = new BreakerField(manifest.placements), gt = field.breakers.find((x) => x.placement.kind === 'gantry')
+  assert.equal(frame(1, () => field.hit(...weakAt(gt, 0), 10, 35, gt.ax, gt.az, 0, 1)), 0, 'too soft: it stands, nothing raised')
+  assert.equal(frame(2, () => field.hit(...weakAt(gt, 0), 10, 45, gt.ax, gt.az, 0, 1)) & BREAKER_SMASH, BREAKER_SMASH)
+  assert.equal(gt.state, 'collapsing')
+  assert.equal(frame(3, () => field.step(gt.landAt)), 0, 'its landing is not a second smash')
 })
 
 ok('a gantry needs a leg clipped hard enough; a container gate falls to a Roar however slow', () => {

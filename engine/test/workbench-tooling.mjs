@@ -58,17 +58,17 @@ import {
   formatUsage,
   generateRefCompareFromDir,
   latestDaemonSourceMtimeMs,
+  assertStagedVariant,
   latestPageSourceMtimeMs,
   parseCropRect,
   parseWorkbenchArgs,
-  RICHTER_BAKE_POSE,
+  DEFAULT_HERO_POSE,
   upscaleNearestRgba,
   WORKBENCH_ROOT,
   WORKTREE_ROOT,
 } from '../sf/workbench.mjs'
 import {
-  DEFAULT_RICHTER_GLB,
-  RICHTER_ROI_CROPS,
+  DEFAULT_HERO_GLB,
   resolveShotRoiCrops,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
@@ -83,6 +83,7 @@ import {
   WORKBENCH_KNOBS_BYTES,
   WORKBENCH_KNOBS_FLOATS,
 } from '../page/workbench-knobs.ts'
+import { bakeDefaults, HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
 import {
   SHADER_PROBE_SAMPLE_FLOATS,
   unpackShaderProbeSample,
@@ -874,7 +875,7 @@ try {
     console.log('  ok   hero crop pins three rest points, preserves exposed core, and uploads a bounded occupancy change')
   }
 
-  // ── 11. RICHTER_ROI_CROPS, 4x nearest-neighbor upscaling, contact sheet, and new CLI flags ──
+  // ── 11. Per-car crops, 4x nearest-neighbor upscaling, contact sheet, and new CLI flags ──
   {
     const expectedShotKeys = [
       'city-day-3q',
@@ -893,15 +894,20 @@ try {
       'trackb-wreck-front',
       'trackb-wreck-rear',
     ]
-    assert.deepEqual(Object.keys(RICHTER_ROI_CROPS), expectedShotKeys, 'RICHTER_ROI_CROPS defines all 15 canonical shots')
-    assert.equal(RICHTER_ROI_CROPS['driver-seat'].length, 3, 'driver-seat has 3 ROIs (seat-left, seat-wheel, seat-right)')
-    assert.deepEqual(RICHTER_ROI_CROPS['driver-seat'].map((r) => r.roi), ['seat-left', 'seat-wheel', 'seat-right'])
+    const RICHTER_CROPS = HERO_VEHICLES.suv.workbench.crops
+    assert.deepEqual(Object.keys(RICHTER_CROPS), expectedShotKeys, 'the Richter K3 has crops for all 15 canonical shots')
+    assert.equal(RICHTER_CROPS['driver-seat'].length, 3, 'driver-seat has 3 ROIs (seat-left, seat-wheel, seat-right)')
+    assert.deepEqual(RICHTER_CROPS['driver-seat'].map((r) => r.roi), ['seat-left', 'seat-wheel', 'seat-right'])
+    // Crops are per car: the same framing lands elsewhere on the long low Interceptor, and the asset is required.
+    assert.notDeepEqual(resolveShotRoiCrops('patrol', 'podium-wheel'), resolveShotRoiCrops('suv', 'podium-wheel'))
+    assert.deepEqual(resolveShotRoiCrops('patrol', 'driver-seat'), [], 'no crops the car does not list')
+    assert.throws(() => resolveShotRoiCrops(undefined, 'podium-wheel'), /asset id/)
 
     // Proportional scaling when viewport differs from 1280x720.
-    const scaled = resolveShotRoiCrops('podium-neon-rear', 640, 360)
+    const scaled = resolveShotRoiCrops('suv', 'podium-neon-rear', 640, 360)
     assert.equal(scaled.length, 1)
     assert.deepEqual(scaled[0], { roi: 'neon-glass', x: 380, y: 85, w: 100, h: 70, scale: 4 })
-    assert.deepEqual(resolveShotRoiCrops('podium-white-3q', 1280, 720), [], 'unlisted shot returns empty ROI list')
+    assert.deepEqual(resolveShotRoiCrops('suv', 'podium-white-3q', 1280, 720), [], 'unlisted shot returns empty ROI list')
 
     // Nearest-neighbor 4x upscaling: exact pixel blocks with zero blurring.
     const srcW = 4, srcH = 3
@@ -944,7 +950,7 @@ try {
       }
     }
     const cropsDir = join(tmp, 'roi-crops')
-    const tiles = extractAndWriteShotRoiCrops({ width: frameW, height: frameH, data: frameData }, 'driver-seat', cropsDir)
+    const tiles = extractAndWriteShotRoiCrops({ width: frameW, height: frameH, data: frameData }, 'suv', 'driver-seat', cropsDir)
     assert.equal(tiles.length, 3, 'driver-seat extracts 3 upscaled crop PNGs')
     for (const t of tiles) {
       assert.equal(existsSync(t.path), true, `crop PNG written: ${t.roi}`)
@@ -974,7 +980,7 @@ try {
     assert.match(formatUsage(), /--bake-hero/, 'usage mentions --bake-hero')
     assert.match(formatUsage(), /--hero-only/, 'usage mentions --hero-only')
     assert.match(formatUsage(), /--crops/, 'usage mentions --crops')
-    console.log('  ok   RICHTER_ROI_CROPS, nearest-neighbor 4x upscaling, contact sheet, and --crops/--bake-hero/--hero-only CLI parsing')
+    console.log('  ok   per-car crops, nearest-neighbor 4x upscaling, contact sheet, and --crops/--bake-hero/--hero-only CLI parsing')
   }
 
   {
@@ -991,8 +997,8 @@ try {
     assert.match(formatUsage(), /--baseline <defects\.json>/, 'usage documents the oracle baseline')
     assert.deepEqual(DIFF_ORACLE_SHOTS, ['podium-white-3q', 'podium-white-front', 'podium-white-rear'])
     assert.ok(DIFF_ORACLE_ROOT.endsWith(join('vw-workbench', 'diff-oracle')))
-    assert.deepEqual({ ...RICHTER_BAKE_POSE }, { long: 184, pad: 2, fitTall: 0.357, fitWide: 0.4013, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 })
-    assert.ok(Object.isFrozen(RICHTER_BAKE_POSE))
+    assert.deepEqual({ ...DEFAULT_HERO_POSE }, { long: 184, pad: 2, fitTall: 0.357, fitWide: 0.4013, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 })
+    assert.ok(Object.isFrozen(DEFAULT_HERO_POSE))
     console.log('  ok   diff-oracle CLI parsing, usage, default shots and the shared Richter bake pose')
   }
 
@@ -1083,11 +1089,11 @@ try {
     const enc = encodeRuns(sample)
     assert.deepEqual([...decodeRuns(enc, sample.length)], [...sample], 'decodeRuns is exact inverse of encodeRuns')
 
-    if (existsSync(DEFAULT_RICHTER_GLB)) {
+    if (existsSync(DEFAULT_HERO_GLB)) {
       const heroDir = join(tmp, 'hero-only-parity')
       mkdirSync(heroDir, { recursive: true })
       const suvOpts = {
-        glbPath: DEFAULT_RICHTER_GLB,
+        glbPath: DEFAULT_HERO_GLB,
         id: 'suv',
         name: 'Richter K3',
         kind: 'car',
@@ -1122,15 +1128,15 @@ try {
 
   // ── 14. Expanded focal ROI crops (headlight-l, grille, taillight-l) + --refs ref-compare.png generator ──
   {
-    const frontRois = resolveShotRoiCrops('podium-white-front', 1280, 720).map((r) => r.roi)
+    const frontRois = resolveShotRoiCrops('suv', 'podium-white-front', 1280, 720).map((r) => r.roi)
     assert.ok(frontRois.includes('headlight-l'), 'podium-white-front includes headlight-l crop')
     assert.ok(frontRois.includes('grille'), 'podium-white-front includes grille crop')
     assert.ok(frontRois.includes('front-bumper'), 'podium-white-front includes front-bumper crop')
-    const frontBumper = resolveShotRoiCrops('podium-white-front', 1280, 720).find((r) => r.roi === 'front-bumper')
+    const frontBumper = resolveShotRoiCrops('suv', 'podium-white-front', 1280, 720).find((r) => r.roi === 'front-bumper')
     assert.ok(frontBumper.y <= 350 && frontBumper.y + frontBumper.h >= 600, 'front-bumper encompasses full headlights + grille without slicing')
-    const hl3qRois = resolveShotRoiCrops('podium-headlight', 1280, 720).map((r) => r.roi)
+    const hl3qRois = resolveShotRoiCrops('suv', 'podium-headlight', 1280, 720).map((r) => r.roi)
     assert.ok(hl3qRois.includes('headlight-l-3q'), 'podium-headlight includes headlight-l-3q crop')
-    const rearRois = resolveShotRoiCrops('podium-white-rear', 1280, 720).map((r) => r.roi)
+    const rearRois = resolveShotRoiCrops('suv', 'podium-white-rear', 1280, 720).map((r) => r.roi)
     assert.ok(rearRois.includes('taillight-l'), 'podium-white-rear includes taillight-l crop')
 
     const parsedRefs = parseWorkbenchArgs(['run', 'richter-all', '--crops', '--refs', join(tmp, 'refs')])
@@ -1179,11 +1185,41 @@ try {
   }
 
   {
+    // A shot must wear the paint it asked for: an environment switch that reloaded the patrol from its load-time
+    // spec staged its livery (variant 0) for `podium-white-3q` (#584).
+    const asset = { variants: ['patrol', 'black', 'white'], variant: 0 }
+    assert.throws(() => assertStagedVariant(asset, 'white'), /staged variant "patrol", asked for "white"/)
+    assert.throws(() => assertStagedVariant(asset, 'teal'), /unknown variant "teal"/)
+    assert.doesNotThrow(() => assertStagedVariant({ ...asset, variant: 2 }, 'white'))
+    assert.doesNotThrow(() => assertStagedVariant({ ...asset, variant: 2 }, 2))
+    assert.doesNotThrow(() => assertStagedVariant(asset, undefined))
+    // A named paint the staged asset cannot show fails loudly: no variants, an index past them, or no asset at all.
+    assert.throws(() => assertStagedVariant({ variants: [], variant: 0 }, 'white'), /has no paint variants/)
+    assert.throws(() => assertStagedVariant({ variant: 0 }, 'white'), /has no paint variants/)
+    assert.throws(() => assertStagedVariant(asset, 3), /unknown variant 3/)
+    assert.throws(() => assertStagedVariant(asset, -1), /unknown variant -1/)
+    assert.throws(() => assertStagedVariant(asset, 1.5), /unknown variant 1.5/)
+    assert.throws(() => assertStagedVariant(null, 'white'), /no staged asset/)
+    assert.doesNotThrow(() => assertStagedVariant(null, undefined))
+    console.log('  ok   assertStagedVariant (a shot wears the paint it asked for)')
+
+    // A custom asset baked in a hero's style takes that hero's shape and paints, but is not that hero (serve.mjs).
+    const suvStyle = bakeDefaults('my-suv', 'suv')
+    assert.deepEqual([suvStyle.fitTall, suvStyle.fitWide, suvStyle.bilateralIters, suvStyle.tail, suvStyle.cabin], [0.357, 0.4013, 5, 'loop', 'suv'])
+    assert.ok(suvStyle.colours.includes('beige') && !('hero' in suvStyle) && !('name' in suvStyle))
+    assert.equal(bakeDefaults('suv', 'saloon').name, 'Richter K3', 'a hero id keeps its own entry')
+    assert.equal(bakeDefaults('my-patrol', 'patrol').handling, 'patrol')
+    assert.deepEqual([bakeDefaults('my-saloon', 'saloon').cabin, bakeDefaults('my-saloon', 'saloon').bilateralIters], ['saloon', 3])
+    assert.deepEqual(bakeDefaults('thing', 'thing'), {})
+    console.log('  ok   bakeDefaults (a workbench bake inherits its style)')
+  }
+
+  {
     // Stale-daemon detection: page sources of every served kind and the daemon's own code are tracked.
     const root = join(tmp, 'mtime-engine')
     const pageDir = join(root, 'page')
     mkdirSync(join(pageDir, 'sub'), { recursive: true })
-    mkdirSync(join(root, 'sf'), { recursive: true })
+    mkdirSync(join(root, 'sf', 'cars'), { recursive: true })
     const stamp = (file, sec) => { writeFileSync(file, 'x'); utimesSync(file, sec, sec) }
     stamp(join(pageDir, 'a.ts'), 1000)
     stamp(join(pageDir, 'notes.txt'), 9000)
@@ -1196,7 +1232,8 @@ try {
     stamp(join(root, 'sf', 'workbench.mjs'), 200)
     stamp(join(root, 'sf', 'workbench-suites.mjs'), 300)
     stamp(join(root, 'sf', 'notes.md'), 9999)
-    stamp(join(root, 'sf', 'cars'), 9999)
+    stamp(join(root, 'sf', 'cars.json'), 9999)
+    stamp(join(root, 'sf', 'cars', 'notes.md'), 9999)
     assert.equal(latestDaemonSourceMtimeMs(root), 300_000, 'tracks workbench*.mjs and ignores non-module sf files')
     stamp(join(root, 'serve.mjs'), 400)
     assert.equal(latestDaemonSourceMtimeMs(root), 400_000, 'serve.mjs edits mark the daemon stale')
@@ -1207,9 +1244,11 @@ try {
     assert.equal(latestDaemonSourceMtimeMs(root), 600_000, 'hero-atlas.mjs edits mark the daemon stale')
     stamp(join(root, 'sf', 'bake-mesh.mjs'), 700)
     assert.equal(latestDaemonSourceMtimeMs(root), 700_000, 'bake-mesh.mjs edits mark the daemon stale')
+    stamp(join(root, 'sf', 'cars', 'patrol-cuts.mjs'), 800)
+    assert.equal(latestDaemonSourceMtimeMs(root), 800_000, 'a car cut spec (sf/cars/*.mjs) edit marks the daemon stale')
     assert.equal(latestDaemonSourceMtimeMs(join(tmp, 'no-such-engine')), 0, 'missing sources read as 0')
     assert.ok(latestDaemonSourceMtimeMs() > 0 && latestPageSourceMtimeMs() > 0, 'real engine sources are found')
-    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs)')
+    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs, sf/cars/*.mjs)')
   }
 
   console.log('workbench-tooling: ok')

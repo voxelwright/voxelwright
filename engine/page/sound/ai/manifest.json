@@ -1403,183 +1403,185 @@
       "stroke": 4,
       "idle": 650,
       "redline": 7000,
+      "renderLoad": "soft",
+      "freeIdle": true,
       "source": "engine-sim (Ange Yaghi, MIT) via tools/engine-sim",
       "points": [
         {
           "rpm": 650,
           "load": "on",
-          "start": 0.553844,
-          "length": 1.107687,
-          "cycles": 6,
-          "rawDb": 77
+          "start": 0.646213,
+          "length": 1.292426,
+          "cycles": 7,
+          "rawDb": 2
         },
         {
           "rpm": 650,
           "load": "off",
-          "start": 2.769218,
-          "length": 1.107687,
-          "cycles": 6,
-          "rawDb": 64.6
+          "start": 4.620363,
+          "length": 4.07102,
+          "cycles": 22,
+          "rawDb": -16
         },
         {
           "rpm": 824,
           "load": "on",
-          "start": 5.013277,
-          "length": 1.165057,
+          "start": 11.309456,
+          "length": 1.165125,
           "cycles": 8,
-          "rawDb": 82.4
+          "rawDb": 6.6
         },
         {
           "rpm": 824,
           "load": "off",
-          "start": 7.34339,
-          "length": 1.165057,
+          "start": 13.639683,
+          "length": 1.165079,
           "cycles": 8,
-          "rawDb": 71
+          "rawDb": -8.5
         },
         {
           "rpm": 1046,
           "load": "on",
-          "start": 9.664592,
-          "length": 1.147234,
+          "start": 15.960941,
+          "length": 1.147279,
           "cycles": 10,
-          "rawDb": 88
+          "rawDb": 10.7
         },
         {
           "rpm": 1046,
           "load": "off",
-          "start": 11.959059,
+          "start": 18.255476,
           "length": 1.147234,
           "cycles": 10,
-          "rawDb": 76.9
+          "rawDb": -3.3
         },
         {
           "rpm": 1326,
           "load": "on",
-          "start": 14.268141,
-          "length": 1.176463,
+          "start": 20.564512,
+          "length": 1.176372,
           "cycles": 13,
-          "rawDb": 92
+          "rawDb": 12.7
         },
         {
           "rpm": 1326,
           "load": "off",
-          "start": 16.621066,
+          "start": 22.917302,
           "length": 1.176463,
           "cycles": 13,
-          "rawDb": 82.1
+          "rawDb": 0.2
         },
         {
           "rpm": 1682,
           "load": "on",
-          "start": 18.992177,
-          "length": 1.212834,
+          "start": 25.288379,
+          "length": 1.212766,
           "cycles": 17,
-          "rawDb": 98.7
+          "rawDb": 17.5
         },
         {
           "rpm": 1682,
           "load": "off",
-          "start": 21.417846,
-          "length": 1.212834,
+          "start": 27.713957,
+          "length": 1.212857,
           "cycles": 17,
-          "rawDb": 86.4
+          "rawDb": 4.9
         },
         {
           "rpm": 2133,
           "load": "on",
-          "start": 23.827812,
-          "length": 1.181429,
+          "start": 30.123923,
+          "length": 1.181361,
           "cycles": 21,
-          "rawDb": 105.6
+          "rawDb": 21.4
         },
         {
           "rpm": 2133,
           "load": "off",
-          "start": 26.190669,
+          "start": 32.486678,
           "length": 1.181429,
           "cycles": 21,
-          "rawDb": 90.7
+          "rawDb": 5.7
         },
         {
           "rpm": 2705,
           "load": "on",
-          "start": 28.561701,
-          "length": 1.197778,
+          "start": 34.857732,
+          "length": 1.197823,
           "cycles": 27,
-          "rawDb": 109
+          "rawDb": 19.8
         },
         {
           "rpm": 2705,
           "load": "off",
-          "start": 30.957256,
-          "length": 1.197778,
+          "start": 37.253367,
+          "length": 1.1978,
           "cycles": 27,
-          "rawDb": 94.6
+          "rawDb": 8.2
         },
         {
           "rpm": 3431,
           "load": "on",
-          "start": 33.348503,
-          "length": 1.189161,
+          "start": 39.64466,
+          "length": 1.189184,
           "cycles": 34,
-          "rawDb": 111.6
+          "rawDb": 24.7
         },
         {
           "rpm": 3431,
           "load": "off",
-          "start": 35.726825,
+          "start": 42.023016,
           "length": 1.189161,
           "cycles": 34,
-          "rawDb": 98.4
+          "rawDb": 12.3
         },
         {
           "rpm": 4352,
           "load": "on",
-          "start": 38.117188,
-          "length": 1.213243,
+          "start": 44.413367,
+          "length": 1.21322,
           "cycles": 44,
-          "rawDb": 114.5
+          "rawDb": 12.3
         },
         {
           "rpm": 4352,
           "load": "off",
-          "start": 40.543673,
-          "length": 1.213243,
+          "start": 46.839807,
+          "length": 1.21322,
           "cycles": 44,
-          "rawDb": 101.6
+          "rawDb": 11.2
         },
         {
           "rpm": 5519,
           "load": "on",
-          "start": 42.961474,
+          "start": 49.257574,
           "length": 1.195873,
           "cycles": 55,
-          "rawDb": 120.3
+          "rawDb": 14.6
         },
         {
           "rpm": 5519,
           "load": "off",
-          "start": 45.35322,
+          "start": 51.64932,
           "length": 1.195873,
           "cycles": 55,
-          "rawDb": 104.8
+          "rawDb": 14.5
         },
         {
           "rpm": 7000,
           "load": "on",
-          "start": 47.747029,
-          "length": 1.2,
+          "start": 54.043141,
+          "length": 1.200023,
           "cycles": 70,
-          "rawDb": 123.9
+          "rawDb": 12.7
         },
         {
           "rpm": 7000,
           "load": "off",
-          "start": 50.147029,
+          "start": 56.443175,
           "length": 1.2,
           "cycles": 70,
-          "rawDb": 107
+          "rawDb": 17.9
         }
       ]
     },

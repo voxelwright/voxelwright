@@ -26,7 +26,6 @@ import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import type { Born } from './told.ts'
-import { BODY_SPAWN, mark } from './pace-probe.ts'
 import { releaseBuffer } from './wasm.ts'
 
 const pieceCode = (probe: boolean) => /* wgsl */ `
@@ -2159,7 +2158,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i], false).count; return n },
     stats() { return telemetry },
     add(born, share = false) {
-      mark(BODY_SPAWN)
       let made = share ? common.get(born.faces) : undefined
       if (!made) {
         made = { ...upload(born, undefined, [], !share), users: 0 }

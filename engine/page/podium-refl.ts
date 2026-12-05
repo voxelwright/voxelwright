@@ -112,7 +112,7 @@ fn noise2(p: vec2f) -> f32 {
 
   let ndv = clamp(-rd.y, 0.0, 1.0);
   let fres = 0.22 + 0.70 * pow(1.0 - ndv, 2.8);
-  // Silky damp concrete studio floor with smooth subtle dry/wet gloss modulation (matching NFS Heat Ref A/C).
+  // Silky damp concrete studio floor with smooth subtle dry/wet gloss modulation (matching garage ref A/C).
   let wetPatch = mix(0.88, 0.26, smoothstep(0.18, 0.80, mottle));
   let wetStrength = u.floorGloss * wetPatch * fres * radFade * mix(0.55, 0.92, u.darkBackdrop) * u.knobs.x;
   return vec4f(min(col * wetStrength, vec3f(16.0)), 0.0);

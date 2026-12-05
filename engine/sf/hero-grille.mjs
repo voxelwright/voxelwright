@@ -2,7 +2,7 @@
 // Driven declaratively by each vehicle's `grille` spec in `engine/sf/cars/*-cuts.mjs` so
 // Cars #2-#11 only specify their own grille style, dimensions, nose curvature, and slat count.
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { HERO_SUBROLE } from './hero-mesh.mjs'
+import { HERO_SUBROLES } from '../page/hero-limits.mjs'
 
 const TRIM_MATTE = 2
 const CHROME_METAL = 3
@@ -455,7 +455,7 @@ export function buildHeroGrille(spec) {
       const dzSigned = -dzSpan + (2 * dzSpan) * (i / nu)
       const x = grilleNoseX(spec, y, Math.abs(dzSigned)) - spec.backDepth
       const uv = [0.02 + 0.96 * (i / nu), 0.02 + 0.96 * (j / nv)]
-      addVert([x, y, mid + dzSigned], grilleNoseNormal(spec, dzSigned), TRIM_MATTE, HERO_SUBROLE.GRILLE_INTAKE, uv)
+      addVert([x, y, mid + dzSigned], grilleNoseNormal(spec, dzSigned), TRIM_MATTE, HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE, uv)
     }
   }
   const cols = nu + 1
@@ -467,8 +467,8 @@ export function buildHeroGrille(spec) {
       const d = backBase + j * cols + i + 1
       // In (+y, +z), cross(b - a, c - a) points +x (front-facing).
       triangles.push(
-        { ids: [a, b, c], layer: TRIM_MATTE, sub: HERO_SUBROLE.GRILLE_INTAKE, part },
-        { ids: [a, c, d], layer: TRIM_MATTE, sub: HERO_SUBROLE.GRILLE_INTAKE, part },
+        { ids: [a, b, c], layer: TRIM_MATTE, sub: HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE, part },
+        { ids: [a, c, d], layer: TRIM_MATTE, sub: HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE, part },
       )
     }
   }

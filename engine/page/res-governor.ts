@@ -1,0 +1,360 @@
+// The dynamic resolution governor (#704): how many pixels the march draws, and which quality steps are shed, so the
+// frame rate the player chose holds. Owned by the pacing feature (features/pacing.ts `governor`); main.ts feeds it the
+// GPU clock's readings and each frame's interval, and draws at its `scale` with its `shed` quality steps.
+//
+// Roles, from the frame rate's mode and the Dynamic resolution switch (features/pacing.ts):
+//   drive  Performance mode with Dynamic resolution on: the scale follows the GPU's cost between the tier's `min` and
+//          `max`, aiming the measured GPU time at `aimShare` of the frame. At `min` and still over, it sheds quality
+//          steps (`QUALITY_STEPS`, in order) and gives them back in reverse once their measured cost fits again.
+//   guard  Quality mode (a locked 30): a safety net. The scale rests at the mode's ceiling and is lowered only while
+//          the lock is being missed (late intervals) and the CPU is not the cause; it never moves while the lock holds.
+//   off    pinned: the Settings' manual resolution, `?scale=`, or a check. `scale` is whatever it was pinned to.
+//
+// The cost signal, by name:
+//   GPU sample      a reading of the frame clock (main.ts `clock`, timestamp-query): `scaledMs`, the march's own span
+//                   (it grows with the pixels drawn), and `fixedMs`, the timed passes drawn at the output size (TAA,
+//                   froxel fog, dynamic shadows, clouds). Readings arrive two or three frames late, on about one frame
+//                   in three, each tagged with the scale its frame was drawn at. It is not the frame's whole GPU time:
+//                   the passes the clock does not time are what `aimShare`'s headroom is for.
+//   interval        the frame's rAF delta (`intervalMs`), with `workCpuMs`, the main thread's own work. Where there is no
+//                   trustworthy clock (Safari, phones: raw-webgpu) the governor steers on late intervals alone, and
+//                   only when the main thread is not the reason they are late.
+//
+// What keeps the scale from chasing noise or oscillating (each a field of `GovernorConfig`, so a check can turn it off):
+//   smoothing (`history`), a lone outlier held back until confirmed (`outlierRatio`), a panic drop only after
+//   `panicConfirm` over-budget readings in a row, `minChangeFrames` between changes, a deadband and a dwell before any
+//   raise (`deadband`, `raiseDwell`), raises amortised (`raiseShare`, `maxRaise`), quality steps shed and restored on
+//   long dwells with their measured saving. Sources: .agents/skills/performance/references/dynamic-resolution.md.
+// Strictly erasable TypeScript (Node strips the types): engine/test/res-governor.mjs imports it as it is.
+
+export type GovernorRole = 'drive' | 'guard' | 'off'
+
+/** The quality steps shed at the minimum scale, cheapest-to-lose first; main.ts applies each (`shed >= i + 1`). */
+export const QUALITY_STEPS = [
+  /** The froxel fog's volume is refreshed every other frame (its temporal blend carries the frame between). */
+  'fogHalfRate',
+  /** The GI cascades are re-traced at half the rate (amortised over 16 frames, not 8). */
+  'giHalfRate',
+  /** The sun's shadow tiles get half their share of a moving frame. */
+  'sunTilesHalfShare',
+] as const
+export type QualityStep = (typeof QUALITY_STEPS)[number]
+
+export interface GovernorRange {
+  /** The lowest scale the governor drives to (per axis; 0.5 is a quarter of the pixels). */
+  readonly min: number
+  /** The highest: the tier's `maxRenderScale`, what the targets are allocated for. */
+  readonly max: number
+  /** Where Quality mode rests (capped at `max`). */
+  readonly quality: number
+}
+
+export interface GovernorConfig {
+  /** Share of the frame the measured GPU work is aimed at (UE: 10% headroom; ours leaves 15% for untimed passes). */
+  readonly aimShare: number
+  /** Weight of a new GPU reading in the smoothed cost (1: no smoothing). */
+  readonly history: number
+  /** A reading this many times the smoothed cost is held back as an outlier until `outlierConfirm` in a row say the same. */
+  readonly outlierRatio: number
+  readonly outlierConfirm: number
+  /** A reading over `aim * panicRatio` is over budget. */
+  readonly panicRatio: number
+  /** Over-budget readings in a row that drop the scale at once and reset the history (UE: 2). */
+  readonly panicConfirm: number
+  /** Frames between two changes of scale (UE `MinResolutionChangePeriod`: 8, for the TAA's jitter). */
+  readonly minChangeFrames: number
+  /** The smallest raise worth making (scale units). */
+  readonly deadband: number
+  /** Frames the wanted scale must stay over the deadband before a raise. */
+  readonly raiseDwell: number
+  /** A raise goes this share of the way to the wanted scale... */
+  readonly raiseShare: number
+  /** ...and at most this far (scale units). */
+  readonly maxRaise: number
+  /** Scales are multiples of this. */
+  readonly quantum: number
+  /** Frames at the minimum and still over before the next quality step is shed (and its saving measured). */
+  readonly shedDwell: number
+  /** Frames with room for a shed step's cost before it is given back. */
+  readonly restoreDwell: number
+  /** A step is given back only when its cost fits with the scale this far above the minimum. */
+  readonly restoreMargin: number
+  /** An interval this many times the frame is late. */
+  readonly lateFactor: number
+  /** Weight of one interval in the share of late ones. */
+  readonly lateWeight: number
+  /** A share of late intervals over this says the frame rate is being missed. */
+  readonly lateShare: number
+  /** The main thread's own work over this share of the frame is CPU-bound: fewer pixels would not help. */
+  readonly cpuBoundShare: number
+  /** Without a clock: frames on time before one probing raise, and the holds after each drop (escalating). */
+  readonly probeDwell: number
+  readonly dropHolds: readonly number[]
+}
+
+export const GOVERNOR_DEFAULTS: GovernorConfig = {
+  aimShare: 0.85,
+  history: 0.2,
+  outlierRatio: 1.5,
+  outlierConfirm: 2,
+  panicRatio: 1.15,
+  panicConfirm: 2,
+  minChangeFrames: 8,
+  deadband: 0.04,
+  raiseDwell: 30,
+  raiseShare: 0.5,
+  maxRaise: 0.05,
+  quantum: 0.025,
+  shedDwell: 45,
+  restoreDwell: 240,
+  restoreMargin: 0.1,
+  lateFactor: 1.25,
+  lateWeight: 0.1,
+  lateShare: 0.25,
+  cpuBoundShare: 0.72,
+  probeDwell: 240,
+  dropHolds: [90, 180, 360],
+}
+
+/** One frame's signals (see the header). */
+export interface GovernorFrame {
+  /** The frame the mode aims at, ms (16.7 at 60, 33.3 at 30, the screen's own at Max). */
+  readonly budgetMs: number
+  /** This frame's interval (rAF delta), ms. */
+  readonly intervalMs: number
+  /** The main thread's own work this frame, ms (excluding the wait on the swapchain). */
+  readonly workCpuMs: number
+  /** Resting (the first view left alone at 30 a second): intervals are long on purpose and say nothing. */
+  readonly calm?: boolean
+}
+
+export interface Governor {
+  readonly role: GovernorRole
+  /** The scale to draw this frame at. */
+  readonly scale: number
+  /** Quality steps shed (0 to `QUALITY_STEPS.length`): step `i` is shed while `shed > i`. */
+  readonly shed: number
+  /** Whether the GPU clock steers (a sample has been given), else late intervals do. */
+  readonly clocked: boolean
+  /** The smoothed GPU cost per unit of scale squared, ms, and of the output-size passes, ms (0 before a sample). */
+  readonly costPerScale2: number
+  readonly fixedMs: number
+  readonly range: GovernorRange
+  setRange(range: GovernorRange): void
+  /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Ignored while pinned. */
+  setRole(role: 'drive' | 'guard'): void
+  /** Pins the scale (manual resolution, `?scale=`): the role is `off` until `unpin`. */
+  pin(scale: number): void
+  unpin(): void
+  readonly pinned: boolean
+  /** A GPU clock reading of a frame drawn at `scale` (see the header). Used on the next `frame`. */
+  sample(scale: number, scaledMs: number, fixedMs: number): void
+  /** Steps one frame; returns whether `scale` or `shed` changed. */
+  frame(f: GovernorFrame): boolean
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+
+export function createGovernor(range: GovernorRange, config: Partial<GovernorConfig> = {}): Governor {
+  const c: GovernorConfig = { ...GOVERNOR_DEFAULTS, ...config }
+  let r = range
+  let role: GovernorRole = 'drive', wantRole: 'drive' | 'guard' = 'drive', pinned = false
+  const ceiling = () => (wantRole === 'guard' ? Math.min(r.max, r.quality) : r.max)
+  const snap = (v: number) => Math.round(Math.floor(v / c.quantum + 1e-6) * c.quantum * 1e4) / 1e4
+  const bound = (v: number) => clamp(snap(v), r.min, ceiling())
+  // A page opens at the Quality scale (capped at the max) and climbs: a phone without a clock would need several backoffs to come down.
+  let scale = Math.min(ceiling(), r.quality), shed = 0, clocked = false
+  // The GPU model: cost = fixed + k * scale^2.
+  let k = 0, fixed = 0
+  let pending = false, pScale = 0, pScaled = 0, pFixed = 0
+  let overRun = 0, outliers = 0, panic = false
+  let sinceChange = 1e6, raiseRun = 0
+  let late = 0, calmRun = 0, backoffs = 0, hold = 0, sinceDrop = 1e6, lastRaise = false
+  let overMinRun = 0, restoreRun = 0, measureIn = 0, before = 0
+  const savings = new Float64Array(QUALITY_STEPS.length)
+
+  const aim = (budget: number) => budget * c.aimShare
+  const want = (budget: number) => (k > 0 ? Math.sqrt(Math.max(0, aim(budget) - fixed) / k) : scale)
+  const costAt = (s: number) => fixed + k * s * s
+
+  const setScale = (next: number): boolean => {
+    if (Math.abs(next - scale) < 1e-6) return false
+    if (next < scale) { sinceDrop = 0; raiseRun = 0 }
+    scale = next
+    sinceChange = 0
+    return true
+  }
+
+  /** Feeds a pending GPU reading into the model; returns whether it was a panic (over budget `panicConfirm` times). */
+  const take = (budget: number): void => {
+    pending = false
+    if (!(pScale > 0) || !(pScaled > 0)) return
+    clocked = true
+    const kS = pScaled / (pScale * pScale)
+    const over = pFixed + kS * scale * scale > aim(budget) * c.panicRatio
+    overRun = over ? overRun + 1 : 0
+    // A reading that says a raise would not fit starts the raise's dwell again (a load that flips is judged by its dear half).
+    const up = scale + c.deadband
+    if (pFixed + kS * up * up > aim(budget)) raiseRun = 0
+    if (k === 0) { k = kS; fixed = pFixed; return }
+    if (overRun >= c.panicConfirm) {
+      // Over budget twice in a row: believe it now and forget the history (UE's panic drop).
+      k = kS; fixed = pFixed; overRun = 0; outliers = 0; panic = true
+      return
+    }
+    if (kS > k * c.outlierRatio && ++outliers < c.outlierConfirm) return
+    outliers = 0
+    k += (kS - k) * c.history
+    fixed += (pFixed - fixed) * c.history
+  }
+
+  const driveClocked = (f: GovernorFrame): boolean => {
+    const w = want(f.budgetMs)
+    let changed = false
+    if (panic) {
+      panic = false
+      changed = setScale(bound(Math.min(w, scale)))
+    } else if (w < scale - c.quantum * 0.5) {
+      raiseRun = 0
+      if (sinceChange >= c.minChangeFrames) changed = setScale(bound(w))
+    } else if (w > scale + c.deadband && sinceDrop >= c.minChangeFrames) {
+      if (++raiseRun >= c.raiseDwell && sinceChange >= c.minChangeFrames) {
+        changed = setScale(bound(scale + Math.min(c.maxRaise, (w - scale) * c.raiseShare)))
+        raiseRun = 0
+      }
+    } else raiseRun = 0
+    // Quality steps: at the minimum and still over, shed the next; give the last back when its saving fits.
+    if (measureIn > 0 && --measureIn === 0) savings[shed - 1] = Math.max(0.25, before - costAt(r.min))
+    if (scale <= r.min + 1e-6 && w < r.min - 1e-6) {
+      restoreRun = 0
+      if (++overMinRun >= c.shedDwell && shed < QUALITY_STEPS.length && measureIn === 0) {
+        before = costAt(r.min)
+        shed++
+        measureIn = c.shedDwell
+        overMinRun = 0
+        changed = true
+      }
+    } else {
+      overMinRun = 0
+      if (shed > 0 && measureIn === 0) {
+        const lift = Math.min(ceiling(), r.min + c.restoreMargin)
+        if (aim(f.budgetMs) - costAt(lift) - savings[shed - 1] >= 0) {
+          if (++restoreRun >= c.restoreDwell) { shed--; restoreRun = 0; changed = true }
+        } else restoreRun = 0
+      }
+    }
+    return changed
+  }
+
+  const lateness = (f: GovernorFrame): { lateNow: boolean; cpuBound: boolean } => {
+    const lateNow = !f.calm && f.intervalMs > f.budgetMs * c.lateFactor
+    if (!f.calm) late += ((lateNow ? 1 : 0) - late) * c.lateWeight
+    return { lateNow, cpuBound: f.workCpuMs > f.budgetMs * c.cpuBoundShare }
+  }
+
+  const driveUnclocked = (f: GovernorFrame): boolean => {
+    const { cpuBound } = lateness(f)
+    // A probing raise that held for ten seconds was right: the next drop starts the backoff afresh.
+    if (lastRaise && sinceChange > 600) backoffs = 0
+    if (f.calm) return false
+    if (late > c.lateShare && !cpuBound) {
+      calmRun = 0
+      if (sinceChange < hold) return false
+      if (scale > r.min + 1e-6) {
+        hold = c.dropHolds[Math.min(backoffs, c.dropHolds.length - 1)]
+        backoffs++
+        late = 0
+        lastRaise = false
+        return setScale(bound(scale * 0.9))
+      }
+      if (shed < QUALITY_STEPS.length) { shed++; hold = c.dropHolds[0]; sinceChange = 0; late = 0; return true }
+      return false
+    }
+    // Probe up only on frames that are on time (not merely not late) with the main thread comfortably inside the frame.
+    if (late < 0.02 && f.intervalMs <= f.budgetMs * 1.04 && f.workCpuMs < f.budgetMs * 0.65) {
+      // Each failed probe (a raise that was dropped again) doubles the wait before the next, up to eight times.
+      if (++calmRun < c.probeDwell * (1 << Math.min(3, backoffs)) || sinceChange < hold) return false
+      calmRun = 0
+      lastRaise = true
+      if (shed > 0) { shed--; sinceChange = 0; return true }
+      return setScale(bound(scale + 2 * c.quantum))
+    }
+    calmRun = 0
+    return false
+  }
+
+  const guard = (f: GovernorFrame): boolean => {
+    const { cpuBound } = lateness(f)
+    const top = ceiling()
+    if (scale > top) return setScale(top)
+    if (f.calm) return false
+    // The lock is being missed, and not by the main thread (and, with a clock, the GPU is near the frame).
+    const gpuNear = !clocked || costAt(scale) > f.budgetMs * 0.7
+    if (late > c.lateShare && !cpuBound && gpuNear) {
+      calmRun = 0
+      if (sinceChange < Math.max(hold, c.minChangeFrames) || scale <= r.min + 1e-6) return false
+      hold = c.dropHolds[0]
+      late = 0
+      return setScale(bound(scale - 2 * c.quantum))
+    }
+    if (scale < top && late < 0.02) {
+      if (++calmRun < c.probeDwell || sinceChange < hold) return false
+      const next = bound(scale + 2 * c.quantum)
+      if (clocked && costAt(next) > aim(f.budgetMs)) return false
+      calmRun = 0
+      return setScale(next)
+    }
+    calmRun = 0
+    return false
+  }
+
+  return {
+    get role() { return role },
+    get scale() { return scale },
+    get shed() { return shed },
+    get clocked() { return clocked },
+    get costPerScale2() { return k },
+    get fixedMs() { return fixed },
+    get range() { return r },
+    get pinned() { return pinned },
+    setRange(next: GovernorRange) {
+      r = next
+      if (!pinned) scale = clamp(scale, r.min, ceiling())
+    },
+    setRole(next: 'drive' | 'guard') {
+      if (next === wantRole && role !== 'off') return
+      wantRole = next
+      if (pinned) return
+      role = next
+      shed = 0; late = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; restoreRun = 0; measureIn = 0
+      // Quality rests at its ceiling; Performance starts from where it was (or the ceiling) and finds its level.
+      scale = next === 'guard' ? ceiling() : clamp(scale, r.min, ceiling())
+      sinceChange = 1e6
+    },
+    pin(at: number) {
+      pinned = true
+      role = 'off'
+      shed = 0
+      scale = at
+    },
+    unpin() {
+      if (!pinned) return
+      pinned = false
+      role = wantRole
+      scale = clamp(snap(scale), r.min, ceiling())
+      sinceChange = 1e6
+    },
+    sample(at: number, scaledMs: number, fixedMs: number) {
+      if (!(Number.isFinite(at) && Number.isFinite(scaledMs) && Number.isFinite(fixedMs))) return
+      pending = true; pScale = at; pScaled = scaledMs; pFixed = Math.max(0, fixedMs)
+    },
+    frame(f: GovernorFrame): boolean {
+      if (role === 'off') { pending = false; return false }
+      if (pending) take(f.budgetMs)
+      sinceChange++
+      sinceDrop++
+      if (role === 'guard') return guard(f)
+      return clocked ? driveClocked(f) : driveUnclocked(f)
+    },
+  }
+}

@@ -696,6 +696,62 @@ pub(crate) struct Reduced {
     pub parts: Vec<u8>,
 }
 
+/// How much room the QEM heap of candidate collapses may take (#584).
+#[derive(Clone, Copy)]
+struct HeapLimit {
+    /// Most entries it ever holds.
+    entries: usize,
+    /// Room kept free beyond the first fill for one collapse's re-pushed candidates (both directions around the new
+    /// vertex).
+    slack: usize,
+}
+
+/// Most bytes the QEM heap reserves: one wasm32 allocation stops at 2 GiB, and the mesh needs the rest of the 4 GiB.
+const HEAP_BYTES_MAX: usize = 3 << 29;
+const HEAP_LIMIT: HeapLimit = HeapLimit {
+    entries: HEAP_BYTES_MAX / std::mem::size_of::<Collapse>(),
+    slack: 1 << 16,
+};
+
+/// The QEM heap of candidate collapses, reserved once and never past `cap` entries.
+struct Candidates {
+    heap: BinaryHeap<Collapse>,
+    cap: usize,
+    /// The most entries it has held.
+    peak: usize,
+}
+
+impl Candidates {
+    /// An empty heap with room for `cap` entries, or `None` when that cannot be reserved.
+    fn with_cap(cap: usize) -> Option<Self> {
+        let mut heap = BinaryHeap::new();
+        heap.try_reserve_exact(cap).ok()?;
+        Some(Self { heap, cap, peak: 0 })
+    }
+
+    /// Drops the entries whose endpoints changed since they were pushed: the pop loop skips those anyway.
+    fn purge(&mut self, mesh: &Mesh) {
+        self.heap
+            .retain(|c| c.generations == [mesh.vertices[c.a].generation, mesh.vertices[c.b].generation]);
+    }
+
+    /// Pushes `c` (nothing for `None`), purging first when the heap is full; false when it is still full.
+    fn push(&mut self, mesh: &Mesh, c: Option<Collapse>) -> bool {
+        let Some(c) = c else {
+            return true;
+        };
+        if self.heap.len() >= self.cap {
+            self.purge(mesh);
+            if self.heap.len() >= self.cap {
+                return false;
+            }
+        }
+        self.heap.push(c);
+        self.peak = self.peak.max(self.heap.len());
+        true
+    }
+}
+
 pub(crate) fn reduce(
     points: &[Point],
     faces: &[[u32; 3]],
@@ -703,6 +759,20 @@ pub(crate) fn reduce(
     parts: &[u8],
     target: usize,
 ) -> Option<Reduced> {
+    reduce_within(points, faces, labels, parts, target, HEAP_LIMIT).map(|(reduced, _)| reduced)
+}
+
+/// `reduce` with its heap held to `limit`; also answers the most entries the heap held. `None` (never a panic, which
+/// would end the wasm instance) for bad input, a source whose first fill does not fit the limit, or a heap that
+/// cannot be reserved or stays full after a purge.
+fn reduce_within(
+    points: &[Point],
+    faces: &[[u32; 3]],
+    labels: &[u8],
+    parts: &[u8],
+    target: usize,
+    limit: HeapLimit,
+) -> Option<(Reduced, usize)> {
     if labels.len() != faces.len()
         || parts.len() != faces.len()
         || labels.iter().any(|&l| l > 6 || l == 5)
@@ -712,16 +782,30 @@ pub(crate) fn reduce(
         return None;
     }
     let mut mesh = Mesh::new(points, faces, labels, parts)?;
-    let mut heap = BinaryHeap::new();
+    // The heap is reserved once and never grows: at millions of source faces a doubling would need the old and new
+    // buffers at once, past wasm32's 4 GB (#584). Twice the first fill leaves room for the re-pushed candidates, all
+    // of it inside `limit.entries`; stale entries are purged before it would fill, and a purge only drops entries the
+    // pop loop skips anyway, so the result does not change.
+    let first: usize = (0..mesh.vertices.len()).map(|a| mesh.neighbors(a).len()).sum();
+    if first.checked_add(limit.slack)? > limit.entries {
+        return None;
+    }
+    let cap = first
+        .saturating_mul(2)
+        .saturating_add(limit.slack)
+        .min(limit.entries);
+    let mut candidates = Candidates::with_cap(cap)?;
     // Consider both directions since a protected endpoint may only survive.
     for a in 0..mesh.vertices.len() {
         for b in mesh.neighbors(a) {
-            heap.extend(mesh.candidate(a, b));
+            if !candidates.push(&mesh, mesh.candidate(a, b)) {
+                return None;
+            }
         }
     }
     let mut remaining = faces.len();
     while remaining > target {
-        let Some(mut c) = heap.pop() else {
+        let Some(mut c) = candidates.heap.pop() else {
             break;
         };
         let [u, v] = [&mesh.vertices[c.a], &mesh.vertices[c.b]];
@@ -733,17 +817,16 @@ pub(crate) fn reduce(
             remaining -= 2;
             for &a in &changed {
                 for b in mesh.neighbors(a) {
-                    heap.extend(mesh.candidate(a, b));
-                    if changed.binary_search(&b).is_err() {
-                        heap.extend(mesh.candidate(b, a));
+                    if !candidates.push(&mesh, mesh.candidate(a, b))
+                        || (changed.binary_search(&b).is_err() && !candidates.push(&mesh, mesh.candidate(b, a)))
+                    {
+                        return None;
                     }
                 }
             }
-            // Stale heap entries outnumber current edges late in the bake.
-            if heap.len() > remaining * 10 {
-                heap.retain(|c| {
-                    c.generations == [mesh.vertices[c.a].generation, mesh.vertices[c.b].generation]
-                });
+            // Stale heap entries outnumber current edges late in the bake, or fill its fixed room.
+            if candidates.heap.len() > remaining * 10 || candidates.heap.len() + limit.slack > cap {
+                candidates.purge(&mesh);
             }
         } else {
             // Give the next point its own heap priority rather than accepting
@@ -753,7 +836,10 @@ pub(crate) fn reduce(
             if let Some(p) = c.choices[0] {
                 c.p = p;
                 c.error = value(&q, p).max(0.0) * c.priority;
-                heap.push(c);
+                // One was just popped, so this never needs a purge.
+                if !candidates.push(&mesh, Some(c)) {
+                    return None;
+                }
             }
         }
     }
@@ -774,7 +860,7 @@ pub(crate) fn reduce(
         result.labels.push(f.label);
         result.parts.push(f.part);
     }
-    Some(result)
+    Some((result, candidates.peak))
 }
 
 fn from_half(bits: u16) -> f32 {
@@ -1007,5 +1093,47 @@ mod tests {
         let mut bad_parts = parts;
         bad_parts[0] = 32;
         assert!(reduce(&points, &faces, &labels, &bad_parts, 48).is_none());
+    }
+    /// Directed edges of the box's welded mesh: what the heap's first fill is sized by.
+    fn first_fill(points: &[Point], faces: &[[u32; 3]], labels: &[u8], parts: &[u8]) -> usize {
+        let mesh = Mesh::new(points, faces, labels, parts).expect("mesh");
+        (0..mesh.vertices.len()).map(|a| mesh.neighbors(a).len()).sum()
+    }
+
+    #[test]
+    fn qem_heap_fits_its_byte_limit() {
+        assert!(HEAP_LIMIT.entries * std::mem::size_of::<Collapse>() <= HEAP_BYTES_MAX);
+    }
+
+    /// A source whose first fill does not fit the heap's limit is refused, never reserved past the limit (on wasm32
+    /// that allocation fails, and with panic = "abort" it ended the instance).
+    #[test]
+    fn qem_refuses_a_source_too_big_for_its_heap() {
+        let (points, faces, labels, parts) = multi_part_box(6);
+        let first = first_fill(&points, &faces, &labels, &parts);
+        let tight = HeapLimit { entries: first + 7, slack: 8 };
+        assert!(reduce_within(&points, &faces, &labels, &parts, 48, tight).is_none());
+        let fits = HeapLimit { entries: first + 8, slack: 8 };
+        assert!(reduce_within(&points, &faces, &labels, &parts, 48, fits).is_some());
+    }
+
+    /// Held to a heap barely bigger than its first fill, the reduction purges as it goes, never holds more than the
+    /// limit, and gives the same mesh as with all the room it wants.
+    #[test]
+    fn qem_heap_never_exceeds_its_cap_and_purges_change_nothing() {
+        let (points, faces, labels, parts) = multi_part_box(12);
+        let target = 120;
+        let first = first_fill(&points, &faces, &labels, &parts);
+        let roomy = HeapLimit { entries: usize::MAX, slack: 1 << 16 };
+        let (free, free_peak) = reduce_within(&points, &faces, &labels, &parts, target, roomy).expect("roomy qem");
+        let tight = HeapLimit { entries: first + 8, slack: 8 };
+        let (held, held_peak) = reduce_within(&points, &faces, &labels, &parts, target, tight).expect("tight qem");
+        assert!(free_peak > tight.entries, "the roomy run must need more than the tight limit ({free_peak})");
+        assert!(held_peak <= tight.entries, "heap held {held_peak} entries, limit {}", tight.entries);
+        assert!(held.faces.len() < faces.len());
+        assert_eq!(held.points, free.points);
+        assert_eq!(held.faces, free.faces);
+        assert_eq!(held.labels, free.labels);
+        assert_eq!(held.parts, free.parts);
     }
 }

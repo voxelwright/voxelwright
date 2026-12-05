@@ -100,6 +100,8 @@ export interface RealmPage extends RealmLookOptions {
   install?: { available(): boolean; prompt(): Promise<unknown>; subscribe(fn: () => void): () => void }
   /** Called when the Settings drawer opens or closes (for telemetry / crash breadcrumbs, #255). */
   onSettings?(open: boolean): void
+  /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro again next visit. Without it the panel has no such row. */
+  saved?: { forget(): void; replayIntro(): void }
 }
 
 const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
@@ -162,6 +164,8 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
   html:not(.first) #realm .sky .part.res { grid-column: 2; grid-row: 2; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 3; }
+  html:not(.first) #realm .sky:has(.part.saved) .part.world { grid-row: 1; }
+  html:not(.first) #realm .sky .part.saved { grid-column: 1; grid-row: 2; }
   html:not(.first) #realm .sky .sep { display: none; }
   /* (At a desk the keys in one row as far as they go, Reset world last and at the right.) */
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
@@ -169,6 +173,12 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
   html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
 }
+/* The saved game (#709): two keys, and what one did in words under them once pressed. At a desk it stands in the left
+   column under the time and the weather, where there is room; in one column, after the resolution. */
+#realm .sky .saved-keys { display: flex; flex-wrap: wrap; gap: calc(var(--vx) * 2); }
+#realm .sky .saved-keys > .vx-button { flex: 1 1 auto; justify-content: center; min-inline-size: 0; white-space: nowrap; }
+#realm .sky .saved-said { font: 400 13px/1.3 var(--vx-font); color: var(--vx-ink-quiet); }
+#realm .sky .saved-said:empty { display: none; }
 #realm .sky:has(.realm-looks) { max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
 #realm .realm-looks { min-inline-size: 0; }
 #realm .realm-looks summary { cursor: pointer; }
@@ -247,6 +257,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
     html:not(.first) #realm .sky header > output { font-size: 17px; }
     html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+    html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
     html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
     html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
     html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
@@ -303,6 +314,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
   html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+  html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
   html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
@@ -373,7 +385,7 @@ export function realmControls(page: RealmPage) {
       </div>` : ''}
       </div>` : ''}
       ${page.graphics?.resolution ? `<div class="part res" role="group" aria-label="Resolution">
-      <label class="vx-toggle res-auto" title="Dynamic resolution: adjust resolution automatically to hold the frame rate">
+      <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so your frame rate holds. At 30 FPS it steps in only if the frame rate slips.">
         <span class="r-title">Dynamic resolution</span>
         <input type="checkbox" role="switch" class="res-auto">
         <span class="vx-switch"></span>
@@ -391,6 +403,15 @@ export function realmControls(page: RealmPage) {
           ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
         </div>
       </div>` : ''}
+      </div>` : ''}
+      ${page.saved ? `<div class="part saved" role="group" aria-label="Saved game">
+      <div class="vx-groove sep" role="separator"></div>
+      <header class="g"><h2>Saved game</h2></header>
+      <div class="saved-keys">
+        <button class="vx-button forget" type="button" title="Forget where you were and the car you last drove">Reset saved place &amp; car</button>
+        <button class="vx-button replay" type="button" title="Show the intro again the next time you come">Replay intro next visit</button>
+      </div>
+      <output class="saved-said" aria-live="polite"></output>
       </div>` : ''}
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
@@ -494,6 +515,11 @@ export function realmControls(page: RealmPage) {
   for (const m of modeKeys) m.addEventListener('change', () => { if (m.checked) mode?.choose(m.value as Mode) })
   for (const t of tools) t.addEventListener('change', () => { if (t.checked) page.pickTool(Number(t.value)) })
   $<HTMLButtonElement>('.reset').addEventListener('click', () => void page.reset())
+  if (page.saved) {
+    const saved = page.saved, said = $<HTMLOutputElement>('.saved-said')
+    $<HTMLButtonElement>('.saved .forget').addEventListener('click', () => { saved.forget(); said.value = 'Forgotten. Nothing more is saved until your next visit.' })
+    $<HTMLButtonElement>('.saved .replay').addEventListener('click', () => { saved.replayIntro(); said.value = 'The intro plays on your next visit.' })
+  }
   // (Folded first where the panel is a drawer, as Say… does: the dialog is to be read.)
   root.querySelector('button.lobbies')?.addEventListener('click', () => { if (coarse.matches) folded(true); page.servers?.() })
   root.querySelector('button.ai')?.addEventListener('click', () => { if (coarse.matches || root.classList.contains('folds')) folded(true); page.ai?.() })

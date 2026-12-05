@@ -82,7 +82,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `?fardetail=` | 0.75 | How many pixels across a face must be to be drawn |
 | `?farfaces=` | 12000000 (6M tablet, 3M phone) | The most faces held (clamped to 100,000–20,000,000) |
 | `?farlanding=URL` | | A first-view cut's listing, for a release without one |
-| `?farcutfit=` | 1.6 | How much taller than its tallest picture the first-view cut is still trusted |
+| `?farcutfit=` | 1.6 | How much taller than its tallest picture the first-view cut is still trusted. zahynailo.dev's landing sets `cutAlone` (`far.ts`): there the cut is the far model at its eye on every lens and picture size, because its folder holds no bands |
 | `?farthest=` | 16000 (6000 on `saveData` / `2g` / `3g`) | Metres from the eye out to which far tiles are drawn and streamed (clamped to 100–50,000) |
 | `?packs=0` | enabled | Disables reading `VXPK` release packs (landing cut pack and 2 km band-0 packs under the built release) and falls back to individual `.far` objects |
 

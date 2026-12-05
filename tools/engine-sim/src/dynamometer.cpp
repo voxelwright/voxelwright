@@ -12,6 +12,8 @@ Dynamometer::Dynamometer() : atg_scs::Constraint(1, 1) {
 
     m_enabled = false;
     m_hold = false;
+    m_torqueControl = false;
+    m_torque = 0.0;
 }
 
 Dynamometer::~Dynamometer() {
@@ -46,6 +48,13 @@ void Dynamometer::calculate(Output *output, atg_scs::SystemState *state) {
         output->v_bias[0] = -m_rotationSpeed;
         output->limits[0][0] = m_enabled ? -m_maxTorque : 0.0;
         output->limits[0][1] = (m_hold && m_enabled) ? m_maxTorque : 0.0;
+    }
+
+    if (m_torqueControl && m_enabled) {
+        // Both limits at the wanted torque: the solver's clamp leaves it nothing else to apply.
+        const double t = (m_bodies[0]->v_theta <= 0) ? m_torque : -m_torque;
+        output->limits[0][0] = t;
+        output->limits[0][1] = t;
     }
 }
 

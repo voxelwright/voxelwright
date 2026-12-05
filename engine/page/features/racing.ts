@@ -96,7 +96,7 @@ export interface RaceCar {
 }
 
 /** What the race asks of the street: rival cars, police cars, and the router they drive by. */
-export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro' | 'racerGrid' | 'holdGrid' | 'warmAt'>
+export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro' | 'racerGrid' | 'holdGrid' | 'raceTraffic' | 'warmAt'>
 
 type Kit = { adopt(root?: Element): void }
 /** A keyboard event as far as the race reads it. */
@@ -158,6 +158,8 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   readonly rivals: number
   readonly rivalsOnStreet: number
   readonly cops: number
+  /** The racer's route through every gate of the race's course (`racingLine`), x, z cells, or null with no router. */
+  racingLine(): Float64Array | null
   /** The one start path: the menu's config, to a course by id, to the grid, to `createRace`. Whether a race began. */
   start(config: RaceConfig): Promise<boolean>
   /** Ends the race (if any) and puts everything back. */
@@ -347,6 +349,31 @@ export function gateNodes(router: JunctionRouter, c: Course, from: number): numb
   return nodes
 }
 
+/**
+ * The racer's route from the course's start through every gate, as the rivals are sent (`gateNodes`, the router's
+ * 'racer' routes leg by leg), flattened to the junction graph's road points: x, z cells, in order. What a check's
+ * autopilot drives (scripts/frame-pace.mjs --race). Null when the start or a gate is off the graph. Allocates.
+ */
+export function racingLine(router: JunctionRouter, c: Course): Float64Array | null {
+  const g = router.graph, hc = (c.start.headingDeg * Math.PI) / 180
+  const startEdge = router.nearest(c.start.at[0] * CELLS_PER_M, c.start.at[1] * CELLS_PER_M, GATE_SNAP, 0, Math.cos(hc), Math.sin(hc))
+  if (startEdge < 0) return null
+  const nodes = gateNodes(router, c, g.edgeFrom[startEdge])
+  if (!nodes) return null
+  const route = new Int32Array(4096), xz: number[] = []
+  const add = (e: number) => {
+    for (let k = g.pointStart[e]; k < g.pointStart[e + 1]; k++) if (xz.length < 2 || xz[xz.length - 2] !== g.pointX[k] || xz[xz.length - 1] !== g.pointZ[k]) xz.push(g.pointX[k], g.pointZ[k])
+  }
+  let at = g.edgeFrom[startEdge], after = -1
+  for (const node of nodes) {
+    const n = router.route(at, node, 'racer', route, after)
+    if (n < 0) return null
+    for (let i = 0; i < n; i++) add(route[i])
+    if (n > 0) { after = route[n - 1]; at = -1 }
+  }
+  return xz.length >= 4 ? Float64Array.from(xz) : null
+}
+
 /** The rivals on the grid's slots after the player's: street cars where the street can carry them (each in its own
  * colour), the pack driving the rest from their slots. */
 function spawnRivals(street: RaceStreet, c: Course): void {
@@ -430,6 +457,7 @@ function aimRival(street: RaceStreet, i: number): void {
 function clearCars(): void {
   const street = o?.street() ?? null
   holdGrid(street, false)
+  street?.raceTraffic(null)
   for (let i = 0; i < rivalIds.length; i++) { if (rivalIds[i] >= 0) street?.remove(rivalIds[i]); rivalIds[i] = -1 }
   for (let u = 0; u < copIds.length; u++) { if (copIds[u] >= 0) street?.remove(copIds[u]); copIds[u] = -1; copTarget[u] = -1 }
   pack = null; cops = null; rivalCount = 0; copsMost = 0
@@ -630,6 +658,7 @@ export const racingFeature: RacingFeature = {
   get rivals() { return rivalCount },
   get rivalsOnStreet() { let n = 0; for (let i = 0; i < rivalCount; i++) if (rivalIds[i] >= 0) n++; return n },
   get cops() { return countCops() },
+  racingLine() { const router = o?.street()?.macro.router; return router && course ? racingLine(router, course) : null },
 
   init(init: RacingInit) {
     o = init
@@ -682,7 +711,8 @@ export const racingFeature: RacingFeature = {
     restart = restartKey(race)
     offs.push(bindFlares(race, flares, 'player', () => seconds * 1000))
     offs.push(race.on('launch', (e) => { if (e.racerId === 'player' && e.boost > 0) launchUntil = clock + e.boostMs }))
-    offs.push(race.on('reset', () => { nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
+    offs.push(race.on('checkpoint', (e) => { if (e.racerId === 'player') hudState.splitDelta = e.deltaMs === null ? null : e.deltaMs / 1000 })) // the split plate's delta (null until there is a best run to compare against)
+    offs.push(race.on('reset', () => { hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
     offs.push(race.on('finish', (e) => {
       if (e.racerId !== 'player' || !hud) return
       hud.finish({ position: e.place, racers: race?.standings().length ?? 1, totalTime: e.totalMs / 1000, bestLap: race?.best()?.lapMs != null ? race.best()!.lapMs! / 1000 : null, copsWrecked: cops?.takedowns ?? 0 })
@@ -690,6 +720,7 @@ export const racingFeature: RacingFeature = {
       if (e.newBest && e.saved) say('A new best time.')
     }))
     if (street) holdGrid(street, true)
+    street?.raceTraffic({ line: street.macro.router ? racingLine(street.macro.router, found) : null, density: c.traffic.density })
     if (street && withRivals) {
       spawnRivals(street, found)
       // Every rival on the grid before the countdown, as the street comes to hold the roads behind the player.
@@ -703,6 +734,7 @@ export const racingFeature: RacingFeature = {
     if (mine !== run) return false
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
     hudState.ability.kind = c.ability
+    hudState.splitDelta = null // (the last race's delta is not this race's)
     hudState.laps = found.laps
     hudState.circuit = found.mode === 'circuit'
     hudState.racers = race.standings().length

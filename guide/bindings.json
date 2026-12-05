@@ -19,13 +19,18 @@
   },
   ".agents/skills/documentation-maintenance/SKILL.md": {
     "AGENTS.md": "lines:^- Change docs|^- Keep README commands",
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
+    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
+    "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   ".agents/skills/engine-sim/SKILL.md": {
-    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS)|^const (FOLD_SECONDS|WARMUP|HOLD)|^export function targetDb|-b:a",
-    "tools/engine-sim/render/render.cpp": "lines:v_theta = -units::rpm|startFixedFrame|renderOffline",
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const (FOLD_SECONDS|DRIFT_MAX|SEED_TRIES|HOLD)|^export function targetDb|-b:a|measured.rpm / q.rpm",
+    "tools/engine-sim/render/render.cpp": "lines:v_theta = -units::rpm|startFixedFrame|renderOffline|^//       \\[--|constexpr double (DRIVELINE_HZ|GOVERNOR_GAIN)",
+    "tools/engine-sim/include/combustion_chamber.h": "lines:static constexpr double (SPEED_SIGMA|KERNEL_DELAY|PARTIAL|MISFIRE|EFFICIENCY_SHARE|JET_)",
+    "tools/engine-sim/include/synthesizer.h": "lines:static constexpr float FlowNoise",
+    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
+    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle",
     "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|Math.min\\(1.6|last.load - 0.12",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04"
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) ="
   },
   ".agents/skills/facade-evidence/SKILL.md": {
     "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument"
@@ -102,8 +107,8 @@
     "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE",
     "engine/core/src/scratch.rs": "lines:^pub const (FINE_BLOCKS|TREE_WORDS):|^const KEPT_BLOCKS:|pub fn start_raw\\(|pub\\(crate\\) struct BlastBounds",
     "engine/core/src/lib.rs": "lines:^static INSTANCE:|pub extern \"C\" fn (edits_room|merge_rows|core_mem_stat)\\(",
-    "engine/page/main.ts": "lines:^const (SUN_SHARE|REST_MS) =|^const sunMost =|^const clocked =|steerScale\\(steerState",
-    "engine/page/steer.ts": "lines:^export function steerScale|^const marchBudget =|^const late =|^const cpuBound =",
+    "engine/page/main.ts": "lines:^const (SUN_SHARE|REST_MS) =|^const sunMost =|^const clocked =|governor\\.frame\\(",
+    "engine/page/res-governor.ts": "lines:^export const GOVERNOR_DEFAULTS|^  aimShare:|^  cpuBoundShare:",
     "engine/page/bay.ts": "lines:^export function tierOf|^export const BUDGETS =|^export function share\\(",
     "engine/page/world.ts": "lines:^class Pool|^update\\(eye:|^private (replan|send|tidy|take|flush)\\(",
     "engine/page/worker.ts": "lines:edits_room\\(|make_sector\\(|postMessage\\(answer",
@@ -254,7 +259,9 @@
   ".agents/skills/vehicle-pipeline/SKILL.md": {
     "engine/sf/hero-grille.mjs": "lines:^export function (grilleNoseX|recessGrilleCavity|buildHeroGrille)",
     "engine/sf/hero-bake.mjs": "lines:^const recipeVersion =|^export function bakeReviewedHero",
-    "engine/sf/workbench-suites.mjs": "lines:^export const RICHTER_ROI_CROPS =",
+    "engine/sf/workbench-suites.mjs": "lines:^export function resolveShotRoiCrops",
+    "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles",
+    "engine/page/hero-limits.mjs": "lines:^export const (HERO_SUBROLES|MAX_HERO_SUBROLE|HERO_SUBROLE_WGSL) =",
     "engine/page/hero-mesh.ts": "lines:^fn frontOptics\\(|^export const HERO_SHADER ="
   },
   ".agents/skills/village-home-stack/SKILL.md": {
@@ -340,7 +347,9 @@
     "deploy/worker.mjs": "lines:pathname\\.",
     "deploy/ship.mjs": "lines:const known =",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_OPTIONS =",
-    ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs"
+    ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs",
+    "deploy/studio.mjs": "lines:^//   node deploy/studio\\.mjs",
+    ".github/workflows/studio.yml": "lines:vars\\.STUDIO_SITE"
   },
   "deploy/yt-egg-server/README.md": {
     "deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",
@@ -479,6 +488,9 @@
     "engine/player/build.mjs": "lines:^const pages =",
     "engine/landing/landing.ts": "lines:e.key ===|^const MEND_AFTER"
   },
+  "engine/podium/README.md": {
+    "engine/podium/build.mjs": "lines:^export function|^//   node podium/build\\.mjs"
+  },
   "engine/sf/far/README.md": {
     "engine/sf/far/check.mjs": "lines:arg\\('only'",
     "engine/page/far.ts": "lines:query.get\\('far|^const NARROW",
@@ -591,14 +603,16 @@
     "deploy/zahynailo-realm-rule-a.json": [
       "expression",
       "action_parameters.from_value.status_code"
-    ]
+    ],
+    "deploy/studio.mjs": "lines:^export (const|function)|'--keep', '40'|'--replace'"
   },
   "guide/documentation.md": {
     "scripts/docs.mjs": "lines:^const usage =|^const STAMPS =|^if \\(selector|^if \\(Array.isArray\\(selector\\)|^if \\(!selector.startsWith|^const schema = ",
     "scripts/doc-site.mjs": "lines:errors.push\\(`",
     "scripts/doc-mentions.mjs": "lines:fail\\(path, `link",
     "scripts/doc-coverage.mjs": "lines:^export const component|^const quiet|^  /|Docs-unchanged:\\[",
-    "scripts/checks.mjs": "lines:name: 'docs"
+    "scripts/checks.mjs": "lines:name: 'docs",
+    "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",
@@ -896,8 +910,9 @@
     "engine/test/radio.mjs": "lines:^b?check\\(",
     "engine/test/ai-audio.mjs": "lines:^const check =",
     "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|^export const throttleOf|village-engine|postMessage",
-    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB) ="
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) =",
+    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
@@ -905,7 +920,9 @@
     "engine/studio/session-control.mjs": "lines:^export class SessionControl",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
-    "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+"
+    "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
+    "engine/podium/build.mjs": "lines:^export function|^  const record =",
+    "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)"
   },
   "guide/village.md": {
     "scripts/checks.mjs": "lines:cwd: '(home|host|street)'",
@@ -1057,7 +1074,7 @@
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
     "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
-    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far\\)"
+    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
   },
   ".agents/skills/code-craft/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
@@ -1092,7 +1109,8 @@
   },
   "tools/engine-sim/README.md": {
     "tools/engine-sim/CMakeLists.txt": "lines:^add_executable|find_package",
-    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|v_theta = -units::rpm",
+    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|^//       \\[--|v_theta = -units::rpm",
+    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
     "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
   },
   "tools/hms1/README.md": {

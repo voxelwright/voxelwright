@@ -25,7 +25,7 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 
 | Module | Runs in a solo page | Runs in `world.mjs` | Notes |
 |---|---|---|---|
-| `engine/page/street.ts` (traffic, SF pedestrians, robotaxis) | SF solo only (`LOCAL?.street && lively && !far` in `main.ts`) | No | Shared and realm pages have no ambient traffic or SF walkers |
+| `engine/page/street.ts` (traffic, SF pedestrians, robotaxis) | SF solo only (`LOCAL?.street && lively && !far` in `main.ts`, and never on the landing, `VW_LANDING`) | No | Shared and realm pages have no ambient traffic or SF walkers |
 | `engine/page/traffic-ai.ts` | Through `street.ts` | No | Driver profiles, lane-clear checks, detours, siren yield, crosswalk buffer |
 | `engine/sf-walks.mjs` (`createWalkGraph`) | Through `street.ts` | Yes, when `GROUND` is set | Shared SF pages load it server-side but draw no walkers unless a rule takes one |
 | `engine/page/residents.ts` (procedural town) | Yes, when `!LOCAL?.street && !WORLD?.release` | Yes, without `GROUND` | Pure function of place and time |
