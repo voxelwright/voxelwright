@@ -84,6 +84,8 @@ export const BLACK_LEVEL = 12
 export const MARK_MIN_SAMPLES = 12
 /** The camera's height over the road (m): a car's eye. */
 export const EYE_M = 1.3
+/** CAMERA_BURIED: the engine's ground straight under the eye is less than this far below it (m): the eye is in or at the ground, whatever colour the frame came out (inside rock draws black or a flat brown). Half a car's eye; no repo source. */
+export const BURIED_M = EYE_M / 2
 
 export const DETECTORS = {
   DEAD_END: { threshold: `a road end with no onward road within ${CORRIDOR_M} m of the course`, unit: 'roads' },
@@ -93,6 +95,7 @@ export const DETECTORS = {
   KERB_SEAM: { threshold: `kerb ends within ${KERB_SEAM_REACH_M} m that miss each other by more than ${KERB_TOL_M.toFixed(3)} m`, unit: 'm' },
   MARKINGS_MISSING: { threshold: `fewer than ${MARK_COVERAGE_MIN * 100}% of the centre-line samples the page draws are yellow in the frame (chroma ${MARK_CHROMA})`, unit: 'share' },
   FRAME_BLACK: { threshold: `at least ${BLACK_SHARE * 100}% of the frame's pixels under ${BLACK_LEVEL}/255 in every channel`, unit: 'share' },
+  CAMERA_BURIED: { threshold: `the engine's ground straight under the eye less than ${BURIED_M} m below it`, unit: 'm' },
   MARKINGS_LOW_CONTRAST: { threshold: `median centre-line contrast over the asphalt below ${MARK_CONTRAST_MIN}:1`, unit: 'ratio' },
 }
 
@@ -777,9 +780,21 @@ export function renderStationSheet(entries, heading) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-/** The camera for a station: car height over the road (the bore's floor in a tunnel), looking along the course, a little down. */
+/** The camera for a station: car height over the road, looking along the course, a little down. A bore's floor comes from the engine at capture (`boreFloorM`). */
 export function stationCamera(station, groundY, { eyeM = EYE_M, fov = 70, pitch = -3 } = {}) {
   return [station.x, groundY + eyeM, station.z, station.headingDeg, pitch, fov]
+}
+
+/**
+ * The Broadway Tunnel's driving surface under (x, z) in metres, read from the running engine (`engine.tunnelY`, the core's
+ * `bay_tunnel_y`: the bore's floor in 10 cm cells, i32::MIN outside a bore), or null. The bore climbs 15 m from the east
+ * portal to the west, so no single height (a gate's `floorM` holds only at that gate) can stand for it: from a fixed
+ * 47.5 m eye the first Course 1 run put stations 36 and 37 in the bore's ceiling and 42 to 47 under its floor (#704).
+ */
+export async function boreFloorM(client, sessionId, x, z) {
+  const r = await client.call('game_eval', { sessionId, expression: `engine.tunnelY?.(${Math.round(x * 10)}, ${Math.round(z * 10)}) ?? null` })
+  const cells = r?.value
+  return Number.isFinite(cells) && cells > -1_000_000_000 ? cells / 10 : null
 }
 
 /**
@@ -800,8 +815,14 @@ export async function captureStations({ stations, cameras, size, out, dist: dist
     if (!sessionId) throw new Error(`game_session_spawn gave no session: ${JSON.stringify(spawned).slice(0, 300)}`)
     await client.call('game_act', { sessionId, action: 'explore' }, 180_000)
     for (const s of stations) {
-      const cam = cameras.get(s.n), notes = []
+      let cam = cameras.get(s.n), floorFrom = null
+      const notes = []
       try {
+        if (s.tunnel) {
+          const floor = await boreFloorM(client, sessionId, s.x, s.z)
+          if (floor === null) notes.push('a tunnel station outside the bore (engine.tunnelY): the camera is on the tiles\' ground')
+          else { cam = [cam[0], floor + EYE_M, ...cam.slice(2)]; floorFrom = 'engine.tunnelY' }
+        }
         await client.call('game_camera', { sessionId, at: cam.slice(0, 3), look: cam.slice(3, 5), fov: cam[5], mode: 'flying' })
         await client.call('game_world', { sessionId, hour, weather: 'clear', fog: 0, rain: 0, scale: 1 })
         let settled = true
@@ -827,7 +848,14 @@ export async function captureStations({ stations, cameras, size, out, dist: dist
             if (pick?.cell) pickErrM = Math.round(Math.hypot(pick.cell[0] / 10 - ahead[0], pick.cell[2] / 10 - ahead[1]) * 10) / 10
           } catch (err) { notes.push(`game_pick failed: ${err instanceof Error ? err.message : String(err)}`) }
         }
-        const meta = { n: s.n, camera: cam, pose, settled, pickErrM, notes }
+        // The ground straight under the eye, as the engine has it: how far the eye stands above it (0 or less: inside it).
+        let eyeClearM = null
+        try {
+          await client.call('game_camera', { sessionId, at: cam.slice(0, 3), look: [cam[3], -89.9], fov: cam[5], mode: 'flying' })
+          const down = await client.call('game_pick', { sessionId, u: 0.5, v: 0.5 })
+          if (down?.cell) eyeClearM = Math.round((cam[1] - (down.cell[1] + 1) / 10) * 100) / 100
+        } catch (err) { notes.push(`the pick under the eye failed: ${err instanceof Error ? err.message : String(err)}`) }
+        const meta = { n: s.n, camera: cam, ...(floorFrom ? { floorFrom } : {}), pose, settled, pickErrM, eyeClearM, notes }
         writeFileSync(join(out, `${s.n}.json`), JSON.stringify(meta, null, 2) + '\n')
         frames.set(s.n, meta)
         console.log(`station ${s.n} (${Math.round(s.dM)} m): ${s.n}.png${notes.length ? `  (${notes.join('; ')})` : ''}`)
@@ -849,7 +877,7 @@ export async function captureStations({ stations, cameras, size, out, dist: dist
  * painted yellow where the camera projects them, or none with `paint: false`). For the dry run and the test: the whole image pass
  * runs without Chrome or a GPU.
  */
-export function fakeClient({ marks = [], groundY = null, paint = true, size = [640, 360], dir }) {
+export function fakeClient({ marks = [], groundY = null, paint = true, size = [640, 360], dir, boreFloor = null, tunnelY = true }) {
   let cam = [0, 1.3, 0, 0, 0, 70], shots = 0
   return {
     async init() {},
@@ -870,8 +898,17 @@ export function fakeClient({ marks = [], groundY = null, paint = true, size = [6
         return { screenshotPath: file }
       }
       if (name === 'game_status') return { pose: { x: cam[0], y: cam[1], z: cam[2] } }
+      // `boreFloor(x, z)` (metres, or null outside it) stands for the core's bore; `tunnelY: false` is an engine that cannot say where it is.
+      if (name === 'game_eval') {
+        const m = /engine\.tunnelY\?\.\((-?\d+), (-?\d+)\)/.exec(args.expression ?? '')
+        const f = m && tunnelY && boreFloor ? boreFloor(Number(m[1]) / 10, Number(m[2]) / 10) : null
+        return { value: f === null ? null : Math.round(f * 10) }
+      }
       if (name === 'game_pick') {
-        const [w, h] = size, g = unproject(cam, w, h, args.u * w, args.v * h, groundY ?? cam[1] - EYE_M)
+        const bore = boreFloor ? boreFloor(cam[0], cam[2]) : null
+        // Straight down: the top cell of the ground under the eye, the bore's floor where there is one (above the eye when the eye is in it).
+        if (cam[4] < -80) { const gy = bore ?? groundY ?? cam[1] - EYE_M; return { cell: [Math.round(cam[0] * 10), Math.round(gy * 10) - 1, Math.round(cam[2] * 10)], distanceM: Math.max(0, cam[1] - gy) } }
+        const [w, h] = size, g = unproject(cam, w, h, args.u * w, args.v * h, bore ?? groundY ?? cam[1] - EYE_M)
         return g ? { cell: [g[0] * 10, g[1] * 10, g[2] * 10], distanceM: 0 } : {}
       }
       return {}
@@ -968,7 +1005,7 @@ export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
   for (const t of types) {
     const r = results[t]
     // Worst first: the lowest share or ratio for marks, the nearest to the course for roads (a dead end in view matters before one 40 m off), the largest for the rest.
-    const lowFirst = t === 'FRAME_BLACK' ? false : t === 'MARKINGS_MISSING' || t === 'MARKINGS_LOW_CONTRAST' || t === 'DEAD_END' || t === 'DISCONNECTED'
+    const lowFirst = t === 'FRAME_BLACK' ? false : t === 'CAMERA_BURIED' || t === 'MARKINGS_MISSING' || t === 'MARKINGS_LOW_CONTRAST' || t === 'DEAD_END' || t === 'DISCONNECTED'
     const mine = flags.filter((f) => f.type === t).sort((a, b) => (lowFirst ? a.value - b.value : b.value - a.value))
     if (!r) { lines.push(`${t}: not run`); continue }
     if (r.skipped) { lines.push(`${t}: skipped (${r.skipped})`); continue }
@@ -983,9 +1020,9 @@ export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
  * judges them. Returns { flags, frames, results }. `marks` are mark lines (metres); frames without a mark ahead are "no marks expected".
  */
 export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null }) {
-  const belowWcag = [], blackFrames = []
+  const belowWcag = [], blackFrames = [], buried = []
   const flags = [], frames = {}
-  let judged = 0, none = 0, missing = 0
+  let judged = 0, none = 0, missing = 0, buriedExamined = 0
   const pickErr = []
   for (const s of stations) {
     const png = join(frameDir, `${s.n}.png`), meta = existsSync(join(frameDir, `${s.n}.json`)) ? JSON.parse(readFileSync(join(frameDir, `${s.n}.json`), 'utf8')) : null
@@ -993,11 +1030,13 @@ export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null
     const img = decodePng(readFileSync(png)), cam = meta.camera
     const black = blackShare(img)
     if (black >= BLACK_SHARE) { blackFrames.push(s.n); flags.push({ type: 'FRAME_BLACK', x: s.x, z: s.z, station: s.n, awayM: 0, value: black, detail: { camera: cam, tunnel: s.tunnel, kept: `${s.n}.png` } }) }
+    const clear = meta.eyeClearM ?? null
+    if (clear !== null) { buriedExamined++; if (clear < BURIED_M) { buried.push(s.n); flags.push({ type: 'CAMERA_BURIED', x: s.x, z: s.z, station: s.n, awayM: 0, value: clear, detail: { camera: cam, tunnel: s.tunnel, floorFrom: meta.floorFrom ?? null, kept: `${s.n}.png` } }) } }
     // In a bore the surface street over it is not what the car drives on: no marks are expected there.
     const m = measureMarks(img, cam, s.tunnel ? [] : marksAhead(marks, cam), groundAt ? (x, z) => groundAt(x, z) ?? groundOf(s) : groundOf(s))
     const flag = judgeMarks(m)
     if (meta.pickErrM !== null && meta.pickErrM !== undefined) pickErr.push(meta.pickErrM)
-    frames[s.n] = { file: `${s.n}.png`, camera: cam, markings: m, pickErrM: meta.pickErrM ?? null, notes: meta.notes ?? [] }
+    frames[s.n] = { file: `${s.n}.png`, camera: cam, ...(meta.floorFrom ? { floorFrom: meta.floorFrom } : {}), eyeClearM: meta.eyeClearM ?? null, markings: m, pickErrM: meta.pickErrM ?? null, notes: meta.notes ?? [] }
     if (m.samples < MARK_MIN_SAMPLES) none++
     else { judged++; if (m.contrast < MARK_CONTRAST_WCAG) belowWcag.push(s.n) }
     if (flag) flags.push({ ...flag, x: s.x, z: s.z, station: s.n, awayM: 0, detail: { samples: m.samples, coverage: m.coverage, contrast: m.contrast, pickErrM: meta.pickErrM ?? null } })
@@ -1005,7 +1044,7 @@ export function imagePass({ stations, frameDir, marks, groundOf, groundAt = null
   pickErr.sort((a, b) => a - b)
   const groundPick = pickErr.length ? { picks: pickErr.length, medianM: pickErr[pickErr.length >> 1], worstM: pickErr[pickErr.length - 1], note: 'how far the engine\'s ground under the pixel 15 m ahead is from where flat ground at the tiles\' height puts it: at a 5 degree look-down 0.5 m of road height reads as 5 m here, so this is the tiles\' road height, not the lens. The marks are registered by searching the height (groundOffsetM)' } : null
   const base = { ran: true, examined: judged, extra: { stationsWithoutMarks: none, framesMissing: missing, belowWcag3Stations: belowWcag.length, wcag: `${belowWcag.length} of ${judged} judged stations measure under ${MARK_CONTRAST_WCAG}:1 (WCAG 2.1 1.4.11), sound ones included`, groundPick } }
-  return { flags, frames, results: { FRAME_BLACK: { ...DETECTORS.FRAME_BLACK, ran: true, examined: stations.length - missing, extra: { stations: blackFrames } }, MARKINGS_MISSING: { ...DETECTORS.MARKINGS_MISSING, ...base }, MARKINGS_LOW_CONTRAST: { ...DETECTORS.MARKINGS_LOW_CONTRAST, ...base } } }
+  return { flags, frames, results: { FRAME_BLACK: { ...DETECTORS.FRAME_BLACK, ran: true, examined: stations.length - missing, extra: { stations: blackFrames } }, CAMERA_BURIED: { ...DETECTORS.CAMERA_BURIED, ran: true, examined: buriedExamined, extra: { stations: buried, unpicked: stations.length - missing - buriedExamined } }, MARKINGS_MISSING: { ...DETECTORS.MARKINGS_MISSING, ...base }, MARKINGS_LOW_CONTRAST: { ...DETECTORS.MARKINGS_LOW_CONTRAST, ...base } } }
 }
 
 /** Runs the whole audit; returns the report (and writes it, with the sheet, when `out` is given). */
@@ -1041,11 +1080,12 @@ export async function audit({ courseId, images = true, out, release, graphs, dis
   let frames = null
   if (images || reanalyse) {
     if (!tiles) {
-      for (const t of ['FRAME_BLACK', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
+      for (const t of ['FRAME_BLACK', 'CAMERA_BURIED', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
       notes.push('image pass skipped: it needs a staged release for the ground height')
     } else {
       const todo = limit ? stations.slice(0, limit) : stations
-      const groundOf = (s) => (s.tunnel ? (course.checkpoints.find((c) => c.floorM !== undefined)?.floorM ?? 0) : tiles.groundAt(s.x, s.z) ?? 0)
+      // A bore station's camera is put on the bore's floor at capture (boreFloorM); the tiles' ground stands only where there is no bore.
+      const groundOf = (s) => tiles.groundAt(s.x, s.z) ?? 0
       if (!reanalyse) {
         const cameras = new Map(todo.map((s) => [s.n, stationCamera(s, groundOf(s))]))
         await captureStations({ stations: todo, cameras, size: [1280, 720], out: frameDir, dist: distDir, settleMs, ...(client ? { client } : {}) })
