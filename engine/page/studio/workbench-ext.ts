@@ -67,7 +67,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
 
           // 2. Studio Lighting Presets (NFS Heat LED rigs + Outdoor Sunlight)
           const presetCard = el('div', 'st-card st-accent-card')
-          presetCard.append(el('div', 'st-card-title', 'Lighting Presets (NFS Tubes & Sun)'))
+          presetCard.append(el('div', 'st-card-title', 'Lighting Presets (Tube Rigs & Sun)'))
           const presetPills = el('div', 'st-pills')
           presetCard.append(presetPills)
 

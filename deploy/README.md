@@ -19,6 +19,7 @@ Builds and ships the two Cloudflare Workers. `voxelwright` serves the San Franci
 | `publish.sh` | CI's deploy, live check and rollback for each Worker. Actions only. |
 | `release.mjs` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
 | `*-rule*.json` | Single Redirect rules on the two zones. |
+| `studio.mjs` | studio.voxelwright.world: `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (landing, builds, `/index.json`, headers, redirects). |
 
 ## Test
 
@@ -108,6 +109,17 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 - **Public listening**: anyone can browse all cues, beds, place music, and FM radio stations, inspect prompts and waveforms, and play audio with zero login. Unauthenticated reads strip internal server paths, key presence flags, and unpublished drafts.
 - **Owner-locked modifications**: every write route, draft/staging endpoint, SSE stream, and `POST /mcp` requires Cloudflare Zero Trust Access authentication (`GET /auth/login` verified via RS256 JWKS against `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` + `OWNER_EMAIL`, minting a signed `__Host-vw_audio_session` cookie with same-origin CSRF checks). Remote MCP accepts an Access Service Token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`.
 - **Origin backend (`deploy/audio-server/`)**: `voxelwright-audio.service` runs `engine/sound/workbench/server.mjs --mode hosted` on `127.0.0.1:8796` behind Caddy (`/vw-audio/*`) strictly for live APIs, `ffmpeg` audio processing, persistent saves, and MCP, requiring `X-VW-Origin-Secret` on every request and enforcing SSRF protection on URL imports. If the origin is offline, the Worker falls back seamlessly to its bundled static catalog and `/audio/*` files for public listening.
+
+## Studio (`studio.voxelwright.world`)
+
+`voxelwright-studio` (`npx cf deploy --mode studio`) is static assets only: a landing page with two doors, Car Podium and Audio Studio, and every published podium build under `/b/<12 hex>/`. The car is baked on the machine with its sources, so a build is published from there once its commit is pushed:
+
+```sh
+node deploy/studio.mjs publish --car <worktree>/.voxelwright/workbench/assets/suv.json            # --dry-run builds only
+node deploy/studio.mjs assemble --local <folder of unpacked builds> && (cd deploy && npx cf deploy --mode studio)
+```
+
+`publish` starts `.github/workflows/studio.yml`, which assembles the newest 40 builds from their releases and deploys with a live check. The workflow does nothing until the repository variable `STUDIO_SITE` is `on`, the owner's switch for the new hostname. [The deploy guide](../guide/deploy.md#studio) has the details.
 
 ## Redirects
 

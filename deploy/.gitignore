@@ -5,3 +5,4 @@ dist/
 dist-world/
 dist-audio/
 .cf-build.lock
+dist-studio/

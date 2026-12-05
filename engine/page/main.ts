@@ -159,7 +159,9 @@ const { report, post: send } = reporter('city-4')
 /** A realm this page runs alone (local.ts) has no page server to send what was measured to. */
 const post: typeof send = LOCAL ? async () => false : send
 if (query.get('status') === '1') document.body.classList.add('status')
-const stageWorkbench = !LOCAL && query.get('stage') === 'workbench'
+/** The hosted Car Podium (podium/build.mjs, page/podium.ts): its page runs the workbench stage and names the workbench's modules, so a bundle reaches them. */
+const podiumHost = (globalThis as unknown as { vwPodium?: import('./podium.ts').PodiumHost }).vwPodium
+const stageWorkbench = !LOCAL && (query.get('stage') === 'workbench' || !!podiumHost)
 let podiumActive = stageWorkbench && query.get('env') !== 'city'
 const headlessSession = query.get('headless') === '1'
 if (stageWorkbench) document.documentElement.classList.add('workbench')
@@ -5479,7 +5481,7 @@ async function main() {
     })
   }
   // Native in-game T3 Studio & Asset Workbench (#98, #630): local dev only; computed URLs keep them out of static sf/build.mjs deploys.
-  const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
+  const studioWanted = !podiumHost && query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
   // and the Race Tuner (F7), each knob reaching the engine.
   features.start('tireRubber', { stamp: (st) => pillars?.onTireSkid(st) })
@@ -5513,8 +5515,8 @@ async function main() {
     const wbMod = ['./workbench', 'ts'].join('.')
     const wbVehMod = ['./workbench-vehicle', 'ts'].join('.')
     const wbReady = Promise.all([
-      import(wbMod) as Promise<typeof import('./workbench.ts')>,
-      import(wbVehMod) as Promise<typeof import('./workbench-vehicle.ts')>,
+      (podiumHost ? podiumHost.workbench() : import(wbMod)) as Promise<typeof import('./workbench.ts')>,
+      (podiumHost ? podiumHost.vehicle() : import(wbVehMod)) as Promise<typeof import('./workbench-vehicle.ts')>,
     ]).then(([wb, wbVeh]) => {
       const setWorkbenchEnvironment = async (env: 'podium' | 'city') => {
         const wantPodium = env === 'podium'
@@ -5643,12 +5645,14 @@ async function main() {
       }
       const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
       const defaultLightPreset = lightAsked || (stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
-      const assetAsked = query.get('asset')?.trim()
+      const assetAsked = query.get('asset')?.trim() || podiumHost?.asset
       if (stageWorkbench && (assetAsked || defaultLightPreset)) {
         void firstPicture.then(async () => {
           if (assetAsked) {
             await workbench.load({
               url: assetAsked,
+              // A hosted podium ships no bake provenance (pick and provenance are the workshop's).
+              ...(podiumHost ? { provenanceUrl: '' } : {}),
               ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
               ...(query.get('variant') ? { variant: query.get('variant')! } : {}),
             })
@@ -5661,6 +5665,7 @@ async function main() {
           }
         }).catch((e: unknown) => console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`))
       }
+      podiumHost?.ready(workbench)
       return workbench
     }).catch((e: unknown) => console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`))
     if (studioWanted) {
