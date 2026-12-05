@@ -875,7 +875,7 @@ try {
     console.log('  ok   hero crop pins three rest points, preserves exposed core, and uploads a bounded occupancy change')
   }
 
-  // ── 11. RICHTER_ROI_CROPS, 4x nearest-neighbor upscaling, contact sheet, and new CLI flags ──
+  // ── 11. Per-car crops, 4x nearest-neighbor upscaling, contact sheet, and new CLI flags ──
   {
     const expectedShotKeys = [
       'city-day-3q',
