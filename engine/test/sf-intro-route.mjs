@@ -288,10 +288,10 @@ if (isMain) {
     await page.evaluate(() => { globalThis.dispatchEvent(new Event('gamepadconnected')); globalThis.engine.realmControls?.fold?.(true) })
 
     // Flies the eye to a place over the road and waits for the world round it to be whole.
-    const settle = (p, y, ms = settleMs) => page.evaluate(async ({ x, z, y, yaw, ms }) => {
+    const settle = (p, y, ms = settleMs, pitch = -0.1) => page.evaluate(async ({ x, z, y, yaw, ms, pitch }) => {
       const e = globalThis.engine
       e.me.walk(false)
-      Object.assign(e.pose, { x, z, y, yaw, pitch: -0.1 })
+      Object.assign(e.pose, { x, z, y, yaw, pitch })
       e.street?.warmAt?.(x * 10, z * 10)
       // Whole: nothing wanted, or (with the street's own asks never quite done) nothing new made for two seconds.
       const t0 = performance.now()
@@ -303,7 +303,7 @@ if (isMain) {
         if (waited >= ms) return false
         if (waited >= 500 && st && ((st.wanted === 0 && st.stale === 0) || now - since >= 2000)) return true
       }
-    }, { x: p.x, z: p.z, y, yaw: Math.atan2(p.dx, -p.dz), ms })
+    }, { x: p.x, z: p.z, y, yaw: Math.atan2(p.dx, -p.dz), ms, pitch })
 
     let sections = []
     if (doSurvey) {
@@ -365,8 +365,11 @@ if (isMain) {
         if (known.length) { lastY = known[known.length >> 1] / 10; lastTail = known.at(-1) / 10 }
         if (has('shots') && (s0 / STATION_M) % shotsEvery === 0) {
           const eye = along(route, Math.max(0, s0 - 7)), look = along(route, s0)
-          await page.evaluate(({ x, z, y, yaw }) => Object.assign(globalThis.engine.pose, { x, z, y, yaw, pitch: -0.07 }), { x: eye.x, z: eye.z, y: roadHere + 2.4, yaw: Math.atan2(look.dx, -look.dz) })
-          await page.waitForTimeout(1500)
+          // (The world's finest cells follow the eye: the frame waits for them where it stands, as the reading did
+          // over the station's middle. Shot 1.5 s after the move, the road under the eye was still its coarse cells:
+          // square tiles, no paint.)
+          await settle({ x: eye.x, z: eye.z, dx: look.dx, dz: look.dz }, roadHere + 2.4, settleMs, -0.07)
+          await page.waitForTimeout(800)
           await realmShot(page, join(out, `station-${String(s0).padStart(5, '0')}.png`))
         }
         if (s0 % 1000 === 0) console.log(`  ${s0} m: road at ${lastY.toFixed(1)} m`)
