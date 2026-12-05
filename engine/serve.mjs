@@ -139,11 +139,6 @@ const isInsideDir = (rootDir, targetPath, allowEqual = false) => {
   return !r.startsWith('..') && !r.startsWith('/') && !r.startsWith('\\') && !r.includes(':')
 }
 
-const WORKBENCH_VEHICLE_PRESETS = {
-  suv: { long: 184, fitTall: 0.357, fitWide: 0.4013, cabin: 'suv', bilateralIters: 5, panoramicRoof: false, tail: 'loop', colours: ['white', 'black', 'green', 'beige', 'navy'] },
-  saloon: { long: 184, fitTall: 0.307, fitWide: 0.3945, cabin: 'saloon', bilateralIters: 3, panoramicRoof: true, colours: ['white', 'black', 'red', 'navy', 'silver'] },
-}
-
 async function runWorkbenchBake(body) {
   const glb = typeof body.glb === 'string' ? resolve(body.glb) : ''
   const id = typeof body.id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(body.id) ? body.id : ''
@@ -165,17 +160,20 @@ async function runWorkbenchBake(body) {
   mkdirSync(outDir, { recursive: true })
   const { bakeGlbToCar, writeBakedCar, writeProvenance } = await import('./sf/bake-mesh.mjs')
   const useProvenance = body.provenance !== false
+  // The presets (pose, cabin, paints, handling) by asset id, else by style, are sf/hero-vehicles.mjs's (`bakeDefaults`).
+  const { bakeDefaults, heroBakeOptions } = await import('./sf/hero-vehicles.mjs')
   const styleKey = String(body.cabin ?? body.style ?? id).toLowerCase()
-  const styleDefaults = WORKBENCH_VEHICLE_PRESETS[styleKey] ?? {}
+  const hero = heroBakeOptions(id)
+  const styleDefaults = bakeDefaults(id, styleKey)
   const heroOnly = Boolean(body.heroOnly)
   const baked = bakeGlbToCar({
     ...styleDefaults,
-    hero: id === 'suv',
+    hero: Boolean(hero),
     heroOnly,
     outDir,
     glbPath: glb,
     id,
-    name: typeof body.name === 'string' ? body.name : id,
+    name: typeof body.name === 'string' ? body.name : hero?.name ?? id,
     kind: typeof body.kind === 'string' ? body.kind : 'car',
     ...(typeof body.long === 'number' || typeof body.targetLen === 'number' ? { long: Number(body.long ?? body.targetLen) } : {}),
     ...(typeof body.cabin === 'string' || typeof body.style === 'string' ? { cabin: String(body.cabin ?? body.style) } : {}),

@@ -38,6 +38,8 @@ import { cabinOf, packWord } from './cabin.mjs'
 import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
+import { HERO_VEHICLES } from './hero-vehicles.mjs'
+import { paintBase, paintColour } from './paints.mjs'
 import { clipInteriorToShell, fillPockets, hollowShell, lightOf, paintOf } from './sculpt-cars.mjs'
 
 export const BAKE_CACHE_VERSION = 1
@@ -130,21 +132,11 @@ const SEAM_LONG = 24, SEAM_WIDE = 6
 
 const MAT_PLASTER = 9, MAT_GLASS = 11, MAT_STEEL = 12, MAT_ROOFING = 14, MAT_LAMP = 15
 
-const COLOURS = {
-  white: (g) => 1 + Math.max(0, Math.min(14, g - 7)),
-  silver: (g) => 1 + Math.max(0, Math.min(14, g - 3)),
-  black: (g) => 1 + Math.min(14, g + 4),
-  red: (g) => 16 + 0 * 10 + (g < 5 ? 3 : g < 9 ? 4 : g < 11 ? 5 : 6),
-  navy: (g) => 16 + 16 * 10 + (g < 4 ? 5 : 6),
-  green: (g) => 16 + 9 * 10 + (g < 4 ? 8 : 9),
-  beige: (g) => 16 + 3 * 10 + (g < 4 ? 0 : g < 9 ? 7 : 8),
-  blue: (g) => 16 + 15 * 10 + (g < 5 ? 3 : g < 9 ? 4 : 5),
-  taxi: (g) => 16 + 4 * 10 + (g < 9 ? 4 : 5),
-}
 
+/** Drawn wheels by cabin (page/wheels.ts): the Marconi 3's silver turbine wheels, and each hero's own (sf/hero-vehicles.mjs). */
 export const WHEEL_PRESETS = {
   saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-  suv: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
+  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, h.wheels])),
 }
 
 // ── Zero-dependency GLB v2 reader ──
@@ -3820,7 +3812,7 @@ const matOf = (k) => k & 15
 const colOf = (k) => (k >> 8) & 255
 const darkRubber = (k) => matOf(k) === MAT_ROOFING && colOf(k) >= 13 && colOf(k) <= 15
 const rolesOf = (pal, isPaint) => pal.map((k) => !k ? '' : matOf(k) === MAT_GLASS ? 'glass' : matOf(k) === MAT_LAMP ? 'lamp' : isPaint(k) ? 'paint' : darkRubber(k) ? 'tyre' : 'trim')
-const repaint = (pal, isPaint, name, shift = 0) => pal.map((k) => (k && isPaint(k) ? matOf(k) | (COLOURS[name](Math.max(0, Math.min(14, lightOf(k) + (name === 'black' ? 0 : shift)))) << 8) : k))
+const repaint = (pal, isPaint, name, shift = 0) => pal.map((k) => (k && isPaint(k) ? matOf(k) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8) : k))
 function shiftOf(cells, isPaint) {
   const n = new Map()
   for (const k of cells) if (k && isPaint(k)) n.set(k, (n.get(k) ?? 0) + 1)
@@ -4139,6 +4131,12 @@ function withHeroModules(record, hero) {
  * The coarse far exterior (`heroLod1`, #584) beside a fresh LOD0: its charts ride the record and `writeBakedCar`
  * publishes its sidecar descriptor. Any earlier `heroLod1` is dropped, so a stale one never sits beside a new LOD0.
  */
+/** The cut spec's livery (`heroLivery`) on a fresh hero bake; a car without one drops any older one. */
+function withHeroLivery(record, hero) {
+  const { heroLivery: _old, ...rest } = record
+  return hero.heroLivery ? { ...rest, heroLivery: hero.heroLivery } : rest
+}
+
 function withHeroLod1(record, hero) {
   const { heroLod1: _descriptor, heroLod1Charts: _charts, heroSurfaceMask: _mask, ...rest } = record
   return hero.heroLod1Bytes ? { ...rest, heroLod1Charts: hero.heroLod1Charts } : rest
@@ -4506,11 +4504,11 @@ export function bakeGlbToCar(opts) {
           modules: resolveHeroModules(id, opts.heroModulesDir),
         })
         // The cabin look is reused as it was baked: a pack added since needs a full bake to drop the voxel cockpit.
-        const record = withHeroLod1(withHeroModules({
+        const record = withHeroLivery(withHeroLod1(withHeroModules({
           ...prev,
           heroCharts: hero.heroCharts,
           heroWheels: hero.heroWheels,
-        }, hero), hero)
+        }, hero), hero), hero)
         const totalMs = +(performance.now() - t0).toFixed(0)
         const stage2Ms = +(performance.now() - s2Start).toFixed(0)
         return {
@@ -5358,7 +5356,8 @@ export function bakeGlbToCar(opts) {
   const frontX = +(frontW.x / per).toFixed(2)
   const rearX = +(rearW.x / per).toFixed(2)
 
-  const arch = HANDLING[cabin] ?? HANDLING.saloon
+  // A named archetype (`opts.handling`, a hero vehicle's own, sf/hero-vehicles.mjs) also carries its sport and heavy traits.
+  const arch = HANDLING[opts.handling ?? cabin] ?? HANDLING.saloon
   const motor = {
     front: 0,
     grip: arch.grip,
@@ -5371,6 +5370,7 @@ export function bakeGlbToCar(opts) {
     turns: 0,
     jump: 0,
     tough: arch.tough,
+    ...(opts.handling ? { sport: arch.sport ?? 0, heavy: arch.heavy ?? 0 } : {}),
     feet: [
       { at: [frontX, footY, footZLeft], reach: footReach, steers: true, drives: false },
       { at: [frontX, footY, footZRight], reach: footReach, steers: true, drives: false },
@@ -5476,6 +5476,7 @@ export function bakeGlbToCar(opts) {
     record.heroWheels = hero.heroWheels
     Object.assign(record, withHeroModules(record, hero))
     if (hero.heroLod1Bytes) record.heroLod1Charts = hero.heroLod1Charts
+    if (hero.heroLivery) record.heroLivery = hero.heroLivery
   }
   if (mechanical) record.mechanical = mechanical
   const totalMs = +(performance.now() - t0).toFixed(0)

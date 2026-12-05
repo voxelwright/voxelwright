@@ -23,15 +23,12 @@
 // (x along, front at +x; y up; z across, the driver on the low side). Whole numbers out, fixed order: the same cabin
 // on every machine.
 
-const PLASTER = 9, GLASS = 11
-const k = (colour) => PLASTER | (colour << 8)
-/** A grey: 0 white to 14 black. */
-const grey = (step) => 1 + step
-/** A hue (16 blue) in a tone (0 palest .. 6 dark, 7 to 9 dusty). */
-const hue = (h, tone) => 16 + h * 10 + tone
+import { GLASS, cabinKind as k, grey, hue } from './cabin-kinds.mjs'
+import { HERO_VEHICLES } from './hero-vehicles.mjs'
+
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 
-/** Each car's own: its colours, its screens, its wheel's spokes. */
+/** Each car's own: its colours, its screens, its wheel's spokes. The heroes' are their entries'. */
 export const CABINS = {
   // The Marconi 3: white seats (its sheet shows them through the glass roof), a black dash with a strip along it,
   // one wide screen in the middle, a two-spoke wheel with a lower spoke, white armrests.
@@ -42,15 +39,8 @@ export const CABINS = {
     rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(12)), accent: k(grey(2)),
     screen: 'marconi', spokes: 'two', headrest: 'one-piece',
   },
-  // The Richter K3: rich dark-anthracite leather, sculpted dash with brushed silver strip, instrument binnacle behind
-  // a three-spoke sport wheel (high-res Ref-1 roundel mounted on hub in carplay.ts), and widescreen dash display.
-  suv: {
-    seat: k(grey(11)), bolster: k(grey(12)), seam: k(grey(8)), base: k(grey(12)),
-    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(6)), slot: k(grey(14)), lower: k(grey(13)),
-    card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(13)),
-    rim: k(grey(14)), spoke: k(grey(11)), hub: k(grey(13)), accent: k(grey(6)),
-    screen: 'richter', spokes: 'three', headrest: 'apart',
-  },
+  // Each hero's own (sf/hero-vehicles.mjs `cabin.look`).
+  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, h.cabin.look])),
 }
 const SCREEN_FACE = k(grey(13)), SCREEN_PANEL = k(grey(12)), SCREEN_DARK = k(grey(14)), SCREEN_LIGHT = k(grey(6))
 const SCREEN_ROAD = k(grey(11)), SCREEN_ROUTE = k(hue(14, 3)), SCREEN_WATER = k(hue(16, 7)), SCREEN_PARK = k(hue(9, 8))

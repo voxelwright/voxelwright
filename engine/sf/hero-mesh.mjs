@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib'
 import { getFineCore } from '../page/fine-core.ts'
-import { HERO_PART_ID, HMS1_ATLAS_SIDES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HMS1_ATLAS_SIDES, MAX_HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 
 export function stageHeroGeometry(positions, indices) {
@@ -34,9 +34,8 @@ export function inspectHeroTopology(positions, indices) {
   return { components, membership }
 }
 
-export const HERO_SUBROLE = Object.freeze({
-  GENERIC: 0, LAMP_FL: 1, LAMP_FR: 2, LAMP_RL: 3, LAMP_RR: 4, ROUNDEL: 5, PLATE_FRONT: 6, PLATE_REAR: 7, FRIT: 8, SHUTLINE: 9, COCKPIT_DISPLAY: 8, GRILLE_INTAKE: 9,
-})
+// Sub-roles are page/hero-limits.mjs's `HERO_SUBROLES`, one table per layer, read by the bake and the shader.
+export { HERO_SUBROLES } from '../page/hero-limits.mjs'
 
 const ATLAS_LENGTHS = HMS1_ATLAS_SIDES.map((side) => side * side * 4)
 
@@ -114,7 +113,7 @@ function diagnoseHmsRejection({ vertices, tags, ranges, indices, vertexCount, ra
     const t = v * 4
     if (tags[t] > 6) return `badLayer@${v}=${tags[t]}`
     if ((tags[t + 1] & ~7) !== 0) return `badFlags@${v}=${tags[t + 1]}`
-    if (tags[t + 2] > 9) return `badSubrole@${v}=${tags[t + 2]}`
+    if (tags[t + 2] > MAX_HERO_SUBROLE) return `badSubrole@${v}=${tags[t + 2]}`
     if (tags[t + 3] > 31) return `badPart@${v}=${tags[t + 3]}`
   }
   let next = 0

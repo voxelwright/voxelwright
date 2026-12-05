@@ -140,7 +140,7 @@ Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and t
 
 The physics runs in the core (`engine/core/src/bodies/living.rs`), as it does for every [living thing](/living). The page sends three numbers: go (throttle or brake), turn, and rise (the handbrake) via `living_drive` (which clears `boost_ask`), followed for cars by whether boost is held via `living_drive_aux` in the [core](/engine-core). Rain wetness is owned once by the core's `bodies_set_env` (`rain_intensity`) so player, resident, and traffic vehicles share the same wet grip. Controls resend when they change and every 0.25 s while held. A car told nothing for 1 s (`QUIET`) goes to sleep.
 
-Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough`ness, with its wheels as feet that steer or drive (`Motor` in `engine/page/living.ts`). A motor may say how its drawn wheels look (`wheels`): the kept Marconi 3 drives on silver swept ten-spoke turbine wheels with red calipers and the Richter K3 on silver double-spoke ones with blue calipers and crimson centre caps. The street cars carry their motors in the kept car library. `?living=car` (and `?living=finecar`) puts the hand-written sculpted test car in front of you (4.2 m long, top speed 20 m/s, with a cabin in 2.5 cm cells).
+Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough`ness, with its wheels as feet that steer or drive (`Motor` in `engine/page/living.ts`). A motor may say how its drawn wheels look (`wheels`): the kept Marconi 3 drives on silver swept ten-spoke turbine wheels with red calipers and the Richter K3 on silver double-spoke ones with blue calipers and crimson centre caps, the Caliber Interceptor on matte-black split five-spoke ones with red calipers, and the Steiner 990 Turbo (a rear-engine coupe, off by default like the Interceptor) on graphite ten-spoke ones with yellow calipers. The street cars carry their motors in the kept car library. `?living=car` (and `?living=finecar`) puts the hand-written sculpted test car in front of you (4.2 m long, top speed 20 m/s, with a cabin in 2.5 cm cells).
 
 - **Throttle** drives through a continuous longitudinal model: drive torque is strongest from a standstill and fades to meet rolling resistance and quadratic aerodynamic drag at `top`, while speed above `top` (after boost ends or going downhill) bleeds back toward it. Reverse tops out at about a third of `top`.
 - **Brake and hold**: pressing against the direction of travel brakes every wheel monotonically with brake input, and holding handbrake together with service braking takes the stronger rear brake rather than weakening it. Each tyre shares one combined-slip friction ellipse (`(J_long / long_cap)^2 + (J_lat / lat_cap)^2 <= 1`), so slamming full brakes mid-corner genuinely trades lateral cornering grip for braking (widening turn radius vs coasting) rather than achieving `sqrt(2) * mu * N`. Lifting off the throttle applies moderate closed-throttle engine braking (~0.3 g, lighter on vehicles with higher explicit `heavy` trait) independent of engine power, and a normal-load standstill/hill-start hold keeps the car from rolling back on steep streets while releasing smoothly in the commanded direction with no low-throttle cliff (#307).
@@ -153,7 +153,7 @@ Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough
 
 The HUD shows km/h, a gear (R, N, 1 to 6), a 12-bar rev meter, a DRIFT tag and a thin boost bar. The six-speed gearbox only drives the rev meter, the sound, exhaust pops and gamepad rumble. The core never reads the gear.
 
-The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`, which `engine/sf/cars.mjs` applies when it writes the car library. A top speed in cells a second times 0.36 is km/h.
+The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`, which `engine/sf/cars.mjs` applies when it writes the car library. A hero car's row (`suv`, `patrol`, `steiner`) is its entry's `handling` in `engine/sf/hero-vehicles.mjs`, the one table a hero car is added in. A top speed in cells a second times 0.36 is km/h.
 
 | Class | Cars | Top speed | Power | Grip | Steer | Tough | Sport | Heavy |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -161,6 +161,8 @@ The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`
 | `saloon` | Marconi 3 | 475 (171 km/h) | 112 | 1.38 | 0.58 | 380 | 0.45 | 0.00 |
 | `hatch` | blue saloon, taxi | 445 (160 km/h) | 100 | 1.42 | 0.60 | 360 | 0.35 | 0.00 |
 | `suv` | Richter K3 | 420 (151 km/h) | 96 | 1.48 | 0.54 | 460 | 0.15 | 0.25 |
+| `patrol` | Caliber Interceptor (rear-drive V8 coupe) | 600 (216 km/h) | 150 | 1.30 | 0.58 | 460 | 0.85 | 0.10 |
+| `steiner` | Steiner 990 Turbo (rear-engine coupe) | 580 (209 km/h) | 160 | 1.52 | 0.62 | 400 | 0.95 | 0.00 |
 | `robotaxi` | PayMo (Waymo Ojai) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
 | `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 | 0.00 | 0.50 |
 | `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 | 0.00 | 0.85 |

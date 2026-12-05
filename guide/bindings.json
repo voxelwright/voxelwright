@@ -107,8 +107,8 @@
     "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE",
     "engine/core/src/scratch.rs": "lines:^pub const (FINE_BLOCKS|TREE_WORDS):|^const KEPT_BLOCKS:|pub fn start_raw\\(|pub\\(crate\\) struct BlastBounds",
     "engine/core/src/lib.rs": "lines:^static INSTANCE:|pub extern \"C\" fn (edits_room|merge_rows|core_mem_stat)\\(",
-    "engine/page/main.ts": "lines:^const (SUN_SHARE|REST_MS) =|^const sunMost =|^const clocked =|steerScale\\(steerState",
-    "engine/page/steer.ts": "lines:^export function steerScale|^const marchBudget =|^const late =|^const cpuBound =",
+    "engine/page/main.ts": "lines:^const (SUN_SHARE|REST_MS) =|^const sunMost =|^const clocked =|governor\\.frame\\(",
+    "engine/page/res-governor.ts": "lines:^export const GOVERNOR_DEFAULTS|^  aimShare:|^  cpuBoundShare:",
     "engine/page/bay.ts": "lines:^export function tierOf|^export const BUDGETS =|^export function share\\(",
     "engine/page/world.ts": "lines:^class Pool|^update\\(eye:|^private (replan|send|tidy|take|flush)\\(",
     "engine/page/worker.ts": "lines:edits_room\\(|make_sector\\(|postMessage\\(answer",
@@ -259,7 +259,9 @@
   ".agents/skills/vehicle-pipeline/SKILL.md": {
     "engine/sf/hero-grille.mjs": "lines:^export function (grilleNoseX|recessGrilleCavity|buildHeroGrille)",
     "engine/sf/hero-bake.mjs": "lines:^const recipeVersion =|^export function bakeReviewedHero",
-    "engine/sf/workbench-suites.mjs": "lines:^export const RICHTER_ROI_CROPS =",
+    "engine/sf/workbench-suites.mjs": "lines:^export function resolveShotRoiCrops",
+    "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles",
+    "engine/page/hero-limits.mjs": "lines:^export const (HERO_SUBROLES|MAX_HERO_SUBROLE|HERO_SUBROLE_WGSL) =",
     "engine/page/hero-mesh.ts": "lines:^fn frontOptics\\(|^export const HERO_SHADER ="
   },
   ".agents/skills/village-home-stack/SKILL.md": {

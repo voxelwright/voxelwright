@@ -96,7 +96,7 @@ export interface RaceCar {
 }
 
 /** What the race asks of the street: rival cars, police cars, and the router they drive by. */
-export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro' | 'racerGrid' | 'holdGrid' | 'warmAt'>
+export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro' | 'racerGrid' | 'holdGrid' | 'raceTraffic' | 'warmAt'>
 
 type Kit = { adopt(root?: Element): void }
 /** A keyboard event as far as the race reads it. */
@@ -457,6 +457,7 @@ function aimRival(street: RaceStreet, i: number): void {
 function clearCars(): void {
   const street = o?.street() ?? null
   holdGrid(street, false)
+  street?.raceTraffic(null)
   for (let i = 0; i < rivalIds.length; i++) { if (rivalIds[i] >= 0) street?.remove(rivalIds[i]); rivalIds[i] = -1 }
   for (let u = 0; u < copIds.length; u++) { if (copIds[u] >= 0) street?.remove(copIds[u]); copIds[u] = -1; copTarget[u] = -1 }
   pack = null; cops = null; rivalCount = 0; copsMost = 0
@@ -710,7 +711,8 @@ export const racingFeature: RacingFeature = {
     restart = restartKey(race)
     offs.push(bindFlares(race, flares, 'player', () => seconds * 1000))
     offs.push(race.on('launch', (e) => { if (e.racerId === 'player' && e.boost > 0) launchUntil = clock + e.boostMs }))
-    offs.push(race.on('reset', () => { nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
+    offs.push(race.on('checkpoint', (e) => { if (e.racerId === 'player') hudState.splitDelta = e.deltaMs === null ? null : e.deltaMs / 1000 })) // the split plate's delta (null until there is a best run to compare against)
+    offs.push(race.on('reset', () => { hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
     offs.push(race.on('finish', (e) => {
       if (e.racerId !== 'player' || !hud) return
       hud.finish({ position: e.place, racers: race?.standings().length ?? 1, totalTime: e.totalMs / 1000, bestLap: race?.best()?.lapMs != null ? race.best()!.lapMs! / 1000 : null, copsWrecked: cops?.takedowns ?? 0 })
@@ -718,6 +720,7 @@ export const racingFeature: RacingFeature = {
       if (e.newBest && e.saved) say('A new best time.')
     }))
     if (street) holdGrid(street, true)
+    street?.raceTraffic({ line: street.macro.router ? racingLine(street.macro.router, found) : null, density: c.traffic.density })
     if (street && withRivals) {
       spawnRivals(street, found)
       // Every rival on the grid before the countdown, as the street comes to hold the roads behind the player.
@@ -731,6 +734,7 @@ export const racingFeature: RacingFeature = {
     if (mine !== run) return false
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
     hudState.ability.kind = c.ability
+    hudState.splitDelta = null // (the last race's delta is not this race's)
     hudState.laps = found.laps
     hudState.circuit = found.mode === 'circuit'
     hudState.racers = race.standings().length

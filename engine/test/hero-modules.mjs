@@ -319,6 +319,10 @@ test('selectHeroSkin draws the coarse far exterior only for an intact car seen f
   assert.ok(!heroInstance(piece, [0, 0, 0], { cameraDistCells: 245 }).opaqueGlass, 'full skin: real glass')
   assert.ok(!heroInstance(piece, [0, 0, 0]).opaqueGlass, 'no options: real glass')
   assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 10, forceLod: 1 }).opaqueGlass, true, 'forced coarse skin: opaque glass')
+  // A burned hulk or a charred car is a wreck: its patrol strobes go dark with its running lamps.
+  assert.equal(heroInstance(piece, [0, 0, 0]).wrecked, false, 'an intact car is no wreck')
+  assert.equal(heroInstance({ ...piece, hero: { ...piece.hero, hulk: true } }, [0, 0, 0]).wrecked, true, 'a hulk is a wreck')
+  assert.equal(heroInstance({ ...piece, charred: 0.4 }, [0, 0, 0]).wrecked, true, 'a charred car is a wreck')
   const subs = (lod) => heroSubMeshInstances(piece, [0, 0, 0], lod).map((i) => i.skin.id)
   assert.deepEqual(subs({ cameraDistCells: 100 }), ['dash'])
   assert.deepEqual(subs({ cameraDistCells: 300 }), [], 'the coarse skin carries no sub-meshes')

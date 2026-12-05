@@ -31,3 +31,53 @@ export const HERO_ALL_PARTS = 0xffffffff
 export const HERO_FLAG_ALBEDO_ATLAS = 1
 export const HERO_FLAG_SEAM = 2
 export const HERO_FLAG_DOUBLE_SIDED = 4
+
+/** HMS1 layer bytes (vertex byte 16), in the order hero-mesh.ts's `OEM_LAYER_MATERIAL_ID` lists them. */
+export const HERO_LAYER_BYTE = Object.freeze({ BODY_PAINT: 0, GLASS: 1, TRIM_MATTE: 2, CHROME_METAL: 3, LAMP: 4, CABIN_SHELL: 5, BADGE_PLATE: 6 })
+/** The largest sub-role (vertex byte 18) HMS1 accepts; `hero_format.rs` keeps the same bound. */
+export const MAX_HERO_SUBROLE = 9
+/**
+ * Sub-roles (vertex byte 18), the one table the bake writes and the shader reads (`HERO_SUBROLE_WGSL`). A sub-role
+ * means something only on its own layer (5 is a red strobe on LAMP and the roundel on BADGE_PLATE), so each layer has
+ * its own names and no two of one layer share a number; 0 is a layer's plain surface. The TRIM_MATTE `BAY_*` roles
+ * shade only on the engine bay's part.
+ */
+export const HERO_SUBROLES = Object.freeze({
+  BODY_PAINT: Object.freeze({ SHUTLINE: 9 }),
+  GLASS: Object.freeze({}),
+  TRIM_MATTE: Object.freeze({ BAY_COVER: 1, BAY_CAP: 2, BAY_FRAME: 3, BAY_TANK: 4, FRIT: 8, GRILLE_INTAKE: 9 }),
+  // Smoked dark chrome (a patrol car's exhaust tips).
+  CHROME_METAL: Object.freeze({ DARK_CHROME: 2 }),
+  // The car's own lamps (front left/right, rear left/right) and the livery kit's strobe lenses.
+  LAMP: Object.freeze({ FL: 1, FR: 2, RL: 3, RR: 4, STROBE_RED: 5, STROBE_BLUE: 6, STROBE_AMBER: 7 }),
+  CABIN_SHELL: Object.freeze({ COCKPIT_DISPLAY: 8 }),
+  BADGE_PLATE: Object.freeze({ ROUNDEL: 5, PLATE_FRONT: 6, PLATE_REAR: 7 }),
+})
+{
+  for (const [layer, roles] of Object.entries(HERO_SUBROLES)) {
+    if (!Object.hasOwn(HERO_LAYER_BYTE, layer)) throw new Error(`HERO_SUBROLES layer ${layer} is no HMS1 layer`)
+    const seen = new Map()
+    for (const [name, n] of Object.entries(roles)) {
+      if (!Number.isInteger(n) || n < 1 || n > MAX_HERO_SUBROLE) throw new Error(`HERO_SUBROLES.${layer}.${name} is ${n} (1..${MAX_HERO_SUBROLE})`)
+      if (seen.has(n)) throw new Error(`HERO_SUBROLES.${layer}.${name} and .${seen.get(n)} are both ${n}`)
+      seen.set(n, name)
+    }
+  }
+  // The shader and the atlas count on these ranges: lamps are 1..4 (`lampMask[sub - 1]`), right follows left
+  // (`FL + right`), rear from RL on (`sub >= RL`), strobes after the lamps (`sub >= STROBE_RED`), the rear plate
+  // after the front (`sub - PLATE_FRONT` picks its tile).
+  const { LAMP: L, BADGE_PLATE: B } = HERO_SUBROLES
+  if (!(L.FL === 1 && L.FR === L.FL + 1 && L.RL === L.FR + 1 && L.RR === L.RL + 1 && L.RR === 4
+    && L.STROBE_RED > L.RR && L.STROBE_BLUE > L.RR && L.STROBE_AMBER > L.RR && B.PLATE_REAR === B.PLATE_FRONT + 1)) {
+    throw new Error('HERO_SUBROLES breaks the lamp or plate ranges the shader counts on')
+  }
+}
+/** The sub-role for `role` on layer byte `layer` (a reviewed mask's mark), or undefined when that layer has none. */
+export function heroSubrole(layer, role) {
+  const name = Object.keys(HERO_LAYER_BYTE).find((n) => HERO_LAYER_BYTE[n] === layer)
+  const roles = name ? HERO_SUBROLES[name] : undefined
+  return roles && Object.hasOwn(roles, role) ? roles[role] : undefined
+}
+/** WGSL constants `SUB_<LAYER>_<ROLE>` for every sub-role, so the shader never writes a sub-role's number. */
+export const HERO_SUBROLE_WGSL = Object.entries(HERO_SUBROLES)
+  .flatMap(([layer, roles]) => Object.entries(roles).map(([name, n]) => `const SUB_${layer}_${name} = ${n}u;`)).join('\n')

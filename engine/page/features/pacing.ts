@@ -12,10 +12,14 @@
 // shutter (`motionBlur`, `motionBlurMaxPx`) times that strength, so 1 is the film shutter for the frame rate and 0 is
 // off; when the person asks for reduced motion it is zero whatever the strength says. (An old `off` is 0, `on` is 1.)
 // `?mode=quality|performance` (main.ts) and `engine.perf.mode` set the rate through `setMode`: Quality's rate, or 0.
+// The dynamic resolution governor (res-governor.ts, #704) is pacing's: the mode sets its role (Performance drives the
+// scale between the tier's min and max to hold the rate; Quality is a safety net resting at its ceiling), Settings'
+// Dynamic resolution switch and `?scale=` pin and unpin it (main.ts `resolve`), and main.ts feeds it each frame.
 // Strictly erasable TypeScript, so Node tests it as it is (engine/test/feature-registry.mjs).
 import { createFixedStep, createFramePacer, parseMode, perfProfile, type BudgetTier, type FixedStep, type FramePacer, type PerfMode, type PerfProfile } from '../perf-mode.ts'
 import type { EngineFrame, EnginePerf, Feature } from '../feature-registry.ts'
 import { save } from '../save.ts'
+import { createGovernor, type Governor, type GovernorRange } from '../res-governor.ts'
 
 type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void }
 const BLUR_KEY = 'vw.motionblur'
@@ -31,6 +35,8 @@ export interface PacingInit {
   readonly reducedMotion?: () => boolean
   /** Where the Motion blur strength is kept (the save's `save.prefs` by default); null keeps it for this visit only. */
   readonly storage?: Store | null
+  /** The tier's render-scale range for the governor (bay.ts `minRenderScale`, `maxRenderScale`, `qualityRenderScale`). */
+  readonly scaleRange?: GovernorRange
 }
 
 export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf {
@@ -51,6 +57,8 @@ export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf
   advance(frameMs: number, frame: EngineFrame): void
   /** Forgets the pacer's schedule and the step's remainder (a hidden tab, a jump). */
   resetClock(): void
+  /** The dynamic resolution governor: its role follows the mode; main.ts pins it (manual resolution) and feeds it. */
+  readonly governor: Governor
 }
 
 let tier: BudgetTier = 'desktop'
@@ -61,6 +69,8 @@ let pacer: FramePacer | null = null
 let fixed: FixedStep = createFixedStep(profile.simHz)
 let blurStrength = 1
 let opts: PacingInit | null = null
+const DEFAULT_RANGE: GovernorRange = { min: 0.5, max: 1, quality: 0.67 }
+let governor: Governor = createGovernor(DEFAULT_RANGE)
 
 const store = (): Store | null | undefined => (opts?.storage === undefined ? save.prefs : opts.storage)
 
@@ -86,6 +96,7 @@ const apply = () => {
   profile = perfProfile(tier, mode)
   pacer = rate > 0 ? createFramePacer(rate) : null
   if (profile.simHz !== simHz) fixed = createFixedStep(profile.simHz)
+  governor.setRole(mode === 'quality' ? 'guard' : 'drive')
   applyBlur()
 }
 
@@ -97,9 +108,11 @@ export const pacingFeature: PacingFeature = {
   get rate() { return rate },
   get motionBlur() { return blurStrength },
   get interval() { return pacer?.interval ?? 0 },
+  get governor() { return governor },
   init(init: PacingInit) {
     opts = init
     tier = init.tier
+    governor = createGovernor(init.scaleRange ?? DEFAULT_RANGE)
     rate = init.rate !== undefined && Number.isFinite(init.rate) && init.rate >= 0 ? init.rate : 60
     try { blurStrength = parseBlur(store()?.getItem(BLUR_KEY)) } catch { blurStrength = 1 }
     profile = perfProfile(tier, modeOf(rate))

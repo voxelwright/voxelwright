@@ -94,6 +94,15 @@ console.log('guide')
   check(near(left.bearing, -Math.PI / 2), 'facing east, one to the north is to the left (-90°)')
   check(near(Math.abs(behind.bearing), Math.PI) && Math.abs(behind.bearing) <= Math.PI, 'behind is ±180° and stays in range')
   check(Math.abs(checkpointGuide({ x: 0, z: 0, yaw: 6 * Math.PI }, { x: 0, z: -1 }).bearing) < 1e-9, 'a yaw of many turns is wrapped')
+  // #704 (the lead's look at 2110 m): in a straight tunnel the arrow pointed down-right at "750 m". The bearing is the
+  // straight line to the gate off the car's nose; Bay to Broadway's tunnel runs west and its next gate, Washington Square,
+  // lies east of the bore, so from the tunnel's far end the gate really is behind the car.
+  {
+    const west = (3 * Math.PI) / 2, car = { x: 51170, z: 66567, yaw: west }, gate = { x: 51921.6, z: 66175.7 }
+    const g = checkpointGuide(car, gate), expected = Math.atan2(gate.x - car.x, -(gate.z - car.z)) - west
+    check(near(Math.cos(g.bearing), Math.cos(expected)) && near(Math.sin(g.bearing), Math.sin(expected)) && Math.abs(g.bearing) > 2.5 && near(g.distance, Math.hypot(gate.x - car.x, gate.z - car.z)), `heading west with the gate to the east, the arrow points behind (bearing ${g.bearing.toFixed(2)} rad, ${Math.round(g.distance)} m)`)
+    check(Math.abs(checkpointGuide({ ...car, yaw: Math.PI / 2 }, gate).bearing) < 0.7, 'and turned to face the gate, it points ahead')
+  }
 }
 
 console.log('countdown labels')
@@ -187,6 +196,12 @@ console.log('HUD')
   check(plate('split').getAttribute('data-tone') === 'ahead' && byClass(plate('split'), 'big').textContent === '-0.42', 'split ahead: green tone, -0.42')
   hud.update({ ...racing(), splitDelta: 1.07 })
   check(plate('split').getAttribute('data-tone') === 'behind' && byClass(plate('split'), 'big').textContent === '+1.07', 'split behind: red tone, +1.07')
+  // #704 (the lead's look at 2110 m): with no best run to compare against the plate said "--" for the whole race.
+  hud.update({ ...racing(), splitDelta: null })
+  check(plate('split').hidden && !/SPLIT|--/.test(seenText(root)) && !deriveHud({ ...racing(), splitDelta: null }).showSplit && !deriveHud({ ...racing(), splitDelta: NaN }).showSplit, `no delta, no split plate (reads "${seenText(root).slice(0, 50)}")`)
+  hud.update({ ...racing(), splitDelta: 0 })
+  check(!plate('split').hidden && deriveHud({ ...racing(), splitDelta: 0 }).showSplit && byClass(plate('split'), 'big').textContent === '0.00', 'a delta of exactly 0 is a delta: the plate shows, level')
+  hud.update({ ...racing(), splitDelta: 1.07 })
   check(byClass(plate('heat'), 'vx-lamp').getAttribute('data-vx-light') === 'accent' && byClass(plate('heat'), 'vx-badge'), 'the heat status is a kit badge with a lamp')
   check(!plate('heat').hidden && plate('heat').getAttribute('data-status') === 'evading' && byClass(plate('heat'), 'name').textContent === 'EVADING', 'heat plate: EVADING')
   hud.update({ ...racing(), heat: { status: 'busted', level: 0.8 } })
@@ -229,6 +244,25 @@ console.log('HUD')
   check(seenText(byClass(plate('finish'), 'card')).startsWith('Finished Total time') && !/1st|of 1/.test(seenText(plate('finish'))) && plate('finish').getAttribute('data-podium') === 'false', `alone, the finish card says Finished, with no place (reads "${seenText(plate('finish')).slice(0, 40)}")`)
   hud.finish({ position: 2, racers: 6, totalTime: 83.4, bestLap: 40.1, copsWrecked: 2 })
   check(seenText(plate('finish')).startsWith('2nd of 6'), 'and against others it says the place again')
+
+  // #704 (the lead's look at the finish): the race stops calling `update` at the line, so the plates of its last frame
+  // (the "12 m" arrow, the speed, the split) stayed up behind the card; a sprint showed "Best lap --".
+  const plateNames = ['where', 'split', 'drive', 'heat', 'guide', 'countdown']
+  hud.update({ ...racing(), racers: 5, circuit: false, unit: 'kmh', checkpoint: { bearing: 0.1, distance: 12 } })
+  check(plateNames.every((c) => !plate(c).hidden || c === 'countdown') && text('dist') === '12 m', 'racing, 12 m from the last gate: its plates and arrow are up')
+  hud.finish({ position: 1, racers: 5, totalTime: 292.03, bestLap: null, copsWrecked: 0 })
+  check(plateNames.every((c) => plate(c).hidden), `at the line every race plate is put away, the stale arrow too (${plateNames.filter((c) => !plate(c).hidden).join(', ') || 'all away'})`)
+  check(!/12 m/.test(seenText(root)) && !/POSITION|SPLIT|KM\/H|MPH|ZONE/.test(seenText(root)), `and the finish card is all that reads (reads "${seenText(root).slice(0, 80)}")`)
+  check(!/Best lap/.test(seenText(plate('finish'))) && /Total time/.test(seenText(plate('finish'))), `a sprint's card has no best lap row (reads "${seenText(plate('finish')).slice(0, 70)}")`)
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
+  hud.finish({ position: 1, racers: 5, totalTime: 292.03, bestLap: 71.5, copsWrecked: 0 })
+  check(/Best lap 1:11.50/.test(seenText(plate('finish'))), `and a circuit's card has it (reads "${seenText(plate('finish')).slice(0, 70)}")`)
+  hud.update({ ...racing(), racers: 5, circuit: false, raceTime: 0.1 })
+  hud.update({ ...racing(), racers: 5, circuit: true, laps: 2, raceTime: 0.1 })
+  hud.finish({ position: 1, racers: 5, totalTime: 292.03, bestLap: null, copsWrecked: 0 })
+  check(/Best lap --/.test(seenText(plate('finish'))), 'a circuit with no lap timed says "--" there, the row kept')
+  check(deriveFinish({ position: 1, racers: 2, totalTime: 9, bestLap: 4, copsWrecked: 0 }).showBestLap && !deriveFinish({ position: 1, racers: 2, totalTime: 9, bestLap: 4, copsWrecked: 0 }, false).showBestLap, 'a finish with no word of the course shows a best lap only if there is one; the course says otherwise')
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   hud.destroy()
   check(!mount.children.includes(root), 'destroy takes it out')

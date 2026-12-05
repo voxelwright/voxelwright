@@ -3,7 +3,7 @@
 // it must flag the defect (and only it) and must not flag the control. No GPU, no browser, no release needed.
 //
 //   1. DEAD_END, DISCONNECTED, FLOATING_BUILDING, BREAKER_CLIP (a building and the carriageway), KERB_SEAM on planted input.
-//   2. FRAME_BLACK, MARKINGS_MISSING and MARKINGS_LOW_CONTRAST on a synthetic PNG with and without a stripe, through the PNG codec, the
+//   2. FRAME_BLACK, MARKINGS_MISSING, MARKINGS_LOW_CONTRAST and MARKINGS_UNREAD on a synthetic PNG with and without a stripe, through the PNG codec, the
 //      projection (held to a hand-worked pixel) and the whole image pass with a stand-in game client (no Chrome).
 //   3. Stations in drive order (every 50 m, gates, tunnel mouths, breakers), and the contact sheet marks flagged tiles.
 //   4. Where the staged release or the pilot squares are here, the real Bay to Broadway routes through every gate in order.
@@ -16,8 +16,9 @@ import { join } from 'node:path'
 import {
   BURIED_M, CLEARANCE_M, CLIP_DEPTH_M, EYE_M, FLOAT_M, KERB_TOL_M, MARK_CONTRAST_MIN, Poly, STATION_EVERY_M, breakerGeometry, captureStations, clearanceOf,
   courseNodes, detectBreakerClip, detectDeadEnds, detectDisconnected, detectFloatingBuildings, detectKerbSeams, fakeClient, imagePass,
-  blackShare, judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, project, readPack, renderStationSheet, stationCamera, stationOf, unproject,
+  blackShare, judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, paintExpected, project, readPack, renderStationSheet, stationCamera, stationOf, unproject,
 } from '../../scripts/audit-course.mjs'
+import { STYLE, marksOf, paintPlan } from '../sf/marks.mjs'
 import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.mjs'
 
 const failures = []
@@ -283,6 +284,67 @@ await test('the image pass keeps a frame a station through a stand-in client, me
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
+// A street graph of plain data: a two-way road is two directed roads; lines in cells (10 cm).
+const street = (way, a, b, { name = 'Test Street', highway = 'tertiary', oneway = false, lanes = 1, inferred = true } = {}) => {
+  const fwd = { id: `${way}/${a.n}/${b.n}`, nodes: [a.n, b.n], line: [a.at, b.at], lanes, lanesInferred: inferred, highway, name, tunnel: 'no', bridge: 'no' }
+  return oneway ? [fwd] : [fwd, { ...fwd, id: `${way}/${b.n}/${a.n}`, nodes: [b.n, a.n], line: [b.at, a.at] }]
+}
+const TAGS = { tracks: [], grid: [], marked: [], apart: [] }
+
+await test('the paint rule: a centre line on a two-way street of the grid or one whose lanes OSM counts, not on one nobody counted, nor on one carriageway of a divided street', () => {
+  const P = (n, x, z) => ({ n, at: [x, z] })
+  const graphs = [{ square: '551.0_4183.0', roads: [
+    ...street(1, P(1, 0, 0), P(2, 0, -2000)),
+    ...street(2, P(3, 500, 0), P(4, 500, -2000), { highway: 'residential' }),
+    ...street(3, P(5, 1000, 0), P(6, 1000, -2000), { highway: 'residential' }),
+    // A two-way way with a one-way of its name 11 m beside it: one carriageway of a divided street (the Broadway Tunnel's east approach).
+    ...street(4, P(7, 1500, 0), P(8, 1500, -2000), { name: 'Broadway', highway: 'primary' }),
+    ...street(5, P(9, 1610, -2000), P(10, 1610, 0), { name: 'Broadway', highway: 'primary', oneway: true, lanes: 3, inferred: false }),
+  ] }]
+  const tags = { ...TAGS, marked: [3] }
+  const { paint } = paintPlan(graphs, { tags })
+  assert.deepEqual([1, 2, 3, 4, 5].map((w) => paint.get([...paint.keys()].find((k) => k.startsWith(`${w}/`))).why), [null, 'unmarked', null, 'divided', 'one-way'])
+  const yellow = marksOf(graphs, { tags }).segs.filter((g) => (g[4] & 15) === STYLE.yellowDouble).map((g) => g[0])
+  assert.deepEqual(yellow.sort((a, b) => a - b), [0, 1000], 'yellow down the grid street and the counted residential one only')
+})
+
+await test('an auditor fed only the marks the page draws has no reading where the page drew none; held to the street graph it flags each station MISSING, and says why where no paint belongs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'audit-course-'))
+  try {
+    const P = (n, x, z) => ({ n, at: [x, z] })
+    // The course runs north up a two-way street of the grid (x 0) into a residential street nobody counted the lanes of (x 0, further north), then a one-way of two lanes.
+    const graphs = [{ square: '551.0_4183.0', roads: [
+      ...street(1, P(1, 0, 0), P(2, 0, -1500)),
+      ...street(2, P(2, 0, -1500), P(3, 0, -3000), { highway: 'residential' }),
+      ...street(3, P(3, 0, -3000), P(4, 0, -4500), { oneway: true, lanes: 2, inferred: false }),
+    ] }]
+    const poly = new Poly([[0, 0], [0, -450]])
+    const route = { poly, stands: [{ id: 'start', s: 0 }, { id: 'finish', s: 450 }], portals: [], tunnelAt: () => false }
+    const stations = makeStations(route, []).filter((s) => [0, 50, 100, 200, 250, 350, 400].includes(Math.round(s.dM)))
+    const cameras = new Map(stations.map((s) => [s.n, [s.x, 1.3, s.z, s.headingDeg, -3, 70]]))
+    // The page drew no paint at all (its marks lost the street): the stand-in paints nothing.
+    await captureStations({ stations, cameras, size: [W, H], out: join(dir, 'bare'), client: fakeClient({ marks: [], size: [W, H], dir }), settleMs: 0 })
+    // The auditor before #704 measured the page's own lines, and here the page has none: no station had a reading and nothing was flagged.
+    const pageMarks = []
+    const old = stations.map((s) => judgeMarks(measureMarks(decodePng(readFileSync(join(dir, 'bare', `${s.n}.png`))), cameras.get(s.n), pageMarks, 0)))
+    assert.deepEqual(old, stations.map(() => null), 'the old reading flags nothing')
+    const expect = paintExpected(graphs, TAGS, poly)
+    const r = imagePass({ stations, frameDir: join(dir, 'bare'), expect, groundOf: () => 0 })
+    const byStation = Object.fromEntries(stations.map((s) => [Math.round(s.dM), r.flags.filter((f) => f.station === s.n).map((f) => f.type)]))
+    assert.deepEqual(byStation[0], ['MARKINGS_MISSING']); assert.deepEqual(byStation[50], ['MARKINGS_MISSING']); assert.deepEqual(byStation[100], ['MARKINGS_MISSING'])
+    assert.deepEqual(byStation[200], []); assert.deepEqual(byStation[250], [])
+    assert.deepEqual(byStation[350], ['MARKINGS_MISSING'], 'the one-way street\'s lane dashes are missing too')
+    const cov = r.results.MARKINGS_UNREAD.extra.coverage
+    assert.deepEqual(cov.why.unmarked, stations.filter((s) => [200, 250].includes(Math.round(s.dM))).map((s) => s.n), 'the residential street is set aside: no paint belongs there')
+    assert.equal(cov.judged + cov.unread + cov.noPaintExpected + cov.framesMissing, stations.length, cov.note)
+    // Painted, the same stations are clean.
+    const lines = [[[0, -2], [0, -150]]]
+    const painted = fakeClient({ marks: lines, size: [W, H], dir })
+    await captureStations({ stations: stations.filter((s) => s.dM < 160), cameras, size: [W, H], out: join(dir, 'painted'), client: painted, settleMs: 0 })
+    assert.deepEqual(imagePass({ stations: stations.filter((s) => s.dM < 160), frameDir: join(dir, 'painted'), expect, groundOf: () => 0 }).flags.map((f) => f.type), [], 'painted is clean')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 await test('the contact sheet numbers every station and outlines the ones with a flag', () => {
   const img = (v) => ({ width: 64, height: 36, rgb: Buffer.alloc(64 * 36 * 3, v) })
   const entries = [1, 2, 3, 4, 5].map((n) => ({ n, dM: n * 50, kind: n === 3 ? 'gate' : 'tick', ref: n === 3 ? 'tunnel-bore' : null, image: img(120), flags: n === 2 ? ['DEAD_END'] : [] }))
@@ -361,7 +423,7 @@ await test('Bay to Broadway routes through every gate in order and the tunnel bo
     assert.ok(report.stations.every((s, i) => s.n === i + 1 && (i === 0 || s.dM >= report.stations[i - 1].dM)))
     assert.ok(report.lengthM > 3000, `length ${report.lengthM}`)
     for (const t of ['DEAD_END', 'DISCONNECTED', 'KERB_SEAM']) assert.ok(report.detectors[t].ran, `${t} ran`)
-    assert.equal(report.summary.length, 9, 'a line a flag type')
+    assert.equal(report.summary.length, 10, 'a line a flag type')
     console.log(`       ${report.stations.length} stations over ${report.lengthM} m (${found.whole ? 'staged release' : 'pilot squares'}): ${report.summary.slice(0, 5).join(' | ')}`)
     if (!found.whole) assert.equal(report.detectors.FLOATING_BUILDING.ran, false, 'without tiles the building detector says it was skipped, not that it found nothing')
   } finally { rmSync(dir, { recursive: true, force: true }) }

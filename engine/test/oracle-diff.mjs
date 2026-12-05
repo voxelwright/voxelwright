@@ -4,12 +4,15 @@
 
 import assert from 'node:assert/strict'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { HERO_SUBROLE } from '../sf/hero-mesh.mjs'
+import { HERO_SUBROLES } from '../page/hero-limits.mjs'
 import {
   analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
-  tolerantDifference, writeContainer,
+  reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer,
 } from '../sf/oracle-diff.mjs'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 
@@ -122,7 +125,7 @@ function scene() {
     else if (x >= 31 && x < 34) paintPixel(c, x, y, { layer: LAYER.CHROME_METAL, baked: 240, raw: 200 })
     else paintPixel(c, x, y, { layer: LAYER.TRIM_MATTE, baked: TRIM_SRC + TINT, raw: TRIM_SRC, subrole: GRILLE_INTAKE_SUBROLE })
   }
-  assert.equal(GRILLE_INTAKE_SUBROLE, HERO_SUBROLE.GRILLE_INTAKE, 'the copied subrole id matches the bake')
+  assert.equal(GRILLE_INTAKE_SUBROLE, HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE, 'the copied subrole id matches the bake')
   const f = captureFields(c, { tolerancePx: 1 })
   assert.equal(f.paintTrim[20 * W + 30], 0, 'the slat side between backing and chrome is enclosed')
   assert.equal(f.paintTrim[5 * W + 30], 1, 'paint 7 px above the backing is still read')
@@ -269,6 +272,76 @@ function scene() {
   assert.equal(blobs[4].promoted, 'new'); assert.equal(blobs[1].promoted, 'worse'); assert.equal(blobs[0].promoted, undefined)
   assert.equal(isListed({}), true, 'a blob without the flag (an older defects.json) is listed')
   ok('promotion: new before worse, score floor, cap per shot + channel')
+}
+
+// ── Surface smoothness (#584 B2) ──
+{
+  // A gently curved panel (a cylinder seen side-on) with a sharp crease, a 2-pixel shut-line gap and a soft
+  // character line: the creases are smooth along themselves, so none of it reads as crumple.
+  const W = 320, H = 200, ss = 2, N = W * H
+  const panel = (lumps) => {
+    const normals = new Float32Array(N * 3), paint = new Uint8Array(N)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = y * W + x
+      if (x === 150 || x === 151) continue // shut line: no paint
+      paint[p] = 1
+      let a = (x - W / 2) / 900 + (y > 120 ? 0.35 : 0) // crease at y 120 (20 degrees)
+      let b = 0.06 * Math.tanh((y - 60) / 3) // soft character line
+      if (lumps) { // generator crumple: about a degree, 12-16 capture pixels (2-3 cm) across, every way
+        a += 0.018 * Math.sin(x * 0.5 + y * 0.2) * Math.sin(y * 0.45 - x * 0.15)
+        b += 0.018 * Math.sin(y * 0.5 + x * 0.25) * Math.cos(x * 0.4)
+      }
+      const n = [Math.sin(a), Math.sin(b), Math.cos(a) * Math.cos(b)], l = Math.hypot(...n)
+      normals.set(n.map((v) => v / l), p * 3)
+    }
+    return { normals, paint }
+  }
+  const smooth = panel(false), rough = panel(true)
+  const a = surfaceSmoothness(smooth.normals, smooth.paint, W, H, ss), b = surfaceSmoothness(rough.normals, rough.paint, W, H, ss)
+  assert.ok(a.fine < 0.02 && a.mid < 0.02, `a panel with a crease, a gap and a soft line is smooth (fine ${a.fine}, mid ${a.mid})`)
+  assert.ok(a.lines > 0, 'the crease registers as a line, not as crumple')
+  assert.ok(b.fine > SMOOTHNESS_DEFAULTS.maxCrumple && b.fine > 0.5, `the same panel with one-degree lumps is crumpled (fine ${b.fine})`)
+  // Through the capture path: the 8-bit planes of a synthetic capture keep the verdicts.
+  const i8 = (n) => Int8Array.from(n, (v) => Math.round(v * 127))
+  const f = { N, W, H, ss, paint: smooth.paint }
+  const both = smoothnessChannel({ bakedNormal: i8(smooth.normals), rawNormal: i8(rough.normals) }, f)
+  assert.equal(both.baked.pass, true, `8-bit smooth panel passes (fine ${both.baked.fine})`)
+  assert.equal(both.raw.pass, false, `8-bit crumpled panel fails (fine ${both.raw.fine})`)
+  ok('smoothness: creases, gaps and soft lines score ~0; lumps fail, also through 8-bit capture normals')
+
+  // The old output: the patrol's Tripo source on the 109be2bb oracle capture (local archive; skipped elsewhere).
+  const archived = join(homedir(), '.cache', 'vw-workbench-archive', 'car2-patrol-109be2bb', 'oracle', 'podium-white-3q.capture.bin')
+  if (existsSync(archived)) {
+    const capture = decodeCapture(readFileSync(archived))
+    const r = smoothnessChannel(capture, captureFields(capture))
+    assert.equal(r.raw.pass, false, `the patrol's Tripo source is crumpled (fine ${r.raw.fine})`)
+    ok(`smoothness: the archived patrol source fails (fine ${r.raw.fine}, bake ${r.baked.fine})`)
+  } else console.log(`  skip smoothness on the archived patrol capture (no ${archived})`)
+}
+
+// ── Reflection-line straightness (#584) ──
+{
+  // A panel curving both ways (its reflection lines bend gently), then the same with 15-cm waves in its normals: the
+  // waves wobble the lines and score worse; a crease and a shut-line gap do not.
+  const W = 640, H = 240, N = W * H
+  const panel = (amp) => {
+    const normals = new Float32Array(N * 3), paint = new Uint8Array(N)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = y * W + x
+      if (x === 300 || x === 301) continue
+      paint[p] = 1
+      const wave = amp * Math.sin(2 * Math.PI * x / 34) * Math.cos(2 * Math.PI * y / 50)
+      const up = (y - H / 2) / 260 + (x - W / 2) * (y - H / 2) / 400000 + (y > 170 ? 0.3 : 0) + wave
+      const n = [(x - W / 2) / 1500, up, 1], l = Math.hypot(...n)
+      normals.set(n.map((v) => v / l), p * 3)
+    }
+    return { normals, paint }
+  }
+  const clean = panel(0), wavy = panel(0.03)
+  const a = reflectionStraightness(clean.normals, clean.paint, W, H, 1), b = reflectionStraightness(wavy.normals, wavy.paint, W, H, 1)
+  assert.ok(a.wobbleDeg < 2, `straight bending lines read straight (${JSON.stringify(a)})`)
+  assert.ok(b.wobbleDeg > 3 * a.wobbleDeg && b.wobbleDeg > 4, `wavy lines read wavy (${JSON.stringify(a)} vs ${JSON.stringify(b)})`)
+  ok(`straightness: clean ${a.wobbleDeg} degrees, wavy ${b.wobbleDeg}`)
 }
 
 assert.ok(Math.abs(linearDepth(depthAt(123), NEAR, FAR) - 123) < 1e-6)

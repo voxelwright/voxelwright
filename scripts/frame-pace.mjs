@@ -20,9 +20,12 @@
 //       Judges a ring already dumped (the Studio tool `game_ext_pace_dump`, or a run's ring.json).
 //   node scripts/frame-pace.mjs --compare before.json after.json
 //       Prints the deltas between two reports (pace-report.json) or two rings, marking each that got worse.
+//       A before-report made with the old raw-millisecond figures is judged again in vsyncs from the ring.json beside it;
+//       with no ring it says plainly that its lock, sawtooth and hitch figures are not comparable (the raw rows still are).
 //
 // Writes into --out (default ./frame-pace-out): ring.json (a run), pace-report.json and pace-strip.png. The report's
-// figures and their definitions are pace-probe.ts `analysePace` (one copy, the unit test's too).
+// figures and their definitions are pace-probe.ts `analysePace` (one copy, the unit test's too): frames are judged in
+// whole vsyncs of the display's period measured from the run; the old raw-millisecond figures are kept under `raw`.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -53,12 +56,13 @@ const { values: opt, positionals } = parseArgs({
     label: { type: 'string', description: 'a word for the report and the strip (e.g. "smoke, not a measurement")' },
     'require-timed': { type: 'string', description: 'GPU buckets (comma-separated) that must each be timed at least once, or the run fails' },
     dump: { type: 'string', description: 'judge this dumped ring instead of recording' },
-    'target-ms': { type: 'string', description: 'the interval to judge against (default: the pacer\'s lock, else the display\'s)' },
+    'target-ms': { type: 'string', description: 'the interval to judge against, in ms (default: the pacer\'s lock, else every refresh); it is turned into whole vsyncs with the measured period' },
     compare: { type: 'boolean', description: 'print the deltas between two reports or rings (two paths)' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
 })
 
+const PACE_REPORT_SCHEMA = 'voxelwright.pace-report/2'
 const say = (s) => console.log(`frame-pace: ${s}`)
 
 if (opt.help) {
@@ -66,11 +70,23 @@ if (opt.help) {
   process.exit(0)
 }
 
-/** A report from a path holding either a report or a ring dump. */
+/**
+ * A report from a path holding a report or a ring dump. A report made before the vsync figures (schema /1) is judged
+ * again from the ring beside it (`ring.json`, when it holds the same frames); with no ring its lock, sawtooth and
+ * hitch figures are in the old raw milliseconds and cannot be compared with vsync ones: `notComparable` says so.
+ */
 const reportOf = (path, targetMs) => {
   const doc = JSON.parse(readFileSync(path, 'utf8'))
-  if (doc.schema === 'voxelwright.pace-report/1') return doc
+  if (doc.schema === PACE_REPORT_SCHEMA) return doc
   if (doc.schema === PACE_SCHEMA) return analysePace(doc, { targetMs })
+  if (doc.schema === 'voxelwright.pace-report/1') {
+    const ringPath = join(dirname(resolve(path)), 'ring.json')
+    const ring = existsSync(ringPath) ? JSON.parse(readFileSync(ringPath, 'utf8')) : null
+    if (ring?.schema === PACE_SCHEMA && ring.frames === doc.frames) return { ...analysePace(ring), recomputedFrom: ringPath }
+    const { lockPct, sawtoothP95, hitches15x, hitches25x, discontinuities, targetMs: rawTarget, targetFrom } = doc
+    return { ...doc, schema: PACE_REPORT_SCHEMA, lockPct: null, sawtoothP95: null, hitchesMissed: null, hitches25x: null, alternatingPct: null, standard: null,
+      raw: { targetMs: rawTarget, targetFrom, lockPct, sawtoothP95, hitches15x, hitches25x, discontinuities }, notComparable: `${path} was made with the old raw-millisecond figures and has no ring beside it to judge again` }
+  }
   throw new Error(`${path} is neither a pace report nor a pace ring (schema ${doc.schema})`)
 }
 
@@ -81,15 +97,27 @@ if (opt.compare) {
   const rows = []
   // [name, before, after, which way is worse (1: up is worse, -1: down is worse), how much change counts]
   const add = (name, x, y, worse, noise) => rows.push([name, x, y, worse, noise])
-  add('lockPct', a.lockPct, b.lockPct, -1, 0.5)
-  add('sawtoothP95 ms', a.sawtoothP95, b.sawtoothP95, 1, 0.1)
-  add('hitches15x', a.hitches15x, b.hitches15x, 1, 0)
-  add('hitches25x', a.hitches25x, b.hitches25x, 1, 0)
+  add('lockPct (vsyncs)', a.lockPct, b.lockPct, -1, 0.5)
+  add('sawtoothP95 ms (vsyncs)', a.sawtoothP95, b.sawtoothP95, 1, 0.1)
+  add('alternatingPct', a.alternatingPct, b.alternatingPct, 1, 0.5)
+  add('hitchesMissed', a.hitchesMissed, b.hitchesMissed, 1, 0)
+  add('hitches25x (vsyncs)', a.hitches25x, b.hitches25x, 1, 0)
+  add('longestFreezeMs', a.longestFreezeMs, b.longestFreezeMs, 1, 0.25)
+  // The old raw-millisecond figures, in both reports, so a run still compares with one made before the vsync figures.
+  add('raw lockPct', a.raw?.lockPct, b.raw?.lockPct, -1, 0.5)
+  add('raw sawtoothP95 ms', a.raw?.sawtoothP95, b.raw?.sawtoothP95, 1, 0.1)
+  add('raw hitches15x', a.raw?.hitches15x, b.raw?.hitches15x, 1, 0)
+  add('raw hitches25x', a.raw?.hitches25x, b.raw?.hitches25x, 1, 0)
   for (const k of ['p50', 'p95', 'p99', 'max']) add(`presentDt ${k} ms`, a.presentDt?.[k], b.presentDt?.[k], 1, 0.25)
   for (const name of CPU_BUCKETS) for (const k of ['mean', 'p99']) add(`cpu ${name} ${k}`, a.cpu?.[name]?.[k], b.cpu?.[name]?.[k], 1, 0.1)
   for (const name of GPU_BUCKETS) for (const k of ['mean', 'p99']) add(`gpu ${name} ${k}`, a.gpu?.[name]?.[k], b.gpu?.[name]?.[k], 1, 0.1)
   const f = (v) => (v === null || v === undefined ? '-' : String(v))
   let worse = 0
+  for (const [name, r] of [['before', a], ['after', b]]) {
+    if (r.notComparable) console.log(`NOT COMPARABLE (${name}): ${r.notComparable}. Its lock, sawtooth and hitch rows below are blank; the raw rows and the per-pass times still compare.`)
+    else if (r.recomputedFrom) console.log(`${name}: old-format report judged again in vsyncs from ${r.recomputedFrom}`)
+    if (r.periodMs) console.log(`${name}: period ${r.periodMs} ms (${r.periodFrom}), target ${r.targetVsyncs} vsync${r.targetVsyncs === 1 ? '' : 's'}`)
+  }
   console.log(`${'figure'.padEnd(26)}${'before'.padStart(10)}${'after'.padStart(10)}${'delta'.padStart(10)}`)
   for (const [name, x, y, dir, noise] of rows) {
     if ((x === null || x === undefined) && (y === null || y === undefined)) continue
@@ -99,7 +127,7 @@ if (opt.compare) {
     if (bad) worse++
     console.log(`${name.padEnd(26)}${f(x).padStart(10)}${f(y).padStart(10)}${f(delta).padStart(10)}${bad ? '  WORSE' : ''}`)
   }
-  console.log(`${worse} figure${worse === 1 ? '' : 's'} worse; standards after: lock ${f(b.standard?.lockPct)}, sawtooth ${f(b.standard?.sawtoothP95)}, no 2.5x hitch ${f(b.standard?.hitches25x)}`)
+  console.log(`${worse} figure${worse === 1 ? '' : 's'} worse; standards after (vsyncs): lock ${f(b.standard?.lockPct)}, sawtooth ${f(b.standard?.sawtoothP95)}, no 2.5x hitch ${f(b.standard?.hitches25x)}`)
   process.exit(0)
 }
 
@@ -118,7 +146,7 @@ function drawStrip(dump, report, label = '') {
   const per = Math.max(1, Math.ceil(n / cols))
   const W = cols + 80, PAD = 70
   // The title in as many lines as the strip's width needs (a short run's strip is narrow): 6 px a character.
-  const title = `PACE STRIP${label ? ` - ${label}` : ''} - TARGET ${report.targetMs} MS - LOCK ${report.lockPct ?? '-'}% - SAW P95 ${report.sawtoothP95 ?? '-'} - HITCH 1.5X ${report.hitches15x} 2.5X ${report.hitches25x} - ${n} FRAMES${per > 1 ? ` (${per}/PX)` : ''}`
+  const title = `PACE STRIP${label ? ` - ${label}` : ''} - TARGET ${report.targetVsyncs} VSYNC (${report.targetMs} MS) - LOCK ${report.lockPct ?? '-'}% - SAW P95 ${report.sawtoothP95 ?? '-'} MS - MISSED ${report.hitchesMissed} 2.5X ${report.hitches25x} - ${n} FRAMES${per > 1 ? ` (${per}/PX)` : ''}`
   const perLine = Math.max(10, Math.floor((W - 8) / 6)), titleLines = []
   for (const part of title.split(' - ')) {
     const last = titleLines.length - 1
@@ -134,14 +162,16 @@ function drawStrip(dump, report, label = '') {
   const H = titleH + topH + 8 + gpuH + 8 + evH + 6 + legendH
   const img = canvas(W, H, INK.back)
   const target = report.targetMs
-  const maxMs = Math.max(3 * target, Math.min(6 * target, report.presentDt.max ?? 0))
+  const maxMs = Math.max(3 * target, 3 * (report.periodMs ?? target) + target, Math.min(6 * target, report.presentDt.max ?? 0))
   const yTop = titleH, yGpu = titleH + topH + 8, yEv = yGpu + gpuH + 8
   const yOf = (ms) => yTop + topH - Math.round((Math.max(0, Math.min(maxMs, ms)) / maxMs) * topH)
   rect(img, PAD, yTop, cols, topH, INK.panel)
   rect(img, PAD, yGpu, cols, gpuH, INK.panel)
-  // The target band (target +-1.5 ms), and the 1.5x and 2.5x lines.
-  rect(img, PAD, yOf(target + 1.5), cols, Math.max(1, yOf(target - 1.5) - yOf(target + 1.5)), INK.band)
-  for (let x = 0; x < cols; x += 4) { rect(img, PAD + x, yOf(1.5 * target), 2, 1, INK.warn); rect(img, PAD + x, yOf(2.5 * target), 2, 1, INK.bad) }
+  // The target band (the target's own refresh, half a period either side), the first missed refresh's line and the 2.5x line.
+  const period = report.periodMs ?? target
+  const missedMs = target + period, freezeMs = Math.ceil(2.5 * report.targetVsyncs) * period
+  rect(img, PAD, yOf(target + period / 2), cols, Math.max(1, yOf(target - period / 2) - yOf(target + period / 2)), INK.band)
+  for (let x = 0; x < cols; x += 4) { rect(img, PAD + x, yOf(missedMs), 2, 1, INK.warn); rect(img, PAD + x, yOf(freezeMs), 2, 1, INK.bad) }
   const cpuNames = CPU_BUCKETS.filter((b) => b !== 'gapMs')
   // With GPU times (pace-probe.ts reads the frame clock), the GPU panel stacks each column's frame with the most timed
   // buckets: the clock times its pace phase on every other frame it times, so the longest interval's frame may have
@@ -166,7 +196,7 @@ function drawStrip(dump, report, label = '') {
     const dt = dump.presentDtMs[f]
     if (typeof dt === 'number') {
       // A late frame is a line from the target up to its interval, so a single one stands out at any width.
-      if (dt > 1.5 * target) rect(img, x, yOf(dt), 1, Math.max(2, yOf(target) - yOf(dt)), dt > 2.5 * target ? INK.bad : INK.warn)
+      if (Math.max(1, Math.round(dt / period)) > report.targetVsyncs) rect(img, x, yOf(dt), 1, Math.max(2, yOf(target) - yOf(dt)), Math.max(1, Math.round(dt / period)) >= Math.ceil(2.5 * report.targetVsyncs) ? INK.bad : INK.warn)
       else rect(img, x, yOf(dt) - 1, 1, 2, INK.dot)
     }
     for (let b = 0; b < EVENT_NAMES.length; b++) {
@@ -182,8 +212,8 @@ function drawStrip(dump, report, label = '') {
   titleLines.forEach((line, k) => text(img, 4, 5 + 10 * k, line, INK.text))
   text(img, 4, yTop + 2, 'FRAME', INK.dim); text(img, 4, yTop + 11, 'MS', INK.dim)
   text(img, 4, yOf(target) - 3, `${Math.round(target * 10) / 10}`, INK.dim)
-  text(img, 4, yOf(2.5 * target) - 3, '2.5X', INK.bad)
-  text(img, 4, yOf(1.5 * target) - 3, '1.5X', INK.warn)
+  text(img, 4, yOf(freezeMs) - 3, '2.5X', INK.bad)
+  text(img, 4, yOf(missedMs) - 3, 'MISS', INK.warn)
   text(img, 4, yGpu + 2, 'GPU', INK.dim); text(img, 4, yGpu + 11, gpuTimed ? `0-${Math.round(target)}` : 'RAN', INK.dim)
   if (!gpuTimed) text(img, 4, yGpu + 20, 'UNTIMED', INK.warn)
   text(img, 4, yEv, 'EVENTS', INK.dim)
@@ -210,8 +240,8 @@ const finish = (dump, extra, race = null) => {
   }
   writeFileSync(join(out, 'pace-report.json'), `${JSON.stringify(report, null, 1)}\n`)
   writeFileSync(join(out, 'pace-strip.png'), drawStrip(dump, report, opt.label ? opt.label.toUpperCase() : ''))
-  say(`${dump.frames} frames, target ${report.targetMs} ms (${report.targetFrom}): lock ${report.lockPct}%, sawtooth p95 ${report.sawtoothP95} ms, hitches ${report.hitches15x} over 1.5x and ${report.hitches25x} over 2.5x`)
-  for (const h of report.topHitches.slice(0, 12)) say(`  frame ${h.frame}: ${h.presentDtMs} ms (${h.ratio}x) blamed on ${h.blame ? `${h.blame.kind} ${h.blame.bucket} (+${h.blame.excessMs} ms)` : 'nothing over its median'}${h.events.length ? `, events ${h.events.join(' ')}` : ''}, at ${h.at.join(', ')} m${h.courseM !== undefined ? ` (${h.courseM} m along the course)` : ''}`)
+  say(`${dump.frames} frames, period ${report.periodMs} ms (${report.periodFrom}), target ${report.targetVsyncs} vsync${report.targetVsyncs === 1 ? '' : 's'} = ${report.targetMs} ms (${report.targetFrom}): lock ${report.lockPct}%, sawtooth p95 ${report.sawtoothP95} ms (${report.alternatingPct}% of pairs alternate), ${report.hitchesMissed} frames missed a vsync, ${report.hitches25x} at 2.5x or worse, longest freeze ${report.longestFreezeMs} ms; raw ms: lock ${report.raw.lockPct}%, sawtooth ${report.raw.sawtoothP95} ms`)
+  for (const h of report.topHitches.slice(0, 12)) say(`  frame ${h.frame}: ${h.presentDtMs} ms (${h.vsyncs} vsyncs) blamed on ${h.blame ? `${h.blame.kind} ${h.blame.bucket} (+${h.blame.excessMs} ms)` : 'nothing over its median'}${h.events.length ? `, events ${h.events.join(' ')}` : ''}, at ${h.at.join(', ')} m${h.courseM !== undefined ? ` (${h.courseM} m along the course)` : ''}`)
   if (report.topHitches.length > 12) say(`  ... ${report.topHitches.length - 12} more in the report`)
   say(`wrote ${join(out, 'pace-report.json')} and ${join(out, 'pace-strip.png')}`)
 }
