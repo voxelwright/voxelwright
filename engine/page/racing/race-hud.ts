@@ -197,9 +197,10 @@ export function deriveHud(s: RaceHudState): HudView {
 
 /**
  * What the finish card says for a result: "1st of 6" (or "Finished" when racing alone: a place among one says
- * nothing), the total and best lap as times, cops wrecked as a count.
+ * nothing), the total as a time, the best lap as one too (on a circuit only: `circuit`, which the caller knows from the
+ * race, else a best lap there is), cops wrecked as a count.
  */
-export function deriveFinish(r: FinishResult) {
+export function deriveFinish(r: FinishResult, circuit = r.bestLap !== null) {
   const n = Math.max(1, Math.round(r.position)), tens = n % 100
   const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th'
   const solo = Math.round(r.racers) <= 1
@@ -208,6 +209,8 @@ export function deriveFinish(r: FinishResult) {
     of: solo ? '' : `of ${Math.max(1, Math.round(r.racers))}`,
     podium: !solo && n <= 3,
     total: formatTime(r.totalTime),
+    /** A best lap is a circuit's: a sprint runs once, so it has none to show. */
+    showBestLap: circuit,
     bestLap: r.bestLap === null ? '--' : formatTime(r.bestLap),
     cops: String(Math.max(0, Math.round(r.copsWrecked))),
   }
@@ -244,6 +247,10 @@ export const RACE_STYLE = /* css */ `
 .race-hud .chevron { inline-size: 26px; block-size: 26px; color: var(--race-nitro); rotate: calc(var(--bearing, 0) * 1rad); transition: rotate 90ms linear; filter: drop-shadow(0 0 6px currentColor); }
 .race-hud .guide[data-on-course="true"] .chevron { color: var(--race-go); }
 .race-hud .guide .dist { font-size: 20px; font-weight: 700; }
+/* The hints of walking (the Make bar, the held tool's key, the tool and walk keys of the realm's corner) stand where the speed
+   plate stands, and a player put on foot by a wreck would see them drawn under it: none is shown while a race is up
+   (the Make bar is, once opened, and the realm's Settings gear and Radio are). */
+html.racing :is(#ask:not(.open), #realm .held, #realm .act :is(.walks, .toolkey)) { display: none !important; }
 .race-hud .heat { top: 14px; right: 14px; inline-size: 190px; }
 .race-hud .heat .vx-badge { display: flex; margin-block-end: 6px; }
 .race-hud .heat .name { font-size: 13px; font-weight: 800; letter-spacing: 0.16em; }
@@ -284,15 +291,18 @@ export const RACE_STYLE = /* css */ `
   text-shadow: 0 4px 0 rgba(0, 0, 0, 0.45), 0 0 30px rgba(56, 208, 255, 0.55); animation: race-pop 0.9s ease-out; }
 .race-hud .countdown[data-go="true"] { color: var(--race-go); text-shadow: 0 4px 0 rgba(0, 0, 0, 0.45), 0 0 34px rgba(76, 255, 154, 0.7); }
 .race-hud .countdown[hidden] { display: none; }
-.race-hud .finish { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(8, 10, 16, 0.55); pointer-events: auto; }
+.race-hud .finish { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: auto;
+  /* Darker where the card stands, lighter at the edges: a notice at the top ("A new best time.") and the corner map stay readable. */
+  background: radial-gradient(ellipse 70% 80% at 50% 52%, rgba(8, 10, 16, 0.62), rgba(8, 10, 16, 0.3)); }
 .race-hud .finish[hidden] { display: none; }
-.race-hud .finish .card { inline-size: min(440px, calc(100vw - 32px)); padding: 22px 24px; display: grid; gap: 14px; position: static; }
+.race-hud .finish .card { inline-size: min(440px, calc(100vw - 32px)); padding: 22px 24px 6px; display: grid; gap: 14px; position: relative; translate: 0 -10px; } /* (relative, not static: the kit's solid is laid out against its card, and against the HUD's corner when the card is static) */
 .race-hud .finish .place { font-size: 56px; font-weight: 900; line-height: 1; }
 .race-hud .finish[data-podium="true"] .place { color: var(--race-gold); }
 .race-hud .finish dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 18px; margin: 0; }
 .race-hud .finish dt { color: var(--vx-ink-quiet, #9eb0ca); font-weight: 600; }
 .race-hud .finish dd { margin: 0; font-weight: 800; text-align: right; }
-.race-hud .finish .hint, .race-menu .hint { margin: 0; color: var(--vx-ink-quiet, #9eb0ca); font-size: 12px; font-weight: 500; }
+.race-hud .finish .hint, .race-menu .hint { margin: 0; color: var(--vx-ink-quiet, #9eb0ca); font-size: 12px; font-weight: 500; display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; }
+.race-hud .finish .hint { justify-content: space-between; }
 .race-hud .finish .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .race-hud .finish .actions .vx-button { flex: 1 1 auto; min-block-size: 44px; }
 @keyframes race-flash { 50% { opacity: 0.45; } }
@@ -322,16 +332,18 @@ export function ensureRaceStyle(doc: Document): void {
   doc.head.append(style)
 }
 
-/** A line of key names and what each does, as the kit sets them: `<kbd class="vx-kbd">R</kbd> Retry`. */
+/** A line of key names and what each does, as the kit sets them: `<span><kbd class="vx-kbd">R</kbd> Retry</span>` each, spaced apart so no name runs into the next key. */
 export function keyHint(doc: Document, parent: Element, pairs: readonly (readonly [string, string])[]): HTMLElement {
   const line = doc.createElement('p')
   line.className = 'hint'
-  pairs.forEach(([key, what], i) => {
+  for (const [key, what] of pairs) {
+    const pair = doc.createElement('span')
     const k = doc.createElement('kbd')
     k.className = 'vx-kbd'
     k.textContent = key
-    line.append(k, doc.createTextNode(` ${what}${i < pairs.length - 1 ? '   ' : ''}`))
-  })
+    pair.append(k, doc.createTextNode(` ${what}`))
+    line.append(pair)
+  }
   parent.append(line)
   return line as HTMLElement
 }
@@ -387,6 +399,7 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   el('span', 'cap', 'LAP', lapBox); const lap = el('span', 'big', '1/1', lapBox)
 
   const guide = el('div', 'plate vx-card guide', '', root)
+  guide.setAttribute('data-hud-clear', '') // a notice (hud.ts) stands under this plate and not behind it
   guide.setAttribute('aria-label', 'Next checkpoint')
   const chev = doc.createElementNS(SVG, 'svg')
   chev.setAttribute('class', 'chevron'); chev.setAttribute('viewBox', '0 0 24 24'); chev.setAttribute('aria-hidden', 'true')
@@ -429,8 +442,8 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Race finished')
   const place = el('div', 'place', '', card), placeOf = el('span', 'cap', '', card)
   const stats = el('dl', '', '', card)
-  const stat = (name: string) => { el('dt', '', name, stats); return el('dd', '', '', stats) }
-  const total = stat('Total time'), best = stat('Best lap'), cops = stat('Cops wrecked')
+  const stat = (name: string) => { const term = el('dt', '', name, stats); return { term, value: el('dd', '', '', stats) } }
+  const total = stat('Total time').value, bestRow = stat('Best lap'), best = bestRow.value, cops = stat('Cops wrecked').value
   const actions = el('div', 'actions', '', card)
   const buttons: Record<FinishAction, HTMLElement> = { retry: el('button', 'vx-button', 'Retry', actions), next: el('button', 'vx-button', 'Next Race', actions), free: el('button', 'vx-button', 'Free Roam', actions) }
   const fire = (action: FinishAction) => options.onAction?.(action)
@@ -459,6 +472,11 @@ export function raceHud(options: RaceHudOptions): RaceHud {
 
   let last: HudView | null = null
   let result: FinishResult | null = null
+
+  /** The race's plates and the count, put away: under the finish card nothing of the race that is over is still read. */
+  function putAwayPlates() {
+    for (const [key, node] of [['split', split], ['drive', drive], ['where', where], ['heat', heat], ['guide', guide], ['countdown', countdown]] as const) vis(`vis:${key}`, node, false)
+  }
 
   function paint(view: HudView) {
     root.hidden = false
@@ -509,13 +527,15 @@ export function raceHud(options: RaceHudOptions): RaceHud {
     finish(r) {
       result = r
       root.hidden = false
-      const f = deriveFinish(r)
+      const f = deriveFinish(r, last?.showLap)
+      putAwayPlates() // (the race stops calling `update` at the line: its last frame's plates, the "12 m" arrow among them, would stay)
       text('place', place, f.place)
       text('place-of', placeOf, f.of)
       vis('vis:place-of', placeOf, f.of !== '')
       attr('podium', finishLayer, 'data-podium', f.podium)
       text('total', total, f.total)
       text('best', best, f.bestLap)
+      vis('vis:best', bestRow.term, f.showBestLap); vis('vis:best-value', best, f.showBestLap)
       text('cops', cops, f.cops)
       vis('vis:finish', finishLayer, true)
       if (last) last = { ...last, finished: true, racing: false }

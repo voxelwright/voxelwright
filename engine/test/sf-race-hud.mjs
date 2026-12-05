@@ -10,6 +10,10 @@
 //   - that the eye is over the start on every frame of the count, the circuit's too, started from the car the sprint
 //     left, and again at GO after R from down the course;
 //   - that only the race's plates, the corner map, Radio and Settings are seen in a race, and no plate is cut by the edge.
+//   - the finish (#704, the lead's look at the finish card): taken through every gate, the card stands in the middle with its
+//     solid under it (not at the corner of the picture), no race plate or stale arrow is left behind it, a notice is not
+//     under a plate, a sprint has no "Best lap" and a circuit has it, and the keys R, N and F are named and in view;
+//   - on foot in a race (a wreck puts the player out of the car), none of the hints of walking (Make, Tab, Charge) is seen.
 // Street life is off (no junction graph, so no rivals or police): the race is the player alone. Text and boxes, not
 // pixels. Chrome with WebGPU; one GPU is shared, so it waits its turn.
 //
@@ -111,6 +115,50 @@ try {
     check(!m.cut.length, `${when}: no race plate is cut by the picture's edge${m.cut.length ? ` (${m.cut.join('; ')})` : ''}`)
   }
 
+  /** Takes the player through every gate of the race by the race's own reports (a finish that is not driven: the pilot drives that). */
+  const finishRace = () => page.evaluate(() => {
+    const f = globalThis.engine.features.get('racing'), race = f.race, c = race.course, gates = []
+    for (let lap = 0; lap < c.laps; lap++) gates.push(...c.checkpoints, c.finish)
+    for (const g of gates) for (let k = -2; k <= 2; k++) race.report('player', g.at[0] + k * 10, g.at[1], g.floorM)
+    return race.phase
+  })
+  /** The finish card as a player sees it: its boxes, what is left of the race behind it, the notice. */
+  const finishLook = (page) => page.evaluate(() => {
+    const vis = (e) => !!e && e.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    const hud = document.querySelector('.race-hud'), card = hud.querySelector('.finish .card'), vw = innerWidth, vh = innerHeight
+    const r = (e) => { const b = e.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height } }
+    const cr = r(card), cv = card.querySelector(':scope > .vx-canvas'), cvr = cv && vis(cv) ? r(cv) : null
+    const left = [...hud.querySelectorAll('.plate, .countdown')].filter((p) => !p.closest('.finish') && vis(p)).map((p) => `${p.className.split(' ').filter((c) => c !== 'plate' && !c.startsWith('vx-')).join('.')} "${p.innerText.replace(/\s+/g, ' ').trim().slice(0, 20)}"`)
+    const best = [...card.querySelectorAll('dt')].find((d) => d.textContent === 'Best lap')
+    const toast = [...document.querySelectorAll('body *')].find((e) => !e.closest('.race-hud') && !e.children.length && /new best time/i.test(e.textContent) && vis(e))
+    const tr = toast ? r(toast) : null
+    const meets = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    const under = tr ? [...hud.querySelectorAll('.plate')].filter((p) => vis(p) && !p.closest('.finish')).filter((p) => meets(tr, r(p))).map((p) => p.className.split(' ')[2]) : []
+    const kbd = [...hud.querySelectorAll('.finish .hint .vx-kbd')].map((k) => ({ t: k.textContent, vis: vis(k), in: r(k).left >= 0 && r(k).right <= vw && r(k).top >= 0 && r(k).bottom <= vh }))
+    const text = card.innerText.replace(/\s+/g, ' ')
+    return { card: cr, solid: cvr, vw, vh, left, hasBest: !!best && vis(best), toast: tr, under, kbd, text }
+  })
+  const finishCard = async (label, circuit) => {
+    console.log(`\n${label}: the finish`)
+    const phase = await finishRace()
+    check(phase === 'finished' && await until(page, () => document.querySelector('.race-hud .finish')?.checkVisibility(), 10_000), `taken through every gate the player finishes, and the card is up (phase ${phase})`)
+    await page.waitForTimeout(900)
+    const m = await finishLook(page)
+    if (shots) writeFileSync(join(shots, `${label}-finish.png`), await page.screenshot())
+    const cx = (m.card.left + m.card.right) / 2, cy = (m.card.top + m.card.bottom) / 2
+    check(Math.abs(cx - m.vw / 2) <= 6 && Math.abs(cy - m.vh / 2) <= 60, `${label}: the card is in the middle of the picture (centre ${Math.round(cx)}, ${Math.round(cy)} of ${m.vw} x ${m.vh})`)
+    // The kit draws the card's solid round its box (a few voxels of pad, its shoulder below): its middle is the card's, within 40 px, and it is no bigger than the card and its pad. At the corner of the picture it was the empty panel the lead's look found (hundreds of px off).
+    const s = m.solid
+    check(!s || (Math.abs((s.left + s.right) / 2 - cx) <= 40 && Math.abs((s.top + s.bottom) / 2 - cy) <= 40 && s.width < m.card.width + 120 && s.height < m.card.height + 120), `${label}: the card's solid is under the card, not elsewhere in the picture${s ? ` (card ${Math.round(m.card.left)},${Math.round(m.card.top)}, solid ${Math.round(s.left)},${Math.round(s.top)} ${Math.round(s.width)} x ${Math.round(s.height)})` : ' (no solid: the plain look)'}`)
+    check(!m.left.length, `${label}: nothing of the race is left behind the card (${m.left.join('; ') || 'none'})`)
+    check(!/\d+ (m|km|ft|mi)\b/.test(m.text), `${label}: no stale distance on the card`)
+    check(m.hasBest === circuit, `${label}: ${circuit ? 'a circuit shows its best lap' : 'a sprint shows no best lap'} (card reads "${m.text.slice(0, 60)}")`)
+    check(m.kbd.length === 3 && m.kbd.every((k) => k.vis && k.in), `${label}: R, N and F are named and in view (${m.kbd.map((k) => k.t).join(' ')})`)
+    // "A new best time." (said when the time is a best and is kept): under no plate.
+    check(!m.under.length, `${label}: the notice is not under a plate${m.toast ? ` (said at ${Math.round(m.toast.left)},${Math.round(m.toast.top)})` : ' (none said: not a new best)'}`)
+    return m
+  }
+
   const watch = async (label, course) => {
     console.log(`\n${label}`)
     // Every frame from the start until well into the race: the card and the plates are measured on each.
@@ -191,11 +239,24 @@ try {
   const again = await until(page, () => globalThis.engine.features.get('racing').state === 'countdown', 10_000) && await until(page, () => globalThis.engine.features.get('racing').state === 'racing', 30_000)
   const back = await fromStart()
   check(again && away > 40 && back < 40, `R ${away} m down the course restarts it, and at GO the eye is over the start (${back} m from it)`)
+  const sprintCard = await finishCard('bay-to-broadway', false)
+  check(!!sprintCard.toast, 'the first finish of a course says "A new best time."')
   await page.evaluate(() => globalThis.engine.features.get('racing').end())
   check(await page.evaluate(() => !document.documentElement.classList.contains('racing')), 'the race ended: the free-roam chrome is no longer hidden')
 
+  // (The sprint's "A new best time." is up for 3 s: the circuit's count is measured once it has gone, not with it in the picture.)
+  await until(page, () => !document.querySelector('#notices')?.textContent.trim(), 10_000)
   const circuit = await watch('neon-alley-circuit', { id: 'neon-alley-circuit', name: 'Neon Alley Circuit', laps: 2 })
   check(circuit?.where === 'LAP 1/2', `a circuit alone shows its lap and no position (reads "${circuit?.where}")`)
+  await finishCard('neon-alley-circuit', true)
+  // On foot with the HUD up (a wreck, or E, puts the player out of the car): none of the hints of walking is seen, so none
+  // can be drawn under the speedometer (they stood there: the lead's look, "Make", "Tab", "Charge" over the speed plate).
+  await page.keyboard.press('KeyE')
+  const onFoot = await until(page, () => !globalThis.engine.alive?.riding, 15_000)
+  await page.waitForTimeout(1500)
+  const hints = await page.evaluate(() => [...document.querySelectorAll('#ask, #ask-row, #realm .held, #realm .act .walks, #realm .act .toolkey')]
+    .filter((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map((e) => `${e.id ? `#${e.id}` : e.className.split(' ')[0]} "${e.textContent.trim().slice(0, 12)}"`))
+  check(onFoot && !hints.length, `on foot with the race's HUD up, no hint of walking is seen (${onFoot ? hints.join('; ') || 'none' : 'the player did not get out'})`)
   await page.evaluate(() => globalThis.engine.features.get('racing').end())
   check(!errors.length, `no page errors${errors.length ? ` (${errors.slice(0, 3).join(' | ')})` : ''}`)
 } finally {
