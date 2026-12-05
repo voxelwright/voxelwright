@@ -17,8 +17,10 @@
 //   - keys are held while it loads and are the page's once ready; it is gone within two seconds of that;
 //   - it dissolves into the live picture with no flash: no frame taken during the handoff is darker or lighter than
 //     both the reel before it and the live picture after it, by more than a margin.
+// The postcards on the phone are opened as chosen in the settings (the game's save), with nothing in the address.
+// Every card and film sf/loaders/ lists must be named in the page and written beside it.
 // Each visit says how long the place took to be shown, so that the loaders' cost to the page can be compared.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
@@ -37,6 +39,15 @@ const page0 = readFileSync(join(dist, 'sf/index.html'), 'utf8'), files = { wide:
 check(!!files.wide && !!files.upright, `the page names both pictures (${files.wide}, ${files.upright})`)
 check(/loader-podium-wide-[0-9a-f]+\.mp4/.test(page0) && /loader-podium-upright-[0-9a-f]+\.mp4/.test(page0), 'the page names the podium\'s films, wide and upright')
 check(/loader-card-0-[0-9a-f]+\.webp/.test(page0), 'the page names the postcards')
+// Every card and every film, poster and still that sf/loaders/ lists is in the page and beside it (a card missing
+// from the build is a black gap in the reel): as many cards as postcards.json has, each file there.
+{
+  const listed = JSON.parse(readFileSync(join(here, 'sf/loaders/postcards.json'), 'utf8')).cards.length
+  const named = [...new Set(page0.match(/loader-(?:card|podium)-[\w-]+?-[0-9a-f]{12}\.(?:webp|mp4)/g) ?? [])]
+  const cards = named.filter((f) => f.startsWith('loader-card-')), missing = named.filter((f) => !existsSync(join(dist, 'sf', f)))
+  check(cards.length === listed, `the page names every postcard (${cards.length} of ${listed})`)
+  check(named.length > listed && !missing.length, `every loader file the page names is beside it (${named.length} named${missing.length ? `; missing ${missing.join(', ')}` : ''})`)
+}
 const only = arg('only', null)
 const back = await turn()
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
@@ -137,9 +148,11 @@ const cardOnTop = async (page) => {
 }
 
 /** One cold visit to a reel (`?loader=<kind>`, or none for the one shown unless chosen): when its first picture came, how its film played, what it asked for, and how it left. */
-const reel = async (name, kind, ask, view, mobile) => {
+const reel = async (name, kind, ask, view, mobile, chosen = null) => {
   const site = await plain(dist, '127.0.0.1', 0, {})
   const context = await browser.newContext({ viewport: view, ...(mobile ? { deviceScaleFactor: 3, isMobile: true, hasTouch: true } : {}) })
+  // Chosen in the settings: the game's save (page/save.ts) as the settings write it, its `loader` record.
+  if (chosen) await context.addInitScript((id) => { if (!localStorage.getItem('voxelwright.save')) localStorage.setItem('voxelwright.save', JSON.stringify({ v: 1, records: { loader: { at: 1, value: { id } } } })) }, chosen)
   try {
     const page = await context.newPage(), link = await context.newCDPSession(page)
     await link.send('Network.enable')
@@ -208,7 +221,7 @@ try {
   }
   if (!only || only === 'postcards') {
     await reel('postcards, wide (1280 x 720)', 'postcards', '?loader=postcards', { width: 1280, height: 720 }, false)
-    await reel('postcards, upright phone (390 x 844)', 'postcards', '?loader=postcards', { width: 390, height: 844 }, true)
+    await reel('postcards, upright phone (390 x 844), chosen in the settings', 'postcards', '', { width: 390, height: 844 }, true, 'postcards')
   }
 } finally {
   await browser.close()

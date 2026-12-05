@@ -1,11 +1,9 @@
 {
-  "release": "00de7c8760d3db0c2e9b19201703bda1bb940081eee6b4e906297b59b5283c7e",
   "moves": [
     "reveal",
-    "profile",
-    "orbit",
-    "rear",
     "nose",
+    "wheel",
+    "rear",
     "crane"
   ],
   "wide": {
@@ -16,14 +14,13 @@
       "podium-wide-1.webp",
       "podium-wide-2.webp",
       "podium-wide-3.webp",
-      "podium-wide-4.webp",
-      "podium-wide-5.webp"
+      "podium-wide-4.webp"
     ],
     "size": [
       1280,
       720
     ],
-    "seconds": 25.4
+    "seconds": 19.75
   },
   "upright": {
     "film": "podium-upright.mp4",
@@ -33,13 +30,19 @@
       "podium-upright-1.webp",
       "podium-upright-2.webp",
       "podium-upright-3.webp",
-      "podium-upright-4.webp",
-      "podium-upright-5.webp"
+      "podium-upright-4.webp"
     ],
     "size": [
       720,
       1280
     ],
-    "seconds": 25.4
+    "seconds": 19.75
+  },
+  "podium": {
+    "commit": "56428a72a368efd5d3434cf0ff405308e402b5be",
+    "car": "car/suv.json",
+    "carName": "Richter K3",
+    "paint": "black",
+    "light": "nfs-neon"
   }
 }

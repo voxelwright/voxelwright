@@ -67,10 +67,11 @@ When the first view changes too (a new pin, the arrival, the lens, the air or th
 cd engine && node sf/loading.mjs
 ```
 
-The loader has two other ways to load, picked in the realm's settings (**Loading screen**) or by `?loader=`: the podium (the Richter K3 under neon, a looping film the engine renders) and the postcards (the city's best views in its looks). Render them again when the K3, the look of the night or the city's looks change, and commit `engine/sf/loaders/`. Each needs ffmpeg (libx264 for the film, libwebp for the stills and cards) and the GPU, and takes a few minutes. `sf/build.mjs` writes each file beside the page under a name of its bytes (`loader-*`).
+The loader has two other ways to load, picked in the realm's settings (**Loading screen**) or by `?loader=`: the podium (the Car Podium's black Richter K3 under Heat Neon, a looping film the engine renders from a Car Podium build) and the postcards (the city's best views in its looks). Render them again when the K3, the look of the night or the city's looks change, and commit `engine/sf/loaders/`. Each needs ffmpeg (libx264 for the film, libwebp for the stills and cards) and the GPU, and takes a few minutes. `sf/build.mjs` writes each file beside the page under a name of its bytes (`loader-*`).
 
 ```sh
-cd engine && node sf/loading-podium.mjs --no-build      # sf/loaders/podium-*.mp4, its posters and stills
+gh release download studio-<commit> -p podium.tar.gz && mkdir podium && tar -xzf podium.tar.gz -C podium   # or node engine/podium/build.mjs
+cd engine && node sf/loading-podium.mjs --podium ../podium   # sf/loaders/podium-*.mp4, its posters and stills
 cd engine && node sf/loading-postcards.mjs --no-build   # sf/loaders/card-*.webp
 ```
 

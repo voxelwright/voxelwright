@@ -1,11 +1,11 @@
 <!-- The loader (#450, #710): what a realm's page shows from its first byte until the visitor can use it. sf/build.mjs
      puts it in the realm's page, with the realm's name and what each way of loading shows (sf/loading-page.mjs). It
      owes the page's code nothing, so it is there while that code comes. There are three, chosen in the realm's
-     settings (page/loaders/choice.ts, kept as `voxelwright.loader`) or by the address (`?loader=podium|postcards|fog`);
+     settings (page/loaders/choice.ts, kept in the game's save, page/save.ts `loader`) or by the address (`?loader=podium|postcards|fog`);
      the podium unless chosen otherwise, and the fog where the build carries nothing for the one chosen.
 
-     The podium: the Richter K3 on a turntable in a dark studio, neon in magenta and cyan, filmed by the engine itself
-     in slow moves cut into one loop (sf/loading-podium.mjs). A film, so that it plays on however busy the page's own
+     The podium: the Car Podium's black Richter K3 under its Heat Neon rig, filmed by the engine itself gliding between
+     the podium's camera presets, cut into one loop (sf/loading-podium.mjs). A film, so that it plays on however busy the page's own
      thread is: the browser draws it off that thread. Its first frame is its poster, there before the film. Without
      motion wanted, or on a link that asks to save data, the stills of its moves cross-fade in turn.
 
@@ -109,7 +109,8 @@
   // Which way it loads: the address's, else the one chosen in the settings (page/loaders/choice.ts), else the podium;
   // the fog where the build carries nothing for it.
   const KINDS = { podium: PODIUM, postcards: POSTCARDS, fog: true }
-  const chosen = (() => { try { return localStorage.getItem('voxelwright.loader') } catch { return null } })()
+  // (The game's save, page/save.ts: its `loader` record, or the key it was kept under before the save.)
+  const chosen = (() => { try { const r = JSON.parse(localStorage.getItem('voxelwright.save') || 'null')?.records?.loader; return r ? r.value?.id ?? null : localStorage.getItem('voxelwright.loader') } catch { return null } })()
   let kind = [asked.get('loader'), chosen, 'podium'].find((k) => k && Object.hasOwn(KINDS, k))
   if (!KINDS[kind]) kind = PODIUM ? 'podium' : POSTCARDS ? 'postcards' : 'fog'
   const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')

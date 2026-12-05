@@ -2,7 +2,7 @@
 // three ways of loading shows, each file written beside the page under a name of its bytes. sf/build.mjs calls it.
 //
 //   - the fog's pictures: sf/loading.json (sf/loading.mjs), the first view wide and upright, as `loading-*.webp`;
-//   - the podium's films, posters and stills: sf/loaders/podium.json (sf/loading-podium.mjs), as `loader-podium-*`;
+//   - the podium's films, posters and stills (the Car Podium filmed): sf/loaders/podium.json (sf/loading-podium.mjs), as `loader-podium-*`;
 //   - the postcards: sf/loaders/postcards.json (sf/loading-postcards.mjs), as `loader-card-*`.
 //
 // The loader is told only of what is there: with nothing for the podium or the postcards it loads under the fog, and
@@ -51,7 +51,8 @@ export const loaderPage = ({ root, name, release, put, say = console.log }) => {
   else {
     postcards = { cards: cards.cards.map((c, i) => { const f = carry(`loader-card-${i}`, c.file); carried += f.bytes; return { file: f.as, size: c.size, pan: c.pan } }) }
   }
-  for (const [what, made] of [['podium', film], ['postcards', cards]]) if (made && made.release !== release) say(`  sf/loaders/${what}.json was made from release ${made.release.slice(0, 12)}, not this build's ${release.slice(0, 12)}: make it again if the city changed`)
+  // (The podium is filmed from a Car Podium build, not the city: it names that build's commit instead.)
+  if (cards && cards.release !== release) say(`  sf/loaders/postcards.json was made from release ${cards.release.slice(0, 12)}, not this build's ${release.slice(0, 12)}: make it again if the city changed`)
   if (carried) say(`  loader: podium ${podium ? Object.keys(podium).join(' and ') : 'none'}, ${postcards?.cards.length ?? 0} postcards, ${(carried / 1048576).toFixed(2)} MB in all`)
   const escaped = name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
   return readFileSync(join(root, 'page/loading.html'), 'utf8')
