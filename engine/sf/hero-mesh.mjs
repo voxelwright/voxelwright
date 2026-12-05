@@ -269,8 +269,9 @@ const TRIM_MATTE = 2
  * `inset` and `depth` fine cells under the surface, along smoothed per-part vertex normals. The
  * exterior is only read, so its topology, euler and silhouette are unchanged. Returns an HMS1 extra
  * (`TRIM_MATTE`, `flags = 4` double-sided and exempt from exterior support culling) or null.
- * The 0.25 inset is twice the 0.125-cell float16 step at x >= 128, so the rim's top edge cannot
- * quantize up through the panel (the black sliver above the kidney grille, #584).
+ * The 0.25 inset (was 0.08) shortens the dark dash above the kidney grille but does not remove it:
+ * it vanishes with rims off and grows at inset 0.45, so the flange leaves the curved hood nose along
+ * its inward normal rather than through float16 rounding (#584).
  */
 export function buildHeroPanelRims(exterior, { depth = 0.55, inset = 0.25, partMask = HERO_RIM_PART_MASK } = {}) {
   const parts = exterior.parts
