@@ -14,7 +14,7 @@ import { writePng } from '../sf/detail.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
 import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
 import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
-import { decodeMesh, HERO_SHADER } from '../page/hero-mesh.ts'
+import { decodeMesh, HERO_SHADER, heroSurfaceMaskOn, loadSurfaceMask, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
@@ -672,4 +672,81 @@ test('an anchored modular-cockpit display paints square pixels at its own aspect
   const quadAspect = spec.widthM / spec.heightM, pixelAspect = spec.pixels[0] / spec.pixels[1]
   assert.ok(Math.abs(pixelAspect / quadAspect - 1) < 0.02, `pixels ${spec.pixels.join('x')} on a ${quadAspect.toFixed(2)}:1 quad`)
   assert.deepEqual(computeCarPlayScreenLocal('suv', { eye: [25.025, 10.994, 6.461], outside: { low: [0, -2, 0], size: [188, 71, 87], per: 4 } }).pixels, [1024, 480])
+})
+
+test('a hero surface mask that fails to load warns once and leaves the skin to its coarse layers (#584)', async () => {
+  const payload = Buffer.from('not really a png, but its bytes are verified')
+  const mask = { url: 'http://localhost/mask.png', byteLength: payload.length, side: 4,
+    sha256: createHash('sha256').update(payload).digest('hex') }
+  const decoded = new Uint8Array(4 * 4 * 4).fill(7)
+  const ok = async () => ({ ok: true, status: 200, arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.length) })
+  const decode = async (bytes, side) => {
+    assert.equal(side, 4)
+    assert.equal(bytes.byteLength, payload.length)
+    return decoded
+  }
+  const warnings = []
+  const warn = console.warn
+  console.warn = (message) => warnings.push(String(message))
+  try {
+    assert.equal(await loadSurfaceMask(ok, mask, new AbortController().signal, decode), decoded, 'a verified mask decodes')
+    assert.equal(warnings.length, 0)
+    const cases = [
+      { what: 'a 404', get: async () => ({ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }), pattern: /fetch failed \(404\)/ },
+      { what: 'a network error', get: async () => { throw new TypeError('network down') }, pattern: /network down/ },
+      { what: 'a wrong digest', descriptor: { ...mask, sha256: '0'.repeat(64) }, pattern: /SHA-256 mismatch/ },
+      { what: 'a decode failure', decoder: async () => { throw new Error('Hero surface mask size mismatch') }, pattern: /size mismatch/ },
+    ]
+    for (const { what, get = ok, decoder = decode, descriptor = mask, pattern } of cases) {
+      warnings.length = 0
+      assert.equal(await loadSurfaceMask(get, descriptor, new AbortController().signal, decoder), null, `${what} is not fatal`)
+      assert.equal(warnings.length, 1, `${what} warns once`)
+      assert.match(warnings[0], pattern, `${what} says why`)
+    }
+    // An abandoned load (superseded skin) is not a fault worth a warning.
+    warnings.length = 0
+    const abort = new AbortController()
+    abort.abort()
+    const aborted = async (_url, { signal }) => { signal.throwIfAborted(); return ok() }
+    assert.equal(await loadSurfaceMask(aborted, mask, abort.signal, decode), null)
+    assert.equal(warnings.length, 0, 'an abort stays quiet')
+  } finally {
+    console.warn = warn
+  }
+  // `?surfaceMask=0` and the workbench's --no-surface-mask switch the mask off; the default draws it.
+  assert.equal(heroSurfaceMaskOn(), true)
+  assert.equal(setHeroSurfaceMask(false), false)
+  assert.equal(heroSurfaceMaskOn(), false)
+  assert.equal(setHeroSurfaceMask(true), true)
+})
+
+test('a phone uploads the 2048 surface mask from its 1024 mip; other tiers keep 2048 (#584)', () => {
+  const side = 2048
+  const mask = new Uint8Array(side * side * 4)
+  // A one-pixel checker in R: every 2 x 2 box averages to 128 on the 1024 level.
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) mask[(y * side + x) * 4] = (x + y) & 1 ? 255 : 0
+  const bytes = ({ levels }) => levels.reduce((sum, level) => sum + level.byteLength, 0)
+  assert.equal(setHeroSurfaceMaskTier(true), PHONE_SURFACE_MASK_SIDE)
+  const phone = surfaceMaskLevels(mask, side, PHONE_SURFACE_MASK_SIDE)
+  assert.equal(phone.side, 1024)
+  assert.equal(phone.levels[0].byteLength, 1024 * 1024 * 4)
+  assert.equal(phone.levels.length, 11, '1024 down to 1')
+  assert.equal(phone.levels[0][0], 128, 'level 0 is the box-filtered 1024 mip, not a crop')
+  assert.ok(bytes(phone) < 5.6e6, `phone mask ${bytes(phone)} bytes`)
+  assert.equal(setHeroSurfaceMaskTier(false), 4096)
+  const desk = surfaceMaskLevels(mask, side, 4096)
+  assert.equal(desk.side, 2048)
+  assert.equal(desk.levels[0], mask, 'desktop uploads the mask itself')
+  assert.ok(bytes(desk) > 22e6, `desktop mask ${bytes(desk)} bytes`)
+  // A mask already within the cap is never upscaled or dropped.
+  assert.equal(surfaceMaskLevels(new Uint8Array(512 * 512 * 4), 512, PHONE_SURFACE_MASK_SIDE).side, 512)
+})
+
+test('masked trim takes no paint crash wrinkle or scrape, and piano-black trim is satin-gloss (#584)', () => {
+  for (const part of ['let paintShare = 1.0 - trimAmt;', 'field) * paintShare;', 'in.supportScuff.w) * paintShare;', '* 0.84 * paintShare;']) {
+    assert.ok(HERO_SHADER.includes(part), `shader keeps masked trim out of the paint's crash shading: ${part}`)
+  }
+  for (const part of ['mix(trimPreset.coatRoughness, .14, gloss)', 'mix(trimPreset.roughness, .28, gloss)', 'mix(trimPreset.coatWeight, .35, gloss)']) {
+    assert.ok(HERO_SHADER.includes(part), `Shadowline trim: ${part}`)
+  }
 })

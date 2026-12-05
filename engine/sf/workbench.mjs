@@ -58,6 +58,7 @@ const BOOL_FLAGS = new Set([
   'static',
   'primary-only',
   'allow-blank',
+  'no-surface-mask',
 ])
 
 export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
@@ -91,7 +92,7 @@ export function formatUsage() {
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode legacy|field] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode legacy|field] [--no-surface-mask] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -606,14 +607,15 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
   return Math.floor(newest)
 }
 
-/** Returns newest mtime (ms) of the daemon's own code: `engine/serve.mjs` and `engine/sf/workbench*.mjs`. A daemon
- * started before the newest of these holds stale handlers and must restart; a page reload cannot refresh it. */
+/** Returns newest mtime (ms) of the daemon's own code: `engine/serve.mjs` and every `engine/sf/*.mjs` (the workbench
+ * and the bake it runs in-process: hero-atlas, bake-mesh and the rest). A daemon started before the newest of these
+ * holds stale handlers or bakes with stale code and must restart; a page reload cannot refresh it. */
 export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
   let newest = 0
   const files = [join(engineDir, 'serve.mjs')]
   const sfDir = join(engineDir, 'sf')
   if (existsSync(sfDir)) {
-    for (const name of readdirSync(sfDir)) if (/^workbench.*\.mjs$/.test(name)) files.push(join(sfDir, name))
+    for (const name of readdirSync(sfDir)) if (name.endsWith('.mjs')) files.push(join(sfDir, name))
   }
   for (const p of files) {
     try {
@@ -1345,6 +1347,10 @@ async function cmdShot(opts = {}) {
   if (crashMode !== 'legacy' && crashMode !== 'field') throw new Error(`--crash-mode must be legacy or field (got ${crashMode})`)
   const crashSet = await invokeOp(st, 'eval', { expression: `engine.setCrashMode(${JSON.stringify(crashMode)})` }, 'act')
   if (crashSet?.value !== crashMode) throw new Error(`engine.setCrashMode(${crashMode}) returned ${JSON.stringify(crashSet?.value)} (reload the page?)`)
+  // The hero's per-pixel paint/trim mask (#584), likewise set on every shot: an A/B without it never sticks.
+  const surfaceMask = Boolean(opts.surfaceMask ?? !hasFlag('no-surface-mask'))
+  const maskSet = await invokeOp(st, 'eval', { expression: `engine.setSurfaceMask(${surfaceMask})` }, 'act')
+  if (maskSet?.value !== surfaceMask) throw new Error(`engine.setSurfaceMask(${surfaceMask}) returned ${JSON.stringify(maskSet?.value)} (reload the page?)`)
   const stagedStatus = await stageShotWithFallback(st, stageArgs)
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
@@ -1440,6 +1446,7 @@ async function cmdShot(opts = {}) {
     out: outFile,
     mode: frame.mode,
     crashMode,
+    surfaceMask,
     ...(crash?.impacts ? { crash } : {}),
     size: outSize,
     luma,
@@ -1737,6 +1744,7 @@ async function cmdRun() {
       fov: shot.fov,
       variant: shot.variant ?? suiteDefaultVariant,
       probeSize: shot.probeSize,
+      surfaceMask: shot.surfaceMask,
       debug: shot.debug,
       crop: shot.crop ?? cropSpec,
       crops: wantAutoCrops,

@@ -834,6 +834,10 @@ try {
     const parsedAllowBlank = parseWorkbenchArgs(['--allow-blank', 'run', 'richter-all'])
     assert.equal(parsedAllowBlank.cmd, 'run')
     assert.equal(parsedAllowBlank.hasFlag('allow-blank'), true)
+    // --no-surface-mask (the mask-off A/B, #584) is boolean too: it never takes the shot's out path.
+    const parsedNoMask = parseWorkbenchArgs(['shot', '--no-surface-mask', 'out.png', '--preset', 'three-quarter'])
+    assert.deepEqual(parsedNoMask.positionals, ['shot', 'out.png'])
+    assert.equal(parsedNoMask.hasFlag('no-surface-mask'), true)
     console.log('  ok   assertNonBlankFrame rejects solid (1,1,1) / flat frames and accepts real images')
   }
 
@@ -1169,15 +1173,21 @@ try {
     stamp(join(root, 'serve.mjs'), 100)
     stamp(join(root, 'sf', 'workbench.mjs'), 200)
     stamp(join(root, 'sf', 'workbench-suites.mjs'), 300)
-    stamp(join(root, 'sf', 'other.mjs'), 9999)
-    assert.equal(latestDaemonSourceMtimeMs(root), 300_000, 'tracks workbench*.mjs and ignores unrelated sf files')
+    stamp(join(root, 'sf', 'notes.md'), 9999)
+    stamp(join(root, 'sf', 'cars'), 9999)
+    assert.equal(latestDaemonSourceMtimeMs(root), 300_000, 'tracks workbench*.mjs and ignores non-module sf files')
     stamp(join(root, 'serve.mjs'), 400)
     assert.equal(latestDaemonSourceMtimeMs(root), 400_000, 'serve.mjs edits mark the daemon stale')
     stamp(join(root, 'sf', 'workbench.mjs'), 500)
     assert.equal(latestDaemonSourceMtimeMs(root), 500_000, 'workbench.mjs edits mark the daemon stale')
+    // The daemon bakes in-process with the bake modules it imported once: editing one must restart it (#584).
+    stamp(join(root, 'sf', 'hero-atlas.mjs'), 600)
+    assert.equal(latestDaemonSourceMtimeMs(root), 600_000, 'hero-atlas.mjs edits mark the daemon stale')
+    stamp(join(root, 'sf', 'bake-mesh.mjs'), 700)
+    assert.equal(latestDaemonSourceMtimeMs(root), 700_000, 'bake-mesh.mjs edits mark the daemon stale')
     assert.equal(latestDaemonSourceMtimeMs(join(tmp, 'no-such-engine')), 0, 'missing sources read as 0')
     assert.ok(latestDaemonSourceMtimeMs() > 0 && latestPageSourceMtimeMs() > 0, 'real engine sources are found')
-    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, workbench*.mjs)')
+    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs)')
   }
 
   console.log('workbench-tooling: ok')

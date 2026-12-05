@@ -47,6 +47,23 @@ export interface HeroSurfaceMaskDescriptor {
 }
 export const MAX_SURFACE_MASK_BYTES = 16 << 20
 export const MAX_SURFACE_MASK_SIDE = 4096
+/** A phone uploads the mask at most this side (its 1024 mip): 5.6 MB of VRAM with mips instead of 22.4 MB at 2048. */
+export const PHONE_SURFACE_MASK_SIDE = 1024
+let surfaceMaskOn = true, surfaceMaskSide = MAX_SURFACE_MASK_SIDE
+/**
+ * Draws hero exteriors with (`true`, the default) or without their surface mask (`?surfaceMask=0`, the workbench's
+ * `--no-surface-mask`), from the next frame. A skin loaded while it is off never fetches its mask.
+ */
+export function setHeroSurfaceMask(on: boolean): boolean {
+  surfaceMaskOn = on
+  return surfaceMaskOn
+}
+export const heroSurfaceMaskOn = (): boolean => surfaceMaskOn
+/** A phone caps the uploaded mask at PHONE_SURFACE_MASK_SIDE; it applies to masks uploaded after the call. */
+export function setHeroSurfaceMaskTier(phone: boolean): number {
+  surfaceMaskSide = phone ? PHONE_SURFACE_MASK_SIDE : MAX_SURFACE_MASK_SIDE
+  return surfaceMaskSide
+}
 export type HeroChart = readonly [layer: number, subrole: number, u: number, v: number, width: number, height: number]
 export interface HeroGrid {
   readonly size: V3
@@ -332,6 +349,26 @@ function maskMips(pixels: Uint8Array<ArrayBuffer>, side: number) {
   }
   return levels
 }
+/** The mask's mip chain from the first level no larger than `maxSide`: a 2048 mask on a phone starts at its 1024. */
+export function surfaceMaskLevels(pixels: Uint8Array<ArrayBuffer>, side: number, maxSide: number) {
+  const levels = maskMips(pixels, side)
+  let first = 0
+  while ((side >> first) > maxSide && first < levels.length - 1) first++
+  return { side: side >> first, levels: levels.slice(first) }
+}
+/**
+ * Fetches, verifies and decodes a hero surface mask. Any failure but an abort warns once and returns null: the skin
+ * then draws its coarse paint/trim layers, as an older bake without a mask does, instead of failing as a whole.
+ */
+export async function loadSurfaceMask(get: typeof fetch, mask: HeroSurfaceMaskDescriptor, signal: AbortSignal,
+    decode: (payload: ArrayBuffer, side: number) => Promise<Uint8Array<ArrayBuffer>> = decodeSurfaceMask): Promise<Uint8Array<ArrayBuffer> | null> {
+  try {
+    return await decode(await fetchVerified(get, mask.url, mask.byteLength, mask.sha256, signal, 'Hero surface mask'), mask.side)
+  } catch (error) {
+    if (!signal.aborted) console.warn(`Hero surface mask unavailable, drawing coarse paint and trim: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+}
 /** Decode the PNG mask without premultiplying or colour-converting it; its alpha is 0 or 255 only. */
 async function decodeSurfaceMask(payload: ArrayBuffer, side: number) {
   const image = await createImageBitmap(new Blob([payload], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
@@ -375,8 +412,7 @@ function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput, m
   }
   let surfaceMask: GPUTexture | null = null, maskBytes = 0
   if (mask && input.surfaceMask) {
-    const side = input.surfaceMask.side
-    const levels = maskMips(mask, side)
+    const { side, levels } = surfaceMaskLevels(mask, input.surfaceMask.side, surfaceMaskSide)
     surfaceMask = device.createTexture({ label: 'hero-surface-mask', size: [side, side], mipLevelCount: levels.length,
       format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     levels.forEach((level, i) => {
@@ -436,16 +472,16 @@ function acquire(device: GPUDevice, input: HeroAssetInput, get: typeof fetch) {
     throw new Error('Invalid hero surface mask descriptor')
   }
   // The same HMS1 with and without its mask are different GPU assets.
-  const cache = cacheFor(device), key = surfaceMask ? `${descriptor.sha256}:${surfaceMask.sha256}` : descriptor.sha256
+  const maskInput = surfaceMaskOn ? surfaceMask : undefined
+  const cache = cacheFor(device), key = maskInput ? `${descriptor.sha256}:${maskInput.sha256}` : descriptor.sha256
   let entry = cache.get(key)
   if (!entry) {
     const abort = new AbortController()
     const created: CacheEntry = { abort, refs: 0, loaded: Promise.resolve().then(async () => {
-      const [payload, maskPayload] = await Promise.all([
+      const [payload, mask] = await Promise.all([
         fetchVerified(get, descriptor.url, descriptor.byteLength, descriptor.sha256, abort.signal, 'HMS1'),
-        surfaceMask ? fetchVerified(get, surfaceMask.url, surfaceMask.byteLength, surfaceMask.sha256, abort.signal, 'Hero surface mask') : null,
+        maskInput ? loadSurfaceMask(get, maskInput, abort.signal) : null,
       ])
-      const mask = maskPayload ? await decodeSurfaceMask(maskPayload, surfaceMask!.side) : null
       // Entry identity is the generation tag. An abandoned fetch can never publish to a replacement.
       if (cache.get(key) !== created || abort.signal.aborted) throw new Error('HMS1 load superseded')
       const mesh = decodeMesh(payload)
@@ -1184,10 +1220,16 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   var surfaceTexel = vec4f(0);
   if (maskFace) {
     // Keep the footprint within the mask's four-pixel chart gutter, so a trim border stays crisp, not mipped grey.
+    // A phone's 1024 mask has a two-pixel gutter, and the coverage weight below undoes the empty share past it.
     let footprint = min(1.0, (4.0/f32(textureDimensions(surfaceMask).x)) / max(max(length(atlasDx),length(atlasDy)),1e-7));
     surfaceTexel = textureSampleGrad(surfaceMask,atlasSampler,in.uv,atlasDx*footprint,atlasDy*footprint);
   }
   let masked = surfaceTexel.a > .001;
+  // Mip and bilinear footprints at a chart edge average in the empty gutter (all zero): undo that weight.
+  let maskCoverage = surfaceTexel.a;
+  let maskInv = 1.0 / max(maskCoverage, 1e-3);
+  // Paint is near white and trim near black, so a tenth of either reads as grey: resolve R to a narrow edge.
+  let trimAmt = select(0.0, mix(select(0.0,1.0,layer == TRIM_MATTE), smoothstep(.3, .7, surfaceTexel.r*maskInv), maskCoverage), masked);
   let shadeLayer = select(layer,BODY_PAINT,masked);
   let semantic = min(shadeLayer,BADGE_PLATE);
   let roundelPaint = layer == BADGE_PLATE && sub == 5u;
@@ -1243,7 +1285,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         // The crash field's geometry carries its own folds and its strain sits on them, so its wrinkle is a fine
         // texture only where the sheet bent hard, with no grey crease shadow; the legacy dents keep the old look.
         let field = crashShaded();
-        let foldAmt = select(smoothstep(0.10, 0.52, in.supportScuff.w), 0.35 * smoothstep(0.30, 0.80, in.supportScuff.w), field);
+        // Masked trim takes the trim material below, so it takes neither the paint's wrinkle nor its scrapes.
+        let paintShare = 1.0 - trimAmt;
+        let foldAmt = select(smoothstep(0.10, 0.52, in.supportScuff.w), 0.35 * smoothstep(0.30, 0.80, in.supportScuff.w), field) * paintShare;
         // Sharp creased sheet-metal buckling folds catching crisp specular highlights along crumple ridges.
         let crinkleA = deformNoise(in.rest * vec3f(0.16, 0.24, 0.18)) - 0.5;
         let crinkleB = deformNoise(in.rest * vec3f(0.32, 0.44, 0.34) + vec3f(4.7, 2.1, 8.3)) - 0.5;
@@ -1253,7 +1297,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.normal = normalize(m.normal + (t * tLen * (crinkleA * 0.62 + ridge * 0.24 + crinkleB * 0.22) + b * bLen * (crinkleB * 0.42 - crinkleA * 0.34)) * foldAmt);
         // Directional horizontal scrape streaks + tight folded impact crease (zero polka-dot spots). On the field
         // they are tighter and only they lose the clearcoat; the folded lacquer round them stays glossy.
-        let scrapeCore = smoothstep(0.54, 0.88, in.supportScuff.w);
+        let scrapeCore = smoothstep(0.54, 0.88, in.supportScuff.w) * paintShare;
         if (scrapeCore > 0.001) {
           let streakCoord = in.rest * vec3f(0.085, 1.40, 0.72);
           let streakA = deformNoise(streakCoord + vec3f(1.3, 0.7, 2.9));
@@ -1262,7 +1306,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let primerEdge = select(vec2f(0.66, 0.74), vec2f(0.71, 0.76), field);
           let steelEdge = select(vec2f(0.75, 0.82), vec2f(0.79, 0.83), field);
           let primerStreak = smoothstep(primerEdge.x, primerEdge.y, streakField) * scrapeCore * 0.56;
-          let steelStreak = smoothstep(steelEdge.x, steelEdge.y, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84;
+          let steelStreak = smoothstep(steelEdge.x, steelEdge.y, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84 * paintShare;
           let creaseShadow = select(smoothstep(0.62, 0.88, abs(crinkleA * 2.0)) * scrapeCore * 0.36, 0.0, field);
           let primerCol = vec3f(0.16, 0.17, 0.19);
           let bareSteel = mix(vec3f(0.50, 0.53, 0.58), vec3f(0.68, 0.71, 0.76), streakB);
@@ -1587,23 +1631,19 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     }
   }
   if (masked) {
-    // Mip and bilinear footprints at a chart edge average in the empty gutter (all zero): undo that weight.
-    let coverage = surfaceTexel.a;
-    let inv = 1.0 / max(coverage, 1e-3);
-    // Paint is near white and trim near black, so a tenth of either reads as grey: resolve R to a narrow edge.
-    let trimAmt = mix(select(0.0,1.0,layer == TRIM_MATTE), smoothstep(.3, .7, surfaceTexel.r*inv), coverage);
-    let gloss = clamp(surfaceTexel.b*inv, 0.0, 1.0);
-    let shut = clamp(surfaceTexel.g*inv, 0.0, 1.0) * coverage * (1.0 - trimAmt);
+    let gloss = clamp(surfaceTexel.b*maskInv, 0.0, 1.0);
+    let shut = clamp(surfaceTexel.g*maskInv, 0.0, 1.0) * maskCoverage * (1.0 - trimAmt);
     let trimPreset = unpackOem(OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[TRIM_MATTE]]);
-    // Piano-black window surround, pillar trim and breather; satin arch, sill and bumper trim.
+    // Satin-gloss Shadowline window surround, pillar trim and breather; satin arch, sill and bumper trim. A mirror
+    // coat drew the studio's strips as ragged white glare along the roof rail and window arch.
     let trimAlbedo = mix(trimPreset.baseColor, vec3f(.010,.011,.013), gloss);
-    let trimCoat = pow(mix(trimPreset.coatRoughness, .06, gloss), 4.0);
+    let trimCoat = pow(mix(trimPreset.coatRoughness, .14, gloss), 4.0);
     m.albedo = mix(m.albedo, trimAlbedo, trimAmt);
     m.flopColor = mix(m.flopColor, trimAlbedo, trimAmt);
     m.flopPower *= 1.0 - trimAmt;
-    m.rough = mix(m.rough, mix(trimPreset.roughness, .22, gloss), trimAmt);
+    m.rough = mix(m.rough, mix(trimPreset.roughness, .28, gloss), trimAmt);
     m.metal = mix(m.metal, trimPreset.metallic, trimAmt);
-    m.coat = mix(m.coat, mix(trimPreset.coatWeight, .8, gloss), trimAmt);
+    m.coat = mix(m.coat, mix(trimPreset.coatWeight, .35, gloss), trimAmt);
     m.coatRough = mix(m.coatRough, sqrt(sqrt(trimCoat + variance)), trimAmt);
     m.coatTint = mix(m.coatTint, trimPreset.coatTint, trimAmt);
     m.iridescence = mix(m.iridescence, trimPreset.iridescence, trimAmt);
@@ -2697,8 +2737,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     return device.createBindGroup({ layout: assetLayout, entries: [
       { binding: 0, resource: asset.atlas.createView() }, { binding: 1, resource: sampler },
       { binding: 2, resource: scene }, { binding: 3, resource: asset.baseline.createView() },
-      // No mask (sub-meshes, the LOD1, older bakes): the shared zero texel, whose alpha keeps the coarse layers.
-      { binding: 4, resource: asset.surfaceMask?.createView() ?? dummyDetailView },
+      // No mask (sub-meshes, the LOD1, older bakes, a failed load, or switched off): the shared zero texel, whose
+      // alpha keeps the coarse layers. Frames build their groups afresh, so the switch shows on the next one.
+      { binding: 4, resource: (surfaceMaskOn ? asset.surfaceMask?.createView() : undefined) ?? dummyDetailView },
     ] })
   }
 
