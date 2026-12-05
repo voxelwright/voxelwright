@@ -208,6 +208,9 @@ void PistonEngineSimulator::placeAndInitialize() {
     }
 
     for (int i = 0; i < cylinderCount; ++i) {
+        // Voxelwright: each cylinder draws its burns from its own stream; a driver that wants another
+        // run of them seeds the chambers again after this (engine-sim-render --seed).
+        m_engine->getChamber(i)->seed(1, i);
         m_engine->getChamber(i)->m_system.initialize(
             units::pressure(1.0, units::atm),
             m_engine->getChamber(i)->getVolume(),
@@ -229,7 +232,8 @@ void PistonEngineSimulator::placeAndInitialize() {
 
     m_engine->getIgnitionModule()->reset();
 
-    m_exhaustFlowStagingBuffer = new double[m_engine->getExhaustSystemCount()];
+    // Voxelwright: a sound input and a flow-noise level for each exhaust (Synthesizer::writeInput).
+    m_exhaustFlowStagingBuffer = new double[2 * (size_t)m_engine->getExhaustSystemCount()];
 }
 
 void PistonEngineSimulator::placeCylinder(int i) {
@@ -298,6 +302,11 @@ void PistonEngineSimulator::simulateStep_() {
     for (int i = 0; i < cylinderCount; ++i) {
         m_engine->getChamber(i)->resetLastTimestepExhaustFlow();
         m_engine->getChamber(i)->resetLastTimestepIntakeFlow();
+        m_engine->getChamber(i)->resetValveNoise();
+    }
+
+    for (int i = 0; i < m_engine->getExhaustSystemCount(); ++i) {
+        m_engine->getExhaustSystem(i)->resetOutletVolume();
     }
 
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
@@ -372,8 +381,13 @@ void PistonEngineSimulator::destroy() {
 
 void PistonEngineSimulator::writeToSynthesizer() {
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
-    for (int i = 0; i < exhaustSystemCount; ++i) {
+    for (int i = 0; i < 2 * exhaustSystemCount; ++i) {
         m_exhaustFlowStagingBuffer[i] = 0;
+    }
+
+    if (m_engine->getTailpipe() > 0) {
+        writeTailpipeToSynthesizer();
+        return;
     }
 
     const double attenuation = std::min(std::abs(filteredEngineSpeed()), 40.0) / 40.0;
@@ -406,6 +420,83 @@ void PistonEngineSimulator::writeToSynthesizer() {
             head->getSoundAttenuation(piston->getCylinderIndex())
             * (exhaustSystem->getAudioVolume() * delayedExhaustPulse / cylinderCount)
             * (1 / (exhaustLength * exhaustLength));
+    }
+
+    synthesizer().writeInput(m_exhaustFlowStagingBuffer);
+}
+
+void PistonEngineSimulator::writeTailpipeToSynthesizer() {
+    // Voxelwright (#715): the sound a tailpipe radiates, in pascals LISTENER metres behind it, in place
+    // of upstream's 1600 x header pressure with a noise and a jitter knob (which its author calls
+    // educated guesses). Three parts, all in the same unit, so their balance is the engine's and not a
+    // mix setting:
+    //
+    // 1. The pipe breathing. A pipe end that pushes out a volume flow Q of gas is a simple source: the
+    //    pressure it radiates over the ground is rho0 / (2 pi d) x dQ/dt (the outlet model A. D. Jones
+    //    used for a two-stroke's exhaust in 1978, and the one the simulator's author moved to). Q is the
+    //    flow the simulator already computes out of the exhaust's collector volume and never used for
+    //    sound. The collector is the silencer here: its volume and its outlet smooth the firings into a
+    //    wave, which is why this part is free of the header signal's step-to-step chatter.
+    // 2. The firings as waves. A lumped volume takes six decibels off every octave for ever; a real
+    //    silencer does not. Above the few hundred hertz where its chambers stop behaving as one volume
+    //    the pulses pass as waves and lose a bounded amount (an expansion chamber's loss swings between
+    //    nothing and some 15 to 25 dB), which is where an exhaust's edge and rasp under load come from.
+    //    So each exhaust valve's own flow, the sharp blowdown pulse the simulator computes, also reaches
+    //    the pipe's end as a wave: delayed by its pipe's length (upstream's per-cylinder delay line, so
+    //    unequal headers still sound unequal) and less the silencers' loss (silencer_loss, dB).
+    // 3. The hiss. The jet through each exhaust valve makes broadband noise power (CombustionChamber::
+    //    flow); it reaches the tailpipe through the same silencers and radiates into the half space
+    //    over the ground: p^2 = W rho0 c0 / (2 pi d^2). The synthesizer makes the noise itself at the
+    //    audio rate; here it is given the level.
+    //
+    // The synthesizer differentiates input 0 of each exhaust (hf mix 1), so parts 1 and 2 are written
+    // before their d/dt, in pascal seconds.
+    constexpr double LISTENER = 1.0;
+    constexpr double AIR_DENSITY = 1.2, AIR_SOUND_SPEED = 343.0;
+    const int exhaustSystemCount = m_engine->getExhaustSystemCount();
+    const double timestep = getTimestep();
+    const double spread = 1 / (2 * constants::pi * LISTENER);
+    const double through = std::pow(10.0, -m_engine->getSilencerLoss() / 20);
+    const double level = m_engine->getTailpipe();
+
+    const double attenuation = std::min(std::abs(filteredEngineSpeed()), 40.0) / 40.0;
+    const double attenuation_3 = attenuation * attenuation * attenuation;
+
+    for (int i = 0; i < exhaustSystemCount; ++i) {
+        ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
+        m_exhaustFlowStagingBuffer[i] =
+            level * attenuation_3 * AIR_DENSITY * spread * exhaust->getOutletVolume() / timestep;
+    }
+
+    const int cylinderCount = m_engine->getCylinderCount();
+    for (int i = 0; i < cylinderCount; ++i) {
+        Piston *piston = m_engine->getPiston(i);
+        CylinderBank *bank = piston->getCylinderBank();
+        CylinderHead *head = m_engine->getHead(bank->getIndex());
+        ExhaustSystem *exhaust = head->getExhaustSystem(piston->getCylinderIndex());
+        CombustionChamber *chamber = m_engine->getChamber(i);
+        const GasSystem &primary = chamber->m_exhaustRunnerAndPrimary;
+
+        // The valve's flow as a volume of the gas in the pipe it enters, cubic metres a second.
+        const double valveFlow =
+            chamber->getLastTimestepExhaustFlow() * constants::R * primary.temperature()
+            / (primary.pressure() * timestep);
+        const double delayed = m_delayFilters[i].fast_f(valveFlow);
+
+        m_exhaustFlowStagingBuffer[exhaust->getIndex()] +=
+            level * attenuation_3 * through * head->getSoundAttenuation(piston->getCylinderIndex())
+            * AIR_DENSITY * spread * delayed;
+
+        // Powers add; the square root is taken once for the exhaust below.
+        m_exhaustFlowStagingBuffer[exhaustSystemCount + exhaust->getIndex()] +=
+            chamber->getValveNoiseEnergy() / timestep;
+    }
+
+    for (int i = 0; i < exhaustSystemCount; ++i) {
+        const double power = m_exhaustFlowStagingBuffer[exhaustSystemCount + i];
+        m_exhaustFlowStagingBuffer[exhaustSystemCount + i] =
+            level * attenuation_3 * m_engine->getFlowNoise() * through
+            * std::sqrt(power * AIR_DENSITY * AIR_SOUND_SPEED * spread / LISTENER);
     }
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);

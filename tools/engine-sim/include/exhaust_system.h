@@ -33,6 +33,10 @@ class ExhaustSystem : public Part {
         inline int getIndex() const { return m_index; }
         inline double getLength() const { return m_length; }
         inline double getFlow() const { return m_flow; }
+        // Voxelwright: the gas that left the tailpipe since the last reset, as the volume it takes up in
+        // the open air at its own temperature, m3 (negative when air was drawn back in).
+        inline double getOutletVolume() const { return m_outletVolume; }
+        inline void resetOutletVolume() { m_outletVolume = 0; }
         inline double getAudioVolume() const { return m_audioVolume; }
         inline double getPrimaryFlowRate() const { return m_primaryFlowRate; }
         inline double getCollectorCrossSectionArea() const { return m_collectorCrossSectionArea; }
@@ -58,6 +62,7 @@ class ExhaustSystem : public Part {
         int m_index;
 
         double m_flow;
+        double m_outletVolume;
 };
 
 #endif /* ATG_ENGINE_SIM_EXHAUST_SYSTEM_H */

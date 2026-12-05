@@ -37,6 +37,11 @@ CombustionChamber::CombustionChamber() {
     m_intakeFlowRate = 0;
 
     m_fuel = nullptr;
+
+    m_cycleWork = 0;
+    m_cyclePeakPressure = 0;
+    m_lastVolume = 0;
+    m_valveNoiseEnergy = 0;
 }
 
 CombustionChamber::~CombustionChamber() {
@@ -178,6 +183,56 @@ void CombustionChamber::ignite() {
         const double idealInert = m_system.mix().p_o2 / 0.7;
         const double dilution = (m_system.mix().p_inert / idealInert) - 1;
 
+        // Voxelwright: no two burns are alike (#715). Upstream drew only the burn's efficiency, and
+        // let turbulence cancel the draw above about 1,400 rpm, so every cycle of a held engine was
+        // the same cycle and the sound a perfectly periodic wave. What varies in a real spark-ignition
+        // engine (Heywood, Internal Combustion Engine Fundamentals, 9.4) is mostly how fast the flame
+        // gets going: the kernel at the plug meets different gas motion and mixture every cycle, and
+        // the more burned gas is left in the charge (idle, a closed throttle, overlap) the slower the
+        // laminar flame and the wider the scatter; at the far end the flame goes out before the
+        // charge is burned (a partial burn) or never starts (a misfire). Measured coefficients of
+        // variation of indicated mean effective pressure run about 1 to 3% under load and 5 to 15%
+        // or more at idle, and peak pressure varies several times more than that.
+        //
+        // residual: the share of the charge that is burned gas. A fresh charge is one part oxygen to
+        // three inert (intake.cpp); anything inert beyond that came from the last burn.
+        // instability: 0 for a clean charge, 1 at RESIDUAL_HIGH, the edge of the misfire range.
+        const GasSystem::Mix &mix = m_system.mix();
+        constexpr double RESIDUAL_LOW = 0.10, RESIDUAL_HIGH = 0.80;
+        const double residual = clamp(mix.p_inert - 3.0 * mix.p_o2);
+        const double instability = clamp((residual - RESIDUAL_LOW) / (RESIDUAL_HIGH - RESIDUAL_LOW));
+        const double variation = m_fuel->getCyclicVariation();
+
+        m_cycle.count += 1;
+        m_cycle.residual = residual;
+        m_cycle.instability = instability;
+        m_cycle.lastWork = m_cycleWork;
+        m_cycle.lastPeakPressure = m_cyclePeakPressure;
+        m_cycle.speedFactor = 1.0;
+        m_cycle.kernelDelay = 0.0;
+        m_cycle.efficiency = 0.0;
+        m_cycle.partial = false;
+        m_cycle.misfire = false;
+        m_cycleWork = 0;
+        m_cyclePeakPressure = 0;
+
+        // Always the same number of draws a spark, so one burn's outcome never shifts the next one's.
+        const double z_speed = m_random.normal();
+        const double z_kernel = m_random.normal();
+        const double u_efficiency = m_random.uniform();
+        const double u_misfire = m_random.uniform();
+        const double u_partial = m_random.uniform();
+        const double u_quench = m_random.uniform();
+
+        // No kernel: the mixture goes out of the exhaust valve unburned and the next charge is richer in
+        // fresh gas, so the cycle after a misfire burns hard, as in an engine.
+        const double p_misfire = m_fuel->getMisfire() * variation
+            * MISFIRE_AT_LIMIT * instability * instability * instability;
+        if (u_misfire < p_misfire) {
+            m_cycle.misfire = true;
+            return;
+        }
+
         m_flameEvent.lastVolume = getVolume();
         m_flameEvent.travel_x = 0;
         m_flameEvent.travel_y = 0;
@@ -208,7 +263,7 @@ void CombustionChamber::ignite() {
                 * clamp(1 - dilution / maxDilutionEffect));
         const double rand_s =
             lowEfficiencyAttenuation
-            * ((1 - randomness) + randomness * ((double)rand() / RAND_MAX));
+            * ((1 - randomness) + randomness * (0.5 + (u_efficiency - 0.5) * EFFICIENCY_SHARE));
         const double efficiencyAttenuation =
             (mixingFactor * rand_s + (1 - mixingFactor));
         m_flameEvent.efficiency =
@@ -220,11 +275,40 @@ void CombustionChamber::ignite() {
             m_system.pressure(),
             calculateFiringPressure(),
             units::pressure(160, units::psi));
+
+        // The burn rate: log-normal about the mean, a few percent wide on a clean charge and several
+        // times that when it is mostly residual.
+        const double sigma = variation * (SPEED_SIGMA_CLEAN + (SPEED_SIGMA_DILUTE - SPEED_SIGMA_CLEAN) * instability);
+        // exp() without libm so the draw is the same on every machine: (1 + x/8)^8, within 0.5% for |x| < 0.8.
+        double e = 1.0 + clamp(sigma * z_speed, -1.5, 1.5) / 8.0;
+        e *= e; e *= e; e *= e;
+        m_flameEvent.flameSpeed *= e;
+        // The kernel: a wait at the plug before the flame travels, a half-normal draw.
+        m_flameEvent.kernelDelay = variation
+            * (KERNEL_DELAY_CLEAN + (KERNEL_DELAY_DILUTE - KERNEL_DELAY_CLEAN) * instability) * std::abs(z_kernel);
+        // A partial burn: the flame goes out with some of the charge still unburned.
+        m_flameEvent.quenchAt = 2.0;
+        const double p_partial = variation * (PARTIAL_CLEAN + (PARTIAL_AT_LIMIT - PARTIAL_CLEAN) * instability * instability);
+        if (u_partial < p_partial) {
+            m_flameEvent.quenchAt = 0.25 + 0.6 * u_quench;
+            m_cycle.partial = true;
+        }
+
+        m_cycle.speedFactor = e;
+        m_cycle.kernelDelay = m_flameEvent.kernelDelay;
+        m_cycle.efficiency = m_flameEvent.efficiency;
     }
 }
 
 void CombustionChamber::update(double dt) {
-    m_system.setVolume(getVolume());
+    // Voxelwright: the gas's work on the piston over the cycle (sum of p dV), for the trace.
+    const double volume = getVolume();
+    const double pressure = m_system.pressure();
+    if (m_lastVolume > 0) m_cycleWork += pressure * (volume - m_lastVolume);
+    m_lastVolume = volume;
+    if (pressure > m_cyclePeakPressure) m_cyclePeakPressure = pressure;
+
+    m_system.setVolume(volume);
 
     updateCycleStates();
 
@@ -286,7 +370,30 @@ void CombustionChamber::flow(double dt) {
     flowParams.direction_y = 0.0;
     flowParams.system_0 = &m_system;
     flowParams.system_1 = &m_exhaustRunnerAndPrimary;
+    // Voxelwright: the jet through the exhaust valve is where an exhaust's hiss is made (#715). A jet
+    // turns a share of its kinetic power into broadband noise that rises steeply with its Mach number
+    // (Lighthill: the eighth power of speed, so the efficiency goes as Mach^5). The Mach number is the
+    // one the gas reaches expanding from one side of the valve to the other (isentropic). At idle the
+    // cylinder is barely above the pipe when the valve opens and the jet is slow; under load it opens
+    // on several atmospheres, the jet is supersonic and its noise many times stronger. That is why a
+    // real engine's noise comes in a burst with each firing, grows with load faster than the firings
+    // themselves and almost vanishes at idle. Capped at Mach 2, where measured efficiencies level off.
+    const double p_cylinder = m_system.pressure(), p_runner = m_exhaustRunnerAndPrimary.pressure();
+    const GasSystem &upstream = p_cylinder >= p_runner ? m_system : m_exhaustRunnerAndPrimary;
+    const double p_ratio = p_cylinder >= p_runner ? p_runner / p_cylinder : p_cylinder / p_runner;
+    const double hcr = upstream.heatCapacityRatio();
+    const double c_upstream = upstream.c();
+    const double molarMass = upstream.n() > 0 ? upstream.mass() / upstream.n() : 0.0;
+
     const double exhaustFlow = GasSystem::flow(flowParams);
+
+    if (exhaustFlow != 0 && p_ratio > 0 && p_ratio < 1) {
+        const double mach_2 = std::fmin(4.0, (2 / (hcr - 1)) * (std::pow(p_ratio, -(hcr - 1) / hcr) - 1));
+        const double mach = std::sqrt(mach_2);
+        const double speed_2 = mach_2 * c_upstream * c_upstream / (1 + 0.5 * (hcr - 1) * mach_2);
+        const double kinetic = 0.5 * std::abs(exhaustFlow) * molarMass * speed_2;   // J this step
+        m_valveNoiseEnergy += JET_ACOUSTIC_EFFICIENCY * mach_2 * mach_2 * mach * kinetic;
+    }
 
     m_system.dissipateExcessVelocity();
     m_exhaustRunnerAndPrimary.dissipateExcessVelocity();
@@ -312,7 +419,12 @@ void CombustionChamber::flow(double dt) {
     m_lastTimestepTotalExhaustFlow += exhaustFlow;
     m_lastTimestepTotalIntakeFlow += intakeFlow;
 
-    if (m_lit) {
+    if (m_lit && m_flameEvent.kernelDelay > 0) {
+        // Voxelwright: the kernel is still forming at the plug.
+        m_flameEvent.kernelDelay -= dt;
+        m_flameEvent.lastVolume = volume;
+    }
+    else if (m_lit) {
         CylinderBank *bank = m_head->getCylinderBank();
         const double totalTravel_x = bank->getBore() / 2;
         const double totalTravel_y = volume / bank->boreSurfaceArea();
@@ -345,6 +457,9 @@ void CombustionChamber::flow(double dt) {
             m_flameEvent.percentageLit += litVolume / volume;
 
             m_nBurntFuel += massFuelBurned;
+
+            // Voxelwright: a partial burn's flame goes out here.
+            if (m_flameEvent.percentageLit >= m_flameEvent.quenchAt) m_lit = false;
         }
         else {
             m_lit = false;

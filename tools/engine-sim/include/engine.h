@@ -44,6 +44,17 @@ class Engine : public Part {
             double initialHighFrequencyGain;
             double initialNoise;
             double initialJitter;
+
+            // Voxelwright (#715): how the exhaust's sound is made. tailpipe 0 is upstream's (header
+            // pressure, hf_gain, noise, jitter); above 0 it is the sound a tailpipe radiates, in pascals a
+            // metre away (PistonEngineSimulator::writeTailpipeToSynthesizer), scaled by this number, and
+            // hf_gain, noise and jitter are not used. silencerLoss: how much the silencers take off the
+            // pulses that pass them as waves, dB (15 is a road car; less is a louder, raspier pipe).
+            // flowNoise scales the hiss of the gas through the exhaust valves on top of that loss (a
+            // silencer's packing takes more off hiss than off the pulses; 0 is none).
+            double tailpipe = 0.0;
+            double silencerLoss = 15.0;
+            double flowNoise = 0.5;
         };
 
     public:
@@ -106,6 +117,9 @@ class Engine : public Part {
         double getInitialHighFrequencyGain() const { return m_initialHighFrequencyGain; }
         double getInitialNoise() const { return m_initialNoise; }
         double getInitialJitter() const { return m_initialJitter; }
+        double getTailpipe() const { return m_tailpipe; }
+        double getSilencerLoss() const { return m_silencerLoss; }
+        double getFlowNoise() const { return m_flowNoise; }
 
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
@@ -135,6 +149,9 @@ class Engine : public Part {
         double m_initialHighFrequencyGain;
         double m_initialNoise;
         double m_initialJitter;
+        double m_tailpipe;
+        double m_silencerLoss;
+        double m_flowNoise;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;

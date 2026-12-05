@@ -8,6 +8,7 @@
 #include "cylinder_head.h"
 #include "units.h"
 #include "fuel.h"
+#include "seeded_random.h"
 
 class Engine;
 class CombustionChamber : public atg_scs::ForceGenerator {
@@ -34,6 +35,25 @@ class CombustionChamber : public atg_scs::ForceGenerator {
             double travel_x = 0.0;
             double travel_y = 0.0;
             GasSystem::Mix globalMix;
+
+            // Voxelwright: this burn's own draw (see CombustionChamber::ignite).
+            double kernelDelay = 0.0;   // seconds before the flame leaves the plug
+            double quenchAt = 2.0;      // share of the charge at which the flame goes out; over 1 is a whole burn
+        };
+
+        // Voxelwright: what the last spark met and drew, and how the cycle before it went,
+        // for calibrating the cycle-to-cycle model against published numbers (engine-sim-render --trace).
+        struct CycleRecord {
+            int count = 0;              // sparks so far
+            double residual = 0.0;      // share of the charge that is burned gas from before
+            double instability = 0.0;   // 0 steady .. 1 at the edge of misfiring
+            double speedFactor = 1.0;   // this burn's flame speed against the mean
+            double kernelDelay = 0.0;   // seconds
+            double efficiency = 0.0;
+            bool partial = false;
+            bool misfire = false;
+            double lastWork = 0.0;      // net indicated work of the cycle that just ended, J
+            double lastPeakPressure = 0.0;
         };
 
         struct FrictionModelParams {
@@ -50,6 +70,9 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         void initialize(const Parameters &params);
         void destroy();
         void setEngine(Engine *engine) { m_engine = engine; }
+        // Voxelwright: every chamber draws from its own stream of one seed.
+        void seed(uint64_t seed, int cylinder) { m_random.seed(seed, (uint64_t)cylinder + 1); }
+        const CycleRecord &lastCycle() const { return m_cycle; }
         virtual void apply(atg_scs::SystemState *system);
 
         CylinderHead *getCylinderHead() const { return m_head; }
@@ -76,6 +99,11 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         double getLastTimestepExhaustFlow() const { return m_lastTimestepTotalExhaustFlow; }
 
         void resetLastTimestepIntakeFlow() { m_lastTimestepTotalIntakeFlow = 0; }
+
+        // Voxelwright: the sound energy the gas made rushing through the exhaust valve since the last
+        // reset, J (see flow()).
+        void resetValveNoise() { m_valveNoiseEnergy = 0; }
+        double getValveNoiseEnergy() const { return m_valveNoiseEnergy; }
         double getLastTimestepIntakeFlow() const { return m_lastTimestepTotalIntakeFlow; }
 
         Function *m_meanPistonSpeedToTurbulence;
@@ -112,7 +140,36 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         double *m_pistonSpeed;
         static constexpr int StateSamples = 256;
 
+        // Voxelwright: the cycle-to-cycle model's numbers (see ignite()); each is scaled by the fuel's
+        // cyclic_variation. Deviation of the log of flame speed, the kernel's mean wait, and the chance of
+        // a partial burn or a misfire, for a clean charge and at the dilution limit. Set so the work of a
+        // burn varies about 2% under load and 7% at idle (Heywood 9.4: 1 to 3%, and 5 to 15%), and a
+        // healthy engine stumbles at idle about twice a minute and never under load; a tired one is the
+        // fuel's cyclic_variation and misfire above 1.
+        static constexpr double SPEED_SIGMA_CLEAN = 0.02;
+        static constexpr double SPEED_SIGMA_DILUTE = 0.06;
+        static constexpr double KERNEL_DELAY_CLEAN = 0.00002;
+        static constexpr double KERNEL_DELAY_DILUTE = 0.0002;
+        static constexpr double PARTIAL_CLEAN = 0.0;
+        static constexpr double PARTIAL_AT_LIMIT = 0.002;
+        static constexpr double MISFIRE_AT_LIMIT = 0.0005;
+        // The share kept of upstream's own draw of burning efficiency, which alone scattered an idling
+        // engine's work by a quarter and so its speed by tens of rpm, far more than an engine's.
+        static constexpr double EFFICIENCY_SHARE = 0.25;
+
+        // Voxelwright: the share of a Mach 1 jet's kinetic power that leaves as sound; times Mach^5
+        // for any other jet. Lighthill's figure for cold jets is about 1e-4 x Mach^5, and measured
+        // efficiencies level off near 1e-2 by Mach 2.
+        static constexpr double JET_ACOUSTIC_EFFICIENCY = 1e-4;
+
         bool m_litLastFrame;
+
+        SeededRandom m_random;
+        CycleRecord m_cycle;
+        double m_valveNoiseEnergy;
+        double m_cycleWork;
+        double m_cyclePeakPressure;
+        double m_lastVolume;
 
         Piston *m_piston;
         CylinderHead *m_head;

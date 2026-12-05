@@ -61,6 +61,9 @@ public node fuel => __engine_sim__fuel {
     input low_efficiency_attenuation [float]: 0.6;
     input max_turbulence_effect [float]: 2.0;
     input max_dilution_effect [float]: 10.0;
+    // Voxelwright: scales on the cycle-to-cycle combustion model (0 off, 1 a healthy modern engine).
+    input cyclic_variation [float]: 1.0;
+    input misfire [float]: 1.0;
     alias output __out [fuel_channel];
 }
 
@@ -90,6 +93,9 @@ private node _engine => __engine_sim__engine {
     input hf_gain [float];
     input jitter [float];
     input noise [float];
+    input tailpipe [float];
+    input silencer_loss [float];
+    input flow_noise [float];
 
     alias output __out [engine_channel];
 }
@@ -114,6 +120,12 @@ public node engine {
     input hf_gain: 0.01;
     input jitter: 0.5;
     input noise: 1.0;
+    // Voxelwright: tailpipe above 0 makes the sound from what leaves the tailpipe, in pascals at a
+    // metre, instead of from hf_gain, jitter and noise. silencer_loss: dB the silencers take off the
+    // firings' sharp edges; flow_noise: how much of the valves' hiss is left (see include/engine.h).
+    input tailpipe: 0.0;
+    input silencer_loss: 15.0;
+    input flow_noise: 0.5;
 
     alias output __out [_engine]:
         _engine(
@@ -132,7 +144,10 @@ public node engine {
             simulation_frequency: simulation_frequency,
             hf_gain: hf_gain,
             jitter: jitter,
-            noise: noise
+            noise: noise,
+            tailpipe: tailpipe,
+            silencer_loss: silencer_loss,
+            flow_noise: flow_noise
         );
 }
 
