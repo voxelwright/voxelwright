@@ -118,6 +118,7 @@ export const PREFS = {
   'vw.raceTune': 'features/race-tuner.ts',
   'vw.motionblur': 'features/pacing.ts',
   'vw.toolPins.v1': 'play-hud.ts',
+  'vw.engineSound': 'main.ts',
 } as const
 export type PrefKey = keyof typeof PREFS
 const isPref = (k: string): k is PrefKey => Object.hasOwn(PREFS, k)

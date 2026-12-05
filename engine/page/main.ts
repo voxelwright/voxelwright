@@ -96,7 +96,7 @@ import { things } from './things.ts'
 import { asker, later } from './ask.ts'
 import { LOCAL, MAKING, MASTER, MASTER_NAMED, RULES } from './local.ts'
 import { loadJunctionRouter } from './junction-graph.ts'
-import { realmControls } from './realm-ui.ts'
+import { realmControls, type EngineSound } from './realm-ui.ts'
 import { playHud } from './play-hud.ts'
 import { making } from './making.ts'
 import { kept } from './kept.ts'
@@ -622,6 +622,20 @@ async function main() {
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
   const vehicleAcoustics = query.get('acoustics') !== '0'
+  // Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
+  // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
+  const ENGINE_SOUNDS: readonly EngineSound[] = ['shared', 'sim']
+  let engineSound: EngineSound = (() => {
+    if (query.get('engines') === 'sim') return 'sim'
+    try { return save.prefs.getItem('vw.engineSound') === 'sim' ? 'sim' : 'shared' } catch { return 'shared' }
+  })()
+  let soundVoice: Awaited<ReturnType<typeof sound>> | null = null
+  const setEngineSound = (m: EngineSound) => {
+    if (!ENGINE_SOUNDS.includes(m)) return
+    engineSound = m
+    try { save.prefs.setItem('vw.engineSound', m) } catch { /* this visit only */ }
+    if (soundVoice?.ai) soundVoice.ai.simEngines = m === 'sim'
+  }
   const soundEnabled = query.get('sound') !== '0'
   const soundQuery = new URLSearchParams(query)
   if (podiumHost) soundQuery.set('radio_providers', 'fm')
@@ -637,7 +651,8 @@ async function main() {
   const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
     if (soundPromise) return soundPromise
-    soundPromise = sound({ vehicleAcoustics, simEngines: query.get('engines') === 'sim' }).then((voice) => {
+    soundPromise = sound({ vehicleAcoustics, simEngines: engineSound === 'sim' }).then((voice) => {
+      soundVoice = voice
       const cabinSeal = () => {
         const car = alive.riding
         if (!alive.inside || !car?.cabin?.enclosed) return 0
@@ -5179,7 +5194,8 @@ async function main() {
     own.keys.set('Backspace', () => void askReset())
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
-    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+    const engineSoundSetting = { modes: ENGINE_SOUNDS, get: () => engineSound, set: (m: EngineSound) => setEngineSound(m) }
+    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       ...(pillars?.realmLookOptions ?? {}),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
@@ -5198,6 +5214,7 @@ async function main() {
     if (joined || directLL || deliveryAsked) realmUi.fold(true)
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
+    Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'engineSound', { get: () => ({ setting: engineSound, playing: soundVoice?.ai ? (soundVoice.ai.simEngines ? 'sim' : 'shared') : null, simEngine: soundVoice?.ai?.simEngine ?? null }), set: (m: EngineSound) => setEngineSound(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
     const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
     playedHud = played

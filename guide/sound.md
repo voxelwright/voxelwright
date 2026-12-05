@@ -307,11 +307,11 @@ What people say has no voice unless the address asks for one. In a shared world,
 | `?music=1` | the place's music |
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
-| `?engines=sim` | each combustion car plays its own simulated engine (below) instead of the shared engine beds |
+| `?engines=sim` | each combustion car plays its own simulated engine (below) instead of the shared engine beds; the same as Settings → Engine sound → Simulated, for this visit |
 
 ## A car's own engine
 
-With `?engines=sim`, every combustion car plays its own engine, simulated. It is off by default until it sounds like a real engine: the owner's first listen (December 5, 2026) found it right as a simulation but far from a recording, and that work continues in #715. The Richter K3's engine is the first on the simulator's new sound (below); nobody has yet listened to it beside a recording. [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of a real engine design and makes its sound from the exhaust. Nothing is simulated while you play: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
+With **Settings → Engine sound → Simulated** (or `?engines=sim`), every combustion car plays its own engine, simulated. The choice can be switched while driving, to hear the two side by side, and it is kept in the browser (`vw.engineSound`). It is Shared by default until it sounds like a real engine: the owner's first listen (December 5, 2026) found it right as a simulation but far from a recording, and that work continues in #715. The Richter K3's engine is the first on the simulator's new sound (below); nobody has yet listened to it beside a recording. [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of a real engine design and makes its sound from the exhaust. Nothing is simulated while you play: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
 
 | Car | Engine |
 | --- | --- |
