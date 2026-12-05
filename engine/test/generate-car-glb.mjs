@@ -2,6 +2,7 @@
 // Zero network calls and zero fal.ai spend: validates arg parsing, provider payloads,
 // X-Fal-Store-IO: 0 headers, queue polling, secret redaction, PNG normalization, and GLB inspection.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -400,6 +401,30 @@ try {
   assert.ok(readFileSync(reportPath).length > 50)
   assert.ok(isEngineReadablePng(new Uint8Array(readFileSync(sheetPath))))
   assert.ok(isEngineReadablePng(new Uint8Array(readFileSync(normSheetPath))))
+
+  // split_wheels_glb.py (#584): an axle with no 12-o'clock gap (a haunch over the tire) whose lobe chords all read
+  // over 0.30 H (a low car: the contact patch widens them) takes the other axle's measured radius, not 0.218 H; adler's
+  // rear read 0.0603 against 0.0726 at the front. Run under Python with Blender's modules stubbed.
+  const probe = String.raw`
+import sys, types, math, json
+for name in ('bpy', 'bmesh', 'mathutils'):
+    sys.modules[name] = types.ModuleType(name)
+sys.modules['mathutils'].Vector = tuple
+sys.path.insert(0, sys.argv[1])
+import split_wheels_glb as S
+class P(tuple):
+    @property
+    def z(self): return self[2]
+H, L, R, lon_c = 0.2768, 0.98, 0.092, 0.2865
+coords = [P((0.16 + 0.03 * k / 4, lon_c + R * math.cos(a / 180 * math.pi), -0.1383 + R + R * math.sin(a / 180 * math.pi)))
+          for a in range(0, 360, 1) for k in range(5)]
+chord = S.estimate_tire_radius_from_lobe(coords, 1.0, lon_c, -0.1383, 0.16, 0.19, H, L, 0, 1, 0.0, 0.0)
+print(json.dumps({'chord': chord, 'pick': S.pick_tire_radius(chord, [0.0726, 0.0726], H), 'alone': S.pick_tire_radius(chord, [], H)}))
+`
+  const picked = JSON.parse(execFileSync('python3', ['-I', '-c', probe, join(import.meta.dirname, '../../tools/vehicle-colab')], { encoding: 'utf8' }))
+  assert.equal(picked.chord, null, 'chords over 0.30 H are no estimate')
+  assert.deepEqual(picked.pick, [0.0726, 'other axle'])
+  assert.equal(picked.alone[1], 'default')
 
   console.log('generate-car-glb: ok (payloads, X-Fal-Store-IO:0, polling, key redaction, PNG normalization, Wasm inspect)')
 } finally {
