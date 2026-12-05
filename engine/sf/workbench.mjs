@@ -2048,7 +2048,7 @@ async function cmdDiffOracle() {
     await checkSessionHealth(st, `diff-oracle:${shot.name}`)
     results.push({ shot: shot.name, beauty: beautyPath, capture: capturePath, overlays, alignment: analysis.alignment,
       channels: analysis.channels, smoothness: analysis.smoothness, blobs: analysis.blobs })
-    const sm = analysis.smoothness, side = (v) => `fine ${v.fine} mid ${v.mid} lines ${v.lines}${v.pass ? '' : ' FAIL'}`
+    const sm = analysis.smoothness, side = (v) => `fine ${v.fine} mid ${v.mid} lines ${v.lines} wobble ${v.straightness?.wobbleDeg}${v.pass ? '' : ' FAIL'}`
     console.error(`diff-oracle ${shot.name}: ${analysis.blobs.filter(oracle.isListed).length} listed of ${analysis.blobs.length} blobs, depth residual p50 ${analysis.alignment.depthP50} p95 ${analysis.alignment.depthP95} fine cells (${cap.ms} ms capture); crumple baked ${side(sm.baked)}, source ${side(sm.raw)}`)
   }
   const report = {
