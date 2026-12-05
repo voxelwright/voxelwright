@@ -59,8 +59,8 @@ let studioBridge = null
 const reports = arg('reports', join(homedir(), '.village', 'engine', 'reports.jsonl'))
 const inboxDir = arg('inbox', DEFAULT_INBOX)
 const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) => send(res, code, body, type), foreign })
-/** What the page may ask for: the folders of pages, never the server or its tests. */
-const OPEN = ['probe', 'page']
+/** What the page may ask for: the folders of pages and the kit they import (../kit/src/index.js), never the server or its tests. */
+const OPEN = ['probe', 'page', 'kit']
 const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.hms': 'application/octet-stream', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
