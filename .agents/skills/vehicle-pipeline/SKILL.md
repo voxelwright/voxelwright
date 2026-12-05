@@ -73,7 +73,7 @@ One registry entry plus the car's own files. Anything required that is missing t
 3. Reviewed masks `engine/sf/masks/<id>/` (`mask.json` bound to the GLB's sha256 and the entry's `pose`; without them the car bakes as a plain car, which the registry test catches).
 4. One entry in `HEROES` (`engine/sf/hero-vehicles.mjs`), keyed by `<id>`: `id`, `name`, `pose`, `cuts`, `cabin` (`look` colours for the voxel cabin, `panes`, `dPillarBaffles`, `seals.top`/`seals.foot`: five `[x, y, dz]` columns each), `wheels`, `handling` (`power`, `top`, `grip`, `steer`, `tough`, optional `sport`, `heavy`), `colours`, `glbs`, `glb`, `refs`, and `workbench` (`suites`: name to shots, built from `PODIUM_SHOTS`/`CITY_SHOTS`/`TRACKB_SHOTS` in `workbench-shots.mjs` plus the car's own; `crops`: shot name to 4x boxes at 1280 x 720, read off the car's own frames). Optional: `shelf`, `modules`, `paints` (its own paint names, each drawn in a base paint), `tail`, `powertrain`, `badges: false`, `panoramicRoof`, `bakeHandlingTraits: false`.
 5. Nothing else: `CUT_SPECS`/`HERO_MODULES` (`hero-bake.mjs`), `CABINS` (`cabin.mjs`), `WHEEL_PRESETS` (`bake-mesh.mjs`), paints (`paints.mjs`), `HANDLING` (`fleet.mjs`), the kept library's lines (`cars.mjs` `heroKeptLines`: a car with no `shelf` joins whenever `--baked` holds one of its `glbs`) and the workbench's suites, single shots and crops (`workbench-suites.mjs`) all read the entry.
-6. Run `node engine/test/all.mjs --only hero-mesh,workbench-tooling`, bake it (`node engine/sf/workbench.mjs bake <glb> --id <id> --hero-only`), then capture `<id>-all --crops --refs` and check every crop frames what its name says.
+6. Run `node engine/test/all.mjs --only hero-mesh,workbench-tooling`, bake it (`node engine/sf/workbench.mjs bake <glb> --id <id>`), then capture `<id>-all --crops --refs` and check every crop frames what its name says.
 
 ## Stage 3: Programmatic Regression Gates
 
@@ -92,7 +92,7 @@ node engine/sf/workbench.mjs run <suite|spec.json> \
   --crops --refs ~/.village/engine/asset-bench/<vehicle>-refs
 ```
 - 4x ROI crops are per car (its entry's `workbench.crops`, `resolveShotRoiCrops(assetId, shot)`): the same framing lands on different parts of different cars. The Richter K3's include `headlight-l`, `headlight-l-3q`, `grille`, `taillight-l`, un-sliced `front-bumper`, badges, cabin sightlines, and all Track B damage crops (`b-crash`, `b-slice`, `b-wfront`, `b-wrear`).
-- Every `manifest.json` (and a sweep's `sweep.json`, a diff oracle's `defects.json`) carries `git: { sha, dirty }` for the checkout that made it.
+- Every run's `manifest.json` (and a knob sweep's and a diff oracle's report) carries `git: { sha, dirty }` for the checkout that made it.
 - `--refs <dir>` automatically emits a 2-column `crops/ref-compare.png` (`REFERENCE | RENDERED`, aspect-preserved) for direct side-by-side inspection.
 - Every shot that names a `variant` checks the staged asset wears it (`assertStagedVariant`); an environment switch reloads the asset with the current variant, not the load-time one (it repainted the patrol's white shots in its livery).
 - The daemon restarts itself when `serve.mjs`, any `engine/sf/*.mjs` or a car's `engine/sf/cars/*.mjs` is newer than it, and reloads the page when any page source (ts, mjs, js, wasm, html or css file) under `engine/page/` is newer (`--no-reload` skips both).
