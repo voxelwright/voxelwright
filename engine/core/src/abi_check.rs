@@ -13,6 +13,8 @@
 //!
 //! The table is exported as JSON (`abi_layout_json_ptr` / `abi_layout_json_len`, read-only, built once) and the test
 //! compares every size, float count and offset with the TypeScript constants and with the WGSL struct text itself.
+//! `CrashImpact` is the crash field's impact record, measured by reading markers through `Impact::read`; `CrashWheel`
+//! its wheel envelope record, through `Wheel::read`; `CrashRig` the float counts and lanes of `Field::rig`.
 //! HeroInstance and TubeLights are not here: this tree has no such struct on either side, so there is nothing to lock.
 
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
@@ -130,6 +132,77 @@ fn room_json(s: &mut String) {
 }
 
 /// `PathSignature` as `write_to` lays it out.
+/// The crash field's impact record (`crash_field.rs` `Impact::read`): where each field lands, found by reading a record
+/// of distinct markers, against the page's `CRASH_IMPACT_LANES` (`deform.ts`).
+fn crash_impact_json(s: &mut String) {
+    use crate::crash_field::{IMPACT_FLOATS, Impact};
+    let mut record = [0.0f32; IMPACT_FLOATS];
+    for (i, v) in record.iter_mut().enumerate() {
+        *v = 1.0 + i as f32;
+    }
+    let hit = Impact::read(&record);
+    let lane = |v: f32| record.iter().position(|r| *r == v).map_or(usize::MAX, |i| i * 4);
+    let _ = write!(
+        s,
+        "\"CrashImpact\":{{\"size\":{},\"floats\":{},\"offsets\":{{\"point\":{},\"inward\":{},\"closing_speed\":{},\"impulse\":{}}}}},",
+        IMPACT_FLOATS * 4,
+        IMPACT_FLOATS,
+        lane(hit.point[0]),
+        lane(hit.inward[0]),
+        lane(hit.closing_speed),
+        lane(hit.impulse),
+    );
+}
+
+/// The crash field's wheel envelope record (`crash_field.rs` `Wheel::read`), against the page's `CRASH_WHEEL_LANES`.
+fn crash_wheel_json(s: &mut String) {
+    use crate::crash_field::{WHEEL_FLOATS, Wheel};
+    // Distinct markers, with the axis lane (which must read 0, 1 or 2) found by trying each lane as the axis.
+    let mut lanes = [usize::MAX; 4];
+    for axis_lane in 0..WHEEL_FLOATS {
+        let mut record = [0.0f32; WHEEL_FLOATS];
+        for (i, v) in record.iter_mut().enumerate() {
+            *v = if i == axis_lane { 2.0 } else { 10.0 + i as f32 };
+        }
+        let Some(w) = Wheel::read(&record) else { continue };
+        if w.axis != 2 {
+            continue;
+        }
+        let lane = |v: f32| record.iter().position(|r| *r == v).map_or(usize::MAX, |i| i * 4);
+        lanes = [lane(w.centre[0]), lane(w.radius), lane(w.half_width), axis_lane * 4];
+        break;
+    }
+    let _ = write!(
+        s,
+        "\"CrashWheel\":{{\"size\":{},\"floats\":{},\"offsets\":{{\"center\":{},\"radius\":{},\"half_width\":{},\"axis\":{}}}}},",
+        WHEEL_FLOATS * 4,
+        WHEEL_FLOATS,
+        lanes[0],
+        lanes[1],
+        lanes[2],
+        lanes[3],
+    );
+}
+
+/// The crash field's rig (`crash_field.rs` `Field::rig`): its input and output float counts and where the hood, the
+/// seams and the half extents sit in the output, against the page's `CRASH_RIG_*` and the hero shader's `rig` array.
+fn crash_rig_json(s: &mut String) {
+    use crate::crash_field::{RIG_FENDER_OUT, RIG_GROUP_IN, RIG_GROUPS, RIG_HALF_OUT, RIG_HOOD_OUT, RIG_IN_FLOATS, RIG_OUT_FLOATS, RIG_SEAM_OUT};
+    let _ = write!(
+        s,
+        "\"CrashRig\":{{\"size\":{},\"floats\":{},\"in_floats\":{},\"groups\":{},\"group_in\":{},\"offsets\":{{\"hood\":{},\"seam\":{},\"fender\":{},\"half\":{}}}}},",
+        RIG_OUT_FLOATS * 4,
+        RIG_OUT_FLOATS,
+        RIG_IN_FLOATS,
+        RIG_GROUPS,
+        RIG_GROUP_IN,
+        RIG_HOOD_OUT * 4,
+        RIG_SEAM_OUT * 4,
+        RIG_FENDER_OUT * 4,
+        RIG_HALF_OUT * 4,
+    );
+}
+
 fn path_json(s: &mut String) {
     let mut sig = PathSignature::clear([6.0, 7.0, 8.0]);
     sig.transmission = 1.0;
@@ -158,6 +231,9 @@ pub fn layout_json() -> String {
     let mut s = String::from("{\"version\":1,\"structs\":{");
     room_json(&mut s);
     path_json(&mut s);
+    crash_impact_json(&mut s);
+    crash_wheel_json(&mut s);
+    crash_rig_json(&mut s);
     layout!(s, Deform, status, pos_r, dir_d);
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
@@ -195,6 +271,7 @@ mod tests {
             "\"BvhTlasNode\":{\"size\":32,",
             "\"BvhInstance\":{\"size\":96,",
             "\"ClusterLight\":{\"size\":64,",
+            "\"CrashImpact\":{\"size\":32,\"floats\":8,\"offsets\":{\"point\":0,\"inward\":12,\"closing_speed\":24,\"impulse\":28}}",
         ] {
             assert!(j.contains(needle), "{needle} missing from {j}");
         }

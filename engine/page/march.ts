@@ -4,6 +4,7 @@
 // rg16float analytic motion vectors (prevUV - curUV), rgba16float world normals, and rgba16float panes.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET, DEVICE } from './bay.ts'
+import { mark, paceRan, ENV_PROBE_WARMUP, PACE_GPU_ENV_PROBE, PACE_GPU_FROXEL, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_SHADE, PACE_GPU_VIS_TRACE, SHADER_COMPILE } from './pace-probe.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
 import { createComputeSunUpdater, MAX_SUN_TILES, prepareSunTiles, type ComputeSunUpdater, type SunComputeStats } from './sun-compute.ts'
 import { createGtao, type GtaoPass, type GtaoStats, type GtaoTimestampWrites } from './gtao.ts'
@@ -15,7 +16,10 @@ import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
-import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
+import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
+import { createTubeLights, type TubeLights } from './tube-lights.ts'
+import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
+import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
 import type { GlowPass, GlowSource, PortalMask, PostFx } from './glow.ts'
@@ -32,6 +36,7 @@ import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from '.
 import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import { captureBufferFrame, type BufferFrame } from './buffer-qa.ts'
+import { palette } from './palette.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -59,26 +64,8 @@ const GI_ON = giQuery === '1' || (giQuery !== '0' && BUDGET.gi)
 /** Diagnostic override: `?split_refl=0` falls back to inline reflections in `march-shade.ts`. */
 const SPLIT_REFL_ASKED = new URLSearchParams(globalThis.location?.search ?? '').get('split_refl') !== '0'
 
-/** The colours every thing in the world shares: 0 is the material's own, 1 to 15 white to black, then 24 hues in ten tones (kinds.rs). */
-export function palette(): Float32Array<ArrayBuffer> {
-  const out = new Float32Array(256 * 4)
-  const set = (i: number, r: number, g: number, b: number) => { out[i * 4] = r ** 2.2; out[i * 4 + 1] = g ** 2.2; out[i * 4 + 2] = b ** 2.2; out[i * 4 + 3] = 1 }
-  // Nothing painted is brighter than white paint is: a wall as bright as paper comes out of the sun as white, whatever is on it.
-  for (let i = 1; i < 16; i++) { const v = 0.86 - ((i - 1) / 14) * 0.8; set(i, v, v, v * 0.99) }
-  // Saturation and value of the ten tones.
-  const TONES: [number, number][] = [[0.14, 0.97], [0.26, 0.94], [0.4, 0.88], [0.55, 0.8], [0.78, 0.86], [0.7, 0.55], [0.6, 0.32], [0.16, 0.8], [0.26, 0.62], [0.3, 0.42]]
-  // The pale tones are what walls are painted: paint holds less colour in green, blue and pink than in cream, ochre
-  // and brick red, and a wall at full strength in those reads as plastic.
-  const HOLDS = [0.95, 0.95, 0.55, 0.55, 0.7, 0.5]
-  const PAINTED: Record<number, [number, number]> = { 0: [0.14, 0.93], 1: [0.26, 0.88], 2: [0.4, 0.8], 7: [0.16, 0.76] }
-  for (let hue = 0; hue < 24; hue++) for (let tone = 0; tone < 10; tone++) {
-    const h = hue / 4, at = Math.floor(h), holds = HOLDS[at] + (HOLDS[(at + 1) % 6] - HOLDS[at]) * (h - at)
-    const [s, bright] = PAINTED[tone] ? [PAINTED[tone][0] * holds, PAINTED[tone][1]] : TONES[tone], v = bright * 0.84
-    const f = (n: number) => { const k = (n + h) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)) }
-    set(16 + hue * 10 + tone, f(5), f(3), f(1))
-  }
-  return out
-}
+/** The world's palette lives in palette.ts (#711); the marcher's callers still find it here. */
+export { palette }
 
 /** How bright a lit window's pane is, for the march's windows and the far model's (see PANE_LIGHT in the shader). */
 export const PANE_LIGHT = 1.25
@@ -1012,6 +999,8 @@ export interface MarcherDrawExtra {
   readonly waterCausticsPool?: FlowingPoolBounds | null
   /** Frame delta time in seconds used to step active deferred decal lifetimes/wash-off. */
   readonly dt?: number
+  /** Pure Studio Podium fast-path (#584): replaces 3D octree beam+vis+GTAO+GI+ReSTIR with analytic floor visibility. */
+  readonly podiumActive?: boolean
 }
 
 export interface SkylineRadianceFeed {
@@ -1141,6 +1130,12 @@ export interface Marcher {
   readonly globals: GPUBuffer
   /** Dynamic local lights shared across march, pieces, people and wheels. */
   readonly localLights: LocalLights
+  /** Analytical linear LED tube lights and darkroom studio backdrop shared across march, pieces, and wheels (#630). */
+  readonly tubeLights: TubeLights
+  /** Live hot-swappable Asset Workbench uniform override block (#584). */
+  readonly knobs: WorkbenchKnobsGpu
+  /** Workbench-only lazy Pass-2 shader probe capturing exact world/podium/sky shading terms for 1..64 pixels. */
+  probeShade(encoder: GPUCommandEncoder, to: Target, queryBuf: GPUBuffer, worldTexView: GPUTextureView, scissor: readonly [number, number, number, number]): void
   /** Glass pane transmittance & distance target for downstream passes. */
   panes(size: readonly [number, number]): GPUTextureView
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
@@ -1190,6 +1185,8 @@ export interface Marcher {
   letters(data: Float32Array | null): void
   /** Where the light comes from, how much of the day it is (1 day, 0 night) and how low the sun (1 at the horizon). */
   /** `direct` (0 to 1, default 1) scales the sun's own light alone: it is 0 once the sky's sun has set, while `day` still says how much of the day the sky has (#407). */
+  readonly overlaySun: readonly [number, number, number, number]
+  readonly overlayAmbient: readonly [number, number, number, number]
   light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number
   /** The air (#450): haze and cloud against the town's own (1), and a sky of its own by day. */
@@ -1296,6 +1293,29 @@ export interface Marcher {
   renderAuxView(encoder: GPUCommandEncoder, to: Target, view: View, flags?: number, time?: number, options?: AuxViewOptions): void
   /** Reads back linear scene color, `surfaceAux`, `velocityView`, and packed `vis0` via `buffer-qa.ts` (`captureBufferFrame`). */
   captureBuffers(options?: BufferCaptureOptions): Promise<BufferFrame>
+  /** Updates the tiered (64/128/256) HDR environment reflection cubemap around `worldPos` (lifted +12 fine cells = +1.2 m). Returns null in darkroom studio or when unavailable. */
+  updateEnvProbe(
+    encoder: GPUCommandEncoder,
+    worldPos: readonly [number, number, number],
+    opts?: { cameraCut?: boolean; fog?: number; shadows?: boolean; podiumDarkroom?: boolean; timing?: GPUComputePassTimestampWrites },
+  ): { readonly texture: GPUTextureView; readonly sampler: GPUSampler; readonly maxMip: number; readonly stats: EnvProbeStats } | null
+  /** Current HDR environment reflection cubemap stats, or null if unavailable. */
+  readonly envProbeStats: EnvProbeStats | null
+  /** Forces a synchronous 6-face warmup on the next env probe update. */
+  invalidateEnvProbe(): void
+  /**
+   * Rebuilds the environment probe at a new face size (64/128/256). The new probe is swapped in at the start
+   * of the next `updateEnvProbe` and warms all 6 faces; the old one is destroyed once queued GPU work drains.
+   * Resolves to the size in use afterwards (unchanged when no probe is available).
+   */
+  setEnvProbeSize(size: EnvProbeSize): Promise<EnvProbeSize | null>
+}
+
+export interface MarcherOptions {
+  /** Env-probe cubemap face size; defaults to 64 (the phone tier). */
+  readonly envProbeSize?: EnvProbeSize
+  /** Faces traced per frame in steady state (1..6, default 1). */
+  readonly envProbeFacesPerFrame?: number
 }
 
 export interface Moon {
@@ -1332,7 +1352,9 @@ interface TargetAux {
 }
 
 /** `behind` allows a look to begin at a window plane. A released city's first view can draw while Metal compiles its mirrors. */
-export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false, deferMirrors = false, maxSize?: readonly [number, number]): Promise<Marcher> {
+export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false, deferMirrors = false, maxSize?: readonly [number, number], options?: MarcherOptions): Promise<Marcher> {
+  const envProbeFacesPerFrame = options?.envProbeFacesPerFrame
+  const envProbeOpts = (size: EnvProbeSize | undefined) => ({ size, facesPerFrame: envProbeFacesPerFrame })
   const grid = world.options.grid
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const canF16 = device.features?.has?.('shader-f16') ?? false
@@ -1357,17 +1379,18 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   const buildModules = async (change?: (wgsl: string) => string) => {
     const shadeSrc = shadeCode(world, shadeDepsFor(canF16), canF16)
-    const [shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod, reflMod] = await Promise.all([
+    const [shadeMod, sunMod, beamMod, visMod, visPodiumMod, visDepthMod, halfGbufMod, patchVelMod, reflMod] = await Promise.all([
       shader(device, 'march-shade', change ? change(shadeSrc) : shadeSrc),
       shader(device, 'march-sun', sunCode(world, traceDeps)),
       hasCompute ? shader(device, 'march-beam', beamCode(world, traceDeps, behind)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-vis', visCode(world, traceDeps, behind)) : Promise.resolve(null),
+      hasCompute ? shader(device, 'march-vis-podium', visPodiumCode(traceDeps)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-vis-depth', visDepthCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind ? shader(device, 'march-half-gbuf', halfGbufCode(traceDeps)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-patch-vel', patchVelocityCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind && splitReflOn ? shader(device, 'march-refl', reflCode(world, reflDeps, canF16)) : Promise.resolve(null),
     ])
-    return { shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod, reflMod }
+    return { shadeMod, sunMod, beamMod, visMod, visPodiumMod, visDepthMod, halfGbufMod, patchVelMod, reflMod }
   }
 
   const initMods = await buildModules()
@@ -1493,6 +1516,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 5, visibility: F, texture: {} },
       { binding: 6, visibility: F, buffer: { type: 'read-only-storage' } },
       { binding: 7, visibility: F, buffer: {} },
+      { binding: 8, visibility: F, buffer: {} },
+      { binding: 9, visibility: F, buffer: {} },
     ],
   })
   const shadeLayout1 = device.createBindGroupLayout({
@@ -1569,6 +1594,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const reflClassifyLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflClassifyLayout1] })
   const reflTraceLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflTraceLayout1, reflSkyLayout2] })
   const reflDenoiseLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflDenoiseLayout1] })
+  const envProbeLayout1 = device.createBindGroupLayout({
+    label: 'march-env-probe-bgl1',
+    entries: [
+      { binding: 1, visibility: C, buffer: {} },
+      { binding: 14, visibility: C, buffer: { type: 'uniform', minBindingSize: ENV_PROBE_PARAMS_BYTES } },
+      { binding: 15, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
+    ],
+  })
+  const envProbeLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, envProbeLayout1, reflSkyLayout2] })
   // @group(2): 512-light 3D frustum-clustered light buffers (0..3) + textured gobo projection atlas (4..6, lights-cluster.ts).
   const shadeLayout2 = device.createBindGroupLayout({
     label: 'march-shade-cluster-bgl',
@@ -1650,6 +1684,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   })
   const makeBeamPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-beam', layout: beamLayout, compute: { module: mod, entryPoint: 'cs_beam' } }) : Promise.resolve(null)
+  const makeVisPodiumPipeline = (mod: GPUShaderModule | null) =>
+    mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-vis-podium', layout: visLayout, compute: { module: mod, entryPoint: 'cs_vis_podium' } }) : Promise.resolve(null)
   const makeVisPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
     mod && hasCompute ? device.createComputePipelineAsync(visDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
   const makeVisCoarsePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
@@ -1707,6 +1743,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const makeReflDenoisePipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute
       ? device.createComputePipelineAsync({ label: 'march-refl-denoise', layout: reflDenoiseLayout, compute: { module: mod, entryPoint: 'cs_refl_denoise' } })
+      : Promise.resolve(null)
+  const makeEnvProbePipeline = (mod: GPUShaderModule | null, night: boolean) =>
+    mod && hasCompute
+      ? device.createComputePipelineAsync({ label: `march-env-probe${night ? ' night' : ''}`, layout: envProbeLayout, compute: { module: mod, entryPoint: 'cs_env_probe', constants: { NIGHT: night ? 1 : 0 } } })
       : Promise.resolve(null)
   const makeSunUpdater = () =>
     hasCompute && SUN_COMPUTE_ON
@@ -1788,10 +1828,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   })
 
   const initUseSplitRefl = defaultSplitRefl(true)
-  const [[initMirrors, initPlain], initSun, initBeam, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
+  const [[initMirrors, initPlain], initSun, initBeam, initVisPodium, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initEnvProbeDay, initEnvProbeNight, initEnvProbe, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
     shading(initMods.shadeMod, deferMirrors, gtaoWanted, initUseSplitRefl),
     sunning(initMods.sunMod),
     makeBeamPipeline(initMods.beamMod),
+    makeVisPodiumPipeline(initMods.visPodiumMod),
     makeVisPipeline(initMods.visMod, false, false, false),
     deferMirrors ? Promise.resolve(null) : makeVisPipeline(initMods.visMod, true, false, false),
     BUDGET.sparseVis ? makeVisCoarsePipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
@@ -1807,6 +1848,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     makeReflTracePipeline(initMods.reflMod, false),
     makeReflTracePipeline(initMods.reflMod, true),
     makeReflDenoisePipeline(initMods.reflMod),
+    makeEnvProbePipeline(initMods.reflMod, false),
+    makeEnvProbePipeline(initMods.reflMod, true),
+    initMods.reflMod && hasCompute ? createEnvProbe(device, envProbeOpts(options?.envProbeSize)) : Promise.resolve<EnvProbe | null>(null),
     makeSunUpdater(),
     gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true, temporal: BUDGET.taaMeta }) : Promise.resolve<GtaoPass | null>(null),
     makeVoxelizer(),
@@ -1816,6 +1860,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let visModNow = initMods.visMod
   let reflModNow: GPUShaderModule | null = initMods.reflMod
   let beamPipeline = initBeam
+  let visPodiumPipeline = initVisPodium
   let sunPipeline = initSun
   const visDepthPipeline = initVisDepth
   const halfGbufPipeline = initHalfGbuf
@@ -1824,6 +1869,23 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let reflTraceDayPipe: GPUComputePipeline | null = initReflTraceDay
   let reflTraceNightPipe: GPUComputePipeline | null = initReflTraceNight
   let reflDenoisePipe: GPUComputePipeline | null = initReflDenoise
+  let envProbeDayPipe: GPUComputePipeline | null = initEnvProbeDay
+  let envProbeNightPipe: GPUComputePipeline | null = initEnvProbeNight
+  let envProbe: EnvProbe | null = initEnvProbe
+  // A resized probe waits here until the next `updateEnvProbe`, so it never swaps mid-encode.
+  let pendingEnvProbe: EnvProbe | null = null
+  let envProbeResize = 0
+  let envProbeBind1: GPUBindGroup | null = null
+  const adoptPendingEnvProbe = () => {
+    if (!pendingEnvProbe) return
+    const old = envProbe
+    envProbe = pendingEnvProbe
+    pendingEnvProbe = null
+    envProbeBind1 = null
+    // Frames already submitted may still sample the old cubemap; destroy it once that work drains.
+    if (old) void device.queue.onSubmittedWorkDone().then(() => old.destroy(), () => old.destroy())
+  }
+  const lastDrawAnchor: [number, number, number] = [0, 0, 0]
   let reflLoading: Promise<void> | null = null
   const ensureReflPipelines = () => {
     if (!hasCompute || behind || !splitReflOn) return
@@ -1902,6 +1964,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let lastDrawnShade: {
     pipeline: GPURenderPipeline
     mirrors: boolean
+    foggy: boolean
+    night: boolean
+    isUnder: boolean
+    occ: boolean
+    useGtao: boolean
     useCluster: boolean
     useClusterGobo: boolean
     useGi: boolean
@@ -1910,6 +1977,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useCaustics: boolean
     format: GPUTextureFormat
   } | null = null
+  let probeShadeMod: GPUShaderModule | null = null
+  let probeShadeLayout1: GPUBindGroupLayout | null = null
+  let probeShadeLayout: GPUPipelineLayout | null = null
+  const probeShadePipelines = new Map<string, GPURenderPipeline>()
   let mirrorsStarted = !deferMirrors
   let mirrorsReady = !deferMirrors
 
@@ -1951,6 +2022,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const k = visKeyOf(mirrors, far, isUnder)
     let p = visPipelines.get(k)
     if (!p && visModNow) {
+      mark(SHADER_COMPILE)
       p = device.createComputePipeline(visDesc(visModNow, mirrors, far, isUnder))
       visPipelines.set(k, p)
     }
@@ -1979,6 +2051,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
     let p = shadePipelines.get(k)
     if (!p) {
+      mark(SHADER_COMPILE)
       p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics))
       shadePipelines.set(k, p)
     }
@@ -2485,6 +2558,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
+  const tubeLights = createTubeLights(device, format)
+  const knobs = createWorkbenchKnobs(device)
 
   // Lightweight fallback bindings for @group(2) (clustered lights) and @group(3) (dynamic shadows + sky LUTs)
   // so standalone marchers (portal / ?flag=0) validate cleanly with zero per-frame allocations.
@@ -2654,6 +2729,8 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 5, resource: screen.view },
       { binding: 6, resource: { buffer: marksBuffer } },
       { binding: 7, resource: { buffer: localLights.buffer } },
+      { binding: 8, resource: { buffer: tubeLights.buffer } },
+      { binding: 9, resource: { buffer: knobs.buffer } },
     ],
   })
   const makeSunBind0 = () => device.createBindGroup({
@@ -3232,6 +3309,14 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get day() { return day },
     get moon() { return moon },
     set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
+    get overlaySun(): readonly [number, number, number, number] {
+      const i = GLOBALS_LIGHT_SUN_F32
+      return [f[i], f[i + 1], f[i + 2], f[i + 3]]
+    },
+    get overlayAmbient(): readonly [number, number, number, number] {
+      const i = GLOBALS_LIGHT_SUN_F32 + 4
+      return [f[i], f[i + 1], f[i + 2], 1]
+    },
     light(sun, isDay, isLow, isDirect = 1) {
       if (Math.abs(isDay - day) > 0.08 || Math.abs(isLow - low) > 0.08 || Math.hypot(sun[0] - sunMaps.s[0], sun[1] - sunMaps.s[1], sun[2] - sunMaps.s[2]) > 0.05) {
         reflNeedsReset = true
@@ -3276,6 +3361,92 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get looks() { return looks },
     get globals() { return globals },
     get localLights() { return localLights },
+    get tubeLights() { return tubeLights },
+    get knobs() { return knobs },
+    probeShade(encoder, to, queryBuf, worldTexView, scissor) {
+      if (!vis0View || !vis1View || !lastDrawnShade) return
+      if (!probeShadeMod) {
+        const probeSrc = shadeCode(world, shadeDepsFor(canF16), canF16, true)
+        probeShadeMod = device.createShaderModule({ label: 'march-shade-probe', code: probeSrc })
+        probeShadeLayout1 = device.createBindGroupLayout({
+          label: 'march-shade-probe-bgl1',
+          entries: [
+            { binding: 0, visibility: F, texture: { sampleType: 'uint' } },
+            { binding: 1, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 2, visibility: F, buffer: {} },
+            { binding: 3, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 4, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 6, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 7, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 8, visibility: F, buffer: { type: 'uniform' } },
+            { binding: 9, visibility: F, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+          ],
+        })
+        probeShadeLayout = device.createPipelineLayout({ bindGroupLayouts: [shadeLayout0, probeShadeLayout1, shadeLayout2, shadeLayout3] })
+      }
+      if (!probeShadeMod || !probeShadeLayout1 || !probeShadeLayout) return
+      const s = lastDrawnShade
+      const key = shadeKeyOf(s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics)
+      let pipe = probeShadePipelines.get(key)
+      if (!pipe) {
+        pipe = device.createRenderPipeline({
+          label: 'march-shade-probe-pipe',
+          layout: probeShadeLayout,
+          vertex: { module: probeShadeMod, entryPoint: 'vs' },
+          fragment: {
+            module: probeShadeMod,
+            entryPoint: 'fs',
+            constants: {
+              MIRRORS: s.mirrors && !s.isUnder ? 1 : 0,
+              SPLIT_REFL: s.mirrors && s.useSplitRefl && !s.isUnder ? 1 : 0,
+              FOGGY: s.foggy ? 1 : 0,
+              NIGHT: s.night ? 1 : 0,
+              UNDERWATER: s.isUnder ? 1 : 0,
+              LOCAL_OCCLUDE: s.occ ? 1 : 0,
+              USE_GTAO: s.useGtao && !s.isUnder ? 1 : 0,
+              USE_CLUSTER_LIGHTS: s.useCluster && s.night && !s.isUnder ? 1 : 0,
+              USE_CLUSTER_GOBO: s.useCluster && s.useClusterGobo && s.night && !s.isUnder ? 1 : 0,
+              USE_GI: s.useGi && !s.isUnder ? 1 : 0,
+              USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
+              USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
+              AUTOTILE: AUTOTILE_ON ? 1 : 0,
+            },
+            targets: [{ format: s.format, writeMask: 0 }],
+          },
+        })
+        probeShadePipelines.set(key, pipe)
+      }
+      const reflView = s.useSplitRefl && reflHistView ? reflHistView[reflPing] : zeroHalfView
+      const probeBg1 = device.createBindGroup({
+        layout: probeShadeLayout1,
+        entries: [
+          { binding: 0, resource: vis0View },
+          { binding: 1, resource: vis1View },
+          { binding: 2, resource: { buffer: shadeExtra } },
+          { binding: 3, resource: gtaoPass?.view ?? gtaoFallbackView },
+          { binding: 4, resource: boundGiView },
+          { binding: 5, resource: boundRestirView },
+          { binding: 6, resource: halfGeomView ?? zeroHalfView },
+          { binding: 7, resource: reflView },
+          { binding: 8, resource: { buffer: queryBuf } },
+          { binding: 9, resource: worldTexView },
+        ],
+      })
+      const pass = encoder.beginRenderPass({
+        label: 'march-shade-probe',
+        colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+      })
+      pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+      pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3])
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, shadeBind0)
+      pass.setBindGroup(1, probeBg1)
+      pass.setBindGroup(2, resolveShadeBind2())
+      pass.setBindGroup(3, shadeBind3)
+      pass.draw(3)
+      pass.end()
+    },
     panes: panesView,
     get velocityView() { return lastAux.velocityView },
     velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
@@ -3578,6 +3749,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     },
     updateFroxelFog(encoder, params) {
       if (!extFroxelFog) return false
+      paceRan(PACE_GPU_FROXEL)
       extFroxelFog.update(encoder, {
         ...params,
         orographic: params.orographic ?? orographicFog ?? undefined,
@@ -3802,27 +3974,34 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const compiled = performance.now() - began
       const useGtaoDefault = gtaoPass !== null
       const useSplitDefault = defaultSplitRefl(true)
-      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextSunUpdater] = await Promise.all([
+      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPodium, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextEnvDay, nextEnvNight, nextSunUpdater] = await Promise.all([
         shading(nextMods.shadeMod, false, useGtaoDefault, useSplitDefault),
         sunning(nextMods.sunMod),
         makeBeamPipeline(nextMods.beamMod),
+        makeVisPodiumPipeline(nextMods.visPodiumMod),
         makeVisPipeline(nextMods.visMod, false, false, false),
         makeVisPipeline(nextMods.visMod, true, false, false),
         makeReflClassifyPipeline(nextMods.reflMod),
         makeReflTracePipeline(nextMods.reflMod, false),
         makeReflTracePipeline(nextMods.reflMod, true),
         makeReflDenoisePipeline(nextMods.reflMod),
+        makeEnvProbePipeline(nextMods.reflMod, false),
+        makeEnvProbePipeline(nextMods.reflMod, true),
         makeSunUpdater(),
       ])
       shadeModNow = nextMods.shadeMod
       visModNow = nextMods.visMod
       reflModNow = nextMods.reflMod
       beamPipeline = nextBeam
+      visPodiumPipeline = nextVisPodium
       sunPipeline = nextSun
       reflClassifyPipe = nextReflCls
       reflTraceDayPipe = nextReflDay
       reflTraceNightPipe = nextReflNight
       reflDenoisePipe = nextReflDen
+      envProbeDayPipe = nextEnvDay
+      envProbeNightPipe = nextEnvNight
+      envProbe?.invalidate()
       reflNeedsReset = true
       if (nextSunUpdater) { sunUpdater?.destroy(); sunUpdater = nextSunUpdater }
       visPipelines.clear()
@@ -3858,21 +4037,36 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       // Ensure topBuffer matches any poolBuffer writes that arrived between frames or while paused (#330).
       world.flush()
       const isReadback = (flags & (PICK | COUNT)) !== 0
+      const runCompute = hasCompute && typeof encoder.beginComputePass === 'function'
+      const wantUnder = !isReadback && (under || (flags & UNDER) !== 0)
+      const podiumFast = Boolean(
+        extra?.podiumActive && visPodiumPipeline && fineScale === 1
+        && !isReadback && !wantUnder && !only && runCompute
+        && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0,
+      )
+      // On the pure flat Studio Podium, there are zero voxel crevices/corners, so FLAT (bit 32) skips openness()/GTAO/grime
+      // with bit-identical AO=1.0 while letting USE_GTAO=1 dead-code-eliminate openness() from march-shade.
+      const marchFlags = podiumFast ? (flags | FLAT) : flags
       if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
-      const anchor = tell(view, to.size, flags, time, starts)
+      const anchor = tell(view, to.size, marchFlags, time, starts)
+      if (!isReadback) {
+        lastDrawAnchor[0] = anchor[0]
+        lastDrawAnchor[1] = anchor[1]
+        lastDrawAnchor[2] = anchor[2]
+      }
+      if (!isReadback) tubeLights.upload(anchor[0], anchor[1], anchor[2])
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)
-      const wantsMirrors = !isReadback && (flags & MIRRORS) !== 0
+      const wantsMirrors = !isReadback && !podiumFast && (flags & MIRRORS) !== 0
       const wantsCluster = !isReadback && Boolean(extra?.clusterActive) && localLights.clustered !== null
       const clusterActiveCount = wantsCluster ? Math.max(localLights.clusterCount, localLights.clustered?.stats().lightCount ?? 0) : 0
       const hasLocal = !extra?.skipLocalLights && (localLights.count > 0 || clusterActiveCount > 0)
       const wantNight = !isReadback && (lightsNow() > 0 || screen.up > 0 || hasLocal)
-      const wantUnder = !isReadback && (under || (flags & UNDER) !== 0)
-      const wantFar = !wantUnder && farMap[3] > 0
-      const wantFog = !isReadback && !wantUnder && fog > 0 && !extra?.froxelFogActive
-      const wantOcc = !wantUnder && wantNight && hasLocal && localLights.stats.quality === 'high'
+      const wantFar = !wantUnder && !podiumFast && farMap[3] > 0
+      const wantFog = !isReadback && !wantUnder && !podiumFast && fog > 0 && !extra?.froxelFogActive
+      const wantOcc = !wantUnder && !podiumFast && wantNight && hasLocal && localLights.stats.quality === 'high'
       const wantClusterShade = wantNight && !wantUnder && wantsCluster
-      const wantClusterGobo = Boolean(wantClusterShade && (localLights.clustered?.stats().goboCount ?? 0) > 0)
-      const wantCaustics = Boolean(!isReadback && !wantUnder && waterCausticsEnabled && waterCausticsFeed !== null && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0)
+      const wantClusterGobo = Boolean(wantClusterShade && !podiumFast && (localLights.clustered?.stats().goboCount ?? 0) > 0)
+      const wantCaustics = Boolean(!isReadback && !wantUnder && !podiumFast && waterCausticsEnabled && waterCausticsFeed !== null && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0)
       // Run the march-neon wash only when an active neon blade emitter's reach can touch marched cells (never by day,
       // never under boards.dark, and not at the park, where 555 California is the far model's: far.ts washes it there).
       let wantNeon = false
@@ -3904,18 +4098,18 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
 
       const allocSize = to.allocSize ?? to.size
       const w = Math.max(1, to.size[0]), h = Math.max(1, to.size[1])
-      const runCompute = hasCompute && typeof encoder.beginComputePass === 'function'
 
       let runGtao = false
-      if (runCompute && gtaoPass && visDepthPipeline && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
+      if (!podiumFast && runCompute && gtaoPass && visDepthPipeline && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
         if (allocSize[0] <= gtaoMax[0] && allocSize[1] <= gtaoMax[1]) runGtao = true
         else ensureGtaoSize(allocSize[0], allocSize[1])
       }
-      // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) when shadows are off or FLAT is set.
-      const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (gtaoPass !== null && !only && ((flags & SHADOWS) === 0 || (flags & FLAT) !== 0)))
+      // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) when shadows are off or FLAT is set
+      // (including podiumFast, where marchFlags includes FLAT so sampleGtao() is never called at runtime).
+      const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (gtaoPass !== null && !only && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))
 
       const runGi = Boolean(
-        runCompute && extGi && voxelizer && halfGbufPipeline
+        !podiumFast && runCompute && extGi && voxelizer && halfGbufPipeline
         && extra?.giActive
         && !isReadback && !wantUnder && !only
         && (flags & SHADOWS) !== 0
@@ -3923,7 +4117,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && w >= 16 && h >= 16,
       )
       const runRestir = Boolean(
-        runCompute && extRestir && halfGbufPipeline
+        !podiumFast && runCompute && extRestir && halfGbufPipeline
         && extra?.restirActive
         && wantNight && wantsCluster && clusterActiveCount > 0
         && !isReadback && !wantUnder && !only
@@ -3951,6 +4145,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const reflPipesReady = Boolean(reflClassifyPipe && reflDenoisePipe && (wantNight ? reflTraceNightPipe : reflTraceDayPipe))
       const wantSplitRefl = Boolean(
         runCompute && !behind && splitReflOn
+        && !(podiumFast && tubeLights.darkBackdrop > 0.5)
         && !isReadback && !wantUnder && !only
         && w >= 16 && h >= 16
         && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
@@ -4008,6 +4203,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && coldShadePending
         && lastDrawnShade !== null
         && lastDrawnShade.format === targetFormat
+        && lastDrawnShade.useGtao === shadeUseGtao
+        && lastDrawnShade.useSplitRefl === (mirrors && useSplitRefl)
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
@@ -4037,7 +4234,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, format: targetFormat }
         }
       }
 
@@ -4177,6 +4374,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       lastReflRan = false
 
       if (runCompute) {
+        paceRan(PACE_GPU_VIS_TRACE)
         ensureVisTextures(allocSize[0], allocSize[1])
         const ox = only ? only[0] : 0
         const oy = only ? only[1] : 0
@@ -4184,7 +4382,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         const oh = only ? only[3] : h
         const beamW = Math.max(1, Math.ceil(w / 4))
         const beamH = Math.max(1, Math.ceil(h / 4))
-        const useBeam = BEAM_ON
+        const useBeam = !podiumFast
+          && BEAM_ON
           && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0
           && !under
           && w >= 16 && h >= 16
@@ -4197,9 +4396,31 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         traceParamsU32[0] = ox; traceParamsU32[1] = oy; traceParamsU32[2] = ow; traceParamsU32[3] = oh
         traceParamsU32[4] = bx0; traceParamsU32[5] = by0; traceParamsU32[6] = bx1; traceParamsU32[7] = by1
         traceParamsU32[8] = beamW; traceParamsU32[9] = beamH; traceParamsU32[10] = useBeam ? 1 : 0; traceParamsU32[11] = 0
-        traceParamsF32[12] = jx; traceParamsF32[13] = jy; traceParamsF32[14] = 0; traceParamsF32[15] = 0
+        // When darkBackdrop is full darkroom void on podium, let cs_vis_podium emit sky misses past the voidFade
+        // cutoff radius so march-shade takes its fast pure-sky early exit instead of running 14-tube PBR on black pixels.
+        let podiumVoidCutoff = 0
+        if (podiumFast && tubeLights.darkBackdrop > 0.99) {
+          const rOut = Math.max(tubeLights.fadeRadius, 80)
+          const vfStart = knobs.values.voidFadeStart >= 0 ? knobs.values.voidFadeStart : 0.18
+          const vfEnd = knobs.values.voidFadeEnd >= 0 ? knobs.values.voidFadeEnd : 0.72
+          const stageOff = Math.hypot(tubeLights.stageCenter[0], tubeLights.stageCenter[2])
+          podiumVoidCutoff = rOut * Math.max(vfEnd, vfStart + 0.01) + stageOff + 16
+        }
+        traceParamsF32[12] = jx; traceParamsF32[13] = jy; traceParamsF32[14] = podiumVoidCutoff; traceParamsF32[15] = 0
         device.queue.writeBuffer(traceParams, 0, traceParamsRaw)
 
+        if (podiumFast && visPodiumPipeline && visBind1) {
+          // Analytic Studio Podium fast-path (#584): exact flat-floor intersection at y = 256.0, skipping cs_beam and 3D octree cs_vis.
+          const podiumPass = encoder.beginComputePass({
+            label: 'march-vis-podium',
+            ...(timing?.beginningOfPassWriteIndex !== undefined ? { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } } : {}),
+          })
+          podiumPass.setPipeline(visPodiumPipeline)
+          podiumPass.setBindGroup(0, visBind0)
+          podiumPass.setBindGroup(1, visBind1)
+          podiumPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
+          podiumPass.end()
+        } else {
         // Pass 0: 1/4-res conservative cone beam pre-pass.
         if (useBeam && beamPipeline && beamBind1) {
           const beamPass = encoder.beginComputePass({
@@ -4263,6 +4484,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             visPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
             visPass.end()
           }
+        }
         }
 
         // Pass 1.5a: Lightweight depth + normal pre-pass -> half-res compute GTAO between Pass 1 and Pass 2 (retires ~3 ms openness()).
@@ -4433,6 +4655,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               boundGiView = giOut
               bind1Dirty = true
             }
+            paceRan(PACE_GPU_GI)
             lastGiRan = true
           }
 
@@ -4485,6 +4708,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               boundRestirView = restirOut
               bind1Dirty = true
             }
+            paceRan(PACE_GPU_RESTIR)
             lastRestirRan = true
           }
 
@@ -4565,6 +4789,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             ]
 
       // Pass 2: Deferred shading, reflections, sky, depth, world normals, and analytic motion vectors.
+      if (!isReadback) paceRan(PACE_GPU_SHADE)
       const passTiming: GPURenderPassTimestampWrites | undefined = timing
         ? runCompute
           ? timing.endOfPassWriteIndex !== undefined
@@ -4690,6 +4915,68 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         prevAspect = w / h
         hasPrevView = true
       }
+    },
+    get envProbeStats() { return (pendingEnvProbe ?? envProbe)?.stats ?? null },
+    invalidateEnvProbe() { envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
+    async setEnvProbeSize(size) {
+      if (!isEnvProbeSize(size)) throw new Error(`env probe size must be 64, 128 or 256 (got ${String(size)})`)
+      if (!envProbe || !hasCompute) return null
+      // Every call takes a ticket, so an in-flight build from an earlier call never lands over a later one.
+      const ticket = ++envProbeResize
+      const current = pendingEnvProbe ?? envProbe
+      if (current.size === size) return size
+      const next = await createEnvProbe(device, envProbeOpts(size))
+      // A later resize won the race; drop this one.
+      if (ticket !== envProbeResize) { next.destroy(); return (pendingEnvProbe ?? envProbe)?.size ?? null }
+      pendingEnvProbe?.destroy()
+      pendingEnvProbe = next
+      return size
+    },
+    updateEnvProbe(encoder, worldPos, opts) {
+      adoptPendingEnvProbe()
+      if (opts?.podiumDarkroom || !envProbe || !hasCompute) return null
+      const useNight = lightsNow() > 0 || screen.up > 0
+      const pipe = useNight ? envProbeNightPipe : envProbeDayPipe
+      if (!pipe) return null
+      if (!reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
+      if (!reflSkyBind2) reflSkyBind2 = makeReflSkyBind2()
+      if (!envProbeBind1) {
+        envProbeBind1 = device.createBindGroup({
+          label: 'march-env-probe-bg1',
+          layout: envProbeLayout1,
+          entries: [
+            { binding: 1, resource: { buffer: shadeExtra } },
+            { binding: 14, resource: { buffer: envProbe.paramsBuffer } },
+            { binding: 15, resource: envProbe.mip0StorageView },
+          ],
+        })
+      }
+      const fogLvl = Math.max(fog, opts?.fog ?? 0)
+      const liftedPos: [number, number, number] = [worldPos[0], worldPos[1] + ENV_PROBE_LIFT_CELLS, worldPos[2]]
+      const plan = envProbe.plan({
+        worldPos: liftedPos,
+        anchor: lastDrawAnchor,
+        fineScale,
+        cameraCut: Boolean(opts?.cameraCut),
+        sunDir: sunMaps.s,
+        day,
+        fog: fogLvl,
+        rain,
+        cloud,
+      })
+      const fogLit = 0.16 + 0.84 * day
+      const fogTint: [number, number, number] = [0.68 * fogLit, 0.74 * fogLit, 0.82 * fogLit]
+      paceRan(PACE_GPU_ENV_PROBE); if (plan.isWarmup) mark(ENV_PROBE_WARMUP)
+      envProbe.writeParams(plan.originAnchorRel, plan.faceStart, plan.faceCount, opts?.shadows !== false, fogLvl, fogTint)
+      const pass = encoder.beginComputePass({ label: 'march-env-probe-trace', timestampWrites: opts?.timing })
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, reflWorldBind0)
+      pass.setBindGroup(1, envProbeBind1)
+      pass.setBindGroup(2, reflSkyBind2)
+      pass.dispatchWorkgroups(envProbe.size >> 3, envProbe.size >> 3, plan.faceCount)
+      pass.end()
+      envProbe.prefilterMips(encoder)
+      return { texture: envProbe.cubeView, sampler: envProbe.sampler, maxMip: envProbe.mips - 1, stats: envProbe.stats }
     },
   }
   return self

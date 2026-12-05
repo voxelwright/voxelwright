@@ -6,6 +6,7 @@
 // is not this: that is the body's cells in the sun's maps.
 import { shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 
 const CODE = /* wgsl */ `
 struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32, ndcJitter: vec2f, pad1: vec2f }
@@ -24,6 +25,16 @@ const FAR = 100000.0;
   return out;
 }
 fn evalFs(in: Out) -> vec4f {
+  // Negative in.dark encodes a blast/fire ground scorch stain: radial soot ring with organic charred edge (#584).
+  if (in.dark < 0.0) {
+    let scorch = -in.dark;
+    let r = length(in.uv);
+    let ang = atan2(in.uv.y, in.uv.x);
+    let edge = 0.09 * sin(ang * 5.0 + 0.7) + 0.06 * cos(ang * 9.0 - 1.3) + 0.04 * sin(ang * 13.0 + 2.1);
+    let a = scorch * (1.0 - smoothstep(0.28, 0.96, r + edge));
+    let linA = 1.0 - pow(1.0 - clamp(a, 0.0, 0.94), 2.0);
+    return vec4f(0.0, 0.0, 0.0, linA);
+  }
   // A rounded box: nearly its footprint, softening to nothing at the quad's edge.
   let q = abs(in.uv);
   let r = pow(pow(q.x, 4.0) + pow(q.y, 4.0), 0.25);
@@ -40,19 +51,21 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 }
 `
 
-/** What lies under a thing: its middle (the world's cells), its turn about y, half its width along its own x and z, how high it is and how high its underside is over the ground there (cells). */
-export interface Shade { at: readonly [number, number, number]; yaw: number; half: readonly [number, number]; high: number; lift: number }
+/** What lies under a thing: its middle (the world's cells), its turn about y, half its width along its own x and z, how high it is and how high its underside is over the ground there (cells). Optional `scorch` draws a radial blast/soot stain (#584). */
+export interface Shade { at: readonly [number, number, number]; yaw: number; half: readonly [number, number]; high: number; lift: number; scorch?: number }
 
 export interface Under {
   /** Prepares vertex and uniform buffers before a render pass begins; returns true when at least one shadow quad will draw. */
-  prepare(to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], temporal?: OverlayTemporal): boolean
+  prepare(to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], temporal?: OverlayTemporal, contactScale?: number, scorchScale?: number): boolean
   /** Records the prepared shadow quads into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
+  /** Workbench-only lazy probe pass: multiplies `probeOut[slot].envContact.w` by `(1 - linA)` at probed pixels matching `depthView`. */
+  probe(pass: GPURenderPassEncoder, queryBuf: GPUBuffer, outBuf: GPUBuffer, depthView: GPUTextureView): void
   /** Darkens the ground under each thing; `ground(x, y, z)` is the height of what is under a place (cells), looked for down from `y`; `light` how much of the sky's light there is to keep out (0 to 1). */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], sharedPass?: GPURenderPassEncoder): void
 }
 
-const MOST = 16, FLOATS = 6
+const MOST = 48, FLOATS = 6
 
 export async function under(device: GPUDevice, format: GPUTextureFormat): Promise<Under> {
   const module = await shader(device, 'under', CODE)
@@ -87,22 +100,75 @@ export async function under(device: GPUDevice, format: GPUTextureFormat): Promis
   const uData = new Float32Array(16)
   let prepared = 0
   let preparedWriteVel = false
+  // Lazily initialized probe pipeline (zero compile cost outside workbench pick).
+  let probeBgl1: GPUBindGroupLayout | null = null
+  let probePipeColor: GPURenderPipeline | null = null
+  const ensureProbe = () => {
+    if (probePipeColor) return
+    const probeCode = `${CODE}
+${SHADER_PROBE_STRUCTS_WGSL}
+@group(1) @binding(0) var<uniform> probeQuery: ProbeQuery;
+@group(1) @binding(1) var<storage, read_write> probeOut: array<ProbeSample>;
+@group(1) @binding(2) var probeDepthTex: texture_depth_2d;
+${SHADER_PROBE_FIND_WGSL}
+@fragment fn fs_probe(in: Out) -> @location(0) vec4f {
+  let slot = findProbeSlot(in.pos.xy);
+  if (slot < 0) { discard; }
+  let zBuf = textureLoad(probeDepthTex, vec2i(in.pos.xy), 0);
+  if (in.pos.z > zBuf + 1e-3) { discard; }
+  let c = evalFs(in);
+  let i = u32(slot);
+  if (probeOut[i].diffuseSource.w < 1.5) {
+    probeOut[i].envContact.w *= (1.0 - c.a);
+  }
+  return vec4f(0.0);
+}
+`
+    const probeMod = device.createShaderModule({ label: 'under-probe', code: probeCode })
+    probeBgl1 = device.createBindGroupLayout({
+      label: 'under-probe-bgl1',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    })
+    const probeLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl, probeBgl1] })
+    probePipeColor = device.createRenderPipeline({
+      label: 'under-probe',
+      layout: probeLayout,
+      vertex: { ...vertexState, module: probeMod },
+      fragment: {
+        module: probeMod,
+        entryPoint: 'fs_probe',
+        targets: [{ format, writeMask: 0 }],
+      },
+      primitive: { topology: 'triangle-list' },
+    })
+  }
   const self: Under = {
-    prepare(to, view, shades, ground, light, sun, temporal) {
+    prepare(to, view, shades, ground, light, sun, temporal, contactScale = 1.0, scorchScale = 1.0) {
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       let n = 0
       for (const s of shades) {
         if (n === MOST) break
+        const isScorch = (s.scorch ?? 0) > 0.01
         // Dark under a thing on the ground, none for one a couple of metres up; a little wider than the thing.
-        const dark = 0.6 * light * Math.max(0, 1 - s.lift / 20)
+        const dark = isScorch
+          ? Math.min(0.92, s.scorch! * scorchScale) * Math.max(0, 1 - s.lift / 28)
+          : Math.min(0.95, 0.82 * light * contactScale) * Math.max(0, 1 - s.lift / 20)
         if (dark <= 0.01) continue
         // Moved a little the way the sun's shadow falls (`sun` is towards the sun), as far as half its height would throw it.
-        const c = Math.cos(s.yaw), sn = Math.sin(s.yaw), hx = s.half[0] + 5, hz = s.half[1] + 5, throw_ = Math.min(8, s.high / 2 / Math.max(sun[1], 0.25))
+        // In night or darkroom studio lighting (`sun[1] <= 0.05`), center the contact occlusion shadow directly under the chassis & tires!
+        const c = Math.cos(s.yaw), sn = Math.sin(s.yaw), pad = isScorch ? 14 : Math.min(5, Math.max(2, Math.min(s.half[0], s.half[1]) * 0.45))
+        const hx = s.half[0] + pad, hz = s.half[1] + pad
+        const throw_ = isScorch || sun[1] <= 0.05 ? 0 : Math.min(8, s.high / 2 / Math.max(sun[1], 0.25))
         const flat = Math.hypot(sun[0], sun[2]) || 1, mx = s.at[0] - (sun[0] / flat) * throw_ * Math.min(1, flat * 2), mz = s.at[2] - (sun[2] / flat) * throw_ * Math.min(1, flat * 2)
+        const encDark = isScorch ? -dark : dark
         // Laid a cell over the ground at each corner: a road climbs in steps of a cell, and lower it was cut by each step.
         const corner = (u: number, v: number) => {
           const x = mx + c * u * hx + sn * v * hz, z = mz - sn * u * hx + c * v * hz
-          return [x - view.eye[0], ground(x, s.at[1], z) + 1.05 - view.eye[1], z - view.eye[2], u, v, dark]
+          return [x - view.eye[0], ground(x, s.at[1], z) + (isScorch ? 1.02 : 1.05) - view.eye[1], z - view.eye[2], u, v, encDark]
         }
         const [a, b, cc, d] = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)]
         data.set([...a, ...b, ...cc, ...a, ...cc, ...d], n * 6 * FLOATS)
@@ -122,6 +188,24 @@ export async function under(device: GPUDevice, format: GPUTextureFormat): Promis
       if (!prepared) return
       pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
+      pass.setVertexBuffer(0, corners)
+      pass.draw(prepared * 6)
+    },
+    probe(pass, queryBuf, outBuf, depthView) {
+      if (!prepared) return
+      ensureProbe()
+      if (!probeBgl1 || !probePipeColor) return
+      const bg1 = device.createBindGroup({
+        layout: probeBgl1,
+        entries: [
+          { binding: 0, resource: { buffer: queryBuf } },
+          { binding: 1, resource: { buffer: outBuf } },
+          { binding: 2, resource: depthView },
+        ],
+      })
+      pass.setPipeline(probePipeColor)
+      pass.setBindGroup(0, bind)
+      pass.setBindGroup(1, bg1)
       pass.setVertexBuffer(0, corners)
       pass.draw(prepared * 6)
     },

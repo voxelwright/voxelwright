@@ -24,7 +24,7 @@ try {
 
   const stuntBefore = await page.evaluate(() => {
     const e = globalThis.engine
-    localStorage.removeItem('voxelwright.stunts.v1')
+    globalThis.engine.save.prefs.removeItem('voxelwright.stunts.v1')
     e.alive.mount(e.alive.things[0])
     return true
   })

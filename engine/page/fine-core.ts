@@ -47,6 +47,7 @@ export interface FineCore {
   bake_mr_room(bytes: number): number
   bake_mesh(long: number, pad: number, upAxis: number, flags: number, fitTall: number, fitWide: number, bilateralIters: number, creaseCos: number, paintKind: number): number
   bake_posed_verts_ptr(): number
+  bake_normal_axes_ptr(): number
   bake_metrics_ptr(): number
   bake_raster_views(texW: number, texH: number, mrW: number, mrH: number, scale: number): number
   bake_views_rgba_ptr(): number
@@ -403,6 +404,8 @@ export interface BakeMeshOptions {
   long?: number
   pad?: number
   upAxis?: number
+  /** Select the verified largest closed component after posing the full source. */
+  largestComponentOnly?: boolean
   flipFront?: boolean
   symmetrize?: boolean
   fitTall?: number
@@ -416,6 +419,7 @@ export interface BakedMeshResult {
   size: [number, number, number]
   cells: Uint16Array<ArrayBuffer>
   surface: Uint32Array<ArrayBuffer>
+  normalAxes?: Float32Array
   posedVerts: Float32Array<ArrayBuffer>
   metrics: {
     rawTallRatio: number
@@ -433,6 +437,17 @@ export interface BakedMeshResult {
   }
 }
 
+/**
+ * Why a bake step that needs `core.wasm` got nothing back, saying what to run (the one owner of these words): a fresh
+ * worktree has no `engine/page/core.wasm`, and a bare "failed" sent people hunting.
+ */
+export function describeCoreFailure(step: string, status: { mode: 'wasm' | 'ts'; error: string | null } = fineCoreStatus()): string {
+  if (status.mode !== 'wasm') {
+    return `${step} failed: engine/page/core.wasm is not loaded (${status.error ?? 'not found'}); build it with \`npm --prefix engine run core\``
+  }
+  return `${step} failed: core.wasm rejected the mesh (no triangles, or none left after the pose)`
+}
+
 /** Runs the Rust/Wasm true-surface mesh baker (`core/src/bake.rs`, #262) on triangle geometry. */
 export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: BakeMeshOptions = {}): BakedMeshResult | null {
   const c = getFineCore()
@@ -441,7 +456,7 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
   wasmView(Float32Array, c.memory, vPtr, verts.length).set(verts)
   const iPtr = c.bake_indices_room(indices.length)
   wasmView(Uint32Array, c.memory, iPtr, indices.length).set(indices)
-  const flags = (opts.flipFront ? 1 : 0) | (opts.symmetrize === false ? 0 : 2)
+  const flags = (opts.flipFront ? 1 : 0) | (opts.symmetrize === false ? 0 : 2) | (opts.largestComponentOnly ? 4 : 0)
   const ok = c.bake_mesh(
     opts.long ?? 188,
     opts.pad ?? 3,
@@ -465,6 +480,9 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
     cells,
     surface,
     posedVerts,
+    ...(opts.largestComponentOnly
+      ? { normalAxes: wasmView(Float32Array, c.memory, c.bake_normal_axes_ptr(), 9).slice() }
+      : {}),
     metrics: {
       rawTallRatio: m[3],
       rawWideRatio: m[4],

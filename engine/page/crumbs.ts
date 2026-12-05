@@ -5,6 +5,7 @@
 // render via a single `pass.drawIndirect()` inside PR #209's shared TBDR overlay render pass.
 import { depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
+import { HERO_SOOT, type HeroHeat } from './hero-mesh.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
@@ -462,6 +463,19 @@ export interface SparkOptions {
   plasma?: boolean
 }
 
+export interface PanelCrumbHeat {
+  readonly field: HeroHeat
+  readonly rest: readonly [number, number, number]
+}
+
+/** Blend emitted flakes through the same char range as the rendered skin. */
+export function panelCrumbColour(colour: readonly [number,number,number], localHeat: number): readonly [number,number,number] {
+  const t = Math.max(0,Math.min(1,(localHeat-.20)/.65))
+  const ash = t*t*(3-2*t)
+  return [colour[0] + (HERO_SOOT[0]-colour[0])*ash, colour[1] + (HERO_SOOT[1]-colour[1])*ash,
+    colour[2] + (HERO_SOOT[2]-colour[2])*ash]
+}
+
 export interface Crumbs {
   /** Throws `count` crumbs of one colour (linear red, green, blue) out of a ball at `at` (finest cells, the world's), `radius` cells across. */
   /** `lasts` is how many seconds they are there for (a few, unless said); `fast` how hard they are thrown, 1 as a blast throws. */
@@ -470,7 +484,7 @@ export interface Crumbs {
    * Small bits released by the core. Wood and foliage break into matte slivers. Water is no bits at all: the core
    * tells quenched fire's steam as dust of kind WATER (#414), and it goes to `steam` instead of falling as cubes.
    */
-  dust(at: readonly [number, number, number], kind: number, amount: number, colour: readonly [number, number, number]): void
+  dust(at: readonly [number, number, number], kind: number, amount: number, colour: readonly [number, number, number], panel?: PanelCrumbHeat): void
   /** Where water's dust goes (`dust`): a rising puff of steam, set by whoever owns the smoke. Unset, it is dropped. */
   steam: ((at: readonly [number, number, number], amount: number) => void) | null
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
@@ -953,12 +967,19 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       customInvViewProj = invViewProj ? Float32Array.from(invViewProj) : null
     },
     steam: null,
-    dust(this: Crumbs, at, kind, amount, colour) {
+    dust(this: Crumbs, at, kind, amount, colour, panel) {
       const material = kind & 15
       // Only quenched fire's record (kind(WATER, WHITE), fire.rs) is steam; a bullet chipping water or a blasted water prop still splashes.
       if (kind === STEAM) { this.steam?.(at, amount); return }
-      if (material === 10 || material === 13) {
+      const localHeat = panel?.field.at(panel.rest) ?? 0
+      if (localHeat > .20) {
+        this.burst(at, .7, Math.min(10, Math.max(1, Math.round(amount*.3))), panelCrumbColour(colour,localHeat),
+          .14, .75, .32, 'splinter')
+      } else if (material === 10 || material === 13) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
+      } else if (material === 12 || material === 14) {
+        // Metallic sheet-metal / automotive trim chips: fine dark/metallic shrapnel flakes instead of giant 8 cm square confetti!
+        this.burst(at, 1.1, Math.min(12, Math.max(2, Math.round(amount * 0.35))), colour, 0.18, 0.85, 0.45, 'splinter')
       } else {
         this.burst(at, 2, Math.min(72, amount * 3), colour, 0.8)
       }

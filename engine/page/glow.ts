@@ -1186,6 +1186,7 @@ type GlowDraw = (
 export type GlowPass = GlowDraw & {
   warmFx(): Promise<boolean>
   warmLook(): Promise<boolean>
+  setExposureScale(scale: number): void
   destroy(): void
 }
 
@@ -1679,6 +1680,11 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }
   }
 
+  let exposureScale = 1.0
+  const setExposureScale = (scale: number) => {
+    exposureScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(8.0, scale)) : 1.0
+  }
+
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
     drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0,
@@ -1845,7 +1851,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     // Match the brighter GT7 midtones at noon. Fade out before twilight so the red lamp shoulder stays intact.
     const highSun = Math.max(0, 1 - lowSun)
     const noonScale = GT7 ? 1 - 0.20 * skyDay * highSun * highSun : 1
-    const exposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
+    const baseExposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
+    const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
     const nightBloom = Math.min(1, night * 1.45)
     const bloomGain = 0.42 + nightBloom * 1.45
 
@@ -1855,7 +1862,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       const dt = lastEyeTime < 0 ? 0 : Math.min(now - lastEyeTime, 1)
       lastEyeTime = now
       const day = Math.max(0, Math.min(1, skyDay))
-      const base = TONEMAP_ACES ? exposure : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * day ** 1.8) * noonScale
+      const base = TONEMAP_ACES ? exposure : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * day ** 1.8) * noonScale * exposureScale
       lower = base * 0.78
       upper = base * (1.12 + 0.38 * day)
       slowExposure ||= base
@@ -2019,5 +2026,5 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }
   }
 
-  return Object.assign(draw, { warmFx, warmLook, destroy })
+  return Object.assign(draw, { warmFx, warmLook, setExposureScale, destroy })
 }

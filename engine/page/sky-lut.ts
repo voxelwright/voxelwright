@@ -147,17 +147,11 @@ export function skyLutBindings(group = 1, baseBinding = 0): string {
 `
 }
 
-/**
- * Reusable WGSL sampling library for `march-shade.ts` and `froxel-fog.ts`.
- * Expects bindings `skyViewTex`, `skyViewSampler`, `skyAerialTex`, `skyClampSampler`, and `skySh`
- * (see `skyLutBindings()`).
- */
-export const SKY_LUT_WGSL = /* wgsl */ `
+/** Directional sky radiance from skyViewTex and skyViewSampler. */
+export const SKY_VIEW_SAMPLE_WGSL = /* wgsl */ `
 const SKY_LUT_PI: f32 = 3.14159265359;
 const SKY_LUT_INV_2PI: f32 = 0.15915494309;
 const SKY_LUT_HALF_PI: f32 = 1.57079632679;
-const SKY_AERIAL_SLICES: f32 = 32.0;
-const SKY_AERIAL_MAX_KM: f32 = 32.0;
 
 // Non-linear horizon-concentrated Sky-View LUT UV parameterization (Hillaire EGSR 2020):
 //   u in [0, 1]: azimuth relative to sun (0.5 = toward sun, 0/1 = anti-solar)
@@ -183,6 +177,36 @@ fn sampleSkyView(rd: vec3f, sunDir: vec3f) -> vec3f {
   return textureSampleLevel(skyViewTex, skyViewSampler, uv, 0.0).rgb;
 }
 
+`
+
+export const SKY_IRRADIANCE_WGSL = /* wgsl */ `
+// Evaluates cosine-convolved L2 Spherical Harmonics sky irradiance E(normal) from skySh[0..8].
+// Multiply by albedo / PI for physically consistent Lambertian ambient diffuse lighting.
+fn evalSkyIrradianceSH(normal: vec3f) -> vec3f {
+  let n = normalize(normal);
+  let x = n.x;
+  let y = n.y;
+  let z = n.z;
+  var irr = skySh[0].rgb * 0.28209479;
+  irr += skySh[1].rgb * (0.48860251 * y);
+  irr += skySh[2].rgb * (0.48860251 * z);
+  irr += skySh[3].rgb * (0.48860251 * x);
+  irr += skySh[4].rgb * (1.09254843 * x * y);
+  irr += skySh[5].rgb * (1.09254843 * y * z);
+  irr += skySh[6].rgb * (0.31539157 * (3.0 * z * z - 1.0));
+  irr += skySh[7].rgb * (1.09254843 * x * z);
+  irr += skySh[8].rgb * (0.54627422 * (x * x - y * y));
+  return max(irr, vec3f(0.0));
+}
+`
+
+/** Sky radiance, SH irradiance and aerial perspective with skyLutBindings(). */
+export const SKY_LUT_WGSL = /* wgsl */ `
+${SKY_VIEW_SAMPLE_WGSL}
+${SKY_IRRADIANCE_WGSL}
+const SKY_AERIAL_SLICES: f32 = 32.0;
+const SKY_AERIAL_MAX_KM: f32 = 32.0;
+
 // Samples frustum-aligned Aerial Perspective (RGB = in-scattering, A = average transmittance)
 // for a custom far range maxDistKm. Smoothly interpolates from (0, 0, 0, 1) within slice 0.
 fn sampleAerialPerspectiveRange(uv: vec2f, distKm: f32, maxDistKm: f32) -> vec4f {
@@ -203,24 +227,6 @@ fn sampleAerialPerspective(uv: vec2f, distKm: f32) -> vec4f {
   return sampleAerialPerspectiveRange(uv, distKm, SKY_AERIAL_MAX_KM);
 }
 
-// Evaluates cosine-convolved L2 Spherical Harmonics sky irradiance E(normal) from skySh[0..8].
-// Multiply by albedo / PI for physically consistent Lambertian ambient diffuse lighting.
-fn evalSkyIrradianceSH(normal: vec3f) -> vec3f {
-  let n = normalize(normal);
-  let x = n.x;
-  let y = n.y;
-  let z = n.z;
-  var irr = skySh[0].rgb * 0.28209479;
-  irr += skySh[1].rgb * (0.48860251 * y);
-  irr += skySh[2].rgb * (0.48860251 * z);
-  irr += skySh[3].rgb * (0.48860251 * x);
-  irr += skySh[4].rgb * (1.09254843 * x * y);
-  irr += skySh[5].rgb * (1.09254843 * y * z);
-  irr += skySh[6].rgb * (0.31539157 * (3.0 * z * z - 1.0));
-  irr += skySh[7].rgb * (1.09254843 * x * z);
-  irr += skySh[8].rgb * (0.54627422 * (x * x - y * y));
-  return max(irr, vec3f(0.0));
-}
 `
 
 // Shared WGSL atmosphere math used by all 5 compute passes.

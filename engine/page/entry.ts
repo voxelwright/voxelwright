@@ -17,6 +17,7 @@
 // Fetched lazily after `seen.near`, adding zero bytes to cold load and zero `/bay/map.bin` fetches before EXPLORE click.
 import type { Explore, Needs as ExploreNeeds } from './explore.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
+import { bezier3, clearEye, DISSOLVE, drops, swoopBend, type Cam, type Drop } from './homecoming.ts'
 import { behindAt } from './person.ts'
 import { cameraMatrices, type MapCamera } from './map-gpu.ts'
 import { sampleElevation } from './nav-data.ts'
@@ -65,8 +66,34 @@ export interface EntryNeeds extends ExploreNeeds {
   day(): number
 }
 
+/** A player's arrival as the realm opens (#711, homecoming.ts): where it ends, and what main.ts does on the way down. */
+export interface Arrival {
+  /** Where it ends (metres; facing 0 north) and the title shown there. */
+  goal: { x: number; z: number; yaw: number; name: string; sub?: string; /** The map pin's label. */ pin?: string; /** Stand exactly here when there is footing (a saved place), rather than the nearest place with a view. */ exact?: boolean }
+  /** The map camera it opens on (metres). */
+  from: Cam
+  /** The tiles round the goal are in: where the player will stand (cells). The last car is made again from here. */
+  ready?(stand: { at: V3; yaw: number }): void
+  /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
+  spot?(stand: { at: V3; yaw: number }): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
+  /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
+  landed?(at: { at: V3; yaw: number }, spotted: boolean): void
+  /** Whether what stands round the place (squares, shops, their tables and planters) is all built: the map waits for it before it gives way. */
+  settled?(): boolean
+  /** Each drop of the camera begins (its number from 0): a sound. */
+  drop?(i: number): void
+  /** The player is down and the title is up: what is theirs round them may be pointed out. */
+  here?(): void
+  /** The map has drawn over the world (or the arrival gave way to the dive): a cover over the page may go. */
+  shown?(): void
+}
+
 export interface EntryController {
   readonly state: Explore['state']
+  /** The arrival (#711): the map opens over `from`, then comes down onto the goal in a few swift drops. */
+  arrive(a: Arrival): Promise<void>
+  /** Opens the map to choose a place, from the realm (the settings' Choose a place). */
+  choose(): void
   /** Enters San Francisco via 3D Map-to-Reality Optical Dive (defaults to the iconic scenic spot). */
   enter(target?: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void>
   /** Fast-travels from the 3D Map via optical dive from the user's current map camera. */
@@ -85,6 +112,8 @@ html.entry-going #realm .cue,
 html.entry-going #minimap { opacity: 0 !important; pointer-events: none !important; }
 html.map-dive #first .corner,
 html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !important; }
+/* The arrival (#711): nothing of the game's own over the picture until the player is down. */
+html.arriving :is(#realm, #minimap, #first .corner) { opacity: 0 !important; pointer-events: none !important; }
 
 /* Back to the view wraps neatly inside the Sky settings panel footer, and keeps a 44 px touch target on coarse pointers. */
 #realm .sky .foot { flex-wrap: wrap; row-gap: calc(var(--vx) * 3); min-inline-size: 0; }
@@ -105,29 +134,37 @@ html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !import
   opacity: 0;
   transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
   text-align: center;
+  /* A plate under the words (#711): white text on it keeps at least 5:1 over a white wall or a bright sky. */
+  padding: 10px 22px 11px;
+  border-radius: 6px;
+  background: rgb(10 14 22 / 0.64);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.28);
+  max-inline-size: calc(100vw - 32px);
+  box-sizing: border-box;
 }
 #entry-title.on { opacity: 1; transform: translate(-50%, 0); }
 #entry-title .et-main {
-  font: 700 clamp(22px, 3.6vw, 40px)/1.05 var(--vx-display, var(--vx-font, system-ui, sans-serif));
-  letter-spacing: 0.24em;
+  font: 800 clamp(22px, 3.6vw, 40px)/1.05 var(--vx-display, var(--vx-font, system-ui, sans-serif));
+  letter-spacing: 0.2em;
   text-transform: uppercase;
   color: #ffffff;
-  text-shadow: 0 3px 20px rgb(0 0 0 / 0.52), 0 1px 2px rgb(0 0 0 / 0.65);
-  padding-inline-start: 0.24em;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  padding-inline-start: 0.2em;
 }
 #entry-title .et-sub {
-  font: 600 11.5px/1.2 var(--vx-font, -apple-system, system-ui, sans-serif);
-  letter-spacing: 0.22em;
+  font: 700 12.5px/1.2 var(--vx-font, -apple-system, system-ui, sans-serif);
+  letter-spacing: 0.2em;
   text-transform: uppercase;
-  color: rgb(240 245 252 / 0.86);
-  text-shadow: 0 2px 12px rgb(0 0 0 / 0.65);
-  padding-inline-start: 0.22em;
+  color: #ffffff;
+  padding-inline-start: 0.2em;
 }
 /* On portrait touch screens, sit cleanly below the top-center minimap, Back/Charge buttons, and street label. */
 @media (pointer: coarse) and (orientation: portrait) {
   #entry-title {
     top: calc(env(safe-area-inset-top, 0px) + 184px);
-    inline-size: calc(100vw - 32px);
+    inline-size: max-content;
   }
   #entry-title .et-main {
     font-size: clamp(18px, 5vw, 24px);
@@ -320,6 +357,13 @@ export function createEntry(o: EntryNeeds): EntryController {
       backBtn.addEventListener('click', () => void back())
       foot.prepend(backBtn)
     }
+    // The map to choose a place from, wherever the arrival put the player (#711).
+    let chooseBtn = foot?.querySelector<HTMLButtonElement>('button.choose') ?? null
+    if (foot && !chooseBtn) {
+      chooseBtn = Object.assign(document.createElement('button'), { className: 'vx-button choose', type: 'button', textContent: 'Choose a place', title: 'Open the map to choose a place (M)' })
+      chooseBtn.addEventListener('click', () => choose())
+      foot.prepend(chooseBtn)
+    }
     const up = ui.root.querySelector<HTMLButtonElement>('.act .up')
     const down = ui.root.querySelector<HTMLButtonElement>('.act .down')
     let walks = ui.root.querySelector<HTMLButtonElement>('.act .walks')
@@ -365,8 +409,8 @@ export function createEntry(o: EntryNeeds): EntryController {
         if (down) down.hidden = afoot
       })
     }
-    if (!adoptKit(backBtn, walks)) {
-      const wait = setInterval(() => { if (adoptKit(backBtn, walks)) clearInterval(wait) }, 200)
+    if (!adoptKit(backBtn, chooseBtn, walks)) {
+      const wait = setInterval(() => { if (adoptKit(backBtn, chooseBtn, walks)) clearInterval(wait) }, 200)
     }
   }
 
@@ -598,6 +642,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       let began = performance.now()
       let cutRequested = false
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
+      /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
+      let bend: V3 | null = null, swoopEnd: V3 | null = null
       let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
       let titleShown = false
 
@@ -708,6 +754,216 @@ export function createEntry(o: EntryNeeds): EntryController {
     })
   }
 
+  // ── The arrival (#711): the map over downtown, then a few swift drops onto the player ──
+  const runArrival = async (a: Arrival): Promise<void> => {
+    o.jumped()
+    cancelRun?.()
+    if (o.map?.picking) o.map.closeEntry()
+    o.prewarmShared?.()
+    let cancelled = false
+    const stops: (() => void)[] = []
+    let resolvePending: (() => void) | null = null
+    const entering = !o.first.engaged
+    const g = a.goal
+    const arriving = (on: boolean) => document.documentElement.classList.toggle('arriving', on)
+    const cleanup = () => {
+      if (cancelled) return
+      cancelled = true
+      for (const s of stops.splice(0)) s()
+      o.shot(null)
+      o.focus(null)
+      o.map?.setDive(null)
+      setGoing(false)
+      arriving(false)
+      if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { o.setFov(o.home().fov); state = 'idle' }
+      a.shown?.()
+      resolvePending?.()
+      resolvePending = null
+    }
+    cancelRun = cleanup
+    state = 'going'
+    setGoing(true)
+    arriving(true)
+    times.went = performance.now()
+    o.alight()
+    if (o.me.on) o.me.walk(false)
+
+    const streamP = warmSpot(g.x, g.z)
+    let streamDone = false
+    void streamP.then(() => { streamDone = true; times.loaded ||= performance.now() })
+    // The arrival opens on the map: it waits for it (it is fetched as the page loads), and without it is the dive.
+    const mapOk = await Promise.race([o.ensureMap(), new Promise<false>((r) => setTimeout(() => r(false), 9000))])
+    if (cancelled) return
+    if (!mapOk || !o.map?.ready) { cancelRun = null; arriving(false); a.shown?.(); return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }) }
+
+    // Where they will be: the goal itself where a saved place has footing, else the nearest clear street place; and
+    // what they are doing near there (a seat, a shop's front), found as soon as the tiles are in, so that the last
+    // car is parked beside that.
+    let stood: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null, spotted = false, placeName: string | null = null
+    // The street where they will be is drawn up close before the map gives way to it (streamed with the eye's own
+    // focus, on the ground there): what is not, comes in all at once as they arrive.
+    let nearDone = false
+    const standing = () => {
+      if (stood) return stood
+      const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
+      const st = f !== null ? { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN, onFoot: true } : findStreetSpot(g.x, g.z, g.yaw)
+      const sp = st.onFoot ? a.spot?.({ at: st.at, yaw: st.yaw }) ?? null : null
+      spotted = !!sp
+      placeName = sp?.name ?? null
+      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN, onFoot: true } : st
+      if (stood.onFoot) a.ready?.({ at: stood.at, yaw: stood.yaw })
+      void streamTarget(stood.at[0] / M, stood.at[2] / M, stood.at[1] / M + 2).then(() => { nearDone = true })
+      return stood
+    }
+    const reduced = still.matches
+    // The map never turns (a drifting opening, then drops straight down); the swing into the body turns to their facing.
+    let plan: Drop[] = []
+    const OPEN = reduced ? 1.0 : 1.3, OPEN_MOST = 2.6, SWING = 1.3, WAIT_MOST = 3.2
+    let yawNow = a.from.yaw
+    const pinName = () => (placeName && g.pin && g.pin !== g.name ? `${g.pin} · ${placeName}` : g.pin ?? g.name)
+    const aspect = () => Math.max(0.4, (o.canvas.clientWidth || innerWidth) / Math.max(1, o.canvas.clientHeight || innerHeight))
+    const groundAt = (xM: number, zM: number) => {
+      const c = o.terrainAt(Math.round(xM * M), Math.round(zM * M)) / M
+      if (streamDone && Number.isFinite(c) && c >= 0) return c
+      return o.map?.data ? sampleElevation(o.map.data, xM, zM) : Math.max(0, c)
+    }
+    let groundM = groundAt(a.from.cx, a.from.cz)
+    const camOf = (c: Cam, t: number): MapCamera => ({
+      cx: c.cx, cz: c.cz, yaw: c.yaw, tilt: c.tilt, span: c.span, style: 1, extrude: 1, targetOffsetY: 0,
+      playerX: g.x, playerZ: g.z, routeAlong: 0, routeFadeLen: 0, time: t, destActive: true, destX: g.x, destZ: g.z,
+      night: clamp(1 - o.day(), 0, 1),
+    })
+    const dissolveHi = DISSOLVE.hi, dissolveLo = DISSOLVE.lo
+    /** Draws the map at a camera, and puts the world's eye exactly where the map's is (so the street is under it as it fades). */
+    const show = (c: Cam, fade?: number) => {
+      const cam = camOf(c, performance.now() / 1000)
+      const { eye } = cameraMatrices(cam, aspect())
+      groundM += (groundAt(c.cx, c.cz) - groundM) * 0.12
+      setPose([eye[0] * M, (eye[1] + groundM) * M, eye[2] * M], c.yaw, clamp(c.tilt - Math.PI / 2, -1.48, -0.1))
+      o.setFov(36)
+      const shown = fade ?? (c.span > dissolveHi ? 1 : c.span < dissolveLo ? 0 : smooth((c.span - dissolveLo) / (dissolveHi - dissolveLo)))
+      if (shown > 0.005) o.map!.setDive({ cam, opacity: shown, target: { x: g.x, z: g.z, name: pinName() } })
+      else o.map!.setDive(null)
+    }
+    const between = (p: Cam, q: Cam, u: number): Cam => {
+      const e = easeInOutCubic(u)
+      return { cx: p.cx + (q.cx - p.cx) * e, cz: p.cz + (q.cz - p.cz) * e, yaw: p.yaw + turnTo(p.yaw, q.yaw) * e, tilt: p.tilt + (q.tilt - p.tilt) * e, span: p.span * Math.pow(q.span / p.span, e) }
+    }
+    show(a.from, 1)
+
+    await new Promise<void>((resolve) => {
+      resolvePending = resolve
+      // Segments: the opening (-1), each drop, then the swing into the body.
+      let seg = -1, began = performance.now(), cutRequested = false, waited = 0, last = began
+      let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
+      /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
+      let bend: V3 | null = null, swoopEnd: V3 | null = null
+      let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
+      const camAt = (i: number) => (i < 0 ? a.from : plan[i].to)
+      const settle = () => (spot ??= standing())
+      const finish = () => {
+        if (cancelled) { resolve(); return }
+        resolvePending = null
+        o.shot(null)
+        o.focus(null)
+        o.map?.setDive(null)
+        setGoing(false)
+        arriving(false)
+        for (const s of stops.splice(0)) s()
+        const sp = settle()
+        if (!swingFrom) { spawnAtSpot(sp); if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted) }
+        o.setFov(openFov())
+        showTitle(g.name, g.sub ?? placeName ?? '', 3200)
+        times.settled = performance.now()
+        state = 'in'
+        if (entering) o.first.engage()
+        furnishRealm()
+        cancelRun = null
+        a.shown?.()
+        a.here?.()
+        resolve()
+      }
+      const down = () => {
+        o.map?.setDive(null)
+        const sp = settle()
+        // From where the map's camera is (before the body is set down, which puts the eye at the body's own).
+        swingFrom = { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
+        spawnAtSpot(sp)
+        // (Already sitting, or at the shop, as the camera comes to them.)
+        if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted)
+        const solid = (x: number, y: number, z: number) => !!o.ground.kind(Math.floor(x), Math.floor(y), Math.floor(z))
+        swoopEnd = sp.onFoot ? clearEye([sp.at[0], sp.at[1] + 16.5, sp.at[2]], behindAt(sp.at, sp.yaw, sp.pitch, 0), solid) : sp.at
+        bend = swoopBend(swingFrom.at, swoopEnd, [sp.at[0], sp.at[1] + 14, sp.at[2]], sp.yaw, solid).ctrl
+        // This frame too is drawn from where the map's camera was, not from the body's eyes.
+        setPose(swingFrom.at, swingFrom.yaw, swingFrom.pitch)
+        seg = plan.length
+        began = performance.now()
+      }
+      stops.push(skipping(times.went, false, () => { cutRequested = true; if (streamDone) { if (!swingFrom) down(); finish() } }))
+      o.shot({
+        after() {
+          if (cancelled) return
+          const now = performance.now(), t = (now - began) / 1000, dt = Math.min(0.1, (now - last) / 1000)
+          last = now
+          if (streamDone) standing()
+          if (seg === -1) {
+            // The opening: the map over downtown, drifting round a little as it waits (and finds where they will be).
+            yawNow += 0.05 * dt
+            show({ ...a.from, yaw: yawNow }, 1)
+            // (The map has drawn for a while now: the cover over the page may go.)
+            if (t > 0.3) a.shown?.()
+            if ((t >= OPEN && (stood || t >= OPEN_MOST)) || cutRequested) {
+              plan = drops({ ...a.from, yaw: yawNow }, { x: g.x, z: g.z, yaw: yawNow }, reduced)
+              seg = 0; began = now; a.drop?.(0)
+            }
+            return
+          }
+          if (seg < plan.length) {
+            const d = plan[seg], from = seg === 0 ? { ...a.from, yaw: yawNow } : camAt(seg - 1)
+            if (reduced) {
+              // Still pictures, one after the next: no camera motion; the last fades into the street.
+              const last = seg === plan.length - 1
+              show(d.to, last ? 1 - smooth(t / 0.45) : 1)
+            } else show(t < d.s ? between(from, d.to, t / d.s) : d.to)
+            const done = t >= d.s + d.hold || (cutRequested && streamDone)
+            // The last drop turns the map into the street: not before the street is there (at most WAIT_MOST more).
+            const next = seg + 1
+            if (done && next === plan.length - 1 && !(streamDone && nearDone && (a.settled?.() ?? true)) && waited < WAIT_MOST) { waited = Math.max(waited, t - d.s - d.hold); return }
+            if (done && next < plan.length) { seg = next; began = now; a.drop?.(next); return }
+            if (done && (streamDone || t > d.s + d.hold + WAIT_MOST)) {
+              down()
+              if (cutRequested || reduced) finish()
+            }
+            return
+          }
+          // The swoop: down an arc that comes in from above and behind them (round the trees and walls by them, not
+          // through them: `bend`), the camera kept on their head all the way, and only at the end settling to the eye
+          // behind them.
+          const u = clamp(t / SWING, 0, 1), e = easeInOutCubic(u), sp = spot!, from = swingFrom!
+          const at = bezier3(from.at, bend!, swoopEnd!, e)
+          const head: V3 = [sp.at[0], sp.at[1] + 14, sp.at[2]]
+          const dx = head[0] - at[0], dy = head[1] - at[1], dz = head[2] - at[2]
+          const lookYaw = Math.atan2(dx, -dz), lookPitch = Math.atan2(dy, Math.max(1, Math.hypot(dx, dz)))
+          const onto = smooth(u / 0.3), settled = smooth((u - 0.72) / 0.28)
+          const yaw0 = from.yaw + turnTo(from.yaw, lookYaw) * onto, pitch0 = from.pitch + (lookPitch - from.pitch) * onto
+          setPose(at, yaw0 + turnTo(yaw0, sp.yaw) * settled, pitch0 + (sp.pitch - pitch0) * settled)
+          o.setFov(from.fov + (openFov() - from.fov) * e)
+          if (u >= 1) finish()
+        },
+      })
+    })
+  }
+
+  const arrive = (a: Arrival): Promise<void> => {
+    if (activeRun) return activeRun
+    const run = runArrival(a).finally(() => { activeRun = null })
+    activeRun = run
+    return run
+  }
+
+  /** The map, to choose a place from: in the realm its Visit dives there (minimap.ts `onVisit`). */
+  const choose = () => { if (state === 'in' && o.map) o.map.toggle(true) }
+
   // ── Enter / Visit / Cancel / Back ──
   const enter = (target?: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void> => {
     if (activeRun) return activeRun
@@ -816,6 +1072,8 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   return {
     get state() { return state },
+    arrive,
+    choose,
     enter,
     visit,
     cancelDive,

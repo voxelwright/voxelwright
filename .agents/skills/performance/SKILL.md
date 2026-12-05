@@ -5,7 +5,7 @@ description: Making Voxelwright's engine fast on purpose, from measurement and f
 
 # Performance
 
-Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
+Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
 engineering judgment across the engine. It links — and does not repeat — Voxelwright's technology skills:
 `rust-wasm-core` (Wasm build, exports, `#139` rules), `raw-webgpu` (WebGPU/WGSL traps, GPU timing, shader
 overrides), `webkit-footprint` (iOS jetsam and `WKWebView` measurement), and `cell-engine` (world boxes, marcher,
@@ -23,6 +23,9 @@ as constants. Depth lives in `references/`; read only the file the task needs:
   memory detachment, worker transfers and `SharedArrayBuffer`/COEP, CPU-side GPU uploads and pipeline stalls.
 - [references/city-scale-algorithms.md](references/city-scale-algorithms.md): complexity cliffs, spatial
   structures, incremental compaction, time-slicing, memory high-water reclamation.
+- [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes
+  govern dynamic resolution (signal, headroom, hysteresis, range, upscaling, quality steps), and what
+  `res-governor.ts` takes from each.
 
 ## Not a rulebook
 
@@ -38,10 +41,11 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
 
 - **Frame budgets and pacing.** 60 Hz = **16.67 ms**, 120 Hz = **8.33 ms**. `engine/page/main.ts` tracks smoothed
   `frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`, and `presentWaitMs` inside `frame()`, drops to `REST_MS = 1000 / 30`
-  (30 Hz) when idle at arrival, and delegates resolution scaling to `steerScale` (`engine/page/steer.ts`). On
-  clocked desktops (`gpu.canTime && navigator.maxTouchPoints === 0`), `steerScale` targets `0.6 * budget` minus
-  full-res `fixedGpuMs`. On phones, iOS `timestamp-query` is untrusted (`raw-webgpu`), so `steerScale` backs off
-  on late `frameMs` (`> budget * 1.12`) only when not CPU-bound (`workCpuMs <= budget * 0.72`).
+  (30 Hz) when idle at arrival, and leaves resolution to the dynamic resolution governor (`engine/page/res-governor.ts`,
+  owned by `features/pacing.ts`, #704). On clocked desktops (`gpu.canTime && navigator.maxTouchPoints === 0`) it aims
+  the clock's march plus timed output-size passes at 85% of the frame; on phones, iOS `timestamp-query` is untrusted
+  (`raw-webgpu`), so it backs off on late intervals only when not CPU-bound (`workCpuMs <= budget * 0.72`). See
+  [references/dynamic-resolution.md](references/dynamic-resolution.md).
 - **Memory ceiling and tiers.** An iPhone tab dies when `com.apple.WebKit.WebContent` hits `LIMIT_MB = 2048` MiB
   (`engine/test/webkit-footprint.mjs`), with WebGPU buffers and textures billed to `WebContent`
   (`webkit-footprint`). The macOS WebKit check fails over `BUDGET_MB = 1640` MiB. Per-tier caps (`pool`,

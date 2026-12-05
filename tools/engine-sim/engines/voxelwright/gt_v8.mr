@@ -1,0 +1,407 @@
+// gt_v8: Voxelwright's sports coupe, the car players summon by default.
+// A 4.5 L naturally aspirated flat-plane V8, mid-mounted, 9000 rpm.
+//
+// Real-engine numbers (the Ferrari F136 F of the 458 Italia), as Ferrari
+// published them for the car's 2009 launch (458 Italia technical sheet and
+// press material); quoted from memory of those documents, not re-opened
+// while writing this file:
+//   - 4497 cc, 90 degree V8, flat-plane crank, bore x stroke 94 x 81 mm,
+//     compression 12.5:1, 570 cv at 9000 rpm, 540 Nm at 6000 rpm,
+//     dry weight 1380 kg, 7-speed dual-clutch gearbox.
+//   - Gear ratios 3.08 2.19 1.63 1.29 1.03 0.84 0.69, final drive 4.44: the
+//     458's dual-clutch ratios as commonly reported; not checked against a
+//     Ferrari document.
+// Geometry not published (rod length, cam profiles, flow) is our estimate.
+// The catalog scripts "Ferrari 458 Italia V8 (F136 F)" by oror
+// (catalog.engine-sim.parts/parts/606) and "Ferrari F136 FB" by mancube
+// (catalog.engine-sim.parts/parts/27) were read as references only (no
+// licence stated); no text from them is used.
+//
+// Adapted from engine-sim's assets/engines/atg-video-2/08_ferrari_f136_v8.mr
+// by Ange Yaghi (MIT, see tools/engine-sim/LICENSE): the crank layout and
+// firing order follow it; the head, cams, intake, exhaust, timing and sound
+// are ours. What a listener should hear: a hard, even, high-pitched scream.
+// The banks fire alternately and each bank has its own equal-length
+// four-into-one header, so every bank's pulses are evenly spaced 180 degrees
+// apart and almost all the energy sits on the firing order (4th order) and
+// its harmonics, with very little half-order burble. Both banks use the same
+// short, bright impulse response (sharp_0) so the banks' 2nd-order pulses
+// cancel; short primaries choked at 300 cfm keep the loudness rising with
+// rpm instead of swinging with pipe resonances.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+private node gt_wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+    output wire5: ignition_wire();
+    output wire6: ignition_wire();
+    output wire7: ignition_wire();
+    output wire8: ignition_wire();
+}
+
+// Four valves a cylinder, big ports; flow in cfm at 28 inH2O by lift in thou.
+private node gt_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    input chamber_volume: 49 * units.cc; // 12.5:1 on 562 cc a cylinder
+    input flip_display: false;
+    alias output __out: head;
+
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 62)
+        .add_flow_sample(100, 112)
+        .add_flow_sample(150, 168)
+        .add_flow_sample(200, 222)
+        .add_flow_sample(250, 262)
+        .add_flow_sample(300, 290)
+        .add_flow_sample(350, 306)
+        .add_flow_sample(400, 314)
+        .add_flow_sample(450, 318)
+        .add_flow_sample(500, 320)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 44)
+        .add_flow_sample(100, 84)
+        .add_flow_sample(150, 128)
+        .add_flow_sample(200, 172)
+        .add_flow_sample(250, 206)
+        .add_flow_sample(300, 230)
+        .add_flow_sample(350, 244)
+        .add_flow_sample(400, 252)
+        .add_flow_sample(450, 256)
+        .add_flow_sample(500, 258)
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: 140 * units.cc,
+        intake_runner_cross_section_area: 2.0 * units.inch * 2.0 * units.inch,
+        exhaust_runner_volume: 45 * units.cc,
+        exhaust_runner_cross_section_area: 1.6 * units.inch * 1.6 * units.inch,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(
+            intake_camshaft: intake_camshaft,
+            exhaust_camshaft: exhaust_camshaft
+        ),
+        flip_display: flip_display
+    )
+}
+
+// Firing order 1 5 3 7 4 8 2 6: bank A is 1-4, bank B is 5-8.
+private node gt_camshafts {
+    input intake_lobe;
+    input exhaust_lobe;
+    input intake_lobe_center: 112 * units.deg;
+    input exhaust_lobe_center: 116 * units.deg;
+
+    output intake_cam_0: _intake_cam_0;
+    output exhaust_cam_0: _exhaust_cam_0;
+    output intake_cam_1: _intake_cam_1;
+    output exhaust_cam_1: _exhaust_cam_1;
+
+    camshaft_parameters params(advance: 0 * units.deg, base_radius: 0.75 * units.inch)
+    camshaft _intake_cam_0(params, lobe_profile: intake_lobe)
+    camshaft _exhaust_cam_0(params, lobe_profile: exhaust_lobe)
+    camshaft _intake_cam_1(params, lobe_profile: intake_lobe)
+    camshaft _exhaust_cam_1(params, lobe_profile: exhaust_lobe)
+
+    label rot(90 * units.deg)
+    label rot360(360 * units.deg)
+
+    _exhaust_cam_0
+        .add_lobe(rot360 - exhaust_lobe_center + 0 * rot) // 1
+        .add_lobe(rot360 - exhaust_lobe_center + 6 * rot) // 2
+        .add_lobe(rot360 - exhaust_lobe_center + 2 * rot) // 3
+        .add_lobe(rot360 - exhaust_lobe_center + 4 * rot) // 4
+    _intake_cam_0
+        .add_lobe(rot360 + intake_lobe_center + 0 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 6 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 2 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 4 * rot)
+    _exhaust_cam_1
+        .add_lobe(rot360 - exhaust_lobe_center + 1 * rot) // 5
+        .add_lobe(rot360 - exhaust_lobe_center + 7 * rot) // 6
+        .add_lobe(rot360 - exhaust_lobe_center + 3 * rot) // 7
+        .add_lobe(rot360 - exhaust_lobe_center + 5 * rot) // 8
+    _intake_cam_1
+        .add_lobe(rot360 + intake_lobe_center + 1 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 7 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 3 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 5 * rot)
+}
+
+// Fast burn: compact four-valve chambers with strong tumble.
+private node gt_flame_speed {
+    alias output __out:
+        function(5.0)
+            .add_sample(0.0, 3.0)
+            .add_sample(5.0, 1.6 * 5.0)
+            .add_sample(10.0, 1.9 * 10.0)
+            .add_sample(15.0, 2.1 * 15.0)
+            .add_sample(20.0, 2.2 * 20.0)
+            .add_sample(25.0, 2.2 * 25.0)
+            .add_sample(30.0, 2.2 * 30.0)
+            .add_sample(35.0, 2.2 * 35.0)
+            .add_sample(40.0, 2.2 * 40.0)
+            .add_sample(45.0, 2.2 * 45.0);
+}
+
+public node gt_v8_engine {
+    alias output __out: engine;
+
+    engine engine(
+        name: "Voxelwright GT 4.5 V8",
+        starter_torque: 200 * units.lb_ft,
+        starter_speed: 250 * units.rpm,
+        redline: 9000 * units.rpm,
+        throttle_gamma: 2.0,
+        fuel: fuel(
+            max_burning_efficiency: 0.85,
+            burning_efficiency_randomness: 0.15,
+            turbulence_to_flame_speed_ratio: gt_flame_speed()
+        ),
+        hf_gain: 0.012,
+        noise: 0.6,
+        jitter: 0.10,
+        simulation_frequency: 14000
+    )
+
+    gt_wires wires()
+
+    label stroke(81 * units.mm)
+    label bore(94 * units.mm)
+    label rod_length(150 * units.mm)
+    label rod_mass(480 * units.g)
+    label compression_height(30 * units.mm)
+    label crank_mass(19 * units.kg)
+    label flywheel_mass(5 * units.kg)
+    label flywheel_radius(5 * units.inch)
+
+    // A light crank and a small twin-plate clutch: the engine spins up fast.
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 15.0 * units.lb_ft,
+        moment_of_inertia:
+            1.5 * disk_moment_of_inertia(mass: crank_mass, radius: stroke)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 1 * units.kg, radius: 1.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: 90 * units.deg + 45 * units.deg
+    )
+
+    // Flat plane: pins at 0 and 180 degrees.
+    rod_journal rj0(angle: 0 * units.deg)
+    rod_journal rj1(angle: 180 * units.deg)
+    rod_journal rj2(angle: 180 * units.deg)
+    rod_journal rj3(angle: 0 * units.deg)
+    c0
+        .add_rod_journal(rj0)
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+
+    piston_parameters piston_params(
+        mass: 320 * units.g,
+        compression_height: compression_height,
+        wrist_pin_position: 0.0,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    intake intake(
+        plenum_volume: 2.2 * units.L,
+        plenum_cross_section_area: 24.0 * units.cm2,
+        intake_flow_rate: k_carb(950.0),
+        runner_flow_rate: k_carb(260.0),
+        runner_length: 9.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.996,
+        velocity_decay: 0.5
+    )
+
+    // Equal-length four-into-one per bank, short pipes out the back.
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(1600.0),
+        primary_tube_length: 12.0 * units.inch,
+        primary_flow_rate: k_carb(300.0),
+        velocity_decay: 0.5
+    )
+
+    exhaust_system exhaust0(
+        es_params,
+        audio_volume: 0.2,
+        length: 40 * units.inch,
+        impulse_response: ir_lib.sharp_0
+    )
+    exhaust_system exhaust1(
+        es_params,
+        audio_volume: 0.2,
+        length: 40 * units.inch,
+        impulse_response: ir_lib.sharp_0
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    cylinder_bank b0(bank_params, angle: 45 * units.deg)
+    cylinder_bank b1(bank_params, angle: -45 * units.deg)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj0,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire1,
+            sound_attenuation: 1.0, primary_length: 2.0 * units.cm)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj1,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire2,
+            sound_attenuation: 0.97, primary_length: 2.5 * units.cm)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj2,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire3,
+            sound_attenuation: 1.02, primary_length: 2.0 * units.cm)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj3,
+            intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire4,
+            sound_attenuation: 0.98, primary_length: 2.5 * units.cm)
+        .set_cylinder_head(
+            gt_head(
+                intake_camshaft: camshaft.intake_cam_0,
+                exhaust_camshaft: camshaft.exhaust_cam_0,
+                flip_display: true))
+    b1
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj0,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire5,
+            sound_attenuation: 0.99, primary_length: 2.5 * units.cm)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj1,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire6,
+            sound_attenuation: 1.01, primary_length: 2.0 * units.cm)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj2,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire7,
+            sound_attenuation: 0.98, primary_length: 2.5 * units.cm)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.0)),
+            connecting_rod: connecting_rod(cr_params), rod_journal: rj3,
+            intake: intake, exhaust_system: exhaust1, ignition_wire: wires.wire8,
+            sound_attenuation: 1.0, primary_length: 2.0 * units.cm)
+        .set_cylinder_head(
+            gt_head(
+                intake_camshaft: camshaft.intake_cam_1,
+                exhaust_camshaft: camshaft.exhaust_cam_1))
+
+    engine
+        .add_cylinder_bank(b0)
+        .add_cylinder_bank(b1)
+    engine.add_crankshaft(c0)
+
+    // Racy for a road car: long duration, high lift, wide-ish separation.
+    harmonic_cam_lobe intake_lobe(
+        duration_at_50_thou: 252 * units.deg,
+        gamma: 1.0,
+        lift: 470 * units.thou,
+        steps: 256
+    )
+    harmonic_cam_lobe exhaust_lobe(
+        duration_at_50_thou: 244 * units.deg,
+        gamma: 1.0,
+        lift: 440 * units.thou,
+        steps: 256
+    )
+    gt_camshafts camshaft(
+        intake_lobe: intake_lobe,
+        exhaust_lobe: exhaust_lobe,
+        intake_lobe_center: 112 * units.deg,
+        exhaust_lobe_center: 116 * units.deg
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 10 * units.deg)
+        .add_sample(1000 * units.rpm, 12 * units.deg)
+        .add_sample(2000 * units.rpm, 20 * units.deg)
+        .add_sample(3000 * units.rpm, 28 * units.deg)
+        .add_sample(4000 * units.rpm, 34 * units.deg)
+        .add_sample(5000 * units.rpm, 36 * units.deg)
+        .add_sample(6000 * units.rpm, 37 * units.deg)
+        .add_sample(7000 * units.rpm, 38 * units.deg)
+        .add_sample(8000 * units.rpm, 39 * units.deg)
+        .add_sample(9000 * units.rpm, 40 * units.deg)
+        .add_sample(10000 * units.rpm, 40 * units.deg)
+
+    ignition_module ignition_module(
+        timing_curve: timing_curve,
+        rev_limit: 9400 * units.rpm,
+        limiter_duration: 0.08)
+    ignition_module
+        .connect_wire(wires.wire1, 0 * 90 * units.deg)
+        .connect_wire(wires.wire5, 1 * 90 * units.deg)
+        .connect_wire(wires.wire3, 2 * 90 * units.deg)
+        .connect_wire(wires.wire7, 3 * 90 * units.deg)
+        .connect_wire(wires.wire4, 4 * 90 * units.deg)
+        .connect_wire(wires.wire8, 5 * 90 * units.deg)
+        .connect_wire(wires.wire2, 6 * 90 * units.deg)
+        .connect_wire(wires.wire6, 7 * 90 * units.deg)
+    engine.add_ignition_module(ignition_module)
+}
+
+// Mid-engine coupe: 1480 kg with driver, Cd 0.33, 305/30 R20 rears (0.345 m).
+private node gt_v8_vehicle {
+    alias output __out:
+        vehicle(
+            mass: 1480 * units.kg,
+            drag_coefficient: 0.33,
+            cross_sectional_area: 1.95 * units.m2,
+            diff_ratio: 4.44,
+            tire_radius: 0.345 * units.m,
+            rolling_resistance: 180 * units.N
+        );
+}
+
+// Seven-speed dual clutch.
+private node gt_v8_transmission {
+    alias output __out:
+        transmission(max_clutch_torque: 700 * units.Nm)
+            .add_gear(3.08)
+            .add_gear(2.19)
+            .add_gear(1.63)
+            .add_gear(1.29)
+            .add_gear(1.03)
+            .add_gear(0.84)
+            .add_gear(0.69);
+}
+
+public node main {
+    set_engine(gt_v8_engine())
+    set_vehicle(gt_v8_vehicle())
+    set_transmission(gt_v8_transmission())
+}

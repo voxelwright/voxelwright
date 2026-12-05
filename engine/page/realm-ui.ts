@@ -83,6 +83,8 @@ export interface RealmPage extends RealmLookOptions {
   }
   /** What the unused lower/outer windows show during video Easter eggs (eggs-pictures.ts): Ambilight, Equalizer, or Off. */
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
+  /** Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine. */
+  engineSound?: { modes: readonly EngineSound[]; get(): EngineSound; set(mode: EngineSound): void }
   /** Opens the line to say something to the city on (eggs.ts), where the page has one: by touch there is no Enter or slash. */
   say?(): void
   /** Opens the panel where a visitor connects their own AI (connect.ts), where the page makes things itself (#526). */
@@ -101,6 +103,8 @@ export interface RealmPage extends RealmLookOptions {
   install?: { available(): boolean; prompt(): Promise<unknown>; subscribe(fn: () => void): () => void }
   /** Called when the Settings drawer opens or closes (for telemetry / crash breadcrumbs, #255). */
   onSettings?(open: boolean): void
+  /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
+  saved?: { forget(): void; playIntro(): void }
 }
 
 const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
@@ -112,6 +116,13 @@ const WINDOW_FX_TITLES: Record<WindowEffect, string> = {
   ambilight: 'Ambilight: soft skylight spill from video eggs onto the windows below',
   equalizer: 'Equalizer: live audio-reactive bars across the windows below video eggs',
   off: 'Off: dim the windows below video eggs',
+}
+/** How a combustion car's engine sounds: the shared beds every car plays, or its own simulated engine (#715). */
+export type EngineSound = 'shared' | 'sim'
+const ENGINE_SOUND_NAMES: Record<EngineSound, string> = { shared: 'Shared', sim: 'Simulated' }
+const ENGINE_SOUND_TITLES: Record<EngineSound, string> = {
+  shared: 'Shared: one engine sound for every car',
+  sim: "Simulated: each car's own engine, simulated from its design (still being made to sound real)",
 }
 const RATE_TITLES: Record<number, string> = { 30: 'A steady 30 FPS: the most detail, film-like with motion blur', 60: 'A steady 60 FPS', 0: 'Every refresh the screen offers' }
 const UPSCALE_NAMES: Record<UpscaleMode, string> = { tsr: 'TSR', easu: 'Spatial', off: 'Off' }
@@ -163,6 +174,8 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
   html:not(.first) #realm .sky .part.res { grid-column: 2; grid-row: 2; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 3; }
+  html:not(.first) #realm .sky:has(.part.saved) .part.world { grid-row: 1; }
+  html:not(.first) #realm .sky .part.saved { grid-column: 1; grid-row: 2; }
   html:not(.first) #realm .sky .sep { display: none; }
   /* (At a desk the keys in one row as far as they go, Reset world last and at the right.) */
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
@@ -170,6 +183,12 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
   html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
 }
+/* The saved game (#709): two keys, and what one did in words under them once pressed. At a desk it stands in the left
+   column under the time and the weather, where there is room; in one column, after the resolution. */
+#realm .sky .saved-keys { display: flex; flex-wrap: wrap; gap: calc(var(--vx) * 2); }
+#realm .sky .saved-keys > .vx-button { flex: 1 1 auto; justify-content: center; min-inline-size: 0; white-space: nowrap; }
+#realm .sky .saved-said { font: 400 13px/1.3 var(--vx-font); color: var(--vx-ink-quiet); }
+#realm .sky .saved-said:empty { display: none; }
 #realm .sky:has(.realm-looks) { max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
 #realm .realm-looks { min-inline-size: 0; }
 #realm .realm-looks summary { cursor: pointer; }
@@ -181,6 +200,8 @@ const STYLE = /* css */ `
 #realm .sky .graphics { grid-auto-flow: column; grid-template-columns: 1fr 1.4fr 1fr; }
 #realm .sky .win-fx { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky .window-fx { grid-auto-flow: column; grid-template-columns: 1.45fr 0.8fr 0.85fr; }
+#realm .sky .engine-snd { display: grid; gap: calc(var(--vx) * 2); }
+#realm .sky .engine-sound { grid-auto-flow: column; grid-template-columns: 1fr 1.4fr; }
 /* The frame rate, a bank of keys under the graphics; Motion blur, a strength fader, and Dynamic resolution, a slide switch on its header row; with dynamic resolution off, a resolution fader. */
 #realm .sky .res-auto { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
 #realm .sky .res-auto .r-title { font: 600 13px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
@@ -249,6 +270,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
     html:not(.first) #realm .sky header > output { font-size: 17px; }
     html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+    html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
     html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
     html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
     html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
@@ -305,6 +327,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
   html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+  html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
   html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
@@ -350,6 +373,12 @@ export function realmControls(page: RealmPage) {
       <div class="vx-toggle-group weather" role="radiogroup" aria-label="Weather">
         ${WEATHERS.map((w) => `<label><input type="radio" name="realm-weather" value="${w}">${NAMES[w]}</label>`).join('')}
       </div>
+      ${page.engineSound ? `<div class="engine-snd">
+        <header class="sub"><h3>Engine sound</h3></header>
+        <div class="vx-toggle-group engine-sound" role="radiogroup" aria-label="Engine sound">
+          ${page.engineSound.modes.map((m) => `<label title="${ENGINE_SOUND_TITLES[m]}"><input type="radio" name="realm-engine-sound" value="${m}">${ENGINE_SOUND_NAMES[m]}</label>`).join('')}
+        </div>
+      </div>` : ''}
       </div>
       ${page.graphics ? `<div class="part gfx" role="group" aria-label="Graphics">
       <div class="vx-groove sep" role="separator"></div>
@@ -375,7 +404,7 @@ export function realmControls(page: RealmPage) {
       </div>` : ''}
       </div>` : ''}
       ${page.graphics?.resolution ? `<div class="part res" role="group" aria-label="Resolution">
-      <label class="vx-toggle res-auto" title="Dynamic resolution: adjust resolution automatically to hold the frame rate">
+      <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so your frame rate holds. At 30 FPS it steps in only if the frame rate slips.">
         <span class="r-title">Dynamic resolution</span>
         <input type="checkbox" role="switch" class="res-auto">
         <span class="vx-switch"></span>
@@ -393,6 +422,15 @@ export function realmControls(page: RealmPage) {
           ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
         </div>
       </div>` : ''}
+      </div>` : ''}
+      ${page.saved ? `<div class="part saved" role="group" aria-label="Saved game">
+      <div class="vx-groove sep" role="separator"></div>
+      <header class="g"><h2>Saved game</h2></header>
+      <div class="saved-keys">
+        <button class="vx-button forget" type="button" title="Forget where you were and the car you last drove">Reset saved place &amp; car</button>
+        <button class="vx-button replay" type="button" title="Play the intro from the start">Play the intro</button>
+      </div>
+      <output class="saved-said" aria-live="polite"></output>
       </div>` : ''}
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
@@ -469,6 +507,7 @@ export function realmControls(page: RealmPage) {
   const tools = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-tool]')]
   const graphics = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-graphics]')]
   const windowFx = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-window-fx]')]
+  const engineSounds = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-engine-sound]')]
   const blurIn = root.querySelector<HTMLInputElement>('input.blur'), blurOut = root.querySelector<HTMLOutputElement>('output.blur')
   const res = page.graphics?.resolution, up = page.graphics?.upscaler, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
   const rates = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-rate]')]
@@ -496,6 +535,11 @@ export function realmControls(page: RealmPage) {
   for (const m of modeKeys) m.addEventListener('change', () => { if (m.checked) mode?.choose(m.value as Mode) })
   for (const t of tools) t.addEventListener('change', () => { if (t.checked) page.pickTool(Number(t.value)) })
   $<HTMLButtonElement>('.reset').addEventListener('click', () => void page.reset())
+  if (page.saved) {
+    const saved = page.saved, said = $<HTMLOutputElement>('.saved-said')
+    $<HTMLButtonElement>('.saved .forget').addEventListener('click', () => { saved.forget(); said.value = 'Forgotten. Nothing more is saved until your next visit.' })
+    $<HTMLButtonElement>('.saved .replay').addEventListener('click', () => { said.value = 'Starting the intro…'; saved.playIntro() })
+  }
   // (Folded first where the panel is a drawer, as Say… does: the dialog is to be read.)
   root.querySelector('button.lobbies')?.addEventListener('click', () => { if (coarse.matches) folded(true); page.servers?.() })
   root.querySelector('button.ai')?.addEventListener('click', () => { if (coarse.matches || root.classList.contains('folds')) folded(true); page.ai?.() })
@@ -520,6 +564,7 @@ export function realmControls(page: RealmPage) {
   }
   for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
+  for (const es of engineSounds) es.addEventListener('change', () => { if (es.checked) page.engineSound?.set(es.value as EngineSound) })
   const showBlur = (strength: number) => { const at = String(Math.round(strength * 100)); if (blurIn && !blurIn.matches(':active') && blurIn.value !== at) blurIn.value = at; if (blurOut) blurOut.value = at === '0' ? 'Off' : `${at}%` }
   blurIn?.addEventListener('input', () => { page.graphics?.motionBlur?.set(Number(blurIn.value) / 100); showBlur(Number(blurIn.value) / 100) })
   // Dynamic resolution On/Off: On steers resolution to hold the frame rate; Off pins it where the slider/preset stands.
@@ -621,7 +666,7 @@ export function realmControls(page: RealmPage) {
   bindUseButton($<HTMLButtonElement>('.use'), page.controls)
 
   // Every frame: the sky goes on towards what was asked, and the controls show what the page has.
-  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
+  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownEngineSound = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
   page.watch((gap) => {
     sky.step(gap / 1000)
     mode?.step(gap / 1000)
@@ -639,6 +684,8 @@ export function realmControls(page: RealmPage) {
     if (g !== shownGraphics) { shownGraphics = g; for (const el of graphics) el.checked = el.value === g }
     const fx = page.windowEffect?.get() ?? ''
     if (fx !== shownWindowFx) { shownWindowFx = fx; for (const el of windowFx) el.checked = el.value === fx }
+    const es = page.engineSound?.get() ?? ''
+    if (es !== shownEngineSound) { shownEngineSound = es; for (const el of engineSounds) el.checked = el.value === es }
     const bl = page.graphics?.motionBlur?.get() ?? null
     if (blurIn && bl !== null && bl !== shownBlur) { shownBlur = bl; showBlur(bl); kit?.refresh?.(blurIn.closest('.vx-slider')!) }
     // Dynamic resolution: Off shows the manual resolution fader.

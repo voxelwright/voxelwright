@@ -6,19 +6,19 @@
   "courses": [
     {
       "id": "bay-to-broadway",
-      "rev": 1,
+      "rev": 2,
       "name": "Bay to Broadway",
       "mode": "sprint",
       "laps": 1,
       "blurb": "Off the Embarcadero, up Broadway and through the tunnel under Russian Hill, back across North Beach and up to the crest at Hyde and Lombard.",
       "start": {
-        "at": [53198.4, 66538.7],
-        "headingDeg": -35.1,
+        "at": [53213.5, 66524.4],
+        "headingDeg": -36.3,
         "road": {
           "name": "The Embarcadero",
           "highway": "primary",
           "tunnel": false,
-          "segment": [[53180.1, 66524.1], [53202.9, 66558.5]]
+          "segment": [[53214.3, 66531.4], [53190.5, 66499.0]]
         }
       },
       "checkpoints": [

@@ -43,7 +43,7 @@ export interface RaceMapState {
 
 export interface RaceMapTransform {
   /** A world place on the canvas, CSS pixels, or null where it cannot be drawn (behind the camera). */
-  project(x: number, z: number): readonly [number, number] | null
+  project(x: number, z: number): readonly [number, number, ...number[]] | null
   /** Canvas pixels in a metre of the world at the map's centre. */
   pxPerMetre: number
   /** The visible disc, or null for a rectangle the caller clips itself. */

@@ -246,7 +246,7 @@ function qMul(
   ]
 }
 
-function headingQuat(front: number, heading: number, pitch = 0, roll = 0): [number, number, number, number] {
+export function headingQuat(front: number, heading: number, pitch = 0, roll = 0): [number, number, number, number] {
   const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][front] ?? 0
   const qy: [number, number, number, number] = [0, Math.sin((own - heading) * 0.5), 0, Math.cos((own - heading) * 0.5)]
   if (pitch === 0 && roll === 0) return qy

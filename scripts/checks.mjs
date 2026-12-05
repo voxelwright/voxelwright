@@ -27,7 +27,7 @@ export const CHECKS = [
   // Static
   { name: 'skills', cwd: 'home', run: ['node', '../scripts/skills.mjs', 'check'], profiles: ['fast'], seconds: 1 },
   { name: 'docs', cwd: 'home', run: ['node', '../scripts/docs.mjs'], profiles: ['fast'], seconds: 4 },
-  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs', '../scripts/checks.test.mjs'], profiles: ['fast'], seconds: 1 },
+  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs', '../scripts/checks.test.mjs', '../scripts/json-merge.test.mjs'], profiles: ['fast'], seconds: 3 },
   { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], profiles: ['fast'], seconds: 2 },
   { name: 'docs-site', cwd: 'home', run: ['node', '../scripts/mint.mjs'], seconds: 30 },
   { name: 'hygiene', cwd: 'home', run: ['node', '--test', '../scripts/hygiene.test.mjs'], profiles: ['fast'], seconds: 5 },

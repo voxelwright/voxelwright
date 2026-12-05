@@ -5,6 +5,7 @@
 import { createRaceTuner, mountRaceTuner, raceTunerExtension, type KnobAppliers, type RaceTuner, type RaceTunerMount } from '../race-tuner.ts'
 import type { Feature } from '../feature-registry.ts'
 import type { StudioExtension } from '../studio/types.ts'
+import { save } from '../save.ts'
 
 const KEY = 'vw.raceTune'
 
@@ -13,7 +14,7 @@ export interface RaceTunerInit {
   readonly apply: KnobAppliers
   /** Registers the tuner's Studio tools, when the Studio is on. */
   register?(ext: StudioExtension): (() => void) | void
-  /** Where the preset is kept between visits (`localStorage` by default); null keeps it for this visit. */
+  /** Where the preset is kept between visits (the save's `save.prefs` by default); null keeps it for this visit. */
   readonly storage?: Pick<Storage, 'getItem' | 'setItem'> | null
 }
 
@@ -28,7 +29,7 @@ let tuner: RaceTuner | null = null
 let drawer: RaceTunerMount | null = null
 let off: Array<() => void> = []
 
-const store = (s: RaceTunerInit['storage']) => (s === undefined ? (globalThis as { localStorage?: Storage }).localStorage ?? null : s)
+const store = (s: RaceTunerInit['storage']) => (s === undefined ? save.prefs : s)
 
 export const raceTunerFeature: RaceTunerFeature = {
   id: 'raceTuner',

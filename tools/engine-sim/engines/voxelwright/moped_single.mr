@@ -1,0 +1,205 @@
+// moped_single: the FogRunner 150 moped. A 150 cc air-cooled two-valve single
+// behind a CVT, so it lives high in its rev range: idles soft, then sits at
+// 6000-8000 rpm under way. A short downpipe into a small can: at speed a
+// buzzy, nasal, raspy drone with its weight from 300 Hz to 2 kHz, the loudest
+// tone the 4th order of the firing (225 Hz at 6750 rpm), rising with rpm.
+// The sound is the primary's pressure (the silencer volume does not reach it),
+// so the bright response, short primaries and jitter set the timbre (#715).
+//
+// Structure adapted from Ange Yaghi's engine-sim `assets/engines/atg-video-1/
+// 01_honda_trx520.mr` (MIT, Copyright 2022 AngeTheGreat; tools/engine-sim/LICENSE),
+// scaled down. Numbers are ours.
+//
+// Real-engine numbers, from the GY6 150 (157QMJ) scooter engine:
+//   bore 57.4 mm, stroke 57.8 mm, 149.6 cc, compression 9.2:1,
+//   about 6 kW at 7500 rpm, torque peak about 6500 rpm
+//   - retailer listings, not a maker's sheet (no 150 cc figures on Wikipedia's
+//     GY6 page), e.g. https://monsterscooterparts.com/products/150cc-long-case-gy6-157qmj-auto-cvt
+// Estimates (no primary source): cam, port flow, idle 1700, redline 8500 (the
+// CDI's limit is a little higher), the CVT's ratio range and the moped's mass.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+label cycle(2 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+}
+
+public node moped_single_engine {
+    alias output __out: engine;
+
+    engine engine(
+        name: "FogRunner 150 single",
+        starter_torque: 10 * units.lb_ft,
+        starter_speed: 600 * units.rpm,
+        redline: 8500 * units.rpm,
+        fuel: fuel(max_burning_efficiency: 0.85),
+        throttle_gamma: 1.5,
+        hf_gain: 0.008,        // derivative-led: a sharp, buzzy pulse
+        noise: 0.2,
+        jitter: 0.3,           // rasp; at 0.4 the idle loop's hiss no longer survives MP3 as a clean loop
+        simulation_frequency: 20000
+    )
+
+    wires wires()
+
+    label stroke(57.8 * units.mm)
+    label bore(57.4 * units.mm)
+    label rod_length(105.0 * units.mm)
+    label compression_height(18.0 * units.mm)
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: 1.2 * units.kg,
+        mass: 1.3 * units.kg,
+        friction_torque: 0.5 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: 1.2 * units.kg, radius: 6.5 * units.cm)
+            + disk_moment_of_inertia(mass: 1.3 * units.kg, radius: 3.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: constants.pi / 2
+    )
+
+    rod_journal rj0(angle: 0.0)
+    c0.add_rod_journal(rj0)
+
+    piston_parameters piston_params(
+        mass: 75 * units.g,
+        compression_height: compression_height,
+        wrist_pin_position: 0.0,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: 70.0 * units.g,
+        moment_of_inertia: rod_moment_of_inertia(mass: 70.0 * units.g, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    intake intake(
+        plenum_volume: 1.2 * units.L,          // air box behind a 24 mm CV carburettor
+        plenum_cross_section_area: 4.5 * units.cm2,
+        intake_flow_rate: k_carb(40.0),
+        runner_flow_rate: k_carb(40.0),
+        runner_length: 5.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.985,
+        velocity_decay: 0.5
+    )
+
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(60.0),
+        primary_tube_length: 6.0 * units.inch,  // short downpipe: about 8 dB more above 300 Hz than the 20 in one
+        primary_flow_rate: k_carb(80.0),
+        velocity_decay: 0.5,
+        volume: 4.0 * units.L
+    )
+
+    exhaust_system exhaust0(
+        es_params,
+        length: 700 * units.mm,
+        audio_volume: 0.55,
+        impulse_response: ir_lib.minimal_muffling_01  // mild_exhaust_0 put a fixed 142 Hz thud on every rpm
+    )
+
+    cylinder_bank b0(bank_params, angle: 0 * units.deg)
+    b0.add_cylinder(
+        piston: piston(piston_params, blowby: k_28inH2O(0.03)),
+        connecting_rod: connecting_rod(cr_params),
+        rod_journal: rj0,
+        intake: intake,
+        exhaust_system: exhaust0,
+        ignition_wire: wires.wire1,
+        primary_length: 150 * units.mm
+    )
+
+    engine.add_cylinder_bank(b0)
+    engine.add_crankshaft(c0)
+
+    harmonic_cam_lobe intake_lobe(
+        duration_at_50_thou: 200 * units.deg,
+        gamma: 1.0,
+        lift: 5.6 * units.mm,
+        steps: 100
+    )
+    harmonic_cam_lobe exhaust_lobe(
+        duration_at_50_thou: 204 * units.deg,
+        gamma: 1.0,
+        lift: 5.4 * units.mm,
+        steps: 100
+    )
+
+    camshaft_parameters cam_params(advance: 0 * units.deg, base_radius: 11.0 * units.mm)
+    camshaft intake_cam(cam_params, lobe_profile: intake_lobe)
+    camshaft exhaust_cam(cam_params, lobe_profile: exhaust_lobe)
+    intake_cam.add_lobe(360 * units.deg + 106 * units.deg)
+    exhaust_cam.add_lobe(360 * units.deg - 106 * units.deg)
+
+    b0.set_cylinder_head(
+        generic_small_engine_head(
+            chamber_volume: 18.3 * units.cc,   // 149.6 cc / (9.2 - 1)
+            intake_camshaft: intake_cam,
+            exhaust_camshaft: exhaust_cam,
+            intake_runner_volume: 25.0 * units.cc,
+            exhaust_runner_volume: 12.0 * units.cc,  // short port: sharper pulses
+            flow_attenuation: 0.4,
+            intake_runner_cross_section_area: 3.5 * units.cm2,
+            exhaust_runner_cross_section_area: 3.5 * units.cm2
+        )
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 12 * units.deg)
+        .add_sample(1000 * units.rpm, 12 * units.deg)
+        .add_sample(2000 * units.rpm, 15 * units.deg)
+        .add_sample(4000 * units.rpm, 28 * units.deg)
+        .add_sample(9000 * units.rpm, 30 * units.deg)
+
+    engine.add_ignition_module(
+        single_cylinder_distributor(
+            wires: wires,
+            timing_curve: timing_curve,
+            rev_limit: 9000 * units.rpm
+        ))
+}
+
+private node fogrunner_cvt {
+    // A CVT has no gears; its range (about 2.6 down to 0.85) as four steps so the
+    // simulator's gearbox can hold it. Final reduction is the diff ratio below.
+    alias output __out:
+        transmission(max_clutch_torque: 15 * units.lb_ft)
+            .add_gear(2.6)
+            .add_gear(1.7)
+            .add_gear(1.15)
+            .add_gear(0.85);
+}
+
+private node fogrunner_vehicle {
+    alias output __out:
+        vehicle(
+            mass: 190 * units.kg,          // moped and rider
+            drag_coefficient: 0.9,
+            cross_sectional_area: 0.7 * units.m2,
+            diff_ratio: 8.0,
+            tire_radius: 0.22 * units.m,
+            rolling_resistance: 0.015 * 190 * 9.81
+        );
+}
+
+public node main {
+    set_engine(moped_single_engine())
+    set_transmission(fogrunner_cvt())
+    set_vehicle(fogrunner_vehicle())
+}

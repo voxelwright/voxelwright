@@ -7,6 +7,7 @@ import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
+import { save } from './save.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -55,6 +56,8 @@ let asked = WORLD ? (WORLD.release ? '1' : null) : query.get('bay') ?? LOCAL?.wo
  * folder, #450), the same for the page and its workers, whose modules are all in page/.
  */
 const BASE = new URL('../bay/', import.meta.url).href
+/** A file the build writes beside the packs (sf/build.mjs: marks.bin, junctions.bin), by name. */
+export const bayFile = (name: string) => `${BASE}${name}`
 /**
  * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.mjs,
  * `hold`) reads files on disk and an address's copies kept on disk with the same calls, through this.
@@ -358,7 +361,11 @@ export const BUDGETS = {
     pool: 64,
     workers: 1,
     faces: 1_500_000,
+    // The dynamic resolution governor's range (res-governor.ts, #704), per axis: Performance drives between min and max;
+    // Quality rests at qualityRenderScale (the TSR Quality preset) and lowers only while its lock is missed. max sizes the targets.
     maxRenderScale: 0.75,
+    minRenderScale: 0.5,
+    qualityRenderScale: 0.67,
     sunSide: 512,
     dynShadowSize: 512,
     gi: false,
@@ -400,6 +407,8 @@ export const BUDGETS = {
     workers: 3,
     faces: 5_000_000,
     maxRenderScale: 0.85,
+    minRenderScale: 0.5,
+    qualityRenderScale: 0.67,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
@@ -441,6 +450,8 @@ export const BUDGETS = {
     workers: 6,
     faces: 12_000_000,
     maxRenderScale: 1.0,
+    minRenderScale: 0.5,
+    qualityRenderScale: 0.67,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
@@ -483,6 +494,8 @@ export const BUDGETS = {
     workers: 12,
     faces: 24_000_000,
     maxRenderScale: 1.0,
+    minRenderScale: 0.5,
+    qualityRenderScale: 0.67,
     sunSide: 2048,
     dynShadowSize: 2048,
     gi: true,
@@ -529,6 +542,8 @@ export const BUDGETS = {
     workers: 4,
     faces: 8_000_000,
     maxRenderScale: 1.0,
+    minRenderScale: 0.6,
+    qualityRenderScale: 1.0,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
@@ -568,7 +583,7 @@ export const TIER_OVERRIDE: string | null = query.get('tier')
 export interface TierHints {
   /** `?tier=`: wins over everything. Defaults to the page's own `TIER_OVERRIDE`. `auto` (or anything else) is no override. */
   override?: string | null
-  /** The player's saved choice (`readTier()`); `auto` leaves it to the hardware. Defaults to the stored one. */
+  /** The player's saved choice (`readTier(save.prefs)`); `auto` leaves it to the hardware. Defaults to the stored one. */
   saved?: string | null
   xr?: boolean
   /** `adapter.info` (`GPUAdapterInfo`): the description or device names the card. */
@@ -590,7 +605,7 @@ export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierH
   const asked = parseTier(hints.override === undefined ? TIER_OVERRIDE : hints.override)
   if (asked && asked !== 'auto') return asked
   if (asked !== 'auto') {
-    const kept = hints.saved === undefined ? readTier() : parseTier(hints.saved)
+    const kept = hints.saved === undefined ? readTier(save.prefs) : parseTier(hints.saved)
     if (kept && kept !== 'auto') return kept
   }
   if (hints.xr) return 'xr'

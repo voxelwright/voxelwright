@@ -96,6 +96,7 @@ interface Core extends PillarWasmCore {
   fine_refused(): number
   tree_words(): number
   sector_span(sx: number, sz: number, lod: number): number
+  world_podium?(on: number): void
 }
 
 /** What a sector far under the ground is: earth in its own colour (kinds.rs: EARTH, OWN). */
@@ -107,6 +108,11 @@ const SIDE = 64
  * the rejection is seen here as well only so that a boot that fails before any ask is not an unhandled rejection.
  */
 const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
+let podiumOn = false
+const applyPodium = (p: Promise<Core>): Promise<Core> => p.then((core) => {
+  if (podiumOn) core.world_podium?.(1)
+  return core
+})
 let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href))
 
 /** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
@@ -160,9 +166,17 @@ function isPillarAsk(data: WorkerAsk): data is PillarAsk {
 }
 
 async function handle(data: WorkerAsk): Promise<void> {
+  // Pure Studio Podium world mode (#630): flat studio floor + turntable, zero buildings/roads.
+  const podium = (data as unknown as { podium?: boolean }).podium
+  if (typeof podium === 'boolean') {
+    podiumOn = podium
+    const core = await ready
+    core.world_podium?.(podiumOn ? 1 : 0)
+    return
+  }
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const anew = (data as unknown as { core?: string }).core
-  if (anew) { const prev = ready; ready = watched(open<Core>(anew)); void prev.then((c) => dropped(c), () => {}); return }
+  if (anew) { const prev = ready; ready = watched(applyPodium(open<Core>(anew))); void prev.then((c) => dropped(c), () => {}); return }
   if (isPillarAsk(data)) { await handlePillars(data); return }
   const ask = data, t0 = performance.now()
   try {
@@ -176,7 +190,7 @@ async function handle(data: WorkerAsk): Promise<void> {
     // In the Bay that comes in tiles (#373): the ones that know this column, before anything is asked of it.
     // Bounded so one stalled tile marks the column lacking and retries rather than pinning the worker queue.
     let lacking = false
-    { const wide = SIDE << lod, x0 = (ask.sx >> finer) * wide, z0 = (ask.sz >> finer) * wide; lacking = !(await need(core, x0, z0, x0 + wide, z0 + wide, 1 << lod, 8000)) }
+    if (!podiumOn) { const wide = SIDE << lod, x0 = (ask.sx >> finer) * wide, z0 = (ask.sz >> finer) * wide; lacking = !(await need(core, x0, z0, x0 + wide, z0 + wide, 1 << lod, 8000)) }
     const spanAt = core.sector_span(ask.sx >> finer, ask.sz >> finer, lod)
     const span = wasmView(Int32Array, core.memory, spanAt, 2)
     const lo = span[0] << finer, hi = ((span[1] + 1) << finer) - 1

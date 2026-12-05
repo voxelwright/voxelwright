@@ -36,6 +36,8 @@ export interface BodyState {
 }
 export interface CabinBox { min: DeformVec3; max: DeformVec3 }
 export interface Dent { center: Float64Array; radius: number; dir: Float64Array; depth: number }
+/** `hoodDamage` at which a struck engine burns (#37, #584): below it the bonnet steams or smokes and nothing chars. */
+export const ENGINE_FIRE = 0.78
 export interface DeformState {
   readonly dents: readonly Dent[]
   dentCount: number
@@ -46,22 +48,82 @@ export interface DeformState {
   hoodDamage: number
   /** Front, rear, left, right (relative to motor.front). */
   readonly glassCrack: Float64Array
+  /** Per-corner damage intensity [FL, FR, RL, RR] in 0..1 (relative to motor.front). */
+  readonly cornerDamage: Float32Array
   scuff: number
   /** Persistent union of supplied survival boxes; do not modify externally. */
   readonly cabin: Float64Array
   maxCrushCells: number
+  /** Every accepted blow in order (#584 crash field), CRASH_IMPACT_FLOATS each: local fine point, inward direction,
+   * closing speed, impulse. Unlike the six dents it never merges or drops one; `crash-field.ts` builds the grid from it. */
+  impacts?: Float32Array
+  impactCount?: number
+  /** The tyres the crash field keeps the skin clear of (#584), CRASH_WHEEL_FLOATS each in the struck mesh's fine
+   * cells, as the last impact gave them. Derived from the look every page has, never shared. */
+  wheels?: Float32Array
+  wheelCount?: number
+  /** The struck mesh's fine extent and fine cells per 10 cm body cell, as the last impact gave them. */
+  readonly fineSize?: Float64Array
+  per?: number
 }
+/** Floats in one impact record: core `crash_field.rs` `IMPACT_FLOATS`. */
+export const CRASH_IMPACT_FLOATS = 8
+/** Where each field of an impact record starts, in floats (`test/ffi-abi.mjs` holds these against the core's reader). */
+export const CRASH_IMPACT_LANES = { point: 0, inward: 3, closingSpeed: 6, impulse: 7 } as const
+/** Floats in one wheel envelope record: core `crash_field.rs` `WHEEL_FLOATS`. */
+export const CRASH_WHEEL_FLOATS = 6
+/** Where each field of a wheel record starts, in floats (`test/ffi-abi.mjs` holds these against `Wheel::read`). */
+export const CRASH_WHEEL_LANES = { center: 0, radius: 3, halfWidth: 4, axis: 5 } as const
+/** Most wheel envelopes the core reads (`MAX_WHEELS`). */
+export const CRASH_MAX_WHEELS = 16
+/** One tyre's envelope in the struck mesh's fine cells: a cylinder round its axle (`axis` 0, 1 or 2), clearance included. */
+export interface CrashWheel { readonly center: DeformVec3; readonly radius: number; readonly halfWidth: number; readonly axis: 0 | 1 | 2 }
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
 const finite3 = (v: ArrayLike<number>) => Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2])
 function fresh(): DeformState {
-  return { dents: Array.from({ length: MAX_DENTS }, () => ({ center: new Float64Array(3), radius: 0, dir: new Float64Array(3), depth: 0 })), dentCount: 0, revision: 0, front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+  return { dents: Array.from({ length: MAX_DENTS }, () => ({ center: new Float64Array(3), radius: 0, dir: new Float64Array(3), depth: 0 })), dentCount: 0, revision: 0, front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0,
+    impacts: new Float32Array(CRASH_IMPACT_FLOATS * 8), impactCount: 0, fineSize: new Float64Array(3), per: 0 }
+}
+function pushImpact(s: DeformState, point: DeformVec3, inward: DeformVec3, closingSpeed: number, impulse: number) {
+  const count = s.impactCount ?? 0
+  let list = s.impacts ?? new Float32Array(CRASH_IMPACT_FLOATS * 8)
+  if ((count + 1) * CRASH_IMPACT_FLOATS > list.length) {
+    const grown = new Float32Array(list.length * 2)
+    grown.set(list)
+    list = grown
+  }
+  const r = count * CRASH_IMPACT_FLOATS, L = CRASH_IMPACT_LANES
+  list.set(point, r + L.point)
+  list.set(inward, r + L.inward)
+  list[r + L.closingSpeed] = closingSpeed
+  list[r + L.impulse] = impulse
+  s.impacts = list
+  s.impactCount = count + 1
+}
+/** Keeps the latest wheel envelopes; a malformed one is left out (the core would refuse the whole build). */
+function setWheels(s: DeformState, wheels: readonly CrashWheel[]) {
+  const list = s.wheels ?? new Float32Array(CRASH_WHEEL_FLOATS * 4)
+  let count = 0, out = list
+  for (const w of wheels) {
+    if (count >= CRASH_MAX_WHEELS) break
+    if (!finite3(w.center) || !(w.radius > 0) || !(w.halfWidth > 0) || !Number.isFinite(w.radius + w.halfWidth) || (w.axis !== 0 && w.axis !== 1 && w.axis !== 2)) continue
+    if ((count + 1) * CRASH_WHEEL_FLOATS > out.length) { const grown = new Float32Array(out.length * 2); grown.set(out); out = grown }
+    const r = count * CRASH_WHEEL_FLOATS, L = CRASH_WHEEL_LANES
+    out.set(w.center, r + L.center)
+    out[r + L.radius] = w.radius
+    out[r + L.halfWidth] = w.halfWidth
+    out[r + L.axis] = w.axis
+    count++
+  }
+  s.wheels = out
+  s.wheelCount = count
 }
 function distanceToCabin(p: ArrayLike<number>, box: Float64Array) {
   return Math.hypot(Math.max(box[0] - p[0], 0, p[0] - box[3]), Math.max(box[1] - p[1], 0, p[1] - box[4]), Math.max(box[2] - p[2], 0, p[2] - box[5]))
 }
 /** No moving support ball, even after displacement, can enter the survival box:
- * radius <= .8 * distance, depth <= .2 * radius, displacement <= depth (the 1.18 factor is conservative). Thus
- * radius + 1.18 * depth < distance. Composition preserves this for all six dents.
+ * radius <= .65 * distance, depth <= .36 * radius, displacement <= depth (the 1.18 factor is conservative). Thus
+ * radius + 1.18 * depth <= 0.926 * distance < distance. Composition preserves this for all six dents.
  * At this depth the compression and the lower-panel drop both preserve orientation.
  * This deliberately gives up crumpling right against/inside the cabin, without
  * needing extra uniform fields. Supply the seat/head envelope INCLUDING camera travel.
@@ -72,8 +134,8 @@ function protect(d: Dent, s: DeformState) {
   // Cosmetic-only impacts keep their footprint: a windshield can crack without
   // moving any glass/metal into the seat. status supplies aggregate wear intensity.
   if (distance < 0.0001) { d.depth = 0; return }
-  d.radius = Math.min(d.radius, distance * 0.8)
-  d.depth = Math.min(d.depth, d.radius * 0.2)
+  d.radius = Math.min(d.radius, distance * 0.65)
+  d.depth = Math.min(d.depth, d.radius * 0.36)
 }
 /** Budget only connected swept supports. Disjoint panels retain their full budget.
  * If a new dent joins two damaged regions, redistribute their depth to preserve the
@@ -108,7 +170,7 @@ export class VehicleDeformation {
     const s = this.vehicles.get(id)
     if (!s) return
     s.revision++; s.dentCount = 0; s.health = 1; s.hoodDamage = 0; s.scuff = 0; s.maxCrushCells = 0
-    s.glassCrack.fill(0); s.cabin.fill(0)
+    s.glassCrack.fill(0); s.cornerDamage.fill(0); s.cabin.fill(0); s.impactCount = 0; s.wheelCount = 0
     for (let i = 0; i < MAX_DENTS; i++) { const d = s.dents[i]; d.center.fill(0); d.dir.fill(0); d.radius = 0; d.depth = 0 }
   }
   /** Moves dents from a fine look or earlier crop into the surviving grid's coordinates. */
@@ -123,14 +185,28 @@ export class VehicleDeformation {
     }
     for (let a = 0; a < s.cabin.length; a++) s.cabin[a] = s.cabin[a] * scale + offset[a % 3]
     s.maxCrushCells *= scale
+    const list = s.impacts
+    if (list) for (let i = 0; i < (s.impactCount ?? 0); i++) {
+      const r = i * CRASH_IMPACT_FLOATS
+      for (let a = 0; a < 3; a++) list[r + a] = list[r + a] * scale + offset[a]
+    }
+    const wheels = s.wheels
+    if (wheels) for (let i = 0; i < (s.wheelCount ?? 0); i++) {
+      const r = i * CRASH_WHEEL_FLOATS, L = CRASH_WHEEL_LANES
+      for (let a = 0; a < 3; a++) wheels[r + L.center + a] = wheels[r + L.center + a] * scale + offset[a]
+      wheels[r + L.radius] *= scale
+      wheels[r + L.halfWidth] *= scale
+    }
+    if (s.fineSize) for (let a = 0; a < 3; a++) s.fineSize[a] *= scale
+    if (s.per) s.per *= scale
     s.revision++
   }
-  /** Allocates only on the first accepted impact for an ID. Bounded six-slot work;
-   * no frame/update method, timers, arrays or garbage in repeated impacts/packing.
+  /** Allocates on the first accepted impact for an ID, and doubles the impact list past each 8, 16, 32 ... blows.
+   * Bounded six-slot dent work; no frame/update method, timers or garbage in packing.
    * Invalid input is rejected without changing damage; gentle rubs create no state.
    * Call reframeVehicle when the grid corner or cell size changes (pose alone needs no update).
    */
-  recordImpact(id: number, body: BodyState, worldHit: DeformVec3, worldNormal: DeformVec3, closingSpeed: number, push: number, cabinBox?: CabinBox): DeformState | undefined {
+  recordImpact(id: number, body: BodyState, worldHit: DeformVec3, worldNormal: DeformVec3, closingSpeed: number, push: number, cabinBox?: CabinBox, wheels?: readonly CrashWheel[]): DeformState | undefined {
     const old = this.vehicles.get(id), size = body.born.size, q = body.rot
     if (!Number.isFinite(closingSpeed) || closingSpeed < 18 || !Number.isFinite(push) || push < 0 ||
         !Number.isSafeInteger(id) || id < 0 || !finite3(body.pos) || !finite3(body.born.com) || !finite3(size) ||
@@ -181,6 +257,10 @@ export class VehicleDeformation {
     d.depth += crushDepthForImpact(closingSpeed, push) / body.cell
     protect(d, s)
     limitConnected(s)
+    pushImpact(s, [px, py, pz], [dx, dy, dz], closingSpeed, push)
+    if (wheels) setWheels(s, wheels)
+    if (s.fineSize) for (let a = 0; a < 3; a++) s.fineSize[a] = size[a]
+    s.per = 1 / body.cell
     s.health = Math.max(0, s.health - (0.002 + severity * severity * 0.3))
     s.scuff = clamp(s.scuff + 0.04 + severity * 0.5)
     const front = body.front ?? 0, axis = front < 2 ? 0 : 2, sign = front % 2 === 0 ? 1 : -1
@@ -188,6 +268,16 @@ export class VehicleDeformation {
     const along = ((axis === 0 ? px : pz) / size[axis] - 0.5) * 2 * sign
     const across = ((axis === 0 ? pz / size[2] : -px / size[0]) - (axis === 0 ? 0.5 : -0.5)) * 2 * sign
     s.hoodDamage = clamp(s.hoodDamage + severity * severity * 0.45 * clamp((along + 0.1) / 0.8))
+    // Per-corner damage [FL, FR, RL, RR]: corner hits isolate the struck lamp; central hits split across both lamps on that end.
+    const cornerHit = severity * (0.35 + 0.65 * severity)
+    const frontW = clamp((along - 0.1) / 0.6)
+    const rearW = clamp((-along - 0.1) / 0.6)
+    const leftW = clamp(0.5 - across * 0.85)
+    const rightW = clamp(0.5 + across * 0.85)
+    s.cornerDamage[0] = clamp(s.cornerDamage[0] + cornerHit * frontW * leftW)
+    s.cornerDamage[1] = clamp(s.cornerDamage[1] + cornerHit * frontW * rightW)
+    s.cornerDamage[2] = clamp(s.cornerDamage[2] + cornerHit * rearW * leftW)
+    s.cornerDamage[3] = clamp(s.cornerDamage[3] + cornerHit * rearW * rightW)
     const glass = clamp((severity - 0.2) / 0.8) * clamp(py / size[1] * 2) * 0.55
     const zone = Math.abs(along) >= Math.abs(across) ? (along >= 0 ? 0 : 1) : (across >= 0 ? 3 : 2)
     s.glassCrack[zone] = clamp(s.glassCrack[zone] + glass)
@@ -273,6 +363,51 @@ export function deformPointCpu(
     const curl = base * top * 0.80 * 6 * k * (1 - k) * Math.sign(back) * 3.4
     push(-upX, -upY, -upZ, drop * support * support * seam * top,
       radial * x + edge * bx + curl * dx + height * upX, radial * y + edge * by + curl * dy + height * upY, radial * z + edge * bz + curl * dz + height * upZ)
+
+    // Longitudinal crumple zones (#584): upward hood V-buckling along a transverse crest above the tuck,
+    // and lower bumper apron corner-drop below the midline, strictly within the existing survival envelope.
+    if (sideWeight < 0.35) {
+      x = (px - d.center[0]) * inv; y = (py - d.center[1]) * inv; z = (pz - d.center[2]) * inv
+      support = 1 - x * x - y * y - z * z
+      if (support > 0) {
+        const vUp = upX * x + upY * y + upZ * z
+        const longW = 1 - sideWeight
+        const s3sq = support * support
+        if (vUp > 0.14) {
+          const vh = clamp((vUp - 0.14) / 0.24)
+          const upper = vh * vh * (3 - 2 * vh)
+          const vDir = dx * x + dy * y + dz * z
+          const vSide = dz * x - dx * z
+          const crest = vDir - 0.28 - 0.18 * vSide * vSide
+          const bt = clamp(Math.abs(crest) / 0.58)
+          const ridge = 1 - bt * bt * (3 - 2 * bt)
+          const amp = 0.26 * depth * longW
+          const dUpper = 6 * vh * (1 - vh) / 0.24
+          const dRidge = -6 * bt * (1 - bt) * Math.sign(crest) / 0.58
+          const cDir = upper * dRidge
+          const cSide = -0.36 * vSide * cDir
+          const scale = amp * inv
+          const rTerm = -4 * support * upper * ridge
+          const uTerm = s3sq * dUpper * ridge
+          push(upX, upY, upZ, amp * s3sq * upper * ridge,
+            scale * (rTerm * x + uTerm * upX + s3sq * (cDir * dx + cSide * dz)),
+            scale * (rTerm * y + uTerm * upY + s3sq * (cDir * dy)),
+            scale * (rTerm * z + uTerm * upZ + s3sq * (cDir * dz - cSide * dx)))
+        } else if (vUp < -0.18) {
+          const bl = clamp((-vUp - 0.18) / 0.35)
+          const lower = bl * bl * (3 - 2 * bl)
+          const amp = 0.24 * depth * longW
+          const dLower = -6 * bl * (1 - bl) / 0.35
+          const scale = amp * inv
+          const rTerm = -4 * support * lower
+          const uTerm = s3sq * dLower
+          push(-upX, -upY, -upZ, amp * s3sq * lower,
+            scale * (rTerm * x + uTerm * upX),
+            scale * (rTerm * y + uTerm * upY),
+            scale * (rTerm * z + uTerm * upZ))
+        }
+      }
+    }
 
   }
   const norm = Math.hypot(nx, ny, nz) || 1
@@ -373,6 +508,40 @@ fn deformPoint(p: vec3f, n: vec3f, def: Deform, frontZ: bool) -> DeformResult {
         (-top * 6.0 * f * (1.0 - f) * sign(cut) * joint + top * 0.80 * 6.0*curlT*(1.0-curlT) * sign(back) * 3.4 * dir + seam * 6.0 * h * (1.0 - h) * up / 0.72));
       result.norm += gradDrop * (dot(up, result.norm) / (1.0 - dot(up, gradDrop)));
       result.pos -= up * (drop * support2 * support2 * seam * top);
+
+      // Longitudinal crumple zones (#584): upward hood V-buckling above the tuck & lower bumper corner-drop below.
+      if (sideWeight < 0.35) {
+        let w = (result.pos - zone.xyz) / zone.w;
+        let support3 = 1.0 - dot(w, w);
+        if (support3 > 0.0) {
+          let vUp = dot(w, up);
+          let longW = 1.0 - sideWeight;
+          let s3sq = support3 * support3;
+          if (vUp > 0.14) {
+            let vh = clamp((vUp - 0.14) / 0.24, 0.0, 1.0);
+            let upper = vh * vh * (3.0 - 2.0 * vh);
+            let vDir = dot(w, dir);
+            let vSide = dot(w, side);
+            let crest = vDir - 0.28 - 0.18 * vSide * vSide;
+            let bt = clamp(abs(crest) / 0.58, 0.0, 1.0);
+            let ridge = 1.0 - bt * bt * (3.0 - 2.0 * bt);
+            let amp = 0.26 * depth * longW;
+            let dUpper = 6.0 * vh * (1.0 - vh) / 0.24;
+            let dRidge = -6.0 * bt * (1.0 - bt) * sign(crest) / 0.58;
+            let gradBuckle = (amp / zone.w) * (-4.0 * support3 * upper * ridge * w + s3sq * (dUpper * ridge * up + upper * dRidge * (dir - 0.36 * vSide * side)));
+            result.norm -= gradBuckle * (dot(up, result.norm) / (1.0 + dot(up, gradBuckle)));
+            result.pos += up * (amp * s3sq * upper * ridge);
+          } else if (vUp < -0.18) {
+            let bl = clamp((-vUp - 0.18) / 0.35, 0.0, 1.0);
+            let lower = bl * bl * (3.0 - 2.0 * bl);
+            let amp = 0.24 * depth * longW;
+            let dLower = -6.0 * bl * (1.0 - bl) / 0.35;
+            let gradSag = (amp / zone.w) * (-4.0 * support3 * lower * w + s3sq * dLower * up);
+            result.norm += gradSag * (dot(up, result.norm) / (1.0 - dot(up, gradSag)));
+            result.pos -= up * (amp * s3sq * lower);
+          }
+        }
+      }
     }
 
     // A protected window can still be marked by a zero-depth impact.
@@ -397,14 +566,19 @@ fn deformPaintSeen(albedo: vec3f, scuff: f32, crease: f32, p: vec3f, detail: f32
   let path = 0.11*x - 0.10*x*x + 0.25*(flake - 0.5);
   let edge = abs(p.y - path) - tip * (0.13 + 0.26*(1.0 - smoothstep(-0.65,0.66,x)) + 0.32*(flake - 0.5));
   let scar = tip * (1.0 - smoothstep(-0.06,0.06,edge + 0.15*(grain-0.5)));
-  let rubbed = smoothstep(0.12,0.52,scuff) * scar * detail;
-  let steel = smoothstep(0.58,0.80,grain) * smoothstep(0.30,0.73,scuff);
-  let primer = mix(vec3f(0.18,0.15,0.13), albedo, 0.16);
-  let colour = mix(albedo, mix(primer,vec3f(0.32,0.30,0.27),steel), rubbed);
-  // A crushed coat crazes on both flanks. Primer and bare chips lose the coat entirely.
-  let crazed = smoothstep(0.12, 0.70, scuff) * (0.55 + 0.45 * crease);
-  let rough = min(0.91, scuff * 0.02 + crazed * 0.50 + rubbed * 0.66);
-  return DeformPaint(colour, rough, (1.0 - crazed * 0.86) * (1.0 - rubbed * 0.98));
+  let rubbed = smoothstep(0.10, 0.46, scuff) * scar * detail;
+  // Crisp sheet-metal buckle fold contrast: inside the contact strip expose dark primer & scraped bare steel;
+  // across the wider fold crease craze roughness and strip factory clearcoat without staining paint outside contact.
+  let foldCrease = smoothstep(0.32, 0.84, crease) * detail;
+  let scratchLine = smoothstep(0.54, 0.82, deformNoise(p * vec3f(7.5, 1.8, 7.5) + vec3f(2.1, 0.4, 5.8))) * foldCrease;
+  let steel = max(smoothstep(0.52, 0.76, grain) * smoothstep(0.24, 0.66, scuff), scratchLine * 0.92);
+  let primer = mix(vec3f(0.14, 0.13, 0.12), albedo, 0.14);
+  let bareSteel = vec3f(0.46, 0.48, 0.52);
+  let colour = mix(albedo, mix(primer, bareSteel, steel), rubbed);
+  // A crushed coat crazes on both flanks; bare-steel scratches stay subtly metallic while primer/creases turn matte.
+  let crazed = smoothstep(0.10, 0.65, scuff) * (0.50 + 0.50 * crease);
+  let rough = min(0.92, scuff * 0.02 + crazed * 0.54 + rubbed * 0.62 - scratchLine * rubbed * 0.24);
+  return DeformPaint(colour, max(0.0, rough), (1.0 - crazed * 0.88) * (1.0 - rubbed * 0.98) * (1.0 - foldCrease * 0.55));
 }
 // p is window-local, relative to the impact center, in the same fine cells as scuff.
 fn deformGlass(crack: f32, scuff: f32, p: vec3f) -> f32 {
@@ -417,5 +591,40 @@ fn deformGlass(crack: f32, scuff: f32, p: vec3f) -> f32 {
   let ringShift = deformHash(vec3f(sector, 1.0, 4.0)) * 3.14;
   let rings = 1.0 - smoothstep(0.02, 0.12, abs(sin(radial * 1.45 + ringShift + sin(angle * 5.0) * 0.35)));
   return clamp(crack, 0.0, 1.0) * clamp(scuff, 0.0, 1.0) * clamp(max(spokes, rings * 0.72) + crack * 0.12, 0.0, 1.0);
+}
+`
+
+/** Move a packed dent from an owner's local grid into the primary rest grid. */
+export function packRestDeform(
+  state: DeformState | undefined, out: Float32Array, offset: number,
+  scale = 1, origin: DeformVec3 = [0, 0, 0],
+): void {
+  packDeformUniforms(state, out, offset)
+  for (let i = 0; i < out[offset]; i++) {
+    const p = offset + 4 + i * 4
+    for (let a = 0; a < 3; a++) out[p + a] = out[p + a] * scale + origin[a]
+    out[p + 3] *= scale
+    out[offset + 31 + i * 4] *= scale
+  }
+}
+
+export const DEFORM_SMOOTH_WGSL = /* wgsl */ `
+fn deformPosition(p: vec3f, def: Deform, frontZ: bool) -> vec3f {
+  return deformPoint(p, vec3f(0, 1, 0), def, frontZ).pos;
+}
+
+// Each corner starts in its own smooth fan. A split fan stays split under deformation.
+fn deformSmooth(p: vec3f, n: vec3f, def: Deform, frontZ: bool) -> DeformResult {
+  var bent = deformPoint(p, n, def, frontZ);
+  if (def.status.x >= 0.5) {
+    let axis = select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9);
+    let t = 0.25 * normalize(cross(axis, n));
+    let b = cross(n, t);
+    let dt = deformPosition(p+t, def, frontZ) - deformPosition(p-t, def, frontZ);
+    let db = deformPosition(p+b, def, frontZ) - deformPosition(p-b, def, frontZ);
+    let transported = cross(dt, db);
+    if (dot(transported, transported) > 1e-8) { bent.norm = normalize(transported); }
+  }
+  return bent;
 }
 `

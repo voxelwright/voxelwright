@@ -206,6 +206,7 @@ async function runHeadlessStreet(opts, fn) {
     van: createMockCarModel('van', 'van', 50, 19, 20),
   }
   if (opts.transit) cars.streetcar = createMockCarModel('streetcar', 'tram', 142, 27, 34)
+  Object.assign(cars, opts.extraCars)
 
   globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
@@ -504,6 +505,18 @@ console.log('5. Emergency vehicles: acoustic siren cone, kerb yield, resume & ro
       redFlashCount > 0 && blueFlashCount > 0,
       `pulsing emergency roof flasher lights emitted via LocalLightSink even in daylight (red=${redFlashCount}, blue=${blueFlashCount})`,
     )
+  })
+}
+
+// ── 5b. The police car is the Caliber Interceptor once it is loaded, else the Richter K3 (#584) ──
+console.log('5b. Police dispatch prefers the patrol car, falling back to the SUV')
+for (const withPatrol of [true, false]) {
+  const extraCars = withPatrol ? { patrol: createMockCarModel('patrol', 'car', 48, 20, 14) } : {}
+  await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2, signalNode: 2 }), extraCars }, async ({ st }) => {
+    const pol = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2', lane: 0, s: 30, siren: true })
+    const car = pol && st.snapshot(pol.x, pol.z, 5).find((c) => c.id === pol.id)
+    const want = withPatrol ? 'grey patrol' : 'grey suv'
+    check(car?.name === want, `police dispatch ${withPatrol ? 'with' : 'without'} a patrol car sends a ${want} (${car?.name})`)
   })
 }
 

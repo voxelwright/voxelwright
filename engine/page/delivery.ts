@@ -50,6 +50,7 @@ import type { Piece, Pieces } from './pieces.ts'
 import type { Sound } from './sound/sound.ts'
 import type { Street } from './street.ts'
 import type { Born, Struck } from './told.ts'
+import { save } from './save.ts'
 
 const M = 10 // 10 world cells per metre
 const STORAGE_KEY = 'vw.doorsmash.v1'
@@ -406,7 +407,7 @@ function defaultProfile(): DriverProfile {
 
 function loadProfile(): DriverProfile {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
+    const raw = save.prefs.getItem(STORAGE_KEY)
     if (!raw) return defaultProfile()
     const p = JSON.parse(raw) as Partial<DriverProfile>
     const base = defaultProfile()
@@ -430,7 +431,7 @@ function loadProfile(): DriverProfile {
 
 function saveProfile(p: DriverProfile): void {
   try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, JSON.stringify(p))
+    save.prefs.setItem(STORAGE_KEY, JSON.stringify(p))
   } catch { /* quota / private mode */ }
 }
 

@@ -1,0 +1,3725 @@
+// HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
+import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HERO_SUBROLE_WGSL, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
+import { DEPTH, shader } from '../probe/gpu.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
+import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
+import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
+import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
+import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
+import { LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY, packLivery, type HeroLivery } from './hero-livery.ts'
+import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
+
+import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
+import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
+
+export const HERO_INSTANCE_BYTES = 1136
+export const HERO_VIEW_BYTES = 272
+export const HERO_CUT_CORE = 7
+export const HERO_SOOT = [0.082,0.084,0.090] as const
+// The inward cowl is below and forward of its backing at the windshield foot.
+export const HERO_COWL_BACKING = [-3, 2, 0] as const
+/** Rest-normal offsets for exterior paint, trim, and fascia whose primary backing is recessed. */
+export const HERO_BACKING_OFFSETS = [-.5,-1,-1.5,-2,1,-2.5,2,-3,3,-4] as const
+/** GPU-only vertex copy flag marking intact triangles backed by `heroSurfaceOccupancy` (bit 3, outside HMS1). */
+export const HERO_GPU_FLAG_BASELINE_SUPPORTED = 8
+const VERTEX_BYTES = 20
+/** How far behind a kidney's chrome (rest cells) its matte slats and backing still belong to it (#584). */
+const KIDNEY_DEPTH = 6
+const CRASH_RIG_NONE = new Float32Array(CRASH_RIG_OUT_FLOATS)
+const CAP_VERTEX_BYTES = 36
+const align = (bytes: number, step: number) => Math.ceil(bytes / step) * step
+type V3 = readonly [number, number, number]
+type V4 = readonly [number, number, number, number]
+export type HeroPlane = V4
+export type ShaderDebugView = 'beauty' | 'role' | 'material' | 'atlas' | 'normal' | 'deform'
+export const HERO_DEBUG_VIEWS = ['beauty', 'role', 'material', 'atlas', 'normal', 'deform'] as const satisfies readonly ShaderDebugView[]
+export const heroDebugMode = (mode: ShaderDebugView) => HERO_DEBUG_VIEWS.indexOf(mode)
+
+export interface HeroDescriptor {
+  readonly version: 1
+  readonly url: string
+  readonly sha256: string
+  readonly byteLength: number
+}
+/**
+ * Lossless square RGBA8 PNG over the LOD0 atlas UVs (`heroSurfaceMask`): R trim (0 paint .. 1 black trim),
+ * G shut-line darkness, B piano-black trim, A 1 inside a paint/trim chart. Absent for sub-meshes and the LOD1.
+ */
+export interface HeroSurfaceMaskDescriptor {
+  readonly url: string
+  readonly sha256: string
+  readonly byteLength: number
+  readonly side: number
+}
+export const MAX_SURFACE_MASK_BYTES = 16 << 20
+export const MAX_SURFACE_MASK_SIDE = 4096
+/** A phone uploads the mask at most this side (its 1024 mip): 5.6 MB of VRAM with mips instead of 22.4 MB at 2048. */
+export const PHONE_SURFACE_MASK_SIDE = 1024
+let surfaceMaskOn = true, surfaceMaskSide = MAX_SURFACE_MASK_SIDE
+/**
+ * Draws hero exteriors with (`true`, the default) or without their surface mask (`?surfaceMask=0`, the workbench's
+ * `--no-surface-mask`), from the next frame. A skin loaded while it is off never fetches its mask.
+ */
+export function setHeroSurfaceMask(on: boolean): boolean {
+  surfaceMaskOn = on
+  return surfaceMaskOn
+}
+export const heroSurfaceMaskOn = (): boolean => surfaceMaskOn
+/** A phone caps the uploaded mask at PHONE_SURFACE_MASK_SIDE; it applies to masks uploaded after the call. */
+export function setHeroSurfaceMaskTier(phone: boolean): number {
+  surfaceMaskSide = phone ? PHONE_SURFACE_MASK_SIDE : MAX_SURFACE_MASK_SIDE
+  return surfaceMaskSide
+}
+export type HeroChart = readonly [layer: number, subrole: number, u: number, v: number, width: number, height: number]
+export interface HeroGrid {
+  readonly size: V3
+  /** Authoritative x-fastest, then z, then y fine kinds. */
+  readonly kinds: ArrayLike<number>
+}
+export interface HeroCrop extends HeroGrid {
+  readonly origin: V3
+  /** Replace all contents as one revision with the corresponding core and pose. */
+  readonly revision: number
+  /** Dirty local texture box from the preceding revision, when dimensions and crop origin match. */
+  readonly dirty?: { readonly low: V3; readonly size: V3 }
+}
+export interface HeroAssetInput {
+  readonly descriptor: HeroDescriptor
+  readonly baseline: HeroGrid
+  readonly charts?: readonly HeroChart[]
+  /** The LOD0's per-pixel paint/trim mask; sub-meshes and the LOD1 have none and bind a zero texel. */
+  readonly surfaceMask?: HeroSurfaceMaskDescriptor
+}
+interface DrawRange {
+  readonly first: number
+  readonly count: number
+  readonly layer: number
+  readonly subrole: number
+}
+interface MeshData {
+  readonly vertices: Uint8Array<ArrayBuffer>
+  readonly indices: Uint8Array<ArrayBuffer>
+  readonly atlas: Uint8Array<ArrayBuffer>
+  /** Square atlas side: 128, or 256 for a large albedo-atlas sub-mesh (HMS1_ATLAS_SIDES). */
+  readonly atlasSide: number
+  readonly ranges: readonly DrawRange[]
+  readonly hasEngineBay: boolean
+  /**
+   * Every vertex carries HERO_FLAG_ALBEDO_ATLAS: the atlas is sRGB albedo + roughness, not the detail look-up.
+   * Bit 1 also marks crease vertices on an exterior, so one flagged vertex is not enough.
+   */
+  readonly hasAlbedoAtlas: boolean
+}
+
+export function decodeMesh(buffer: ArrayBuffer): MeshData {
+  const words = new DataView(buffer)
+  const word = (at: number) => words.getUint32(at, true)
+  const fail = () => new Error('Invalid HMS1 payload')
+  if (buffer.byteLength < 32 || buffer.byteLength > MAX_HMS_BYTES || word(0) !== 0x31534d48
+      || word(4) !== buffer.byteLength || !HMS1_ATLAS_SIDES.includes(word(20)) || word(24) !== word(20) || word(28) !== 0) throw fail()
+  const atlasSide = word(20), atlasBytes = atlasSide * atlasSide * 4
+  const vertexCount = word(8), indexCount = word(12), rangeCount = word(16)
+  const vertexOffset = 32 + rangeCount * 16
+  const indexOffset = vertexOffset + vertexCount * VERTEX_BYTES
+  const indexEnd = indexOffset + indexCount * 2
+  const atlasOffset = align(indexEnd, 4)
+  if (!vertexCount || vertexCount > 65_536 || !indexCount || indexCount % 3
+      || indexCount / 3 > MAX_HMS_TRIANGLES || !rangeCount || rangeCount > indexCount / 3 || atlasOffset + atlasBytes !== buffer.byteLength) throw fail()
+  const vertices = new Uint8Array(buffer, vertexOffset, indexOffset - vertexOffset)
+  const indices = new Uint8Array(buffer, indexOffset, atlasOffset - indexOffset)
+  const half = (at: number) => words.getUint16(at, true)
+  if (new Uint8Array(buffer, indexEnd, atlasOffset - indexEnd).some(x => x !== 0)) throw fail()
+  let hasEngineBay = false, hasAlbedoAtlas = true
+  for (let p = vertexOffset; p < indexOffset; p += VERTEX_BYTES) {
+    const part = words.getUint8(p + 19)
+    if ([0, 2, 4].some(i => (half(p + i) & 0x7c00) === 0x7c00) || half(p + 6) !== 0x3c00
+        || half(p + 8) === 0x8000 || half(p + 10) === 0x8000
+        || words.getUint8(p + 16) > 6 || words.getUint8(p + 17) > 7
+        || words.getUint8(p + 18) > MAX_HERO_SUBROLE || part > MAX_HERO_PART_ID) throw fail()
+    if (part === HERO_PART_ID.ENGINE_BAY) hasEngineBay = true
+    if ((words.getUint8(p + 17) & HERO_FLAG_ALBEDO_ATLAS) === 0) hasAlbedoAtlas = false
+  }
+  const ranges: DrawRange[] = []
+  let next = 0
+  for (let p = 32; p < vertexOffset; p += 16) {
+    const [first, count, layer, subrole] = [word(p), word(p + 4), word(p + 8), word(p + 12)]
+    if (first !== next || !count || count % 3 || count > indexCount - next || layer > 6 || subrole > MAX_HERO_SUBROLE) throw fail()
+    for (let i = first; i < first + count; i += 3) {
+      const [a, b, c] = [0, 1, 2].map(k => half(indexOffset + (i + k) * 2))
+      if (a === b || b === c || c === a || [a, b, c].some(id =>
+        id >= vertexCount || vertices[id * VERTEX_BYTES + 16] !== layer
+        || vertices[id * VERTEX_BYTES + 18] !== subrole)) throw fail()
+      if (subrole) {
+        const [ua, ub, uc] = [a, b, c].map(id => vertexOffset + id * VERTEX_BYTES + 12)
+        if ((half(ub) - half(ua)) * (half(uc + 2) - half(ua + 2))
+            === (half(uc) - half(ua)) * (half(ub + 2) - half(ua + 2))) throw fail()
+      }
+    }
+    ranges.push({ first, count, layer, subrole })
+    next += count
+  }
+  if (next !== indexCount) throw fail()
+  return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, atlasBytes), atlasSide, ranges, hasEngineBay, hasAlbedoAtlas }
+}
+
+/** Four staggered double pulses per 800 ms cycle. Both the drawn lenses and their light
+ * sources consume this frame's bits (side + 2 for blue). */
+export function patrolPulseMask(seconds: number): number {
+  let mask = 0
+  for (let phase = 0; phase < 4; phase++) {
+    const beat = (seconds * 1.25 + phase * 0.25) % 1
+    if (beat <= 0.12 || Math.abs(beat - 0.2) <= 0.06) mask |= 1 << phase
+  }
+  return mask
+}
+
+const PATROL_RED: V3 = [1, .02, .015]
+const PATROL_BLUE: V3 = [.03, .12, 1]
+const PATROL_AMBER: V3 = [1, .32, .02]
+
+export interface HeroLamp {
+  readonly colour: V3
+  readonly position: V3
+  readonly normal: V3
+  readonly sub: number
+  readonly part: number
+  readonly phase: number
+}
+
+/** One source per running lamp corner and per contiguous, same-colour strobe lens on each
+ * side. The grille, roof and sill can share a colour but occupy different parts of the car. */
+export function heroLampSources(mesh: Pick<MeshData, 'vertices' | 'indices' | 'ranges'>, midZ: number): HeroLamp[] {
+  const vertices = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  type Bounds = { lo: number[]; hi: number[]; normal: number[]; sub: number; part: number; phase: number }
+  const boxes: Bounds[] = []
+  for (const range of mesh.ranges) {
+    const sub = range.subrole
+    if (range.layer !== HERO_LAYER_ID.LAMP || sub < HERO_SUBROLES.LAMP.FL || sub > HERO_SUBROLES.LAMP.STROBE_AMBER) continue
+    for (let i = range.first; i < range.first + range.count; i += 3) {
+      const offsets = [0, 1, 2].map(k => indices.getUint16((i+k)*2, true) * VERTEX_BYTES)
+      const points = offsets.map((o): V3 => [readHalf(vertices.getUint16(o,true)), readHalf(vertices.getUint16(o+2,true)), readHalf(vertices.getUint16(o+4,true))])
+      const lo = [0, 1, 2].map(k => Math.min(...points.map(p => p[k])))
+      const hi = [0, 1, 2].map(k => Math.max(...points.map(p => p[k])))
+      const strobe = sub > HERO_SUBROLES.LAMP.RR
+      const phase = strobe ? Number((lo[2]+hi[2])/2 < midZ) + 2*Number(sub === HERO_SUBROLES.LAMP.STROBE_BLUE) : 0
+      const part = vertices.getUint8(offsets[0]+19)
+      const [a,b,c] = points
+      const normal = [...cross(add(b,a,-1), add(c,a,-1))]
+      // Join every touching box, including when this triangle bridges two earlier faces.
+      for (let j = boxes.length - 1; j >= 0; j--) {
+        const b = boxes[j]
+        if (b.part !== part || b.sub !== sub || b.phase !== phase) continue
+        if (strobe && lo.some((v, k) => v > b.hi[k] || hi[k] < b.lo[k])) continue
+        for (let k = 0; k < 3; k++) {
+          lo[k] = Math.min(lo[k], b.lo[k])
+          hi[k] = Math.max(hi[k], b.hi[k])
+          normal[k] += b.normal[k]
+        }
+        boxes.splice(j, 1)
+      }
+      boxes.push({ lo, hi, normal, part, sub, phase })
+    }
+  }
+  return boxes.map(({ lo, hi, normal, part, sub, phase }) => ({
+    position: [(lo[0]+hi[0])/2, (lo[1]+hi[1])/2, (lo[2]+hi[2])/2],
+    normal: mul([normal[0], normal[1], normal[2]], 1 / (Math.hypot(...normal) || 1)),
+    colour: sub === HERO_SUBROLES.LAMP.STROBE_BLUE ? PATROL_BLUE : sub === HERO_SUBROLES.LAMP.STROBE_AMBER ? PATROL_AMBER
+      : sub <= HERO_SUBROLES.LAMP.FR ? [1, .94, 1] : PATROL_RED,
+    part, sub, phase,
+  }))
+}
+
+/**
+ * The crash rig's input (#584 stage 2, `crash-field.ts` `CRASH_RIG_IN_FLOATS`) in the mesh's own rest cells: the two
+ * kidneys (the front bumper's chrome split at its lateral middle, low side first, deepened to the dark slats and
+ * backing behind that chrome), the two headlamps (front lamp subroles 1 and 2) as box centre and half extent, then the
+ * hood's cowl hinge and front lip along the forward axis (found from the front bumper to the rear one), its lateral
+ * span, its top and the axis code (0 +x, 1 -x, 2 +z, 3 -z), then the front fenders' rear edge and the doors' rear edge
+ * along that axis (NaN without fenders or doors).
+ * Null when the mesh has neither bumper (a cockpit or engine bay sub-mesh). A part the mesh lacks stays zero: absent.
+ */
+export function heroCrashRig(mesh: Pick<MeshData, 'vertices'>): Float32Array<ArrayBuffer> | null {
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const count = mesh.vertices.byteLength / VERTEX_BYTES
+  const at = (i: number): V3 => [readHalf(v.getUint16(i*VERTEX_BYTES,true)), readHalf(v.getUint16(i*VERTEX_BYTES+2,true)), readHalf(v.getUint16(i*VERTEX_BYTES+4,true))]
+  const box = () => ({ lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity], n: 0 })
+  type Box = ReturnType<typeof box>
+  const grow = (b: Box, p: V3) => { for (let a = 0; a < 3; a++) { b.lo[a] = Math.min(b.lo[a], p[a]); b.hi[a] = Math.max(b.hi[a], p[a]) } b.n++ }
+  const front = box(), rear = box(), chrome = box(), hood = box(), fender = box(), doors = box(), lamps = [box(), box()]
+  for (let i = 0; i < count; i++) {
+    const o = i*VERTEX_BYTES, layer = v.getUint8(o+16), sub = v.getUint8(o+18), part = v.getUint8(o+19)
+    if (part === HERO_PART_ID.FRONT_BUMPER) { grow(front, at(i)); if (layer === HERO_LAYER_ID.CHROME_METAL) grow(chrome, at(i)) }
+    else if (part === HERO_PART_ID.REAR_BUMPER) grow(rear, at(i))
+    else if (part === HERO_PART_ID.HOOD) grow(hood, at(i))
+    else if (part === HERO_PART_ID.FENDER_FL || part === HERO_PART_ID.FENDER_FR) grow(fender, at(i))
+    else if (part >= HERO_PART_ID.DOOR_FL && part <= HERO_PART_ID.DOOR_RR) grow(doors, at(i))
+    else if (part === HERO_PART_ID.LAMPS_FRONT && layer === HERO_LAYER_ID.LAMP && (sub === HERO_SUBROLES.LAMP.FL || sub === HERO_SUBROLES.LAMP.FR)) grow(lamps[sub-HERO_SUBROLES.LAMP.FL], at(i))
+  }
+  if (!front.n || !rear.n) return null
+  const mid = (b: Box): V3 => [(b.lo[0]+b.hi[0])/2, (b.lo[1]+b.hi[1])/2, (b.lo[2]+b.hi[2])/2]
+  const [f, r] = [mid(front), mid(rear)]
+  const axis = Math.abs(f[0]-r[0]) >= Math.abs(f[2]-r[2]) ? 0 : 2, across = 2 - axis
+  const sign = f[axis] >= r[axis] ? 1 : -1
+  const out = new Float32Array(CRASH_RIG_IN_FLOATS)
+  const rearEdge = (b: Box) => b.n >= 8 ? (sign > 0 ? b.lo[axis] : -b.hi[axis]) : NaN
+  out[CRASH_RIG_IN_FLOATS-2] = rearEdge(fender)
+  out[CRASH_RIG_IN_FLOATS-1] = rearEdge(doors)
+  const group = (g: number, b: Box) => {
+    if (b.n < 4) return
+    const c = mid(b)
+    out.set([...c, ...[0,1,2].map(a => (b.hi[a]-b.lo[a])/2)], g*CRASH_RIG_GROUP_IN)
+  }
+  if (chrome.n >= 8) {
+    const split = (chrome.lo[across]+chrome.hi[across])/2, kidneys = [box(), box()]
+    for (let i = 0; i < count; i++) {
+      const o = i*VERTEX_BYTES
+      if (v.getUint8(o+19) !== HERO_PART_ID.FRONT_BUMPER || v.getUint8(o+16) !== HERO_LAYER_ID.CHROME_METAL) continue
+      const p = at(i)
+      grow(kidneys[p[across] < split ? 0 : 1], p)
+    }
+    // Deepen each kidney to the dark slats and backing inside its chrome window (the bumper's matte trim no more than
+    // KIDNEY_DEPTH rest cells behind the frame), so the shader's box holds the whole grille and not just its chrome.
+    const deep = kidneys.map(k => ({ lo: k.lo[axis], hi: k.hi[axis] }))
+    for (let i = 0; i < count; i++) {
+      const o = i*VERTEX_BYTES
+      if (v.getUint8(o+19) !== HERO_PART_ID.FRONT_BUMPER || v.getUint8(o+16) !== HERO_LAYER_ID.TRIM_MATTE) continue
+      const p = at(i)
+      kidneys.forEach((k, g) => {
+        if (k.n < 4 || p[across] < k.lo[across] || p[across] > k.hi[across] || p[1] < k.lo[1] || p[1] > k.hi[1]) return
+        if (p[axis] < k.lo[axis] - KIDNEY_DEPTH || p[axis] > k.hi[axis] + KIDNEY_DEPTH) return
+        deep[g].lo = Math.min(deep[g].lo, p[axis]); deep[g].hi = Math.max(deep[g].hi, p[axis])
+      })
+    }
+    kidneys.forEach((k, g) => { k.lo[axis] = deep[g].lo; k.hi[axis] = deep[g].hi })
+    group(0, kidneys[0]); group(1, kidneys[1])
+  }
+  group(2, lamps[0]); group(3, lamps[1])
+  if (hood.n >= 8) {
+    const along = [sign > 0 ? hood.lo[axis] : -hood.hi[axis], sign > 0 ? hood.hi[axis] : -hood.lo[axis]]
+    out.set([along[0], along[1], hood.lo[across], hood.hi[across], hood.hi[1], (axis === 0 ? 0 : 2) + (sign > 0 ? 0 : 1)], CRASH_RIG_GROUPS*CRASH_RIG_GROUP_IN)
+  }
+  return out
+}
+/** Each mesh's rig input (`heroCrashRig`), found on first use. */
+const crashRigs = new WeakMap<MeshData, Float32Array<ArrayBuffer> | null>()
+function crashRigOf(mesh: MeshData): Float32Array<ArrayBuffer> | null {
+  let rig = crashRigs.get(mesh)
+  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig) }
+  return rig
+}
+/** The rig's input moved from a mesh's rest cells into the crash field's (rest = field * scale + origin). */
+export function crashRigLocal(rig: Float32Array, origin: V3, scale: number): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(rig)
+  for (let g = 0; g < CRASH_RIG_GROUPS; g++) {
+    const o = g*CRASH_RIG_GROUP_IN
+    if (!(rig[o+3] > 0 || rig[o+4] > 0 || rig[o+5] > 0)) continue
+    for (let a = 0; a < 3; a++) { out[o+a] = (rig[o+a]-origin[a])/scale; out[o+3+a] = rig[o+3+a]/scale }
+  }
+  const h = CRASH_RIG_GROUPS*CRASH_RIG_GROUP_IN, code = rig[h+5], axis = code < 1.5 ? 0 : 2, across = 2 - axis, sign = code % 2 ? -1 : 1
+  if (rig[h+1] > rig[h]) {
+    out[h] = (rig[h]-sign*origin[axis])/scale
+    out[h+1] = (rig[h+1]-sign*origin[axis])/scale
+    out[h+2] = (rig[h+2]-origin[across])/scale
+    out[h+3] = (rig[h+3]-origin[across])/scale
+    out[h+4] = (rig[h+4]-origin[1])/scale
+    out[h+6] = (rig[h+6]-sign*origin[axis])/scale
+    out[h+7] = (rig[h+7]-sign*origin[axis])/scale
+  }
+  return out
+}
+/** The last local rig of each mesh and the frame it was made for: a car drawn every frame at one origin and scale
+ * reuses it instead of allocating per instance per frame. */
+const crashRigLocals = new WeakMap<MeshData, { origin: V3; scale: number; local: Float32Array<ArrayBuffer> }>()
+export function crashRigLocalOf(mesh: MeshData, origin: V3, scale: number): Float32Array<ArrayBuffer> | null {
+  const rig = crashRigOf(mesh)
+  if (!rig) return null
+  const last = crashRigLocals.get(mesh)
+  if (last && last.scale === scale && last.origin[0] === origin[0] && last.origin[1] === origin[1] && last.origin[2] === origin[2]) return last.local
+  const local = crashRigLocal(rig, origin, scale)
+  crashRigLocals.set(mesh, { origin: [origin[0], origin[1], origin[2]], scale, local })
+  return local
+}
+/** The rig input a crash grid builds with: the drawing skin's, else the one this state's grid last built with, so a
+ * skin with no front parts (the engine bay) drawing first after a new impact never builds a rigless grid that the
+ * exterior must then build again. */
+export function crashRigInput(rig: Float32Array | null, last: Float32Array | null | undefined): Float32Array | null {
+  return rig ?? last ?? null
+}
+/** Whether a state's cached crash grid must be built again: a new impact or settings revision, or a rigless grid now
+ * offered a rig. */
+export function crashGridStale(entry: { revision: number; settings: number; rigAsked: boolean } | undefined,
+  revision: number, settings: number, rig: Float32Array | null): boolean {
+  return !entry || entry.revision !== revision || entry.settings !== settings || (!entry.rigAsked && !!rig)
+}
+
+function uploadBuffer(device: GPUDevice, label: string, data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>, usage: GPUBufferUsageFlags) {
+  const buffer = device.createBuffer({ label, size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(buffer, 0, data)
+  return buffer
+}
+
+function extent(device: GPUDevice, size: V3) {
+  if (size.some(n => !Number.isSafeInteger(n) || n <= 0 || n > device.limits.maxTextureDimension3D)) {
+    throw new RangeError('Hero fine grid extent exceeds the device limit')
+  }
+  return size[0] * size[1] * size[2]
+}
+
+function writeVolume(device: GPUDevice, texture: GPUTexture, size: V3, values: ArrayLike<number>,
+  box: { readonly low: V3; readonly size: V3 } = { low: [0,0,0], size },
+) {
+  const [sx,,sz] = size
+  const [ox,oy,oz] = box.low
+  const [w,h,d] = box.size
+  const bytes = new Uint8Array(w*h*d)
+  for (let z = 0; z < d; z++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const value = values[((y+oy)*sz+z+oz)*sx+x+ox]
+        bytes[(z*h+y)*w+x] = texture.format === 'r8uint' ? Number(value !== 0) : value
+      }
+    }
+  }
+  // writeTexture accepts tightly packed rows. Atlas and occupancy never go through a staging buffer.
+  device.queue.writeTexture({ texture, origin: box.low }, bytes, { bytesPerRow: w, rowsPerImage: h }, box.size)
+}
+function volume(device: GPUDevice, size: V3, format: 'r8uint' | 'r8unorm', values: ArrayLike<number>) {
+  if (values.length !== extent(device,size)) throw new RangeError('Hero fine grid length does not match extent')
+  const texture = device.createTexture({ label: `hero-${format}`, size, dimension: '3d', format,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  writeVolume(device,texture,size,values)
+  return texture
+}
+
+/** Keep original boundary cells in fine storage order, including internal cavity walls. */
+export function heroSurfaceOccupancy(grid: HeroGrid): Uint8Array<ArrayBuffer> {
+  const [sx,sy,sz] = grid.size
+  const cells = new Uint8Array(grid.kinds.length)
+  const row = sx, slice = sx*sz
+  for (let y = 0; y < sy; y++) {
+    for (let z = 0; z < sz; z++) {
+      for (let x = 0; x < sx; x++) {
+        const i = y*slice+z*row+x
+        if (grid.kinds[i] && (x === 0 || x === sx-1 || z === 0 || z === sz-1 || y === 0 || y === sy-1
+            || !grid.kinds[i-1] || !grid.kinds[i+1] || !grid.kinds[i-row] || !grid.kinds[i+row]
+            || !grid.kinds[i-slice] || !grid.kinds[i+slice])) cells[i] = 1
+      }
+    }
+  }
+  return cells
+}
+
+function atlasMip(bytes: Uint8Array<ArrayBuffer>, side: number, isAlbedo = false) {
+  const nextSide = side / 2
+  const mip = new Uint8Array(nextSide * nextSide * 4)
+  if (isAlbedo) {
+    // Albedo + roughness texels average directly: there is no tangent normal to renormalise.
+    for (let y = 0; y < nextSide; y++) for (let x = 0; x < nextSide; x++) for (let c = 0; c < 4; c++) {
+      let sum = 0
+      for (let k = 0; k < 4; k++) sum += bytes[((y * 2 + (k >> 1)) * side + x * 2 + (k & 1)) * 4 + c]
+      mip[(y * nextSide + x) * 4 + c] = Math.round(sum / 4)
+    }
+    return mip
+  }
+  for (let y = 0; y < nextSide; y++) {
+    for (let x = 0; x < nextSide; x++) {
+      let nx = 0, ny = 0, nz = 0, r = 0, a = 0
+      for (let k = 0; k < 4; k++) {
+        const p = ((y * 2 + (k >> 1)) * side + x * 2 + (k & 1)) * 4
+        const vx = bytes[p] / 127.5 - 1, vy = bytes[p + 1] / 127.5 - 1
+        nx += vx; ny += vy; nz += Math.sqrt(Math.max(0, 1 - vx * vx - vy * vy))
+        r += bytes[p + 2]; a += bytes[p + 3]
+      }
+      const length = Math.hypot(nx, ny, nz) || 1, p = (y * nextSide + x) * 4
+      mip.set([Math.round((nx / length + 1) * 127.5), Math.round((ny / length + 1) * 127.5),
+        Math.round(r / 4), Math.round(a / 4)], p)
+    }
+  }
+  return mip
+}
+
+export interface HeroArchetypeBytes {
+  readonly vertices: number
+  readonly indices: number
+  readonly atlas: number
+  readonly charts: number
+  readonly baseline: number
+  readonly surfaceMask: number
+  readonly total: number
+}
+interface Asset {
+  lampSources?: HeroLamp[]
+  readonly mesh: MeshData
+  readonly draws: readonly DrawRange[]
+  readonly size: V3
+  readonly vertex: GPUBuffer
+  readonly index: GPUBuffer
+  readonly chart: GPUBuffer
+  readonly atlas: GPUTexture
+  readonly surfaceMask: GPUTexture | null
+  readonly backing: Uint8Array<ArrayBuffer>
+  readonly baseline: GPUTexture
+  readonly bytes: HeroArchetypeBytes
+}
+function resolveDrawCharts(mesh: MeshData, charts: readonly HeroChart[]) {
+  for (const chart of charts) {
+    if (!Array.isArray(chart) || chart.length !== 6 || !chart.every(Number.isFinite)) throw new Error('Invalid hero chart')
+    const [, , u, v, w, h] = chart
+    if (Math.min(u, v) < 0 || Math.min(w, h) <= 0 || u + w > 1 || v + h > 1) throw new Error('Invalid hero chart rectangle')
+  }
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  const vertices = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const draws: DrawRange[] = []
+  const rects: number[] = []
+  const push = (range: DrawRange, first: number, end: number, chart?: HeroChart) => {
+    draws.push({ ...range, first, count: end - first })
+    rects.push(...(chart ? chart.slice(2) : [0, 0, 1, 1]))
+  }
+  for (const range of mesh.ranges) {
+    const choices = charts.filter(c => c[0] === range.layer && c[1] === range.subrole)
+    const end = range.first + range.count
+    if (choices.length < 2) { push(range, range.first, end, choices[0]); continue }
+    // One semantic subrole can own separate charts, e.g. the two roundels.
+    // HMS1 stores atlas UVs, which identify the chart without changing its format.
+    let first = range.first, previous: HeroChart | undefined
+    for (let i = first; i < end; i += 3) {
+      let u = 0, v = 0
+      for (let j = 0; j < 3; j++) {
+        const offset = indices.getUint16((i + j) * 2, true) * VERTEX_BYTES
+        u += vertices.getUint16(offset + 12, true) / (3 * 65535)
+        v += vertices.getUint16(offset + 14, true) / (3 * 65535)
+      }
+      const chart = choices.find(([, , x, y, w, h]) => u >= x - .00002 && v >= y - .00002 && u <= x + w + .00002 && v <= y + h + .00002)
+      if (!chart) throw new Error('Hero triangle falls outside its detail charts')
+      if (chart !== previous && i > first) { push(range, first, i, previous); first = i }
+      previous = chart
+    }
+    push(range, first, end, previous)
+  }
+  return { draws, rects: Float32Array.from(rects) }
+}
+// Bake coarse hemisphere visibility from the intact shell at upload. The GPU
+// copy uses position.w for AO; the validated HMS1 bytes stay intact.
+function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint8Array, size: V3) {
+  const result = vertices.slice()
+  const v = new DataView(result.buffer)
+  const [w,h,d] = size
+  const tilt = 38 * Math.PI / 180
+  const rim = Array.from({length: 6}, (_, i) => {
+    const angle = i * Math.PI / 3
+    return [Math.sin(tilt)*Math.cos(angle), Math.sin(tilt)*Math.sin(angle)] as const
+  })
+  for (let i = 0; i < result.length; i += VERTEX_BYTES) {
+    const p: V3 = [readHalf(v.getUint16(i,true)),readHalf(v.getUint16(i+2,true)),readHalf(v.getUint16(i+4,true))]
+    const n = readNormal(v,i)
+    const t0 = cross(Math.abs(n[1]) < .9 ? [0,1,0] : [1,0,0], n)
+    const t = mul(t0,1/length(t0))
+    const b = cross(n,t)
+    const origin = add(p,n,1.5)
+    const rays = [n, ...rim.map(([x,y]) => add(add(mul(n,Math.cos(tilt)),t,x),b,y))]
+    let blocked = 0
+    for (const dir of rays) {
+      for (const radius of [2,4,7]) {
+        const [x,y,z] = add(origin,dir,radius).map(Math.floor)
+        if (x >= 0 && x < w && y >= 0 && y < h && z >= 0 && z < d && backing[(y*d+z)*w+x]) {
+          blocked += 1
+          break
+        }
+      }
+    }
+    const ao = 1 - .35*blocked/rays.length
+    // Half-floats on [.5,1] have a uniform step of 1/2048.
+    v.setUint16(i+6,0x3800+Math.round((ao-.5)*2048),true)
+  }
+  return result
+}
+
+/**
+ * Mark vertices of intact triangles whose corners and centroid all find support in `backing` (+ `HERO_BACKING_OFFSETS`)
+ * with `HERO_GPU_FLAG_BASELINE_SUPPORTED` on the GPU vertex copy (never mutating wire HMS1 bytes).
+ */
+export function markBaselineSupported(
+  vertices: Uint8Array<ArrayBuffer>,
+  indices: Uint8Array<ArrayBuffer>,
+  backing: Uint8Array,
+  size: V3,
+): Uint8Array<ArrayBuffer> {
+  const [sx, sy, sz] = size
+  const vCount = vertices.byteLength / VERTEX_BYTES
+  // decodeMesh aligns the index buffer slice to 4 bytes, so odd triangle counts carry 2 trailing pad bytes.
+  const triCount = Math.floor(indices.byteLength / 6)
+  const v = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength)
+  const idx = new DataView(indices.buffer, indices.byteOffset, indices.byteLength)
+  const hasCell = (px: number, py: number, pz: number) => {
+    const ox = Math.floor(px), oy = Math.floor(py), oz = Math.floor(pz)
+    for (let dy = -1; dy <= 1; dy++) {
+      const y = oy + dy
+      if (y < 0 || y >= sy) continue
+      for (let dz = -1; dz <= 1; dz++) {
+        const z = oz + dz
+        if (z < 0 || z >= sz) continue
+        const row = (y * sz + z) * sx
+        for (let dx = -1; dx <= 1; dx++) {
+          const x = ox + dx
+          if (x >= 0 && x < sx && backing[row + x]) return true
+        }
+      }
+    }
+    return false
+  }
+  const hasSupport = (px: number, py: number, pz: number, nx: number, ny: number, nz: number, layer: number) => {
+    if (hasCell(px, py, pz)) return true
+    if (layer === HERO_LAYER_ID.BODY_PAINT || layer === HERO_LAYER_ID.TRIM_MATTE || layer === HERO_LAYER_ID.CHROME_METAL || layer === HERO_LAYER_ID.LAMP || layer === HERO_LAYER_ID.CABIN_SHELL) {
+      for (let k = 0; k < HERO_BACKING_OFFSETS.length; k++) {
+        const off = HERO_BACKING_OFFSETS[k]
+        if (hasCell(px + nx * off, py + ny * off, pz + nz * off)) return true
+      }
+    }
+    return false
+  }
+  const pos = new Float32Array(vCount * 3)
+  const norm = new Float32Array(vCount * 3)
+  const vOk = new Uint8Array(vCount)
+  for (let i = 0; i < vCount; i++) {
+    const off = i * VERTEX_BYTES
+    if ((vertices[off + 17] & HERO_GPU_FLAG_BASELINE_SUPPORTED) !== 0) {
+      throw new RangeError('Wire HMS1 vertex uses reserved GPU flag bit 3')
+    }
+    const px = readHalf(v.getUint16(off, true))
+    const py = readHalf(v.getUint16(off + 2, true))
+    const pz = readHalf(v.getUint16(off + 4, true))
+    const [nx, ny, nz] = readNormal(v, off)
+    pos[i * 3] = px; pos[i * 3 + 1] = py; pos[i * 3 + 2] = pz
+    norm[i * 3] = nx; norm[i * 3 + 1] = ny; norm[i * 3 + 2] = nz
+    vOk[i] = hasSupport(px, py, pz, nx, ny, nz, v.getUint8(off + 16)) ? 1 : 0
+  }
+  const sup = Uint8Array.from(vOk)
+  for (let t = 0; t < triCount; t++) {
+    const a = idx.getUint16(t * 6, true), b = idx.getUint16(t * 6 + 2, true), c = idx.getUint16(t * 6 + 4, true)
+    if (!vOk[a] || !vOk[b] || !vOk[c]) {
+      sup[a] = 0; sup[b] = 0; sup[c] = 0
+      continue
+    }
+    const cx = (pos[a * 3] + pos[b * 3] + pos[c * 3]) / 3
+    const cy = (pos[a * 3 + 1] + pos[b * 3 + 1] + pos[c * 3 + 1]) / 3
+    const cz = (pos[a * 3 + 2] + pos[b * 3 + 2] + pos[c * 3 + 2]) / 3
+    const nxs = norm[a * 3] + norm[b * 3] + norm[c * 3]
+    const nys = norm[a * 3 + 1] + norm[b * 3 + 1] + norm[c * 3 + 1]
+    const nzs = norm[a * 3 + 2] + norm[b * 3 + 2] + norm[c * 3 + 2]
+    const nl = Math.hypot(nxs, nys, nzs) || 1
+    const layer = v.getUint8(a * VERTEX_BYTES + 16)
+    if (!hasSupport(cx, cy, cz, nxs / nl, nys / nl, nzs / nl, layer)) {
+      sup[a] = 0; sup[b] = 0; sup[c] = 0
+    }
+  }
+  for (let i = 0; i < vCount; i++) {
+    if (sup[i]) vertices[i * VERTEX_BYTES + 17] |= HERO_GPU_FLAG_BASELINE_SUPPORTED
+  }
+  return vertices
+}
+/** Box-filtered mip chain of a square RGBA8 mask, level 0 first. */
+function maskMips(pixels: Uint8Array<ArrayBuffer>, side: number) {
+  const levels = [pixels]
+  for (let size = side; size > 1; size >>= 1) {
+    const from = levels[levels.length - 1], half = size >> 1, to = new Uint8Array(half * half * 4)
+    for (let y = 0; y < half; y++) for (let x = 0; x < half; x++) for (let c = 0; c < 4; c++) {
+      const at = (dx: number, dy: number) => from[((2 * y + dy) * size + 2 * x + dx) * 4 + c]
+      to[(y * half + x) * 4 + c] = (at(0,0) + at(1,0) + at(0,1) + at(1,1) + 2) >> 2
+    }
+    levels.push(to)
+  }
+  return levels
+}
+/** The mask's mip chain from the first level no larger than `maxSide`: a 2048 mask on a phone starts at its 1024. */
+export function surfaceMaskLevels(pixels: Uint8Array<ArrayBuffer>, side: number, maxSide: number) {
+  const levels = maskMips(pixels, side)
+  let first = 0
+  while ((side >> first) > maxSide && first < levels.length - 1) first++
+  return { side: side >> first, levels: levels.slice(first) }
+}
+/**
+ * Fetches, verifies and decodes a hero surface mask. Any failure but an abort warns once and returns null: the skin
+ * then draws its coarse paint/trim layers, as an older bake without a mask does, instead of failing as a whole.
+ */
+export async function loadSurfaceMask(get: typeof fetch, mask: HeroSurfaceMaskDescriptor, signal: AbortSignal,
+    decode: (payload: ArrayBuffer, side: number) => Promise<Uint8Array<ArrayBuffer>> = decodeSurfaceMask): Promise<Uint8Array<ArrayBuffer> | null> {
+  try {
+    return await decode(await fetchVerified(get, mask.url, mask.byteLength, mask.sha256, signal, 'Hero surface mask'), mask.side)
+  } catch (error) {
+    if (!signal.aborted) console.warn(`Hero surface mask unavailable, drawing coarse paint and trim: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+}
+/** Decode the PNG mask without premultiplying or colour-converting it; its alpha is 0 or 255 only. */
+async function decodeSurfaceMask(payload: ArrayBuffer, side: number) {
+  const image = await createImageBitmap(new Blob([payload], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+  try {
+    if (image.width !== side || image.height !== side) throw new Error('Hero surface mask size mismatch')
+    const canvas = new OffscreenCanvas(side, side)
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) throw new Error('Hero surface mask cannot be decoded')
+    context.drawImage(image, 0, 0)
+    return new Uint8Array(context.getImageData(0, 0, side, side).data.buffer)
+  } finally {
+    image.close()
+  }
+}
+async function fetchVerified(get: typeof fetch, url: string, byteLength: number, sha256: string, signal: AbortSignal, what: string) {
+  const response = await get(url, { signal })
+  if (!response.ok) throw new Error(`${what} fetch failed (${response.status})`)
+  const payload = await response.arrayBuffer()
+  if (payload.byteLength !== byteLength) throw new Error(`${what} byte length mismatch`)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload))
+  if (Array.from(digest, v => v.toString(16).padStart(2, '0')).join('') !== sha256) throw new Error(`${what} SHA-256 mismatch`)
+  return payload
+}
+function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput, mask: Uint8Array<ArrayBuffer> | null = null): Asset {
+  const { baseline, charts = [] } = input
+  if (extent(device, baseline.size) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
+  const { draws, rects } = resolveDrawCharts(mesh, charts)
+  const backing = heroSurfaceOccupancy(baseline)
+  const vertex = uploadBuffer(device, 'hero-vertices', markBaselineSupported(vertexOcclusion(mesh.vertices,backing,baseline.size), mesh.indices, backing, baseline.size), GPUBufferUsage.VERTEX)
+  const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
+  const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
+  const mips = Math.log2(mesh.atlasSide) + 1
+  const atlas = device.createTexture({ label: 'hero-atlas', size: [mesh.atlasSide, mesh.atlasSide], mipLevelCount: mips,
+    format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  let mip = mesh.atlas, mipBytes = 0
+  for (let level = 0; level < mips; level++) {
+    const side = mesh.atlasSide >> level
+    device.queue.writeTexture({ texture: atlas, mipLevel: level }, mip, { bytesPerRow: side * 4 }, [side, side])
+    mipBytes += mip.byteLength
+    if (side > 1) mip = atlasMip(mip, side, mesh.hasAlbedoAtlas)
+  }
+  let surfaceMask: GPUTexture | null = null, maskBytes = 0
+  if (mask && input.surfaceMask) {
+    const { side, levels } = surfaceMaskLevels(mask, input.surfaceMask.side, surfaceMaskSide)
+    surfaceMask = device.createTexture({ label: 'hero-surface-mask', size: [side, side], mipLevelCount: levels.length,
+      format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    levels.forEach((level, i) => {
+      const size = side >> i
+      device.queue.writeTexture({ texture: surfaceMask!, mipLevel: i }, level, { bytesPerRow: size * 4 }, [size, size])
+      maskBytes += level.byteLength
+    })
+  }
+  const baselineTexture = volume(device, baseline.size, 'r8uint', backing)
+  const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: baseline.kinds.length, surfaceMask: maskBytes }
+  return { mesh, draws, vertex, index, chart, atlas, surfaceMask, backing, baseline: baselineTexture, size: [...baseline.size],
+    bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }
+}
+
+function destroyAsset(asset: Asset) {
+  asset.vertex.destroy()
+  asset.index.destroy()
+  asset.chart.destroy()
+  asset.atlas.destroy()
+  asset.surfaceMask?.destroy()
+  asset.baseline.destroy()
+}
+
+interface CacheEntry {
+  readonly abort: AbortController
+  readonly loaded: Promise<Asset>
+  refs: number
+  asset?: Asset
+}
+const deviceAssets = new WeakMap<GPUDevice, Map<string, CacheEntry>>()
+
+function cacheFor(device: GPUDevice) {
+  let cache = deviceAssets.get(device)
+  if (cache) return cache
+  const entries = new Map<string, CacheEntry>()
+  deviceAssets.set(device, entries)
+  void device.lost.then(() => {
+    for (const entry of entries.values()) {
+      entry.abort.abort()
+      if (entry.asset) destroyAsset(entry.asset)
+    }
+    entries.clear()
+  })
+  return entries
+}
+
+function acquire(device: GPUDevice, input: HeroAssetInput, get: typeof fetch) {
+  const { descriptor } = input
+  if (descriptor.version !== 1 || !/^[a-f0-9]{64}$/.test(descriptor.sha256)
+      || !Number.isSafeInteger(descriptor.byteLength) || descriptor.byteLength < 32 || descriptor.byteLength > MAX_HMS_BYTES) {
+    throw new Error('Invalid HMS1 descriptor')
+  }
+  const { surfaceMask } = input
+  if (surfaceMask !== undefined && (!/^[a-f0-9]{64}$/.test(surfaceMask.sha256) || !Number.isSafeInteger(surfaceMask.byteLength)
+      || surfaceMask.byteLength < 1 || surfaceMask.byteLength > MAX_SURFACE_MASK_BYTES
+      || !Number.isSafeInteger(surfaceMask.side) || surfaceMask.side < 1 || surfaceMask.side > MAX_SURFACE_MASK_SIDE)) {
+    throw new Error('Invalid hero surface mask descriptor')
+  }
+  // The same HMS1 with and without its mask are different GPU assets.
+  const maskInput = surfaceMaskOn ? surfaceMask : undefined
+  const cache = cacheFor(device), key = maskInput ? `${descriptor.sha256}:${maskInput.sha256}` : descriptor.sha256
+  let entry = cache.get(key)
+  if (!entry) {
+    const abort = new AbortController()
+    const created: CacheEntry = { abort, refs: 0, loaded: Promise.resolve().then(async () => {
+      const [payload, mask] = await Promise.all([
+        fetchVerified(get, descriptor.url, descriptor.byteLength, descriptor.sha256, abort.signal, 'HMS1'),
+        maskInput ? loadSurfaceMask(get, maskInput, abort.signal) : null,
+      ])
+      // Entry identity is the generation tag. An abandoned fetch can never publish to a replacement.
+      if (cache.get(key) !== created || abort.signal.aborted) throw new Error('HMS1 load superseded')
+      const mesh = decodeMesh(payload)
+      device.pushErrorScope('out-of-memory')
+      device.pushErrorScope('validation')
+      let asset: Asset | undefined
+      let failure: unknown
+      try {
+        asset = uploadAsset(device,mesh,input,mask)
+      } catch (error) {
+        failure = error
+      }
+      // Pop both scopes synchronously so concurrent uploads cannot nest them.
+      const errors = (await Promise.all([device.popErrorScope(),device.popErrorScope()])).filter(e => e !== null)
+      if (!asset) throw failure
+      if (errors.length || cache.get(key) !== created || abort.signal.aborted) {
+        destroyAsset(asset)
+        throw new Error(errors.length ? errors.map(e => e.message).join(', ') : 'HMS1 upload superseded')
+      }
+      created.asset = asset
+      return asset
+    }) }
+    cache.set(key, created)
+    entry = created
+  }
+  entry.refs++
+  const kept = entry
+  let released = false
+  return {
+    loaded: kept.loaded,
+    release() {
+      if (released) return
+      released = true
+      if (--kept.refs === 0 && cache.get(key) === kept) {
+        cache.delete(key)
+        kept.abort.abort()
+        if (kept.asset) destroyAsset(kept.asset)
+      }
+    },
+  }
+}
+
+export function heroCacheStats(device: GPUDevice) {
+  return [...(deviceAssets.get(device) ?? [])].map(([sha256, entry]) => ({ sha256, refs: entry.refs, bytes: entry.asset?.bytes }))
+}
+
+// EPFL RGL dual-lobe GGX automotive material catalog (tools/hms1/results/oem.wgsl, 48-byte packed stride).
+export interface OemMaterialPacked {
+  readonly baseColor: V3
+  readonly roughness: number
+  readonly opticalLength: number
+  readonly coatRoughness: number
+  readonly metalCoat: number
+  readonly flopRG: number
+  readonly flopBPower: number
+  readonly tintRG: number
+  readonly tintBIridescence: number
+  readonly iorAnisotropy: number
+}
+
+export interface OemMaterial {
+  readonly baseColor: V3
+  readonly metallic: number
+  readonly roughness: number
+  readonly coatWeight: number
+  readonly coatRoughness: number
+  readonly flopColor: V3
+  readonly flopPower: number
+  readonly coatTint: V3
+  readonly iridescence: number
+  readonly iridescenceThicknessNm: number
+  readonly iridescenceIor: number
+  readonly anisotropy: number
+  readonly gratingPeriodNm: number
+}
+
+export const OEM_MATERIALS_PACKED = [
+  // [0] Fine flake (irid_flake_paint1_fine)
+  { baseColor: [0.06937244, 0.07987791, 0.084306665], roughness: 0.5647695, opticalLength: -642.92896, coatRoughness: 0.12215141, metalCoat: 0x3bbb3c00, flopRG: 0x2d1d2c71, flopBPower: 0x3c002d65, tintRG: 0x3c003c00, tintBIridescence: 0x3c003c00, iorAnisotropy: 0x00003ce6 },
+  // [1] Pearl flake (irid_flake_paint2)
+  { baseColor: [0.29474327, 0.25271955, 0.22069892], roughness: 0.58362573, opticalLength: -631.6051, coatRoughness: 0.18090585, metalCoat: 0x3c003c00, flopRG: 0x340b34b7, flopBPower: 0x3c003310, tintRG: 0x3c003c00, tintBIridescence: 0x3c003c00, iorAnisotropy: 0x00004066 },
+  // [2] Military green wrap (cm_military_green)
+  { baseColor: [0.13772994, 0.1051301, 0.26482302], roughness: 0.8844984, opticalLength: 400.0, coatRoughness: 0.3312119, metalCoat: 0x3b100000, flopRG: 0x2eba3068, flopBPower: 0x3c00343d, tintRG: 0x38bb35d5, tintBIridescence: 0x0000339f, iorAnisotropy: 0x00003e00 },
+  // [3] Brushed alloy (aniso_brushed_aluminium_1)
+  { baseColor: [0.985822, 0.98200816, 0.939524], roughness: 0.17416704, opticalLength: 400.0, coatRoughness: 0.40363684, metalCoat: 0x398d3b6a, flopRG: 0x377f37af, flopBPower: 0x387e376e, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x3b6e3e00 },
+  // [4] Solid gloss
+  { baseColor: [0.28685722, 0.013863142, 0.009200673], roughness: 0.16204336, opticalLength: 400.0, coatRoughness: 0.1582081, metalCoat: 0x2cd70000, flopRG: 0x23193497, flopBPower: 0x3c0020b6, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [5] Bright brushed pearl chrome (kidney surrounds, badge rings, exhaust tips)
+  { baseColor: [0.92, 0.93, 0.95], roughness: 0.16, opticalLength: 400.0, coatRoughness: 0.18, metalCoat: 0x00003c00, flopRG: 0x384a3844, flopBPower: 0x3c003853, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [6] Tire rubber
+  { baseColor: [0.024, 0.022, 0.021], roughness: 0.82, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x25a22625, flopBPower: 0x3c002560, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [7] Black trim
+  { baseColor: [0.032, 0.032, 0.032], roughness: 0.65, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x28192819, flopBPower: 0x3c002819, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [8] Cabin liner
+  { baseColor: [0.016, 0.014, 0.012], roughness: 0.96, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x232b2419, flopBPower: 0x3c002225, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [9] Glass reflection
+  { baseColor: [0.0, 0.0, 0.0], roughness: 0.07, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x00000000, flopBPower: 0x3c000000, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+] as const satisfies readonly OemMaterialPacked[]
+
+function unpackOemMaterial(m: OemMaterialPacked): OemMaterial {
+  const u2 = (w: number): readonly [number, number] => [readHalf(w & 0xffff), readHalf((w >>> 16) & 0xffff)]
+  const [metallic, coatWeight] = u2(m.metalCoat)
+  const [flopR, flopG] = u2(m.flopRG)
+  const [flopB, flopPower] = u2(m.flopBPower)
+  const [tintR, tintG] = u2(m.tintRG)
+  const [tintB, iridescence] = u2(m.tintBIridescence)
+  const [iridescenceIor, anisotropy] = u2(m.iorAnisotropy)
+  return {
+    baseColor: m.baseColor,
+    metallic,
+    roughness: m.roughness,
+    coatWeight,
+    coatRoughness: m.coatRoughness,
+    flopColor: [flopR, flopG, flopB],
+    flopPower,
+    coatTint: [tintR, tintG, tintB],
+    iridescence,
+    iridescenceThicknessNm: Math.max(m.opticalLength, 0),
+    iridescenceIor,
+    anisotropy,
+    gratingPeriodNm: Math.max(-m.opticalLength, 0),
+  }
+}
+
+export const OEM_MATERIALS: readonly OemMaterial[] = OEM_MATERIALS_PACKED.map(unpackOemMaterial)
+export const OEM_LAYER_MATERIAL_ID = {
+  BODY_PAINT: 4, GLASS: 9, TRIM_MATTE: 7, CHROME_METAL: 5, LAMP: 7, CABIN_SHELL: 8, BADGE_PLATE: 3,
+} as const
+/** The HMS1 layer byte of each layer, in `OEM_LAYER_MATERIAL_ID`'s order (the shader's `BODY_PAINT`, `GLASS`, …). */
+const HERO_LAYER_ID = Object.fromEntries(Object.keys(OEM_LAYER_MATERIAL_ID).map((name, i) => [name, i])) as
+  Record<keyof typeof OEM_LAYER_MATERIAL_ID, number>
+const LAYER_REACTIVE = [.55,.85,.10,.80,.25,.10,.35] as const
+const ALPINE_WHITE: V4 = [.80,.81,.82,1]
+const HAS_PAINT_MATERIAL = 1 << 4
+const PAINT_MATERIAL_SHIFT = 8
+const HAS_PAINT_TINT = 1 << 5
+/** Instance mode bit: the drawn mesh is a textured sub-mesh whose atlas holds albedo + roughness. */
+const HAS_ALBEDO_ATLAS = 1 << 6
+/** Instance mode bit: GLASS draws in the opaque pass as dark smoked privacy glass (`HeroInstance.opaqueGlass`). */
+const OPAQUE_GLASS = 1 << 7
+/** Instance mode bit (#584): a wreck (`HeroInstance.wrecked`), whose bolt-on strobes stay dark as its lamps do. */
+const WRECKED = 1 << 16
+
+const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
+
+const OEM_MATERIAL_WGSL = /* wgsl */ `
+// Catalog storage stride 48 bytes. Unpack once before evaluating lights (tools/hms1/results/oem.wgsl).
+struct OemMaterial {
+  baseColor: vec3f, roughness: f32,
+  opticalLength: f32, coatRoughness: f32, metalCoat: u32, flopRG: u32,
+  flopBPower: u32, tintRG: u32, tintBIridescence: u32, iorAnisotropy: u32,
+}
+struct OemMaterialPreset {
+  baseColor: vec3f, metallic: f32, roughness: f32,
+  coatWeight: f32, coatRoughness: f32, flopColor: vec3f, flopPower: f32,
+  coatTint: vec3f, iridescence: f32, iridescenceThicknessNm: f32,
+  iridescenceIor: f32, anisotropy: f32, gratingPeriodNm: f32,
+}
+fn unpackOem(m: OemMaterial) -> OemMaterialPreset {
+  let mc = unpack2x16float(m.metalCoat);
+  let bp = unpack2x16float(m.flopBPower);
+  let bi = unpack2x16float(m.tintBIridescence);
+  let ia = unpack2x16float(m.iorAnisotropy);
+  return OemMaterialPreset(m.baseColor, mc.x, m.roughness, mc.y, m.coatRoughness,
+    vec3f(unpack2x16float(m.flopRG), bp.x), bp.y,
+    vec3f(unpack2x16float(m.tintRG), bi.x), bi.y, max(m.opticalLength, 0.0),
+    ia.x, ia.y, max(-m.opticalLength, 0.0));
+}
+fn oemF(c: f32, f0: vec3f) -> vec3f {
+  return f0 + (1.0 - f0) * pow(clamp(1.0 - c, 0.0, 1.0), 5.0);
+}
+fn oemAxes(r: f32, a: f32) -> vec2f {
+  let aspect = sqrt(1.0 - 0.995 * abs(a));
+  let axes = r * r * vec2f(1.0 / aspect, aspect);
+  return select(axes.yx, axes, a >= 0.0);
+}
+fn oemGgx(v: vec3f, l: vec3f, h: vec3f, axes: vec2f) -> f32 {
+  let slope = vec3f(h.xy / axes, h.z);
+  let s = dot(slope, slope);
+  let sv = v.z + length(vec3f(v.xy * axes, v.z));
+  let sl = l.z + length(vec3f(l.xy * axes, l.z));
+  return l.z / (3.14159265 * axes.x * axes.y * s * s * sv * sl);
+}
+fn oemInterference(opd: f32, ior: f32, f0: vec3f) -> vec3f {
+  let w = 0.00628318531 * opd;
+  let s = cos(w * vec4f(1.6810, 1.7953, 2.2084, 2.2399))
+        * exp(-w * w * vec4f(0.0043278, 0.0093046, 0.0066121, 0.0045282));
+  let xyz = vec3f(dot(s.xw, vec2f(0.8463, 0.1537)), s.yz);
+  let fringe = vec3f(dot(xyz, vec3f(3.24045, -1.53714, -0.49853)) / 1.20478,
+                     dot(xyz, vec3f(-0.96927, 1.87601, 0.04156)) / 0.94830,
+                     dot(xyz, vec3f(0.05564, -0.20403, 1.05723)) / 0.90884);
+  let r = (ior - 1.0) / (ior + 1.0);
+  let n = (1.0 + sqrt(f0)) / (1.0 - sqrt(min(f0, vec3f(0.9999))));
+  let amp = (1.0 - r * r) * (n - ior) / (n + ior);
+  return clamp(r * r + amp * amp + 2.0 * r * amp * fringe, vec3f(0), vec3f(1));
+}
+// Local +X follows the tangent of the material, +Z the surface normal.
+// Returns BRDF * N.L. Multiply by linear incident radiance.
+fn oemReflect(m: OemMaterialPreset, v: vec3f, l: vec3f) -> vec3f {
+  if (min(v.z, l.z) <= 0.0) { return vec3f(0); }
+  let h = normalize(v + l);
+  let vh = clamp(dot(v, h), 0.0, 1.0);
+  let color = mix(m.baseColor, m.flopColor, pow(1.0 - vh, m.flopPower));
+  let f0 = mix(vec3f(0.04), color, m.metallic);
+  var f = oemF(vh, f0);
+  if (m.iridescence > 0.0) {
+    var opd = 2.0 * m.iridescenceThicknessNm * sqrt(m.iridescenceIor * m.iridescenceIor - 1.0 + vh * vh);
+    if (m.gratingPeriodNm > 0.0) { opd = 2.0 * m.gratingPeriodNm * vh * length(h.xy); }
+    f = mix(f, oemF(vh, oemInterference(opd, m.iridescenceIor, f0)), m.iridescence);
+  }
+  let base = oemGgx(v, l, h, oemAxes(m.roughness, m.anisotropy)) * f
+    + (1.0 - f) * (1.0 - m.metallic) * color * (l.z / 3.14159265);
+  if (m.coatWeight == 0.0) { return base; }
+  let dielectric = vec3f(0.04);
+  var t = (1.0 - m.coatWeight * oemF(v.z, dielectric)) * (1.0 - m.coatWeight * oemF(l.z, dielectric));
+  if (any(m.coatTint != vec3f(1))) {
+    let path = 1.5 * inverseSqrt(1.25 + v.z * v.z) + 1.5 * inverseSqrt(1.25 + l.z * l.z);
+    t *= pow(max(m.coatTint, vec3f(0.001)), vec3f(path * m.coatWeight));
+  }
+  return t * base + m.coatWeight * oemF(vh, dielectric) * oemGgx(v, l, h, vec2f(m.coatRoughness * m.coatRoughness));
+}
+${Object.keys(OEM_LAYER_MATERIAL_ID).map((name, layer) => `const ${name} = ${layer}u;`).join('\n')}
+const OEM_LAYER_MATERIAL_ID = array<u32, 7>(${Object.values(OEM_LAYER_MATERIAL_ID).map(id => `${id}u`).join(',')});
+const LAYER_REACTIVE = array<f32, 7>(${LAYER_REACTIVE.join(',')});
+const OEM_MATERIALS = array<OemMaterial, 10>(
+  ${OEM_MATERIALS_PACKED.map(({ baseColor, roughness, opticalLength, coatRoughness, metalCoat, flopRG, flopBPower, tintRG, tintBIridescence, iorAnisotropy }) =>
+    `OemMaterial(vec3f(${baseColor.join(',')}), ${roughness}, ${opticalLength}, ${coatRoughness}, ${hexU32(metalCoat)}, ${hexU32(flopRG)}, ${hexU32(flopBPower)}, ${hexU32(tintRG)}, ${hexU32(tintBIridescence)}, ${hexU32(iorAnisotropy)})`).join(',\n  ')}
+);
+`
+
+export const HERO_SHADER = /* wgsl */ `
+${DEFORM_STRUCT}
+${DEFORM_WGSL}
+${DEFORM_SMOOTH_WGSL}
+${TUBE_LIGHTS_STRUCT}
+${TUBE_LIGHTS_EVAL_WGSL}
+${WORKBENCH_KNOBS_STRUCT}
+${SHADER_PROBE_STRUCTS_WGSL}
+${GLOBALS}
+${LOCAL_LIGHTS_STRUCT}
+${OEM_MATERIAL_WGSL}
+${HERO_SUBROLE_WGSL}
+
+struct View {
+  vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
+  sun: vec4f, sunColour: vec4f, ambient: vec4f, tubeAnchor: vec4f, skySunExposure: vec4f,
+  envProbe: vec4f, localLampFrame: vec4f,
+}
+struct Instance {
+  worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
+  deform: Deform, prevDeform: Deform, paintTint: vec4f, lampMask: vec4f, state: vec4f,
+  crop: vec4i, sizeMode: vec4u, crackCenter: vec4f, parts: vec4u,
+  // #584 crash field: rest = local*crash.w + crash.xyz; crashInfo = (fine cells a texel, grid on, noise detail on, 0).
+  crash: vec4f, crashInfo: vec4f,
+  // #584 stage 2, crash_field.rs Field::rig in the field's cells: rigid groups 0..3 at [4g..4g+3] (rotation columns with
+  // the centre in w, then translation and presence), the hood at [16..17], the seams at [18], the fender feather at
+  // [19], half extents at [20..23].
+  rig: array<vec4f, 24>,
+}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> tubeLights: TubeLights;
+@group(0) @binding(2) var<uniform> knobs: WorkbenchKnobs;
+@group(0) @binding(3) var<uniform> g: Globals;
+@group(0) @binding(4) var sunMap: texture_2d_array<f32>;
+@group(0) @binding(5) var<uniform> localLights: LocalLights;
+@group(0) @binding(6) var skyViewTex: texture_2d<f32>;
+@group(0) @binding(7) var skyViewSampler: sampler;
+@group(0) @binding(8) var<uniform> skySh: array<vec4f,9>;
+@group(0) @binding(9) var detailAtlas: texture_2d<f32>;
+@group(0) @binding(10) var envProbeTex: texture_cube<f32>;
+@group(0) @binding(11) var envProbeSampler: sampler;
+${SKY_VIEW_SAMPLE_WGSL}
+${SKY_IRRADIANCE_WGSL}
+${SUNLIT}
+${localLightsEval()}
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlasSampler: sampler;
+@group(1) @binding(2) var opaqueScene: texture_2d<f32>;
+@group(1) @binding(3) var baseline: texture_3d<u32>;
+@group(1) @binding(4) var surfaceMask: texture_2d<f32>;
+@group(2) @binding(0) var<uniform> obj: Instance;
+@group(2) @binding(1) var occupancy: texture_3d<u32>;
+@group(2) @binding(2) var heatGrid: texture_3d<f32>;
+@group(2) @binding(3) var crashGrid: texture_3d<f32>;
+@group(2) @binding(4) var crashSampler: sampler;
+@group(3) @binding(0) var<uniform> probeQuery: ProbeQuery;
+@group(3) @binding(1) var<storage, read_write> probeOut: array<ProbeSample>;
+@group(3) @binding(2) var finalDepth: texture_depth_2d;
+${SHADER_PROBE_FIND_WGSL}
+override DEBUG: u32 = 0u;
+override PREVIOUS: bool = false;
+override CAP: bool = false;
+override SCENE_LIGHTING: bool = false;
+override PANE_SIDE: u32 = 0u;
+override DETAIL_ATLAS: bool = false;
+const CUT_CORE = ${HERO_CUT_CORE}u;
+const PI = 3.14159265;
+
+struct SurfaceVertex {
+  @builtin(position) position: vec4f,
+  @location(0) rest: vec3f,
+  @location(1) world: vec3f,
+  @location(2) normal: vec3f,
+  @location(3) uv: vec2f,
+  @location(4) current: vec4f,
+  @location(5) previous: vec4f,
+  @location(6) @interpolate(flat) tags: vec4u,
+  @location(7) @interpolate(flat) rect: vec4f,
+  @location(8) supportScuff: vec4f,
+  @location(9) restNormal: vec3f,
+  @location(10) bakedAO: f32,
+}
+fn octNormal(o: vec2f) -> vec3f {
+  var n = vec3f(o, 1.0 - abs(o.x) - abs(o.y));
+  if (n.z < 0.0) { n = vec3f((1.0-abs(o.yx))*select(vec2f(-1), vec2f(1), o >= vec2f(0)), n.z); }
+  return normalize(n);
+}
+// #584 crash field: an undamaged car binds a 1x1x1 dummy and keeps the analytic dents.
+fn crashActive() -> bool {
+  return obj.crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u;
+}
+// The fragment's test for the same (the grid is bound to the vertex stage only): the page sets it only with a grid.
+fn crashShaded() -> bool {
+  return obj.crashInfo.y > 0.5;
+}
+// Wrinkle and scratch noise on compressed metal: always with the dents, never on a phone's field.
+fn crashDetail() -> bool {
+  return obj.crashInfo.y < 0.5 || obj.crashInfo.z > 0.5;
+}
+// (dx, dy, dz, strain) at a rest point, displacement in the struck mesh's own fine cells.
+fn crashAt(p: vec3f) -> vec4f {
+  let local = (p - obj.crash.xyz) / obj.crash.w;
+  let uvw = local / (obj.crashInfo.x * vec3f(textureDimensions(crashGrid)));
+  return textureSampleLevel(crashGrid, crashSampler, uvw, 0.0);
+}
+// Moves p by the grid and carries n through the local deformation gradient F = I + J (central differences half a
+// texel apart): n' is the cofactor of F applied to n, so a fold turns the normal as sharply as the grid bends.
+fn crashBend(p: vec3f, n: vec3f) -> DeformResult {
+  let here = crashAt(p);
+  let h = 0.5 * obj.crashInfo.x * obj.crash.w;
+  let k = obj.crash.w / (2.0 * h);
+  let f0 = vec3f(1, 0, 0) + (crashAt(p + vec3f(h, 0, 0)).xyz - crashAt(p - vec3f(h, 0, 0)).xyz) * k;
+  let f1 = vec3f(0, 1, 0) + (crashAt(p + vec3f(0, h, 0)).xyz - crashAt(p - vec3f(0, h, 0)).xyz) * k;
+  let f2 = vec3f(0, 0, 1) + (crashAt(p + vec3f(0, 0, h)).xyz - crashAt(p - vec3f(0, 0, h)).xyz) * k;
+  let c0 = cross(f1, f2);
+  let turned = n.x * c0 + n.y * cross(f2, f0) + n.z * cross(f0, f1);
+  let flip = select(1.0, -1.0, dot(f0, c0) < 0.0);
+  let len2 = dot(turned, turned);
+  let norm = select(n, normalize(turned) * flip, len2 > 1e-12);
+  return DeformResult(p + here.xyz * obj.crash.w, norm, clamp(here.w, 0.0, 1.0), 0.0);
+}
+// #584 stage 2: which rigid group (crash_field.rs Field::rig) a vertex moves with and how wholly: (group or -1,
+// weight). The kidneys are the front bumper's chrome, each to its nearer centre, its matte trim (the dark slats,
+// the frame's inner ring, the backing) inside a kidney's box, and the bumper paint just outside the opening so no
+// dark flank wedge opens beside the chrome surround. Both trim and bumper paint fade smoothly to the field over
+// 1.5 texels past the box so adjacent bumper triangles stretch smoothly instead of tearing. The headlamps are the
+// front lamp subroles 1 and 2.
+fn rigGroup(q: vec3f, tags: vec4u) -> vec2f {
+  if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u && (tags.x == CHROME_METAL || tags.x == TRIM_MATTE || tags.x == BODY_PAINT)) {
+    var best = -1;
+    var bestD = 1e9;
+    var weight = 0.0;
+    let texel = obj.crashInfo.x;
+    for (var g = 0; g < 2; g++) {
+      let b = u32(g) * 4u;
+      if (obj.rig[b + 3u].w < 0.5) { continue; }
+      let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
+      let outside = abs(q - c) - obj.rig[20u + u32(g)].xyz;
+      var w = 1.0;
+      if (tags.x == TRIM_MATTE) {
+        w = 1.0 - smoothstep(0.5 * texel, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
+      } else if (tags.x == BODY_PAINT) {
+        w = 1.0 - smoothstep(0.0, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
+      }
+      if (w <= 0.0) { continue; }
+      let d = length(q - c);
+      if (d < bestD) { bestD = d; best = g; weight = w; }
+    }
+    return vec2f(f32(best), weight);
+  }
+  if (tags.w == ${HERO_PART_ID.LAMPS_FRONT}u && tags.x == LAMP && (tags.z == SUB_LAMP_FL || tags.z == SUB_LAMP_FR)) {
+    let g = i32(tags.z) + 1;
+    if (obj.rig[u32(g) * 4u + 3u].w > 0.5) { return vec2f(f32(g), 1.0); }
+  }
+  return vec2f(-1.0, 0.0);
+}
+// Rigid group g's move of the rest point q (field cells) and normal n.
+fn rigMove(g: u32, q: vec3f, n: vec3f) -> DeformResult {
+  let b = g * 4u;
+  let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
+  let r = mat3x3f(obj.rig[b].xyz, obj.rig[b + 1u].xyz, obj.rig[b + 2u].xyz);
+  let moved = c + obj.rig[b + 3u].xyz + r * (q - c);
+  return DeformResult(obj.crash.xyz + moved * obj.crash.w, r * n, 0.0, 0.0);
+}
+// The crash field's move of one vertex, with stage 2's rigid parts, hood hinge and seams on top. Both the current
+// and the previous position come from here, so a part held rigid never smears under TAA.
+fn crashMove(p: vec3f, n: vec3f, tags: vec4u) -> DeformResult {
+  let w = obj.crash.w;
+  let q = (p - obj.crash.xyz) / w;
+  let rigid = rigGroup(q, tags);
+  var whole = DeformResult(p, n, 0.0, 0.0);
+  if (rigid.x >= 0.0) {
+    whole = rigMove(u32(rigid.x), q, n);
+    if (rigid.x < 1.5 && obj.rig[3].w > 0.5 && obj.rig[7].w > 0.5) {
+      // The two kidneys meet at the grille's bridge: within a texel of their bisector a vertex takes a blend of both
+      // moves, so the bridge's chrome and backing stretch a little instead of tearing between two rigid parts.
+      let c0 = vec3f(obj.rig[0].w, obj.rig[1].w, obj.rig[2].w);
+      let c1 = vec3f(obj.rig[4].w, obj.rig[5].w, obj.rig[6].w);
+      let side = dot(q - 0.5 * (c0 + c1), normalize(c1 - c0));
+      let s = smoothstep(-obj.crashInfo.x, obj.crashInfo.x, side);
+      if (s > 0.0 && s < 1.0) {
+        let m0 = rigMove(0u, q, n);
+        let m1 = rigMove(1u, q, n);
+        whole = DeformResult(mix(m0.pos, m1.pos, s), normalize(mix(m0.norm, m1.norm, s)), 0.0, 0.0);
+      }
+    }
+    whole.scuff = clamp(crashAt(p).w, 0.0, 1.0);
+    if (rigid.y >= 1.0) { return whole; }
+  }
+  var bent = crashBend(p, n);
+  let seam = obj.rig[18];
+  let moved = (bent.pos - p) / w;
+  let len = length(moved);
+  let isDoor = tags.w >= ${HERO_PART_ID.DOOR_FL}u && tags.w <= ${HERO_PART_ID.DOOR_RR}u;
+  let isFender = tags.w == ${HERO_PART_ID.FENDER_FL}u || tags.w == ${HERO_PART_ID.FENDER_FR}u;
+  let isFrontEnd = tags.w == ${HERO_PART_ID.FRONT_BUMPER}u || tags.w == ${HERO_PART_ID.HOOD}u
+    || tags.w == ${HERO_PART_ID.LAMPS_FRONT}u || tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+  // The cabin between the fenders' and the doors' rear edges (sill, pillars, roof, glass, mirrors) follows the doors.
+  let isCabin = !isDoor && !isFender && !isFrontEnd && obj.rig[19].w > 1.5;
+  if ((isDoor || (isFender && obj.rig[19].w > 0.5) || isCabin) && seam.w > seam.z) {
+    // An unstruck door ignores the fender's bleed, so its shut line holds; a struck one takes its whole dent. A
+    // fender's rear strip and the cabin around the doors hand over to the same rule, so every edge beside a door that
+    // holds still stays flush with it: no sill or pillar opens a notch at a shut line.
+    var keep = smoothstep(seam.z, seam.w, len);
+    if (!isDoor) {
+      let code = u32(obj.rig[17].z + 0.5);
+      let along = select(1.0, -1.0, (code & 1u) == 1u) * select(q.x, q.z, code >= 2u);
+      let feather = max(obj.rig[19].y, 1.0);
+      var free = smoothstep(0.0, 1.0, (along - obj.rig[19].x) / feather);
+      if (isCabin) { free = max(free, smoothstep(0.0, 1.0, (obj.rig[19].z - along) / feather)); }
+      keep = mix(keep, 1.0, free);
+    }
+    bent.pos = p + (bent.pos - p) * keep;
+    bent.norm = normalize(mix(n, bent.norm, keep));
+    bent.scuff *= keep;
+  } else if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u) {
+    // The cover springs back out of its clips against the crush: a step at the fender and the grille. Position only,
+    // never along the vertex normal, so the split vertices of a crease (the intake surround) move as one.
+    bent.pos -= (bent.pos - p) * min(seam.y, seam.x / max(len, 1e-4));
+    // Trim just past a kidney's box: part rigid, part this sprung-back field move, so nothing jumps where it fades.
+    if (rigid.x >= 0.0) {
+      return DeformResult(mix(bent.pos, whole.pos, rigid.y), normalize(mix(bent.norm, whole.norm, rigid.y)), bent.scuff, bent.crease);
+    }
+  } else if (tags.w == ${HERO_PART_ID.HOOD}u && obj.rig[17].w > 0.5) {
+    // The hood turns about its cowl hinge: nothing at the hinge, each front corner's lift at the lip.
+    let hood = obj.rig[16];
+    let code = u32(obj.rig[17].z + 0.5);
+    let sgn = select(1.0, -1.0, (code & 1u) == 1u);
+    let along = sgn * select(q.x, q.z, code >= 2u);
+    let lat = select(q.z, q.x, code >= 2u);
+    let span = max(hood.y - hood.x, 1.0);
+    let wide = max(obj.rig[17].y - obj.rig[17].x, 1.0);
+    let t = clamp((along - hood.x) / span, 0.0, 1.0);
+    let s = clamp((lat - obj.rig[17].x) / wide, 0.0, 1.0);
+    let lift = t * mix(hood.z, hood.w, s);
+    bent.pos.y += lift * w;
+    // The lid tilts with it: its slope along (towards the lip) and across (towards the higher corner).
+    let slopeAlong = mix(hood.z, hood.w, s) / span * sgn;
+    let slopeLat = t * (hood.w - hood.z) / wide;
+    let grad = select(vec3f(slopeAlong, 0.0, slopeLat), vec3f(slopeLat, 0.0, slopeAlong), code >= 2u);
+    bent.norm = normalize(bent.norm - grad * bent.norm.y);
+  }
+  return bent;
+}
+fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: vec3f, bakedAO: f32) -> SurfaceVertex {
+  let crash = crashActive();
+  var bent: DeformResult;
+  if (crash) { bent = crashMove(p, n, tags); } else { bent = deformSmooth(p, n, obj.deform, obj.state.w > 0.5); }
+  let world = obj.worldMat * vec4f(bent.pos, 1);
+  let cur = view.vp * world;
+  var prev = vec4f(0);
+  if (PREVIOUS && obj.state.x > 0.5 && tags.x != CUT_CORE) {
+    // The grid has no previous frame: a crash frame's own bend reads as still, never as a dent-shaped jump.
+    var prevP: vec3f;
+    if (crash) { prevP = bent.pos; } else { prevP = deformPosition(p, obj.prevDeform, obj.state.w > 0.5); }
+    prev = view.prevVP * (obj.prevWorldMat * vec4f(prevP, 1));
+  }
+  let clip = vec4f(cur.xy - view.jitterSize.xy * cur.w, cur.zw);
+  return SurfaceVertex(clip, p, world.xyz, (obj.worldMat * vec4f(bent.norm, 0)).xyz,
+    uv, cur, prev, tags, rect, vec4f(supportP, bent.scuff), n, bakedAO);
+}
+fn partVisible(part: u32) -> bool {
+  return ((obj.parts.x >> min(part, 31u)) & 1u) != 0u;
+}
+@vertex fn meshVertex(@location(0) p: vec4f, @location(1) n: vec2f, @location(2) uv: vec2f,
+                     @location(3) tags: vec4u, @location(4) rect: vec4f) -> SurfaceVertex {
+  var out = vertexAt(p.xyz, octNormal(n), uv, tags, rect, p.xyz, p.w);
+  // Every corner of a triangle carries its part, so a hidden part leaves the
+  // whole triangle outside the clip volume.
+  if (!partVisible(tags.w)) { out.position = vec4f(2.0, 2.0, 2.0, 1.0); }
+  return out;
+}
+@vertex fn capVertex(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) supportP: vec3f) -> SurfaceVertex {
+  return vertexAt(p, n, vec2f(0), vec4u(CUT_CORE,0,0,0), vec4f(0,0,1,1), supportP, 1.0);
+}
+
+fn supportedCell(p: vec3f) -> vec3i {
+  let origin = vec3i(floor(p));
+  let size = vec3i(textureDimensions(baseline));
+  var best = vec3i(-1);
+  var bestDist = 1e6;
+  // y,z,x iteration is increasing original fine linear index, including distance ties.
+  for (var y = -1; y <= 1; y++) {
+    for (var z = -1; z <= 1; z++) {
+      for (var x = -1; x <= 1; x++) {
+        let cell = origin + vec3i(x,y,z);
+        if (any(cell < vec3i(0)) || any(cell >= size)) { continue; }
+        let d = vec3f(cell) + 0.5 - p;
+        let d2 = dot(d,d);
+        if (d2 < bestDist && textureLoad(baseline, cell, 0).r != 0u) {
+          best = cell; bestDist = d2;
+        }
+      }
+    }
+  }
+  return best;
+}
+// #584 stage 2: front panels a crash field opens (the lifted hood, the popped bumper, the fenders, the lamps). Their
+// inner faces draw as dark primed steel wherever a gap shows them, instead of letting the eye through the car.
+fn crashOpened(in: SurfaceVertex) -> bool {
+  let part = in.tags.w;
+  return crashShaded() && in.tags.x != 1u && in.tags.x != CUT_CORE && (part == ${HERO_PART_ID.HOOD}u
+    || part == ${HERO_PART_ID.FRONT_BUMPER}u || part == ${HERO_PART_ID.FENDER_FL}u || part == ${HERO_PART_ID.FENDER_FR}u
+    || part == ${HERO_PART_ID.LAMPS_FRONT}u);
+}
+fn covered(in: SurfaceVertex, front: bool) -> bool {
+  if (in.world.y < view.tubeAnchor.w) { return false; }
+  let layer = in.tags.x;
+  if (layer != CUT_CORE && !partVisible(in.tags.w)) { return false; }
+  if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return false; }
+  if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u
+      && !crashOpened(in)) { return false; }
+  for (var i = 0; i < obj.crop.w; i++) {
+    if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return false; }
+  }
+  // CUT_CORE sheared-steel cross-section caps are clipped strictly by planes and hull bounds,
+  // never discarded on cropped occupancy misses on support.
+  if (layer == CUT_CORE) {
+    let dim = vec3f(textureDimensions(baseline));
+    if (any(in.rest < vec3f(-0.5)) || any(in.rest > dim + vec3f(0.5))) { return false; }
+    if ((obj.sizeMode.w & 1u) != 0u) {
+      let own = vec3i(floor(in.rest)) - obj.crop.xyz;
+      if (any(own < vec3i(-2)) || any(own > vec3i(obj.sizeMode.xyz) + vec3i(2))) { return false; }
+    }
+    return true;
+  }
+  // Ejected breakaway panels with an explicit subset partMask render as complete crisp automotive panels
+  // without discarding triangles on coarse cropped occupancy misses.
+  if ((obj.sizeMode.w & 4u) != 0u && obj.parts.x != 0xffffffffu) {
+    return true;
+  }
+  // Recessed, interior and modular parts sit away from exterior shell voxels: the engine bay deep in
+  // the hollow hood cavity, the cockpit, the recessed grille backing (TRIM_MATTE sub 9), wheel-arch
+  // liners (flags & 4) and standalone modular sub-meshes (ids 16..=31). partVisible and the clip planes
+  // (above) and the surviving chunk's crop bounds decide whether they belong to this piece. Exterior
+  // body shells keep the dynamic voxel occupancy test below for blast craters and carving.
+  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || in.tags.w == ${HERO_PART_ID.COCKPIT}u || in.tags.w >= ${MODULAR_PART_START}u
+      || (layer == TRIM_MATTE && in.tags.z == SUB_TRIM_MATTE_GRILLE_INTAKE) || (in.tags.y & 4u) != 0u) {
+    if ((obj.sizeMode.w & 1u) == 0u) { return true; }
+    let own = vec3i(floor(in.rest)) - obj.crop.xyz;
+    return all(own >= vec3i(0)) && all(own < vec3i(obj.sizeMode.xyz));
+  }
+  if ((obj.sizeMode.w & 1u) == 0u && (in.tags.y & ${HERO_GPU_FLAG_BASELINE_SUPPORTED}u) != 0u) { return true; }
+  var cell = supportedCell(in.supportScuff.xyz);
+  // Rounded inward fascia and recessed trim may sit farther from the primary
+  // backing than a plain exterior face. Resolve the backing using the source
+  // fan and the immutable grid only.
+  if (cell.x < 0 && (layer == BODY_PAINT || layer == TRIM_MATTE || layer == CHROME_METAL || layer == LAMP || layer == CABIN_SHELL)) {
+    let offsets = array<f32,${HERO_BACKING_OFFSETS.length}>(${HERO_BACKING_OFFSETS.map(n => n.toFixed(1)).join(',')});
+    for (var i = 0u; i < ${HERO_BACKING_OFFSETS.length}u && cell.x < 0; i++) {
+      cell = supportedCell(in.rest + in.restNormal*offsets[i]);
+    }
+  }
+  if (cell.x < 0 && layer == CABIN_SHELL) {
+    let longitudinal = select(${HERO_COWL_BACKING[0]}.0,${-HERO_COWL_BACKING[0]}.0,(obj.sizeMode.w & 8u) != 0u);
+    let lift = ${HERO_COWL_BACKING[1]}.0;
+    let cowl = select(vec3f(longitudinal,lift,0),vec3f(0,lift,longitudinal),obj.state.w > .5);
+    cell = supportedCell(in.rest + cowl);
+  }
+  if (cell.x < 0) { return false; }
+  if ((obj.sizeMode.w & 1u) == 0u) { return true; }
+  let live = cell - obj.crop.xyz;
+  if (any(live < vec3i(0)) || any(live >= vec3i(obj.sizeMode.xyz))) { return false; }
+  return textureLoad(occupancy, live, 0).r != 0u;
+}
+fn charAt(p: vec3f) -> f32 {
+  if ((obj.sizeMode.w & 2u) == 0u) { return 0.0; }
+  let dim = vec3i(textureDimensions(heatGrid));
+  let q = clamp(p - vec3f(0.5), vec3f(0.0), vec3f(dim - vec3i(1)));
+  let i0 = vec3i(floor(q));
+  let i1 = min(i0 + vec3i(1), dim - vec3i(1));
+  let f = q - vec3f(i0);
+  let c000 = textureLoad(heatGrid, vec3i(i0.x, i0.y, i0.z), 0).r;
+  let c100 = textureLoad(heatGrid, vec3i(i1.x, i0.y, i0.z), 0).r;
+  let c010 = textureLoad(heatGrid, vec3i(i0.x, i1.y, i0.z), 0).r;
+  let c110 = textureLoad(heatGrid, vec3i(i1.x, i1.y, i0.z), 0).r;
+  let c001 = textureLoad(heatGrid, vec3i(i0.x, i0.y, i1.z), 0).r;
+  let c101 = textureLoad(heatGrid, vec3i(i1.x, i0.y, i1.z), 0).r;
+  let c011 = textureLoad(heatGrid, vec3i(i0.x, i1.y, i1.z), 0).r;
+  let c111 = textureLoad(heatGrid, vec3i(i1.x, i1.y, i1.z), 0).r;
+  let h = mix(mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y),
+              mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y), f.z);
+  return smoothstep(0.20, 0.85, h * obj.state.z * knobs.fx1.x);
+}
+fn motion(in: SurfaceVertex) -> vec2f {
+  if (min(in.previous.w, in.current.w) <= 0.0001) { return vec2f(2); }
+  return (in.previous.xy / in.previous.w - in.current.xy / in.current.w) * vec2f(0.5, -0.5);
+}
+
+fn aaEdge(d: f32, footprint: f32) -> f32 {
+  let w = max(footprint*0.75, 0.0001);
+  return 1.0 - smoothstep(-w, w, d);
+}
+fn boxDist(p: vec2f, s: vec2f) -> f32 {
+  let d = abs(p) - s;
+  return length(max(d, vec2f(0))) + min(max(d.x,d.y),0.0);
+}
+fn lineDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let d = b-a;
+  return length(p-a-d*clamp(dot(p-a,d)/max(dot(d,d),1e-7),0,1));
+}
+const FRONT_ASPECT = vec2f(2.15, 1.0);
+fn frontSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  return lineDist(p, a * FRONT_ASPECT, b * FRONT_ASPECT);
+}
+struct FrontOptics {
+  visor: f32,
+  visorRib: f32,
+  brow: f32,
+  browCore: f32,
+  drl: f32,
+  drlCore: f32,
+  drlGlow: f32,
+  shelf: f32,
+  projDome: f32,
+  blueAccent: f32,
+  gasket: f32,
+}
+// BMW G01 LCI Adaptive LED optics: dual asymmetric angular L/U DRL blades,
+// continuous smooth amber upper eyebrow beneath a finely ribbed matte-black visor,
+// and tangent-space parallax recessed bi-LED projectors with chrome shelves.
+fn frontOptics(uv: vec2f, outward: f32, parallax: vec2f, footprint: vec2f) -> FrontOptics {
+  let x = outward;
+  let y = uv.y;
+  let frontAA = max(footprint.x * FRONT_ASPECT.x, footprint.y);
+  let p = vec2f(x, y) * FRONT_ASPECT;
+
+  // Continuous smooth amber upper eyebrow following the upper eyelid slope (no dashes).
+  let browY = 0.63 + 0.27 * x - 0.04 * x * x;
+  let browSpan = smoothstep(0.055, 0.105, x) * (1.0 - smoothstep(0.895, 0.945, x));
+  let browDy = abs(y - browY);
+  let brow = aaEdge(browDy - 0.023, footprint.y) * browSpan;
+  let browCore = aaEdge(browDy - 0.010, footprint.y) * browSpan;
+
+  // Finely ribbed matte-black louvered upper visor tucked above the amber eyebrow.
+  let visor = smoothstep(browY + 0.020, browY + 0.042, y) * smoothstep(0.04, 0.12, x);
+  let visorRib = 0.5 + 0.5 * sin(x * 112.0 - y * 34.0);
+
+  // Inner angular L/J DRL blade kicking cleanly inward toward the kidney grille,
+  // stopping at outward=0.455 so a crisp dark vertical divider separates it from the outer blade.
+  let dIn0 = frontSegment(p, vec2f(0.09, 0.24), vec2f(0.19, 0.17));
+  let dIn1 = frontSegment(p, vec2f(0.19, 0.17), vec2f(0.40, 0.20));
+  let dIn2 = frontSegment(p, vec2f(0.40, 0.20), vec2f(0.455, 0.35));
+  let dIn3 = frontSegment(p, vec2f(0.455, 0.35), vec2f(0.42, 0.51));
+  let dInner = min(min(dIn0, dIn1), min(dIn2, dIn3));
+
+  // Outer angular U/L DRL cradle wrapping the outer projector and sweeping high toward the fender,
+  // starting at outward=0.555 (0.10 outward / 0.215 aspect gap from inner blade — zero X-crossing).
+  let dOut0 = frontSegment(p, vec2f(0.585, 0.54), vec2f(0.555, 0.38));
+  let dOut1 = frontSegment(p, vec2f(0.555, 0.38), vec2f(0.60, 0.23));
+  let dOut2 = frontSegment(p, vec2f(0.60, 0.23), vec2f(0.80, 0.27));
+  let dOut3 = frontSegment(p, vec2f(0.80, 0.27), vec2f(0.90, 0.46));
+  let dOut4 = frontSegment(p, vec2f(0.90, 0.46), vec2f(0.85, 0.68));
+  let dOuter = min(min(min(dOut0, dOut1), min(dOut2, dOut3)), dOut4);
+
+  let dDrl = min(dInner, dOuter);
+  // Crisp light-guide blades: narrow body, hot core, short halo (the two L shapes stay separate).
+  let drl = aaEdge(dDrl - 0.022, frontAA);
+  let drlCore = aaEdge(dDrl - 0.010, frontAA);
+  let drlGlow = exp(-max(dDrl - 0.022, 0.0) * 42.0) * (1.0 - visor);
+
+  // View-dependent interior parallax planes recessed behind the outer polycarbonate coat.
+  let shelfUV = vec2f(x, y) - parallax * 0.050;
+  let deepUV = vec2f(x, y) - parallax * 0.068;
+  let pShelf = shelfUV * FRONT_ASPECT;
+  let pDeep = deepUV * FRONT_ASPECT;
+
+  // Dual recessed dark bi-LED projector domes tucked strictly inside each DRL cradle.
+  let rIn = length((pDeep - vec2f(0.29, 0.37) * FRONT_ASPECT) * vec2f(1.02, 1.24));
+  let rOut = length((pDeep - vec2f(0.72, 0.44) * FRONT_ASPECT) * vec2f(0.98, 1.18));
+  let projDome = max(aaEdge(rIn - 0.115, frontAA), aaEdge(rOut - 0.125, frontAA)) * (1.0 - visor) * (1.0 - drl);
+
+  // Dark brushed-gunmetal internal reflector shelves & projector shrouds tucked strictly inside each cradle.
+  let shelfIn = aaEdge(boxDist(pShelf - vec2f(0.29, 0.30) * FRONT_ASPECT, vec2f(0.15, 0.020)), frontAA);
+  let shelfOut = aaEdge(boxDist(pShelf - vec2f(0.72, 0.37) * FRONT_ASPECT, vec2f(0.16, 0.022)), frontAA);
+  let shroudIn = aaEdge(abs(rIn - 0.125) - 0.012, frontAA) * step(0.30, deepUV.y);
+  let shroudOut = aaEdge(abs(rOut - 0.135) - 0.012, frontAA) * step(0.37, deepUV.y);
+  let midTab = aaEdge(boxDist(pShelf - vec2f(0.505, 0.36) * FRONT_ASPECT, vec2f(0.016, 0.095)), frontAA);
+  let shelf = max(max(max(shelfIn, shelfOut), max(shroudIn, shroudOut)), midTab) * (1.0 - visor) * (1.0 - drl);
+
+  // Subtle BMW Adaptive LED / Laserlight cobalt-blue horizontal accent strips tucked beside the shelves.
+  let blueIn = aaEdge(boxDist(pShelf - vec2f(0.29, 0.335) * FRONT_ASPECT, vec2f(0.11, 0.010)), frontAA);
+  let blueOut = aaEdge(boxDist(pShelf - vec2f(0.72, 0.410) * FRONT_ASPECT, vec2f(0.12, 0.011)), frontAA);
+  let blueAccent = max(blueIn, blueOut) * (1.0 - visor) * (1.0 - drl);
+
+  // Clean dark perimeter rubber gasket framing the lens bezel.
+  let edgeD = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  let gasket = aaEdge(edgeD - 0.032, max(footprint.x, footprint.y));
+
+  return FrontOptics(visor, visorRib, brow, browCore, drl, drlCore, drlGlow, shelf, projDome, blueAccent, gasket);
+}
+const REAR_ASPECT = vec2f(2.2,1);
+fn rearSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  return lineDist(p,a*REAR_ASPECT,b*REAR_ASPECT);
+}
+// Separate tailgate blades feed the raised pincer and its outer return.
+fn rearGuideDist(p: vec2f) -> f32 {
+  // Dip the upper tip into the tapered end of the baked lens.
+  let innerShoulder = vec2f(.16,.548);
+  let innerUpper = min(rearSegment(p,vec2f(.07,.463),innerShoulder),
+    rearSegment(p,innerShoulder,vec2f(.53,.65)));
+  let innerLower = rearSegment(p,vec2f(.125,.35),vec2f(.53,.38));
+  let upperPeak = vec2f(.74,.87);
+  let upperCorner = vec2f(.84,.83);
+  let lowerTrough = vec2f(.74,.17);
+  let lowerCorner = vec2f(.85,.20);
+  let outerTop = vec2f(.90,.66);
+  let outerBottom = vec2f(.90,.34);
+  let upper = min(rearSegment(p,vec2f(.58,.66),upperPeak),
+    min(rearSegment(p,upperPeak,upperCorner),rearSegment(p,upperCorner,outerTop)));
+  let lower = min(rearSegment(p,vec2f(.58,.37),lowerTrough),
+    min(rearSegment(p,lowerTrough,lowerCorner),rearSegment(p,lowerCorner,outerBottom)));
+  let outer = min(min(upper,lower),rearSegment(p,outerTop,outerBottom));
+  return min(min(innerUpper,innerLower),outer);
+}
+// Stroke distances for the plate's DIN-style numerals and capitals in
+// character space. The 8 and 5 have round bowls and the 1 has a flag.
+fn ovalStroke(p: vec2f, radii: vec2f) -> f32 {
+  return abs(length(p/radii)-1.0)*min(radii.x,radii.y);
+}
+fn plateGlyph(p: vec2f, letter: i32) -> f32 {
+  switch letter {
+    case 0: {
+      return min(ovalStroke((p-vec2f(0,.202)),vec2f(.17,.165)),
+        ovalStroke((p+vec2f(0,.181)),vec2f(.195,.199)));
+    }
+    case 1: {
+      return lineDist(vec2f(abs(p.x),p.y),vec2f(0,-.37),vec2f(.22,.37));
+    }
+    case 2: {
+      return lineDist(abs(p),vec2f(0),vec2f(.21,.37));
+    }
+    case 3: {
+      return min(lineDist(p,vec2f(-.17,.37),vec2f(-.17,-.37)),
+        lineDist(p,vec2f(-.17,-.37),vec2f(.21,-.37)));
+    }
+    case 4: {
+      return min(lineDist(p,vec2f(.13,.37),vec2f(-.22,-.10)),
+        min(lineDist(p,vec2f(-.22,-.10),vec2f(.24,-.10)),lineDist(p,vec2f(.13,.37),vec2f(.13,-.37))));
+    }
+    case 5: {
+      return min(lineDist(p,vec2f(-.14,.24),vec2f(.02,.37)),
+        lineDist(p,vec2f(.02,.37),vec2f(.02,-.37)));
+    }
+    default: {
+      let stem = min(lineDist(p,vec2f(.19,.37),vec2f(-.16,.37)),
+        min(lineDist(p,vec2f(-.16,.37),vec2f(-.19,.04)),lineDist(p,vec2f(-.19,.04),vec2f(.08,.04))));
+      let bowlP = p-vec2f(.015,-.165);
+      let bowl = max(ovalStroke(bowlP,vec2f(.183,.211)),-bowlP.x+bowlP.y*.7);
+      return min(stem,min(bowl,lineDist(p,vec2f(.04,-.37),vec2f(-.18,-.32))));
+    }
+  }
+}
+fn liveryBox(packed: u32, p: vec2f) -> bool {
+  let lo = vec2f(f32(packed & 255u), f32((packed >> 16u) & 255u));
+  let hi = vec2f(f32((packed >> 8u) & 255u), f32(packed >> 24u));
+  return hi.x > lo.x && all(p >= lo) && all(p <= hi);
+}
+/**
+ * Whether a painted fragment takes the livery's second colour (#584): its part is listed (the full skin), it lies in
+ * the door box facing sideways (the coarse skin, which has one part), or it lies in the roof box facing up.
+ */
+fn liverySecondary(in: SurfaceVertex, mode: u32) -> bool {
+  let part = in.tags.w;
+  let coarse = (mode & ${OPAQUE_GLASS}u) != 0u;
+  if (!coarse && part < 16u && ((obj.parts.y >> part) & 1u) != 0u) { return true; }
+  if (coarse && abs(in.restNormal.z) > .45 && liveryBox(obj.parts.w, in.rest.xy)) { return true; }
+  return in.restNormal.y > .55 && liveryBox(obj.parts.z, in.rest.xy);
+}
+fn plateColour(uv: vec2f, footprint: vec2f, paper: vec3f) -> vec3f {
+  let x = (uv.x - .095) * 7.0 / .81;
+  let aa = max(footprint.x * 7.0 / .81, footprint.y * 1.85);
+  let ink = aaEdge(plateGlyph(vec2f(fract(x) - .5, (uv.y - .46) * 1.85), i32(floor(x))) - .040, aa)
+    * step(0.0, x) * step(x, 7.0);
+  let border = aaEdge(abs(boxDist(uv - .5, vec2f(.48, .45))) - .012, max(footprint.x, footprint.y));
+  return mix(paper, vec3f(.015, .024, .057), max(ink, border * .46));
+}
+struct Roundel { colour: vec3f, metal: f32, rough: f32, ring: f32, disc: f32 }
+fn roundel(uv: vec2f, aa: f32) -> Roundel {
+  let p = (uv - .5) * 2.5;
+  let r = length(p);
+  let outerRing = aaEdge(abs(r - .900) - .056, aa);
+  let innerRing = aaEdge(abs(r - .755) - .026, aa);
+  let ring = max(outerRing, innerRing);
+  let bevelGroove = max(
+    aaEdge(abs(r - .845) - .016, aa),
+    max(aaEdge(abs(r - .718) - .014, aa), aaEdge(abs(r - .305) - .014, aa)),
+  );
+  // Both front hood and rear hatch badge charts have +u pointing screen-left; placing the cutout at +p.x
+  // puts the thick cobalt crescent on screen-right and opens to screen-left (matching Ref-1).
+  let crescent = aaEdge(r - .70, aa) * (1.0 - aaEdge(length(p + vec2f(-.20, .015)) - .65, aa));
+  let hub = aaEdge(r - .29, aa);
+  // Radial CNC machining sheen across the anodized enamel and concentric brushed chrome rings.
+  let polar = p / max(r, .01);
+  let spun = .76 + .24 * (polar.x * polar.x);
+  let lathe = .90 + .10 * abs(polar.y * .75 + polar.x * .66);
+  let darkAnod = vec3f(.024, .030, .038) * (1.0 - .45 * bevelGroove);
+  let cobalt = vec3f(.038, .21, .78) * spun;
+  let ruby = vec3f(.74, .028, .048) * spun;
+  let chrome = vec3f(.97, .98, 1.0) * lathe;
+  var colour = mix(darkAnod, cobalt, crescent);
+  colour = mix(colour, ruby, hub);
+  colour = mix(colour, chrome, ring);
+  return Roundel(colour, mix(.14, .97, ring), mix(.26, .10, ring), ring, aaEdge(r - .955, aa));
+}
+fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
+  let q = p * 0.72;
+  let r = length(q);
+  let a = atan2(q.y, q.x + 1e-6);
+  let bullseye = aaEdge(r - 0.046, aa) * 0.96;
+  let innerCore = aaEdge(r - 0.105, aa) * 0.44;
+  let phase = a * 9.0 + 0.28 * sin(r * 38.0 + seed) + 0.14 * cos(r * 74.0 - seed * 1.7);
+  let spoke = aaEdge(abs(sin(phase)) * max(r, 0.018) - 0.0056, aa);
+  let phase2 = a * 15.0 + 0.35 * cos(r * 52.0 + seed * 2.1);
+  let subSpoke = aaEdge(abs(sin(phase2)) * max(r, 0.022) - 0.0036, aa) * (1.0 - smoothstep(0.14, 0.40, r)) * 0.85;
+  let stagger = deformHash(vec3f(floor((a + PI) * 2.86), seed, 1.0));
+  let arc = aaEdge(abs(sin(r * 68.0 + stagger * 2.8 + 0.22 * sin(5.0 * a))) * 0.015 - 0.0032, aa);
+  let web = max(max(spoke, subSpoke), arc * step(0.16, stagger) * 0.90) * (1.0 - smoothstep(0.16, 0.68, r));
+  return clamp(max(max(bullseye, innerCore), web) * scale, 0.0, 1.0);
+}
+
+// #584 stage 2: a smashed headlamp lens in its own (outward, up) coordinates: (crack line 0..1, the shard's hash,
+// 1 where the shard fell out, a second hash). Voronoi shards, smaller towards the blow at the outer lower corner,
+// plus five radial cracks from it. LAMP_CELLS is the shard count across and up, before the blow's crowding.
+const LAMP_CELLS = vec2f(11.0, 4.4);
+fn lampShards(q: vec2f, aa: f32) -> vec4f {
+  let blow = vec2f(0.94, 0.28);
+  let rel = (q - blow) * vec2f(2.6, 1.0);
+  let near = 1.0 - smoothstep(0.0, 0.9, length(rel));
+  let p = vec2f(q.x * LAMP_CELLS.x, q.y * LAMP_CELLS.y) * (1.0 + 0.6 * near);
+  let cell = floor(p);
+  let f = p - cell;
+  var d1 = 9.0;
+  var nearest = vec2f(0.0);
+  var nearCell = vec2f(0.0);
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let o = vec2f(f32(x), f32(y));
+      let c = cell + o;
+      let h = vec2f(deformHash(vec3f(c, 3.1)), deformHash(vec3f(c, 7.7)));
+      let r = o + 0.15 + 0.7 * h - f;
+      let d = dot(r, r);
+      if (d < d1) { d1 = d; nearest = r; nearCell = c; }
+    }
+  }
+  // Distance to the nearest border (the bisector with each neighbour), so the crack lines stay one width.
+  var edge = 9.0;
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      let o = vec2f(f32(x), f32(y));
+      let c = cell + o;
+      if (all(c == nearCell)) { continue; }
+      let h = vec2f(deformHash(vec3f(c, 3.1)), deformHash(vec3f(c, 7.7)));
+      let r = o + 0.15 + 0.7 * h - f;
+      let diff = r - nearest;
+      if (dot(diff, diff) > 1e-6) { edge = min(edge, dot(0.5 * (nearest + r), normalize(diff))); }
+    }
+  }
+  let scale = LAMP_CELLS.x * (1.0 + 0.6 * near);
+  // Hairlines in polycarbonate, a little wider where the blow landed.
+  let width = 0.0018 + 0.0015 * near;
+  // Crazing is dense at the blow and fades across the lens, so its far side reads as one clear pane with a few lines.
+  let veins = aaEdge(edge / scale - width, aa) * (0.55 + 0.45 * near);
+  let angle = atan2(rel.y, rel.x);
+  let spokes = aaEdge(abs(sin(angle * 2.5 + 0.7)) * length(rel) * 0.4 - 0.004, aa) * (1.0 - smoothstep(0.25, 0.95, length(rel)));
+  let id = deformHash(vec3f(nearCell, 11.3));
+  let id2 = deformHash(vec3f(nearCell, 17.9));
+  // A shard falls out more often near the blow, never at the frame's lip.
+  let lip = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y));
+  let gone = step(id2, 0.10 + 0.32 * near) * smoothstep(0.06, 0.12, lip);
+  return vec4f(clamp(max(veins, spokes), 0.0, 1.0), id, gone, id2);
+}
+struct Material {
+  albedo: vec3f, emission: vec3f, dispersion: vec3f, rough: f32, metal: f32,
+  coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, tangent: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
+  flopColor: vec3f, flopPower: f32,
+  coatTint: vec3f, iridescence: f32, iridescenceThicknessNm: f32, iridescenceIor: f32, anisotropy: f32, gratingPeriodNm: f32,
+  charAmt: f32,
+}
+fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
+  // Keep footprints within the two-texel base chart gutters, at this atlas's own side (128 or 256).
+  let scale = min(1.0, (2.0/f32(textureDimensions(atlas).x)) / max(max(length(x),length(y)),1e-7));
+  return textureSampleGrad(atlas,atlasSampler,uv,x*scale,y*scale);
+}
+fn material(in: SurfaceVertex, front: bool) -> Material {
+  let layer = in.tags.x;
+  let sub = in.tags.z;
+  let uv = (in.uv - in.rect.xy) / max(in.rect.zw, vec2f(0.00001));
+  let n = normalize(in.normal) * select(-1.0,1.0,front);
+  let dpX = dpdx(in.world);
+  let dpY = dpdy(in.world);
+  let du = dpdx(uv);
+  let dv = dpdy(uv);
+  // Cotangent chart basis; a UV fold retains its chart handedness.
+  let determinant = du.x*dv.y - dv.x*du.y;
+  let t0 = (dpX*dv.y - dpY*du.y) * sign(determinant);
+  let b0 = (dpY*du.x - dpX*dv.x) * sign(determinant);
+  let t = t0 - n*dot(n,t0);
+  let b = b0 - n*dot(n,b0);
+  let atlasDx = dpdx(in.uv);
+  let atlasDy = dpdy(in.uv);
+  var texel = vec4f(0);
+  if (DEBUG == 3u && !CAP && layer != CUT_CORE) { texel = heroAtlas(in.uv,atlasDx,atlasDy); }
+  let localX = dpdx(in.rest);
+  let localY = dpdy(in.rest);
+  let aa = length(du)+length(dv);
+  let mode = obj.sizeMode.w;
+  // Exterior paint and plain trim read the per-pixel surface mask (#584): A says the pixel lies in a mask chart,
+  // R how much of it is black trim, G a shut line, B piano-black trim. A masked face shades as paint and blends
+  // to trim by R, so the border follows the 4K source instead of the coarse triangles. No mask keeps the layer.
+  let maskFace = (layer == BODY_PAINT || layer == TRIM_MATTE) && sub == 0u && (in.tags.y & 4u) == 0u
+    && in.tags.w != ${HERO_PART_ID.ENGINE_BAY}u && !CAP;
+  var surfaceTexel = vec4f(0);
+  if (maskFace) {
+    // Drop 2x2 quad-seam UV discontinuities straight to mip 0 so a chart seam never pulls mip 2+ shut lines or
+    // trim across 16 texels into clean paint, and cap smooth footprints at 1.5 texels (inside the 2 px phone gutter).
+    let texelSize = 1.0 / f32(textureDimensions(surfaceMask).x);
+    let gradMax = max(length(atlasDx), length(atlasDy));
+    let footprint = select(min(1.0, (1.5 * texelSize) / max(gradMax, 1e-7)), 0.0, gradMax > 6.0 * texelSize);
+    surfaceTexel = textureSampleGrad(surfaceMask, atlasSampler, in.uv, atlasDx * footprint, atlasDy * footprint);
+  }
+  let masked = surfaceTexel.a > .001;
+  // Mip and bilinear footprints at a chart edge average in the empty gutter (all zero): undo that weight.
+  let maskCoverage = surfaceTexel.a;
+  let maskInv = 1.0 / max(maskCoverage, 1e-3);
+  // Paint is near white and trim near black, so a tenth of either reads as grey: resolve R to a narrow edge.
+  let trimAmt = select(0.0, mix(select(0.0,1.0,layer == TRIM_MATTE), smoothstep(.3, .7, surfaceTexel.r*maskInv), maskCoverage), masked);
+  let shadeLayer = select(layer,BODY_PAINT,masked);
+  let semantic = min(shadeLayer,BADGE_PLATE);
+  let roundelPaint = layer == BADGE_PLATE && sub == SUB_BADGE_PLATE_ROUNDEL;
+  let painted = shadeLayer == BODY_PAINT || roundelPaint;
+  let materialLayer = select(semantic,BODY_PAINT,roundelPaint);
+  let materialId = select(OEM_LAYER_MATERIAL_ID[materialLayer], (mode >> ${PAINT_MATERIAL_SHIFT}u) & 255u,
+    painted && (mode & ${HAS_PAINT_MATERIAL}u) != 0u);
+  let preset = unpackOem(OEM_MATERIALS[materialId]);
+  var coatRough = preset.coatRoughness;
+  if (layer == LAMP) { coatRough = OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[GLASS]].roughness; }
+  if (painted && knobs.paint0.w >= 0) { coatRough = clamp(knobs.paint0.w,.03,1); }
+  let nx = dpdx(n);
+  let ny = dpdy(n);
+  let variance = max(dot(nx,nx),dot(ny,ny))*.25;
+  let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
+  var m = Material(preset.baseColor,vec3f(0),vec3f(0),preset.roughness,preset.metallic,preset.coatWeight,
+    1,LAYER_REACTIVE[semantic],0,n,t,.04,filteredCoat,texel,preset.flopColor,preset.flopPower,
+    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm,0.0);
+  if (painted) {
+    if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
+      let ratio = obj.paintTint.rgb / max(preset.baseColor, vec3f(0.0001));
+      m.albedo = obj.paintTint.rgb;
+      m.flopColor = clamp(preset.flopColor * ratio, vec3f(0.0), vec3f(1.0));
+      // Custom-tinted metallic pearl keeps subtle pearlescence without overpowering the chosen OEM hue with rainbow shift.
+      if (preset.iridescence > 0.0) {
+        m.iridescence *= 0.18;
+        m.flopColor = obj.paintTint.rgb * vec3f(0.30, 0.35, 0.52);
+        m.flopPower = 2.4;
+      }
+    }
+    // The legacy dents' scuff roughens the paint broadly. The crash field's strain does not: buckled lacquer stays
+    // glossy so the folds catch highlights, and only its scrape streaks below lose the coat.
+    if ((obj.parts.y & ${LIVERY_ON}u) != 0u && liverySecondary(in, mode)) {
+      m.albedo = vec3f(${LIVERY_SECONDARY.slice(0, 3).join(',')});
+      m.flopColor = m.albedo;
+      m.iridescence = 0.0;
+    }
+    m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + select(in.supportScuff.w*.4, 0.0, crashShaded());
+    m.metal = clamp(m.metal * knobs.paint1.x,0,1);
+    m.coat = clamp(m.coat * obj.paintTint.w * knobs.paint0.z,0,1);
+  }
+  switch shadeLayer {
+    case BODY_PAINT: {
+      if (sub == SUB_BODY_PAINT_SHUTLINE) {
+        let seam = abs(uv.x-0.5);
+        let width = abs(du.x) + abs(dv.x);
+        let shut = aaEdge(seam-.018,width);
+        let bevel = sign(uv.x-0.5)*(aaEdge(seam-.035,width)-shut);
+        // A panel gap reads as a thin dark line; a strong bevel tilt lit it up as a pale stripe instead.
+        let darkening = 1.0 - clamp(.62 * knobs.paint1.z,0,.9) * shut;
+        m.albedo *= darkening;
+        m.flopColor *= darkening;
+        m.ao -= .22 * shut;
+        m.coat *= 1.0 - .7 * shut;
+        m.normal = normalize(n + .05*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
+      }
+      if (front && in.supportScuff.w > 0.12 && crashDetail()) {
+        // The crash field's geometry carries its own folds and its strain sits on them, so its wrinkle is a fine
+        // texture only where the sheet bent hard, with no grey crease shadow; the legacy dents keep the old look.
+        let field = crashShaded();
+        // Masked trim takes the trim material below, so it takes neither the paint's wrinkle nor its scrapes.
+        let paintShare = 1.0 - trimAmt;
+        let foldAmt = select(smoothstep(0.10, 0.52, in.supportScuff.w), 0.35 * smoothstep(0.30, 0.80, in.supportScuff.w), field) * paintShare;
+        // Sharp creased sheet-metal buckling folds catching crisp specular highlights along crumple ridges.
+        let crinkleA = deformNoise(in.rest * vec3f(0.16, 0.24, 0.18)) - 0.5;
+        let crinkleB = deformNoise(in.rest * vec3f(0.32, 0.44, 0.34) + vec3f(4.7, 2.1, 8.3)) - 0.5;
+        let ridge = abs(crinkleA * 2.0) - 0.5;
+        let tLen = inverseSqrt(max(dot(t, t), 1e-12));
+        let bLen = inverseSqrt(max(dot(b, b), 1e-12));
+        m.normal = normalize(m.normal + (t * tLen * (crinkleA * 0.62 + ridge * 0.24 + crinkleB * 0.22) + b * bLen * (crinkleB * 0.42 - crinkleA * 0.34)) * foldAmt);
+        // Directional horizontal scrape streaks + tight folded impact crease (zero polka-dot spots). On the field
+        // they are tighter and only they lose the clearcoat; the folded lacquer round them stays glossy.
+        // On the crash field, bend strain peaks on fold crests (0.36..0.58) and contact patches (0.65..0.85) while
+        // flat faces stay under 0.12: draw thin horizontal ridge scratches (not wide blobs) in neutral primer/satin steel.
+        let scrapeCore = select(smoothstep(0.54, 0.88, in.supportScuff.w), smoothstep(0.38, 0.82, in.supportScuff.w), field) * paintShare;
+        if (scrapeCore > 0.001) {
+          let streakCoord = in.rest * vec3f(0.085, 1.40, 0.72);
+          let streakA = deformNoise(streakCoord + vec3f(1.3, 0.7, 2.9));
+          let streakB = deformNoise(streakCoord * vec3f(1.6, 2.8, 1.9) + vec3f(7.1, 3.4, 5.2));
+          let streakField = streakA * 0.62 + streakB * 0.38;
+          // Thin horizontal ridge scratches wrapping from front bumper around the corner onto the fender.
+          let scratchA = 1.0 - abs(deformNoise(in.rest * vec3f(0.11, 3.60, 0.14) + vec3f(1.3, 0.7, 2.9)) * 2.0 - 1.0);
+          let scratchB = 1.0 - abs(deformNoise(in.rest * vec3f(0.17, 6.20, 0.22) + vec3f(7.1, 3.4, 5.2)) * 2.0 - 1.0);
+          let patchGate = smoothstep(0.34, 0.66, deformNoise(in.rest * vec3f(0.22, 0.55, 0.24) + vec3f(3.1, 1.7, 5.4)));
+          let scratchLine = max(scratchA * 0.72 + scratchB * 0.28, scratchB) * patchGate;
+          let fieldPrimer = smoothstep(mix(0.86, 0.74, scrapeCore), mix(0.93, 0.83, scrapeCore), scratchLine) * scrapeCore * 0.78;
+          let primerStreak = select(smoothstep(0.66, 0.74, streakField) * scrapeCore * 0.56, fieldPrimer, field);
+          let steelStreak = select(smoothstep(0.75, 0.82, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84, smoothstep(mix(0.91, 0.83, scrapeCore), mix(0.97, 0.90, scrapeCore), scratchLine) * smoothstep(0.56, 0.86, in.supportScuff.w) * 0.65, field) * paintShare;
+          let creaseShadow = select(smoothstep(0.62, 0.88, abs(crinkleA * 2.0)) * scrapeCore * 0.36, 0.0, field);
+          let primerCol = select(vec3f(0.16, 0.17, 0.19), vec3f(0.14, 0.14, 0.15), field);
+          let bareSteel = select(mix(vec3f(0.50, 0.53, 0.58), vec3f(0.68, 0.71, 0.76), streakB), mix(vec3f(0.42, 0.43, 0.45), vec3f(0.56, 0.57, 0.59), scratchB), field);
+          m.albedo = mix(m.albedo, primerCol, primerStreak);
+          m.albedo = mix(m.albedo, bareSteel, steelStreak);
+          m.albedo *= (1.0 - creaseShadow);
+          m.flopColor = mix(m.flopColor, primerCol, primerStreak);
+          m.flopColor = mix(m.flopColor, bareSteel, steelStreak);
+          m.rough = mix(m.rough, select(0.64, 0.70, field), primerStreak);
+          m.rough = mix(m.rough, select(0.28, 0.44, field), steelStreak);
+          m.metal = mix(m.metal, select(0.14, 0.06, field), primerStreak);
+          m.metal = mix(m.metal, select(0.84, 0.45, field), steelStreak);
+          m.coat *= (1.0 - max(primerStreak * 0.85, steelStreak));
+          m.iridescence *= (1.0 - max(primerStreak, steelStreak));
+          m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerStreak, steelStreak));
+          m.ao *= (1.0 - creaseShadow * 0.45);
+        }
+      }
+      if (!front) {
+        m.albedo = vec3f(.16,.17,.18); m.flopColor = m.albedo; m.metal = .78; m.rough = .46;
+        m.coat = 0; m.flopPower = 0; m.coatTint = vec3f(1.0); m.iridescence = 0; m.anisotropy = 0;
+      }
+    }
+    case GLASS: {
+      if ((mode & ${OPAQUE_GLASS}u) != 0u) {
+        // A coarse far skin has no cabin behind its panes: dark smoked privacy glass that only reflects.
+        m.optics = 0.0; m.albedo = vec3f(0.014, 0.017, 0.022); m.flopColor = m.albedo; m.flopPower = 0.0;
+        m.rough = 0.04; m.metal = 0.0; m.coat = 1.0; m.coatRough = 0.03; m.dielectric = 0.06;
+      } else {
+        m.optics = 1;
+        let size = vec3f(textureDimensions(baseline));
+        let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,obj.state.w > .5);
+        let towardRear = select(longitudinal,1.0-longitudinal,(mode & 8u) == 0u);
+        // OEM glazing: a light green-grey solar tint on the windscreen and front doors, and privacy glass that steps in
+        // at the B-pillar (about 54% back from the nose) over the rear doors, quarter lights and hatch.
+        let smoked = mix(vec3f(.60,.66,.64),vec3f(.17,.18,.20),smoothstep(.51,.56,towardRear));
+        m.dispersion = select(vec3f(.96,.97,.98),smoked,front);
+        // Raked windshield reads as laminated glass with a stronger sky sheen than the side panes.
+        let axialN = select(in.restNormal.x,in.restNormal.z,obj.state.w > .5);
+        let forwardN = select(axialN,-axialN,(mode & 8u) != 0u);
+        m.dielectric = mix(.048,.072,smoothstep(.28,.5,forwardN));
+        m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
+        // OEM ceramic frit: an opaque gloss-black band round the windscreen (about 10 cm along the glass at the cowl,
+        // 8 cm at the header, 6 cm down each A-pillar) fading out over a dot-matrix's worth inward, so the bonded edge
+        // never shows. Fractions of the Richter's rest box, measured from its baked pane: foot at .614 of the height,
+        // header .874, half-width .331 of the width up to .70 of the height and narrowing .36 cells per cell above,
+        // and 1.9 cells along the raked glass per cell of height. A pane outline from the bake would generalise it.
+        if (forwardN > .3 && towardRear < .45) {
+          let wide = obj.state.w > .5;
+          let lateral = abs(select(in.rest.z - size.z*.5, in.rest.x - size.x*.5, wide));
+          let halfW = .331*select(size.z,size.x,wide) - max(0.0, in.rest.y - .70*size.y)*.36;
+          let edge = min(min((in.rest.y - .614*size.y)*1.9/4.0, (.874*size.y - in.rest.y)*1.9/3.2), (halfW - lateral)/2.4);
+          let frit = 1.0 - smoothstep(1.0, 1.6, edge);
+          m.dispersion = mix(m.dispersion, vec3f(.012), frit);
+          m.albedo = mix(m.albedo, vec3f(.012), frit);
+        }
+      }
+      if (obj.state.y > 0.0) {
+        let delta = in.rest-obj.crackCenter.xyz;
+        let g00 = dot(localX,localX);
+        let g11 = dot(localY,localY);
+        let g01 = dot(localX,localY);
+        let uvImpact = mat2x2f(du,dv) * (mat2x2f(vec2f(g11,-g01),vec2f(-g01,g00))
+            * vec2f(dot(delta,localX),dot(delta,localY)) / max(g00*g11-g01*g01,1e-12));
+        let crackP = select(delta.xy*0.065, uvImpact, g00*g11-g01*g01 > 1e-12 && abs(determinant) > 1e-9);
+        let crack = crackMask(crackP,obj.state.y,obj.crackCenter.w,aa);
+        m.albedo = mix(m.albedo,vec3f(.84,.88,.92),crack*.90);
+        m.dispersion *= (1.0-0.84*crack);
+        m.rough = clamp(m.rough + crack*.52, .04, .92);
+        m.emission = vec3f(.44,.47,.51)*crack;
+        m.reactive = .90;
+      }
+    }
+    case TRIM_MATTE: {
+      let size = vec3f(textureDimensions(baseline));
+      let halfW = size.z * 0.5;
+      let nx = in.rest.x / max(size.x, 1.0);
+      let ny = in.rest.y / max(size.y, 1.0);
+      let ndz = abs(in.rest.z - halfW) / max(size.z, 1.0);
+      if (sub == SUB_TRIM_MATTE_FRIT) {
+        let edge = min(min(uv.x,1-uv.x),min(uv.y,1-uv.y));
+        let dots = aaEdge(length(fract(uv*vec2f(19,23))-.5)-.20,aa*23.0);
+        let frit = max(aaEdge(edge-0.32,aa),aaEdge(edge-0.45,aa)*dots);
+        m.albedo = mix(m.albedo,vec3f(.009,.011,.013),frit);
+        m.rough = mix(preset.roughness,.29,frit);
+      } else if (sub == SUB_TRIM_MATTE_GRILLE_INTAKE && (obj.parts.y >> ${LIVERY_GRILLE_SHIFT}u) == ${LIVERY_GRILLE.honeycomb}u) {
+        // #584 a wide honeycomb grille (style 1): a fine hex mesh on the forward faces, satin black around it.
+        let facing = smoothstep(.35, .62, abs(in.restNormal.x));
+        let hp = vec2f(in.rest.z * 0.62, in.rest.y * 0.95);
+        let rowShift = floor(hp.y) * 0.5;
+        let cell = abs(fract(vec2f(hp.x + rowShift, hp.y)) - vec2f(0.5));
+        let hexD = max(cell.x * 1.15 + cell.y * 0.55, cell.y);
+        // Filtered by the pixel's footprint in hex cells: where the bar turns away (or is far) a cell spans a few
+        // pixels or less, and the unfiltered ribs alias into a row of bright glyphs. There it fades to satin.
+        let hexFoot = length(vec2f(localX.z * 0.62, localX.y * 0.95)) + length(vec2f(localY.z * 0.62, localY.y * 0.95));
+        let resolved = 1.0 - smoothstep(0.18, 0.42, hexFoot);
+        let sharp = smoothstep(0.30 - hexFoot * 0.5, 0.40 + hexFoot * 0.5, hexD);
+        let rib = mix(1.0, mix(0.55, sharp, resolved), facing);
+        m.albedo = mix(vec3f(0.004, 0.005, 0.006), vec3f(0.020, 0.022, 0.026), rib);
+        m.flopColor = m.albedo;
+        m.rough = mix(0.86, 0.44, rib);
+        m.metal = 0.03;
+        m.coat = 0.2 * rib * facing * resolved;
+        m.ao *= mix(0.40, 0.92, rib);
+      } else if (sub == SUB_TRIM_MATTE_GRILLE_INTAKE) {
+        // Crisp procedural dark recessed horizontal louver / honeycomb shading for front intakes & grille shutters.
+        // Normalized ratios of baseline size so upper grille, lower intake, splitter bar, and side curtains scale to any car.
+        let isUpperGrille = ny >= 0.354286 && ndz < 0.183333;
+        let isCenterLower = ndz < 0.194444 && ny < 0.328571;
+        let tLen = inverseSqrt(max(dot(t, t), 1e-12));
+        let bLen = inverseSqrt(max(dot(b, b), 1e-12));
+        if (isUpperGrille) {
+          // Deep recessed dark horizontal radiator / active shutter slats behind 3D kidney bars.
+          let slatPhase = fract(in.rest.y * 0.85);
+          let slatFace = smoothstep(0.14, 0.30, slatPhase) * (1.0 - smoothstep(0.68, 0.84, slatPhase));
+          // Matte black plastic, as on the real grille: no coat, so the studio tubes do not streak across the slats.
+          m.albedo = mix(vec3f(0.005, 0.006, 0.008), vec3f(0.015, 0.017, 0.021), slatFace);
+          m.rough = mix(0.88, 0.72, slatFace);
+          m.metal = 0.02;
+          m.coat = 0.0;
+          m.ao *= mix(0.45, 0.85, slatFace);
+        } else if (isCenterLower) {
+          // Recessed lower center honeycomb mesh + crisp horizontal structural splitter bar.
+          let hp = vec2f(in.rest.z * 0.72, in.rest.y * 1.15);
+          let rowShift = floor(hp.y) * 0.5;
+          let cell = abs(fract(vec2f(hp.x + rowShift, hp.y)) - vec2f(0.5));
+          let hexD = max(cell.x * 1.15 + cell.y * 0.55, cell.y);
+          let rib = smoothstep(0.32, 0.42, hexD);
+          let hBar = 1.0 - smoothstep(0.35, 0.58, abs(ny - 0.26) * size.y);
+          let solid = max(rib, hBar);
+          m.albedo = mix(vec3f(0.005, 0.006, 0.008), vec3f(0.018, 0.020, 0.024), solid);
+          m.rough = mix(0.82, 0.24, solid);
+          m.metal = 0.04;
+          m.coat = 0.35 * solid;
+          m.ao *= mix(0.42, 0.90, solid);
+          m.normal = normalize(n + b * bLen * (0.14 * hBar));
+        } else {
+          // Corner air-curtain intakes: gloss-black outer frame + crisp dark recessed horizontal louver fins.
+          let louverP = fract(in.rest.y * 0.52);
+          let finLip = smoothstep(0.16, 0.28, louverP) * (1.0 - smoothstep(0.54, 0.68, louverP));
+          let finTilt = (louverP - 0.38) * finLip;
+          m.albedo = mix(vec3f(0.007, 0.008, 0.011), vec3f(0.022, 0.024, 0.029), finLip);
+          m.rough = mix(0.68, 0.20, finLip);
+          m.metal = 0.04;
+          m.coat = 0.45 * finLip;
+          m.ao *= mix(0.55, 0.92, finLip);
+          m.normal = normalize(n + (b * bLen * (0.18 * finTilt) + t * tLen * 0.04));
+        }
+      } else if ((in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) && (obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) == 0u) {
+        // Dark matte rubberized undercoating for inner wheel-arch aprons & engine bay cavities (zero blue sky gloss).
+        m.albedo = vec3f(0.020, 0.022, 0.025);
+        m.rough = 0.90;
+        m.metal = 0.04;
+        m.coat = 0.0;
+        m.dielectric = 0.02;
+        if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && nx > 0.912234 && abs(n.x) > 0.62) {
+          // Recessed dark anodized horizontal aluminum radiator cooling fins.
+          let fin = smoothstep(0.22, 0.72, abs(fract(in.rest.y * 2.2) - 0.5) * 2.0);
+          let rib = 1.0 - smoothstep(0.08, 0.16, abs(fract(in.rest.z * 0.18) - 0.5));
+          let coreVal = max(fin * 0.85, rib);
+          m.albedo = mix(vec3f(0.009, 0.010, 0.012), vec3f(0.030, 0.032, 0.036), coreVal);
+          m.rough = mix(0.94, 0.64, coreVal);
+          m.metal = mix(0.04, 0.22, coreVal);
+        }
+        if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u) {
+          if (sub == SUB_TRIM_MATTE_BAY_COVER) {
+            // Satin graphite engine cover and airbox with a faint cast grain.
+            let grain = deformNoise(in.rest * 1.7);
+            m.albedo = mix(vec3f(0.050, 0.052, 0.056), vec3f(0.072, 0.074, 0.079), grain);
+            m.rough = 0.46;
+            m.coat = 0.0;
+            m.dielectric = 0.04;
+          } else if (sub == SUB_TRIM_MATTE_BAY_CAP) {
+            // Service caps: oil filler, dipstick, coolant and brake fluid in OEM yellow.
+            m.albedo = vec3f(0.78, 0.55, 0.04);
+            m.rough = 0.38;
+            m.metal = 0.0;
+            m.dielectric = 0.045;
+          } else if (sub == SUB_TRIM_MATTE_BAY_FRAME) {
+            // Firewall, cowl lip and frame rails in body-shell grey primer.
+            m.albedo = vec3f(0.11, 0.112, 0.118);
+            m.rough = 0.62;
+            m.dielectric = 0.04;
+          } else if (sub == SUB_TRIM_MATTE_BAY_TANK) {
+            // Translucent off-white fluid reservoirs.
+            m.albedo = vec3f(0.50, 0.49, 0.45);
+            m.rough = 0.34;
+            m.dielectric = 0.045;
+          }
+        }
+      }
+    }
+    case CHROME_METAL: {
+      // Smoked dark chrome (a patrol car's exhaust tips): a dim, still-mirror metal.
+      if (sub == SUB_CHROME_METAL_DARK_CHROME) {
+        m.albedo *= vec3f(0.28, 0.285, 0.30);
+        m.flopColor = m.albedo;
+        m.rough = max(m.rough, 0.18);
+      }
+    }
+    case LAMP: {
+      m.optics = 2;
+      m.dielectric = .05054;
+      m.coat = 1;
+      let rear = sub >= SUB_LAMP_RL;
+      let outward = select(uv.x,1.0-uv.x,sub == SUB_LAMP_FL || sub == SUB_LAMP_RR);
+      let footprint = abs(du)+abs(dv);
+      let lampAA = max(.56*footprint.y,footprint.x);
+      if (sub == 0u) {
+        let size = vec3f(textureDimensions(baseline));
+        let frontZ = obj.state.w > 0.5;
+        let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,frontZ);
+        let frontHalf = (longitudinal >= .5) != ((obj.sizeMode.w & 8u) != 0u);
+        m.albedo = select(vec3f(.32,.009,.016),vec3f(.64,.20,.015),frontHalf);
+        m.rough = .14;
+      } else if (sub > SUB_LAMP_RR) {
+        // #584 patrol strobes (sf/hero-equipment.mjs): red, blue and amber lenses glowing low and flashing in
+        // double pulses, red and blue and each side out of phase.
+        let lens = select(select(vec3f(${PATROL_AMBER}),vec3f(${PATROL_BLUE}),sub == SUB_LAMP_STROBE_BLUE),vec3f(${PATROL_RED}),sub == SUB_LAMP_STROBE_RED);
+        m.albedo = lens*.22 + vec3f(.006);
+        m.flopColor = m.albedo;
+        m.rough = .12;
+        let phase = u32(in.rest.z < f32(textureDimensions(baseline).z)*.5) + 2u*u32(sub == SUB_LAMP_STROBE_BLUE);
+        let flash = f32((u32(view.localLampFrame.w) >> phase) & 1u);
+        // An ejected panel (mode bit 4) or a wreck (WRECKED) is dark, as its lamps are.
+        let live = select(1.0, 0.0, (obj.sizeMode.w & ${4 | WRECKED}u) != 0u);
+        m.emission = lens*(.55 + 5.5*flash)*knobs.lamps0.x*live;
+      } else if (sub <= SUB_LAMP_RR) {
+        let rawLamp = select(obj.lampMask[sub-SUB_LAMP_FL],0.0,(obj.sizeMode.w&4u)!=0u);
+        let shattered = rawLamp < -0.5;
+        let gain = max(rawLamp, 0.0) * knobs.lamps0.x;
+        if (shattered && !rear) {
+          // #584 stage 2: a smashed headlamp. The lens stays in its frame as cracked smoked polycarbonate: shards that
+          // each catch the sky at their own tilt, stress-whitened crack lines between them, radial cracks from the
+          // blow at the outer lower corner, and a few shards gone, showing the dark housing. Behind it the reflector
+          // shelves and projector shrouds are dull and broken and the DRL guide survives in pieces.
+          m.optics = 0.0;
+          m.emission = vec3f(0.0);
+          let vDir = normalize(view.eye.xyz - in.world);
+          let tUnit = t * inverseSqrt(max(dot(t, t), 1e-12));
+          let bUnit = b * inverseSqrt(max(dot(b, b), 1e-12));
+          let outDir = select(tUnit, -tUnit, sub == SUB_LAMP_FL);
+          let vz = max(dot(vDir, n), 0.32);
+          let parallax = clamp(vec2f(dot(vDir, outDir), dot(vDir, bUnit)) / vz, vec2f(-0.75), vec2f(0.75));
+          let optics = frontOptics(uv, outward, parallax, footprint);
+          let shards = lampShards(vec2f(outward, uv.y), lampAA);
+          let gone = shards.z;
+          let crack = shards.x;
+          // Behind the lens: dulled, broken reflector chrome and dark projector bowls in a sooty housing.
+          let shelfKept = step(0.38, shards.y);
+          var inner = vec3f(0.010, 0.011, 0.014);
+          inner = mix(inner, vec3f(0.018, 0.020, 0.026), optics.projDome);
+          inner = mix(inner, vec3f(0.30, 0.31, 0.33), optics.shelf * shelfKept);
+          inner = mix(inner, vec3f(0.42, 0.44, 0.47), optics.drl * step(0.5, shards.y) * 0.8);
+          inner = mix(inner, vec3f(0.006, 0.007, 0.009), optics.gasket);
+          let innerMetal = optics.shelf * shelfKept * 0.85;
+          // The lens over it: smoked where a shard holds, nothing where it fell out, white along each crack.
+          let smoked = inner * 0.78 + vec3f(0.006, 0.007, 0.009);
+          let hole = inner * 0.45;
+          m.albedo = mix(smoked, hole, gone);
+          m.albedo = mix(m.albedo, vec3f(0.58, 0.59, 0.61), crack * (1.0 - gone));
+          m.flopColor = m.albedo;
+          m.metal = mix(innerMetal * 0.6, innerMetal * 0.4, gone) * (1.0 - crack);
+          m.rough = mix(mix(0.30, 0.55, gone), 0.34, crack);
+          m.coat = 0.75 * (1.0 - gone) * (1.0 - crack) * (1.0 - optics.gasket * 0.65);
+          let coatRough2 = 0.03 * 0.03;
+          m.coatRough = sqrt(sqrt(coatRough2 * coatRough2 + variance));
+          m.ao = mix(1.0, 0.45, gone);
+          // Each shard sits at its own tilt, so the sky breaks into facets across the lens.
+          let tilt = (shards.yw - vec2f(0.5)) * 0.18 * (1.0 - gone);
+          m.normal = normalize(m.normal + tUnit * tilt.x + bUnit * tilt.y);
+        } else if (shattered) {
+          // Knocked-out smashed headlamp cavity: deep dark recessed housing, crooked broken dual-projector metal buckets,
+          // and asymmetric cracked polycarbonate shards clinging only to two corners (zero cartoon starburst!).
+          m.optics = 0.0;
+          m.coat = 0.0;
+          m.emission = vec3f(0.0);
+          let cavityNoise = deformNoise(in.rest * 0.95);
+          // Crooked recessed broken dual-projector rings inside the smashed housing
+          let pA = vec2f((outward - 0.33) * 0.95 + (uv.y - 0.44) * 0.30, (uv.y - 0.44) * 0.95 - (outward - 0.33) * 0.30);
+          let pB = vec2f((outward - 0.68) * 0.92 - (uv.y - 0.54) * 0.38, (uv.y - 0.54) * 0.92 + (outward - 0.68) * 0.38);
+          let rA = length(pA * vec2f(1.35, 1.95));
+          let rB = length(pB * vec2f(1.35, 1.95));
+          let brokenRing = max(aaEdge(abs(rA - 0.17) - 0.024, lampAA), aaEdge(abs(rB - 0.16) - 0.022, lampAA) * step(0.0, pB.y + 0.04));
+          let innerBowl = max(aaEdge(rA - 0.15, lampAA), aaEdge(rB - 0.14, lampAA)) * 0.45;
+          // Asymmetric corner shards only (upper-inner corner & outer tip), bounded by sharp straight fracture planes
+          let cornerA = aaEdge((outward * 0.92 + (1.0 - uv.y) * 1.15) - 0.42 - 0.04 * sin(outward * 18.0), lampAA);
+          let cornerB = aaEdge(((1.0 - outward) * 1.05 + uv.y * 0.85) - 0.38 - 0.03 * cos(uv.y * 16.0), lampAA);
+          let outerLip = aaEdge(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) - 0.045, lampAA);
+          let shard = max(max(cornerA, cornerB), outerLip * 0.55);
+          let crackLine = max(
+            aaEdge(abs((outward - 0.18) * 1.3 + (uv.y - 0.82) * 0.7) - 0.012, lampAA) * cornerA,
+            aaEdge(abs((outward - 0.84) * 0.8 - (uv.y - 0.22) * 1.2) - 0.012, lampAA) * cornerB,
+          );
+          let cavityCol = mix(vec3f(0.012, 0.014, 0.018), vec3f(0.034, 0.037, 0.043), cavityNoise * 0.6);
+          let reflCol = vec3f(0.16, 0.18, 0.21);
+          let shardCol = mix(vec3f(0.46, 0.50, 0.55), vec3f(0.84, 0.88, 0.92), crackLine);
+          m.albedo = mix(cavityCol, vec3f(0.045, 0.052, 0.062), innerBowl);
+          m.albedo = mix(m.albedo, reflCol, brokenRing * 0.82);
+          m.albedo = mix(m.albedo, shardCol, shard * 0.84);
+          m.metal = mix(mix(0.16, 0.65, brokenRing), 0.14, shard);
+          m.rough = mix(mix(0.84, 0.38, brokenRing), 0.22, shard);
+          m.coat = shard * 0.72;
+          m.ao = mix(0.30, 0.92, max(shard, brokenRing * 0.65));
+          let tLen = inverseSqrt(max(dot(t, t), 1e-12));
+          let bLen = inverseSqrt(max(dot(b, b), 1e-12));
+          m.normal = normalize(m.normal + (t * tLen * (cornerA - cornerB) * 0.24 + b * bLen * (brokenRing * 0.22 - crackLine * 0.28)));
+        } else if (rear) {
+          let p = vec2f(outward,uv.y)*REAR_ASPECT;
+          let rearAA = max(footprint.x*REAR_ASPECT.x,footprint.y);
+          let panel = 1.0-aaEdge(abs(outward-.555)-.013,footprint.x);
+          let d = rearGuideDist(p)-.048;
+          let ribbon = aaEdge(d,rearAA);
+          let core = aaEdge(d+.023,rearAA);
+          let reverseDist = min(rearSegment(p,vec2f(.14,.45),vec2f(.53,.51)),
+            rearSegment(p,vec2f(.58,.52),vec2f(.77,.52)));
+          let reverseBar = aaEdge(reverseDist-.024,rearAA)*panel;
+          let wrap = aaEdge(boxDist(p-vec2f(.97,.51)*REAR_ASPECT,vec2f(.022,.16)),rearAA);
+          let ruby = max(ribbon*panel,wrap*.40);
+          m.albedo = mix(vec3f(.010,.012,.016),vec3f(.26,.008,.014),ruby);
+          m.albedo = mix(m.albedo,vec3f(.20,.22,.24),reverseBar);
+          m.metal = .25*reverseBar;
+          m.rough = mix(.14,.22,reverseBar);
+          let coatRough2 = .04*.04;
+          m.coatRough = sqrt(sqrt(coatRough2*coatRough2+variance));
+          let scatter = .14*exp(-max(d,0.0)*18.0)*(1.0-reverseBar);
+          let guide = mix(vec3f(3.8,.035,.025)*ribbon,vec3f(6.5,.78,.10),core);
+          m.emission = ((guide+vec3f(scatter,.01*scatter,.01*scatter))*panel
+            + vec3f(.48,.013,.009)*wrap)*gain;
+        } else {
+          // Deep gloss-black smoked polycarbonate headlight housing matching rear LCI depth.
+          let vDir = normalize(view.eye.xyz - in.world);
+          let tUnit = t * inverseSqrt(max(dot(t, t), 1e-12));
+          let bUnit = b * inverseSqrt(max(dot(b, b), 1e-12));
+          let outDir = select(tUnit, -tUnit, sub == SUB_LAMP_FL);
+          let vz = max(dot(vDir, n), 0.32);
+          let parallax = clamp(vec2f(dot(vDir, outDir), dot(vDir, bUnit)) / vz, vec2f(-0.75), vec2f(0.75));
+          let optics = frontOptics(uv, outward, parallax, footprint);
+          var housingCol = vec3f(0.008, 0.010, 0.014);
+          var housingRough = 0.14;
+          var housingMetal = 0.0;
+          // Recessed dark bi-LED projector domes.
+          housingCol = mix(housingCol, vec3f(0.012, 0.016, 0.028), optics.projDome);
+          housingRough = mix(housingRough, 0.08, optics.projDome);
+          // Bright vacuum-metallised silver reflector shelves & projector shrouds behind the smoked lens.
+          housingCol = mix(housingCol, vec3f(0.62, 0.65, 0.70), optics.shelf);
+          housingMetal = mix(housingMetal, 0.94, optics.shelf);
+          housingRough = mix(housingRough, 0.16, optics.shelf);
+          // Subtle Adaptive LED cobalt-blue accent strips.
+          housingCol = mix(housingCol, vec3f(0.05, 0.26, 0.85), optics.blueAccent);
+          housingMetal = mix(housingMetal, 0.65, optics.blueAccent);
+          // Finely ribbed matte-black louvered upper visor above the amber bar.
+          let visorCol = mix(vec3f(0.012, 0.014, 0.018), vec3f(0.036, 0.040, 0.046), optics.visorRib);
+          housingCol = mix(housingCol, visorCol, optics.visor);
+          housingRough = mix(housingRough, 0.56, optics.visor);
+          housingMetal *= (1.0 - optics.visor);
+          // Frosted acrylic white DRL light-guide body (visible even when unpowered).
+          housingCol = mix(housingCol, vec3f(0.76, 0.80, 0.86), optics.drl * 0.82);
+          housingRough = mix(housingRough, 0.24, optics.drl);
+          // Clean dark perimeter rubber bezel gasket.
+          housingCol = mix(housingCol, vec3f(0.004, 0.005, 0.007), optics.gasket);
+          housingRough = mix(housingRough, 0.42, optics.gasket);
+          housingMetal *= (1.0 - optics.gasket);
+          m.albedo = housingCol;
+          m.flopColor = housingCol;
+          m.rough = housingRough;
+          m.metal = housingMetal;
+          m.coat = 1.0 - optics.gasket * 0.65;
+          let coatRough2 = 0.032 * 0.032;
+          m.coatRough = sqrt(sqrt(coatRough2 * coatRough2 + variance));
+          let amber = mix(vec3f(3.8, 1.15, 0.09), vec3f(5.4, 2.05, 0.22), optics.browCore) * optics.brow;
+          let drlEmit = (vec3f(8.2, 8.7, 9.5) * optics.drl
+            + vec3f(1.8, 2.0, 2.3) * optics.drlCore
+            + vec3f(0.16, 0.19, 0.24) * optics.drlGlow * (1.0 - optics.drl)) * knobs.lamps0.y;
+          let projector = vec3f(0.95, 1.05, 1.25) * optics.projDome * smoothstep(0.65, 1.0, gain);
+          m.emission = (amber + drlEmit) * gain + projector;
+        }
+      }
+      if (dot(m.emission,m.emission)>1e-6) { m.reactive = .90; }
+    }
+    case CABIN_SHELL: {
+      m.normal = n;
+    }
+    case BADGE_PLATE: {
+      if (sub == SUB_BADGE_PLATE_ROUNDEL) {
+        let mark = roundel(uv,aa);
+        m.albedo = mix(m.albedo,mark.colour,mark.disc);
+        m.flopColor = mix(m.flopColor,mark.colour,mark.disc);
+        m.metal = mix(m.metal,mark.metal,mark.disc);
+        m.rough = mix(m.rough,mark.rough,mark.disc);
+        m.coat = mix(m.coat,mix(.82,.25,mark.ring),mark.disc);
+        m.coatTint = mix(m.coatTint,vec3f(1.0),mark.disc);
+        m.iridescence *= 1.0-mark.disc;
+        m.anisotropy *= 1.0-mark.disc;
+        m.flopPower *= 1.0-mark.disc;
+      } else if (sub == SUB_BADGE_PLATE_PLATE_FRONT || sub == SUB_BADGE_PLATE_PLATE_REAR) {
+        // An exempt car's blank white plates (the livery's blankPlates) carry no characters.
+        let blankPlate = (obj.parts.y & ${LIVERY_BLANK_PLATES}u) != 0u;
+        m.albedo = select(plateColour(vec2f(select(uv.x,1.0-uv.x,sub == SUB_BADGE_PLATE_PLATE_REAR),uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75)),vec3f(.80,.81,.80),blankPlate);
+        m.flopColor = m.albedo;
+        m.metal = 0;
+        m.rough = .38;
+        m.coat = 0;
+        m.coatTint = vec3f(1.0);
+        m.iridescence = 0;
+        m.anisotropy = 0;
+      }
+    }
+    default: {
+      // CUT_CORE is generated geometry. Its material never takes an atlas or exterior projection.
+      let recessed = smoothstep(2.0, 3.2, length(in.rest - in.supportScuff.xyz));
+      let shear = 0.07 * (deformNoise(in.rest * vec3f(4.0, 22.0, 4.0)) - 0.5);
+      let brightSteel = clamp(vec3f(0.56, 0.59, 0.63) + vec3f(shear), vec3f(0.46), vec3f(0.70));
+      let darkSteel = clamp(vec3f(0.055, 0.060, 0.068) + vec3f(shear * 0.25), vec3f(0.038), vec3f(0.092));
+      let steelCol = mix(brightSteel, darkSteel, recessed);
+      m = Material(steelCol,vec3f(0),vec3f(0),mix(.30,.82,recessed),mix(.78,.24,recessed),0,mix(1.0,0.45,recessed),.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
+        vec3f(1.0),0,400.0,1.5,0,0,0.0);
+    }
+  }
+  if (masked) {
+    let gloss = clamp(surfaceTexel.b*maskInv, 0.0, 1.0);
+    let shut = clamp(surfaceTexel.g*maskInv, 0.0, 1.0) * maskCoverage * (1.0 - trimAmt);
+    let trimPreset = unpackOem(OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[TRIM_MATTE]]);
+    // Satin-gloss Shadowline window surround, pillar trim and breather; satin arch, sill and bumper trim. A mirror
+    // coat drew the studio's strips as ragged white glare along the roof rail and window arch.
+    let trimAlbedo = mix(trimPreset.baseColor, vec3f(.010,.011,.013), gloss);
+    let trimCoat = pow(mix(trimPreset.coatRoughness, .14, gloss), 4.0);
+    m.albedo = mix(m.albedo, trimAlbedo, trimAmt);
+    m.flopColor = mix(m.flopColor, trimAlbedo, trimAmt);
+    m.flopPower *= 1.0 - trimAmt;
+    m.rough = mix(m.rough, mix(trimPreset.roughness, .28, gloss), trimAmt);
+    m.metal = mix(m.metal, trimPreset.metallic, trimAmt);
+    m.coat = mix(m.coat, mix(trimPreset.coatWeight, .35, gloss), trimAmt);
+    m.coatRough = mix(m.coatRough, sqrt(sqrt(trimCoat + variance)), trimAmt);
+    m.coatTint = mix(m.coatTint, trimPreset.coatTint, trimAmt);
+    m.iridescence = mix(m.iridescence, trimPreset.iridescence, trimAmt);
+    m.anisotropy = mix(m.anisotropy, trimPreset.anisotropy, trimAmt);
+    m.reactive = mix(m.reactive, LAYER_REACTIVE[TRIM_MATTE], trimAmt);
+    // The panel gap along the source's own shut line, darkened as the traced seam strip was.
+    let darkening = 1.0 - clamp(.62 * knobs.paint1.z,0,.9) * shut;
+    m.albedo *= darkening;
+    m.flopColor *= darkening;
+    m.ao -= .22 * shut;
+    m.coat *= 1.0 - .7 * shut;
+  }
+  if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && !CAP && layer != CUT_CORE) {
+    // Textured modular sub-mesh: the atlas holds its own sRGB albedo + roughness in 2x2 per-triangle-pair
+    // blocks whose corner UVs sit on texel centres. Sample mip 0 with zero gradients (textureSampleGrad is
+    // valid in non-uniform control flow) so the bilinear blend stays inside one block.
+    let subTex = textureSampleGrad(atlas, atlasSampler, in.uv, vec2f(0.0), vec2f(0.0));
+    let subAlbedo = pow(max(subTex.rgb, vec3f(0.0)), vec3f(2.2));
+    m.albedo = subAlbedo;
+    m.flopColor = subAlbedo;
+    m.flopPower = 0.0;
+    m.rough = clamp(subTex.a, 0.08, 0.96);
+    m.metal = select(0.04, 0.84, layer == CHROME_METAL);
+    m.coat = select(0.0, 0.25, layer == BODY_PAINT);
+    m.dielectric = 0.04;
+    m.optics = 0.0;
+    m.emission = vec3f(0.0);
+    m.iridescence = 0.0;
+    m.anisotropy = 0.0;
+    m.atlasSample = subTex;
+  }
+  if (DETAIL_ATLAS && !CAP && layer != CUT_CORE) {
+    // Procedural LAMP optics (sub 1..4) and procedural front intakes (TRIM_MATTE sub 9)
+    // NEVER sample detailAtlas so blurry AI-GLB textures cannot ghost underneath them.
+    var zone = vec2f(0);
+    var tile = vec2f(0);
+    var scale = vec2f(.5);
+    var focal = false;
+    if (layer == CABIN_SHELL && sub == SUB_CABIN_SHELL_COCKPIT_DISPLAY) {
+      zone = vec2f(.5,0);
+      focal = true;
+    } else if (layer == BADGE_PLATE && (sub == SUB_BADGE_PLATE_PLATE_FRONT || sub == SUB_BADGE_PLATE_PLATE_REAR) && (obj.parts.y & ${LIVERY_BLANK_PLATES}u) == 0u) {
+      zone = vec2f(.5,.5);
+      tile = vec2f(f32(sub-SUB_BADGE_PLATE_PLATE_FRONT)*.25,0);
+      scale = vec2f(.25,.5);
+      focal = true;
+    }
+    if (focal) {
+      let inset = .5/vec2f(textureDimensions(detailAtlas));
+      let span = scale - 2.0*inset;
+      let detailSample = textureSampleGrad(detailAtlas,atlasSampler,zone+tile+inset+clamp(uv,vec2f(0),vec2f(1))*span,du*span,dv*span);
+      if (detailSample.a > .001) { m.albedo = mix(m.albedo,detailSample.rgb,detailSample.a); }
+    }
+  }
+  let char = charAt(in.rest);
+  m.charAmt = char;
+  if (char > 0.001) {
+    let macroN = deformNoise(in.rest * 0.08);
+    let midN = deformNoise(in.rest * 0.24 + vec3f(4.3, 1.7, 6.2));
+    let fineN = deformNoise(in.rest * 0.65 + vec3f(11.1, 7.4, 3.9));
+    let tone = macroN * 0.50 + midN * 0.35 + fineN * 0.15;
+    let bluePatch = smoothstep(0.48, 0.78, midN);
+    let ashPatch = smoothstep(0.58, 0.82, macroN * 0.65 + midN * 0.35) * smoothstep(0.15, 0.65, max(m.normal.y, 0.0));
+    let darkPart = layer == TRIM_MATTE || layer == CABIN_SHELL || in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+    var charCol = mix(vec3f(0.064, 0.066, 0.072), vec3f(0.132, 0.136, 0.144), tone);
+    charCol = mix(charCol, vec3f(0.082, 0.090, 0.106), bluePatch * 0.14);
+    charCol = mix(charCol, vec3f(0.158, 0.154, 0.150), ashPatch * 0.54);
+    var charMetal = mix(mix(0.20, 0.34, fineN), 0.05, ashPatch);
+    var charRough = mix(mix(0.66, 0.84, 1.0 - midN), 0.90, ashPatch);
+    if (darkPart) {
+      // Dark trim, cabin liner, wheel arches, and recessed engine bay char to deep blackened soot
+      // (never brightened to pale grey/beige under firelight).
+      let isBay = in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+      charCol = select(
+        mix(vec3f(0.020, 0.021, 0.024), vec3f(0.048, 0.047, 0.046), tone),
+        mix(vec3f(0.014, 0.015, 0.017), vec3f(0.036, 0.035, 0.034), tone),
+        isBay,
+      );
+      charMetal = select(mix(0.06, 0.14, fineN), mix(0.04, 0.09, fineN), isBay);
+      charRough = select(mix(0.84, 0.94, 1.0 - midN), mix(0.90, 0.96, 1.0 - midN), isBay);
+    }
+    m.albedo = mix(m.albedo, charCol, char);
+    m.flopColor = mix(m.flopColor, charCol, char);
+    m.flopPower *= 1.0 - char;
+    m.rough = clamp(mix(m.rough, charRough, char), 0.04, 1.0);
+    m.metal = mix(m.metal, charMetal, char);
+    m.coat *= 1.0 - char;
+    m.coatTint = mix(m.coatTint, vec3f(1.0), char);
+    m.iridescence *= 1.0 - char;
+    m.anisotropy *= 1.0 - char;
+    m.emission *= 1.0 - char;
+    m.dispersion *= 1.0 - char;
+  }
+  m.ao = mix(1,m.ao,knobs.paint1.w);
+  if (obj.state.x < .5 || obj.state.x > 1.5 || char > 0.0) { m.reactive = .90; }
+  return m;
+}
+
+fn schlick(f0: vec3f, c: f32) -> vec3f {
+  let x = 1.0-clamp(c,0,1);
+  let x2 = x*x;
+  return f0+(1.0-f0)*(x2*x2*x);
+}
+fn specularOcclusion(nv: f32, aoEff: f32, rough: f32) -> f32 {
+  return clamp(pow(nv + aoEff, exp2(-16.0*rough - 1.0)) - 1.0 + aoEff, 0.0, 1.0);
+}
+fn specular(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
+  let a = rough*rough;
+  let a2 = a*a;
+  let nh2 = nh*nh;
+  let d = (1.0-nh2)+a2*nh2;
+  let gV = nl*sqrt(nv*nv*(1.0-a2)+a2);
+  let gL = nv*sqrt(nl*nl*(1.0-a2)+a2);
+  return a2/(PI*d*d)*0.5/max(gV+gL,1e-5);
+}
+struct LightTerms { hdr: vec3f, diffuse: vec3f, coat: vec3f, env: vec3f, trans: vec3f, opacity: f32 }
+fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
+  var m = mIn;
+  // Inner backfaces of ejected breakaway panels and heavily charred surfaces shade as dark matte
+  // stamped charred/primed steel with zero clearcoat and zero sky-blue mirror reflection.
+  let openedBack = !front && crashOpened(in);
+  let matteBack = !front && ((obj.sizeMode.w & 4u) != 0u || m.charAmt > 0.5 || openedBack);
+  if (matteBack) {
+    let grain = deformNoise(in.rest * 0.45);
+    let backCol = mix(vec3f(0.035, 0.037, 0.040), vec3f(0.050, 0.052, 0.056), grain);
+    m.albedo = backCol;
+    m.flopColor = backCol;
+    m.flopPower = 0.0;
+    m.rough = 0.85;
+    m.metal = 0.14;
+    m.coat = 0.0;
+    m.iridescence = 0.0;
+    m.anisotropy = 0.0;
+    m.coatTint = vec3f(1.0);
+    // A gap into the crushed nose: the panel's primed grey steel edge, in its own soft shadow but still catching the
+    // grazing light, never a flat black slot.
+    if (openedBack) {
+      let primer = mix(vec3f(0.085, 0.088, 0.094), vec3f(0.11, 0.113, 0.12), grain);
+      m.albedo = primer;
+      m.flopColor = primer;
+      m.metal = 0.35;
+      m.rough = 0.6;
+      m.ao *= 0.7;
+    }
+  }
+  let n = m.normal;
+  let v = normalize(view.eye.xyz-in.world);
+  let l = view.sun.xyz;
+  let h0 = v+l;
+  let h = h0*inverseSqrt(max(dot(h0,h0),1e-12));
+  let nl = max(dot(n,l),0.0);
+  let nv = max(dot(n,v),.001);
+  let nh = clamp(dot(n,h),0,1);
+  let vh = max(dot(v,h),0.0);
+
+  // Orthonormal material tangent frame (+X tangent, +Z normal) for EPFL RGL dual-lobe GGX evaluator.
+  let tRaw = m.tangent - n * dot(n, m.tangent);
+  let tLen2 = dot(tRaw, tRaw);
+  let fallbackRef = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+  let T = select(normalize(cross(fallbackRef, n)), tRaw * inverseSqrt(tLen2), tLen2 > 1e-8);
+  let B = cross(n, T);
+  let vTan = vec3f(dot(v, T), dot(v, B), nv);
+  let lTan = vec3f(dot(l, T), dot(l, B), dot(l, n));
+
+  let coatR = max(m.coatRough, 0.03);
+  let oemP = OemMaterialPreset(
+    m.albedo, m.metal, max(m.rough, 0.03), m.coat, coatR,
+    m.flopColor, m.flopPower, m.coatTint, m.iridescence,
+    m.iridescenceThicknessNm, m.iridescenceIor, m.anisotropy, m.gratingPeriodNm,
+  );
+  let flop = select(0.0, pow(clamp(1.0 - nv, 0.0, 1.0), m.flopPower), m.flopPower > 0.0);
+  let baseCol = mix(m.albedo, m.flopColor, flop);
+  let f0 = mix(vec3f(m.dielectric), baseCol, m.metal);
+  let reflectGain = knobs.paint1.y;
+  let studio = 1.0 - min(tubeLights.header.w,1.0)*.90;
+  let anchorP = in.world-view.tubeAnchor.xyz;
+  var visibility = 1.0;
+  if (SCENE_LIGHTING && nl > 0.0 && studio > .11 && view.sun.w > 0.0) {
+    let shadow = sunlit(anchorP,n,0u);
+    visibility = select(shadow,1.0,shadow < 0.0);
+  }
+  // The scene supplies the overlay sun in diffuse-light units. GGX and
+  // Lambert here use incident irradiance, so undo the diffuse 1/pi.
+  let solar = view.sunColour.rgb * view.sun.w * knobs.lighting0.y * PI;
+  let sunIrrad = solar * studio * visibility;
+  let reflectionDir = reflect(-v,n);
+  let rough2 = m.rough*m.rough;
+  var fill = view.ambient.xyz;
+  var reflectedSky = fill;
+  var reflectedCoat = fill;
+  var specAO = 1.0;
+  var coatAO = 1.0;
+  if (SCENE_LIGHTING && studio > .11) {
+    // Asphalt is a dark Lambertian reflector under the same incident light.
+    let groundAlbedo = .058;
+    let blend = view.eye.w;
+    // The backdrop's exposure is set for direct viewing. Match its IBL
+    // intensity to the scene's directional light before applying the BRDF.
+    let skyExposure = view.skySunExposure.w * .45;
+    let up = vec3f(0,1,0);
+    let hemi = n.y*.5+.5;
+    var skyUp = fill;
+    var skyDiffuse = fill*hemi;
+    if (blend > 0.0) {
+      skyUp = mix(fill,evalSkyIrradianceSH(up)*(skyExposure/PI),blend);
+      skyDiffuse = mix(skyDiffuse,evalSkyIrradianceSH(n)*(skyExposure/PI),blend);
+    }
+    let height = in.rest.y / f32(textureDimensions(baseline).y);
+    let hasProbe = view.envProbe.x > 0.01;
+    let chassisVisibility = select(
+      mix(select(.40, .62, hasProbe), 1.0, smoothstep(select(.12, .04, hasProbe), select(.68, .32, hasProbe), height)),
+      0.92,
+      in.tags.x == CUT_CORE,
+    );
+    let aoEff = clamp(in.bakedAO*m.ao*chassisVisibility,0.0,1.0);
+    let rawSpecAO = specularOcclusion(nv,aoEff,m.rough);
+    let rawCoatAO = specularOcclusion(nv,aoEff,coatR);
+    specAO = select(rawSpecAO, mix(.50, 1.0, rawSpecAO), hasProbe);
+    coatAO = select(rawCoatAO, mix(.68, 1.0, rawCoatAO), hasProbe);
+    let ground = groundAlbedo*(skyUp + solar*max(l.y,0.0)/PI);
+    let building = .18*(skyUp*.50 + solar*(.35+.20*length(l.xz))/PI);
+    fill = skyDiffuse + ground*(1.0-hemi) + building*(1.0-abs(n.y))*.40;
+    reflectedSky = select(ground, max(ground, skyUp * 0.42 + building * 0.35), in.tags.x == CUT_CORE);
+    reflectedCoat = ground;
+    if (hasProbe) {
+      let probeWeight = clamp(view.envProbe.x, 0.0, 1.0);
+      let maxMip = view.envProbe.y;
+      let probeExpo = view.envProbe.z;
+      let baseMip = clamp(m.rough * maxMip, 0.0, maxMip);
+      let coatMip = clamp(coatR * maxMip, 0.0, maxMip);
+      let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, reflectionDir, baseMip).rgb * probeExpo;
+      let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, reflectionDir, coatMip).rgb * probeExpo;
+      let probeDiff = textureSampleLevel(envProbeTex, envProbeSampler, n, maxMip).rgb * probeExpo;
+      reflectedSky = mix(reflectedSky, probeBase, probeWeight);
+      reflectedCoat = mix(reflectedCoat, probeCoat, probeWeight);
+      fill = mix(fill, probeDiff * 0.65 + fill * 0.35, probeWeight * 0.45);
+    } else if (reflectionDir.y >= 0.0) {
+      var radiance = view.ambient.xyz;
+      if (blend > 0.0) {
+        radiance = mix(radiance,sampleSkyView(reflectionDir,view.skySunExposure.xyz)*skyExposure,blend);
+      }
+      // Near the street horizon, nearby façades replace the distant sky.
+      let horizonBounce = mix(ground,building,smoothstep(0.0,.12,reflectionDir.y));
+      let skyVisibility = smoothstep(.18,.85,reflectionDir.y) * chassisVisibility;
+      let hemispherical = mix(horizonBounce,skyUp,chassisVisibility);
+      reflectedSky = mix(horizonBounce,mix(radiance,hemispherical,clamp(m.rough*1.35,0.0,1.0)),skyVisibility);
+      reflectedCoat = mix(horizonBounce,mix(radiance,hemispherical,clamp(coatR*1.35,0.0,1.0)),skyVisibility);
+    }
+  }
+  var amb = fill * knobs.lighting0.z * studio;
+  if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && in.tags.x != CUT_CORE) {
+    // Indoor fill for textured cockpit / bay assemblies: neutral, a little dimmer than the open sky.
+    amb = mix(vec3f(dot(amb, vec3f(0.2126, 0.7152, 0.0722))), amb, 0.35) * 0.9;
+  }
+  let environmentGain = knobs.lamps0.w;
+  var sky = reflectedSky*specAO*studio*environmentGain;
+  var skyCoat = reflectedCoat*coatAO*studio*environmentGain;
+  if (matteBack) {
+    let skyLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    sky = vec3f(skyLum) * 0.18;
+    skyCoat = vec3f(0.0);
+  } else if (m.charAmt > 0.5) {
+    let skyLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    sky = mix(sky, vec3f(skyLum), 0.72 * smoothstep(0.5, 0.9, m.charAmt));
+  }
+  if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && in.tags.x != CUT_CORE) {
+    // Textured modular sub-meshes sit inside the body: the engine bay deep in a shadowed cavity (keep its
+    // painted contrast, mute the sky to a grey sheen), the cockpit under the roof (no outdoor blue sky in the
+    // leather, a soft neutral sheen on brushed trim).
+    let subLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    let inBay = in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+    let subMetal = select(select(0.30, 0.22, inBay), select(0.70, 0.55, inBay), m.metal > 0.5);
+    sky = mix(sky, vec3f(subLum), 0.85) * subMetal;
+    skyCoat *= 0.15;
+  } else if ((in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) && in.tags.x != CUT_CORE) {
+    // Engine bay components and rubberized inner wheel-arch aprons sit deep inside shadowed cavities,
+    // occluded from open blue sky IBL so cleaved fenders never show bright sky-blue reflections.
+    let bayLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
+    // Chrome/metal bay parts (caps, brace, pipes) keep a soft bright highlight instead of turning to soot.
+    let bayMetal = select(select(0.18, 0.42, in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && in.tags.z != 0u), 0.62, m.metal > 0.5);
+    sky = mix(sky, vec3f(bayLum), 0.78) * bayMetal;
+    skyCoat *= 0.12;
+  }
+  if (tubeLights.header.w > 1.2) {
+    sky = evalZebraDome(reflectionDir,rough2)*environmentGain;
+    skyCoat = evalZebraDome(reflectionDir,coatR*coatR)*environmentGain;
+  } else if (tubeLights.header.y > 0.15) {
+    let sbGain = view.envProbe.w * environmentGain * knobs.lighting0.w;
+    let sbBase = evalStudioSoftboxes(anchorP, reflectionDir, m.rough) * sbGain;
+    let sbCoat = evalStudioSoftboxes(anchorP, reflectionDir, coatR) * sbGain;
+    sky += sbBase * mix(0.65, 1.0, specAO);
+    skyCoat += sbCoat * mix(0.75, 1.0, coatAO);
+  }
+  let exposure = view.ambient.w * knobs.lighting0.x;
+
+  // Dual-lobe RGL environment IBL Fresnel, iridescence, and Beer clearcoat transmittance.
+  var baseF = oemF(nv, f0);
+  if (oemP.iridescence > 0.0) {
+    var opdIbl = 2.0 * oemP.iridescenceThicknessNm * sqrt(oemP.iridescenceIor * oemP.iridescenceIor - 1.0 + nv * nv);
+    if (oemP.gratingPeriodNm > 0.0) {
+      opdIbl = 2.0 * oemP.gratingPeriodNm * nv * sqrt(max(0.0, 1.0 - nv * nv));
+    }
+    baseF = mix(baseF, oemF(nv, oemInterference(opdIbl, oemP.iridescenceIor, f0)), oemP.iridescence);
+  }
+  let dielectricCoat = vec3f(0.04);
+  let coatV = oemF(nv, dielectricCoat).r * m.coat;
+  var coatTransSpec = vec3f(1.0);
+  var coatTransDiff = vec3f(1.0);
+  if (m.coat > 0.0) {
+    let exitT = 1.0 - coatV;
+    let entryTDiff = 1.0 - m.coat * oemF(0.7, dielectricCoat).r;
+    coatTransSpec = vec3f(exitT * exitT);
+    coatTransDiff = vec3f(exitT * entryTDiff);
+    if (any(oemP.coatTint != vec3f(1.0))) {
+      let pathSpec = 3.0 * inverseSqrt(1.25 + nv * nv);
+      let pathDiff = 1.5 * inverseSqrt(1.25 + nv * nv) + 1.5 * inverseSqrt(1.25 + 0.49);
+      let safeTint = max(oemP.coatTint, vec3f(0.001));
+      coatTransSpec *= pow(safeTint, vec3f(pathSpec * m.coat));
+      coatTransDiff *= pow(safeTint, vec3f(pathDiff * m.coat));
+    }
+  }
+
+  // Direct sunlight via exact EPFL RGL dual-lobe GGX oemReflect(), cleanly split for shader probe inspection.
+  var directDiff = vec3f(0.0);
+  var directBaseSpec = vec3f(0.0);
+  var directCoat = vec3f(0.0);
+  if (lTan.z > 0.0 && any(sunIrrad > vec3f(0.0))) {
+    let oemTotal = oemReflect(oemP, vTan, lTan);
+    let hTan = normalize(vTan + lTan);
+    let vhTan = clamp(dot(vTan, hTan), 0.0, 1.0);
+    if (oemP.coatWeight > 0.0) {
+      directCoat = oemP.coatWeight * oemF(vhTan, dielectricCoat) * oemGgx(vTan, lTan, hTan, vec2f(coatR * coatR));
+    }
+    let directBase = max(oemTotal - directCoat, vec3f(0.0));
+    let sunCol = mix(oemP.baseColor, oemP.flopColor, pow(1.0 - vhTan, oemP.flopPower));
+    let sunF0 = mix(dielectricCoat, sunCol, oemP.metallic);
+    var sunF = oemF(vhTan, sunF0);
+    if (oemP.iridescence > 0.0) {
+      var opdD = 2.0 * oemP.iridescenceThicknessNm * sqrt(oemP.iridescenceIor * oemP.iridescenceIor - 1.0 + vhTan * vhTan);
+      if (oemP.gratingPeriodNm > 0.0) { opdD = 2.0 * oemP.gratingPeriodNm * vhTan * length(hTan.xy); }
+      sunF = mix(sunF, oemF(vhTan, oemInterference(opdD, oemP.iridescenceIor, sunF0)), oemP.iridescence);
+    }
+    var tDir = vec3f(1.0);
+    if (oemP.coatWeight > 0.0) {
+      tDir = vec3f((1.0 - oemP.coatWeight * oemF(vTan.z, dielectricCoat).r) * (1.0 - oemP.coatWeight * oemF(lTan.z, dielectricCoat).r));
+      if (any(oemP.coatTint != vec3f(1.0))) {
+        let pathD = 1.5 * inverseSqrt(1.25 + vTan.z * vTan.z) + 1.5 * inverseSqrt(1.25 + lTan.z * lTan.z);
+        tDir *= pow(max(oemP.coatTint, vec3f(0.001)), vec3f(pathD * oemP.coatWeight));
+      }
+    }
+    let rawDiff = tDir * (1.0 - sunF) * (1.0 - oemP.metallic) * sunCol * (lTan.z / PI);
+    directDiff = min(rawDiff, directBase) * sunIrrad;
+    directBaseSpec = (directBase - min(rawDiff, directBase)) * sunIrrad;
+    directCoat *= sunIrrad;
+  }
+
+  var diffuse = (directDiff + baseCol * (1.0 - m.metal) * amb * m.ao * (1.0 - baseF) * coatTransDiff) * exposure;
+  var env = (directBaseSpec + sky * baseF * coatTransSpec) * reflectGain * exposure;
+  env += evalTubeLights(anchorP, n, -v, baseCol, m.rough, m.metal, 0.0, 0.0)
+    * coatTransDiff * knobs.lighting0.w * select(1.0, .32, SCENE_LIGHTING) * exposure;
+  var coat = vec3f(0.0);
+  // Coated paints (m.coat > 0) and glossy dielectric lacquers (Solid gloss) catch crisp studio tube ribbons,
+  // with gentle highlight taming on bright white paint so studio contours never clip.
+  let albedoLum = dot(baseCol, vec3f(0.2126, 0.7152, 0.0722));
+  let glossLacquerRibbon = oemF(nv, dielectricCoat).r * (1.0 - m.coat) * (1.0 - m.metal)
+    * (1.0 - smoothstep(0.14, 0.26, m.rough)) * mix(0.85, 0.42, smoothstep(0.35, 0.85, albedoLum));
+  if (m.coat > 0.0 || glossLacquerRibbon > 0.001) {
+    let studioCoat = evalTubeGlass(anchorP, n, -v, coatV + glossLacquerRibbon) * knobs.lighting0.w;
+    coat = (directCoat + skyCoat * (coatV + glossLacquerRibbon * 0.45) + studioCoat) * reflectGain * exposure;
+  }
+  if (SCENE_LIGHTING && localLights.info.x > 0u) {
+    diffuse += evalLocalLights(in.world + view.localLampFrame.xyz, n, -v, baseCol, m.rough, m.coat, 0.0) * coatTransDiff * knobs.lighting1.x * exposure;
+  }
+  var trans = vec3f(0);
+  var opacity = 1.0;
+  if (m.optics > 0.5) {
+    let lens = schlick(vec3f(m.dielectric),nv).r;
+    if (m.optics == 1.0) {
+      let reflected = clamp(lens*knobs.glass0.z,0,1);
+      opacity = clamp(select(reflected,knobs.glass0.y,knobs.glass0.y>=0),0,1);
+      let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
+      let behind = textureLoad(opaqueScene,pixel,0).rgb;
+      let neutral = vec3f(dot(behind,vec3f(.2126,.7152,.0722)));
+      // The opaque capture can contain a directly aligned tree or sign.
+      // Smoke the transmitted background chroma along with its brightness.
+      let transmitted = mix(behind,neutral,select(0.0,.58,front)*clamp(knobs.glass0.x,0,1));
+      trans = transmitted * (1.0-opacity) * m.dispersion * knobs.glass0.w;
+      // Front glass reflects crisp city cubemap or broad studio softboxes; inside face reflects cabin.
+      let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,skyCoat,front);
+      let sunGlint = sunIrrad*nl*specular(m.rough,nv,nl,nh)*schlick(f0,vh)*knobs.glass0.z;
+      env = (sunGlint + glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
+      diffuse = m.albedo*amb*(1.0-max(max(m.dispersion.r,m.dispersion.g),m.dispersion.b))*exposure;
+    } else {
+      env = env*(1.0-lens) + (skyCoat+evalTubeGlass(anchorP,n,-v,1.0)*knobs.lighting0.w)*lens*knobs.lamps0.z*exposure;
+    }
+  }
+  return LightTerms(diffuse+coat+env+trans+m.emission*exposure,diffuse,coat,env,trans,opacity);
+}
+fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
+  switch DEBUG {
+    case 1u: {
+      let col = array<vec3f,8>(vec3f(.85,.21,.24),vec3f(.08,.65,.76),vec3f(.23,.37,.71),vec3f(.54,.57,.65),
+        vec3f(1,.67,.13),vec3f(.38,.24,.16),vec3f(.84,.18,.50),vec3f(.34,.32,.30));
+      return vec4f(col[in.tags.x],1);
+    }
+    case 2u: { return vec4f(m.albedo,1); }
+    case 3u: { return m.atlasSample; }
+    case 4u: { return vec4f(m.normal*.5+.5,1); }
+    case 5u: { return vec4f(in.supportScuff.w,clamp(length(in.world-(obj.worldMat*vec4f(in.rest,1)).xyz),0,1),0,1); }
+    default: {
+      let terms = shade(in,m,front);
+      if (m.optics == 1.0) {
+        let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
+        let behind = textureLoad(opaqueScene,pixel,0).a;
+        let coverage = max(.06,terms.opacity);
+        return vec4f(terms.hdr,coverage + behind*(1.0-coverage));
+      }
+      return vec4f(terms.hdr,1);
+    }
+  }
+}
+struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn colour(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let keep = covered(in,front);
+  let m = material(in,front);
+  if (!keep) { discard; }
+  return display(in,m,front);
+}
+@fragment fn colourVel(in: SurfaceVertex,@builtin(front_facing) front: bool) -> WithVelocity {
+  let keep = covered(in,front);
+  let m = material(in,front);
+  if (!keep) { discard; }
+  return WithVelocity(display(in,m,front),motion(in));
+}
+@fragment fn aux(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let keep = covered(in,front);
+  let m = material(in,front);
+  if (!keep) { discard; }
+  let optic = in.tags.x==1u || m.metal>=.6 || in.tags.x==CUT_CORE || dot(m.emission,m.emission)>1e-6;
+  return vec4f(select(clamp(m.albedo,vec3f(.25),vec3f(1)),vec3f(1),optic),m.reactive);
+}
+@fragment fn probe(in: SurfaceVertex,@builtin(front_facing) front: bool) {
+  let keep = covered(in,front);
+  let m = material(in,front);
+  let slot = findProbeSlot(in.position.xy);
+  if (slot < 0 || !keep) { return; }
+  let depth = textureLoad(finalDepth,vec2i(in.position.xy),0);
+  if (abs(depth-in.position.z)>0.00000018) { return; }
+  let terms = shade(in,m,front);
+  let source = select(5.0,6.0,in.tags.x==1u);
+  probeOut[slot] = ProbeSample(vec4f(m.albedo,m.rough),vec4f(terms.diffuse,source),
+    vec4f(terms.coat,m.coat),vec4f(terms.env,1),vec4f(terms.trans,terms.opacity),vec4f(terms.hdr,0),
+    vec4f(1,0,f32(in.tags.x),f32(in.tags.z)),vec4f(motion(in),in.position.z,0));
+}
+`
+
+const dot = (a: V3, b: V3) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+const add = (a: V3, b: V3, bScale = 1): V3 => [a[0]+b[0]*bScale,a[1]+b[1]*bScale,a[2]+b[2]*bScale]
+const mul = (a: V3, k: number): V3 => [a[0]*k,a[1]*k,a[2]*k]
+const cross = (a: V3, b: V3): V3 => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+const length = (a: V3) => Math.hypot(...a)
+const planeNormal = (plane: HeroPlane): V3 => [plane[0],plane[1],plane[2]]
+const distance = (plane: HeroPlane, p: V3) => dot(planeNormal(plane),p)+plane[3]
+
+function readHalf(bits: number) {
+  const exponent = (bits >> 10) & 31
+  const fraction = (bits & 1023) / 1024
+  return (bits & 0x8000 ? -1 : 1) * (exponent ? (1 + fraction) * 2 ** (exponent - 15) : fraction * 2 ** -14)
+}
+
+function readNormal(v: DataView, i: number): V3 {
+  let x = v.getInt16(i+8,true)/32767, y = v.getInt16(i+10,true)/32767
+  const z = 1-Math.abs(x)-Math.abs(y)
+  if (z < 0) [x,y] = [(1-Math.abs(y))*Math.sign(x || 1),(1-Math.abs(x))*Math.sign(y || 1)]
+  return mul([x,y,z],1/Math.hypot(x,y,z))
+}
+
+interface CapCorner { readonly rest: V3; readonly support: V3 }
+function interpolate(a: CapCorner, b: CapCorner, t: number): CapCorner {
+  return { rest: add(a.rest, add(b.rest,a.rest,-1),t), support: add(a.support,add(b.support,a.support,-1),t) }
+}
+function clipPolygon(poly: CapCorner[], plane: HeroPlane) {
+  const out: CapCorner[] = []
+  for (const [i,a] of poly.entries()) {
+    const b = poly[(i+1)%poly.length], da = distance(plane,a.rest), db = distance(plane,b.rest)
+    if (da >= 0) out.push(a)
+    if ((da < 0) !== (db < 0)) out.push(interpolate(a,b,da/(da-db)))
+  }
+  return out
+}
+
+const capThickness = (thickness = 1.2) => Math.max(0,Math.min(1.5,thickness))
+
+function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: number, backWall = false): Float32Array<ArrayBuffer> {
+  if (!planes.length || thickness <= 0) return new Float32Array()
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  const positions: V3[] = []
+  const normals: V3[] = []
+  for (let i = 0; i < v.byteLength; i += VERTEX_BYTES) {
+    positions.push([readHalf(v.getUint16(i,true)),readHalf(v.getUint16(i+2,true)),readHalf(v.getUint16(i+4,true))])
+    normals.push(readNormal(v,i))
+  }
+
+  const out: number[] = []
+  for (const plane of planes) {
+    const n = planeNormal(plane), faceNormal = mul(n,-1)
+    interface Junction { readonly point: V3; normal: V3 }
+    const joints = new Map<string,Junction>()
+    const segments = new Map<string,readonly [Junction,Junction]>()
+    const keyFor = (p: V3) => p.map(x => Math.round(x*10000)).join(',')
+    // Charts and smooth fans duplicate vertices. Weld the intersections in rest space.
+    // Only cap exterior body shells along the cleave plane (skip thin interior ENGINE_BAY boxes & wheel liners).
+    for (const range of mesh.ranges) {
+      if (range.layer === 1 || range.layer === 5 || range.layer === 6) continue
+      for (let i = range.first; i < range.first+range.count; i += 3) {
+        const ids = [0,1,2].map(k => indices.getUint16((i+k)*2,true))
+        const v0Off = ids[0] * VERTEX_BYTES
+        const part0 = v.getUint8(v0Off + 19)
+        const flags0 = v.getUint8(v0Off + 17)
+        if (part0 === HERO_PART_ID.ENGINE_BAY || (flags0 & 4) !== 0) continue
+        const ds = ids.map(id => distance(plane,positions[id]))
+        if (ds.every(d => d >= 0) || ds.every(d => d < 0)) continue
+        const edge: { key: string; joint: Junction }[] = []
+        for (let j = 0; j < 3; j++) {
+          const k = (j+1)%3
+          if ((ds[j] < 0) === (ds[k] < 0)) continue
+          const a = ids[j], b = ids[k], t = ds[j]/(ds[j]-ds[k])
+          const p = add(positions[a],add(positions[b],positions[a],-1),t)
+          const normal = add(mul(normals[a],1-t),normals[b],t)
+          const key = keyFor(p)
+          let joint = joints.get(key)
+          if (joint) joint.normal = add(joint.normal,normal)
+          else { joint = { point: p, normal }; joints.set(key,joint) }
+          edge.push({ key, joint })
+        }
+        if (edge.length !== 2 || edge[0].key === edge[1].key) continue
+        const key = [edge[0].key,edge[1].key].sort().join(':')
+        segments.set(key, [edge[0].joint,edge[1].joint])
+      }
+    }
+    const corners = (joint: Junction): readonly [CapCorner, CapCorner] => {
+      const inward = add(joint.normal,n,-dot(joint.normal,n))
+      const len = length(inward)
+      const support = add(joint.point,n,0.55)
+      const inset = len > 1e-5 ? add(joint.point,inward,-thickness/len) : joint.point
+      return [{ rest: joint.point, support }, { rest: inset, support }]
+    }
+    let cSum: V3 = [0, 0, 0]
+    let cCount = 0
+    if (backWall && segments.size > 0) {
+      for (const j of joints.values()) { cSum = add(cSum, j.point); cCount++ }
+    }
+    const recessDepth = 1.4
+    const centerRest: V3 = cCount > 0 ? add(mul(cSum, 1 / cCount), n, recessDepth + 0.2) : [0, 0, 0]
+    const centerSupport: V3 = cCount > 0 ? add(mul(cSum, 1 / cCount), n, -3.0) : [0, 0, 0]
+    const centerCorner: CapCorner = { rest: centerRest, support: centerSupport }
+    for (const [a,b] of segments.values()) {
+      const [aOuter,aInner] = corners(a), [bOuter,bInner] = corners(b)
+      const edge = add(b.point,a.point,-1)
+      const strip = add(aInner.rest,a.point,-1)
+      const crossV: V3 = [edge[1]*strip[2]-edge[2]*strip[1],edge[2]*strip[0]-edge[0]*strip[2],edge[0]*strip[1]-edge[1]*strip[0]]
+      const forward = dot(crossV,faceNormal) >= 0
+      let poly = forward
+        ? [aOuter,bOuter,bInner,aInner] : [bOuter,aOuter,aInner,bInner]
+      for (const other of planes) if (other !== plane) poly = clipPolygon(poly,other)
+      for (let i = 1; i + 1 < poly.length; i++) {
+        for (const c of [poly[0],poly[i],poly[i+1]]) out.push(...c.rest,...faceNormal,...c.support)
+      }
+      if (backWall && cCount > 0) {
+        // Dark recessed sheared-steel interior backing wall inside the detached front nose cone's cut section
+        // (encoded via support offset >= 3.0 so CUT_CORE shades it as dark recessed steel with zero atlas).
+        const aBack: CapCorner = { rest: add(aInner.rest, n, recessDepth), support: add(a.point, n, -3.0) }
+        const bBack: CapCorner = { rest: add(bInner.rest, n, recessDepth), support: add(b.point, n, -3.0) }
+        const aFlange: CapCorner = { rest: aInner.rest, support: add(a.point, n, -3.0) }
+        const bFlange: CapCorner = { rest: bInner.rest, support: add(b.point, n, -3.0) }
+        const fEdge = add(bBack.rest, aBack.rest, -1)
+        const fDepth = add(aBack.rest, aFlange.rest, -1)
+        const fNormRaw = cross(fEdge, fDepth)
+        const fNormLen = length(fNormRaw)
+        const fNorm = fNormLen > 1e-5 ? mul(fNormRaw, (forward ? -1 : 1) / fNormLen) : faceNormal
+        let flange = forward ? [aFlange, bFlange, bBack, aBack] : [bFlange, aFlange, aBack, bBack]
+        for (const other of planes) if (other !== plane) flange = clipPolygon(flange, other)
+        for (let i = 1; i + 1 < flange.length; i++) {
+          for (const c of [flange[0], flange[i], flange[i+1]]) out.push(...c.rest, ...fNorm, ...c.support)
+        }
+        const fanCross = cross(add(bBack.rest, aBack.rest, -1), add(centerRest, aBack.rest, -1))
+        let fan = dot(fanCross, faceNormal) >= 0 ? [aBack, bBack, centerCorner] : [bBack, aBack, centerCorner]
+        for (const other of planes) if (other !== plane) fan = clipPolygon(fan, other)
+        for (let i = 1; i + 1 < fan.length; i++) {
+          for (const c of [fan[0], fan[i], fan[i+1]]) out.push(...c.rest, ...faceNormal, ...c.support)
+        }
+      }
+    }
+  }
+  return Float32Array.from(out)
+}
+
+/** Per-lineage fine-cell thermal dose. Positions and sigma are in original primary fine cells. */
+export interface HeroHit {
+  triangle: number | null
+  rest: [number, number, number]
+  uv: [number, number]
+  layer: number
+  subrole: number
+  instanceId: HeroSkin['id']
+  distanceCells: number
+}
+
+function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3, maxDistance: number): HeroHit | undefined {
+  const { mesh, backing, size: [w, h, d] } = asset
+  const planes = normalizePlanes(instance.planes ?? [])
+  const restOrigin = instance.deformOrigin ?? [0, 0, 0], scale = instance.deformScale ?? 1
+  const m = instance.worldMat
+  const transform = (p: V3): V3 => {
+    const warped = deformPointCpu(mul(add(p, restOrigin, -1), 1 / scale), [0, 1, 0], instance.deform).pos
+    const [x, y, z] = add(restOrigin, warped, scale)
+    return [m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14]]
+  }
+  const backingCell = (p: V3): V3 | undefined => {
+    const [ox, oy, oz] = p.map(Math.floor)
+    let closest: V3 | undefined
+    let best = Infinity
+    for (let y = oy - 1; y <= oy + 1; y++) for (let z = oz - 1; z <= oz + 1; z++) for (let x = ox - 1; x <= ox + 1; x++) {
+      if (x < 0 || x >= w || y < 0 || y >= h || z < 0 || z >= d || !backing[(y*d+z)*w+x]) continue
+      const distance = (x+.5-p[0])**2 + (y+.5-p[1])**2 + (z+.5-p[2])**2
+      if (distance < best) { best = distance; closest = [x, y, z] }
+    }
+    return closest
+  }
+  const partMask = (instance.partMask ?? HERO_ALL_PARTS) >>> 0
+  const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
+  type Vertex = { p: V3; q: V3; n: V3; uv: readonly [number, number]; support: V3; flags: number; part: number }
+  let hit: HeroHit | undefined
+  let best = maxDistance
+  const test = (a: Vertex, b: Vertex, c: Vertex, layer: number, subrole: number, triangle: number | null) => {
+    const e = add(b.q, a.q, -1), f = add(c.q, a.q, -1)
+    const perpendicular = cross(ray, f)
+    const det = dot(e, perpendicular)
+    if (Math.abs(det) < 1e-9 || (det < 0 && layer !== 1 && layer !== 5 && layer !== HERO_CUT_CORE && !instance.ejected && !(a.flags & 4))) return
+    const rel = add(eye, a.q, -1), q = cross(rel, e)
+    const u = dot(rel, perpendicular) / det, v = dot(ray, q) / det
+    if (u < 0 || v < 0 || u + v > 1) return
+    const distance = dot(f, q) / det
+    if (distance <= 0 || distance >= best) return
+    const interp = (p: V3, r: V3, s: V3) => add(add(mul(p, 1-u-v), r, u), s, v)
+    const point = interp(a.p, b.p, c.p)
+    if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
+    const live = instance.live
+    const skipOccupancy = (layer === HERO_CUT_CORE)
+      || (!!instance.ejected && partMask !== HERO_ALL_PARTS && layer !== HERO_CUT_CORE)
+      || (a.part === HERO_PART_ID.ENGINE_BAY && layer !== HERO_CUT_CORE)
+    if (skipOccupancy) {
+      if (layer === HERO_CUT_CORE) {
+        if (point[0] < -0.5 || point[1] < -0.5 || point[2] < -0.5 || point[0] > w + 0.5 || point[1] > h + 0.5 || point[2] > d + 0.5) return
+        if (live) {
+          const fl: V3 = [Math.floor(point[0]), Math.floor(point[1]), Math.floor(point[2])]
+          const [x, y, z] = add(fl, live.origin, -1), [sx, sy, sz] = live.size
+          if (x < -2 || y < -2 || z < -2 || x > sx + 2 || y > sy + 2 || z > sz + 2) return
+        }
+      } else if (a.part === HERO_PART_ID.ENGINE_BAY && live) {
+        const fl: V3 = [Math.floor(point[0]), Math.floor(point[1]), Math.floor(point[2])]
+        const [x, y, z] = add(fl, live.origin, -1), [sx, sy, sz] = live.size
+        if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz) return
+      }
+    } else {
+      let cell = backingCell(interp(a.support, b.support, c.support))
+      if (!cell && (layer === 0 || layer === 2 || layer === 3 || layer === 4 || layer === 5)) {
+        const normal = interp(a.n, b.n, c.n)
+        for (const offset of HERO_BACKING_OFFSETS) {
+          cell = backingCell(add(point, normal, offset))
+          if (cell) break
+        }
+      }
+      if (!cell && layer === 5) {
+        const [back, lift] = HERO_COWL_BACKING
+        const longitudinal = instance.frontNegative ? -back : back
+        cell = backingCell(add(point, instance.frontZ ? [0,lift,longitudinal] : [longitudinal,lift,0]))
+      }
+      if (!cell) return
+      if (live) {
+        const [x, y, z] = add(cell, live.origin, -1), [sx, sy, sz] = live.size
+        if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz || !live.kinds[(y*sz+z)*sx+x]) return
+      }
+    }
+    best = distance
+    hit = { triangle, rest: [...point], uv: [a.uv[0]*(1-u-v)+b.uv[0]*u+c.uv[0]*v, a.uv[1]*(1-u-v)+b.uv[1]*u+c.uv[1]*v],
+      layer, subrole, instanceId: instance.skin.id, distanceCells: distance }
+  }
+  const bytes = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  const vertices: Vertex[] = []
+  for (let i = 0; i < bytes.byteLength; i += VERTEX_BYTES) {
+    const p: V3 = [readHalf(bytes.getUint16(i, true)), readHalf(bytes.getUint16(i+2, true)), readHalf(bytes.getUint16(i+4, true))]
+    let x = Math.max(-1, bytes.getInt16(i+8, true)/32767), y = Math.max(-1, bytes.getInt16(i+10, true)/32767)
+    const z = 1-Math.abs(x)-Math.abs(y)
+    if (z < 0) [x,y] = [(1-Math.abs(y))*Math.sign(x || 1), (1-Math.abs(x))*Math.sign(y || 1)]
+    vertices.push({ p, q: transform(p), support: p, n: mul([x,y,z], 1/Math.hypot(x,y,z)),
+      uv: [bytes.getUint16(i+12, true)/65535, bytes.getUint16(i+14, true)/65535], flags: bytes.getUint8(i+17), part: bytes.getUint8(i+19) })
+  }
+  for (const range of mesh.ranges) for (let i = range.first; i < range.first + range.count; i += 3) {
+    const a = vertices[indices.getUint16(i*2, true)]!
+    if (!((partMask >>> a.part) & 1)) continue
+    test(a, vertices[indices.getUint16(i*2+2, true)]!, vertices[indices.getUint16(i*2+4, true)]!,
+      range.layer, range.subrole, i/3)
+  }
+  if (planes.length) {
+    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), !!instance.ejected && (instance.hasEngineBay ?? mesh.hasEngineBay))
+    const cap = (i: number): Vertex => {
+      const p: V3 = [caps[i], caps[i+1], caps[i+2]]
+      return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
+    }
+    for (let i = 0; i < caps.length; i += 27) test(cap(i), cap(i+9), cap(i+18), HERO_CUT_CORE, 0, null)
+  }
+  return hit
+}
+
+export class HeroHeat {
+  readonly size: V3
+  private bytes?: Uint8Array<ArrayBuffer>
+  private exposure?: Float32Array<ArrayBuffer>
+  private blastSeeded = false
+  revision = 0
+
+  constructor(size: V3) {
+    this.size = [...size]
+  }
+
+  /** Absent until the first deposit. Healthy lineages only need the shared dummy texture. */
+  get values() { return this.bytes }
+
+  at(rest: V3): number {
+    const [x,y,z] = rest.map(Math.floor), [sx,sy,sz] = this.size
+    if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) return 0
+    return (this.bytes?.[(y*sz+z)*sx+x] ?? 0)/255
+  }
+
+  /** The hulk and its ejected panels inherit one uniform charred wreck floor plus localized hotter blast zones in the original rest grid. */
+  seedBlast(front: number): void {
+    if (this.blastSeeded) return
+    this.blastSeeded = true
+    const [sx,sy,sz] = this.size
+    const n = sx * sy * sz
+    const values = this.bytes ??= new Uint8Array(n)
+    const dose = this.exposure ??= new Float32Array(n)
+    // Continuous >= 0.88 base char floor across the entire grid so zero uncharred paint islands or boundary specks remain.
+    const floorDose = 0.88
+    const floorByte = Math.round(floorDose * 255)
+    for (let i = 0; i < n; i++) {
+      if (dose[i] < floorDose) dose[i] = floorDose
+      if (values[i] < floorByte) values[i] = floorByte
+    }
+    this.revision++
+    const axis = front >= 2 ? 2 : 0
+    const across = 2-axis
+    const span = this.size[axis]
+    const deposit = (long: number, height: number, side: number, radius: number, gain: number) => {
+      const center: [number,number,number] = [0,this.size[1]*height,0]
+      center[axis] = span*((front & 1) ? 1-long : long)
+      center[across] = this.size[across]*side
+      this.deposit(center,span*radius,1,gain)
+    }
+    deposit(.79,.48,.5,.34,1.25)
+    deposit(.52,.82,.30,.32,1.08)
+    deposit(.28,.57,.69,.38,1.14)
+    deposit(.12,.32,.38,.32,1.06)
+  }
+
+  /** Integrate simulated exposure, keeping the strongest local Gaussian contribution. */
+  deposit(center: V3, sigma: number, seconds: number, gain = 1): void {
+    if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
+        || !Number.isFinite(sigma+seconds+gain)) return
+    const [sx,sy,sz] = this.size
+    const from = center.map(p => Math.max(0,Math.floor(p-sigma*3.5)))
+    const to = center.map((p,i) => Math.min(this.size[i],Math.ceil(p+sigma*3.5)))
+    if (from.some((n,i) => n >= to[i])) return
+    const values = this.bytes ??= new Uint8Array(sx*sy*sz)
+    const dose = this.exposure ??= new Float32Array(values.length)
+    const inv = 0.5/(sigma*sigma)
+    let changed = false
+    for (let y = from[1]; y < to[1]; y++) {
+      const yy = (y+.5-center[1])**2
+      for (let z = from[2]; z < to[2]; z++) {
+        const yz = yy+(z+.5-center[2])**2
+        for (let x = from[0]; x < to[0]; x++) {
+          const i = (y*sz+z)*sx+x
+          if (values[i] === 255) continue
+          const peak = gain*Math.exp(-((x+.5-center[0])**2+yz)*inv)
+          const next = Math.max(dose[i],Math.min(1,peak,dose[i]+peak*seconds))
+          dose[i] = next
+          const byte = Math.round(next*255)
+          if (values[i] === byte) continue
+          values[i] = byte
+          changed = true
+        }
+      }
+    }
+    if (changed) this.revision++
+  }
+}
+
+export interface HeroSkin {
+  readonly id: number | string
+  readonly generation: number
+  readonly lampSources: readonly HeroLamp[]
+  readonly skinParent: number | string
+  readonly heat: HeroHeat
+  readonly bytes: HeroArchetypeBytes
+  readonly hasEngineBay: boolean
+  pick(instance: HeroInstance, eye: V3, dir: V3, maxDistance: number): HeroHit | undefined
+  release(): void
+}
+export interface HeroInstance {
+  readonly skin: HeroSkin
+  /** Column-major, original primary fine coordinates to world cells relative to the current view origin. */
+  readonly worldMat: ArrayLike<number>
+  readonly deform?: DeformState
+  readonly deformScale?: number
+  readonly deformOrigin?: V3
+  readonly live?: HeroCrop
+  /** All retained half-spaces, in chronological order. Live kinds carry every cut. */
+  readonly planes?: readonly HeroPlane[]
+  readonly sheetThickness?: number
+  readonly ejected?: boolean
+  /** The worn vehicle has an engine bay (exterior or modular sub-mesh); defaults to the mesh's own ENGINE_BAY part. */
+  readonly hasEngineBay?: boolean
+  readonly frontZ?: boolean
+  readonly frontNegative?: boolean
+  /** Custom linear RGB paint colour and coat multiplier. Unit RGB preserves the selected paint. */
+  readonly paintTint?: V4
+  readonly paintMaterialId?: number
+  /** Per-corner emission after running, brake, indicator, and damage state. */
+  readonly lampMask?: V4
+  readonly glassCrack?: number
+  readonly crackCenter?: V4
+  readonly heatGain?: number
+  /** Bit `p` shows triangles whose vertex byte 19 is part `p`. Defaults to every part. */
+  readonly partMask?: number
+  /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (a coarse skin with no cabin). */
+  readonly opaqueGlass?: boolean
+  /** A burned hulk or charred car: its bolt-on strobes are dark, as its running lamps are. */
+  readonly wrecked?: boolean
+  /** The hero's livery; its grille and plates always apply, its second colour only while `liveryOn`. */
+  readonly livery?: HeroLivery
+  readonly liveryOn?: boolean
+}
+export interface HeroView {
+  /** Main camera light grid offset from this view (also used by the mirrored podium camera). */
+  readonly localLightOffset?: V3
+  readonly lampPhases?: number
+  readonly vp: ArrayLike<number>
+  /** Eye, tube anchor and current instance matrices use this same origin. */
+  readonly origin?: V3
+  readonly eye: V3
+  readonly sun: V4
+  readonly sunColour: V4
+  readonly ambient: V4
+  readonly tubeAnchor: V3
+  readonly clipBelowY?: number
+  readonly tubeLights: GPUBuffer
+  readonly knobs: GPUBuffer
+  /** Optional shared v0 detail atlas. The caller owns the view and its texture. */
+  readonly detailAtlas?: GPUTextureView
+  readonly mirrored?: boolean
+  readonly sky?: {
+    readonly lut: Pick<SkyLut, 'skyView' | 'skyViewSampler' | 'shBuffer'>
+    readonly sun: V3
+    readonly exposure: number
+    readonly blend: number
+  }
+  readonly envProbe?: {
+    readonly texture: GPUTextureView
+    readonly sampler: GPUSampler
+    readonly weight: number
+    readonly maxMip: number
+    readonly exposureScale?: number
+    readonly softboxGain?: number
+  }
+  readonly lighting?: { readonly globals: GPUBuffer; readonly sunMap: GPUTextureView; readonly localLights: GPUBuffer; readonly reflected?: boolean }
+}
+export interface HeroTarget {
+  readonly width: number
+  readonly height: number
+  readonly format: GPUTextureFormat
+  /** Copy of colour after all behind-pane draws. May be populated after prepare, before recordGlass. */
+  readonly opaqueScene?: GPUTextureView
+}
+export interface HeroTemporal {
+  readonly ndcJitter: readonly [number,number]
+  readonly prevVP?: ArrayLike<number>
+  /** Origin used by prevVP. Pose history is rebased from the previous submitted view's origin. */
+  readonly previousOrigin?: V3
+  readonly writeVelocity: boolean
+  readonly cameraCut?: boolean
+  /** Reflection and probe views cannot advance pose history. */
+  readonly main: boolean
+}
+
+interface Pose {
+  readonly world: Float32Array<ArrayBuffer>
+  readonly deform: Float32Array<ArrayBuffer>
+  readonly origin: V3
+  readonly lamps: V4
+}
+interface Held<T> {
+  readonly value: T
+  readonly exclusive: boolean
+  retain(): () => void
+  release(): void
+}
+function hold<T>(value: T, destroy: (value: T) => void): Held<T> {
+  let refs = 1
+  const release = () => { if (--refs === 0) destroy(value) }
+  return { value, release, get exclusive() { return refs === 1 }, retain() { refs++; return release } }
+}
+interface Lineage {
+  readonly originId: HeroSkin['id']
+  readonly asset: Asset
+  readonly heat: HeroHeat
+  heatTexture?: { revision: number; gpu: Held<GPUTexture> }
+}
+interface SkinState {
+  readonly skin: HeroSkin
+  readonly lineage: Held<Lineage>
+  /** Keep just the old pose key. The parent may release its own GPU resources on split. */
+  readonly parent?: HeroSkin
+  live?: { readonly grid: HeroCrop; readonly revision: number; readonly gpu: Held<GPUTexture> }
+  cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
+}
+interface Draw {
+  readonly asset: Asset
+  readonly skin: HeroSkin
+  readonly opaqueGroup: GPUBindGroup
+  readonly glassGroup: GPUBindGroup
+  readonly objectGroup: GPUBindGroup
+  readonly offset: number
+  readonly cap: GPUBuffer | null
+  readonly opaqueGlass: boolean
+}
+interface Slot {
+  readonly view: GPUBuffer
+  readonly instances: GPUBuffer
+}
+
+export interface HeroFrame {
+  readonly count: number
+  recordOpaque(pass: GPURenderPassEncoder): void
+  /** Supply the latest behind-pane copy for layered coloured transmission. */
+  recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>, side?: 0 | 1 | 2): void
+  /** Attach surfaceAux with load/store and the final depth attachment as read-only. */
+  recordAux(pass: GPURenderPassEncoder): void
+  /** Attach a scratch rgba16float colour target, with no depth attachment. */
+  recordProbe(pass: GPURenderPassEncoder, query: ShaderProbeGpu, finalDepth: GPUTextureView,
+    scissor: readonly [number,number,number,number]): void
+  /** Call immediately after queue.submit. Only a main frame advances history. */
+  submitted(): void
+  /** Return this frame slot when an encoded frame is abandoned. */
+  discard(): void
+}
+
+export interface HeroRenderer {
+  loadSkin(id: HeroSkin['id'], generation: number, input: HeroAssetInput): Promise<HeroSkin>
+  forkSkin(parent: HeroSkin, id: HeroSkin['id'], generation: number): HeroSkin
+  releaseSkin(id: HeroSkin['id'], generation: number): void
+  prepare(view: HeroView, target: HeroTarget, temporal: HeroTemporal, instances: readonly HeroInstance[],
+    debug?: ShaderDebugView): HeroFrame
+  destroy(): void
+}
+
+const vStage = () => GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
+const fStage = () => GPUShaderStage.FRAGMENT
+const uniform = (binding: number, minBindingSize: number, visibility: GPUShaderStageFlags, hasDynamicOffset = false): GPUBindGroupLayoutEntry =>
+  ({ binding, visibility, buffer: { type: 'uniform', minBindingSize, hasDynamicOffset } })
+const tex = (binding: number, sampleType: GPUTextureSampleType, viewDimension: GPUTextureViewDimension = '2d', visibility = fStage()): GPUBindGroupLayoutEntry =>
+  ({ binding, visibility, texture: { sampleType, viewDimension } })
+const meshLayout: GPUVertexBufferLayout[] = [
+  { arrayStride: VERTEX_BYTES, attributes: [
+    { shaderLocation: 0, offset: 0, format: 'float16x4' },
+    { shaderLocation: 1, offset: 8, format: 'snorm16x2' },
+    { shaderLocation: 2, offset: 12, format: 'unorm16x2' },
+    { shaderLocation: 3, offset: 16, format: 'uint8x4' },
+  ] },
+  { arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x4' }] },
+]
+const capLayout: GPUVertexBufferLayout[] = [{ arrayStride: CAP_VERTEX_BYTES, attributes: [
+  { shaderLocation: 0, offset: 0, format: 'float32x3' },
+  { shaderLocation: 1, offset: 12, format: 'float32x3' },
+  { shaderLocation: 2, offset: 24, format: 'float32x3' },
+] }]
+type PassKind = 'colour' | 'colourVel' | 'aux' | 'probe'
+
+function normalizePlanes(planes: readonly HeroPlane[]): HeroPlane[] {
+  return planes.map(p => {
+    const len = length(planeNormal(p))
+    if (!Number.isFinite(len+p[3]) || len < 1e-8) throw new RangeError('Invalid hero cut plane')
+    return [p[0]/len,p[1]/len,p[2]/len,p[3]/len]
+  })
+}
+
+function checkCrop(crop: HeroCrop, original: V3) {
+  if (!Number.isSafeInteger(crop.revision) || crop.origin.some((n,i) =>
+    !Number.isSafeInteger(n) || n < 0 || n + crop.size[i] > original[i])) throw new RangeError('Invalid hero occupancy crop')
+}
+
+/** A new device gets a fresh renderer. Reuse validated descriptors and the authoritative fine grids. */
+export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = fetch): Promise<HeroRenderer> {
+  const module = await shader(device,'hero-mesh',HERO_SHADER)
+  const viewLayout = device.createBindGroupLayout({ label: 'hero-view', entries: [
+    uniform(0,HERO_VIEW_BYTES,vStage()), uniform(1,TUBE_LIGHTS_BYTES,fStage()), uniform(2,WORKBENCH_KNOBS_BYTES,fStage()),
+    uniform(3,GLOBALS_BYTES,fStage()), tex(4,'unfilterable-float','2d-array'), uniform(5,LIGHTS_BYTES,fStage()),
+    tex(6,'float'), { binding: 7, visibility: fStage(), sampler: { type: 'filtering' } },
+    uniform(8,SKY_LUT_DIMS.shBytes,fStage()), tex(9,'float'),
+    tex(10,'float','cube'), { binding: 11, visibility: fStage(), sampler: { type: 'filtering' } },
+  ] })
+  const assetLayout = device.createBindGroupLayout({ label: 'hero-asset', entries: [
+    tex(0,'float'), { binding: 1, visibility: fStage(), sampler: { type: 'filtering' } }, tex(2,'unfilterable-float'), tex(3,'uint','3d'),
+    tex(4,'float'),
+  ] })
+  const objectLayout = device.createBindGroupLayout({ label: 'hero-object', entries: [
+    uniform(0,HERO_INSTANCE_BYTES,vStage(),true), tex(1,'uint','3d'), tex(2,'unfilterable-float','3d'),
+    tex(3,'float','3d',GPUShaderStage.VERTEX), { binding: 4, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
+  ] })
+  const probeLayout = device.createBindGroupLayout({ label: 'hero-probe', entries: [
+    uniform(0,SHADER_PROBE_QUERY_BYTES,fStage()), { binding: 1, visibility: fStage(), buffer: { type: 'storage' } }, tex(2,'depth'),
+  ] })
+  const beautyLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout,assetLayout,objectLayout] })
+  const probePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout,assetLayout,objectLayout,probeLayout] })
+  const pipes = new Map<string,GPURenderPipeline>()
+  const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
+  const empty = [1,1,1] as const
+  const dummyOcc = volume(device,empty,'r8uint',[0])
+  const dummyHeat = volume(device,empty,'r8unorm',[0])
+  const dummyScene = device.createTexture({ label: 'hero-no-transmission', size: [1,1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  // WebGPU zero-initializes the fallback, including its alpha.
+  const dummyDetail = device.createTexture({ label: 'hero-no-detail', size: [1,1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummyDetailView = dummyDetail.createView()
+  const dummyOccView = dummyOcc.createView(), dummyHeatView = dummyHeat.createView(), dummySceneView = dummyScene.createView()
+  // Every undamaged vehicle shares one zero texel; a crashed one has its own grid, shared by its sub-meshes and LOD.
+  const dummyCrash = device.createTexture({ label: 'hero-no-crash', size: [1,1,1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummyCrashView = dummyCrash.createView()
+  const crashSampler = device.createSampler({ label: 'hero-crash', minFilter: 'linear', magFilter: 'linear' })
+  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly texel: number
+    /** The rig read from the same grid (`CRASH_RIG_OUT_FLOATS`), in the field's cells, shared by every skin of the car. */
+    readonly rig: Float32Array<ArrayBuffer> | null
+    /** A rig input was given to this build (asked once: a refused field or a core with no rig is not asked again). */
+    readonly rigAsked: boolean
+    /** The rig input that build used, kept for the next build of this state when its skin brings none. */
+    readonly rigIn: Float32Array | null; used: number }
+  const crashGrids = new Map<DeformState,CrashEntry>()
+  let crashFrame = 0
+  /** The state's grid, rebuilt in the core only when its impacts or the settings change. */
+  // `rig` is the drawing skin's rig input in the field's cells: a grid first built for a skin with no front parts (the
+  // engine bay) builds again for the first one that has them, so the exterior always gets its rigid kidneys and hood.
+  function crashGridFor(state: DeformState | undefined, rig: Float32Array | null): CrashEntry | undefined {
+    if (!state || !(state.impactCount ?? 0) || crashSettings().mode !== 'field') return undefined
+    let entry = crashGrids.get(state)
+    const settingsRevision = crashSettingsRevision()
+    if (!entry || crashGridStale(entry, state.revision, settingsRevision, rig)) {
+      const rigIn = crashRigInput(rig, entry?.rigIn)
+      const built = buildCrashField(state,crashSettings().halfRes,rigIn)
+      let gpu: Held<GPUTexture> | null = null
+      if (built) {
+        const texture = device.createTexture({ label: 'hero-crash-field', size: built.dims, dimension: '3d', format: 'rgba16float',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        // `built.view` lives in the core's memory: upload before anything else calls the core.
+        device.queue.writeTexture({ texture }, built.view, { bytesPerRow: built.dims[0]*8, rowsPerImage: built.dims[1] }, built.dims)
+        gpu = hold(texture,t => t.destroy())
+      }
+      entry?.gpu?.release()
+      entry = { revision: state.revision, settings: settingsRevision, gpu, texel: built?.texel ?? 0, rig: built?.rig ?? null,
+        rigAsked: !!rigIn, rigIn, used: crashFrame }
+      crashGrids.set(state,entry)
+    }
+    entry.used = crashFrame
+    // A grid the core refused leaves the dents to draw the damage.
+    return entry.gpu ? entry : undefined
+  }
+  function forgetCrashGrids(all: boolean) {
+    for (const [state, entry] of crashGrids) {
+      if (!all && crashFrame - entry.used < 600) continue
+      entry.gpu?.release()
+      crashGrids.delete(state)
+    }
+  }
+  const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const dummyLights = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const dummySun = device.createTexture({ size: [1,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummySkySh = device.createBuffer({ size: SKY_LUT_DIMS.shBytes, usage: GPUBufferUsage.UNIFORM })
+  const dummySunView = dummySun.createView({ dimension: '2d-array' })
+  const dummyEnvProbe = device.createTexture({ label: 'hero-no-env-probe', size: [1,1,6], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummyEnvProbeView = dummyEnvProbe.createView({ dimension: 'cube' })
+  const stride = align(HERO_INSTANCE_BYTES,device.limits.minUniformBufferOffsetAlignment)
+  const freeSlots: Slot[] = []
+  const pending = new Map<HeroSkin['id'], { generation: number; release(): void }>()
+  const skins = new Map<HeroSkin['id'],SkinState>()
+  const activeFrames = new Set<() => void>()
+  let history = new Map<HeroSkin,Pose>()
+  let dead = false
+
+  function requireAlive() {
+    if (dead) throw new Error('Hero renderer is destroyed')
+  }
+  function pipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean) {
+    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}/${detailAtlas}`
+    let pipeline = pipes.get(key)
+    if (pipeline) return pipeline
+    const targets: GPUColorTargetState[] = [{ format, writeMask: kind === 'probe' ? 0 : GPUColorWrite.ALL }]
+    if (kind === 'colourVel') targets.push({ format: VELOCITY_FORMAT })
+    pipeline = device.createRenderPipeline({
+      label: `hero-${key}`, layout: kind === 'probe' ? probePipeLayout : beautyLayout,
+      vertex: { module, entryPoint: cap ? 'capVertex' : 'meshVertex', buffers: cap ? capLayout : meshLayout,
+        constants: { PREVIOUS: Number(kind === 'colourVel' || kind === 'probe') } },
+      fragment: { module, entryPoint: kind, targets,
+        constants: { CAP: Number(cap), PANE_SIDE: side, DETAIL_ATLAS: Number(detailAtlas), ...(kind !== 'aux' ? { SCENE_LIGHTING: Number(sceneLighting) } : {}),
+          ...(kind === 'colour' || kind === 'colourVel' ? { DEBUG: heroDebugMode(debug) } : {}) } },
+      primitive: { topology: 'triangle-list', frontFace: mirrored ? 'cw' : 'ccw' },
+      depthStencil: kind === 'probe' ? undefined : {
+        format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'equal' : 'less',
+      },
+    })
+    pipes.set(key,pipeline)
+    return pipeline
+  }
+  function assetGroup(asset: Asset, scene: GPUTextureView) {
+    return device.createBindGroup({ layout: assetLayout, entries: [
+      { binding: 0, resource: asset.atlas.createView() }, { binding: 1, resource: sampler },
+      { binding: 2, resource: scene }, { binding: 3, resource: asset.baseline.createView() },
+      // No mask (sub-meshes, the LOD1, older bakes, a failed load, or switched off): the shared zero texel, whose
+      // alpha keeps the coarse layers. Frames build their groups afresh, so the switch shows on the next one.
+      { binding: 4, resource: (surfaceMaskOn ? asset.surfaceMask?.createView() : undefined) ?? dummyDetailView },
+    ] })
+  }
+
+  function dropSkin(state: SkinState) {
+    if (skins.get(state.skin.id) !== state) return
+    skins.delete(state.skin.id)
+    state.live?.gpu.release()
+    state.cap?.gpu?.release()
+    state.lineage.release()
+  }
+  function register(id: HeroSkin['id'], generation: number, lineage: Held<Lineage>, parent?: HeroSkin): HeroSkin {
+    const old = skins.get(id)
+    if (old) dropSkin(old)
+    const asset = lineage.value.asset
+    const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
+      get lampSources() { return asset.lampSources ??= heroLampSources(asset.mesh, asset.size[2]/2) },
+      bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
+    const state: SkinState = { skin, lineage, parent }
+    skins.set(id,state)
+    return skin
+  }
+  function requireSkin(skin: HeroSkin): SkinState {
+    const state = skins.get(skin.id)
+    if (!state || state.skin !== skin) throw new Error('Hero skin generation is no longer active')
+    return state
+  }
+  function destroySlot(slot: Slot) { slot.view.destroy(); slot.instances.destroy() }
+  function destroy() {
+    if (dead) return
+    dead = true
+    for (const entry of pending.values()) entry.release()
+    pending.clear()
+    for (const state of skins.values()) dropSkin(state)
+    for (const release of activeFrames) release()
+    for (const slot of freeSlots) destroySlot(slot)
+    freeSlots.length = 0
+    pipes.clear()
+    history.clear()
+    forgetCrashGrids(true)
+    dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy(); dummyDetail.destroy(); dummyCrash.destroy()
+    dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy(); dummySkySh.destroy(); dummyEnvProbe.destroy()
+  }
+  void device.lost.then(destroy)
+
+  return {
+    async loadSkin(id,generation,input) {
+      requireAlive()
+      // Acquire before releasing an older request so a same-hash update coalesces.
+      const request = { ...acquire(device,input,get), generation }
+      pending.get(id)?.release()
+      pending.set(id,request)
+      try {
+        const asset = await request.loaded
+        if (pending.get(id) !== request || dead) throw new Error('Hero skin generation superseded')
+        if (asset.size.some((n,i) => n !== input.baseline.size[i])) throw new Error('Hero baseline extent differs for the same hash')
+        const lineage = hold<Lineage>({ originId: id, asset, heat: new HeroHeat(asset.size) }, value => {
+          value.heatTexture?.gpu.release()
+          request.release()
+        })
+        return register(id,generation,lineage)
+      } catch (error) {
+        request.release()
+        throw new Error(`Hero ${id} generation ${generation} (${input.descriptor.sha256}): ${String(error)}`, { cause: error })
+      } finally {
+        if (pending.get(id) === request) pending.delete(id)
+      }
+    },
+    forkSkin(parent,id,generation) {
+      requireAlive()
+      const { lineage } = requireSkin(parent)
+      lineage.retain()
+      pending.get(id)?.release()
+      pending.delete(id)
+      return register(id,generation,lineage,parent)
+    },
+    releaseSkin(id,generation) {
+      const loading = pending.get(id)
+      if (loading?.generation === generation) {
+        pending.delete(id)
+        loading.release()
+      }
+      const state = skins.get(id)
+      if (state?.skin.generation === generation) dropSkin(state)
+    },
+    prepare(view,target,temporal,instances,debug = 'beauty') {
+      requireAlive()
+      if (view.vp.length !== 16 || (temporal.prevVP && temporal.prevVP.length !== 16)) throw new RangeError('Hero view requires 4x4 projection matrices')
+      const required = Math.max(1,instances.length)*stride
+      const i = freeSlots.findIndex(s => s.instances.size >= required)
+      const slot = i >= 0 ? freeSlots.splice(i,1)[0] : {
+        view: device.createBuffer({ label: 'hero-view-uniforms', size: HERO_VIEW_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+        instances: device.createBuffer({ label: 'hero-instance-uniforms', size: required, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      }
+      const releases: (() => void)[] = []
+      const poses = new Map<HeroSkin,Pose>()
+      const draws: Draw[] = []
+      const sceneGroups = new Map<Asset, Map<GPUTextureView,GPUBindGroup>>()
+      const paneCopies = new Map<HeroSkin,Map<number,GPUTextureView>>()
+      let ended = false
+      const release = () => {
+        activeFrames.delete(release)
+        for (const drop of releases.splice(0)) drop()
+        if (dead) destroySlot(slot)
+        else freeSlots.push(slot)
+      }
+      activeFrames.add(release)
+      const groupFor = (asset: Asset, scene: GPUTextureView) => {
+        let groups = sceneGroups.get(asset)
+        if (!groups) { groups = new Map(); sceneGroups.set(asset,groups) }
+        let group = groups.get(scene)
+        if (!group) { group = assetGroup(asset,scene); groups.set(scene,group) }
+        return group
+      }
+      const origin = view.origin ?? [0,0,0]
+      const viewWords = new Float32Array(HERO_VIEW_BYTES/4)
+      viewWords.set(view.vp,0)
+      viewWords.set(temporal.prevVP ?? view.vp,16)
+      viewWords.set([...temporal.ndcJitter,target.width,target.height],32)
+      viewWords.set([...view.eye,view.sky?.blend ?? 0],36)
+      viewWords.set(view.sun,40)
+      viewWords.set(view.sunColour,44)
+      viewWords.set(view.ambient,48)
+      viewWords.set([...view.tubeAnchor, view.clipBelowY ?? -1e9],52)
+      viewWords.set(view.sky ? [...view.sky.sun,view.sky.exposure] : [1,0,0,0],56)
+      viewWords.set(view.envProbe
+        ? [view.envProbe.weight,view.envProbe.maxMip,view.envProbe.exposureScale ?? 1,view.envProbe.softboxGain ?? 1]
+        : [0,4,1,1],60)
+      viewWords.set([...(view.localLightOffset ?? [0,0,0]), view.lampPhases ?? patrolPulseMask(0)], 64)
+      device.queue.writeBuffer(slot.view,0,viewWords)
+      const viewGroup = device.createBindGroup({ layout: viewLayout, entries: [
+        { binding: 0, resource: { buffer: slot.view } }, { binding: 1, resource: { buffer: view.tubeLights } },
+        { binding: 2, resource: { buffer: view.knobs } },
+        { binding: 3, resource: { buffer: view.lighting?.globals ?? dummyGlobals } },
+        { binding: 4, resource: view.lighting && !view.lighting.reflected ? view.lighting.sunMap : dummySunView },
+        { binding: 5, resource: { buffer: view.lighting?.localLights ?? dummyLights } },
+        { binding: 6, resource: view.sky?.lut.skyView ?? dummySceneView },
+        { binding: 7, resource: view.sky?.lut.skyViewSampler ?? sampler },
+        { binding: 8, resource: { buffer: view.sky?.lut.shBuffer ?? dummySkySh } },
+        { binding: 9, resource: view.detailAtlas ?? dummyDetailView },
+        { binding: 10, resource: view.envProbe?.texture ?? dummyEnvProbeView },
+        { binding: 11, resource: view.envProbe?.sampler ?? sampler },
+      ] })
+
+      crashFrame++
+      if ((crashFrame & 63) === 0) forgetCrashGrids(false)
+      const words = new Float32Array(required/4)
+      const ints = new Int32Array(words.buffer)
+      const uints = new Uint32Array(words.buffer)
+      try {
+        for (const [j, instance] of instances.entries()) {
+          const state = requireSkin(instance.skin)
+          const lineage = state.lineage.value, { asset, heat } = lineage
+          const { live } = instance
+          const allPlanes = normalizePlanes(instance.planes ?? [])
+          if (allPlanes.length > 4 && !live) throw new Error('More than four hero cuts require authoritative occupancy')
+          const priorLive = state.live
+          if (priorLive && !live) throw new Error('Repair a damaged hero with a fresh skin generation')
+          if (live) {
+            checkCrop(live,asset.size)
+            if (priorLive && priorLive.revision > live.revision) throw new Error('Stale hero occupancy revision')
+            const sameLayout = priorLive && priorLive.grid.origin.every((n,i) => n === live.origin[i])
+              && priorLive.grid.size.every((n,i) => n === live.size[i])
+            if (!sameLayout || priorLive.revision !== live.revision) {
+              const validContents = live.kinds.length === extent(device,live.size)
+              const dirty = live.dirty
+              if (!validContents || (dirty && dirty.low.some((n,i) => !Number.isSafeInteger(n) || n < 0
+                || !Number.isSafeInteger(dirty.size[i]) || dirty.size[i] <= 0 || n+dirty.size[i] > live.size[i]))) {
+                throw new RangeError('Invalid hero occupancy update')
+              }
+              if (sameLayout && priorLive.gpu.exclusive) {
+                writeVolume(device,priorLive.gpu.value,live.size,live.kinds,
+                  priorLive.revision+1 === live.revision ? dirty : undefined)
+                state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu }
+              } else {
+                const texture = volume(device,live.size,'r8uint',live.kinds)
+                priorLive?.gpu.release()
+                state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()) }
+              }
+            }
+          }
+          const field = heat.values
+          if (field && heat.revision > 0 && lineage.heatTexture?.revision !== heat.revision) {
+            const texture = volume(device,heat.size,'r8unorm',field)
+            lineage.heatTexture?.gpu.release()
+            lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()) }
+          }
+          const thick = capThickness(instance.sheetThickness)
+          const backWall = !!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay)
+          const capKey = JSON.stringify([allPlanes,thick,backWall])
+          if (state.cap?.key !== capKey) {
+            const data = makeCaps(asset.mesh,allPlanes,thick,backWall)
+            const cap = data.length ? hold(uploadBuffer(device,'hero-cut-strip',data,GPUBufferUsage.VERTEX),b => b.destroy()) : null
+            state.cap?.gpu?.release()
+            state.cap = { key: capKey, gpu: cap }
+          }
+
+          const offset = j*stride
+          const base = offset/4
+          if (instance.worldMat.length !== 16 || poses.has(instance.skin)) throw new Error('Hero frame needs one matrix per unique skin')
+          words.set(instance.worldMat,base)
+          const previous = temporal.prevVP && !temporal.cameraCut
+            ? history.get(instance.skin) ?? (state.parent ? history.get(state.parent) : undefined)
+            : undefined
+          const lamps = instance.lampMask ?? [0,0,0,0]
+          if (previous) {
+            words.set(previous.world,base+16)
+            const oldOrigin = temporal.previousOrigin ?? previous.origin
+            for (let a = 0; a < 3; a++) words[base+28+a] += previous.origin[a]-oldOrigin[a]
+            words.set(previous.deform,base+100)
+          }
+          const planes = allPlanes.slice(-4)
+          for (const [k, plane] of planes.entries()) words.set(plane,base+32+k*4)
+          packRestDeform(instance.deform,words,base+48,instance.deformScale,instance.deformOrigin)
+          const materialId = instance.paintMaterialId
+          if (materialId !== undefined && (!Number.isInteger(materialId) || materialId < 0 || materialId >= OEM_MATERIALS.length)) {
+            throw new RangeError('Hero paint material ID is outside the OEM catalog')
+          }
+          const tint = instance.paintTint ?? [1,1,1,1]
+          const customColour = tint[0] !== 1 || tint[1] !== 1 || tint[2] !== 1
+          const paintColour = materialId === undefined && !customColour ? ALPINE_WHITE : tint
+          words.set([paintColour[0],paintColour[1],paintColour[2],tint[3]],base+152)
+          words.set(lamps,base+156)
+          const status = previous ? (lamps.some((value,k) => value !== previous.lamps[k]) ? 2 : 1) : 0
+          words.set([status,instance.glassCrack ?? 0,instance.heatGain ?? 1,Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))],base+160)
+          ints.set([...(live?.origin ?? [0,0,0]),planes.length],base+164)
+          const mode = Number(!!live) | (Number(heat.revision > 0)<<1) | (Number(!!instance.ejected)<<2) | (Number(!!instance.frontNegative)<<3)
+            | (materialId === undefined ? 0 : HAS_PAINT_MATERIAL | (materialId << PAINT_MATERIAL_SHIFT))
+            | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
+            | (asset.mesh.hasAlbedoAtlas ? HAS_ALBEDO_ATLAS : 0)
+            | (instance.opaqueGlass ? OPAQUE_GLASS : 0)
+            | (instance.wrecked ? WRECKED : 0)
+          uints.set([...(live?.size ?? empty),mode],base+168)
+          words.set(instance.crackCenter ?? [0,0,0,0],base+172)
+          const partMask = instance.partMask ?? HERO_ALL_PARTS
+          if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
+          uints.set(packLivery(partMask, instance.livery, instance.liveryOn),base+176)
+          const deformOrigin = instance.deformOrigin ?? [0,0,0], deformScale = instance.deformScale ?? 1
+          const crash = crashGridFor(instance.deform, crashRigLocalOf(asset.mesh, deformOrigin, deformScale))
+          words.set([...deformOrigin,deformScale],base+180)
+          words.set([crash?.texel ?? 1,Number(!!crash?.gpu),Number(crashSettings().detail),0],base+184)
+          // Absent rig: every group, the hood and the seams read zero and the field bends every vertex as before.
+          words.set(crash?.rig ?? CRASH_RIG_NONE,base+188)
+          poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
+            origin: [...origin], lamps: [...lamps] })
+
+          const occupancy = live ? state.live?.gpu : undefined
+          const heatGpu = lineage.heatTexture?.gpu
+          const cap = state.cap?.gpu
+          releases.push(state.lineage.retain())
+          if (occupancy) releases.push(occupancy.retain())
+          if (heatGpu) releases.push(heatGpu.retain())
+          if (crash?.gpu) releases.push(crash.gpu.retain())
+          if (cap) releases.push(cap.retain())
+          const objectGroup = device.createBindGroup({ layout: objectLayout, entries: [
+            { binding: 0, resource: { buffer: slot.instances, size: HERO_INSTANCE_BYTES } },
+            { binding: 1, resource: occupancy?.value.createView() ?? dummyOccView },
+            { binding: 2, resource: heatGpu?.value.createView() ?? dummyHeatView },
+            { binding: 3, resource: crash?.gpu?.value.createView() ?? dummyCrashView },
+            { binding: 4, resource: crashSampler },
+          ] })
+          draws.push({ asset, skin: instance.skin, opaqueGroup: groupFor(asset,dummySceneView), glassGroup: groupFor(asset,target.opaqueScene ?? dummySceneView),
+            objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass })
+        }
+        if (draws.length) device.queue.writeBuffer(slot.instances,0,words)
+      } catch (error) {
+        release()
+        throw error
+      }
+
+      const mirrored = view.mirrored ?? false
+      const beauty = temporal.writeVelocity ? 'colourVel' : 'colour'
+      const requireFrame = () => {
+        requireAlive()
+        if (ended) throw new Error('Hero frame slot already released')
+      }
+      function record(pass: GPURenderPassEncoder, kind: PassKind, glass: boolean, scene?: GPUTextureView, only?: ReadonlySet<HeroSkin>, side = 0) {
+        requireFrame()
+        if (!draws.length) return
+        const format = kind === 'aux' || kind === 'probe' ? VIS_NORMAL_FORMAT : target.format
+        pass.setPipeline(pipe(kind,format,mirrored,false,debug,!!view.lighting,side,!!view.detailAtlas))
+        pass.setBindGroup(0,viewGroup)
+        for (const draw of draws) {
+          if (only && !only.has(draw.skin)) continue
+          if (glass && draw.opaqueGlass) continue
+          const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
+          if (glass && scene && kind !== 'probe') {
+            let copies = paneCopies.get(draw.skin)
+            if (!copies) { copies = new Map(); paneCopies.set(draw.skin,copies) }
+            copies.set(side,scene)
+          }
+          pass.setBindGroup(1,glass ? (paneCopy ? groupFor(draw.asset,paneCopy) : draw.glassGroup) : draw.opaqueGroup)
+          pass.setBindGroup(2,draw.objectGroup,[draw.offset])
+          pass.setVertexBuffer(0,draw.asset.vertex)
+          pass.setIndexBuffer(draw.asset.index,'uint16')
+          for (const [k,range] of draw.asset.draws.entries()) {
+            if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
+            pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
+            pass.drawIndexed(range.count,1,range.first)
+          }
+        }
+        if (!glass && draws.some(draw => draw.cap)) {
+          pass.setPipeline(pipe(kind,format,mirrored,true,debug,!!view.lighting,0,false))
+          for (const draw of draws) {
+            if (!draw.cap) continue
+            pass.setBindGroup(1,draw.opaqueGroup)
+            pass.setBindGroup(2,draw.objectGroup,[draw.offset])
+            pass.setVertexBuffer(0,draw.cap)
+            pass.draw(draw.cap.size/CAP_VERTEX_BYTES)
+          }
+        }
+      }
+
+      return {
+        count: draws.length,
+        recordOpaque(pass) { record(pass,beauty,false) },
+        recordGlass(pass,sceneCopy,only,side) {
+          if (!sceneCopy && !target.opaqueScene && draws.some(d => (!only || only.has(d.skin)) && !d.opaqueGlass && d.asset.mesh.ranges.some(r => r.layer === 1))) {
+            throw new Error('Hero glass requires a distinct behind-pane colour copy')
+          }
+          record(pass,beauty,true,sceneCopy,only,side)
+        },
+        recordAux(pass) { record(pass,'aux',false); record(pass,'aux',true) },
+        recordProbe(pass,query,finalDepth,scissor) {
+          requireFrame()
+          if (!draws.length) return
+          pass.setScissorRect(...scissor)
+          pass.setBindGroup(3,device.createBindGroup({ layout: probeLayout, entries: [
+            { binding: 0, resource: { buffer: query.queryBuffer } }, { binding: 1, resource: { buffer: query.outBuffer } },
+            { binding: 2, resource: finalDepth },
+          ] }))
+          record(pass,'probe',false)
+          if ([...paneCopies.values()].some(copies => copies.has(1))) {
+            record(pass,'probe',true,undefined,undefined,1)
+            record(pass,'probe',true,undefined,undefined,2)
+          } else record(pass,'probe',true)
+        },
+        submitted() {
+          requireFrame()
+          ended = true
+          if (temporal.main) history = poses
+          void device.queue.onSubmittedWorkDone().then(
+            () => { if (activeFrames.has(release)) release() },
+            () => { if (activeFrames.has(release)) release() },
+          )
+        },
+        discard() { requireFrame(); ended = true; release() },
+      }
+    },
+    destroy,
+  }
+}

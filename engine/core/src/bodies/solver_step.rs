@@ -898,6 +898,13 @@ impl Bodies {
             }
             tried_pair[at] = true;
             let (a, b) = (&self.list[i], &self.list[j]);
+            // A detached panel/lump copied from a vehicle's own skin must not self-collide with its parent
+            // or sibling hulk/chunks sharing the same root `skin_parent` (#584).
+            if (b.lump && b.skin_parent != 0 && (b.skin_parent == a.id || b.skin_parent == a.skin_parent))
+                || (a.lump && a.skin_parent != 0 && (a.skin_parent == b.id || a.skin_parent == b.skin_parent))
+            {
+                continue;
+            }
             let apart = sub(b.pos, a.pos);
             let reach = a.radius + b.radius;
             if dot(apart, apart) > reach * reach {
@@ -1388,6 +1395,11 @@ impl Bodies {
             if let Some(live) = &mut b.live {
                 live.jolt = live.jolt.max(knock);
             }
+            // A kept vehicle (a racer's car, #704) is spared and marked wrecked: the page puts it back on the course.
+            let fails = match &mut b.live {
+                Some(live) if fails && live.keep => { live.wrecked = true; false }
+                _ => fails,
+            };
             let b = &self.list[i];
             if b.count >= WHOLE && !b.asleep && fails && !b.live.as_ref().is_some_and(|live| live.figure) {
                 let whole = self.take_out(i, false);
