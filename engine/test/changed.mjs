@@ -66,6 +66,7 @@ export const OUTSIDE_RUNNERS = {
   'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
   'lobby.mjs': { kind: 'helper', reason: 'WebRTC lobby wire client helper imported by lobby checks' },
   'mind-cases.mjs': { kind: 'helper', reason: 'conversation fixtures imported by test/mind.mjs' },
+  'young-bytes.mjs': { kind: 'helper', reason: 'young-generation byte counter and positive control imported by allocation probes' },
   'phone-memory.mjs': { kind: 'helper', reason: 'shared CDP memory sampler imported by SF soak checks' },
   'phrasings.mjs': { kind: 'helper', reason: 'phrasing fixtures imported by test/words.mjs' },
   'plugkit.mjs': { kind: 'helper', reason: 'plugin check harness imported by plugins/*/check.mjs' },
