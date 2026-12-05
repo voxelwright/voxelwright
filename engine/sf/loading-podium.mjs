@@ -16,7 +16,7 @@
 // upright one (720 x 1280): sf/loaders/podium-<frame>.mp4 (H.264, 24 frames a second), its poster (its first frame,
 // sf/loaders/podium-<frame>-poster.webp), one still of each move (sf/loaders/podium-<frame>-<n>.webp, what is shown
 // without motion), and sf/loaders/podium.json listing them with the podium build they were taken from. `--keep DIR`
-// keeps the frames taken; `--from DIR` cuts them again without filming; `--peek DIR` takes the middle of each move (and
+// keeps the frames taken; `--from DIR` cuts them again without filming; `--peek DIR` takes the start, middle and end of each move (and
 // each preset, `--presets`) into DIR and nothing else, to look at before filming. sf/build.mjs writes each beside the
 // page under a name of its bytes. Needs ffmpeg with libx264 and libwebp. Run it again when the K3 or the podium changes.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -44,12 +44,20 @@ mkdirSync(out, { recursive: true })
  * (`span`, from 0 to 1) so that it is slow. `ap` is the aperture (how shallow the focus: the close shots shallow).
  */
 const MOVES = [
-  { name: 'reveal', a: 'three-quarter', b: 'close', span: [0, 1], ap: 3 },
-  { name: 'nose', a: 'close-front', b: 'close', span: [0, 0.8], ap: 6 },
-  { name: 'wheel', a: 'close-wheel', b: 'close-side', span: [0, 0.5], ap: 8 },
-  { name: 'rear', a: 'close-rear', b: 'rear', span: [0.05, 0.75], ap: 5 },
-  { name: 'crane', a: 'three-quarter', b: 'three-quarter-high', span: [0, 0.6], ap: 2 },
+  { name: 'reveal', a: 'three-quarter', b: 'close', span: [0, 1], ap: 3, whole: true },
+  { name: 'nose', a: 'close-front', b: 'close', span: [0, 0.8], ap: 6, upright: { span: [0, 0.35] } },
+  { name: 'wheel', a: 'close-wheel', b: 'close-side', span: [0, 0.5], ap: 8, upright: { span: [0, 0.14], near: 0.55 } },
+  { name: 'rear', a: 'close-rear', b: 'rear', span: [0.05, 0.75], ap: 5, whole: true },
+  { name: 'crane', a: 'three-quarter', b: 'three-quarter-high', span: [0, 0.6], ap: 2, whole: true },
 ]
+/**
+ * The moves as one framing films them. A phone's upright frame is a third as wide as the desk's, so the presets (framed
+ * for a wide window) cut the car off: there a move showing the whole car (`whole`) backs the eye off along its line until
+ * the car's box fits inside the frame (`FIT`, its share of the frame's width and height), and the wheel stays a close-up of
+ * the wheel (`near`, the share of the preset's distance) instead of panning out to half a car. The wide film keeps the presets as they are.
+ */
+const FIT = 0.95
+const framed = (move, frame) => (frame === 'upright' ? { ...move, ...move.upright, fit: move.whole ? FIT : 0 } : { ...move, fit: 0 })
 /** How each cut goes: through black (a dissolve between two angles of one car is a double exposure), or a flash of light. The last goes back to the first. */
 const CUTS = ['fadeblack', 'fadeblack', 'fadewhite', 'fadeblack', 'fadeblack']
 
@@ -85,9 +93,19 @@ const fly = (page, move, t) => page.evaluate(({ move, t }) => {
   const a = shot(move.a), b = shot(move.b), mix = (p, q, u) => p + (q - p) * u
   const s = mix(move.span[0], move.span[1], Math.max(0, Math.min(1, t))), u = s * s * (3 - 2 * s)
   const turn = Math.atan2(Math.sin(b.yaw - a.yaw), Math.cos(b.yaw - a.yaw))
-  const r = mix(a.radius, b.radius, u), h = a.yaw + turn * u, v = mix(a.pitch, b.pitch, u), aim = [0, 1, 2].map((i) => mix(a.aim[i], b.aim[i], u))
-  Object.assign(e.pose, { x: aim[0] - r * Math.sin(h) * Math.cos(v), y: aim[1] - r * Math.sin(v), z: aim[2] + r * Math.cos(h) * Math.cos(v), yaw: h, pitch: v })
+  const r0 = mix(a.radius, b.radius, u), h = a.yaw + turn * u, v = mix(a.pitch, b.pitch, u), aim = [0, 1, 2].map((i) => mix(a.aim[i], b.aim[i], u))
+  const place = (r) => Object.assign(e.pose, { x: aim[0] - r * Math.sin(h) * Math.cos(v), y: aim[1] - r * Math.sin(v), z: aim[2] + r * Math.cos(h) * Math.cos(v), yaw: h, pitch: v })
   e.fov = mix(a.fov, b.fov, u)
+  // Backed off until the car's box (its length along the front preset's line, its width across it) is inside the frame.
+  let r = r0 * (move.near ?? 1)
+  place(r)
+  if (move.fit) {
+    const front = list.find((q) => q.name === 'front').offset, n = Math.hypot(front[0], front[2]), f = [front[0] / n, front[2] / n]
+    const box = wb.status().asset.boundsM.map((m) => m * 10), len = Math.max(box[0], box[2]), wide = Math.min(box[0], box[2])
+    const corners = [-1, 1].flatMap((i) => [-1, 1].flatMap((j) => [-1, 1].map((k) => [origin[0] + f[0] * len / 2 * i - f[1] * wide / 2 * j, origin[1] + box[1] / 2 * k, origin[2] + f[1] * len / 2 * i + f[0] * wide / 2 * j])))
+    const inside = () => corners.every((c) => { const s = e.project(c); return s && Math.abs(s[0] / innerWidth - 0.5) <= move.fit / 2 && Math.abs(s[1] / innerHeight - 0.5) <= move.fit / 2 })
+    for (let k = 0; k < 80 && !inside(); k++) place(r *= 1.03)
+  }
   e.pillars?.setDof?.({ enabled: true, focusDepth: r * 10, aperture: move.ap, focusRange: Math.max(6, r * 6), anamorphicRatio: 1.4, bokehBoost: 2 })
 }, { move, t })
 const frames = (page, n) => page.evaluate((n) => new Promise((done) => { let left = n; const step = () => (--left > 0 ? requestAnimationFrame(step) : done()); requestAnimationFrame(step) }), n)
@@ -103,15 +121,17 @@ const film = async (browser, url, frame, size, dir) => {
       const raw = join(peek, `${frame}-preset-${name}.raw.png`); await page.screenshot({ path: raw })
       ffmpeg(['-i', raw, '-vf', shrink(size), join(peek, `${frame}-preset-${name}.png`)]); rmSync(raw)
     }
-    for (const [i, move] of MOVES.entries()) {
-      await fly(page, move, 0.5); await frames(page, 40)
-      const raw = join(peek, `${frame}-${i}-${move.name}.raw.png`); await page.screenshot({ path: raw })
-      ffmpeg(['-i', raw, '-vf', shrink(size), join(peek, `${frame}-${i}-${move.name}.png`)]); rmSync(raw)
+    for (const [i, move] of MOVES.map((m) => framed(m, frame)).entries()) {
+      for (const t of [0, 0.5, 1]) {
+        await fly(page, move, t); await frames(page, 40)
+        const name = `${frame}-${i}-${move.name}-${t * 10}`, raw = join(peek, `${name}.raw.png`); await page.screenshot({ path: raw })
+        ffmpeg(['-i', raw, '-vf', shrink(size), join(peek, `${name}.png`)]); rmSync(raw)
+      }
     }
     await page.close()
     return
   }
-  for (const [i, move] of MOVES.entries()) {
+  for (const [i, move] of MOVES.map((m) => framed(m, frame)).entries()) {
     // The first move is a fade longer at its start: that closes the loop (the last dissolve is into it).
     const lead = i === 0 ? FADE : 0, count = Math.round((SECONDS + lead) * FPS), shots = join(dir, `${i}`)
     mkdirSync(shots, { recursive: true })
