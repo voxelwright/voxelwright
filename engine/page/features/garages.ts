@@ -2,7 +2,7 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { DELIVERY_GARAGE, GARAGES, bayEdit, bayEye, fitBay, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { DELIVERY_GARAGE, GARAGES, bayEdit, bayEye, fitBay, inBay, mechanicAt, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
@@ -10,6 +10,9 @@ import type { InteriorLand } from '../interiors.ts'
 import type { LocalLightSink } from '../lights.ts'
 import type { Thing } from '../living.ts'
 import type { MapMarker } from '../minimap.ts'
+import { NAMED } from '../moves.ts'
+import type { Person } from '../people.ts'
+import type { Look } from '../wear.ts'
 import type { Respray } from '../paint.ts'
 import type { Patch } from '../sound/patch.ts'
 
@@ -49,6 +52,8 @@ export interface GaragesInit {
   /** The work as it is seen (cells): a welder's sparks off the car, and a puff of paint (sRGB 0..1) as it is sprayed. */
   sparks(at: readonly number[]): void
   mist(at: readonly number[], colour: readonly [number, number, number]): void
+  /** A small, quick puff of paint in the spray gun's jet. */
+  jet(at: readonly number[], colour: readonly [number, number, number]): void
   /** The map: a route to a place (false while the map is not in), its clearing, and opening it. */
   route(xM: number, zM: number, name: string): Promise<boolean>
   unroute(): void
@@ -68,6 +73,8 @@ export interface GaragesFeature extends Feature<'garages', GaragesInit> {
   readonly bays: readonly Bay[]
   /** The pins for the map (minimap.ts `markers`). */
   markers(): readonly MapMarker[]
+  /** The mechanic at work in the bay (people.ts), while a car is in one: `seconds` the people's clock. */
+  folk(seconds: number): readonly Person[]
   /** The work's controls, as the card's keys are: pick a paint, spray, drive out. */
   pick(paint: Respray | null): void
   spray(): void
@@ -86,7 +93,7 @@ const EYE_IN = 0.9, EYE_OUT = 0.7
 /** How fast the eye goes to a new place in the bay, once in (per second): the car made again facing the other way. */
 const EYE_FOLLOW = 3
 /** How far the eye is turned off the car (radians) so the card does not cover it: to the right of a wide picture, up from a tall one. */
-const CARD_YAW = 0.16, CARD_PITCH = -0.2
+const CARD_YAW = 0.26, CARD_PITCH = -0.2
 
 const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2)
 const turn = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }
@@ -112,14 +119,21 @@ let markers: MapMarker[] = []
 let paintShown: Respray | null = null
 /** Seconds to the next spark or puff of paint. */
 let nextBit = 0
+/** Where the mechanic stood last (cells), kept as the car leaves so they wave it off from there. */
+let mechanic: { at: [number, number, number]; yaw: number } | null = null
+/** The mechanic: navy coveralls, a cap, gloves, a wrench in the hand. */
+const MECHANIC_LOOK: Look = { coat: '#2c3e5c', legs: '#2c3e5c', shoes: '#141416', wear: ['cap #2c3e5c', 'gloves', 'plain'], carry: [{ on: 'handR', at: [0, -1.6, 0], size: [0.45, 2.8, 0.45], colour: '#9aa0a6', shiny: true }] }
+const MECHANIC_SEED = 71_101
 /** The work's phase on the last tick (a spray's first cloud goes up as it starts). */
 let lastPhase: Phase = 'idle'
+/** Seconds to the next puff of the spray gun's jet. */
+let nextJet = 0
 
-/** A picked paint as sRGB 0..1 for its mist (the car's own: a primer grey). */
+/** A picked paint as sRGB 0..1 for its mist, a little paler than the coat as spray is (the car's own: a primer grey). */
 const mistColour = (r: Respray | null): [number, number, number] => {
   if (!r?.colour) return [0.62, 0.62, 0.6]
-  const n = parseInt(r.colour.slice(1), 16)
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
+  const n = parseInt(r.colour.slice(1), 16), pale = (c: number) => 0.2 + 0.8 * (c / 255)
+  return [pale((n >> 16) & 255), pale((n >> 8) & 255), pale(n & 255)]
 }
 /** A point on a car's flank (cells): along it from the nose (`along` -1 rear .. 1 nose), on a side, at a height. */
 function onFlank(at: readonly number[], front: readonly number[], along: number, side: number, up: number): [number, number, number] {
@@ -157,7 +171,8 @@ function takeEye(o: GaragesInit, on: boolean) {
   o.shot({
     after(dt) {
       eyeT += dt
-      const bay = work?.bay, car = work && bay ? (o.riding() ?? null) : null, w = car ? o.where(car) : null
+      // (A car being made again is not followed until it stands in the bay: its first place can be anywhere.)
+      const bay = work?.bay, car = work && bay ? (o.riding() ?? null) : null, seen = car ? o.where(car) : null, w = seen && bay && inBay(bay, seen.at, 0) ? seen : null
       if (eyeLeaving) {
         // Back to the chase eye the car's own frame has just put (the pose now), from where the bay's eye was.
         const u = ease(Math.min(1, eyeT / EYE_OUT)), now = o.eye(), from = eyeLast
@@ -166,7 +181,7 @@ function takeEye(o: GaragesInit, on: boolean) {
         return
       }
       if (!bay || !w) { if (eyeLast) o.setEye(eyeLast.at, eyeLast.yaw, eyeLast.pitch); return }
-      const to = bayEye(bay, w.at, w.front), tall = o.tall()
+      const tall = o.tall(), to = bayEye(bay, w.at, w.front, tall)
       to.yaw += tall ? 0 : CARD_YAW
       to.pitch += tall ? CARD_PITCH : 0
       if (eyeT < EYE_IN || !eyeLast) {
@@ -225,7 +240,12 @@ export const garagesFeature: GaragesFeature = {
       bays: () => bays,
       hold: (on) => o.hold(on),
       repair: (car) => o.repair(car),
-      remake: (car, bay, paint) => o.remake(car, standing(bay), paint),
+      remake: (car, bay, paint, out) => {
+        const w = o.where(car)
+        // A spray makes it again where it stands; driving out, between the lines facing the door.
+        const at = out || !w ? standing(bay) : { x: Math.round(w.at[0]), y: bay.fit.floorYCells, z: Math.round(w.at[2]), yaw: Math.atan2(w.front[0], -w.front[2]) }
+        return o.remake(car, at, paint)
+      },
       paint: (car) => o.paint(car),
       step: (phase, bay, through) => step(o, phase, bay, through),
       done: (car, _bay, paint) => o.done(car, paint),
@@ -240,6 +260,20 @@ export const garagesFeature: GaragesFeature = {
     ui?.goal({ title: 'Deliver the K3', sub: `${s.name}, ${s.street}` })
   },
   markers: () => markers,
+  folk(seconds) {
+    const o = init, phase = work?.phase ?? 'idle', bay = work?.bay
+    if (!o || !bay || phase === 'idle') { mechanic = null; return [] }
+    const car = phase === 'leaving' ? null : o.riding(), seen = car ? o.where(car) : null, w = seen && inBay(bay, seen.at, 0) ? seen : null
+    if (w && phase !== 'finishing') mechanic = mechanicAt(bay, w.at, w.front, o.eye().at, o.tall())
+    if (!mechanic) return []
+    // At work by the car: hammering the dents out, a spray gun held on it, then waving it off.
+    const aim: [number, number, number] | undefined = w ? [w.at[0], w.at[1] + 4, w.at[2]] : undefined
+    const move = phase === 'repair' ? { move: NAMED.strike, t: seconds % 0.7, ...(aim ? { aim } : {}) }
+      : phase === 'spraying' ? { move: NAMED.aim, t: 1, ...(aim ? { aim } : {}) }
+        : phase === 'leaving' || phase === 'arriving' ? { move: NAMED.wave, t: seconds }
+          : undefined
+    return [{ at: mechanic.at, yaw: mechanic.yaw, seed: MECHANIC_SEED, time: seconds, look: MECHANIC_LOOK, ...(move ? { move } : {}) }]
+  },
   pick: (p) => work?.pick(p),
   spray: () => work?.spray(),
   finish: () => work?.finish(),
@@ -257,19 +291,28 @@ export const garagesFeature: GaragesFeature = {
       const s = site(DELIVERY_GARAGE)
       if (s) void o.route(s.x, s.z, s.name).then((ok) => { if (ok && delivery === 'going') routed = true })
     }
-    const car = o.riding(), w = car ? o.where(car) : null
+    const car = o.riding(), seen = car ? o.where(car) : null, w = seen && (!work.bay || inBay(work.bay, seen.at, 0)) ? seen : null
     cutBays(o, w?.at ?? o.eye().at)
     work.tick(dt)
     // The work as it is seen: sparks off the dents while it is mended, a mist of the colour while it is sprayed.
     const phase = work.phase
     if (w && (phase === 'repair' || phase === 'spraying')) {
       // The spray starts with a cloud down both flanks (the coat goes on in the first second, `SPRAY_S`), then thinner.
-      for (let k = phase === 'spraying' && lastPhase !== 'spraying' ? 4 : 0; k > 0; k--) o.mist(onFlank(w.at, w.front, k / 2 - 1.25, k % 2 ? 1.15 : -1.15, 5 + Math.random() * 7), mistColour(work.picked))
+      for (let k = phase === 'spraying' && lastPhase !== 'spraying' ? 4 : 0; k > 0; k--) o.mist(onFlank(w.at, w.front, (k >> 1) / 1.5 - 0.66, k % 2 ? 1.15 : -1.15, 4 + Math.random() * 8), mistColour(work.picked))
       nextBit -= dt
       if (nextBit <= 0) {
         const r = Math.random(), side = Math.random() < 0.5 ? -1 : 1
         if (phase === 'repair') { o.sparks(onFlank(w.at, w.front, r * 2 - 1, side, 2 + Math.random() * 6)); nextBit = 0.18 + Math.random() * 0.3 }
-        else { o.mist(onFlank(w.at, w.front, r * 2 - 1, side * 1.15, 5 + Math.random() * 7), mistColour(work.picked)); nextBit = 0.22 }
+        else { o.mist(onFlank(w.at, w.front, r * 2 - 1, side * 1.15, 4 + Math.random() * 8), mistColour(work.picked)); nextBit = 0.4 }
+      }
+      // The spray gun's jet, from the mechanic's hand to the car.
+      if (phase === 'spraying' && mechanic) {
+        nextJet -= dt
+        if (nextJet <= 0) {
+          nextJet = 0.15
+          const hand = [mechanic.at[0] + Math.sin(mechanic.yaw) * 6, mechanic.at[1] + 14, mechanic.at[2] - Math.cos(mechanic.yaw) * 6], u = 0.25 + Math.random() * 0.75
+          o.jet([hand[0] + (w.at[0] - hand[0]) * u, hand[1] + (w.at[1] + 4 - hand[1]) * u, hand[2] + (w.at[2] - hand[2]) * u], mistColour(work.picked))
+        }
       }
     } else nextBit = 0
     lastPhase = phase
@@ -289,6 +332,6 @@ export const garagesFeature: GaragesFeature = {
     if (shotOn) init?.shot(null)
     ui = null; work = null; init = null; shotOn = false
     fitted.clear(); cut.clear(); bays = []; sites = []; markers = []
-    delivery = 'none'; deliveredNow = false; routed = false; lastPhase = 'idle'
+    delivery = 'none'; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
   },
 }

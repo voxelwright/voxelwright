@@ -118,6 +118,17 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
     ctx.globalAlpha = off ? 0.82 : 1
     ctx.shadowColor = 'rgba(0, 0, 0, 0.4)'
     ctx.shadowBlur = 4
+    // On the full map a pin stands over its place on a stem, so the player's arrow there does not hide it.
+    if (named) {
+      ctx.beginPath()
+      ctx.moveTo(x - r * 0.5, y - r - 4)
+      ctx.lineTo(x + r * 0.5, y - r - 4)
+      ctx.lineTo(x, y)
+      ctx.closePath()
+      ctx.fillStyle = m.colour
+      ctx.fill()
+      y -= r + 7
+    }
     ctx.beginPath()
     ctx.arc(x, y, r, 0, Math.PI * 2)
     ctx.fillStyle = m.colour
@@ -2999,7 +3010,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.restore()
     }
     const marked = opts.markers?.()
-    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), cssW, cssH, cssW < 160 ? 7 : 8.5, true, false)
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), cssW, cssH, cssW < 160 ? 8.5 : 10, true, false)
     const pProj = projectMapPoint(vp, cam.playerX, 0.8, cam.playerZ, cssW, cssH)
     const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
     const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74

@@ -168,14 +168,19 @@ export function standing(bay: Bay): { x: number; y: number; z: number; yaw: numb
 /**
  * The eye that watches the work: high in a corner of the bay, looking down across the car at its nose, so the shop is
  * round it (cells; yaw 0 north, pitch up). The corner at the end its nose points to (the back of the shop as it comes
- * in, the door once it is made again facing out), on the side its middle is further from.
+ * in, the door once it is made again facing out), on the side its middle is further from. In a tall picture (a phone
+ * held upright) a corner is too near to see the car across: the eye is behind the car on its line, as far back as the
+ * bay lets it be (out on the pavement under the door's top as it comes in, under the ceiling at the back once it
+ * faces out), so the car lies along the picture.
  */
-export function bayEye(bay: Bay, car: readonly number[], front: readonly number[]): { at: [number, number, number]; yaw: number; pitch: number } {
+export function bayEye(bay: Bay, car: readonly number[], front: readonly number[], tall = false): { at: [number, number, number]; yaw: number; pitch: number } {
   const { fit } = bay, W = fit.widthM * M, D = fit.depthM * M, H = fit.heightM * M
   const [lx] = toRoom(fit, car[0], car[2])
   const inward = -(front[0] * fit.nx + front[2] * fit.nz) > 0
-  const [x, z] = toWorld(fit, lx > W / 2 ? 6 : W - 6, inward ? D - 6 : 5)
-  const y = fit.floorYCells + Math.min(H - 6, 26)
+  const [x, z] = tall
+    ? toWorld(fit, Math.min(W - 8, Math.max(8, lx)), inward ? -48 : D - 3)
+    : toWorld(fit, lx > W / 2 ? 6 : W - 6, inward ? D - 6 : 5)
+  const y = fit.floorYCells + (tall ? (inward ? Math.min(bay.door.high - 10, 22) : Math.min(H - 3, 34)) : Math.min(H - 6, 26))
   const dx = car[0] - x, dy = car[1] - y, dz = car[2] - z
   return { at: [x, y, z], yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) }
 }
@@ -183,7 +188,31 @@ export function bayEye(bay: Bay, car: readonly number[], front: readonly number[
 /** The work's steps. */
 export type Phase = 'idle' | 'arriving' | 'repair' | 'paint' | 'spraying' | 'finishing' | 'leaving'
 /** How long each timed step takes (seconds): the car settles and the eye goes in, the mechanic works, the paint goes on. */
-export const ARRIVE_S = 0.8, REPAIR_S = 2.8, SPRAY_S = 1.6
+export const ARRIVE_S = 0.8, REPAIR_S = 2.8, SPRAY_S = 2.4
+/** How far into a spray the car is made again in its new paint (seconds): the coat shows while the mist is thick. */
+export const COATED_S = 0.3
+
+/**
+ * Where the mechanic stands while the car is worked on, and which way they face (cells, feet on the floor; facing 0
+ * north): by the car's front corner on the side away from the eye, so the whole of them shows past the bonnet and
+ * none of the car is behind them. Seen from behind the car (a tall picture, `bayEye`), at its side where the room is
+ * wider, so they stand beside it in the picture.
+ */
+export function mechanicAt(bay: Bay, car: readonly number[], front: readonly number[], eye: readonly number[], tall = false): { at: [number, number, number]; yaw: number } {
+  const fl = Math.hypot(front[0], front[2]) || 1, fx = front[0] / fl, fz = front[2] / fl, sx = -fz, sz = fx
+  const W = bay.fit.widthM * M
+  // (Across the room: which way +side goes, and the car's place in it.)
+  const [lx0] = toRoom(bay.fit, car[0], car[2]), [lx1] = toRoom(bay.fit, car[0] + sx * 10, car[2] + sz * 10)
+  const away = tall ? ((lx1 > lx0) === (lx0 < W / 2) ? 1 : -1) : sx * (car[0] - eye[0]) + sz * (car[2] - eye[2]) >= 0 ? 1 : -1
+  // (Seen from behind, by the front wheel and close in: further off would put them out of a narrow picture.)
+  const along = tall ? 14 : 17, side = tall ? 13 : 17
+  // Clear of the wall: the room's own measure across, kept 5 cells in.
+  let x = car[0] + fx * along + sx * away * side, z = car[2] + fz * along + sz * away * side
+  const [lx, lz] = toRoom(bay.fit, x, z), [cx, cz] = toWorld(bay.fit, Math.min(W - 5, Math.max(5, lx)), lz)
+  x = cx; z = cz
+  const tx = car[0] + fx * 14 - x, tz = car[2] + fz * 14 - z
+  return { at: [x, bay.fit.floorYCells, z], yaw: Math.atan2(tx, -tz) }
+}
 
 /** What the work asks of the page (features/garages.ts). `T` is a car. */
 export interface ServiceNeeds<T> {
@@ -197,8 +226,8 @@ export interface ServiceNeeds<T> {
   hold(on: boolean): void
   /** Mends its body and glass. */
   repair(car: T): void
-  /** Makes the car again where the work leaves it (`standing`), in this paint (or its own), facing out, and puts the player in it. */
-  remake(car: T, bay: Bay, paint: Respray | null): Promise<T | null>
+  /** Makes the car again in this paint (or its own) and puts the player in it: where it stands (a spray), or between the lines facing out (`standing`, as it is driven out). */
+  remake(car: T, bay: Bay, paint: Respray | null, out: boolean): Promise<T | null>
   /** The paint the car wears now (null: its own). */
   paint(car: T): Respray | null
   /** Each step as it begins, with its bay, and how far through a timed one is (0 to 1) each frame. */
@@ -227,26 +256,27 @@ export interface Service<T> {
 /**
  * The work at a garage, one car at a time: `idle` until the car the player drives comes into a bay slowly (`inBay`,
  * under 3 m/s), `arriving` while it is held and the eye goes in, `repair` while a mechanic mends it (mended halfway),
- * `paint` while a colour and a finish are picked, `spraying` while it goes on (the car made again in it), back to
- * `paint` to look and spray again, then `finishing` (made again facing out, if it was not just now) and `leaving`
+ * `paint` while a colour and a finish are picked, `spraying` while it goes on (the car made again in it where it
+ * stands), back to `paint` to look and spray again, then `finishing` (made again facing out) and `leaving`
  * until the car is out of the door. Getting out, or the car going, at any step ends the work where it is (`leaving`).
  */
 export function service<T>(n: ServiceNeeds<T>): Service<T> {
   let phase: Phase = 'idle', bay: Bay | null = null, car: T | null = null, t = 0, mended = false, picked: Respray | null = null
-  /** The car's paint as it came in, and whether the car was made again since the paint last changed. */
-  let wore: Respray | null = null, fresh = false, busy = false
+  /** The car's paint as it came in, whether the car was made again since the paint last changed, and whether it was made facing out. */
+  let wore: Respray | null = null, fresh = false, busy = false, out = false
   const go = (p: Phase) => { phase = p; t = 0; n.step(p, bay, 0) }
   const stop = () => { n.hold(false); go('leaving') }
   const remake = (paint: Respray | null, then: 'paint' | 'leaving') => {
     if (!car || !bay || busy) return
     busy = true
-    const was = car, at = bay
-    void n.remake(was, at, paint).then((made) => {
+    const was = car, at = bay, facing = then === 'leaving'
+    void n.remake(was, at, paint, facing).then((made) => {
       busy = false
       if (bay !== at || (phase !== 'spraying' && phase !== 'finishing')) return
       if (!made) { stop(); return }
       car = made
       fresh = true
+      out = facing
       wore = paint
       // (A spray runs its time out in `tick`; the end of the work is now.)
       if (then === 'leaving') { n.hold(false); n.done(made, at, paint); go('leaving') }
@@ -261,8 +291,8 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
     finish() {
       if (phase !== 'paint' || !car || !bay) return
       go('finishing')
-      // (Made again facing out unless it just was, in the paint it wears.)
-      if (fresh) { n.hold(false); n.done(car, bay, wore); go('leaving') } else remake(wore, 'leaving')
+      // (Made again facing out, in the paint it wears, unless it already is.)
+      if (out) { n.hold(false); n.done(car, bay, wore); go('leaving') } else remake(wore, 'leaving')
     },
     cancel() { if (phase !== 'idle' && phase !== 'leaving') stop() },
     tick(dt) {
@@ -274,7 +304,7 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
         if (!w || w.speed > 3) return
         const b = n.bays().find((b) => inBay(b, w.at))
         if (!b) return
-        bay = b; car = r; mended = false; fresh = false; busy = false
+        bay = b; car = r; mended = false; fresh = false; busy = false; out = false
         wore = picked = n.paint(r)
         n.hold(true)
         go('arriving')
@@ -293,7 +323,7 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
         if (t >= REPAIR_S) go('paint'); else n.step(phase, bay, t / REPAIR_S)
       } else if (phase === 'spraying') {
         n.step(phase, bay, Math.min(1, t / SPRAY_S))
-        if (t >= SPRAY_S * 0.5 && !busy && !fresh) remake(picked, 'paint')
+        if (t >= COATED_S && !busy && !fresh) remake(picked, 'paint')
         else if (fresh && t >= SPRAY_S) go('paint')
       }
     },

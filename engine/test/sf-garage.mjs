@@ -108,8 +108,10 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   check(start.dents > 0, `the K3 starts dented from the chase (${start.dents} dents)`)
   check(start.pins === 1, `the garage is pinned on the map (${start.pins} pin)`)
 
-  // In through the door, as a player would drive.
-  const drove = await drive(page, ROUTE, (e) => e.garages.phase !== 'idle')
+  // In through the door, as a player would drive (a frame as its nose goes through).
+  await drive(page, ROUTE, (e) => e.alive.where(e.alive.riding).at[0] > 51290 * 10)
+  await shot('door')
+  const drove = await drive(page, ROUTE.slice(4), (e) => e.garages.phase !== 'idle')
   const arrived = await page.evaluate(() => ({ bays: globalThis.engine.garages.bays.length, phase: globalThis.engine.garages.phase, delivery: globalThis.engine.garages.delivery, goal: !document.getElementById('garage-goal').hidden, route: globalThis.engine.map?.destination ?? null }))
   check(arrived.bays === 1, `the bay is cut into the shop's building (${arrived.bays})`)
   check(arrived.phase === 'arriving' || arrived.phase === 'repair', `the K3 drives through the door and the work begins (${arrived.phase} at ${drove.at?.map((v) => v.toFixed(1))}, after ${(drove.ms / 1000).toFixed(1)} s)`)
@@ -117,7 +119,10 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await page.waitForTimeout(400)
   await shot('arriving')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'repair', null, { timeout: 5000 }).catch(() => {})
-  await page.waitForTimeout(1600)
+  await page.waitForTimeout(1000)
+  const mechanic = await page.evaluate(() => { const e = globalThis.engine, [m] = e.garages.folk(1), b = e.garages.bays[0], w = e.alive.where(e.alive.riding); return m ? { at: m.at, floor: b.fit.floorYCells, move: !!m.move, near: Math.hypot(m.at[0] - w.at[0], m.at[2] - w.at[2]) } : null })
+  check(!!mechanic && mechanic.at[1] === mechanic.floor && mechanic.move && mechanic.near < 40, `a mechanic works on the car, on the floor beside it (${mechanic ? `${(mechanic.near / 10).toFixed(1)} m from its middle` : 'none'})`)
+  await page.waitForTimeout(600)
   await shot('repair')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 8000 }).catch(() => {})
   const mended = await page.evaluate(() => { const e = globalThis.engine; return { phase: e.garages.phase, dents: e.alive.damage(e.alive.riding)?.dentCount ?? 0, card: !document.getElementById('garage-card').hidden } })
@@ -130,7 +135,9 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await page.locator(`#garage-card input[aria-label="${RED[0]}"]`).locator('..')[pick]()
   await page.locator(`#garage-card input[name="garage-finish"][value="${SATIN}"]`).locator('..')[pick]()
   await page.locator('#garage-card .spray')[pick]()
-  await page.waitForTimeout(900)
+  await page.waitForTimeout(1300)
+  const during = await page.evaluate(() => { const e = globalThis.engine, b = e.garages.bays[0], w = e.alive.riding && e.alive.where(e.alive.riding); return { phase: e.garages.phase, inside: !!w && w.at[1] > b.fit.floorYCells - 10 } })
+  check(during.phase === 'spraying' && during.inside, `while the paint goes on, the car stands in the bay with the player in it (${during.phase})`)
   await shot('spraying')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 15_000 }).catch(() => {})
   await page.waitForTimeout(600)
@@ -139,11 +146,15 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   const facing = await page.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.riding), b = e.garages.bays[0]; return { front: w.front, out: [b.fit.nx, b.fit.nz] } })
   check(!!sprayed?.colours.slice(0, 2).some(([c]) => c === RED[1]), `the car made again wears the picked red (colour ${RED[1]}; its most used colours ${JSON.stringify(sprayed?.colours)})`)
   check(finish.off > 0 && finish.on === 0, `in a satin finish it does not shine (${finish.off} matte cells, ${finish.on} polished)`)
-  check(facing.front[0] * facing.out[0] + facing.front[2] * facing.out[1] > 0.95, `it stands facing out of the door (${facing.front.map((v) => v.toFixed(2))})`)
+  check(facing.front[0] * facing.out[0] + facing.front[2] * facing.out[1] < -0.9, `it is sprayed where it stands, not turned round (the eye stays where it was) (${facing.front.map((v) => v.toFixed(2))})`)
   await shot('sprayed')
 
-  // Out on the street again.
+  // Out on the street again: turned round to face the door first.
   await page.locator('#garage-card .out')[pick]()
+  await page.waitForFunction(() => globalThis.engine.garages.phase === 'leaving', null, { timeout: 10_000 }).catch(() => {})
+  await page.waitForTimeout(700)
+  const turned = await page.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.riding), b = e.garages.bays[0]; return { front: w.front, out: [b.fit.nx, b.fit.nz] } })
+  check(turned.front[0] * turned.out[0] + turned.front[2] * turned.out[1] > 0.95, `driving out, it stands facing out of the door (${turned.front.map((v) => v.toFixed(2))})`)
   const out = await drive(page, [[51283, 69775.2], [51275, 69775]], (e) => e.garages.phase === 'idle', 15_000)
   await page.waitForTimeout(800)
   const after = await page.evaluate(() => {
@@ -161,13 +172,13 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await shot('map')
 
   // The garage from across the street (its cars put away): the shop's front, the door cut through it, the bay behind.
-  await page.evaluate(() => {
+  await page.evaluate((far) => {
     const e = globalThis.engine, f = e.garages.bays[0]?.fit
     e.map?.toggle(false)
     for (const car of [e.alive.riding, e.carSummon?.car]) if (car?.alive) e.alive.vanish(car)
     e.me.walk(false)
-    if (f) Object.assign(e.pose, { x: f.doorX + f.nx * 16.5, y: f.floorYCells / 10 + 2.2, z: f.doorZ + f.nz * 16.5, yaw: Math.atan2(-f.nx, f.nz), pitch: -0.02 })
-  })
+    if (f) Object.assign(e.pose, { x: f.doorX + f.nx * far, y: f.floorYCells / 10 + 2.2, z: f.doorZ + f.nz * far, yaw: Math.atan2(-f.nx, f.nz), pitch: -0.02 })
+  }, mobile ? 19 : 16.5)
   await page.waitForTimeout(3000)
   await shot('front')
   if (reload) {
@@ -176,6 +187,15 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
     await page.waitForTimeout(2500)
     const again = await paintOf(page), shine = await shines(page, RED[1])
     check(again?.colours.slice(0, 2).some(([c]) => c === RED[1]) && shine.on === 0, `after a reload the K3 made again wears its respray (${JSON.stringify(again?.colours)}, ${shine.on} polished)`)
+    // The car as it was left, seen from beside it.
+    await page.evaluate(() => {
+      const e = globalThis.engine, w = e.alive.where(e.carSummon.car)
+      if (!w) return
+      const [fx, , fz] = w.front, sx = -fz, sz = fx, x = w.at[0] / 10 + fx * 4 + sx * 5, z = w.at[2] / 10 + fz * 4 + sz * 5
+      e.me.walk(false)
+      Object.assign(e.pose, { x, y: w.at[1] / 10 + 1.6, z, yaw: Math.atan2(w.at[0] / 10 - x, -(w.at[2] / 10 - z)), pitch: -0.18 })
+    })
+    await page.waitForTimeout(2500)
     await shot('restored')
   }
   check(errors.length === 0, `no page errors (${errors.slice(0, 3).join(' | ')})`)

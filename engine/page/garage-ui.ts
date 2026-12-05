@@ -17,7 +17,7 @@ const STYLE = /* css */ `
 #garage-card .note { margin: 0; font-size: 12.5px; color: var(--vx-ink-quiet); }
 #garage-card .bar { block-size: 6px; border-radius: 3px; background: color-mix(in srgb, var(--vx-ink) 14%, transparent); overflow: hidden; }
 #garage-card .bar > i { display: block; block-size: 100%; inline-size: 0; background: #d9822b; }
-#garage-card .paint-box { display: grid; gap: 10px; }
+#garage-card .paint-box { display: grid; gap: 14px; }
 #garage-card .paint-box[hidden], #garage-card .work[hidden], #garage-card .keys[hidden] { display: none; }
 #garage-card .paint-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
 #garage-card .paint-swatch { position: relative; display: grid; place-items: center; block-size: 40px; cursor: pointer; }
@@ -27,13 +27,13 @@ const STYLE = /* css */ `
 #garage-card .paint-swatch input:focus-visible + i { outline: 2px dashed var(--vx-ink); outline-offset: 3px; }
 #garage-card input.paint[data-own]::-webkit-color-swatch { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--vx-ink) 22%, transparent) 5px 7px) !important; }
 #garage-card input.paint[data-own]::-moz-color-swatch { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--vx-ink) 22%, transparent) 5px 7px) !important; }
-#garage-card .row { display: flex; align-items: center; gap: 8px; }
+#garage-card .row { display: flex; align-items: center; gap: 8px; min-block-size: 48px; }
 #garage-card .row > .grow { flex: 1; min-inline-size: 0; font-size: 12.5px; color: var(--vx-ink-quiet); }
 #garage-card input[type="color"] { inline-size: 40px; block-size: 32px; padding: 0; border: 2px solid color-mix(in srgb, var(--vx-ink) 30%, transparent); border-radius: 4px; background: none; cursor: pointer; }
 #garage-card .vx-toggle-group { inline-size: 100%; }
 #garage-card .grid2 { grid-auto-flow: row !important; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-#garage-card .vx-toggle-group > label { white-space: nowrap; }
-#garage-card .keys { display: flex; gap: 8px; }
+#garage-card .vx-toggle-group > label { white-space: nowrap; min-inline-size: 0; }
+#garage-card .keys { display: flex; gap: 8px; margin-block-start: 4px; }
 #garage-card .keys > button { flex: 1; min-block-size: 44px; justify-content: center; }
 #garage-card kbd { font: 600 11px/1 var(--vx-mono, ui-monospace, monospace); opacity: 0.7; margin-inline-start: 6px; }
 html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"]) { opacity: 0 !important; pointer-events: none !important; }
@@ -41,6 +41,8 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
 @media (max-width: 640px), (pointer: coarse) and (orientation: portrait) {
   #garage-card[data-phase="paint"] .note { display: none; }
   #garage-card .paint-swatch { block-size: 36px; }
+  #garage-card .paint-box { gap: 10px; }
+  #garage-card .grid2 > label { font-size: 13px; padding-inline: 2px; }
   #garage-card { top: auto; transform: none; left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); inline-size: auto; max-block-size: 62vh; overflow-y: auto; }
 }
 #garage-goal { position: fixed; z-index: 7; left: 50%; top: max(14px, calc(env(safe-area-inset-top) + 10px)); transform: translateX(-50%);
@@ -57,7 +59,7 @@ html.garage-work #garage-goal, html.arriving #garage-goal { display: none; }
 #garage-tip[hidden] { display: none; }
 #garage-tip p { margin: 0; }
 #garage-tip b { font-weight: 700; }
-#garage-tip .keys { display: flex; gap: 8px; }
+#garage-tip .keys { display: flex; gap: 8px; margin-block-start: 6px; }
 #garage-tip .keys > button { flex: 1; min-block-size: 44px; justify-content: center; }
 /* (Over the sky, clear of the car seen from behind: under the minimap and the keys along the top of a phone held upright.) */
 @media (pointer: coarse) and (orientation: portrait) { #garage-tip { top: calc(env(safe-area-inset-top, 0px) + 196px); } }

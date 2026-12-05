@@ -5562,12 +5562,14 @@ async function main() {
     sound: (patch, at, force = 0.7) => ears?.voice.play(patch, { at: [at[0], at[1], at[2]], force, size: 1, reach: 40, travels: false }),
     sparks: (at) => smoke.emitMoltenSparks([at[0], at[1], at[2]], 5, [0, 0.6, 0], [1, 0.72, 0.36]),
     mist: (at, colour) => smoke.dust([at[0], at[1], at[2]], 5, 1, colour),
+    jet: (at, colour) => smoke.dust([at[0], at[1], at[2]], 1.5, 1, colour),
     route: (x, z, name) => ensureMap().then((ok) => !!ok && !!mapSys?.setDestination(x, z, name)),
     unroute: () => mapSys?.clearDestination(),
     openMap: () => mapSys?.toggle(true),
   }) : null
   if (garages) {
     resetting.add(() => garages.reset())
+    if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => garages.folk(seconds)))
     Object.assign((globalThis as unknown as { engine: object }).engine, { garages })
   }
   /**
@@ -5586,12 +5588,14 @@ async function main() {
     if (!thing) { over.notice('The K3 could not be brought out. Reload to try again.', 6000); return }
     carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv })
     alive.mount(thing)
-    // The chase left its mark: the nose and a flank pushed in.
+    // The chase left its mark: the tail rammed, the nose and a flank pushed in, hard enough to see from behind the
+    // wheel and in the bay (a hit from 120 cells a second is a crash's full strength, living.ts `hit`).
     const w = alive.where(thing)
     if (w) {
       const [fx, , fz] = w.front, rx = -fz, rz = fx
-      alive.hit(thing, [w.at[0] + fx * 20 - rx * 6, w.at[1] + 2, w.at[2] + fz * 20 - rz * 6], [fx, 0.1, fz], 86, 10000)
-      alive.hit(thing, [w.at[0] + rx * 9 - fx * 6, w.at[1] + 2, w.at[2] + rz * 9 - fz * 6], [rx, 0.05, rz], 74, 9000)
+      alive.hit(thing, [w.at[0] - fx * 22 + rx * 6, w.at[1] + 1, w.at[2] - fz * 22 + rz * 6], [-fx, 0.1, -fz], 130, 16000)
+      alive.hit(thing, [w.at[0] + fx * 21 - rx * 6, w.at[1] + 2, w.at[2] + fz * 21 - rz * 6], [fx, 0.1, fz], 120, 15000)
+      alive.hit(thing, [w.at[0] + rx * 9 - fx * 6, w.at[1] + 2, w.at[2] + rz * 9 - fz * 6], [rx, 0.05, rz], 110, 14000)
     }
     garages.deliver()
   }

@@ -7,7 +7,7 @@
 //   node test/garages.mjs
 import { FINISHES, SWATCHES, coatOf, colourHex, hexToPaint, isRespray, nearestColour } from '../page/paint.ts'
 import { parseSave } from '../page/save.ts'
-import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, bayEdit, bayEye, beforeDoor, fitBay, inBay, openGarages, outOf, service, standing, toRoom, toWorld } from '../page/garages.ts'
+import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, bayEdit, bayEye, beforeDoor, fitBay, inBay, mechanicAt, openGarages, outOf, service, standing, toRoom, toWorld } from '../page/garages.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -102,6 +102,18 @@ let bay = null
     const look = [Math.sin(eye.yaw), -Math.cos(eye.yaw)], to = [s.x - eye.at[0], s.z - eye.at[2]], tl = Math.hypot(to[0], to[1])
     check(elx > 2 && elx < fit.widthM * 10 - 2 && elz > 2 && elz < fit.depthM * 10 && eye.at[1] > fit.floorYCells + 12, `the eye that watches the work is inside the room, above head height (${elx.toFixed(0)}, ${elz.toFixed(0)}, ${eye.at[1] - fit.floorYCells} up)`)
     check((look[0] * to[0] + look[1] * to[1]) / tl > 0.999, 'and looks at the car')
+    // On a phone held upright: behind the car on its line, as far back as the bay lets it be, looking at it.
+    const car = [s.x, fit.floorYCells + 8, s.z], tall = bayEye(bay, car, [-fit.nx, 0, -fit.nz], true), tallOut = bayEye(bay, car, [fit.nx, 0, fit.nz], true)
+    const [tlx, tlz] = toRoom(fit, tall.at[0], tall.at[2]), [clx] = toRoom(fit, car[0], car[2]), [, olz] = toRoom(fit, tallOut.at[0], tallOut.at[2])
+    const tlook = [Math.sin(tall.yaw), -Math.cos(tall.yaw)], tto = [car[0] - tall.at[0], car[2] - tall.at[2]], ttl = Math.hypot(tto[0], tto[1])
+    check(Math.abs(tlx - clx) < 4 && tlz < -15 && tall.at[1] < fit.floorYCells + bay.door.high && (tlook[0] * tto[0] + tlook[1] * tto[1]) / ttl > 0.999, `upright, as it comes in the eye is behind it on its line, out past the door and under its top, looking at it (${tlx.toFixed(0)} by ${clx.toFixed(0)}, ${tlz} out, ${tall.at[1] - fit.floorYCells} up)`)
+    check(olz > fit.depthM * 10 - 6, 'and once it faces out, under the ceiling at the back')
+    // The mechanic: on the floor in the room, by the front corner on the side away from the eye, facing the car.
+    const mech = mechanicAt(bay, car, [-fit.nx, 0, -fit.nz], back.at), [mlx, mlz] = toRoom(fit, mech.at[0], mech.at[2]), [elx2] = toRoom(fit, back.at[0], back.at[2])
+    const mlook = [Math.sin(mech.yaw), -Math.cos(mech.yaw)], mto = [car[0] - mech.at[0], car[2] - mech.at[2]], mtl = Math.hypot(mto[0], mto[1])
+    const mt = mechanicAt(bay, car, [-fit.nx, 0, -fit.nz], tall.at, true), [mtx] = toRoom(fit, mt.at[0], mt.at[2])
+    check(Math.abs(mtx - clx) > 12 && Math.abs(mtx - fit.widthM * 5) <= Math.abs(clx - fit.widthM * 5) + 17 && mtx >= 5 && mtx <= fit.widthM * 10 - 5, `seen from behind (upright), the mechanic stands beside the car where the room is wider (${mtx.toFixed(0)} by ${clx.toFixed(0)})`)
+    check(mech.at[1] === fit.floorYCells && mlx >= 5 && mlx <= fit.widthM * 10 - 5 && mlz > toRoom(fit, car[0], car[2])[1] && Math.sign(mlx - clx) === -Math.sign(elx2 - clx) && (mlook[0] * mto[0] + mlook[1] * mto[1]) / mtl > 0.8, `the mechanic stands on the floor by the car's front corner, across from the eye, facing it (${mlx.toFixed(0)}, ${mlz.toFixed(0)})`)
   }
 }
 {
@@ -126,8 +138,8 @@ if (bay) {
       bays: () => [bay],
       hold: (on) => { held = on; log.push(`hold ${on}`) },
       repair: () => { repaired++; log.push('repair') },
-      remake: async (car, b, p) => {
-        log.push(`remake ${p ? p.colour : 'own'}`)
+      remake: async (car, b, p, out) => {
+        log.push(`remake ${p ? p.colour : 'own'}${out ? ' out' : ''}`)
         await null
         if (refuse) return null
         const next = { id: ++made, at: [s.x, b.fit.floorYCells + 6, s.z], front: [b.fit.nx, 0, b.fit.nz], speed: 0 }
@@ -163,18 +175,19 @@ if (bay) {
     w.spray()
     check(w.phase === 'spraying', 'spraying begins')
     await run(w, SPRAY_S + 0.2)
-    check(w.phase === 'paint' && p.log.includes('remake #b82929') && p.riding.id === 2, 'the paint goes on: the car is made again in it, and the respray is up again to look')
+    check(w.phase === 'paint' && p.log.includes('remake #b82929') && p.riding.id === 2, 'the paint goes on: the car is made again in it where it stands (not turned round), and the respray is up again to look')
     w.pick({ colour: '', finish: 4 })
     w.spray()
     await run(w, SPRAY_S + 0.2)
     check(p.log.filter((l) => l.startsWith('remake')).length === 2 && p.riding.id === 3, 'it can be sprayed again')
     w.finish()
-    check(w.phase === 'leaving' && !p.held && p.log.includes('done 3 ') && p.log.filter((l) => l.startsWith('remake')).length === 2, `driving out does not make it again when it was just made, and lets it go (${p.log.slice(-3).join()})`)
+    await run(w, 0.1)
+    check(w.phase === 'leaving' && !p.held && p.log.includes('remake  out') && p.log.includes('done 4 '), `driving out makes it again facing the door, in the paint it wears, and lets it go (${p.log.slice(-3).join()})`)
     p.riding.at = [s.x - 300, bay.fit.floorYCells + 6, s.z]
     await run(w, 0.1)
     check(w.phase === 'idle', 'out of the door, the work is over')
     // (The two 'repair's are the step beginning and the mending halfway through it.)
-    check(p.log.join() === 'hold true,arriving,repair,repair,paint,spraying,remake #b82929,paint,spraying,remake ,paint,finishing,hold false,done 3 ,leaving,idle', `in that order (${p.log.join()})`)
+    check(p.log.join() === 'hold true,arriving,repair,repair,paint,spraying,remake #b82929,paint,spraying,remake ,paint,finishing,remake  out,hold false,done 4 ,leaving,idle', `in that order (${p.log.join()})`)
   }
   {
     const p = page(), w = service(p.n)
@@ -182,7 +195,7 @@ if (bay) {
     await run(w, ARRIVE_S + REPAIR_S + 0.3)
     w.finish()
     await run(w, 0.1)
-    check(w.phase === 'leaving' && p.log.includes('remake own') && p.log.includes('done 2 own'), "driving out without a spray turns the car round to face out, in its own paint")
+    check(w.phase === 'leaving' && p.log.includes('remake own out') && p.log.includes('done 2 own'), "driving out without a spray turns the car round to face out, in its own paint")
   }
   {
     const p = page(), w = service(p.n)
