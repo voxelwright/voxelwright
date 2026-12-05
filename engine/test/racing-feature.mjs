@@ -174,6 +174,21 @@ console.log('every way out')
   racingFeature.destroy()
 }
 
+console.log('the junction graph, asked for by a race')
+{
+  // A street whose graph does not load (street.ts `macro.load`): the race runs alone and says so once.
+  let asked = 0
+  const street = { macro: { router: null, load: async () => { asked++; return 'failed' } }, spawnRacer: () => null, spawnEmergency: () => null, pace: () => false, remove: () => false, where: () => false }
+  racingFeature.init({ ...init, street: () => street }, { frame, perf: null })
+  check(asked === 0, 'nothing asks for the junction graph before a race starts')
+  const before = page.notices.length
+  const ok = await racingFeature.start(buildRaceConfig({ course: 'bay-to-broadway' }, courses))
+  const said = page.notices.slice(before).filter((n) => n.includes('no rivals or police'))
+  check(ok && asked === 1 && racingFeature.race.standings().length === 1 && said.length === 1, `a graph that fails to load: the race starts with the player alone and one notice says why (${asked} asked, ${said.length} said: ${JSON.stringify(said[0] ?? null)})`)
+  racingFeature.end()
+  racingFeature.destroy()
+}
+
 if (failures.length) {
   console.error(`\nracing-feature: ${failures.length} failed`)
   process.exit(1)

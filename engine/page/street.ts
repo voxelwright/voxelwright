@@ -62,7 +62,7 @@ import {
   type TrafficAiStats,
   type TrafficRoad,
 } from './traffic-ai.ts'
-import { JunctionRouter, readJunctionGraph, type MacroArchetype } from './junction-graph.ts'
+import { JunctionRouter, type JunctionGraph, type MacroArchetype } from './junction-graph.ts'
 import { createRival, REPLAN_COOLDOWN_MS, RIVAL_REPLANNED, RIVAL_STRANDED, updateRival, type RivalState } from './race-ai.ts'
 
 /** What street life asks of the land (the core's exports). */
@@ -584,7 +584,7 @@ export interface Street {
   /** Traffic AI telemetry counters (#164 Phase 3A). */
   trafficAiStats(): TrafficAiStats
   /**
-   * City routing for traffic the game steers (guide/macro-routing.md): off until `o.junctions` gives a junction graph.
+   * City routing for traffic the game steers (guide/macro-routing.md): off until `load` has read the junction graph.
    * `route` sends a traffic car (an id from `spawnEmergency` or `cars`) to the junction nearest a place (cells), planning
    * as `archetype` (default `emergency` for an emergency vehicle, else `commuter`; police chasing use `interceptor`);
    * false when routing is off, the car is not driving here or there is no way. Calling it again re-aims the car. The
@@ -593,6 +593,9 @@ export interface Street {
    */
   readonly macro: {
     readonly ready: boolean
+    /** Asks for the junction graph once (a race starting) and builds the router: `ready`, `off` (this realm has no
+     * graph) or `failed` (it could not be fetched or read; asking again tries again). Calls while it loads share it. */
+    load(): Promise<'ready' | 'off' | 'failed'>
     route(carId: number, toX: number, toZ: number, archetype?: MacroArchetype): boolean
     clear(carId: number): void
     stats(): StreetMacroStats
@@ -741,8 +744,9 @@ export interface MacroCar {
 
 /** What city routing has done since it loaded. */
 export interface StreetMacroStats {
-  /** `off`: no junction graph given (or it was null); `loading`; `ready`; `failed`: it could not be read. */
-  state: 'off' | 'loading' | 'ready' | 'failed'
+  /** `off`: no junction graph given; `idle`: given, not asked for yet (`macro.load`); `loading`; `ready`; `failed`: it
+   * could not be fetched or read. */
+  state: 'off' | 'idle' | 'loading' | 'ready' | 'failed'
   /** Traffic cars routed now. */
   routed: number
   /** Routes planned by `route`, and replans after a crater, a clog or a detour. */
@@ -1098,9 +1102,10 @@ export function street(o: {
   /** The eye's velocity in cells a second (x, z; bay.ts `trackEye`): street-life squares ahead of a fast eye load early and
    * are kept (#651). Without it streaming centres on the eye alone. */
   velocity?: () => readonly [number, number]
-  /** The city's junction graph (a `.vjg`, guide/macro-routing.md), asked for once when street life first wakes: cars the
-   * game routes (`macro.route`) follow it at junctions. Null or a failure leaves city routing off, quietly. */
-  junctions?: () => Promise<ArrayBuffer | Uint8Array | null>
+  /** The city's junction graph (junction-graph.ts `loadJunctionGraph`, guide/macro-routing.md), asked for only by
+   * `macro.load()` (a race starting), never as street life wakes: cars the game routes (`macro.route`) follow it at
+   * junctions. A rejection leaves city routing `failed` until `load` is called again. */
+  junctions?: () => Promise<JunctionGraph>
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
@@ -1517,26 +1522,30 @@ export function street(o: {
    */
   let pendingWarm: readonly [number, number, number] | null = null
   let lifeAsked = false
-  /** City routing (`macro`): the junction graph is asked for with the life files, and read once it comes. */
+  /** City routing (`macro`): the junction graph is asked for by `macro.load()` alone (a race), so free roam never fetches it. */
   let streetMacro: StreetMacro | null = null
-  let macroState: StreetMacroStats['state'] = 'off'
-  const askJunctions = () => {
-    if (!o.junctions) return
+  let macroState: StreetMacroStats['state'] = o.junctions ? 'idle' : 'off'
+  let macroLoading: Promise<'ready' | 'off' | 'failed'> | null = null
+  const loadJunctions = (): Promise<'ready' | 'off' | 'failed'> => {
+    if (streetMacro) return Promise.resolve('ready')
+    if (!o.junctions) return Promise.resolve('off')
+    if (macroLoading) return macroLoading
+    const ask = o.junctions
     macroState = 'loading'
-    let coming: Promise<ArrayBuffer | Uint8Array | null>
-    try { coming = o.junctions() } catch { macroState = 'failed'; return }
-    void Promise.resolve(coming).then((buf) => {
-      if (!buf) { macroState = 'off'; return }
-      try {
-        streetMacro = new StreetMacro(new JunctionRouter(readJunctionGraph(buf)), detourGraph, activeCongested, detourCache)
-        macroState = 'ready'
-      } catch { macroState = 'failed' }
-    }, () => { macroState = 'failed' })
+    macroLoading = Promise.resolve().then(ask).then((graph) => {
+      streetMacro = new StreetMacro(new JunctionRouter(graph), detourGraph, activeCongested, detourCache)
+      macroState = 'ready'
+      return 'ready' as const
+    }).catch((e: unknown) => {
+      console.warn('street: no city routing, so no rivals or police:', e instanceof Error ? e.message : e)
+      macroState = 'failed'
+      return 'failed' as const
+    }).finally(() => { macroLoading = null })
+    return macroLoading
   }
   const askLife = () => {
     if (lifeAsked) return
     lifeAsked = true
-    askJunctions()
     const metaPack = lifePacks?.lifeMeta ? new URL(lifePacks.lifeMeta, lifeReleaseRoot).href : null
     void lifeJson<typeof index>('index.json', metaPack).then((i) => {
       if (!i) return
@@ -6879,6 +6888,7 @@ export function street(o: {
     },
     macro: {
       get ready() { return streetMacro !== null },
+      load: loadJunctions,
       route(carId, toX, toZ, archetype) {
         const c = streetMacro ? traffic.find((t) => t.id === carId) : undefined
         if (!streetMacro || !c || !c.road) return false

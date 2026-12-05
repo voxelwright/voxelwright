@@ -21,8 +21,8 @@
 // Units: race-core, the beacons, nitro and abilities work in metres; the page, the street and the router in cells.
 // Every conversion is here, at the edge: cells / CELLS_PER_M.
 //
-// Rivals and police need the street's junction-graph router (street.ts `macro.router`), which exists only when the
-// page was given a junction graph (`?junctions=`); without one a race is the player against the clock and the best
+// Rivals and police need the street's junction-graph router (street.ts `macro.router`), which the first race asks for
+// (`macro.load`, the release's `bay/junctions.bin`); without one a race is the player against the clock and the best
 // time. Rivals are street cars (`spawnRacer`): rivals.ts sets their speed, the street's macro routing takes them gate to
 // gate. Police are the street's emergency cars, sent where pursuit.ts's planner says. Sight lines are not cast: a cop
 // in range sees the player.
@@ -54,7 +54,7 @@ export const RIVALS = 4
  */
 export const RACE_HIDES = ['[data-panel="drive-hud"]', '[data-panel="stunts"]', '#card'] as const
 /** How far (cells) a gate's junction may be from it, for the rivals' routes. */
-const GATE_SNAP = 600
+export const GATE_SNAP = 600
 /** How far (cells) a car may be from the junction graph and still be on it. */
 const CAR_SNAP = 250
 /** Pursuit breakers stand in a race when they are this close to its route (metres): the corridor it drives. */
@@ -481,6 +481,10 @@ export const racingFeature: RacingFeature = {
     if (!beacons && o.beacons) { try { beacons = await o.beacons() } catch (e) { console.warn('racing: no beacons', e) } }
     if (mine !== run) return false
     const street = o.street()
+    // Rivals and police drive the city's junction graph, fetched when a race first starts (guide/macro-routing.md).
+    const routing = street ? await street.macro.load() : 'off'
+    if (mine !== run) return false
+    if (routing === 'failed') say('The city’s roads did not load, so this race has no rivals or police.')
     const racers = [{ id: 'player', name: 'You', player: true }]
     for (let i = 0; i < RIVALS; i++) racers.push({ id: `rival-${i}`, name: `Rival ${i + 1}`, player: false })
     const withRivals = !!street?.macro.router

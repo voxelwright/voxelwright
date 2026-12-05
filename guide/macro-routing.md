@@ -17,7 +17,25 @@ python3 engine/bay/junction_graph.py <folder of square graphs> <out.vjg>
 
 Each edge keeps its length, its narrowest lane count, a speed class from service road (0) to motorway (7), the turns allowed at its end, and its first and last road (so a route step names the `way/a/b` road a car drives). It also keeps a line simplified to within 1.5 m, so a crater can be placed against it and a car snapped onto it. Its flags mark tunnels, bridges, alleys, one-way roads and destructible shortcuts. A destructible shortcut is a car-free carriageway, such as Market Street or a busway, or a pedestrian plaza: a road a racer or police car can force through and a civilian never takes. A car may turn round only at a dead end.
 
-Over the 155 squares of the pinned release, 191,971 road segments fold into 19,343 junctions and 47,514 edges, a file of 3.79 MB that the page reads in about 220 ms. With turn restrictions obeyed and closed tunnels left out, 94% of edges can reach one another. The file is `VJG1`, little-endian, with every section padded to 8 bytes. Its layout is written at the top of the Python file.
+Over the 155 squares of the pinned release, 191,971 road segments fold into 19,343 junctions and 47,514 edges. With turn restrictions obeyed and closed tunnels left out, 94% of edges can reach one another. The file is `VJG1`, little-endian, with every section padded to 8 bytes. Its layout is written at the top of the Python file.
+
+### In the release
+
+[sf/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/build.mjs) folds the graph from the release's own street graphs (the `graph/` files its manifest lists), through [sf/junctions.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/junctions.mjs). It writes the result beside the road's marks as `bay/junctions.bin` and names it in the realm record (`street.junctions`). The fold takes about 10 s. Its result is kept in `~/.village/engine/sf/junctions/`, keyed by the exporter's source and the digests of the release's graph files, so a rebuild of the same release reuses it. A build that cannot make the graph fails. The deploy serves `bay/` files Brotli-compressed with the rest of the bay's files.
+
+The page asks for the graph only when a race starts. `loadJunctionGraph` in [junction-graph.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/junction-graph.ts) fetches a file once and gives every later caller the same graph. It rejects with the reason when the answer is not 200, the file is not a `VJG1` graph, or 15 s pass. A failure is not kept, so the next race asks again.
+
+What the pinned release's graph costs, measured in Node by `junction-release.mjs`:
+
+| | |
+| --- | --- |
+| On the wire | 3,971,504 bytes (3.79 MiB) raw, 1,244,534 bytes (1.19 MiB) as Brotli at quality 11 |
+| Reading the file | about 13 ms |
+| Building the router (16 landmarks; tables for the shared floor and for racer, interceptor and emergency) | about 240 ms |
+| Held once built | 21.8 MiB: 20.1 MiB of typed arrays and 1.7 MiB of JS heap |
+| Passing through the young generation while it builds | 167 MiB, garbage once built |
+
+The 21.8 MiB counts against the phone's JS budget (`BUDGET.js`, 450 MiB, in [phone-memory.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/phone-memory.mjs)), during races only.
 
 ## The router
 
@@ -52,12 +70,13 @@ The router allocates nothing once it is warm: no objects, no strings and no boxe
 
 `macroHandoff` in [traffic-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traffic-ai.ts) gives local driving the road to take at each junction on the route. Inside an edge it returns nothing, because there is only one way on. When the route's next road is cratered or congested, it hands the junction to the existing local detour planner and marks the route for a replan from wherever the detour leads. `macroEdgeOfRoad` finds the edge a car is on, so a replan can start from it.
 
-Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader for the `.vjg`. The street asks for it when street life first wakes. If the loader gives null or fails, routing stays off and nothing is logged.
+Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader that resolves with the graph (`loadJunctionGraph` on the realm's `bay/junctions.bin`). The street does not call it as street life wakes: only `macro.load()` does, which a race calls as it starts. `load` builds the router once and resolves `ready`, `off` (the realm has no graph) or `failed` (logged as a warning; asking again tries again). Calls made while it loads share that load.
 
 ```ts
+await street.macro.load()                      // 'ready' | 'off' | 'failed'
 street.macro.route(carId, x, z, 'interceptor') // false when routing is off, the car is not driving here, or there is no way
 street.macro.clear(carId)                      // local driving only, at once
-street.macro.stats()                           // state, routed cars, handoffs, escapes, replans, arrivals, craters, ...
+street.macro.stats()                           // state (off, idle, loading, ready, failed), routed cars, handoffs, escapes, replans, arrivals, craters, ...
 street.macro.router                            // the router the street drives by, or null while routing is off
 ```
 
@@ -139,6 +158,7 @@ node engine/test/junction-graph.mjs
 node engine/test/street-macro.mjs
 node engine/test/racing-ai.mjs
 node engine/test/racing-breakers.mjs
+node engine/test/junction-release.mjs [--dist <a built realm>]
 ```
 
 `racing-ai.mjs` needs no SF release: it builds a ten-by-ten grid of streets with shortcuts and alleys, and runs races and chases on it.
@@ -150,6 +170,8 @@ The Python test checks the folding rules on a hand-made square, and connectivity
 - every reroute round a crater valid, police fronts sent exactly when Dijkstra says a unit can make it, and local driving reaching the goal on the release's real roads;
 - no garbage collection in a 1 MB young generation over 20,000 routes and the rest.
 
-`street-macro.mjs` runs on the pilot squares. It checks which handed-off roads are taken, including escapes. It checks that routed cars reach their goal, and that a crater on the route is driven round and replanned. It checks that rain, craters and congestion reach the router and leave it again, with no allocation once warm. It also runs a police car from `spawnEmergency` to its goal inside `street()`, and checks that a missing graph leaves routing off without an error.
+`street-macro.mjs` runs on the pilot squares. It checks which handed-off roads are taken, including escapes. It checks that routed cars reach their goal, and that a crater on the route is driven round and replanned. It checks that rain, craters and congestion reach the router and leave it again, with no allocation once warm. It also runs a police car from `spawnEmergency` to its goal inside `street()`. It checks that street life wakes without asking for the graph, that `load` asks once however often it is called, that a missing, failing or unreadable graph leaves routing off or failed without an error, and that a failed load is tried again. It checks `loadJunctionGraph` too: one fetch per file, a 404 that says so and is not kept, and a fetch that hangs given up after its wait.
+
+`junction-release.mjs` checks the built realm: that the build wrote the graph and the realm record names it, that it covers every square of the release, and that every course's start and gates are on it with a racer route through them. It prints the costs in the table above, with the young-generation reader's positive control beside them.
 
 `--pilot` runs the same check on the six pilot squares, which proves no whole-city timing. [all.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/all.mjs) runs it with `--pilot-if-missing`, which falls back to the pilot squares where the release is not staged.
