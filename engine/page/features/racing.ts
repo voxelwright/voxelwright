@@ -9,10 +9,16 @@
 //   starting   the menu's Start was taken: the course's start is warmed and the car put on the grid. Left for countdown
 //              when the car is there, for idle (with a notice) when it could not be put there or the race was ended.
 //   countdown  race-core's: 3, 2, 1 with the car held (living.ts `race.hold`). GO leaves it for racing.
-//   racing     race-core's. The player's finish leaves it for finished; busted (pursuit.ts) ends the race.
-//   finished   race-core's, with the finish card up: R races again, F (or F6, or N with nowhere next) ends it.
-// While a race is anything but idle, R restarts it (race-core `restartKey`) before rain or the radio hear it, and the
-// free-roam chrome (`RACE_HIDES`) is hidden from `starting` until `end`. `end` is every way out: it takes away the rivals, the police, the beacons and the HUD, gives the car its own
+//   racing     race-core's. The player's finish leaves it for finished; busted (pursuit.ts) ends the race. Inside it, a
+//              wreck: from countdown to `end` the core keeps the player's car (living.ts `race.keep`), so a blow that
+//              would break it marks it wrecked instead and never puts the player on foot. A wreck holds the car for
+//              WRECK_S, then `resetOnLine` puts it back on the racing line partly repaired (RESET_WEAR); R does the
+//              same at once (a car on its roof, a wrong turn). The race clock runs through both: the time is the
+//              penalty. A car that is gone (on foot after all) is treated as a wreck, and the reset gives one back.
+//   finished   race-core's, with the finish card up: R races again, F (or F6, or N with nowhere next) ends it. The
+//              finish (and `end`) mends the car, so it does not burn on the card or after.
+// During the countdown and on the finish card R restarts the race (race-core `restartKey`) before rain or the radio
+// hear it; while racing R is the reset. The free-roam chrome (`RACE_HIDES`) is hidden from `starting` until `end`. `end` is every way out: it takes away the rivals, the police, the beacons and the HUD, gives the car its own
 // boost back and puts the hour and the weather as they were.
 //
 // Clocks: the race runs on world time (the frame's `dt` times `worldRate`), so the Zone, which slows the world, does not
@@ -43,8 +49,10 @@ import { Breaker, BreakerField, Q_ACROSS, Q_ALONG, Q_X, Q_Z, stampBoxes, type Br
 import { createNitro, type Nitro, type RacingBody } from '../racing/nitro.ts'
 import { PURSUIT_BUSTED, PURSUIT_CHASE, PURSUIT_COOLDOWN, PURSUIT_EVADE, PursuitDirector, SUSPECT_EDGE, SUSPECT_SPEED, SUSPECT_T, SUSPECT_X, SUSPECT_Y, SUSPECT_Z, UNIT_EMPTY, UNIT_WRECKED, CRASH_TRAFFIC } from '../racing/pursuit.ts'
 import { createRace, gridSlots, restartKey, type Race, type RacePhase, type RaceStorage } from '../racing/race-core.ts'
-import { J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
+import { J_ONEWAY, J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
+import { LANE_WIDTH_CELLS } from '../traffic-ai.ts'
 import type { GridSlot } from '../street.ts'
+import { routeGuide, type RouteGuide } from '../racing/race-route.ts'
 import { NITRO_PIPS, raceHud, type FinishAction, type RaceHud, type RaceHudState } from '../racing/race-hud.ts'
 import { MENU_KEY, menuCourses, raceMenu, type RaceConfig, type RaceMenu } from '../racing/race-menu.ts'
 import { drawRaceMapLayer, type RaceMapContext, type RaceMapState, type RaceMapTransform } from '../racing/race-minimap.ts'
@@ -80,6 +88,20 @@ const STALL_MS = 12_000, STALL_CELLS = 30
 export const BREAKER_CORRIDOR_M = 120
 /** The player's car as a hit on a breaker's pillars: its half-width, cells. */
 const CAR_HIT_RADIUS = 12
+/** Seconds (real) a wreck holds the car, burning and stopped, before it is put back on the course: long enough to see
+ * what happened, short enough that a wreck costs a few seconds and not the race (the arcade street racers' pause). */
+export const WRECK_S = 1.5
+/** How much of the chassis' crumple reserve a car put back on the course still has spent (0 whole, 1 the next
+ * substantial blow wrecks it): its wheels and panels come back and its fire goes out, but the next big hit counts. */
+export const RESET_WEAR = 0.5
+/** Cells round a reset place that must be free of the street's cars (a car's length and a half), and the step (cells)
+ * along the racing line between places tried. */
+const RESET_CLEAR = 60, RESET_STEP = 100
+/** Cells past a gate's radius the reset stays short of the next gate, so a reset never takes it. */
+const RESET_GATE_MARGIN = 50
+/** How long "Wrecked!" is said (ms): through the hold and the reset. The page's notice stands top centre, where the
+ * arrow plate does, so the plate is put away while it is said (the slot "A new best time." has on the finish card). */
+export const WRECK_NOTICE_MS = 2500
 
 export type RaceState = 'idle' | 'starting' | RacePhase
 
@@ -96,7 +118,7 @@ export interface RaceCar {
 }
 
 /** What the race asks of the street: rival cars, police cars, and the router they drive by. */
-export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro' | 'racerGrid' | 'holdGrid' | 'raceTraffic' | 'warmAt'>
+export type RaceStreet = Pick<Street, 'spawnRacer' | 'spawnEmergency' | 'pace' | 'remove' | 'where' | 'macro' | 'racerGrid' | 'holdGrid' | 'raceTraffic' | 'warmAt' | 'cars'>
 
 type Kit = { adopt(root?: Element): void }
 /** A keyboard event as far as the race reads it. */
@@ -117,8 +139,17 @@ export interface RacingInit {
   car(): RaceCar | null
   /** Puts the player in a car on the grid at [x, z] metres, heading radians clockwise from north. Whether it is there. */
   grid(xM: number, zM: number, heading: number): Promise<boolean>
-  /** living.ts `race`: the countdown's hold and the race's say over the boost. */
-  readonly drive: { hold: boolean; boost: boolean | null }
+  /** living.ts `race`: the countdown's (and a wreck's) hold, the race's say over the boost, and `keep`: the core
+   * spares the driven car from a blow that would break it and marks it wrecked instead. */
+  readonly drive: { hold: boolean; boost: boolean | null; keep: boolean }
+  /** Whether the driven car is wrecked (living.ts `Thing.state.wrecked`): kept whole by `drive.keep`, waiting to be put back. */
+  wrecked(): boolean
+  /** Puts the player's car (one is made if they are on foot) at [x, z] metres, on the floor `yM` metres (a tunnel's) or
+   * the ground, heading radians clockwise from north, still, and repaired leaving `wear` (0..1) of its crumple reserve
+   * spent (living.ts `refit`). Whether it is there. */
+  reset(xM: number, zM: number, heading: number, yM: number | null, wear: number): Promise<boolean>
+  /** Repairs the driven car where it is (living.ts `repair`): the finish and `end` put out its fire. */
+  mend(): void
   /** Whether the throttle is held (the launch), and the nitrous key. */
   throttle(): boolean
   nitroKey(): boolean
@@ -160,6 +191,11 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   readonly cops: number
   /** The racer's route through every gate of the race's course (`racingLine`), x, z cells, or null with no router. */
   racingLine(): Float64Array | null
+  /** Wrecks the player's car has had in this run, and times it was put back on the course (a wreck's or R's). */
+  readonly wrecks: number
+  readonly resets: number
+  /** Whether a wreck is holding the car or a reset is under way. */
+  readonly wrecked: boolean
   /** The one start path: the menu's config, to a course by id, to the grid, to `createRace`. Whether a race began. */
   start(config: RaceConfig): Promise<boolean>
   /** Ends the race (if any) and puts everything back. */
@@ -206,6 +242,26 @@ let throttleWas = false, nitroWas = false
 let launchUntil = -1
 let nearMisses = 0, crashed = false
 let finishedShown = false
+// Wrecks and resets. The line a reset stands on (`resetLine`: x, z cells, the racer's route through every gate, else
+// the start and gates in straight lines), its length at each point (cells), and how far along it (cells) each gate is,
+// in race order.
+let courseLine: Float64Array | null = null
+let lineCum = new Float64Array(0)
+let lineGates = new Float64Array(0)
+/** When (`seconds`) a wreck's hold ends and the car is put back; -1 while none is. */
+let wreckUntil = -1
+/** A reset under way (the page is putting the car back); its run, so one overtaken by `end` or a restart stops. */
+let resetting = false
+let wrecks = 0, resets = 0
+/** After a reset or a mend the car reads wrecked until the core's next word on it: a wreck is not seen again until it
+ * has read whole once, or ARM_S has passed (a repair lost on the way). And when the finish card last mended it. */
+let armed = true, armAt = 0, mendAt = -1
+/** Until when (`seconds`) "Wrecked!" is said, and the arrow plate put away for it. */
+let noticeUntil = -1
+const ARM_S = 3
+/** Where the car was when it was last seen (cells), for a reset after it is gone. */
+const lastCar = new Float64Array(3)
+let lastCarSeen = false
 const flares = createFlares()
 const nitro: Nitro = createNitro()
 const abilities: Abilities = createAbilities()
@@ -255,6 +311,9 @@ const hudState: RaceHudState = {
   checkpoint: null, unit: 'kmh',
 }
 const guide = { bearing: 0, distance: 0 }
+/** The arrow along the road (race-route.ts), made with the race when the street has its router and the course is ordered; null: the straight line to the gate. */
+let routeArrow: RouteGuide | null = null
+const routeOut = { bearing: 0, distance: 0, onRoute: false }
 // The minimap layer's state.
 const mapState: RaceMapState = { route: [], loop: false, checkpoints: [], next: 0, rivals: [], cops: [], markers: [], time: 0 }
 
@@ -460,7 +519,7 @@ function clearCars(): void {
   street?.raceTraffic(null)
   for (let i = 0; i < rivalIds.length; i++) { if (rivalIds[i] >= 0) street?.remove(rivalIds[i]); rivalIds[i] = -1 }
   for (let u = 0; u < copIds.length; u++) { if (copIds[u] >= 0) street?.remove(copIds[u]); copIds[u] = -1; copTarget[u] = -1 }
-  pack = null; cops = null; rivalCount = 0; copsMost = 0
+  pack = null; cops = null; rivalCount = 0; copsMost = 0; routeArrow = null
   rivalPaint.fill(-1)
   others.length = 0; otherAt.length = 0; otherVel.length = 0
 }
@@ -659,6 +718,9 @@ export const racingFeature: RacingFeature = {
   get rivalsOnStreet() { let n = 0; for (let i = 0; i < rivalCount; i++) if (rivalIds[i] >= 0) n++; return n },
   get cops() { return countCops() },
   racingLine() { const router = o?.street()?.macro.router; return router && course ? racingLine(router, course) : null },
+  get wrecks() { return wrecks },
+  get resets() { return resets },
+  get wrecked() { return wreckUntil >= 0 || resetting },
 
   init(init: RacingInit) {
     o = init
@@ -712,15 +774,22 @@ export const racingFeature: RacingFeature = {
     offs.push(bindFlares(race, flares, 'player', () => seconds * 1000))
     offs.push(race.on('launch', (e) => { if (e.racerId === 'player' && e.boost > 0) launchUntil = clock + e.boostMs }))
     offs.push(race.on('checkpoint', (e) => { if (e.racerId === 'player') hudState.splitDelta = e.deltaMs === null ? null : e.deltaMs / 1000 })) // the split plate's delta (null until there is a best run to compare against)
-    offs.push(race.on('reset', () => { hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; void regrid() }))
+    offs.push(race.on('reset', () => { routeArrow?.reset(); hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; wreckUntil = -1; noticeUntil = -1; wrecks = 0; resets = 0; o?.mend(); void regrid() }))
     offs.push(race.on('finish', (e) => {
-      if (e.racerId !== 'player' || !hud) return
+      if (e.racerId !== 'player') return
+      // The finish puts the fire out: the car on the finish card is mended (and a wreck's hold has nothing left to do).
+      wreckUntil = -1
+      o?.mend()
+      if (!hud) return
       hud.finish({ position: e.place, racers: race?.standings().length ?? 1, totalTime: e.totalMs / 1000, bestLap: race?.best()?.lapMs != null ? race.best()!.lapMs! / 1000 : null, copsWrecked: cops?.takedowns ?? 0 })
       finishedShown = true
       if (e.newBest && e.saved) say('A new best time.')
     }))
     if (street) holdGrid(street, true)
-    street?.raceTraffic({ line: street.macro.router ? racingLine(street.macro.router, found) : null, density: c.traffic.density })
+    const line = street?.macro.router ? racingLine(street.macro.router, found) : null
+    street?.raceTraffic({ line, density: c.traffic.density })
+    // The arrow follows this line through the gates in the order they are taken (an open course has no order: the straight line).
+    routeArrow = line && found.mode !== 'open' ? routeGuide(Array.from(line, (v) => v / CELLS_PER_M), Array.from({ length: found.laps }).flatMap(() => lapGates(found)).map((g) => ({ x: g.at[0], z: g.at[1], radius: g.radiusM }))) : null
     if (street && withRivals) {
       spawnRivals(street, found)
       // Every rival on the grid before the countdown, as the street comes to hold the roads behind the player.
@@ -742,6 +811,9 @@ export const racingFeature: RacingFeature = {
     mapState.route = [{ x: found.start.at[0], z: found.start.at[1] }, ...gates.map((g) => ({ x: g.at[0], z: g.at[1] }))]
     mapState.loop = found.mode === 'circuit'
     mapState.checkpoints = gates.map((g) => ({ x: g.at[0], z: g.at[1] }))
+    courseLine = resetLine(street?.macro.router ?? null, found, line)
+    wreckUntil = -1; resetting = false; wrecks = 0; resets = 0; lastCarSeen = false; armed = true; mendAt = -1
+    o.drive.keep = true
     race.start()
     state = 'countdown'
     return true
@@ -758,7 +830,9 @@ export const racingFeature: RacingFeature = {
     clearBreakers()
     flares.clear()
     nitro.reset(); abilities.reset(); timeScale = 1
-    if (o) { o.drive.hold = false; o.drive.boost = null }
+    // A car left wrecked is mended before the core is told to let it break again: free roam gets a whole car.
+    if (o) { if (o.drive.keep && (wreckUntil >= 0 || o.wrecked())) o.mend(); o.drive.hold = false; o.drive.boost = null; o.drive.keep = false }
+    wreckUntil = -1; resetting = false; courseLine = null; noticeUntil = -1
     hud?.destroy(); hud = null
     hideChrome(false)
     const back = restoreLook
@@ -783,6 +857,12 @@ export const racingFeature: RacingFeature = {
     if (finishedShown && hud?.handleKey(e.code)) return true
     if (e.code === 'KeyR') {
       if (!restart || !race) return false
+      // While racing R puts the car back on the course (a wreck's hold or a reset under way already is doing so); in
+      // the countdown and on the finish card it restarts the race.
+      if (race.phase === 'racing') {
+        if (!e.repeat && !typing(e) && wreckUntil < 0 && !resetting) { e.preventDefault?.(); void resetOnLine() }
+        return true
+      }
       restart(e)
       state = race.phase
       return true
@@ -811,6 +891,18 @@ export const racingFeature: RacingFeature = {
       for (const s of all) if (s.racerId === 'player') { mine.place = s.place; mine.lap = s.lap; mine.taken = s.taken }
     }
     const car = o.car()
+    if (car) { lastCar[0] = car.x; lastCar[1] = car.y; lastCar[2] = car.z; lastCarSeen = true }
+    // A wreck (or, should one happen after all, a racer on foot) holds for WRECK_S and is then put back on the line.
+    if (car && !o.wrecked()) armed = true
+    if (live.phase === 'racing' && wreckUntil < 0 && !resetting && (!car || ((armed || seconds >= armAt) && o.wrecked()))) {
+      wreckUntil = seconds + WRECK_S
+      wrecks++
+      o.notice?.('Wrecked!', WRECK_NOTICE_MS)
+      noticeUntil = seconds + WRECK_NOTICE_MS / 1000
+    }
+    if (wreckUntil >= 0 && seconds >= wreckUntil && !resetting) { wreckUntil = -1; void resetOnLine() }
+    // On the finish card a car wrecked showing off is mended where it is.
+    if (live.phase === 'finished' && car && o.wrecked() && seconds - mendAt > ARM_S) { mendAt = seconds; o.mend() }
     if (car) {
       const xM = car.x / CELLS_PER_M, yM = car.y / CELLS_PER_M, zM = car.z / CELLS_PER_M
       live.report('player', xM, zM, yM)
@@ -830,12 +922,12 @@ export const racingFeature: RacingFeature = {
     // Phase from the race (race-core owns it). GO lets the street's own traffic back onto the grid.
     state = live.phase
     if (held && (live.phase === 'racing' || live.phase === 'finished')) holdGrid(street, false)
-    o.drive.hold = live.controlsLocked
+    o.drive.hold = live.controlsLocked || wreckUntil >= 0 || resetting
     // Nitrous and the abilities run in the race proper.
     const nk = o.nitroKey()
     const press = nk && !nitroWas
     nitroWas = nk
-    if (state === 'racing' && car) {
+    if (state === 'racing' && car && wreckUntil < 0 && !resetting) {
       const n = nitro.step({ dt, self, others, boost: press, drifting: car.drifting, crashed, nearMisses, smashes: 0 })
       const bonus = cops?.takeNitroBonus() ?? 0
       if (bonus > 0) nitro.refill(bonus, 'smash')
@@ -846,7 +938,7 @@ export const racingFeature: RacingFeature = {
       o.drive.boost = n.nitro > 0 || clock < launchUntil
     } else {
       timeScale = 1
-      o.drive.boost = state === 'countdown' ? false : null
+      o.drive.boost = state === 'countdown' || wreckUntil >= 0 || resetting ? false : null
     }
     abilityPress = false; nearMisses = 0; crashed = false
   },
@@ -872,11 +964,15 @@ export const racingFeature: RacingFeature = {
     hudState.ability.active = abilities.out.active !== null
     const t = live.targets('player')
     const next = t.next[0]
-    if (next && car) {
-      const dx = next.at[0] - car.x / CELLS_PER_M, dz = next.at[1] - car.z / CELLS_PER_M
-      let b = Math.atan2(dx, -dz) - car.yaw
-      b = Math.atan2(Math.sin(b), Math.cos(b))
-      guide.bearing = b; guide.distance = Math.hypot(dx, dz)
+    if (next && car && seconds >= noticeUntil) {
+      // Along the road to the gate (race-route.ts) where the car is on the racing line, else the straight line to it.
+      const along = routeArrow?.update({ x: car.x / CELLS_PER_M, z: car.z / CELLS_PER_M, yaw: car.yaw }, car.kmh / 3.6, mine.taken, routeOut)
+      if (along) { guide.bearing = along.bearing; guide.distance = along.distance } else {
+        const dx = next.at[0] - car.x / CELLS_PER_M, dz = next.at[1] - car.z / CELLS_PER_M
+        let b = Math.atan2(dx, -dz) - car.yaw
+        b = Math.atan2(Math.sin(b), Math.cos(b))
+        guide.bearing = b; guide.distance = Math.hypot(dx, dz)
+      }
       hudState.checkpoint = guide
     } else hudState.checkpoint = null
     const d = cops
@@ -935,5 +1031,149 @@ async function regrid(): Promise<void> {
     if (startEdge >= 0 && nodes) pack.start(nodes, router.graph.edgeFrom[startEdge], -1, Math.round(clock))
     placeRivals(street)
     for (let i = 0; i < rivalCount; i++) aimRival(street, i)
+  }
+}
+
+/** Whether a key was typed into a field (race-core `restartKey`'s rule): not a press for the race. */
+function typing(e: RaceKey): boolean {
+  const t = e.target as { tagName?: unknown; isContentEditable?: unknown } | null | undefined
+  return !!t && (t.isContentEditable === true || (typeof t.tagName === 'string' && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))
+}
+
+/**
+ * The line a reset stands on: the racer's route through every gate (`racingLine`, the rivals' and the pilot's), else
+ * the start and every gate of every lap in straight lines; with each gate's point on it, in race order (cached here:
+ * `racingLine` routes and allocates). Sets `lineCum` and `lineGates`.
+ */
+export function resetLine(router: JunctionRouter | null, c: Course, routed: Float64Array | null = router ? racingLine(router, c) : null): Float64Array {
+  const order: Gate[] = []
+  for (let lap = 0; lap < c.laps; lap++) order.push(...lapGates(c))
+  let xz = routed
+  if (!xz) {
+    const pts = [c.start.at, ...order.map((g) => g.at)]
+    xz = new Float64Array(pts.length * 2)
+    pts.forEach((p, i) => { xz![2 * i] = p[0] * CELLS_PER_M; xz![2 * i + 1] = p[1] * CELLS_PER_M })
+  }
+  const n = xz.length / 2
+  lineCum = new Float64Array(n)
+  for (let i = 1; i < n; i++) lineCum[i] = lineCum[i - 1] + Math.hypot(xz[2 * i] - xz[2 * i - 2], xz[2 * i + 1] - xz[2 * i - 1])
+  // Each gate's nearest point on the line at or after the last gate's, as a length along it (a circuit passes its gates
+  // once a lap: the first wins). On the segments, not the points: a tunnel's edge is one long segment, and the bore's
+  // gate is nearest its portal's point.
+  lineGates = new Float64Array(order.length)
+  let from = 0, fromS = 0
+  order.forEach((g, k) => {
+    const gx = gateCells(g, 0), gz = gateCells(g, 1)
+    let best = Infinity, seg = from, at = fromS
+    for (let i = from; i < n - 1; i++) {
+      const ax = xz![2 * i], az = xz![2 * i + 1], dx = xz![2 * i + 2] - ax, dz = xz![2 * i + 3] - az, l2 = dx * dx + dz * dz
+      const u = l2 > 0 ? Math.max(0, Math.min(1, ((gx - ax) * dx + (gz - az) * dz) / l2)) : 0
+      const sAt = Math.max(fromS, lineCum[i] + u * Math.sqrt(l2)), d = Math.hypot(ax + dx * u - gx, az + dz * u - gz)
+      if (d < best) { best = d; seg = i; at = sAt }
+    }
+    lineGates[k] = at
+    from = seg; fromS = at
+  })
+  return xz
+}
+
+/** The point `s` cells along the reset line, and its heading (radians clockwise from north) over the next RESET_STEP. */
+function lineAt(xz: Float64Array, s: number, out: Float64Array): void {
+  const n = xz.length / 2
+  const point = (d: number, o2: number) => {
+    let i = 0
+    while (i < n - 2 && lineCum[i + 1] < d) i++
+    const seg = lineCum[i + 1] - lineCum[i] || 1, u = Math.max(0, Math.min(1, (d - lineCum[i]) / seg))
+    out[o2] = xz[2 * i] + (xz[2 * i + 2] - xz[2 * i]) * u; out[o2 + 1] = xz[2 * i + 1] + (xz[2 * i + 3] - xz[2 * i + 1]) * u
+  }
+  point(s, 0); point(Math.min(lineCum[n - 1], s + RESET_STEP), 3)
+  let dx = out[3] - out[0], dz = out[4] - out[1]
+  if (dx === 0 && dz === 0) { point(Math.max(0, s - RESET_STEP), 3); dx = out[0] - out[3]; dz = out[1] - out[4] }
+  out[2] = Math.atan2(dx, -dz)
+}
+
+/**
+ * Where a car at [x, z] cells is put back: on the reset line at the point nearest it between the last gate taken and
+ * the next (so a reset neither takes a gate nor loses one), on the first place there or behind it, else ahead, clear
+ * of the street's cars, in the lane running the race's way where the street has one (`racerGrid`). Where it has none
+ * (its squares not all in, a slot kept back from a junction) the junction graph's line is a two-way road's middle, so
+ * the car goes out to the right of it, to the middle lane of the race's half (`edgeLanes`); a one-way road keeps it.
+ * x, z cells, heading radians clockwise from north; null with no line.
+ */
+export function resetPlace(xz: Float64Array, taken: number, x: number, z: number, street: RaceStreet | null, gateRadius: (k: number) => number, router: Pick<JunctionRouter, 'nearest' | 'graph'> | null = street?.macro.router ?? null): { x: number; z: number; heading: number } | null {
+  const n = xz.length / 2
+  if (n < 2) return null
+  // The stretch from the last gate taken to the next (lengths along the line), and the point on it nearest the car.
+  const sLo = taken > 0 && taken - 1 < lineGates.length ? lineGates[taken - 1] : 0
+  const sGate = taken < lineGates.length ? lineGates[taken] : lineCum[n - 1]
+  let best = Infinity, s0 = sLo
+  for (let i = 0; i < n - 1; i++) {
+    if (lineCum[i + 1] < sLo || lineCum[i] > sGate) continue
+    const ax = xz[2 * i], az = xz[2 * i + 1], dx = xz[2 * i + 2] - ax, dz = xz[2 * i + 3] - az, l2 = dx * dx + dz * dz, l = Math.sqrt(l2)
+    let u = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0
+    if (l > 0) u = Math.max((sLo - lineCum[i]) / l, Math.min((sGate - lineCum[i]) / l, u))
+    u = Math.max(0, Math.min(1, u))
+    const d = Math.hypot(ax + dx * u - x, az + dz * u - z)
+    if (d < best) { best = d; s0 = lineCum[i] + u * l }
+  }
+  const sHi = Math.max(sLo, sGate - (taken < lineGates.length ? gateRadius(taken) + RESET_GATE_MARGIN : 0))
+  const s = Math.max(sLo, Math.min(sHi, s0))
+  const tries = [s]
+  for (let k = 1; k <= 4; k++) tries.push(s - k * RESET_STEP)
+  for (let k = 1; k <= 2; k++) tries.push(s + k * RESET_STEP)
+  const q = new Float64Array(6)
+  let first: { x: number; z: number; heading: number } | null = null
+  for (const t of tries) {
+    if (t < sLo || t > sHi) continue
+    lineAt(xz, t, q)
+    let px = q[0], pz = q[1], heading = q[2]
+    // The lane: the street's grid slot under the point, facing the race's way (`racerGrid` heading is from +x).
+    const slot = street?.racerGrid([px, pz], Math.atan2(-Math.cos(heading), Math.sin(heading)), 1)?.slots[0]
+    if (slot && Math.hypot(slot.x - px, slot.z - pz) < 80) { px = slot.x; pz = slot.z; heading = fromNorth(slot.heading) }
+    else if (router) {
+      const e = router.nearest(px, pz, CAR_SNAP, 0, Math.sin(heading), -Math.cos(heading)), g = router.graph
+      const half = e >= 0 && !(g.edgeFlags[e] & J_ONEWAY) ? Math.floor(g.edgeLanes[e] / 2) : 0
+      if (half >= 1) { const off = LANE_WIDTH_CELLS * (Math.floor(half / 2) + 0.5); px += Math.cos(heading) * off; pz += Math.sin(heading) * off }
+    }
+    const place = { x: px, z: pz, heading }
+    first ??= place
+    if (!street || street.cars(px, pz, RESET_CLEAR).length === 0) return place
+  }
+  return first
+}
+
+/** Puts the player's car back on the course, partly repaired: a wreck's, or R's. */
+async function resetOnLine(): Promise<void> {
+  if (!o || !race || !course || !courseLine || resetting) return
+  const mine = run, live = race
+  resetting = true
+  try {
+    const car = o.car()
+    const x = car?.x ?? lastCar[0], z = car?.z ?? lastCar[2]
+    let taken = 0
+    for (const st of live.standings()) if (st.racerId === 'player') taken = st.taken
+    const router = o.street()?.macro.router ?? null
+    let at: { x: number; z: number; heading: number }
+    if (!car && !lastCarSeen) at = { x: courseLine[0], z: courseLine[1], heading: (course.start.headingDeg * Math.PI) / 180 }
+    else if (!router) {
+      // Without the junction graph there is no racing line, only the gates (chords between them cross city blocks):
+      // the car is put back where it is, facing its next gate.
+      const next = gates[taken % Math.max(1, gates.length)]
+      at = { x, z, heading: next ? Math.atan2(gateCells(next, 0) - x, -(gateCells(next, 1) - z)) : car?.yaw ?? 0 }
+    } else at = resetPlace(courseLine, taken, x, z, o.street(), (k) => gates[k % gates.length].radiusM * CELLS_PER_M, router) ?? { x, z, heading: car?.yaw ?? 0 }
+    const xM = at.x / CELLS_PER_M, zM = at.z / CELLS_PER_M
+    // On a tunnel's edge of the graph (the Broadway Tunnel) the car goes on the bore's floor, not on the hill above; on
+    // a street over a bore it stays on the street (as the rivals the pack drives, `stepRivals`).
+    const e = router ? router.nearest(at.x, at.z, CAR_SNAP, 0, Math.sin(at.heading), -Math.cos(at.heading)) : -1
+    const floor = e >= 0 && router!.graph.edgeFlags[e] & J_TUNNEL ? o.bore?.(xM, zM) ?? null : null
+    const ok = await o.reset(xM, zM, at.heading, floor, RESET_WEAR)
+    if (mine !== run || race !== live) return
+    if (ok) { resets++; lastSelf[3] = 0; armed = false; armAt = seconds + ARM_S }
+    else wreckUntil = seconds + WRECK_S // tried again after another hold
+  } catch (e) {
+    console.warn('racing: the car could not be put back on the course', e)
+    if (mine === run) wreckUntil = seconds + WRECK_S
+  } finally {
+    if (mine === run) resetting = false
   }
 }

@@ -422,6 +422,8 @@ export interface Wheels {
   light(sun: readonly number[], day: number, direct?: number): void
   /** Clears cached per-vehicle wheel state (e.g. on world reset). */
   clear(): void
+  /** Cools one vehicle's brake rotors at once (a car held in a garage bay, features/garages.ts). */
+  cool(id: number): void
   /** Number of wheel instances drawn on the last draw call. */
   readonly count: number
   /** Per-vehicle runtime wheel states for checks and debugging. */
@@ -1279,6 +1281,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       clearVehicleSteer()
       active.length = 0
       lastCount = 0
+    },
+    cool(id) {
+      for (const w of states.get(id)?.wheels ?? []) if (w.heat > 0) w.heat = 0
     },
     step(dt, vehicles, groundUnder, detachedByVehicle) {
       tick++

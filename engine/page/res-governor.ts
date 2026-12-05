@@ -8,6 +8,9 @@
 //          steps (`QUALITY_STEPS`, in order) and gives them back in reverse once their measured cost fits again.
 //   guard  Quality mode (a locked 30): a safety net. The scale rests at the mode's ceiling and is lowered only while
 //          the lock is being missed (late intervals) and the CPU is not the cause; it never moves while the lock holds.
+//          With a clock it drops straight to the scale the cost model says fits (as Performance's panic drop does),
+//          trusting the newest reading over the smoothed history, and without one it steps down 0.05 at a time.
+//          It climbs back to the rest slowly, 0.05 after each 240 calm frames, and only when the model says it fits.
 //   off    pinned: the Settings' manual resolution, `?scale=`, or a check. `scale` is whatever it was pinned to.
 //
 // The cost signal, by name:
@@ -90,6 +93,10 @@ export interface GovernorConfig {
   /** Without a clock: frames on time before one probing raise, and the holds after each drop (escalating). */
   readonly probeDwell: number
   readonly dropHolds: readonly number[]
+  /** Quality mode: a missed lock drops straight to the scale the cost model says fits, not 0.05 at a time (false: the old creep). */
+  readonly guardJump: boolean
+  /** Quality mode: a reading older than this many frames is not trusted over the smoothed cost. */
+  readonly freshFrames: number
 }
 
 export const GOVERNOR_DEFAULTS: GovernorConfig = {
@@ -114,6 +121,8 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   cpuBoundShare: 0.72,
   probeDwell: 240,
   dropHolds: [90, 180, 360],
+  guardJump: true,
+  freshFrames: 12,
 }
 
 /** One frame's signals (see the header). */
@@ -167,6 +176,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   // The GPU model: cost = fixed + k * scale^2.
   let k = 0, fixed = 0
   let pending = false, pScale = 0, pScaled = 0, pFixed = 0
+  // The newest reading as a model (k per scale squared, fixed) and its age in frames: the guard trusts it over the history.
+  let newK = 0, newFixed = 0, newAge = 1e6
   let overRun = 0, outliers = 0, panic = false
   let sinceChange = 1e6, raiseRun = 0
   let late = 0, calmRun = 0, backoffs = 0, hold = 0, sinceDrop = 1e6, lastRaise = false
@@ -191,6 +202,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (!(pScale > 0) || !(pScaled > 0)) return
     clocked = true
     const kS = pScaled / (pScale * pScale)
+    newK = kS; newFixed = pFixed; newAge = 0
     const over = pFixed + kS * scale * scale > aim(budget) * c.panicRatio
     overRun = over ? overRun + 1 : 0
     // A reading that says a raise would not fit starts the raise's dwell again (a load that flips is judged by its dear half).
@@ -286,16 +298,32 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const guard = (f: GovernorFrame): boolean => {
     const { cpuBound } = lateness(f)
     const top = ceiling()
+    panic = false
+    newAge++
     if (scale > top) return setScale(top)
     if (f.calm) return false
+    // The cost to believe: the smoothed model, or the newest reading when it is fresh and dearer. Only a missed lock
+    // reads it, so a noisy reading cannot lower the scale while the lock holds.
+    const fresh = c.guardJump && newAge <= c.freshFrames && newFixed + newK * scale * scale > costAt(scale)
+    const kUse = fresh ? newK : k, fixedUse = fresh ? newFixed : fixed
+    const cost = fixedUse + kUse * scale * scale
     // The lock is being missed, and not by the main thread (and, with a clock, the GPU is near the frame).
-    const gpuNear = !clocked || costAt(scale) > f.budgetMs * 0.7
+    const gpuNear = !clocked || cost > f.budgetMs * 0.7
     if (late > c.lateShare && !cpuBound && gpuNear) {
       calmRun = 0
       if (sinceChange < Math.max(hold, c.minChangeFrames) || scale <= r.min + 1e-6) return false
-      hold = c.dropHolds[0]
       late = 0
-      return setScale(bound(scale - 2 * c.quantum))
+      // The scale the model says fits the aim, if that is more than a creep's step below; else the creep (the model
+      // thinks it fits, so the passes the clock does not time are the cost: lower slowly and let the lock say when to stop).
+      const fits = kUse > 0 ? Math.sqrt(Math.max(0, aim(f.budgetMs) - fixedUse) / kUse) : scale
+      const creep = scale - 2 * c.quantum
+      if (c.guardJump && clocked && fits < creep) {
+        k = kUse; fixed = fixedUse
+        hold = c.minChangeFrames
+        return setScale(bound(fits))
+      }
+      hold = c.dropHolds[0]
+      return setScale(bound(creep))
     }
     if (scale < top && late < 0.02) {
       if (++calmRun < c.probeDwell || sinceChange < hold) return false

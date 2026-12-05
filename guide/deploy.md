@@ -206,15 +206,15 @@ All four are `301` and keep the query string. The realm's first view at zahynail
 
 ## Studio
 
-studio.voxelwright.world is static: a landing page with two doors (Car Podium and Audio Studio) and every published podium build under `/b/<12 hex>/`, each the engine's page from its own commit with that commit's car ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
+studio.voxelwright.world is static: a landing page with two doors (Car Podium and Audio Studio) and the latest showroom at `/podium/`, with the engine and car bakes from the same release ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
 
-The car is baked where its sources are, never in CI, so a build is published from that machine:
+Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.
 
 ```sh
-node deploy/studio.mjs publish --car <worktree>/.voxelwright/workbench/assets/suv.json [--dry-run]
+node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
 ```
 
-It refuses a dirty checkout or a commit not yet on GitHub, builds `engine/podium/build.mjs` for `HEAD`, uploads the folder as the prerelease `studio-<12 hex>` (never marked Latest; `--replace` publishes a commit again), and starts the `studio` workflow. That workflow (`.github/workflows/studio.yml`) runs `node deploy/studio.mjs assemble`, which unpacks the newest 40 builds, checks each is plain files under 25 MiB whose page names its own commit, writes `/index.json` (the builds by branch and commit, which the podium's Settings read), the landing page, `/podium` (a redirect to the newest build), `_headers` and `_redirects`, and deploys `voxelwright-studio` with a live check and rollback. It does nothing until the repository variable `STUDIO_SITE` is `on`. `node deploy/studio.mjs assemble --local <folder of builds>` builds the site from folders on disk instead.
+It refuses a dirty checkout or a commit not yet on GitHub, builds `engine/podium/build.mjs` for `HEAD`, uploads the folder as the prerelease `studio-<12 hex>` (never marked Latest; `--replace` publishes a commit again), and starts the `studio` workflow. That workflow (`.github/workflows/studio.yml`) runs `node deploy/studio.mjs assemble`, which unpacks the most recent studio release, checks its files and commit, installs it at `/podium/`, redirects old build bookmarks there, and deploys `voxelwright-studio` with a live check and rollback. It does nothing until the repository variable `STUDIO_SITE` is `on`. `node deploy/studio.mjs assemble --local <folder of builds>` builds the site from folders on disk instead.
 
 ## Related
 

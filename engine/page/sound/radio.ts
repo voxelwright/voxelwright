@@ -206,6 +206,7 @@ export function createRadio(
     ambient?: ReturnType<typeof conductor> | null
     /** Initial station preference from query params (`?radio=0|1|baydrive|twinpeaks|fillmore`). */
     query?: URLSearchParams
+    defaultStation?: string
     /** Optional pre-configured streaming providers (for dependency injection / tests). */
     providers?: Partial<Record<ExternalProviderId, MusicProvider>>
     /** Optional storage adapter for deterministic persistence tests (defaults to the save's `save.prefs`). */
@@ -341,6 +342,13 @@ export function createRadio(
         }
       }
     } catch { /* ignore storage errors */ }
+  }
+
+  if (qRadio == null && !hadSavedPref && !qSoundOff && opts.defaultStation) {
+    current = parseStation(opts.defaultStation)
+    explicitlyOff = current === 0
+    pendingAutoStart = !explicitlyOff
+    lastSource = { provider: 'fm', stationId: fmStations[current].id, stationIndex: current, playlist: null }
   }
 
   const snapshotCurrentPosition = () => {

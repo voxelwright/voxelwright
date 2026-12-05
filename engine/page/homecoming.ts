@@ -248,3 +248,73 @@ export function veil(doc: Document = document, mostMs = 25_000): () => void {
   const most = setTimeout(off, mostMs)
   return off
 }
+
+type V3 = [number, number, number]
+/** A point along the quadratic curve from `a` bending towards `c` to `b`. */
+export const bezier3 = (a: readonly number[], c: readonly number[], b: readonly number[], t: number): V3 => {
+  const s = 1 - t
+  return [s * s * a[0] + 2 * s * t * c[0] + t * t * b[0], s * s * a[1] + 2 * s * t * c[1] + t * t * b[1], s * s * a[2] + 2 * s * t * c[2] + t * t * b[2]]
+}
+/** How the swoop may bend (cells): towards a point this far back (from the way they face, radians turned) and this high over the eye it ends at. The first is the one it was built with. */
+const BENDS: readonly (readonly [turn: number, back: number, over: number])[] = [
+  [0, 140, 220], [0.7, 140, 220], [-0.7, 140, 220], [1.4, 120, 200], [-1.4, 120, 200],
+  [0, 70, 300], [0, 200, 120], [0.7, 200, 120], [-0.7, 200, 120], [Math.PI, 120, 200],
+]
+/** How close (cells) the swoop's eye may pass to something solid: the lens's near side, and a little more. */
+export const SWOOP_CLEAR = 4
+/** Samples along the swoop that are checked. */
+const SWOOP_SAMPLES = 40
+
+/**
+ * The swoop's bend (#711): of arcs from `from` down to the eye `to` (cells), bending through a point back from the way
+ * the player faces (`yaw`) and over them, the first whose eye stays `SWOOP_CLEAR` from anything `solid` (a trunk, a
+ * crown, a wall) and keeps the head (`head`) in sight for the last half of the way. Where every arc meets something,
+ * the one that meets least. `blocked` is how many samples met something (0: clear); `seen` how many of the last half
+ * lost sight of the head.
+ */
+export function swoopBend(from: readonly number[], to: readonly number[], head: readonly number[], yaw: number, solid: (x: number, y: number, z: number) => boolean): { ctrl: V3; blocked: number; seen: number } {
+  const near = (p: V3) => {
+    if (solid(p[0], p[1], p[2])) return true
+    for (const [dx, dy, dz] of [[SWOOP_CLEAR, 0, 0], [-SWOOP_CLEAR, 0, 0], [0, SWOOP_CLEAR, 0], [0, -SWOOP_CLEAR, 0], [0, 0, SWOOP_CLEAR], [0, 0, -SWOOP_CLEAR]]) if (solid(p[0] + dx, p[1] + dy, p[2] + dz)) return true
+    return false
+  }
+  const sight = (p: V3) => {
+    const dx = head[0] - p[0], dy = head[1] - p[1], dz = head[2] - p[2], d = Math.hypot(dx, dy, dz), n = Math.ceil(d / 3)
+    // (The last few cells are the body's own head and what it sits on.)
+    for (let i = 1; i < n - 2; i++) { const t = i / n; if (solid(p[0] + dx * t, p[1] + dy * t, p[2] + dz * t)) return false }
+    return true
+  }
+  let best: { ctrl: V3; blocked: number; seen: number } | null = null
+  for (const [turn, back, over] of BENDS) {
+    const fx = Math.sin(yaw + turn), fz = -Math.cos(yaw + turn)
+    const ctrl: V3 = [to[0] - fx * back, Math.max(to[1] + over, from[1] * 0.3 + to[1] * 0.7), to[2] - fz * back]
+    let blocked = 0, seen = 0
+    // (Eased as the camera moves: the samples are where it is, evenly in time. The end is the eye itself, whoever's it is.)
+    for (let i = 1; i < SWOOP_SAMPLES; i++) {
+      const u = i / SWOOP_SAMPLES, e = u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2, p = bezier3(from, ctrl, to, e)
+      if (near(p)) blocked++
+      if (u > 0.5 && !sight(p)) seen++
+    }
+    const cand = { ctrl, blocked, seen }
+    if (!blocked && !seen) return cand
+    if (!best || blocked * 4 + seen < best.blocked * 4 + best.seen) best = cand
+  }
+  return best!
+}
+
+/**
+ * Where the swoop ends (#711): the eye behind the player (`eye`, cells), brought in towards their head along the way
+ * the eye looks until it is `clear` of anything `solid` and nothing stands between (as the game's own eye comes in
+ * past a wall, eye.ts `clearWay`, with the swoop's wider room: a trunk by a bench is not grazed as it lands).
+ */
+export function clearEye(head: readonly number[], eye: readonly number[], solid: (x: number, y: number, z: number) => boolean, clear = SWOOP_CLEAR): V3 {
+  const off = [eye[0] - head[0], eye[1] - head[1], eye[2] - head[2]], far = Math.hypot(off[0], off[1], off[2])
+  const at = (r: number): V3 => [head[0] + off[0] * r, head[1] + off[1] * r, head[2] + off[2] * r]
+  if (far < 1) return at(1)
+  const near = (p: V3) => solid(p[0], p[1], p[2]) || [[clear, 0, 0], [-clear, 0, 0], [0, clear, 0], [0, -clear, 0], [0, 0, clear], [0, 0, -clear]].some(([dx, dy, dz]) => solid(p[0] + dx, p[1] + dy, p[2] + dz))
+  // How far out the way is open: from a little past the head (its own cells) to the first thing in it.
+  let open = 1
+  for (let s = 3; s <= far; s += 1) { const p = at(s / far); if (solid(p[0], p[1], p[2])) { open = Math.max(0, (s - clear) / far); break } }
+  for (let r = open; r > 0; r -= 1 / far) if (!near(at(r))) return at(r)
+  return at(Math.min(open, 3 / far))
+}

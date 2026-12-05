@@ -7,9 +7,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { carSidecars, copyCar } from '../podium/build.mjs'
-import { PODIUM_SCENES, branchesOf, buildsOn } from '../page/podium-ui.ts'
+import { all, carSidecars, copyCar } from '../podium/build.mjs'
+import { podiumSceneOptions } from '../page/podium-ui.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
+import { shotTransition } from '../page/podium-camera.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -32,6 +33,9 @@ try {
   writeFileSync(join(bake, maskName), mask)
   writeFileSync(join(bake, `${'0'.repeat(64)}.hms`), 'an older bake the car does not name')
 
+  check('a missing --car argument fails the build', () => {
+    assert.throws(() => all('--car', ['--car', 'one.json', '--car', '--branch', 'main']), /needs a value/)
+  })
   check('carSidecars finds every content-named file the car names, once, and nothing else', () => {
     assert.deepEqual(carSidecars(doc), [meshName, maskName].sort())
   })
@@ -54,30 +58,45 @@ try {
     assert.throws(() => copyCar(join(bad, 'thing.json'), join(work, 'bad-out')), /not a baked car/)
   })
 
-  check('Settings lists the branch with the newest build first, and its commits newest first', () => {
-    const b = (commit, branch, publishedAt) => ({ commit: commit.repeat(40).slice(0, 40), branch, subject: '', date: '', publishedAt, carName: 'K3', path: '/' })
-    const index = { version: 1, latest: '', builds: [b('a', 'main', '2026-12-01'), b('b', 'feature/podium', '2026-12-04'), b('c', 'main', '2026-12-03'), b('d', 'feature/podium', '2026-12-02')] }
-    assert.deepEqual(branchesOf(index), ['feature/podium', 'main'])
-    assert.deepEqual(buildsOn(index, 'main').map((x) => x.commit[0]), ['c', 'a'])
-    assert.deepEqual(buildsOn(index, 'feature/podium').map((x) => x.commit[0]), ['b', 'd'])
-    assert.deepEqual(buildsOn(index, 'gone'), [])
+  check('camera presets orbit around the car, land on the requested lens and retarget from the live eye', () => {
+    const start = { x: 0, y: 0, z: 5, yaw: 0, pitch: 0, fov: 41 }
+    const rear = shotTransition(start, [0, 0, 0], { lookOffset: [0, 0, 0], offset: [0, 0, -50], fov: 45 })
+    const middle = rear.sample(0.5)
+    assert.ok(Math.abs(Math.hypot(middle.x, middle.z) - 5) < 1e-6 && Math.abs(middle.x) > 4.9)
+    assert.ok(rear.duration <= 450 && rear.duration >= 200)
+    assert.equal(middle.fov, 43)
+    const detail = shotTransition(middle, [0, 0, 0], { lookOffset: [16, 3, 9], offset: [2, 3, 10], fov: 23 })
+    for (const key of Object.keys(start)) assert.ok(Math.abs(detail.sample(0)[key] - middle[key]) < 1e-6, key)
+    const end = detail.sample(1)
+    for (const [key, wanted] of Object.entries({ x: 1.8, y: 0.6, z: 1.9, fov: 23 })) assert.ok(Math.abs(end[key] - wanted) < 1e-6, key)
+    const wrap = shotTransition({ ...start, yaw: Math.PI - 0.1 }, [0, 0, 0], { lookOffset: [0, 0, 0], offset: [1, 0, -50] })
+    assert.ok(Math.abs(wrap.sample(1).yaw - wrap.sample(0).yaw) < 0.2, 'crossing ±180° travels the short way')
   })
-  check('the scenes are the three garage rigs, and nothing a visitor reads says NFS', () => {
-    assert.deepEqual([...PODIUM_SCENES], ['nfs-white', 'nfs-neon', 'nfs-cyber'])
+
+  check('the podium offers the same lights in the same order as the IDE', () => {
+    assert.deepEqual([...podiumSceneOptions().matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)].map((m) => m.slice(1)), STUDIO_LIGHT_PRESETS.map((p) => [p.id, p.label]))
     for (const p of STUDIO_LIGHT_PRESETS) assert.doesNotMatch(`${p.label} ${p.description}`, /nfs|need for speed/i, p.id)
   })
 
   check('podium/build.mjs writes the page, the podium entry before main, the workbench chunks and the car', () => {
     const out = join(work, 'site')
     const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: here, encoding: 'utf8' }).trim()
-    execFileSync(process.execPath, ['podium/build.mjs', '--car', join(bake, 'car.json'), '--out', out, '--branch', 'test-branch', '--index', '/index.json'], { cwd: here, stdio: ['ignore', 'ignore', 'pipe'] })
+    const second = join(work, 'second')
+    copyCar(join(bake, 'car.json'), second)
+    writeFileSync(join(second, 'car.json'), JSON.stringify({ ...doc, name: 'Second Car' }))
+    execFileSync(process.execPath, ['podium/build.mjs', '--car', join(bake, 'car.json'), '--car', join(second, 'car.json'), '--out', out, '--branch', 'test-branch'], { cwd: here, stdio: ['ignore', 'ignore', 'pipe'] })
     const html = readFileSync(join(out, 'index.html'), 'utf8')
     const record = JSON.parse(/<script type="application\/json" id="podium">([^<]*)<\/script>/.exec(html)[1])
     assert.equal(record.commit, commit)
     assert.equal(record.branch, 'test-branch')
     assert.equal(record.car, 'car/car.json')
     assert.equal(record.carName, 'Test Car')
-    assert.equal(record.index, '/index.json')
+    assert.deepEqual(record.cars.map((model) => model.carName), ['Test Car', 'Second Car'])
+    for (const model of record.cars) {
+      assert.equal(JSON.parse(readFileSync(join(out, model.car), 'utf8')).name, model.carName)
+      assert.ok(existsSync(join(out, model.car, '..', maskName)))
+    }
+    assert.equal(record.index, undefined)
     const podium = html.indexOf('src="./assets/podium-'), main = html.indexOf('<script type="module" src="./assets/main-')
     assert.ok(podium > 0 && main > podium, 'the podium entry runs before main')
     assert.doesNotMatch(html, /src="\/page\/main\.ts"/)

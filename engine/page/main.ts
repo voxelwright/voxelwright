@@ -1,4 +1,4 @@
-import { createHeroRenderer, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
+import { createHeroRenderer, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
 import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
@@ -96,7 +96,7 @@ import { things } from './things.ts'
 import { asker, later } from './ask.ts'
 import { LOCAL, MAKING, MASTER, MASTER_NAMED, RULES } from './local.ts'
 import { loadJunctionRouter } from './junction-graph.ts'
-import { realmControls } from './realm-ui.ts'
+import { realmControls, type EngineSound } from './realm-ui.ts'
 import { playHud } from './play-hud.ts'
 import { making } from './making.ts'
 import { kept } from './kept.ts'
@@ -135,7 +135,9 @@ import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
-import { forgetPlace, remember, replayIntro } from './remember.ts'
+import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
+import { coatOf, paintName, type Respray } from './paint.ts'
+import { forgetPlace, introAddress, remember, replayIntro } from './remember.ts'
 
 // The landing (#708, landing.ts): this page as zahynailo.dev's front page, the realm's first view and nothing of the
 // game. `globalThis.VW_LANDING` is a constant in each bundle (sf/build.mjs `define`: true in the landing's, false in the
@@ -144,6 +146,8 @@ import { forgetPlace, remember, replayIntro } from './remember.ts'
 // at run time, set by landing.ts.
 declare global { var VW_LANDING: boolean | undefined }
 const query = new URLSearchParams(location.search)
+// `?delivery=1` (#711) opens on South Van Ness, where the K3's delivery starts (garages.ts `DELIVERY_START`).
+if (query.get('delivery') === '1' && !query.has('at')) { query.set('at', `${DELIVERY_START.x},8,${DELIVERY_START.z}`); query.set('look', '0,-8') }
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
 const canvas = document.querySelector('canvas')!
 // The canvas's size on the page (CSS pixels), kept as the page lays it out (#73). Asked of the canvas in the middle of
@@ -287,6 +291,7 @@ async function main() {
     telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
+    podiumHost?.failed(info.message)
     // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
     // pressed, and keys went on to a world that had stopped.
     try { document.exitPointerLock?.() } catch { /* nothing held */ }
@@ -614,9 +619,26 @@ async function main() {
   // AudioContext creation (~250-350 ms) never blocks first paint or control.
   let firstPictured = () => {}, nearPictured = () => {}
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
+  let podiumPicturePending: 'hero' | 'pieces' | null = null
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
   const vehicleAcoustics = query.get('acoustics') !== '0'
+  // Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
+  // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
+  const ENGINE_SOUNDS: readonly EngineSound[] = ['shared', 'sim']
+  let engineSound: EngineSound = (() => {
+    if (query.get('engines') === 'sim') return 'sim'
+    try { return save.prefs.getItem('vw.engineSound') === 'sim' ? 'sim' : 'shared' } catch { return 'shared' }
+  })()
+  let soundVoice: Awaited<ReturnType<typeof sound>> | null = null
+  const setEngineSound = (m: EngineSound) => {
+    if (!ENGINE_SOUNDS.includes(m)) return
+    engineSound = m
+    try { save.prefs.setItem('vw.engineSound', m) } catch { /* this visit only */ }
+    if (soundVoice?.ai) soundVoice.ai.simEngines = m === 'sim'
+  }
   const soundEnabled = query.get('sound') !== '0'
+  const soundQuery = new URLSearchParams(query)
+  if (podiumHost) soundQuery.set('radio_providers', 'fm')
   let ears: ReturnType<typeof rawHearing> | null = null
   let pillars: PillarsLoop | null = null
   let pillarsResetHook: (() => void) | null = null
@@ -629,14 +651,15 @@ async function main() {
   const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
     if (soundPromise) return soundPromise
-    soundPromise = sound({ vehicleAcoustics, simEngines: query.get('engines') === 'sim' }).then((voice) => {
+    soundPromise = sound({ vehicleAcoustics, simEngines: engineSound === 'sim' }).then((voice) => {
+      soundVoice = voice
       const cabinSeal = () => {
         const car = alive.riding
         if (!alive.inside || !car?.cabin?.enclosed) return 0
         const glass = alive.damage(car)?.glassCrack
         return glass ? 1 - Math.max(...glass) : 1
       }
-      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, cabinSeal, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
+      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, cabinSeal, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -699,7 +722,12 @@ async function main() {
   // to be in that world, and are. An address alone never skips it, nor does a join that failed.
   const chosen = !!joined && (!!ticket || askedYes)
   const scenarioAsked = query.get('scenario')?.trim() || ''
-  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
+  // The K3's delivery (#711, features/garages.ts): `?delivery=1` starts it in the K3 down the street from the garage
+  // until the intro (#712) hands it over; the settings' "Play the intro" asks for it. Every garage in the city is open
+  // (#733) unless `?garages=0` (the landing has none).
+  const deliveryAsked = query.get('delivery') === '1'
+  const garagesOpen = !globalThis.VW_LANDING && (deliveryAsked || query.get('garages') !== '0') ? openGarages() : []
+  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
@@ -795,15 +823,17 @@ async function main() {
     // A photographic lens (such as SF's 25.05° landing cut) can be narrower than the driving camera's 40° floor.
     const curFov = (driveFov === 0 && fov > 0 && fov < 180 ? fov
       : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov))) + spellFov
+    // On a narrow podium keep the shot's horizontal coverage as the controls or orientation change.
+    const tanHalf = Math.tan((curFov * Math.PI) / 360) * (podiumHost ? Math.max(1, 1.3 * laid.h / Math.max(1, laid.w)) : 1)
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb
     const eye: readonly [number, number, number] = [pose.x * M, pose.y * M, pose.z * M]
     // Someone whose down is not the world's (person.ts): the eye's whole frame is turned with them.
-    if (pose.tilt) { const q = pose.tilt, t = (v: readonly number[]) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] as const }; return { eye, eyeFine: eyeFine(eye), forward: t(forward), right: t(right), up: t(up), tanHalf: Math.tan((curFov * Math.PI) / 360) } }
+    if (pose.tilt) { const q = pose.tilt, t = (v: readonly number[]) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] as const }; return { eye, eyeFine: eyeFine(eye), forward: t(forward), right: t(right), up: t(up), tanHalf } }
     // Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land).
     march.under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
-    return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf: Math.tan((curFov * Math.PI) / 360) }
+    return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf }
   }
   /** Where a place in the world is on the screen (CSS pixels), or null behind the eye: for what the hud keeps beside a thing. */
   const project = (at: readonly [number, number, number]): [number, number] | null => {
@@ -1194,7 +1224,8 @@ async function main() {
     } catch { /* storage may be unavailable */ }
   }
   // Apply the landing defaults and saved choices before the first frame is queued.
-  if (LOCAL) keptGraphics()
+  if (podiumHost) setUpscalePreset('quality', false)
+  if (LOCAL || podiumHost) keptGraphics()
   // (`?mode=quality` locks at the tier's Quality rate, `?mode=performance` draws every refresh: for this visit, over the kept rate.)
   if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
   const graphics = {
@@ -1502,7 +1533,7 @@ async function main() {
     }
   }
   let portalLights: ((sink: LocalLightSink) => void) | null = null
-  let workbenchLights: ((sink: LocalLightSink) => void) | null = null
+  let workbenchLights: ((sink: LocalLightSink, phases: number) => void) | null = null
   let shaderProbeGpu: ShaderProbeGpu | null = null
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let pendingShaderProbe: {
@@ -1517,7 +1548,7 @@ async function main() {
     smoke.flameGain = kv.flameGain
     blit.setExposureScale(kv.exposure)
   }
-  const updateLocalLights = (v: View) => {
+  const updateLocalLights = (v: View, phases: number) => {
     if (pose.y > SPACE || off.has('lights')) { march.localLights.clear(); return }
     const ancX = Math.floor(v.eye[0] / SIDE) * SIDE
     const ancY = Math.floor(v.eye[1] / SIDE) * SIDE
@@ -1534,7 +1565,7 @@ async function main() {
     falling.emitLights(march.localLights)
     smoke.lights(march.localLights)
     portalLights?.(march.localLights)
-    workbenchLights?.(march.localLights)
+    workbenchLights?.(march.localLights, phases)
     if (!podiumActive) features.lights(march.localLights)
     emitPlacedLamps(march.localLights)
     emitTunnelLights(march.localLights, v)
@@ -1757,6 +1788,7 @@ async function main() {
       prevAspect: prevOverlayAspect,
       writeVelocity: taaActive,
     }
+    let drewPieces = false
     let heroFrame: HeroFrame | undefined
     let activeProbe: {
       uvs: readonly (readonly [number, number])[]
@@ -1826,7 +1858,8 @@ async function main() {
       lastFroxelFogActive = froxelFogActive
 
       // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
-      updateLocalLights(v)
+      const lampPhases = patrolPulseMask(seconds)
+      updateLocalLights(v, lampPhases)
       const restirWanted = restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high')
       const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) restirNeedsReset = true
@@ -2092,7 +2125,10 @@ async function main() {
       // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
       // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
       // frame, a cut, a weather change, or when the probed car changes (its origin jumps without a camera cut).
-      const probeHero = heroPieces[0]
+      // Resident podium cars keep their skins in offstage bays. Reflections follow the one on the turntable.
+      const probeHero = podiumHost && heroPieces.length > 1
+        ? heroPieces.reduce((nearest, piece) => Math.abs(piece.pos[0]) < Math.abs(nearest.pos[0]) ? piece : nearest)
+        : heroPieces[0]
       const probeHeroChanged = probeHero !== undefined && probeHero !== lastProbeHero
       if (probeHero !== undefined) lastProbeHero = probeHero
       const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain
@@ -2131,6 +2167,7 @@ async function main() {
         const frame = heroRenderer.prepare({
           vp: viewProjection(local, target.size[0] / target.size[1], NEAR, FAR), eye: local.eye, origin,
           sun: [...march.sun.s, reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
+          lampPhases, localLightOffset: [origin[0] - Math.floor(v.eye[0]/SIDE)*SIDE, origin[1] - Math.floor(v.eye[1]/SIDE)*SIDE, origin[2] - Math.floor(v.eye[2]/SIDE)*SIDE],
           lighting: { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer, reflected },
           sky: skyLutActive && skyLut ? { lut: skyLut, sun: physSun, exposure: skyExposure, blend: dayFade * (1 - .90 * overcast) } : undefined,
           envProbe: envProbeNow ? { texture: envProbeNow.texture, sampler: envProbeNow.sampler, weight: 1, maxMip: envProbeNow.maxMip, exposureScale: 1, softboxGain: 1 } : undefined,
@@ -2257,7 +2294,7 @@ async function main() {
         if (drawShade) shade.record(pass)
         if (drawTracks) roadTracks.record(pass)
         if (drawWheels) carWheels.record(pass)
-        if (drawPieces) falling.record(pass)
+        if (drawPieces) { falling.record(pass); drewPieces = true }
         heroFrame?.recordOpaque(pass)
         if (drawSigns) neighborhood!.recordSigns(pass)
         if (drawWalkInSigns) walkInSys!.recordSigns(pass)
@@ -2481,6 +2518,10 @@ async function main() {
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
     heroFrame?.submitted()
+    if (podiumPicturePending === 'hero' && heroFrame || podiumPicturePending === 'pieces' && drewPieces) {
+      podiumPicturePending = null
+      void device.queue.onSubmittedWorkDone().then(() => podiumHost?.pictured(), (e) => podiumHost?.failed(e))
+    }
     if (activeProbe && shaderProbeGpu) {
       const doneProbe = activeProbe
       const srgbSamples: [number, number, number][] = []
@@ -3260,6 +3301,9 @@ async function main() {
         debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.16, 0.21, 0.24], 0.11, 2.2, 0.48 + strength * 0.25, true)
       },
       engine: (at, level, dt, source) => {
+        // (A car coming into a garage, and held in its bay while it is mended, lets off no steam: none hangs over the
+        // mechanic at its nose, nor drifts after it through the door.)
+        if (features.started('garages') && (['arriving', 'repair'].includes(features.get('garages').phase) || beforeDoor(garagesOpen, at[0] / M, at[2] / M, 20, 14))) return
         const hero = source?.hero
         const thermal = source && hero ? { field: hero.skin.heat, mirror: hero.lod1?.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
           bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined
@@ -3694,6 +3738,7 @@ async function main() {
   mapSys = createMapSystem({
     device, format: gpu.format, input: controls, hud: over,
     layer: (ctx, map) => racing.mapLayer(ctx, map),
+    markers: () => features.started('garages') ? features.get('garages').markers() : [],
     day: () => march.day,
     engaged: () => first?.engaged ?? true,
     paused: () => paused,
@@ -4754,12 +4799,13 @@ async function main() {
     if (at !== n) throw new Error('a kept thing whose runs do not fill it')
     return out
   }
-  const decodeKept = async (file: string, m: Kept, paint?: number): Promise<Omit<Making, 'low'>> => {
+  const decodeKept = async (file: string, m: Kept, paint?: number, matte = false): Promise<Omit<Making, 'low'>> => {
+    // Paint takes `paint`'s colour, and shines unless a garage sprayed it a matte finish (#711, paint.ts `coatOf`).
     const palette = (r: Runs) => r.palette.map((kind, i) => {
       if (!kind || r.roles?.[i] !== 'paint') return kind
-      return ((paint ?? kind) & 0xff00) | (kind & 0xff) | POLISHED
+      return ((paint ?? kind) & 0xff00) | (kind & 0xff & ~POLISHED) | (matte ? 0 : POLISHED)
     })
-    const body = paint === undefined ? m.body : { ...m.body, palette: palette(m.body) }
+    const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
     const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
     const keptLooks = m.fine ?? (m.heroMesh ? m.looks?.filter(look => look.per >= 4) : undefined)
@@ -4902,7 +4948,9 @@ async function main() {
         }))
     const junctionsFile = LOCAL.street.junctions
     const life = streetOf({
-      life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core, fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
+      life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core,
+      noParking: garagesOpen.length ? (x, z) => beforeDoor(garagesOpen, x / M, z / M) : undefined,
+      fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
       facePool,
       robotaxis,
@@ -4948,6 +4996,7 @@ async function main() {
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
       loadPayload: ensurePlacesPayload,
+      keepClear: garagesOpen.length ? (x, z) => beforeDoor(garagesOpen, x, z) : undefined,
     })).then((n) => {
       neighborhood = n
       if ((landing && first && !first.engaged) || podiumActive) n.enabled = false
@@ -5156,12 +5205,13 @@ async function main() {
     own.keys.set('Backspace', () => void askReset())
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
-    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+    const engineSoundSetting = { modes: ENGINE_SOUNDS, get: () => engineSound, set: (m: EngineSound) => setEngineSound(m) }
+    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       ...(pillars?.realmLookOptions ?? {}),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
-      saved: { forget: () => savedGame.forget(), replayIntro: () => savedGame.replayIntro() },
+      saved: { forget: () => savedGame.forget(), playIntro: () => savedGame.playIntro() },
       ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
     realmUiRef = realmUi
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
@@ -5172,9 +5222,10 @@ async function main() {
     // panel is as it is unasked (explore.ts folds it again on the roof).
     // In a lobby it stays folded, as it is on the roof alone (#526).
     first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-    if (joined || directLL) realmUi.fold(true)
+    if (joined || directLL || deliveryAsked) realmUi.fold(true)
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
+    Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'engineSound', { get: () => ({ setting: engineSound, playing: soundVoice?.ai ? (soundVoice.ai.simEngines ? 'sim' : 'shared') : null, simEngine: soundVoice?.ai?.simEngine ?? null }), set: (m: EngineSound) => setEngineSound(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
     const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
     playedHud = played
@@ -5273,7 +5324,7 @@ async function main() {
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate } }))
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, get street() { return streetLife }, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })
   const carSummon = createCarSummon({
@@ -5281,11 +5332,11 @@ async function main() {
     origin: () => { const f = me.feet; return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw } },
     street: () => streetLife,
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    loadFleetCar: async (id, paint) => {
+    loadFleetCar: async (id, paint, matte) => {
       const url = new URL(`../page/valet/${id}.json`, import.meta.url)
       const response = await fetch(url)
       if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
-      return decodeKept(url.href, await response.json() as Kept, paint)
+      return decodeKept(url.href, await response.json() as Kept, paint, matte)
     },
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...GT_COUPE, paint } }
@@ -5344,6 +5395,13 @@ async function main() {
    * The arrival (#711, homecoming.ts): from the save, to entry.ts's camera. Nothing is remembered while it plays; the
    * last car is made again beside where the player lands, and kept as what it was.
    */
+  /** How to make a car of this kind again (summon.ts `Remade`), in a garage's respray (#711), or null for one that cannot be. */
+  const remadeOf = (kind: CarKind, paint: Respray | null): import('./summon.ts').Remade | null => {
+    const respray = paint ? { respray: coatOf(paint) } : {}
+    if (kind.from === 'summon') return Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color) ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, ...respray } : null
+    if (kind.from === 'street') return Object.hasOwn(fleetModels, kind.model) ? { model: kind.model as keyof typeof fleetModels, coat: kind.coat, ...respray } : null
+    return null
+  }
   const arriveHome = (ctrl: import('./entry.ts').EntryController, within: (x: number, z: number) => boolean) => {
     const ground = { within, feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)), kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) }
     const home = homecoming({
@@ -5354,13 +5412,11 @@ async function main() {
       hold: (at) => neighborhood?.hold(at),
       settled: () => neighborhood?.built ?? true,
       restore: async ({ kind, left }, by) => {
-        const fleet = (m: string): m is keyof typeof fleetModels => Object.hasOwn(fleetModels, m)
-        const ask = kind.from === 'summon' ? (Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color) ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors } : null)
-          : fleet(kind.model) ? { model: kind.model, coat: kind.coat } : null
+        const ask = remadeOf(kind, kind.respray ?? null)
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
         if (thing) carKinds.set(thing, kind)
-        if (thing && 'color' in ask) Object.assign(garageChoice, ask)
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color })
         return thing
       },
       sit: (on) => { me.limbs = on ? { ...me.limbs, move: { n: 7110, name: 'sit' } } : { ...me.limbs, move: undefined } },
@@ -5371,7 +5427,9 @@ async function main() {
       shown: () => unveil?.(),
       pointOut: () => {
         const car = carSummon.car, k = car ? carKindOf(car) : null
-        const name = k?.from === 'summon' ? `${k.color.toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}` : k?.from === 'street' ? k.name : 'car'
+        // (In the colour it wears: a garage's respray, by its swatch's name, over the colour it was made in, #752.)
+        const sprayed = k && k.from !== 'other' ? paintName(k.respray) : null
+        const name = k?.from === 'summon' ? `${(sprayed ?? k.color).toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}` : k?.from === 'street' ? (sprayed ? `${sprayed.toLowerCase()} ${k.name}` : k.name) : 'car'
         over.notice(`Your ${name} is parked nearby`, 5000)
       },
     })
@@ -5380,7 +5438,9 @@ async function main() {
     void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
   }
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
-  const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, replayIntro: () => replayIntro(save) }
+  // "Play the intro" (#707): marks it unseen and plays it now. Until the chase (#712) lands, the intro is its last part,
+  // the K3's delivery to the garage (`?delivery=1`).
+  const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, playIntro: () => { replayIntro(save); location.assign(introAddress(location.href)) } }
   Object.assign((globalThis as unknown as { engine: object }).engine, { save, remembering, savedGame })
   watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
@@ -5401,16 +5461,20 @@ async function main() {
     radioTrig.setAttribute('aria-label', 'Open Radio (N)')
     radioTrig.title = 'Radio (N to tune, Shift+N for playlists)'
     radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span>'
+    const radioLabel = radioTrig.querySelector<HTMLElement>('.rt-trig-lbl')!
+    if (podiumHost) radioTrig.querySelector('.rt-trig-kbd')?.remove()
     const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
     radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
     radioTrig.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openRadioPicker() })
     radioPanel.append(radioTrig)
+    if (podiumHost) { radioPanel.classList.add('podium-radio'); document.body.append(radioPanel) }
     syncRadioTriggers = (st) => {
       radioTrig.style.setProperty('--radio-accent', st.station.accent)
       radioTrig.classList.toggle('playing', st.playing)
       radioDot.hidden = !st.playing
-      radioTrig.title = st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
-      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : 'Open Radio (N)')
+      if (podiumHost) radioLabel.textContent = st.playing ? st.station.name : 'Radio'
+      radioTrig.title = podiumHost ? 'Choose a radio station' : st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
+      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : podiumHost ? 'Open radio' : 'Open Radio (N)')
     }
     if (ears) syncRadioTriggers(ears.radio.state)
   }
@@ -5481,6 +5545,9 @@ async function main() {
       }
     },
   })
+  /** Cells put in the world for a room (the walk-ins, the garages' bays): kept in this page's edits, told to the solver; which edit it is, and whether it still is. */
+  const layCells = (edit: Edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true; return world.done().length - 1 }
+  const laidStill = (index: number) => (world.done()[index]?.words.length ?? 0) > 2
   walkInSys = !far ? createWalkInManager({
     device,
     format: gpu.sceneFormat,
@@ -5489,8 +5556,8 @@ async function main() {
     input: controls,
     land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
     terrainReady: p => holds(inner, Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
-    lay: (edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true; return world.done().length - 1 },
-    shellRetained: index => (world.done()[index]?.words.length ?? 0) > 2,
+    lay: layCells,
+    shellRetained: laidStill,
     blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
     pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
@@ -5535,6 +5602,77 @@ async function main() {
   phoneOs.registerApp(delivery.phoneApp())
   if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })
+  // Garages (#711, features/garages.ts): a bay cut into each open garage's building, where the player's car is mended
+  // and resprayed, the paint kept with the car (save.ts `respray`). Not in a shared world.
+  const garages = !far && garagesOpen.length ? features.start('garages', {
+    land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
+    open: garagesOpen,
+    places: ensurePlacesPayload,
+    ready: (x, z) => holds(inner, Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
+    lay: layCells,
+    retained: laidStill,
+    riding: () => alive.riding,
+    where: (t) => (t.alive ? alive.where(t) : null),
+    speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
+    hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
+    repair: (t) => alive.repair(t),
+    remake: async (t, at, paint) => {
+      const kind = carKindOf(t), ask = remadeOf(kind, paint)
+      const thing = ask ? await carSummon.remake(ask, at, t) : null
+      if (!thing) return null
+      carKinds.set(thing, kind.from === 'other' ? kind : { ...kind, respray: paint ?? undefined })
+      alive.mount(thing)
+      return thing
+    },
+    paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
+    done: () => telemetry?.event('garage'),
+    shot: (by) => { shot = by },
+    eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
+    tall: () => laid.h > laid.w,
+    setEye: (at, yaw, pitch) => jumpEye({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }),
+    fov: () => fov,
+    setFov: (v) => { fov = v },
+    sound: (patch, at, force = 0.7) => ears?.voice.play(patch, { at: [at[0], at[1], at[2]], force, size: 1, reach: 40, travels: false }),
+    sparks: (at) => smoke.emitMoltenSparks([at[0], at[1], at[2]], 3, [0, 0.6, 0], [1, 0.92, 0.76]),
+    mist: (at, colour) => smoke.paint([at[0], at[1], at[2]], [0, 0, 0], colour, true),
+    jet: (at, toward, colour) => smoke.paint([at[0], at[1], at[2]], [toward[0], toward[1], toward[2]], colour),
+    route: (x, z, name) => ensureMap().then((ok) => !!ok && !!mapSys?.setDestination(x, z, name)),
+    unroute: () => mapSys?.clearDestination(),
+    openMap: () => mapSys?.toggle(true),
+  }) : null
+  if (garages) {
+    resetting.add(() => garages.reset())
+    if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => garages.folk(seconds)))
+    Object.assign((globalThis as unknown as { engine: object }).engine, { garages, carSummon })
+  }
+  /**
+   * `?delivery=1` (#711): the K3 on South Van Ness, dented from the chase, the player at the wheel and the goal set,
+   * which is what the intro (#712) hands over as the chase is escaped (it calls `garages.deliver()`).
+   */
+  const startDelivery = async () => {
+    if (!garages) return
+    const gx = Math.round(DELIVERY_START.x * M), gz = Math.round(DELIVERY_START.z * M)
+    me.walk(false)
+    mover.postMessage({ bay: [gx, gz] } as never)
+    shadow?.postMessage({ bay: [gx, gz] } as never)
+    if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+    streetLife?.warmAt(gx, gz)
+    const thing = await carSummon.remake({ model: 'suv' }, { x: gx, y: core.ground_at(gx, gz), z: gz, yaw: DELIVERY_START.yaw })
+    if (!thing) { over.notice('The K3 could not be brought out. Reload to try again.', 6000); return }
+    carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv })
+    alive.mount(thing)
+    // The chase left its mark: the tail rammed, the nose and a flank pushed in, hard enough to see from behind the
+    // wheel and in the bay (a hit from 120 cells a second is a crash's full strength, living.ts `hit`).
+    const w = alive.where(thing)
+    if (w) {
+      const [fx, , fz] = w.front, rx = -fz, rz = fx
+      alive.hit(thing, [w.at[0] - fx * 22 + rx * 6, w.at[1] + 1, w.at[2] - fz * 22 + rz * 6], [-fx, 0.1, -fz], 130, 16000)
+      alive.hit(thing, [w.at[0] + fx * 21 - rx * 6, w.at[1] + 2, w.at[2] + fz * 21 - rz * 6], [fx, 0.1, fz], 120, 15000)
+      alive.hit(thing, [w.at[0] + rx * 9 - fx * 6, w.at[1] + 2, w.at[2] + rz * 9 - fz * 6], [rx, 0.05, rz], 110, 14000)
+    }
+    garages.deliver()
+  }
+  if (garages && deliveryAsked) void firstPicture.then(startDelivery)
   if (!far) {
     controls.always('KeyP', (e) => {
       if (resetInProgress) return true
@@ -5721,6 +5859,23 @@ async function main() {
       },
       grid,
       drive: alive.race,
+      wrecked: () => !!alive.riding?.state?.wrecked,
+      // A wreck's (or R's) reset (#704): the car it drives, else one made for someone on foot, put down on the course
+      // facing the race's way, still, and refitted leaving `wear` of its crumple reserve spent; its fire goes out.
+      reset: async (xM, zM, heading, yM, wear) => {
+        const x = Math.round(xM * M), z = Math.round(zM * M)
+        const g = yM !== null ? yM * M : core.ground_at(x, z)
+        if (!(g > -25)) return false
+        const ridden = alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null
+        const car = ridden ?? await alive.spawn(fineCar([x, g + 5, z]))
+        if (!car?.alive) return false
+        alive.place(car, [x, g + 8, z], headingQuat(car.motor.front, heading - Math.PI / 2))
+        alive.kick(car, [0, 0, 0])
+        if (alive.riding !== car) alive.mount(car)
+        alive.refit(car, wear)
+        return true
+      },
+      mend: () => { const r = alive.riding; if (r && (r.controls ?? 'drive') === 'drive') alive.repair(r) },
       throttle: () => controls.held('KeyW') || controls.held('ArrowUp'),
       nitroKey: () => controls.held('ShiftLeft') || controls.held('ShiftRight'),
       look: (config) => {
@@ -5870,12 +6025,14 @@ async function main() {
       })
       workbench.registerAdapter(wbVeh.createVehicleWorkbenchAdapter({
         alive,
+        previewPaint: !!podiumHost,
         send: (ask) => { if (!far) mover.postMessage(ask) },
         wake: () => { bodies = Math.max(bodies, 1) },
       }))
       Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
       // A person at the podium orbits with the mouse; headless capture sessions keep the plain pose.
-      if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
+      if (podiumHost) podiumHost.attachCamera(canvas, workbench, controls, pose, () => fov, (v) => { fov = v }, (frame) => { watchers.add(frame) })
+      else if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
       // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
       if (stageWorkbench) {
         const oracleMod = ['./oracle-glb', 'ts'].join('.')
@@ -5888,11 +6045,12 @@ async function main() {
         })
       }
       const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
-      const defaultLightPreset = lightAsked || (stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
-      const assetAsked = query.get('asset')?.trim() || podiumHost?.asset
+      const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
+      const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim()
       if (stageWorkbench && (assetAsked || defaultLightPreset)) {
         void firstPicture.then(async () => {
           if (assetAsked) {
+            podiumHost?.loadingCar()
             await workbench.load({
               url: assetAsked,
               // A hosted podium ships no bake provenance (pick and provenance are the workshop's).
@@ -5907,11 +6065,15 @@ async function main() {
           if (defaultLightPreset) {
             await workbench.setLighting({ preset: defaultLightPreset })
           }
-        }).catch((e: unknown) => console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`))
+          await podiumHost?.ready(workbench, graphics)
+          if (podiumHost) {
+            const asset = workbench.status().asset as { heroMesh?: unknown }
+            podiumPicturePending = asset.heroMesh ? 'hero' : 'pieces'
+          }
+        }).catch((e: unknown) => { podiumHost?.failed(e); console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`) })
       }
-      podiumHost?.ready(workbench)
       return workbench
-    }).catch((e: unknown) => console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`))
+    }).catch((e: unknown) => { podiumHost?.failed(e); console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`) })
     if (studioWanted) {
       const studioEntry = ['./studio', 'index.ts'].join('/')
       void wbReady.then(() => import(studioEntry)).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
@@ -5999,6 +6161,7 @@ async function main() {
 }
 
 main().catch(async (e: unknown) => {
+  podiumHost?.failed(e)
   loading.fail()
   const text = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e)
   over.status(`This did not work here: ${text.split('\n')[0]}`)

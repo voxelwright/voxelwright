@@ -20,7 +20,7 @@ Builds and ships the two Cloudflare Workers. `voxelwright` serves the San Franci
 | `publish.sh` | CI's deploy, live check and rollback for each Worker. Actions only. |
 | `release.mjs` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
 | `*-rule*.json` | Single Redirect rules on the two zones. |
-| `studio.mjs` | studio.voxelwright.world: `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (landing, builds, `/index.json`, headers, redirects). |
+| `studio.mjs` | studio.voxelwright.world: `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (landing, latest showroom, headers, redirects). |
 
 ## Test
 
@@ -113,14 +113,14 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 ## Studio (`studio.voxelwright.world`)
 
-`voxelwright-studio` (`npx cf deploy --mode studio`) is static assets only: a landing page with two doors, Car Podium and Audio Studio, and every published podium build under `/b/<12 hex>/`. The car is baked on the machine with its sources, so a build is published from there once its commit is pushed:
+`voxelwright-studio` (`npx cf deploy --mode studio`) is static assets only: a landing page with two doors, Car Podium and Audio Studio, and the latest published showroom at `/podium/`. The car is baked on the machine with its sources, so a build is published from there once its commit is pushed:
 
 ```sh
-node deploy/studio.mjs publish --car <worktree>/.voxelwright/workbench/assets/suv.json            # --dry-run builds only
+node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"  # --dry-run builds only
 node deploy/studio.mjs assemble --local <folder of unpacked builds> && (cd deploy && npx cf deploy --mode studio)
 ```
 
-`publish` starts `.github/workflows/studio.yml`, which assembles the newest 40 builds from their releases and deploys with a live check. The workflow does nothing until the repository variable `STUDIO_SITE` is `on`, the owner's switch for the new hostname. [The deploy guide](../guide/deploy.md#studio) has the details.
+`publish` starts `.github/workflows/studio.yml`, which assembles the newest published showroom and deploys with a live check. The workflow does nothing until the repository variable `STUDIO_SITE` is `on`, the owner's switch for the new hostname. [The deploy guide](../guide/deploy.md#studio) has the details.
 
 ## Redirects
 

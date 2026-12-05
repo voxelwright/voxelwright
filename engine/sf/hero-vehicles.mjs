@@ -256,12 +256,14 @@ const HEROES = {
         rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
         screen: 'richter', spokes: 'three', headrest: 'one-piece',
       },
-      // A coupe's four panes; seals as the patrol's, under the coupe beltline.
+      // A coupe's four panes. Its seals are measured off the exterior, 2.8 cells inside the skin: the patrol's hand
+      // numbers, copied, stood 2.1-2.3 cells outside this car's narrower door top at x 76-93 (a black wedge under the
+      // quarter glass).
       panes: 4,
       dPillarBaffles: false,
       seals: {
-        top: [[125.0, 36.0, 24.5], [120.0, 36.0, 29.2], [110.0, 35.6, 31.6], [93.0, 35.2, 32.0], [76.0, 35.0, 32.0]],
-        foot: [[124.0, 24.0, 24.5], [119.0, 24.0, 29.0], [109.5, 24.0, 31.4], [93.0, 24.0, 31.8], [76.0, 24.0, 31.8]],
+        columns: [[125.0, 36.0, 24.0], [120.0, 36.0, 24.0], [110.0, 35.6, 24.0], [93.0, 35.2, 24.0], [76.0, 35.0, 24.0]],
+        inset: 2.8,
       },
     },
     // Ten thin graphite spokes in five pairs over yellow calipers.
@@ -289,7 +291,7 @@ const HEROES = {
 /** Fields every hero must have; a nested name is a field of that object. */
 export const REQUIRED = Object.freeze([
   'id', 'name', 'pose', 'cuts', 'cabin', 'cabin.look', 'cabin.panes', 'cabin.dPillarBaffles', 'cabin.seals',
-  'cabin.seals.top', 'cabin.seals.foot', 'wheels', 'handling', 'handling.power', 'handling.top', 'handling.grip',
+  'wheels', 'handling', 'handling.power', 'handling.top', 'handling.grip',
   'handling.steer', 'handling.tough', 'colours', 'glbs', 'glb', 'refs', 'workbench', 'workbench.suites', 'workbench.crops',
 ])
 
@@ -317,11 +319,15 @@ export function defineHeroVehicles(table) {
     if (hero.id !== key) throw fail(`its id is "${hero.id}"`)
     if (typeof hero.cuts !== 'function') throw fail('"cuts" is not a cut spec factory')
     if (hero.modules !== undefined && typeof hero.modules !== 'function') throw fail('"modules" is not a pack factory')
-    for (const end of ['top', 'foot']) {
-      const cols = hero.cabin.seals[end]
-      if (!Array.isArray(cols) || cols.length !== 5 || cols.some((c) => !Array.isArray(c) || c.length !== 3 || !c.every(Number.isFinite))) {
-        throw fail(`"cabin.seals.${end}" is not five [x, y, dz] columns`)
-      }
+    // Hand-numbered seals (`top`/`foot`: five [x, y, dz]) or `columns` (five [x, yTop, yFoot]) measured off the bake's
+    // exterior (`deriveHeroSeals`), never both.
+    const five = (cols) => Array.isArray(cols) && cols.length === 5 && cols.every((c) => Array.isArray(c) && c.length === 3 && c.every(Number.isFinite))
+    const { seals } = hero.cabin
+    if (seals.columns !== undefined) {
+      if (seals.top !== undefined || seals.foot !== undefined) throw fail('"cabin.seals" has both measured columns and hand numbers')
+      if (!five(seals.columns)) throw fail('"cabin.seals.columns" is not five [x, yTop, yFoot] columns')
+    } else {
+      for (const end of ['top', 'foot']) if (!five(seals[end])) throw fail(`"cabin.seals.${end}" is not five [x, y, dz] columns`)
     }
     const shots = new Set()
     for (const [suite, list] of Object.entries(hero.workbench.suites)) {

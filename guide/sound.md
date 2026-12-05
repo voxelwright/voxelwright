@@ -240,7 +240,7 @@ Three things change while you drive.
 - Playback continues seamlessly between the landing page, walking on foot, and getting in or out of a car.
 - The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (the save's `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
 - The now-playing line and the station toast name the song and the station, never the model or synth that made it; `test/radio.mjs` fails if a generator credit shows.
-- The radio starts off for new players and stays off when they enter a car. Press N or Play to start Bay Drive FM, or choose a station in the Radio picker. A `?radio=` override can set the starting station.
+- The hosted Car Podium opens with Bay Drive FM and remembers the listener’s choice. In the city, the radio starts off for new players and stays off when they enter a car. Press N or Play to start Bay Drive FM, or choose a station in the Radio picker. A `?radio=` override can set the starting station.
 
 Open the picker from the Radio key (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), `Shift+N` (`R` while driving), Radio in settings, or by tapping the station toast. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. Whenever radio is active, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
 
@@ -307,11 +307,11 @@ What people say has no voice unless the address asks for one. In a shared world,
 | `?music=1` | the place's music |
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
-| `?engines=sim` | each combustion car plays its own simulated engine (below) instead of the shared engine beds |
+| `?engines=sim` | each combustion car plays its own simulated engine (below) instead of the shared engine beds; the same as Settings → Engine sound → Simulated, for this visit |
 
 ## A car's own engine
 
-With `?engines=sim`, every combustion car plays its own engine, simulated. It is off by default until it sounds like a real engine: the owner's first listen (December 5, 2026) found it right as a simulation but far from a recording, and that work continues in #715. The Richter K3's engine is the first on the simulator's new sound (below); nobody has yet listened to it beside a recording. [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of a real engine design and makes its sound from the exhaust. Nothing is simulated while you play: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
+With **Settings → Engine sound → Simulated** (or `?engines=sim`), every combustion car plays its own engine, simulated. The choice can be switched while driving, to hear the two side by side, and it is kept in the browser (`vw.engineSound`). It is Shared by default until it sounds like a real engine: the owner's first listen (December 5, 2026) found it right as a simulation but far from a recording, and that work continues in #715. The Richter K3's engine is the first on the simulator's new sound (below); nobody has yet listened to it beside a recording. [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of a real engine design and makes its sound from the exhaust. Nothing is simulated while you play: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
 
 | Car | Engine |
 | --- | --- |
