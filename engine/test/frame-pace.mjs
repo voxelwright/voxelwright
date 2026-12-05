@@ -1,8 +1,11 @@
 // The frame-pace microscope (#704, page/pace-probe.ts): its math, its GPU bookkeeping and its cost, with no browser.
 //
 //   1. Off, every hook gives back what it was handed and records nothing.
-//   2. The judge (`analysePace`) on synthetic frames, exactly: lockPct, sawtoothP95, hitches at 1.5x and 2.5x, per-bucket
-//      mean and p99, and which bucket of which frame is blamed for each late interval, with its events and place.
+//   2. The judge (`analysePace`) on synthetic frames, exactly, in whole vsyncs (#704 gate 2): the display's period from
+//      the run (smallest-interval cluster, 120 Hz too), the target in vsyncs from the pacer, lockPct, sawtoothP95 in ms
+//      over vsync counts, the share of alternating pairs, hitches that missed a vsync and at 2.5x, a 1.4 s freeze counted
+//      and never dropped, the raw-millisecond figures under `raw`, per-bucket mean and p99, and which bucket of which
+//      frame is blamed for each late interval, with its events and place. `--compare` reads an old-format report.
 //   3. The ring keeps the newest frames and dumps them oldest first.
 //   4. A recorded frame: the CPU buckets from laps, the events, the eye in metres, and the GPU buckets whose passes
 //      ran `untimed` (never 0), the rest `idle`; the next frame starts with none ran.
@@ -19,11 +22,14 @@
 //   node engine/test/frame-pace.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { getHeapSpaceStatistics } from 'node:v8'
 import { fileURLToPath } from 'node:url'
 
 const probe = await import('../page/pace-probe.ts')
-const { analysePace, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
+const { analysePace, measurePeriod, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
   PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_FROXEL, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX,
   PACE_CLOCK_PHASE, PACE_CLOCK_BUCKET_SLOTS, PACE_FRAMES_MAX, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP,
   BREAKER_SMASH, CHECKPOINT_BURST, HUD_REFLOW, EVENT_NAMES } = probe
@@ -113,19 +119,27 @@ const hitchy = synthetic([null, 20, 20, 21, 19, 20, 60, 20, 31, 2000], (d) => {
 })
 const report = analysePace(hitchy)
 
-await ok('lock, sawtooth and hitches are exact', () => {
+await ok('lock, sawtooth and hitches are exact, in whole vsyncs, and a 2 s freeze is a hitch, not dropped', () => {
+  assert.equal(report.schema, 'voxelwright.pace-report/2')
   assert.equal(report.targetMs, 20)
   assert.equal(report.targetFrom, 'pacer lock')
+  assert.equal(report.periodMs, 20, 'the smallest cluster (19, 20, 20, 20, 20, 21) is the period')
+  assert.match(report.periodFrom, /^smallest interval cluster/)
+  assert.equal(report.targetVsyncs, 1)
   assert.equal(report.frames, 10)
-  assert.equal(report.discontinuities, 1, 'the 2 s interval is a discontinuity, not a hitch')
-  assert.equal(report.intervals, 8)
-  assert.equal(report.lockPct, 75, '6 of 8 intervals within 1.5 ms of 20')
-  // |dt[i] - dt[i-1]| over consecutive valid intervals: 0, 1, 2, 1, 40, 40, 11 -> nearest-rank p95 of 7 is the 7th
-  assert.equal(report.sawtoothP95, 40)
-  assert.equal(report.hitches15x, 2, '60 and 31 are over 30')
-  assert.equal(report.hitches25x, 1, 'only 60 is over 50')
-  assert.deepEqual(report.presentDt, { mean: 26.375, p50: 20, p95: 60, p99: 60, max: 60 })
+  assert.equal(report.intervals, 9, 'the 2 s interval is kept')
+  // vsyncs: 20 20 21 19 20 -> 1, 60 -> 3, 20 -> 1, 31 -> 2, 2000 -> 100
+  assert.deepEqual(report.vsyncHistogram, { 1: 6, 2: 1, 3: 1, 100: 1 })
+  assert.equal(report.lockPct, 66.67, '6 of 9 intervals on the target vsync')
+  // |v[i] - v[i-1]| * 20 over the 8 consecutive pairs: 0 0 0 0 40 40 20 1960 -> nearest-rank p95 of 8 is the 8th
+  assert.equal(report.sawtoothP95, 1960)
+  assert.equal(report.alternatingPct, 50, '4 of 8 pairs differ')
+  assert.equal(report.hitchesMissed, 3, '60, 31 and 2000 each missed a vsync')
+  assert.equal(report.hitches25x, 2, '60 (3 vsyncs) and 2000 reach ceil(2.5 * 1) = 3')
+  assert.equal(report.longestFreezeMs, 2000)
+  assert.deepEqual(report.presentDt, { mean: 245.667, p50: 20, p95: 2000, p99: 2000, max: 2000 })
   assert.deepEqual(report.standard, { lockPct: false, sawtoothP95: false, hitches25x: false })
+  assert.deepEqual(report.raw, { targetMs: 20, targetFrom: 'pacer lock', lockPct: 75, sawtoothP95: 40, hitches15x: 2, hitches25x: 1, discontinuities: 1 }, 'the old figures, kept')
 })
 
 await ok('per-bucket mean and p99 skip what was not timed', () => {
@@ -136,10 +150,13 @@ await ok('per-bucket mean and p99 skip what was not timed', () => {
 })
 
 await ok('each late interval blames the previous frame\'s largest excess, with its events and place', () => {
-  assert.equal(report.topHitches.length, 2)
-  const [worst, next] = report.topHitches
+  assert.equal(report.topHitches.length, 3)
+  const [freeze, worst, next] = report.topHitches
+  assert.equal(freeze.frame, 9)
+  assert.equal(freeze.vsyncs, 100)
+  assert.equal(freeze.blame, null, 'nothing ran over its own median before the freeze')
   assert.deepEqual(worst, {
-    frame: 6, presentDtMs: 60, targetMs: 20, overMs: 40, ratio: 3,
+    frame: 6, presentDtMs: 60, vsyncs: 3, targetMs: 20, overMs: 40, ratio: 3,
     blame: { bucket: 'streetAiMs', kind: 'cpu', frame: 'previous', ms: 35, baselineMs: 1, excessMs: 34 },
     contributors: [{ bucket: 'streetAiMs', kind: 'cpu', frame: 'previous', ms: 35, baselineMs: 1, excessMs: 34 }],
     events: ['TILE_SWAP', 'SHADER_COMPILE'],
@@ -147,22 +164,124 @@ await ok('each late interval blames the previous frame\'s largest excess, with i
   })
   assert.equal(next.frame, 8)
   assert.equal(next.ratio, 1.55)
+  assert.equal(next.vsyncs, 2)
   assert.deepEqual(next.blame, { bucket: 'shade', kind: 'gpu', frame: 'previous', ms: 12, baselineMs: 2, excessMs: 10 })
   assert.deepEqual(next.contributors.map((c) => [c.bucket, c.excessMs]), [['shade', 10], ['gapMs', 4]])
   assert.deepEqual(next.events, [])
   assert.deepEqual(next.at, [70, 5, -7])
 })
 
-await ok('with no lock the target is the display\'s interval, and a steady run meets every standard', () => {
+await ok('with no lock every refresh is the target, and a steady run meets every standard', () => {
   const steady = synthetic([null, 16.7, 16.6, 16.7, 16.6, 16.7], (d) => { d.targetMs.fill(0); d.meta.displayHz = 60 })
   const r = analysePace(steady)
-  assert.equal(r.targetFrom, 'display 60 Hz')
-  assert.equal(r.targetMs, 16.667)
+  assert.equal(r.targetFrom, 'every refresh')
+  assert.equal(r.targetVsyncs, 1)
+  assert.equal(r.periodMs, 16.7)
   assert.equal(r.lockPct, 100)
-  assert.equal(r.hitches15x, 0)
+  assert.equal(r.hitchesMissed, 0)
   assert.deepEqual(r.standard, { lockPct: true, sawtoothP95: true, hitches25x: true })
   assert.equal(r.topHitches.length, 0)
-  assert.equal(analysePace(steady, { targetMs: 33.333 }).lockPct, 0, 'a given target wins')
+  assert.equal(analysePace(steady, { targetMs: 33.333 }).lockPct, 0, 'a given target (2 vsyncs) wins')
+})
+
+// ── 2b: whole vsyncs (#704 gate 2) ──
+/** `dts` as a ring whose pacer locks at `lockMs` (0: every refresh) on a screen the probe counted at `hz`. */
+const run = (dts, { lockMs = 0, hz = 0 } = {}) => synthetic([null, ...dts], (d) => { d.targetMs.fill(lockMs); if (hz) d.meta.displayHz = hz })
+/** A repeating pattern of offsets, so a "jitter" is exact and the same on every run. */
+const jittered = (base, offsets, count) => Array.from({ length: count }, (_, i) => base + offsets[i % offsets.length])
+
+await ok('perfect 2-vsync frames with +-2 ms jitter give 100% lock and sawtooth 0', () => {
+  const dts = jittered(1000 / 30, [-2, 2, -1, 1, 0, 2, -2], 140)
+  const r = analysePace(run(dts, { lockMs: 1000 / 30, hz: 60 }))
+  assert.equal(r.targetVsyncs, 2)
+  assert.equal(r.periodMs, 16.667, 'every interval is two refreshes: the counted 60 Hz is the period')
+  assert.equal(r.lockPct, 100)
+  assert.equal(r.sawtoothP95, 0)
+  assert.equal(r.alternatingPct, 0)
+  assert.equal(r.hitchesMissed, 0)
+  assert.equal(r.hitches25x, 0)
+  assert.deepEqual(r.standard, { lockPct: true, sawtoothP95: true, hitches25x: true })
+  assert.ok(r.raw.lockPct < 95, `the raw figure cannot pass these frames (${r.raw.lockPct}%): that is why the vsync figure exists`)
+})
+
+await ok('2/3 vsync alternation gives lock 50% and sawtooth equal to one period', () => {
+  const dts = Array.from({ length: 100 }, (_, i) => (i % 2 === 0 ? 1000 / 30 : 1000 / 20) + (i % 4 < 2 ? 1 : -1))
+  const r = analysePace(run(dts, { lockMs: 1000 / 30, hz: 60 }))
+  assert.equal(r.lockPct, 50)
+  assert.equal(r.sawtoothP95, r.periodMs, 'one period: 16.667 ms')
+  assert.equal(r.sawtoothP95, 16.667)
+  assert.equal(r.alternatingPct, 100)
+  assert.equal(r.hitchesMissed, 50)
+  assert.equal(r.hitches25x, 0, '3 vsyncs is under ceil(2.5 * 2) = 5')
+  assert.deepEqual(r.standard, { lockPct: false, sawtoothP95: false, hitches25x: true })
+})
+
+await ok('a 1.4 s freeze is counted as a hitch and reported as the longest freeze, never dropped', () => {
+  const dts = jittered(16.65, [-0.1, 0.1, 0], 200)
+  dts[100] = 1400
+  const r = analysePace(run(dts, { lockMs: 0 }))
+  assert.equal(r.targetVsyncs, 1)
+  assert.equal(r.periodMs, 16.65, 'the freeze does not move the period')
+  assert.equal(r.intervals, 200)
+  assert.equal(r.hitchesMissed, 1)
+  assert.equal(r.hitches25x, 1)
+  assert.equal(r.longestFreezeMs, 1400)
+  assert.equal(r.topHitches[0].presentDtMs, 1400)
+  assert.equal(r.topHitches[0].vsyncs, 84)
+  assert.equal(r.vsyncHistogram[84], 1)
+  assert.equal(r.standard.hitches25x, false)
+  assert.equal(r.raw.hitches25x, 0, 'the old figure dropped it as a discontinuity')
+  assert.equal(r.raw.discontinuities, 1)
+})
+
+await ok('the period is found at 120 Hz, from the run alone, and a stray short interval is no cluster', () => {
+  // A 120 Hz screen with a pacer at 60: mostly 2 refreshes, a few on one. No display rate counted.
+  const dts = jittered(1000 / 60, [-0.1, 0.1, 0, 0.05], 150)
+  for (const i of [20, 60, 90, 130]) dts[i] = 1000 / 120 + 0.02 * (i % 3)
+  const r = analysePace(run(dts, { lockMs: 1000 / 60 }))
+  assert.equal(r.periodMs, 8.333, 'the median of the smallest cluster (four intervals near 8.33)')
+  assert.equal(r.periodFrom, 'smallest interval cluster')
+  assert.equal(r.targetVsyncs, 2, '60 fps on 120 Hz is 2')
+  assert.equal(r.lockPct, Math.round((146 / 150) * 10000) / 100, 'the four on one refresh are early, not on the target')
+  // The display rate counted at start agrees.
+  assert.equal(analysePace(run(dts, { lockMs: 1000 / 60, hz: 120 })).periodMs, 8.333)
+  // One stray 5 ms interval is not a cluster (needs 3 and 1% of the run).
+  const stray = jittered(1000 / 60, [-0.1, 0.1], 150); stray[7] = 5
+  assert.equal(measurePeriod(stray, 0).periodMs, 1000 / 60 - 0.1, "the 5 ms interval is skipped; the median of the 16.57 and 16.77 intervals is the lower")
+  // Performance on 120 Hz draws every refresh: the target is 1.
+  const every = analysePace(run(jittered(1000 / 120, [-0.05, 0.05], 150), { lockMs: 0, hz: 120 }))
+  assert.ok(Math.abs(every.periodMs - 1000 / 120) < 0.06, `120 Hz period ${every.periodMs}`)
+  assert.equal(every.targetVsyncs, 1)
+  assert.equal(every.lockPct, 100)
+})
+
+await ok('with no shorter interval and no display rate the period equals the lock, and the report says refreshes are not resolved', () => {
+  const r = analysePace(run(jittered(1000 / 30, [-0.1, 0.1], 100), { lockMs: 1000 / 30 }))
+  assert.equal(r.targetVsyncs, 1)
+  assert.match(r.periodFrom, /not resolved/)
+  // With the counted display rate the same run is 2 vsyncs a frame.
+  assert.equal(analysePace(run(jittered(1000 / 30, [-0.1, 0.1], 100), { lockMs: 1000 / 30, hz: 60 })).targetVsyncs, 2)
+})
+
+await ok('--compare judges an old-format report again from its ring, and says plainly when it has none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'frame-pace-'))
+  const ring = run(jittered(1000 / 30, [-2, 2], 60), { lockMs: 1000 / 30, hz: 60 })
+  const oldReport = { schema: 'voxelwright.pace-report/1', frames: ring.frames, intervals: 59, discontinuities: 0, targetMs: 33.333, targetFrom: 'pacer lock', lockPct: 50, sawtoothP95: 4, hitches15x: 0, hitches25x: 0, presentDt: {}, cpu: {}, gpu: {} }
+  const withRing = join(dir, 'with-ring'), bare = join(dir, 'bare')
+  mkdirSync(withRing); mkdirSync(bare)
+  writeFileSync(join(withRing, 'pace-report.json'), JSON.stringify(oldReport)); writeFileSync(join(withRing, 'ring.json'), JSON.stringify(ring))
+  writeFileSync(join(bare, 'pace-report.json'), JSON.stringify(oldReport)); writeFileSync(join(dir, 'after.json'), JSON.stringify(analysePace(ring)))
+  const compare = (before) => spawnSync(process.execPath, [fileURLToPath(new URL('../../scripts/frame-pace.mjs', import.meta.url)), '--compare', join(before, 'pace-report.json'), join(dir, 'after.json')], { encoding: 'utf8', timeout: 60_000 })
+  const again = compare(withRing)
+  assert.equal(again.status, 0, again.stderr)
+  assert.match(again.stdout, /old-format report judged again in vsyncs/)
+  assert.match(again.stdout, /lockPct \(vsyncs\)\s+100\s+100/)
+  assert.match(again.stdout, /raw lockPct\s+\d/, 'the raw row is the ring\'s, judged again')
+  const none = compare(bare)
+  assert.equal(none.status, 0, none.stderr)
+  assert.match(none.stdout, /NOT COMPARABLE \(before\)/)
+  assert.match(none.stdout, /lockPct \(vsyncs\)\s+-\s+100/)
+  assert.match(none.stdout, /raw lockPct\s+50\s+/, 'its own raw figure still compares')
 })
 
 // ── 3: the ring ──

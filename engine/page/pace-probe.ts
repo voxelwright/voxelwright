@@ -458,10 +458,16 @@ export function paceDump(last?: number): PaceDump {
 // ---------------------------------------------------------------------------------------------------------------
 // Judging a dump (scripts/frame-pace.mjs and engine/test/frame-pace.mjs share this one copy)
 
-/** The standards (#704): both Quality (locked 30) and Performance (60). */
-export const PACE_STANDARD = { lockPct: 95, lockToleranceMs: 1.5, sawtoothP95Ms: 2.5, hitches25x: 0 } as const
-/** An interval longer than this is a discontinuity (a hidden tab, a breakpoint), not a hitch, and is left out. */
-export const DISCONTINUITY_MS = 1000
+/** The standards (#704), both Quality (locked 30) and Performance (60), measured in whole vsyncs. */
+export const PACE_STANDARD = { lockPct: 95, sawtoothP95Ms: 2.5, hitches25x: 0 } as const
+/** The old raw-millisecond lock window, kept under `raw` so reports made before the vsync definitions still compare. */
+export const RAW_LOCK_TOLERANCE_MS = 1.5
+/** An interval over this was a discontinuity the raw figures leave out (the vsync figures count it as a hitch). */
+export const RAW_DISCONTINUITY_MS = 1000
+/** An interval under this is not a refresh (a duplicate rAF callback); it is left out of the period measurement. */
+const PERIOD_FLOOR_MS = 3
+/** The refresh cluster spans this ratio (rAF jitter on one refresh is a few percent; the next refresh is +50% or more). */
+const PERIOD_CLUSTER_RATIO = 1.2
 
 /** Nearest-rank percentile of finite values (`p` 0..100): the smallest value with at least p% of values at or below it. */
 export function percentile(values: readonly number[], p: number): number | null {
@@ -474,11 +480,41 @@ const mean = (values: readonly number[]): number | null => { const v = values.fi
 const median = (values: readonly number[]): number | null => percentile(values, 50)
 const r3 = (v: number | null): number | null => (v === null ? null : Math.round(v * 1000) / 1000)
 
+/**
+ * The display's refresh period measured from the run's own intervals: the median of the smallest-interval cluster
+ * (the first group of intervals within 20% of each other that holds at least 3 intervals and 1% of the run, so one
+ * stray short interval is no cluster). A run that never presents on one refresh (a clean 30 on a 60 Hz screen) shows
+ * only its target's cluster; `displayHz` (what the probe counted at start) then says the refresh is a divisor of it.
+ * Returns null when there are no intervals to measure.
+ */
+export function measurePeriod(intervals: readonly number[], displayHz = 0): { periodMs: number; from: string } | null {
+  const v = intervals.filter((x) => Number.isFinite(x) && x >= PERIOD_FLOOR_MS).sort((a, b) => a - b)
+  if (!v.length) return null
+  const need = Math.max(3, Math.ceil(v.length * 0.01))
+  let cluster: number[] | null = null
+  for (let lo = 0; lo < v.length && !cluster; lo++) {
+    let hi = lo
+    while (hi < v.length && v[hi] <= v[lo] * PERIOD_CLUSTER_RATIO) hi++
+    if (hi - lo >= need) cluster = v.slice(lo, hi)
+  }
+  const c = median(cluster ?? v)!
+  const fromRun = cluster ? 'smallest interval cluster' : 'median interval'
+  // The smallest cluster is the refresh only if it is not itself several refreshes: against the counted display rate,
+  // a cluster of about two or more refreshes is the target's, and the display's period is the one to count in.
+  if (displayHz > 0) {
+    const p = 1000 / displayHz
+    if (c >= 1.7 * p) return { periodMs: p, from: `display ${displayHz} Hz (no interval on a single refresh; the smallest cluster is ${r3(c)} ms)` }
+  }
+  return { periodMs: c, from: fromRun }
+}
+
 export interface BlameLine { bucket: string; kind: 'cpu' | 'gpu'; frame: 'previous' | 'this'; ms: number; baselineMs: number; excessMs: number }
 export interface BlamedHitch {
   /** Index in the dump (oldest frame = 0). */
   frame: number
   presentDtMs: number
+  /** The interval in whole refreshes (at least 1). */
+  vsyncs: number
   targetMs: number
   overMs: number
   ratio: number
@@ -491,62 +527,130 @@ export interface BlamedHitch {
   at: [number, number, number]
 }
 
-export interface PaceReport {
-  schema: 'voxelwright.pace-report/1'
-  frames: number
-  intervals: number
-  discontinuities: number
+/** The figures as defined before the vsync definitions (#704 gate 2): raw milliseconds, kept so an old report compares. */
+export interface RawPace {
   targetMs: number
   targetFrom: string
   lockPct: number | null
   sawtoothP95: number | null
   hitches15x: number
   hitches25x: number
+  discontinuities: number
+}
+
+export interface PaceReport {
+  schema: 'voxelwright.pace-report/2'
+  frames: number
+  intervals: number
+  /** The display's refresh period, measured from the run (see `measurePeriod`), and where it came from. */
+  periodMs: number | null
+  periodFrom: string
+  /** The page's pacing mode in refreshes per frame (30 on a 60 Hz screen is 2, 60 on 60 Hz is 1). */
+  targetVsyncs: number
+  /** `targetVsyncs * periodMs`. */
+  targetMs: number
+  targetFrom: string
+  lockPct: number | null
+  sawtoothP95: number | null
+  /** Share (%) of consecutive frame pairs whose whole-refresh counts differ. */
+  alternatingPct: number | null
+  /** Frames that missed at least one refresh (`vsyncs >= targetVsyncs + 1`). */
+  hitchesMissed: number
+  hitches25x: number
+  /** The longest interval, ms: kept and counted as a hitch, however long. */
+  longestFreezeMs: number | null
+  /** Frames at each whole-refresh count: { "2": 6024, "3": 1997, ... }. */
+  vsyncHistogram: Record<string, number>
   presentDt: { mean: number | null; p50: number | null; p95: number | null; p99: number | null; max: number | null }
   cpu: Record<string, { mean: number | null; p99: number | null; frames: number }>
   gpu: Record<string, { mean: number | null; p99: number | null; timed: number; untimed: number; idle: number }>
   topHitches: BlamedHitch[]
   standard: { lockPct: boolean | null; sawtoothP95: boolean | null; hitches25x: boolean }
+  raw: RawPace
   definitions: Record<string, string>
 }
 
 export const PACE_DEFINITIONS = {
   presentDtMs: 'requestAnimationFrame timestamp delta between consecutive drawn (pacer-admitted) frames; not a present time',
-  lockPct: '100 * share of intervals with |presentDtMs - targetMs| <= 1.5 ms',
-  sawtoothP95: 'nearest-rank 95th percentile of |presentDtMs[i] - presentDtMs[i-1]| over consecutive intervals',
-  hitches15x: 'intervals with presentDtMs > 1.5 * targetMs',
-  hitches25x: 'intervals with presentDtMs > 2.5 * targetMs',
+  periodMs: 'the display\'s refresh period measured from the run: the median of the smallest-interval cluster (intervals within 20% of each other, at least 3 and 1% of the run); when no interval is on a single refresh and the probe counted the display rate, that rate\'s period',
+  vsyncs: 'max(1, round(presentDtMs / periodMs)): the interval in whole refreshes',
+  targetVsyncs: 'the page\'s pacing mode in refreshes per frame: max(1, round(pacer lock ms / periodMs)); 1 when every refresh is drawn',
+  lockPct: '100 * share of intervals with vsyncs === targetVsyncs',
+  sawtoothP95: 'nearest-rank 95th percentile of |vsyncs[i] - vsyncs[i-1]| * periodMs over consecutive frames, in ms: 0 is even, any alternation scores a whole period',
+  alternatingPct: '100 * share of consecutive frame pairs with vsyncs[i] !== vsyncs[i-1]',
+  hitchesMissed: 'intervals with vsyncs >= targetVsyncs + 1: a refresh was missed',
+  hitches25x: 'intervals with vsyncs >= ceil(2.5 * targetVsyncs)',
+  longestFreezeMs: 'the longest interval, however long: a freeze is counted as a hitch, never dropped',
+  raw: 'the figures before the vsync definitions, in raw milliseconds: lock within 1.5 ms of the target, sawtooth over raw intervals, hitches over 1.5x and 2.5x the target, intervals over 1000 ms dropped (discontinuities)',
   blame: 'for a late interval ending at frame i: each CPU and GPU bucket of frame i-1 (whose work delayed frame i) and gapMs of frame i, minus that bucket\'s median over the run; the largest excess is blamed',
-  discontinuity: `an interval over ${DISCONTINUITY_MS} ms (hidden tab, breakpoint): excluded from every figure`,
 } as const
 
+/** The old raw-millisecond figures of a dump (what `analysePace` reported before vsyncs; kept under `raw`). */
+function rawFigures(dts: readonly number[], d: PaceDump, given: number | undefined): RawPace {
+  const locked = d.targetMs.filter((t) => t > 0)
+  const hz = Number((d.meta as { displayHz?: number }).displayHz) || 0
+  let targetMs: number, targetFrom: string
+  if (given && given > 0) { targetMs = given; targetFrom = 'given' }
+  else if (locked.length) { targetMs = median(locked)!; targetFrom = 'pacer lock' }
+  else if (hz > 0) { targetMs = 1000 / hz; targetFrom = `display ${hz} Hz` }
+  else { targetMs = median(dts.filter((v) => v < RAW_DISCONTINUITY_MS)) ?? 1000 / 60; targetFrom = 'median interval' }
+  const valid = (i: number) => Number.isFinite(dts[i]) && dts[i] <= RAW_DISCONTINUITY_MS
+  let intervals = 0, inLock = 0, h15 = 0, h25 = 0, discontinuities = 0
+  const saw: number[] = []
+  for (let i = 0; i < dts.length; i++) {
+    if (!Number.isFinite(dts[i])) continue
+    if (!valid(i)) { discontinuities++; continue }
+    intervals++
+    if (Math.abs(dts[i] - targetMs) <= RAW_LOCK_TOLERANCE_MS) inLock++
+    if (dts[i] > 1.5 * targetMs) h15++
+    if (dts[i] > 2.5 * targetMs) h25++
+    if (i > 0 && valid(i - 1)) saw.push(Math.abs(dts[i] - dts[i - 1]))
+  }
+  return { targetMs: r3(targetMs)!, targetFrom, lockPct: intervals ? Math.round((inLock / intervals) * 10000) / 100 : null, sawtoothP95: r3(percentile(saw, 95)), hitches15x: h15, hitches25x: h25, discontinuities }
+}
+
 /**
- * Judges a dump. `targetMs` wins; otherwise the frames' own lock (`targetMs` column, the median of the non-zero ones),
- * otherwise the display's interval (`meta.displayHz`), otherwise the median interval.
+ * Judges a dump in whole vsyncs. The display's period is measured from the run (`measurePeriod`); the target is the
+ * pacer's lock (the `targetMs` column, the median of the non-zero ones; `opts.targetMs` wins) in refreshes, or 1 when
+ * the page draws every refresh. The old raw-millisecond figures are kept under `raw`.
  */
 export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number } = {}): PaceReport {
   const n = d.frames
   const locked = d.targetMs.filter((t) => t > 0)
   const hz = Number((d.meta as { displayHz?: number }).displayHz) || 0
   const dts = d.presentDtMs.map((v) => (v === null ? NaN : v))
-  let targetMs: number, targetFrom: string
-  if (opts.targetMs && opts.targetMs > 0) { targetMs = opts.targetMs; targetFrom = 'given' }
-  else if (locked.length) { targetMs = median(locked)!; targetFrom = 'pacer lock' }
-  else if (hz > 0) { targetMs = 1000 / hz; targetFrom = `display ${hz} Hz` }
-  else { targetMs = median(dts.filter((v) => v < DISCONTINUITY_MS)) ?? 1000 / 60; targetFrom = 'median interval' }
+  const raw = rawFigures(dts, d, opts.targetMs)
 
-  const valid = (i: number) => Number.isFinite(dts[i]) && dts[i] <= DISCONTINUITY_MS
+  const finite = dts.filter((v) => Number.isFinite(v))
+  const measured = measurePeriod(finite, hz)
+  let periodMs: number | null = measured?.periodMs ?? (hz > 0 ? 1000 / hz : null)
+  let periodFrom = measured?.from ?? (hz > 0 ? `display ${hz} Hz` : 'none')
+  let wantMs = 0, targetFrom: string
+  if (opts.targetMs && opts.targetMs > 0) { wantMs = opts.targetMs; targetFrom = 'given' }
+  else if (locked.length) { wantMs = median(locked)!; targetFrom = 'pacer lock' }
+  else targetFrom = 'every refresh'
+  if (periodMs === null) { periodMs = wantMs > 0 ? wantMs : 1000 / 60; periodFrom = 'assumed (no intervals, no display rate)' }
+  const period = periodMs
+  // Nothing in the run was shorter than the lock and the probe counted no display rate: the lock's own interval is the
+  // only period there is, so a locked 30 on a 60 Hz screen would read as one refresh a frame. Say so.
+  if (wantMs > 0 && hz === 0 && Math.abs(period - wantMs) / wantMs < 0.15) periodFrom += ' (equal to the pacer lock: no shorter interval and no display rate, so refreshes are not resolved)'
+  const targetVsyncs = Math.max(1, Math.round(wantMs / period))
+  const missedAt = targetVsyncs + 1
+  const freezeAt = Math.ceil(2.5 * targetVsyncs)
+
+  const vs = dts.map((v) => (Number.isFinite(v) ? Math.max(1, Math.round(v / period)) : NaN))
   const ints: number[] = []
-  let discontinuities = 0, inLock = 0, h15 = 0, h25 = 0
+  const hist: Record<string, number> = {}
+  let inLock = 0, missed = 0, h25 = 0, pairs = 0, alternating = 0
   const saw: number[] = []
   for (let i = 0; i < n; i++) {
-    if (!Number.isFinite(dts[i])) continue
-    if (!valid(i)) { discontinuities++; continue }
+    if (!Number.isFinite(vs[i])) continue
     ints.push(dts[i])
-    if (Math.abs(dts[i] - targetMs) <= PACE_STANDARD.lockToleranceMs) inLock++
-    if (dts[i] > 1.5 * targetMs) h15++
-    if (dts[i] > 2.5 * targetMs) h25++
-    if (i > 0 && valid(i - 1)) saw.push(Math.abs(dts[i] - dts[i - 1]))
+    hist[vs[i]] = (hist[vs[i]] ?? 0) + 1
+    if (vs[i] === targetVsyncs) inLock++
+    if (vs[i] >= missedAt) missed++
+    if (vs[i] >= freezeAt) h25++
+    if (i > 0 && Number.isFinite(vs[i - 1])) { pairs++; saw.push(Math.abs(vs[i] - vs[i - 1]) * period); if (vs[i] !== vs[i - 1]) alternating++ }
   }
 
   const cpuCols: Record<string, number[]> = {}
@@ -569,9 +673,10 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
     gpuBase[name] = median(fin) ?? 0
   }
 
+  const targetMs = targetVsyncs * period
   const hitches: BlamedHitch[] = []
   for (let i = 0; i < n; i++) {
-    if (!valid(i) || dts[i] <= 1.5 * targetMs) continue
+    if (!Number.isFinite(vs[i]) || vs[i] < missedAt) continue
     const lines: BlameLine[] = []
     const p = i - 1
     if (p >= 0 && d.drawn[p]) {
@@ -591,7 +696,7 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
     const ev = (d.events[i] ?? 0) | (p >= 0 ? d.events[p] ?? 0 : 0)
     const at = d.eye[p >= 0 ? p : i] ?? [0, 0, 0]
     hitches.push({
-      frame: i, presentDtMs: r3(dts[i])!, targetMs: r3(targetMs)!, overMs: r3(dts[i] - targetMs)!, ratio: Math.round((dts[i] / targetMs) * 100) / 100,
+      frame: i, presentDtMs: r3(dts[i])!, vsyncs: vs[i], targetMs: r3(targetMs)!, overMs: r3(dts[i] - targetMs)!, ratio: Math.round((dts[i] / targetMs) * 100) / 100,
       blame: lines[0] && lines[0].excessMs > 0 ? lines[0] : null,
       contributors: lines.filter((l) => l.excessMs > 0).slice(0, 3),
       events: EVENT_NAMES.filter((_, b) => (ev & (1 << b)) !== 0),
@@ -603,16 +708,21 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
   const lockPct = ints.length ? Math.round((inLock / ints.length) * 10000) / 100 : null
   const sawtoothP95 = r3(percentile(saw, 95))
   return {
-    schema: 'voxelwright.pace-report/1',
+    schema: 'voxelwright.pace-report/2',
     frames: n,
     intervals: ints.length,
-    discontinuities,
+    periodMs: r3(period),
+    periodFrom,
+    targetVsyncs,
     targetMs: r3(targetMs)!,
     targetFrom,
     lockPct,
     sawtoothP95,
-    hitches15x: h15,
+    alternatingPct: pairs ? Math.round((alternating / pairs) * 10000) / 100 : null,
+    hitchesMissed: missed,
     hitches25x: h25,
+    longestFreezeMs: ints.length ? r3(Math.max(...ints)) : null,
+    vsyncHistogram: hist,
     presentDt: { mean: r3(mean(ints)), p50: r3(percentile(ints, 50)), p95: r3(percentile(ints, 95)), p99: r3(percentile(ints, 99)), max: ints.length ? r3(Math.max(...ints)) : null },
     cpu,
     gpu,
@@ -622,6 +732,7 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
       sawtoothP95: sawtoothP95 === null ? null : sawtoothP95 <= PACE_STANDARD.sawtoothP95Ms,
       hitches25x: h25 <= PACE_STANDARD.hitches25x,
     },
+    raw,
     definitions: { ...PACE_DEFINITIONS },
   }
 }

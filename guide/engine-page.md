@@ -365,12 +365,12 @@ The clock's quantum under `test/kit.mjs`'s Chrome flags is reported as `gpuTickN
 
 The probe reports the display rate it counted at start (`displayHz`).
 
-Read it through the Studio extension `pace`: `status`, `dump` and `reset`, which reach MCP as `game_ext_pace_*`. There is no global of its own. `scripts/frame-pace.mjs` drives a headed Chrome on the real display and writes a report (`pace-report.json`) and a strip (`pace-strip.png`) into `--out`. The report holds `lockPct`, `sawtoothP95`, `hitches15x`/`hitches25x`, per-bucket mean and p99, and the eight worst hitches. Each hitch names its blamed CPU or GPU bucket, its events and where it was in SF metres. The strip shows frame time against the target band, with stacked CPU buckets, stacked GPU bucket times (each column's frame with the most timed buckets), and event ticks. With no timed bucket (a device without `timestamp-query`), the GPU panel shows a row for each bucket marking the frames it ran, labelled UNTIMED. `--require-timed visTrace,shade,...` fails a run in which any named bucket was never timed:
+Read it through the Studio extension `pace`: `status`, `dump` and `reset`, which reach MCP as `game_ext_pace_*`. There is no global of its own. `scripts/frame-pace.mjs` drives a headed Chrome on the real display and writes a report (`pace-report.json`) and a strip (`pace-strip.png`) into `--out`. The report holds the display's measured `periodMs`, `targetVsyncs`, `lockPct`, `sawtoothP95`, `alternatingPct`, `hitchesMissed`, `hitches25x`, `longestFreezeMs`, a histogram of how many refreshes each frame took, per-bucket mean and p99, and the eight worst hitches. The figures before the vsync definitions are kept under `raw`. Each hitch names its blamed CPU or GPU bucket, its events and where it was in SF metres. The strip shows frame time against the target band, with stacked CPU buckets, stacked GPU bucket times (each column's frame with the most timed buckets), and event ticks. With no timed bucket (a device without `timestamp-query`), the GPU panel shows a row for each bucket marking the frames it ran, labelled UNTIMED. `--require-timed visTrace,shade,...` fails a run in which any named bucket was never timed:
 
 ```sh
 node scripts/frame-pace.mjs --mode quality --seconds 60 --out out/q30          # /city on the engine server
 node scripts/frame-pace.mjs --sf --dist engine/dist-sf --fps 60 --eval "..."   # an SF release, after a script starts what is measured
-node scripts/frame-pace.mjs --dump out/ring.json --target-ms 33.333           # judge a ring dumped by game_ext_pace_dump
+node scripts/frame-pace.mjs --dump out/ring.json --target-ms 33.333           # judge a ring dumped by game_ext_pace_dump (33.333 ms is 2 vsyncs on a 60 Hz screen)
 node scripts/frame-pace.mjs --compare out/before.json out/after.json            # two reports or two rings
 node scripts/frame-pace.mjs --race bay-to-broadway --mode quality --dist DIR --out out/race   # a race, countdown to finish, no human
 ```
@@ -379,15 +379,20 @@ node scripts/frame-pace.mjs --race bay-to-broadway --mode quality --dist DIR --o
 
 The report gains `race`: whether the player finished, the finish time, gates taken of the total, every racer's standing, the rivals and police in the race, and the pilot's own figures (distance, top and mean speed, recoveries, how far it strayed from the line, when it took each gate). It lists up to 50 hitches, and each one gains `courseM`, metres along the racing line where the late interval began, and `sf`, its SF x and z. The run fails, and exits 1, when the race is not finished within the time out, the race ends first (busted), a gate is missed, the pilot throws, the ring overran, or the device is lost. The report is still written.
 
-The figures are defined once, in `pace-probe.ts` `analysePace`, and checked exactly on synthetic frames by `engine/test/frame-pace.mjs`:
+The figures are defined once, in `pace-probe.ts` `analysePace`, and checked exactly on synthetic frames by `engine/test/frame-pace.mjs`. They count frames in whole vsyncs, because a frame is presented on a refresh and `requestAnimationFrame` times jitter by a millisecond or two around it: a perfect 30 fps run on a 60 Hz screen puts about a quarter of its intervals outside ±1.5 ms of 33.3 ms.
 
-- `lockPct` is the share of intervals within ±1.5 ms of the target.
-- `sawtoothP95` is the nearest-rank 95th percentile of `|presentDtMs[i] - presentDtMs[i-1]|`.
-- A hitch is an interval over 1.5× or 2.5× the target.
+- `periodMs` is the display's refresh period, measured from the run: the median of the smallest-interval cluster (intervals within 20% of each other, at least 3 of them and 1% of the run, so one stray short interval is no cluster). A run that never presents on a single refresh, a clean 30 on a 60 Hz screen, has no such cluster, so the display rate the probe counted at start (`displayHz`) gives the period when the cluster is two or more refreshes long. With neither, the period equals the pacer's lock, `periodFrom` says refreshes are not resolved, and every frame reads as one.
+- Each interval is `vsyncs = max(1, round(presentDtMs / periodMs))`.
+- `targetVsyncs` is the pacing mode's intended refreshes a frame, from the pacer's own lock (the ring's `targetMs` column; `--target-ms` overrides it): 30 fps on 60 Hz is 2, 60 on 60 Hz is 1, 60 on 120 Hz is 2. A page that draws every refresh (Performance) is 1.
+- `lockPct` is the share of frames with `vsyncs === targetVsyncs`.
+- `sawtoothP95` is the nearest-rank 95th percentile of `|vsyncs[i] - vsyncs[i-1]| × periodMs` over consecutive frames, in ms. 0 is even pacing; any alternation, 2 refreshes then 3, scores a whole period. `alternatingPct` is the share of consecutive pairs that differ.
+- `hitchesMissed` counts frames with `vsyncs >= targetVsyncs + 1` (a refresh missed), and `hitches25x` those with `vsyncs >= ceil(2.5 × targetVsyncs)`. A long freeze is a hitch like any other and is never dropped; `longestFreezeMs` reports the longest interval.
+- `raw` holds the older raw-millisecond figures (lock within ±1.5 ms of the target, sawtooth over raw intervals, hitches over 1.5× and 2.5× the target, intervals over 1 s dropped as discontinuities), so a report made before the vsync figures still compares.
 - A late interval ending at frame i is blamed on the largest excess over that bucket's own median, taken from frame i-1's CPU buckets and any timed GPU bucket (the work that delayed frame i) and frame i's `gapMs`.
-- An interval over 1 s is a discontinuity, such as a hidden tab, and is left out.
 
-The standards for #704 are `lockPct` ≥ 95, `sawtoothP95` ≤ 2.5 ms and no 2.5× hitch, in Quality (locked 30) and Performance (60).
+`--compare` judges a before-report made with the old figures again in vsyncs from the ring beside it (`out/ring.json`). With no ring beside it, it says the old figures are not comparable and compares only the `raw` figures and the per-pass times.
+
+The standards for #704 are `lockPct` ≥ 95, `sawtoothP95` ≤ 2.5 ms (so at most 5% of frame pairs may alternate) and no `hitches25x`, in Quality (locked 30) and Performance (60).
 
 ## Invariants
 
