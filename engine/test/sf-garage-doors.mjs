@@ -110,7 +110,6 @@ function checkPacificPhoneDoor() {
   check(depth >= 30, `a car drives 3 m into Pacific Auto Repair after edit pressure (reached ${(depth / 10).toFixed(1)} m)`)
 }
 
-checkPacificPhoneDoor()
 console.log(`${sites.length} repair and body shops in the places data`)
 const t0 = performance.now()
 const kept = [], left = []
@@ -163,5 +162,6 @@ ${kept.map((k) => line(k.site)).join('\n')}
   check(!moved.length, `each where the places data has it (${moved.map((g) => g.id).join(', ') || 'all'})`)
 }
 check(kept.some((k) => k.site.id === DELIVERY_GARAGE), `the K3 is delivered to one of them (${DELIVERY_GARAGE})`)
+checkPacificPhoneDoor()
 if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nsf-garage-doors: all passed')
