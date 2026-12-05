@@ -2,6 +2,9 @@ import { heroAppearance, heroEyeDist, heroInstance, heroSubMeshInstances, vehicl
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
+import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
+import { HERO_ALL_PARTS, HERO_SUBROLES } from './hero-limits.mjs'
+import type { HeroInstance } from './hero-mesh.ts'
 import { decodeSurface } from './fine.ts'
 import type { Living, Making, Motor, Thing } from './living.ts'
 import type { Ask } from './mover.ts'
@@ -22,6 +25,32 @@ import {
   type ProvenanceData,
   type RunsData,
 } from './workbench.ts'
+
+/** Spill from the lens just outside its housing. Positions arrive in baked fine cells,
+ * the instance matrix places them in 10 cm world cells for the local-light grid. */
+export function emitWorkbenchLamps(instance: HeroInstance, sink: LocalLightSink, phases: number, glowGain: number): void {
+  if (glowGain <= 0 || instance.ejected || instance.wrecked) return
+  const m = instance.worldMat
+  const partMask = instance.partMask ?? HERO_ALL_PARTS
+  // Place the light 10 cm outside the housing, independent of the mesh resolution.
+  const clearance = 1 / Math.hypot(m[0], m[1], m[2])
+  const role = HERO_SUBROLES.LAMP
+  for (const lamp of instance.skin.lampSources) {
+    if (((partMask >>> lamp.part) & 1) === 0) continue
+    const [lx, ly, lz] = lamp.position
+    if (instance.planes?.some(([x,y,z,w]) => x*lx + y*ly + z*lz + w < 0)) continue
+    const strobe = lamp.sub > role.RR
+    const level = strobe ? ((phases >>> lamp.phase) & 1) * 7 : (instance.lampMask?.[lamp.sub-role.FL] ?? 0) * 1.7
+    const gain = level * glowGain
+    if (gain <= 0) continue
+    const [r, g, b] = lamp.colour
+    const [nx, ny, nz] = lamp.normal
+    const x = lx + clearance*nx, y = ly + clearance*ny, z = lz + clearance*nz
+    sink.addPoint(m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14],
+      r * gain, g * gain, b * gain,
+      strobe ? 13 : 9, strobe ? 4 : 3, 1, 180, LIGHT_CAR)
+  }
+}
 
 interface VehicleLookSpec {
   size: [number, number, number]
@@ -402,6 +431,13 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             })
           }
           return out
+        },
+
+        emitLampLights(sink, phases) {
+          if (!st.disposed && st.thing.alive && st.primaryPiece) {
+            const instance = heroInstance(st.primaryPiece, [0, 0, 0])
+            if (instance) emitWorkbenchLamps(instance, sink, phases, host.knobs?.values.lampGlowGain ?? 1)
+          }
         },
 
         inspectHero() {

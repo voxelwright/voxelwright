@@ -227,6 +227,7 @@ export interface LoadedAssetHandle {
   boundsM: [number, number, number]
   /** Place a preloaded showroom car on its mark, or in its offstage bay (world cells). */
   setShowroomX?(x: number): void
+  emitLampLights?(sink: LocalLightSink, phases: number): void
   inspectHero?(): readonly HeroInstance[]
   inspectPieces(): readonly InspectablePiece[]
   setVariant?(v: number | string): Promise<void> | void
@@ -262,7 +263,7 @@ export interface AssetWorkbenchHost {
   knobs?: WorkbenchKnobsGpu
   onKnobsChange?(): void
   probePixels?(uvs: readonly (readonly [number, number])[]): Promise<ShaderProbeBreakdown[]>
-  setWorkbenchLights?(fn: ((sink: LocalLightSink) => void) | null): void
+  setWorkbenchLights?(fn: ((sink: LocalLightSink, phases: number) => void) | null): void
   setEnvironment?(env: 'podium' | 'city'): Promise<void> | void
   getEnvironment?(): 'podium' | 'city'
   clearStage?(): Promise<void> | void
@@ -1231,8 +1232,11 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       ? { ...lighting, floorGloss: 0 }
       : lighting
     host.tubeLights?.setConfig(buildWorldTubeConfig(effective, center, spanM))
-    if (lighting.points.some((p) => p.enabled && p.intensity > 0)) {
-      host.setWorkbenchLights?.((sink) => emitStudioPoints(lighting, center, spanM, sink))
+    if ((!isCity && active?.emitLampLights) || lighting.points.some((p) => p.enabled && p.intensity > 0)) {
+      host.setWorkbenchLights?.((sink, phases) => {
+        emitStudioPoints(lighting, center, spanM, sink)
+        if (!isCity) active?.emitLampLights?.(sink, phases)
+      })
     } else {
       host.setWorkbenchLights?.(null)
     }
