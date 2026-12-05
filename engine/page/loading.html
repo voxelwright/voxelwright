@@ -35,7 +35,8 @@
   #loading[data-loader=podium] { background: #050507; }
   #loading[data-loader=postcards] { background: #120f12; }
   #loading:not([data-loader=fog]) canvas { display: none; }
-  #loading .reel { position: absolute; inset: 0; overflow: hidden; }
+  /* (A layer of its own, under the card: each picture in it stands on its own layer, and would otherwise cover it.) */
+  #loading .reel { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
   #loading .reel > * { position: absolute; left: 0; top: 0; opacity: 0; transform-origin: 0 0; will-change: transform, opacity; user-select: none; -webkit-user-select: none; pointer-events: none; }
   #loading .reel > video, #loading .reel > img.fill { width: 100%; height: 100%; object-fit: cover; }
   #loading .reel > .on { opacity: 1; }
@@ -405,7 +406,7 @@
     const left = Math.min(0, Math.max(innerWidth - w, innerWidth / 2 - x * w)), up = Math.min(0, Math.max(innerHeight - h, innerHeight / 2 - y * h))
     return `translate(${left.toFixed(1)}px, ${up.toFixed(1)}px) scale(${s.toFixed(5)})`
   }
-  /** A card asked for, decoded, and the next asked for once it has come (they would otherwise take the link from the page's own bytes). */
+  /** A card asked for and decoded. Each asks for the one after it once it is on top, so the cards never take the link from the page's own bytes more than one at a time. */
   const fetchCard = (i) => {
     const c = slides?.[i]
     if (!c || c.img) return
@@ -414,7 +415,7 @@
     c.img.fetchPriority = i ? 'low' : 'high'
     c.img.style.width = `${c.size[0]}px`; c.img.style.height = `${c.size[1]}px`
     c.img.src = c.file
-    c.img.decode().then(() => { if (over || !slides) return; c.ready = true; reel.append(c.img); if (onTop < 0) next(); fetchCard(i + 1) }, () => { if (!over && slides) fetchCard(i + 1) })
+    c.img.decode().then(() => { if (over || !slides) return; c.ready = true; reel.append(c.img); if (onTop < 0) next() }, () => { if (!over && slides) fetchCard(i + 1) })
   }
   /** Its pan, laid for the window as it is framed now and run by the compositor; standing at its start without motion. (It runs past its turn, so that a late turn, the page's thread busy, does not stop it.) */
   const pan = (c) => {
@@ -435,6 +436,7 @@
     pan(c)
     c.img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: onTop < 0 ? 900 : CROSS, easing: 'ease-in-out', fill: 'forwards' })
     onTop = i
+    fetchCard(i + 1)
     if (under) setTimeout(() => { if (slides && slides[onTop] !== under) for (const x of under.img.getAnimations()) x.cancel() }, CROSS + 100)
     ticking = setTimeout(next, SLOT)
   }

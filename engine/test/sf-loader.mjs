@@ -104,6 +104,38 @@ const light = (png) => {
   return sum / n
 }
 
+/** How far apart two screenshots of one size are: the mean difference of their channels (0 to 255). */
+const apart = (a, b) => {
+  const x = decodePng(a).rgb, y = decodePng(b).rgb
+  let sum = 0
+  for (let i = 0; i < x.length; i++) sum += Math.abs(x[i] - y[i])
+  return sum / x.length
+}
+
+/**
+ * Whether the card (the realm's name, the stage, the bar) is drawn over the reel: its box looked at with the card and
+ * without it, everything that moves held still between the two. Under the reel the two are the same picture. (#710:
+ * the postcards' cards each stood on a layer of their own, and the first to dissolve in covered the card.)
+ */
+const cardOnTop = async (page) => {
+  const box = await page.evaluate(() => {
+    globalThis.heldStill = document.getAnimations().filter((a) => a.playState === 'running')
+    for (const a of globalThis.heldStill) a.pause()
+    document.querySelector('#loading .reel video')?.pause()
+    const r = document.querySelector('#loading .card').getBoundingClientRect()
+    return { x: r.x, y: r.y, width: r.width, height: r.height }
+  })
+  const shown = await page.screenshot({ clip: box })
+  await page.evaluate(() => { document.querySelector('#loading .card').style.visibility = 'hidden' })
+  const hidden = await page.screenshot({ clip: box })
+  await page.evaluate(() => {
+    document.querySelector('#loading .card').style.visibility = ''
+    for (const a of globalThis.heldStill) a.play()
+    document.querySelector('#loading .reel video')?.play()
+  })
+  return apart(shown, hidden)
+}
+
 /** One cold visit to a reel (`?loader=<kind>`, or none for the one shown unless chosen): when its first picture came, how its film played, what it asked for, and how it left. */
 const reel = async (name, kind, ask, view, mobile) => {
   const site = await plain(dist, '127.0.0.1', 0, {})
@@ -116,7 +148,7 @@ const reel = async (name, kind, ask, view, mobile) => {
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
     const loader = await page.evaluate(() => document.getElementById('loading')?.dataset.loader)
     check(loader === kind, `${name}: the loader is the ${kind} (${loader})`)
-    let pressed = false, first = null, film = null
+    let pressed = false, first = null, film = null, card = null
     const until = Date.now() + 120_000
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the place is shown within 120 s`); return }
@@ -127,17 +159,21 @@ const reel = async (name, kind, ask, view, mobile) => {
         const img = document.querySelector('#loading .reel img')
         const came = img?.complete && img.naturalWidth ? performance.getEntriesByName(img.src)[0]?.responseEnd : undefined
         const q = video?.getVideoPlaybackQuality?.()
-        return { shown, paint, came, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
+        // (Its picture fully in: the film, or the poster or a card dissolved in.)
+        const full = !!document.querySelector('#loading .reel video.on') || [...document.querySelectorAll('#loading .reel img')].some((i) => Number(getComputedStyle(i).opacity) > 0.99)
+        return { shown, paint, came, full, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
       })
       if (first === null && r.came !== undefined && r.paint !== undefined) first = { paint: Math.round(r.paint), came: Math.round(r.came) }
       if (r.film) film = r.film
       if (!pressed && r.at > 3000) { await page.keyboard.press('Shift'); pressed = true }
       if (r.shown) break
+      if (card === null && r.full && r.at > 1500) card = await cardOnTop(page)
       await page.waitForTimeout(250)
     }
     const ready = await page.evaluate(() => Math.round(performance.now()))
     console.log(`  .... ${name}: the place shown at ${ready} ms`)
     check(!!first && first.came - first.paint < 1000, `${name}: its first picture came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
+    check(card !== null && card > 6, `${name}: the card is drawn over the reel (its box ${card?.toFixed(1)} apart with it and without it, at least 6)`)
     if (kind === 'podium') check(!!film && film.time > 1 && film.total > 24 && film.dropped / film.total < 0.1, `${name}: the film plays while the engine starts (at ${film?.time.toFixed(1)} s, ${film?.dropped} of ${film?.total} frames dropped)`)
     // The handoff, looked at: from the reel as it was, through the dissolve, to the live picture.
     const looks = [light(await page.screenshot())]
