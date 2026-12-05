@@ -70,12 +70,43 @@ street.macro.stats()                           // state, routed cars, handoffs, 
 
 The street keeps the router's live costs in step every frame. Rain is copied across. Each street crater (a blast's, or one a car drives into) is a router crater until it leaves the list, with its square or on a reset. Every 250 ms, each edge holding a congested or blocked road is set to 0.5 congested plus the share of its length those roads cover, up to 1. None of this allocates once warm.
 
+## Pursuit breakers and barricaded shortcuts
+
+[pursuit-breakers.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/pursuit-breakers.ts) builds things a car can knock down onto whoever is behind it. Each is made of the engine's own cells. There are four kinds:
+
+| Kind | Stands | Comes down when | Falls |
+| --- | --- | --- | --- |
+| Giant donut on twin stilts | beside the road | either stilt is clipped at 30 km/h or more | topples across the road |
+| Neon gantry arch | over the road, legs outside the kerbs | a leg is clipped at 40 km/h or more | drops after 0.45 s, behind the car that clipped it |
+| Stacked container gate | beside the road | a lower container's road face is rammed at 45 km/h or more | the stack leans and the upper box goes into the road |
+| Timber barricade | across an alley's mouth | any post is hit at 12 km/h or more | splinters forward |
+
+A Roar clips every pillar within its reach, at any speed.
+
+A blueprint is a grid in the layout of `Region` in support.rs: kinds as kinds.rs has them, with each voxel 2 cells on a side so no grid passes 50K voxels. Every voxel is labelled as one of the pillars or as the held mass. A hit cuts the pillars whose foot band it reaches. Only when too few of a mass's pillars are left does the mass come down. The fall that follows is predicted as an inverted pendulum about the hinge the cut leaves, then a free fall. That prediction gives the race three things before the world has finished falling:
+
+- `hazardAt` answers keep-clear while the mass is coming down or lies in the road, and lethal where it is below a car's roof. `takedowns` takes each pursuer under it down once, never the car that smashed it.
+- When the mass lands, its rubble is a router crater (`addCrater`, in cells) until it is cleared.
+- A smash pulses `pursuitBreakerSmash` on the [racing mix](/sound) and hands a nitro refill to the car that did it.
+
+A barricade works the other way round. While it stands, `seal` closes its alley's edges on the router. Once it is smashed, the alley is open for every later lap. Only `resetRace` closes it again.
+
+[breakers.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/races/breakers.json) places eight breakers on the Embarcadero, Broadway, Chinatown, the Financial District, Market Street and Russian Hill. Each sits on a road line of the pinned release's street graph, in metres on the realm's frame, with a junction anchor. `validateBreakers` checks:
+
+- the coordinates, against the anchor
+- the orientation
+- the clearance: a roadside breaker stands at least 0.3 m off the carriageway, and a hit at its weakest pillar lands it across at least 2 m of road; a gantry clears 4.6 m
+- the spacing between breakers
+
+Nothing in the game calls this yet. The page still has to stamp the blueprints into the world, pass car hits to `hit`, and step the field each frame.
+
 ## Checks
 
 ```sh
 uvx pytest engine/bay/test_junction_graph.py
 node engine/test/junction-graph.mjs
 node engine/test/street-macro.mjs
+node engine/test/racing-breakers.mjs
 ```
 
 The Python test checks the folding rules on a hand-made square, and connectivity and size on the pilot squares and, where it is staged, the whole release. The node check runs on the whole pinned release and fails if it is not staged. It needs:

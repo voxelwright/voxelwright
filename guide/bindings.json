@@ -1084,6 +1084,8 @@
     "engine/page/race-ai.ts": "lines:^export const (RACE_LOOKAHEAD|CLOG_THRESHOLD|REPLAN_COOLDOWN_MS)|^export (function|class) ",
     "engine/page/traffic-ai.ts": "types:MacroRouteView,MacroRouteCursor",
     "engine/page/street.ts": "lines:^const MACRO_[A-Z_]+ =|^export (class StreetMacro|function acceptMacroRoad)|^  (junctions|velocity)\\?:",
-    "engine/test/all.mjs": "lines:'junction-graph'"
+    "engine/test/all.mjs": "lines:'junction-graph'|'racing-breakers'",
+    "engine/page/racing/pursuit-breakers.ts": "lines:^export const (STEP|CAR_ROOF|KERB_GAP_M|GANTRY_CLEARANCE_M|MIN_BLOCK_M|MIN_SPACING_M|ROAR_KMH|BREAKER_KINDS|CORRIDORS)|breakKmh: \\d+|releaseSec: |^export (function|class) ",
+    "engine/sf/races/breakers.json": "lines:\"(id|kind|corridor)\":"
   }
 }

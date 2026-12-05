@@ -230,6 +230,7 @@ let checks = [
   ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
   ['street-macro', 'node', ['test/street-macro.mjs'], false],
+  ['racing-breakers', 'node', ['test/racing-breakers.mjs'], false],
   ['map-search', 'node', ['test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],
