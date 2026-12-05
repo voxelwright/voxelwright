@@ -25,7 +25,7 @@ Over the 155 squares of the pinned release, 191,971 road segments fold into 19,3
 
 The page asks for the graph only when a race starts. `loadJunctionGraph` in [junction-graph.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/junction-graph.ts) fetches a file once and gives every later caller the same graph. It rejects with the reason when the answer is not 200, the file is not a `VJG1` graph, or 15 s pass. A failure is not kept, so the next race asks again.
 
-What the pinned release's graph costs, measured in Node by `junction-release.mjs`:
+What the pinned release's graph costs, measured in Node by `junction-release.mjs` (the two times on a Mac busy with other checks; the bytes and memory do not depend on load):
 
 | | |
 | --- | --- |
@@ -35,7 +35,7 @@ What the pinned release's graph costs, measured in Node by `junction-release.mjs
 | Held once built | 21.8 MiB: 20.1 MiB of typed arrays and 1.7 MiB of JS heap |
 | Passing through the young generation while it builds | 167 MiB, garbage once built |
 
-The 21.8 MiB counts against the phone's JS budget (the `js` entry of `BUDGET`, 450 MiB, in [phone-memory.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/phone-memory.mjs)), during races only.
+The 21.8 MiB counts against the phone's JS budget (the `js` entry of `BUDGET`, 450 MiB, in [phone-memory.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/phone-memory.mjs)) and its page total (`total`, 1200 MiB), from the first race on: the graph and the router stay until the page closes, so later races start without a fetch.
 
 ## The router
 
