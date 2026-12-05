@@ -449,9 +449,23 @@ const pageStorage = (): StorageLike | null => {
   } catch { return null }
 }
 
-/** The page's save. In a worker or in Node it keeps nothing (there is no localStorage) and nothing throws. */
-export const save: Save = openSave({
-  storage: typeof window === 'undefined' ? null : pageStorage(),
-  window: typeof window === 'undefined' ? null : window,
-  document: typeof document === 'undefined' ? null : document,
-})
+/** Something that can be listened to, else null (a stand-in document in a check, a worker). */
+const listens = <T>(x: T | undefined): (T & Listens) | null =>
+  x && typeof (x as Partial<Listens>).addEventListener === 'function' && typeof (x as Partial<Listens>).removeEventListener === 'function' ? x as T & Listens : null
+
+/**
+ * The page's save. In a worker or in Node it keeps nothing (there is no localStorage) and nothing throws; a save that
+ * cannot open at all (a bug here) never stops the page: it plays on with a store that keeps this visit only.
+ */
+export const save: Save = (() => {
+  try {
+    return openSave({
+      storage: typeof window === 'undefined' ? null : pageStorage(),
+      window: typeof window === 'undefined' ? null : listens(window),
+      document: typeof document === 'undefined' ? null : listens(document),
+    })
+  } catch (e) {
+    console.error('save: could not open; this visit is not kept', e)
+    return openSave({ storage: null })
+  }
+})()
