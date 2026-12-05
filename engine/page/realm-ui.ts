@@ -164,6 +164,8 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
   html:not(.first) #realm .sky .part.res { grid-column: 2; grid-row: 2; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 3; }
+  html:not(.first) #realm .sky:has(.part.saved) .part.world { grid-row: 1; }
+  html:not(.first) #realm .sky .part.saved { grid-column: 1; grid-row: 2; }
   html:not(.first) #realm .sky .sep { display: none; }
   /* (At a desk the keys in one row as far as they go, Reset world last and at the right.) */
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
@@ -171,12 +173,12 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
   html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
 }
-/* The saved game (#709): a small row under the keys that act, its words under its two keys once one is pressed. */
-#realm .sky .part.acts .saved { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--vx) * 2); }
-#realm .sky .saved h3 { flex: 1 0 100%; }
-#realm .sky .saved > .vx-button { flex: 1 1 40%; justify-content: center; min-inline-size: 0; white-space: nowrap; }
-#realm .sky .saved output { flex: 1 0 100%; font: 400 13px/1.3 var(--vx-font); color: var(--vx-ink-quiet); }
-#realm .sky .saved output:empty { display: none; }
+/* The saved game (#709): two keys, and what one did in words under them once pressed. At a desk it stands in the left
+   column under the time and the weather, where there is room; in one column, after the resolution. */
+#realm .sky .saved-keys { display: flex; flex-wrap: wrap; gap: calc(var(--vx) * 2); }
+#realm .sky .saved-keys > .vx-button { flex: 1 1 auto; justify-content: center; min-inline-size: 0; white-space: nowrap; }
+#realm .sky .saved-said { font: 400 13px/1.3 var(--vx-font); color: var(--vx-ink-quiet); }
+#realm .sky .saved-said:empty { display: none; }
 #realm .sky:has(.realm-looks) { max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
 #realm .realm-looks { min-inline-size: 0; }
 #realm .realm-looks summary { cursor: pointer; }
@@ -255,6 +257,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
     html:not(.first) #realm .sky header > output { font-size: 17px; }
     html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+    html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
     html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
     html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
     html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
@@ -311,6 +314,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
   html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+  html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
   html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
@@ -400,15 +404,18 @@ export function realmControls(page: RealmPage) {
         </div>
       </div>` : ''}
       </div>` : ''}
+      ${page.saved ? `<div class="part saved" role="group" aria-label="Saved game">
+      <div class="vx-groove sep" role="separator"></div>
+      <header class="g"><h2>Saved game</h2></header>
+      <div class="saved-keys">
+        <button class="vx-button forget" type="button" title="Forget where you were and the car you last drove">Reset saved place &amp; car</button>
+        <button class="vx-button replay" type="button" title="Show the intro again the next time you come">Replay intro next visit</button>
+      </div>
+      <output class="saved-said" aria-live="polite"></output>
+      </div>` : ''}
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
       <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; YouTube Music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
-      ${page.saved ? `<div class="saved" role="group" aria-labelledby="realm-saved">
-        <h3 id="realm-saved">Saved game</h3>
-        <button class="vx-button forget" type="button" title="Forget where you were and the car you last drove">Reset saved place &amp; car</button>
-        <button class="vx-button replay" type="button" title="Show the intro again the next time you come">Replay intro next visit</button>
-        <output aria-live="polite"></output>
-      </div>` : ''}
       </div>
     </section>
     <div class="vx-toggle-group tools" role="radiogroup" aria-label="Tool">
@@ -509,7 +516,7 @@ export function realmControls(page: RealmPage) {
   for (const t of tools) t.addEventListener('change', () => { if (t.checked) page.pickTool(Number(t.value)) })
   $<HTMLButtonElement>('.reset').addEventListener('click', () => void page.reset())
   if (page.saved) {
-    const saved = page.saved, said = $<HTMLOutputElement>('.saved output')
+    const saved = page.saved, said = $<HTMLOutputElement>('.saved-said')
     $<HTMLButtonElement>('.saved .forget').addEventListener('click', () => { saved.forget(); said.value = 'Forgotten. Nothing more is saved until your next visit.' })
     $<HTMLButtonElement>('.saved .replay').addEventListener('click', () => { saved.replayIntro(); said.value = 'The intro plays on your next visit.' })
   }
