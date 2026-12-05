@@ -140,12 +140,14 @@ try {
     let canvasBytes = 0
     for (const c of document.querySelectorAll('canvas')) canvasBytes += c.width * c.height * 4
     const w = globalThis.__weight
-    return { wasm: w.memories.map((m) => m.buffer.byteLength), gpu: { ...w.led }, top: w.top(14), canvasBytes, nodes: document.getElementsByTagName('*').length }
+    return { wasm: w.memories.map((m) => m.buffer.byteLength), gpu: { ...w.led }, top: w.top(30), canvasBytes, nodes: document.getElementsByTagName('*').length }
   })
   // The world's makers (world.ts): whether they rest once the view is whole (the landing), and what holds them if not.
   const world = await page.evaluate(() => {
     const w = globalThis.engine.world, s = w.stats
-    return { resting: w.resting, restsWhenWhole: w.restsWhenWhole, makers: w.workers.length, asks: w.asks.length, again: w.again.length, rehires: w.rehires.length, made: s.made, wanted: s.wanted, stale: s.stale, flying: s.flying, busy: w.workers.map((m) => [m.busy, m.pillarIds.size]) }
+    return { resting: w.resting, restsWhenWhole: w.restsWhenWhole, makers: w.workers.length, asks: w.asks.length, again: w.again.length, rehires: w.rehires.length, made: s.made, wanted: s.wanted, stale: s.stale, flying: s.flying, busy: w.workers.map((m) => [m.busy, m.pillarIds.size]),
+      // What the world's pool of cells holds (MB), all told and by level (finest first), and how big it was made.
+      poolMB: Math.round(s.poolUsed * 4 / 1048576 * 10) / 10, poolOfMB: Math.round(w.poolBuffer.size / 1048576 * 10) / 10, levelsMB: s.boxes.map((b) => Math.round(b.words * 4 / 1048576 * 10) / 10) }
   })
   const perWorker = []
   for (const [sessionId, url] of workers) {

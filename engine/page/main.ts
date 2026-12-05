@@ -194,7 +194,7 @@ if (embedded) hear((m) => { if (m.type === 'explore') { if (explores) explores()
  */
 function failCard(o: { title: string; lines: (string | HTMLElement)[]; keys: { label: string; main?: boolean; run: (key: HTMLButtonElement) => void }[]; links?: { label: string; href: string }[] }): void {
   document.documentElement.dataset.failed = '1'
-  // The landing has the plain front page under it (site/lib/landing.mjs): `data-failed` shows that, not a card.
+  // The landing has the plain front page under it (deploy/landing.mjs): `data-failed` shows that, not a card.
   if (globalThis.VW_LANDING) return
   document.querySelector('.vw-fail')?.remove()
   document.querySelector<HTMLElement>('#boom')?.style.setProperty('display', 'none')
@@ -420,8 +420,8 @@ async function main() {
     dynShadowsAsked ? createDynamicShadows(device, BUDGET.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
     skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
     volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
-    // On phones, defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
-    froxelFogAsked && hasCompute && !phone ? createFroxelFog(device, BUDGET.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
+    // On phones and the landing (#708), defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
+    froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING ? createFroxelFog(device, BUDGET.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
     giAlloc && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
     crumbs(device, gpu.sceneFormat),
     puffs(device, gpu.sceneFormat),
@@ -597,6 +597,8 @@ async function main() {
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
   if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
+  // Its folder holds the far model's landing cut and none of its bands: the cut is the far model there on every lens.
+  farModel.cutAlone = !!globalThis.VW_LANDING
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
   loading.step('skyline')
   const colours = palette(), stuff = materials()
@@ -677,8 +679,10 @@ async function main() {
   // Feed sector workers immediately (#83) so they begin making near tiles while the rest of page init completes.
   world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
   // The landing's view stands still (#708): its makers rest once the world is whole (world.ts `restsWhenWhole`).
+  // While they rest its pool's buffer keeps only what it holds (world.ts `fit`), and the march binds the new one.
   world.restsWhenWhole = !!globalThis.VW_LANDING
-  const street ={ x: startX / M, y: core.ground_at(startX, startZ) / M, z: startZ / M }
+  world.onPoolBuffer = () => march.rebind()
+  const street = { x: startX / M, y: core.ground_at(startX, startZ) / M, z: startZ / M }
   let speed = 12
   // A realm the page runs alone opens on its picture (#450, first.ts): its controls come when the visitor engages.
   // Not after a join the visitor chose (#526: the list's ticket, or the question answered yes in this load): they asked
@@ -719,7 +723,7 @@ async function main() {
   // the picture: nobody is left before a still picture with no way past it.
   let way: import('./explore.ts').Explore | null = null, meant = false, askedAct = false, openly = false
   // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxelwright.world.
-  const enter = (host: boolean) => { if (globalThis.VW_LANDING) { if (!host) open(document.documentElement.dataset.play || 'https://voxelwright.world/', '_blank', 'noopener'); return } if (!first || first.engaged) return; if (way) { if (host) void way.go(); else way.act() } else if (openly) first.engage(); else if (host) meant = true; else askedAct = true }
+  const enter = (host: boolean) => { if (globalThis.VW_LANDING) { if (!host) globalThis.open(document.documentElement.dataset.play || 'https://voxelwright.world/', '_blank', 'noopener'); return } if (!first || first.engaged) return; if (way) { if (host) void way.go(); else way.act() } else if (openly) first.engage(); else if (host) meant = true; else askedAct = true }
   const noWayIn = () => {
     if (!first || first.engaged || openly) return
     openly = true

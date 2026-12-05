@@ -72,11 +72,25 @@ interface Run { at: number; size: number }
 /** The pool of words every sector's tree lives in: best fit, neighbours joined when freed. */
 export class Pool {
   private free: Run[]
-  readonly capacity: number
+  capacity: number
   used = 0
   constructor(words: number) {
     this.capacity = Math.max(0, words - 64)
     this.free = this.capacity > 0 ? [{ at: 64, size: this.capacity }] : []
+  }
+  /** One past the last word held: what the pool must keep to keep everything it holds (#708, World `fit`). */
+  end(): number {
+    const last = this.free.at(-1), top = this.capacity + 64
+    return last && last.at + last.size === top ? last.at : top
+  }
+  /** Makes the pool `words` long (a multiple of 64, never below `end()`), by growing or cutting its free end. */
+  resize(words: number) {
+    if (words % 64 || words < this.end()) throw new Error(`a pool of ${words} words cannot keep the ${this.end()} it holds`)
+    const top = this.capacity + 64, last = this.free.at(-1)
+    if (last && last.at + last.size === top) last.size += words - top
+    else if (words > top) this.free.push({ at: top, size: words - top })
+    if (this.free.at(-1)?.size === 0) this.free.pop()
+    this.capacity = words - 64
   }
   /** Number of free runs currently tracked (diagnostic for fragmentation). */
   get runs(): number { return this.free.length }
@@ -340,7 +354,7 @@ export class World {
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
     this.stride = this.levels[0].top.length
     this.pool = new Pool(poolWords)
-    this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })) }
     this.podium = !!options.podium
@@ -1165,12 +1179,38 @@ export class World {
     this.workers = []
     this.resting = true
     this.wholeSince = 0
+    // Nothing more is made while it rests: the pool's buffer keeps what it holds and gives back the rest.
+    this.fit(this.pool.end())
   }
   /** Hires the makers again after they rested: what they held is fetched again from the page's held tiles. */
   private wake() {
     if (!this.resting) return
     this.resting = false
+    this.fit(this.options.poolWords)
     for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
+  }
+
+  /** Called when `poolBuffer` is another buffer than it was (`fit`): whoever binds it binds it again (march.ts `rebind`). */
+  onPoolBuffer: (() => void) | null = null
+  /**
+   * Makes the pool's buffer `words` long, rounded up to 1 MiB and never below what it holds, copying what it holds into
+   * the new one (#708): the landing's still view filled 108 MB of its 160 once whole. Only while the makers rest or as
+   * they wake, so nothing is written to the old buffer after the copy. The old buffer goes once the copy is done.
+   */
+  private fit(words: number) {
+    const MIB = 1 << 18
+    words = Math.ceil(Math.max(words, this.pool.end()) / MIB) * MIB
+    const old = this.poolBuffer
+    if (words * 4 === old.size) return
+    const next = this.device.createBuffer({ label: 'trees', size: words * 4, usage: old.usage })
+    const encoder = this.device.createCommandEncoder({ label: 'trees fit' })
+    encoder.copyBufferToBuffer(old, 0, next, 0, Math.min(old.size, words * 4, this.pool.end() * 4))
+    this.device.queue.submit([encoder.finish()])
+    old.destroy()
+    this.poolBuffer = next
+    this.pool.resize(words)
+    this.stats.poolWords = words
+    this.onPoolBuffer?.()
   }
 
   /** The columns made without a tile they need, whose time has come: made again, unless something else has been. */

@@ -109,7 +109,7 @@ export function landingFiles(dir) {
 }
 
 /** The landing's caching, for the host's _headers: what is named by its bytes is kept for good, the pointer never. */
-export const LANDING_HEADERS = `# The realm's first view at "/" (#708, site/lib/landing.mjs). Its code, the release's objects and the loader's pictures
+export const LANDING_HEADERS = `# The realm's first view at "/" (#708, deploy/landing.mjs). Its code, the release's objects and the loader's pictures
 # are named by their bytes; the release pointer is asked for every time.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

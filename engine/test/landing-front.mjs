@@ -2,7 +2,8 @@
 //
 // - live (WebGPU): the view comes, the front page's words are hidden, only the landing's code is asked for, PLAY opens
 //   voxelwright.world in a tab of its own (noopener), BLOG leads to /blog/, the radio and the settings gear are there,
-//   and the sector makers rest once the view is whole;
+//   the sector makers rest once the view is whole, the pool's buffer keeps only what it holds while they do and grows
+//   back when more is asked; and the same view on a phone held upright;
 // - plain: `?view=2d`, less motion asked for, no WebGPU, and an engine that fails all show the front page, and none of
 //   the first three asks for the landing's code;
 // - and voxelwright.world's page (`data-opens="map"`, deploy/assemble.mjs) opens on the map unless `?first=1`.
@@ -64,7 +65,10 @@ try {
     check(await seen(page, '.landing-view canvas'), 'live: the view is shown')
     check(host.asked.some((p) => /^\/assets\/landing-[0-9a-f]{8}\.js$/.test(p)), 'live: the landing\'s bundle is asked for')
     check(!host.asked.some((p) => /\/front\/front\.js$/.test(p)), 'live: the front page\'s script is not')
-    check(!host.asked.some((p) => /^\/assets\/(main|c-)/.test(p)), 'live: none of the realm\'s own bundle or chunks are')
+    // (The workers' shared chunks, `c-`, are the realm's files: sf/landing.mjs copies every file the landing's code reaches.)
+    check(!host.asked.some((p) => /^\/assets\/main-/.test(p)), 'live: the realm\'s own page bundle is not')
+    const missing = host.asked.filter((p) => !existsSync(join(site, p)) && !existsSync(join(site, `${p}.gz`)))
+    check(!missing.length, `live: everything asked for is in the landing's folder${missing.length ? ` (missing: ${missing.slice(0, 5).join(', ')})` : ''}`)
     check(!host.asked.some((p) => /\/(life|cars)\b|cars\.pack|life-/.test(p)), 'live: no street life or cars are asked for')
     // PLAY, as a keyboard or a screen reader presses it (the board's own link, boards.ts), and with Enter.
     const play = page.locator('nav[aria-label="Billboards"] button').first()
@@ -76,11 +80,45 @@ try {
     check(opened.length === 2 && opened.every((a) => a[0] === 'https://voxelwright.world/' && a[1] === '_blank' && a[2] === 'noopener'), `live: PLAY opens voxelwright.world in a tab of its own, noopener (${JSON.stringify(opened)})`)
     check(await page.evaluate(() => !!document.querySelector('nav[aria-label="Billboards"] a[href="/blog/"]')), 'live: BLOG leads to /blog/')
     check(await page.evaluate(() => [...document.querySelectorAll('button')].some((b) => /radio/i.test(b.textContent ?? '') && b.checkVisibility())), 'live: the radio is there')
-    check(await page.evaluate(() => [...document.querySelectorAll('button')].some((b) => /settings/i.test(b.getAttribute('aria-label') ?? b.title ?? '') && b.checkVisibility())), 'live: the settings gear is there')
+    check(await page.evaluate(() => !!document.querySelector('button[data-vx-icon="gear"]')?.checkVisibility()), 'live: the settings gear is there')
     await page.waitForFunction(() => globalThis.engine.world.resting, null, { timeout: 60_000 }).catch(() => null)
     check(await page.evaluate(() => globalThis.engine.world.resting && globalThis.engine.world.workers.length === 0), 'live: the sector makers rest once the view is whole')
-    check(!errors.length, `live: no page errors${errors.length ? ` (${errors.join('; ')})` : ''}`)
     if (shots) await page.screenshot({ path: join(shots, 'landing-live.png') })
+    // While they rest the pool's buffer keeps only what it holds (world.ts `fit`); asked for more (an egg that moves the
+    // eye), the makers are hired again and the buffer grows back first, and the view is drawn from the new one.
+    const pool = await page.evaluate(async () => {
+      const w = globalThis.engine.world, full = w.options.poolWords * 4, resting = w.poolBuffer.size
+      const eye = w.lastEye
+      w.update([eye[0] + 4000, eye[1], eye[2]])
+      return { full, resting, woke: w.poolBuffer.size, makers: w.workers.length }
+    })
+    check(pool.resting < pool.full, `live: the resting pool keeps what it holds (${pool.resting / 2 ** 20} of ${pool.full / 2 ** 20} MB)`)
+    check(pool.woke === pool.full && pool.makers > 0, `live: asked for more, the makers wake and the pool grows back (${pool.woke / 2 ** 20} MB, ${pool.makers} makers)`)
+    await page.waitForFunction(() => globalThis.engine.world.resting, null, { timeout: 120_000 }).catch(() => null)
+    check(await page.evaluate(() => globalThis.engine.world.resting), 'live: and rest again once whole')
+    check(!errors.length, `live: no page errors${errors.length ? ` (${errors.join('; ')})` : ''}`)
+    await context.close()
+  }
+
+  // ── Live on a phone held upright (390 px) ──
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    host.asked.length = 0
+    await page.goto(`${host.url}/`)
+    await page.waitForFunction(() => globalThis.engine?.seen?.near > 0, null, { timeout: 180_000 })
+    await page.waitForFunction(() => !!globalThis.engine?.boards, null, { timeout: 60_000 }).catch(() => null)
+    await page.waitForFunction(() => globalThis.engine.world.resting, null, { timeout: 90_000 }).catch(() => null)
+    check(await seen(page, '.landing-view canvas') && !(await seen(page, '.front-column')), 'phone: the view is shown')
+    // A phone's boxes are half a desk's, and ask coarser tiles at the same distance (sf/landing.mjs `GRIDS`): a tile the
+    // folder lacks draws as the bare far model.
+    const missing = host.asked.filter((p) => !existsSync(join(site, p)) && !existsSync(join(site, `${p}.gz`)))
+    check(!missing.length, `phone: everything asked for is in the landing's folder${missing.length ? ` (${missing.length} missing: ${missing.slice(0, 4).join(', ')})` : ''}`)
+    check(await page.evaluate(() => !!document.querySelector('button[data-vx-icon="gear"]')?.checkVisibility() && [...document.querySelectorAll('button')].some((b) => /radio/i.test(b.textContent ?? '') && b.checkVisibility())), 'phone: the radio and the settings gear are there')
+    check(!errors.length, `phone: no page errors${errors.length ? ` (${errors.join('; ')})` : ''}`)
+    if (shots) await page.screenshot({ path: join(shots, 'landing-phone.png') })
     await context.close()
   }
 
