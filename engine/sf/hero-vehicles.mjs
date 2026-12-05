@@ -13,6 +13,7 @@ import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
 import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
 import { buildSteinerCuts } from './cars/steiner-cuts.mjs'
 import { buildPolygonCuts } from './cars/polygon-cuts.mjs'
+import { buildFuriaCuts } from './cars/furia-cuts.mjs'
 import { CITY_SHOTS, PODIUM_SHOTS, TRACKB_SHOTS } from './workbench-shots.mjs'
 
 const BENCH = join(homedir(), '.village', 'engine', 'asset-bench')
@@ -325,6 +326,45 @@ const HEROES = {
     workbench: {
       suites: {
         'polygon-all': [...civilian('steel', { badges: false }), ...blackShots()],
+      },
+      // First boxes are the Steiner's; each is moved onto this car's parts after its first frames.
+      crops: STEINER_CROPS,
+    },
+  },
+  // Car #5: the Toro Furia (working name), a two-door mid-engine wedge supercar with its pop-up lamps closed. Off by
+  // default like the patrol.
+  furia: {
+    id: 'furia',
+    name: 'Toro Furia',
+    pose: { long: 178, pad: 2, fitTall: 0.248, fitWide: 0.457, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
+    cuts: buildFuriaCuts,
+    cabin: {
+      look: {
+        seat: k(grey(13)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
+        dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(grey(7)), slot: k(grey(14)), lower: k(grey(14)),
+        card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(14)),
+        rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
+        screen: 'richter', spokes: 'three', headrest: 'one-piece',
+      },
+      panes: 3, // windscreen and two door glasses: the engine cover is louvred, not glazed
+      dPillarBaffles: false,
+      seals: { columns: [[131.0, 25.5, 19.0], [126.0, 26.0, 19.0], [116.0, 26.8, 19.0], [100.0, 28.2, 19.0], [84.0, 29.6, 19.0]], inset: 2.8 },
+    },
+    // Black five-spoke wheels with a polished lip over red calipers.
+    wheels: { spokes: 5, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.4], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // A mid-engine V12 wedge: the fastest top end, a handful to steer (225 km/h).
+    handling: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05 },
+    panoramicRoof: false,
+    powertrain: 'combustion',
+    badges: false,
+    colours: ['red', 'white', 'black', 'silver', 'blue', 'green'],
+    glbs: ['furia-v1-fair.glb'],
+    glb: join(BENCH, 'furia-v1', 'out', 'furia-v1-fair.glb'),
+    sourceFix: { from: join(BENCH, 'furia-v1', 'out', 'furia-v1-split.glb'), erase: [] },
+    refs: join(BENCH, 'furia-refs'),
+    workbench: {
+      suites: {
+        'furia-all': [...civilian('white', { badges: false }), ...blackShots()],
       },
       // First boxes are the Steiner's; each is moved onto this car's parts after its first frames.
       crops: STEINER_CROPS,
