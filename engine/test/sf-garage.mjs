@@ -96,7 +96,7 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await page.goto(`${site.url}/sf/index.html?delivery=1`)
   await page.waitForFunction(() => globalThis.engine?.garages?.delivery === 'going' && globalThis.engine.alive.riding?.name === 'Richter K3', null, { timeout: 180_000 })
   await page.waitForFunction(() => globalThis.engine.map?.destination, null, { timeout: 30_000 }).catch(() => {})
-  await page.waitForTimeout(1500)
+  await page.waitForTimeout(5000)
   const start = await page.evaluate(() => {
     const e = globalThis.engine, car = e.alive.riding, d = e.alive.damage(car)
     const goal = document.getElementById('garage-goal')
@@ -160,6 +160,16 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   check(mapOpen, 'Show on map opens the map')
   await shot('map')
 
+  // The garage from across the street (its cars put away): the shop's front, the door cut through it, the bay behind.
+  await page.evaluate(() => {
+    const e = globalThis.engine, f = e.garages.bays[0]?.fit
+    e.map?.toggle(false)
+    for (const car of [e.alive.riding, e.carSummon?.car]) if (car?.alive) e.alive.vanish(car)
+    e.me.walk(false)
+    if (f) Object.assign(e.pose, { x: f.doorX + f.nx * 16.5, y: f.floorYCells / 10 + 2.2, z: f.doorZ + f.nz * 16.5, yaw: Math.atan2(-f.nx, f.nz), pitch: -0.02 })
+  })
+  await page.waitForTimeout(3000)
+  await shot('front')
   if (reload) {
     await page.goto(`${site.url}/sf/index.html?arrival=1`)
     await page.waitForFunction(() => globalThis.engine?.homecoming?.landed && globalThis.engine.carSummon?.car, null, { timeout: 180_000 })

@@ -41,6 +41,20 @@ export const GARAGES: readonly GarageSite[] = [
 ]
 /** The garage the K3 is delivered to. */
 export const DELIVERY_GARAGE = 'avenue'
+/** The garages open in this page: all of them (`?garages=1`), or the delivery's alone. */
+export const openGarages = (all: boolean): string[] => all ? GARAGES.map((g) => g.id) : [DELIVERY_GARAGE]
+/**
+ * Whether a point (metres) is on the pavement before an open garage's door: up to 5 m out and a metre past either
+ * side. Nothing is set down there (neighborhood.ts: a shop's planter or A-frame would stand in the way in).
+ */
+export function beforeDoor(open: readonly string[], xM: number, zM: number): boolean {
+  for (const g of GARAGES) {
+    if (!open.includes(g.id)) continue
+    const dx = xM - g.x, dz = zM - g.z, out = dx * g.nx + dz * g.nz, along = dz * g.nx - dx * g.nz
+    if (out > -1 && out < 5 && Math.abs(along) < g.widthM / 2 + 1) return true
+  }
+  return false
+}
 /** Where the delivery starts without the intro (`?delivery=1`): the K3 on South Van Ness, 90 m south of the garage, heading north (metres, facing 0 north). */
 export const DELIVERY_START = { x: 51284, z: 69864, yaw: 0 } as const
 
@@ -145,9 +159,9 @@ export function inBay(bay: Bay, at: readonly number[], past = 30): boolean {
 export function outOf(bay: Bay, at: readonly number[]): boolean {
   return toRoom(bay.fit, at[0], at[2])[1] < -10
 }
-/** Where a car stands in the bay when the work is done: in the middle between the lines, facing out of the door (cells, `y` the floor's top cell as `ground_at` says; facing 0 north). */
+/** Where a car stands in the bay when the work is done: between the lines, its tail at the stop line, facing out of the door (cells, `y` the floor's top cell as `ground_at` says; facing 0 north). */
 export function standing(bay: Bay): { x: number; y: number; z: number; yaw: number } {
-  const { fit } = bay, [x, z] = toWorld(fit, Math.round(fit.widthM * M / 2), Math.round(fit.depthM * M / 2))
+  const { fit } = bay, D = Math.round(fit.depthM * M), [x, z] = toWorld(fit, Math.round(fit.widthM * M / 2), Math.max(Math.round(D / 2), D - 34))
   return { x, y: fit.floorYCells, z, yaw: Math.atan2(fit.nx, -fit.nz) }
 }
 
@@ -160,7 +174,7 @@ export function bayEye(bay: Bay, car: readonly number[], front: readonly number[
   const { fit } = bay, W = fit.widthM * M, D = fit.depthM * M, H = fit.heightM * M
   const [lx] = toRoom(fit, car[0], car[2])
   const inward = -(front[0] * fit.nx + front[2] * fit.nz) > 0
-  const [x, z] = toWorld(fit, lx > W / 2 ? 6 : W - 6, inward ? D - 6 : 7)
+  const [x, z] = toWorld(fit, lx > W / 2 ? 6 : W - 6, inward ? D - 6 : 5)
   const y = fit.floorYCells + Math.min(H - 6, 26)
   const dx = car[0] - x, dy = car[1] - y, dz = car[2] - z
   return { at: [x, y, z], yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) }

@@ -7,7 +7,7 @@
 //   node test/garages.mjs
 import { FINISHES, SWATCHES, coatOf, colourHex, hexToPaint, isRespray, nearestColour } from '../page/paint.ts'
 import { parseSave } from '../page/save.ts'
-import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, bayEdit, bayEye, fitBay, inBay, outOf, service, standing, toRoom, toWorld } from '../page/garages.ts'
+import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, bayEdit, bayEye, beforeDoor, fitBay, inBay, openGarages, outOf, service, standing, toRoom, toWorld } from '../page/garages.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -103,6 +103,14 @@ let bay = null
     check(elx > 2 && elx < fit.widthM * 10 - 2 && elz > 2 && elz < fit.depthM * 10 && eye.at[1] > fit.floorYCells + 12, `the eye that watches the work is inside the room, above head height (${elx.toFixed(0)}, ${elz.toFixed(0)}, ${eye.at[1] - fit.floorYCells} up)`)
     check((look[0] * to[0] + look[1] * to[1]) / tl > 0.999, 'and looks at the car')
   }
+}
+{
+  // The pavement before the door is kept clear of a shop's planter (seen at Avenue Body Shop, where one stood by the door).
+  const g = GARAGES.find((s) => s.id === DELIVERY_GARAGE), open = openGarages(false)
+  const at = (out, along) => [g.x + g.nx * out - g.nz * along, g.z + g.nz * out + g.nx * along]
+  check(open.length === 1 && open[0] === DELIVERY_GARAGE && openGarages(true).length === GARAGES.length, 'the delivery opens its garage alone, ?garages=1 all of them')
+  check(beforeDoor(open, ...at(1, -1.1)) && beforeDoor(open, ...at(4, 2)), 'the pavement before the door is kept clear (where the planter stood, and out to the kerb)')
+  check(!beforeDoor(open, ...at(8, 0)) && !beforeDoor(open, ...at(1, g.widthM)) && !beforeDoor(open, ...at(-3, 0)) && !beforeDoor([], ...at(1, 0)), 'but not across the street, along the block, inside the building, or with no garage open')
 }
 
 console.log('the work')

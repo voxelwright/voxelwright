@@ -134,7 +134,7 @@ import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
-import { DELIVERY_GARAGE, DELIVERY_START, GARAGES } from './garages.ts'
+import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
 import { coatOf, type Respray } from './paint.ts'
 import { forgetPlace, remember, replayIntro } from './remember.ts'
 
@@ -703,6 +703,7 @@ async function main() {
   // The K3's delivery (#711, features/garages.ts): `?delivery=1` starts it in the K3 down the street from the garage
   // until the intro (#712) hands it over; `?garages=1` opens every garage in the city.
   const deliveryAsked = query.get('delivery') === '1', garagesAsked = query.get('garages') === '1'
+  const garagesOpen = deliveryAsked || garagesAsked ? openGarages(garagesAsked) : []
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
@@ -4935,6 +4936,7 @@ async function main() {
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
       loadPayload: ensurePlacesPayload,
+      keepClear: garagesOpen.length ? (x, z) => beforeDoor(garagesOpen, x, z) : undefined,
     })).then((n) => {
       neighborhood = n
       if ((landing && first && !first.engaged) || podiumActive) n.enabled = false
@@ -5534,7 +5536,7 @@ async function main() {
   // and resprayed, the paint kept with the car (save.ts `respray`). Not in a shared world.
   const garages = !far && (deliveryAsked || garagesAsked) ? features.start('garages', {
     land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
-    open: garagesAsked ? GARAGES.map((g) => g.id) : [DELIVERY_GARAGE],
+    open: garagesOpen,
     ready: (x, z) => holds(inner, Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
     lay: layCells,
     retained: laidStill,

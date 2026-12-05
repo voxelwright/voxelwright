@@ -25,6 +25,8 @@ const STYLE = /* css */ `
 #garage-card .paint-swatch i { inline-size: 26px; block-size: 26px; border-radius: 50%; background: linear-gradient(155deg, #ffffff55, transparent 48%, #0003), var(--paint); box-shadow: inset 0 0 0 1px #0004; }
 #garage-card .paint-swatch input:checked + i { outline: 2px solid var(--vx-ink); outline-offset: 3px; }
 #garage-card .paint-swatch input:focus-visible + i { outline: 2px dashed var(--vx-ink); outline-offset: 3px; }
+#garage-card input.paint[data-own]::-webkit-color-swatch { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--vx-ink) 22%, transparent) 5px 7px) !important; }
+#garage-card input.paint[data-own]::-moz-color-swatch { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--vx-ink) 22%, transparent) 5px 7px) !important; }
 #garage-card .row { display: flex; align-items: center; gap: 8px; }
 #garage-card .row > .grow { flex: 1; min-inline-size: 0; font-size: 12.5px; color: var(--vx-ink-quiet); }
 #garage-card input[type="color"] { inline-size: 40px; block-size: 32px; padding: 0; border: 2px solid color-mix(in srgb, var(--vx-ink) 30%, transparent); border-radius: 4px; background: none; cursor: pointer; }
@@ -35,7 +37,10 @@ const STYLE = /* css */ `
 #garage-card .keys > button { flex: 1; min-block-size: 44px; justify-content: center; }
 #garage-card kbd { font: 600 11px/1 var(--vx-mono, ui-monospace, monospace); opacity: 0.7; margin-inline-start: 6px; }
 html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"]) { opacity: 0 !important; pointer-events: none !important; }
+@media (pointer: coarse) { #garage-card kbd { display: none; } }
 @media (max-width: 640px), (pointer: coarse) and (orientation: portrait) {
+  #garage-card[data-phase="paint"] .note { display: none; }
+  #garage-card .paint-swatch { block-size: 36px; }
   #garage-card { top: auto; transform: none; left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); inline-size: auto; max-block-size: 62vh; overflow-y: auto; }
 }
 #garage-goal { position: fixed; z-index: 7; left: 50%; top: max(14px, calc(env(safe-area-inset-top) + 10px)); transform: translateX(-50%);
@@ -46,7 +51,7 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
 #garage-goal span { display: block; font: 600 12px/1.3 var(--vx-font, system-ui, sans-serif); opacity: 0.9; }
 @media (pointer: coarse) and (orientation: portrait) { #garage-goal { top: calc(env(safe-area-inset-top, 0px) + 104px); } }
 html.garage-work #garage-goal, html.arriving #garage-goal { display: none; }
-#garage-tip { position: fixed; z-index: 8; left: 50%; bottom: max(24px, calc(env(safe-area-inset-bottom) + 16px)); transform: translateX(-50%);
+#garage-tip { position: fixed; z-index: 8; left: 50%; top: max(16px, calc(env(safe-area-inset-top) + 12px)); transform: translateX(-50%);
   inline-size: min(440px, calc(100vw - 32px)); box-sizing: border-box; display: grid; gap: 10px; padding: 14px 18px;
   color: var(--vx-ink); font: 400 14px/1.4 var(--vx-font, system-ui, sans-serif); pointer-events: auto; }
 #garage-tip[hidden] { display: none; }
@@ -54,7 +59,8 @@ html.garage-work #garage-goal, html.arriving #garage-goal { display: none; }
 #garage-tip b { font-weight: 700; }
 #garage-tip .keys { display: flex; gap: 8px; }
 #garage-tip .keys > button { flex: 1; min-block-size: 44px; justify-content: center; }
-@media (pointer: coarse) and (orientation: portrait) { #garage-tip { bottom: calc(env(safe-area-inset-bottom, 0px) + 200px); } }
+/* (Over the sky, clear of the car seen from behind: under the minimap and the keys along the top of a phone held upright.) */
+@media (pointer: coarse) and (orientation: portrait) { #garage-tip { top: calc(env(safe-area-inset-top, 0px) + 196px); } }
 `
 
 /** The wrench a garage's pin and the tip show. */
@@ -147,6 +153,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
     show(phase, at, through, o = {}) {
       const opening = phaseNow !== phase
       phaseNow = phase
+      card.dataset.phase = phase
       const shown = phase !== 'idle' && phase !== 'leaving' && !!at
       doc.documentElement.classList.toggle('garage-work', shown)
       card.hidden = !shown

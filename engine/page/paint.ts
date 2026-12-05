@@ -96,6 +96,8 @@ export function paintPicker(root: ParentNode, name: string, change: (c: PaintCha
     for (const s of swatches) s.checked = s.value === colour
     for (const f of finishes) f.checked = f.value === (finish === null ? '' : String(finish))
     if (colour) well.value = colour
+    // No colour picked: the well shows no paint of its own (the car keeps the one it wears), not a grey.
+    well.toggleAttribute('data-own', !colour)
     if (label && swatches.length) label.textContent = swatches.find((s) => s.checked)?.getAttribute('aria-label') ?? (colour ? 'Your own colour' : 'As it is now')
   }
   well.oninput = () => { colour = well.value; show(); change({ colour }) }

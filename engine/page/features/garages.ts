@@ -112,6 +112,8 @@ let markers: MapMarker[] = []
 let paintShown: Respray | null = null
 /** Seconds to the next spark or puff of paint. */
 let nextBit = 0
+/** The work's phase on the last tick (a spray's first cloud goes up as it starts). */
+let lastPhase: Phase = 'idle'
 
 /** A picked paint as sRGB 0..1 for its mist (the car's own: a primer grey). */
 const mistColour = (r: Respray | null): [number, number, number] => {
@@ -261,13 +263,16 @@ export const garagesFeature: GaragesFeature = {
     // The work as it is seen: sparks off the dents while it is mended, a mist of the colour while it is sprayed.
     const phase = work.phase
     if (w && (phase === 'repair' || phase === 'spraying')) {
+      // The spray starts with a cloud down both flanks (the coat goes on in the first second, `SPRAY_S`), then thinner.
+      for (let k = phase === 'spraying' && lastPhase !== 'spraying' ? 4 : 0; k > 0; k--) o.mist(onFlank(w.at, w.front, k / 2 - 1.25, k % 2 ? 1.15 : -1.15, 5 + Math.random() * 7), mistColour(work.picked))
       nextBit -= dt
       if (nextBit <= 0) {
         const r = Math.random(), side = Math.random() < 0.5 ? -1 : 1
         if (phase === 'repair') { o.sparks(onFlank(w.at, w.front, r * 2 - 1, side, 2 + Math.random() * 6)); nextBit = 0.18 + Math.random() * 0.3 }
-        else { o.mist(onFlank(w.at, w.front, r * 2 - 1, side * 1.15, 5 + Math.random() * 7), mistColour(work.picked)); nextBit = 0.16 }
+        else { o.mist(onFlank(w.at, w.front, r * 2 - 1, side * 1.15, 5 + Math.random() * 7), mistColour(work.picked)); nextBit = 0.22 }
       }
     } else nextBit = 0
+    lastPhase = phase
   },
   onLights(lights: LocalLightSink) {
     // Each bay near the eye is lit from its ceiling, front and back (its LAMP cells glow, but light nothing).
@@ -284,6 +289,6 @@ export const garagesFeature: GaragesFeature = {
     if (shotOn) init?.shot(null)
     ui = null; work = null; init = null; shotOn = false
     fitted.clear(); cut.clear(); bays = []; sites = []; markers = []
-    delivery = 'none'; deliveredNow = false; routed = false
+    delivery = 'none'; deliveredNow = false; routed = false; lastPhase = 'idle'
   },
 }
