@@ -16,6 +16,8 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { all } from '../engine/podium/build.mjs'
+
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
 
@@ -231,8 +233,7 @@ const flag = (name) => process.argv.includes(`--${name}`)
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }).trim()
 
 async function publish() {
-  const car = arg('car', null)
-  if (!car) throw new Error('--car <baked car json> is required (the workbench writes it, e.g. <worktree>/.voxelwright/workbench/assets/suv.json)')
+  const cars = all('--car').map((file) => resolve(file))
   const dry = flag('dry-run')
   const commit = run('git', ['rev-parse', 'HEAD'])
   const branch = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'])
@@ -251,7 +252,7 @@ async function publish() {
   try {
     const out = join(work, 'build')
     const steps = [
-      ['node', [join('engine', 'podium', 'build.mjs'), '--car', resolve(car), '--out', out, '--commit', commit, '--branch', branch, '--index', '/index.json']],
+      ['node', [join('engine', 'podium', 'build.mjs'), ...cars.flatMap((file) => ['--car', file]), '--out', out, '--commit', commit, '--branch', branch, '--index', '/index.json']],
       ['tar', ['-czf', join(work, PACK), '-C', out, '.']],
       ...(exists ? [['gh', ['release', 'delete', tag, '--yes', '--cleanup-tag']]] : []),
       ['gh', ['release', 'create', tag, join(work, PACK), join(out, 'build.json'), '--target', commit, '--prerelease', '--latest=false',

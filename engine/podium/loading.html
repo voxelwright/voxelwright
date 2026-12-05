@@ -1,0 +1,19 @@
+<style>
+  #podium-load { position: fixed; inset: 0; z-index: 99; display: grid; place-content: center; text-align: center; background: radial-gradient(ellipse at 50% 68%, #23202d, #101116 53%); color: #f6f1f4; opacity: 1; transition: opacity 320ms ease-out; }
+  #podium-load.done { opacity: 0; pointer-events: none; }
+  #podium-load strong { font: 600 clamp(24px, 5vw, 42px)/1.2 system-ui, sans-serif; letter-spacing: -.035em; }
+  #podium-load p { margin: 10px 24px 20px; color: #c5bcc9; }
+  #podium-load i { display: block; position: relative; justify-self: center; width: min(220px, 66vw); height: 2px; overflow: hidden; background: #34303b; }
+  #podium-load i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #f0a3cd, #8a98df, transparent); animation: podium-sweep 1.6s ease-in-out infinite; }
+  #podium-load a { color: inherit; }
+  #podium-load.failed i { display: none; }
+  @keyframes podium-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  @media (prefers-reduced-motion: reduce) { #podium-load { transition: none; } #podium-load i::after { animation: none; } }
+  body > [data-panel="radio-trigger"].podium-radio { left: max(12px, env(safe-area-inset-left)); right: auto; }
+</style>
+<section id="podium-load" role="status" aria-live="polite">
+  <strong>Car Podium</strong>
+  <p>Opening the studio…</p>
+  <i aria-hidden="true"></i>
+  <a hidden href="">Reload the podium</a>
+</section>

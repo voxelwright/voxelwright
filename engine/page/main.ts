@@ -291,6 +291,7 @@ async function main() {
     telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
+    podiumHost?.failed(info.message)
     // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
     // pressed, and keys went on to a world that had stopped.
     try { document.exitPointerLock?.() } catch { /* nothing held */ }
@@ -618,9 +619,12 @@ async function main() {
   // AudioContext creation (~250-350 ms) never blocks first paint or control.
   let firstPictured = () => {}, nearPictured = () => {}
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
+  let podiumPicturePending: 'hero' | 'pieces' | null = null
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
   const vehicleAcoustics = query.get('acoustics') !== '0'
   const soundEnabled = query.get('sound') !== '0'
+  const soundQuery = new URLSearchParams(query)
+  if (podiumHost) soundQuery.set('radio_providers', 'fm')
   let ears: ReturnType<typeof rawHearing> | null = null
   let pillars: PillarsLoop | null = null
   let pillarsResetHook: (() => void) | null = null
@@ -640,7 +644,7 @@ async function main() {
         const glass = alive.damage(car)?.glassCrack
         return glass ? 1 - Math.max(...glass) : 1
       }
-      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, cabinSeal, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
+      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, cabinSeal, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -803,15 +807,17 @@ async function main() {
     // A photographic lens (such as SF's 25.05° landing cut) can be narrower than the driving camera's 40° floor.
     const curFov = (driveFov === 0 && fov > 0 && fov < 180 ? fov
       : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov))) + spellFov
+    // On a narrow podium keep the shot's horizontal coverage as the controls or orientation change.
+    const tanHalf = Math.tan((curFov * Math.PI) / 360) * (podiumHost ? Math.max(1, 1.3 * laid.h / Math.max(1, laid.w)) : 1)
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb
     const eye: readonly [number, number, number] = [pose.x * M, pose.y * M, pose.z * M]
     // Someone whose down is not the world's (person.ts): the eye's whole frame is turned with them.
-    if (pose.tilt) { const q = pose.tilt, t = (v: readonly number[]) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] as const }; return { eye, eyeFine: eyeFine(eye), forward: t(forward), right: t(right), up: t(up), tanHalf: Math.tan((curFov * Math.PI) / 360) } }
+    if (pose.tilt) { const q = pose.tilt, t = (v: readonly number[]) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] as const }; return { eye, eyeFine: eyeFine(eye), forward: t(forward), right: t(right), up: t(up), tanHalf } }
     // Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land).
     march.under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
-    return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf: Math.tan((curFov * Math.PI) / 360) }
+    return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf }
   }
   /** Where a place in the world is on the screen (CSS pixels), or null behind the eye: for what the hud keeps beside a thing. */
   const project = (at: readonly [number, number, number]): [number, number] | null => {
@@ -1202,7 +1208,8 @@ async function main() {
     } catch { /* storage may be unavailable */ }
   }
   // Apply the landing defaults and saved choices before the first frame is queued.
-  if (LOCAL) keptGraphics()
+  if (podiumHost) setUpscalePreset('quality', false)
+  if (LOCAL || podiumHost) keptGraphics()
   // (`?mode=quality` locks at the tier's Quality rate, `?mode=performance` draws every refresh: for this visit, over the kept rate.)
   if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
   const graphics = {
@@ -1765,6 +1772,7 @@ async function main() {
       prevAspect: prevOverlayAspect,
       writeVelocity: taaActive,
     }
+    let drewPieces = false
     let heroFrame: HeroFrame | undefined
     let activeProbe: {
       uvs: readonly (readonly [number, number])[]
@@ -2265,7 +2273,7 @@ async function main() {
         if (drawShade) shade.record(pass)
         if (drawTracks) roadTracks.record(pass)
         if (drawWheels) carWheels.record(pass)
-        if (drawPieces) falling.record(pass)
+        if (drawPieces) { falling.record(pass); drewPieces = true }
         heroFrame?.recordOpaque(pass)
         if (drawSigns) neighborhood!.recordSigns(pass)
         if (drawWalkInSigns) walkInSys!.recordSigns(pass)
@@ -2489,6 +2497,10 @@ async function main() {
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
     heroFrame?.submitted()
+    if (podiumPicturePending === 'hero' && heroFrame || podiumPicturePending === 'pieces' && drewPieces) {
+      podiumPicturePending = null
+      void device.queue.onSubmittedWorkDone().then(() => podiumHost?.pictured(), (e) => podiumHost?.failed(e))
+    }
     if (activeProbe && shaderProbeGpu) {
       const doneProbe = activeProbe
       const srgbSamples: [number, number, number][] = []
@@ -5417,16 +5429,20 @@ async function main() {
     radioTrig.setAttribute('aria-label', 'Open Radio (N)')
     radioTrig.title = 'Radio (N to tune, Shift+N for playlists)'
     radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span>'
+    const radioLabel = radioTrig.querySelector<HTMLElement>('.rt-trig-lbl')!
+    if (podiumHost) radioTrig.querySelector('.rt-trig-kbd')?.remove()
     const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
     radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
     radioTrig.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openRadioPicker() })
     radioPanel.append(radioTrig)
+    if (podiumHost) { radioPanel.classList.add('podium-radio'); document.body.append(radioPanel) }
     syncRadioTriggers = (st) => {
       radioTrig.style.setProperty('--radio-accent', st.station.accent)
       radioTrig.classList.toggle('playing', st.playing)
       radioDot.hidden = !st.playing
-      radioTrig.title = st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
-      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : 'Open Radio (N)')
+      if (podiumHost) radioLabel.textContent = st.playing ? st.station.name : 'Radio'
+      radioTrig.title = podiumHost ? 'Choose a radio station' : st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
+      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : podiumHost ? 'Open radio' : 'Open Radio (N)')
     }
     if (ears) syncRadioTriggers(ears.radio.state)
   }
@@ -5976,12 +5992,14 @@ async function main() {
       })
       workbench.registerAdapter(wbVeh.createVehicleWorkbenchAdapter({
         alive,
+        previewPaint: !!podiumHost,
         send: (ask) => { if (!far) mover.postMessage(ask) },
         wake: () => { bodies = Math.max(bodies, 1) },
       }))
       Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
       // A person at the podium orbits with the mouse; headless capture sessions keep the plain pose.
-      if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
+      if (podiumHost) podiumHost.attachCamera(canvas, workbench, controls, pose, () => fov, (v) => { fov = v }, (frame) => { watchers.add(frame) })
+      else if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
       // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
       if (stageWorkbench) {
         const oracleMod = ['./oracle-glb', 'ts'].join('.')
@@ -5994,11 +6012,12 @@ async function main() {
         })
       }
       const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
-      const defaultLightPreset = lightAsked || (stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
+      const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-neon' : stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
       const assetAsked = query.get('asset')?.trim() || podiumHost?.asset
       if (stageWorkbench && (assetAsked || defaultLightPreset)) {
         void firstPicture.then(async () => {
           if (assetAsked) {
+            podiumHost?.loadingCar()
             await workbench.load({
               url: assetAsked,
               // A hosted podium ships no bake provenance (pick and provenance are the workshop's).
@@ -6013,11 +6032,15 @@ async function main() {
           if (defaultLightPreset) {
             await workbench.setLighting({ preset: defaultLightPreset })
           }
-        }).catch((e: unknown) => console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`))
+          await podiumHost?.ready(workbench, graphics)
+          if (podiumHost) {
+            const asset = workbench.status().asset as { heroMesh?: unknown }
+            podiumPicturePending = asset.heroMesh ? 'hero' : 'pieces'
+          }
+        }).catch((e: unknown) => { podiumHost?.failed(e); console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`) })
       }
-      podiumHost?.ready(workbench)
       return workbench
-    }).catch((e: unknown) => console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`))
+    }).catch((e: unknown) => { podiumHost?.failed(e); console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`) })
     if (studioWanted) {
       const studioEntry = ['./studio', 'index.ts'].join('/')
       void wbReady.then(() => import(studioEntry)).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
@@ -6105,6 +6128,7 @@ async function main() {
 }
 
 main().catch(async (e: unknown) => {
+  podiumHost?.failed(e)
   loading.fail()
   const text = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e)
   over.status(`This did not work here: ${text.split('\n')[0]}`)

@@ -9,6 +9,7 @@ import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { heroPaintFinish, vehicleHero } from '../page/hero-vehicle.ts'
 import { palette } from '../page/march.ts'
+import { createVehicleWorkbenchAdapter } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
@@ -657,7 +658,48 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   assert.equal(vehicleHero(record, 'http://localhost/cars/patrol.json', { variant: 'black' }, outside).paintMaterialId, 4)
   assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).liveryOn, undefined)
   assert.deepEqual(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).tint, redTint)
+  // The palette is ordered with grey first. Counting entries instead of cells would repaint the car grey.
+  const paintPalette = [(3 << 8) | 128 | 12, (RED << 8) | 128 | 12, 3 << 8 | 12]
+  assert.deepEqual(heroPaintFinish({ variant: 'red' }, paintPalette, [1, 2, 20]).tint, redTint, 'in-place paint matches a freshly spawned hero')
   assert.deepEqual(heroPaintFinish({ variant: 'red' }, undefined), {}, 'no outside cells: the hero keeps its own white')
+})
+
+test('choosing a podium paint keeps the existing car and restores the selected factory finish', async (t) => {
+  globalThis.location ??= { href: 'http://localhost/' }
+  const previousFrame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = (cb) => setImmediate(cb)
+  t.after(() => { if (previousFrame) globalThis.requestAnimationFrame = previousFrame; else delete globalThis.requestAnimationFrame })
+  const pieces = []
+  const alive = {
+    chunks: () => [], carved: () => false, look: () => ({ parts: pieces }), where: () => ({ at: [5, 5, 5] }),
+    heroStatus: () => ({ status: 'ready' }),
+    spawn(making) {
+      pieces.push({ cell: 0.25, skin: making.fine[0].cells, hero: { ...making.hero } })
+      return { id: 1, alive: true, hero: making.hero }
+    },
+    vanish() { assert.fail('a paint change despawned the standing car') },
+  }
+  const host = { pieces: { list: () => pieces }, pose: { x: 0, y: 0, z: 0 } }
+  const adapter = createVehicleWorkbenchAdapter({ alive, previewPaint: true, send: () => {} })
+  const sha = 'a'.repeat(64), palette = [0, 8], runs = Buffer.from([3, 1]).toString('base64')
+  const look = { palette, runs, size: [3, 1, 1], per: 4, low: [0, 0, 0], roles: ['air', 'paint'] }
+  const variants = ['white', 'black', 'red'].map((name, i) => ({ name, body: palette, looks: [[0, ((20 + i) << 8) | 8]] }))
+  const doc = { name: 'Model', size: look.size, body: { palette, runs }, motor: {}, looks: [look], variants,
+    heroMesh: { version: 1, sha256: sha, url: `${sha}.hms`, byteLength: 3 } }
+  const car = await adapter.load({ data: doc, url: 'http://localhost/car.json', provenanceUrl: '' }, host)
+  const hero = pieces[0].hero
+  const changed = car.setVariant('black')
+  assert.equal(hero.paintMaterialId, 4, 'black is already painted before another frame')
+  await changed
+  await adapter.actions.setPaint(car, { material: 2 }, host)
+  await adapter.actions.setPaint(car, { material: null }, host)
+  assert.equal(hero.paintMaterialId, 4)
+  await car.setVariant('red')
+  assert.deepEqual(hero.tint, heroPaintFinish({ variant: 'red' }, [(22 << 8) | 136]).tint)
+  assert.equal(hero.paintMaterialId, undefined)
+  await car.setVariant('white')
+  assert.equal(hero.tint, undefined)
+  assert.equal(pieces.length, 1)
 })
 
 test('a hero is one registry entry: every table reads it, and a missing field throws at load', () => {
