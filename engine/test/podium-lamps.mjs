@@ -14,7 +14,9 @@ try {
   const page = await browser.newPage({ viewport: { width: 1080, height: 720 } })
   await page.goto(url.href, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => window.engine?.workbench && !document.querySelector('#podium-load'), null, { timeout: 120000 })
-  await page.locator('.quality').selectOption('high', { force: true })
+  await page.getByRole('button', { name: 'Podium settings' }).click()
+  await page.locator('summary').filter({ hasText: 'Graphics' }).click()
+  await page.locator('.quality').selectOption('high')
   await page.evaluate(async () => {
     await engine.workbench.setCamera('three-quarter')
   })

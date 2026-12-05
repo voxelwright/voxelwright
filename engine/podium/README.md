@@ -17,3 +17,5 @@ current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium-s
 pieces fit, and `node test/podium.mjs` checks the build.
 
 On a WebGPU host, serve the built folder and run `node test/podium-visit.mjs <build-url>` from the engine directory. It holds the car mesh request during startup, cycles through the prepared lineup with car downloads blocked, checks the radio, then interrupts a car load to exercise recovery.
+
+Run `node test/podium-lamps.mjs '<build-url>?model=car%2F2%2Fpatrol.json'` with the Interceptor’s model URL to check the red and blue pulses on its paint and in the floor mirror on High.

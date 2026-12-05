@@ -327,6 +327,9 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const counts = deps.previewPaint && doc.heroMesh && primaryLook ? new Uint32Array(primaryLook.palette.length) : undefined
       const spawned = await spawnDoc(doc, spec, variantIdx, detailId, host, null, counts)
 
+      // Resolve the lazy mesh analysis during showroom preload, before the visitor can select this car.
+      if (deps.previewPaint) void spawned.primaryPiece?.hero?.skin.lampSources
+
       const frontAxis = (doc.motor.front ?? 0) & 3
       const lampZero: [number, number, number, number] = [0, 0, 0, frontAxis + 1]
 
