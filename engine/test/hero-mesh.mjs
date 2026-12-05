@@ -878,6 +878,14 @@ test('an opened panel\'s inner face is primed grey steel in soft shadow, never a
   assert.match(opened, /m\.metal = 0\.35;/)
 })
 
+test('a wreck\'s patrol strobes are dark, as its lamps are', () => {
+  const src = HERO_SHADER
+  const strobes = src.slice(src.indexOf('#584 patrol strobes'), src.indexOf('} else if (sub <= 4u) {'))
+  // Mode bit 4 (an ejected panel) and 1 << 16 (WRECKED: a burned hulk or charred car) both zero the strobes.
+  assert.match(strobes, /let live = select\(1\.0, 0\.0, \(obj\.sizeMode\.w & 65540u\) != 0u\);/)
+  assert.match(strobes, /m\.emission = lens\*\(\.55 \+ 5\.5\*flash\)\*knobs\.lamps0\.x\*live;/)
+})
+
 test('a smashed headlamp is dense hairline cracks over visible internals, not a stained-glass mosaic', () => {
   const src = HERO_SHADER
   assert.match(src, /const LAMP_CELLS = vec2f\(11\.0, 4\.4\);/)

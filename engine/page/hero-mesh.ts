@@ -835,6 +835,8 @@ const HAS_PAINT_TINT = 1 << 5
 const HAS_ALBEDO_ATLAS = 1 << 6
 /** Instance mode bit: GLASS draws in the opaque pass as dark smoked privacy glass (`HeroInstance.opaqueGlass`). */
 const OPAQUE_GLASS = 1 << 7
+/** Instance mode bit (#584): a wreck (`HeroInstance.wrecked`), whose bolt-on strobes stay dark as its lamps do. */
+const WRECKED = 1 << 16
 
 const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
 
@@ -1962,7 +1964,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let side = select(0.0, .25, in.rest.z < f32(textureDimensions(baseline).z)*.5);
         let beat = fract(g.time*1.25 + select(0.0, .5, sub == 6u) + side);
         let flash = max(step(beat, .12), step(abs(beat - .2), .06));
-        m.emission = lens*(.55 + 5.5*flash)*knobs.lamps0.x;
+        // An ejected panel (mode bit 4) or a wreck (WRECKED) is dark, as its lamps are.
+        let live = select(1.0, 0.0, (obj.sizeMode.w & ${4 | WRECKED}u) != 0u);
+        m.emission = lens*(.55 + 5.5*flash)*knobs.lamps0.x*live;
       } else if (sub <= 4u) {
         let rawLamp = select(obj.lampMask[sub-1u],0.0,(obj.sizeMode.w&4u)!=0u);
         let shattered = rawLamp < -0.5;
@@ -3008,6 +3012,8 @@ export interface HeroInstance {
   readonly partMask?: number
   /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (a coarse skin with no cabin). */
   readonly opaqueGlass?: boolean
+  /** A burned hulk or charred car: its bolt-on strobes are dark, as its running lamps are. */
+  readonly wrecked?: boolean
   /** The hero's livery; its grille and plates always apply, its second colour only while `liveryOn`. */
   readonly livery?: HeroLivery
   readonly liveryOn?: boolean
@@ -3520,6 +3526,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
             | (asset.mesh.hasAlbedoAtlas ? HAS_ALBEDO_ATLAS : 0)
             | (instance.opaqueGlass ? OPAQUE_GLASS : 0)
+            | (instance.wrecked ? WRECKED : 0)
           uints.set([...(live?.size ?? empty),mode],base+168)
           words.set(instance.crackCenter ?? [0,0,0,0],base+172)
           const partMask = instance.partMask ?? HERO_ALL_PARTS

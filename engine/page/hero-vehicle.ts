@@ -429,7 +429,7 @@ export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): He
   const skin = lod ? selectHeroSkin(hero, lod) : hero.skin
   return {
     // The coarse skin has no cabin behind its panes: they draw as opaque smoked glass, never see-through.
-    skin, opaqueGlass: skin === hero.lod1, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    skin, opaqueGlass: skin === hero.lod1, wrecked: !!hero.hulk || !!piece.charred, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
