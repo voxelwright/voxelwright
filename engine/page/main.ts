@@ -1,4 +1,4 @@
-import { createHeroRenderer, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
+import { createHeroRenderer, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
 import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
@@ -1532,7 +1532,7 @@ async function main() {
     }
   }
   let portalLights: ((sink: LocalLightSink) => void) | null = null
-  let workbenchLights: ((sink: LocalLightSink) => void) | null = null
+  let workbenchLights: ((sink: LocalLightSink, phases: number) => void) | null = null
   let shaderProbeGpu: ShaderProbeGpu | null = null
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let pendingShaderProbe: {
@@ -1547,7 +1547,7 @@ async function main() {
     smoke.flameGain = kv.flameGain
     blit.setExposureScale(kv.exposure)
   }
-  const updateLocalLights = (v: View) => {
+  const updateLocalLights = (v: View, phases: number) => {
     if (pose.y > SPACE || off.has('lights')) { march.localLights.clear(); return }
     const ancX = Math.floor(v.eye[0] / SIDE) * SIDE
     const ancY = Math.floor(v.eye[1] / SIDE) * SIDE
@@ -1564,7 +1564,7 @@ async function main() {
     falling.emitLights(march.localLights)
     smoke.lights(march.localLights)
     portalLights?.(march.localLights)
-    workbenchLights?.(march.localLights)
+    workbenchLights?.(march.localLights, phases)
     if (!podiumActive) features.lights(march.localLights)
     emitPlacedLamps(march.localLights)
     emitTunnelLights(march.localLights, v)
@@ -1857,7 +1857,8 @@ async function main() {
       lastFroxelFogActive = froxelFogActive
 
       // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
-      updateLocalLights(v)
+      const lampPhases = patrolPulseMask(seconds)
+      updateLocalLights(v, lampPhases)
       const restirWanted = restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high')
       const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) restirNeedsReset = true
@@ -2123,7 +2124,10 @@ async function main() {
       // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
       // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
       // frame, a cut, a weather change, or when the probed car changes (its origin jumps without a camera cut).
-      const probeHero = heroPieces[0]
+      // Resident podium cars keep their skins in offstage bays. Reflections follow the one on the turntable.
+      const probeHero = podiumHost && heroPieces.length > 1
+        ? heroPieces.reduce((nearest, piece) => Math.abs(piece.pos[0]) < Math.abs(nearest.pos[0]) ? piece : nearest)
+        : heroPieces[0]
       const probeHeroChanged = probeHero !== undefined && probeHero !== lastProbeHero
       if (probeHero !== undefined) lastProbeHero = probeHero
       const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain
@@ -2162,6 +2166,7 @@ async function main() {
         const frame = heroRenderer.prepare({
           vp: viewProjection(local, target.size[0] / target.size[1], NEAR, FAR), eye: local.eye, origin,
           sun: [...march.sun.s, reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
+          lampPhases, localLightOffset: [origin[0] - Math.floor(v.eye[0]/SIDE)*SIDE, origin[1] - Math.floor(v.eye[1]/SIDE)*SIDE, origin[2] - Math.floor(v.eye[2]/SIDE)*SIDE],
           lighting: { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer, reflected },
           sky: skyLutActive && skyLut ? { lut: skyLut, sun: physSun, exposure: skyExposure, blend: dayFade * (1 - .90 * overcast) } : undefined,
           envProbe: envProbeNow ? { texture: envProbeNow.texture, sampler: envProbeNow.sampler, weight: 1, maxMip: envProbeNow.maxMip, exposureScale: 1, softboxGain: 1 } : undefined,
@@ -6036,7 +6041,7 @@ async function main() {
       }
       const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
       const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-neon' : stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
-      const assetAsked = query.get('asset')?.trim() || podiumHost?.asset
+      const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim()
       if (stageWorkbench && (assetAsked || defaultLightPreset)) {
         void firstPicture.then(async () => {
           if (assetAsked) {

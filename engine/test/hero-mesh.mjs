@@ -9,7 +9,7 @@ import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { heroPaintFinish, vehicleHero } from '../page/hero-vehicle.ts'
 import { palette } from '../page/march.ts'
-import { createVehicleWorkbenchAdapter } from '../page/workbench-vehicle.ts'
+import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
@@ -36,7 +36,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairPaintNormals } from '../sf/hero-atlas.mjs'
-import { HERO_INSTANCE_BYTES, HERO_SHADER, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
+import { HERO_INSTANCE_BYTES, HERO_SHADER, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE } from '../page/deform.ts'
 
@@ -674,7 +674,7 @@ test('choosing a podium paint keeps the existing car and restores the selected f
     chunks: () => [], carved: () => false, look: () => ({ parts: pieces }), where: () => ({ at: [5, 5, 5] }),
     heroStatus: () => ({ status: 'ready' }),
     spawn(making) {
-      pieces.push({ cell: 0.25, skin: making.fine[0].cells, hero: { ...making.hero } })
+      pieces.push({ cell: 0.25, skin: making.fine[0].cells, hero: { ...making.hero, skin: { lampSources: [] } } })
       return { id: 1, alive: true, hero: making.hero }
     },
     vanish() { assert.fail('a paint change despawned the standing car') },
@@ -1099,6 +1099,44 @@ test('an opened panel\'s inner face is primed grey steel in soft shadow, never a
   const opened = src.slice(src.indexOf('if (openedBack) {'), src.indexOf('let n = m.normal;', src.indexOf('if (openedBack) {')))
   assert.match(opened, /m\.ao \*= 0\.7;/)
   assert.match(opened, /m\.metal = 0\.35;/)
+})
+
+test('patrol light sources follow each baked lens, the shared double flash and equipment visibility', () => {
+  const kit = buildHeroEquipment(buildPatrolCuts().equipment)
+  const lens = kit.triangles.filter(t => t.layer === HERO_LAYER.LAMP)
+  const { vertices } = rigMesh(kit.vertices.map(v => [...v.p, v.layer, v.sub, v.part]))
+  const indices = new Uint16Array(lens.flatMap(t => t.ids))
+  const ranges = lens.map((t,i) => ({ layer: t.layer, subrole: t.sub, first: i*3, count: 3 }))
+  const sources = heroLampSources({ vertices, indices: new Uint8Array(indices.buffer), ranges }, 40)
+  assert.equal(sources.length, 10) // Four coloured roof sections, two grille and four sill lenses.
+  const reds = sources.filter(s => s.sub === STROBE_SUBROLE.red)
+  assert.deepEqual(reds.map(s => s.position[0]).sort((a,b) => a-b), [89,116.75,116.75,187.875])
+  assert.deepEqual(reds.map(s => s.phase).sort(), [0,1,1,1])
+  const first = 0.8 * 0.05
+  for (const [t, bits] of [[first,1], [0.8*.13,0], [0.8*.2,1], [first+.2,8], [first+.4,4], [first+.6,2], [first+.8,1]]) {
+    assert.equal(patrolPulseMask(t), bits)
+  }
+  const car = { skin: { lampSources: sources }, worldMat: [.25,0,0,0, 0,.25,0,0, 0,0,.25,0, 10,5,-3,1] }
+  const emitted = []
+  const sink = { addPoint: (...args) => emitted.push(args) }
+  emitWorkbenchLamps(car, sink, patrolPulseMask(first+.6), 1)
+  assert.equal(emitted.length, 4) // Red and amber on the low-Z side, including the red grille lens.
+  assert.ok(emitted.some(([x,y,z,r,g,b]) => x === 10+187.875/4+1 && y === 5+25.5/4 && z === -3+30.75/4 && r > g && r > b))
+  for (const patch of [{ wrecked: true }, { ejected: true }, { partMask: 0 }]) emitWorkbenchLamps({ ...car, ...patch }, sink, 15, 1)
+  emitWorkbenchLamps(car, sink, 15, 0)
+  assert.equal(emitted.length, 4)
+})
+
+test('head and tail light spill follows the four individual lens gains, including a broken corner', () => {
+  const { FL, FR, RL, RR } = HERO_SUBROLES.LAMP
+  const lampSources = [FL, FR, RL, RR].map((sub,i) => ({
+    position: [i,0,0], normal: [0,1,0], colour: sub <= FR ? [1,.94,1] : [1,.02,.015],
+    phase: 0, part: sub <= FR ? HERO_PART_ID.LAMPS_FRONT : HERO_PART_ID.LAMPS_REAR, sub,
+  }))
+  const car = { skin: { lampSources }, worldMat: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], lampMask: [-1,1,0,.5] }
+  const emitted = []
+  emitWorkbenchLamps(car, { addPoint: (...args) => emitted.push(args) }, 0, 1)
+  assert.deepEqual(emitted.map(([x,y,z,r]) => [x,y,z,r]), [[1,1,0,1.7], [3,1,0,.85]])
 })
 
 test('a wreck\'s patrol strobes are dark, as its lamps are', () => {

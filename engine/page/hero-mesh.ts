@@ -13,7 +13,7 @@ import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } 
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
 
 export const HERO_INSTANCE_BYTES = 1136
-export const HERO_VIEW_BYTES = 256
+export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
 export const HERO_SOOT = [0.082,0.084,0.090] as const
 // The inward cowl is below and forward of its backing at the windshield foot.
@@ -160,6 +160,74 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
   }
   if (next !== indexCount) throw fail()
   return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, atlasBytes), atlasSide, ranges, hasEngineBay, hasAlbedoAtlas }
+}
+
+/** Four staggered double pulses per 800 ms cycle. Both the drawn lenses and their light
+ * sources consume this frame's bits (side + 2 for blue). */
+export function patrolPulseMask(seconds: number): number {
+  let mask = 0
+  for (let phase = 0; phase < 4; phase++) {
+    const beat = (seconds * 1.25 + phase * 0.25) % 1
+    if (beat <= 0.12 || Math.abs(beat - 0.2) <= 0.06) mask |= 1 << phase
+  }
+  return mask
+}
+
+const PATROL_RED: V3 = [1, .02, .015]
+const PATROL_BLUE: V3 = [.03, .12, 1]
+const PATROL_AMBER: V3 = [1, .32, .02]
+
+export interface HeroLamp {
+  readonly colour: V3
+  readonly position: V3
+  readonly normal: V3
+  readonly sub: number
+  readonly part: number
+  readonly phase: number
+}
+
+/** One source per running lamp corner and per contiguous, same-colour strobe lens on each
+ * side. The grille, roof and sill can share a colour but occupy different parts of the car. */
+export function heroLampSources(mesh: Pick<MeshData, 'vertices' | 'indices' | 'ranges'>, midZ: number): HeroLamp[] {
+  const vertices = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  type Bounds = { lo: number[]; hi: number[]; normal: number[]; sub: number; part: number; phase: number }
+  const boxes: Bounds[] = []
+  for (const range of mesh.ranges) {
+    const sub = range.subrole
+    if (range.layer !== HERO_LAYER_ID.LAMP || sub < HERO_SUBROLES.LAMP.FL || sub > HERO_SUBROLES.LAMP.STROBE_AMBER) continue
+    for (let i = range.first; i < range.first + range.count; i += 3) {
+      const offsets = [0, 1, 2].map(k => indices.getUint16((i+k)*2, true) * VERTEX_BYTES)
+      const points = offsets.map((o): V3 => [readHalf(vertices.getUint16(o,true)), readHalf(vertices.getUint16(o+2,true)), readHalf(vertices.getUint16(o+4,true))])
+      const lo = [0, 1, 2].map(k => Math.min(...points.map(p => p[k])))
+      const hi = [0, 1, 2].map(k => Math.max(...points.map(p => p[k])))
+      const strobe = sub > HERO_SUBROLES.LAMP.RR
+      const phase = strobe ? Number((lo[2]+hi[2])/2 < midZ) + 2*Number(sub === HERO_SUBROLES.LAMP.STROBE_BLUE) : 0
+      const part = vertices.getUint8(offsets[0]+19)
+      const [a,b,c] = points
+      const normal = [...cross(add(b,a,-1), add(c,a,-1))]
+      // Join every touching box, including when this triangle bridges two earlier faces.
+      for (let j = boxes.length - 1; j >= 0; j--) {
+        const b = boxes[j]
+        if (b.part !== part || b.sub !== sub || b.phase !== phase) continue
+        if (strobe && lo.some((v, k) => v > b.hi[k] || hi[k] < b.lo[k])) continue
+        for (let k = 0; k < 3; k++) {
+          lo[k] = Math.min(lo[k], b.lo[k])
+          hi[k] = Math.max(hi[k], b.hi[k])
+          normal[k] += b.normal[k]
+        }
+        boxes.splice(j, 1)
+      }
+      boxes.push({ lo, hi, normal, part, sub, phase })
+    }
+  }
+  return boxes.map(({ lo, hi, normal, part, sub, phase }) => ({
+    position: [(lo[0]+hi[0])/2, (lo[1]+hi[1])/2, (lo[2]+hi[2])/2],
+    normal: mul([normal[0], normal[1], normal[2]], 1 / (Math.hypot(...normal) || 1)),
+    colour: sub === HERO_SUBROLES.LAMP.STROBE_BLUE ? PATROL_BLUE : sub === HERO_SUBROLES.LAMP.STROBE_AMBER ? PATROL_AMBER
+      : sub <= HERO_SUBROLES.LAMP.FR ? [1, .94, 1] : PATROL_RED,
+    part, sub, phase,
+  }))
 }
 
 /**
@@ -381,6 +449,7 @@ export interface HeroArchetypeBytes {
   readonly total: number
 }
 interface Asset {
+  lampSources?: HeroLamp[]
   readonly mesh: MeshData
   readonly draws: readonly DrawRange[]
   readonly size: V3
@@ -941,7 +1010,7 @@ ${HERO_SUBROLE_WGSL}
 struct View {
   vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
   sun: vec4f, sunColour: vec4f, ambient: vec4f, tubeAnchor: vec4f, skySunExposure: vec4f,
-  envProbe: vec4f,
+  envProbe: vec4f, localLampFrame: vec4f,
 }
 struct Instance {
   worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
@@ -1958,13 +2027,12 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       } else if (sub > SUB_LAMP_RR) {
         // #584 patrol strobes (sf/hero-equipment.mjs): red, blue and amber lenses glowing low and flashing in
         // double pulses, red and blue and each side out of phase.
-        let lens = select(select(vec3f(1.0,.32,.02),vec3f(.03,.12,1.0),sub == SUB_LAMP_STROBE_BLUE),vec3f(1.0,.02,.015),sub == SUB_LAMP_STROBE_RED);
+        let lens = select(select(vec3f(${PATROL_AMBER}),vec3f(${PATROL_BLUE}),sub == SUB_LAMP_STROBE_BLUE),vec3f(${PATROL_RED}),sub == SUB_LAMP_STROBE_RED);
         m.albedo = lens*.22 + vec3f(.006);
         m.flopColor = m.albedo;
         m.rough = .12;
-        let side = select(0.0, .25, in.rest.z < f32(textureDimensions(baseline).z)*.5);
-        let beat = fract(g.time*1.25 + select(0.0, .5, sub == SUB_LAMP_STROBE_BLUE) + side);
-        let flash = max(step(beat, .12), step(abs(beat - .2), .06));
+        let phase = u32(in.rest.z < f32(textureDimensions(baseline).z)*.5) + 2u*u32(sub == SUB_LAMP_STROBE_BLUE);
+        let flash = f32((u32(view.localLampFrame.w) >> phase) & 1u);
         // An ejected panel (mode bit 4) or a wreck (WRECKED) is dark, as its lamps are.
         let live = select(1.0, 0.0, (obj.sizeMode.w & ${4 | WRECKED}u) != 0u);
         m.emission = lens*(.55 + 5.5*flash)*knobs.lamps0.x*live;
@@ -2544,8 +2612,8 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     let studioCoat = evalTubeGlass(anchorP, n, -v, coatV + glossLacquerRibbon) * knobs.lighting0.w;
     coat = (directCoat + skyCoat * (coatV + glossLacquerRibbon * 0.45) + studioCoat) * reflectGain * exposure;
   }
-  if (SCENE_LIGHTING && studio > .11) {
-    diffuse += evalLocalLights(anchorP, n, -v, baseCol, m.rough, m.metal, 0.0) * coatTransDiff * knobs.lighting1.x * exposure;
+  if (SCENE_LIGHTING && localLights.info.x > 0u) {
+    diffuse += evalLocalLights(in.world + view.localLampFrame.xyz, n, -v, baseCol, m.rough, m.coat, 0.0) * coatTransDiff * knobs.lighting1.x * exposure;
   }
   var trans = vec3f(0);
   var opacity = 1.0;
@@ -2978,6 +3046,7 @@ export class HeroHeat {
 export interface HeroSkin {
   readonly id: number | string
   readonly generation: number
+  readonly lampSources: readonly HeroLamp[]
   readonly skinParent: number | string
   readonly heat: HeroHeat
   readonly bytes: HeroArchetypeBytes
@@ -3020,6 +3089,9 @@ export interface HeroInstance {
   readonly liveryOn?: boolean
 }
 export interface HeroView {
+  /** Main camera light grid offset from this view (also used by the mirrored podium camera). */
+  readonly localLightOffset?: V3
+  readonly lampPhases?: number
   readonly vp: ArrayLike<number>
   /** Eye, tube anchor and current instance matrices use this same origin. */
   readonly origin?: V3
@@ -3313,7 +3385,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   function register(id: HeroSkin['id'], generation: number, lineage: Held<Lineage>, parent?: HeroSkin): HeroSkin {
     const old = skins.get(id)
     if (old) dropSkin(old)
+    const asset = lineage.value.asset
     const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
+      get lampSources() { return asset.lampSources ??= heroLampSources(asset.mesh, asset.size[2]/2) },
       bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
@@ -3425,13 +3499,14 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       viewWords.set(view.envProbe
         ? [view.envProbe.weight,view.envProbe.maxMip,view.envProbe.exposureScale ?? 1,view.envProbe.softboxGain ?? 1]
         : [0,4,1,1],60)
+      viewWords.set([...(view.localLightOffset ?? [0,0,0]), view.lampPhases ?? patrolPulseMask(0)], 64)
       device.queue.writeBuffer(slot.view,0,viewWords)
       const viewGroup = device.createBindGroup({ layout: viewLayout, entries: [
         { binding: 0, resource: { buffer: slot.view } }, { binding: 1, resource: { buffer: view.tubeLights } },
         { binding: 2, resource: { buffer: view.knobs } },
         { binding: 3, resource: { buffer: view.lighting?.globals ?? dummyGlobals } },
         { binding: 4, resource: view.lighting && !view.lighting.reflected ? view.lighting.sunMap : dummySunView },
-        { binding: 5, resource: { buffer: view.lighting && !view.lighting.reflected ? view.lighting.localLights : dummyLights } },
+        { binding: 5, resource: { buffer: view.lighting?.localLights ?? dummyLights } },
         { binding: 6, resource: view.sky?.lut.skyView ?? dummySceneView },
         { binding: 7, resource: view.sky?.lut.skyViewSampler ?? sampler },
         { binding: 8, resource: { buffer: view.sky?.lut.shBuffer ?? dummySkySh } },

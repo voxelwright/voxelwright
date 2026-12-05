@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { all, carSidecars, copyCar } from '../podium/build.mjs'
-import { podiumSceneOptions, branchesOf, buildsOn } from '../page/podium-ui.ts'
+import { podiumSceneOptions } from '../page/podium-ui.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
 import { shotTransition } from '../page/podium-camera.ts'
 import { here } from './kit.mjs'
@@ -73,14 +73,6 @@ try {
     assert.ok(Math.abs(wrap.sample(1).yaw - wrap.sample(0).yaw) < 0.2, 'crossing ±180° travels the short way')
   })
 
-  check('Settings lists the branch with the newest build first, and its commits newest first', () => {
-    const b = (commit, branch, publishedAt) => ({ commit: commit.repeat(40).slice(0, 40), branch, subject: '', date: '', publishedAt, carName: 'K3', path: '/' })
-    const index = { version: 1, latest: '', builds: [b('a', 'main', '2026-12-01'), b('b', 'feature/podium', '2026-12-04'), b('c', 'main', '2026-12-03'), b('d', 'feature/podium', '2026-12-02')] }
-    assert.deepEqual(branchesOf(index), ['feature/podium', 'main'])
-    assert.deepEqual(buildsOn(index, 'main').map((x) => x.commit[0]), ['c', 'a'])
-    assert.deepEqual(buildsOn(index, 'feature/podium').map((x) => x.commit[0]), ['b', 'd'])
-    assert.deepEqual(buildsOn(index, 'gone'), [])
-  })
   check('the podium offers the same lights in the same order as the IDE', () => {
     assert.deepEqual([...podiumSceneOptions().matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)].map((m) => m.slice(1)), STUDIO_LIGHT_PRESETS.map((p) => [p.id, p.label]))
     for (const p of STUDIO_LIGHT_PRESETS) assert.doesNotMatch(`${p.label} ${p.description}`, /nfs|need for speed/i, p.id)
@@ -92,7 +84,7 @@ try {
     const second = join(work, 'second')
     copyCar(join(bake, 'car.json'), second)
     writeFileSync(join(second, 'car.json'), JSON.stringify({ ...doc, name: 'Second Car' }))
-    execFileSync(process.execPath, ['podium/build.mjs', '--car', join(bake, 'car.json'), '--car', join(second, 'car.json'), '--out', out, '--branch', 'test-branch', '--index', '/index.json'], { cwd: here, stdio: ['ignore', 'ignore', 'pipe'] })
+    execFileSync(process.execPath, ['podium/build.mjs', '--car', join(bake, 'car.json'), '--car', join(second, 'car.json'), '--out', out, '--branch', 'test-branch'], { cwd: here, stdio: ['ignore', 'ignore', 'pipe'] })
     const html = readFileSync(join(out, 'index.html'), 'utf8')
     const record = JSON.parse(/<script type="application\/json" id="podium">([^<]*)<\/script>/.exec(html)[1])
     assert.equal(record.commit, commit)
@@ -104,7 +96,7 @@ try {
       assert.equal(JSON.parse(readFileSync(join(out, model.car), 'utf8')).name, model.carName)
       assert.ok(existsSync(join(out, model.car, '..', maskName)))
     }
-    assert.equal(record.index, '/index.json')
+    assert.equal(record.index, undefined)
     const podium = html.indexOf('src="./assets/podium-'), main = html.indexOf('<script type="module" src="./assets/main-')
     assert.ok(podium > 0 && main > podium, 'the podium entry runs before main')
     assert.doesNotMatch(html, /src="\/page\/main\.ts"/)

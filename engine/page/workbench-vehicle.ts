@@ -2,6 +2,9 @@ import { heroAppearance, heroEyeDist, heroInstance, heroSubMeshInstances, vehicl
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
+import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
+import { HERO_ALL_PARTS, HERO_SUBROLES } from './hero-limits.mjs'
+import type { HeroInstance } from './hero-mesh.ts'
 import { decodeSurface } from './fine.ts'
 import type { Living, Making, Motor, Thing } from './living.ts'
 import type { Ask } from './mover.ts'
@@ -22,6 +25,32 @@ import {
   type ProvenanceData,
   type RunsData,
 } from './workbench.ts'
+
+/** Spill from the lens just outside its housing. Positions arrive in baked fine cells,
+ * the instance matrix places them in 10 cm world cells for the local-light grid. */
+export function emitWorkbenchLamps(instance: HeroInstance, sink: LocalLightSink, phases: number, glowGain: number): void {
+  if (glowGain <= 0 || instance.ejected || instance.wrecked) return
+  const m = instance.worldMat
+  const partMask = instance.partMask ?? HERO_ALL_PARTS
+  // Place the light 10 cm outside the housing, independent of the mesh resolution.
+  const clearance = 1 / Math.hypot(m[0], m[1], m[2])
+  const role = HERO_SUBROLES.LAMP
+  for (const lamp of instance.skin.lampSources) {
+    if (((partMask >>> lamp.part) & 1) === 0) continue
+    const [lx, ly, lz] = lamp.position
+    if (instance.planes?.some(([x,y,z,w]) => x*lx + y*ly + z*lz + w < 0)) continue
+    const strobe = lamp.sub > role.RR
+    const level = strobe ? ((phases >>> lamp.phase) & 1) * 7 : (instance.lampMask?.[lamp.sub-role.FL] ?? 0) * 1.7
+    const gain = level * glowGain
+    if (gain <= 0) continue
+    const [r, g, b] = lamp.colour
+    const [nx, ny, nz] = lamp.normal
+    const x = lx + clearance*nx, y = ly + clearance*ny, z = lz + clearance*nz
+    sink.addPoint(m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14],
+      r * gain, g * gain, b * gain,
+      strobe ? 13 : 9, strobe ? 4 : 3, 1, 180, LIGHT_CAR)
+  }
+}
 
 interface VehicleLookSpec {
   size: [number, number, number]
@@ -292,11 +321,14 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         doc.detail?.png ? decodeImageRgba(doc.detail.png) : Promise.resolve(null),
         fetchProvenance(spec.provenanceUrl ?? (spec.url ?? '')),
       ])
-      const detailId = detail ? host.pieces.detail('workbench:active', detail.bitmap, true) : 0
+      const detailId = detail ? host.pieces.detail(deps.previewPaint && spec.url ? spec.url : 'workbench:active', detail.bitmap, true) : 0
       const looks = (doc.looks?.length ? doc.looks : doc.fine) ?? []
       const primaryLook = looks.find((l) => l.per >= 4) ?? looks[0]
       const counts = deps.previewPaint && doc.heroMesh && primaryLook ? new Uint32Array(primaryLook.palette.length) : undefined
       const spawned = await spawnDoc(doc, spec, variantIdx, detailId, host, null, counts)
+
+      // Resolve the lazy mesh analysis during showroom preload, before the visitor can select this car.
+      if (deps.previewPaint) void spawned.primaryPiece?.hero?.skin.lampSources
 
       const frontAxis = (doc.motor.front ?? 0) & 3
       const lampZero: [number, number, number, number] = [0, 0, 0, frontAxis + 1]
@@ -320,9 +352,12 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         disposed: false,
       }
 
+      // Placement is asynchronous. Keep orbit and shot targets on the requested mark while
+      // the solver still reports the car in its previous bay.
+      let showroomX: number | undefined
       const getCenter = (): [number, number, number] => {
         const w = alive.where(st.thing)
-        if (w) return [w.at[0], w.at[1], w.at[2]]
+        if (w) return [showroomX ?? w.at[0], w.at[1], w.at[2]]
         const hulk = alive.chunks().find((c) => c.parentId === st.thing.id && c.cutKind === 4)
         if (hulk) return [hulk.piece.pos[0], hulk.piece.pos[1], hulk.piece.pos[2]]
         return [
@@ -341,6 +376,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         }
       }
 
+      const rest = alive.where(st.thing)
+      const stageX = rest ? rest.at[0] - (spec.at?.[0] ?? 0) : 0
       const handle: LoadedAssetHandle & { __state: VehicleInternalState } = {
         type: 'vehicle',
         id,
@@ -350,6 +387,13 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         yaw: spec.yaw ?? 0,
         boundsM: [doc.size[0] / 10, doc.size[1] / 10, doc.size[2] / 10],
         __state: st,
+
+        setShowroomX(x) {
+          const pose = alive.where(st.thing)
+          if (!pose) throw new Error(`Showroom vehicle unavailable: ${id}`)
+          showroomX = stageX + x
+          alive.place(st.thing, [showroomX, pose.at[1], pose.at[2]], pose.rot)
+        },
 
         inspectPieces(): readonly InspectablePiece[] {
           const out: InspectablePiece[] = []
@@ -390,6 +434,13 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             })
           }
           return out
+        },
+
+        emitLampLights(sink, phases) {
+          if (!st.disposed && st.thing.alive && st.primaryPiece) {
+            const instance = heroInstance(st.primaryPiece, [0, 0, 0])
+            if (instance) emitWorkbenchLamps(instance, sink, phases, host.knobs?.values.lampGlowGain ?? 1)
+          }
         },
 
         inspectHero() {
