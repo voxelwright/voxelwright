@@ -1319,6 +1319,9 @@ const BB_EDGE: f32 = 8.6;
 const BB_WEST_ROAD: f32 = 52.9;
 /// How far past its west end the roadway still answers for its height (m): the surveyed span begins a metre on.
 const BB_WEST_REACH: f32 = 2.0;
+/// Half a tower leg's width across the bridge (m), about the cable's plane: its inner face stands 0.3 m outside the
+/// roadway's edge line. At 2.2 the legs stood 0.35 m into each outer lane, over the edge line (#712).
+const BB_LEG: f32 = 1.2;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
 
@@ -1389,17 +1392,17 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return 0;
         }
         let lw = aw - BB_PLANE;
-        if lw.abs() <= 2.2f32.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
+        if lw.abs() <= BB_LEG.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
             return steel;
         }
-        let between = BB_PLANE - 2.2 - aw;
+        let between = BB_PLANE - BB_LEG - aw;
         if between > 0.0 && du.abs() <= 1.6f32.max(s * 0.5) {
             // Over the upper roadway a portal, then panels of crossed braces to a strut at the top; under the lower
             // roadway one tall panel.
             let (foot, head) = (BB_ROAD + 9.0, high - 4.0);
             let panels = ((head - foot) / 24.0).round().max(1.0);
             let tall = (head - foot) / panels;
-            let wide = 2.0 * (BB_PLANE - 2.2);
+            let wide = 2.0 * (BB_PLANE - BB_LEG);
             let square = |tall: f32| 1.0 / (1.0 + (tall / wide) * (tall / wide)).sqrt();
             let t = (w + wide / 2.0) / wide;
             if y >= foot && y < head {
@@ -3310,6 +3313,15 @@ mod tests {
         for (at, high) in BB_TOWERS {
             assert_ne!(bay_bridge(at, high - 0.05, BB_PLANE, 0.1), 0);
             assert_eq!(bay_bridge(at, high + 0.05, BB_PLANE, 0.1), 0);
+        }
+        // A tower's legs stand clear of both roadways' lanes, edge lines included (#712: they stood on the lines).
+        for (at, _) in BB_TOWERS {
+            for deck in [bb_road(at) + 1.0, bb_road(at) - 6.6] {
+                for w in [BB_EDGE + 0.2, -BB_EDGE - 0.2] {
+                    assert_eq!(bay_bridge(at, deck, w, 0.1), 0, "a leg in the roadway at {at} m, {w} m across, {deck} m up");
+                }
+                assert_ne!(bay_bridge(at, deck, BB_PLANE, 0.1), 0, "the leg itself at {at} m");
+            }
         }
         let middle = (BB_TOWERS[2].0 + BB_TOWERS[3].0) / 2.0;
         let cable = bb_cable(middle).unwrap().0;
