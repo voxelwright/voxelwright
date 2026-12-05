@@ -9,7 +9,12 @@ import {
   formatSpeed, formatTime, raceHud,
 } from '../page/racing/race-hud.ts'
 import { RACE_MAP_COLORS, copFlash, drawRaceMapLayer } from '../page/racing/race-minimap.ts'
-import { COURSES, DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
+import { readFileSync } from 'node:fs'
+import { DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, menuCourses, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
+import { parseCourses } from '../page/racing/courses.ts'
+
+// The menu offers the courses file's own courses (seam #704 a): their ids are the ones courses.ts `courseById` finds.
+const COURSES = menuCourses(parseCourses(JSON.parse(readFileSync(new URL('../sf/races/sf-courses.json', import.meta.url), 'utf8'))))
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -290,24 +295,25 @@ const base = () => ({
 
 // ── 5. The Quick Race Selector ─────────────────────────────────────────────────────────────────────────────────────
 console.log('race menu')
-check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset,10 PM Neon,Foggy Dawn', 'three courses, three times of day')
+check(same(COURSES.map((c) => c.id), ['bay-to-broadway', 'neon-alley-circuit', 'hillcrest-free-for-all']) && COURSES[0].name === 'Bay to Broadway' && COURSES[1].laps === 2 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset,10 PM Neon,Foggy Dawn', 'the courses file\'s three courses by its ids and names, three times of day')
 {
-  const c = buildRaceConfig(DEFAULT_SELECTION)
-  check(c.course.id === 'embarcadero-sprint' && c.timeOfDay.hour === 22 && !c.weather.wet && c.ability === 'zone' && c.traffic.density === 0.66 && c.police.level === 'medium', 'the default config')
-  const n = normalizeSelection({ course: 'nope', time: 7, weather: 'snow', ability: 'roar', traffic: 'high', extra: 1 })
-  check(n.course === DEFAULT_SELECTION.course && n.time === DEFAULT_SELECTION.time && n.weather === 'dry' && n.ability === 'roar' && n.traffic === 'high' && !('extra' in n), 'a value that is not a choice falls back to its default')
-  check(same(normalizeSelection(null), DEFAULT_SELECTION) && same(normalizeSelection('x'), DEFAULT_SELECTION), 'anything but an object gives the defaults')
+  const c = buildRaceConfig({}, COURSES)
+  check(c.course.id === 'bay-to-broadway' && c.timeOfDay.hour === 22 && !c.weather.wet && c.ability === 'zone' && c.traffic.density === 0.66 && c.police.level === 'medium', 'the default config, on the first course')
+  const n = normalizeSelection({ course: 'nope', time: 7, weather: 'snow', ability: 'roar', traffic: 'high', extra: 1 }, COURSES)
+  check(n.course === 'bay-to-broadway' && n.time === DEFAULT_SELECTION.time && n.weather === 'dry' && n.ability === 'roar' && n.traffic === 'high' && !('extra' in n), 'a value that is not a choice falls back to its default')
+  check(same(normalizeSelection(null, COURSES), { course: 'bay-to-broadway', ...DEFAULT_SELECTION }) && same(normalizeSelection('x', COURSES), normalizeSelection(null, COURSES)), 'anything but an object gives the defaults')
+  check(buildRaceConfig({}, []) === null, 'with no courses there is no config to start')
 }
 {
   const doc = makeDoc(), mount = new Node('div', doc), started = [], opens = []
-  const menu = raceMenu({ mount, document: doc, onStart: (c) => started.push(c), onOpenChange: (o) => opens.push(o) })
+  const menu = raceMenu({ mount, document: doc, courses: COURSES, onStart: (c) => started.push(c), onOpenChange: (o) => opens.push(o) })
   const dialog = menu.root
   const radios = (name) => dialog.all((n) => n.tagName === 'INPUT' && n.name === `race-${name}`)
   check(dialog.tagName === 'DIALOG' && dialog.hasClass('vx-dialog') && mount.children.includes(dialog) && !menu.isOpen, 'a closed kit dialog in the mount')
   check(dialog.all((n) => n.hasClass?.('vx-toggle-group')).length === 6 && dialog.all((n) => n.getAttribute?.('role') === 'radiogroup').length === 6, 'six kit toggle groups of real radios')
   check(radios('course').length === 3 && radios('time').length === 3 && radios('weather').length === 2 && radios('ability').length === 3 && radios('traffic').length === 4 && radios('police').length === 4, 'with every choice in its group')
   check(dialog.all((n) => n.hasClass?.('vx-kbd')).map((n) => n.textContent).join() === 'F6,Enter,Esc', 'its keys are named by kit key caps')
-  check(radios('time').find((r) => r.checked).value === 'neon-10pm' && byClass(dialog, 'note').textContent.includes('Waterfront'), 'the defaults are checked and the course note is shown')
+  check(radios('time').find((r) => r.checked).value === 'neon-10pm' && byClass(dialog, 'note').textContent.includes('Embarcadero'), 'the defaults are checked and the course note is shown')
 
   let prevented = 0
   const f6 = { code: 'F6', preventDefault: () => prevented++ }
@@ -318,13 +324,13 @@ check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset
 
   menu.open()
   const choose = (name, value) => { const r = radios(name).find((x) => x.value === value); radios(name).forEach((x) => { x.checked = x === r }); r.dispatch('change') }
-  choose('course', 'twin-peaks-downhill'); choose('time', 'foggy-dawn'); choose('weather', 'wet'); choose('ability', 'agro'); choose('traffic', 'high'); choose('police', 'off')
-  check(same(menu.selection, { course: 'twin-peaks-downhill', time: 'foggy-dawn', weather: 'wet', ability: 'agro', traffic: 'high', police: 'off' }), 'picking in each group changes the selection')
-  check(byClass(dialog, 'note').textContent.includes('summit'), 'the course note follows the pick')
+  choose('course', 'hillcrest-free-for-all'); choose('time', 'foggy-dawn'); choose('weather', 'wet'); choose('ability', 'agro'); choose('traffic', 'high'); choose('police', 'off')
+  check(same(menu.selection, { course: 'hillcrest-free-for-all', time: 'foggy-dawn', weather: 'wet', ability: 'agro', traffic: 'high', police: 'off' }), 'picking in each group changes the selection')
+  check(byClass(dialog, 'note').textContent.includes('any order'), 'the course note follows the pick')
   const go = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Start Race')
   go.click()
   const cfg = started[0]
-  check(started.length === 1 && cfg.course.id === 'twin-peaks-downhill' && cfg.course.laps === 1 && cfg.timeOfDay.hour === 6 && cfg.timeOfDay.fog === 0.75 && cfg.weather.wet && cfg.weather.rain === 0.8 && cfg.ability === 'agro' && cfg.traffic.density === 1 && cfg.police.density === 0 && cfg.police.level === 'off', 'Start Race hands over the resolved config')
+  check(started.length === 1 && cfg.course.id === 'hillcrest-free-for-all' && cfg.course.laps === 1 && cfg.timeOfDay.hour === 6 && cfg.timeOfDay.fog === 0.75 && cfg.weather.wet && cfg.weather.rain === 0.8 && cfg.ability === 'agro' && cfg.traffic.density === 1 && cfg.police.density === 0 && cfg.police.level === 'off', 'Start Race hands over the resolved config')
   check(!menu.isOpen && !dialog.open && opens.at(-1) === false, 'and closes the menu')
   go.click()
   check(started.length === 1, 'a Start press with the menu shut starts nothing')

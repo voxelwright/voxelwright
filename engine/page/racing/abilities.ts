@@ -3,15 +3,19 @@
 // ahead, drifts, near misses and air over the hills; a full meter buys one ability. Pure numbers in and out, like
 // nitro.ts (whose units, real-time rule and in-place outputs hold here too), so Node tests it as it is.
 //
-// The meter does not detect anything itself: the wake and the near misses come from nitro.ts's answer (`draft.strength`,
-// `nearMisses`). The street detects passes too (street.ts, `voxelwright:nearmiss`); a car's passes are counted by one
-// of the two, never both, or one pass pays twice.
+// The meter does not detect anything itself: the wake comes from nitro.ts's answer (`draft.strength`) and the near
+// misses from the street, their one detector (street.ts `onNearMiss`), as nitro.ts passes them on (`nearMisses`).
+// The Zone's `timeScale` is folded into the world's one pace on the page (main.ts `worldPace`), and the racing mix
+// hears the Zone from that pace alone (features/racing-mix.ts), so nothing here tells the mixer.
 import {
   emptyRacing, ease, envelope, safeDt,
   type RacingBody, type RacingImpulse, type RacingOutput, type RacingTargetKind, type Vec3,
 } from './nitro.ts'
 
 export type AbilityKind = 'zone' | 'roar' | 'agro'
+/** The abilities in the order the menu offers them, and the name each goes by on the HUD and in the menu. */
+export const ABILITY_KINDS = ['zone', 'roar', 'agro'] as const satisfies readonly AbilityKind[]
+export const ABILITY_NAMES: Readonly<Record<AbilityKind, string>> = { zone: 'ZONE', roar: 'ROAR', agro: 'AGRO' }
 
 /** Summed float steps fall short of a whole length by this much; a window ends on its last step at any frame rate. */
 const TIME_EPS = 1e-9
@@ -80,7 +84,7 @@ export interface AbilityContext {
   drifting?: boolean
   /** All four wheels off the ground. */
   airborne?: boolean
-  /** Near misses this step: nitro.ts `out.nearMisses`, or the street's for cars nitro.ts is not given, never both. */
+  /** Near misses this step: nitro.ts `out.nearMisses` (the street's, passed on). */
   nearMisses?: number
 }
 
@@ -184,7 +188,7 @@ export function createAbilities(): Abilities {
     reset() {
       out.meter = 0; out.active = null; out.zone = 0; out.massScale = 1; out.impactDamping = 0; out.smashThrough = false
       out.events.length = 0; out.impulses.length = 0
-      out.timeScale = 1; out.steeringBoost = 1; out.fovDelta = 0; out.motionBlurDelta = 0; out.mixerFlags.zoneSlowMo = false
+      out.timeScale = 1; out.steeringBoost = 1; out.fovDelta = 0; out.motionBlurDelta = 0
       t = 0; kick = -1; wasFull = false
     },
     step(ctx: AbilityContext): AbilityOutput {
@@ -232,7 +236,6 @@ export function createAbilities(): Abilities {
       if (out.zone < 1e-4 && out.active !== 'zone') out.zone = 0
       out.timeScale = 1 - (1 - ZONE.timeScale) * out.zone
       out.steeringBoost = 1 + ZONE.steering * out.zone
-      out.mixerFlags.zoneSlowMo = out.zone > 0.5
 
       // Agro: a window of its own length with a quick rise and fall.
       const agro = out.active === 'agro' ? envelope(t, AGRO.seconds, AGRO.attack, AGRO.release) : 0

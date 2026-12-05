@@ -8,7 +8,7 @@
 /** The page's whatever a realm offers: a rule asking for one is told no, and the page picks another. */
 export const OWN: Readonly<Record<string, string>> = {
   KeyW: 'forward', KeyS: 'back', KeyA: 'left', KeyD: 'right', KeyC: 'down',
-  KeyQ: 'the wand in hand', KeyX: 'what the wand shares',
+  KeyQ: 'the wand in hand', KeyX: 'what the wand shares; in a race, its special ability',
   KeyG: 'pick up and put down', KeyT: 'throw what is held; with nothing held, stop time and hold to wind it back',
   KeyB: 'on foot or flying', KeyP: 'the portal',
   // On foot V is the eye's, and the foot's mode is put over the offers whenever the body is taken up again (after a
@@ -25,8 +25,8 @@ export const OWN: Readonly<Record<string, string>> = {
  */
 export const YIELDED: Readonly<Record<string, string>> = {
   KeyE: 'get on a ride, take up an instrument, beside one',
-  KeyR: 'rain; open radio while driving', KeyF: 'fire ahead; take a stopped traffic car; repair while driving', KeyH: 'heat', KeyK: 'maps', KeyL: 'shadows',
-  KeyN: 'next radio station while driving',
+  KeyR: 'rain; open radio while driving; restart while a race runs (it wins then)', KeyF: 'fire ahead; take a stopped traffic car; repair while driving; free roam from a race\'s finish card', KeyH: 'heat', KeyK: 'maps', KeyL: 'shadows',
+  KeyN: 'next radio station while driving; the next course from a race\'s finish card',
   KeyI: 'toggle Studio IDE (Cmd/Ctrl+Shift+I)',
 }
 

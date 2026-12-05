@@ -187,6 +187,8 @@ interface Car {
   emergency?: EmergencyKind
   sirenActive?: boolean
   sirenYielding?: boolean
+  /** A race's car (`spawnRacer`): the speed it is told to hold, cells a second. It goes through lights and stop signs with a siren's caution. */
+  racer?: number
   /** Accumulated sim time (seconds) held behind a lane obstruction (crater, stalled robotaxi, or stopped car). */
   blockedAheadTime?: number
   /** True when queued behind an obstructed lane so trailing cars proactively change lanes or detour. */
@@ -594,11 +596,25 @@ export interface Street {
     route(carId: number, toX: number, toZ: number, archetype?: MacroArchetype): boolean
     clear(carId: number): void
     stats(): StreetMacroStats
+    /** The junction graph's router the street drives by, once it is loaded: craters added to it are the ones its cars go round. */
+    readonly router: JunctionRouter | null
   }
   /** Crowd AI telemetry counters (WASM ORCA/RVO2, panic flow fields, divergent roles & rain shelter, #164). */
   crowdAiStats(): CrowdAiStats
   /** Spawns an emergency vehicle (`police` | `ambulance`) with active siren cone and roof flashers (#164 Phase 3A). */
   spawnEmergency(opts?: { kind?: EmergencyKind; at?: readonly [number, number]; siren?: boolean; roadKey?: string; lane?: number; s?: number }): { id: number; kind: EmergencyKind; x: number; y: number; z: number; heading: number; road: string; sirenActive: boolean } | null
+  /**
+   * A race's rival (features/racing.ts): a car put in a lane of the road nearest `at` (cells), driving on along it at the
+   * speed `pace` last told it and through lights and stop signs with a siren's caution. Null with no road or car model
+   * here yet.
+   */
+  spawnRacer(opts: { at: readonly [number, number]; lane?: number }): { id: number; x: number; y: number; z: number; heading: number; road: string } | null
+  /** Tells a race's car what speed to hold (cells a second). False when that car is no longer driving here (the street let it go). */
+  pace(carId: number, cellsPerSecond: number): boolean
+  /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
+  remove(carId: number): boolean
+  /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. */
+  where(carId: number, out: Float64Array): boolean
   /** Recent pedestrian near-miss reaction cues readable by street/HUD/sound (#164 Phase 3A). */
   readonly nearMissCues: readonly PedestrianNearMissCue[]
   /** Deterministic xorshift32 PRNG state for traffic replay. */
@@ -4798,6 +4814,45 @@ export function street(o: {
   const aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[] = []
   const meCarScratch = { x: 0, y: 0, z: 0, hx: 0, hz: 0, halfL: 0, halfW: 0, v: 0, id: 0, offLane: false }
   const isOffLane = (c: Car) => !!(c.overtake || Math.abs(c.overtakeShift ?? 0) > 4 || Math.abs(c.laneShift ?? 0) > 4)
+  /** A driving car of model `m` put in a lane of a road (the one named, or the open one nearest `at` or the eye), clear of others where it can be. */
+  const putOnRoad = (m: Model, opts: { at?: readonly [number, number]; roadKey?: string; lane?: number; s?: number }, role: EmergencyKind | undefined, dress: (c: Car) => void): Car | null => {
+    let r: Road | undefined = opts.roadKey ? roads.get(opts.roadKey) : undefined
+    if (!r) {
+      const refX = opts.at ? opts.at[0] : (lastEye ? lastEye[0] : 0)
+      const refZ = opts.at ? opts.at[1] : (lastEye ? lastEye[2] : 0)
+      let bestD = Infinity
+      for (const cand of roads.values()) {
+        probes = Math.max(probes, 2)
+        if (!open(cand) || cand.len < 60) continue
+        const d = Math.hypot(cand.mx - refX, cand.mz - refZ)
+        if (d < bestD) { bestD = d; r = cand }
+      }
+    }
+    if (!r) return null
+    const lane = Math.max(0, Math.min(opts.lane ?? 0, r.lanes - 1))
+    let s = opts.s !== undefined ? Math.max(5, Math.min(r.len - 10, opts.s)) : Math.min(r.len * 0.25, 60)
+    lanePoint(r, lane, s, P)
+    if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) {
+      for (const tryS of [Math.max(10, s - 75), Math.min(r.len - 20, s + 75), r.len * 0.5]) {
+        lanePoint(r, lane, tryS, P)
+        if (!taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) { s = tryS; break }
+      }
+    }
+    const seedId = ids + 1
+    const prof = driverProfile(seedId, m.kind, role)
+    const c: Car = {
+      id: ids++, model: m, paint: -1, kind: 'traffic', seed: seedId,
+      x: P.x, y: 0, z: P.z, heading: 0, pitch: 0,
+      v: limit(r) * prof.speedBias * 0.75,
+      piece: null, shown: '', road: r, prev: null, next: null, lane, s,
+      hold: null, stuck: 0, profile: prof,
+    }
+    dress(c)
+    c.next = choose(r, m.kind)
+    pose(c)
+    traffic.push(c)
+    return c
+  }
   /** Retires a stalled/deadlocked/stubbed car immediately when unseen or beyond retire range, or marks it `retiring` while visible so it never pops out onscreen (#379). */
   const retireOrRemove = (c: Car, i: number, view: View, d: number): boolean => {
     if (d > TRAFFIC_RETIRE || unseen(c.x, c.z, view)) {
@@ -5024,7 +5079,7 @@ export function street(o: {
           safeSirenTarget = 0
         }
       }
-      const isEmergencyActive = !!(c.emergency && c.sirenActive)
+      const isEmergencyActive = !!(c.emergency && c.sirenActive) || c.racer !== undefined
       // At a junction of three ways or more: as its lights say, after a full stop at a sign, or by turns where nothing
       // controls it. Emergency vehicles with active siren slow briefly for caution then proceed through red lights.
       const left = r.len - c.s!
@@ -5127,7 +5182,7 @@ export function street(o: {
         if (!c.next && !isImmediateTunnelMouth(r) && left - 10 < gap) { gap = left - 10; lead = 0; why = 'end' }
       }
       // Individualized driver speed, rain wet-surface scaling, cornering slowdown, siren yield cap, and blast shock.
-      let v0 = limit(r) * profile.speedBias * rf.topSpeedScale
+      let v0 = c.racer ?? limit(r) * profile.speedBias * rf.topSpeedScale
       const nowDrive = simTime
       const isRT = c.model.kind === 'robotaxi'
       const nudged = !!c.honked && nowDrive - c.honked < 2.5
@@ -6838,6 +6893,7 @@ export function street(o: {
         const c = traffic.find((t) => t.id === carId)
         if (c) c.macro = undefined
       },
+      get router() { return streetMacro?.router ?? null },
       stats() {
         let routed = 0
         for (const c of traffic) if (c.macro) routed++
@@ -6869,42 +6925,38 @@ export function street(o: {
       const cars = carModels()
       const m = (kind === 'ambulance' ? ready.get('van') : ready.get('suv') ?? ready.get('saloon')) ?? cars[0] ?? robotaxiModels.values().next().value
       if (!m) return null
-      let r: Road | undefined = opts.roadKey ? roads.get(opts.roadKey) : undefined
-      if (!r) {
-        const refX = opts.at ? opts.at[0] : (lastEye ? lastEye[0] : 0)
-        const refZ = opts.at ? opts.at[1] : (lastEye ? lastEye[2] : 0)
-        let bestD = Infinity
-        for (const cand of roads.values()) {
-          probes = Math.max(probes, 2)
-          if (!open(cand) || cand.len < 60) continue
-          const d = Math.hypot(cand.mx - refX, cand.mz - refZ)
-          if (d < bestD) { bestD = d; r = cand }
-        }
-      }
-      if (!r) return null
-      const lane = Math.max(0, Math.min(opts.lane ?? 0, r.lanes - 1))
-      let s = opts.s !== undefined ? Math.max(5, Math.min(r.len - 10, opts.s)) : Math.min(r.len * 0.25, 60)
-      lanePoint(r, lane, s, P)
-      if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) {
-        for (const tryS of [Math.max(10, s - 75), Math.min(r.len - 20, s + 75), r.len * 0.5]) {
-          lanePoint(r, lane, tryS, P)
-          if (!taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) { s = tryS; break }
-        }
-      }
-      const seedId = ids + 1
-      const prof = driverProfile(seedId, m.kind, kind)
-      const c: Car = {
-        id: ids++, model: m, paint: -1, kind: 'traffic', seed: seedId,
-        x: P.x, y: 0, z: P.z, heading: 0, pitch: 0,
-        v: limit(r) * prof.speedBias * 0.75,
-        piece: null, shown: '', road: r, prev: null, next: null, lane, s,
-        hold: null, stuck: 0, profile: prof, emergency: kind, sirenActive,
-      }
-      c.next = choose(r, m.kind)
-      pose(c)
-      traffic.push(c)
+      const c = putOnRoad(m, opts, kind, (car) => { car.emergency = kind; car.sirenActive = sirenActive })
+      if (!c) return null
       aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
-      return { id: c.id, kind, x: c.x, y: c.y, z: c.z, heading: c.heading, road: r.key, sirenActive }
+      return { id: c.id, kind, x: c.x, y: c.y, z: c.z, heading: c.heading, road: c.road!.key, sirenActive }
+    },
+    spawnRacer(opts) {
+      const cars = carModels()
+      const m = ready.get('coupe') ?? ready.get('saloon') ?? cars[(ids * 7) % Math.max(1, cars.length)]
+      if (!m) return null
+      const c = putOnRoad(m, opts, undefined, (car) => { car.racer = car.v })
+      return c ? { id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading, road: c.road!.key } : null
+    },
+    pace(carId, cellsPerSecond) {
+      const c = traffic.find((t) => t.id === carId)
+      if (!c || c.racer === undefined) return false
+      c.racer = Number.isFinite(cellsPerSecond) ? Math.max(0, cellsPerSecond) : 0
+      return true
+    },
+    where(carId, out) {
+      let c: Car | undefined
+      for (let i = 0; i < traffic.length; i++) if (traffic[i].id === carId) { c = traffic[i]; break }
+      if (!c) return false
+      out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.v
+      return true
+    },
+    remove(carId) {
+      const i = traffic.findIndex((t) => t.id === carId)
+      if (i < 0) return false
+      const c = traffic[i]
+      letGo(c); hide(c); traffic.splice(i, 1)
+      if (c.emergency) aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
+      return true
     },
     get nearMissCues() { return nearMissCues },
     get rng() { return rng },
