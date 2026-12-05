@@ -1,7 +1,6 @@
 #include "../include/synthesizer.h"
 
 #include "../include/utilities.h"
-#include "../include/delta.h"
 
 #include <cassert>
 #include <cmath>
@@ -278,15 +277,13 @@ void Synthesizer::setInputSampleRate(double sampleRate) {
     }
 }
 
-int16_t Synthesizer::renderAudio(int inputSample) {
+float Synthesizer::renderSample(int inputSample) {
     const float airNoise = m_audioParameters.airNoise;
     const float dF_F_mix = m_audioParameters.dF_F_mix;
     const float convAmount = m_audioParameters.convolution;
 
     float signal = 0;
     for (int i = 0; i < m_inputChannelCount; ++i) {
-        const float r_0 = 2.0 * ((double)rand() / RAND_MAX) - 1.0;
-
         const float jitteredSample =
             m_filters[i].jitterFilter.fast_f(m_inputChannels[i].transferBuffer[inputSample]);
 
@@ -297,14 +294,14 @@ int16_t Synthesizer::renderAudio(int inputSample) {
 
         const float noise = 2.0 * ((double)rand() / RAND_MAX) - 1.0;
         const float r =
-            m_filters->airNoiseLowPass.fast_f(noise);
+            m_filters[i].airNoiseLowPass.fast_f(noise);
         const float r_mixed =
             airNoise * r + (1 - airNoise);
 
         float v_in =
             f_p * dF_F_mix
             + f * r_mixed * (1 - dF_F_mix);
-        if (fpclassify(v_in) == FP_SUBNORMAL) {
+        if (std::fpclassify(v_in) == FP_SUBNORMAL) {
             v_in = 0;
         }
 
@@ -315,7 +312,11 @@ int16_t Synthesizer::renderAudio(int inputSample) {
         signal += v;
     }
 
-    signal = m_antialiasing.fast_f(signal);
+    return m_antialiasing.fast_f(signal);
+}
+
+int16_t Synthesizer::renderAudio(int inputSample) {
+    const float signal = renderSample(inputSample);
 
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
     const float v_leveled = m_levelingFilter.f(signal) * m_audioParameters.volume;
@@ -343,4 +344,24 @@ Synthesizer::AudioParameters Synthesizer::getAudioParameters() {
 void Synthesizer::setAudioParameters(const AudioParameters &params) {
     std::lock_guard<std::mutex> lock(m_lock0);
     m_audioParameters = params;
+}
+
+int Synthesizer::renderOffline(std::vector<float> *out) {
+    // Voxelwright: render everything written since the last call on the calling
+    // thread, with no leveller, so a run is repeatable and loudness between runs
+    // is kept. Never mix with startAudioRenderingThread().
+    std::lock_guard<std::mutex> lk(m_inputLock);
+    const int n = std::min(
+        (int)m_inputChannels[0].data.size(), m_inputBufferSize);
+    for (int i = 0; i < m_inputChannelCount; ++i) {
+        m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
+        m_inputChannels[i].data.removeBeginning(n);
+        m_filters[i].airNoiseLowPass.setCutoffFrequency(
+            static_cast<float>(m_audioParameters.airNoiseFrequencyCutoff), m_audioSampleRate);
+        m_filters[i].jitterFilter.setJitterScale(m_audioParameters.inputSampleNoise);
+    }
+    for (int i = 0; i < n; ++i) {
+        out->push_back(renderSample(i) * m_audioParameters.volume);
+    }
+    return n;
 }

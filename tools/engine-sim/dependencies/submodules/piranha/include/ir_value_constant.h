@@ -1,6 +1,7 @@
 #ifndef PIRANHA_IR_VALUE_CONSTANT_H
 #define PIRANHA_IR_VALUE_CONSTANT_H
 
+#include <type_traits>
 #include "ir_value.h"
 
 #include "ir_token_info.h"
@@ -45,10 +46,11 @@ namespace piranha {
         }
 
         template <typename _T>
-        const _T validateData(const _T &data, bool recordErrors = false) { return data; }
-
-        template <>
-        const piranha::native_string validateData<piranha::native_string>(const piranha::native_string &data, bool recordErrors) {
+        const _T validateData(const _T &data, bool recordErrors = false) {
+            if constexpr (!std::is_same_v<_T, piranha::native_string>) {
+                return data;
+            }
+            else {
             piranha::native_string res;
             piranha::native_string::const_iterator it = data.begin();
             while (it != data.end()) {
@@ -69,6 +71,7 @@ namespace piranha {
             }
 
             return res;
+                    }
         }
 
         std::string valueToString() const {

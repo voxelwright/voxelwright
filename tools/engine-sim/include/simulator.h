@@ -36,6 +36,8 @@ public:
     void releaseSimulation();
 
     virtual void startFrame(double dt);
+    // Voxelwright: a frame of exactly `steps` steps, for offline rendering (no latency chasing).
+    void startFixedFrame(int steps);
     bool simulateStep();
     virtual double getTotalExhaustFlow() const;
     int readAudioOutput(int samples, int16_t *target);

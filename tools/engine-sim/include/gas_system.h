@@ -7,13 +7,17 @@
 #include <cfloat>
 #include <cmath>
 
+// Voxelwright: at namespace scope so `const Mix &mix = {}` defaults compile on
+// GCC (a nested struct with member initialisers is incomplete inside its class).
+struct GasMix {
+    double p_fuel = 0.0;
+    double p_inert = 1.0;
+    double p_o2 = 0.0;
+};
+
 class GasSystem {
     public:
-        struct Mix {
-            double p_fuel = 0.0;
-            double p_inert = 1.0;
-            double p_o2 = 0.0;
-        };
+        using Mix = GasMix;
 
         struct State {
             double n_mol = 0.0;

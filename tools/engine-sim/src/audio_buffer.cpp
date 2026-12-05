@@ -1,4 +1,6 @@
 #include "../include/audio_buffer.h"
+#include <cmath>
+#include <cstdlib>
 
 #include <assert.h>
 

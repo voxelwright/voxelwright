@@ -11,6 +11,7 @@
 
 #include <cinttypes>
 #include <thread>
+#include <vector>
 #include <mutex>
 #include <atomic>
 #include <condition_variable>
@@ -87,6 +88,8 @@ class Synthesizer {
         double getInputSampleRate() const { return m_inputSampleRate; }
 
         int16_t renderAudio(int inputOffset);
+        float renderSample(int inputOffset);
+        int renderOffline(std::vector<float> *out);
 
         double getLevelerGain();
         AudioParameters getAudioParameters();

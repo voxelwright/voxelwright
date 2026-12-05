@@ -27,15 +27,13 @@ namespace es_script {
         static const piranha::ChannelType ThrottleChannel;
     };
 
+    // Declared only: a lookup of an unregistered type fails to link.
     template <typename Type>
-    extern inline const piranha::ChannelType *LookupChannelType() {
-        static_assert(false, "Invalid type lookup");
-        return nullptr;
-    }
+    inline const piranha::ChannelType *LookupChannelType();
 
 #define ASSIGN_CHANNEL_TYPE(type, channel) \
     class type; \
-    template <> extern inline const piranha::ChannelType *LookupChannelType<type>() { \
+    template <> inline const piranha::ChannelType *LookupChannelType<type>() { \
         return &ObjectChannel::channel; \
     }
 

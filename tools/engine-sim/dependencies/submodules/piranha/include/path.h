@@ -1,25 +1,22 @@
 #ifndef PIRANHA_PATH_H
 #define PIRANHA_PATH_H
 
+#include <filesystem>
 #include <string>
-
-// Forward Boost declaration
-namespace boost {
-    namespace filesystem {
-        class path;
-    } /* namespace filesystem */
-} /* namespace boost */
 
 namespace piranha {
 
-    class Path {        
-    protected: Path(const boost::filesystem::path &path);
+    // Voxelwright: std::filesystem replaces Boost.Filesystem, and the path is
+    // held by value (the old heap pointer leaked in getParentPath and was freed
+    // before being read on self-assignment).
+    class Path {
+    protected: Path(const std::filesystem::path &path);
     public:
         Path(const std::string &path);
         Path(const char *path);
-        Path(const Path &path);
-        Path();
-        ~Path();
+        Path(const Path &path) = default;
+        Path() = default;
+        ~Path() = default;
 
         std::string toString() const;
 
@@ -29,7 +26,7 @@ namespace piranha {
 
         void getParentPath(Path *path) const;
 
-        const Path &operator =(const Path &b);
+        Path &operator =(const Path &b) = default;
 
         std::string getExtension() const;
         std::string getStem() const;
@@ -38,10 +35,7 @@ namespace piranha {
         bool exists() const;
 
     protected:
-        boost::filesystem::path *m_path;
-
-    protected:
-        const boost::filesystem::path &getBoostPath() const { return *m_path; }
+        std::filesystem::path m_path;
     };
 
 } /* namespace piranha */

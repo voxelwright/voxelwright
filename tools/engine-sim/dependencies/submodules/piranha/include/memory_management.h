@@ -5,13 +5,13 @@
 
 namespace piranha {
 
-    typedef unsigned __int64 mem_size;
+    typedef unsigned long long mem_size;
 
     constexpr mem_size KB = 1000;
     constexpr mem_size MB = 1000 * KB;
     constexpr mem_size GB = 1000 * MB;
 
-#define CHECK_ALIGNMENT(pointer, required) assert((((unsigned __int64)((char *)(pointer))) % (required)) == 0)
+#define CHECK_ALIGNMENT(pointer, required) assert((((unsigned long long)((char *)(pointer))) % (required)) == 0)
 
 } /* namespace piranha */
 
