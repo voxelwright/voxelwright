@@ -321,6 +321,35 @@ console.log('9. wrecked notice when ridden vehicle breaks')
   )
 }
 
+// 9b. A race keeps its driver in (#704): while `race.keep` is on, the core is told to keep the driven car (a blow that
+// would break it marks it wrecked, told.ts `wrecked`, and the race puts it back on the course); off, or driving
+// another car, it is let go, so free roam breaks cars as in 9. A refit is a repair that leaves some wear spent.
+console.log('9b. a race keeps the driven car')
+{
+  const h = harness()
+  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), name: 'racer', low: low() }
+  const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
+  const car = await h.spawn(making, com, at)
+  const other = await h.spawn({ ...making, name: 'spare' }, com, [at[0] + 100, at[1], at[2]])
+  const keeps = () => h.sent.filter((a) => a.keep).map((a) => `${a.keep.id}:${a.keep.on}`)
+  h.alive.mount(car)
+  h.alive.frame(1 / 60)
+  check(keeps().length === 0, `free roam: no car is kept (${keeps()})`)
+  h.alive.race.keep = true
+  h.alive.frame(1 / 60); h.alive.frame(1 / 60)
+  check(keeps().join() === `${car.id}:true`, `a race keeps the driven car, told once (${keeps()})`)
+  h.alive.heard(said(0), { ...told, live: [{ ...told.live?.[0], id: car.id, wrecked: true, needsRepair: true, frame: [0, 0, 0, 1] }] })
+  check(h.alive.riding === car && car.state?.wrecked === true && h.notices.length === 0, 'a kept car told wrecked keeps its driver, with no wrecked notice')
+  h.alive.refit(car, 0.5)
+  check(h.sent.some((a) => a.repair === car.id && a.wear?.id === car.id && a.wear.wear === 0.5), 'a refit asks for a repair leaving half the wear')
+  h.alive.mount(other)
+  h.alive.frame(1 / 60)
+  check(keeps().slice(1).join() === `${car.id}:false,${other.id}:true`, `driving another car moves the keep to it (${keeps()})`)
+  h.alive.race.keep = false
+  h.alive.frame(1 / 60)
+  check(keeps().at(-1) === `${other.id}:false`, `the race over, the car is let go and breaks as any other (${keeps()})`)
+}
+
 // 7. One seat, two pages (#410): in a shared world the world says whether there is a seat. Got on at once as ever; told
 // no (someone else rides it, it is gone, the world has stopped), the page sets the rider down and says why. Unheard,
 // or with no world at all, nothing is undone.
