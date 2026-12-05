@@ -207,7 +207,12 @@ async function runWorkbenchBake(body) {
 
 async function handleWorkbenchRoute(req, res, url) {
   if (!(studioOn || workbenchOn) || !url.pathname.startsWith('/workbench/')) return false
-  if (!isLoopbackReq(req)) { send(res, 403, 'loopback only'); return true }
+  // Baked assets are read-only and may be viewed from the owner's tailnet (`tailscale serve`, which proxies from
+  // loopback with the ts.net name as Host); bake, mask and every other workbench route stays loopback only.
+  const remoteLoop = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress ?? '')
+  const tailnetRead = req.method === 'GET' && url.pathname.startsWith('/workbench/asset/') && remoteLoop && !foreign(req)
+    && tailnet(String(req.headers.host ?? '').replace(/:\d+$/, ''))
+  if (!isLoopbackReq(req) && !tailnetRead) { send(res, 403, 'loopback only'); return true }
 
   if (req.method === 'GET' && url.pathname.startsWith('/workbench/asset/')) {
     let rawRel = ''

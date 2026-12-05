@@ -238,7 +238,7 @@ Three things change while you drive.
 
 - The horn ducks the radio by 60%. A hard landing or a crash ducks it for a moment. It never drops below 32%, and it comes back slowly.
 - Playback continues seamlessly between the landing page, walking on foot, and getting in or out of a car.
-- The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (`localStorage` `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
+- The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (the save's `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
 - The now-playing line and the station toast name the song and the station, never the model or synth that made it; `test/radio.mjs` fails if a generator credit shows.
 - The radio starts off for new players and stays off when they enter a car. Press N or Play to start Bay Drive FM, or choose a station in the Radio picker. A `?radio=` override can set the starting station.
 
@@ -307,13 +307,47 @@ What people say has no voice unless the address asks for one. In a shared world,
 | `?music=1` | the place's music |
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
+| `?engines=sim` | each combustion car plays its own simulated engine (below) instead of the shared engine beds |
+
+## A car's own engine
+
+With `?engines=sim`, every combustion car plays its own engine, simulated. It is off by default until it sounds like a real engine: the owner's first listen (December 5, 2026) found it right as a simulation but far from a recording, and that work continues in #715. The Richter K3's engine is the first on the simulator's new sound (below); nobody has yet listened to it beside a recording. [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of a real engine design and makes its sound from the exhaust. Nothing is simulated while you play: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
+
+| Car | Engine |
+| --- | --- |
+| Richter K3 | BMW B58 3.0 L inline-six turbo |
+| sports coupe | 4.5 L flat-plane V8 |
+| Apex Courier RS | 2.5 L turbo flat-four, unequal-length headers |
+| blue saloon, and any car a player makes | 2.0 L inline-four |
+| delivery van | 3.5 L 60-degree V6 |
+| box truck | 7.4 L big-block V8 |
+| kart | 206 cc single (a racing kart's four-stroke) |
+| FogRunner 150 moped | 150 cc single |
+
+Which car plays which engine is [profiles.json](https://github.com/voxelwright/voxelwright/blob/main/tools/engine-sim/engines/voxelwright/profiles.json): its `match` is tested against the car's name. Electric cars and scooters keep their own beds.
+
+**How a set is made.** For each engine, `engine-loops.mjs` holds the crank on engine-sim's dynamometer at a ladder of rpm from idle to redline, each rung at most 28% above the last, once with the throttle open (on load) and once closed (off load: the car coasting, the engine turned by the wheels). From each render it cuts a loop of a whole number of engine cycles (two turns of the crank), about 1.2 s, on the crank marks the renderer writes, and folds its last 30 ms over its first so it comes round without a click. Each loop is set to a designed loudness, from -27 dB at idle to -17 dB at redline on load, and off load 4 dB under that at idle (the game idles on the off-load set) and 8 dB under at redline, and the loops are laid end to end, each twice, in one MP3 per engine (about 0.5 MB). The manifest's `engines` entry says where each loop's window starts. The window starts half a loop in, so if a browser's decoder shifts the file by a few milliseconds the window still holds the same periodic sound.
+
+**An engine that is not held still.** A real engine never repeats a cycle: each burn is a little faster or slower than the last, the crank speeds up at every firing, and an idle wanders by half a percent to a percent. Measured against steady recordings of three real idles, the first renders were the same cycle over and over (0.98 like themselves a cycle later, where the recordings are 0.82 to 0.93) and the Richter's "idle" was not burning at all. The simulator now draws each burn (how fast the flame goes, how long its kernel takes, and now and then a partial burn or a misfire), and makes the sound from what leaves the tailpipe: the pipe breathing, each firing's sharp edge less what the silencers take off, and the hiss of the gas through the exhaust valves, which comes in a burst with each firing and grows with load. A profile with `"load": "soft"` is rendered driving a car through a driveline that gives, and with `"free_idle": true` its idle is the engine idling by itself on a governor, in a 4 s loop. The Richter K3's engine is the only one moved over so far; its idle loop is now 0.85 like itself a cycle later and 0.40 four cycles later, and its file is 583 KB. The other seven are still held rigidly and use the simulator's first sound.
+
+**How it plays.** [sim-engine.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sim-engine.ts) cuts each loop out of the decoded file and hands them to the synthesiser's audio thread ([dsp.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/dsp.ts) `EngineLoops`, the `village-engine` worklet). The game's rpm (0.15 at idle, 1 at the shift) becomes the engine's own between its idle and redline. Every loop is read from one engine phase, the cycles turned so far, so each sounds at exactly that rpm and the two rungs either side are in step; they are crossfaded by amplitude on log rpm. When the loops arrive, each rung's mean cycle is lined up with its neighbour's, so a decoder that shifts the file cannot put them out of step. Rungs left at random phases cancelled each other by up to 17 dB between rungs, and differently on every drive; in step the level stays within 2.2 dB. The pedal crossfades on load and off load (equal power, eased over 60 ms). It goes into the same cabin and vehicle acoustics as the other driven beds. While it sounds, the shared `engine` and `engine_high` beds and the synthesiser's engine stay silent; the `turbo` whistle, tyres, road and foley are unchanged. Until a car's engine has loaded, or when there is no engine pack, the shared beds play as before.
+
+**Checked by** `node engine/test/engine-loops.mjs`: each loop turns within 2% of the rpm it is played as and sits on the harmonics of its own engine cycle (rpm / 120 for a four-stroke), at least 6 dB above the gaps between them and above the same comb a semitone off, there is no click where it comes round, the window is periodic, the player's level between any two rungs stays within 3 dB at any start phase (and the check fails when the rungs are put out of step), off load is at least 3 dB under on load, and on load does not get quieter as rpm rises. An engine that idles by itself is held differently at idle: its loop must be 0.6 to 0.93 like itself one cycle later (a held or motored engine is 0.98, and that check fails on the Richter's old file), the comb is not applied to it (a 1% wander moves its 48th harmonic half a tooth, and real idles score 0 to 23 dB on it), and between it and the rung above the level may dip 4 dB, since a firing idle and a driven engine are different sounds. It also holds the player's sums and that every car in `profiles.json` gets its engine.
+
+To change an engine, edit its `.mr` under `tools/engine-sim/engines/voxelwright/`, then:
+
+```sh
+uvx cmake -S tools/engine-sim -B tools/engine-sim/build && uvx cmake --build tools/engine-sim/build -j 16
+node engine/sound/engine-loops.mjs --only b58
+node engine/test/engine-loops.mjs --only b58
+```
 
 ## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
 
 When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, and replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips.
 
 - **Powertrain-aware vehicles & autonomous Waymo/PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
-  - **Combustion cars**: dual-RPM `engine` + `engine_high` crossfade, `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
+  - **Combustion cars**: each car's own simulated engine (see [A car's own engine](#a-cars-own-engine)); the shared dual-RPM `engine` + `engine_high` crossfade plays until it loads or when there is none. Also the `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
   - **Electric cars** (PayMo robotaxis, Pious Hybrid, EVs): single-speed direct drive with low-speed AVAS harmonic hum (`ev_hum`), smooth traction inverter whine (`ev_motor`), soft power-latch door (`world_ev_door`), boot chime (`world_ev_start`), and electric torque surge (`world_ev_boost`) with zero combustion shift or exhaust pops.
   - **Electric scooters** (`VoltZip E-Scooter`): brushless hub-motor whirr (`scooter_motor`), light 10-inch wheel asphalt buzz (`scooter_roll`), rental unlock/lock digital chirps (`world_scooter_unlock`/`lock`), metallic handlebar bell (`world_scooter_bell`), and light curb landing clack (`world_scooter_thump`).
   - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum (`waymo_avas`) plus lifelike stuck-in-traffic cues (`world_waymo_stuck_chime`, `world_waymo_hazard_tick`, `world_waymo_lidar_scan`, `world_waymo_brake_sigh`, `world_waymo_support_beep`, `world_waymo_reverse`, and `world_waymo_yield`).

@@ -1,19 +1,12 @@
-// Configurable Studio Lighting Rig & NFS Heat–inspired linear LED tube presets (#630).
+// Configurable Studio Lighting Rig & tuning-garage linear LED tube presets (#630).
 // Generalized for any asset on the Studio Podium or in the city; auto-scales around asset bounds.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 
 import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
 import type { TubeLightSpec, TubeLightsConfig } from './tube-lights.ts'
+import { STUDIO_LIGHT_PRESETS, type StudioLightPresetId, type StudioLightPresetMeta } from './studio/workbench-presets.ts'
 
-export type StudioLightPresetId =
-  | 'nfs-white'
-  | 'nfs-neon'
-  | 'nfs-cyber'
-  | 'zebra-tunnel'
-  | 'sunlight'
-  | 'golden-hour'
-  | 'overcast'
-  | 'street-night'
+export { STUDIO_LIGHT_PRESETS, hexToLinearRgb, linearRgbToHex, type StudioLightPresetId, type StudioLightPresetMeta } from './studio/workbench-presets.ts'
 
 export interface StudioTubeLocalSpec {
   id: string
@@ -37,13 +30,6 @@ export interface StudioPointLightSpec {
   intensity: number
   range: number
   enabled: boolean
-}
-
-export interface StudioLightPresetMeta {
-  id: StudioLightPresetId
-  label: string
-  description: string
-  category: 'studio' | 'outdoor' | 'night'
 }
 
 export interface StudioLightingState {
@@ -85,17 +71,6 @@ export interface StudioLightingPatch {
   points?: StudioPointLightSpec[]
 }
 
-export const STUDIO_LIGHT_PRESETS: readonly StudioLightPresetMeta[] = [
-  { id: 'nfs-white', label: 'NFS White', description: 'Dark glossy epoxy studio with angled white LED frames, overhead loop & floor bars', category: 'studio' },
-  { id: 'nfs-neon', label: 'NFS Neon', description: 'Darkroom magenta twin V-chevron LED walls for high-contrast paint & glass ribbons', category: 'studio' },
-  { id: 'nfs-cyber', label: 'Cyan / Pink', description: 'Dual-tone cyan & magenta split rig to expose left/right normal & bevel balance', category: 'studio' },
-  { id: 'zebra-tunnel', label: 'Zebra Tunnel', description: 'Class-A surfacing inspection light strips to catch sub-degree ripples & creases', category: 'studio' },
-  { id: 'sunlight', label: 'Direct Sun', description: 'Clear midday direct sunlight on open Studio Podium', category: 'outdoor' },
-  { id: 'golden-hour', label: 'Golden Hour', description: 'Low warm grazing sunlight (11 deg) that exposes flank & hood surface waves', category: 'outdoor' },
-  { id: 'overcast', label: 'Overcast', description: 'Diffused softbox overcast sky for true base albedo & glass tint balance', category: 'outdoor' },
-  { id: 'street-night', label: 'Street Night', description: 'Night podium with warm sodium + cool storefront LEDs and wet sheen', category: 'night' },
-]
-
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
 const t = (
@@ -131,7 +106,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         floorGloss: 0.94,
         envDim: 1,
         tubes: [
-          // Large crisp overhead rectangular light loop (y = 29 = 2.9 m, frames top of hero shot like NFS Heat Refs A & C)
+          // Large crisp overhead rectangular light loop (y = 29 = 2.9 m, frames top of hero shot like garage refs A & C)
           t('ov-left', 'Overhead Left', 'overhead', [-32, 29, -22], [32, 29, -22], white, 3.8, 0.42),
           t('ov-right', 'Overhead Right', 'overhead', [-32, 29, 22], [32, 29, 22], white, 3.8, 0.42),
           t('ov-front', 'Overhead Front', 'overhead', [32, 29, -22], [32, 29, 22], white, 3.6, 0.42),
@@ -172,7 +147,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         floorGloss: 0.96,
         envDim: 1,
         tubes: [
-          // Clean monumental double-rail magenta V-chevrons grounded on the floor towering past frame top (NFS Heat Ref B).
+          // Clean monumental double-rail magenta V-chevrons grounded on the floor towering past frame top (garage ref B).
           // Inner & outer V-rails meet cleanly at floor apex (y = 0.0) and extend past y = 78 so zero ends dangle in frame!
           t('chev-f1-l', 'Front Chevron 1L', 'chevron', [36, 0.0, -3], [36, 78, -56], magenta, 3.8, 0.38),
           t('chev-f1-r', 'Front Chevron 1R', 'chevron', [36, 0.0, -3], [36, 78, 50], magenta, 3.8, 0.38),
@@ -190,7 +165,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
           t('neon-ov-1', 'Overhead Ribbon 1', 'overhead', [-30, 29, -8], [30, 29, -8], hotPink, 3.6, 0.32),
           t('neon-ov-2', 'Overhead Ribbon 2', 'overhead', [-30, 29, 8], [30, 29, 8], hotPink, 3.6, 0.32),
           // Rich off-camera rear softbox magenta fill bars behind the rear camera (-x = -66) so the rear hatch & fenders
-          // glow with vivid NFS Heat Ref B magenta paint sheen instead of dark brown!
+          // glow with vivid garage ref B magenta paint sheen instead of dark brown!
           t('neon-rear-fill', 'Rear Bounce Fill', 'overhead', [-66, 22, -32], [-66, 22, 32], hotPink, 5.8, 0.55),
           t('neon-rear-low', 'Rear Lower Key', 'overhead', [-66, 10, -24], [-66, 10, 24], magenta, 4.8, 0.50),
         ],
@@ -395,19 +370,4 @@ export function emitStudioPoints(
     // Keep range < 70 or use LIGHT_CAR so saturated studio colors bypass lights.ts's traffic-signal damper.
     sink.addPoint(w[0], w[1], w[2], pt.color[0] * pt.intensity, pt.color[1] * pt.intensity, pt.color[2] * pt.intensity, Math.max(10, pt.range * scale), 6, 1.0, 95, LIGHT_CAR)
   }
-}
-
-/** Converts hex `#rrggbb` to linear-ish RGB `[0..1, 0..1, 0..1]` for UI color pickers. */
-export function hexToLinearRgb(hex: string): [number, number, number] {
-  const clean = hex.replace(/^#/, '')
-  const n = Number.parseInt(clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean, 16)
-  if (!Number.isFinite(n)) return [1, 1, 1]
-  const srgb = (c: number) => Math.pow(c / 255, 2.2)
-  return [srgb((n >> 16) & 255), srgb((n >> 8) & 255), srgb(n & 255)]
-}
-
-/** Converts linear RGB `[0..1]` to `#rrggbb` for UI color pickers. */
-export function linearRgbToHex(rgb: readonly [number, number, number]): string {
-  const toByte = (v: number) => Math.round(Math.pow(clamp(v, 0, 1), 1 / 2.2) * 255).toString(16).padStart(2, '0')
-  return `#${toByte(rgb[0])}${toByte(rgb[1])}${toByte(rgb[2])}`
 }

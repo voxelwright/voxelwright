@@ -19,7 +19,7 @@
 //
 //   node engine/test/racing-ai.mjs
 import { spawnSync } from 'node:child_process'
-import { getHeapSpaceStatistics } from 'node:v8'
+import { COUNTING_FLAGS, control, youngUsed } from './young-bytes.mjs'
 import { J_ALLEY, J_SHORTCUT, JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
 import { ROLE_CHASE, ROLE_FLANK, ROLE_FRONT, ROLE_NONE } from '../page/race-ai.ts'
 import {
@@ -205,8 +205,7 @@ if (probe) {
   const cops = new PursuitDirector(router)
   for (let u = 0; u < 4; u++) cops.addUnit()
   const sink = { quality: 'high', dark: 1, eyeX: 0, eyeY: 0, eyeZ: 0, fwdX: 0, fwdY: 0, fwdZ: 1, lamps: 0, addPoint() { this.lamps++ }, addSpot() {}, addVehicle() {}, addStreetLamps() {} }
-  const youngUsed = () => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space').space_used_size
-  // What reading the counter costs, to take off the measurement.
+  // What reading the counter costs, to take off the measurement (young-bytes.mjs is the one reader).
   const c0 = youngUsed(), c1 = youngUsed(), readCost = c1 - c0
   // Warm the router as the street's traffic does in the page (junction-graph.mjs's probe does the same).
   const out = new Int32Array(1024), starts = new Int32Array(5)
@@ -258,11 +257,14 @@ if (probe) {
     if (frame === 2 * RACE_FRAMES || frame === 3 * RACE_FRAMES || frame === 6 * RACE_FRAMES || frame === 7 * RACE_FRAMES) { legs[mark] = stat[0]; chases[mark] = stat[1]; young[mark++] = youngUsed() }
     if (frame < 7 * RACE_FRAMES) tick(frame)
   }
+  // The positive control, in this process after the windows: the counter must see a known allocation.
+  const ctl = control()
   console.log(JSON.stringify({
     frames: RACE_FRAMES,
     early: young[1] - young[0] - readCost,
     bytes: young[3] - young[2] - readCost,
     legs: legs[3] - legs[2], chases: chases[3] - chases[2], lamps: sink.lamps, kept: kept.length,
+    control: ctl.bytes, controlLeast: ctl.least,
   }))
   process.exit(0)
 }
@@ -564,11 +566,15 @@ console.log('6. No allocation a frame')
   const runProbe = (...flags) => {
     // --single-threaded: V8 optimises on the main thread, so what is optimised when is the same every run and the
     // early count repeats to the byte.
-    const args = ['--single-threaded', '--max-semi-space-size=256', '--min-semi-space-size=256', new URL(import.meta.url).pathname, '--alloc-probe', ...flags]
+    const args = [...COUNTING_FLAGS, new URL(import.meta.url).pathname, '--alloc-probe', ...flags]
     const child = spawnSync(process.execPath, args, { encoding: 'utf8', env: process.env, timeout: 300000 })
     try { return JSON.parse(child.stdout.trim().split('\n').at(-1) ?? '') } catch { console.error(child.stdout, child.stderr); return null }
   }
   const clean = runProbe(), unplanned = runProbe('--no-plan'), leaky = runProbe('--leak')
+  // The counter reads a deliberate allocation in each child (young-bytes.mjs `control`): a reader that returned 0 fails here.
+  for (const [name, p] of [['clean', clean], ['no plan', unplanned], ['leak', leaky]]) {
+    check(!!p && p.control >= p.controlLeast, p ? `${name} child: the counter sees a known allocation (${p.control} bytes counted for at least ${p.controlLeast})` : `${name} probe ran`)
+  }
   // A collection inside a window would make its count negative. One boxed number a frame is 16 bytes a frame; the
   // bound is two. What is left (about 1.4 bytes a frame early, 0.3 to 1 warm) is route costing at leg changes and
   // code V8 has not optimised yet. The early race is what catches a boxing fault: a helper returning a double into
@@ -582,9 +588,11 @@ console.log('6. No allocation a frame')
     ? `early too (race 3, before V8 has optimised everything), with the pincer planner left out: ${unplanned.early} bytes, ${(unplanned.early / unplanned.frames).toFixed(2)} a frame`
     : 'early probe ran')
   check(!!leaky && leaky.bytes >= leaky.frames * 16, leaky ? `the probe counts a deliberate small array a frame: ${leaky.bytes} bytes (${(leaky.bytes / leaky.frames).toFixed(0)} a frame)` : 'leak probe ran')
-  // Not a gate: race-ai.ts's InterceptPlanner boxes numbers (Math.max, router.cost) until V8 moves it from Maglev to
-  // TurboFan, which at two plans a second takes a few races.
-  if (clean && unplanned) console.log(`       race 3 with the planner: ${((clean.early - unplanned.early) / 1024).toFixed(0)} KB more, from race-ai's pincer planner before V8 optimises it fully`)
+  // What the pincer planner costs before V8's top tier has it (about 1,100 plans). Its own scalars no longer box
+  // (race-ai.ts `InterceptPlanner.f`, #704: 627,368 bytes in race 3 before, 199,280 after); what is left is the
+  // router's search and reach in V8's middle tier. Held under 256 KB so it cannot come back unseen.
+  const PLANNER_EARLY_MOST = 256 * 1024
+  if (clean && unplanned) check(clean.early - unplanned.early < PLANNER_EARLY_MOST, `race 3 with the planner: ${clean.early - unplanned.early} bytes more (under ${PLANNER_EARLY_MOST}), from the router before V8 optimises it fully`)
 }
 
 if (failures.length) {

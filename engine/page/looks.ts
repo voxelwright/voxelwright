@@ -12,6 +12,7 @@
 import { NEAR, FAR, GLOWS_OVER } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
+import { save } from './save.ts'
 
 export type LookThemeId = 'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16' | 'retrowave'
 
@@ -214,10 +215,10 @@ export function isLookThemeId(value: string): value is LookThemeId {
 
 const LOOK_STORAGE_KEY = 'voxelwright.look.theme'
 
-/** Reads the persisted look theme from `localStorage`, failing soft if storage is blocked. */
+/** Reads the kept look theme from the save (`save.prefs`). */
 export function loadSavedLookTheme(): LookThemeId {
   try {
-    const raw = globalThis.localStorage?.getItem(LOOK_STORAGE_KEY)
+    const raw = save.prefs.getItem(LOOK_STORAGE_KEY)
     if (raw && isLookThemeId(raw)) return raw
   } catch {
     // Storage blocked or unavailable (private browsing / sandbox).
@@ -225,10 +226,10 @@ export function loadSavedLookTheme(): LookThemeId {
   return 'natural'
 }
 
-/** Persists the player's look theme in `localStorage`, failing soft if storage is blocked. */
+/** Keeps the player's look theme in the save (`save.prefs`). */
 export function saveLookTheme(theme: LookThemeId): void {
   try {
-    globalThis.localStorage?.setItem(LOOK_STORAGE_KEY, theme)
+    save.prefs.setItem(LOOK_STORAGE_KEY, theme)
   } catch {
     // Best-effort persistence.
   }

@@ -25,6 +25,22 @@ export function sitePath(base, p) {
 /** The origin's "/": the landing when the site owns the origin, otherwise the app mounted there. */
 export const HOME = "/";
 
+/**
+ * The light front page (#708): the personal front page as it was before the realm's first view took "/" (deploy/landing.mjs),
+ * the same page for quick loads and for agents. Built beside "/" whenever the personal front page is.
+ */
+export const LITE = "/lite/";
+
+/**
+ * The Markdown twin of one of the origin's own front pages, built when the site is mounted below them (generator/front.mjs):
+ * "/" → "/index.md", "/lite/" → "/lite.md". Null for every other path: those are `markdownTwin`'s.
+ */
+export function frontTwin(pathname) {
+  if (pathname === HOME) return "/index.md";
+  if (pathname === LITE) return "/lite.md";
+  return null;
+}
+
 /** The posts list: "/blog/" on its own origin, the base itself when mounted. */
 export const blogPath = (base) => (isMounted(base) ? base : "/blog/");
 

@@ -9,7 +9,7 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { build, ContentError } from "../generator/build.mjs";
 import { personalHomeOn } from "../generator/front.mjs";
 import { loadPosts } from "../generator/posts.mjs";
-import { markdownTwin, postPath, sitePath, blogPath, isMounted, HOME } from "../lib/paths.mjs";
+import { markdownTwin, postPath, sitePath, blogPath, isMounted, HOME, LITE, frontTwin } from "../lib/paths.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const failures = [];
@@ -40,7 +40,7 @@ function checkOutput(label, out, { posts, site }) {
   const front = mounted && fs.existsSync(path.join(out, "index.html"));
   // mounted below its origin without a personal front page, "/" is another app; with one, "/" is built here
   const home = mounted ? null : HOME;
-  for (const route of [home, front ? HOME : null, blogPath(site.base), sitePath(site.base, "/voxelmorphism/")].filter(Boolean)) {
+  for (const route of [home, front ? HOME : null, front ? LITE : null, blogPath(site.base), sitePath(site.base, "/voxelmorphism/")].filter(Boolean)) {
     if (!pageRoutes.includes(route)) fail(label, `missing destination ${route}`);
   }
   let embeds = 0;
@@ -73,7 +73,7 @@ function checkOutput(label, out, { posts, site }) {
         fail(label, "the landing must mount the enamel support button directly");
       }
     } else if (support.length) fail(label, `${route}: support belongs on the landing`);
-    const twin = front && route === HOME ? "/index.md" : markdownTwin(route, site.base);
+    const twin = (front && frontTwin(route)) || markdownTwin(route, site.base);
     if (!exists(twin)) fail(label, `${route}: missing Markdown twin ${twin}`);
     if (!html.includes(`<link rel="alternate" type="text/markdown" href="${twin}"`)) fail(label, `${route}: missing <link rel="alternate" type="text/markdown" href="${twin}">`);
     for (const m of html.matchAll(/\s(?:href|src|poster|before|after)="([^"]*)"/g)) checkLink(route, decode(m[1]));

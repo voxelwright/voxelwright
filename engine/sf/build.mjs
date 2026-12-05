@@ -38,6 +38,9 @@ import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
 import { seated } from './boards.mjs'
+import { bundlePage } from './bundle.mjs'
+import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
+import { writeLanding } from './landing.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -116,155 +119,15 @@ if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
+/** The landing's bundle under assets/ (#708): written only where the page is bundled. */
+let landingScript = null
 let bundleCount = 0
 
 if (esbuild) {
-  // Content-hashed immutable bundles under assets/ (#82): cuts ~240 module fetches and repeat-visit revalidations
-  // to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
-  const coreBytes = readFileSync(join(root, 'page/core.wasm'))
-  const coreHash = createHash('sha256').update(coreBytes).digest('hex').slice(0, 8)
-  const coreAsset = `core-${coreHash}.wasm`
-  put(`assets/${coreAsset}`, coreBytes)
-
-  const sheetHash = createHash('sha256').update(sheet).digest('hex').slice(0, 8)
-  const sheetAsset = `voxelmorphism-${sheetHash}.css`
-  put(`kit/${sheetAsset}`, sheet)
-  for (const [, font] of sheet.matchAll(/url\("?(fonts\/[^")]+)/g)) {
-    mkdirSync(dirname(join(out, 'kit', font)), { recursive: true })
-    copyFileSync(join(root, 'kit', font), join(out, 'kit', font))
-    const ofl = join('kit', dirname(font), 'OFL.txt')
-    if (existsSync(join(root, ofl))) copyFileSync(join(root, ofl), join(out, ofl))
-  }
-
-  // AudioWorklet (sound/dsp.ts) is built as a single self-contained ES module for cross-browser addModule compatibility.
-  const stripOnly = {
-    name: 'vw-strip',
-    setup(build) {
-      build.onLoad({ filter: /\.ts$/ }, (a) => ({ contents: stripTypeScriptTypes(readFileSync(a.path, 'utf8')), loader: 'js' }))
-    },
-  }
-  const dspBuilt = await esbuild.build({
-    absWorkingDir: root,
-    entryPoints: ['page/sound/dsp.ts'],
-    bundle: true,
-    splitting: false,
-    format: 'esm',
-    minify: true,
-    target: 'es2022',
-    platform: 'browser',
-    write: false,
-    plugins: [stripOnly],
-  })
-  const dspBytes = Buffer.from(dspBuilt.outputFiles[0].contents)
-  const dspAsset = `dsp-${createHash('sha256').update(dspBytes).digest('hex').slice(0, 8)}.js`
-  put(`assets/${dspAsset}`, dspBytes)
-
-  const entries = {
-    main: 'page/main.ts',
-    worker: 'page/worker.ts',
-    mover: 'page/mover.ts',
-    streetfaces: 'page/streetfaces.ts',
-    'robotaxi-maker': 'page/robotaxi-maker.ts',
-    'far-unpack': 'page/far-unpack.ts',
-    'music-worker': 'page/sound/music/worker.ts',
-    kit: 'kit/src/index.js',
-    'fonts-index': 'kit/src/core/fonts/index.js',
-    'fonts-zakon': 'kit/src/core/fonts/zakon.js',
-    'fonts-zakon-text': 'kit/src/core/fonts/zakon-text.js',
-    'fonts-block': 'kit/src/core/fonts/block.js',
-    'fonts-sign': 'kit/src/core/fonts/sign.js',
-  }
-  const tokenForPath = {
-    'page/core.wasm': `./${coreAsset}`,
-    'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
-    'page/sound/dsp.ts': `./${dspAsset}`,
-    'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',
-    ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
-  }
-  const rewritePlugin = {
-    name: 'vw-strip-and-urls',
-    setup(build) {
-      build.onLoad({ filter: /\.(ts|js|mjs)$/ }, (a) => {
-        const raw = readFileSync(a.path, 'utf8')
-        let text = a.path.endsWith('.ts') ? stripTypeScriptTypes(raw) : raw
-        const fromDir = dirname(a.path)
-        const relSelf = relative(root, a.path).split(sep).join('/')
-        // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
-        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
-          const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-          const mapped = tokenForPath[resolved]
-          return mapped ? `${lead}${mapped}` : match
-        })
-        // Rewrite typeface.ts dynamic font glyph table addresses.
-        if (relSelf === 'page/typeface.ts') {
-          text = text.replace(/(at:\s*['"])(\.\.\/kit\/src\/core\/fonts\/[^'"]+\.js)(['"])/g, (match, lead, relPath, tail) => {
-            const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-            const mapped = tokenForPath[resolved]
-            return mapped ? `${lead}${mapped}${tail}` : match
-          })
-        }
-        return { contents: text, loader: 'js' }
-      })
-    },
-  }
-  const built = await esbuild.build({
-    absWorkingDir: root,
-    entryPoints: entries,
-    outdir: join(out, 'assets'),
-    bundle: true,
-    splitting: true,
-    format: 'esm',
-    minify: true,
-    target: 'es2022',
-    platform: 'browser',
-    external: ['node:*'],
-    metafile: true,
-    entryNames: '[name]-[hash]',
-    chunkNames: 'c-[name]-[hash]',
-    plugins: [rewritePlugin],
-  })
-  const resolvedTargets = {}
-  for (const [outPath, info] of Object.entries(built.metafile.outputs)) {
-    if (!info.entryPoint) continue
-    const entrySrc = info.entryPoint.split(sep).join('/')
-    const key = Object.entries(entries).find(([, src]) => src === entrySrc)?.[0]
-    if (key) resolvedTargets[`__VW_ASSET_${key}__`] = `./${basename(outPath)}`
-  }
-  const assetDir = join(out, 'assets')
-  const jsFiles = () => readdirSync(assetDir).filter((f) => f.endsWith('.js'))
-  for (const file of jsFiles()) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
-    for (const [token, target] of Object.entries(resolvedTargets)) {
-      if (text.includes(token)) { text = text.replaceAll(token, target); changed = true }
-    }
-    if (changed) writeFileSync(join(assetDir, file), text)
-  }
-  // Compute deterministic content hashes once across the resolved chunk graph (handles cyclic ESM chunk imports cleanly).
-  const renames = new Map()
-  for (const file of jsFiles()) {
-    const m = /^(.+)-([A-Z0-9]{8})\.js$/.exec(file)
-    if (!m) continue
-    const nextHash = createHash('sha256').update(readFileSync(join(assetDir, file))).digest('hex').slice(0, 8)
-    const nextFile = `${m[1]}-${nextHash}.js`
-    if (nextFile !== file) renames.set(file, nextFile)
-  }
-  for (const [oldName, newName] of renames) renameSync(join(assetDir, oldName), join(assetDir, newName))
-  let mainFile = resolvedTargets.__VW_ASSET_main__.replace(/^\.\//, '')
-  if (renames.has(mainFile)) mainFile = renames.get(mainFile)
-  for (const file of jsFiles()) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
-    for (const [oldName, newName] of renames) {
-      if (text.includes(oldName)) { text = text.replaceAll(oldName, newName); changed = true }
-    }
-    if (changed) writeFileSync(join(assetDir, file), text)
-  }
-  for (const file of jsFiles()) {
-    if (readFileSync(join(assetDir, file), 'utf8').includes('__VW_ASSET_')) fail(`unresolved asset token in assets/${file}`)
-  }
-  mainScriptHref = `../assets/${mainFile}`
-  bundleCount = jsFiles().length
+  // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
+  // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
+  // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
+  ;({ mainScriptHref, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
@@ -398,6 +261,16 @@ console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 const bridges = bridgesBin()
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
+// The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
+// rivals and police on it, and the page asks for it only when a race starts. A realm with street life and no graph
+// would race alone, so a build without one fails.
+if (realm.street) {
+  let made
+  try { made = junctionsFor(join(out, 'sf', dirname(pointer.manifest))) } catch (e) { fail(`no junction graph for races: ${e.message}`) }
+  writeFileSync(join(out, 'bay', JUNCTIONS_FILE), made.bytes)
+  realm.street.junctions = JUNCTIONS_FILE
+  console.log(`  junction graph: ${made.squares} squares, ${made.bytes.length} bytes${made.folded ? ' (folded now)' : ''}`)
+}
 
 // ── Release packs (#82): bundle tiny release objects into VXPK packs under releases/<pin>/packs/ without touching manifest.json ──
 if (!noPacks) {
@@ -578,6 +451,9 @@ if (realm.rules?.making) {
   console.log(`  the shelf: ${index.length} kept things (${index.map((e) => e.name).join(', ')})`)
 }
 
+// ── Races (#704, page/features/racing.ts): the courses and the pursuit breakers, which the page (sf/index.html) asks for as races/<file> ──
+for (const file of ['sf-courses.json', 'breakers.json']) put(`sf/races/${file}`, readFileSync(join(root, 'sf', 'races', file), 'utf8'))
+
 // ── Street life (#450, page/street.ts) not in the release: each square's graph (sf/life.py) and the kept vehicles (sf/cars.mjs) ──
 if (realm.street && !(manifest.life && manifest.cars) && !streetManifest) {
   cpSync(join(root, 'sf/pilot-life'), join(out, 'sf', realm.street.life), { recursive: true })
@@ -596,6 +472,14 @@ put('sf/CREDITS.txt', [
   'Ground, buildings and trees in the baked squares: public domain (DataSF: PDDL). Planet tiles: ODbL 1.0, a derived database under the same licence; terrain: https://mapterhorn.com/attribution. Street colours from Mapillary: CC BY-SA 4.0. Neighborhood places & plazas: Overture Maps Foundation (CDLA-Permissive-2.0), OpenStreetMap contributors (ODbL 1.0), and DataSF Recreation & Parks (PDDL 1.0).',
   '',
 ].join('\n'))
+
+// ── The landing (#708, sf/landing.mjs): zahynailo.dev's front page, the first view alone, in landing/ ──
+// Its own folder, never part of the realm's: deploy/assemble.mjs puts it under the site, and nothing in it is Brotli'd
+// (its host sends its binary files as .gz, page/landing-setup.ts).
+if (landingScript) {
+  const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS })
+  console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
+} else console.log('  no landing: it needs the bundled page (esbuild)')
 
 // ── --fast: no Brotli, and what was linked counted apart ──
 if (fast) {
@@ -624,7 +508,7 @@ mkdirSync(CACHE, { recursive: true })
 // a deploy keeps no other .br (deploy/assemble.mjs drops them), so compressing the rest is wasted work.
 const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
 const wantsBr = (f) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
-const allFiles = files(out).filter((f) => !f.endsWith('.br') && wantsBr(f))
+const allFiles = files(out).filter((f) => !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
 const uncached = []
 const entries = []
 for (const file of allFiles) {

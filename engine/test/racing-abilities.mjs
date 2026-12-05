@@ -4,7 +4,7 @@
 // falloff to exactly nothing at 18 m, and Agro's 5 s window of mass and damping.
 //
 //   node test/racing-abilities.mjs
-import { createNitro, draftCone, DRAFT, emptyRacing, mergeRacing, NEAR_MISS, NITRO, passGap } from '../page/racing/nitro.ts'
+import { createNitro, draftCone, DRAFT, emptyRacing, mergeRacing, NITRO } from '../page/racing/nitro.ts'
 import { AGRO, createAbilities, METER, ramImpact, roarImpulses, ROAR, ZONE } from '../page/racing/abilities.ts'
 
 const failures = []
@@ -76,48 +76,18 @@ console.log('draft charge and burst')
 }
 
 // ── Near misses ──────────────────────────────────────────────────────────────
+// The street is their one detector (street.ts `onNearMiss`, #704): nitro.ts only pays for the ones it is handed.
 console.log('near misses')
 {
-  // Overtake a car doing 50 km/h at 110 km/h with `gap` metres between the bodies; count events over the pass.
-  const pass = (gap, kmh = 110, fps = 60, otherKmh = 50, rise = 0) => {
-    const n = createNitro(), dt = 1 / fps
-    const lateral = gap + 2 * NEAR_MISS.halfWidth
-    let events = [], me = -30, them = 0
-    for (let i = 0; i < Math.round(3 * fps); i++) {
-      me += ms(kmh) * dt; them += ms(otherKmh) * dt
-      const o = n.step({ dt, self: car('me', 0, me, kmh), others: [car(7, lateral, them, otherKmh, { y: rise })] })
-      events.push(...o.events.filter((e) => e.kind === 'near-miss'))
-    }
-    return { events, n }
-  }
-  for (const fps of FPS) {
-    const { events } = pass(1.5, 110, fps)
-    check(events.length === 1 && near(events[0].gap, 1.5, 1e-6), `${fps} fps: one near miss for a 1.5 m pass (gap ${events[0]?.gap.toFixed(3)} m)`)
-  }
-  check(pass(2.45).events.length === 1 && pass(2.55).events.length === 0, 'a 2.45 m gap counts, 2.55 m does not')
-  check(pass(1.5, 89).events.length === 0 && pass(1.5, 91).events.length === 1, 'at 89 km/h it does not count, at 91 it does')
-  check(pass(0.05).events.length === 0, 'touching (5 cm) is a hit, not a near miss')
-  check(pass(1.5, 110, 60, 50, 2.5).events.length === 1 && pass(1.5, 110, 60, 50, 4).events.length === 0, 'a car on a ramp 2.5 m up counts; one on a bridge 4 m up does not')
-  const { n } = pass(1.5)
-  check(n.out.refill === 0 && n.out.charges === NITRO.charges, 'a near miss at full charges adds nothing past full')
-  // Side by side at the same speed: never a pass.
-  const side = createNitro()
-  let sideCount = 0
-  for (let i = 0; i < 300; i++) sideCount += side.step({ dt: 1 / 60, self: car('me', 0, i * ms(110) / 60, 110), others: [car(3, 2.5, i * ms(110) / 60 + 0.01 * Math.sin(i), 110)] }).nearMisses
-  check(sideCount === 0, 'running side by side never counts')
-  // Weaving past the same car every 0.79 s: once per cooldown, then again after it.
-  const weave = (seconds) => {
-    const n = createNitro(), lat = 1.5 + 2 * NEAR_MISS.halfWidth
-    let count = 0
-    for (let i = 1; i <= seconds * 60; i++) {
-      const t = i / 60, ph = 4 * t - 1 // alongside at t = 0.25, 1.04, 1.82, 2.61, 3.39 s
-      count += n.step({ dt: 1 / 60, self: { id: 'me', at: [0, 0, 40 * t + 2.5 * Math.sin(ph)], vel: [0, 0, 40 + 10 * Math.cos(ph)], forward: [0, 0, 1] }, others: [{ id: 9, at: [lat, 0, 40 * t], vel: [0, 0, 40], forward: [0, 0, 1] }] }).nearMisses
-    }
-    return count
-  }
-  const w3 = weave(3), w4 = weave(4)
-  check(w3 === 1 && w4 === 2, `passing one car four times inside ${NEAR_MISS.cooldown} s counts once (${w3}); the pass after the cooldown counts (${w4})`)
-  check(passGap(car('me', 0, 0, 110), car(1, 0, 10, 50), 1 / 60) === -1, 'a car still ahead (closest approach not yet) is not judged')
+  const n = createNitro(), self = car('me', 0, 0, 110)
+  n.step({ dt: 1 / 60, self, others: [], boost: true })
+  const r0 = n.out.refill, c0 = n.out.charges
+  const o = n.step({ dt: 1 / 60, self, others: [], nearMisses: 1 })
+  check(o.nearMisses === 1 && o.events.filter((e) => e.kind === 'near-miss').length === 1 && near(n.out.refill + n.out.charges, r0 + c0 + NITRO.nearMiss, 1e-9), `a near miss the street saw pays ${NITRO.nearMiss} of a charge`)
+  check(n.step({ dt: 1 / 60, self, others: [car(7, 1.5, 3, 50)] }).nearMisses === 0, 'a car going by close is not counted here: the street counts passes, once')
+  const full = createNitro()
+  full.step({ dt: 1 / 60, self, others: [], nearMisses: 2 })
+  check(full.out.refill === 0 && full.out.charges === NITRO.charges, 'near misses at full charges add nothing past full')
 }
 
 // ── Nitrous ──────────────────────────────────────────────────────────────────
@@ -168,8 +138,7 @@ for (const fps of FPS) {
   drift(0.4)
   check(n.out.refill === r1, 'a 0.4 s flick refills nothing')
   const o = n.step({ dt: 1 / 60, self, others: [], smashes: 1 })
-  check(n.out.charges === 1 && o.mixerFlags.pursuitBreakerSmash && o.events.some((e) => e.kind === 'charge-gained'), 'a pursuit-breaker smash gives a whole charge and tells the mixer')
-  check(!n.step({ dt: 1 / 60, self, others: [] }).mixerFlags.pursuitBreakerSmash, 'the smash flag is a one-step pulse')
+  check(n.out.charges === 1 && o.events.some((e) => e.kind === 'charge-gained'), 'a pursuit-breaker smash gives a whole charge')
   n.refill(5, 'smash')
   check(n.out.charges === NITRO.charges && n.out.refill === 0, 'refills stop at three charges')
   const before = JSON.stringify([n.out.charges, n.out.refill, n.out.draft.charge])
@@ -205,20 +174,19 @@ console.log('zone')
     const a = createAbilities(), dt = 1 / fps, self = car('me', 0, 0, 160)
     a.add(METER.max)
     a.step({ dt, self, press: 'zone' })
-    let ended = -1, minScale = 1, flagged = false, atHalf = 0, atOne = 0, steerHalf = 0
+    let ended = -1, minScale = 1, atHalf = 0, atOne = 0, steerHalf = 0
     for (let i = 2; i <= 6 * fps; i++) {
       const o = a.step({ dt, self })
       if (i === fps / 2) { atHalf = o.timeScale; steerHalf = o.steeringBoost }
       if (i === fps) atOne = o.timeScale
       minScale = Math.min(minScale, o.timeScale)
-      flagged ||= o.mixerFlags.zoneSlowMo
       if (ended < 0 && o.events.some((e) => e.kind === 'ability-end')) ended = i * dt
     }
     check(near(atHalf, curve(0.5), 1e-9) && near(atOne, curve(1), 1e-9), `${fps} fps: timeScale ${atHalf.toFixed(6)} at 0.5 s and ${atOne.toFixed(6)} at 1 s, on the exact curve`)
     check(minScale >= ZONE.timeScale && near(minScale, ZONE.timeScale, 0.001), `${fps} fps: it settles at ${minScale.toFixed(4)}, never below ${ZONE.timeScale}`)
     check(near(ended, ZONE.seconds, 1e-9), `${fps} fps: it ends after ${ended.toFixed(4)} s of real time`)
-    check(steerHalf > 1.5 && flagged, `${fps} fps: steering ×${steerHalf.toFixed(2)} and the mixer's zoneSlowMo is raised`)
-    check(a.out.timeScale > 0.999 && !a.out.mixerFlags.zoneSlowMo && a.out.meter === 0, `${fps} fps: the world is back to full pace after, meter empty`)
+    check(steerHalf > 1.5, `${fps} fps: steering ×${steerHalf.toFixed(2)}`)
+    check(a.out.timeScale > 0.999 && a.out.meter === 0, `${fps} fps: the world is back to full pace after, meter empty`)
   }
   const a = createAbilities(), self = car('me', 0, 0, 160)
   a.add(METER.max)
@@ -293,7 +261,7 @@ console.log('merge')
   a.step({ dt: 1 / 60, self, press: 'zone' })
   for (let i = 0; i < 60; i++) { n.step({ dt: 1 / 60, self, others: [] }); a.step({ dt: 1 / 60, self }) }
   const m = mergeRacing(emptyRacing(), n.out, a.out)
-  check(m.timeScale === a.out.timeScale && m.accelBoost === n.out.accelBoost && near(m.fovDelta, n.out.fovDelta + a.out.fovDelta, 1e-12) && m.mixerFlags.zoneSlowMo, 'nitrous under the Zone merges: pace from one, boost from the other, view summed, flags kept')
+  check(m.timeScale === a.out.timeScale && m.accelBoost === n.out.accelBoost && near(m.fovDelta, n.out.fovDelta + a.out.fovDelta, 1e-12), 'nitrous under the Zone merges: pace from one, boost from the other, view summed')
 }
 
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')

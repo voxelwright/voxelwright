@@ -8,7 +8,7 @@ import test from 'node:test'
 import cloudflareConfig from './cloudflare.config.ts'
 import { securityHeaders } from './worker.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
+const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
 
 test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwright.world (realm only)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-assembly-'))
@@ -251,4 +251,56 @@ test('the two zahynailo-realm rules use only Free-plan constructs and redirect o
   assert.equal(evalRule('https://zahynailo.dev/?utm_source=at'), null)
   assert.equal(evalRule('https://zahynailo.dev/?view=2d'), null)
   assert.equal(evalRule('https://zahynailo.dev/blog/?at=1'), null)
+})
+
+test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, and voxelwright.world opens on the map (#708)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-landing-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  const read = (path) => readFileSync(join(root, path), 'utf8')
+  const page = (attrs, body) => `<!doctype html>\n<html lang="en"${attrs}>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">\n<title>San Francisco</title>\n<style>\n  canvas { position: fixed; }\n</style>\n</head>\n<body>\n${body}\n</body>\n</html>\n`
+  const loader = '<link rel="preload" href="../kit/fonts/face.woff2" as="font" type="font/woff2" crossorigin>\n<div id="loading"></div>\n<script>\n(() => {\n  document.title = "loading"\n})()\n</script>'
+  put('realm/sf/index.html', page('', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="../assets/main-deadbeef.js"></script>`))
+  put('realm/landing/index.html', page(' data-squeezed="gzip" data-play="https://voxelwright.world/"', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="./assets/landing-0badf00d.js"></script>`))
+  put('realm/landing/assets/landing-0badf00d.js', 'console.log("landing")')
+  put('realm/landing/releases/p/tiles/0/1_2.bay.gz', 'gzipped tile')
+  put('realm/landing/current.json', '{"version":1}')
+  put('realm/assets/main-deadbeef.js', 'console.log("hi")')
+  const front = (at) => `<!doctype html>\n<html lang="en" data-vx-look="lit">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Personal</title>\n<link rel="canonical" href="https://zahynailo.dev${at}">\n<style>.front-page{color:red}</style>\n<script>document.documentElement.dataset.early = "1"</script>\n</head>\n<body class="front-page" data-page="front">\n<main class="front-column"><h1>Personal</h1></main>\n<script type="module" src="/blog/front/front.js"></script>\n</body>\n</html>\n`
+  put('site/index.html', front('/'))
+  put('site/lite/index.html', front('/lite/'))
+  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/favicon.svg', '<svg/>')
+  put('site/_headers', '/blog/*\n  Example: personal\n')
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
+
+  // zahynailo.dev: "/" holds both pages, the gate choosing one; /lite/ is the front page as it was
+  const index = read('dist/index.html')
+  assert.match(index, /<html lang="en" data-vx-look="lit" data-squeezed="gzip" data-play="https:\/\/voxelwright\.world\/">/)
+  assert.match(index, /<main class="front-column"><h1>Personal<\/h1><\/main>/, 'the front page\'s words are in it, for crawlers and as the plain page')
+  assert.match(index, /<style id="front-style">\.front-page\{color:red\}<\/style>/)
+  assert.match(index, /<style id="landing-style" media="not all">/)
+  assert.match(index, /classList\.add\("landing-live"\)/)
+  assert.match(index, /import\("\.\/assets\/landing-0badf00d\.js"\)/)
+  assert.match(index, /import\("\/blog\/front\/front\.js"\)/)
+  assert.doesNotMatch(index, /<script type="module" src=/, 'neither page\'s code is fetched before the gate chooses')
+  assert.doesNotMatch(index, /<link rel="preload"/, 'the loader\'s face is asked for only when live')
+  assert.match(index, /if \(document\.documentElement\.classList\.contains\("landing-live"\)\) \{\n\(\(\) => \{/, 'the loader draws only when live')
+  assert.ok(index.indexOf('document.documentElement.dataset.early') < index.indexOf('classList.add("landing-live")'), 'the gate runs after the front page\'s own early script')
+  assert.match(index, /<script type="application\/json" id="realm">\{"to":"\/blog\/"\}<\/script>/, 'BLOG stays on zahynailo.dev')
+  assert.equal(read('dist/lite/index.html'), front('/lite/'))
+  assert.equal(read('dist/assets/landing-0badf00d.js'), 'console.log("landing")')
+  assert.equal(read('dist/releases/p/tiles/0/1_2.bay.gz'), 'gzipped tile')
+  assert.match(read('dist/_headers'), /\/releases\/\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
+  assert.match(read('dist/_headers'), /\/current\.json\n {2}Cache-Control: no-cache/)
+  assert.match(read('dist/_headers'), /Example: personal/)
+
+  // voxelwright.world: no landing files; its page opens on the map
+  assert.equal(existsSync(join(root, 'dist-world/landing')), false)
+  assert.equal(existsSync(join(root, 'dist-world/assets/landing-0badf00d.js')), false)
+  assert.match(read('dist-world/index.html'), /<html lang="en" data-opens="map">/)
 })

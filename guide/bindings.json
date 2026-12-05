@@ -19,7 +19,18 @@
   },
   ".agents/skills/documentation-maintenance/SKILL.md": {
     "AGENTS.md": "lines:^- Change docs|^- Keep README commands",
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
+    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
+    "scripts/json-merge.mjs": "lines:^export const DRIVER"
+  },
+  ".agents/skills/engine-sim/SKILL.md": {
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const (FOLD_SECONDS|DRIFT_MAX|SEED_TRIES|HOLD)|^export function targetDb|-b:a|measured.rpm / q.rpm",
+    "tools/engine-sim/render/render.cpp": "lines:v_theta = -units::rpm|startFixedFrame|renderOffline|^//       \\[--|constexpr double (DRIVELINE_HZ|GOVERNOR_GAIN)",
+    "tools/engine-sim/include/combustion_chamber.h": "lines:static constexpr double (SPEED_SIGMA|KERNEL_DELAY|PARTIAL|MISFIRE|EFFICIENCY_SHARE|JET_)",
+    "tools/engine-sim/include/synthesizer.h": "lines:static constexpr float FlowNoise",
+    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
+    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle",
+    "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|Math.min\\(1.6|last.load - 0.12",
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) ="
   },
   ".agents/skills/facade-evidence/SKILL.md": {
     "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument"
@@ -336,7 +347,9 @@
     "deploy/worker.mjs": "lines:pathname\\.",
     "deploy/ship.mjs": "lines:const known =",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_OPTIONS =",
-    ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs"
+    ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs",
+    "deploy/studio.mjs": "lines:^//   node deploy/studio\\.mjs",
+    ".github/workflows/studio.yml": "lines:vars\\.STUDIO_SITE"
   },
   "deploy/yt-egg-server/README.md": {
     "deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",
@@ -475,6 +488,9 @@
     "engine/player/build.mjs": "lines:^const pages =",
     "engine/landing/landing.ts": "lines:e.key ===|^const MEND_AFTER"
   },
+  "engine/podium/README.md": {
+    "engine/podium/build.mjs": "lines:^export function|^//   node podium/build\\.mjs"
+  },
   "engine/sf/far/README.md": {
     "engine/sf/far/check.mjs": "lines:arg\\('only'",
     "engine/page/far.ts": "lines:query.get\\('far|^const NARROW",
@@ -587,14 +603,16 @@
     "deploy/zahynailo-realm-rule-a.json": [
       "expression",
       "action_parameters.from_value.status_code"
-    ]
+    ],
+    "deploy/studio.mjs": "lines:^export (const|function)|'--keep', '40'|'--replace'"
   },
   "guide/documentation.md": {
     "scripts/docs.mjs": "lines:^const usage =|^const STAMPS =|^if \\(selector|^if \\(Array.isArray\\(selector\\)|^if \\(!selector.startsWith|^const schema = ",
     "scripts/doc-site.mjs": "lines:errors.push\\(`",
     "scripts/doc-mentions.mjs": "lines:fail\\(path, `link",
     "scripts/doc-coverage.mjs": "lines:^export const component|^const quiet|^  /|Docs-unchanged:\\[",
-    "scripts/checks.mjs": "lines:name: 'docs"
+    "scripts/checks.mjs": "lines:name: 'docs",
+    "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",
@@ -830,7 +848,7 @@
     "world": "file",
     "scripts/world.mjs": "lines:^step|const site =|console.log\\(`Open",
     "deploy/data.mjs": "lines:^throw new Error\\('VOXELWRIGHT_DATA_URL requires",
-    "engine/page/realm-ui.ts": "lines:Your AI…",
+    "engine/page/realm-ui.ts": "lines:Your AI\u2026",
     ".devcontainer/devcontainer.json": [
       "forwardPorts"
     ],
@@ -887,7 +905,11 @@
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(click|static|whoosh|whooshTail): \\{ how|^const (MIN_WHOOSH_KMH|TOAST_MS) =|^const (targetGain|amt) =|^let remembered =|^autoStartDelay = 0\\.|^for \\(const lateral of|^if \\(absSide > |^nearCarCool\\.set|^if \\(scanAcc <|^if \\(s [<>] 0\\) whooshCool",
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
-    "engine/test/ai-audio.mjs": "lines:^const check ="
+    "engine/test/ai-audio.mjs": "lines:^const check =",
+    "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|^export const throttleOf|village-engine|postMessage",
+    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
+    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) =",
+    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
@@ -895,7 +917,9 @@
     "engine/studio/session-control.mjs": "lines:^export class SessionControl",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
-    "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+"
+    "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
+    "engine/podium/build.mjs": "lines:^export function|^  const record =",
+    "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)"
   },
   "guide/village.md": {
     "scripts/checks.mjs": "lines:cwd: '(home|host|street)'",
@@ -1047,7 +1071,7 @@
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
     "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
-    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far\\)"
+    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
   },
   ".agents/skills/code-craft/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
@@ -1080,6 +1104,12 @@
     "engine/door.mjs": "lines:^const LIMITS = ",
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns)\\("
   },
+  "tools/engine-sim/README.md": {
+    "tools/engine-sim/CMakeLists.txt": "lines:^add_executable|find_package",
+    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|^//       \\[--|v_theta = -units::rpm",
+    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
+    "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
+  },
   "tools/hms1/README.md": {
     "tools/hms1/fit.py": "lines:^def training|^def fit|^HALF_PAIRS|parser.add_argument",
     "tools/hms1/shader.wgsl": "lines:^struct OemMaterial|^fn oemReflect",
@@ -1093,7 +1123,7 @@
     "engine/sf/races/sf-courses.json": "file",
     "engine/page/keys.ts": "lines:KeyR:",
     "engine/test/all.mjs": "lines:'racing-core'|'audit-course'",
-    "scripts/audit-course.mjs": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M) =",
+    "scripts/audit-course.mjs": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M|BURIED_M) =",
     "engine/sf/corridor-shots.mjs": "lines:^export (async )?function (mcpClient|decodePng|encodePng)"
   },
   "guide/macro-routing.md": {

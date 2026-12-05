@@ -166,6 +166,18 @@ export interface Neighborhood {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
     plazas: { name: string; id: string; archetype: string; distM: number; benches: number; x: number; z: number }[]
   }
+  /**
+   * Where the player may be found when they arrive (#711, homecoming.ts `pick`), within `radiusM` of (xM, zM), among
+   * the squares and shops round there (built now if they were not): a bench's seat, a café table's seat, a shop's
+   * front facing in. Cells; yaw 0 north.
+   */
+  spots(xM: number, zM: number, radiusM: number): { x: number; y: number; z: number; yaw: number; kind: 'bench' | 'patio' | 'shop'; name?: string }[]
+  /** Keeps away the neighbour who would sit or stand at a place (cells) while the player is there; null lets them back. */
+  claim(at: { x: number; z: number } | null): void
+  /** Builds round this place (metres) rather than round the eye, until null (#711: while the camera comes down onto it). */
+  hold(at: { x: number; z: number } | null): void
+  /** Whether everything round where it builds is built (no builds left over for later frames). */
+  readonly built: boolean
   visibleSigns(): { id: string; title: string; kind: SignSpec['kind']; category: string }[]
   /** Every pair of the placed signs that share a slot on a wall (sign-slots.ts `signConflicts`): none, when all is well. */
   signConflicts(): string[]
@@ -259,6 +271,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let lastSyncX = -1e9, lastSyncZ = -1e9
   let lastMarketOn = false
   let lastRefreshMs = 0
+  /** Builds left over at the last refresh, and the place it builds round instead of the eye (`hold`), metres. */
+  let pending = true, heldAt: { x: number; z: number } | null = null
   let shopRevalidateCursor = 0
   const REVALIDATE_SHOPS_PER_REFRESH = 8
   let lastShockCount = 0
@@ -1148,6 +1162,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       shopRevalidateCursor = (revalidateStart + Math.max(revalidated, REVALIDATE_SHOPS_PER_REFRESH)) % topShops.length
     }
     if (morePending) lastRefreshMs = now - 390
+    pending = morePending
     for (const [k, b] of activeShops) {
       if (!wantedShops.has(k)) {
         destroyShop(b)
@@ -1188,6 +1203,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   const folkList: Person[] = []
+  /** Where the player is (`claim`): nobody else is drawn there, nor at the same bench or table (within CLAIM_CLEAR cells). */
+  let claimed: { x: number; z: number } | null = null
+  const CLAIM_CLEAR = 25
   const folk = (view: View, seconds: number): readonly Person[] => {
     folkList.length = 0
     if (!enabled || !ready) { activePeopleCount = 0; return folkList }
@@ -1199,6 +1217,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const eyeX = view.eye[0], eyeZ = view.eye[2]
 
     const emitSpot = (sp: CrowdSpot) => {
+      if (claimed && Math.abs(sp.x - claimed.x) < CLAIM_CLEAR && Math.abs(sp.z - claimed.z) < CLAIM_CLEAR) return
       if (sp.dayOnly && !isDay) return
       if (sp.threshold > activity) return
       const dx = sp.x - eyeX, dz = sp.z - eyeZ
@@ -1288,7 +1307,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     frame(view) {
       if (!enabled) return
       if (!ready) { loadOnce(); return }
-      refreshAround(view.eye[0] / M, view.eye[2] / M)
+      refreshAround(heldAt?.x ?? view.eye[0] / M, heldAt?.z ?? view.eye[2] / M)
     },
     prepareSigns(to, view, sun, day, dull, faced = null, temporal) {
       if (!enabled || !ready) return false
@@ -1319,6 +1338,24 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       plazas.sort((a, b) => a.distM - b.distM)
       return { shops, plazas }
     },
+    spots(xM, zM, radiusM) {
+      // The squares and shops round there are built now, not when the eye next moves.
+      lastSyncX = -1e9
+      refreshAround(xM, zM)
+      const out: { x: number; y: number; z: number; yaw: number; kind: 'bench' | 'patio' | 'shop'; name?: string }[] = []
+      const within = (x: number, z: number) => Math.hypot(x / M - xM, z / M - zM) <= radiusM
+      for (const b of activePlazas.values()) for (const sp of b.crowd) if (sp.role === 'sit' && within(sp.x, sp.z)) out.push({ x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, kind: 'bench', name: b.plaza.label })
+      for (const b of activeShops.values()) {
+        for (const sp of b.crowd) if (sp.role === 'sit' && within(sp.x, sp.z)) out.push({ x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, kind: 'patio', name: b.shop.n })
+        // At its door, a step out on the pavement, looking in.
+        const s = b.shop, out1 = Math.min(Math.max(0.8, s.sw - 0.6), b.outOffsetM + 1.2), x = (s.x + s.nx * out1) * M, z = (s.z + s.nz * out1) * M
+        if (within(x, z)) out.push({ x, y: b.groundM * M, z, yaw: Math.atan2(-s.nx, s.nz), kind: 'shop', name: s.n })
+      }
+      return out
+    },
+    claim(at) { claimed = at ? { x: at.x, z: at.z } : null },
+    hold(at) { heldAt = at ? { x: at.x, z: at.z } : null; if (at) pending = true },
+    get built() { return ready && !pending },
     visibleSigns() {
       return activeSignSpecs.map((s) => ({ id: s.id, title: s.title, kind: s.kind, category: s.category }))
     },

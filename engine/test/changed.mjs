@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -21,6 +21,9 @@ export const RULES = [
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
+  [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'podium', ...REALM]],
+  [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
+  [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'sf-junctions', 'sf-grid']],
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
@@ -31,6 +34,7 @@ export const RULES = [
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
   [/^engine\/landing\//, 'the landing', ['types']],
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'asset-workbench', 'buffer-qa']],
+  [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (studio.voxelwright.world)', ['types', 'podium']],
   [/^engine\/page\/workbench(-vehicle)?\.ts$/, 'generalized Asset Workbench & vehicle adapter', ['types', 'asset-workbench', 'studio']],
   [/^engine\/page\/studio\/cutaway\.ts$/, "the cutaway review cameras and contact sheet", ['types', 'maker-qa']],
   [/^engine\/page\/studio\//, 'the in-game T3 Studio client runtime & IDE', ['types', 'studio', 'asset-workbench']],
@@ -41,13 +45,14 @@ export const RULES = [
   [/^engine\/serve\.mjs$/, 'page server and websocket bridge', ['pillars-live', 'about', 'host-env', 'host-timing', 'realms', 'arrival', 'server-security', 'studio', 'telemetry', 'shared', 'plugins', 'plugged', 'swap', 'portal', 'blocks']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
+  [/^engine\/bay\/junction_graph\.py$/, 'the junction graph races route on, folded by the SF build', ['junction-graph', 'street-macro', 'sf-junctions']],
   [/^engine\/bay\/[^/]+\.py$/, "the Bay's bake, run outside the checks", []],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]
 /** The scripts that check one part of the SF realm more closely, by what the part is called. Not part of `npm run sf`. */
-const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
+const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival'], homecoming: ['homecoming', 'sf-arrival'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
 
 /**
  * Every `engine/test/*.mjs` file intentionally outside `all.mjs`, `sf-suite.mjs` and `lobby-suite.mjs`, with its kind
@@ -66,6 +71,7 @@ export const OUTSIDE_RUNNERS = {
   'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
   'lobby.mjs': { kind: 'helper', reason: 'WebRTC lobby wire client helper imported by lobby checks' },
   'mind-cases.mjs': { kind: 'helper', reason: 'conversation fixtures imported by test/mind.mjs' },
+  'young-bytes.mjs': { kind: 'helper', reason: 'young-generation byte counter and positive control imported by allocation probes' },
   'phone-memory.mjs': { kind: 'helper', reason: 'shared CDP memory sampler imported by SF soak checks' },
   'phrasings.mjs': { kind: 'helper', reason: 'phrasing fixtures imported by test/words.mjs' },
   'plugkit.mjs': { kind: 'helper', reason: 'plugin check harness imported by plugins/*/check.mjs' },
@@ -76,6 +82,8 @@ export const OUTSIDE_RUNNERS = {
   'soak-faults.mjs': { kind: 'helper', reason: 'shared soak anomaly fault gate imported by drive-soak, chaos-soak, and sleep-watch' },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
+  'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
+  'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
@@ -85,8 +93,10 @@ export const OUTSIDE_RUNNERS = {
   'sf-drive-touch.mjs': { kind: 'sf-closer', reason: 'closer SF touch driving schemes check (needs dist-sf)' },
   'sf-eggs.mjs': { kind: 'sf-closer', reason: 'closer SF easter eggs check (needs dist-sf)' },
   'sf-entry.mjs': { kind: 'sf-closer', reason: 'closer SF 3D map picker and optical dive check (needs dist-sf)' },
+  'sf-arrival.mjs': { kind: 'sf-closer', reason: 'closer SF arrival check: the map over downtown, the drops, the seat and the last car (#711, needs dist-sf)' },
   'sf-explore.mjs': { kind: 'sf-closer', reason: 'closer SF explore entry/return check (needs dist-sf)' },
   'sf-hud.mjs': { kind: 'sf-closer', reason: 'closer SF HUD layout and safe-area check across 3 viewports (needs dist-sf, exclusive GPU)' },
+  'sf-race-hud.mjs': { kind: 'sf-closer', reason: 'closer SF race HUD check: the race plates against the free-roam HUD, and what Position and Lap say (needs dist-sf)' },
   'sf-leaving.mjs': { kind: 'sf-closer', reason: 'closer SF external logo leaving card check (needs dist-sf)' },
   'sf-life.mjs': { kind: 'sf-closer', reason: 'closer SF street life check (needs dist-sf)' },
   'sf-live.mjs': { kind: 'sf-closer', reason: 'post-deploy live check against voxelwright.world (needs network/live deploy)' },

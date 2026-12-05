@@ -1,0 +1,471 @@
+// BMW B58B30 3.0 L inline-six, as fitted to the Richter K3 (an SUV in the
+// class of the BMW X3 M40i), with an 8-speed ZF automatic.
+//
+// Structure adapted from engine-sim's assets/engines/atg-video-2/03_2jz.mr
+// (Ange Yaghi, MIT). Numbers and sources:
+//   - Bore 82.0 mm, stroke 94.6 mm, 2998 cc, compression 11.0:1 (B58B30M0),
+//     double VANOS, Valvetronic 4 with 0.2-9.9 mm intake lift, twin-scroll
+//     turbo on a 6-in-2 manifold whose cylinder 3/4 branch is cast into the
+//     turbine housing while 1/2 and 5/6 run in longer stainless pipes, one
+//     close-coupled two-monolith catalyst (2.8 L), then front, centre and rear
+//     silencers: BMW technical training ST1505 "B58 Engine" (2015),
+//     archive.org/details/BMWTechnicalTrainingDocuments.
+//   - Redline 7000 rpm: en.wikipedia.org/wiki/BMW_B58.
+//   - Firing order 1-5-3-6-2-4, the order of BMW's straight sixes (as in
+//     engine-sim's bmw/M52B28.mr); ST1505 does not state it.
+//   - Con-rod 148.2 mm centre to centre: aftermarket rods sold as matching the
+//     factory length (BoostLine 148.18 mm, Supertech 148 mm). Estimate.
+//   - Cams: BMW publishes no stock durations. Kelford's Stage 1 upgrade is
+//     230/226 deg at 1 mm lift and 10.30/10.15 mm lift (kelfordcams.com), so
+//     stock is set below it: 214/210 deg at 0.050 in, intake lift at the
+//     Valvetronic maximum of 9.9 mm, exhaust 9.6 mm. Lobe centres are a
+//     wide-open VANOS position, not a published number. Estimate.
+//   - ZF 8HP50 ratios 5.00 3.20 2.14 1.72 1.31 1.00 0.82 0.64 (FCP Euro's
+//     8HP guide); the 3.15 final drive and the vehicle numbers are
+//     estimates for an X3 M40i-sized SUV.
+//   - Fitted to measurements, not sourced: the 300 mm scroll passage
+//     and 40 mm exhaust runner bore (chosen so closed throttle renders
+//     10-18 dB under full load), scroll_spread 0.5, the 10 in intake runners
+//     and intake flow, the 4.2 m / 30 L exhaust, the ignition curve, the
+//     masses, port flow (scaled from the 2JZ) and the 650 rpm idle.
+// The B58 scripts on catalog.engine-sim.parts (parts 976, 1045, 2405, 2412,
+// 2499) state no licence; nothing here is taken from them.
+// Not simulated: the turbocharger (no boost, no whoosh, no wastegate flutter);
+// the game layers those separately. On-load pulses are those of the same
+// engine breathing at atmospheric pressure.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+label cycle(2 * 360 * units.deg)
+
+private node b58_wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+    output wire5: ignition_wire();
+    output wire6: ignition_wire();
+}
+
+// Firing order 1-5-3-6-2-4, one spark every 120 degrees of crank.
+private node b58_ignition {
+    input wires;
+    input timing_curve;
+    input rev_limit: 7400 * units.rpm;
+    alias output __out:
+        ignition_module(
+            timing_curve: timing_curve,
+            rev_limit: rev_limit,
+            limiter_duration: 0.05
+        )
+            .connect_wire(wires.wire1, (0.0 / 6.0) * cycle)
+            .connect_wire(wires.wire5, (1.0 / 6.0) * cycle)
+            .connect_wire(wires.wire3, (2.0 / 6.0) * cycle)
+            .connect_wire(wires.wire6, (3.0 / 6.0) * cycle)
+            .connect_wire(wires.wire2, (4.0 / 6.0) * cycle)
+            .connect_wire(wires.wire4, (5.0 / 6.0) * cycle);
+}
+
+private node b58_camshafts {
+    input intake_lobe_profile;
+    input exhaust_lobe_profile;
+    input intake_lobe_center: 112.0 * units.deg;
+    input exhaust_lobe_center: 108.0 * units.deg;
+    input advance: 0.0 * units.deg;
+    input base_radius: 17.0 * units.mm;
+
+    output intake_cam: _intake_cam;
+    output exhaust_cam: _exhaust_cam;
+
+    camshaft_parameters params(
+        advance: advance,
+        base_radius: base_radius
+    )
+
+    camshaft _intake_cam(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam(params, lobe_profile: exhaust_lobe_profile)
+
+    label rot(120 * units.deg)
+    label rot360(360 * units.deg)
+
+    // Lobes for cylinders 1..6; cylinder n fires at its place in 1-5-3-6-2-4.
+    _exhaust_cam
+        .add_lobe((rot360 - exhaust_lobe_center) + 0 * rot)
+        .add_lobe((rot360 - exhaust_lobe_center) + 4 * rot)
+        .add_lobe((rot360 - exhaust_lobe_center) + 2 * rot)
+        .add_lobe((rot360 - exhaust_lobe_center) + 5 * rot)
+        .add_lobe((rot360 - exhaust_lobe_center) + 1 * rot)
+        .add_lobe((rot360 - exhaust_lobe_center) + 3 * rot)
+
+    _intake_cam
+        .add_lobe(rot360 + intake_lobe_center + 0 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 4 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 2 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 5 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 1 * rot)
+        .add_lobe(rot360 + intake_lobe_center + 3 * rot)
+}
+
+private node b58_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    input chamber_volume: 50.0 * units.cc;
+    input intake_runner_volume: 120.0 * units.cc;
+    input intake_runner_cross_section_area: circle_area(19.0 * units.mm);
+    input exhaust_runner_volume: 60.0 * units.cc;
+    input exhaust_runner_cross_section_area: circle_area(20.0 * units.mm);
+    input flow_attenuation: 0.85;
+    alias output __out: head;
+
+    // Four valves a cylinder; port flow at 28 inH2O by valve lift, scaled
+    // from the 2JZ's (86 mm bore) by the B58's smaller valve area.
+    function intake_flow(1 * units.mm)
+    intake_flow
+        .add_sample(0 * units.mm, k_28inH2O(0 * flow_attenuation))
+        .add_sample(1 * units.mm, k_28inH2O(50 * flow_attenuation))
+        .add_sample(2 * units.mm, k_28inH2O(88 * flow_attenuation))
+        .add_sample(3 * units.mm, k_28inH2O(126 * flow_attenuation))
+        .add_sample(4 * units.mm, k_28inH2O(168 * flow_attenuation))
+        .add_sample(5 * units.mm, k_28inH2O(210 * flow_attenuation))
+        .add_sample(6 * units.mm, k_28inH2O(240 * flow_attenuation))
+        .add_sample(7 * units.mm, k_28inH2O(260 * flow_attenuation))
+        .add_sample(8 * units.mm, k_28inH2O(272 * flow_attenuation))
+        .add_sample(9 * units.mm, k_28inH2O(279 * flow_attenuation))
+        .add_sample(10 * units.mm, k_28inH2O(280 * flow_attenuation))
+        .add_sample(11 * units.mm, k_28inH2O(281 * flow_attenuation))
+
+    function exhaust_flow(1 * units.mm)
+    exhaust_flow
+        .add_sample(0 * units.mm, k_28inH2O(0 * flow_attenuation))
+        .add_sample(1 * units.mm, k_28inH2O(32 * flow_attenuation))
+        .add_sample(2 * units.mm, k_28inH2O(60 * flow_attenuation))
+        .add_sample(3 * units.mm, k_28inH2O(90 * flow_attenuation))
+        .add_sample(4 * units.mm, k_28inH2O(124 * flow_attenuation))
+        .add_sample(5 * units.mm, k_28inH2O(160 * flow_attenuation))
+        .add_sample(6 * units.mm, k_28inH2O(190 * flow_attenuation))
+        .add_sample(7 * units.mm, k_28inH2O(214 * flow_attenuation))
+        .add_sample(8 * units.mm, k_28inH2O(230 * flow_attenuation))
+        .add_sample(9 * units.mm, k_28inH2O(240 * flow_attenuation))
+        .add_sample(10 * units.mm, k_28inH2O(245 * flow_attenuation))
+        .add_sample(11 * units.mm, k_28inH2O(246 * flow_attenuation))
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: intake_runner_volume,
+        intake_runner_cross_section_area: intake_runner_cross_section_area,
+        exhaust_runner_volume: exhaust_runner_volume,
+        exhaust_runner_cross_section_area: exhaust_runner_cross_section_area,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(
+            intake_camshaft: intake_camshaft,
+            exhaust_camshaft: exhaust_camshaft
+        )
+    )
+}
+
+public node b58 {
+    alias output __out: engine;
+
+    b58_wires wires()
+
+    engine engine(
+        name: "BMW B58B30 [I6]",
+        starter_torque: 200 * units.lb_ft,
+        starter_speed: 250 * units.rpm,
+        redline: 7000 * units.rpm,
+        fuel: fuel(
+            max_burning_efficiency: 1.0
+        ),
+        // The sound is what leaves the tailpipe (#715), so hf_gain, noise and jitter are unused.
+        // With silencer_loss 15 and flow_noise 0.5 the octave bands from 500 Hz to 8 kHz at full
+        // throttle sit inside the spread of four recordings of revving engines (which differ by
+        // 25 dB among themselves), and at idle inside or just under three recorded idles.
+        tailpipe: 1.0,
+        silencer_loss: 15.0,
+        flow_noise: 0.5,
+        simulation_frequency: 10000
+    )
+
+    label bore(82.0 * units.mm)
+    label stroke(94.6 * units.mm)
+    label rod_length(148.2 * units.mm)
+    label rod_mass(520 * units.g)
+    label piston_mass(380 * units.g)
+    label compression_height(30.0 * units.mm)
+    label crank_mass(20 * units.kg)
+    // Flexplate and the torque converter's impeller stand in for a flywheel.
+    label flywheel_mass(12 * units.kg)
+    label flywheel_radius(6 * units.inch)
+
+    label crank_moment(
+        disk_moment_of_inertia(mass: crank_mass, radius: stroke / 2)
+    )
+    label flywheel_moment(
+        disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+    )
+    label other_moment( // cams, chains, pulleys [estimated]
+        disk_moment_of_inertia(mass: 15 * units.kg, radius: 8.0 * units.cm)
+    )
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 6.0 * units.lb_ft,
+        moment_of_inertia: crank_moment + flywheel_moment + other_moment,
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: constants.pi / 2
+    )
+
+    // Crank throws 1&6, 2&5, 3&4 paired 120 degrees apart; the angle is where
+    // each cylinder sits in the 720-degree cycle for 1-5-3-6-2-4.
+    rod_journal rj0(angle: 0 * units.deg)
+    rod_journal rj1(angle: 480 * units.deg)
+    rod_journal rj2(angle: 240 * units.deg)
+    rod_journal rj3(angle: 600 * units.deg)
+    rod_journal rj4(angle: 120 * units.deg)
+    rod_journal rj5(angle: 360 * units.deg)
+
+    c0
+        .add_rod_journal(rj0)
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+        .add_rod_journal(rj4)
+        .add_rod_journal(rj5)
+
+    piston_parameters piston_params(
+        mass: piston_mass,
+        blowby: 0,
+        compression_height: compression_height,
+        wrist_pin_position: 0 * units.mm,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(
+            mass: rod_mass,
+            length: rod_length
+        ),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // Plenum with the integrated water-to-air charge cooler; short runners.
+    // Flow is generous because the real plenum is fed by the turbo.
+    // Closed throttle leaks about 0.9 cfm past the plate (the electronic
+    // throttle's idle opening) and there is no idle circuit: engine-sim's idle
+    // circuit adds mixture at a 2:1 air-fuel ratio, which with the plate shut
+    // is too rich to light at all, so the engine was only ever turned by the
+    // dyno at throttle 0 and its "idle" was a motored engine (found from the
+    // spark trace, #715). The renderer's idle governor opens the plate from
+    // here until the engine keeps 650 rpm by itself.
+    intake intake(
+        plenum_volume: 2.5 * units.L,
+        plenum_cross_section_area: 40.0 * units.cm2,
+        intake_flow_rate: k_carb(1400.0),
+        runner_flow_rate: k_carb(700.0),
+        runner_length: 10.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9996,
+        velocity_decay: 0.5
+    )
+
+    // One pipe after the turbine: catalyst, front, centre and rear silencers.
+    // The impulse response is minimal_muffling_03 because it is the library's
+    // evenest across the firing range: rendered through it, full-load
+    // loudness rises at every 500 rpm step from idle to 7000 rpm but one
+    // (0.3 dB down at 6500). Scored on an earlier runner layout, smooth_39
+    // (default_0) and the others dipped 3-6 dB between some neighbours.
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(900.0),
+        // Port exit to the turbine wheel through its scroll, which wraps
+        // round the wheel; each cylinder adds its own pipe (primary_length)
+        // below. With this and the 40 mm runner bore, closed throttle renders
+        // 10-18 dB under full load. A 150 mm passage made overrun as loud as
+        // full load at 5000 rpm; a 34 mm bore alone left it 7 dB under.
+        primary_tube_length: 300 * units.mm,
+        primary_flow_rate: k_carb(350.0),
+        velocity_decay: 1.0,
+        volume: 30.0 * units.L
+    )
+
+    exhaust_system exhaust(
+        es_params,
+        length: 4.2 * units.m,
+        audio_volume: 1.0,
+        impulse_response: ir_lib.minimal_muffling_03)
+
+    // 6-in-2 manifold: 3 and 4 are cast into the turbine housing at the middle
+    // of the block; 2/5 and 1/6 reach it through stainless pipes one and two
+    // 91 mm bore spacings longer. scroll_spread scales that difference
+    // (1 = full geometry). The sound here sums each runner straight to the
+    // tailpipe, where the real turbine wheel smears the pulses together, so
+    // half the difference is kept: at full geometry the non-firing whole
+    // orders (1, 2, 4, 5...) carry half the order energy at 3000 rpm (a
+    // gravelly six); at 0.5 the firing orders carry 88-97% at full load.
+    label scroll_spread(0.5)
+    label pipe_step(91 * units.mm * scroll_spread)
+    label pipe_mid(91 * units.mm)
+
+    cylinder_bank b0(bank_params, angle: 0)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.08)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj0,
+            intake: intake,
+            exhaust_system: exhaust,
+            ignition_wire: wires.wire1,
+            primary_length: pipe_mid + (2.5 - 1.5) * pipe_step,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1,
+            intake: intake,
+            exhaust_system: exhaust,
+            ignition_wire: wires.wire2,
+            primary_length: pipe_mid + (1.5 - 1.5) * pipe_step,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.08)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2,
+            intake: intake,
+            exhaust_system: exhaust,
+            ignition_wire: wires.wire3,
+            primary_length: pipe_mid + (0.5 - 1.5) * pipe_step,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3,
+            intake: intake,
+            exhaust_system: exhaust,
+            ignition_wire: wires.wire4,
+            primary_length: pipe_mid + (0.5 - 1.5) * pipe_step,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.08)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj4,
+            intake: intake,
+            exhaust_system: exhaust,
+            ignition_wire: wires.wire5,
+            primary_length: pipe_mid + (1.5 - 1.5) * pipe_step,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj5,
+            intake: intake,
+            exhaust_system: exhaust,
+            ignition_wire: wires.wire6,
+            primary_length: pipe_mid + (2.5 - 1.5) * pipe_step,
+            sound_attenuation: 1.0
+        )
+
+    engine
+        .add_cylinder_bank(b0)
+
+    engine.add_crankshaft(c0)
+
+    harmonic_cam_lobe intake_lobe(
+        duration_at_50_thou: 214 * units.deg,
+        gamma: 1.1,
+        lift: 9.9 * units.mm,
+        steps: 100
+    )
+
+    harmonic_cam_lobe exhaust_lobe(
+        duration_at_50_thou: 210 * units.deg,
+        gamma: 1.1,
+        lift: 9.6 * units.mm,
+        steps: 100
+    )
+
+    b58_camshafts camshaft(
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe
+    )
+
+    b0.set_cylinder_head(
+        b58_head(
+            intake_camshaft: camshaft.intake_cam,
+            exhaust_camshaft: camshaft.exhaust_cam
+        )
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 10 * units.deg)
+        .add_sample(1000 * units.rpm, 12 * units.deg)
+        .add_sample(2000 * units.rpm, 20 * units.deg)
+        .add_sample(3000 * units.rpm, 26 * units.deg)
+        .add_sample(4000 * units.rpm, 30 * units.deg)
+        .add_sample(5000 * units.rpm, 33 * units.deg)
+        .add_sample(6000 * units.rpm, 36 * units.deg)
+        .add_sample(7000 * units.rpm, 38 * units.deg)
+        .add_sample(8000 * units.rpm, 38 * units.deg)
+
+    engine.add_ignition_module(
+        b58_ignition(
+            wires: wires,
+            timing_curve: timing_curve,
+            rev_limit: 7400 * units.rpm
+        )
+    )
+}
+
+// An X3 M40i-sized SUV: about 1900 kg, 275/35 R21 rear tyres.
+private node richter_k3_vehicle {
+    alias output __out:
+        vehicle(
+            mass: 1900 * units.kg,
+            drag_coefficient: 0.33,
+            cross_sectional_area: (74 * units.inch) * (60 * units.inch),
+            diff_ratio: 3.15,
+            tire_radius: 363 * units.mm,
+            rolling_resistance: 400 * units.N
+        );
+}
+
+// ZF 8HP50 eight-speed automatic.
+private node zf_8hp50 {
+    alias output __out:
+        transmission(
+            max_clutch_torque: 600 * units.lb_ft
+        )
+        .add_gear(5.00)
+        .add_gear(3.20)
+        .add_gear(2.14)
+        .add_gear(1.72)
+        .add_gear(1.31)
+        .add_gear(1.00)
+        .add_gear(0.82)
+        .add_gear(0.64);
+}
+
+public node main {
+    set_engine(b58())
+    set_vehicle(richter_k3_vehicle())
+    set_transmission(zf_8hp50())
+}

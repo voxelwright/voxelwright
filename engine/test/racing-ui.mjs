@@ -9,7 +9,13 @@ import {
   formatSpeed, formatTime, raceHud,
 } from '../page/racing/race-hud.ts'
 import { RACE_MAP_COLORS, copFlash, drawRaceMapLayer } from '../page/racing/race-minimap.ts'
-import { COURSES, DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
+import { readFileSync } from 'node:fs'
+import { DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, menuCourses, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
+import { parseCourses } from '../page/racing/courses.ts'
+import { HUD_REFLOW, paceDump, paceProbe } from '../page/pace-probe.ts'
+
+// The menu offers the courses file's own courses (seam #704 a): their ids are the ones courses.ts `courseById` finds.
+const COURSES = menuCourses(parseCourses(JSON.parse(readFileSync(new URL('../sf/races/sf-courses.json', import.meta.url), 'utf8'))))
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -55,6 +61,8 @@ const makeDoc = () => {
   return doc
 }
 const byClass = (root, cls) => root.find((n) => n.hasClass?.(cls))
+/** What a person reads in `node`: the text of every part not put away (`hidden`), its own and its children's. */
+const seenText = (node) => (node.hidden ? '' : node._text + node.children.map(seenText).join(' ')).replace(/\s+/g, ' ').trim()
 const byAttr = (root, k, v) => root.find((n) => n.getAttribute?.(k) === v)
 
 // ── 1. Formatting ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -98,7 +106,7 @@ console.log('countdown labels')
 
 // ── 2. The view ────────────────────────────────────────────────────────────────────────────────────────────────────
 const racing = () => ({
-  phase: 'racing', countdown: 0, raceTime: 42.5, position: 1, racers: 6, lap: 2, laps: 2, speed: 30, rpm: 0.5, nitro: 2.4, nitroActive: false,
+  phase: 'racing', countdown: 0, raceTime: 42.5, position: 1, racers: 6, lap: 2, laps: 2, circuit: true, speed: 30, rpm: 0.5, nitro: 2.4, nitroActive: false,
   ability: { kind: 'roar', charge: 1, active: false }, splitDelta: -0.42, heat: { status: 'evading', level: 0.6 }, checkpoint: { bearing: 0.1, distance: 480 }, unit: 'mph',
 })
 console.log('view')
@@ -145,7 +153,30 @@ console.log('HUD')
 
   hud.update(racing())
   const plate = (cls) => byClass(root, cls)
+  {
+    // The frame-pace probe's HUD_REFLOW: raised where a plate is shown or put away, not where a number changes.
+    paceProbe.start({ on: true })
+    const frame = (t, fn) => { paceProbe.frameStart(t); fn(); paceProbe.frameEnd({}, { steps: 1, eye: [0, 0, 0] }); return paceDump(1).events[0] }
+    check(frame(1, () => hud.update({ ...racing(), speed: 31, rpm: 0.7 })) === 0, 'a new speed and RPM raise no HUD_REFLOW (text and a bar, not layout)')
+    check(frame(2, () => hud.update({ ...racing(), phase: 'grid', countdown: 2 })) === HUD_REFLOW, 'the plates put away for the grid raise HUD_REFLOW')
+    check(frame(3, () => hud.update(racing())) === HUD_REFLOW && frame(4, () => hud.update(racing())) === 0, 'and coming back raises it once, then not again')
+  }
   check(text('where').includes('1/6') && text('where').includes('2/2'), 'position and lap are shown')
+  check(seenText(root).includes('POSITION 1/6') && seenText(root).includes('LAP 2/2'), 'a circuit against five others reads POSITION 1/6 and LAP 2/2')
+
+  // #704 (the lead's look at Bay to Broadway): a sprint said LAP 1/1, and a race alone said POSITION 1/1. The place
+  // is shown only against others, the lap only on a circuit, and the plate goes when it has neither.
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 1, circuit: false })
+  check(plate('where').hidden && !/POSITION|LAP|1\/1/.test(seenText(root)), `a sprint alone shows neither POSITION nor LAP (reads "${seenText(root).slice(0, 60)}")`)
+  hud.update({ ...racing(), racers: 5, lap: 1, laps: 1, circuit: false })
+  check(!plate('where').hidden && seenText(plate('where')) === 'POSITION 1/5', `a sprint against four rivals shows the place and no lap (reads "${seenText(plate('where'))}")`)
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 2, circuit: true })
+  check(!plate('where').hidden && seenText(plate('where')) === 'LAP 1/2', `a circuit alone shows the lap and no place (reads "${seenText(plate('where'))}")`)
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 1, circuit: false, phase: 'grid', countdown: 2 })
+  check(plate('where').hidden, 'and on the grid the plate is away whatever it would hold')
+  const hiddenRule = doc.head.find((n) => n.id === 'race-ui-style').textContent.match(/\.race-hud \[hidden\]\s*\{[^}]*display:\s*none\s*!important/)
+  check(!!hiddenRule, 'a part put away stays away in the page: "[hidden]" beats the display its class gives it (.cap, .big)')
+  hud.update(racing())
   check(byClass(byClass(root, 'speedo'), 'big').textContent === '67' && text('speedo').includes('MPH'), 'the speed and its unit')
   check(plate('rpm').style.getPropertyValue('--rpm') === '0.500' && plate('rpm').getAttribute('data-redline') === 'false', 'the RPM bar at half')
   const pipFills = root.all((n) => n.tagName === 'I').map((n) => n.style.getPropertyValue('--fill'))
@@ -193,6 +224,12 @@ console.log('HUD')
   check(!hud.handleKey('KeyQ') && actions.length === 3, 'other keys are not taken')
   hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   check(plate('finish').hidden && !hud.handleKey('KeyR') && actions.length === 3, 'a retry (racing again) takes the card away and its keys with it')
+  // Alone, the card says the race is done, not "1st of 1" (#704).
+  hud.finish({ position: 1, racers: 1, totalTime: 83.4, bestLap: null, copsWrecked: 0 })
+  check(seenText(byClass(plate('finish'), 'card')).startsWith('Finished Total time') && !/1st|of 1/.test(seenText(plate('finish'))) && plate('finish').getAttribute('data-podium') === 'false', `alone, the finish card says Finished, with no place (reads "${seenText(plate('finish')).slice(0, 40)}")`)
+  hud.finish({ position: 2, racers: 6, totalTime: 83.4, bestLap: 40.1, copsWrecked: 2 })
+  check(seenText(plate('finish')).startsWith('2nd of 6'), 'and against others it says the place again')
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   hud.destroy()
   check(!mount.children.includes(root), 'destroy takes it out')
 
@@ -290,24 +327,25 @@ const base = () => ({
 
 // ── 5. The Quick Race Selector ─────────────────────────────────────────────────────────────────────────────────────
 console.log('race menu')
-check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset,10 PM Neon,Foggy Dawn', 'three courses, three times of day')
+check(same(COURSES.map((c) => c.id), ['bay-to-broadway', 'neon-alley-circuit', 'hillcrest-free-for-all']) && COURSES[0].name === 'Bay to Broadway' && COURSES[1].laps === 2 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset,10 PM Neon,Foggy Dawn', 'the courses file\'s three courses by its ids and names, three times of day')
 {
-  const c = buildRaceConfig(DEFAULT_SELECTION)
-  check(c.course.id === 'embarcadero-sprint' && c.timeOfDay.hour === 22 && !c.weather.wet && c.ability === 'zone' && c.traffic.density === 0.66 && c.police.level === 'medium', 'the default config')
-  const n = normalizeSelection({ course: 'nope', time: 7, weather: 'snow', ability: 'roar', traffic: 'high', extra: 1 })
-  check(n.course === DEFAULT_SELECTION.course && n.time === DEFAULT_SELECTION.time && n.weather === 'dry' && n.ability === 'roar' && n.traffic === 'high' && !('extra' in n), 'a value that is not a choice falls back to its default')
-  check(same(normalizeSelection(null), DEFAULT_SELECTION) && same(normalizeSelection('x'), DEFAULT_SELECTION), 'anything but an object gives the defaults')
+  const c = buildRaceConfig({}, COURSES)
+  check(c.course.id === 'bay-to-broadway' && c.timeOfDay.hour === 22 && !c.weather.wet && c.ability === 'zone' && c.traffic.density === 0.66 && c.police.level === 'medium', 'the default config, on the first course')
+  const n = normalizeSelection({ course: 'nope', time: 7, weather: 'snow', ability: 'roar', traffic: 'high', extra: 1 }, COURSES)
+  check(n.course === 'bay-to-broadway' && n.time === DEFAULT_SELECTION.time && n.weather === 'dry' && n.ability === 'roar' && n.traffic === 'high' && !('extra' in n), 'a value that is not a choice falls back to its default')
+  check(same(normalizeSelection(null, COURSES), { course: 'bay-to-broadway', ...DEFAULT_SELECTION }) && same(normalizeSelection('x', COURSES), normalizeSelection(null, COURSES)), 'anything but an object gives the defaults')
+  check(buildRaceConfig({}, []) === null, 'with no courses there is no config to start')
 }
 {
   const doc = makeDoc(), mount = new Node('div', doc), started = [], opens = []
-  const menu = raceMenu({ mount, document: doc, onStart: (c) => started.push(c), onOpenChange: (o) => opens.push(o) })
+  const menu = raceMenu({ mount, document: doc, courses: COURSES, onStart: (c) => started.push(c), onOpenChange: (o) => opens.push(o) })
   const dialog = menu.root
   const radios = (name) => dialog.all((n) => n.tagName === 'INPUT' && n.name === `race-${name}`)
   check(dialog.tagName === 'DIALOG' && dialog.hasClass('vx-dialog') && mount.children.includes(dialog) && !menu.isOpen, 'a closed kit dialog in the mount')
   check(dialog.all((n) => n.hasClass?.('vx-toggle-group')).length === 6 && dialog.all((n) => n.getAttribute?.('role') === 'radiogroup').length === 6, 'six kit toggle groups of real radios')
   check(radios('course').length === 3 && radios('time').length === 3 && radios('weather').length === 2 && radios('ability').length === 3 && radios('traffic').length === 4 && radios('police').length === 4, 'with every choice in its group')
   check(dialog.all((n) => n.hasClass?.('vx-kbd')).map((n) => n.textContent).join() === 'F6,Enter,Esc', 'its keys are named by kit key caps')
-  check(radios('time').find((r) => r.checked).value === 'neon-10pm' && byClass(dialog, 'note').textContent.includes('Waterfront'), 'the defaults are checked and the course note is shown')
+  check(radios('time').find((r) => r.checked).value === 'neon-10pm' && byClass(dialog, 'note').textContent.includes('Embarcadero'), 'the defaults are checked and the course note is shown')
 
   let prevented = 0
   const f6 = { code: 'F6', preventDefault: () => prevented++ }
@@ -318,13 +356,13 @@ check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset
 
   menu.open()
   const choose = (name, value) => { const r = radios(name).find((x) => x.value === value); radios(name).forEach((x) => { x.checked = x === r }); r.dispatch('change') }
-  choose('course', 'twin-peaks-downhill'); choose('time', 'foggy-dawn'); choose('weather', 'wet'); choose('ability', 'agro'); choose('traffic', 'high'); choose('police', 'off')
-  check(same(menu.selection, { course: 'twin-peaks-downhill', time: 'foggy-dawn', weather: 'wet', ability: 'agro', traffic: 'high', police: 'off' }), 'picking in each group changes the selection')
-  check(byClass(dialog, 'note').textContent.includes('summit'), 'the course note follows the pick')
+  choose('course', 'hillcrest-free-for-all'); choose('time', 'foggy-dawn'); choose('weather', 'wet'); choose('ability', 'agro'); choose('traffic', 'high'); choose('police', 'off')
+  check(same(menu.selection, { course: 'hillcrest-free-for-all', time: 'foggy-dawn', weather: 'wet', ability: 'agro', traffic: 'high', police: 'off' }), 'picking in each group changes the selection')
+  check(byClass(dialog, 'note').textContent.includes('any order'), 'the course note follows the pick')
   const go = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Start Race')
   go.click()
   const cfg = started[0]
-  check(started.length === 1 && cfg.course.id === 'twin-peaks-downhill' && cfg.course.laps === 1 && cfg.timeOfDay.hour === 6 && cfg.timeOfDay.fog === 0.75 && cfg.weather.wet && cfg.weather.rain === 0.8 && cfg.ability === 'agro' && cfg.traffic.density === 1 && cfg.police.density === 0 && cfg.police.level === 'off', 'Start Race hands over the resolved config')
+  check(started.length === 1 && cfg.course.id === 'hillcrest-free-for-all' && cfg.course.laps === 1 && cfg.timeOfDay.hour === 6 && cfg.timeOfDay.fog === 0.75 && cfg.weather.wet && cfg.weather.rain === 0.8 && cfg.ability === 'agro' && cfg.traffic.density === 1 && cfg.police.density === 0 && cfg.police.level === 'off', 'Start Race hands over the resolved config')
   check(!menu.isOpen && !dialog.open && opens.at(-1) === false, 'and closes the menu')
   go.click()
   check(started.length === 1, 'a Start press with the menu shut starts nothing')
@@ -333,8 +371,20 @@ check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset
   check(!menu.isOpen && started.length === 1, 'Escape closes without starting')
   menu.open(); check(menu.handleKey({ code: 'Enter', target: { tagName: 'DIALOG' } }) && started.length === 2 && !menu.isOpen, 'Enter starts it')
   menu.open(); check(!menu.handleKey({ code: 'Enter', target: { tagName: 'BUTTON' } }) && menu.isOpen && started.length === 2, 'Enter on a key presses that key, not the race')
+  // #704: F6 then Enter did not start a race in the page. The focus is in the menu's dialog, and the page's input gives
+  // no key to a focused dialog, so the menu takes its keys on the dialog itself, and a key it took goes no further.
+  {
+    const course = radios('course')[0], stopped = []
+    const key = (code, target) => dialog.dispatch('keydown', { code, target, preventDefault() {}, stopPropagation() { stopped.push(code) } })
+    menu.close(); menu.open(); key('Enter', course)
+    check(started.length === 3 && !menu.isOpen && stopped.includes('Enter'), 'Enter pressed with the focus on a course in the dialog starts the race, and goes no further')
+    menu.open(); key('F6', course)
+    check(!menu.isOpen && stopped.includes('F6'), 'F6 pressed in the dialog closes it, and goes no further (the page\'s F6 would open it again)')
+    menu.open(); key('KeyW', course)
+    check(menu.isOpen && !stopped.includes('KeyW'), 'other keys in the dialog are left to it')
+  }
   const cancel = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Cancel'); cancel.click()
-  check(!menu.isOpen && started.length === 2, 'Cancel closes it')
+  check(!menu.isOpen && started.length === 3, 'Cancel closes it')
   menu.open(); dialog.open = false; dialog.dispatch('close') // the browser closed it (Escape in a native dialog)
   check(!menu.isOpen && opens.at(-1) === false, 'a close by the browser itself is followed')
   menu.select({ weather: 'dry', ability: 'nope' })

@@ -2,6 +2,7 @@
 // recent searches persistence, screen-space pin clustering, and vector category icons.
 import type { MapData } from './nav-data.ts'
 import type { PlacesPayload } from './neighborhood.ts'
+import { save } from './save.ts'
 
 export type SearchIconId =
   | 'coffee'
@@ -888,13 +889,13 @@ export function clusterSearchPins(
   return { items, dots }
 }
 
-// ── Recents persistence (bounded, privacy-safe localStorage) ──
+// ── Recents persistence (bounded, kept in the save: save.prefs) ──
 const RECENTS_KEY = 'voxelwright.map.recents.v1'
 const MAX_RECENTS = 6
 
 export function loadRecents(): SearchRecent[] {
   try {
-    const raw = globalThis.localStorage?.getItem(RECENTS_KEY)
+    const raw = save.prefs.getItem(RECENTS_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -911,14 +912,14 @@ export function saveRecent(entry: SearchRecent): SearchRecent[] {
   const key = `${entry.kind}:${normalizeQuery(entry.label)}:${entry.categoryId ?? ''}`
   const next = [entry, ...prev.filter((r) => `${r.kind}:${normalizeQuery(r.label)}:${r.categoryId ?? ''}` !== key)].slice(0, MAX_RECENTS)
   try {
-    globalThis.localStorage?.setItem(RECENTS_KEY, JSON.stringify(next))
+    save.prefs.setItem(RECENTS_KEY, JSON.stringify(next))
   } catch { /* ignore storage quota/privacy mode */ }
   return next
 }
 
 export function clearRecents(): void {
   try {
-    globalThis.localStorage?.removeItem(RECENTS_KEY)
+    save.prefs.removeItem(RECENTS_KEY)
   } catch { /* ignore */ }
 }
 

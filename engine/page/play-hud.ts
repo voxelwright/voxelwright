@@ -26,6 +26,7 @@ import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
+import { save } from './save.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
 export const TOOL_WHEEL = 'ToolWheel'
@@ -999,7 +1000,7 @@ export function playHud(o: {
   // The quick swap's tools (a right click on a wedge pins what it shows), kept by name in this browser.
   const PINS = 'vw.toolPins.v1'
   const pins = new Set<number>()
-  try { for (const nm of JSON.parse(localStorage.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
+  try { for (const nm of JSON.parse(save.prefs.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
   const paint = (l: typeof L, e: number) => {
     const g = l.groups[e], k = g.indexOf(l.pickIn[e])
     l.pie.set(e, name(l.pickIn[e]), g.length > 1 ? `${k + 1}/${g.length}` : undefined)
@@ -1009,7 +1010,7 @@ export function playHud(o: {
   const pin = (e: number) => {
     const t = L.pickIn[e]
     if (!pins.delete(t)) pins.add(t)
-    try { localStorage.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
+    try { save.prefs.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
     for (const l of new Set([flat, slotted])) l.groups.forEach((_, i) => paint(l, i))
   }
   /** Goes through the tools of the wedge marked, in place: what letting go then takes. */

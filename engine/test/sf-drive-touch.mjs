@@ -190,7 +190,7 @@ try {
   await page.screenshot({ path: join(shots, 'sheet.png') })
   const pick = async (name, value) => { const r = await page.evaluate(([n, v]) => { const el = document.querySelector(`#drive-controls input[name="dc-${n}"][value="${v}"]`)?.closest('label'); const b = el?.getBoundingClientRect(); return b && [b.left + b.width / 2, b.top + b.height / 2] }, [name, value]); if (r) { await touch('touchStart', 8, ...r); await touch('touchEnd', 8); await settle(300) } return !!r }
   await pick('gas', 'pedals'); await pick('steer', 'wheel')
-  const behind = await page.evaluate(() => ({ wheel: !!document.querySelector('.dt-cluster [data-act="wheel"]'), arrows: !!document.querySelector('.dt-cluster [data-act="left"]'), kept: JSON.parse(localStorage.getItem('vw.drive-touch.v1')).steer }))
+  const behind = await page.evaluate(() => ({ wheel: !!document.querySelector('.dt-cluster [data-act="wheel"]'), arrows: !!document.querySelector('.dt-cluster [data-act="left"]'), kept: JSON.parse(globalThis.engine.save.prefs.getItem('vw.drive-touch.v1')).steer }))
   check(behind.wheel && !behind.arrows && behind.kept === 'wheel', `choosing Wheel in the sheet puts the wheel in place of the arrows behind it, and keeps it (${JSON.stringify(behind)})`)
   await page.evaluate(() => document.querySelector('#drive-controls .dc-done').click()); await settle(400)
 
@@ -288,12 +288,12 @@ try {
 
   // Kept over a reload, then off: every key put away, the stick the feet's again.
   await set({ steer: 'wheel', gas: 'auto', size: 1.2 })
-  const before = await page.evaluate(() => localStorage.getItem('vw.drive-touch.v1'))
+  const before = await page.evaluate(() => globalThis.engine.save.prefs.getItem('vw.drive-touch.v1'))
   await page.close()
   await open()
   await enter()
   const kept = await page.evaluate(() => ({ ...globalThis.engine.alive.touch.settings }))
-  check(kept.steer === 'wheel' && kept.gas === 'auto' && kept.size === 1.2, `what was set is kept over a reload (${JSON.stringify(kept)}; kept before: ${before}, after: ${await page.evaluate(() => localStorage.getItem('vw.drive-touch.v1'))})`)
+  check(kept.steer === 'wheel' && kept.gas === 'auto' && kept.size === 1.2, `what was set is kept over a reload (${JSON.stringify(kept)}; kept before: ${before}, after: ${await page.evaluate(() => globalThis.engine.save.prefs.getItem('vw.drive-touch.v1'))})`)
   await laid('wheel-auto-large')
   await set({ steer: 'slide', gas: 'pedals', size: 1 })
   const leave = await page.evaluate(() => { const r = document.querySelector('[data-panel="living"] [data-act="leave"]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })

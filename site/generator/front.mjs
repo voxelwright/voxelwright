@@ -10,7 +10,7 @@ import { build, transform } from "esbuild";
 import { copyModules } from "voxelmorphism/browser";
 import { escapeHtml as e } from "./markdown.mjs";
 import { CARD, CLEAR_REALM_KEY, SF_NIGHT } from "./pages.mjs";
-import { blogPath, sitePath } from "../lib/paths.mjs";
+import { blogPath, frontTwin, HOME, sitePath } from "../lib/paths.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const KIT_ROOT = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxelmorphism.css")));
@@ -161,9 +161,9 @@ const es = new EventSource("http://localhost:" + (Number(location.port) + 1) + "
 es.onmessage = () => location.reload();
 </script>`;
 
-function shareMetaFront(site, description) {
+function shareMetaFront(site, description, at) {
   const image = site.origin + sitePath(site.base, "/og/front.png");
-  const url = site.origin + "/";
+  const url = site.origin + at;
   const alt = `${site.title} — ${description}`;
   const tags = [
     ["og:type", "website"],
@@ -187,8 +187,11 @@ function shareMetaFront(site, description) {
     .join("\n");
 }
 
-/** Generates the standalone HTML and Markdown twin for the personal front page at "/". */
-export function frontPage(site, { dev = false, css = "" } = {}) {
+/**
+ * Generates the standalone HTML and Markdown twin for the personal front page at "/", or the same page at `at` (lib/paths.mjs
+ * `LITE`, #708): only its address, its canonical and its twin's differ.
+ */
+export function frontPage(site, { dev = false, css = "", at: where = HOME } = {}) {
   const at = (p) => sitePath(site.base, p);
   const blog = blogPath(site.base);
   const socials = frontSocials(site);
@@ -205,9 +208,9 @@ export function frontPage(site, { dev = false, css = "" } = {}) {
 <title>${e(site.title)}</title>
 <meta name="description" content="${e(description)}">
 <meta name="color-scheme" content="light dark">
-${shareMetaFront(site, description)}
-<link rel="canonical" href="${e(site.origin + "/")}">
-<link rel="alternate" type="text/markdown" href="/index.md" title="This page as Markdown">
+${shareMetaFront(site, description, where)}
+<link rel="canonical" href="${e(site.origin + where)}">
+<link rel="alternate" type="text/markdown" href="${frontTwin(where)}" title="This page as Markdown">
 <link rel="alternate" type="application/atom+xml" href="${at("/feed.xml")}" title="${e(site.title)}">
 <link rel="icon" href="${at("/favicon.svg")}" type="image/svg+xml">
 <style>${css}</style>
@@ -251,5 +254,5 @@ ${dev ? DEV_RELOAD : ""}</body>
     "",
   ].join("\n");
 
-  return { path: "/", kind: "front", title: site.title, description, html, markdown };
+  return { path: where, kind: "front", title: site.title, description, html, markdown };
 }

@@ -2,6 +2,7 @@
 // within ~60 m at true street level (never on a building roof) and delivers a high-detail 2.5 cm drivable
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
 import { fleetModels } from './valet-models.ts'
+import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import { POLISHED } from './spells.ts'
 import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
 import type { Foot, Living, Making, Thing } from './living.ts'
@@ -36,15 +37,24 @@ export interface SummonOptions {
   /** Optional citywide OSM street ways lookup (bay.ts `names`) for all 155 squares of San Francisco. */
   ways?(at: readonly [number, number], radius: number): Promise<{ ways: { line: readonly (readonly [number, number])[] }[] }[]>
   /** Loads the requested street or courier model with its original handling and cabin. */
-  loadFleetCar(model: keyof typeof fleetModels, paint: number): Promise<Omit<Making, 'low'>>
+  loadFleetCar(model: keyof typeof fleetModels, paint?: number): Promise<Omit<Making, 'low'>>
   /** Off-thread sculpt and smooth face bake for the coupe and kart. */
   bakeCar?(model: 'coupe' | 'kart', paint: number): Promise<BakedCar>
   /** Optional hook called once when the sculpted sports coupe data is pre-warmed (lets caller register or pre-build smooth faces off-thread). */
   onPrewarm?(data: Omit<Making, 'low'>, prebaked?: BakedCar): void
 }
 
+/** A car to make again (#711): the garage's (a model and a colour), or a street model in the paint word it was drawn in. */
+export type Remade = { model: CarModel; color: keyof typeof carColors } | { model: keyof typeof fleetModels; coat?: number }
+
 export interface CarSummon {
   summon(choice?: CarChoice): Promise<Thing | null>
+  /**
+   * Makes the player's last car again and parks it (#711, homecoming.ts): where it was `left` (cells, facing 0 north)
+   * when that is clear street within `near` of `by`, else at the kerb nearest `by` (a few metres off, as `summon`
+   * does). It becomes the one car this keeps (`car`). Quiet: no notice. Null if it could not be made or parked.
+   */
+  restore(car: Remade, by: { x: number; z: number; /** The way the player faces (summon's heading): a kerb in front of them is chosen over one behind. */ ahead?: number }, left?: { x: number; z: number; yaw: number }, near?: number): Promise<Thing | null>
   /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) for the default selection. */
   prewarm(): void
   /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
@@ -179,7 +189,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   /** Finds the nearest clear street asphalt spot within ~60 m (600 cells) at true street level. */
-  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number]) => {
+  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number], ahead?: number) => {
     const MAX_R = 600 // 60 m in 10 cm cells
     const candidates: { x: number; z: number; heading: number; far: number }[] = []
 
@@ -222,8 +232,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       }
     }
 
-    // Sort nearest first, slightly preferring 4..60 m so the car lands beside the player rather than on their feet.
-    candidates.sort((a, b) => Math.abs(a.far - 55) - Math.abs(b.far - 55))
+    // Sort nearest first, slightly preferring 4..60 m so the car lands beside the player rather than on their feet; with
+    // `ahead`, a kerb behind the player counts as 6 m further than it is (#711: the car is in the view they arrive to).
+    const behind = (c: { x: number; z: number }) => (ahead !== undefined && (c.x - ox) * Math.cos(ahead) + (c.z - oz) * Math.sin(ahead) < 0 ? 60 : 0)
+    candidates.sort((a, b) => Math.abs(a.far - 55) + behind(a) - (Math.abs(b.far - 55) + behind(b)))
     for (const c of candidates) {
       const hit = tryRoadPoint(c.x, c.z, c.heading, size)
       if (hit) return hit
@@ -285,6 +297,20 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     return data
   }
 
+  /** Spawns a car's data at a street spot and turns it along the street; null if the body did not come alive. */
+  const deliver = async (data: Omit<Making, 'low'>, spot: { x: number; y: number; z: number; heading: number }) => {
+    const low: [number, number, number] = [Math.round(spot.x - data.size[0] / 2), spot.y + 3, Math.round(spot.z - data.size[2] / 2)]
+    const thing = await opts.alive.spawn({ ...data, low })
+    if (!thing.alive) return null
+    const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front]
+    const yawQ = own - spot.heading
+    const q: [number, number, number, number] = [0, Math.sin(yawQ / 2), 0, Math.cos(yawQ / 2)]
+    const at = opts.alive.where(thing)
+    const comY = at ? at.at[1] - low[1] : data.size[1] * 0.42
+    opts.alive.place(thing, [spot.x, spot.y + comY + 1, spot.z], q)
+    return thing
+  }
+
   let prewarmed = false
   const prewarm = () => {
     if (prewarmed) return
@@ -311,6 +337,22 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (active && active.alive && opts.alive.riding !== active) opts.alive.vanish(active)
       active = null
     },
+    async restore(car, by, left, near = LEFT_NEAR) {
+      const request = ++generation
+      dismissNotice()
+      const data = await ('color' in car ? loadCar(car) : opts.loadFleetCar(car.model, car.coat)).catch((e: unknown) => { console.warn(`the last car could not be made again: ${String(e)}`); return null })
+      if (!data || request !== generation) return null
+      // Where it was left, if that is still clear street (its own kerb, its own heading); else beside the player.
+      const was = left && Math.hypot(left.x - by.x, left.z - by.z) <= near ? spotAt(left.x, left.z, headingOf(left.yaw), data.size) : null
+      const spot = was ?? await findStreetSpot(by.x, by.z, data.size, by.ahead)
+      if (!spot || request !== generation) return null
+      const thing = await deliver(data, spot)
+      if (!thing) return null
+      if (request !== generation) { opts.alive.vanish(thing); return null }
+      if (active?.alive && opts.alive.riding !== active) opts.alive.vanish(active)
+      active = thing
+      return thing
+    },
     async summon(choice) {
       const now = performance.now()
       if (busy || opts.alive.riding || now - lastAt < 500) return null
@@ -326,23 +368,12 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
           opts.hud.notice('No clear street nearby to deliver a car', 3200)
           return null
         }
-        const low: [number, number, number] = [
-          Math.round(spot.x - data.size[0] / 2),
-          spot.y + 3,
-          Math.round(spot.z - data.size[2] / 2),
-        ]
-        const thing = await opts.alive.spawn({ ...data, low })
-        if (!thing.alive) {
+        // Aligned smoothly along the street heading.
+        const thing = await deliver(data, spot)
+        if (!thing) {
           opts.hud.notice('Could not deliver car right here', 2800)
           return null
         }
-        // Align the spawned sports coupe smoothly along the street heading.
-        const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front]
-        const yawQ = own - spot.heading
-        const q: [number, number, number, number] = [0, Math.sin(yawQ / 2), 0, Math.cos(yawQ / 2)]
-        const at = opts.alive.where(thing)
-        const comY = at ? at.at[1] - low[1] : data.size[1] * 0.42
-        opts.alive.place(thing, [spot.x, spot.y + comY + 1, spot.z], q)
         if (request !== generation || opts.alive.riding) {
           opts.alive.vanish(thing)
           return null

@@ -45,7 +45,8 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 
 | Address | What it is |
 | --- | --- |
-| `/` and `/index.md` | The personal front page (`generator/front.mjs`): name, one line, links to Voxelwright World, the blog and the socials. `SITE_PERSONAL_HOME=0` leaves it out. |
+| `/` and `/index.md` | The personal front page (`generator/front.mjs`): name, one line, links to Voxelwright World, the blog and the socials. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) lays the realm's first view over it (see [The realm's first view at /](#the-realms-first-view-at-)). |
+| `/lite/` and `/lite.md` | The same front page at its own address: the quick, plain page, unchanged when `/` shows the realm's first view. Listed in `llms.txt` and the sitemap beside `/`. |
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
 | `/blog/tags/`, `/blog/tags/<tag>/` | Tags. |
@@ -112,11 +113,19 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 
 The design rules are in the [site-craft skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/site-craft/SKILL.md).
 
-## The landing
+## The realm's first view at /
 
-The landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
+On zahynailo.dev, `/` shows the realm's first view: Ina Coolbrith Park, the PLAY / FREE ROAM and BLOG signs, the lockers and their eggs (the video eggs and the YouTube skyline among them), the radio and the settings gear. It is the engine's own page, built by `engine/sf/build.mjs` as a slim bundle of its own (`landing/`, from `engine/page/landing.ts`) that leaves the game out: no street life, traffic, kept cars, people, physics, delivery, racing or map. It makes only the cells its still view can see, lets its sector makers go once the view is whole, and keeps only what it holds of the world's pool on the GPU. PLAY opens [voxelwright.world](https://voxelwright.world/) in a new tab, and the realm there opens straight on the map (`?first=1` keeps the old first view).
 
-It is built only with `base: "/"`. The shipped site is mounted at `/blog/` and puts the front page at `/`, so the landing is not on zahynailo.dev today. Its files are still published: the 404 page reuses its poster (`ina.webp`), and the share cards are painted from the poster and its sign painter.
+[deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) lays the landing's page over the front page, so `/` is one document. A gate in its `<head>` picks one before anything is drawn. A browser without WebGPU, `?view=2d`, reduced motion, Save-Data or forced colours get the front page exactly as `/lite/` has it, and so does a visitor whose engine fails. Only the chosen page's code is fetched, and crawlers read the front page's words either way.
+
+The dev server lays it over `/` too when `engine/dist-sf/landing/` exists (`SITE_LANDING=<folder>` names another build, `SITE_LANDING=0` turns it off).
+
+## The older landing
+
+The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
+
+It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and the share cards are painted from the poster and its sign painter.
 
 It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that changes size, the Konami code on the tow banner, "do a barrel roll", the Matrix ("neo" or a tap on a red tower light), and the Rickroll and Bad Apple!! on the city's windows. The two videos come from private media named by `VOXELWRIGHT_EGG_MEDIA`, and a build without it ships none. Each egg and its check are in [scripts/landing/README.md](https://github.com/voxelwright/voxelwright/blob/main/site/scripts/landing/README.md).
 

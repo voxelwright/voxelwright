@@ -1,0 +1,14 @@
+{
+  "about": "Which engine each combustion car in Voxelwright plays. `match` is tested against the car's name (lower case). `mr` is the engine-sim script in this folder; `cylinders` and `stroke` (4 or 2) give the engine cycle (rpm/120 for a four-stroke) whose harmonics the checks hold each loop to. `idle` and `redline` bound the rendered points; `off` is the throttle of the off-load loops. `load` is how the renderer loads the engine (engine-sim-render --load): `soft` is a car on a driveline that gives, so the crank speeds up and slows with each firing; without it the crank is held rigidly (`hold`), as every engine was first rendered. `free_idle` renders the off-load loop at idle with the engine idling by itself on a governor; it needs an engine whose shut throttle passes just the air its idle needs. Only the B58 has been moved to both so far (#715). Electric cars are not here.",
+  "profiles": [
+    { "id": "b58", "cars": ["Richter K3"], "match": "richter", "mr": "b58.mr", "engine": "BMW B58B30 3.0 L inline-six turbo", "cylinders": 6, "stroke": 4, "idle": 650, "redline": 7000, "off": 0, "load": "soft", "free_idle": true },
+    { "id": "gt_v8", "cars": ["sports coupe"], "match": "coupe", "mr": "gt_v8.mr", "engine": "4.5 L flat-plane V8, mid-engine GT", "cylinders": 8, "stroke": 4, "idle": 900, "redline": 9000, "off": 0 },
+    { "id": "rally_boxer", "cars": ["Apex Courier RS"], "match": "apex|courier rs|rally", "mr": "rally_boxer.mr", "engine": "2.5 L turbo flat-four, unequal-length headers", "cylinders": 4, "stroke": 4, "idle": 800, "redline": 7200, "off": 0 },
+    { "id": "city_i4", "cars": ["blue saloon"], "match": "saloon|hatch|sedan", "mr": "city_i4.mr", "engine": "2.0 L naturally aspirated inline-four", "cylinders": 4, "stroke": 4, "idle": 750, "redline": 6800, "off": 0 },
+    { "id": "van_v6", "cars": ["delivery van"], "match": "van", "mr": "van_v6.mr", "engine": "3.5 L 60-degree V6", "cylinders": 6, "stroke": 4, "idle": 650, "redline": 6200, "off": 0 },
+    { "id": "truck_v8", "cars": ["box truck"], "match": "truck|lorry", "mr": "truck_v8.mr", "engine": "7.4 L big-block cross-plane V8", "cylinders": 8, "stroke": 4, "idle": 600, "redline": 4800, "off": 0 },
+    { "id": "kart_single", "cars": ["kart"], "match": "kart", "mr": "kart_single.mr", "engine": "206 cc air-cooled OHV kart single", "cylinders": 1, "stroke": 4, "idle": 1600, "redline": 6100, "off": 0 },
+    { "id": "moped_single", "cars": ["FogRunner 150 Moped"], "match": "moped|fogrunner", "mr": "moped_single.mr", "engine": "150 cc air-cooled single, CVT", "cylinders": 1, "stroke": 4, "idle": 1700, "redline": 8500, "off": 0 }
+  ],
+  "fallback": "city_i4"
+}

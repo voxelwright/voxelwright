@@ -1,13 +1,14 @@
 // Driving Stunt & Combo System (#30): rewards drifts, San Francisco hill jumps, 180/360 J-turns,
 // traffic near-misses (`voxelwright:nearmiss`), and sustained high-speed runs with a Forza Horizon /
 // Burnout-style x1..x5 combo chain, 2.8s grace timer, crisp banking chime, bust on hard crashes,
-// and localStorage personal bests. Zero CPU/DOM overhead when parked or not driving.
+// and personal bests kept in the save (save.prefs). Zero CPU/DOM overhead when parked or not driving.
 import type { Hud } from './hud.ts'
 import type { Living } from './living.ts'
 import type { Struck } from './told.ts'
 import { BUS, type Sound } from './sound/sound.ts'
 import type { Patch } from './sound/patch.ts'
 import { tagCue } from './sound/ai.ts'
+import { save } from './save.ts'
 
 export type StuntKind = 'drift' | 'air' | 'spin' | 'nearmiss' | 'speed'
 export type StuntPhase = 'idle' | 'active' | 'banked' | 'busted'
@@ -189,7 +190,7 @@ export function createStuntEngine(o: {
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
   key?: string
 } = {}): StuntEngine {
-  const storage = o.storage === undefined ? (typeof localStorage !== 'undefined' ? localStorage : null) : o.storage
+  const storage = o.storage === undefined ? save.prefs : o.storage
   const key = o.key ?? STORAGE_KEY
   const records: StuntRecords = readRecords(storage, key)
 
