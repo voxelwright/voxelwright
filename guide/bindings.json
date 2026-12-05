@@ -19,7 +19,8 @@
   },
   ".agents/skills/documentation-maintenance/SKILL.md": {
     "AGENTS.md": "lines:^- Change docs|^- Keep README commands",
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
+    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
+    "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   ".agents/skills/engine-sim/SKILL.md": {
     "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const (FOLD_SECONDS|DRIFT_MAX|SEED_TRIES|HOLD)|^export function targetDb|-b:a|measured.rpm / q.rpm",
@@ -608,7 +609,8 @@
     "scripts/doc-site.mjs": "lines:errors.push\\(`",
     "scripts/doc-mentions.mjs": "lines:fail\\(path, `link",
     "scripts/doc-coverage.mjs": "lines:^export const component|^const quiet|^  /|Docs-unchanged:\\[",
-    "scripts/checks.mjs": "lines:name: 'docs"
+    "scripts/checks.mjs": "lines:name: 'docs",
+    "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",

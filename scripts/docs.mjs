@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { ts, options } from './doc-options.mjs'
 import { mentions, REPO } from './doc-mentions.mjs'
 import { pageProblems, site } from './doc-site.mjs'
+import { format } from './json-merge.mjs'
 import { fileURLToPath } from 'node:url'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
@@ -15,11 +16,10 @@ const [action, target] = process.argv.slice(2)
 const read = path => readFileSync(path, 'utf8')
 const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trimEnd()
 const bindings = JSON.parse(read('guide/bindings.json'))
-// One line per page, so two branches that verify different pages merge cleanly.
+// One line per page. Git's line merge still conflicts on neighbouring lines, so scripts/json-merge.mjs merges this file key by key.
 const STAMPS = 'guide/stamps.json'
 const stamps = existsSync(STAMPS) ? JSON.parse(read(STAMPS)) : {}
-const saveStamps = () => writeFileSync(STAMPS, '{\n' + Object.keys(stamps).sort()
-  .map(page => `  ${JSON.stringify(page)}: ${JSON.stringify(stamps[page])}`).join(',\n') + '\n}\n')
+const saveStamps = () => writeFileSync(STAMPS, format(Object.keys(stamps).sort().map(page => [page, stamps[page]])))
 const front = (title, description) => ['---', `title: ${title}`, `description: ${description}`, '---', '']
 // A literal default prints as code. A computed one is explained in the option's purpose.
 const literal = value => /^['"]?[\w.-]*['"]?$/.test(value) ? `\`${value}\`` : 'computed'
