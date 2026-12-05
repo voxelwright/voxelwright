@@ -36,6 +36,8 @@ const init = {
   courses: async () => raw,
   mount: {},
   ground: () => 0,
+  // A bore under every street: a reset takes its floor only on the junction graph's tunnel edges, never here.
+  bore: () => -30,
   car: () => page.car,
   grid: async (xM, zM, heading) => {
     page.grids.push([xM, zM, heading])
@@ -173,7 +175,9 @@ console.log('a drive to the finish (metres and cells at the edge)')
         page.car = { ...page.car, x: page.car.x + 40, z: page.car.z + 30, yaw: page.car.yaw + 2 }
         check(racingFeature.key({ code: 'KeyR' }) && racingFeature.state === 'racing', 'R while racing is taken and the race is not restarted')
         await new Promise((r2) => setTimeout(r2, 0))
-        check(page.resets.length === 2 && Math.cos(page.resets[1].heading - r.heading) > 0.99 && onLeg(page.resets[1].xM, page.resets[1].zM, a, to).off < 1, 'R puts the car back on the line, facing the race\'s way')
+        // (No junction graph here, so no racing line: R puts the car back where it is, facing its next gate.)
+        const r2 = page.resets[1], toGate = Math.atan2(to[0] - r2?.xM, -(to[1] - r2?.zM))
+        check(page.resets.length === 2 && Math.cos(r2.heading - toGate) > 0.999 && Math.hypot(r2.xM - (page.car.x / CELLS_PER_M), r2.zM - (page.car.z / CELLS_PER_M)) < 1e-6 && r2.yM === null, 'R with no racing line puts the car back where it is, facing its next gate, on the street (not the bore under it)')
         check(racingFeature.key({ code: 'KeyR', repeat: true }) && page.resets.length === 2, 'a held R does not reset again')
         // On foot after all (a car taken away): a car is given back on the course.
         page.car = null
@@ -199,6 +203,7 @@ console.log('a drive to the finish (metres and cells at the edge)')
 
 console.log('a reset on a two-way road')
 {
+  const legOf = (x, z, a, b) => { const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz; return { u: ((x - a[0]) * dx + (z - a[1]) * dz) / l2 } }
   // The junction graph's line is a two-way road's middle: with no street lane to stand in, the car goes to the middle
   // lane of the race's half, to the right of the way it faces; a one-way road keeps it on the line (#704: a reset put
   // the car on the double yellow).
@@ -208,6 +213,14 @@ console.log('a reset on a two-way road')
   const right = [Math.cos(none.heading), Math.sin(none.heading)]
   const across = (p) => (p.x - none.x) * right[0] + (p.z - none.z) * right[1]
   check(near(across(two), LANE_WIDTH_CELLS * 1.5, 1e-6) && near(across(one), 0, 1e-6) && a, `two lanes each way: the outer lane of the race's half (${across(two).toFixed(1)} cells right of the middle); one-way: on the line (${across(one).toFixed(1)})`)
+  // A car past its next gate's place on the line (it missed the gate) is put back short of the gate, not past it; one
+  // past the gate it took is put back after that gate, not before it.
+  const g0 = lapGates(bay)[0], g1 = lapGates(bay)[1], at = (p) => ({ alongG0: Math.hypot(p.x - line[2], p.z - line[3]) })
+  const past = resetPlace(line, 0, g1.at[0] * CELLS_PER_M, g1.at[1] * CELLS_PER_M, null, (k) => lapGates(bay)[k].radiusM * CELLS_PER_M, null)
+  const toG0 = Math.hypot(past.x - g0.at[0] * CELLS_PER_M, past.z - g0.at[1] * CELLS_PER_M) / CELLS_PER_M
+  check(toG0 >= g0.radiusM && legOf(past.x / CELLS_PER_M, past.z / CELLS_PER_M, bay.start.at, g0.at).u < 1, `a car past its next gate is put back short of it, outside its ${g0.radiusM} m radius (${toG0.toFixed(1)} m from it)`)
+  const back = resetPlace(line, 1, bay.start.at[0] * CELLS_PER_M, bay.start.at[1] * CELLS_PER_M, null, (k) => lapGates(bay)[k].radiusM * CELLS_PER_M, null)
+  check(legOf(back.x / CELLS_PER_M, back.z / CELLS_PER_M, g0.at, g1.at).u >= -1e-9 && at(back), 'a car behind the gate it took is put back at or after that gate')
 }
 
 console.log('every way out')

@@ -1135,11 +1135,21 @@ async function resetOnLine(): Promise<void> {
     const x = car?.x ?? lastCar[0], z = car?.z ?? lastCar[2]
     let taken = 0
     for (const st of live.standings()) if (st.racerId === 'player') taken = st.taken
-    const place = car || lastCarSeen ? resetPlace(line, taken, x, z, o.street(), (k) => gates[k % gates.length].radiusM * CELLS_PER_M) : null
-    const at = place ?? { x: line[0], z: line[1], heading: (course.start.headingDeg * Math.PI) / 180 }
+    const router = o.street()?.macro.router ?? null
+    let at: { x: number; z: number; heading: number }
+    if (!car && !lastCarSeen) at = { x: line[0], z: line[1], heading: (course.start.headingDeg * Math.PI) / 180 }
+    else if (!router) {
+      // Without the junction graph there is no racing line, only the gates (chords between them cross city blocks):
+      // the car is put back where it is, facing its next gate.
+      const next = gates[taken % Math.max(1, gates.length)]
+      at = { x, z, heading: next ? Math.atan2(gateCells(next, 0) - x, -(gateCells(next, 1) - z)) : car?.yaw ?? 0 }
+    } else at = resetPlace(line, taken, x, z, o.street(), (k) => gates[k % gates.length].radiusM * CELLS_PER_M, router) ?? { x, z, heading: car?.yaw ?? 0 }
     const xM = at.x / CELLS_PER_M, zM = at.z / CELLS_PER_M
-    // In a bore (the Broadway Tunnel) the car goes on its floor, not on the hill above.
-    const ok = await o.reset(xM, zM, at.heading, o.bore?.(xM, zM) ?? null, RESET_WEAR)
+    // On a tunnel's edge of the graph (the Broadway Tunnel) the car goes on the bore's floor, not on the hill above; on
+    // a street over a bore it stays on the street (as the rivals the pack drives, `stepRivals`).
+    const e = router ? router.nearest(at.x, at.z, CAR_SNAP, 0, Math.sin(at.heading), -Math.cos(at.heading)) : -1
+    const floor = e >= 0 && router!.graph.edgeFlags[e] & J_TUNNEL ? o.bore?.(xM, zM) ?? null : null
+    const ok = await o.reset(xM, zM, at.heading, floor, RESET_WEAR)
     if (mine !== run || race !== live) return
     if (ok) { resets++; lastSelf[3] = 0; armed = false; armAt = seconds + ARM_S }
     else wreckUntil = seconds + WRECK_S // tried again after another hold
