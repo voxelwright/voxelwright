@@ -7,11 +7,12 @@
 //
 // Units: metres where a site is named (as the places data has it), cells (10 cm) for the bay and every car.
 // Strictly erasable TypeScript.
-import { boxes, type Edit } from './edits.ts'
+import { boxes, rows, type Edit } from './edits.ts'
 import { fitWalkInFootprint, type WalkInPlacement } from './walkin-interiors.ts'
-import type { InteriorLand } from './interiors.ts'
+import type { InteriorLand, StorePlaceMeta } from './interiors.ts'
 import type { Respray } from './paint.ts'
 import type { Patch } from './sound/patch.ts'
+import { GARAGE_SITES } from './garage-sites.ts'
 
 const M = 10
 const CONCRETE = 7, PLASTER = 9, WOOD = 10, STEEL = 12, LAMP = 15
@@ -32,17 +33,52 @@ export interface GarageSite {
 }
 
 /**
- * The garages, each a body shop in the places data (sf/places-raw.json.br, Overture and OSM) whose building holds a
- * bay a car fits in, its front square to the grid (the bay is cut as boxes). Avenue Body Shop on South Van Ness, under
- * the Central Freeway where 101 comes down into the Mission, is where the K3 is delivered.
+ * The garages (garage-sites.ts): every repair and body shop in the places data (`garageSites`) whose building holds
+ * a bay a car drives into in the release's tiles, as test/sf-garage-doors.mjs finds and writes them. Avenue Body Shop
+ * on South Van Ness, under the Central Freeway where 101 comes down into the Mission, is where the K3 is delivered.
  */
-export const GARAGES: readonly GarageSite[] = [
-  { id: 'avenue', name: 'Avenue Body Shop', street: 'South Van Ness Ave', x: 51292.9, z: 69774.2, nx: -0.997, nz: 0.08, widthM: 9 },
-]
+export const GARAGES: readonly GarageSite[] = GARAGE_SITES
+/** A shop as the places data ships it (bay/places.json, sf/places.mjs): its sign's name (and full name), kind, address, where its front is (metres) and which way it faces, and how wide. */
+export interface PlaceShop { n: string; fn?: string; c: string; a?: string; x: number; z: number; nx: number; nz: number; w: number }
+
+/** What a mechanic's name says (one of these words), and what says it is something else with the same words (parts, glass, sales, a cafe, a gym). */
+const MECHANIC = /\b(auto ?body|body shop|collision|garage|tires?|automotive|autohaus|smog|mechanic\w*|fix auto|auto (?:repair|service|care|works|tech|expert|reconstruct\w*|safety))\b|\bauto\b.*\b(repair|service)\b/i
+const NOT_MECHANIC = /\b(parts|glass|sales?|wholesale|dismantlers|transports?|detail|consultant|association|museum|gallery|door|cafe|supply|credit|parking)\b|^the (garage|body shop)\b|^market garage$/i
+/** The kinds of place a mechanic is filed under (not a gym, a cinema, a cafe or a bank with a mechanic's word in its name). */
+const MECHANIC_KINDS = new Set(['boutique', 'service'])
+/** Whether a shop in the places data is a repair or body shop. */
+export const isMechanic = (s: Pick<PlaceShop, 'n' | 'fn' | 'c'>): boolean => {
+  const name = s.fn || s.n
+  return MECHANIC_KINDS.has(s.c) && MECHANIC.test(name) && !NOT_MECHANIC.test(name)
+}
+/** A shop's street as its card shows it: the address without its number ("333 South Van Ness Avenue" is South Van Ness Avenue). */
+const streetOf = (a: string | undefined) => (a ?? '').replace(/^[\d;\-–]+[A-Z]?\s+/, '').replace(/\s+(#|Ste\b).*$/i, '').trim()
+const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+
+/**
+ * Every repair and body shop in the places data as a garage site, by name (`isMechanic`), each once: a shop mapped
+ * twice (two sources, one door) is the first of them. Its id is its name, and a second of the same name (two of a
+ * chain, a shop with two doors) is numbered from the west.
+ */
+export function garageSites(shops: readonly PlaceShop[]): GarageSite[] {
+  const out: GarageSite[] = []
+  for (const s of shops) {
+    if (!isMechanic(s)) continue
+    const name = s.fn || s.n
+    if (out.some((g) => Math.hypot(g.x - s.x, g.z - s.z) < 4 || (g.name === name && Math.hypot(g.x - s.x, g.z - s.z) < 30))) continue
+    out.push({ id: slug(name), name, street: streetOf(s.a), x: s.x, z: s.z, nx: s.nx, nz: s.nz, widthM: s.w })
+  }
+  for (const id of new Set(out.map((g) => g.id))) {
+    const same = out.filter((g) => g.id === id).sort((a, b) => a.x - b.x || a.z - b.z)
+    same.forEach((g, i) => { if (i) g.id = `${id}-${i + 1}` })
+  }
+  return out
+}
+
 /** The garage the K3 is delivered to. */
-export const DELIVERY_GARAGE = 'avenue'
-/** The garages open in this page: all of them (`?garages=1`), or the delivery's alone. */
-export const openGarages = (all: boolean): string[] => all ? GARAGES.map((g) => g.id) : [DELIVERY_GARAGE]
+export const DELIVERY_GARAGE = 'avenue-body-shop'
+/** The garages open in this page (`?delivery=1` or `?garages=1`): all of them, mechanics all over the city. */
+export const openGarages = (): string[] => GARAGES.map((g) => g.id)
 /**
  * Whether a point (metres) is on the pavement before an open garage's door: up to 5 m out and a metre past either
  * side. Nothing is set down there (neighborhood.ts: a shop's planter or A-frame would stand in the way in).
@@ -64,6 +100,8 @@ export interface Bay {
   fit: WalkInPlacement
   /** The door: from `left` to `right` across the room, `high` cells over its floor. */
   door: { left: number; right: number; high: number }
+  /** The door's middle across the room (cells), the line a car comes in on and stands on between the yellow lines. */
+  lane: number
   /** The cells the bay changes (high corner exclusive). */
   box: readonly [number, number, number, number, number, number]
 }
@@ -80,17 +118,28 @@ const ENTRY_CLEAR = 14
  * walk-in measure finds behind its front (inside the building, out of its neighbours'), at least `BAY_LEAST`, square
  * to the grid, with a door as wide as a car needs.
  */
-export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: number, z: number): number }): Bay | null {
-  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM }, land)
+export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[] = []): Bay | null {
+  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM }, land, neighbors)
   if (!fit || fit.compact || fit.widthM < BAY_LEAST.width || fit.depthM < BAY_LEAST.depth || fit.heightM < BAY_LEAST.height) return null
-  if (!(Math.abs(fit.nx) === 1 && fit.nz === 0) && !(Math.abs(fit.nz) === 1 && fit.nx === 0)) return null
-  const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), mid = Math.round(W / 2)
-  const half = Math.min(DOOR_WIDE / 2, mid - 3)
-  const door = { left: mid - half, right: mid + half, high: Math.min(H - 5, DOOR_HIGH) }
-  const a = toWorld(fit, -1, -ENTRY_CLEAR - 1), b = toWorld(fit, W + 1, Math.round(fit.depthM * M) + 1)
-  const box = [Math.min(a[0], b[0]), fit.floorYCells - 4, Math.min(a[1], b[1]), Math.max(a[0], b[0]) + 1, fit.floorYCells + H + 1, Math.max(a[1], b[1]) + 1] as const
-  return { site, fit, door, box }
+  const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), mid = Math.round(W / 2)
+  const half = Math.min(DOOR_WIDE / 2, mid - 3), high = Math.min(H - 5, DOOR_HIGH)
+  // (All four corners: a room at an angle to the grid reaches past the two it is measured by.)
+  const corners = [toWorld(fit, -2, -ENTRY_CLEAR - 2), toWorld(fit, W + 2, -ENTRY_CLEAR - 2), toWorld(fit, -2, D + 2), toWorld(fit, W + 2, D + 2)]
+  const xs = corners.map((c) => c[0]), zs = corners.map((c) => c[1])
+  const box = [Math.min(...xs), fit.floorYCells - 4, Math.min(...zs), Math.max(...xs) + 1, fit.floorYCells + H + 1, Math.max(...zs) + 1] as const
+  // The door in the middle of the front, or as near it as the street before it is clear (a tree or a lamp on the
+  // pavement is not where a shop's driveway is): the way in up to what the cut clears before the front (its trim).
+  const solid = land.world_kind ? (x: number, y: number, z: number) => land.world_kind!(x, y, z) !== 0 : null
+  for (const shift of [0, 5, -5, 10, -10, 15, -15, 20, -20, 25, -25, 30, -30]) {
+    const lane = mid + shift
+    if (lane - half < 3 || lane + half > W - 3) continue
+    const bay: Bay = { site, fit, door: { left: lane - half, right: lane + half, high }, lane, box }
+    if (!solid || !wayIn(bay, solid, -ENTRY_CLEAR)) return bay
+  }
+  return null
 }
+/** Whether a bay is square to the grid (its cells are cut as boxes; one at an angle, as rows). */
+const square = (fit: WalkInPlacement) => (Math.abs(fit.nx) === 1 && fit.nz === 0) || (Math.abs(fit.nz) === 1 && fit.nx === 0)
 
 /** A point of the room (cells: `lx` across from its left, `lz` in from its front) in the world (cells, x and z). */
 export function toWorld(fit: WalkInPlacement, lx: number, lz: number): [number, number] {
@@ -112,13 +161,12 @@ export function toRoom(fit: WalkInPlacement, x: number, z: number): [lx: number,
 export function bayEdit(bay: Bay): Edit {
   const { fit, door } = bay
   const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), y0 = fit.floorYCells
-  const out: number[] = []
+  /** The bay's parts in the room's own terms (cells: across, up, in; high ends exclusive), a later one over an earlier. */
+  const parts: number[] = []
   const put = (lx0: number, lx1: number, ly0: number, ly1: number, lz0: number, lz1: number, kind: number) => {
-    if (lx0 >= lx1 || ly0 >= ly1 || lz0 >= lz1) return
-    const a = toWorld(fit, lx0, lz0), b = toWorld(fit, lx1 - 1, lz1 - 1)
-    out.push(Math.min(a[0], b[0]), Math.max(a[0], b[0]) + 1, y0 + ly0, y0 + ly1, Math.min(a[1], b[1]), Math.max(a[1], b[1]) + 1, kind)
+    if (lx0 < lx1 && ly0 < ly1 && lz0 < lz1) parts.push(lx0, lx1, ly0, ly1, lz0, lz1, kind)
   }
-  const mid = Math.round(W / 2)
+  const mid = bay.lane
   put(0, W, -3, 0, -2, D, k(CONCRETE, grey(6)))
   put(1, W - 1, 1, H - 1, 1, D - 1, 0)
   put(0, W, 0, 1, -1, D, k(CONCRETE, grey(4)))
@@ -145,9 +193,84 @@ export function bayEdit(bay: Bay): Edit {
   put(door.right, door.right + 1, 1, door.high + 2, -1, 1, k(STEEL, grey(9)))
   put(door.left - 1, door.right + 1, door.high + 1, door.high + 2, -1, 1, k(STEEL, grey(9)))
   if (door.high + 4 < H - 1) put(door.left, door.right, door.high + 1, door.high + 4, 1, 4, k(STEEL, grey(7)))
+  return square(fit) ? squareCells(bay, parts) : angledCells(bay, parts)
+}
+
+/** A bay square to the grid: each part a box of world cells (edits.ts tag 5). */
+function squareCells(bay: Bay, parts: readonly number[]): Edit {
+  const { fit } = bay, y0 = fit.floorYCells, out: number[] = []
+  for (let i = 0; i < parts.length; i += 7) {
+    const [lx0, lx1, ly0, ly1, lz0, lz1, kind] = parts.slice(i, i + 7)
+    const a = toWorld(fit, lx0, lz0), b = toWorld(fit, lx1 - 1, lz1 - 1)
+    out.push(Math.min(a[0], b[0]), Math.max(a[0], b[0]) + 1, y0 + ly0, y0 + ly1, Math.min(a[1], b[1]), Math.max(a[1], b[1]) + 1, kind)
+  }
   const xs = [], zs = []
   for (let i = 0; i < out.length; i += 7) { xs.push(out[i], out[i + 1]); zs.push(out[i + 4], out[i + 5]) }
-  return boxes(Int32Array.from(out), [Math.min(...xs), y0 - 3, Math.min(...zs), Math.max(...xs), y0 + H, Math.max(...zs)])
+  return boxes(Int32Array.from(out), [Math.min(...xs), y0 - 3, Math.min(...zs), Math.max(...xs), y0 + Math.round(fit.heightM * M), Math.max(...zs)])
+}
+
+/**
+ * A bay at an angle to the grid (Mission Street, SoMa): each world cell in its box is the last part its middle falls
+ * in, in the room's own terms, laid as rows (edits.ts tag 1: x runs sorted by y, then z, then x).
+ */
+function angledCells(bay: Bay, parts: readonly number[]): Edit {
+  const { fit, box } = bay, [x0, y0, z0, x1, y1, z1] = box, nx = x1 - x0, nz = z1 - z0
+  // (Each column's place in the room, and the parts that cover it, found once: the rise is then a lookup.)
+  const cover: (number[] | null)[] = new Array(nx * nz).fill(null)
+  for (let z = z0; z < z1; z++) {
+    for (let x = x0; x < x1; x++) {
+      const [lxF, lzF] = toRoom(fit, x + 0.5, z + 0.5), lx = Math.floor(lxF), lz = Math.floor(lzF)
+      let here: number[] | null = null
+      for (let i = 0; i < parts.length; i += 7) if (lx >= parts[i] && lx < parts[i + 1] && lz >= parts[i + 4] && lz < parts[i + 5]) (here ??= []).push(i)
+      cover[(z - z0) * nx + x - x0] = here
+    }
+  }
+  const runs: number[] = []
+  for (let y = y0; y < y1; y++) {
+    const ly = y - fit.floorYCells
+    for (let z = z0; z < z1; z++) {
+      let from = x0, was = -1
+      for (let x = x0; x <= x1; x++) {
+        let kind = -1
+        const here = x < x1 ? cover[(z - z0) * nx + x - x0] : null
+        if (here) for (const i of here) if (ly >= parts[i + 2] && ly < parts[i + 3]) kind = parts[i + 6]
+        if (kind === was) continue
+        if (was >= 0) runs.push(from, x, y, z, was)
+        from = x
+        was = kind
+      }
+    }
+  }
+  return rows(runs, box)
+}
+
+/** How far out from its door a bay's way in is kept drivable (cells): across the pavement and over the kerb into the street. */
+export const WAY_OUT = 60
+/** The way a car drives in, half as wide as it is (cells: a K3 is 19 wide, with room to be off the middle), how high it needs (a K3 is 17), and the most the ground steps under it (a kerb is 2). */
+const WAY_HALF = 12, WAY_HIGH = 18, WAY_STEP = 4
+
+/**
+ * Where a car cannot drive into a bay once it is cut, or null: along its way in, from `WAY_OUT` cells out in the
+ * street to the stop line, as wide as a car and a little more, each column's ground (the first solid cell under the
+ * door's height, out on the street; the bay's floor inside; `upTo` cells in from its front) with nothing solid over it as high as a car, no hole
+ * under it, and no step from the last one a wheel cannot climb. `solid` reads the world (cells).
+ */
+export function wayIn(bay: Bay, solid: (x: number, y: number, z: number) => boolean, upTo = Math.round(bay.fit.depthM * M) - 10): { at: [number, number, number]; why: 'blocked' | 'hole' | 'step' } | null {
+  const { fit } = bay, mid = bay.lane, y0 = fit.floorYCells
+  const last = new Map<number, number>()
+  for (let lz = -WAY_OUT; lz < upTo; lz++) {
+    for (let lx = mid - WAY_HALF; lx <= mid + WAY_HALF; lx++) {
+      const [x, z] = toWorld(fit, lx, lz)
+      let ground = lz >= 0 ? y0 : null
+      if (ground === null) for (let y = y0 + 12; y >= y0 - 30; y--) if (solid(x, y, z)) { ground = y; break }
+      if (ground === null) return { at: [x, y0 - 30, z], why: 'hole' }
+      for (let y = ground + 2; y <= ground + WAY_HIGH; y++) if (solid(x, y, z)) return { at: [x, y, z], why: 'blocked' }
+      const was = last.get(lx)
+      if (was !== undefined && Math.abs(ground - was) > WAY_STEP) return { at: [x, ground, z], why: 'step' }
+      last.set(lx, ground)
+    }
+  }
+  return null
 }
 
 /** Whether a car's middle (cells) is in the bay, past its door by `past` cells (a K3 is 47 long: all of it in) and clear of the walls: where the work begins. */
@@ -161,7 +284,7 @@ export function outOf(bay: Bay, at: readonly number[]): boolean {
 }
 /** Where a car stands in the bay when the work is done: between the lines, its tail at the stop line, facing out of the door (cells, `y` the floor's top cell as `ground_at` says; facing 0 north). */
 export function standing(bay: Bay): { x: number; y: number; z: number; yaw: number } {
-  const { fit } = bay, D = Math.round(fit.depthM * M), [x, z] = toWorld(fit, Math.round(fit.widthM * M / 2), Math.max(Math.round(D / 2), D - 34))
+  const { fit } = bay, D = Math.round(fit.depthM * M), [x, z] = toWorld(fit, bay.lane, Math.max(Math.round(D / 2), D - 34))
   return { x, y: fit.floorYCells, z, yaw: Math.atan2(fit.nx, -fit.nz) }
 }
 

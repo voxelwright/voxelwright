@@ -105,14 +105,26 @@ export interface MapSystemOptions {
 export interface MapMarker { x: number; z: number; name: string; colour: string; glyph: string }
 
 const markerGlyphs = new Map<string, Path2D>()
-/** Draws `markers` (a badge each, `r` px, its glyph white), at the canvas' edge when off it if `edge`, named if `named`. */
+/**
+ * Draws `markers` (a badge each, `r` px, its glyph white), named if `named` where its name has room (no two names over
+ * each other: the nearer the middle is named first). With `edge`, the nearest one off the canvas (the way to it from
+ * the middle) is kept at its edge, so one of a kind is always in reach and a city of them is not a ring round it.
+ */
 function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[], project: (x: number, z: number) => readonly number[] | null, w: number, h: number, r: number, edge: boolean, named: boolean) {
+  const seen: { m: MapMarker; x: number; y: number; off: boolean; d: number }[] = []
+  let nearestOff: (typeof seen)[number] | null = null
   for (const m of markers) {
     const p = project(m.x, m.z)
     if (!p) continue
-    let [x, y] = p
-    const off = x < r || y < r || x > w - r || y > h - r
-    if (off && !edge) continue
+    const [x, y] = p, off = x < r || y < r || x > w - r || y > h - r, d = Math.hypot(x - w / 2, y - h / 2)
+    if (!off) seen.push({ m, x, y, off, d })
+    else if (edge && (!nearestOff || d < nearestOff.d)) nearestOff = { m, x, y, off, d }
+  }
+  if (nearestOff) seen.push(nearestOff)
+  seen.sort((a, b) => a.d - b.d)
+  const labels: [number, number, number, number][] = []
+  for (const { m, off, ...at } of seen) {
+    let { x, y } = at
     if (off) { x = Math.max(r + 2, Math.min(w - r - 2, x)); y = Math.max(r + 2, Math.min(h - r - 2, y)) }
     ctx.save()
     ctx.globalAlpha = off ? 0.82 : 1
@@ -148,6 +160,9 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
     if (named && !off) {
       ctx.save()
       ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+      const box: [number, number, number, number] = [x - r, y - 8, x + r + 7 + ctx.measureText(m.name).width, y + 8]
+      if (labels.some((b) => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])) { ctx.restore(); continue }
+      labels.push(box)
       ctx.textAlign = 'left'
       ctx.textBaseline = 'middle'
       ctx.lineWidth = 3.6

@@ -704,9 +704,9 @@ async function main() {
   const chosen = !!joined && (!!ticket || askedYes)
   const scenarioAsked = query.get('scenario')?.trim() || ''
   // The K3's delivery (#711, features/garages.ts): `?delivery=1` starts it in the K3 down the street from the garage
-  // until the intro (#712) hands it over; `?garages=1` opens every garage in the city.
+  // until the intro (#712) hands it over. It opens every garage in the city (#733), as `?garages=1` does without it.
   const deliveryAsked = query.get('delivery') === '1', garagesAsked = query.get('garages') === '1'
-  const garagesOpen = deliveryAsked || garagesAsked ? openGarages(garagesAsked) : []
+  const garagesOpen = deliveryAsked || garagesAsked ? openGarages() : []
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
@@ -5559,6 +5559,7 @@ async function main() {
   const garages = !far && (deliveryAsked || garagesAsked) ? features.start('garages', {
     land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
     open: garagesOpen,
+    places: ensurePlacesPayload,
     ready: (x, z) => holds(inner, Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
     lay: layCells,
     retained: laidStill,

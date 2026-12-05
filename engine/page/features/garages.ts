@@ -6,7 +6,9 @@ import { DELIVERY_GARAGE, GARAGES, bayEdit, bayEye, fitBay, inBay, mechanicAt, s
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
-import type { InteriorLand } from '../interiors.ts'
+import type { InteriorLand, StorePlaceMeta } from '../interiors.ts'
+import { hasStoreInterior, rawShopToMeta } from '../delivery.ts'
+import type { PlacesPayload } from '../neighborhood.ts'
 import type { LocalLightSink } from '../lights.ts'
 import type { Thing } from '../living.ts'
 import type { MapMarker } from '../minimap.ts'
@@ -21,8 +23,10 @@ const M = 10
 export interface GaragesInit {
   /** The world's cells, for measuring a building (walkin-interiors.ts). */
   land: InteriorLand & { feet_at?(x: number, z: number): number }
-  /** Which garages are open: their ids (the delivery's alone until #711's slice 3). */
+  /** Which garages are open: their ids (garages.ts `openGarages`). */
   open: readonly string[]
+  /** The places data (bay/places.json), null while it cannot be had: a bay keeps out of the walk-in shops' rooms beside it, as test/sf-garage-doors.mjs fits it. */
+  places(): Promise<PlacesPayload | null>
   /** Whether the tiles round a place (metres) are in. */
   ready(xM: number, zM: number): boolean
   /** Puts cells in the world (main.ts, as the walk-ins do) and says which edit it is; whether that edit is still there. */
@@ -107,6 +111,9 @@ let init: GaragesInit | null = null
 let ui: GarageUi | null = null
 let work: Service<Thing> | null = null
 let sites: GarageSite[] = []
+/** The walk-in shops (delivery.ts `hasStoreInterior`) a bay keeps out of, once the places data is in, and when it was last asked for (seconds). */
+let walkIns: StorePlaceMeta[] | null = null
+let placesAsked = -Infinity
 /** Each open garage's bay once measured (null: its building cannot hold one), and the edit that cut it. */
 const fitted = new Map<string, Bay | null>()
 const cut = new Map<string, number>()
@@ -151,15 +158,21 @@ function onFlank(at: readonly number[], front: readonly number[], along: number,
 
 const site = (id: string) => GARAGES.find((g) => g.id === id) ?? null
 
-function cutBays(o: GaragesInit, at: readonly number[] | null) {
+function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) {
   for (const s of sites) {
     if (at && Math.hypot(s.x - at[0] / M, s.z - at[2] / M) > CUT_NEAR) continue
     let bay = fitted.get(s.id)
     if (bay === undefined) {
+      if (!walkIns) {
+        // (Asked again every few seconds until the places data is in: it is fetched once, after the first picture.)
+        if (seconds - placesAsked > 4) { placesAsked = seconds; void o.places().then((p) => { if (p && !walkIns) walkIns = p.shops.filter((shop) => hasStoreInterior(shop.c)).map((shop) => rawShopToMeta(shop, p)) }) }
+        return
+      }
       if (!o.ready(s.x, s.z)) continue
-      bay = fitBay(s, o.land)
+      bay = fitBay(s, o.land, walkIns.filter((w) => Math.hypot(w.x - s.x, w.z - s.z) < 52))
       fitted.set(s.id, bay)
-      if (!bay) console.warn(`garage ${s.id} (${s.name}): its building holds no bay`)
+      // (test/sf-garage-doors.mjs finds a bay for every garage in the release's tiles: one that is not found here is not pinned.)
+      if (!bay) { console.warn(`garage ${s.id} (${s.name}): its building holds no bay`); markers = markers.filter((m) => m.name !== s.name || m.x !== s.x) }
     }
     if (!bay) continue
     const was = cut.get(s.id)
@@ -305,7 +318,7 @@ export const garagesFeature: GaragesFeature = {
       if (s) void o.route(s.x, s.z, s.name).then((ok) => { if (ok && delivery === 'going') routed = true })
     }
     const car = o.riding(), seen = car ? o.where(car) : null, w = seen && (!work.bay || inBay(work.bay, seen.at, 0)) ? seen : null
-    cutBays(o, w?.at ?? o.eye().at)
+    cutBays(o, w?.at ?? o.eye().at, frame.seconds)
     work.tick(dt)
     // The work as it is seen: sparks off the dents while it is mended, a mist of the colour while it is sprayed.
     const phase = work.phase
@@ -347,7 +360,7 @@ export const garagesFeature: GaragesFeature = {
     ui?.destroy()
     if (shotOn && init) { lensBack(init); init.shot(null) }
     ui = null; work = null; init = null; shotOn = false
-    fitted.clear(); cut.clear(); bays = []; sites = []; markers = []
+    fitted.clear(); cut.clear(); bays = []; sites = []; markers = []; walkIns = null; placesAsked = -Infinity
     delivery = 'none'; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
   },
 }

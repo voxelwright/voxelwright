@@ -7,7 +7,7 @@
 //   node test/garages.mjs
 import { FINISHES, SWATCHES, coatOf, colourHex, hexToPaint, isRespray, nearestColour } from '../page/paint.ts'
 import { parseSave } from '../page/save.ts'
-import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, bayEdit, bayEye, beforeDoor, fitBay, inBay, mechanicAt, openGarages, outOf, service, standing, toRoom, toWorld } from '../page/garages.ts'
+import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, WAY_OUT, bayEdit, bayEye, beforeDoor, fitBay, garageSites, inBay, isMechanic, mechanicAt, openGarages, outOf, service, standing, toRoom, toWorld, wayIn } from '../page/garages.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -49,7 +49,7 @@ console.log('the save keeps it')
 const land = {
   ground_at: () => 400,
   top_at: () => 7,
-  world_kind(x, y, z) { return x >= 1000 && x <= 1200 && z >= 1900 && z <= 2100 && y >= 400 && y <= 500 ? 9 : 0 },
+  world_kind(x, y, z) { return y <= 400 ? 7 : x >= 1000 && x <= 1200 && z >= 1900 && z <= 2100 && y <= 500 ? 9 : 0 },
 }
 const SITE = { id: 'test', name: 'Test Body Shop', street: 'Test St', x: 100, z: 200, nx: -1, nz: 0, widthM: 9 }
 
@@ -61,7 +61,7 @@ let bay = null
   bay = fitBay(SITE, land)
   check(!!bay && bay.fit.widthM >= BAY_LEAST.width && bay.fit.depthM >= BAY_LEAST.depth && bay.fit.heightM >= BAY_LEAST.height, `a building holds a bay a car fits in (${bay && `${bay.fit.widthM} by ${bay.fit.depthM}, ${bay.fit.heightM} m high`})`)
   check(fitBay({ ...SITE, x: 300 }, land) === null, 'where there is no building there is no bay')
-  const small = { ...land, world_kind: (x, y, z) => (x >= 1000 && x <= 1040 && z >= 1980 && z <= 2020 && y >= 400 && y <= 500 ? 9 : 0) }
+  const small = { ...land, world_kind: (x, y, z) => (y <= 400 ? 7 : x >= 1000 && x <= 1040 && z >= 1980 && z <= 2020 && y <= 500 ? 9 : 0) }
   check(fitBay({ ...SITE, widthM: 4 }, small) === null, 'a building too small for a car holds none')
   if (bay) {
     const { fit, door } = bay
@@ -122,11 +122,70 @@ let bay = null
 }
 {
   // The pavement before the door is kept clear of a shop's planter (seen at Avenue Body Shop, where one stood by the door).
-  const g = GARAGES.find((s) => s.id === DELIVERY_GARAGE), open = openGarages(false)
+  const g = GARAGES.find((s) => s.id === DELIVERY_GARAGE), open = openGarages()
   const at = (out, along) => [g.x + g.nx * out - g.nz * along, g.z + g.nz * out + g.nx * along]
-  check(open.length === 1 && open[0] === DELIVERY_GARAGE && openGarages(true).length === GARAGES.length, 'the delivery opens its garage alone, ?garages=1 all of them')
+  check(open.length === GARAGES.length && open.includes(DELIVERY_GARAGE), `the delivery opens every garage in the city, its own among them (${open.length})`)
   check(beforeDoor(open, ...at(1, -1.1)) && beforeDoor(open, ...at(4, 2)), 'the pavement before the door is kept clear (where the planter stood, and out to the kerb)')
   check(!beforeDoor(open, ...at(8, 0)) && !beforeDoor(open, ...at(1, g.widthM)) && !beforeDoor(open, ...at(-3, 0)) && !beforeDoor([], ...at(1, 0)), 'but not across the street, along the block, inside the building, or with no garage open')
+}
+
+console.log('the garages of the city')
+{
+  const shop = (n, c = 'boutique') => ({ n, c })
+  const yes = ['Avenue Body Shop', "Pierre's Auto Body", 'Big O Tires', 'Smog Queen', 'Luscious Garage', 'Fix Auto Folsom', 'Pacific Collision Care', 'Sung\'s Automotive', 'Noe Valley Auto Works', "Sal’s Autohaus", 'Auto City Repair']
+  const no = ["O'Reilly Auto Parts", 'Glass Plus Auto Glass', 'The Garage', 'The Body Shop - Embarcadero', 'Garage Door Experts', 'SFC Auto Sales', 'Garage Sale', 'Market Garage', 'Shoe Repair', 'iPhone Repair', 'Watch Repair & Battery', 'All Auto Dismantlers']
+  const wrong = yes.filter((n) => !isMechanic(shop(n))), stray = no.filter((n) => isMechanic(shop(n)))
+  check(!wrong.length && !stray.length, `a repair or body shop is a garage by its name (${wrong.join(', ') || 'all'}), and parts, glass, sales, a cosmetics shop, a door fitter, shoe, phone and watch repair are not (${stray.join(', ') || 'none'})`)
+  check(!isMechanic(shop("Bad Joe's Body Shop", 'fitness')) && !isMechanic(shop('Garage Cafe', 'coffee')) && !isMechanic(shop('Mechanics Bank', 'bank')) && !isMechanic(shop('The Garage', 'fitness')), 'nor is a gym, a cafe or a bank with a mechanic\'s word in its name')
+  check(isMechanic({ n: 'Stan Carlsen', fn: 'Stan Carlsen Body Shop', c: 'boutique' }), 'a sign cut short is read by its full name')
+  const one = { n: 'Mo Auto Body', c: 'boutique', a: '12 Main Street', x: 10, z: 10, nx: 1, nz: 0, w: 9 }
+  const listed = garageSites([one, { ...one, x: 12 }, { ...one, n: 'Other Auto Body', x: 11 }, { ...one, x: 900 }, { ...one, x: 400, a: '7;9 Elm St #4' }, { ...one, n: 'Mo Auto Parts', x: 500 }])
+  check(listed.length === 3, `a shop mapped twice at one door is one garage, as is a second at the same door; one of the same name across town is another (${listed.length})`)
+  check(listed.map((g) => g.id).join() === 'mo-auto-body,mo-auto-body-3,mo-auto-body-2' && listed[0].street === 'Main Street' && listed[2].street === 'Elm St', `each named, a second of a name numbered from the west, its street without its number (${listed.map((g) => `${g.id} ${g.street}`).join(', ')})`)
+  check(GARAGES.length >= 60 && GARAGES.every((g) => isMechanic({ n: g.name, c: 'boutique' })), `the garages opened are the city's repair and body shops (${GARAGES.length}), each found by test/sf-garage-doors.mjs`)
+}
+{
+  // The world with a bay cut: the land's cells, under the edit's (the last box or row over a cell sets it).
+  const cut = (world, edit) => {
+    const w = edit.words, at = new Map()
+    const put = (x0, x1, y, z, kind) => { const key = y * 1e6 + z, row = at.get(key) ?? []; row.push([x0, x1, kind]); at.set(key, row) }
+    if (w[0] === 5) for (let i = 0; i < w[1]; i++) { const [x0, x1, y0, y1, z0, z1, kind] = w.slice(2 + i * 7, 9 + i * 7); for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) put(x0, x1, y, z, kind) }
+    else for (let i = 0; i < w[1]; i++) { const [x0, x1, y, z, kind] = w.slice(2 + i * 5, 7 + i * 5); put(x0, x1, y, z, kind) }
+    return (x, y, z) => { let k = null; for (const [x0, x1, kind] of at.get(y * 1e6 + z) ?? []) if (x >= x0 && x < x1) k = kind; return (k ?? world(x, y, z)) !== 0 }
+  }
+  // Ground (concrete to 40 m) and a building 20 m deep and 20 wide behind a front at (px, pz) metres facing (nx, nz).
+  const city = (px, pz, nx, nz, extra = () => 0) => (x, y, z) => {
+    const e = extra(x, y, z)
+    if (e) return e
+    const dx = x / 10 - px, dz = z / 10 - pz, out = dx * nx + dz * nz, along = dz * nx - dx * nz
+    if (y <= 400) return 7
+    return out <= 0 && out >= -20 && Math.abs(along) <= 10 && y <= 500 ? 9 : 0
+  }
+  const landOf = (world) => ({ ground_at: () => 400, top_at: () => 7, world_kind: world })
+  const r = Math.SQRT1_2, angled = { ...SITE, nx: -r, nz: -r }, world = city(angled.x, angled.z, -r, -r)
+  const bay = fitBay(angled, landOf(world))
+  check(!!bay && Math.abs(bay.fit.nx + r) < 1e-9, `a shop whose front is at an angle to the grid (Mission Street, SoMa) holds a bay square to its front (${bay && `${bay.fit.widthM} by ${bay.fit.depthM} m`})`)
+  if (bay) {
+    const edit = bayEdit(bay), solid = cut(world, edit)
+    check(edit.words[0] === 1, `cut as rows of cells, not boxes (${edit.words[1]} rows)`)
+    const way = wayIn(bay, solid)
+    check(way === null, `its way in is drivable, from ${WAY_OUT / 10} m out in the street to the stop line (${way && `${way.why} at ${toRoom(bay.fit, way.at[0], way.at[2]).map(Math.round)}`})`)
+    const [fx, fz] = toWorld(bay.fit, bay.lane, 40), [bx, bz] = toWorld(bay.fit, bay.lane, Math.round(bay.fit.depthM * 10) + 6)
+    check(solid(fx, bay.fit.floorYCells, fz) && !solid(fx, bay.fit.floorYCells + 10, fz) && world(bx, bay.fit.floorYCells + 10, bz) !== 0 && solid(bx, bay.fit.floorYCells + 10, bz), 'it has a floor, room over it, and the building is left standing behind it')
+    // A block in the door, as high as a bumper: seen.
+    const [dx, dz] = toWorld(bay.fit, bay.lane, 0), y0 = bay.fit.floorYCells
+    const blocked = (x, y, z) => (Math.abs(x - dx) <= 2 && Math.abs(z - dz) <= 2 && y > y0 && y <= y0 + 7) || solid(x, y, z)
+    check(wayIn(bay, blocked) !== null, 'a block in its door is found')
+    const sunk = (x, y, z) => (Math.abs(x - dx) <= 30 && Math.abs(z - dz) <= 30 && y <= y0 && toRoom(bay.fit, x, z)[1] < -20 ? false : solid(x, y, z))
+    check(wayIn(bay, sunk)?.why === 'hole', 'as is a hole before it')
+  }
+  // A tree on the pavement before the middle of the front: the door is beside it, where a shop's driveway is.
+  const sq = { ...SITE, widthM: 14 }, plain = city(sq.x, sq.z, -1, 0)
+  const tree = (x, y, z) => (Math.abs(x - 970) <= 2 && Math.abs(z - 2000) <= 2 && y > 400 && y < 460 ? 10 : 0)
+  const open = fitBay(sq, landOf(plain)), shifted = fitBay(sq, landOf(city(sq.x, sq.z, -1, 0, tree)))
+  check(!!open && !!shifted && shifted.lane !== open.lane && wayIn(shifted, cut(city(sq.x, sq.z, -1, 0, tree), bayEdit(shifted))) === null, `a tree before the middle of the front moves the door beside it (${open?.lane} to ${shifted?.lane} cells across), and the way in is clear`)
+  const row = (x, y, z) => (Math.abs(x - 970) <= 2 && z % 30 < 4 && y > 400 && y < 460 ? 10 : 0)
+  check(fitBay(sq, landOf(city(sq.x, sq.z, -1, 0, row))) === null, 'trees all along the front leave no way in, and no bay')
 }
 
 console.log('the work')
