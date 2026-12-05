@@ -10,8 +10,9 @@ Two Cloudflare Workers serve everything public. **`voxelwright`** serves the San
 | `voxelwright` | voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*` and `/weather` only |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
+| `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
 
-One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all three. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode audio` picks `voxelwright-audio`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
+One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all four. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode audio` picks `voxelwright-audio`, `cf deploy --mode studio` picks `voxelwright-studio`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
 
 ## How a request is answered
 
@@ -202,6 +203,18 @@ Four rules are kept as JSON in `deploy/` and were installed with the `cf` CLI. T
 | `zahynailo-realm-rule-a.json`, `zahynailo-realm-rule-b.json` | zahynailo.dev | `/` with any of the realm's old query keys to `https://voxelwright.world/` |
 
 All four are `301` and keep the query string. The realm keys are split over two rules because the pinned `cf` CLI dies without a message when one `--body` carries the whole list. zahynailo.dev also has a www-to-apex rule that is not kept in the repository.
+
+## Studio
+
+studio.voxelwright.world is static: a landing page with two doors (Car Podium and Audio Studio) and every published podium build under `/b/<12 hex>/`, each the engine's page from its own commit with that commit's car ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
+
+The car is baked where its sources are, never in CI, so a build is published from that machine:
+
+```sh
+node deploy/studio.mjs publish --car <worktree>/.voxelwright/workbench/assets/suv.json [--dry-run]
+```
+
+It refuses a dirty checkout or a commit not yet on GitHub, builds `engine/podium/build.mjs` for `HEAD`, uploads the folder as the prerelease `studio-<12 hex>` (never marked Latest; `--replace` publishes a commit again), and starts the `studio` workflow. That workflow (`.github/workflows/studio.yml`) runs `node deploy/studio.mjs assemble`, which unpacks the newest 40 builds, checks each is plain files under 25 MiB whose page names its own commit, writes `/index.json` (the builds by branch and commit, which the podium's Settings read), the landing page, `/podium` (a redirect to the newest build), `_headers` and `_redirects`, and deploys `voxelwright-studio` with a live check and rollback. It does nothing until the repository variable `STUDIO_SITE` is `on`. `node deploy/studio.mjs assemble --local <folder of builds>` builds the site from folders on disk instead.
 
 ## Related
 

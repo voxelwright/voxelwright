@@ -173,6 +173,7 @@ let checks = [
   ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
   ['asset-workbench', 'node', ['test/asset-workbench.mjs'], true],
+  ['podium', 'node', ['test/podium.mjs'], false],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
   ['frame-worker-fixes', 'node', ['test/frame-worker-fixes.mjs'], false],
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],

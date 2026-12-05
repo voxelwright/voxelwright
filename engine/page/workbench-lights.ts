@@ -86,9 +86,9 @@ export interface StudioLightingPatch {
 }
 
 export const STUDIO_LIGHT_PRESETS: readonly StudioLightPresetMeta[] = [
-  { id: 'nfs-white', label: 'NFS White', description: 'Dark glossy epoxy studio with angled white LED frames, overhead loop & floor bars', category: 'studio' },
-  { id: 'nfs-neon', label: 'NFS Neon', description: 'Darkroom magenta twin V-chevron LED walls for high-contrast paint & glass ribbons', category: 'studio' },
-  { id: 'nfs-cyber', label: 'Cyan / Pink', description: 'Dual-tone cyan & magenta split rig to expose left/right normal & bevel balance', category: 'studio' },
+  { id: 'nfs-white', label: 'Night Garage', description: 'White LED frames and an overhead loop over a dark gloss floor: the tuning garage after midnight', category: 'studio' },
+  { id: 'nfs-neon', label: 'Heat Neon', description: 'Twin magenta chevrons in a dark room, drawing hot ribbons down the paint and glass', category: 'studio' },
+  { id: 'nfs-cyber', label: 'Palm Split', description: 'Cyan from one side, magenta from the other: a coastal city after dark', category: 'studio' },
   { id: 'zebra-tunnel', label: 'Zebra Tunnel', description: 'Class-A surfacing inspection light strips to catch sub-degree ripples & creases', category: 'studio' },
   { id: 'sunlight', label: 'Direct Sun', description: 'Clear midday direct sunlight on open Studio Podium', category: 'outdoor' },
   { id: 'golden-hour', label: 'Golden Hour', description: 'Low warm grazing sunlight (11 deg) that exposes flank & hood surface waves', category: 'outdoor' },

@@ -38,6 +38,7 @@ import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
 import { seated } from './boards.mjs'
+import { bundlePage } from './bundle.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -119,152 +120,9 @@ let mainScriptHref = '../page/main.js'
 let bundleCount = 0
 
 if (esbuild) {
-  // Content-hashed immutable bundles under assets/ (#82): cuts ~240 module fetches and repeat-visit revalidations
-  // to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
-  const coreBytes = readFileSync(join(root, 'page/core.wasm'))
-  const coreHash = createHash('sha256').update(coreBytes).digest('hex').slice(0, 8)
-  const coreAsset = `core-${coreHash}.wasm`
-  put(`assets/${coreAsset}`, coreBytes)
-
-  const sheetHash = createHash('sha256').update(sheet).digest('hex').slice(0, 8)
-  const sheetAsset = `voxelmorphism-${sheetHash}.css`
-  put(`kit/${sheetAsset}`, sheet)
-  for (const [, font] of sheet.matchAll(/url\("?(fonts\/[^")]+)/g)) {
-    mkdirSync(dirname(join(out, 'kit', font)), { recursive: true })
-    copyFileSync(join(root, 'kit', font), join(out, 'kit', font))
-    const ofl = join('kit', dirname(font), 'OFL.txt')
-    if (existsSync(join(root, ofl))) copyFileSync(join(root, ofl), join(out, ofl))
-  }
-
-  // AudioWorklet (sound/dsp.ts) is built as a single self-contained ES module for cross-browser addModule compatibility.
-  const stripOnly = {
-    name: 'vw-strip',
-    setup(build) {
-      build.onLoad({ filter: /\.ts$/ }, (a) => ({ contents: stripTypeScriptTypes(readFileSync(a.path, 'utf8')), loader: 'js' }))
-    },
-  }
-  const dspBuilt = await esbuild.build({
-    absWorkingDir: root,
-    entryPoints: ['page/sound/dsp.ts'],
-    bundle: true,
-    splitting: false,
-    format: 'esm',
-    minify: true,
-    target: 'es2022',
-    platform: 'browser',
-    write: false,
-    plugins: [stripOnly],
-  })
-  const dspBytes = Buffer.from(dspBuilt.outputFiles[0].contents)
-  const dspAsset = `dsp-${createHash('sha256').update(dspBytes).digest('hex').slice(0, 8)}.js`
-  put(`assets/${dspAsset}`, dspBytes)
-
-  const entries = {
-    main: 'page/main.ts',
-    worker: 'page/worker.ts',
-    mover: 'page/mover.ts',
-    streetfaces: 'page/streetfaces.ts',
-    'robotaxi-maker': 'page/robotaxi-maker.ts',
-    'far-unpack': 'page/far-unpack.ts',
-    'music-worker': 'page/sound/music/worker.ts',
-    kit: 'kit/src/index.js',
-    'fonts-index': 'kit/src/core/fonts/index.js',
-    'fonts-zakon': 'kit/src/core/fonts/zakon.js',
-    'fonts-zakon-text': 'kit/src/core/fonts/zakon-text.js',
-    'fonts-block': 'kit/src/core/fonts/block.js',
-    'fonts-sign': 'kit/src/core/fonts/sign.js',
-  }
-  const tokenForPath = {
-    'page/core.wasm': `./${coreAsset}`,
-    'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
-    'page/sound/dsp.ts': `./${dspAsset}`,
-    'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',
-    ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
-  }
-  const rewritePlugin = {
-    name: 'vw-strip-and-urls',
-    setup(build) {
-      build.onLoad({ filter: /\.(ts|js|mjs)$/ }, (a) => {
-        const raw = readFileSync(a.path, 'utf8')
-        let text = a.path.endsWith('.ts') ? stripTypeScriptTypes(raw) : raw
-        const fromDir = dirname(a.path)
-        const relSelf = relative(root, a.path).split(sep).join('/')
-        // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
-        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
-          const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-          const mapped = tokenForPath[resolved]
-          return mapped ? `${lead}${mapped}` : match
-        })
-        // Rewrite typeface.ts dynamic font glyph table addresses.
-        if (relSelf === 'page/typeface.ts') {
-          text = text.replace(/(at:\s*['"])(\.\.\/kit\/src\/core\/fonts\/[^'"]+\.js)(['"])/g, (match, lead, relPath, tail) => {
-            const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-            const mapped = tokenForPath[resolved]
-            return mapped ? `${lead}${mapped}${tail}` : match
-          })
-        }
-        return { contents: text, loader: 'js' }
-      })
-    },
-  }
-  const built = await esbuild.build({
-    absWorkingDir: root,
-    entryPoints: entries,
-    outdir: join(out, 'assets'),
-    bundle: true,
-    splitting: true,
-    format: 'esm',
-    minify: true,
-    target: 'es2022',
-    platform: 'browser',
-    external: ['node:*'],
-    metafile: true,
-    entryNames: '[name]-[hash]',
-    chunkNames: 'c-[name]-[hash]',
-    plugins: [rewritePlugin],
-  })
-  const resolvedTargets = {}
-  for (const [outPath, info] of Object.entries(built.metafile.outputs)) {
-    if (!info.entryPoint) continue
-    const entrySrc = info.entryPoint.split(sep).join('/')
-    const key = Object.entries(entries).find(([, src]) => src === entrySrc)?.[0]
-    if (key) resolvedTargets[`__VW_ASSET_${key}__`] = `./${basename(outPath)}`
-  }
-  const assetDir = join(out, 'assets')
-  const jsFiles = () => readdirSync(assetDir).filter((f) => f.endsWith('.js'))
-  for (const file of jsFiles()) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
-    for (const [token, target] of Object.entries(resolvedTargets)) {
-      if (text.includes(token)) { text = text.replaceAll(token, target); changed = true }
-    }
-    if (changed) writeFileSync(join(assetDir, file), text)
-  }
-  // Compute deterministic content hashes once across the resolved chunk graph (handles cyclic ESM chunk imports cleanly).
-  const renames = new Map()
-  for (const file of jsFiles()) {
-    const m = /^(.+)-([A-Z0-9]{8})\.js$/.exec(file)
-    if (!m) continue
-    const nextHash = createHash('sha256').update(readFileSync(join(assetDir, file))).digest('hex').slice(0, 8)
-    const nextFile = `${m[1]}-${nextHash}.js`
-    if (nextFile !== file) renames.set(file, nextFile)
-  }
-  for (const [oldName, newName] of renames) renameSync(join(assetDir, oldName), join(assetDir, newName))
-  let mainFile = resolvedTargets.__VW_ASSET_main__.replace(/^\.\//, '')
-  if (renames.has(mainFile)) mainFile = renames.get(mainFile)
-  for (const file of jsFiles()) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
-    for (const [oldName, newName] of renames) {
-      if (text.includes(oldName)) { text = text.replaceAll(oldName, newName); changed = true }
-    }
-    if (changed) writeFileSync(join(assetDir, file), text)
-  }
-  for (const file of jsFiles()) {
-    if (readFileSync(join(assetDir, file), 'utf8').includes('__VW_ASSET_')) fail(`unresolved asset token in assets/${file}`)
-  }
-  mainScriptHref = `../assets/${mainFile}`
-  bundleCount = jsFiles().length
+  // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
+  // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
+  ;({ mainScriptHref, bundleCount } = await bundlePage({ root, out, esbuild, fail }))
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
