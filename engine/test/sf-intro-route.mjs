@@ -46,6 +46,8 @@ export const OBSTRUCTION_FROM = 3, OBSTRUCTION_TO = 15
 export const NARROW_LANE_M = 3.0
 /** The road runs on sideways while the next metre is within this of the last (cells): 2 in a metre is a 20% bank, past any road's crossfall. */
 export const ACROSS_CELLS = 2
+/** A deck's bank from one metre across to the next, in cells, that is a lip and not a merge's cross slope: where a ramp surveyed above its mainline overlaps it, the core blends the two over the overlap (bridges.rs), and the steepest that leaves on this road is 3 in a metre (I-80 at 5,301 m: 0.7 m over 3 m). */
+export const BANK_CELLS = 4
 /** NO_BARRIER: a raised deck's side must hold something at least this tall over the road (cells): a Jersey barrier is 81 cm. Its sides are read every RAIL_EVERY sections, a cell at a time (a barrier is 0.4 m thick: a column a metre misses it). */
 export const BARRIER_CELLS = 5, RAIL_EVERY = 4
 /** OFF_LINE: the car's middle this far (m) outside the lanes: half a car's width past the edge line. */
@@ -126,6 +128,31 @@ export function surveyFaults(sections) {
     prev = c
   }
   return flags
+}
+
+/**
+ * Lips in the decks the road rides, from the core's own answer and no GPU: `deckAt(x, z, layer)` is the deck's top
+ * under a column of cells for a road of that layer (`bay_bridge_y`), or null where there is none. Every metre of the
+ * line and every metre across its lanes, a neighbour STEP_CELLS or more away along the road, or BANK_CELLS across it,
+ * is a lip: a grade of 8% is 0.8 cells in a metre. Returns { s, lat, value (m), across } for each, and `bare`: the metres of raised road
+ * (layer 1 and up) with no deck under the line.
+ */
+export function deckSteps(r, deckAt, from = 0, to = r.metres) {
+  const lips = [], bare = []
+  let prev = null
+  for (let s = from; s <= to; s += 1) {
+    const p = along(r, s), half = Math.floor((p.lanes * LANE_M) / 2), row = []
+    for (let k = -half; k <= half; k++) row.push(deckAt(Math.round(p.x * 10 - p.dz * k * 10), Math.round(p.z * 10 + p.dx * k * 10), p.layer))
+    if (p.layer >= 1 && row[half] === null) bare.push(s)
+    for (let i = 0; i < row.length; i++) {
+      if (row[i] === null) continue
+      const back = prev && prev.half === half ? prev.row[i] : null
+      if (back !== null && Math.abs(row[i] - back) >= STEP_CELLS) lips.push({ s, lat: i - half, value: (row[i] - back) / 10, across: false })
+      if (i && row[i - 1] !== null && Math.abs(row[i] - row[i - 1]) >= BANK_CELLS) lips.push({ s, lat: i - half, value: (row[i] - row[i - 1]) / 10, across: true })
+    }
+    prev = { half, row }
+  }
+  return { lips, bare }
 }
 
 /**

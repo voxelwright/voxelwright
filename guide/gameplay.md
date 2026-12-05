@@ -454,9 +454,16 @@ The owner fixed the route, so a stretch that does not drive or look right is fix
 - **The survey** flies the eye down the road 100 m at a time and reads the cells across the carriageway every 2 m, 14 m each side of the line. It reports a `HOLE` (no surface under a lane), a `STEP` (3 cells or more between sections 2 m apart, a 15% grade), an `OBSTRUCTION` (something 0.3 to 1.5 m tall standing in a lane), `NARROW` (less than 3.0 m of road for each lane) and `NO_BARRIER` (a raised deck whose side holds nothing 0.5 m tall). `--shots` keeps a frame at each station from chase-camera height, and contact sheets of them.
 - **The drive** sets a real car on the road and drives it at 160 km/h with a gamepad's analog axes, following the line by pure pursuit. It reports `OFF_LINE` (the car a metre outside its lanes), `IMPACT` (6 m/s lost in a quarter second), `AIRBORNE` (0.6 m off the grade it was riding), `FELL`, `STALL` and every time it had to set the car down again, with how near a street car was. Traffic is off unless `--traffic`. Speed and time are the world's own, because a slow GPU runs the world in slow motion.
 
-Each detector is a pure function over plain data, and `engine/test/intro-route.mjs` (in `npm --prefix engine run check`, no GPU) plants one defect for each and checks a clean control stays quiet.
+Each detector is a pure function over plain data, and `engine/test/intro-route.mjs` (in `npm --prefix engine run check`, no GPU) plants one defect for each and checks a clean control stays quiet. The same check sweeps the decks the road rides through the core itself (`bay_bridge_y` over the bridge survey and the hero bridge, every metre of the line and every metre across its lanes): a neighbour 3 cells away along the road, or 4 across it, is a lip, and a street car must find a deck all the way onto the bridge over Paul Avenue.
 
-What the first full pass found and what was done about it is in [#712](https://github.com/voxelwright/voxelwright/issues/712). Three fixes are in the city: both Bay Bridge roadways are painted as five lanes one way (`engine/core/src/heroes.rs`), overlapping decks of one level blend into one driving surface (`engine/core/src/bridges.rs`; ramps on I-80 stood up to 0.7 m above the lanes they crossed), and 101 South's deck over Paul Avenue begins on whole ground (`SPAN_FIXES` in `engine/sf/bridges.mjs`; the road fell into a 5 m trench before it).
+What the first full pass found and what was done about it is in [#712](https://github.com/voxelwright/voxelwright/issues/712). These fixes are in the city:
+
+- Both Bay Bridge roadways are painted as five lanes one way, 3.3 m each, so traffic fills the four right-hand lanes and the left one stays clear (`engine/core/src/heroes.rs`).
+- The bridge's upper roadway meets the surveyed span at the San Francisco anchorage level (it stood 0.3 m above it across all five lanes), and a road on the upper roadway is no longer given the lower one's height there (`BB_WEST_ROAD` in `heroes.rs`, `bridge_y` in `engine/core/src/bay.rs`).
+- Overlapping decks of one level blend into one driving surface (`engine/core/src/bridges.rs`). Ramps on I-80 stood up to 0.7 m above the lanes they crossed; they now meet them as a cross slope.
+- 101 South reaches its bridge over Paul Avenue on a deck (`SPAN_FIXES` in `engine/sf/bridges.mjs`). The road fell into a 5 m trench before it.
+
+Where 101 South runs on the ground it still follows the measured terrain, with its faults: that is listed in #712 and not fixed yet.
 
 ## Query parameters
 

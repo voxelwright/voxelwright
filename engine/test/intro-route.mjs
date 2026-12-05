@@ -5,15 +5,21 @@
 //   2. Where the pinned release is staged here, the file is what sf/intro/route.mjs gives from it (`--check`).
 //   3. Every detector fires on a planted defect and stays quiet on a clean control: a detector that reports nothing
 //      looks the same as one that is broken.
+//   4. The decks the road rides (the core's own `bay_bridge_y` over sf/bridges.mjs's bytes and the hero bridge) have no
+//      lip along or across the lanes, and 101 South reaches its bridge over Paul Avenue on a deck.
 //
 //   node test/intro-route.mjs
+//   INTRO_ROUTE_CORE=<core.wasm> INTRO_ROUTE_BRIDGES=<bridges.bin> node test/intro-route.mjs   # part 4 on another build
+//
+// (Part 4 fails on the core and bridges before #712: lips of 0.4 to 0.8 m at 3,914, 4,957 and 5,262 to 5,321 m, the
+// lower roadway's height given for the upper one at 2,856 m, and no deck for a street car before Paul Avenue.)
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, driveFaults, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
+import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckSteps, driveFaults, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
 
 const here = new URL('..', import.meta.url).pathname
 const failures = []
@@ -109,6 +115,48 @@ test('NO_BARRIER: a raised deck with a low side, and the same side on the ground
   assert.deepEqual(surveyFaults(road((c, i) => { c.layer = 0; open(c, i) })), [])
   assert.deepEqual(surveyFaults(road((c) => { delete c.rail })), [], 'a section that did not read its sides says nothing of them')
 })
+
+// ── The decks under the road, from the core itself ──
+
+test('deckSteps: a lip along, a lip across, a bare raised road, and a graded deck is none of them', () => {
+  const flat = { x: [0, 0], z: [0, 400], at: [0, 400], spans: [{ from: 0, lanes: 4, layer: 1 }], metres: 400 }
+  const graded = (x, z) => 500 + Math.round(z / 10 * 0.8 + x / 10 * 0.5)
+  assert.deepEqual(deckSteps(flat, graded), { lips: [], bare: [] }, 'an 8% grade with a 5% crossfall')
+  const along = deckSteps(flat, (x, z) => graded(x, z) + (z >= 2000 ? STEP_CELLS + 1 : 0))
+  assert.ok(along.lips.length > 0 && along.lips.every((f) => f.s === 200 && !f.across), JSON.stringify(along.lips.slice(0, 3)))
+  // (A ramp's deck laid over the lanes on one side of the line, half a metre up, from 100 m to 120 m.)
+  const across = deckSteps(flat, (x, z) => graded(x, z) + (z >= 1000 && z < 1200 && x >= 20 ? 5 : 0))
+  assert.ok(across.lips.some((f) => f.across && f.s === 110 && Math.abs(f.value) >= 0.5) && across.lips.some((f) => !f.across && f.s === 100), JSON.stringify(across.lips.slice(0, 4)))
+  assert.deepEqual(deckSteps(flat, (x, z) => (z >= 3000 && z < 3050 ? null : 500)).bare, [300, 301, 302, 303, 304])
+})
+const wasm = join(here, 'page', 'core.wasm')
+if (existsSync(wasm)) {
+  const { place } = await import('../page/bay.ts'), { bridgesBin } = await import('../sf/bridges.mjs')
+  const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(process.env.INTRO_ROUTE_CORE ?? wasm)))).exports
+  api.bay_begin()
+  for (const h of JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8'))) {
+    if (h.only === 'night') continue
+    const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])
+    api.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6))
+  }
+  const bytes = process.env.INTRO_ROUTE_BRIDGES ? readFileSync(process.env.INTRO_ROUTE_BRIDGES) : bridgesBin(), room = api.bay_room(bytes.length)
+  new Uint8Array(api.memory.buffer, room, bytes.length).set(bytes)
+  assert.ok(api.bay_bridges() > 0, 'the core reads sf/bridges.mjs\'s bytes')
+  const deckAt = (x, z, layer) => { const y = api.bay_bridge_y(x, z, layer); return y > -1_000_000 ? y : null }
+  test('the decks the road rides have no lip, from the bridge to the county line', () => {
+    const { lips, bare } = deckSteps(route, deckAt), runs = stretches(lips.map((f) => ({ kind: f.across ? 'ACROSS' : 'ALONG', ...f })))
+    assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}${f.to > f.from ? `-${f.to}` : ''} m, ${f.value} m at ${f.lat} m`), [])
+    // (The first raised way runs on the hero bridge, which answers for itself; a raised road with no deck drops to the ground.)
+    assert.ok(bare.length <= 12, `${bare.length} m of raised road have no deck under the line: ${bare.slice(0, 20).join(', ')}`)
+  })
+  test('101 South reaches its bridge over Paul Avenue on a deck, for a road of either layer', () => {
+    // Before the fix (sf/bridges.mjs SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.
+    for (let s = 11_008; s <= 11_028; s += 2) { const p = along(route, s); assert.notEqual(deckAt(Math.round(p.x * 10), Math.round(p.z * 10), 0), null, `no deck for a street car at ${s} m`) }
+    const a = along(route, 11_007), b = along(route, 11_034)
+    const rise = deckAt(Math.round(b.x * 10), Math.round(b.z * 10), 1) - deckAt(Math.round(a.x * 10), Math.round(a.z * 10), 0)
+    assert.ok(rise >= 8 && rise <= 14, `the approach climbs ${rise} cells in 27 m`)
+  })
+} else console.log('  skip the decks under the road: page/core.wasm is not built (npm run core)')
 
 // ── The drive's detectors ──
 

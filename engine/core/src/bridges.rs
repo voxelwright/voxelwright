@@ -131,8 +131,8 @@ pub struct BridgeHit {
     pub ramp_in: bool,
     /// Span flags (motorway, lanes, layer, two-way).
     pub flags: u16,
-    /// The driving surface in quarter-cells before rounding, and how far inside its deck this column is (cells in from
-    /// the nearer edge, fading over a junction's end overlap): what decks that share a level blend their heights by.
+    /// The driving surface in quarter-cells before rounding, and this deck's say in it where decks share a level: how
+    /// far inside the deck the column is (cells in from the nearer edge), fading over a junction's end overlap.
     pub y4: f32,
     pub weight: f32,
 }
@@ -780,9 +780,14 @@ impl Bridges {
     /// lower viaduct, and vehicles on `layer=0` ride over untagged overpasses (`way 31487923`) without snapping up
     /// onto overhead `layer >= 1` bridges!
     pub fn deck_y_for_layer(&self, x: i32, z: i32, layer_hint: i32) -> i32 {
+        self.deck_for_layer(x, z, layer_hint).map_or(i32::MIN, |(y, _)| y)
+    }
+
+    /// `deck_y_for_layer`'s answer with how many layers off the hint the deck it found is (0: the road's own).
+    pub fn deck_for_layer(&self, x: i32, z: i32, layer_hint: i32) -> Option<(i32, i32)> {
         let cb = self.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1);
         if cb.deck_n == 0 {
-            return i32::MIN;
+            return None;
         }
         let mut best_y = i32::MIN;
         let mut best_diff = i32::MAX;
@@ -801,7 +806,7 @@ impl Bridges {
                 }
             }
         }
-        best_y
+        (best_y != i32::MIN).then_some((best_y, best_diff))
     }
 }
 
@@ -910,9 +915,11 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
                 let merged_soffit = prev.soffit.min(hit.soffit);
                 let merged_ramp = prev.ramp_in || hit.ramp_in;
                 // One driving surface where decks overlap (#712): each deck's height counts by how far inside it the
-                // column is, so the surface is a deck's own at its middle, its neighbour's at its edge, and a cross
-                // slope between. (Taking the higher deck outright left a lip of up to 0.7 m along a ramp's edge
-                // wherever it joined a mainline it had not yet come level with.) Two edges at once: the higher.
+                // column is, so across an overlap the surface is a straight cross slope from one deck's height at
+                // the other's edge to the other's at its own. (Taking the higher deck outright left a lip of up to
+                // 0.7 m along a ramp's edge wherever it joined a mainline it had not yet come level with.) The
+                // slope is the height between them over the overlap's width: a ramp surveyed 0.55 m over a mainline
+                // it overlaps by 3 m still banks 17% there. Two edges at once: the higher.
                 let weight = prev.weight + hit.weight;
                 let y4 = if weight > 1e-3 { (prev.y4 * prev.weight + hit.y4 * hit.weight) / weight } else { prev.y4.max(hit.y4) };
                 // The paint, lanes and arc are the deck's the column is deeper inside (a motorway's over a street's).

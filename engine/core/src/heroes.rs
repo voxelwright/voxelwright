@@ -1032,7 +1032,7 @@ pub fn bridge_deck_m(sort: u32, u: f32, w: f32, layer_hint: i32) -> Option<f32> 
         GOLDEN_GATE if (GG_SOUTH..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 15.0 => {
             Some(gg_road(u))
         }
-        BAY_BRIDGE if (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
+        BAY_BRIDGE if (BB_WEST - BB_WEST_REACH..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
             let upper = bb_road(u);
             Some(if layer_hint <= 1 { upper - 7.6 } else { upper })
         }
@@ -1313,8 +1313,12 @@ const BB_ROAD: f32 = 66.0;
 /// the left one stays clear (#712).
 const BB_LANE: f32 = 3.3;
 const BB_EDGE: f32 = 8.6;
-/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249).
-const BB_WEST_ROAD: f32 = 53.2;
+/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249): the first vertex
+/// of the surveyed span that carries the road on (sf/bridges-survey.json.br, way 8921938, 52.8 m to its top cell).
+/// At 53.2 the roadway met that span as a 0.3 m lip across all five lanes (#712).
+const BB_WEST_ROAD: f32 = 52.9;
+/// How far past its west end the roadway still answers for its height (m): the surveyed span begins a metre on.
+const BB_WEST_REACH: f32 = 2.0;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
 
