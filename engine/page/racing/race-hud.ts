@@ -1,6 +1,7 @@
 // The Race HUD: what a racer reads at speed, kept to a few plates in the corners (game-hud rules 1 and 2: the middle,
-// and the bottom centre where the car is, stay the world's). Top left: Position and Lap. Top centre: the next
-// checkpoint's chevron and distance. Top right: the Heat plate. Bottom left: the split delta. Bottom right: the
+// and the bottom centre where the car is, stay the world's). Top left: Position (only against other racers) and Lap
+// (only on a circuit), the plate gone when it has neither (game-hud rule 8). Top centre: the next
+// checkpoint's chevron and distance. Top right: the Heat plate. Top left, under them: the split delta (the bottom left is the corner map's). Bottom right: the
 // speedometer with its RPM bar, three Nitro pips and the Ability ring. Over everything for a moment: the countdown on
 // the grid, and the finish card after the line.
 //
@@ -15,8 +16,9 @@
 // the chevron are drawn here in CSS and SVG: the kit's meter is a green channel that cannot flare at the redline or
 // turn red, and it has no ring. (Not yet seen in the realm: see the guide.)
 
+import { ABILITY_NAMES, type AbilityKind } from './abilities.ts'
+
 export type SpeedUnit = 'mph' | 'kmh'
-export type AbilityKind = 'zone' | 'roar' | 'agro'
 export type HeatStatus = 'clear' | 'evading' | 'busted' | 'cooldown'
 export type RacePhase = 'grid' | 'racing' | 'finished'
 export type DeltaTone = 'ahead' | 'behind' | 'even'
@@ -34,6 +36,8 @@ export interface RaceHudState {
   /** 1-based lap, and how many there are. */
   lap: number
   laps: number
+  /** Whether the course is a circuit (laps of a loop): only then is the lap shown. A sprint or an open race runs once. */
+  circuit: boolean
   /** The car's speed in metres a second. */
   speed: number
   /** Engine speed from 0 to 1; above `REDLINE` the bar flares. */
@@ -68,7 +72,6 @@ export const GO_HOLD = 0.9
 export const DELTA_EVEN = 0.005
 /** Within this many radians of straight ahead the chevron is "on" the checkpoint. */
 export const ON_COURSE = 0.2
-export const ABILITY_NAMES: Record<AbilityKind, string> = { zone: 'ZONE', roar: 'ROAR', agro: 'AGRO' }
 export const HEAT_NAMES: Record<Exclude<HeatStatus, 'clear'>, string> = { evading: 'EVADING', busted: 'BUSTED', cooldown: 'COOLDOWN' }
 /** The kit lamp's light for each Heat status: at work, caught, and calming down. */
 export const HEAT_LIGHTS: Record<HeatStatus, string> = { clear: 'go', evading: 'accent', busted: 'stop', cooldown: 'go' }
@@ -139,6 +142,10 @@ export function countdownLabel(state: Pick<RaceHudState, 'phase' | 'countdown' |
 export interface HudView {
   position: string
   lap: string
+  /** The place is shown only with someone to be placed against (more than one racer). */
+  showPosition: boolean
+  /** The lap is shown only on a circuit. */
+  showLap: boolean
   speed: string
   unit: string
   /** 0 to 1. */
@@ -169,6 +176,8 @@ export function deriveHud(s: RaceHudState): HudView {
   return {
     position: formatPosition(s.position, s.racers),
     lap: formatLap(s.lap, s.laps),
+    showPosition: s.racers > 1,
+    showLap: s.circuit,
     speed: formatSpeed(s.speed, s.unit),
     unit: unitLabel(s.unit),
     rpm,
@@ -185,14 +194,18 @@ export function deriveHud(s: RaceHudState): HudView {
   }
 }
 
-/** What the finish card says for a result: "1st of 6", the total and best lap as times, cops wrecked as a count. */
+/**
+ * What the finish card says for a result: "1st of 6" (or "Finished" when racing alone: a place among one says
+ * nothing), the total and best lap as times, cops wrecked as a count.
+ */
 export function deriveFinish(r: FinishResult) {
   const n = Math.max(1, Math.round(r.position)), tens = n % 100
   const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th'
+  const solo = Math.round(r.racers) <= 1
   return {
-    place: `${n}${suffix}`,
-    of: `of ${Math.max(1, Math.round(r.racers))}`,
-    podium: n <= 3,
+    place: solo ? 'Finished' : `${n}${suffix}`,
+    of: solo ? '' : `of ${Math.max(1, Math.round(r.racers))}`,
+    podium: !solo && n <= 3,
     total: formatTime(r.totalTime),
     bestLap: r.bestLap === null ? '--' : formatTime(r.bestLap),
     cops: String(Math.max(0, Math.round(r.copsWrecked))),
@@ -217,11 +230,14 @@ export const RACE_STYLE = /* css */ `
   user-select: none; -webkit-user-select: none;
 }
 .race-hud[hidden] { display: none; }
+.race-hud [hidden] { display: none !important; } /* a part put away stays away, whatever display its class gives it */
 .race-hud .plate { position: absolute; padding: 8px 12px; }
 .race-hud .plate[hidden] { display: none; }
 .race-hud .cap { display: block; font-size: 10px; letter-spacing: 0.16em; color: var(--vx-ink-quiet, #9eb0ca); }
 .race-hud .big { font-size: 28px; font-weight: 800; letter-spacing: 0.02em; }
-.race-hud .where { top: 14px; left: 14px; display: flex; gap: 18px; }
+.race-hud .left { position: absolute; top: 14px; left: 14px; display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
+.race-hud .left > .plate { position: relative; }
+.race-hud .where { display: flex; gap: 18px; }
 .race-hud .where .big { display: block; }
 .race-hud .guide { top: 14px; left: 50%; translate: -50% 0; display: flex; align-items: center; gap: 10px; min-inline-size: 118px; justify-content: center; }
 .race-hud .chevron { inline-size: 26px; block-size: 26px; color: var(--race-nitro); rotate: calc(var(--bearing, 0) * 1rad); transition: rotate 90ms linear; filter: drop-shadow(0 0 6px currentColor); }
@@ -236,12 +252,16 @@ export const RACE_STYLE = /* css */ `
 .race-hud .heat[data-status="busted"] .name { color: var(--race-behind); animation: race-flash 0.28s steps(2) infinite; }
 .race-hud .heat[data-status="cooldown"] .name { color: var(--race-heat-b); }
 .race-hud .heat[data-status="cooldown"] .fill { background: var(--race-heat-b); }
-.race-hud .split { bottom: 18px; left: 14px; min-inline-size: 104px; text-align: center; }
+.race-hud .split { min-inline-size: 104px; text-align: center; }
 .race-hud .split .big { font-size: 24px; }
 .race-hud .split[data-tone="ahead"] .big { color: var(--race-go); }
 .race-hud .split[data-tone="behind"] .big { color: var(--race-behind); }
 .race-hud .split[data-tone="even"] .big { color: var(--vx-ink-quiet, #9eb0ca); }
 .race-hud .drive { bottom: 18px; right: 14px; display: grid; grid-template-columns: auto auto; gap: 8px 14px; align-items: end; }
+/* The lit look draws a card one shoulder (its transparent top border, voxelmorphism.css) below its box: the drive plate
+   stands that much higher, so its solid ends on the corner map's line and not past the picture's bottom edge. */
+[data-vx-look="lit"] .race-hud .drive { margin-block-end: calc(var(--vx) * 7); }
+@media (max-width: 600px) { [data-vx-look="lit"] .race-hud .drive { margin-block-end: calc(var(--vx) * 4); } }
 .race-hud .speedo { grid-column: 1; text-align: right; }
 .race-hud .speedo .big { font-size: 44px; line-height: 1; }
 .race-hud .rpm { display: block; block-size: 6px; margin-block-start: 6px; border-radius: 2px; background: var(--vx-floor, #111620); overflow: hidden; }
@@ -358,7 +378,9 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   root.setAttribute('aria-label', 'Race')
   root.hidden = true
 
-  const where = el('div', 'plate vx-card where', '', root)
+  // Position and Lap, then the split under them: one column in the top left, so neither is laid over the other.
+  const left = el('div', 'left', '', root)
+  const where = el('div', 'plate vx-card where', '', left)
   const posBox = el('div', '', '', where), lapBox = el('div', '', '', where)
   el('span', 'cap', 'POSITION', posBox); const position = el('span', 'big', '1/1', posBox)
   el('span', 'cap', 'LAP', lapBox); const lap = el('span', 'big', '1/1', lapBox)
@@ -376,7 +398,7 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   heat.setAttribute('role', 'status')
   const heatBadge = el('span', 'vx-badge', '', heat), heatLamp = el('span', 'vx-lamp', '', heatBadge), heatName = el('span', 'name', '', heatBadge), heatBar = el('span', 'bar', '', heat), heatFill = el('span', 'fill', '', heatBar)
 
-  const split = el('div', 'plate vx-card split', '', root)
+  const split = el('div', 'plate vx-card split', '', left)
   el('span', 'cap', 'SPLIT', split); const delta = el('span', 'big', '--', split)
 
   const drive = el('div', 'plate vx-card drive', '', root)
@@ -437,7 +459,11 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   function paint(view: HudView) {
     root.hidden = false
     const plates = view.racing
-    for (const [k, node] of [['where', where], ['split', split], ['drive', drive]] as const) put(`vis:${k}`, String(plates), () => { node.hidden = !plates })
+    for (const [k, node] of [['split', split], ['drive', drive]] as const) put(`vis:${k}`, String(plates), () => { node.hidden = !plates })
+    const showWhere = plates && (view.showPosition || view.showLap)
+    put('vis:where', String(showWhere), () => { where.hidden = !showWhere })
+    put('vis:pos', String(view.showPosition), () => { posBox.hidden = !view.showPosition })
+    put('vis:lap', String(view.showLap), () => { lapBox.hidden = !view.showLap })
     text('position', position, view.position)
     text('lap', lap, view.lap)
     text('speed', speed, view.speed)
@@ -481,6 +507,7 @@ export function raceHud(options: RaceHudOptions): RaceHud {
       const f = deriveFinish(r)
       text('place', place, f.place)
       text('place-of', placeOf, f.of)
+      put('vis:place-of', String(f.of !== ''), () => { placeOf.hidden = f.of === '' })
       attr('podium', finishLayer, 'data-podium', f.podium)
       text('total', total, f.total)
       text('best', best, f.bestLap)

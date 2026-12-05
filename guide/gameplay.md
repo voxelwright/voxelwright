@@ -85,12 +85,15 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Rain on or off | R | Rain, in settings | - |
 | Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
+| Quick Race in San Francisco: open the menu (Enter starts), end a race; restart while one runs (R wins over rain and the radio then); the special ability; on the finish card race again, next course or free roam ([racing](/racing)) | F6; R; X; R, N, F | - | - |
 | Race Tuner: grip, drift bias, steering curve, chase camera spring and FOV, motion blur, street neon, audio ducking (kept in the browser; Export Preset JSON) | F7 | - | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
 | In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Shift+Tab | - | - |
 
 While you drive, the car's mode is solid. Keys the page hears before any mode still work (Enter, `/`, O, M and Shift+M among them), but the hour, rain, reset, K, G and Backquote wait until you are out; F repairs the car you are driving instead of lighting a fire. In solo play it also restores the collision hull and any wheels knocked off in a crash. Parts cut off with Cleave stay gone.
+
+In a race, F6, R, X and the finish card's keys are the race's, and the race holds the car through the countdown and owns its boost ([racing](/racing)).
 
 Riding something other than a car (a flying or hovering thing, or one that jumps) uses the schemes in `SCHEMES` in `engine/page/living.ts`: W and S, A and D, then Space and C to rise and sink, Q to roll over (hover) or Space to jump (ride). The wand ignores Q while `mounted` is live (`engine/page/wand.ts`), so on a hover vehicle Q rolls it over (and the touch key **Roll over** works too). The ray marcher draws mirrors, shadows and glass; [the engine](/engine#glass) explains how.
 
@@ -339,7 +342,7 @@ SF now also asks `/weather` every 10 minutes. On the public site a Worker answer
 
 `engine/page/weather.ts` eases between weathers: rain over 5 s, cloud over 6 s, fog over 12 s. Fog rolls in from the west as a bank whose top is 140 m up. Rain, fog and cloud turn more windows and lamps on.
 
-The panel also has an hour fader, weather buttons, graphics presets (Low, Medium, High), the frame rate, a motion blur strength fader (0 is off, 100% is the film shutter for the frame rate), a dynamic resolution switch, Reset world, and a Report… key beside Credits that opens the F8 feedback dialog. Moving the fader, choosing a weather or pressing [ or ] takes the sky out of its mode. The choice is kept in the browser. `?hour=` or `?rain=` pins the sky instead. `?tier=phone|tablet|desktop|ultra|xr` (QA) forces the device class the page budgets for, over a saved choice and over detection; `?tier=auto` ignores the saved choice (`engine/page/bay.ts` `budgetTierFor`). `?mode=quality` sets the frame rate to 30 for the visit (72 in a headset) and `?mode=performance` to the screen's own rate, over the kept choice; the blur is 180° at 30, lighter above it and none on a phone (`engine/page/features/pacing.ts`). `engine.perf.rate`, `engine.perf.mode` and `engine.perf.motionBlur` (0 to 1) change them from the console.
+The panel also has an hour fader, weather buttons, graphics presets (Low, Medium, High), the frame rate, a motion blur strength fader (0 is off, 100% is the film shutter for the frame rate), a dynamic resolution switch, Reset world, and a Report… key beside Credits that opens the F8 feedback dialog. Moving the fader, choosing a weather or pressing [ or ] takes the sky out of its mode. The choice is kept in the browser. `?hour=` or `?rain=` pins the sky instead. `?tier=phone|tablet|desktop|ultra|xr` (QA) forces the device class the page budgets for, over a saved choice and over detection; `?tier=auto` ignores the saved choice (`engine/page/bay.ts` `budgetTierFor`). `?mode=quality` sets the frame rate to 30 for the visit (72 in a headset) and `?mode=performance` to the screen's own rate, over the kept choice; the blur is 180° at 30, lighter above it and none on a phone (`engine/page/features/pacing.ts`). `engine.perf.rate`, `engine.perf.mode` and `engine.perf.motionBlur` (0 to 1) change them from the console. `?pace=1` turns on the frame-pace probe, which records every frame's interval, CPU buckets, the GPU passes that ran, and events for `scripts/frame-pace.mjs` ([the frame-pace probe](/engine-page#the-frame-pace-probe)).
 
 ## Signs and the banner planes
 

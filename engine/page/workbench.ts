@@ -10,6 +10,7 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
+import { WORKBENCH_DEBUG_VIEWS } from './studio/workbench-presets.ts'
 import type { ShaderProbeBreakdown } from './shader-probe.ts'
 import {
   defaultWorkbenchKnobs,
@@ -33,6 +34,7 @@ import {
 } from './workbench-lights.ts'
 
 export {
+  WORKBENCH_DEBUG_VIEWS,
   STUDIO_LIGHT_PRESETS,
   hexToLinearRgb,
   linearRgbToHex,
@@ -43,8 +45,6 @@ export {
   type StudioPointLightSpec,
   type StudioTubeLocalSpec,
 }
-
-export const WORKBENCH_DEBUG_VIEWS: readonly PieceDebugView[] = ['beauty', 'role', 'material', 'atlas', 'normal', 'deform']
 
 const DETAIL_SIZE_W = 1416
 const DETAIL_SIZE_H = 1040

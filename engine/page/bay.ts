@@ -55,6 +55,8 @@ let asked = WORLD ? (WORLD.release ? '1' : null) : query.get('bay') ?? LOCAL?.wo
  * folder, #450), the same for the page and its workers, whose modules are all in page/.
  */
 const BASE = new URL('../bay/', import.meta.url).href
+/** A file the build writes beside the packs (sf/build.mjs: marks.bin, junctions.bin), by name. */
+export const bayFile = (name: string) => `${BASE}${name}`
 /**
  * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.mjs,
  * `hold`) reads files on disk and an address's copies kept on disk with the same calls, through this.

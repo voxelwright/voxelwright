@@ -64,6 +64,7 @@ import { NAMED } from './moves.ts'
 import { detailImage, pieces, type Piece } from './pieces.ts'
 import { under } from './under.ts'
 import { tracks } from './tracks.ts'
+import { checkpointBeacons } from './racing/checkpoints.ts'
 import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
 import { lent, sharedLent } from './lent.ts'
@@ -80,19 +81,20 @@ import { hands } from './hands.ts'
 import { before as beforeEye, block, inHand as carried } from './held.ts'
 import { passes as pluginPasses, plugins } from './plugins.ts'
 import { workshop } from './workshop.ts'
-import { createScenarios, type ScenarioEngine } from './scenarios.ts'
+import { createScenarios, headingQuat, type ScenarioEngine } from './scenarios.ts'
 import { LIBRARY, POLISHED, caster, known, type Spell } from './spells.ts'
 import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
 import { things } from './things.ts'
 import { asker, later } from './ask.ts'
 import { LOCAL, MAKING, MASTER, MASTER_NAMED, RULES } from './local.ts'
+import { loadJunctionRouter } from './junction-graph.ts'
 import { realmControls } from './realm-ui.ts'
 import { playHud } from './play-hud.ts'
 import { making } from './making.ts'
@@ -121,6 +123,7 @@ import { createPhone, type PhoneOS } from './phone.ts'
 import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
+import { paceProbe, paceRan, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -603,7 +606,7 @@ async function main() {
   const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
     if (soundPromise) return soundPromise
-    soundPromise = sound({ vehicleAcoustics }).then((voice) => {
+    soundPromise = sound({ vehicleAcoustics, simEngines: query.get('engines') === 'sim' }).then((voice) => {
       const cabinSeal = () => {
         const car = alive.riding
         if (!alive.inside || !car?.cabin?.enclosed) return 0
@@ -863,7 +866,7 @@ async function main() {
   const engineFrame = emptyFrame()
   const features: FeatureRegistry<typeof FEATURES> = new FeatureRegistry(FEATURES, { frame: engineFrame, get perf() { return features.get('pacing') } })
   const delivery = features.get('delivery')
-  const tireRubber = features.get('tireRubber'), racingMix = features.get('racingMix'), raceTuner = features.get('raceTuner')
+  const tireRubber = features.get('tireRubber'), racingMix = features.get('racingMix'), raceTuner = features.get('raceTuner'), racing = features.get('racing')
   // The frame rate and motion blur (#659, features/pacing.ts) on the tier the hardware (or `?tier=`, or the saved
   // choice) gives: it locks drawing at the Settings' Frame rate (`resolve` below sets it), runs the fixed sim step and
   // sets the blur, which the Motion blur strength scales.
@@ -1182,6 +1185,7 @@ async function main() {
     busy: false,
     phase: 0,
   } : null
+  paceProbe.start({ on: query.get('pace') === '1', rate: () => pacing.rate })
   // ── The sun's maps and the frame (#73) ──
   // A tile of the sun's maps is 4,096 rays through everything up-sun of them (sun.ts). Eight were drawn in any frame
   // that had eight to draw, and whenever the eye moves there are. What a tile takes of the GPU depends on the place and
@@ -1543,6 +1547,7 @@ async function main() {
     if (resting && now - frameClock.last < REST_MS - 2) return
     // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
     if (!pacing.due(now)) return
+    paceProbe.frameStart(now)
     const began = mark = performance.now()
     const rawGap = Math.max(0, now - frameClock.last)
     // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
@@ -1591,8 +1596,8 @@ async function main() {
     if (!discontinuity) steer(budget, gap, resting)
     // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
     stepSpells(dt)
-    /** How fast the world goes this frame: its own pace (a shared world's), times the spells'. */
-    const worldRate = tempo.rate * spellRate
+    /** How fast the world goes this frame (`worldPace`). */
+    const worldRate = worldPace()
     // The features' frame (feature-registry.ts): written in place, then each feature's fixed steps and tick.
     {
       const f = engineFrame, tel = alive.telemetry
@@ -2169,9 +2174,11 @@ async function main() {
         drawCrumbs = debris.ready
       }
       const drawTubes = !indoors && march.tubeLights.prepare(to.size, v, overlayTemporal)
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0)
+      // A race's checkpoint beacons (#704): added light, depth-tested against the world, no depth written.
+      const drawBeacons = !indoors && !off.has('beacons') && racing.prepareBeacons(to, v, overlayTemporal)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0)
       overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + (mainHero && taaActive ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
@@ -2181,6 +2188,7 @@ async function main() {
             colorAttachments: [{ view: march.panes(to.allocSize ?? to.size), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
           }).end()
         }
+        paceRan(PACE_GPU_PIECES_HERO)
         const pass = encoder.beginRenderPass({
           label: 'overlay-tbdr',
           colorAttachments: taaActive
@@ -2204,6 +2212,7 @@ async function main() {
         if (drawPeople) folk.record(pass)
         if (drawCrumbs) debris.record(pass)
         if (drawTubes) march.tubeLights.record(pass)
+        if (drawBeacons) racing.recordBeacons(pass)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (!mainHero && drawPieces) falling.recordGlass(pass)
         pass.end()
@@ -2350,6 +2359,7 @@ async function main() {
     const fxNow = drawSpells(encoder, to, v, (now - started) / 1000)
     let blitSrc: GlowSource = to
     if (upscaleActive && taaPass) {
+      paceRan(PACE_GPU_POST_FX)
       const resolvedView = taaPass.resolve(
         encoder,
         {
@@ -2507,6 +2517,7 @@ async function main() {
     cpuMs += (frameCpuMs - cpuMs) * 0.05
     workCpuMs += (workMs - workCpuMs) * 0.05
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
+    paceProbe.frameEnd(laps, engineFrame)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       telemetry?.error(err, 'frame')
@@ -3156,7 +3167,7 @@ async function main() {
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
     seat: query.get('seat') !== '0',
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
-    rate: () => tempo.rate * spellRate,
+    rate: () => worldPace(),
     fx: {
       smoke: (at, vel, intensity, colour) => smoke.tireSmoke(at, vel, intensity, colour),
       exhaust: (at, dir, pop, boost) => smoke.exhaust(at, dir, pop, boost),
@@ -3168,6 +3179,7 @@ async function main() {
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass, panel) => {
         racingMix.crash(strength)
+        racing.crash(strength)
         const c = hue(kind)
         smoke.crash(at, strength)
         if (panel) debris.dust(at, kind, Math.round(6 + strength * 6), [c[0], c[1], c[2]], panel)
@@ -3330,7 +3342,7 @@ async function main() {
       const rider = alive.riding
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
       repositioned.clear()
-      ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * tempo.rate * spellRate
+      ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * worldPace()
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
       owed = 0; hangOwed = 0
     }
@@ -3342,7 +3354,7 @@ async function main() {
     }
     if (shadow && silent(shadow) > moverPatience) loseShadow(shadow, `shadow silent (${silent(shadow)} ms)`)
     if (bodies === 0 && burning === 0 && !running) owed = 0
-    const worldDt = dt * tempo.rate * spellRate
+    const worldDt = dt * worldPace()
     if (worldDt > 0) {
       if (!off.has('flames')) for (let i = 0; i < flames.length; i += 3) smoke.flame([flames[i], flames[i + 1], flames[i + 2]], worldDt)
       if (running) for (const at of water.landings) smoke.spray(at, worldDt)
@@ -3612,6 +3624,7 @@ async function main() {
   }
   mapSys = createMapSystem({
     device, format: gpu.format, input: controls, hud: over,
+    layer: (ctx, map) => racing.mapLayer(ctx, map),
     day: () => march.day,
     engaged: () => first?.engaged ?? true,
     paused: () => paused,
@@ -3849,6 +3862,11 @@ async function main() {
   const CLEAVE_REACH = 1024
   /** How fast the world goes for the spells this frame (the Cleave's slowing times time's stopping), and the wall's seconds owed to what the Cleave holds up. */
   let spellRate = 1, hangOwed = 0, moverHanging = 0, envTold = ''
+  /**
+   * How fast the world goes: its own pace (a shared world's), times the spells', times a race's Zone (features/racing.ts
+   * `timeScale`). The one product every clock of the world reads; the racing mix hears the Zone from it alone.
+   */
+  const worldPace = () => tempo.rate * spellRate * racing.timeScale
   /** Bodies asleep with nothing under them, as the mover last counted them (#370): for the flight recorder. */
   let asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null = null
   /** T went down for time while the hands held nothing to throw (hands.ts takes T then): held, time is wound back. */
@@ -4805,20 +4823,23 @@ async function main() {
           w.onmessage = (e: MessageEvent<RobotaxiModel[]>) => { w.terminate(); adoptRobotaxiModels(e.data); resolve(e.data) }
           w.onerror = () => { w.terminate(); resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)) }
         }))
+    const junctionsFile = LOCAL.street.junctions
     const life = streetOf({
       life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core, fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
       facePool,
       robotaxis,
       // Street life loads and keeps the squares ahead of a fast eye too (#651), and routes the cars the game steers on
-      // the city's junction graph (#669, guide/macro-routing.md) when `?junctions=` names one (engine/bay/junction_graph.py
-      // makes it): the release does not carry the file yet, so by default routing is off and nothing is fetched.
+      // the city's junction graph (#669, guide/macro-routing.md), which the build folds from the release's street graphs
+      // (sf/build.mjs, `bay/junctions.bin`). Only a race asks for it (`macro.load`): free roam never fetches it.
       velocity: () => engineFrame.eyeVelocity,
-      junctions: query.get('junctions') ? () => fetch(new URL(query.get('junctions')!, location.href)).then((r) => (r.ok ? r.arrayBuffer() : null), () => null) : undefined,
+      // Read and measured in junction-maker.ts, off this thread: the page only adopts the router's tables.
+      junctions: junctionsFile ? (opts) => loadJunctionRouter(bayFile(junctionsFile), opts, () => new Worker(new URL('./junction-maker.ts', import.meta.url), { type: 'module' })) : undefined,
       onNearMiss: (info) => {
         const intensity = Math.min(1, Math.max(0.35, (info.speedKmh - 55) / 110) * (1.2 - info.clearance * 0.25))
         ears?.voice.play(nearMissWhoosh, { at: info.at, force: intensity, size: 1.15, reach: 16, travels: false })
         window.dispatchEvent(new CustomEvent('voxelwright:nearmiss', { detail: info }))
+        racing.nearMiss()
       },
       onCrash: (info) => {
         debris.spark(info.at, Math.round(12 + info.force * 20), { speed: 80 + info.force * 65, lasts: 0.55 + info.force * 0.35, size: 0.18 + info.force * 0.06 })
@@ -5501,6 +5522,86 @@ async function main() {
     register: registerStudio,
   })
   controls.always('F7', (e) => { if (!e.repeat) raceTuner.toggle(); return true })
+  // Races (#704, features/racing.ts): San Francisco's courses, on a page that runs its world alone. F6 opens the Quick
+  // Race menu; while a race runs R restarts it (before rain or the radio hear R), X fires the special ability and the
+  // finish card takes R, N and F. A key the race does not want goes on to the page as before.
+  if (BAY_ON && !far) {
+    let menuMode: (() => void) | null = null
+    const grid = async (xM: number, zM: number, heading: number): Promise<boolean> => {
+      const x = Math.round(xM * M), z = Math.round(zM * M)
+      streetLife?.warmAt(x, z)
+      // The eye goes over the start first, so the ground there is made (the car follows it once it is placed).
+      if (!alive.riding) { me.walk(false); pose.x = xM; pose.z = zM; pose.y = Math.max(pose.y, core.ground_at(x, z) / M + 30) }
+      const ridden = alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null
+      // Driving already (F6 from a car, or the finish card's next race), the eye rides with the car and cannot go
+      // ahead of it: the start's land is fetched, the car goes there, and the world is made round it before the grid.
+      // (Before, the countdown began over the old place and the start was made round the car as it counted.)
+      if (ridden) {
+        mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never)
+        await Promise.race([nearMain(inner, x, z), new Promise((r) => setTimeout(r, 8000))])
+        const g0 = core.ground_at(x, z)
+        if (!(g0 > -25) || !ridden.alive) return false
+        alive.place(ridden, [x, g0 + 8, z], headingQuat(ridden.motor.front, heading - Math.PI / 2))
+        alive.kick(ridden, [0, 0, 0])
+        for (const until = performance.now() + 8000; performance.now() < until && Math.hypot(pose.x - xM, pose.z - zM) > 40;) await new Promise((r) => setTimeout(r, 50))
+        // (The eye never came: the count would run over the old place. Better said than raced there.)
+        if (Math.hypot(pose.x - xM, pose.z - zM) > 40) return false
+      }
+      const t0 = performance.now()
+      let g = core.ground_at(x, z)
+      while (performance.now() - t0 < 8000) {
+        g = core.ground_at(x, z)
+        if (g > -25 && world.stats.stale === 0 && performance.now() - t0 > 400) break
+        await new Promise((r) => setTimeout(r, 150))
+      }
+      if (!(g > -25)) return false
+      const car = ridden ?? await alive.spawn(fineCar([x, g + 5, z]))
+      if (!car?.alive) return false
+      // (`heading` is clockwise from north, as the courses have it; headingQuat takes the angle of (dx, dz) from +x.)
+      alive.place(car, [x, g + 8, z], headingQuat(car.motor.front, heading - Math.PI / 2))
+      alive.kick(car, [0, 0, 0])
+      if (alive.riding !== car) alive.mount(car)
+      return true
+    }
+    features.start('racing', {
+      courses: () => fetch(new URL('races/sf-courses.json', location.href)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`sf-courses.json: ${r.status}`)))),
+      mount: over.panel('race'),
+      kit: { adopt: (root) => { void import(/* @vite-ignore */ new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(root)).catch(() => {}) } },
+      ground: (xM, zM) => { const g = core.ground_at(Math.round(xM * M), Math.round(zM * M)); return g > -25 ? g / M : null },
+      bore: (xM, zM) => { const y = core.bay_tunnel_y?.(Math.round(xM * M), Math.round(zM * M)) ?? -1_000_000_000; return y > -1_000_000 ? y / M : null },
+      car: () => {
+        const r = alive.riding
+        if (!r || (r.controls ?? 'drive') !== 'drive') return null
+        const w = alive.where(r), tel = alive.telemetry
+        if (!w) return null
+        return { x: w.at[0], y: w.at[1], z: w.at[2], yaw: Math.atan2(w.front[0], -w.front[2]), kmh: tel?.kmh ?? 0, rpm: tel?.rpm ?? 0, drifting: tel?.drifting ?? false }
+      },
+      grid,
+      drive: alive.race,
+      throttle: () => controls.held('KeyW') || controls.held('ArrowUp'),
+      nitroKey: () => controls.held('ShiftLeft') || controls.held('ShiftRight'),
+      look: (config) => {
+        const was = { hour, rain: march.rain, fog: marine.strength }
+        setHour(config.timeOfDay.hour); march.rain = config.weather.rain; marine.strength = config.timeOfDay.fog
+        return () => { setHour(was.hour); march.rain = was.rain; marine.strength = was.fog }
+      },
+      modal: (open) => {
+        menuMode?.(); menuMode = null
+        if (open) { document.exitPointerLock?.(); menuMode = controls.push({ name: 'race-menu', solid: true, key: () => false }) }
+      },
+      shared: () => !!far,
+      street: () => streetLife,
+      breakers: () => fetch(new URL('races/breakers.json', location.href)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`breakers.json: ${r.status}`)))),
+      edit: (data, box) => make(boxEdit(data, box), [Math.round((box[0] + box[3]) / 2), Math.round((box[1] + box[4]) / 2), Math.round((box[2] + box[5]) / 2)]),
+      mixer: () => ears?.mixer ?? null,
+      notice: (text, ms) => { over.notice(text, ms) },
+      beacons: () => checkpointBeacons(device, gpu.sceneFormat),
+    })
+    // (`always` keeps one act a key: the menu takes its Enter and Escape on its own dialog, so the race claims no key
+    // another part of the page has, such as Enter for the Make bar, hud.ts. test/racing-feature.mjs holds this.)
+    const raceKey = (e: KeyboardEvent) => racing.key(e)
+    for (const code of ['F6', 'KeyR', 'KeyX', 'KeyN', 'KeyF']) controls.always(code, raceKey)
+  }
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     features,
     raceTuner,

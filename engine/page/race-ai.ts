@@ -181,6 +181,13 @@ export class InterceptPlanner {
   private readonly frontEta: Float64Array
   private readonly flankIdx: Int32Array
   private readonly flankEta: Float64Array
+  /**
+   * The plan's scalars, kept in a typed array so that no number in it is ever boxed (#704): before V8's top tier has
+   * the planner (about 1,100 plans, nine minutes of chase at two a second), its middle tier boxed the doubles held in
+   * locals across the loops, 1.5 KB a plan. 0 speed, 1 eta, 2 best score, 3 second score, 4 score, 5 a unit's
+   * seconds to a junction, 6 the player's seconds to the far end of an escape.
+   */
+  private readonly f = new Float64Array(7)
 
   constructor(router: JunctionRouter, maxUnits = 16, maxPredict = 64, horizon = 30) {
     this.router = router
@@ -197,27 +204,36 @@ export class InterceptPlanner {
 
   /** Predicts where the player goes: straight on where it can, bigger roads over smaller, at its speed or the road's. */
   predict(player: PlayerTrack): number {
-    const r = this.router, g = r.graph
-    const speed = Math.max(6, Math.min(50, player.speed))
-    let e = player.edge, eta = (g.edgeLen[e] / 10) * (1 - Math.max(0, Math.min(1, player.t))) / speed
+    const r = this.router, g = r.graph, s = this.f
+    s[0] = player.speed
+    if (!(s[0] >= 6)) s[0] = 6
+    else if (s[0] > 50) s[0] = 50
+    let e = player.edge
+    s[1] = player.t
+    if (!(s[1] >= 0)) s[1] = 0
+    else if (s[1] > 1) s[1] = 1
+    s[1] = ((g.edgeLen[e] / 10) * (1 - s[1])) / s[0]
     let count = 0
-    while (count < this.predEdge.length && eta <= this.horizon) {
+    while (count < this.predEdge.length && s[1] <= this.horizon) {
       this.predEdge[count] = e
       this.predNode[count] = g.edgeTo[e]
-      this.predEta[count] = eta
-      let best = -1, second = -1, bestScore = -Infinity, secondScore = -Infinity
+      this.predEta[count] = s[1]
+      let best = -1, second = -1
+      s[2] = -Infinity; s[3] = -Infinity
       for (let k = g.turnStart[e]; k < g.turnStart[e + 1]; k++) {
         const f = g.turnTo[k]
         if (r.blocked[f] > 0 || g.edgeFlags[f] & J_SHORTCUT) continue
-        const align = g.endDirX[e] * g.startDirX[f] + g.endDirZ[e] * g.startDirZ[f]
-        const score = align * 2 + g.edgeCls[f] * 0.15 - (g.edgeFlags[f] & J_ALLEY ? 0.6 : 0)
-        if (score > bestScore) { second = best; secondScore = bestScore; best = f; bestScore = score } else if (score > secondScore) { second = f; secondScore = score }
+        s[4] = (g.endDirX[e] * g.startDirX[f] + g.endDirZ[e] * g.startDirZ[f]) * 2 + g.edgeCls[f] * 0.15
+        if (g.edgeFlags[f] & J_ALLEY) s[4] -= 0.6
+        if (s[4] > s[2]) { second = best; s[3] = s[2]; best = f; s[2] = s[4] } else if (s[4] > s[3]) { second = f; s[3] = s[4] }
       }
       this.escapeEdge[count] = second
       count++
       if (best < 0) break
       e = best
-      eta += g.edgeLen[e] / 10 / Math.max(speed, 0.8 * (g.edgeCls[e] >= 6 ? 25 : 14))
+      // At the player's speed, or 80 % of the road's when that is faster (25 m/s on big roads, 14 on the rest).
+      s[4] = g.edgeCls[e] >= 6 ? 20 : 11.2
+      s[1] += g.edgeLen[e] / 10 / (s[0] > s[4] ? s[0] : s[4])
     }
     this.predCount = count
     return count
@@ -229,7 +245,7 @@ export class InterceptPlanner {
    * given a role ahead of the player (front or flank).
    */
   plan(player: PlayerTrack, units: readonly PoliceUnit[]): number {
-    const r = this.router, g = r.graph
+    const r = this.router, g = r.graph, s = this.f
     const count = this.predict(player)
     const n = Math.min(units.length, this.frontIdx.length)
     for (let u = 0; u < n; u++) {
@@ -240,14 +256,15 @@ export class InterceptPlanner {
       // How soon this unit reaches every junction near the player's line.
       r.reach(-1, 'interceptor', this.horizon, unit.edge)
       for (let i = 0; i < count; i++) {
-        const t = r.reachSeconds(this.predNode[i])
-        if (this.frontIdx[u] < 0 && t + this.lead <= this.predEta[i]) { this.frontIdx[u] = i; this.frontEta[u] = t }
+        s[5] = r.reachSeconds(this.predNode[i])
+        if (this.frontIdx[u] < 0 && s[5] + this.lead <= this.predEta[i]) { this.frontIdx[u] = i; this.frontEta[u] = s[5] }
         const esc = this.escapeEdge[i]
         if (esc >= 0 && this.flankIdx[u] < 0) {
           // The player needs to reach junction i and drive the escape street; the unit must be at its far end first.
-          const te = r.reachSeconds(g.edgeTo[esc])
-          const playerThere = this.predEta[i] + g.edgeLen[esc] / 10 / Math.max(8, player.speed)
-          if (te + this.lead <= playerThere) { this.flankIdx[u] = i; this.flankEta[u] = te }
+          s[5] = r.reachSeconds(g.edgeTo[esc])
+          s[6] = player.speed > 8 ? player.speed : 8
+          s[6] = this.predEta[i] + g.edgeLen[esc] / 10 / s[6]
+          if (s[5] + this.lead <= s[6]) { this.flankIdx[u] = i; this.flankEta[u] = s[5] }
         }
       }
     }

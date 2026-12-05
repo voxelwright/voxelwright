@@ -25,6 +25,13 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 - Licence: BSD 2-Clause, Copyright (c) 2014, Vladimir Agafonkin. The formulas are rewritten, not copied.
 - Where: `engine/page/almanac.ts` (where the sun and moon stand over San Francisco, and how much of the moon is lit), and the sun in the head of every blog page (`site/generator/pages.mjs` `SF_NIGHT`).
 
+## Engine sounds: engine-sim by Ange Yaghi (MIT)
+
+- Source: engine-sim, Ange Yaghi (AngeTheGreat), https://github.com/ange-yaghi/engine-sim at 85f7c3b, with his csv-io, simple-2d-constraint-solver and piranha.
+- Licence: MIT, Copyright 2022 AngeTheGreat. Full text in `tools/engine-sim/LICENSE`.
+- Where: `tools/engine-sim/` (the simulator, kept and changed by us), and the engine loops it renders for every combustion car (`engine/page/sound/ai/engines/`, played by `engine/page/sound/sim-engine.ts`).
+- Changes: a headless Linux build and offline renderer, fixes, and engines of our own for the cars; listed in `tools/engine-sim/README.md`.
+
 ## Fonts, samples and other assets
 
 | Path | Material | Source | Licence | Full text beside file |
@@ -45,6 +52,7 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 | `site/static/fonts/source-serif-4` | source-serif-4 | [Copyright 2014 The Source Serif 4 Project Authors](https://github.com/adobe-fonts/source-serif) | OFL-1.1 | Yes |
 | `engine/kit/fonts/vox-*`, `engine/kit/src/core/fonts`, packaged kit fonts and CSS | Vox typefaces and embedded Block and Sign | Pavlo Zahynailo | OFL-1.1 with reserved names | Yes, also distributed with embedded fonts |
 | `engine/kit/src/core/audio` | Press and release excerpts | [Mechvibes, Hải Nguyễn](https://github.com/hainguyents13/mechvibes/tree/16afce45bd7cf12be399e2d1a8d20f221067f534/soundpacks/keyboard/cherrymx-brown-pbt) | MIT | Yes, adjacent LICENSE |
+| `tools/engine-sim`, `engine/page/sound/ai/engines/*.mp3` | Engine simulator and the engine loops rendered with it | [engine-sim, Ange Yaghi](https://github.com/ange-yaghi/engine-sim) | MIT | Yes, `tools/engine-sim/LICENSE` |
 | `home/public/audio/groove-music.ogg` | Groove Music | [benpm, Freesound](https://freesound.org/s/203099/) | CC BY 4.0 | Adjacent credit and licence link |
 | `home/public/audio/sfx/*.ogg` | 14 recordings in 11 sprites | Freesound, individual credits and links above | CC0 1.0 | Adjacent credits and licence link |
 | `site/static/landing/ina.webp`, `ina.faces.gz` | Landing render and geometry | Frank Schulenburg, Wikimedia Commons (above) | CC BY-SA 4.0 | Link in root credits |

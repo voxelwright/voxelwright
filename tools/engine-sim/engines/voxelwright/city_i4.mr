@@ -1,0 +1,329 @@
+// city_i4: the blue saloon, and the fallback for any car a player makes. An
+// everyday 2.0 L naturally aspirated inline-four: even firing, equal-length
+// 4-2-1 header, a proper silencer. Smooth and unremarkable, but pleasant.
+//
+// Layout follows the inline engines in Ange Yaghi's engine-sim
+// (`assets/engines/atg-video-1/05_honda_vtec.mr`, `atg-video-2/03_2jz.mr`; MIT,
+// Copyright 2022 AngeTheGreat; tools/engine-sim/LICENSE). Numbers are ours.
+//
+// Real-engine numbers, from the Mazda MZR 2.0 (LF-VE) of a 2004-2009 Mazda3:
+//   bore 87.5 mm, stroke 83.1 mm, 1999 cc, compression 10.0:1, firing order 1-3-4-2
+//   - https://en.wikipedia.org/wiki/Mazda_L_engine (LF-DE: "10:1 compression ratio,
+//     an 87.5 mm bore ... 83.1 mm stroke"; LF-VE peak power at 6500 rpm)
+// Estimates (no primary source): cam durations and lifts, timing curve, masses,
+// redline 6800 (no published figure found; above the 6500 rpm power peak), the
+// gear ratios and the car.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+label cycle(2 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+}
+
+private node city_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    // 499.7 cc swept per cylinder / (10.0 - 1) = 55.5 cc clearance.
+    input chamber_volume: 55.5 * units.cc;
+    input intake_runner_volume: 140.0 * units.cc;
+    input intake_runner_cross_section_area: 1.4 * units.inch * 1.4 * units.inch;
+    input exhaust_runner_volume: 45.0 * units.cc;
+    input exhaust_runner_cross_section_area: 1.2 * units.inch * 1.2 * units.inch;
+    alias output __out: head;
+
+    // Four-valve pent-roof port flow (cfm at 28 inH2O against lift in thou), estimated.
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 45)
+        .add_flow_sample(100, 85)
+        .add_flow_sample(150, 125)
+        .add_flow_sample(200, 160)
+        .add_flow_sample(250, 185)
+        .add_flow_sample(300, 200)
+        .add_flow_sample(350, 208)
+        .add_flow_sample(400, 210)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 38)
+        .add_flow_sample(100, 70)
+        .add_flow_sample(150, 100)
+        .add_flow_sample(200, 125)
+        .add_flow_sample(250, 145)
+        .add_flow_sample(300, 155)
+        .add_flow_sample(350, 160)
+        .add_flow_sample(400, 160)
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: intake_runner_volume,
+        intake_runner_cross_section_area: intake_runner_cross_section_area,
+        exhaust_runner_volume: exhaust_runner_volume,
+        exhaust_runner_cross_section_area: exhaust_runner_cross_section_area,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(
+            intake_camshaft: intake_camshaft,
+            exhaust_camshaft: exhaust_camshaft
+        )
+    )
+}
+
+// Cylinders 1..4 on journals 0, 180, 180, 0; firing 1-3-4-2 at 0, 540, 180, 360 degrees.
+private node city_camshaft {
+    input intake_lobe_profile;
+    input exhaust_lobe_profile;
+    input intake_lobe_center;
+    input exhaust_lobe_center;
+    input base_radius;
+
+    output intake_cam: _intake_cam;
+    output exhaust_cam: _exhaust_cam;
+
+    camshaft_parameters params(advance: 0 * units.deg, base_radius: base_radius)
+    camshaft _intake_cam(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam(params, lobe_profile: exhaust_lobe_profile)
+
+    label rot360(360 * units.deg)
+    _exhaust_cam
+        .add_lobe(rot360 - exhaust_lobe_center + (0.0 / 4) * cycle)
+        .add_lobe(rot360 - exhaust_lobe_center + (3.0 / 4) * cycle)
+        .add_lobe(rot360 - exhaust_lobe_center + (1.0 / 4) * cycle)
+        .add_lobe(rot360 - exhaust_lobe_center + (2.0 / 4) * cycle)
+    _intake_cam
+        .add_lobe(rot360 + intake_lobe_center + (0.0 / 4) * cycle)
+        .add_lobe(rot360 + intake_lobe_center + (3.0 / 4) * cycle)
+        .add_lobe(rot360 + intake_lobe_center + (1.0 / 4) * cycle)
+        .add_lobe(rot360 + intake_lobe_center + (2.0 / 4) * cycle)
+}
+
+public node city_i4_engine {
+    alias output __out: engine;
+
+    engine engine(
+        name: "City 2.0 inline-four",
+        starter_torque: 60 * units.lb_ft,
+        starter_speed: 500 * units.rpm,
+        redline: 6800 * units.rpm,
+        fuel: fuel(max_burning_efficiency: 0.85),
+        throttle_gamma: 2.0,
+        hf_gain: 0.005,
+        noise: 0.4,
+        jitter: 0.15,
+        simulation_frequency: 10000
+    )
+
+    wires wires()
+
+    label stroke(83.1 * units.mm)
+    label bore(87.5 * units.mm)
+    label rod_length(154.8 * units.mm)
+    label rod_mass(480 * units.g)
+    label compression_height(28.0 * units.mm)
+    label crank_mass(13.0 * units.kg)
+    label flywheel_mass(8.5 * units.kg)
+    label flywheel_radius(6 * units.inch)
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 1.5 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: crank_mass, radius: stroke / 2)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 8 * units.kg, radius: 6.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: 90 * units.deg
+    )
+
+    rod_journal rj0(angle: 0.0 * units.deg)
+    rod_journal rj1(angle: 180.0 * units.deg)
+    rod_journal rj2(angle: 180.0 * units.deg)
+    rod_journal rj3(angle: 0.0 * units.deg)
+    c0
+        .add_rod_journal(rj0)
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+
+    piston_parameters piston_params(
+        mass: 420 * units.g,
+        compression_height: compression_height,
+        wrist_pin_position: 0.0,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    intake intake(
+        plenum_volume: 2.5 * units.L,
+        plenum_cross_section_area: 25.0 * units.cm2,
+        intake_flow_rate: k_carb(700.0),
+        runner_flow_rate: k_carb(250.0),
+        runner_length: 16.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9975,
+        velocity_decay: 0.5
+    )
+
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(500.0),
+        primary_tube_length: 16.0 * units.inch,
+        primary_flow_rate: k_carb(250.0),
+        velocity_decay: 1.0,
+        volume: 25.0 * units.L
+    )
+
+    exhaust_system exhaust0(
+        es_params,
+        length: 1500 * units.mm,
+        audio_volume: 7.0,
+        // mild_exhaust_0 peaked near 150 Hz and left redline 11 dB under 4600 rpm;
+        // this one rises evenly with rpm and stays dark (centroid 120-250 Hz).
+        impulse_response: ir_lib.minimal_muffling_03
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // Equal-length primaries: every pulse arrives evenly spaced and equally loud.
+    cylinder_bank b0(bank_params, angle: 0.0 * units.deg)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.001)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj0,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire1,
+            primary_length: 400 * units.mm,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.001)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire2,
+            primary_length: 400 * units.mm,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.001)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire3,
+            primary_length: 400 * units.mm,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.001)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire4,
+            primary_length: 400 * units.mm,
+            sound_attenuation: 1.0
+        )
+        .set_cylinder_head(
+            city_head(
+                intake_camshaft: camshaft.intake_cam,
+                exhaust_camshaft: camshaft.exhaust_cam)
+        )
+
+    engine.add_cylinder_bank(b0)
+    engine.add_crankshaft(c0)
+
+    harmonic_cam_lobe intake_lobe(
+        duration_at_50_thou: 216 * units.deg,
+        gamma: 1.5,
+        lift: 8.6 * units.mm,
+        steps: 100
+    )
+    harmonic_cam_lobe exhaust_lobe(
+        duration_at_50_thou: 212 * units.deg,
+        gamma: 1.5,
+        lift: 8.0 * units.mm,
+        steps: 100
+    )
+    city_camshaft camshaft(
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe,
+        intake_lobe_center: 112 * units.deg,
+        exhaust_lobe_center: 114 * units.deg,
+        base_radius: 16.0 * units.mm
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 10 * units.deg)
+        .add_sample(1000 * units.rpm, 12 * units.deg)
+        .add_sample(2000 * units.rpm, 22 * units.deg)
+        .add_sample(3000 * units.rpm, 30 * units.deg)
+        .add_sample(4000 * units.rpm, 34 * units.deg)
+        .add_sample(7000 * units.rpm, 36 * units.deg)
+
+    ignition_module ignition_module(
+        timing_curve: timing_curve,
+        rev_limit: 7100 * units.rpm,
+        limiter_duration: 0.1)
+    ignition_module
+        .connect_wire(wires.wire1, (0.0 / 4.0) * cycle)
+        .connect_wire(wires.wire3, (1.0 / 4.0) * cycle)
+        .connect_wire(wires.wire4, (2.0 / 4.0) * cycle)
+        .connect_wire(wires.wire2, (3.0 / 4.0) * cycle)
+    engine.add_ignition_module(ignition_module)
+}
+
+label car_mass(1300 * units.kg)
+
+private node blue_saloon {
+    alias output __out:
+        vehicle(
+            mass: car_mass,
+            drag_coefficient: 0.30,
+            cross_sectional_area: 2.1 * units.m2,
+            diff_ratio: 4.1,
+            tire_radius: 0.31 * units.m,
+            rolling_resistance: 0.012 * car_mass * 9.81
+        );
+}
+
+private node blue_saloon_transmission {
+    alias output __out:
+        transmission(max_clutch_torque: 200 * units.lb_ft)
+            .add_gear(3.67)
+            .add_gear(2.06)
+            .add_gear(1.39)
+            .add_gear(1.03)
+            .add_gear(0.82);
+}
+
+public node main {
+    set_engine(city_i4_engine())
+    set_vehicle(blue_saloon())
+    set_transmission(blue_saloon_transmission())
+}

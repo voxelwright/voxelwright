@@ -299,6 +299,12 @@ export interface Living {
   corners(thing: Thing): [number, number, number][] | null
   /** The Race Tuner's handling and chase-camera knobs (race-tuner.ts), read live; the defaults change nothing. */
   readonly tune: DriveTune
+  /**
+   * What a race asks of the driven car (features/racing.ts): `hold` keeps it on the grid (no throttle, handbrake on)
+   * through the countdown, and `boost`, when not null, is the race's say over the boost in place of Shift (its nitrous
+   * and launch own it). Off a race: false and null, and nothing is changed.
+   */
+  readonly race: { hold: boolean; boost: boolean | null }
   /** Live driving telemetry while driving a wheeled vehicle, or null. */
   readonly telemetry: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null
   /** First-person cockpit immersion state (inertia, windshield rain/wipers, night dash glow). */
@@ -639,7 +645,7 @@ export function living(o: {
   }
   /** Driving audio hooks: continuous engine/motor/tire/road beds, powertrain-aware one-shot events, horn/bell, and car radio. */
   audio?: {
-    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: Powertrain } | null): void
+    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: Powertrain; car?: string } | null): void
     event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force?: number, powertrain?: Powertrain): void
     horn(on: boolean, powertrain?: Powertrain): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit'): void
@@ -655,6 +661,7 @@ export function living(o: {
   // Cinematic driving camera suite (drive-cam.ts), 6-speed gearbox, drift & audio/FX telemetry state.
   let seatRoll = 0, boostFovPunch = 0, boostEnergyPunch = 0
   const tune: DriveTune = { ...DEFAULT_DRIVE_TUNE }
+  const race: { hold: boolean; boost: boolean | null } = { hold: false, boost: null }
   /** The car whose motor was last told a tuned grip, and by how much (1: as built). */
   let gripTold: Thing | null = null, gripToldK = 1
   const tellGrip = (thing: Thing, k: number) => { if (!o.world && thing.alive) o.send({ motor: { id: thing.id, numbers: numbers({ ...thing.motor, grip: thing.motor.grip * k }) } }) }
@@ -1817,6 +1824,7 @@ export function living(o: {
     get riding() { return riding },
     get inside() { return inside && !!riding },
     tune,
+    race,
     get telemetry() { return telemetryNow },
     get cockpit() { return cabin.state },
     get wheelDrive() { return wheelDriveNow },
@@ -2554,11 +2562,12 @@ export function living(o: {
       if (isDrive) {
         axes.turn = curveSteer(axes.turn, tune.steerCurve)
         axes.rise = driftRise(axes.rise, axes.turn, axes.go, telemetryNow?.kmh ?? 0, tune.driftBias)
+        if (race.hold) { axes.go = 0; axes.rise = 1 }
       }
       const asked = once
       once = undefined
       if (asked === 'leave') { mount(null); return false }
-      const boostAsk = isDrive && (o.input.held('ShiftLeft') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5)
+      const boostAsk = isDrive && !race.hold && (race.boost ?? (o.input.held('ShiftLeft') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
@@ -2759,7 +2768,7 @@ export function living(o: {
         const load = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
         const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
-        o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt })
+        o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt, car: riding.name })
         o.input.rumble?.({ rpm, slip: slipAmt, rough, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
         const motion = reducedMotion.matches ? 0 : 1
         boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - boostFovPunch) * Math.min(1, dt * 6.5)

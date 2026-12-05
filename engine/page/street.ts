@@ -63,7 +63,7 @@ import {
   type TrafficAiStats,
   type TrafficRoad,
 } from './traffic-ai.ts'
-import { JunctionRouter, readJunctionGraph, type MacroArchetype } from './junction-graph.ts'
+import { type JunctionRouter, type MacroArchetype, type RouterOptions } from './junction-graph.ts'
 import { createRival, REPLAN_COOLDOWN_MS, RIVAL_REPLANNED, RIVAL_STRANDED, updateRival, type RivalState } from './race-ai.ts'
 
 /** What street life asks of the land (the core's exports). */
@@ -188,6 +188,8 @@ interface Car {
   emergency?: EmergencyKind
   sirenActive?: boolean
   sirenYielding?: boolean
+  /** A race's car (`spawnRacer`): the speed it is told to hold, cells a second. It goes through lights and stop signs with a siren's caution. */
+  racer?: number
   /** Accumulated sim time (seconds) held behind a lane obstruction (crater, stalled robotaxi, or stopped car). */
   blockedAheadTime?: number
   /** True when queued behind an obstructed lane so trailing cars proactively change lanes or detour. */
@@ -223,6 +225,9 @@ const idSeed = (n: number) => mix(n % 2147483647, Math.floor(n / 2147483647))
 
 /** Cars are drawn this far off, and driven round the eye this far; parked ones are set down this far. */
 const DRAWN = 3600, DRIVEN = 2600, PARKED = 2200, CURVE = 60
+/** The Broadway Tunnel's OSM way (8921175): dug as twin bores where the land has them (`bay_tunnel_y`), so its road
+ * is open to cars and to the city's router, unlike every other tunnel (#352). */
+export const BROADWAY_BORE_WAY = 8921175
 /** Moving traffic spawn/retire/draw bounds (cells): stays inside phone `nearMain`'s ±200 m L1 loaded ground window (#255). */
 export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1900 : DRIVEN
 export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 2000 : DRAWN
@@ -542,6 +547,187 @@ function line(flat: readonly number[], from: number): { p: Ring; cum: Ring; len:
   return { p, cum, len: cum[n - 1] }
 }
 
+/** A line from a life square's road record (sf/life.py: x, z pairs in cells from `from` on), with its running length. */
+export const lifeLine = line
+
+// ── Lanes and a race's grid (#704) ──
+// One owner for where a lane runs: the street's traffic drives these offsets, and a race's grid stands in them.
+
+/** A lane's width, cells (3.3 m). */
+export const LANE_CELLS = 33
+/** A directed road as lanes and grids read it: its line in cells and the way it is drawn (sf/life.py's roads). */
+export interface LaneRoad {
+  readonly key: string; readonly way: number; readonly a: number; readonly b: number
+  readonly lanes: number; readonly flags: number; readonly p: Ring; readonly cum: Ring; readonly len: number
+}
+/**
+ * How far right of a road's drawn line (cells, + to the right of travel) lane `lane`'s middle runs: a one-way road's
+ * lanes straddle its line, a two-way road's half (one directed road a way) lies wholly right of it; `railShift` moves
+ * them clear of an oncoming streetcar's rails (`railShiftFor`).
+ */
+export function laneOffset(lanes: number, flags: number, lane: number, railShift: number): number {
+  return (flags & 1 ? (lane - (lanes - 1) / 2) * LANE_CELLS : (lane + 0.5) * LANE_CELLS) + railShift
+}
+/** Streetcar rails within this many cells of lane 0's middle push the lanes over (#72). */
+const RAIL_CLEAR = 28
+/**
+ * Cells a road's lanes move right so lane 0 stays `RAIL_CLEAR` from oncoming streetcar rails (`tram`: each line's
+ * x, z pairs in cells), at most 35 (#72). Squares built since carry the shift in their lines and come out 0.
+ */
+export function railShiftFor(r: Pick<LaneRoad, 'lanes' | 'flags' | 'p' | 'cum' | 'len'>, tram: readonly { readonly p: ArrayLike<number> }[]): number {
+  const base0 = (r.flags & 1 ? (0 - (r.lanes - 1) / 2) * LANE_CELLS : 0.5 * LANE_CELLS)
+  const S0 = { x: 0, z: 0, tx: 0, tz: 0 }
+  let need = 0
+  for (let s = 0; s <= r.len; s += Math.max(40, r.len / 4)) {
+    along(r.p, r.cum, s, S0)
+    const lx = S0.x - S0.tz * base0, lz = S0.z + S0.tx * base0
+    for (const l of tram) {
+      for (let i = 0; i + 3 < l.p.length; i += 2) {
+        const ax = l.p[i], az = l.p[i + 1], bx = l.p[i + 2] - ax, bz = l.p[i + 3] - az
+        if (Math.min(ax, ax + bx) - 60 > lx || Math.max(ax, ax + bx) + 60 < lx || Math.min(az, az + bz) - 60 > lz || Math.max(az, az + bz) + 60 < lz) continue
+        const l2 = bx * bx + bz * bz
+        if (l2 < 1) continue
+        const len = Math.sqrt(l2)
+        if ((S0.tx * bx + S0.tz * bz) / len > -0.9) continue
+        const t = Math.max(0, Math.min(1, ((lx - ax) * bx + (lz - az) * bz) / l2))
+        const d = Math.hypot(lx - ax - bx * t, lz - az - bz * t)
+        if (d < RAIL_CLEAR) need = Math.max(need, RAIL_CLEAR - d)
+      }
+    }
+  }
+  return Math.min(35, need)
+}
+/**
+ * Where a point lies on a road: the distance along its line (`s`, cells) of the nearest point, the signed distance
+ * right of it (`right`), and the way the line runs there.
+ */
+export function onLine(r: Pick<LaneRoad, 'p' | 'cum'>, x: number, z: number): { s: number; right: number; d: number; tx: number; tz: number } {
+  const p = r.p, n = r.cum.length
+  let best = Infinity, bs = 0, br = 0, btx = 1, btz = 0
+  for (let i = 0; i + 1 < n; i++) {
+    const ax = p[2 * i], az = p[2 * i + 1], dx = p[2 * i + 2] - ax, dz = p[2 * i + 3] - az
+    const l2 = dx * dx + dz * dz
+    if (l2 < 1e-9) continue
+    const l = Math.sqrt(l2)
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2))
+    const px = ax + dx * t, pz = az + dz * t, d = Math.hypot(x - px, z - pz)
+    if (d < best) { best = d; bs = r.cum[i] + l * t; btx = dx / l; btz = dz / l; br = (x - px) * -btz + (z - pz) * btx }
+  }
+  return { s: bs, right: br, d: best, tx: btx, tz: btz }
+}
+/**
+ * The directed road a car at (x, z) cells heading (hx, hz) is on: among `roads`, those running within 60 degrees of
+ * the heading, the one whose carriageway (its lanes, `offset` of the first and last) the point is in or nearest,
+ * within `reach` cells. Where none runs that way (a one-way street raced the wrong way), the carriageway nearest of
+ * those running against it, said by `against`. Null when there is neither.
+ */
+export function roadUnder<R extends LaneRoad>(roads: Iterable<R>, x: number, z: number, hx: number, hz: number, offset: (r: R, lane: number) => number, reach = 250): { road: R; s: number; right: number; against: boolean } | null {
+  const hl = Math.hypot(hx, hz) || 1
+  const pickWay = (way: 1 | -1) => {
+    let pick: R | null = null, pickOut = Infinity, pickD = Infinity, pickS = 0, pickRight = 0
+    for (const r of roads) {
+      const at = onLine(r, x, z)
+      if (at.d > reach + r.lanes * LANE_CELLS) continue
+      if (way * (at.tx * hx + at.tz * hz) / hl < 0.5) continue
+      const lo = offset(r, 0) - LANE_CELLS / 2, hi = offset(r, r.lanes - 1) + LANE_CELLS / 2
+      const out = at.right < lo ? lo - at.right : at.right > hi ? at.right - hi : 0
+      if (out > reach) continue
+      if (out < pickOut || (out === pickOut && at.d < pickD)) { pick = r; pickOut = out; pickD = at.d; pickS = at.s; pickRight = at.right }
+    }
+    return pick ? { road: pick, s: pickS, right: pickRight, against: way < 0 } : null
+  }
+  return pickWay(1) ?? pickWay(-1)
+}
+/**
+ * The road a car comes along into `r`: of the roads ending where `r` begins (`into`), not `r` turned round, the same
+ * way's (OSM way) if there is one, else the one that runs straightest on, if within 45 degrees. Null otherwise. With
+ * `onward`, the road it goes on along out of `r` instead.
+ */
+export function roadBefore<R extends LaneRoad>(r: R, into: Iterable<R>, onward = false): R | null {
+  const P = { x: 0, z: 0, tx: 0, tz: 0 }, Q = { x: 0, z: 0, tx: 0, tz: 0 }
+  along(r.p, r.cum, onward ? r.len : 0, Q)
+  let pick: R | null = null, best = 0.7
+  for (const c of into) {
+    if ((onward ? c.a !== r.b : c.b !== r.a) || (c.way === r.way && c.a === r.b && c.b === r.a)) continue
+    along(c.p, c.cum, onward ? 0 : c.len, P)
+    const straight = P.tx * Q.tx + P.tz * Q.tz + (c.way === r.way ? 1 : 0)
+    if (straight > best) { best = straight; pick = c }
+  }
+  return pick
+}
+/** A place on a race's grid: where a car stands (cells), which way it faces (radians, as cars' `heading`: the angle of
+ * its direction from +x), and the road, lane and distance along it. */
+export interface GridSlot { x: number; z: number; heading: number; road: string; lane: number; s: number }
+/** Cells between rows of a race's grid (9 m: a car and a half), and the least a slot keeps from its road's ends, inside
+ * which it would stand in the junction. */
+export const GRID_ROW = 90
+export const GRID_END = 60
+/** A grid car's footprint (cells): half the coupe's 4.6 m by 1.9 m, with 30 cm to spare all round. */
+export const GRID_HALF_L = 26, GRID_HALF_W = 12.5
+/** The kind of the ground's top that is carriageway (kinds.rs ASPHALT; `top_at` & 15). */
+export const ASPHALT_TOP = 6
+/** Whether every corner and side of a grid car's footprint at (x, z) cells, facing `heading`, is carriageway by
+ * `road(x, z)` (the page: the core's `top_at` is asphalt there, kerbs and medians being paving). */
+export function footprintOn(x: number, z: number, heading: number, road: (x: number, z: number) => boolean): boolean {
+  const fx = Math.cos(heading), fz = Math.sin(heading)
+  for (const a of [-1, 0, 1]) for (const b of [-1, 1]) {
+    const px = x + fx * GRID_HALF_L * a - fz * GRID_HALF_W * b, pz = z + fz * GRID_HALF_L * a + fx * GRID_HALF_W * b
+    if (!road(px, pz)) return false
+  }
+  return true
+}
+/**
+ * A race's grid on the street (#704): `n` slots from the front, at `s0` along `start`, back the way the race comes.
+ * Cars stand in the middle of lanes (`offset`, the street's own `laneOff`) whose footprint is all carriageway
+ * (`clear`: the page asks the built surface, as a kerb or a median may lie inside a lane the map draws), never within
+ * `GRID_END` of a road's end (in the junction), and at least most of a row (`GRID_ROW`) behind the car ahead in the
+ * same lane. Where two lanes are clear, cars take them by turns, each half a row behind the one before; where one is,
+ * single file a row apart; where none is, the grid moves back half a row and asks again. A grid longer than its road
+ * goes on down the road before it (`before`). `against`: the race runs against the road's way (a one-way street raced
+ * the wrong way), so "back" is on along the road (`before` gives the road after) and the cars face against it. Fewer
+ * than `n` slots when the roads run out.
+ */
+export function laneGrid<R extends LaneRoad>(start: R, s0: number, n: number, offset: (r: R, lane: number) => number, before: (r: R) => R | null, against = false, clear: (x: number, z: number, heading: number) => boolean = () => true): GridSlot[] {
+  const out: GridSlot[] = []
+  const P = { x: 0, z: 0, tx: 0, tz: 0 }
+  // The roads the grid stands on, front first: `top` is the foremost usable distance into each (from the end it is
+  // entered by), `head` how far behind the grid's front that point is (stretches inside junctions are not counted).
+  const chain = [{ road: start, top: Math.max(0, Math.min(against ? start.len - s0 : s0, start.len - GRID_END) - GRID_END), head: 0 }]
+  let back = 0, k = 0, turn = 0
+  for (let tries = 0; out.length < n && tries < n * 24; tries++) {
+    for (;;) {
+      const c = chain[k]
+      if (back - c.head <= c.top) break
+      if (k + 1 === chain.length) {
+        const prev = chain.length < 16 ? before(c.road) : null
+        if (!prev) return out
+        chain.push({ road: prev, top: Math.max(0, prev.len - 2 * GRID_END), head: c.head + c.top })
+      }
+      k++
+      back = Math.max(back, chain[k].head)
+    }
+    const c = chain[k], r = c.road
+    const into = GRID_END + c.top - (back - c.head)
+    const s = against ? r.len - into : into
+    along(r.p, r.cum, s, P)
+    const heading = Math.atan2(P.tz, P.tx) + (against ? Math.PI : 0)
+    let placed: GridSlot | null = null, open = 0
+    for (let j = 0; j < r.lanes; j++) {
+      const lane = (turn + j) % Math.max(1, r.lanes)
+      const off = offset(r, lane), x = P.x - P.tz * off, z = P.z + P.tx * off
+      if (!clear(x, z, heading)) continue
+      open++
+      if (placed) continue
+      let room = true
+      for (const g of out) if (g.road === r.key && g.lane === lane && Math.abs(g.s - s) < GRID_ROW * 0.9) room = false
+      if (room) placed = { x, z, heading, road: r.key, lane, s }
+    }
+    if (placed) { out.push(placed); turn = placed.lane + 1 }
+    back += placed && open >= 2 ? GRID_ROW / 2 : placed ? GRID_ROW : GRID_ROW / 2
+  }
+  return out
+}
+
 /** High-speed clean close pass past a street vehicle (speed in km/h, lateral clearance in metres, world position in cells). */
 export interface NearMiss { speedKmh: number; clearance: number; at: [number, number, number] }
 /** Contact between a living vehicle and a street vehicle (speed in cells/s, normalised force 0..1, ridden flag and striker thing id). */
@@ -579,11 +765,11 @@ export interface Street {
   /** Vehicles near a place: where each stands, which way it heads, and what it is (`id` is its own for as long as it is there). */
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   /** Full vehicle state snapshot within `r` cells for black-box telemetry, overlap detection, and replay. */
-  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
+  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
   /** Traffic AI telemetry counters (#164 Phase 3A). */
   trafficAiStats(): TrafficAiStats
   /**
-   * City routing for traffic the game steers (guide/macro-routing.md): off until `o.junctions` gives a junction graph.
+   * City routing for traffic the game steers (guide/macro-routing.md): off until `load` has read the junction graph.
    * `route` sends a traffic car (an id from `spawnEmergency` or `cars`) to the junction nearest a place (cells), planning
    * as `archetype` (default `emergency` for an emergency vehicle, else `commuter`; police chasing use `interceptor`);
    * false when routing is off, the car is not driving here or there is no way. Calling it again re-aims the car. The
@@ -592,14 +778,48 @@ export interface Street {
    */
   readonly macro: {
     readonly ready: boolean
+    /** Asks for the junction graph once (a race starting) and builds the router: `ready`, `off` (this realm has no
+     * graph) or `failed` (it could not be fetched or read; asking again tries again). Calls while it loads share it. */
+    load(): Promise<'ready' | 'off' | 'failed'>
     route(carId: number, toX: number, toZ: number, archetype?: MacroArchetype): boolean
     clear(carId: number): void
     stats(): StreetMacroStats
+    /** The junction graph's router the street drives by, once it is loaded: craters added to it are the ones its cars go round. */
+    readonly router: JunctionRouter | null
   }
   /** Crowd AI telemetry counters (WASM ORCA/RVO2, panic flow fields, divergent roles & rain shelter, #164). */
   crowdAiStats(): CrowdAiStats
   /** Spawns an emergency vehicle (`police` | `ambulance`) with active siren cone and roof flashers (#164 Phase 3A). */
   spawnEmergency(opts?: { kind?: EmergencyKind; at?: readonly [number, number]; siren?: boolean; roadKey?: string; lane?: number; s?: number }): { id: number; kind: EmergencyKind; x: number; y: number; z: number; heading: number; road: string; sirenActive: boolean } | null
+  /**
+   * A race's rival (features/racing.ts): a car put on the road under `at` (cells) that runs within 60 degrees of
+   * `heading` (radians, as `cars` has it), in `lane` or the lane `at` is in, wearing paint `paint` (an index into its
+   * model's colours, -1 its own), driving on at the speed `pace` last told it and through lights and stop signs with a
+   * siren's caution. The street never retires a race's car while it can be seen: it lets it go only out of sight or out
+   * of its reach (`where` then says false). `hidden`: only in the street's reach and out of sight (a rival coming back
+   * to the street). Null where no road here runs that way or is open, no car model is ready, or, with `hidden`, where
+   * it would be seen, out of reach, or the lane is taken. `road`, `lane` and `s`: a place the street gave (a `racerGrid` slot), taken as it is.
+   */
+  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
+  /**
+   * A race's grid (features/racing.ts): `n` slots back from `at` (cells) on the street's roads running within 60
+   * degrees of `heading` (radians, as `cars` has it), each in a lane whose footprint is all asphalt (`laneGrid`). `against`
+   * when the road under `at` is one-way the other way (the grid faces the race's way on it, and no street car can stand
+   * there). Null until the street holds every square near it and the ground under the grid is made.
+   */
+  racerGrid(at: readonly [number, number], heading: number, n: number): { slots: GridSlot[]; against: boolean } | null
+  /**
+   * Holds the street's own traffic off a race's grid and the road ahead of it (`ahead` cells) from now until it is
+   * called with null: cars on it now are taken off (the race has just put the player there), none is made on it, none
+   * turns onto it or into a junction on it. A race's cars and routed cars are not held. Returns the roads held.
+   */
+  holdGrid(grid: { slots: readonly GridSlot[]; against: boolean; ahead: number } | null): readonly string[]
+  /** Tells a race's car what speed to hold (cells a second). False when that car is no longer driving here (the street let it go). */
+  pace(carId: number, cellsPerSecond: number): boolean
+  /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
+  remove(carId: number): boolean
+  /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. */
+  where(carId: number, out: Float64Array): boolean
   /** Recent pedestrian near-miss reaction cues readable by street/HUD/sound (#164 Phase 3A). */
   readonly nearMissCues: readonly PedestrianNearMissCue[]
   /** Deterministic xorshift32 PRNG state for traffic replay. */
@@ -726,8 +946,9 @@ export interface MacroCar {
 
 /** What city routing has done since it loaded. */
 export interface StreetMacroStats {
-  /** `off`: no junction graph given (or it was null); `loading`; `ready`; `failed`: it could not be read. */
-  state: 'off' | 'loading' | 'ready' | 'failed'
+  /** `off`: no junction graph given; `idle`: given, not asked for yet (`macro.load`); `loading`; `ready`; `failed`: it
+   * could not be fetched or read. */
+  state: 'off' | 'idle' | 'loading' | 'ready' | 'failed'
   /** Traffic cars routed now. */
   routed: number
   /** Routes planned by `route`, and replans after a crater, a clog or a detour. */
@@ -1083,9 +1304,11 @@ export function street(o: {
   /** The eye's velocity in cells a second (x, z; bay.ts `trackEye`): street-life squares ahead of a fast eye load early and
    * are kept (#651). Without it streaming centres on the eye alone. */
   velocity?: () => readonly [number, number]
-  /** The city's junction graph (a `.vjg`, guide/macro-routing.md), asked for once when street life first wakes: cars the
-   * game routes (`macro.route`) follow it at junctions. Null or a failure leaves city routing off, quietly. */
-  junctions?: () => Promise<ArrayBuffer | Uint8Array | null>
+  /** The router over the city's junction graph (junction-graph.ts `loadJunctionRouter`, built off the page's thread,
+   * guide/macro-routing.md) with the options the street asks for (its dug tunnels open), asked for only by
+   * `macro.load()` (a race starting), never as street life wakes: cars the game routes (`macro.route`) follow it at
+   * junctions. A rejection leaves city routing `failed` until `load` is called again. */
+  junctions?: (opts: RouterOptions) => Promise<JunctionRouter>
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
@@ -1215,7 +1438,7 @@ export function street(o: {
                 518304.0 + d * -0.9859887 + w * 0.1668122,
                 665182.6 + d * 0.1668122 + w * 0.9859887,
               ]
-              if (way === 8921175) {
+              if (way === BROADWAY_BORE_WAY) {
                 excavatedTunnel = true
                 lanes = 2
                 flags |= 1
@@ -1502,26 +1725,32 @@ export function street(o: {
    */
   let pendingWarm: readonly [number, number, number] | null = null
   let lifeAsked = false
-  /** City routing (`macro`): the junction graph is asked for with the life files, and read once it comes. */
+  /** City routing (`macro`): the junction graph is asked for by `macro.load()` alone (a race), so free roam never fetches it. */
   let streetMacro: StreetMacro | null = null
-  let macroState: StreetMacroStats['state'] = 'off'
-  const askJunctions = () => {
-    if (!o.junctions) return
+  let macroState: StreetMacroStats['state'] = o.junctions ? 'idle' : 'off'
+  let macroLoading: Promise<'ready' | 'off' | 'failed'> | null = null
+  const loadJunctions = (): Promise<'ready' | 'off' | 'failed'> => {
+    if (streetMacro) return Promise.resolve('ready')
+    if (!o.junctions) return Promise.resolve('off')
+    if (macroLoading) return macroLoading
+    const ask = o.junctions
     macroState = 'loading'
-    let coming: Promise<ArrayBuffer | Uint8Array | null>
-    try { coming = o.junctions() } catch { macroState = 'failed'; return }
-    void Promise.resolve(coming).then((buf) => {
-      if (!buf) { macroState = 'off'; return }
-      try {
-        streetMacro = new StreetMacro(new JunctionRouter(readJunctionGraph(buf)), detourGraph, activeCongested, detourCache)
-        macroState = 'ready'
-      } catch { macroState = 'failed' }
-    }, () => { macroState = 'failed' })
+    // The Broadway Tunnel is dug where the land has its bore (as the street opens its road), so the router opens it too.
+    const opts: RouterOptions = { openWays: o.land.bay_tunnel_y ? [BROADWAY_BORE_WAY] : [] }
+    macroLoading = Promise.resolve().then(() => ask(opts)).then((router) => {
+      streetMacro = new StreetMacro(router, detourGraph, activeCongested, detourCache)
+      macroState = 'ready'
+      return 'ready' as const
+    }).catch((e: unknown) => {
+      console.warn('street: no city routing, so no rivals or police:', e instanceof Error ? e.message : e)
+      macroState = 'failed'
+      return 'failed' as const
+    }).finally(() => { macroLoading = null })
+    return macroLoading
   }
   const askLife = () => {
     if (lifeAsked) return
     lifeAsked = true
-    askJunctions()
     const metaPack = lifePacks?.lifeMeta ? new URL(lifePacks.lifeMeta, lifeReleaseRoot).href : null
     void lifeJson<typeof index>('index.json', metaPack).then((i) => {
       if (!i) return
@@ -3978,30 +4207,10 @@ export function street(o: {
     if (r.railShift !== undefined) return r.railShift
     if (r.tunnel || r.layer < 0) { r.railShift = 0; return 0 }
     if (!tramLines.length) return 0
-    const base0 = (r.flags & 1 ? (0 - (r.lanes - 1) / 2) * 33 : 0.5 * 33)
-    const S0 = { x: 0, z: 0, tx: 0, tz: 0 }
-    let need = 0
-    for (let s = 0; s <= r.len; s += Math.max(40, r.len / 4)) {
-      along(r.p, r.cum, s, S0)
-      const lx = S0.x - S0.tz * base0, lz = S0.z + S0.tx * base0
-      for (const l of tramLines) {
-        for (let i = 0; i + 3 < l.p.length; i += 2) {
-          const ax = l.p[i], az = l.p[i + 1], bx = l.p[i + 2] - ax, bz = l.p[i + 3] - az
-          if (Math.min(ax, ax + bx) - 60 > lx || Math.max(ax, ax + bx) + 60 < lx || Math.min(az, az + bz) - 60 > lz || Math.max(az, az + bz) + 60 < lz) continue
-          const l2 = bx * bx + bz * bz
-          if (l2 < 1) continue
-          const len = Math.sqrt(l2)
-          if ((S0.tx * bx + S0.tz * bz) / len > -0.9) continue
-          const t = Math.max(0, Math.min(1, ((lx - ax) * bx + (lz - az) * bz) / l2))
-          const d = Math.hypot(lx - ax - bx * t, lz - az - bz * t)
-          if (d < 28) need = Math.max(need, 28 - d)
-        }
-      }
-    }
-    r.railShift = Math.min(35, need)
+    r.railShift = railShiftFor(r, tramLines)
     return r.railShift
   }
-  const laneOff = (r: Road, lane: number) => (r.flags & 1 ? (lane - (r.lanes - 1) / 2) * 33 : (lane + 0.5) * 33) + railShiftOf(r)
+  const laneOff = (r: Road, lane: number) => laneOffset(r.lanes, r.flags, lane, railShiftOf(r))
   /** A lane's middle at a distance along a road. */
   const lanePoint = (r: Road, lane: number, s: number, into: { x: number; z: number; tx: number; tz: number }) => { along(r.p, r.cum, s, into); const off = laneOff(r, Math.min(lane, r.lanes - 1)); into.x -= into.tz * off; into.z += into.tx * off }
   /** Whether cars may go along a road: not where its line runs under a roof (a tunnel, or a building over it: the footing there is the roof's). */
@@ -4186,7 +4395,7 @@ export function street(o: {
       const n = roads.get(k)
       if (!n) continue
       if (n.blocked || activeCongested.has(n.key)) { anyBlocked = true; continue }
-      if (!open(n)) continue
+      if (heldRoads.has(n.key) || !open(n)) continue
       along(r.p, r.cum, r.len, P); along(n.p, n.cum, 0, Q)
       const straight = P.tx * Q.tx + P.tz * Q.tz
       let like = (0.3 + Math.max(0, straight) * 2) * (n.flags & 4 ? 0.3 : 1) * (n.lanes)
@@ -4315,6 +4524,8 @@ export function street(o: {
     return ahead < -60 || Math.abs(dx * view.forward[2] - dz * view.forward[0]) / (Math.hypot(view.forward[0], view.forward[2]) || 1) > ahead * view.tanHalf * 2 + 80
   }
   let filled = false, lastEye: number[] | null = null
+  /** The last view a frame was drawn with: what a race's car coming back (`spawnRacer` `hidden`) must not appear in. */
+  let lastView: View | null = null
   /**
    * Whether a vehicle set down at a place, heading a way, half so long and so wide, would be within `room` cells of
    * any vehicle that drives or lives there. Traffic was set down clear only of the cars in its own lane and streetcars
@@ -4356,7 +4567,7 @@ export function street(o: {
       let lo = 0, hi = shares.length - 1
       while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
       const r = near[lo]
-      if (!r || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
+      if (!r || heldRoads.has(r.key) || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
       const s = random() * r.len, lane = Math.floor(random() * r.lanes)
       lanePoint(r, lane, s, P)
       const sg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
@@ -4432,7 +4643,7 @@ export function street(o: {
       for (let at = moved; at < s0; at += p.apart) {
         let on: (typeof here)[number] | null = null
         for (const h of here) if (h.s0 <= at) on = h
-        if (!on || at - on.s0 > on.r.len || !open(on.r)) continue
+        if (!on || at - on.s0 > on.r.len || heldRoads.has(on.r.key) || !open(on.r)) continue
         const s = at - on.s0, lane = on.r.lanes - 1
         lanePoint(on.r, lane, s, P)
         const d = Math.hypot(P.x - eye[0], P.z - eye[2])
@@ -4802,11 +5013,65 @@ export function street(o: {
   const aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[] = []
   const meCarScratch = { x: 0, y: 0, z: 0, hx: 0, hz: 0, halfL: 0, halfW: 0, v: 0, id: 0, offLane: false }
   const isOffLane = (c: Car) => !!(c.overtake || Math.abs(c.overtakeShift ?? 0) > 4 || Math.abs(c.laneShift ?? 0) > 4)
+  /** Roads the street's own traffic is kept off (a race's grid and the road ahead of it, `holdGrid`): none spawns on
+   * them, none turns onto them; a race's cars and routed cars go as they would. */
+  const heldRoads = new Set<string>()
+  const civilHeld = (c: Car, r: Road | null | undefined) => !!r && heldRoads.size > 0 && heldRoads.has(r.key) && c.racer === undefined && !c.macro
+  /** Roads with a line within `reach` cells of (x, z), from the road grid. */
+  const roadsNearPoint = (x: number, z: number, reach: number): Road[] => {
+    const out = new Set<Road>()
+    for (let gx = Math.floor((x - reach) / GRID); gx <= Math.floor((x + reach) / GRID); gx++) for (let gz = Math.floor((z - reach) / GRID); gz <= Math.floor((z + reach) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) out.add(r)
+    return [...out]
+  }
+  /** The asphalt test a race's grid stands by (the core's ground top; anywhere when the land cannot say). */
+  const asphaltAt = (x: number, z: number) => !o.land.top_at || (o.land.top_at(Math.round(x), Math.round(z)) & 15) === ASPHALT_TOP
+  /** A driving car of model `m` put in a lane of a road (the one named, or the open one nearest `at` or the eye), clear of others where it can be. */
+  const putOnRoad = (m: Model, opts: { at?: readonly [number, number]; roadKey?: string; lane?: number; s?: number }, role: EmergencyKind | undefined, dress: (c: Car) => void): Car | null => {
+    let r: Road | undefined = opts.roadKey ? roads.get(opts.roadKey) : undefined
+    if (!r) {
+      const refX = opts.at ? opts.at[0] : (lastEye ? lastEye[0] : 0)
+      const refZ = opts.at ? opts.at[1] : (lastEye ? lastEye[2] : 0)
+      let bestD = Infinity
+      for (const cand of roads.values()) {
+        probes = Math.max(probes, 2)
+        if (!open(cand) || cand.len < 60) continue
+        const d = Math.hypot(cand.mx - refX, cand.mz - refZ)
+        if (d < bestD) { bestD = d; r = cand }
+      }
+    }
+    if (!r) return null
+    const lane = Math.max(0, Math.min(opts.lane ?? 0, r.lanes - 1))
+    let s = opts.s !== undefined ? Math.max(5, Math.min(r.len - 10, opts.s)) : Math.min(r.len * 0.25, 60)
+    lanePoint(r, lane, s, P)
+    if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) {
+      for (const tryS of [Math.max(10, s - 75), Math.min(r.len - 20, s + 75), r.len * 0.5]) {
+        lanePoint(r, lane, tryS, P)
+        if (!taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) { s = tryS; break }
+      }
+    }
+    const seedId = ids + 1
+    const prof = driverProfile(seedId, m.kind, role)
+    const c: Car = {
+      id: ids++, model: m, paint: -1, kind: 'traffic', seed: seedId,
+      x: P.x, y: 0, z: P.z, heading: 0, pitch: 0,
+      v: limit(r) * prof.speedBias * 0.75,
+      piece: null, shown: '', road: r, prev: null, next: null, lane, s,
+      hold: null, stuck: 0, profile: prof,
+    }
+    dress(c)
+    c.next = choose(r, m.kind)
+    pose(c)
+    traffic.push(c)
+    return c
+  }
   /** Retires a stalled/deadlocked/stubbed car immediately when unseen or beyond retire range, or marks it `retiring` while visible so it never pops out onscreen (#379). */
   const retireOrRemove = (c: Car, i: number, view: View, d: number): boolean => {
     if (d > TRAFFIC_RETIRE || unseen(c.x, c.z, view)) {
       letGo(c); hide(c); traffic.splice(i, 1); return true
     }
+    // A race's car is never frozen to retire in sight (the race carries it on when the street lets it go, #704): it
+    // waits where it is until it is out of sight.
+    if (c.racer !== undefined) return false
     letGo(c)
     c.retiring = true
     c.v = 0
@@ -4952,6 +5217,9 @@ export function street(o: {
         c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'
         continue
       }
+      // A race's car held on its grid (`pace` 0 before GO) stands in its slot: it neither drives nor goes round the car
+      // ahead, and the one behind queues for it rather than taking it for a stall (#704).
+      if (c.racer === 0) { c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'; c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; continue }
       if (c.uturn) {
         const u = c.uturn
         u.t += dt
@@ -5028,7 +5296,7 @@ export function street(o: {
           safeSirenTarget = 0
         }
       }
-      const isEmergencyActive = !!(c.emergency && c.sirenActive)
+      const isEmergencyActive = !!(c.emergency && c.sirenActive) || c.racer !== undefined
       // At a junction of three ways or more: as its lights say, after a full stop at a sign, or by turns where nothing
       // controls it. Emergency vehicles with active siren slow briefly for caution then proceed through red lights.
       const left = r.len - c.s!
@@ -5124,6 +5392,8 @@ export function street(o: {
           }
         }
       }
+      // A race holds this road ahead (`holdGrid`): the street's own car takes another way, or waits at the line.
+      if (civilHeld(c, c.next)) c.next = choose(r, c.model.kind)
       if (!c.next && left < 220) {
         if (c.route && c.route.i + 1 >= c.route.piece.keys.length) c.route = undefined
         c.next = nextOf(c, r)
@@ -5131,7 +5401,7 @@ export function street(o: {
         if (!c.next && !isImmediateTunnelMouth(r) && left - 10 < gap) { gap = left - 10; lead = 0; why = 'end' }
       }
       // Individualized driver speed, rain wet-surface scaling, cornering slowdown, siren yield cap, and blast shock.
-      let v0 = limit(r) * profile.speedBias * rf.topSpeedScale
+      let v0 = c.racer ?? limit(r) * profile.speedBias * rf.topSpeedScale
       const nowDrive = simTime
       const isRT = c.model.kind === 'robotaxi'
       const nudged = !!c.honked && nowDrive - c.honked < 2.5
@@ -5316,7 +5586,8 @@ export function street(o: {
       }
 
       // ── Dynamic Obstruction Detection, Smooth Adjacent Lane-Changing & Single-Lane Overtaking (#164 Phase 3A) ──
-      const leadIsObstruction = !!(leadCar && leadCar.wait !== 'end' && leadCar.wait !== 'person' && leadCar.wait !== 'blast' && (leadCar.rtStuck || leadCar.blockedByObstruction || (leadCar.v < 2.5 && !leadCar.queued && (leadCar.stuck ?? 0) > 1.8)))
+      // (A car waiting to retire out of sight stands where it is for good: one behind it goes round it, #704.)
+      const leadIsObstruction = !!(leadCar && (leadCar.retiring || (leadCar.wait !== 'end' && leadCar.wait !== 'person' && leadCar.wait !== 'blast' && (leadCar.rtStuck || leadCar.blockedByObstruction || (leadCar.v < 2.5 && !leadCar.queued && (leadCar.stuck ?? 0) > 1.8)))))
       const craterObstruction = (r.blocked && (hitCrater || c.v < 12 || gap < 150)) || (hitCrater && gap < 160)
       const livingObstruction = why === 'vehicle' && leadAlive && lead < 2.5 && c.v < 6 && gap < 85
       const laneObstructed = !c.rtStuck && !held && !syYielding && why !== 'lights' && why !== 'stop sign' && why !== 'bus stop' && why !== 'oncoming' && why !== 'its turn' && (
@@ -5527,9 +5798,14 @@ export function street(o: {
       // Gone where nobody sees: too far, at a road's end, or stuck a long while out of sight; visible mutual deadlocks
       // or unbypassable stalls mark `retiring` and wait until `unseen` instead of popping out onscreen (#379).
       const deadCar = why === 'car' ? leadCar : c.sweptCar
-      const mutualDeadlock = c.stuck! > 9.5 && !!deadCar && deadCar.v < 2 && !deadCar.queued && !deadCar.rtStuck && (deadCar.stuck ?? 0) > 8 && c.id > deadCar.id
+      // Of two cars stuck on each other the later one gives way; a race's car never does (it is not retired in sight), so
+      // the street's own car facing it gives way instead, whichever came first (#704).
+      const mutualDeadlock = c.stuck! > 9.5 && !!deadCar && deadCar.v < 2 && !deadCar.queued && !deadCar.rtStuck && (deadCar.stuck ?? 0) > 8 && c.racer === undefined && (deadCar.racer !== undefined || c.id > deadCar.id)
       const vehicleStall = !c.rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
       if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && unseen(c.x, c.z, view)) || (c.stuck! > 10 && unseen(c.x, c.z, view))) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+      // Locked with a race's car for 10 s, the street's own car goes even in sight: frozen there to retire, it would
+      // hold the race's car (never retired in sight) for good (#704).
+      if (mutualDeadlock && deadCar!.racer !== undefined) { letGo(c); hide(c); traffic.splice(i, 1); continue }
       if (mutualDeadlock || vehicleStall) { retireOrRemove(c, i, view, d); continue }
       // Someone held a junction a long time without moving (a person stands in front of them): let it go.
       if (c.stuck! > 6) letGo(c)
@@ -6544,8 +6820,14 @@ export function street(o: {
       // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
       probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
-      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars]) hide(c); traffic.length = 0; depotCars.length = 0; forgetTrams(); holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
+      // (A race's cars already put by the new place stay: the race put them there for the eye's arrival, #704.)
+      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) {
+        const kept = traffic.filter((c) => c.racer !== undefined && Math.hypot(c.x - eye[0], c.z - eye[2]) < TRAFFIC_DRIVEN)
+        for (const c of [...traffic, ...depotCars]) if (!kept.includes(c)) hide(c)
+        traffic.length = 0; depotCars.length = 0; traffic.push(...kept); forgetTrams(); holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
+      }
       lastEye = [eye[0], eye[1], eye[2]]
+      lastView = view
       let tl = performance.now()
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
       const simDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0
@@ -6814,6 +7096,7 @@ export function street(o: {
           wait: c.wait ?? '', ...(c.waitReason ? { waitReason: c.waitReason } : {}), stuck: Math.round((c.stuck ?? 0) * 10) / 10,
           blocked: !!c.road?.blocked, living: !!c.thing,
           emergency: c.emergency,
+          ...(c.racer !== undefined ? { racer: true } : {}),
           archetype: c.profile?.archetype,
           laneShift: c.laneShift ? Math.round(c.laneShift * 10) / 10 : undefined,
           sirenYieldShift: c.sirenYieldShift ? Math.round(c.sirenYieldShift * 10) / 10 : undefined,
@@ -6828,6 +7111,7 @@ export function street(o: {
     },
     macro: {
       get ready() { return streetMacro !== null },
+      load: loadJunctions,
       route(carId, toX, toZ, archetype) {
         const c = streetMacro ? traffic.find((t) => t.id === carId) : undefined
         if (!streetMacro || !c || !c.road) return false
@@ -6842,6 +7126,7 @@ export function street(o: {
         const c = traffic.find((t) => t.id === carId)
         if (c) c.macro = undefined
       },
+      get router() { return streetMacro?.router ?? null },
       stats() {
         let routed = 0
         for (const c of traffic) if (c.macro) routed++
@@ -6873,42 +7158,106 @@ export function street(o: {
       const cars = carModels()
       const m = (kind === 'ambulance' ? ready.get('van') : ready.get('suv') ?? ready.get('saloon')) ?? cars[0] ?? robotaxiModels.values().next().value
       if (!m) return null
-      let r: Road | undefined = opts.roadKey ? roads.get(opts.roadKey) : undefined
-      if (!r) {
-        const refX = opts.at ? opts.at[0] : (lastEye ? lastEye[0] : 0)
-        const refZ = opts.at ? opts.at[1] : (lastEye ? lastEye[2] : 0)
-        let bestD = Infinity
-        for (const cand of roads.values()) {
-          probes = Math.max(probes, 2)
-          if (!open(cand) || cand.len < 60) continue
-          const d = Math.hypot(cand.mx - refX, cand.mz - refZ)
-          if (d < bestD) { bestD = d; r = cand }
-        }
-      }
-      if (!r) return null
-      const lane = Math.max(0, Math.min(opts.lane ?? 0, r.lanes - 1))
-      let s = opts.s !== undefined ? Math.max(5, Math.min(r.len - 10, opts.s)) : Math.min(r.len * 0.25, 60)
-      lanePoint(r, lane, s, P)
-      if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) {
-        for (const tryS of [Math.max(10, s - 75), Math.min(r.len - 20, s + 75), r.len * 0.5]) {
-          lanePoint(r, lane, tryS, P)
-          if (!taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) { s = tryS; break }
-        }
-      }
-      const seedId = ids + 1
-      const prof = driverProfile(seedId, m.kind, kind)
-      const c: Car = {
-        id: ids++, model: m, paint: -1, kind: 'traffic', seed: seedId,
-        x: P.x, y: 0, z: P.z, heading: 0, pitch: 0,
-        v: limit(r) * prof.speedBias * 0.75,
-        piece: null, shown: '', road: r, prev: null, next: null, lane, s,
-        hold: null, stuck: 0, profile: prof, emergency: kind, sirenActive,
-      }
-      c.next = choose(r, m.kind)
-      pose(c)
-      traffic.push(c)
+      const c = putOnRoad(m, opts, kind, (car) => { car.emergency = kind; car.sirenActive = sirenActive })
+      if (!c) return null
       aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
-      return { id: c.id, kind, x: c.x, y: c.y, z: c.z, heading: c.heading, road: r.key, sirenActive }
+      return { id: c.id, kind, x: c.x, y: c.y, z: c.z, heading: c.heading, road: c.road!.key, sirenActive }
+    },
+    spawnRacer(opts) {
+      const cars = carModels()
+      const m = ready.get('coupe') ?? ready.get('saloon') ?? cars[0]
+      if (!m) return null
+      const [x, z] = opts.at
+      // (A grid's car is put where the race is putting the eye, which may not have got there yet; one coming back must
+      // be in the street's reach and out of sight.)
+      if (opts.hidden && lastEye && Math.hypot(x - lastEye[0], z - lastEye[2]) > TRAFFIC_DRIVEN) return null
+      if (opts.hidden && lastView && !unseen(x, z, lastView)) return null
+      const given = opts.road ? roads.get(opts.road) : undefined
+      const under = given ? { road: given, s: opts.s ?? onLine(given, x, z).s, right: onLine(given, x, z).right, against: false } : roadUnder(roadsNearPoint(x, z, 300), x, z, Math.cos(opts.heading), Math.sin(opts.heading), laneOff)
+      if (!under || under.against) return null
+      const r = under.road
+      probes = Math.max(probes, 2)
+      if (!open(r)) return null
+      let lane = opts.lane ?? 0
+      if (opts.lane === undefined) { let best = Infinity; for (let l = 0; l < r.lanes; l++) { const d = Math.abs(laneOff(r, l) - under.right); if (d < best) { best = d; lane = l } } }
+      lane = Math.max(0, Math.min(lane, r.lanes - 1))
+      const s = Math.max(5, Math.min(r.len - 10, under.s))
+      lanePoint(r, lane, s, P)
+      if (opts.hidden && taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) return null
+      const paint = opts.paint !== undefined && opts.paint >= 0 && opts.paint < m.variants.length ? opts.paint : -1
+      const c = putOnRoad(m, { roadKey: r.key, lane, s }, undefined, (car) => { car.racer = 0; car.v = 0; car.paint = paint })
+      return c ? { id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading, road: c.road!.key, paints: m.variants.length } : null
+    },
+    racerGrid(at, heading, n) {
+      // Not before every square within reach of the grid is in: one a moment later could hold the road under it.
+      if (!index) return null
+      for (const name of Object.keys(index.life)) {
+        const b = lifeSquareBox(name)
+        if (at[0] < b[0] - 400 || at[0] > b[2] + 400 || at[1] < b[1] - 400 || at[1] > b[3] + 400) continue
+        const held = squares.get(name)
+        if (held !== 'held' && held !== 'failed') return null
+      }
+      const near = roadsNearPoint(at[0], at[1], 400)
+      if (!near.length) return null
+      // (Not filtered by `open`, which answers false once a frame's probes are spent: the grid stands where every
+      // footprint is asphalt, which a closed tunnel or a roofed road is not.)
+      const under = roadUnder(near.filter((r) => !r.blocked && !(r.tunnel && !r.excavatedTunnel) && r.layer >= 0), at[0], at[1], Math.cos(heading), Math.sin(heading), laneOff)
+      if (!under) return null
+      const before = (r: Road) => roadBefore(r, (under.against ? roadsFrom.get(r.b) : roadsTo.get(r.a)) ?? [], under.against)
+      // Ground not made yet reads as no asphalt: a grid asked before the tiles under it are in would stand back from them.
+      let unmade = false
+      const road = (x: number, z: number) => { if (o.land.ground_at(Math.round(x), Math.round(z)) <= -25) unmade = true; return asphaltAt(x, z) }
+      const slots = laneGrid(under.road, under.s, n, laneOff, before, under.against, (x, z, h) => footprintOn(x, z, h, road))
+      return slots.length && !unmade ? { slots, against: under.against } : null
+    },
+    holdGrid(grid) {
+      heldRoads.clear()
+      if (!grid || !grid.slots.length) return []
+      // The grid's roads, then on from the front the way the race goes for `ahead` cells.
+      const front = grid.slots[0]
+      for (const g of grid.slots) heldRoads.add(g.road)
+      let r = roads.get(front.road), left = grid.ahead - (r ? (grid.against ? front.s : r.len - front.s) : 0)
+      const nodes = new Set<number>()
+      while (r) {
+        heldRoads.add(r.key)
+        nodes.add(grid.against ? r.a : r.b)
+        if (left <= 0) break
+        const on: Road | null = roadBefore(r, (grid.against ? roadsTo.get(r.a) : roadsFrom.get(r.b)) ?? [], !grid.against)
+        if (!on || heldRoads.has(on.key)) break
+        r = on
+        left -= r.len
+      }
+      // Every road out of a junction the held stretch crosses: no car of the street's own goes through it.
+      for (const g of grid.slots) { const gr = roads.get(g.road); if (gr) nodes.add(grid.against ? gr.a : gr.b) }
+      for (const node of nodes) for (const out of roadsFrom.get(node) ?? []) heldRoads.add(out.key)
+      // The street's own cars on it now go (the race has just put the player here: nothing was looked at yet).
+      for (let i = traffic.length - 1; i >= 0; i--) {
+        const c = traffic[i]
+        if (c.racer !== undefined || c.macro || !c.road || !heldRoads.has(c.road.key)) continue
+        letGo(c); hide(c); traffic.splice(i, 1)
+      }
+      return [...heldRoads]
+    },
+    pace(carId, cellsPerSecond) {
+      const c = traffic.find((t) => t.id === carId)
+      if (!c || c.racer === undefined) return false
+      c.racer = Number.isFinite(cellsPerSecond) ? Math.max(0, cellsPerSecond) : 0
+      return true
+    },
+    where(carId, out) {
+      let c: Car | undefined
+      for (let i = 0; i < traffic.length; i++) if (traffic[i].id === carId) { c = traffic[i]; break }
+      if (!c) return false
+      out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.v
+      return true
+    },
+    remove(carId) {
+      const i = traffic.findIndex((t) => t.id === carId)
+      if (i < 0) return false
+      const c = traffic[i]
+      letGo(c); hide(c); traffic.splice(i, 1)
+      if (c.emergency) aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
+      return true
     },
     get nearMissCues() { return nearMissCues },
     get rng() { return rng },

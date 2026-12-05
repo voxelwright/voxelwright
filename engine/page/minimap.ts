@@ -88,6 +88,12 @@ export interface MapSystemOptions {
   onVisit?(x: number, z: number, name: string, cam: MapCameraSnapshot): Promise<boolean | void> | boolean | void
   /** Optional indoor store floorplan state (switches minimap into GTA 6 indoor store radar with pink target dots). */
   interior?: () => IndoorMapState | null
+  /**
+   * Draws a layer of its own over the corner map's picture, under its pins and the player's arrow (a race's route,
+   * checkpoints and rivals, features/racing.ts). `project` puts a world place (metres) on the canvas in CSS pixels, or
+   * null behind the camera.
+   */
+  layer?: (ctx: CanvasRenderingContext2D, map: { project(x: number, z: number): readonly [number, number, ...number[]] | null; pxPerMetre: number; bounds: null }) => void
 }
 
 export type MapWaypoint = GpsStop
@@ -2932,6 +2938,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
     const radius = cssW < 160 ? 12 : 14
+    if (opts.layer) {
+      const a = projectMapPoint(vp, cam.playerX, 0, cam.playerZ, cssW, cssH), b = projectMapPoint(vp, cam.playerX + 10, 0, cam.playerZ, cssW, cssH)
+      const pxPerMetre = a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) / 10 : 1
+      ctx.save()
+      try { opts.layer(ctx, { project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null }) } catch (e) { console.warn('minimap layer failed', e) }
+      ctx.restore()
+    }
     const pProj = projectMapPoint(vp, cam.playerX, 0.8, cam.playerZ, cssW, cssH)
     const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
     const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74

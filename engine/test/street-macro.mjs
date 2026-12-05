@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PerformanceObserver } from 'node:perf_hooks'
 import { BUDGETS, streamCentre } from '../page/bay.ts'
-import { JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
+import { JunctionRouter, loadJunctionGraph, readJunctionGraph } from '../page/junction-graph.ts'
 import { createDetourCache } from '../page/traffic-ai.ts'
 import {
   StreetMacro, acceptMacroRoad, farSquaresToEvict, lifeSquareBox, street, streamSquareDistance, streetSquaresToEvict,
@@ -414,12 +414,19 @@ console.log('5. City routing in street()')
     for (let i = 0; i < 80 && (st.squares < 6 || !st.ready); i++) { step(); await new Promise((r) => setTimeout(r, 15)) }
   }
 
-  const errors = await mount(async () => vjgBytes, async ({ st, view, step }) => {
+  let asked = 0
+  let given = null
+  const errors = await mount(async (opts) => { asked++; given = opts; return new JunctionRouter(readJunctionGraph(vjgBytes), opts) }, async ({ st, view, step }) => {
     // The pilot's middle: Russian Hill to North Beach.
     const b = lifeSquareBox('551.7_4183.5')
     view.eye = [(b[0] + b[2]) / 2, 80, (b[1] + b[3]) / 2]
     await settle(st, view, step)
-    check(st.macro.ready && st.macro.stats().state === 'ready', `the junction graph loads with the street (${st.macro.stats().state}, ${st.squares} squares)`)
+    check(asked === 0 && !st.macro.ready && st.macro.stats().state === 'idle', `street life wakes without asking for the junction graph: free roam never fetches it (${asked} asked, ${st.macro.stats().state})`)
+    const both = await Promise.all([st.macro.load(), st.macro.load()])
+    const again = await st.macro.load()
+    check(both.every((s) => s === 'ready') && again === 'ready' && asked === 1, `macro.load reads it once, however often it is asked (${asked} asked)`)
+    check(Array.isArray(given?.openWays), `the street asks for its router with its dug tunnels' ways (${JSON.stringify(given)})`)
+    check(st.macro.ready && st.macro.stats().state === 'ready', `the junction graph is ready once loaded (${st.macro.stats().state}, ${st.squares} squares)`)
     // A police car on a core edge, routed to a junction 400 to 900 m of driving off (as this test's own router plans it).
     let routed = null, metres = 0
     let pick = 0x9011ce
@@ -459,13 +466,43 @@ console.log('5. City routing in street()')
   })
   check(errors.length === 0, `no console errors with routing on (${errors.length}${errors.length ? `: ${errors[0].slice(0, 120)}` : ''})`)
 
-  for (const [what, loader, want] of [['a null graph', async () => null, 'off'], ['a failing loader', async () => { throw new Error('404') }, 'failed'], ['an unreadable graph', async () => new Uint8Array(64), 'failed']]) {
+  for (const [what, loader, want] of [['no graph given', undefined, 'off'], ['a failing loader', async () => { throw new Error('404') }, 'failed'], ['an unreadable graph', async (opts) => new JunctionRouter(readJunctionGraph(new Uint8Array(64)), opts), 'failed']]) {
     const quiet = await mount(loader, async ({ st, view, step }) => {
       await settle(st, view, step)
-      check(!st.macro.ready && st.macro.stats().state === want && st.macro.route(1, 0, 0) === false, `${what} leaves routing ${want}`)
+      const said = await st.macro.load()
+      check(said === want && !st.macro.ready && st.macro.stats().state === want && st.macro.route(1, 0, 0) === false, `${what}: load says ${said} and routing is left ${want}`)
     })
     check(quiet.length === 0, `${what}: no console errors`)
   }
+  // The page's loader (junction-graph.ts `loadJunctionGraph`): one fetch per file, a failure said and not kept.
+  {
+    const saved = globalThis.fetch
+    const hits = new Map()
+    globalThis.fetch = async (url, init) => {
+      const u = String(url)
+      hits.set(u, (hits.get(u) ?? 0) + 1)
+      if (u.endsWith('/hang.bin')) return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)))
+      if (u.endsWith('/missing.bin') && hits.get(u) === 1) return new Response('', { status: 404 })
+      return new Response(vjgBytes, { status: 200 })
+    }
+    try {
+      const [a, b] = await Promise.all([loadJunctionGraph('http://local/bay/junctions.bin'), loadJunctionGraph(new URL('http://local/bay/junctions.bin'))])
+      check(a === b && a.edgeCount === g.edgeCount && hits.get('http://local/bay/junctions.bin') === 1, 'loadJunctionGraph fetches a file once and every caller has the same graph')
+      const missing = await loadJunctionGraph('http://local/bay/missing.bin').then(() => 'read', (e) => e.message)
+      const later = await loadJunctionGraph('http://local/bay/missing.bin').then((x) => x.edgeCount, (e) => e.message)
+      check(/404/.test(missing) && later === g.edgeCount && hits.get('http://local/bay/missing.bin') === 2, `a 404 is a failure that says so (${missing}), and is not kept: the next ask fetches again`)
+      const awake = setTimeout(() => {}, 1000) // AbortSignal.timeout's timer does not hold Node's loop open
+      const hung = await loadJunctionGraph('http://local/bay/hang.bin', 30).then(() => 'read', (e) => e.name)
+      clearTimeout(awake)
+      check(hung === 'TimeoutError', `a fetch that hangs gives up after its wait (${hung})`)
+    } finally { globalThis.fetch = saved }
+  }
+  // A failure is not kept: the next race asks again.
+  let tries = 0
+  await mount(async (opts) => { if (++tries === 1) throw new Error('offline'); return new JunctionRouter(readJunctionGraph(vjgBytes), opts) }, async ({ st }) => {
+    const first = await st.macro.load(), second = await st.macro.load()
+    check(first === 'failed' && second === 'ready' && tries === 2 && st.macro.ready, `a load that failed is tried again on the next ask (${first}, then ${second})`)
+  })
 }
 
 if (failures.length) {

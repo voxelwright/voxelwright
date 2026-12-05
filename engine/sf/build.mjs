@@ -39,6 +39,7 @@ import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
 import { seated } from './boards.mjs'
 import { bundlePage } from './bundle.mjs'
+import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -256,6 +257,16 @@ console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 const bridges = bridgesBin()
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
+// The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
+// rivals and police on it, and the page asks for it only when a race starts. A realm with street life and no graph
+// would race alone, so a build without one fails.
+if (realm.street) {
+  let made
+  try { made = junctionsFor(join(out, 'sf', dirname(pointer.manifest))) } catch (e) { fail(`no junction graph for races: ${e.message}`) }
+  writeFileSync(join(out, 'bay', JUNCTIONS_FILE), made.bytes)
+  realm.street.junctions = JUNCTIONS_FILE
+  console.log(`  junction graph: ${made.squares} squares, ${made.bytes.length} bytes${made.folded ? ' (folded now)' : ''}`)
+}
 
 // ── Release packs (#82): bundle tiny release objects into VXPK packs under releases/<pin>/packs/ without touching manifest.json ──
 if (!noPacks) {
@@ -435,6 +446,9 @@ if (realm.rules?.making) {
   put('sf/shelf/index.json', JSON.stringify(index))
   console.log(`  the shelf: ${index.length} kept things (${index.map((e) => e.name).join(', ')})`)
 }
+
+// ── Races (#704, page/features/racing.ts): the courses and the pursuit breakers, which the page (sf/index.html) asks for as races/<file> ──
+for (const file of ['sf-courses.json', 'breakers.json']) put(`sf/races/${file}`, readFileSync(join(root, 'sf', 'races', file), 'utf8'))
 
 // ── Street life (#450, page/street.ts) not in the release: each square's graph (sf/life.py) and the kept vehicles (sf/cars.mjs) ──
 if (realm.street && !(manifest.life && manifest.cars) && !streetManifest) {
