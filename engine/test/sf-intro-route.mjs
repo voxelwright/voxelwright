@@ -58,6 +58,8 @@ export const IMPACT_DROP = 6, IMPACT_WINDOW_S = 0.25
 export const AIR_M = 0.6
 /** FELL: this far (m) under the surveyed road. STALL: under STALL_MS (m/s) for STALL_S after having been at speed. */
 export const FELL_M = 3, STALL_MS = 5, STALL_S = 1.5
+/** The drive's car is the page's own with the fleet's coupe's motor (sf/fleet.mjs `coupe`: top 590 cells a second, 212 km/h), so that 160 km/h is under its top. The Richter K3 is an SUV there (top 420, 151 km/h; 187 on boost). */
+export const DRIVE_MOTOR = { power: 142, top: 590, grip: 1.24, steer: 0.62 }
 /** Where a car that stopped, fell or left the road is set down again (m on). */
 export const RESPAWN_AHEAD_M = 40
 
@@ -153,6 +155,35 @@ export function deckSteps(r, deckAt, from = 0, to = r.metres) {
     prev = { half, row }
   }
   return { lips, bare }
+}
+
+/**
+ * HUMP: the deck's grade changing by this much (%) between the HUMP_M metres before a point and the HUMP_M after it.
+ * At 200 km/h (55.6 m/s) a car's weight leaves its wheels over a crest that turns 0.32% a metre (g / v²): 5% in 16 m.
+ * A dip that sharp presses it down at 2 g and throws it up the far side.
+ */
+export const HUMP_M = 16, HUMP_GRADE = 5
+
+/**
+ * Crests and dips in the decks under the line, from the core's own answer (`deckAt` as deckSteps takes it): at every
+ * metre, the least-squares grade of the HUMP_M metres before against that of the HUMP_M after. Returns { s, value }
+ * where they differ by HUMP_GRADE or more: `value` is the change in percent, negative over a crest. No single step
+ * shows these: the upper deck's approach at 3,166 m fell 1.1 m and rose 1.4 m at no more than 0.8 cells a metre.
+ */
+export function deckHumps(r, deckAt, from = 0, to = r.metres) {
+  const first = Math.ceil(from), y = [], humps = []
+  for (let s = first; s <= to; s++) { const p = along(r, s); y.push(deckAt(Math.round(p.x * 10), Math.round(p.z * 10), p.layer)) }
+  const grade = (a) => {
+    let sy = 0, sxy = 0
+    for (let k = 0; k <= HUMP_M; k++) { if (y[a + k] === null) return null; sy += y[a + k]; sxy += k * y[a + k] }
+    const n = HUMP_M + 1, sx = (HUMP_M * n) / 2, sxx = (HUMP_M * n * (2 * HUMP_M + 1)) / 6
+    return ((n * sxy - sx * sy) / (n * sxx - sx * sx)) * 10 // cells a metre, as percent
+  }
+  for (let i = HUMP_M; i + HUMP_M < y.length; i++) {
+    const before = grade(i - HUMP_M), after = grade(i)
+    if (before !== null && after !== null && Math.abs(after - before) >= HUMP_GRADE) humps.push({ s: first + i, value: Math.round((after - before) * 10) / 10 })
+  }
+  return humps
 }
 
 /**
@@ -336,7 +367,7 @@ if (isMain) {
       const roadAt = new Map(sections.map((c) => [Math.round(c.s / SAMPLE_M), c.surf[HALF_SPAN_M] === NONE ? null : c.surf[HALF_SPAN_M] / 10]))
       const first = along(route, from)
       await settle(first, (roadAt.get(Math.round(from / SAMPLE_M)) ?? 60) + 14)
-      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF }) => {
+      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF, MOTOR }) => {
         const e = globalThis.engine, pad = globalThis.__pad
         const state = globalThis.__introDrive = { done: false, error: null, s: from, log: [], events: [], respawns: 0, maxV: 0, wall: 0, clock: 0 }
         const spot = (s) => {
@@ -368,7 +399,8 @@ if (isMain) {
         let car = null, seg = 1, slowSince = null, offSince = null, lastLog = -1, wasFast = false
         const setDown = async (s, why) => {
           const p = spot(Math.min(to, s)), heading = Math.atan2(p.dz, p.dx)
-          if (!car || !car.alive) { car = await e.alive.spawn(e.fineCar([Math.round(p.x * 10), roadTop(p), Math.round(p.z * 10)])) }
+          // (The page's own car tops out at 72 km/h: it is given the fleet's coupe's motor, sf/fleet.mjs, which reaches 212.)
+          if (!car || !car.alive) { const making = e.fineCar([Math.round(p.x * 10), roadTop(p), Math.round(p.z * 10)]); making.motor = { ...making.motor, ...MOTOR }; car = await e.alive.spawn(making) }
           const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
           e.alive.place(car, [Math.round(p.x * 10), roadTop(p) + 4, Math.round(p.z * 10)], [0, Math.sin((own - heading) / 2), 0, Math.cos((own - heading) / 2)])
           await new Promise((res) => setTimeout(res, 250))
@@ -425,7 +457,7 @@ if (isMain) {
           }
         }
         void setDown(from, null).then(() => { busy = false; requestAnimationFrame(step) }).catch((err) => { state.error = String(err); state.done = true })
-      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M })
+      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M, MOTOR: DRIVE_MOTOR })
       // (Twelve times the drive's own time: this host's integrated GPU runs the world at about an eighth of real time at 1280x720.)
       const t0 = Date.now(), budget = ((to - from) / (kmh / 3.6)) * 12 * 1000 + 240_000
       let said = -1
@@ -444,6 +476,8 @@ if (isMain) {
       drive = { schema: 'voxelwright.intro-route-drive/1', release: CHASE_ROUTE.release, kmh, from, to, seconds: +seconds.toFixed(1), pace, meanKmh: moving.length ? +(moving.reduce((a, r) => a + r.v, 0) / moving.length * 3.6).toFixed(0) : 0, maxKmh: +(got.maxV * 3.6).toFixed(0), respawns: got.respawns, events: got.events, log }
       writeFileSync(join(out, 'route-drive.json'), JSON.stringify(drive))
       console.log(`  drove ${Math.round((log.at(-1)?.s ?? from) - from)} m in ${seconds.toFixed(0)} s of the world's clock (it ran at ${pace} of real time): mean ${drive.meanKmh} km/h moving, max ${drive.maxKmh} km/h, ${got.respawns} set-downs`)
+      // A drive that did not hold the speed asked says nothing of the road at that speed (the first full run held 72 km/h: its car's top).
+      if (drive.meanKmh < kmh * 0.8) failures.push(`the drive held ${drive.meanKmh} km/h, not the ${kmh} km/h asked: its faults are not chase speed's`)
     }
 
     const flags = [...(sections.length ? surveyFaults(sections) : []), ...(drive ? driveFaults(drive.log, drive.events) : [])]

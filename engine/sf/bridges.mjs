@@ -56,6 +56,76 @@ export const SPAN_FIXES = [
   },
 ]
 
+/**
+ * Runs of deck whose surveyed heights wave where the road does not (the lidar's returns off traffic and gantries, and
+ * spans that meet as a shelf), each faired between two of the survey's own vertices. `wids` are the run's ways in the
+ * order they are driven; `from` and `to` are the vertices (x, z, y4) the fairing runs between, both kept as surveyed
+ * so the joints beyond them do not move; `window` is the metres each height is averaged over (less near either end,
+ * down to nothing at the end itself). A vertex another span shares with the run moves with it, and so does a pier
+ * that stood under the deck. A fix names its ends, so a survey that has moved on fails here instead of being bent.
+ */
+export const PROFILE_FIXES = [
+  {
+    // The Bay Bridge's upper deck down from the Rincon anchorage (#712, the intro chase's road at 2,857 to 3,292 m):
+    // surveyed as a staircase with a hump on each tread (0.7 m at 2,985 m and 3,082 m; a 1.1 m dip and a 1.4 m hump
+    // at 3,166 to 3,190 m), which threw a car at 160 km/h into the air and across the lanes. The lower deck under
+    // it, and its piers, fall evenly.
+    wids: ['8921938', '1343738800'], from: [538466, 674949, 2113], to: [535511, 678126, 1600], window: 100,
+  },
+  {
+    // I-80 West over Fourth Street (#712, at 3,834 to 4,018 m): one span ends level for 18 m and the next begins
+    // falling 9%, a crest a car at 160 km/h leaves the road over.
+    wids: ['617730080', '510583844'], from: [531447, 681674, 885], to: [530115, 682952, 605], window: 100,
+  },
+]
+/** A pier moves with a faired deck when it stood within this of the run's line (cells) and its top this far or less under the deck's (cells). */
+const PIER_REACH = 160, PIER_UNDER = 25
+
+/** `survey` with PROFILE_FIXES' runs faired (a new object; the survey itself is left alone). */
+export function fairedSpans(survey, fixes = PROFILE_FIXES) {
+  let spans = [...(survey?.spans ?? [])], piers = [...(survey?.piers ?? [])]
+  const meets = (p, q) => p[0] === q[0] && p[1] === q[1]
+  for (const f of fixes) {
+    const ways = f.wids.map((wid) => spans.find((x) => String(x.wid) === wid) ?? (() => { throw new Error(`bridges: the survey has no span for way ${wid}: drop or redo its profile fix`) })())
+    // The run in the order it is driven: each way turned so that it begins where the one before it ended.
+    let run = []
+    ways.forEach((s, n) => {
+      const v = [...s.v], tail = run.at(-1)
+      if (tail) {
+        if (!meets(v[0], tail) && meets(v.at(-1), tail)) v.reverse()
+        else if (!meets(v[0], tail)) throw new Error(`bridges: way ${s.wid} does not begin where way ${ways[n - 1].wid} ends: redo the profile fix`)
+        v.shift()
+      } else if (ways.length > 1 ? !ways[1].v.some((p, i, all) => (i === 0 || i === all.length - 1) && meets(p, v.at(-1))) : v.findIndex((p) => meets(p, f.from)) > v.findIndex((p) => meets(p, f.to))) v.reverse()
+      run.push(...v)
+    })
+    const same = (p, q) => meets(p, q) && p[2] === q[2]
+    const a = run.findIndex((p) => same(p, f.from)), b = run.findIndex((p) => same(p, f.to))
+    if (a < 0 || b <= a) throw new Error(`bridges: ways ${f.wids.join(', ')} no longer run from ${f.from} to ${f.to}: redo the profile fix`)
+    run = run.slice(a, b + 1)
+    const m = [0]
+    for (let i = 1; i < run.length; i++) m.push(m[i - 1] + Math.hypot(run[i][0] - run[i - 1][0], run[i][1] - run[i - 1][1]) / 10)
+    const length = m.at(-1)
+    /** The surveyed height (quarter cells) `d` metres along the run. */
+    const was = (d) => { let i = 1; while (i < m.length - 1 && m[i] < d) i++; return run[i - 1][2] + ((run[i][2] - run[i - 1][2]) * (d - m[i - 1])) / (m[i] - m[i - 1] || 1) }
+    const faired = (d) => { const h = Math.floor(Math.min(f.window / 2, d, length - d)); let sum = 0; for (let o = -h; o <= h; o++) sum += was(d + o); return sum / (2 * h + 1) }
+    const moved = new Map()
+    run.forEach((p, i) => { const y = Math.round(faired(m[i])); if (y !== p[2]) moved.set(`${p[0]},${p[1]},${p[2]}`, y) })
+    spans = spans.map((s) => (s.v.some((p) => moved.has(`${p[0]},${p[1]},${p[2]}`)) ? { ...s, v: s.v.map((p) => { const y = moved.get(`${p[0]},${p[1]},${p[2]}`); return y === undefined ? p : [p[0], p[1], y, ...p.slice(3)] }) } : s))
+    piers = piers.map((p) => {
+      let best = null
+      for (let i = 1; i < run.length; i++) {
+        const ax = run[i - 1][0], az = run[i - 1][1], l = (m[i] - m[i - 1]) * 10 || 1
+        const t = Math.max(0, Math.min(l, ((p[0] - ax) * (run[i][0] - ax) + (p[1] - az) * (run[i][1] - az)) / l))
+        const off = Math.hypot(p[0] - ax - ((run[i][0] - ax) * t) / l, p[1] - az - ((run[i][1] - az) * t) / l)
+        if (!best || off < best.off) best = { off, d: m[i - 1] + t / 10 }
+      }
+      const under = was(best.d) / 4 - p[2], by = Math.round((faired(best.d) - was(best.d)) / 4)
+      return best.off <= PIER_REACH && under >= 0 && under <= PIER_UNDER && by ? [p[0], p[1], p[2] + by, ...p.slice(3)] : p
+    })
+  }
+  return { ...survey, spans, piers }
+}
+
 /** `survey` with SPAN_FIXES' spans added (a new object; the survey itself is left alone). */
 export function fixedSpans(survey, fixes = SPAN_FIXES) {
   const spans = [...(survey?.spans ?? [])]
@@ -70,13 +140,13 @@ export function fixedSpans(survey, fixes = SPAN_FIXES) {
   return { ...survey, spans }
 }
 
-/** Read a `.json.br` (or plain `.json`) bridges survey from disk, with SPAN_FIXES applied to the committed one. */
+/** Read a `.json.br` (or plain `.json`) bridges survey from disk, with PROFILE_FIXES and SPAN_FIXES applied to the committed one. */
 export function bridgesSurvey(path = DEFAULT_SURVEY) {
   if (!path || !existsSync(path)) return { version: 1, frame: '10n4250', spans: [], piers: [] }
   const raw = readFileSync(path)
   const text = path.endsWith('.br') ? brotliDecompressSync(raw).toString('utf8') : raw.toString('utf8')
   const survey = JSON.parse(text)
-  return path === DEFAULT_SURVEY ? fixedSpans(survey) : survey
+  return path === DEFAULT_SURVEY ? fixedSpans(fairedSpans(survey)) : survey
 }
 
 /** Subdivide any span segment whose delta exceeds int16 range. */

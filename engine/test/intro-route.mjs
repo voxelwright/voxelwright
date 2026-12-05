@@ -19,7 +19,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckSteps, driveFaults, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
+import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
+import { fairedSpans } from '../sf/bridges.mjs'
 
 const here = new URL('..', import.meta.url).pathname
 const failures = []
@@ -129,6 +130,41 @@ test('deckSteps: a lip along, a lip across, a bare raised road, and a graded dec
   assert.ok(across.lips.some((f) => f.across && f.s === 110 && Math.abs(f.value) >= 0.5) && across.lips.some((f) => !f.across && f.s === 100), JSON.stringify(across.lips.slice(0, 4)))
   assert.deepEqual(deckSteps(flat, (x, z) => (z >= 3000 && z < 3050 ? null : 500)).bare, [300, 301, 302, 303, 304])
 })
+test('deckHumps: a dip and a hump no step shows, and a grade or a gentle crest is neither', () => {
+  const flat = { x: [0, 0], z: [0, 600], at: [0, 600], spans: [{ from: 0, lanes: 4, layer: 1 }], metres: 600 }
+  assert.deepEqual(deckHumps(flat, (x, z) => 800 - Math.round(z / 10 * 0.6)), [], 'a 6% grade')
+  // (A crest that turns from level to 6% down over 120 m: 0.05% a metre.)
+  assert.deepEqual(deckHumps(flat, (x, z) => 800 - Math.round(Math.max(0, Math.min(120, z / 10 - 200)) ** 2 * 0.0025 + Math.max(0, z / 10 - 320) * 0.6)), [], 'a vertical curve')
+  // (The upper deck's approach as it was surveyed: down 3%, then up 1.4 m in 20 m and on down from there.)
+  const waved = (x, z) => { const m = z / 10; return 800 - Math.round(m * 0.3) + Math.round(m < 300 ? 0 : m < 320 ? (m - 300) * 0.7 : m < 350 ? 14 - (m - 320) * 0.4 : 2) }
+  assert.deepEqual(deckSteps(flat, waved).lips, [], 'no step in it')
+  const runs = stretches(deckHumps(flat, waved).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
+  assert.deepEqual(runs.map((f) => f.kind), ['DIP', 'CREST'], JSON.stringify(runs))
+  assert.ok(runs[0].from >= 290 && runs[0].to <= 312 && runs[1].from >= 308 && runs[1].to <= 335 && Math.abs(runs[1].value) >= HUMP_GRADE, JSON.stringify(runs))
+})
+test('fairedSpans: a waved run comes out even between its two ends, with the joint a ramp shares and the pier under it', () => {
+  // Two ways of 100 m each along z, the second stored against the drive; down 4% with a 1.2 m shelf at their joint.
+  const y = (m) => 2000 - Math.round(m * 1.6) + (m >= 80 && m <= 120 ? 48 : 0)
+  const v = (m) => [0, m * 10, y(m), 100, 100, 0]
+  const survey = { spans: [
+    { wid: '1', v: [0, 20, 40, 60, 80, 100].map(v) }, { wid: '2', v: [200, 180, 160, 140, 120, 100].map(v) },
+    { wid: 'ramp', v: [[0, 1000, y(100), 40, 40, 0], [300, 1300, y(100) - 40, 40, 40, 0]] },
+  ], piers: [[30, 1000, y(100) / 4 - 12, 0, 10, 0, 100, 40, 40], [30, 1000, y(100) / 4 - 80, 0, 10, 0, 100, 40, 40]] }
+  const fix = { wids: ['1', '2'], from: [0, 0, y(0)], to: [0, 2000, y(200)], window: 100 }
+  const out = fairedSpans(survey, [fix]), joint = out.spans[0].v.at(-1)[2]
+  assert.deepEqual([out.spans[0].v[0][2], out.spans[1].v[0][2]], [y(0), y(200)], 'both ends as surveyed')
+  assert.equal(out.spans[1].v.at(-1)[2], joint, 'the two ways still meet')
+  assert.equal(out.spans[2].v[0][2], joint, 'the ramp begins on the deck it leaves')
+  assert.equal(out.spans[2].v[1][2], y(100) - 40, 'and its own vertices stay')
+  const line = [...out.spans[0].v, ...[...out.spans[1].v].reverse().slice(1)].map((p) => p[2])
+  for (let i = 1; i < line.length; i++) assert.ok(line[i] < line[i - 1] && line[i - 1] - line[i] <= 56, `${line[i - 1]} to ${line[i]} at ${i * 20} m: not an even fall`)
+  assert.ok(joint <= y(100) - 16, `the shelf's top came down a metre: ${y(100)} to ${joint}`)
+  assert.equal(out.piers[0][2], survey.piers[0][2] + Math.round((joint - y(100)) / 4), 'the pier under the deck moved with it')
+  assert.equal(out.piers[1][2], survey.piers[1][2], 'a pier of the road below did not')
+  assert.equal(survey.spans[0].v.at(-1)[2], y(100), 'the survey itself is left alone')
+  assert.throws(() => fairedSpans(survey, [{ ...fix, from: [0, 0, y(0) + 1] }]), /redo the profile fix/)
+  assert.throws(() => fairedSpans(survey, [{ ...fix, wids: ['1', 'ramp'] }]), /redo the profile fix/)
+})
 const wasm = join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
   const { place } = await import('../page/bay.ts'), { bridgesBin } = await import('../sf/bridges.mjs')
@@ -148,6 +184,12 @@ if (existsSync(wasm)) {
     assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}${f.to > f.from ? `-${f.to}` : ''} m, ${f.value} m at ${f.lat} m`), [])
     // (The first raised way runs on the hero bridge, which answers for itself; a raised road with no deck drops to the ground.)
     assert.ok(bare.length <= 12, `${bare.length} m of raised road have no deck under the line: ${bare.slice(0, 20).join(', ')}`)
+  })
+  test('the decks the road rides have no hump or dip a car at chase speed leaves the road over', () => {
+    // Before the fix (sf/bridges.mjs PROFILE_FIXES): crests of 9% at 2,989 m and 3,086 m, a 14% dip at 3,166 m and
+    // an 11% crest at 3,187 m on the upper deck's approach, and a 9% crest at 3,910 m on I-80.
+    const runs = stretches(deckHumps(route, deckAt).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
+    assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}%`), [])
   })
   test('101 South reaches its bridge over Paul Avenue on a deck, for a road of either layer', () => {
     // Before the fix (sf/bridges.mjs SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.
