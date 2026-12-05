@@ -1508,9 +1508,11 @@ fn ringOptics(uv: vec2f, outward: f32, aspect: f32, parallax: vec2f, footprint: 
   }
   let outline = aaEdge(abs(petal) - 0.012, aa);
   let fill = aaEdge(petal, aa);
-  let drl = max(outline, fill * 0.55);
+  // A lit outline over a faint body: a solid bright fill blooms across the small lens and reads milky, where the
+  // reference's interior stays smoked between the points.
+  let drl = max(outline, fill * 0.22);
   let drlCore = aaEdge(abs(petal) - 0.005, aa);
-  let drlGlow = exp(-max(petal, 0.0) * 42.0);
+  let drlGlow = exp(-max(petal, 0.0) * 90.0) * 0.4;
   let shelf = max(ring, slot) * (1.0 - drl) * (1.0 - projDome);
   return FrontOptics(0.0, 0.0, 0.0, 0.0, drl, drlCore, drlGlow, shelf, projDome * (1.0 - drl), 0.0, gasket);
 }
