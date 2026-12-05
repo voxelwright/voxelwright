@@ -8,12 +8,12 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import * as steerMod from '../page/steer.ts'
+import { createGovernor } from '../page/res-governor.ts'
 import * as editsMod from '../page/edits.ts'
 import * as toldMod from '../page/told.ts'
 import { car, living, setFineCarLoader } from '../page/living.ts'
 import { person } from '../page/person.ts'
 
-const { steerScale } = steerMod
 const { fits, read } = toldMod
 
 const failures = []
@@ -646,12 +646,13 @@ await check('D7: FrameClock clamps gap>=0, ignores 60 s hidden discontinuity, an
   assert.ok(clock.fastestMs > 15 && clock.fastestMs < 18, `fastestMs stayed ~16.67 ms despite 4 ms jitter (got ${clock.fastestMs.toFixed(2)})`)
   // 60 s hidden tab discontinuity must NOT poison frameMs or slash render scale.
   const beforeFrameMs = clock.frameMs
-  const s = { scale: 0.95, held: 0, lateRun: 0, backoffs: 0, sinceDrop: 999 }
+  const s = createGovernor({ min: 0.5, max: 1, quality: 0.67 })
+  s.pin(0.95); s.unpin()
   t += 60_000
   const hid = steerMod.stepFrameClock(clock, t, false, false)
   assert.equal(hid.discontinuity, true, '60 s gap flagged as discontinuity')
   assert.equal(clock.frameMs, beforeFrameMs, 'frameMs untouched across 60 s hidden gap')
-  if (!hid.discontinuity) steerScale(s, { budget: 16.67, gap: hid.gap, frameMs: clock.frameMs, cpuMs: 2, gpuMs: 8, marchMs: 6, clocked: true, calm: false, fixed: false })
+  if (!hid.discontinuity) s.frame({ budgetMs: 16.67, intervalMs: hid.gap, workCpuMs: 2 })
   assert.equal(s.scale, 0.95, 'render scale preserved across hidden tab return')
 })
 
