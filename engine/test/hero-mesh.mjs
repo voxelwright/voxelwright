@@ -19,6 +19,7 @@ import { buildPatrolCuts } from '../sf/cars/patrol-cuts.mjs'
 import { buildSteinerCuts, STEINER_SHUT_LINES } from '../sf/cars/steiner-cuts.mjs'
 import { simplify, toCells, traceGap } from '../sf/hero-shut-lines.mjs'
 import { homedir } from 'node:os'
+import { deriveHeroSeals, heroSealClearance } from '../sf/hero-cabin.mjs'
 import { buildHeroEquipment, STROBE_SUBROLE } from '../sf/hero-equipment.mjs'
 import { buildHeroExhaustTips } from '../sf/hero-engine-bay.mjs'
 import { defineHeroVehicles, HERO_VEHICLES, heroBakeOptions, REQUIRED } from '../sf/hero-vehicles.mjs'
@@ -535,6 +536,21 @@ test('a two-door rear-engine coupe takes its doors, lid and bumper seam from its
   assert.equal(spec.engine, 'rear')
   assert.ok(spec.engineBay.x1 < STEINER_LANDMARKS.rearAxleX && spec.engineBay.x0 > STEINER_LANDMARKS.rearX)
   assert.throws(() => deriveGenericVehicleCuts(STEINER_LANDMARKS, { engine: 'boot' }), /front, rear or mid/)
+})
+
+test('measured cabin seals stand inside a door top that narrows, where copied hand numbers poke through (#584)', () => {
+  // A door skin 34 cells out from the centreline below y 30 and 29.8 above (the Steiner's tumblehome at x 76-93).
+  const pts = []
+  for (let x = 70; x <= 130; x += 0.5) for (let y = 20; y <= 38; y += 0.5) for (const side of [-1, 1]) pts.push(x, y, 41 + side * (y >= 30 ? 29.8 : 34))
+  const exterior = { positions: new Float32Array(pts) }
+  const size = [185, 56, 82]
+  const copied = { top: [[93, 35.2, 32], [76, 35, 32]], foot: [[93, 24, 31.8], [76, 24, 31.8]] }
+  assert.ok(heroSealClearance(exterior, size, copied).every((c) => c < 0), 'the patrol numbers poke through')
+  const derived = deriveHeroSeals(exterior, size, { columns: [[93, 35.2, 24], [76, 35, 24]], inset: 2.8 })
+  assert.deepEqual(derived.top.map(([, , dz]) => dz), [27, 27])
+  assert.ok(heroSealClearance(exterior, size, derived).every((c) => Math.abs(c - 2.8) < 1e-6))
+  assert.ok(HERO_VEHICLES.steiner.cabin.seals.columns, 'the Steiner measures its seals')
+  assert.throws(() => defineHeroVehicles({ x: { ...HERO_VEHICLES.steiner, id: 'x', workbench: { suites: { x: [] }, crops: {} }, cabin: { ...HERO_VEHICLES.steiner.cabin, seals: { ...HERO_VEHICLES.steiner.cabin.seals, top: copied.top } } } }), /both measured columns and hand numbers/)
 })
 
 test('hero-shut-lines traces a painted panel gap and matches the Steiner lines it measured', () => {
