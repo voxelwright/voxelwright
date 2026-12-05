@@ -9,7 +9,7 @@ Five checks run in `npm run check -- --ci`:
 
 - **`skills`** checks every skill's YAML frontmatter and its `.claude/skills/` symlink.
 - **`docs`** compares each page with the source it is bound to, and checks every path, link, command and flag it mentions.
-- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates.
+- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates, and for the stamps merge driver.
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 
@@ -37,6 +37,20 @@ Add a page to [bindings.json](https://github.com/voxelwright/voxelwright/blob/ma
 | `file` | The complete contents. Reserve this for a small contract, fixture or other source where every edit merits review. |
 
 The gate hashes each selected surface. [stamps.json](https://github.com/voxelwright/voxelwright/blob/main/guide/stamps.json) records, one line per page, the hashes at the last verification and the commit it was made on. A page is stale when a hash differs.
+
+## Merging stamps
+
+Two branches that verify different pages write neighbouring lines of `stamps.json`, and git's line merge calls that a conflict. A merge driver, [scripts/json-merge.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/json-merge.mjs), merges `guide/stamps.json` and `guide/mention-ignores.json` key by key instead:
+
+| Both branches | Result |
+| --- | --- |
+| Changed different pages, or added different pages | Both kept, in the file's own order and format. |
+| Made the same change to a page | That change. |
+| Changed the same page to different values, or one changed it and the other deleted it | A real conflict, with standard markers around that page alone. Read both stamps, re-verify the page, and keep one. |
+
+A page's stamp is one value. The driver never mixes the hashes of two stamps, because that would record a reading nobody did. For `mention-ignores.json` the same holds per page: two branches that add ignores to the same page still conflict.
+
+`.gitattributes` only names the driver (`merge=vwjson`). Git ignores the name until the repository config defines the command, so `npm run check` sets `merge.vwjson.driver` the first time it runs. Linked worktrees share the main repository's git config, so one run covers all of them. If you merge or rebase before ever running the check, run `node scripts/json-merge.mjs --install` once.
 
 To show a TypeScript schema in a hand-written page, put `{/* schema PATH Name,Name */}` on the line before a `ts` fence. The gate prints the named exported interfaces and type aliases from `PATH` into that fence when the page is verified, and fails the page when the fence differs from the source. Bind the same declarations with `types:Name,Name` so the stamp moves with them.
 
