@@ -9,7 +9,7 @@ import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSy
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
+import { describeCoreFailure, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { readGlb } from './bake-mesh.mjs'
 import { readPng, writePng } from './detail.mjs'
 import { inspectHeroTopology } from './hero-mesh.mjs'
@@ -723,7 +723,7 @@ export function inspectGlbAsset({
   const baked = wasmBakeMesh(glb.verts, glb.indices, {
     long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, largestComponentOnly: false,
   })
-  if (!baked) throw new Error(`wasmBakeMesh failed on ${glbPath}`)
+  if (!baked) throw new Error(describeCoreFailure(`wasmBakeMesh on ${glbPath}`))
 
   const { components, membership, topologyError } = (() => {
     try {

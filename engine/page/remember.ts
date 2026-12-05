@@ -105,7 +105,16 @@ export function forgetPlace(save: Save): void {
   save.flush()
 }
 
-/** Plays the intro on the next visit (the settings' "Replay intro next visit"). */
+/** The address that plays the intro now, from the page's own (the settings' "Play the intro"): where the player was
+ * (`at`, `look`) is dropped, as the intro sets its own start. Until the chase (#712) lands it is the K3's delivery. */
+export function introAddress(href: string): string {
+  const u = new URL(href)
+  for (const k of ['at', 'look', 'garages', 'first', 'arrival']) u.searchParams.delete(k)
+  u.searchParams.set('delivery', '1')
+  return u.toString()
+}
+
+/** Marks the intro unseen (the settings' "Play the intro" does, before it plays it). */
 export function replayIntro(save: Save): void {
   save.set('intro', { state: 'unseen' })
   save.flush()

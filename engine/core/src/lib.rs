@@ -2000,6 +2000,20 @@ pub extern "C" fn living_repair(id: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).repair(id) as u32)
 }
 
+/// Whether a blow that would break a rolling vehicle spares it and marks it wrecked instead (#704, a race keeps its
+/// driver in the car; LIVE flag 32 tells the page). Returns 1 if it is a rolling vehicle.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_keep(id: u32, on: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).keep(id, on != 0) as u32)
+}
+
+/// Sets how much of a rolling vehicle's crumple reserve is spent, `0..1` (#704: a car put back on a race course after
+/// a `living_repair` keeps part of its wear). Returns 1 if it is a rolling vehicle.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_wear(id: u32, wear: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).set_wear(id, wear) as u32)
+}
+
 /// A living thing lives no more: it is a loose body, and cells again where it comes to lie. Returns 1 if there was one.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_end(id: u32) -> u32 {

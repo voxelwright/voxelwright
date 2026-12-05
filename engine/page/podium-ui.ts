@@ -1,19 +1,16 @@
 // The Car Podium's controls for a visitor (studio.voxelwright.world, page/podium.ts): the car, the camera, the scene and
-// its lights, and Settings to pick another published build by branch and commit. The workshop's tools (bake, mask
+// its lights. The workshop's tools (bake, mask
 // patching, pick and provenance, shader views, raw status) stay in the local Studio (studio/workbench-ext.ts).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { hexToLinearRgb, linearRgbToHex, type AssetWorkbench, type StudioLightPresetId } from './workbench.ts'
 import { STUDIO_LIGHT_PRESETS } from './workbench-lights.ts'
 import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
-import type { PodiumRecord } from './podium.ts'
+import type { UpscaleMode, UpscalePreset } from './taa.ts'
+import type { PodiumCamera } from './podium-camera.ts'
+import type { PodiumGraphics, PodiumRecord } from './podium.ts'
+// The paint picker and its finishes are the game's too (a garage's respray, #711): one owner, paint.ts.
+import { hexToPaint, paintPicker, paintPickerHtml } from './paint.ts'
 
-/** The scenes a visitor picks from: the tuning-garage rigs, named as a nod and never by the game they nod to. */
-export const PODIUM_SCENES: readonly StudioLightPresetId[] = ['nfs-white', 'nfs-neon', 'nfs-cyber']
-
-/** Body paint finishes in hero-mesh's OEM catalog (ids 0..4); null leaves the variant's own. */
-const FINISHES: readonly (readonly [number | null, string])[] = [
-  [null, 'Factory'], [4, 'Gloss'], [0, 'Metallic'], [1, 'Pearl'], [2, 'Satin'], [3, 'Brushed'],
-]
 /** The camera presets a visitor is offered (the adapter has more, for the workshop), with their names. */
 const CAMERAS: readonly (readonly [string, string])[] = [
   ['three-quarter', 'Corner'], ['front', 'Front'], ['rear', 'Rear'], ['side', 'Side'], ['top', 'Top'],
@@ -25,51 +22,35 @@ const KNOBS: Record<string, string> = {
   envReflectGain: 'Reflections', podiumReflGain: 'Floor reflection',
 }
 
-/** One published build in the studio's index (deploy/studio.mjs writes it). */
-export interface PodiumBuild {
-  commit: string
-  branch: string
-  subject: string
-  date: string
-  publishedAt: string
-  carName: string
-  path: string
-}
-export interface PodiumIndex {
-  version: 1
-  latest: string
-  builds: PodiumBuild[]
-}
-
-/** Branches in the order a visitor wants them: the one with the newest build first. */
-export function branchesOf(index: PodiumIndex): string[] {
-  const seen = new Map<string, string>()
-  for (const b of index.builds) if (!seen.has(b.branch) || seen.get(b.branch)! < b.publishedAt) seen.set(b.branch, b.publishedAt)
-  return [...seen].sort((a, b) => (a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : a[0].localeCompare(b[0]))).map(([name]) => name)
-}
-/** A branch's builds, newest first. */
-export function buildsOn(index: PodiumIndex, branch: string): PodiumBuild[] {
-  return index.builds.filter((b) => b.branch === branch).sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : a.publishedAt > b.publishedAt ? -1 : 0))
-}
-
-const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
-const hexToPaint = (hex: string): [number, number, number] => {
-  const n = parseInt(hex.replace('#', ''), 16)
-  return [srgbToLinear(((n >> 16) & 255) / 255), srgbToLinear(((n >> 8) & 255) / 255), srgbToLinear((n & 255) / 255)]
-}
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+/** The published scene picker uses the IDE’s values, labels and order. */
+export const podiumSceneOptions = () => STUDIO_LIGHT_PRESETS.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')
 const title = (s: string) => s.replace(/(^|[-_ ])(\w)/g, (_, sep: string, c: string) => `${sep ? ' ' : ''}${c.toUpperCase()}`)
-const day = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.valueOf()) ? '' : d.toISOString().slice(0, 10) }
 
 const STYLE = /* css */ `
+/* The panel has its own space so it never covers the inspected car. */
+html:has(#podium-panel) { view-transition-name: none; }
+body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-stage; }
+::view-transition { pointer-events: none; }
+::view-transition-old(podium-stage), ::view-transition-new(podium-stage) { animation-duration: 150ms; }
+body:has(#podium-panel) { background: #131921; }
+@media (min-width: 641px) {
+  body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: calc(100vw - var(--podium-rail, 352px)); }
+}
+@media (max-width: 640px) {
+  body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: calc(100dvh - var(--podium-shelf, 62px)); }
+}
 #podium-panel { position: fixed; z-index: 7; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); bottom: max(16px, env(safe-area-inset-bottom));
   inline-size: min(calc(var(--vx) * 84), calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: calc(var(--vx) * 2);
   padding: calc(var(--vx) * 4) calc(var(--vx) * 4) calc(var(--vx) * 3); font: 400 14px/1.4 var(--vx-font); color: var(--vx-ink); pointer-events: auto; overflow: clip; } /* clip: focus and scrollIntoView cannot scroll the header away */
-#podium-panel.folded { bottom: auto; }
-#podium-panel.folded > :not(header, .vx-canvas) { display: none !important; } /* the card's own voxels are its .vx-canvas */
+#podium-name { position: fixed; z-index: 6; left: max(14px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); margin: 0;
+  font: 500 12px/1.4 var(--vx-font); letter-spacing: .04em; color: #eff2fa; background: rgb(8 12 18 / 72%); padding: 2px 6px; border-radius: 3px; pointer-events: none; }
+#podium-gear { position: fixed; z-index: 7; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); }
+#podium-gear, #podium-panel .fold { --vx: 3px; min-inline-size: 44px; min-block-size: 44px; }
+#podium-gear[hidden], #podium-panel[hidden] { display: none; }
+#podium-gear:focus-visible, #podium-panel .fold:focus-visible { outline: 2px solid var(--vx-ink); outline-offset: 2px; }
 #podium-panel header { display: flex; align-items: center; gap: calc(var(--vx) * 2); }
 #podium-panel header h1 { flex: 1; margin: 0; font: 600 15px/1.1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; }
-#podium-panel .build { margin: 0; font: 400 12px/1.35 var(--vx-mono); color: var(--vx-ink-quiet); overflow-wrap: anywhere; }
 #podium-panel .scroll { flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overflow-x: clip; margin-inline: calc(var(--vx) * -2); padding-inline: calc(var(--vx) * 2); display: grid; gap: calc(var(--vx) * 2); align-content: start; }
 #podium-panel details { border-top: 1px solid color-mix(in srgb, var(--vx-ink) 14%, transparent); padding-block: calc(var(--vx) * 2); }
 #podium-panel summary { cursor: pointer; font: 600 12px/1 var(--vx-font); letter-spacing: 0.08em; text-transform: uppercase; color: var(--vx-ink-quiet); padding-block: calc(var(--vx) * 1.5); list-style-position: inside; }
@@ -91,20 +72,19 @@ const STYLE = /* css */ `
 #podium-panel .light { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 4px calc(var(--vx) * 2); }
 #podium-panel .light .name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #podium-panel .light .vx-slider { grid-column: 1 / -1; }
-#podium-panel .settings { display: grid; gap: calc(var(--vx) * 2); padding: calc(var(--vx) * 2) 0; }
-#podium-panel .settings[hidden] { display: none; }
-#podium-panel .settings label { font-size: 12px; color: var(--vx-ink-quiet); margin-block-end: calc(var(--vx) * 1.5); }
-#podium-panel .settings .vx-select { inline-size: 100%; }
+#podium-panel label:has(> .vx-select) { display: grid; gap: 12px; min-inline-size: 0; }
+#podium-panel label > .vx-select { justify-self: start; max-inline-size: 100%; }
+#podium-panel .paint-name { padding-inline-end: 10px; }
 #podium-panel footer { display: flex; gap: calc(var(--vx) * 3); font-size: 12px; }
 #podium-panel footer a { color: var(--vx-link, var(--vx-ink)); }
 @media (max-width: 640px) {
   #podium-panel { top: auto; left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); inline-size: auto; max-block-size: 58vh; }
-  #podium-panel.folded { bottom: max(10px, env(safe-area-inset-bottom)); }
+  #podium-gear { right: max(10px, env(safe-area-inset-right)); top: auto; bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 `
 
 /** Puts the podium's controls on the page and keeps them in step with the workbench. */
-export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: HTMLElement } {
+export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: PodiumGraphics, camera: PodiumCamera, choose: (car: string) => void): { root: HTMLElement } {
   const style = document.createElement('style')
   style.textContent = STYLE
   const sheet = document.createElement('link')
@@ -118,41 +98,48 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   const root = document.createElement('aside')
   root.id = 'podium-panel'
   root.className = 'vx-card'
+  root.hidden = true
+  const gear = document.createElement('button')
+  gear.id = 'podium-gear'
+  gear.type = 'button'
+  gear.className = 'vx-button'
+  gear.dataset.vxIcon = 'gear'
+  gear.dataset.vxIconOnly = ''
+  gear.title = 'Podium settings'
+  gear.setAttribute('aria-label', gear.title)
+  gear.setAttribute('aria-controls', root.id)
+  gear.setAttribute('aria-expanded', 'false')
   root.setAttribute('aria-label', 'Car Podium')
-  const short = record.commit.slice(0, 7)
   root.innerHTML = /* html */ `
     <header>
       <h1>${esc(record.carName)}</h1>
-      <button class="vx-button settings-key" type="button" aria-expanded="false" aria-controls="podium-settings" title="Settings: pick a branch and a commit" data-vx-icon="gear" data-vx-icon-only aria-label="Settings"></button>
-      <button class="vx-button fold" type="button" aria-expanded="true" title="Hide the controls" aria-label="Hide the controls">–</button>
+      <button class="vx-button fold" type="button" title="Close podium settings" aria-label="Close podium settings">×</button>
     </header>
-    <p class="build" title="${esc(record.subject)}">${esc(record.branch)} · ${short} · ${esc(day(record.date))}</p>
-    <section class="settings" id="podium-settings" hidden aria-label="Settings">
-      <label for="podium-branch">Branch</label>
-      <span class="vx-select"><select id="podium-branch"></select></span>
-      <label for="podium-commit">Commit</label>
-      <span class="vx-select"><select id="podium-commit"></select></span>
-      <button class="vx-button open-build" type="button">Open this build</button>
-      <p class="note settings-note"></p>
-    </section>
     <div class="scroll">
       <details open><summary>Scene</summary><div>
-        <div class="vx-toggle-group scenes" role="radiogroup" aria-label="Scene" data-vx-way="down">
-          ${PODIUM_SCENES.map((id) => { const p = STUDIO_LIGHT_PRESETS.find((s) => s.id === id)!; return `<label title="${esc(p.description)}"><input type="radio" name="podium-scene" value="${id}">${esc(p.label)}</label>` }).join('')}
-        </div>
+        <span class="vx-select"><select class="scenes" aria-label="Scene">
+          ${podiumSceneOptions()}
+          <option value="custom" disabled>Custom lights</option>
+        </select></span>
         <p class="note scene-note"></p>
       </div></details>
       <details open><summary>Car</summary><div>
+        ${record.cars && record.cars.length > 1 ? `<label>Model <span class="vx-select"><select class="model">
+          ${record.cars.map((model) => `<option value="${esc(model.car)}"${model.car === record.car ? ' selected' : ''}${model.unavailable ? ' disabled' : ''}>${esc(model.carName)}${model.unavailable ? ' (unavailable)' : ''}</option>`).join('')}
+        </select></span></label>` : ''}
         <div class="vx-toggle-group grid3 variants" role="radiogroup" aria-label="Variant"></div>
-        <div class="row"><input type="color" class="paint" value="#c8ccd0" aria-label="Paint colour"><span class="grow note">Paint colour</span><button class="vx-button paint-reset" type="button">Factory colour</button></div>
-        <div class="vx-toggle-group grid2 finishes" role="radiogroup" aria-label="Finish">
-          ${FINISHES.map(([id, name]) => `<label><input type="radio" name="podium-finish" value="${id ?? ''}"${id === null ? ' checked' : ''}>${name}</label>`).join('')}
-        </div>
+        ${paintPickerHtml({ name: 'podium' })}
         <label class="vx-toggle"><input type="checkbox" role="switch" class="lamps"><span class="vx-switch"></span>Lamps</label>
       </div></details>
       <details open><summary>Camera</summary><div>
         <div class="keys cameras"></div>
-        <p class="note">Drag the car to turn around it, scroll or pinch to zoom. Shift+drag looks freely.</p>
+        <label class="vx-toggle"><input type="checkbox" role="switch" class="free-camera"><span class="vx-switch"></span>Free camera</label>
+        <p class="note camera-note">Move the mouse, drag, or use A/D to orbit. Scroll or pinch to zoom.</p>
+      </div></details>
+      <details><summary>Graphics</summary><div class="graphics">
+        <label>Graphics quality <span class="vx-select"><select class="quality">${graphics.presets.map((p) => `<option value="${p}">${esc(title(p))}</option>`).join('')}</select></span></label>
+        <label>Upscaling <span class="vx-select"><select class="upscale">${graphics.upscaler.modes.map((m) => `<option value="${m}">${{ tsr: 'TSR', easu: 'Spatial', off: 'Off' }[m]}</option>`).join('')}</select></span></label>
+        <label>Resolution preset <span class="vx-select"><select class="scale-preset">${graphics.upscaler.presets.filter((p) => !p.auto).map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')}<option value="auto" disabled>Dynamic</option><option value="custom" disabled>Custom</option></select></span></label>
       </div></details>
       <details><summary>Lights</summary><div class="lights-box">
         <div class="faders rig"></div>
@@ -166,19 +153,43 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
     </div>
     <footer><a href="/">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a></footer>
   `
-  document.body.append(root)
+  const caption = document.createElement('p')
+  caption.id = 'podium-name'
+  caption.textContent = record.carName
+  document.body.append(caption, gear, root)
+  const fitStage = () => {
+    if (root.hidden) return
+    const panel = root.getBoundingClientRect()
+    document.documentElement.style.setProperty('--podium-rail', `${Math.ceil(innerWidth - panel.left + 8)}px`)
+    document.documentElement.style.setProperty('--podium-shelf', `${Math.ceil(innerHeight - panel.top + 6)}px`)
+  }
+  new ResizeObserver(fitStage).observe(root)
+  addEventListener('resize', fitStage)
+  fitStage()
   const $ = <T extends Element>(sel: string) => root.querySelector(sel) as T
 
   type Kit = { adopt(root?: Element): void; release(root?: Element): void; refresh(el: Element): void }
   let kit: Kit | null = null
   const adopt = (node: Element) => { kit?.adopt(node) }
 
-  // ── Folding (a phone starts folded: the car first) ──
-  const fold = $<HTMLButtonElement>('.fold')
-  // The kit keeps a button's words in its .vx-label, beside the canvas it draws the key on: change those, not the button's.
-  const setFolded = (on: boolean) => { root.classList.toggle('folded', on); fold.setAttribute('aria-expanded', String(!on)); (fold.querySelector(':scope > .vx-label') ?? fold).textContent = on ? '+' : '–'; fold.title = on ? 'Show the controls' : 'Hide the controls'; kit?.refresh(fold) }
-  fold.onclick = () => setFolded(!root.classList.contains('folded'))
-  if (matchMedia('(max-width: 640px)').matches) setFolded(true)
+  const close = $<HTMLButtonElement>('.fold')
+  const showControls = (open: boolean) => {
+    root.hidden = !open
+    caption.hidden = open
+    gear.hidden = open
+    gear.setAttribute('aria-expanded', String(open))
+    fitStage()
+    const target = open ? close : gear
+    target.focus({ preventScroll: true })
+  }
+  gear.onclick = () => showControls(true)
+  close.onclick = () => showControls(false)
+  root.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault()
+      showControls(false)
+    }
+  })
 
   // ── A fader: label, value and a slider ──
   const fader = (box: Element, label: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, change: (v: number) => void, reset?: number) => {
@@ -196,13 +207,31 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   }
   const deg = (v: number) => `${Math.round(v)}°`, pct = (v: number) => `${Math.round(v * 100)}%`
 
+  const quality = $<HTMLSelectElement>('.quality'), upscale = $<HTMLSelectElement>('.upscale'), tier = $<HTMLSelectElement>('.scale-preset')
+  const resolution = graphics.resolution, up = graphics.upscaler
+  quality.value = graphics.get()
+  upscale.value = up.get().mode
+  upscale.disabled = !up.get().available
+  quality.onchange = () => graphics.set(quality.value)
+  upscale.onchange = () => up.setMode(upscale.value as UpscaleMode)
+  const scale = fader($('.graphics'), 'Render resolution', 0.3, 1, 0.01, resolution.get().scale, pct,
+    (v) => { resolution.set({ scale: v }); tier.value = up.get().preset })
+  tier.value = up.get().preset
+  scale.disabled = tier.disabled = resolution.get().fixed
+  tier.onchange = () => {
+    up.setPreset(tier.value as UpscalePreset)
+    scale.value = String(resolution.get().scale)
+    scale.closest('label')!.querySelector('output')!.value = pct(resolution.get().scale)
+    kit?.refresh(scale.closest('.vx-slider')!)
+  }
+
   // ── Scene ──
   const sceneNote = $<HTMLParagraphElement>('.scene-note')
   const renderScene = () => {
     const light = wb.getLighting()
-    for (const input of root.querySelectorAll<HTMLInputElement>('input[name="podium-scene"]')) input.checked = input.value === light.preset
+    $<HTMLSelectElement>('.scenes').value = light.preset
     const meta = STUDIO_LIGHT_PRESETS.find((p) => p.id === light.preset)
-    sceneNote.textContent = meta && PODIUM_SCENES.includes(meta.id) ? meta.description : 'Your own lights.'
+    sceneNote.textContent = meta?.description ?? 'Your own lights.'
   }
   $('.scenes').addEventListener('change', (e) => {
     const id = (e.target as HTMLInputElement).value as StudioLightPresetId
@@ -210,19 +239,42 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   })
 
   // ── Car: variants, paint, finish, lamps ──
-  let paintHex = ''
-  let finish: number | null = null
-  const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
-  const paint = $<HTMLInputElement>('.paint')
-  paint.oninput = () => { paintHex = paint.value; sendPaint({ colour: hexToPaint(paint.value) }) }
-  $<HTMLButtonElement>('.paint-reset').onclick = () => {
-    paintHex = ''; finish = null; sendPaint({ reset: true })
-    for (const input of root.querySelectorAll<HTMLInputElement>('input[name="podium-finish"]')) input.checked = input.value === ''
+  const model = root.querySelector<HTMLSelectElement>('.model')
+  const finishes = new Map<string, { colour: string; finish: number | null; lamps: boolean }>()
+  if (model) model.onchange = () => {
+    const next = record.cars?.find(item => item.car === model.value)
+    if (!next || next.unavailable) return
+    const swap = () => {
+      if (model.value !== next.car || record.car === next.car) return
+      finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked })
+      choose(next.car)
+      Object.assign(record, next)
+      caption.textContent = next.carName
+      $('header h1').textContent = next.carName
+      document.title = `Car Podium · ${next.carName}`
+      const restored = finishes.get(next.car)
+      picked.set(restored ?? null)
+      lamps.checked = restored?.lamps ?? false
+      renderVariants()
+      renderCameras()
+      const url = new URL(location.href)
+      url.searchParams.set('model', model.value)
+      url.searchParams.delete('asset')
+      url.searchParams.delete('variant')
+      history.replaceState(history.state, '', url)
+    }
+    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.startViewTransition(swap)
+    } else swap()
   }
-  $('.finishes').addEventListener('change', (e) => {
-    const v = (e.target as HTMLInputElement).value
-    finish = v === '' ? null : Number(v)
-    sendPaint({ material: finish })
+  const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
+  const factory = $<HTMLButtonElement>('.paint-reset')
+  factory.textContent = 'Reset'
+  factory.setAttribute('aria-label', 'Restore factory paint')
+  const picked = paintPicker(root, 'podium', (c) => {
+    if (c.reset) sendPaint({ reset: true })
+    else if (c.colour) sendPaint({ colour: hexToPaint(c.colour) })
+    else if (c.finish !== undefined) sendPaint({ material: c.finish })
   })
   const variants = $<HTMLDivElement>('.variants')
   const renderVariants = () => {
@@ -238,15 +290,19 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
     for (const input of variants.querySelectorAll('input')) input.checked = Number(input.value) === asset?.variant
   }
   variants.addEventListener('change', (e) => {
-    void wb.setVariant(Number((e.target as HTMLInputElement).value)).then(() => {
-      if (paintHex) sendPaint({ colour: hexToPaint(paintHex) })
-      if (finish !== null) sendPaint({ material: finish })
-    })
+    picked.set(null)
+    void wb.setVariant(Number((e.target as HTMLInputElement).value))
   })
   const lamps = $<HTMLInputElement>('.lamps')
   lamps.onchange = () => { void wb.action('setLamps', lamps.checked ? { head: 1.4, brake: 1, reverse: 0 } : { head: 0, brake: 0, reverse: 0 }) }
 
   // ── Camera ──
+  const free = $<HTMLInputElement>('.free-camera')
+  const cameraNote = $<HTMLElement>('.camera-note'), orbitNote = cameraNote.textContent
+  free.onchange = () => {
+    camera.setFree(free.checked)
+    cameraNote.textContent = free.checked ? 'Click the scene to look around. Use WASD to move. On touch, drag left to move and right to look.' : orbitNote
+  }
   const cameras = $<HTMLDivElement>('.cameras')
   const renderCameras = () => {
     const have = new Set(wb.presets().map((p) => p.name))
@@ -258,16 +314,13 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   }
   cameras.addEventListener('click', (e) => {
     const id = (e.target as Element).closest<HTMLElement>('[data-camera]')?.dataset.camera
-    if (id) void wb.setCamera(id)
+    if (id) camera.go(id)
   })
 
   // ── Lights: the rig's turn and each light ──
   const rigBox = $<HTMLDivElement>('.rig'), lightsBox = $<HTMLDivElement>('.lights')
-  const rigKey = () => { const l = wb.getLighting(); return `${l.preset}:${l.tubes.length}:${l.points.length}` }
-  let rigSeen = ''
   const renderLights = () => {
     const light = wb.getLighting()
-    rigSeen = rigKey()
     rigBox.replaceChildren()
     fader(rigBox, 'Turn the rig', 0, 360, 1, Math.round(light.rigYawDeg), deg, (v) => { void wb.setLighting({ rigYawDeg: v }) })
     lightsBox.replaceChildren()
@@ -320,64 +373,10 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   }
   $<HTMLButtonElement>('.knobs-reset').onclick = () => { void wb.resetKnobs().then(renderKnobs) }
 
-  // ── Settings: another build by branch and commit ──
-  const settings = $<HTMLElement>('#podium-settings'), settingsKey = $<HTMLButtonElement>('.settings-key')
-  const branchSel = $<HTMLSelectElement>('#podium-branch'), commitSel = $<HTMLSelectElement>('#podium-commit')
-  const openBuild = $<HTMLButtonElement>('.open-build'), settingsNote = $<HTMLParagraphElement>('.settings-note')
-  let index: PodiumIndex | null = null
-  settingsKey.onclick = () => {
-    const open = settings.hidden
-    settings.hidden = !open
-    settingsKey.setAttribute('aria-expanded', String(open))
-    if (open && !index) void loadIndex()
-  }
-  const fillCommits = () => {
-    if (!index) return
-    const list = buildsOn(index, branchSel.value)
-    commitSel.innerHTML = list.map((b) => `<option value="${b.commit}">${b.commit.slice(0, 7)} · ${esc(day(b.date))} · ${esc(b.subject.slice(0, 60))}</option>`).join('')
-    if (list.some((b) => b.commit === record.commit)) commitSel.value = record.commit
-    syncOpen()
-  }
-  const syncOpen = () => {
-    const here = commitSel.value === record.commit
-    openBuild.disabled = !commitSel.value || here
-    settingsNote.textContent = here ? 'This is the build you are looking at.' : ''
-  }
-  const loadIndex = async () => {
-    if (!record.index) { settingsNote.textContent = 'This build was made on its own, with no others to pick from.'; branchSel.disabled = commitSel.disabled = openBuild.disabled = true; return }
-    settingsNote.textContent = 'Loading the builds…'
-    try {
-      const r = await fetch(record.index, { cache: 'no-cache' })
-      if (!r.ok) throw new Error(`${r.status}`)
-      index = (await r.json()) as PodiumIndex
-    } catch (err) {
-      settingsNote.textContent = `The list of builds could not be loaded (${err instanceof Error ? err.message : String(err)}). Try again in a moment.`
-      return
-    }
-    branchSel.innerHTML = branchesOf(index).map((b) => `<option>${esc(b)}</option>`).join('')
-    branchSel.value = index.builds.some((b) => b.branch === record.branch) ? record.branch : branchSel.options[0]?.value ?? ''
-    fillCommits()
-  }
-  branchSel.onchange = fillCommits
-  commitSel.onchange = syncOpen
-  openBuild.onclick = () => {
-    const build = index?.builds.find((b) => b.commit === commitSel.value)
-    if (build) location.assign(build.path)
-  }
-
   renderScene(); renderVariants(); renderCameras(); renderLights(); renderSky(); renderKnobs()
-  // The car and the first scene arrive after the panel (main.ts loads them once the first picture is drawn).
-  // Follow them for the first half minute, redrawing the light list only when the rig itself changed.
-  let tries = 0
-  const settle = setInterval(() => {
-    renderScene(); renderVariants(); renderCameras()
-    if (rigKey() !== rigSeen) { renderLights(); renderSky() }
-    if (++tries >= 40) clearInterval(settle)
-  }, 750)
-
   if (!plainOnly) {
     const at = new URL('../kit/src/index.js', import.meta.url).href
-    void import(at).then((k: Kit) => { kit = k; k.adopt(root) }).catch(() => {})
+    void import(at).then((k: Kit) => { kit = k; k.adopt(gear); k.adopt(root) }).catch(() => {})
   }
   ;(globalThis as unknown as { engine: { podium?: object } }).engine.podium = { root, record }
   return { root }

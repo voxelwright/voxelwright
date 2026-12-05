@@ -1,0 +1,107 @@
+// Every garage in San Francisco (#733, page/garages.ts, page/garage-sites.ts), against the city as it is built: each
+// repair and body shop in the places data (`garageSites`, bay/places.json) is fitted for a bay in the release's tiles
+// (`fitBay`), as the page fits it, and its bay cut into the core's world (`bayEdit`). Then:
+//
+//   - every bay's way in is drivable once it is cut (`wayIn`: from 6 m out in the street, through the door, to the
+//     stop line, nothing solid as high as a car, no hole, no step a wheel cannot climb);
+//   - the check can fail: a block planted in each door is found;
+//   - the garages the page opens (page/garage-sites.ts) are exactly the shops that hold such a bay, so every wrench on
+//     the map is a shop a car can drive into. `--write` writes that list from what is found.
+//
+// A shop is left out when its building is too small for a car, its front faces no street a car can come in from, a
+// tree or a lamp stands before every door its front has room for, or its room is one another garage's bay is in.
+//
+//   node test/sf-garage-doors.mjs [--dist dist-sf] [--write]
+import { readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
+import { GARAGES, DELIVERY_GARAGE, bayEdit, fitBay, garageSites, toRoom, toWorld, wayIn } from '../page/garages.ts'
+import { boxes } from '../page/edits.ts'
+import { writeCoreEdits } from '../page/wasm.ts'
+import { arg, has, here } from './kit.mjs'
+
+const dist = resolve(here, arg('dist', 'dist-sf'))
+const json = (path) => JSON.parse(readFileSync(path, 'utf8'))
+const payload = json(join(dist, 'bay/places.json'))
+const manifestPath = join(dist, 'sf', json(join(dist, 'sf/current.json')).manifest)
+const level = json(manifestPath).levels.find((l) => l.level === 0)
+const module = new WebAssembly.Module(readFileSync(join(dist, 'page/core.wasm')))
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+const sites = garageSites(payload.shops)
+const walkIns = payload.shops.filter((s) => hasStoreInterior(s.c)).map((s) => rawShopToMeta(s, payload))
+const tileOf = (v) => Math.floor((v * 10) / level.size)
+const overlays = [['bay_marks', 'marks-squares.bin'], ['bay_kerbs', 'kerbs.bin'], ['bay_bridges', 'bridges.bin']].map(([l, f]) => [l, readFileSync(join(dist, 'bay', f))])
+/** A core holding the tiles round a place (metres), as the page holds them near it. */
+function cityAt(x, z) {
+  const core = new WebAssembly.Instance(module, {}).exports
+  core.bay_begin()
+  const load = (method, bytes) => { const p = core.bay_room(bytes.length); new Uint8Array(core.memory.buffer, p, bytes.length).set(bytes); if (core[method]() < 0) throw new Error(method) }
+  for (const [l, b] of overlays) load(l, b)
+  const cx = tileOf(x), cz = tileOf(z)
+  for (let i = cx - 1; i <= cx + 1; i++) for (let j = cz - 1; j <= cz + 1; j++) { const t = level.tiles[i + '_' + j]; if (t) load('bay_load', readFileSync(join(dirname(manifestPath), t.path))) }
+  return core
+}
+/** Whether a bay's room (or the pavement before its door) takes ground another's does. */
+function overlap(a, b) {
+  const inRoom = (bay, x, z) => { const [lx, lz] = toRoom(bay.fit, x, z); return lx >= 0 && lx < bay.fit.widthM * 10 && lz >= -14 && lz < bay.fit.depthM * 10 }
+  const [x0, , z0, x1, , z1] = a.box
+  for (let x = x0; x < x1; x += 4) for (let z = z0; z < z1; z += 4) if (inRoom(a, x, z) && inRoom(b, x, z)) return true
+  return false
+}
+
+console.log(`${sites.length} repair and body shops in the places data`)
+const t0 = performance.now()
+const kept = [], left = []
+let planted = 0, caught = 0
+for (const group of Map.groupBy(sites, (s) => tileOf(s.x) + '_' + tileOf(s.z)).values()) {
+  const core = cityAt(group[0].x, group[0].z), solid = (x, y, z) => core.world_solid(x, y, z) !== 0
+  for (const s of group) {
+    const bay = fitBay(s, core, walkIns.filter((w) => Math.hypot(w.x - s.x, w.z - s.z) < 52))
+    if (!bay) { left.push(`${s.name} (${s.street}): no bay`); continue }
+    const other = kept.find((k) => overlap(bay, k.bay) || overlap(k.bay, bay))
+    if (other) { left.push(`${s.name} (${s.street}): in ${other.site.name}'s bay`); continue }
+    writeCoreEdits(core, bayEdit(bay).words)
+    const way = wayIn(bay, solid)
+    if (way) { left.push(`${s.name} (${s.street}): way in ${way.why} at ${way.at} once cut`); failures.push(`${s.name}: its way in is ${way.why} once its bay is cut`); continue }
+    kept.push({ site: s, bay })
+    // A block planted in the door, as high as a bumper: the way in is no longer drivable, and that is seen.
+    const [ax, az] = toWorld(bay.fit, bay.lane, 0), y = bay.fit.floorYCells + 1, box = [ax - 2, y, az - 2, ax + 3, y + 7, az + 3]
+    writeCoreEdits(core, boxes(Int32Array.of(ax - 2, ax + 3, y, y + 7, az - 2, az + 3, 12), box).words)
+    planted++
+    if (wayIn(bay, solid)) caught++
+    writeCoreEdits(core, boxes(Int32Array.of(ax - 2, ax + 3, y, y + 7, az - 2, az + 3, 0), box).words)
+  }
+}
+const ms = performance.now() - t0
+console.log(`\n${kept.length} hold a bay a car drives into (${(ms / 1000).toFixed(1)} s); left out:`)
+for (const l of left) console.log(`  - ${l}`)
+console.log('')
+check(failures.length === 0, `every bay cut has a drivable way in (${kept.length})`)
+check(planted > 0 && caught === planted, `a block planted in a door is found every time (${caught} of ${planted})`)
+check(kept.length >= 60, `garages all over the city (${kept.length} of ${sites.length} shops)`)
+
+// The list the page opens: written from what was found, or held to it.
+const line = (g) => `  { id: ${JSON.stringify(g.id)}, name: ${JSON.stringify(g.name)}, street: ${JSON.stringify(g.street)}, x: ${g.x}, z: ${g.z}, nx: ${g.nx}, nz: ${g.nz}, widthM: ${g.widthM} },`
+if (has('write')) {
+  writeFileSync(join(here, 'page/garage-sites.ts'), `// The garages (#733): every repair and body shop in San Francisco's places data (bay/places.json, garages.ts
+// \`garageSites\`) whose building holds a bay a car drives into, in the release's tiles. Written by
+// \`node test/sf-garage-doors.mjs --write\`, which fails when this differs from what the city holds. Do not edit.
+import type { GarageSite } from './garages.ts'
+
+export const GARAGE_SITES: readonly GarageSite[] = [
+${kept.map((k) => line(k.site)).join('\n')}
+]
+`)
+  console.log(`  wrote ${kept.length} garages to page/garage-sites.ts`)
+} else {
+  const want = new Map(kept.map((k) => [k.site.id, k.site])), have = new Set(GARAGES.map((g) => g.id))
+  const extra = [...have].filter((id) => !want.has(id)), missing = [...want.keys()].filter((id) => !have.has(id))
+  check(!extra.length && !missing.length, `the page opens exactly these (${extra.length ? `pinned with no bay: ${extra.join(', ')}; ` : ''}${missing.length ? `not pinned: ${missing.join(', ')}; ` : ''}node test/sf-garage-doors.mjs --write writes them)`)
+  const moved = GARAGES.filter((g) => want.has(g.id) && line(want.get(g.id)) !== line(g))
+  check(!moved.length, `each where the places data has it (${moved.map((g) => g.id).join(', ') || 'all'})`)
+}
+check(kept.some((k) => k.site.id === DELIVERY_GARAGE), `the K3 is delivered to one of them (${DELIVERY_GARAGE})`)
+if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
+console.log('\nsf-garage-doors: all passed')

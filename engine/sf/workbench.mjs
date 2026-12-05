@@ -18,6 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -780,6 +781,62 @@ async function callJson(url, secret, body) {
   return parsed
 }
 
+/**
+ * One HTTP request with no client timeout at all (the server's bake is synchronous and can run 5-10 minutes; `fetch`
+ * gives up on the headers after 300 s while the server keeps baking). Resolves `{ status, text }`; rejects only when
+ * the connection itself fails.
+ */
+export function requestNoTimeout(url, { method = 'GET', body = null } = {}) {
+  const payload = body === null ? null : Buffer.from(JSON.stringify(body))
+  return new Promise((resolveReq, rejectReq) => {
+    const req = httpRequest(url, {
+      method,
+      headers: { Connection: 'close', ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}) },
+    }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => resolveReq({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }))
+      res.on('error', rejectReq)
+    })
+    req.on('error', rejectReq)
+    req.setTimeout(0)
+    if (payload) req.write(payload)
+    req.end()
+  })
+}
+
+const parseBakeReply = ({ status, text }, url) => {
+  let parsed = null
+  try { parsed = JSON.parse(text) } catch { /* non-json */ }
+  if (status < 200 || status >= 300 || (parsed && parsed.ok === false)) throw new Error(parsed?.error || `HTTP ${status} from ${url}: ${text.slice(0, 300)}`)
+  return parsed
+}
+
+/**
+ * Asks the daemon for a bake and returns only when that bake has ended, so a `flock ~/.village/heavy.lock` around the
+ * CLI holds the lock for the whole bake. If the connection drops mid-bake, it asks `/workbench/bake/last` (answered
+ * only once the server's event loop is free again, that is, after the bake) for how the bake of `body.id` ended.
+ */
+export async function bakeThroughDaemon(serverUrl, body, { request = requestNoTimeout, log = (line) => console.error(line) } = {}) {
+  const url = `${serverUrl}/workbench/bake`
+  const sent = Date.now()
+  let reply
+  try {
+    reply = await request(url, { method: 'POST', body })
+  } catch (e) {
+    log(`workbench bake: lost the connection (${e instanceof Error ? e.message : e}); waiting for the server's bake of "${body.id}" to end`)
+    const lastUrl = `${serverUrl}/workbench/bake/last`
+    for (;;) {
+      const last = parseBakeReply(await request(lastUrl), lastUrl)?.bake
+      if (last?.running) { await new Promise((r) => setTimeout(r, 2000)); continue }
+      if (!last?.ended || last.id !== body.id || last.ended < sent) throw new Error(`the server reports no finished bake of "${body.id}" since this request (${JSON.stringify(last)})`)
+      if (!last.ok) throw new Error(`the server's bake of "${body.id}" failed: ${last.error}`)
+      return last.result
+    }
+  }
+  return parseBakeReply(reply, url)
+}
+
 async function invokeTool(st, toolName, toolArgs = {}) {
   const res = await callJson(`${st.studioUrl}/studio/api/game/invoke`, st.secret, {
     sessionId: st.sessionId,
@@ -1111,7 +1168,8 @@ async function cmdBake(opts = {}) {
       if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
       return res
     }
-    const res = await callJson(`${running.serverUrl}/workbench/bake`, null, body)
+    // Waits for the server's bake to end however long it takes (a `flock` around this command holds until then).
+    const res = await bakeThroughDaemon(running.serverUrl, body)
     if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
     return res
   }

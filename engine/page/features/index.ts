@@ -3,6 +3,7 @@
 // registry calls its phases (`onStep`, `onTick`, `onLights`, `onOverlay`) at their one place in the frame.
 import { carplayFeature } from './carplay.ts'
 import { deliveryFeature } from './delivery.ts'
+import { garagesFeature } from './garages.ts'
 import { pacingFeature } from './pacing.ts'
 import { raceTunerFeature } from './race-tuner.ts'
 import { racingFeature } from './racing.ts'
@@ -10,4 +11,5 @@ import { racingMixFeature } from './racing-mix.ts'
 import { tireRubberFeature } from './tire-rubber.ts'
 
 // The race (racing.ts) ticks before the racing mix, so the mix hears the Zone it set from the world's pace.
-export const FEATURES = [pacingFeature, deliveryFeature, carplayFeature, tireRubberFeature, racingFeature, racingMixFeature, raceTunerFeature] as const
+// The garages (#711) tick after the delivery game, so a bay is cut before its work looks for the car in it.
+export const FEATURES = [pacingFeature, deliveryFeature, garagesFeature, carplayFeature, tireRubberFeature, racingFeature, racingMixFeature, raceTunerFeature] as const

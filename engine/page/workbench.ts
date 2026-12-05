@@ -225,6 +225,9 @@ export interface LoadedAssetHandle {
   origin: [number, number, number]
   yaw: number
   boundsM: [number, number, number]
+  /** Place a preloaded showroom car on its mark, or in its offstage bay (world cells). */
+  setShowroomX?(x: number): void
+  emitLampLights?(sink: LocalLightSink, phases: number): void
   inspectHero?(): readonly HeroInstance[]
   inspectPieces(): readonly InspectablePiece[]
   setVariant?(v: number | string): Promise<void> | void
@@ -260,7 +263,7 @@ export interface AssetWorkbenchHost {
   knobs?: WorkbenchKnobsGpu
   onKnobsChange?(): void
   probePixels?(uvs: readonly (readonly [number, number])[]): Promise<ShaderProbeBreakdown[]>
-  setWorkbenchLights?(fn: ((sink: LocalLightSink) => void) | null): void
+  setWorkbenchLights?(fn: ((sink: LocalLightSink, phases: number) => void) | null): void
   setEnvironment?(env: 'podium' | 'city'): Promise<void> | void
   getEnvironment?(): 'podium' | 'city'
   clearStage?(): Promise<void> | void
@@ -295,6 +298,7 @@ export interface AssetWorkbench {
   registerAdapter(adapter: AssetWorkbenchAdapter): void
   adapters(): string[]
   load(spec: AssetLoadSpec): Promise<Record<string, unknown>>
+  preloadShowroom(urls: string[], unavailable: (url: string, error: unknown) => void): Promise<(url: string) => void>
   hotSwap(spec: AssetLoadSpec): Promise<Record<string, unknown>>
   bakeAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
   patchMaskAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
@@ -308,7 +312,7 @@ export interface AssetWorkbench {
   setDebugView(mode: PieceDebugView): PieceDebugView
   setCamera(presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number }): Promise<Record<string, unknown>>
   /** Orbit the camera around the loaded asset: drag deltas in degrees, `zoom` multiplies the distance; `reset` starts from the current eye. */
-  orbit(opts: { dAzimuthDeg?: number; dElevationDeg?: number; zoom?: number; reset?: boolean }): { azimuthDeg: number; elevationDeg: number; distanceM: number } | null
+  orbit(opts: { dAzimuthDeg?: number; dElevationDeg?: number; zoom?: number; reset?: boolean; preserveFraming?: boolean }): { azimuthDeg: number; elevationDeg: number; distanceM: number } | null
   stageShot(opts: WorkbenchStageShotOptions): Promise<Record<string, unknown>>
   action(name: string, params?: Record<string, unknown>): Promise<unknown>
   pick(u?: number, v?: number): Promise<AssetPickResult>
@@ -326,6 +330,7 @@ export function unrunCells<T extends Int32Array | Uint16Array>(
   r: { palette: number[]; runs: string },
   n: number,
   As: { new (n: number): T },
+  paletteCounts?: Uint32Array,
 ): T {
   const bytes = Uint8Array.from(atob(r.runs), (c) => c.charCodeAt(0))
   const out = new As(n)
@@ -344,8 +349,10 @@ export function unrunCells<T extends Int32Array | Uint16Array>(
   }
   while (i < bytes.length) {
     const count = leb()
-    const kind = r.palette[leb()]
+    const index = leb()
+    const kind = r.palette[index]
     if (at + count > n || kind === undefined) throw new Error('workbench asset runs do not fit bounds')
+    if (paletteCounts) paletteCounts[index] += count
     out.fill(kind, at, at + count)
     at += count
   }
@@ -1193,6 +1200,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   adapters.set('piece', createGenericPieceAdapter())
 
   let active: LoadedAssetHandle | null = null
+  const showroom = new Map<string, { asset: LoadedAssetHandle; spec: AssetLoadSpec; bay: number }>()
   let lastSpec: AssetLoadSpec | null = null
   let lastPick: AssetPickResult | null = null
   let lastScenario: string | null = null
@@ -1200,6 +1208,10 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   let customSeq = 1
 
   const stageFloorCenter = (): [number, number, number] => {
+    if (showroom.size) {
+      const [x, y, z] = defaultStageAnchor(host, {})
+      return [x, y + 1, z]
+    }
     if (active) {
       const gx = active.origin[0]
       const gz = active.origin[2]
@@ -1220,8 +1232,11 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       ? { ...lighting, floorGloss: 0 }
       : lighting
     host.tubeLights?.setConfig(buildWorldTubeConfig(effective, center, spanM))
-    if (lighting.points.some((p) => p.enabled && p.intensity > 0)) {
-      host.setWorkbenchLights?.((sink) => emitStudioPoints(lighting, center, spanM, sink))
+    if ((!isCity && active?.emitLampLights) || lighting.points.some((p) => p.enabled && p.intensity > 0)) {
+      host.setWorkbenchLights?.((sink, phases) => {
+        emitStudioPoints(lighting, center, spanM, sink)
+        if (!isCity) active?.emitLampLights?.(sink, phases)
+      })
     } else {
       host.setWorkbenchLights?.(null)
     }
@@ -1352,7 +1367,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     applyLightingToHost(useHour)
   }
 
-  let orbitState: { azimuth: number; elevation: number; distance: number } | null = null
+  let orbitState: { azimuth: number; elevation: number; distance: number; yawOffset: number; pitchOffset: number } | null = null
   const applyCameraPose = async (
     presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number },
   ) => {
@@ -1519,6 +1534,10 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       return [...adapters.keys()]
     },
     async unload() {
+      for (const entry of showroom.values()) {
+        if (entry.asset !== active) await entry.asset.dispose()
+      }
+      showroom.clear()
       if (!active) return
       const cur = active
       active = null
@@ -1538,6 +1557,42 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       syncLightingRig()
       await nextFrames(2)
       return workbench.status()
+    },
+    async preloadShowroom(urls, unavailable) {
+      const adapter = adapters.get('vehicle')
+      if (!active?.setShowroomX || !lastSpec?.url || !adapter) throw new Error('The showroom needs an active vehicle')
+      const initial = lastSpec.url
+      const [, floor, z] = defaultStageAnchor(host, {})
+      // The solver keeps each suspension settled on the flat podium floor. Bays beyond the
+      // view range leave the stage clear while the meshes, wheels and paint stay resident.
+      const baySpacing = 32768
+      showroom.set(initial, { asset: active, spec: lastSpec, bay: baySpacing })
+      for (const url of urls) {
+        if (showroom.has(url)) continue
+        const bay = (showroom.size + 1) * baySpacing
+        const spec: AssetLoadSpec = { url, type: 'vehicle', provenanceUrl: '', at: [bay, floor + 1, z] }
+        try {
+          const asset = await adapter.load(spec, host)
+          showroom.set(url, { asset, spec, bay })
+        } catch (error) {
+          unavailable(url, error)
+        }
+      }
+      let selected = initial
+      return (url) => {
+        const next = showroom.get(url), previous = showroom.get(selected)
+        if (!next || !previous) throw new Error('The model is unavailable')
+        if (selected === url) return
+        previous.asset.setShowroomX!(previous.bay)
+        next.asset.setShowroomX!(0)
+        active = next.asset
+        lastSpec = next.spec
+        selected = url
+        lastPick = null
+        orbitState = null
+        syncLightingRig()
+        host.resetTaa?.()
+      }
     },
     async hotSwap(spec) {
       const savedPose = { x: host.pose.x, y: host.pose.y, z: host.pose.z, yaw: host.pose.yaw, pitch: host.pose.pitch }
@@ -1667,14 +1722,16 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
         orbitState = {
           azimuth: Math.atan2(dz, dx),
           elevation: Math.atan2(dy, Math.max(0.001, Math.hypot(dx, dz))),
-          distance: Math.max(1, Math.hypot(dx, dy, dz)),
+          distance: Math.max(opts.preserveFraming ? 0.05 : 1, Math.hypot(dx, dy, dz)),
+          yawOffset: opts.preserveFraming ? host.pose.yaw - Math.atan2(-dx, dz) : 0,
+          pitchOffset: opts.preserveFraming ? host.pose.pitch + Math.atan2(dy, Math.max(0.001, Math.hypot(dx, dz))) : 0,
         }
       }
       const o = orbitState
       o.azimuth += ((opts.dAzimuthDeg ?? 0) * Math.PI) / 180
       o.elevation = clamp(o.elevation + ((opts.dElevationDeg ?? 0) * Math.PI) / 180, (-5 * Math.PI) / 180, (85 * Math.PI) / 180)
       const span = Math.max(...active.boundsM)
-      o.distance = clamp(o.distance * (opts.zoom ?? 1), Math.max(0.6, span * 0.25), span * 12)
+      if (!opts.preserveFraming || opts.zoom !== undefined) o.distance = clamp(o.distance * (opts.zoom ?? 1), opts.preserveFraming ? 0.05 : Math.max(0.6, span * 0.25), span * 12)
       const ce = Math.cos(o.elevation)
       const ex = tx + Math.cos(o.azimuth) * ce * o.distance
       const ey = ty + Math.sin(o.elevation) * o.distance
@@ -1682,8 +1739,8 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       host.pose.x = ex
       host.pose.y = ey
       host.pose.z = ez
-      host.pose.yaw = Math.atan2(tx - ex, -(tz - ez))
-      host.pose.pitch = Math.atan2(ty - ey, Math.max(0.001, Math.hypot(tx - ex, tz - ez)))
+      host.pose.yaw = Math.atan2(tx - ex, -(tz - ez)) + o.yawOffset
+      host.pose.pitch = clamp(Math.atan2(ty - ey, Math.max(0.001, Math.hypot(tx - ex, tz - ez))) + o.pitchOffset, -Math.PI / 2, Math.PI / 2)
       return { azimuthDeg: (o.azimuth * 180) / Math.PI, elevationDeg: (o.elevation * 180) / Math.PI, distanceM: o.distance }
     },
     async stageShot(opts) {
@@ -1844,11 +1901,11 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
 
 /** Mouse/touch orbit for a person viewing the podium (#584): left-drag orbits the loaded asset, wheel or pinch
  *  zooms. It takes the canvas's pointer before the player's pointer-lock look; hold Shift to fall through to it. */
-export function attachOrbitControls(canvas: HTMLCanvasElement, workbench: AssetWorkbench): () => void {
+export function attachOrbitControls(canvas: HTMLCanvasElement, workbench: Pick<AssetWorkbench, 'orbit'>, hosted = false): () => void {
   const touches = new Map<number, [number, number]>()
   let last: [number, number] | null = null
   let pinch = 0
-  const onCanvas = (e: Event) => e.target === canvas && !(e as MouseEvent).shiftKey
+  const onCanvas = (e: Event) => e.target === canvas && (hosted || !(e as MouseEvent).shiftKey)
   const swallow = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation() }
   const down = (e: PointerEvent) => {
     if (!onCanvas(e) || e.button !== 0) return
@@ -1858,10 +1915,15 @@ export function attachOrbitControls(canvas: HTMLCanvasElement, workbench: AssetW
     touches.set(e.pointerId, [e.clientX, e.clientY])
     last = [e.clientX, e.clientY]
     if (touches.size === 2) { const [a, b] = [...touches.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]) }
-    workbench.orbit({ reset: touches.size === 1 })
+    if (!hosted) workbench.orbit({ reset: touches.size === 1 })
   }
   const move = (e: PointerEvent) => {
-    if (!touches.has(e.pointerId)) return
+    if (!touches.has(e.pointerId)) {
+      if (hosted && !touches.size && onCanvas(e) && e.pointerType === 'mouse' && (e.movementX || e.movementY)) {
+        workbench.orbit({ dAzimuthDeg: e.movementX * 0.22, dElevationDeg: e.movementY * 0.16 })
+      }
+      return
+    }
     swallow(e)
     touches.set(e.pointerId, [e.clientX, e.clientY])
     if (touches.size >= 2) {

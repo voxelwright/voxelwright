@@ -398,6 +398,12 @@ export interface Puffs {
   spray(at: readonly [number, number, number], dt: number): void
   /** Steam off a fire that water or rain put out (#414): `amount` pale puffs that rise, swell and thin out in a few seconds. */
   steam(at: readonly [number, number, number], amount: number): void
+  /**
+   * Paint off a spray gun (#711, #733: a garage's respray), in a colour as the screen shows it: a fine puff thrown
+   * along `vel` (cells a second) in the gun's jet, or with `cloud` a soft mist off the panel it lands on. Both settle
+   * within a second where they are made, with no wind to carry them: the mist stays round the car in a closed bay.
+   */
+  paint(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], cloud?: boolean): void
   /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1). */
   tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
@@ -852,6 +858,11 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       for (let k = Math.min(Math.max(1, Math.round(amount)), 8); k > 0; k--) {
         puff(at, 1.2, rnd(1, 4), rnd(14, 24), { size: rnd(2.5, 4.5), grow: rnd(3, 6), life: rnd(1.6, 3.2), heat: 0, cool: 0, rise: 18, drag: 1.1, colour: [0.88, 0.9, 0.92], cover: 0.28 })
       }
+    },
+    paint(at, vel, colour, cloud = false) {
+      if (worldRate <= 0) return
+      if (cloud) puff(at, 1.5, rnd(1, 3), rnd(0, 2), { size: rnd(2, 3), grow: rnd(2.5, 4), life: rnd(0.55, 0.85), heat: 0, cool: 0, rise: 1, drag: 3, colour, cover: 0.24, wind: 0 })
+      else puff(at, 0.3, 0, 0, { size: rnd(0.6, 1), grow: rnd(2.5, 4), life: rnd(0.28, 0.45), heat: 0, cool: 0, rise: 0.5, drag: 4, colour, cover: 0.42, wind: 0, drift: [vel[0] * 0.3, vel[1] * 0.3, vel[2] * 0.3] })
     },
     tireSmoke(at, vel, intensity, colour = [0.84, 0.86, 0.9]) {
       if (worldRate <= 0) return

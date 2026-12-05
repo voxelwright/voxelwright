@@ -399,6 +399,82 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     },
   ]
 
+  // Shut lines measured off the source's own texture (`hero-shut-lines.mjs`) replace the proportional guesses above,
+  // so a two-door coupe's long door, a frunk lid and a bumper seam land where the source paints them.
+  const shut = overrides.shutLines ?? null
+  if (shut) {
+    const byName = new Map(baseCuts.map((c, i) => [c.name, i]))
+    const swap = (name, cut) => { baseCuts[byName.get(name)] = cut }
+    if (shut.door) {
+      const { rear, front, bottom = [] } = shut.door
+      if (!(rear?.length >= 2 && front?.length >= 2)) throw new Error('shutLines.door needs rear and front lines, top to bottom')
+      const frontUp = [...front].reverse()
+      const top = (pts, y) => [[pts[0][0], y], ...pts.slice(1)]
+      // The door: its rear line down, along the bottom, its front line up; the top edge holds the generic door tops.
+      const doorPoly = [...top(rear, doorTopMidY), ...bottom, ...[...top(front, doorTopFrontY)].reverse()]
+      const xs = doorPoly.map(([x]) => x), ys = doorPoly.map(([, y]) => y)
+      swap('front-doors', {
+        name: 'front-doors',
+        plane: 'XY',
+        bounds: [round2(Math.min(...xs) - 1.5), round2(Math.max(...xs) + 1.3), round2(Math.min(...ys) - 0.5), round2(doorTopMidY + 0.5), sideZ0, D],
+        labelMask: BODY_PANELS,
+        targetType: 'part',
+        target: HERO_PART_ID.DOOR_FR,
+        mirrorZ: midZ,
+        mirrorTarget: HERO_PART_ID.DOOR_FL,
+        poly: doorPoly.map(([x, y]) => [round2(x), round2(y)]),
+      })
+      // The fender's rear edge is the door's front line; with a traced bumper seam its front edge is that seam and
+      // its top runs at the beltline (the lid's XZ cut, later, takes back the lid's own faces).
+      const fender = baseCuts[byName.get('front-fenders')]
+      const hinge = top([...front], doorTopFrontY).map(([x, y]) => [round2(x), round2(y)])
+      const seam = shut.frontBumperTop ? shut.frontBumperTop.map(([x, y]) => [round2(x), round2(y)]).sort((a, b) => a[0] - b[0]) : null
+      const nose = seam ? [
+        [round2(seam[0][0] - 5), round2(doorFloorY - 0.5)], [round2(seam[0][0] - 5), seam[0][1]], ...seam,
+        [round2(seam[seam.length - 1][0] + 0.25), round2(beltlineY + 0.5)],
+      ] : fender.poly.slice(1, -2)
+      const fenderPoly = [[round2(frontUp[0][0] - 0.7), round2(doorFloorY - 0.5)], ...nose, ...hinge]
+      const fx = fenderPoly.map(([x]) => x), fy = fenderPoly.map(([, y]) => y)
+      swap('front-fenders', {
+        ...fender,
+        bounds: [round2(Math.min(...fx) - 1.2), round2(Math.max(...fx) + 1.0), round2(Math.min(...fy) - 1.5), round2(Math.max(...fy) + 0.75), ...fender.bounds.slice(4)],
+        poly: fenderPoly,
+      })
+    }
+    if (shut.frontBumperTop) {
+      // The bumper: everything ahead of the top seam's front end, and below the seam back to the front arch's lip.
+      const seam = shut.frontBumperTop.map(([x, y]) => [round2(x), round2(y)]).sort((a, b) => a[0] - b[0])
+      const [archX, archY] = seam[0], [noseX] = seam[seam.length - 1]
+      const backX = round2(archX - 5)
+      swap('front-bumper', {
+        name: 'front-bumper',
+        plane: 'XY',
+        bounds: [round2(backX - 1), round2(W + 2), 0.0, round2(H + 2), 0.0, D],
+        labelMask: ALL_EXTERIOR,
+        targetType: 'part',
+        target: HERO_PART_ID.FRONT_BUMPER,
+        poly: [[backX, 0.0], [round2(W + 2), 0.0], [round2(W + 2), round2(H + 2)], [round2(noseX + 0.25), round2(H + 2)], ...seam.reverse(), [backX, archY]],
+      })
+    }
+    if (shut.frontLid) {
+      // The front lid from its traced side line (rear to front, z on the near side) and nose edge; mirrored about midZ.
+      const { side, nose } = shut.frontLid
+      const near = [...side, ...nose].filter(([, z]) => z < midZ).map(([x, z]) => [round2(x), round2(z)])
+      const poly = [...near, ...[...near].reverse().map(([x, z]) => [x, round2(2 * midZ - z)])]
+      const lidXs = poly.map(([x]) => x), lidZs = poly.map(([, z]) => z)
+      swap('hood', {
+        name: 'hood',
+        plane: 'XZ',
+        // Down to under the nose: the lid's own front edge, not a height contour, is where it ends.
+        bounds: [round2(Math.min(...lidXs) - 1.0), round2(Math.max(...lidXs) + 1.0), round2(shut.frontLid.floorY ?? hoodTopY), round2(Math.min(H, beltlineY + 6.75)), round2(Math.min(...lidZs) - 1.0), round2(Math.max(...lidZs) + 1.0)],
+        labelMask: PAINT_BADGE,
+        targetType: 'part',
+        target: HERO_PART_ID.HOOD,
+        poly,
+      })
+    }
+  }
+
   // Merge per-car replaceCuts (accepting either { [name]: cut } map or array of cuts keyed by name).
   const replaceMap = new Map()
   if (Array.isArray(overrides.replaceCuts)) {
@@ -422,11 +498,23 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     ...(overrides.extraCuts ?? []),
   ])
 
-  const defaultEngineBay = Object.freeze({
+  // Where the engine sits (`engine`: 'front' unless a car says 'rear' or 'mid'). A front engine's bay fills the
+  // space under the hood; a rear or mid engine's sits behind the cabin under the decklid, from the tail's crash
+  // structure to just ahead of the rear axle (mid) or over it (rear), and the front lid covers an empty frunk.
+  const engine = overrides.engine ?? 'front'
+  if (!['front', 'rear', 'mid'].includes(engine)) throw new Error(`a hero vehicle's engine is front, rear or mid, not ${engine}`)
+  const defaultEngineBay = engine === 'front' ? Object.freeze({
     x0: round2(hoodCowlX + 1.6),
     x1: round2(Math.max(hoodCowlX + 12, frontX - 12.25)),
     y0: round2(sillY + cabinH * 0.106),
     y1: round2(hoodTopY + 0.2),
+    mid: midZ,
+    halfW: round2(Math.max(8, wheelInnerOffset - 1.6)),
+  }) : Object.freeze({
+    x0: round2(rearX + 10),
+    x1: round2(engine === 'rear' ? rearAxleX - wheelRadius * 0.25 : rearAxleX + wheelRadius * 2.2),
+    y0: round2(sillY + cabinH * 0.106),
+    y1: round2(sillY + bodyH * 0.722 + 0.2),
     mid: midZ,
     halfW: round2(Math.max(8, wheelInnerOffset - 1.6)),
   })
@@ -449,6 +537,7 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     id: overrides.id ?? 'vehicle',
     mid: midZ,
     doors,
+    ...(overrides.engine ? { engine } : {}),
     requiredParts,
     minIslandTris: overrides.minIslandTris ?? 16,
     semanticPasses: overrides.semanticPasses ?? 6,

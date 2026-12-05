@@ -100,27 +100,47 @@ export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: str
 export interface FramePacer {
   /** Milliseconds between frames at the cap. */
   readonly interval: number
+  /** The display's refresh period the pacer has learned, ms. */
+  readonly period: number
   /** True when a frame is due at `nowMs` (and counts it): call once per display refresh (`requestAnimationFrame`). */
   due(nowMs: number): boolean
   /** Forget the schedule (after the tab was hidden, or the mode changed). */
   reset(): void
 }
 /**
- * Caps drawing at `fps` without drift: each frame is due one interval after the last one was due, not after the last
- * one ran, so a 60 Hz display with a 30 fps lock draws every second refresh for ever, even when a refresh arrives a
- * millisecond early (`slackMs`). A stall longer than a frame restarts the schedule instead of bursting to catch up.
+ * Caps drawing at `fps` by choosing which display refresh each frame is drawn on (#704). The pacer learns the refresh
+ * period from the timestamps it is handed (the shortest steady gap between calls, so a 120 Hz panel is found within a
+ * few refreshes) and admits the first refresh within half a period of the frame's due time:
+ *   - on time (within half a period either side): admitted, and the next frame is due one interval later, nudged a
+ *     tenth of the way towards the refresh actually taken, so the schedule follows the display's real rate and never
+ *     drifts into its refreshes' jitter (the old 2 ms slack against Gate 1's measured 1.07 ms sd of rAF jitter skipped
+ *     a refresh in 110 of 1,799 intervals of tiers-streaming.mjs's jittered display);
+ *   - late (the due refresh was never offered: the GPU or the main thread was behind): admitted, and the schedule
+ *     restarts from it. A late frame is never followed by a short catch-up frame (50 ms then 17 ms at 30 on 60 Hz),
+ *     which gave the GPU half a budget and made the next frame late too;
+ *   - early (more than half a period before the due time): let go by.
  * `fps` at or above the display's rate (or `0`) draws every refresh.
  */
-export function createFramePacer(fps: number, slackMs = 2): FramePacer {
+export function createFramePacer(fps: number): FramePacer {
   const interval = fps > 0 && Number.isFinite(fps) ? 1000 / fps : 0
+  /** The display's refresh period, learned from the gaps between calls (60 Hz until it is seen). */
+  let period = 1000 / 60
   let next = -Infinity
+  let lastCall = -Infinity
   return {
     interval,
+    get period() { return period },
     due(nowMs: number): boolean {
       if (interval === 0) return true
-      if (nowMs + slackMs < next) return false
-      next = next === -Infinity ? nowMs + interval : next + interval
-      if (next <= nowMs) next = nowMs + interval
+      const gap = nowMs - lastCall
+      lastCall = nowMs
+      // A gap of one refresh (not a throttled or skipped run of several) refines the period.
+      if (gap > 2 && gap < period * 1.5) period += (gap - period) * 0.25
+      if (next === -Infinity) { next = nowMs + interval; return true }
+      const half = Math.min(period, interval) * 0.5
+      const late = nowMs - next
+      if (late < -half) return false
+      next = late > period * 0.75 ? nowMs + interval : next + interval + late * 0.1
       return true
     },
     reset() { next = -Infinity },

@@ -4,7 +4,7 @@
 //
 //   node test/save.mjs
 import { ASIDE_KEY, PREFS, SAVE_KEY, SAVE_VERSION, openSave, parseSave } from '../page/save.ts'
-import { MOVED, forgetPlace, remember, replayIntro } from '../page/remember.ts'
+import { MOVED, forgetPlace, introAddress, remember, replayIntro } from '../page/remember.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -288,7 +288,10 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   forgetPlace(t.save)
   check(t.save.get('place') === null && t.save.get('car') === null && stored(b).records.place.gone === true, 'Reset saved place & car forgets both, at once')
   replayIntro(t.save)
-  check(stored(b).records.intro.value.state === 'unseen', 'Replay intro next visit sets the intro unseen, at once')
+  check(stored(b).records.intro.value.state === 'unseen', 'Play the intro sets the intro unseen, at once')
+  const played = new URL(introAddress('https://voxelwright.world/sf/index.html?at=1,2,3&look=0,-8&garages=0&first=0&arrival=1&debug=1'))
+  check(played.searchParams.get('delivery') === '1' && !['at', 'look', 'garages', 'first', 'arrival'].some((k) => played.searchParams.has(k)) && played.searchParams.get('debug') === '1' && played.pathname === '/sf/index.html',
+    `Play the intro opens the intro (until the chase, #712, the K3's delivery) from its own start, keeping the rest of the address (${played.search})`)
 }
 
 if (failures.length) { console.error(`\n${failures.length} failed`); process.exit(1) }

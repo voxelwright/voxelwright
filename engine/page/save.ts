@@ -30,6 +30,7 @@
 //
 // Secrets (provider keys, sign-in tokens, the helper's secret) are not kept here and must never be: they stay in their
 // own keys with their own lifetimes (models.ts, connect.ts, ask.ts, sound/radio-providers.ts, studio/).
+import { isRespray, type Respray } from './paint.ts'
 
 /** Where the save lives in localStorage. */
 export const SAVE_KEY = 'voxelwright.save'
@@ -58,10 +59,11 @@ export interface PlaceRecord extends Pose, Pinned {}
  *   is made again (#711, summon.ts `restore`); `coat` is the paint word its body was drawn in (kinds.rs: the colour in
  *   bits 8-15), so it is made again in its colour without the street's library.
  * - `other`: anything else that drives (a made thing, a kept library car): named only, not made again.
+ * `respray` is the paint a garage sprayed it (#711, paint.ts `Respray`): the colour and finish it is made again in.
  */
 export type CarKind =
-  | { from: 'summon'; model: string; color: string }
-  | { from: 'street'; model: string; paint: number; name: string; coat?: number }
+  | { from: 'summon'; model: string; color: string; respray?: Respray }
+  | { from: 'street'; model: string; paint: number; name: string; coat?: number; respray?: Respray }
   | { from: 'other'; name: string }
 
 /** The last car the player drove, and where it was when they got out (or when the page closed with them in it). */
@@ -116,6 +118,7 @@ export const PREFS = {
   'vw.raceTune': 'features/race-tuner.ts',
   'vw.motionblur': 'features/pacing.ts',
   'vw.toolPins.v1': 'play-hud.ts',
+  'vw.engineSound': 'main.ts',
 } as const
 export type PrefKey = keyof typeof PREFS
 const isPref = (k: string): k is PrefKey => Object.hasOwn(PREFS, k)
@@ -182,8 +185,8 @@ const isPinned = (p: Record<string, unknown>) => strOrNull(p.realm) && strOrNull
 const isCarKind = (c: unknown): c is CarKind => {
   if (!obj(c)) return false
   switch (c.from) {
-    case 'summon': return str(c.model, 64) && str(c.color, 64)
-    case 'street': return str(c.model, 64) && Number.isInteger(c.paint) && (c.paint as number) >= -1 && str(c.name, 128) && (c.coat === undefined || (Number.isInteger(c.coat) && (c.coat as number) >= 0 && (c.coat as number) < 2 ** 31))
+    case 'summon': return str(c.model, 64) && str(c.color, 64) && (c.respray === undefined || isRespray(c.respray))
+    case 'street': return str(c.model, 64) && Number.isInteger(c.paint) && (c.paint as number) >= -1 && str(c.name, 128) && (c.coat === undefined || (Number.isInteger(c.coat) && (c.coat as number) >= 0 && (c.coat as number) < 2 ** 31)) && (c.respray === undefined || isRespray(c.respray))
     case 'other': return str(c.name, 128)
     default: return false
   }

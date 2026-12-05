@@ -1,13 +1,16 @@
 // The race as a feature (page/features/racing.ts, #704), in Node with stand-ins for the page: the one start path (the
 // menu's config, to the course by id, to the grid, to createRace), F6 and R and the finish card's keys, the countdown's
 // hold, the race clock on world time, metres and cells at the edge, a straight drive through Bay to Broadway to its
-// finish, and that every way out puts the car, the sky and the keys back. No GPU, no DOM, no real street: rivals and
+// finish, a wreck and R mid-race putting the car back on the course (#704: a wreck once left the player on foot with
+// the race running), and that every way out puts the car, the sky and the keys back. No GPU, no DOM, no real street: rivals and
 // police need the street's junction graph and are not started here (test/racing-rivals.mjs runs them on the real street,
 // test/racing-ai.mjs their driving).
 //
 //   node test/racing-feature.mjs
 import { readFileSync } from 'node:fs'
-import { racingFeature, CELLS_PER_M, RACE_HIDES } from '../page/features/racing.ts'
+import { racingFeature, resetLine, resetPlace, CELLS_PER_M, RACE_HIDES, RESET_WEAR, WRECK_S } from '../page/features/racing.ts'
+import { J_ONEWAY } from '../page/junction-graph.ts'
+import { LANE_WIDTH_CELLS } from '../page/traffic-ai.ts'
 import { emptyFrame } from '../page/feature-registry.ts'
 import { courseById, lapGates, parseCourses } from '../page/racing/courses.ts'
 import { gridSlots } from '../page/racing/race-core.ts'
@@ -25,14 +28,16 @@ const bay = courseById(doc, 'bay-to-broadway')
 // The page, as the feature sees it.
 const page = {
   car: null, grids: [], notices: [], looks: 0, restores: 0, modal: [], shared: false, gridOk: true, throttle: false,
-  drive: { hold: false, boost: null },
-  menuOpened: 0,
+  drive: { hold: false, boost: null, keep: false },
+  menuOpened: 0, wrecked: false, resets: [], mends: 0,
   edits: [],
 }
 const init = {
   courses: async () => raw,
   mount: {},
   ground: () => 0,
+  // A bore under every street: a reset takes its floor only on the junction graph's tunnel edges, never here.
+  bore: () => -30,
   car: () => page.car,
   grid: async (xM, zM, heading) => {
     page.grids.push([xM, zM, heading])
@@ -41,6 +46,14 @@ const init = {
     return true
   },
   drive: page.drive,
+  wrecked: () => page.wrecked,
+  reset: async (xM, zM, heading, yM, wear) => {
+    page.resets.push({ xM, zM, heading, yM, wear })
+    page.car = { x: xM * CELLS_PER_M, y: 50, z: zM * CELLS_PER_M, yaw: heading, kmh: 0, rpm: 0, drifting: false }
+    page.wrecked = false
+    return true
+  },
+  mend: () => { page.mends++; page.wrecked = false },
   throttle: () => page.throttle,
   nitroKey: () => false,
   look: () => { page.looks++; return () => { page.restores++ } },
@@ -60,7 +73,7 @@ const init = {
         handleKey() { return false }, destroy() {}, start() { opts.onStart(buildRaceConfig({}, opts.courses)) },
       }
     },
-    hud: () => ({ update() {}, finish() {}, handleKey: () => false, destroy() {}, root: null, view: null }),
+    hud: () => ({ update(st) { page.arrow = st.checkpoint }, finish() {}, handleKey: () => false, destroy() {}, root: null, view: null }),
   },
 }
 // The page's root and head, as the feature hides the free-roam chrome through them (#704: the "Car ▸ Controls" card
@@ -132,9 +145,51 @@ console.log('a drive to the finish (metres and cells at the edge)')
   let taken = 0
   racingFeature.race.on('checkpoint', () => taken++)
   let last = path[0]
+  const ticks = (s) => { for (let i = 0; i < Math.round(s * 60); i++) tick(1 / 60) }
+  /** How far [x, z] metres is from the straight leg a to b, and how far along it (0..1). */
+  const onLeg = (x, z, a, b) => {
+    const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz, u = ((x - a[0]) * dx + (z - a[1]) * dz) / l2
+    return { off: Math.hypot(a[0] + dx * u - x, a[1] + dz * u - z), u }
+  }
   for (const to of path.slice(1)) {
     const d = Math.hypot(to[0] - last[0], to[1] - last[1]), n = Math.ceil(d / 20)
     for (let k = 1; k <= n; k++) {
+      // Halfway down the second leg: a wreck, then R, then the car gone altogether (#704).
+      if (to === path[2] && k === Math.floor(n / 2)) {
+        check(page.drive.keep === true, 'racing: the core is asked to keep the car (a blow that would break it marks it wrecked instead)')
+        const a = last, clockAt = racingFeature.race.clockMs, takenAt = taken
+        racingFeature.onOverlay()
+        const arrowBefore = page.arrow
+        page.wrecked = true
+        tick(1 / 60); racingFeature.onOverlay()
+        check(arrowBefore !== null && page.arrow === null && page.notices.at(-1) === 'Wrecked!', '"Wrecked!" is said, and the arrow plate is put away for it so nothing covers it')
+        check(racingFeature.wrecked && page.drive.hold === true && page.drive.boost === false && page.resets.length === 0, 'a wreck while racing holds the car (no throttle, no nitrous) and is not put back at once')
+        ticks(WRECK_S - 0.2)
+        check(page.resets.length === 0, `it burns for about ${WRECK_S} s first`)
+        ticks(3 - WRECK_S + 0.2)
+        await new Promise((r) => setTimeout(r, 0)); tick(1 / 60)
+        const r = page.resets[0], leg = r && onLeg(r.xM, r.zM, a, to)
+        const facing = r && Math.cos(r.heading - Math.atan2(to[0] - a[0], -(to[1] - a[1])))
+        check(page.resets.length === 1 && page.car && leg.off < 1 && leg.u > 0 && leg.u < 1, `within 3 s the car is back on the course, on the line between the last gate and the next (${leg?.off.toFixed(2)} m off it, ${(leg?.u * 100).toFixed(0)}% along)`)
+        check(facing > 0.99 && near(r.wear, RESET_WEAR) && r.yM === null, `facing the next gate (cos ${facing?.toFixed(3)}), partly repaired (wear ${r?.wear})`)
+        racingFeature.onOverlay()
+        check(page.arrow !== null, 'the arrow plate is back once "Wrecked!" has been said')
+        check(!racingFeature.wrecked && racingFeature.state === 'racing' && page.drive.hold === false && racingFeature.race.clockMs > clockAt && taken === takenAt, 'and the race runs on: no restart, its clock kept, no gate taken or lost')
+        check(racingFeature.wrecks === 1 && racingFeature.resets === 1, 'one wreck, one reset counted')
+        // R while racing is the manual reset, not a restart; a held key's repeats are not presses.
+        page.car = { ...page.car, x: page.car.x + 40, z: page.car.z + 30, yaw: page.car.yaw + 2 }
+        check(racingFeature.key({ code: 'KeyR' }) && racingFeature.state === 'racing', 'R while racing is taken and the race is not restarted')
+        await new Promise((r2) => setTimeout(r2, 0))
+        // (No junction graph here, so no racing line: R puts the car back where it is, facing its next gate.)
+        const r2 = page.resets[1], toGate = Math.atan2(to[0] - r2?.xM, -(to[1] - r2?.zM))
+        check(page.resets.length === 2 && Math.cos(r2.heading - toGate) > 0.999 && Math.hypot(r2.xM - (page.car.x / CELLS_PER_M), r2.zM - (page.car.z / CELLS_PER_M)) < 1e-6 && r2.yM === null, 'R with no racing line puts the car back where it is, facing its next gate, on the street (not the bore under it)')
+        check(racingFeature.key({ code: 'KeyR', repeat: true }) && page.resets.length === 2, 'a held R does not reset again')
+        // On foot after all (a car taken away): a car is given back on the course.
+        page.car = null
+        ticks(3)
+        await new Promise((r2) => setTimeout(r2, 0)); tick(1 / 60)
+        check(page.car !== null && page.resets.length === 3 && racingFeature.state === 'racing', 'a racer left on foot is put in a car on the course within 3 s')
+      }
       const x = last[0] + ((to[0] - last[0]) * k) / n, z = last[1] + ((to[1] - last[1]) * k) / n
       const gate = lapGates(bay).find((gg) => gg.at === to)
       page.car = { x: x * CELLS_PER_M, y: (gate?.floorM ?? 20) * CELLS_PER_M, z: z * CELLS_PER_M, yaw: Math.atan2(to[0] - last[0], -(to[1] - last[1])), kmh: 72, rpm: 0.5, drifting: false }
@@ -143,9 +198,43 @@ console.log('a drive to the finish (metres and cells at the edge)')
     last = to
   }
   tick(1 / 60)
-  check(taken === lapGates(bay).length && racingFeature.state === 'finished', `every gate taken (${taken}, the finish last): the race is finished`)
+  check(taken === lapGates(bay).length && racingFeature.state === 'finished', `every gate taken (${taken}, the finish last): the race is finished, after a wreck and two resets`)
+  check(page.mends >= 1, 'the finish mends the car: it does not burn on the finish card')
+  page.wrecked = true; tick(1 / 60)
+  check(page.wrecked === false && page.resets.length === 3, 'a car wrecked on the finish card is mended where it is, not reset')
   check(chromeHidden(), 'finished, under the finish card: the free-roam chrome is still hidden')
   check(racingFeature.key({ code: 'KeyR' }) && racingFeature.state === 'countdown', 'R from the finish races again')
+}
+
+console.log('a reset on a two-way road')
+{
+  const legOf = (x, z, a, b) => { const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz; return { u: ((x - a[0]) * dx + (z - a[1]) * dz) / l2 } }
+  // The junction graph's line is a two-way road's middle: with no street lane to stand in, the car goes to the middle
+  // lane of the race's half, to the right of the way it faces; a one-way road keeps it on the line (#704: a reset put
+  // the car on the double yellow).
+  const line = resetLine(null, bay), router = (flags) => ({ nearest: () => 0, graph: { edgeFlags: [flags], edgeLanes: [4] } })
+  const a = bay.start.at, x = line[0] + 5, z = line[1] + 5
+  const two = resetPlace(line, 0, x, z, null, () => 0, router(0)), one = resetPlace(line, 0, x, z, null, () => 0, router(J_ONEWAY)), none = resetPlace(line, 0, x, z, null, () => 0, null)
+  const right = [Math.cos(none.heading), Math.sin(none.heading)]
+  const across = (p) => (p.x - none.x) * right[0] + (p.z - none.z) * right[1]
+  check(near(across(two), LANE_WIDTH_CELLS * 1.5, 1e-6) && near(across(one), 0, 1e-6) && a, `two lanes each way: the outer lane of the race's half (${across(two).toFixed(1)} cells right of the middle); one-way: on the line (${across(one).toFixed(1)})`)
+  // A car past its next gate's place on the line (it missed the gate) is put back short of the gate, not past it; one
+  // past the gate it took is put back after that gate, not before it.
+  const g0 = lapGates(bay)[0], g1 = lapGates(bay)[1], at = (p) => ({ alongG0: Math.hypot(p.x - line[2], p.z - line[3]) })
+  const past = resetPlace(line, 0, g1.at[0] * CELLS_PER_M, g1.at[1] * CELLS_PER_M, null, (k) => lapGates(bay)[k].radiusM * CELLS_PER_M, null)
+  const toG0 = Math.hypot(past.x - g0.at[0] * CELLS_PER_M, past.z - g0.at[1] * CELLS_PER_M) / CELLS_PER_M
+  check(toG0 >= g0.radiusM && legOf(past.x / CELLS_PER_M, past.z / CELLS_PER_M, bay.start.at, g0.at).u < 1, `a car past its next gate is put back short of it, outside its ${g0.radiusM} m radius (${toG0.toFixed(1)} m from it)`)
+  // A tunnel is one long segment of the graph: a gate inside it is placed along that segment, not at its portal's end,
+  // and a wreck in the bore short of the gate is put back where it is (#704: one was put back 196 m, at the portal).
+  {
+    const g = { at: [100, 0], radiusM: 12 }, c = { ...bay, laps: 1, start: { ...bay.start, at: [0, 0] }, checkpoints: [{ ...bay.checkpoints[0], at: [10, 0], radiusM: 10 }, { ...bay.checkpoints[0], ...g }], finish: { ...bay.finish, at: [300, 0], radiusM: 10 } }
+    const bore = Float64Array.of(0, 0, 100, 0, 2000, 0, 3000, 0) // start, east portal (10 m), a 190 m bore to 200 m, then on
+    const tunnelLine = resetLine(null, c, bore)
+    const inBore = resetPlace(tunnelLine, 1, 700, 3, null, (k) => [10, 12, 10][k] * CELLS_PER_M, null)
+    check(inBore && near(inBore.x, 700, 1e-6) && near(inBore.z, 0, 1e-6), `a wreck in the bore short of its gate is put back where it is, not at the portal (${inBore?.x} cells along, portal at 100)`)
+  }
+  const back = resetPlace(line, 1, bay.start.at[0] * CELLS_PER_M, bay.start.at[1] * CELLS_PER_M, null, (k) => lapGates(bay)[k].radiusM * CELLS_PER_M, null)
+  check(legOf(back.x / CELLS_PER_M, back.z / CELLS_PER_M, g0.at, g1.at).u >= -1e-9 && at(back), 'a car behind the gate it took is put back at or after that gate')
 }
 
 console.log('every way out')
@@ -156,7 +245,7 @@ console.log('every way out')
   const out = page.edits.slice(before)
   check(put.length >= 1 && boxes > 1000 && out.length === put.length && out.every((e, i) => e.data.length === put[i].data.length && e.data.every((v, k) => (k % 7 === 6 ? v === 0 : v === put[i].data[k]))), `the pursuit breakers along Bay to Broadway were stamped into the world (${put.length} breakers, ${boxes} boxes) and end takes exactly those cells back out`)
   check(cuts >= 1, `the drive clipped a breaker's pillar on the way, and its cut went out of the world (${cuts} cut)`)
-  check(racingFeature.state === 'idle' && racingFeature.race === null && page.drive.hold === false && page.drive.boost === null && page.restores === page.looks, 'end: idle, the car its own again, the sky as it was')
+  check(racingFeature.state === 'idle' && racingFeature.race === null && page.drive.hold === false && page.drive.boost === null && page.drive.keep === false && page.restores === page.looks, 'end: idle, the car its own again (it breaks as any other), the sky as it was')
   check(!chromeHidden(), 'and the free-roam chrome is back')
   check(!racingFeature.key({ code: 'KeyR' }), 'and R is rain and the radio\'s again')
   await racingFeature.start(buildRaceConfig({}, courses))
