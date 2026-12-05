@@ -16,7 +16,7 @@ const FINISHES: readonly (readonly [number | null, string])[] = [
 ]
 /** The camera presets a visitor is offered (the adapter has more, for the workshop), with their names. */
 const CAMERAS: readonly (readonly [string, string])[] = [
-  ['three-quarter', 'Three-quarter'], ['front', 'Front'], ['rear', 'Rear'], ['side', 'Side'], ['top', 'Top'],
+  ['three-quarter', 'Corner'], ['front', 'Front'], ['rear', 'Rear'], ['side', 'Side'], ['top', 'Top'],
   ['close', 'Close'], ['close-wheel', 'Wheel'], ['close-badge-front', 'Badge'], ['seat', 'Driver’s seat'],
 ]
 const KNOBS: Record<string, string> = {
@@ -64,9 +64,9 @@ const day = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.va
 const STYLE = /* css */ `
 #podium-panel { position: fixed; z-index: 7; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); bottom: max(16px, env(safe-area-inset-bottom));
   inline-size: min(calc(var(--vx) * 84), calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: calc(var(--vx) * 2);
-  padding: calc(var(--vx) * 4) calc(var(--vx) * 4) calc(var(--vx) * 3); font: 400 14px/1.4 var(--vx-font); color: var(--vx-ink); pointer-events: auto; overflow: hidden; }
+  padding: calc(var(--vx) * 4) calc(var(--vx) * 4) calc(var(--vx) * 3); font: 400 14px/1.4 var(--vx-font); color: var(--vx-ink); pointer-events: auto; overflow: clip; } /* clip: focus and scrollIntoView cannot scroll the header away */
 #podium-panel.folded { bottom: auto; }
-#podium-panel.folded > :not(header) { display: none !important; }
+#podium-panel.folded > :not(header, .vx-canvas) { display: none !important; } /* the card's own voxels are its .vx-canvas */
 #podium-panel header { display: flex; align-items: center; gap: calc(var(--vx) * 2); }
 #podium-panel header h1 { flex: 1; margin: 0; font: 600 15px/1.1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; }
 #podium-panel .build { margin: 0; font: 400 12px/1.35 var(--vx-mono); color: var(--vx-ink-quiet); overflow-wrap: anywhere; }
@@ -92,12 +92,14 @@ const STYLE = /* css */ `
 #podium-panel .light .name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #podium-panel .light .vx-slider { grid-column: 1 / -1; }
 #podium-panel .settings { display: grid; gap: calc(var(--vx) * 2); padding: calc(var(--vx) * 2) 0; }
-#podium-panel .settings label { font-size: 12px; color: var(--vx-ink-quiet); }
+#podium-panel .settings[hidden] { display: none; }
+#podium-panel .settings label { font-size: 12px; color: var(--vx-ink-quiet); margin-block-end: calc(var(--vx) * 1.5); }
 #podium-panel .settings .vx-select { inline-size: 100%; }
 #podium-panel footer { display: flex; gap: calc(var(--vx) * 3); font-size: 12px; }
 #podium-panel footer a { color: var(--vx-link, var(--vx-ink)); }
 @media (max-width: 640px) {
   #podium-panel { top: auto; left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); inline-size: auto; max-block-size: 58vh; }
+  #podium-panel.folded { bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 `
 
@@ -143,7 +145,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
       <details open><summary>Car</summary><div>
         <div class="vx-toggle-group grid3 variants" role="radiogroup" aria-label="Variant"></div>
         <div class="row"><input type="color" class="paint" value="#c8ccd0" aria-label="Paint colour"><span class="grow note">Paint colour</span><button class="vx-button paint-reset" type="button">Factory colour</button></div>
-        <div class="vx-toggle-group grid3 finishes" role="radiogroup" aria-label="Finish">
+        <div class="vx-toggle-group grid2 finishes" role="radiogroup" aria-label="Finish">
           ${FINISHES.map(([id, name]) => `<label><input type="radio" name="podium-finish" value="${id ?? ''}"${id === null ? ' checked' : ''}>${name}</label>`).join('')}
         </div>
         <label class="vx-toggle"><input type="checkbox" role="switch" class="lamps"><span class="vx-switch"></span>Lamps</label>
@@ -167,12 +169,14 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   document.body.append(root)
   const $ = <T extends Element>(sel: string) => root.querySelector(sel) as T
 
-  let kit: { adopt(root?: Element): void } | null = null
+  type Kit = { adopt(root?: Element): void; release(root?: Element): void; refresh(el: Element): void }
+  let kit: Kit | null = null
   const adopt = (node: Element) => { kit?.adopt(node) }
 
   // ── Folding (a phone starts folded: the car first) ──
   const fold = $<HTMLButtonElement>('.fold')
-  const setFolded = (on: boolean) => { root.classList.toggle('folded', on); fold.setAttribute('aria-expanded', String(!on)); fold.textContent = on ? '+' : '–'; fold.title = on ? 'Show the controls' : 'Hide the controls' }
+  // The kit keeps a button's words in its .vx-label, beside the canvas it draws the key on: change those, not the button's.
+  const setFolded = (on: boolean) => { root.classList.toggle('folded', on); fold.setAttribute('aria-expanded', String(!on)); (fold.querySelector(':scope > .vx-label') ?? fold).textContent = on ? '+' : '–'; fold.title = on ? 'Show the controls' : 'Hide the controls'; kit?.refresh(fold) }
   fold.onclick = () => setFolded(!root.classList.contains('folded'))
   if (matchMedia('(max-width: 640px)').matches) setFolded(true)
 
@@ -227,6 +231,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
     // Keyed on the names: the kit's voxels add children of their own to the group.
     if (variants.dataset.names !== names.join('|')) {
       variants.dataset.names = names.join('|')
+      kit?.release(variants)
       variants.innerHTML = names.map((n, i) => `<label><input type="radio" name="podium-variant" value="${i}">${esc(title(n))}</label>`).join('')
       adopt(variants)
     }
@@ -372,7 +377,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
 
   if (!plainOnly) {
     const at = new URL('../kit/src/index.js', import.meta.url).href
-    void import(at).then((k: { adopt(root?: Element): void }) => { kit = k; k.adopt(root) }).catch(() => {})
+    void import(at).then((k: Kit) => { kit = k; k.adopt(root) }).catch(() => {})
   }
   ;(globalThis as unknown as { engine: { podium?: object } }).engine.podium = { root, record }
   return { root }
