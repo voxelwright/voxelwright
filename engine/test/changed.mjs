@@ -24,6 +24,7 @@ export const RULES = [
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
+  [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'workbench-tooling']],
   [/^engine\/sf\/(asset-masks|bake-mesh|workbench)\.mjs$/, 'asset bake, semantic masks, and warm workbench CLI', ['bake-mesh', 'asset-workbench', 'studio']],
   [/^engine\/sf\//, "the SF realm's build and data", ['street', ...REALM]],
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],

@@ -235,6 +235,30 @@ async function handleWorkbenchRoute(req, res, url) {
     return true
   }
 
+  // Diff oracle (#696): the dev-only page module posts its raw capture planes in parts (a single large body overflows
+  // the headless browser's protocol pipe), appended in order under <workbenchDir>/oracle/ and renamed on the last.
+  if (req.method === 'POST' && url.pathname === '/workbench/oracle/capture') {
+    const name = url.searchParams.get('name') ?? ''
+    const offset = Number(url.searchParams.get('offset') ?? '0'), last = url.searchParams.get('last') === '1'
+    if (!/^[\w.-]{1,96}$/.test(name) || name.startsWith('.') || !Number.isSafeInteger(offset) || offset < 0) { send(res, 400, 'bad capture part'); return true }
+    const parts = []
+    let size = 0
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > 64 << 20) { send(res, 413, 'too much'); return true }
+      parts.push(chunk)
+    }
+    const dir = join(workbenchDir, 'oracle'), file = join(dir, `${name}.bin`), part = `${file}.part`
+    await mkdir(dir, { recursive: true })
+    const have = offset === 0 ? 0 : existsSync(part) ? statSync(part).size : -1
+    if (have !== offset) { send(res, 409, `capture part at ${offset}, have ${have}`); return true }
+    if (offset === 0) await writeFile(part, Buffer.concat(parts))
+    else await appendFile(part, Buffer.concat(parts))
+    if (last) renameSync(part, file)
+    send(res, 200, JSON.stringify({ ok: true, path: last ? file : null, bytes: offset + size }), TYPES['.json'])
+    return true
+  }
+
   if (req.method === 'POST' && url.pathname === '/workbench/bake') {
     const body = await readJsonBody(req, res)
     if (!body) return true

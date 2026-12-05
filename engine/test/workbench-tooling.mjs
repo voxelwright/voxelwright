@@ -51,6 +51,8 @@ import {
   DEFAULT_LOG,
   DEFAULT_RENDERS_DIR,
   DEFAULT_STATE,
+  DIFF_ORACLE_ROOT,
+  DIFF_ORACLE_SHOTS,
   extractAndWriteShotRoiCrops,
   fitImageIntoBoxRgba,
   formatUsage,
@@ -59,6 +61,7 @@ import {
   latestPageSourceMtimeMs,
   parseCropRect,
   parseWorkbenchArgs,
+  RICHTER_BAKE_POSE,
   upscaleNearestRgba,
   WORKBENCH_ROOT,
   WORKTREE_ROOT,
@@ -972,6 +975,25 @@ try {
     assert.match(formatUsage(), /--hero-only/, 'usage mentions --hero-only')
     assert.match(formatUsage(), /--crops/, 'usage mentions --crops')
     console.log('  ok   RICHTER_ROI_CROPS, nearest-neighbor 4x upscaling, contact sheet, and --crops/--bake-hero/--hero-only CLI parsing')
+  }
+
+  {
+    // diff-oracle (#696): flags, defaults, and the pose its source pack shares with `bake --id suv`.
+    const p = parseWorkbenchArgs(['diff-oracle', '--bake', '--no-reload', '--shots', 'podium-white-3q,podium-white-rear', '--baseline', 'old/defects.json', '--ss', '3', '--top=12', '--out', 'o'])
+    assert.equal(p.cmd, 'diff-oracle')
+    assert.deepEqual(p.positionals, ['diff-oracle'], '--bake/--no-reload do not swallow a value')
+    assert.equal(p.hasFlag('bake'), true); assert.equal(p.hasFlag('no-reload'), true)
+    assert.equal(p.flag('shots'), 'podium-white-3q,podium-white-rear')
+    assert.equal(p.flag('baseline'), 'old/defects.json'); assert.equal(p.flag('ss'), '3'); assert.equal(p.flag('top'), '12'); assert.equal(p.flag('out'), 'o')
+    const d = parseWorkbenchArgs(['diff-oracle', '--asset', 'car.json'])
+    assert.equal(d.flag('asset'), 'car.json'); assert.equal(d.flag('baseline'), undefined); assert.equal(d.hasFlag('bake'), false)
+    assert.match(formatUsage(), /diff-oracle \[--shots s1,s2\]/, 'usage lists diff-oracle')
+    assert.match(formatUsage(), /--baseline <defects\.json>/, 'usage documents the oracle baseline')
+    assert.deepEqual(DIFF_ORACLE_SHOTS, ['podium-white-3q', 'podium-white-front', 'podium-white-rear'])
+    assert.ok(DIFF_ORACLE_ROOT.endsWith(join('vw-workbench', 'diff-oracle')))
+    assert.deepEqual({ ...RICHTER_BAKE_POSE }, { long: 184, pad: 2, fitTall: 0.357, fitWide: 0.4013, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 })
+    assert.ok(Object.isFrozen(RICHTER_BAKE_POSE))
+    console.log('  ok   diff-oracle CLI parsing, usage, default shots and the shared Richter bake pose')
   }
 
   // ── 12. Batched stageShot skips redundant env/pristine, never skips reset after wreck/night ──

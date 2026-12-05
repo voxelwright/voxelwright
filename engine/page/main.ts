@@ -5627,6 +5627,17 @@ async function main() {
         wake: () => { bodies = Math.max(bodies, 1) },
       }))
       Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
+      // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
+      if (stageWorkbench) {
+        const oracleMod = ['./oracle-glb', 'ts'].join('.')
+        let oracle: Promise<import('./oracle-glb.ts').DiffOracle> | null = null
+        Object.assign((globalThis as unknown as { engine: object }).engine, {
+          oracle: () => oracle ??= (import(oracleMod) as Promise<typeof import('./oracle-glb.ts')>).then((m) => m.createDiffOracle({
+            device, renderer: loadHeroRenderer, heroes: () => falling.list().filter((p) => p.hero && p.cell > 0), view,
+            size: () => [canvas.width, canvas.height], tubeLights: () => march.tubeLights.buffer, knobs: () => march.knobs.buffer,
+          })),
+        })
+      }
       const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
       const defaultLightPreset = lightAsked || (stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
       const assetAsked = query.get('asset')?.trim()
