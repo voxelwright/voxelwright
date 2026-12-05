@@ -92,9 +92,9 @@ function listenRacing(mx: Mixer | undefined) {
   racingOff = () => { removeEventListener('voxelwright:nearmiss', near); removeEventListener('voxelwright:zone', zone); removeEventListener('voxelwright:pursuit-breaker-smash', smash) }
 }
 
-export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }: { music: boolean; query?: URLSearchParams }) {
+export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, defaultStation }: { music: boolean; query?: URLSearchParams; defaultStation?: string }) {
   const music = withMusic ? conductor(voice) : null
-  const radio = createRadio(voice, { ambient: music, query })
+  const radio = createRadio(voice, { ambient: music, query, defaultStation })
   const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind) : null
   let wasDriving = false
   const combat = combatSound(voice)

@@ -116,7 +116,7 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 `voxelwright-studio` (`npx cf deploy --mode studio`) is static assets only: a landing page with two doors, Car Podium and Audio Studio, and every published podium build under `/b/<12 hex>/`. The car is baked on the machine with its sources, so a build is published from there once its commit is pushed:
 
 ```sh
-node deploy/studio.mjs publish --car <worktree>/.voxelwright/workbench/assets/suv.json            # --dry-run builds only
+node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"  # --dry-run builds only
 node deploy/studio.mjs assemble --local <folder of unpacked builds> && (cd deploy && npx cf deploy --mode studio)
 ```
 
