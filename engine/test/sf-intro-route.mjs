@@ -55,8 +55,12 @@ export const BARRIER_CELLS = 5, RAIL_EVERY = 4
 export const OFF_LINE_M = 1
 /** IMPACT: speed lost in IMPACT_WINDOW_S (m/s): 6 m/s in a quarter second is 2.4 g, more than tyres brake at (about 1 g). */
 export const IMPACT_DROP = 6, IMPACT_WINDOW_S = 0.25
-/** AIRBORNE: the car's height above where it rode a moment before, beyond what the road's own grade explains (m). */
-export const AIR_M = 0.6
+/**
+ * AIRBORNE: the car's height above where it rode a moment before, beyond what the road's own grade explains (m). The
+ * grade is read off two rows before it at least AIR_BASE_M apart: the page logs on its frames, so two rows can land
+ * 0.1 m apart, and their slope is noise (a centimetre between them is 10%).
+ */
+export const AIR_M = 0.6, AIR_BASE_M = 4
 /** FELL: this far (m) under the surveyed road. STALL: under STALL_MS (m/s) for STALL_S after having been at speed. */
 export const FELL_M = 3, STALL_MS = 5, STALL_S = 1.5
 /** The drive's car is the page's own with the fleet's coupe's motor (sf/fleet.mjs `coupe`: top 590 cells a second, 212 km/h), so that 160 km/h is under its top. The Richter K3 is an SUV there (top 420, 151 km/h; 187 on boost). */
@@ -240,9 +244,11 @@ export function driveFaults(log, events = []) {
     let j = i
     while (j > 0 && r.t - log[j - 1].t <= IMPACT_WINDOW_S && log[j - 1].s <= r.s) j--
     if (j < i && log[j].v - r.v >= IMPACT_DROP) flags.push({ kind: 'IMPACT', s: r.s, lat: r.lat, value: log[j].v - r.v, note: `speed lost in ${IMPACT_WINDOW_S} s (m/s)` })
-    // Height against a line through the two rows before: a road's grade changes slowly, a launch does not.
-    if (i >= 2 && log[i - 2].s < log[i - 1].s && log[i - 1].s < r.s && r.s - log[i - 2].s < 30) {
-      const a = log[i - 2], b = log[i - 1], expect = b.y + ((b.y - a.y) / (b.s - a.s)) * (r.s - b.s)
+    // Height against a line through two rows before: a road's grade changes slowly, a launch does not.
+    let k = i - 2
+    while (k >= 0 && log[i - 1].s - log[k].s < AIR_BASE_M) k--
+    if (k >= 0 && log[i - 1].s < r.s && r.s - log[k].s < 30 + AIR_BASE_M) {
+      const a = log[k], b = log[i - 1], expect = b.y + ((b.y - a.y) / (b.s - a.s)) * (r.s - b.s)
       if (Math.abs(r.y - expect) >= AIR_M) flags.push({ kind: 'AIRBORNE', s: r.s, lat: r.lat, value: r.y - expect, note: 'height off the grade it was riding (m)' })
     }
     if (r.v > 20) { fast = true; slowSince = null }

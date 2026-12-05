@@ -289,6 +289,11 @@ test('IMPACT: speed lost at once, and braking is not one', () => {
 test('AIRBORNE: off the grade it was riding, and a hill is not', () => {
   assert.deepEqual(kinds(driveFaults(drive((r, i) => { if (i === 50) r.y += AIR_M + 0.1 }))), ['AIRBORNE'])
   assert.deepEqual(driveFaults(drive((r, i) => { r.y += i * 0.15; r.road += i * 0.15 })), [], 'a 6.7% climb')
+  // Two rows logged 0.1 m apart and a centimetre out, then the next one 7.7 m on: the drive at 11,057 m. The grade read
+  // off those two alone put the car 0.98 m off it.
+  const close = drive(), at = close[50]
+  close.splice(51, 3, { ...at, t: at.t + 0.002, s: at.s + 0.1, y: at.y - 0.01 })
+  assert.deepEqual(driveFaults(close), [], 'rows too close to read a grade from')
 })
 test('FELL: the car under the road', () => assert.ok(kinds(driveFaults(drive((r, i) => { if (i >= 50) r.y = r.road - FELL_M - 1 }))).includes('FELL')))
 test('STALL: stopped after being at speed, once', () => {
