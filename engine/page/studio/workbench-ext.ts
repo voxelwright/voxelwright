@@ -1,5 +1,5 @@
 // Native in-game Studio Extension for the generalized Asset Workbench (#630):
-// Exposes the Studio Podium & NFS Heat–style configurable lighting deck, camera/debug/scenario controls,
+// Exposes the Studio Podium & tuning-garage lighting deck, camera/debug/scenario controls,
 // T3 bug context collector, and `game_ext_workbench_*` MCP tools.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { PieceDebugView } from '../pieces.ts'
@@ -65,7 +65,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           const variantRow = el('div', 'st-row')
           stageCard.append(envRow, assetRow, variantRow)
 
-          // 2. Studio Lighting Presets (NFS Heat LED rigs + Outdoor Sunlight)
+          // 2. Studio Lighting Presets (garage LED rigs + outdoor sunlight)
           const presetCard = el('div', 'st-card st-accent-card')
           presetCard.append(el('div', 'st-card-title', 'Lighting Presets (Tube Rigs & Sun)'))
           const presetPills = el('div', 'st-pills')

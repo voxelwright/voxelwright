@@ -1,4 +1,4 @@
-// Configurable Studio Lighting Rig & NFS Heat–inspired linear LED tube presets (#630).
+// Configurable Studio Lighting Rig & tuning-garage linear LED tube presets (#630).
 // Generalized for any asset on the Studio Podium or in the city; auto-scales around asset bounds.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 
@@ -131,7 +131,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         floorGloss: 0.94,
         envDim: 1,
         tubes: [
-          // Large crisp overhead rectangular light loop (y = 29 = 2.9 m, frames top of hero shot like NFS Heat Refs A & C)
+          // Large crisp overhead rectangular light loop (y = 29 = 2.9 m, frames top of hero shot like garage refs A & C)
           t('ov-left', 'Overhead Left', 'overhead', [-32, 29, -22], [32, 29, -22], white, 3.8, 0.42),
           t('ov-right', 'Overhead Right', 'overhead', [-32, 29, 22], [32, 29, 22], white, 3.8, 0.42),
           t('ov-front', 'Overhead Front', 'overhead', [32, 29, -22], [32, 29, 22], white, 3.6, 0.42),
@@ -172,7 +172,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         floorGloss: 0.96,
         envDim: 1,
         tubes: [
-          // Clean monumental double-rail magenta V-chevrons grounded on the floor towering past frame top (NFS Heat Ref B).
+          // Clean monumental double-rail magenta V-chevrons grounded on the floor towering past frame top (garage ref B).
           // Inner & outer V-rails meet cleanly at floor apex (y = 0.0) and extend past y = 78 so zero ends dangle in frame!
           t('chev-f1-l', 'Front Chevron 1L', 'chevron', [36, 0.0, -3], [36, 78, -56], magenta, 3.8, 0.38),
           t('chev-f1-r', 'Front Chevron 1R', 'chevron', [36, 0.0, -3], [36, 78, 50], magenta, 3.8, 0.38),
@@ -190,7 +190,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
           t('neon-ov-1', 'Overhead Ribbon 1', 'overhead', [-30, 29, -8], [30, 29, -8], hotPink, 3.6, 0.32),
           t('neon-ov-2', 'Overhead Ribbon 2', 'overhead', [-30, 29, 8], [30, 29, 8], hotPink, 3.6, 0.32),
           // Rich off-camera rear softbox magenta fill bars behind the rear camera (-x = -66) so the rear hatch & fenders
-          // glow with vivid NFS Heat Ref B magenta paint sheen instead of dark brown!
+          // glow with vivid garage ref B magenta paint sheen instead of dark brown!
           t('neon-rear-fill', 'Rear Bounce Fill', 'overhead', [-66, 22, -32], [-66, 22, 32], hotPink, 5.8, 0.55),
           t('neon-rear-low', 'Rear Lower Key', 'overhead', [-66, 10, -24], [-66, 10, 24], magenta, 4.8, 0.50),
         ],
