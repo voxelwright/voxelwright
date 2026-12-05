@@ -59,7 +59,7 @@ async function main() {
       const pkg = join(dir, 'node_modules/esbuild/package.json')
       if (existsSync(pkg)) return createRequire(join(dir, 'package.json'))('esbuild')
     }
-    return fail('esbuild not found: npm ci --prefix engine')
+    return fail('esbuild not found: the engine bundles with the esbuild in site/ or deploy/, so run npm ci --prefix site')
   })()
   const commit = arg('commit', null) ?? git('rev-parse', 'HEAD')
   const branch = arg('branch', null) ?? git('rev-parse', '--abbrev-ref', 'HEAD')
