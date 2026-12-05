@@ -17,6 +17,7 @@
 // Fetched lazily after `seen.near`, adding zero bytes to cold load and zero `/bay/map.bin` fetches before EXPLORE click.
 import type { Explore, Needs as ExploreNeeds } from './explore.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
+import { drops, type Cam } from './homecoming.ts'
 import { behindAt } from './person.ts'
 import { cameraMatrices, type MapCamera } from './map-gpu.ts'
 import { sampleElevation } from './nav-data.ts'
@@ -65,8 +66,30 @@ export interface EntryNeeds extends ExploreNeeds {
   day(): number
 }
 
+/** A player's arrival as the realm opens (#711, homecoming.ts): where it ends, and what main.ts does on the way down. */
+export interface Arrival {
+  /** Where it ends (metres; facing 0 north) and the title shown there. */
+  goal: { x: number; z: number; yaw: number; name: string; sub?: string; /** The map pin's label. */ pin?: string; /** Stand exactly here when there is footing (a saved place), rather than the nearest place with a view. */ exact?: boolean }
+  /** The map camera it opens on (metres). */
+  from: Cam
+  /** The tiles round the goal are in: where the player will stand (cells). The last car is made again from here. */
+  ready?(stand: { at: V3; yaw: number }): void
+  /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
+  spot?(stand: { at: V3; yaw: number }): { at: V3; yaw: number } | null
+  /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
+  landed?(at: { at: V3; yaw: number }, spotted: boolean): void
+  /** Each drop of the camera begins (its number from 0): a sound. */
+  drop?(i: number): void
+  /** The map has drawn over the world (or the arrival gave way to the dive): a cover over the page may go. */
+  shown?(): void
+}
+
 export interface EntryController {
   readonly state: Explore['state']
+  /** The arrival (#711): the map opens over `from`, then comes down onto the goal in a few swift drops. */
+  arrive(a: Arrival): Promise<void>
+  /** Opens the map to choose a place, from the realm (the settings' Choose a place). */
+  choose(): void
   /** Enters San Francisco via 3D Map-to-Reality Optical Dive (defaults to the iconic scenic spot). */
   enter(target?: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void>
   /** Fast-travels from the 3D Map via optical dive from the user's current map camera. */
@@ -320,6 +343,13 @@ export function createEntry(o: EntryNeeds): EntryController {
       backBtn.addEventListener('click', () => void back())
       foot.prepend(backBtn)
     }
+    // The map to choose a place from, wherever the arrival put the player (#711).
+    let chooseBtn = foot?.querySelector<HTMLButtonElement>('button.choose') ?? null
+    if (foot && !chooseBtn) {
+      chooseBtn = Object.assign(document.createElement('button'), { className: 'vx-button choose', type: 'button', textContent: 'Choose a place', title: 'Open the map to choose a place (M)' })
+      chooseBtn.addEventListener('click', () => choose())
+      foot.prepend(chooseBtn)
+    }
     const up = ui.root.querySelector<HTMLButtonElement>('.act .up')
     const down = ui.root.querySelector<HTMLButtonElement>('.act .down')
     let walks = ui.root.querySelector<HTMLButtonElement>('.act .walks')
@@ -365,8 +395,8 @@ export function createEntry(o: EntryNeeds): EntryController {
         if (down) down.hidden = afoot
       })
     }
-    if (!adoptKit(backBtn, walks)) {
-      const wait = setInterval(() => { if (adoptKit(backBtn, walks)) clearInterval(wait) }, 200)
+    if (!adoptKit(backBtn, chooseBtn, walks)) {
+      const wait = setInterval(() => { if (adoptKit(backBtn, chooseBtn, walks)) clearInterval(wait) }, 200)
     }
   }
 
@@ -708,6 +738,182 @@ export function createEntry(o: EntryNeeds): EntryController {
     })
   }
 
+  // ── The arrival (#711): the map over downtown, then a few swift drops onto the player ──
+  const runArrival = async (a: Arrival): Promise<void> => {
+    o.jumped()
+    cancelRun?.()
+    if (o.map?.picking) o.map.closeEntry()
+    o.prewarmShared?.()
+    let cancelled = false
+    const stops: (() => void)[] = []
+    let resolvePending: (() => void) | null = null
+    const entering = !o.first.engaged
+    const g = a.goal
+    const cleanup = () => {
+      if (cancelled) return
+      cancelled = true
+      for (const s of stops.splice(0)) s()
+      o.shot(null)
+      o.focus(null)
+      o.map?.setDive(null)
+      setGoing(false)
+      if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { o.setFov(o.home().fov); state = 'idle' }
+      a.shown?.()
+      resolvePending?.()
+      resolvePending = null
+    }
+    cancelRun = cleanup
+    state = 'going'
+    setGoing(true)
+    times.went = performance.now()
+    o.alight()
+    if (o.me.on) o.me.walk(false)
+
+    const streamP = warmSpot(g.x, g.z)
+    let streamDone = false
+    void streamP.then(() => { streamDone = true; times.loaded ||= performance.now() })
+    // The arrival opens on the map: it waits for it (it is fetched as the page loads), and without it is the dive.
+    const mapOk = await Promise.race([o.ensureMap(), new Promise<false>((r) => setTimeout(() => r(false), 9000))])
+    if (cancelled) return
+    if (!mapOk || !o.map?.ready) { cancelRun = null; a.shown?.(); return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }) }
+
+    // Where they will be: the goal itself where a saved place has footing, else the nearest clear street place; and
+    // what they are doing near there (a seat, a shop's front), found as soon as the tiles are in, so that the last
+    // car is parked beside that.
+    let stood: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null, spotted = false
+    const standing = () => {
+      if (stood) return stood
+      const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
+      const st = f !== null ? { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN, onFoot: true } : findStreetSpot(g.x, g.z, g.yaw)
+      const sp = st.onFoot ? a.spot?.({ at: st.at, yaw: st.yaw }) ?? null : null
+      spotted = !!sp
+      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN, onFoot: true } : st
+      if (stood.onFoot) a.ready?.({ at: stood.at, yaw: stood.yaw })
+      return stood
+    }
+    const reduced = still.matches
+    const plan = drops(a.from, g, reduced)
+    const OPEN = reduced ? 1.0 : 0.85, SWING = 0.62, WAIT_MOST = 3.2
+    const aspect = () => Math.max(0.4, (o.canvas.clientWidth || innerWidth) / Math.max(1, o.canvas.clientHeight || innerHeight))
+    const groundAt = (xM: number, zM: number) => {
+      const c = o.terrainAt(Math.round(xM * M), Math.round(zM * M)) / M
+      if (streamDone && Number.isFinite(c) && c >= 0) return c
+      return o.map?.data ? sampleElevation(o.map.data, xM, zM) : Math.max(0, c)
+    }
+    let groundM = groundAt(a.from.cx, a.from.cz)
+    const camOf = (c: Cam, t: number): MapCamera => ({
+      cx: c.cx, cz: c.cz, yaw: c.yaw, tilt: c.tilt, span: c.span, style: 1, extrude: 1, targetOffsetY: 0,
+      playerX: g.x, playerZ: g.z, routeAlong: 0, routeFadeLen: 0, time: t, destActive: true, destX: g.x, destZ: g.z,
+      night: clamp(1 - o.day(), 0, 1),
+    })
+    const dissolveHi = 680, dissolveLo = 165
+    /** Draws the map at a camera, and puts the world's eye exactly where the map's is (so the street is under it as it fades). */
+    const show = (c: Cam, fade?: number) => {
+      const cam = camOf(c, performance.now() / 1000)
+      const { eye } = cameraMatrices(cam, aspect())
+      groundM += (groundAt(c.cx, c.cz) - groundM) * 0.12
+      setPose([eye[0] * M, (eye[1] + groundM) * M, eye[2] * M], c.yaw, clamp(c.tilt - Math.PI / 2, -1.48, -0.1))
+      o.setFov(36)
+      const shown = fade ?? (c.span > dissolveHi ? 1 : c.span < dissolveLo ? 0 : smooth((c.span - dissolveLo) / (dissolveHi - dissolveLo)))
+      if (shown > 0.005) o.map!.setDive({ cam, opacity: shown, target: { x: g.x, z: g.z, name: g.pin ?? g.name } })
+      else o.map!.setDive(null)
+    }
+    const between = (p: Cam, q: Cam, u: number): Cam => {
+      const e = easeInOutCubic(u)
+      return { cx: p.cx + (q.cx - p.cx) * e, cz: p.cz + (q.cz - p.cz) * e, yaw: p.yaw + turnTo(p.yaw, q.yaw) * e, tilt: p.tilt + (q.tilt - p.tilt) * e, span: p.span * Math.pow(q.span / p.span, e) }
+    }
+    show(a.from, 1)
+
+    await new Promise<void>((resolve) => {
+      resolvePending = resolve
+      // Segments: the opening (-1), each drop, then the swing into the body.
+      let seg = -1, began = performance.now(), cutRequested = false, waited = 0
+      let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
+      let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
+      const camAt = (i: number) => (i < 0 ? a.from : plan[i].to)
+      const settle = () => (spot ??= standing())
+      const finish = () => {
+        if (cancelled) { resolve(); return }
+        resolvePending = null
+        o.shot(null)
+        o.focus(null)
+        o.map?.setDive(null)
+        setGoing(false)
+        for (const s of stops.splice(0)) s()
+        const sp = settle()
+        if (!swingFrom) { spawnAtSpot(sp); if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted) }
+        o.setFov(openFov())
+        showTitle(g.name, g.sub ?? '')
+        times.settled = performance.now()
+        state = 'in'
+        if (entering) o.first.engage()
+        furnishRealm()
+        cancelRun = null
+        a.shown?.()
+        resolve()
+      }
+      const down = () => {
+        o.map?.setDive(null)
+        const sp = settle()
+        spawnAtSpot(sp)
+        // (Already sitting, or at the shop, as the camera comes to them.)
+        if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted)
+        swingFrom = { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
+        seg = plan.length
+        began = performance.now()
+      }
+      stops.push(skipping(times.went, false, () => { cutRequested = true; if (streamDone) { if (!swingFrom) down(); finish() } }))
+      o.shot({
+        after() {
+          if (cancelled) return
+          const now = performance.now(), t = (now - began) / 1000
+          if (streamDone) standing()
+          if (seg === -1) {
+            // The opening: the map over downtown, turning a little as it waits.
+            show({ ...a.from, yaw: a.from.yaw + 0.05 * t }, 1)
+            // (The map has drawn for a while now: the cover over the page may go.)
+            if (t > 0.3) a.shown?.()
+            if (t >= OPEN || cutRequested) { seg = 0; began = now; a.drop?.(0) }
+            return
+          }
+          if (seg < plan.length) {
+            const d = plan[seg], from = seg === 0 ? { ...a.from, yaw: a.from.yaw + 0.05 * OPEN } : camAt(seg - 1)
+            if (reduced) {
+              // Still pictures, one after the next: no camera motion; the last fades into the street.
+              const last = seg === plan.length - 1
+              show(d.to, last ? 1 - smooth(t / 0.45) : 1)
+            } else show(t < d.s ? between(from, d.to, t / d.s) : d.to)
+            const done = t >= d.s + d.hold || (cutRequested && streamDone)
+            // The last drop turns the map into the street: not before the street is there (at most WAIT_MOST more).
+            const next = seg + 1
+            if (done && next === plan.length - 1 && !streamDone && waited < WAIT_MOST) { waited = Math.max(waited, t - d.s - d.hold); return }
+            if (done && next < plan.length) { seg = next; began = now; a.drop?.(next); return }
+            if (done && (streamDone || t > d.s + d.hold + WAIT_MOST)) {
+              down()
+              if (cutRequested || reduced) finish()
+            }
+            return
+          }
+          const u = clamp(t / SWING, 0, 1), e = easeOutCubic(u), sp = spot!
+          const targetEye = sp.onFoot ? behindAt(sp.at, sp.yaw, sp.pitch, 0) : sp.at
+          setPose(mix3(swingFrom!.at, targetEye, e), swingFrom!.yaw + turnTo(swingFrom!.yaw, sp.yaw) * e, swingFrom!.pitch + (sp.pitch - swingFrom!.pitch) * e)
+          o.setFov(swingFrom!.fov + (openFov() - swingFrom!.fov) * e)
+          if (u >= 1) finish()
+        },
+      })
+    })
+  }
+
+  const arrive = (a: Arrival): Promise<void> => {
+    if (activeRun) return activeRun
+    const run = runArrival(a).finally(() => { activeRun = null })
+    activeRun = run
+    return run
+  }
+
+  /** The map, to choose a place from: in the realm its Visit dives there (minimap.ts `onVisit`). */
+  const choose = () => { if (state === 'in' && o.map) o.map.toggle(true) }
+
   // ── Enter / Visit / Cancel / Back ──
   const enter = (target?: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void> => {
     if (activeRun) return activeRun
@@ -816,6 +1022,8 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   return {
     get state() { return state },
+    arrive,
+    choose,
     enter,
     visit,
     cancelDive,

@@ -166,6 +166,14 @@ export interface Neighborhood {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
     plazas: { name: string; id: string; archetype: string; distM: number; benches: number; x: number; z: number }[]
   }
+  /**
+   * Where the player may be found when they arrive (#711, homecoming.ts `pick`), within `radiusM` of (xM, zM), among
+   * the squares and shops round there (built now if they were not): a bench's seat, a café table's seat, a shop's
+   * front facing in. Cells; yaw 0 north.
+   */
+  spots(xM: number, zM: number, radiusM: number): { x: number; y: number; z: number; yaw: number; kind: 'bench' | 'patio' | 'shop'; name?: string }[]
+  /** Keeps away the neighbour who would sit or stand at a place (cells) while the player is there; null lets them back. */
+  claim(at: { x: number; z: number } | null): void
   visibleSigns(): { id: string; title: string; kind: SignSpec['kind']; category: string }[]
   /** Every pair of the placed signs that share a slot on a wall (sign-slots.ts `signConflicts`): none, when all is well. */
   signConflicts(): string[]
@@ -1188,6 +1196,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   const folkList: Person[] = []
+  /** Where the player is (`claim`): nobody else is drawn there. */
+  let claimed: { x: number; z: number } | null = null
   const folk = (view: View, seconds: number): readonly Person[] => {
     folkList.length = 0
     if (!enabled || !ready) { activePeopleCount = 0; return folkList }
@@ -1199,6 +1209,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const eyeX = view.eye[0], eyeZ = view.eye[2]
 
     const emitSpot = (sp: CrowdSpot) => {
+      if (claimed && Math.abs(sp.x - claimed.x) < 6 && Math.abs(sp.z - claimed.z) < 6) return
       if (sp.dayOnly && !isDay) return
       if (sp.threshold > activity) return
       const dx = sp.x - eyeX, dz = sp.z - eyeZ
@@ -1319,6 +1330,22 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       plazas.sort((a, b) => a.distM - b.distM)
       return { shops, plazas }
     },
+    spots(xM, zM, radiusM) {
+      // The squares and shops round there are built now, not when the eye next moves.
+      lastSyncX = -1e9
+      refreshAround(xM, zM)
+      const out: { x: number; y: number; z: number; yaw: number; kind: 'bench' | 'patio' | 'shop'; name?: string }[] = []
+      const within = (x: number, z: number) => Math.hypot(x / M - xM, z / M - zM) <= radiusM
+      for (const b of activePlazas.values()) for (const sp of b.crowd) if (sp.role === 'sit' && within(sp.x, sp.z)) out.push({ x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, kind: 'bench', name: b.plaza.label })
+      for (const b of activeShops.values()) {
+        for (const sp of b.crowd) if (sp.role === 'sit' && within(sp.x, sp.z)) out.push({ x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, kind: 'patio', name: b.shop.n })
+        // At its door, a step out on the pavement, looking in.
+        const s = b.shop, out1 = Math.min(Math.max(0.8, s.sw - 0.6), b.outOffsetM + 1.2), x = (s.x + s.nx * out1) * M, z = (s.z + s.nz * out1) * M
+        if (within(x, z)) out.push({ x, y: b.groundM * M, z, yaw: Math.atan2(-s.nx, s.nz), kind: 'shop', name: s.n })
+      }
+      return out
+    },
+    claim(at) { claimed = at ? { x: at.x, z: at.z } : null },
     visibleSigns() {
       return activeSignSpecs.map((s) => ({ id: s.id, title: s.title, kind: s.kind, category: s.category }))
     },

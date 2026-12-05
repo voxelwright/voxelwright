@@ -107,6 +107,19 @@ The way in is a neon sign on the corner of 555 California St, the tallest thing 
 2. **Play here** starts at the selected spot. On a wide desktop window the button is centered below the initial spawn pin. Press Enter when the button has focus. This runs the 3D Map-to-Reality Optical Dive straight from the current map camera with zero jump, locking the live voxel and far-model camera pixel-for-pixel behind it, optically dissolving the stylized map into 10 cm streets, and swinging behind your body on foot. Any key or tap after 420 ms skips to the end once tiles arrive. With `prefers-reduced-motion` the picture holds a still frame with a stage cue (`Heading to …`) while tiles arrive, then cross-fades straight onto the street.
 3. **Back to the view** (Backquote, or the button at the foot of the settings panel) arcs smoothly back to the park. You get off any vehicle first. The world is not reloaded: what you broke stays broken.
 
+### The arrival
+
+With `?arrival=1` (until it becomes the default) the game skips the map picker. Until the map has drawn, a cover in the map's sea colour sits under the loader, so the loader fades onto the map and never onto the first view. Once the realm is ready, the map opens over downtown from the north-west: the Transamerica Pyramid, 555 California and the Salesforce Tower stand out of the Financial District, with the Bay Bridge beyond. After a moment it comes down onto you in swift, eased drops, each with a soft whoosh and a short pause. There are three drops, or four when you were across the city. During the last drop the map dissolves into the 10 cm streets, and the camera swings in behind you on foot (`engine/page/homecoming.ts` decides, and `engine/page/entry.ts` `arrive` flies the camera).
+
+- **Where:** your saved place on foot (the `place` record), stood on exactly when there is room for a body there. Without one, it is where you left your last car. Without either, it is Columbus Ave in North Beach, facing the Transamerica Pyramid.
+- **What you are doing:** if a bench in a square or a café's table is within 50 m (a square's benches line its paths), you are sitting at it, and the neighbour who would sit there stays away. Otherwise, if a shop front is within 30 m, you stand at its door looking at your phone. Otherwise you stand where you were. You get up as soon as you walk, fly or drive.
+- **Your car:** the last car you drove (the `car` record) is made again and parked by where you are found. That is the garage's car in its model and colour, or a street car such as the Richter K3 in its paint. It is parked where you left it if that is still clear street within 25 m, else at the nearest kerb a few metres away. A made thing, or a car left more than 4 km away, is not brought.
+- **Skipping:** any key or tap after 420 ms skips to the end once the tiles round the place have arrived.
+- **Reduced motion:** two still pictures of the map, the first over downtown and the second over your place, then the street fades in. The camera does not move.
+- Nothing is remembered while the arrival plays. **Settings → Choose a place** opens the map, and its **Visit** dives anywhere.
+
+`node engine/test/homecoming.mjs` checks the rules without a page. `node engine/test/sf-arrival.mjs` runs the arrival in San Francisco on a desk and a phone, from a save, from no save and with reduced motion.
+
 A realm with no sign that leads in (`?boards=0`) enters on any key or click on the picture. Wishes made without an explicit wand target (`engine/page/maker.ts`) check overhead clearance and afternoon sunlight so a first wish made on a rooftop (such as the arrival roof of 555 California St, beside the PLAY sign) steps clear of sign legs, panels, and shadows into open sunlit space in view.
 
 ## On foot and flying
@@ -450,7 +463,7 @@ The game keeps one save in this browser: a single `localStorage` entry, `voxelwr
 | Record | What it holds | Written by |
 | --- | --- | --- |
 | `place` | Where you last stood on foot (cells and facing), with the realm and the release it belongs to | `remember.ts`, once a second, when you have walked more than 1 m or turned |
-| `car` | The last car you drove (the garage car's model and colour, or another car's name), where it came to rest after you got out, and when | `remember.ts`, while you drive it and as it rolls to a stop |
+| `car` | The last car you drove, where it came to rest after you got out, and when. It is the garage car's model and colour, or a street car's (or the realm's kept car's) model, paint and name, or only the name of anything else that drives. The arrival makes the first two again beside you | `remember.ts`, while you drive it and as it rolls to a stop |
 | `visit` | Your first and last visit, and how many visits (a return after half an hour counts again) | `remember.ts` |
 | `intro` | Whether the first-visit intro is unseen, skipped or completed | the intro |
 | `loader` | The loading sequence you chose | the loading page |
@@ -485,6 +498,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `fov`, `roll` | Both | Lens width and roll, in degrees |
 | `ll=lat,lon` | Both | Start at that place on Earth in a Bay world (not in a shared world). Two finite numbers, or it is ignored |
 | `first=0` | Realm | Skip the first view |
+| `arrival=1` | Realm | Open with the arrival: the map over downtown, then down onto your saved place beside your last car (`engine/page/homecoming.ts`) |
 | `scenario=<name>`, `seed=N` | Realm | Skip the first view and pre-seed a deterministic downtown San Francisco scenario (`pileup-intersection`, `blasted-block`, `rush-hour-rain-night`, `freeway-chain`, `settings-mid-chaos`, `streaming-dash`, `tower-collapse`) via `engine/page/scenarios.ts` |
 | `walk=1` | Both | Start on foot |
 | `living=car`, `living=finecar` | Both | A test car in the street ahead |

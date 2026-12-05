@@ -53,13 +53,15 @@ export interface PlaceRecord extends Pose, Pinned {}
 /**
  * What car it was, enough to make it again:
  * - `summon`: the garage's car (summon.ts `CarChoice`: `model` a key of `carModels`, `color` a key of `carColors`).
- * - `street`: a street car the player took (street.ts `Model.id` and its paint variant, -1 its base paint). Its model
- *   id is also a garage model where it is in `fleetModels` (valet-models.ts), which is how it is made again.
+ * - `street`: a street car the player took, or the realm's kept car (street.ts `Model.id` and its paint variant, -1 its
+ *   base paint). Its model id is also a garage model where it is in `fleetModels` (valet-models.ts), which is how it
+ *   is made again (#711, summon.ts `restore`); `coat` is the paint word its body was drawn in (kinds.rs: the colour in
+ *   bits 8-15), so it is made again in its colour without the street's library.
  * - `other`: anything else that drives (a made thing, a kept library car): named only, not made again.
  */
 export type CarKind =
   | { from: 'summon'; model: string; color: string }
-  | { from: 'street'; model: string; paint: number; name: string }
+  | { from: 'street'; model: string; paint: number; name: string; coat?: number }
   | { from: 'other'; name: string }
 
 /** The last car the player drove, and where it was when they got out (or when the page closed with them in it). */
@@ -181,7 +183,7 @@ const isCarKind = (c: unknown): c is CarKind => {
   if (!obj(c)) return false
   switch (c.from) {
     case 'summon': return str(c.model, 64) && str(c.color, 64)
-    case 'street': return str(c.model, 64) && Number.isInteger(c.paint) && (c.paint as number) >= -1 && str(c.name, 128)
+    case 'street': return str(c.model, 64) && Number.isInteger(c.paint) && (c.paint as number) >= -1 && str(c.name, 128) && (c.coat === undefined || (Number.isInteger(c.coat) && (c.coat as number) >= 0 && (c.coat as number) < 2 ** 31))
     case 'other': return str(c.name, 128)
     default: return false
   }

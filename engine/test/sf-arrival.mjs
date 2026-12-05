@@ -1,0 +1,133 @@
+// The arrival in San Francisco (#711, page/homecoming.ts, entry.ts `arrive`, `?arrival=1`): once the realm is ready
+// the map opens over downtown and comes down in a few swift drops onto the player.
+//
+//   - A returning player (a saved place at Washington Square, their last car, the garage's blue coupe) lands within
+//     reach of that place, sitting on one of the square's benches, the car made again and parked beside them; nothing
+//     is remembered while it plays; they stand up as they walk off; the map picker never opened.
+//   - A first visit (no save) lands at North Beach, with no car.
+//   - Reduced motion: fewer drops, still pictures.
+//   - A phone held upright lands the same way.
+// Frames along the way are saved for looking at (`--shots`).
+//
+//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/arrival] [--headed]
+import { mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { chromium } from 'playwright'
+import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { plain } from '../player/serve.mjs'
+import { SEAT_REACH } from '../page/homecoming.ts'
+
+const dist = arg('dist', join(here, 'dist-sf'))
+const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'arrival'))
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+if (!has('no-build')) {
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
+}
+mkdirSync(shots, { recursive: true })
+const site = await plain(dist, '127.0.0.1', 0)
+const back = await turn()
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
+const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+
+/** Washington Square (32 benches in places.json), and the coupe left on Union St beside it. Cells. */
+const PLACE = { x: 519_300, y: 0, z: 661_250, yaw: 1.4, realm: 'sf', release: null }
+const CAR = { car: { from: 'summon', model: 'coupe', color: 'Blue' }, pose: { x: 519_500, y: 0, z: 661_760, yaw: 1.57 }, left: Date.now() - 3_600_000, realm: 'sf', release: null }
+const FIRST = { x: 521_250, z: 663_400 }
+const saved = (records) => JSON.stringify({ v: 1, records: Object.fromEntries(Object.entries(records).map(([k, value]) => [k, { at: Date.now() - 3_600_000, value }])) })
+
+/** Opens the page with a save, watches the arrival, and saves a frame every `every` ms while it plays. */
+async function arrive(name, { records = null, viewport = { width: 1280, height: 720 }, reduced = false, every = 300, mobile = false } = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(mobile ? { isMobile: true, hasTouch: true } : {}), ...(reduced ? { reducedMotion: 'reduce' } : {}) })
+  if (records) await ctx.addInitScript((blob) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('voxelwright.save', blob); sessionStorage.setItem('seeded', '1') } }, saved(records))
+  const page = await ctx.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(`${site.url}/sf/index.html?arrival=1`)
+  await page.waitForFunction(() => globalThis.engine?.homecoming, null, { timeout: 120_000 })
+  const began = Date.now()
+  const frames = [], held = new Set(), states = new Set()
+  let n = 0
+  while (!(await page.evaluate(() => globalThis.engine.homecoming.landed)) && Date.now() - began < 40_000) {
+    const s = await page.evaluate(() => ({ held: globalThis.engine.remembering.held, state: globalThis.engine.explore?.state, picking: !!globalThis.engine.map?.picking }))
+    for (const h of s.held) held.add(h)
+    states.add(s.state + (s.picking ? '+picking' : ''))
+    const file = join(shots, `${name}-${String(n++).padStart(2, '0')}.png`)
+    await page.screenshot({ path: file })
+    frames.push(file)
+    await page.waitForTimeout(every)
+  }
+  const ms = Date.now() - began
+  await page.waitForTimeout(1500)
+  await page.screenshot({ path: join(shots, `${name}-landed.png`) })
+  const got = await page.evaluate(() => {
+    const e = globalThis.engine, h = e.homecoming, f = e.me.feet, car = e.carSummon?.car ?? null, w = car ? e.alive.where(car) : null
+    return { goal: { from: h.goal.from, x: h.goal.x, z: h.goal.z }, spot: h.spot, car: h.car, dropped: h.dropped, landed: h.landed, feet: f ? f.at : null, carAt: w ? w.at : null, sit: e.me.limbs?.move?.name ?? null, phone: e.me.phoneReading, engaged: e.first.engaged, state: e.explore.state, held: e.remembering.held, saved: e.save.get('car') }
+  })
+  return { page, ctx, got, ms, held: [...held], states: [...states], errors, frames }
+}
+
+try {
+  console.log('\nreturning, desk (1280x720): Washington Square with the blue coupe')
+  {
+    const r = await arrive('desk', { records: { place: PLACE, car: CAR, visit: { first: Date.now() - 86_400_000, last: Date.now() - 3_600_000, count: 3 } } })
+    const { got } = r
+    check(got.landed && got.engaged && got.state === 'in', `the arrival lands in the realm (${got.state}, in ${(r.ms / 1000).toFixed(1)} s from ready)`)
+    check(r.ms < 15_000, `it lands within 15 s of the realm being ready (${(r.ms / 1000).toFixed(1)} s)`)
+    check(got.goal.from === 'saved' && got.dropped >= 3 && got.dropped <= 4, `from the saved place, in ${got.dropped} drops (3 to 4, then the swing)`)
+    check(!r.states.some((s) => s.includes('picking')), `the map picker never opened (${r.states.join(', ')})`)
+    check(r.held.includes('arrival') && !got.held.includes('arrival'), `nothing is remembered while it plays (${r.held.join(', ')}), and it is let go after (${got.held.join(', ') || 'none'})`)
+    const d = got.feet ? Math.hypot(got.feet[0] - PLACE.x, got.feet[2] - PLACE.z) : Infinity
+    check(d <= SEAT_REACH + 20, `the player is within ${SEAT_REACH / 10 + 2} m of where they were, at most a seat away (${(d / 10).toFixed(1)} m)`)
+    check(got.spot?.kind === 'bench' || got.spot?.kind === 'patio', `a seat is found near (${JSON.stringify(got.spot && { kind: got.spot.kind, name: got.spot.name })})`)
+    check(got.sit === 'sit', `they are sitting (${got.sit})`)
+    check(got.car === 'parked' && !!got.carAt, `the last car is made again and parked (${got.car})`)
+    const c = got.feet && got.carAt ? Math.hypot(got.feet[0] - got.carAt[0], got.feet[2] - got.carAt[2]) : Infinity
+    check(c <= 600, `the car is beside them, within 60 m (${(c / 10).toFixed(1)} m)`)
+    check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
+    // Off they go: up from the bench.
+    await r.page.keyboard.down('KeyW'); await r.page.waitForTimeout(1200); await r.page.keyboard.up('KeyW')
+    const up = await r.page.evaluate(() => ({ sit: globalThis.engine.me.limbs?.move?.name ?? null }))
+    check(up.sit === null, `walking off, they stand up (${up.sit})`)
+    await r.ctx.close()
+  }
+
+  console.log('\nfirst visit, desk: no save')
+  {
+    const r = await arrive('first', { every: 600 })
+    const { got } = r
+    const d = got.feet ? Math.hypot(got.feet[0] - FIRST.x, got.feet[2] - FIRST.z) : Infinity
+    check(got.landed && got.goal.from === 'first' && got.car === 'none', `a first visit lands with no car (${got.goal.from}, ${got.car})`)
+    check(d <= 1000, `at North Beach (${(d / 10).toFixed(1)} m from Columbus Ave)`)
+    check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
+    await r.ctx.close()
+  }
+
+  console.log('\nreduced motion: still pictures')
+  {
+    const r = await arrive('still', { records: { place: PLACE }, reduced: true, every: 500 })
+    check(r.got.landed && r.got.dropped === 2, `fewer drops (${r.got.dropped}), and it lands`)
+    await r.ctx.close()
+  }
+
+  console.log('\nreturning, phone upright (390x844)')
+  {
+    const r = await arrive('phone', { records: { place: PLACE, car: CAR }, viewport: { width: 390, height: 844 }, mobile: true })
+    const d = r.got.feet ? Math.hypot(r.got.feet[0] - PLACE.x, r.got.feet[2] - PLACE.z) : Infinity
+    check(r.got.landed && d <= SEAT_REACH + 20 && r.got.car === 'parked', `lands beside their car on a phone (${(d / 10).toFixed(1)} m, ${r.got.car})`)
+    check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
+    await r.ctx.close()
+  }
+} finally {
+  await browser.close()
+  back()
+  site.stop()
+}
+console.log(`\nframes in ${shots}`)
+if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
+console.log('\nsf-arrival: all passed')
+process.exit(0)

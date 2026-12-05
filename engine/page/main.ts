@@ -50,7 +50,7 @@ import { link } from './link.ts'
 import { realms, type Pose } from './realms.ts'
 import { portal } from './portal.ts'
 import { wheel } from './wheel.ts'
-import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, type Making } from './living.ts'
+import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, type Making, type Thing } from './living.ts'
 import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
@@ -114,7 +114,10 @@ import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
 import { GT_COUPE } from './car-sculpt.ts'
 import { createGarageApp } from './garage.ts'
-import { createCarSummon, defaultCar } from './summon.ts'
+import { carColors, carModels, createCarSummon, defaultCar } from './summon.ts'
+import { fleetModels } from './valet-models.ts'
+import { DROP_SOUND, homecoming, veil } from './homecoming.ts'
+import { footing } from './arrival.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, steerScale, stepFrameClock, type SteerState } from './steer.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
@@ -130,7 +133,7 @@ import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
-import { save } from './save.ts'
+import { save, type CarKind } from './save.ts'
 import { forgetPlace, remember, replayIntro } from './remember.ts'
 
 // The landing (#708, landing.ts): this page as zahynailo.dev's front page, the realm's first view and nothing of the
@@ -675,7 +678,9 @@ async function main() {
   /** Dynamic driving camera offsets set each frame by living.ts (0 whenever not driving). */
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
   // The loader's pictures are of the arrival as the realm frames it (sf/loading.mjs): which one this eye is, or none.
-  const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k))
+  // The arrival (#711) opens on the map, not the first view: the loader is told it has no picture of where the page opens.
+  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') === '1' && query.get('first') !== '1'
+  const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k)) && !arrivalWanted
   loading.view(pictured ? (upright ? 'upright' : 'wide') : null)
   const pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] } = { x: at[0], y: at[1], z: at[2], yaw: (look[0] * Math.PI) / 180, pitch: (Math.max(-90, Math.min(90, look[1])) * Math.PI) / 180 }
   // Feed sector workers immediately (#83) so they begin making near tiles while the rest of page init completes.
@@ -736,7 +741,11 @@ async function main() {
   explores = () => enter(true)
   // voxelwright.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
   // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
-  if (!globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
+  // The arrival (#711, homecoming.ts; `?arrival=1` until it is the default): once the realm is ready the map opens over
+  // downtown and comes down onto the player where they last were, their last car beside them, instead of the picker.
+  const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored
+  const unveil = arrivalAsked ? veil() : null
+  if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
   // after it opened wide, the board that leads in would be off its picture. Asked once, the ask leans from the new
   // framing (explore.ts `reframed`); once the flight has begun the first view is over, and nothing is framed again
@@ -3700,6 +3709,8 @@ async function main() {
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
+  // The arrival opens on the map (#711): it is fetched as the page loads, not when the arrival begins.
+  if (arrivalAsked) void ensureMap()
   features.start('carplay', {
     device, format: gpu.sceneFormat, living: alive,
     minimap: () => mapSys,
@@ -4816,6 +4827,8 @@ async function main() {
     requestAnimationFrame(finish)
     setTimeout(finish, 34)
   })
+  /** What each car made again from the save, or set down as the realm's kept car, is (`carKindOf`, #711). */
+  const carKinds = new WeakMap<Thing, CarKind>()
   const setDown = async (gen = ++setDownGen) => {
     const list = LOCAL?.kept ?? []
     const out: (Awaited<ReturnType<typeof alive.spawn>> | null)[] = []
@@ -4837,6 +4850,9 @@ async function main() {
         const [x, , z] = spot ?? k.at, low: [number, number, number] = [Math.round(x - making.size[0] / 2), Math.max(k.at[1], (spot ? spot[1] : core.ground_at(x, z)) + 2), Math.round(z - making.size[2] / 2)]
         const thing = await alive.spawn({ ...making, low })
         if (gen !== setDownGen && thing.alive) { alive.vanish(thing); return null }
+        // The realm's kept car is a garage model too where its file says so (kept/saloon.json): made again as one (#711).
+        const model = /([a-z0-9-]+)\.json$/.exec(k.file)?.[1]
+        if (model && Object.hasOwn(fleetModels, model)) carKinds.set(thing, { from: 'street', model, paint: -1, name: (thing.name || making.name || model).slice(0, 128) })
         return thing
       }))
       if (gen !== setDownGen) return out
@@ -5196,7 +5212,8 @@ async function main() {
         Object.assign((globalThis as unknown as { engine: object }).engine, { explore: way, entry: entryCtrl })
         if (meant) void way.go()
         else if (askedAct) { askedAct = false; way.act() }
-      }).catch((e) => { console.error('entry init failed:', e); noWayIn() })
+        else if (arrivalAsked) arriveHome(entryCtrl, within)
+      }).catch((e) => { console.error('entry init failed:', e); unveil?.(); noWayIn() })
       void import('./eggs.ts').then(({ eggs }) => {
         let savedScale: { scale: number; held: number } | null = null
         Object.assign((globalThis as unknown as { engine: object }).engine, { signs, eggs: said = eggs({
@@ -5279,13 +5296,21 @@ async function main() {
   })
   const garageChoice = { ...defaultCar }
   const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon(garageChoice) }
+  /**
+   * What a car is, for the save (#711): the garage's car in its choice, a car made again from the save as it was, a
+   * street car (or the realm's kept car) by its model and paint, else a name only.
+   */
+  const carKindOf = (r: Thing): CarKind => carKinds.get(r)
+    ?? (r === carSummon.car ? { from: 'summon', model: garageChoice.model, color: garageChoice.color } : null)
+    ?? (() => { const c = streetLife?.carOf(r); return c ? { from: 'street' as const, ...c } : null })()
+    ?? { from: 'other', name: (r.name || 'car').slice(0, 128) }
   // What the game remembers of where the player was (#709, remember.ts): the place on foot, the last car and where it
   // was left, the visits. Not in a shared world, a scenario, or the first view (the intro, #712, and the arrival, #711, hold it too).
   const remembering = remember({
     save,
     pinned: () => ({ realm: LOCAL?.id ?? null, release: released?.release ?? null }),
     feet: () => { const f = me.on && !alive.riding ? me.feet : null; return f ? { x: f.at[0], y: f.at[1], z: f.at[2], yaw: f.yaw } : null },
-    riding: () => { const r = alive.riding; return r ? { thing: r, car: r === carSummon.car ? { from: 'summon', model: garageChoice.model, color: garageChoice.color } : { from: 'other', name: (r.name || 'car').slice(0, 128) } } : null },
+    riding: () => { const r = alive.riding; return r ? { thing: r, car: carKindOf(r) } : null },
     where: (t) => { const w = t.alive ? alive.where(t) : null; return w ? { x: w.at[0], y: w.at[1], z: w.at[2], yaw: Math.atan2(w.front[0], -w.front[2]) } : null },
   })
   if (far) remembering.hold('shared', true)
@@ -5293,6 +5318,38 @@ async function main() {
   if (globalThis.VW_LANDING) remembering.hold('landing', true)
   else remembering.visit()
   watchers.add(() => { remembering.hold('first', !!first && !first.engaged); remembering.tick() })
+  /**
+   * The arrival (#711, homecoming.ts): from the save, to entry.ts's camera. Nothing is remembered while it plays; the
+   * last car is made again beside where the player lands, and kept as what it was.
+   */
+  const arriveHome = (ctrl: import('./entry.ts').EntryController, within: (x: number, z: number) => boolean) => {
+    const ground = { within, feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)), kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) }
+    const home = homecoming({
+      place: save.get('place'), car: save.get('car'), realm: LOCAL?.id ?? null, inside: within,
+      footing: (x, z) => footing(ground, x, z),
+      spots: (xM, zM, r) => neighborhood?.spots(xM, zM, r) ?? [],
+      claim: (at) => neighborhood?.claim(at),
+      restore: async ({ kind, left }, by) => {
+        const fleet = (m: string): m is keyof typeof fleetModels => Object.hasOwn(fleetModels, m)
+        const ask = kind.from === 'summon' ? (Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color) ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors } : null)
+          : fleet(kind.model) ? { model: kind.model, coat: kind.coat } : null
+        if (!ask) return null
+        const thing = await carSummon.restore(ask, by, left)
+        if (thing) carKinds.set(thing, kind)
+        if (thing && 'color' in ask) Object.assign(garageChoice, ask)
+        return thing
+      },
+      sit: (on) => { me.limbs = on ? { ...me.limbs, move: { n: 7110, name: 'sit' } } : { ...me.limbs, move: undefined } },
+      phone: (on) => { me.phoneReading = on },
+      moving: () => !me.on || !!alive.riding || (me.feet?.speed ?? 0) > 3,
+      watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
+      drop: () => { const v = view(); ears?.voice.play(DROP_SOUND, { at: v.eye, force: 0.6, size: 1, reach: 40, travels: false }) },
+      shown: () => unveil?.(),
+    })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { homecoming: home.arrived, carSummon })
+    remembering.hold('arrival', true)
+    void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
+  }
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
   const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, replayIntro: () => replayIntro(save) }
   Object.assign((globalThis as unknown as { engine: object }).engine, { save, remembering, savedGame })
