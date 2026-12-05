@@ -5,7 +5,9 @@ import { carplayFeature } from './carplay.ts'
 import { deliveryFeature } from './delivery.ts'
 import { pacingFeature } from './pacing.ts'
 import { raceTunerFeature } from './race-tuner.ts'
+import { racingFeature } from './racing.ts'
 import { racingMixFeature } from './racing-mix.ts'
 import { tireRubberFeature } from './tire-rubber.ts'
 
-export const FEATURES = [pacingFeature, deliveryFeature, carplayFeature, tireRubberFeature, racingMixFeature, raceTunerFeature] as const
+// The race (racing.ts) ticks before the racing mix, so the mix hears the Zone it set from the world's pace.
+export const FEATURES = [pacingFeature, deliveryFeature, carplayFeature, tireRubberFeature, racingFeature, racingMixFeature, raceTunerFeature] as const

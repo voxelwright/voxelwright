@@ -58,7 +58,10 @@ Street traffic takes routes through `macro` on the street ([street.ts](https://g
 street.macro.route(carId, x, z, 'interceptor') // false when routing is off, the car is not driving here, or there is no way
 street.macro.clear(carId)                      // local driving only, at once
 street.macro.stats()                           // state, routed cars, handoffs, escapes, replans, arrivals, craters, ...
+street.macro.router                            // the router the street drives by, or null while routing is off
 ```
+
+A race ([racing](/racing)) uses the street's own router (`macro.router`), so the craters its pursuit breakers leave are the ones the street's cars go round. Its rivals are street cars from `spawnRacer`: `pace(carId, cellsPerSecond)` tells one the speed to hold, `where(carId, out)` reads its pose, and `remove(carId)` takes a racer or an emergency car off the road at once.
 
 `route` sends a traffic car, such as a police car from `spawnEmergency`, to the junction nearest a place. The default driver is `emergency` for an emergency vehicle and `commuter` for anything else. Calling it again re-aims the car, which costs one route. `StreetMacro` then picks the car's road at each junction:
 
@@ -126,7 +129,7 @@ A barricade works the other way round. While it stands, `seal` closes its alley'
 - the clearance: a roadside breaker stands at least 0.3 m off the carriageway, and a hit at its weakest pillar lands it across at least 2 m of road; a gantry clears 4.6 m
 - the spacing between breakers
 
-Nothing in the game calls this yet. The page still has to stamp the blueprints into the world, pass car hits to `hit`, step the field each frame, and tell the pursuit director where each one landed (`breakerCollapse`).
+A race puts the breakers near its course into the world with `stampBoxes`, which writes each 20 cm voxel as one box of 10 cm cells, and tells the pursuit director where each one landed (`breakerCollapse`). [Pursuit breakers](/racing#pursuit-breakers) in the racing page says how a car brings one down.
 
 ## Checks
 

@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PerformanceObserver } from 'node:perf_hooks'
-import { getHeapStatistics } from 'node:v8'
+import { control, youngCounter } from './young-bytes.mjs'
 import {
   J_ALLEY, J_SHORTCUT, J_TUNNEL, JunctionRouter, ROUTE_NONE, readJunctionGraph,
 } from '../page/junction-graph.ts'
@@ -141,16 +141,19 @@ if (process.argv.includes('--alloc-probe')) {
   const observer = new PerformanceObserver((list) => { for (const e of list.getEntries()) gcs.push(e.startTime) })
   observer.observe({ entryTypes: ['gc'] })
   await new Promise((r) => setTimeout(r, 20))
-  const before = getHeapStatistics().total_allocated_bytes
+  const counter = youngCounter()
+  counter.mark()
   const t0 = performance.now()
   work(20000, true)
   const t1 = performance.now()
-  const allocated = getHeapStatistics().total_allocated_bytes - before
+  // NaN when a collection fell in the window (then `gcs` says so too); the control proves the counter reads at all.
+  const allocated = counter.bytes()
+  const ctl = control()
   await new Promise((r) => setTimeout(r, 50))
   observer.disconnect()
   const during = gcs.filter((t) => t >= t0 && t <= t1).length
   const ops = counts.routes + counts.snaps + counts.craters + counts.rivals + counts.plans + counts.lines
-  console.log(JSON.stringify({ ...counts, ops, gcs: during, allocated }))
+  console.log(JSON.stringify({ ...counts, ops, gcs: during, allocated, control: ctl.bytes, controlLeast: ctl.least }))
   process.exit(0)
 }
 
@@ -542,9 +545,12 @@ console.log('7. No allocation once warm')
   const line = child.stdout.trim().split('\n').at(-1) ?? ''
   let probe = null
   try { probe = JSON.parse(line) } catch { console.error(child.stdout, child.stderr) }
+  // The gate is the collections; the bytes are printed as they are (#704: the counter this read before, gone in Node
+  // 25, printed 0.0; read again it shows the hot paths still allocate a little once warm, without filling the nursery).
   check(!!probe && probe.gcs === 0, probe
-    ? `${probe.routes} routes, ${probe.snaps} snaps, ${probe.craters} craters, ${probe.rivals} rival updates, ${probe.lines} three-line rival plans and ${probe.plans} pincer plans: ${probe.gcs} collections of a 1 MB nursery (${(probe.allocated / probe.ops).toFixed(1)} counter bytes per op)`
+    ? `${probe.routes} routes, ${probe.snaps} snaps, ${probe.craters} craters, ${probe.rivals} rival updates, ${probe.lines} three-line rival plans and ${probe.plans} pincer plans: ${probe.gcs} collections of a 1 MB nursery (${probe.allocated} young bytes, ${(probe.allocated / probe.ops).toFixed(1)} a op)`
     : 'allocation probe ran')
+  check(!!probe && probe.control >= probe.controlLeast, probe ? `the same child's counter sees a known allocation (${probe.control} bytes counted for at least ${probe.controlLeast})` : 'control ran')
 }
 
 if (failures.length) {

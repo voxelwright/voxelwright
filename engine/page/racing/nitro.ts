@@ -11,7 +11,6 @@
 // Every ease is either a function of elapsed time (the nitrous envelope, the draft burst) or an exact one-pole
 // (`ease`), so 30, 60 and 120 frames a second arrive at the same numbers. Outputs are rewritten in place each step
 // (one object per instance, no allocation in a quiet frame): read them before the next step.
-import type { Racing } from '../sound/mixer.ts'
 
 export type Vec3 = readonly [number, number, number]
 
@@ -27,9 +26,6 @@ export interface RacingBody {
   /** Half the car's width, metres (0.95 if not told). */
   readonly halfWidth?: number
 }
-
-/** The flags of the racing mix (sound/mixer.ts) this module can raise. Pulses are true for the one step they happen. */
-export type MixerFlags = Pick<Racing, 'zoneSlowMo' | 'nearMiss' | 'pursuitBreakerSmash'>
 
 /** A push for the physics to give a body (`impulse`, kg·m/s, which is `mass × deltaV`). */
 export interface RacingImpulse {
@@ -65,18 +61,16 @@ export interface RacingOutput {
   motionBlurDelta: number
   /** Pushes to hand to bodies this step (Roar). Empty most frames. */
   impulses: RacingImpulse[]
-  mixerFlags: MixerFlags
 }
 
 export function emptyRacing(): RacingOutput {
-  return { timeScale: 1, accelBoost: 0, topSpeedBoost: 0, steeringBoost: 1, fovDelta: 0, motionBlurDelta: 0, impulses: [], mixerFlags: { zoneSlowMo: false, nearMiss: false, pursuitBreakerSmash: false } }
+  return { timeScale: 1, accelBoost: 0, topSpeedBoost: 0, steeringBoost: 1, fovDelta: 0, motionBlurDelta: 0, impulses: [] }
 }
 
 /** Folds racing outputs into `out`: scales multiply, boosts and deltas add, impulses join, flags OR. */
 export function mergeRacing(out: RacingOutput, ...parts: readonly RacingOutput[]): RacingOutput {
   out.timeScale = 1; out.accelBoost = 0; out.topSpeedBoost = 0; out.steeringBoost = 1; out.fovDelta = 0; out.motionBlurDelta = 0
   out.impulses.length = 0
-  out.mixerFlags.zoneSlowMo = false; out.mixerFlags.nearMiss = false; out.mixerFlags.pursuitBreakerSmash = false
   for (const p of parts) {
     out.timeScale *= p.timeScale
     out.accelBoost += p.accelBoost
@@ -85,9 +79,6 @@ export function mergeRacing(out: RacingOutput, ...parts: readonly RacingOutput[]
     out.fovDelta += p.fovDelta
     out.motionBlurDelta += p.motionBlurDelta
     for (const i of p.impulses) out.impulses.push(i)
-    out.mixerFlags.zoneSlowMo ||= p.mixerFlags.zoneSlowMo
-    out.mixerFlags.nearMiss ||= p.mixerFlags.nearMiss
-    out.mixerFlags.pursuitBreakerSmash ||= p.mixerFlags.pursuitBreakerSmash
   }
   return out
 }
@@ -184,30 +175,6 @@ export function draftCone(follower: RacingBody, leader: RacingBody, out: DraftHi
 
 // ── Near misses ──────────────────────────────────────────────────────────────
 
-/** Passing traffic this close (surface to surface, metres) at this speed counts; closer than `contact` is a touch. */
-export const NEAR_MISS = { gap: 2.5, contact: 0.1, minKmh: 90, minPassSpeed: 3, cooldown: 3, halfWidth: 0.95, maxRise: 3 } as const
-
-/**
- * Whether `other` went past `self` during the last `dt` seconds, and how close: the gap at the closest approach
- * of the two straight paths over the step, or -1 if the closest approach was not in this step. Because it fires on
- * the step the pair stops closing, a pass is seen once, whatever the frame rate. Pure.
- */
-export function passGap(self: RacingBody, other: RacingBody, dt: number): number {
-  const rvx = other.vel[0] - self.vel[0], rvz = other.vel[2] - self.vel[2]
-  const rv2 = rvx * rvx + rvz * rvz
-  if (rv2 < NEAR_MISS.minPassSpeed * NEAR_MISS.minPassSpeed || !(dt > 0)) return -1
-  // A car on the road above or below (a bridge, a ramp) is not passed, however close it looks from above.
-  if (Math.abs(other.at[1] - self.at[1]) > NEAR_MISS.maxRise) return -1
-  const px = other.at[0] - self.at[0], pz = other.at[2] - self.at[2]
-  // Closing at the step's start, opening (or level) at its end: the closest point was inside the step.
-  const nowDot = px * rvx + pz * rvz
-  const thenDot = nowDot - rv2 * dt
-  if (!(thenDot < 0 && nowDot >= 0)) return -1
-  const t = -nowDot / rv2 // in [-dt, 0]
-  const cx = px + rvx * t, cz = pz + rvz * t
-  return Math.hypot(cx, cz) - (self.halfWidth ?? NEAR_MISS.halfWidth) - (other.halfWidth ?? NEAR_MISS.halfWidth)
-}
-
 // ── Nitrous ──────────────────────────────────────────────────────────────────
 
 /** Three charges; one is 2.5 s of extra drive and top speed. Refills come in shares of a charge. */
@@ -226,7 +193,7 @@ export type NitroEvent =
   | { kind: 'nitro-start'; charges: number }
   | { kind: 'nitro-end' }
   | { kind: 'draft-burst'; power: number }
-  | { kind: 'near-miss'; id: number | string; gap: number; kmh: number }
+  | { kind: 'near-miss' }
   | { kind: 'refill'; source: RefillSource; amount: number }
   | { kind: 'charge-gained'; charges: number }
 
@@ -235,8 +202,10 @@ export interface NitroInput {
   dt: number
   /** The player's car. */
   self: RacingBody
-  /** Every other car near enough to matter (traffic, rivals). Passes of these count here; don't also count the street's. */
+  /** Every other car near enough to matter (traffic, rivals): the slipstream is read off these. */
   others: readonly RacingBody[]
+  /** Near misses the street saw this step (street.ts `onNearMiss`, `voxelwright:nearmiss`): it is their one detector. */
+  nearMisses?: number
   /** The nitrous button went down this step. */
   boost?: boolean
   /** The tyres are sliding in a drift this step (living.ts telemetry `drifting`). */
@@ -291,8 +260,6 @@ export function createNitro(): Nitro {
   let active = -1 // seconds into the nitrous, or -1
   let burstT = -1, burstPower = 0
   let driftT = 0, driftDirty = false
-  let clock = 0
-  const missAt = new Map<number | string, number>()
   const hit: DraftHit = { inside: false, behind: 0, lateral: 0, strength: 0 }
 
   const refill = (amount: number, source: RefillSource) => {
@@ -322,19 +289,13 @@ export function createNitro(): Nitro {
       out.draft.charge = 0; out.draft.leader = null; out.draft.strength = 0; out.draft.burst = 0
       out.nearMisses = 0; out.events.length = 0
       out.accelBoost = 0; out.topSpeedBoost = 0; out.fovDelta = 0; out.motionBlurDelta = 0
-      out.mixerFlags.nearMiss = false; out.mixerFlags.pursuitBreakerSmash = false
       active = -1; burstT = -1; burstPower = 0; driftT = 0; driftDirty = false
-      missAt.clear()
     },
     step(input: NitroInput): NitroOutput {
       const dt = safeDt(input.dt)
-      clock += dt
       out.events.length = 0
       out.nearMisses = 0
-      out.mixerFlags.nearMiss = false
-      out.mixerFlags.pursuitBreakerSmash = false
       const self = input.self
-      const kmh = kmhOf(self)
 
       // Nitrous: a press starts one charge if none is running; it runs out on its own clock, which counts the press's
       // own step (as abilities.ts does), so it burns exactly `NITRO.seconds` at any frame rate.
@@ -376,21 +337,12 @@ export function createNitro(): Nitro {
         if (burstT >= DRAFT.burstSeconds - 1e-9) burstT = -1
       }
 
-      // Near misses: each car once a pass, and not again for `cooldown` seconds.
-      if (kmh > NEAR_MISS.minKmh && dt > 0) {
-        for (const o of input.others) {
-          if (o.id === self.id) continue
-          const gap = passGap(self, o, dt)
-          if (gap < NEAR_MISS.contact || gap >= NEAR_MISS.gap) continue
-          const last = missAt.get(o.id)
-          if (last !== undefined && clock - last < NEAR_MISS.cooldown) continue
-          missAt.set(o.id, clock)
-          out.nearMisses++
-          out.mixerFlags.nearMiss = true
-          out.events.push({ kind: 'near-miss', id: o.id, gap, kmh })
-          refill(NITRO.nearMiss, 'near-miss')
-        }
-        if (missAt.size > 64) for (const [id, t] of missAt) if (clock - t > NEAR_MISS.cooldown) missAt.delete(id)
+      // Near misses are the street's (street.ts `onNearMiss`, the one detector): each one counted for this step pays.
+      const misses = Math.max(0, Math.floor(input.nearMisses ?? 0))
+      for (let k = 0; k < misses; k++) {
+        out.nearMisses++
+        out.events.push({ kind: 'near-miss' })
+        refill(NITRO.nearMiss, 'near-miss')
       }
 
       // Drifts: a clean one pays when it ends; a crash during it pays nothing.
@@ -403,7 +355,6 @@ export function createNitro(): Nitro {
 
       const smashes = input.smashes ?? 0
       if (smashes > 0) {
-        out.mixerFlags.pursuitBreakerSmash = true
         refill(NITRO.smash * smashes, 'smash')
       }
 

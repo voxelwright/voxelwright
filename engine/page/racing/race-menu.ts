@@ -4,14 +4,18 @@
 // arrows to move in it) and `.vx-button` keys. It builds a `RaceConfig` and hands it to `onStart`; what a config does to
 // the world (the sky's hour, the rain, the traffic and police) is the race's, not this file's.
 //
-// Course ids name the three San Francisco routes; the race code that owns the routes maps an id to its course.
-import { ABILITY_NAMES, ensureRaceStyle, keyHint, type AbilityKind } from './race-hud.ts'
+// The courses are sf-courses.json's own (courses.ts reads it), named and described as that file has them, so a course
+// id the menu hands on is the id `courseById` finds. The abilities and their names are abilities.ts's.
+import { ABILITY_KINDS, ABILITY_NAMES, type AbilityKind } from './abilities.ts'
+import type { CoursesDoc } from './courses.ts'
+import { ensureRaceStyle, keyHint } from './race-hud.ts'
 
-export const COURSES = [
-  { id: 'embarcadero-sprint', name: 'Embarcadero Sprint', note: 'Waterfront, point to point. Long straights, one lap.', laps: 1 },
-  { id: 'market-street-loop', name: 'Market Street Loop', note: 'Downtown grid, tram lines and tight corners. Two laps.', laps: 2 },
-  { id: 'twin-peaks-downhill', name: 'Twin Peaks Downhill', note: 'Off the summit through the hairpins. One lap.', laps: 1 },
-] as const
+/** A course as the menu offers it. */
+export interface MenuCourse { readonly id: string; readonly name: string; readonly note: string; readonly laps: number }
+/** The menu's courses: the courses file's, in its order. */
+export function menuCourses(doc: Pick<CoursesDoc, 'courses'>): MenuCourse[] {
+  return doc.courses.map((c) => ({ id: c.id, name: c.name, note: c.blurb, laps: c.laps }))
+}
 export const TIMES_OF_DAY = [
   { id: 'sunset', name: 'Sunset', hour: 18.25, fog: 0.1 },
   { id: 'neon-10pm', name: '10 PM Neon', hour: 22, fog: 0.1 },
@@ -21,7 +25,7 @@ export const WEATHERS = [
   { id: 'dry', name: 'Dry', rain: 0, wet: false },
   { id: 'wet', name: 'Wet Rain', rain: 0.8, wet: true },
 ] as const
-export const ABILITIES = ['zone', 'roar', 'agro'] as const satisfies readonly AbilityKind[]
+export const ABILITIES = ABILITY_KINDS
 export const ABILITY_NOTES: Record<AbilityKind, string> = {
   zone: 'Slows the world around you for a few seconds.',
   roar: 'A shockwave that shoves rivals and traffic aside.',
@@ -34,7 +38,7 @@ export const INTENSITIES = [
   { id: 'high', name: 'High', density: 1 },
 ] as const
 
-export type CourseId = (typeof COURSES)[number]['id']
+export type CourseId = string
 export type TimeId = (typeof TIMES_OF_DAY)[number]['id']
 export type WeatherId = (typeof WEATHERS)[number]['id']
 export type IntensityId = (typeof INTENSITIES)[number]['id']
@@ -59,27 +63,36 @@ export interface RaceConfig {
   police: { level: IntensityId; density: number }
 }
 
-export const DEFAULT_SELECTION: RaceSelection = { course: 'embarcadero-sprint', time: 'neon-10pm', weather: 'dry', ability: 'zone', traffic: 'medium', police: 'medium' }
+/** The defaults; the course is the list's first (`normalizeSelection`). */
+export const DEFAULT_SELECTION: Omit<RaceSelection, 'course'> = { time: 'neon-10pm', weather: 'dry', ability: 'zone', traffic: 'medium', police: 'medium' }
 
-const FIELDS: { [K in keyof RaceSelection]: readonly string[] } = {
-  course: COURSES.map((c) => c.id), time: TIMES_OF_DAY.map((t) => t.id), weather: WEATHERS.map((w) => w.id), ability: ABILITIES,
+const fields = (courses: readonly MenuCourse[]): { [K in keyof RaceSelection]: readonly string[] } => ({
+  course: courses.map((c) => c.id), time: TIMES_OF_DAY.map((t) => t.id), weather: WEATHERS.map((w) => w.id), ability: ABILITIES,
   traffic: INTENSITIES.map((i) => i.id), police: INTENSITIES.map((i) => i.id),
-}
+})
 
-/** A selection from anything: a field that is not one of its choices falls back to its default, so a stale or hand-made value cannot start a race that cannot run. */
-export function normalizeSelection(input: unknown): RaceSelection {
+/**
+ * A selection from anything: a field that is not one of its choices falls back to its default (the course to the
+ * list's first), so a stale or hand-made value cannot start a race that cannot run. With no courses there is no race to
+ * start, and `course` is ''.
+ */
+export function normalizeSelection(input: unknown, courses: readonly MenuCourse[]): RaceSelection {
   const from = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-  const out = { ...DEFAULT_SELECTION } as Record<string, string>
-  for (const key of Object.keys(FIELDS) as (keyof RaceSelection)[]) {
+  const out: Record<string, string> = { course: courses[0]?.id ?? '', ...DEFAULT_SELECTION }
+  const f = fields(courses)
+  for (const key of Object.keys(f) as (keyof RaceSelection)[]) {
     const v = from[key]
-    if (typeof v === 'string' && FIELDS[key].includes(v)) out[key] = v
+    if (typeof v === 'string' && f[key].includes(v)) out[key] = v
   }
   return out as unknown as RaceSelection
 }
 
-export function buildRaceConfig(input: unknown): RaceConfig {
-  const s = normalizeSelection(input)
-  const course = COURSES.find((c) => c.id === s.course)!, time = TIMES_OF_DAY.find((t) => t.id === s.time)!, weather = WEATHERS.find((w) => w.id === s.weather)!
+/** The config the picks resolve to, or null when there is no course to race (an empty list). */
+export function buildRaceConfig(input: unknown, courses: readonly MenuCourse[]): RaceConfig | null {
+  const s = normalizeSelection(input, courses)
+  const course = courses.find((c) => c.id === s.course)
+  if (!course) return null
+  const time = TIMES_OF_DAY.find((t) => t.id === s.time)!, weather = WEATHERS.find((w) => w.id === s.weather)!
   const traffic = INTENSITIES.find((i) => i.id === s.traffic)!, police = INTENSITIES.find((i) => i.id === s.police)!
   return {
     course: { id: course.id, name: course.name, laps: course.laps },
@@ -98,6 +111,8 @@ export interface MenuKey { code: string; repeat?: boolean; target?: EventTarget 
 export interface RaceMenuOptions {
   /** Where the dialog goes (the page's body, or `hud.panel('race-menu')`). */
   mount: HTMLElement
+  /** The courses to offer (`menuCourses` of the courses file). */
+  courses: readonly MenuCourse[]
   onStart(config: RaceConfig): void
   /** The menu opened or closed: the page lets go of the pointer and holds the car's keys while it is up. */
   onOpenChange?(open: boolean): void
@@ -111,8 +126,8 @@ export interface RaceMenu {
   readonly isOpen: boolean
   /** The current picks, as ids. */
   readonly selection: RaceSelection
-  /** The current picks, resolved. */
-  config(): RaceConfig
+  /** The current picks, resolved (null with no course to race). */
+  config(): RaceConfig | null
   /** Changes picks from code (the page's own shortcuts, a saved choice) and shows them. */
   select(picks: Partial<RaceSelection>): void
   open(): void
@@ -139,7 +154,8 @@ export function raceMenu(options: RaceMenuOptions): RaceMenu {
     parent?.append(e)
     return e as HTMLElement
   }
-  let selection = normalizeSelection(options.initial)
+  const courses = options.courses
+  let selection = normalizeSelection(options.initial, courses)
   let opened = false
 
   const dialog = el('dialog', 'vx-dialog race-menu') as HTMLDialogElement
@@ -168,10 +184,10 @@ export function raceMenu(options: RaceMenuOptions): RaceMenu {
     if (note) notes.set(key, el('p', 'note', '', row))
   }
   const noteOf: Partial<Record<keyof RaceSelection, (id: string) => string>> = {
-    course: (id) => COURSES.find((c) => c.id === id)?.note ?? '',
+    course: (id) => courses.find((c) => c.id === id)?.note ?? '',
     ability: (id) => ABILITY_NOTES[id as AbilityKind] ?? '',
   }
-  group('course', 'Course', COURSES, noteOf.course)
+  group('course', 'Course', courses, noteOf.course)
   group('time', 'Time of day', TIMES_OF_DAY)
   group('weather', 'Weather', WEATHERS)
   group('ability', 'Special ability', ABILITIES.map((id) => ({ id, name: ABILITY_NAMES[id] })), noteOf.ability)
@@ -194,11 +210,12 @@ export function raceMenu(options: RaceMenuOptions): RaceMenu {
   /** Takes the picks that are choices and leaves the rest as they were. */
   function pick(picks: Partial<RaceSelection>) {
     const next: Record<string, unknown> = { ...selection }
-    for (const key of Object.keys(FIELDS) as (keyof RaceSelection)[]) {
+    const f = fields(courses)
+    for (const key of Object.keys(f) as (keyof RaceSelection)[]) {
       const v = picks[key]
-      if (typeof v === 'string' && FIELDS[key].includes(v)) next[key] = v
+      if (typeof v === 'string' && f[key].includes(v)) next[key] = v
     }
-    selection = normalizeSelection(next)
+    selection = normalizeSelection(next, courses)
     show()
   }
   function setOpen(on: boolean) {
@@ -211,7 +228,8 @@ export function raceMenu(options: RaceMenuOptions): RaceMenu {
   }
   const start = () => {
     if (!opened) return
-    const config = buildRaceConfig(selection)
+    const config = buildRaceConfig(selection, courses)
+    if (!config) return
     setOpen(false)
     options.onStart(config)
   }
@@ -219,6 +237,10 @@ export function raceMenu(options: RaceMenuOptions): RaceMenu {
   dialog.addEventListener('close', () => { if (opened) { opened = false; options.onOpenChange?.(false) } })
   cancel.addEventListener('click', () => setOpen(false))
   go.addEventListener('click', start)
+  // Keys pressed in the open menu are its own: the page gives no key of its own to a focused dialog (input.ts
+  // `inDialog`, #383), so Enter, Escape and F6 are taken here, and a key taken goes no further (an F6 that closed the
+  // menu would otherwise reach the page's F6 and open it again).
+  dialog.addEventListener('keydown', (ev) => { if (menu.handleKey(ev as KeyboardEvent)) ev.stopPropagation() })
 
   options.mount.append(dialog)
   show()
@@ -228,7 +250,7 @@ export function raceMenu(options: RaceMenuOptions): RaceMenu {
     root: dialog,
     get isOpen() { return opened },
     get selection() { return { ...selection } },
-    config: () => buildRaceConfig(selection),
+    config: () => buildRaceConfig(selection, courses),
     select: pick,
     open: () => setOpen(true),
     close: () => setOpen(false),
