@@ -229,7 +229,7 @@ try {
   const sprint = await watch('bay-to-broadway', null) ?? { where: 'not raced' }
   check(!/LAP/.test(sprint.where), `a sprint shows no lap (the top-left plate reads "${sprint.where}")`)
   check(!/POSITION/.test(sprint.where), `alone, no position (reads "${sprint.where}")`)
-  // R from down the course: the car goes back on the grid (the same path as the start, from a car) before GO.
+  // A restart from down the course: the car goes back on the grid (the same path as the start, from a car) before GO.
   const fromStart = () => page.evaluate(async () => {
     const f = globalThis.engine.features.get('racing'), p = globalThis.engine.pose
     const at = (await (await fetch(new URL('races/sf-courses.json', location.href))).json()).courses.find((c) => c.id === f.config.course.id).start.at
@@ -237,10 +237,14 @@ try {
   })
   await page.keyboard.down('KeyW'); await page.waitForTimeout(3000); await page.keyboard.up('KeyW')
   const away = await fromStart()
+  // While racing R puts the car back on the course (#704), and does not restart the race.
   await page.keyboard.press('KeyR')
+  const reset = await until(page, () => globalThis.engine.features.get('racing').resets >= 1, 10_000)
+  check(reset && await page.evaluate(() => globalThis.engine.features.get('racing').state === 'racing' && !!globalThis.engine.alive.riding), 'R while racing puts the car back on the course, still racing, still driving')
+  await page.evaluate(() => globalThis.engine.features.get('racing').race.restart())
   const again = await until(page, () => globalThis.engine.features.get('racing').state === 'countdown', 10_000) && await until(page, () => globalThis.engine.features.get('racing').state === 'racing', 30_000)
   const back = await fromStart()
-  check(again && away > 40 && back < 40, `R ${away} m down the course restarts it, and at GO the eye is over the start (${back} m from it)`)
+  check(again && away > 40 && back < 40, `a restart ${away} m down the course puts the car back on the grid, and at GO the eye is over the start (${back} m from it)`)
   const sprintCard = await finishCard('bay-to-broadway', false)
   check(!!sprintCard.toast, 'the first finish of a course says "A new best time."')
   // The sprint's best is kept now: R from the card runs it again, and at its first gate the split plate has a delta to read.
