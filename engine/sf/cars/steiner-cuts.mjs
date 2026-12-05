@@ -6,10 +6,34 @@ import { deriveGenericVehicleCuts } from '../hero-landmarks.mjs'
 
 export const MID = 41
 
+/**
+ * The source's own shut lines in fine cells (y up; z for the lid), traced off its pale paint with
+ * `node engine/sf/hero-shut-lines.mjs ~/.cache/vw-masks/steiner/stage/<view>-colour.png --seam <box>`:
+ * door rear `left 270,345,78,186`, front `470,495,78,186`, bottom `330,480,170,190 --axis horizontal`; bumper top
+ * `605,662,118,140` and `600,712,118,145 --axis horizontal`; lid side `top 480,712,40,110 --axis horizontal --top`,
+ * nose `top 690,725,100,230 --top`. The door's top corners take the generic beltline tops.
+ */
+export const STEINER_SHUT_LINES = Object.freeze({
+  door: Object.freeze({
+    rear: [[73.25, 36.25], [71.75, 34], [71, 31.25], [71.25, 27.75], [72.75, 23.25], [77, 16], [80.5, 13], [83.75, 11.75]],
+    bottom: [[88, 11], [120, 10]],
+    front: [[118.75, 35.5], [121, 31.5], [122, 27.25], [122, 21.75], [120.5, 10.25]],
+  }),
+  frontBumperTop: [[153, 24.5], [158.5, 24], [163.75, 22.25], [177.75, 21.75]],
+  // A V from the windscreen's corners to the lamps' inboard edges, round the nose at x 178.5; down to y 20 under it.
+  frontLid: Object.freeze({
+    side: [[122.25, 14], [158, 19.75], [176, 24.75]],
+    nose: [[178.5, 35.75], [178.5, 46.25]],
+    floorY: 20,
+  }),
+})
+
 export const STEINER_OVERRIDES = Object.freeze({
   id: 'steiner',
   mid: MID,
   doors: 2,
+  engine: 'rear',
+  shutLines: STEINER_SHUT_LINES,
   badges: false,
   minIslandTris: 16,
   semanticPasses: 6,
