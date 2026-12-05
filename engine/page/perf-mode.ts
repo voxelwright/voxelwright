@@ -113,8 +113,8 @@ export interface FramePacer {
  * few refreshes) and admits the first refresh within half a period of the frame's due time:
  *   - on time (within half a period either side): admitted, and the next frame is due one interval later, nudged a
  *     tenth of the way towards the refresh actually taken, so the schedule follows the display's real rate and never
- *     drifts into its refreshes' jitter (a 2 ms slack against ~1 ms of rAF jitter skipped a whole refresh about one
- *     frame in thirty);
+ *     drifts into its refreshes' jitter (the old 2 ms slack against Gate 1's measured 1.07 ms sd of rAF jitter skipped
+ *     a refresh in 110 of 1,799 intervals of tiers-streaming.mjs's jittered display);
  *   - late (the due refresh was never offered: the GPU or the main thread was behind): admitted, and the schedule
  *     restarts from it. A late frame is never followed by a short catch-up frame (50 ms then 17 ms at 30 on 60 Hz),
  *     which gave the GPU half a budget and made the next frame late too;
