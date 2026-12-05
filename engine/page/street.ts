@@ -796,16 +796,16 @@ export interface Street {
    * `heading` (radians, as `cars` has it), in `lane` or the lane `at` is in, wearing paint `paint` (an index into its
    * model's colours, -1 its own), driving on at the speed `pace` last told it and through lights and stop signs with a
    * siren's caution. The street never retires a race's car while it can be seen: it lets it go only out of sight or out
-   * of its reach (`where` then says false). `hidden`: only out of sight (a rival coming back to the street). Null where
-   * no road here runs that way, out of the street's reach, no car model is ready, or, with `hidden`, where it would be
-   * seen or the lane is taken. `road`, `lane` and `s`: a place the street gave (a `racerGrid` slot), taken as it is.
+   * of its reach (`where` then says false). `hidden`: only in the street's reach and out of sight (a rival coming back
+   * to the street). Null where no road here runs that way or is open, no car model is ready, or, with `hidden`, where
+   * it would be seen, out of reach, or the lane is taken. `road`, `lane` and `s`: a place the street gave (a `racerGrid` slot), taken as it is.
    */
   spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
   /**
    * A race's grid (features/racing.ts): `n` slots back from `at` (cells) on the street's roads running within 60
    * degrees of `heading` (radians, as `cars` has it), each in a lane whose footprint is all asphalt (`laneGrid`). `against`
    * when the road under `at` is one-way the other way (the grid faces the race's way on it, and no street car can stand
-   * there). Null until the street holds a road there.
+   * there). Null until the street holds every square near it and the ground under the grid is made.
    */
   racerGrid(at: readonly [number, number], heading: number, n: number): { slots: GridSlot[]; against: boolean } | null
   /**
@@ -6817,7 +6817,12 @@ export function street(o: {
       // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
       probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
-      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars]) hide(c); traffic.length = 0; depotCars.length = 0; forgetTrams(); holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
+      // (A race's cars already put by the new place stay: the race put them there for the eye's arrival, #704.)
+      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) {
+        const kept = traffic.filter((c) => c.racer !== undefined && Math.hypot(c.x - eye[0], c.z - eye[2]) < TRAFFIC_DRIVEN)
+        for (const c of [...traffic, ...depotCars]) if (!kept.includes(c)) hide(c)
+        traffic.length = 0; depotCars.length = 0; traffic.push(...kept); forgetTrams(); holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
+      }
       lastEye = [eye[0], eye[1], eye[2]]
       lastView = view
       let tl = performance.now()
@@ -7160,7 +7165,9 @@ export function street(o: {
       const m = ready.get('coupe') ?? ready.get('saloon') ?? cars[0]
       if (!m) return null
       const [x, z] = opts.at
-      if (lastEye && Math.hypot(x - lastEye[0], z - lastEye[2]) > TRAFFIC_DRIVEN) return null
+      // (A grid's car is put where the race is putting the eye, which may not have got there yet; one coming back must
+      // be in the street's reach and out of sight.)
+      if (opts.hidden && lastEye && Math.hypot(x - lastEye[0], z - lastEye[2]) > TRAFFIC_DRIVEN) return null
       if (opts.hidden && lastView && !unseen(x, z, lastView)) return null
       const given = opts.road ? roads.get(opts.road) : undefined
       const under = given ? { road: given, s: opts.s ?? onLine(given, x, z).s, right: onLine(given, x, z).right, against: false } : roadUnder(roadsNearPoint(x, z, 300), x, z, Math.cos(opts.heading), Math.sin(opts.heading), laneOff)
@@ -7179,14 +7186,26 @@ export function street(o: {
       return c ? { id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading, road: c.road!.key, paints: m.variants.length } : null
     },
     racerGrid(at, heading, n) {
+      // Not before every square within reach of the grid is in: one a moment later could hold the road under it.
+      if (!index) return null
+      for (const name of Object.keys(index.life)) {
+        const b = lifeSquareBox(name)
+        if (at[0] < b[0] - 400 || at[0] > b[2] + 400 || at[1] < b[1] - 400 || at[1] > b[3] + 400) continue
+        const held = squares.get(name)
+        if (held !== 'held' && held !== 'failed') return null
+      }
       const near = roadsNearPoint(at[0], at[1], 400)
       if (!near.length) return null
-      probes = Math.max(probes, 4)
-      const under = roadUnder(near.filter((r) => open(r)), at[0], at[1], Math.cos(heading), Math.sin(heading), laneOff)
+      // (Not filtered by `open`, which answers false once a frame's probes are spent: the grid stands where every
+      // footprint is asphalt, which a closed tunnel or a roofed road is not.)
+      const under = roadUnder(near.filter((r) => !r.blocked && !(r.tunnel && !r.excavatedTunnel) && r.layer >= 0), at[0], at[1], Math.cos(heading), Math.sin(heading), laneOff)
       if (!under) return null
       const before = (r: Road) => roadBefore(r, (under.against ? roadsFrom.get(r.b) : roadsTo.get(r.a)) ?? [], under.against)
-      const slots = laneGrid(under.road, under.s, n, laneOff, before, under.against, (x, z, h) => footprintOn(x, z, h, asphaltAt))
-      return slots.length ? { slots, against: under.against } : null
+      // Ground not made yet reads as no asphalt: a grid asked before the tiles under it are in would stand back from them.
+      let unmade = false
+      const road = (x: number, z: number) => { if (o.land.ground_at(Math.round(x), Math.round(z)) <= -25) unmade = true; return asphaltAt(x, z) }
+      const slots = laneGrid(under.road, under.s, n, laneOff, before, under.against, (x, z, h) => footprintOn(x, z, h, road))
+      return slots.length && !unmade ? { slots, against: under.against } : null
     },
     holdGrid(grid) {
       heldRoads.clear()
