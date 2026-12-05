@@ -16,6 +16,10 @@ import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '
 import { deriveGenericVehicleCuts, detectVehicleLandmarks } from '../sf/hero-landmarks.mjs'
 import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.mjs'
 import { buildPatrolCuts } from '../sf/cars/patrol-cuts.mjs'
+import { buildSteinerCuts, STEINER_SHUT_LINES } from '../sf/cars/steiner-cuts.mjs'
+import { simplify, toCells, traceGap } from '../sf/hero-shut-lines.mjs'
+import { homedir } from 'node:os'
+import { deriveHeroSeals, heroSealClearance } from '../sf/hero-cabin.mjs'
 import { buildHeroEquipment, STROBE_SUBROLE } from '../sf/hero-equipment.mjs'
 import { buildHeroExhaustTips } from '../sf/hero-engine-bay.mjs'
 import { defineHeroVehicles, HERO_VEHICLES, heroBakeOptions, REQUIRED } from '../sf/hero-vehicles.mjs'
@@ -488,6 +492,80 @@ test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 
   const fallbackSpec = deriveGenericVehicleCuts(noMaskLandmarks)
   const fbParts = collectSpecParts(fallbackSpec)
   for (let p = 0; p <= HERO_PART_ID.FENDER_FR; p++) assert.ok(fbParts.has(p), `fallback spec missing partId ${p}`)
+})
+
+test('cut specs the Richter K3 and patrol bake from are unchanged (their bakes stay byte-identical)', () => {
+  const sha = (o) => createHash('sha256').update(JSON.stringify(o)).digest('hex')
+  assert.equal(sha(buildRichterK3Cuts()), '4fb6c4d6e32799a9aa61e536282caa7cda21caa9d746464cdebd27ef0e82edc1')
+  assert.equal(sha(buildPatrolCuts()), 'c0ddf8bf37f289079213d61dd6267df43255efc8bde97e019b17206c54a41f55')
+})
+
+// The Steiner's landmarks as its 2026-12-05 bake detected them (fine cells, rest grid [185, 56, 82]).
+const STEINER_LANDMARKS = Object.freeze({
+  size: [185, 56, 82], midZ: 41, rearAxleX: 45.29, frontAxleX: 141.87, windshieldFootX: 133.75, beltlineY: 36.25,
+  roofY: 51.75, sillY: 4.5, rearX: 2, frontX: 182.75, wheelRadius: 13.4, wheelInnerOffset: 24.21, wheelOuterOffset: 37.92,
+})
+
+test('a two-door rear-engine coupe takes its doors, lid and bumper seam from its source shut lines (#584)', () => {
+  const spec = buildSteinerCuts(STEINER_LANDMARKS)
+  const cut = (name) => spec.cuts.find((c) => c.name === name)
+  const inside = (poly, [u, v]) => {
+    let hit = false
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [ui, vi] = poly[i], [uj, vj] = poly[j]
+      if ((vi > v) !== (vj > v) && u < ((uj - ui) * (v - vi)) / (vj - vi) + ui) hit = !hit
+    }
+    return hit
+  }
+  // The source's door runs x 71-122 at mid height (the generic four-door B-pillar put its rear edge at x 86).
+  const door = cut('front-doors').poly
+  assert.ok(inside(door, [73.5, 28]) && !inside(door, [69.5, 28]), 'door rear edge at the source line (x ~71.25 at y 28)')
+  assert.ok(inside(door, [120.5, 25]) && !inside(door, [123.5, 25]), 'door front edge at the source line (x ~122)')
+  assert.ok(!cut('rear-doors'), 'no rear doors')
+  // The fender meets the door at the same line, and gives the bumper everything under the traced seam.
+  const fender = cut('front-fenders').poly
+  assert.ok(inside(fender, [123.5, 25]) && !inside(fender, [120.5, 25]))
+  assert.ok(!inside(fender, [165, 20]) && inside(fender, [165, 25]), 'fender above the bumper seam (y ~22 at x 165)')
+  const bumper = cut('front-bumper').poly
+  assert.ok(inside(bumper, [165, 20]) && !inside(bumper, [165, 25]) && inside(bumper, [180, 40]), 'bumper below the seam and ahead of the lid')
+  // The lid is a V from the windscreen corners to the lamps, not the generic straight-sided hood ending at a height.
+  const lid = cut('hood')
+  assert.ok(inside(lid.poly, [130, 41]) && inside(lid.poly, [177, 41]) && !inside(lid.poly, [176, 20]) && !inside(lid.poly, [130, 12]))
+  assert.ok(lid.bounds[2] <= 20, 'the lid reaches down under its own nose edge')
+  // A rear engine: the bay sits behind the rear axle under the decklid, not under the frunk lid.
+  assert.equal(spec.engine, 'rear')
+  assert.ok(spec.engineBay.x1 < STEINER_LANDMARKS.rearAxleX && spec.engineBay.x0 > STEINER_LANDMARKS.rearX)
+  assert.throws(() => deriveGenericVehicleCuts(STEINER_LANDMARKS, { engine: 'boot' }), /front, rear or mid/)
+})
+
+test('measured cabin seals stand inside a door top that narrows, where copied hand numbers poke through (#584)', () => {
+  // A door skin 34 cells out from the centreline below y 30 and 29.8 above (the Steiner's tumblehome at x 76-93).
+  const pts = []
+  for (let x = 70; x <= 130; x += 0.5) for (let y = 20; y <= 38; y += 0.5) for (const side of [-1, 1]) pts.push(x, y, 41 + side * (y >= 30 ? 29.8 : 34))
+  const exterior = { positions: new Float32Array(pts) }
+  const size = [185, 56, 82]
+  const copied = { top: [[93, 35.2, 32], [76, 35, 32]], foot: [[93, 24, 31.8], [76, 24, 31.8]] }
+  assert.ok(heroSealClearance(exterior, size, copied).every((c) => c < 0), 'the patrol numbers poke through')
+  const derived = deriveHeroSeals(exterior, size, { columns: [[93, 35.2, 24], [76, 35, 24]], inset: 2.8 })
+  assert.deepEqual(derived.top.map(([, , dz]) => dz), [27, 27])
+  assert.ok(heroSealClearance(exterior, size, derived).every((c) => Math.abs(c - 2.8) < 1e-6))
+  assert.ok(HERO_VEHICLES.steiner.cabin.seals.columns, 'the Steiner measures its seals')
+  assert.throws(() => defineHeroVehicles({ x: { ...HERO_VEHICLES.steiner, id: 'x', workbench: { suites: { x: [] }, crops: {} }, cabin: { ...HERO_VEHICLES.steiner.cabin, seals: { ...HERO_VEHICLES.steiner.cabin.seals, top: copied.top } } } }), /both measured columns and hand numbers/)
+})
+
+test('hero-shut-lines traces a painted panel gap and matches the Steiner lines it measured', () => {
+  // A synthetic pale panel with one dark gap leaning from x 20 (top) to x 26 (bottom).
+  const W = 60, H = 80, data = new Uint8Array(W * H * 4).fill(230)
+  for (let y = 10; y < 70; y++) { const x = 20 + Math.round((y - 10) / 10); const i = (y * W + x) * 4; data[i] = data[i + 1] = data[i + 2] = 40 }
+  const line = traceGap({ W, H, data }, [5, 50, 5, 75], 'vertical')
+  assert.deepEqual([line[0], line[line.length - 1]], [[20, 10], [26, 69]])
+  assert.deepEqual(toCells(simplify(line, 1.5), { H }), [[5, 17.5], [6.5, 2.75]])
+  // On the real source raster, when this machine has it (outside the repository).
+  const stage = join(homedir(), '.cache', 'vw-masks', 'steiner', 'stage', 'left-colour.png')
+  if (!existsSync(stage)) return
+  const { width, height, data: rgba } = readPng(readFileSync(stage))
+  const rear = toCells(simplify(traceGap({ W: width, H: height, data: rgba }, [270, 345, 78, 186]), 1.5), { H: height })
+  assert.deepEqual(rear, STEINER_SHUT_LINES.door.rear)
 })
 
 test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its livery and its patrol kit', () => {
