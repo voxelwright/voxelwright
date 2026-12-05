@@ -30,6 +30,7 @@ import { heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
+import { fairPaintNormals } from '../sf/hero-atlas.mjs'
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE } from '../page/deform.ts'
@@ -822,6 +823,56 @@ function frontCar(flip = false) {
     ...box([60, 10, 8], [126, 45, 82], PAINT, 0, P.DOOR_FL),
   ])
 }
+
+test('paint fairing straightens waves and keeps curvature, a soft character line and a trim barrier', () => {
+  // A sheet curved like a door (radius 80 cells), a 25-degree character line at x 40 (one shade group: under the
+  // 35-degree split), a trim strip at x 18..21, and 3-degree waves 8 cells long in its normals (#584).
+  const step = 1.5, nx = 41, ny = 21, tilt = Math.tan(25 * Math.PI / 180)
+  const n = nx * ny, points = new Float32Array(n * 3), truth = new Float32Array(n * 3)
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, x = i * step, y = j * step, r = Math.sqrt(80 * 80 - (y - 15) ** 2)
+    points.set([x, y, r - 80 + Math.max(0, x - 40) * tilt], k * 3)
+    const gx = x > 40 ? tilt : x === 40 ? tilt / 2 : 0, gy = -(y - 15) / r, l = Math.hypot(gx, gy, 1)
+    truth.set([-gx / l, -gy / l, 1 / l], k * 3)
+  }
+  const strip = (x) => x > 18 && x < 21
+  const faces = [], faceOk = []
+  for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+    const a = j * nx + i, ok = strip((i + 0.5) * step) ? 0 : 1
+    faces.push(a, a + 1, a + nx + 1, a, a + nx + 1, a + nx); faceOk.push(ok, ok)
+  }
+  const wavy = (amp) => Float32Array.from({ length: n * 3 }, (_, q) => {
+    const k = Math.floor(q / 3), x = points[k * 3], y = points[k * 3 + 1], w = amp * Math.PI / 180
+    const v = [truth[k * 3] + w * Math.sin(2 * Math.PI * x / 8 + 1.3 * y), truth[k * 3 + 1] + w * Math.cos(2 * Math.PI * y / 8 - 0.7 * x), truth[k * 3 + 2]]
+    return v[q % 3] / Math.hypot(...v)
+  })
+  const input = (normals) => ({
+    points, normals, vertex: Int32Array.from({ length: n }, (_, k) => k), paint: Uint8Array.from({ length: n }, (_, k) => +!strip(points[k * 3])),
+    faces: Int32Array.from(faces), faceOk: Uint8Array.from(faceOk),
+  })
+  const errors = (normals) => {
+    const out = { interior: 0, line: 0, strip: 0 }
+    for (let k = 0; k < n; k++) {
+      const x = points[k * 3], y = points[k * 3 + 1]
+      if (strip(x) || y < 4 || y > 26) continue
+      const e = Math.acos(Math.min(1, normals[k * 3] * truth[k * 3] + normals[k * 3 + 1] * truth[k * 3 + 1] + normals[k * 3 + 2] * truth[k * 3 + 2])) * 180 / Math.PI
+      const key = Math.abs(x - 40) <= 3 ? 'line' : Math.min(Math.abs(x - 18), Math.abs(x - 21)) <= 3 ? 'strip' : x > 4 && x < 56 ? 'interior' : null
+      if (key) out[key] = Math.max(out[key], e)
+    }
+    return out
+  }
+  const waves = wavy(3), before = errors(waves), { normals, stats } = fairPaintNormals(input(waves))
+  const after = errors(normals)
+  assert.ok(before.interior > 3.5 && before.line > 2.5, JSON.stringify(before))
+  assert.ok(after.interior < 0.5 && after.line < 0.5 && after.strip < 0.5, `waves stay or the line melts: ${JSON.stringify(after)}`)
+  assert.equal(stats.fitted, stats.paint)
+  // A clean sheet comes back as it was: the fit holds the curvature and the character line exactly.
+  const clean = errors(fairPaintNormals(input(wavy(0))).normals)
+  assert.ok(Math.max(clean.interior, clean.line, clean.strip) < 0.1, JSON.stringify(clean))
+  // Trim (not paint) normals never move.
+  const fixed = fairPaintNormals(input(waves)).normals
+  for (let k = 0; k < n; k++) if (strip(points[k * 3])) for (let a = 0; a < 3; a++) assert.equal(fixed[k * 3 + a], waves[k * 3 + a])
+})
 
 test('the crash rig finds each kidney, each headlamp, the hood hinge and the fenders\' rear edge', () => {
   const rig = heroCrashRig(frontCar())

@@ -25,6 +25,8 @@ export const PATROL_OVERRIDES = Object.freeze({
   mid: MID,
   doors: 2,
   badges: false,
+  // Its Tripo source's panels wobble on black gloss; fair the paint normals (#584).
+  paintFairing: true,
   minIslandTris: 16,
   semanticPasses: 6,
   panelRecessCells: 0.0,

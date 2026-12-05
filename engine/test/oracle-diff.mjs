@@ -8,7 +8,7 @@ import { HERO_SUBROLES } from '../page/hero-limits.mjs'
 import {
   analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
-  SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer,
+  reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer,
 } from '../sf/oracle-diff.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -317,6 +317,31 @@ function scene() {
     assert.equal(r.raw.pass, false, `the patrol's Tripo source is crumpled (fine ${r.raw.fine})`)
     ok(`smoothness: the archived patrol source fails (fine ${r.raw.fine}, bake ${r.baked.fine})`)
   } else console.log(`  skip smoothness on the archived patrol capture (no ${archived})`)
+}
+
+// ── Reflection-line straightness (#584) ──
+{
+  // A panel curving both ways (its reflection lines bend gently), then the same with 15-cm waves in its normals: the
+  // waves wobble the lines and score worse; a crease and a shut-line gap do not.
+  const W = 640, H = 240, N = W * H
+  const panel = (amp) => {
+    const normals = new Float32Array(N * 3), paint = new Uint8Array(N)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = y * W + x
+      if (x === 300 || x === 301) continue
+      paint[p] = 1
+      const wave = amp * Math.sin(2 * Math.PI * x / 34) * Math.cos(2 * Math.PI * y / 50)
+      const up = (y - H / 2) / 260 + (x - W / 2) * (y - H / 2) / 400000 + (y > 170 ? 0.3 : 0) + wave
+      const n = [(x - W / 2) / 1500, up, 1], l = Math.hypot(...n)
+      normals.set(n.map((v) => v / l), p * 3)
+    }
+    return { normals, paint }
+  }
+  const clean = panel(0), wavy = panel(0.03)
+  const a = reflectionStraightness(clean.normals, clean.paint, W, H, 1), b = reflectionStraightness(wavy.normals, wavy.paint, W, H, 1)
+  assert.ok(a.wobbleDeg < 2, `straight bending lines read straight (${JSON.stringify(a)})`)
+  assert.ok(b.wobbleDeg > 3 * a.wobbleDeg && b.wobbleDeg > 4, `wavy lines read wavy (${JSON.stringify(a)} vs ${JSON.stringify(b)})`)
+  ok(`straightness: clean ${a.wobbleDeg} degrees, wavy ${b.wobbleDeg}`)
 }
 
 assert.ok(Math.abs(linearDepth(depthAt(123), NEAR, FAR) - 123) < 1e-6)
