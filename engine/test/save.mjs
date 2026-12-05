@@ -5,6 +5,8 @@
 //   node test/save.mjs
 import { ASIDE_KEY, PREFS, SAVE_KEY, SAVE_VERSION, openSave, parseSave } from '../page/save.ts'
 import { MOVED, forgetPlace, introAddress, remember, replayIntro } from '../page/remember.ts'
+import { LOADERS, loadSavedLoader, saveLoader } from '../page/loaders/choice.ts'
+import { readFileSync } from 'node:fs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -292,6 +294,28 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   const played = new URL(introAddress('https://voxelwright.world/sf/index.html?at=1,2,3&look=0,-8&garages=0&first=0&arrival=1&debug=1'))
   check(played.searchParams.get('delivery') === '1' && !['at', 'look', 'garages', 'first', 'arrival'].some((k) => played.searchParams.has(k)) && played.searchParams.get('debug') === '1' && played.pathname === '/sf/index.html',
     `Play the intro opens the intro (until the chase, #712, the K3's delivery) from its own start, keeping the rest of the address (${played.search})`)
+}
+
+// ── The loading screen chosen in the settings (#710, page/loaders/choice.ts) is the one the loader opens with next time:
+// the loader (page/loading.html) reads the save before any of the page's code has come, by its own few words, so
+// the choice's write is read back through those words exactly as the page has them.
+{
+  const html = readFileSync(new URL('../page/loading.html', import.meta.url), 'utf8')
+  const words = /const chosen = (\(\(\) => \{.*?\}\)\(\))\n/.exec(html)?.[1]
+  check(!!words, 'the loader reads the chosen loading screen from the save (page/loading.html `chosen`)')
+  const pageReads = (b) => (words ? new Function('localStorage', `return ${words}`)({ getItem: (k) => (b.map.has(k) ? b.map.get(k) : null) }) : undefined)
+  for (const { id } of LOADERS) {
+    const b = browser(), t = b.tab()
+    const kept = saveLoader(id, t.save)
+    check(kept && pageReads(b) === id && loadSavedLoader(t.save) === id, `choosing ${id} in the settings is kept, and the loader opens with it (${pageReads(b)})`)
+  }
+  const b = browser(), t = b.tab()
+  check(pageReads(b) === null && loadSavedLoader(t.save) === 'podium', 'with nothing chosen the loader reads nothing and the settings show the podium')
+  saveLoader('fog', t.save); t.save.clear('loader'); t.save.flush()
+  check(pageReads(b) === null, 'a cleared choice is read as none')
+  b.refuse = true
+  const t2 = b.tab()
+  check(saveLoader('postcards', t2.save) === false, 'a browser that will not keep it says so (the settings then name the address)')
 }
 
 if (failures.length) { console.error(`\n${failures.length} failed`); process.exit(1) }
