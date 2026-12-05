@@ -27,6 +27,10 @@ export interface SimEngineEntry {
   stroke?: number
   idle: number
   redline: number
+  /** How the renderer loaded the engine: `soft` is a car on a driveline that gives, `hold` a rigid clamp (#715). The player does not read it. */
+  renderLoad?: 'soft' | 'hold'
+  /** The off-load loop at idle is the engine idling by itself on a governor, not held at idle speed. */
+  freeIdle?: boolean
   points: SimEnginePoint[]
 }
 

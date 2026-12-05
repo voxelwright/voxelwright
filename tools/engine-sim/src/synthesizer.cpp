@@ -48,8 +48,9 @@ void Synthesizer::initialize(const Parameters &p) {
     m_processed = true;
 
     m_audioBuffer.initialize(p.audioBufferSize);
-    m_inputChannels = new InputChannel[p.inputChannelCount];
-    for (int i = 0; i < p.inputChannelCount; ++i) {
+    // Voxelwright: two buffers an exhaust, its sound input then its flow-noise level.
+    m_inputChannels = new InputChannel[2 * (size_t)p.inputChannelCount];
+    for (int i = 0; i < 2 * p.inputChannelCount; ++i) {
         m_inputChannels[i].transferBuffer = new float[p.inputBufferSize];
         m_inputChannels[i].data.initialize(p.inputBufferSize);
     }
@@ -69,7 +70,40 @@ void Synthesizer::initialize(const Parameters &p) {
             m_audioParameters.inputSampleNoiseFrequencyCutoff,
             m_audioSampleRate);
 
-        m_filters[i].antialiasing.setCutoffFrequency(1900.0f, m_audioSampleRate);
+        m_filters[i].antialiasing.setCutoffFrequency(m_audioParameters.inputLowPass, m_audioSampleRate);
+
+        m_filters[i].flowNoiseLevel.setCutoffFrequency(FlowNoiseLevelCutoff, m_audioSampleRate);
+        m_filters[i].flowNoiseRandom.seed(0x715, (uint64_t)i);
+        m_filters[i].flowNoiseLow.setCutoffFrequency(FlowNoiseLowCutoff);
+        m_filters[i].flowNoiseLow.m_dt = 1 / m_audioSampleRate;
+        m_filters[i].flowNoiseHigh.setCutoffFrequency(FlowNoiseHighCutoff, m_audioSampleRate);
+        m_filters[i].flowNoiseAir.setCutoffFrequency(FlowNoiseAirCutoff);
+        m_filters[i].flowNoiseAir.m_dt = 1 / m_audioSampleRate;
+        m_filters[i].flowNoiseAir2.setCutoffFrequency(FlowNoiseAirCutoff);
+        m_filters[i].flowNoiseAir2.m_dt = 1 / m_audioSampleRate;
+    }
+
+    // What the band filters leave of white noise, measured once with filters of its own.
+    {
+        SeededRandom random(1);
+        LowPassFilter low, air, air2;
+        ButterworthLowPassFilter<float> high;
+        low.setCutoffFrequency(FlowNoiseLowCutoff);
+        low.m_dt = 1 / m_audioSampleRate;
+        high.setCutoffFrequency(FlowNoiseHighCutoff, m_audioSampleRate);
+        air.setCutoffFrequency(FlowNoiseAirCutoff);
+        air.m_dt = 1 / m_audioSampleRate;
+        air2.setCutoffFrequency(FlowNoiseAirCutoff);
+        air2.m_dt = 1 / m_audioSampleRate;
+        double sum = 0;
+        const int n = 1 << 16;
+        for (int i = 0; i < n; ++i) {
+            const float white = (float)random.bipolar();
+            const float top = white - air.fast_f(white);
+            const float v = high.fast_f(white - low.fast_f(white)) + FlowNoiseAir * (top - air2.fast_f(top));
+            if (i >= 4096) sum += (double)v * v;
+        }
+        m_flowNoiseNorm = (float)(1.0 / std::sqrt(sum / (n - 4096)));
     }
 
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
@@ -125,6 +159,7 @@ void Synthesizer::destroy() {
 
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_inputChannels[i].data.destroy();
+        m_inputChannels[m_inputChannelCount + i].data.destroy();
         m_filters[i].convolution.destroy();
     }
 
@@ -170,7 +205,8 @@ void Synthesizer::writeInput(const double *data) {
         m_inputWriteOffset -= (double)m_inputBufferSize;
     }
 
-    for (int i = 0; i < m_inputChannelCount; ++i) {
+    for (int i = 0; i < 2 * m_inputChannelCount; ++i) {
+        const bool level = i >= m_inputChannelCount;
         RingBuffer<float> &buffer = m_inputChannels[i].data;
         const double lastInputSample = m_inputChannels[i].lastInputSample;
         const size_t baseIndex = buffer.writeIndex();
@@ -184,7 +220,9 @@ void Synthesizer::writeInput(const double *data) {
             const double f = s / distance;
             const double sample = lastInputSample * (1 - f) + data[i] * f;
 
-            buffer.write(m_filters[i].antialiasing.fast_f(static_cast<float>(sample)));
+            buffer.write(level
+                ? m_filters[i - m_inputChannelCount].flowNoiseLevel.fast_f(static_cast<float>(sample))
+                : m_filters[i].antialiasing.fast_f(static_cast<float>(sample)));
         }
 
         m_inputChannels[i].lastInputSample = data[i];
@@ -196,7 +234,7 @@ void Synthesizer::writeInput(const double *data) {
 void Synthesizer::endInputBlock() {
     std::unique_lock<std::mutex> lk(m_inputLock); 
 
-    for (int i = 0; i < m_inputChannelCount; ++i) {
+    for (int i = 0; i < 2 * m_inputChannelCount; ++i) {
         m_inputChannels[i].data.removeBeginning(m_inputSamplesRead);
     }
 
@@ -232,7 +270,7 @@ void Synthesizer::renderAudio() {
         std::max(0, 2000 - (int)m_audioBuffer.size()),
         (int)m_inputChannels[0].data.size());
 
-    for (int i = 0; i < m_inputChannelCount; ++i) {
+    for (int i = 0; i < 2 * m_inputChannelCount; ++i) {
         m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
     }
     
@@ -301,6 +339,17 @@ float Synthesizer::renderSample(int inputSample) {
         float v_in =
             f_p * dF_F_mix
             + f * r_mixed * (1 - dF_F_mix);
+        // Voxelwright: the exhaust's flow noise at the level the simulator gave, added to the sound before
+        // the exhaust's own response shapes both.
+        const float flowLevel = m_inputChannels[m_inputChannelCount + i].transferBuffer[inputSample];
+        if (flowLevel > 0) {
+            const float white = (float)m_filters[i].flowNoiseRandom.bipolar();
+            const float top = white - m_filters[i].flowNoiseAir.fast_f(white);
+            const float band = m_filters[i].flowNoiseHigh.fast_f(white - m_filters[i].flowNoiseLow.fast_f(white))
+                + FlowNoiseAir * (top - m_filters[i].flowNoiseAir2.fast_f(top));
+            v_in += flowLevel * m_flowNoiseNorm * band;
+        }
+
         if (std::fpclassify(v_in) == FP_SUBNORMAL) {
             v_in = 0;
         }
@@ -344,6 +393,9 @@ Synthesizer::AudioParameters Synthesizer::getAudioParameters() {
 void Synthesizer::setAudioParameters(const AudioParameters &params) {
     std::lock_guard<std::mutex> lock(m_lock0);
     m_audioParameters = params;
+    for (int i = 0; i < m_inputChannelCount; ++i) {
+        m_filters[i].antialiasing.setCutoffFrequency(params.inputLowPass, m_audioSampleRate);
+    }
 }
 
 int Synthesizer::renderOffline(std::vector<float> *out) {
@@ -354,6 +406,8 @@ int Synthesizer::renderOffline(std::vector<float> *out) {
     const int n = std::min(
         (int)m_inputChannels[0].data.size(), m_inputBufferSize);
     for (int i = 0; i < m_inputChannelCount; ++i) {
+        m_inputChannels[m_inputChannelCount + i].data.read(n, m_inputChannels[m_inputChannelCount + i].transferBuffer);
+        m_inputChannels[m_inputChannelCount + i].data.removeBeginning(n);
         m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
         m_inputChannels[i].data.removeBeginning(n);
         m_filters[i].airNoiseLowPass.setCutoffFrequency(

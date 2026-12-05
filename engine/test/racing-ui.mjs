@@ -12,6 +12,7 @@ import { RACE_MAP_COLORS, copFlash, drawRaceMapLayer } from '../page/racing/race
 import { readFileSync } from 'node:fs'
 import { DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, menuCourses, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
 import { parseCourses } from '../page/racing/courses.ts'
+import { HUD_REFLOW, paceDump, paceProbe } from '../page/pace-probe.ts'
 
 // The menu offers the courses file's own courses (seam #704 a): their ids are the ones courses.ts `courseById` finds.
 const COURSES = menuCourses(parseCourses(JSON.parse(readFileSync(new URL('../sf/races/sf-courses.json', import.meta.url), 'utf8'))))
@@ -152,6 +153,14 @@ console.log('HUD')
 
   hud.update(racing())
   const plate = (cls) => byClass(root, cls)
+  {
+    // The frame-pace probe's HUD_REFLOW: raised where a plate is shown or put away, not where a number changes.
+    paceProbe.start({ on: true })
+    const frame = (t, fn) => { paceProbe.frameStart(t); fn(); paceProbe.frameEnd({}, { steps: 1, eye: [0, 0, 0] }); return paceDump(1).events[0] }
+    check(frame(1, () => hud.update({ ...racing(), speed: 31, rpm: 0.7 })) === 0, 'a new speed and RPM raise no HUD_REFLOW (text and a bar, not layout)')
+    check(frame(2, () => hud.update({ ...racing(), phase: 'grid', countdown: 2 })) === HUD_REFLOW, 'the plates put away for the grid raise HUD_REFLOW')
+    check(frame(3, () => hud.update(racing())) === HUD_REFLOW && frame(4, () => hud.update(racing())) === 0, 'and coming back raises it once, then not again')
+  }
   check(text('where').includes('1/6') && text('where').includes('2/2'), 'position and lap are shown')
   check(seenText(root).includes('POSITION 1/6') && seenText(root).includes('LAP 2/2'), 'a circuit against five others reads POSITION 1/6 and LAP 2/2')
 

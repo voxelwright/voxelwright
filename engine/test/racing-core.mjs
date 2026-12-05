@@ -626,5 +626,20 @@ await test('distanceToSegmentM measures to the segment, not the line through it'
   assert.equal(distanceToSegmentM([2, 2], [1, 1], [1, 1]), Math.SQRT2)
 })
 
+// ── The frame-pace probe's mark (page/pace-probe.ts) ──
+await test('the player taking a gate raises CHECKPOINT_BURST in the frame it is taken; a rival taking one does not', async () => {
+  const { paceProbe, paceDump, CHECKPOINT_BURST } = await import('../page/pace-probe.ts')
+  paceProbe.start({ on: true })
+  const frame = (t, fn) => { paceProbe.frameStart(t); fn(); paceProbe.frameEnd({}, { steps: 1, eye: [0, 0, 0] }); return paceDump(1).events[0] }
+  const race = createRace(line('sprint'), { racers: [{ id: 'p', player: true }, { id: 'r' }], storage: null })
+  const log = record(race)
+  go(race)
+  let t = COUNTDOWN_MS
+  assert.equal(frame(1, () => { t = drive(race, 'r', 0, 420, { t0: t }) }), 0, 'a rival\'s gates raise nothing')
+  assert.ok(log.some(([k, e]) => k === 'checkpoint' && e.racerId === 'r'), 'the rival took its gates')
+  assert.equal(frame(2, () => { t = drive(race, 'p', 0, 140, { t0: t }) }) & CHECKPOINT_BURST, CHECKPOINT_BURST)
+  assert.equal(frame(3, () => {}), 0, 'the next frame starts with no events')
+})
+
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) process.exit(1)

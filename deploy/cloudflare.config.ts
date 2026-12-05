@@ -2,6 +2,7 @@
 // unless site/site.config.mjs sets negotiateMarkdown: true, in which case site/src/worker.mjs answers
 // `Accept: text/markdown` on page routes.
 // World mode builds voxelwright.world with world-worker.mjs for /releases/*, /bay/* and /weather.
+// Studio mode builds studio.voxelwright.world from dist-studio (static assets only).
 // Audio mode builds audio.voxelwright.world with audio-worker.mjs for /auth/*, /api/*, /audio/*, /staging/* and /mcp.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig } from "cf/config";
@@ -9,6 +10,20 @@ import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
 
 export default defineConfig(({ mode }) => {
+  if (mode === "studio") {
+    // studio.voxelwright.world (deploy/studio.mjs): static assets only, so no Worker code runs and nothing counts
+    // against the Free plan's daily requests. _headers and _redirects come from the assembled folder.
+    return {
+      worker: {
+        name: "voxelwright-studio",
+        compatibilityDate: "2026-11-13",
+        observability: { enabled: true },
+        workersDev: false,
+        domains: ["studio.voxelwright.world"],
+        assets: { htmlHandling: "auto-trailing-slash", notFoundHandling: "404-page" },
+      },
+    };
+  }
   if (mode === "audio") {
     return {
       worker: {

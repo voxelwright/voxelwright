@@ -18,9 +18,10 @@ flowchart LR
     Core["engine/core<br/>Rust, built to core.wasm"]
     Kit["engine/kit<br/>Voxelmorphism controls"]
   end
-  subgraph Cloudflare["deploy/: three Workers"]
+  subgraph Cloudflare["deploy/: four Workers"]
     Realm["voxelwright<br/>static realm, /releases, /bay, /weather"]
     AudioW["voxelwright-audio<br/>audio.voxelwright.world"]
+    StudioW["voxelwright-studio<br/>static Car Podium builds"]
     SiteW["zahynailo<br/>static site and blog"]
   end
   subgraph Host["Someone's machine"]
@@ -35,6 +36,7 @@ flowchart LR
   Kit --> Page
   Kit --> Site
   Realm -->|page, core, tiles| Page
+  StudioW -->|podium page, core, car| Page
   Realm -->|/weather| NWS
   Site -->|built site| SiteW
   Page -->|find a lobby| Master

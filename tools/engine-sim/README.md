@@ -25,16 +25,34 @@ exhaust. All of the simulator, its `.mr` engine language and the engines in
 - Headless build on Linux with GCC (`CMakeLists.txt`): no Windows UI, no
   delta-studio, no DirectX, no Discord, no Boost (piranha's paths use
   `std::filesystem`). MSVC-only C++ was made standard.
-- `render/render.cpp` (`engine-sim-render`): holds an engine at an rpm and
-  throttle on the dynamometer and writes float WAV, offline, on one thread,
-  the same file from the same arguments. The synthesizer gained an offline
-  path with no automatic levelling. Files are written at a -12 dBFS peak
-  (the simulator's units reach millions and would clip to a full-scale
-  square wave); `--raw` writes raw samples for tools that level them, and the
-  printed peak and rms are always raw.
+- `render/render.cpp` (`engine-sim-render`): brings an engine to an rpm and
+  throttle and writes float WAV, offline, on one thread, the same file from
+  the same arguments. The synthesizer gained an offline path with no
+  automatic levelling. Files are written at a -12 dBFS peak (the simulator's
+  units reach millions and would clip to a full-scale square wave); `--raw`
+  writes raw samples for tools that level them, and the printed peak and rms
+  are always raw. `--load` says what keeps the engine at its speed: `soft`
+  (default) is a car on a driveline that gives, `free` the engine idling by
+  itself on a governor, `hold` upstream's rigid clamp. Beside each WAV it
+  writes a `.json` with the speed it turned at, its burns and the sample at
+  which each crank cycle began.
+- The sound of a real engine (#715). Upstream repeats one cycle exactly and
+  makes its sound from the header pressure with noise and jitter knobs.
+  Here each burn draws its own flame speed, kernel wait and, rarely, a
+  partial burn or a misfire, from a seeded generator, more so the more burned
+  gas is in the charge (`combustion_chamber`, `seeded_random.h`; the fuel's
+  `cyclic_variation` and `misfire` scale it). With an engine's `tailpipe`
+  input above 0 the sound is what the tailpipe radiates, in pascals at a
+  metre: the collector's outflow as a simple source, each exhaust valve's
+  flow passing the silencers as a wave (`silencer_loss`), and the valve
+  jets' hiss (`flow_noise`); `tailpipe: 0` is upstream's path. The
+  dynamometer can command a torque, which the soft and free loads use.
 - Fixes: each exhaust channel filters its own air noise; piranha's path no
   longer leaks or reads freed memory; the renderer starts the crank turning
-  the engine's way (the dyno holds whichever way it already turns).
+  the engine's way (the dyno holds whichever way it already turns); the
+  ignition module no longer loses a spark when the timing advance moves its
+  angle back across a step (about one burn in 330 at 4,500 rpm on a crank
+  free to vary).
 - `engines/voxelwright/`: the engines Voxelwright's cars play, written for
   the game, and `profiles.json`, which car plays which.
 
@@ -45,6 +63,8 @@ uvx cmake -S tools/engine-sim -B tools/engine-sim/build
 uvx cmake --build tools/engine-sim/build -j 16
 tools/engine-sim/build/engine-sim-render tools/engine-sim/assets/engines/atg-video-2/03_2jz.mr \
   --out /tmp/2jz --points 1000:0,3000:1 --seconds 3
+tools/engine-sim/build/engine-sim-render tools/engine-sim/engines/voxelwright/b58.mr \
+  --out /tmp/b58 --points 650:0 --seconds 8 --warmup 8 --load free
 ```
 
 Needs a C++17 compiler, flex and bison; CMake comes from `uvx`. A six at

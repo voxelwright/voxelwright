@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { CHECKS, ENGINE_PROFILES, engineCheckNames, failureExcerpt, PROFILES, profileProblems } from './checks.mjs'
+import { installMergeDriver } from './json-merge.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { values, positionals } = parseArgs({
@@ -75,6 +76,9 @@ if (values.list) {
   for (const c of CHECKS.filter((c) => !profile || c.profiles?.includes(profile))) console.log(`${c.name.padEnd(w)}  ${c.cwd.padEnd(4)}  ${c.profiles ? `[${c.profiles.join(',')}]`.padEnd(10) : ''.padEnd(10)}${c.skip ? 'skip: ' + c.skip : c.local ? 'local-only: ' + c.local : 'ci'}${c.serial ? '  (alone)' : ''}${c.needs ? '  (dev server)' : ''}`)
   process.exit(0)
 }
+
+// .gitattributes names the stamps merge driver; git ignores it until the shared config defines it (scripts/json-merge.mjs).
+installMergeDriver(root)
 
 // A free port from the OS, never one of the ports a play server may hold.
 const RESERVED = new Set([5181, 5190, 5296, 10000])

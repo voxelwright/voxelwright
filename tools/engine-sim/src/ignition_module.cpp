@@ -52,36 +52,28 @@ void IgnitionModule::reset() {
 
 void IgnitionModule::update(double dt) {
     const double cycleAngle = m_crankshaft->getCycleAngle();
+    const double fourPi = 4 * constants::pi;
+    const double advance = getTimingAdvance();
+    const bool forward = m_crankshaft->m_body.v_theta < 0;
 
-    if (m_enabled && m_revLimitTimer == 0) {
-        const double fourPi = 4 * constants::pi;
-        const double advance = getTimingAdvance();
+    // Voxelwright (#715): a plug fires when the crank passes its angle less the advance. Upstream tested
+    // whether that angle lay between the last step's crank angle and this one's, but the advance moves
+    // with the engine's speed, so the spark's angle moves between steps too: when it stepped back across
+    // the boundary the spark was never seen (about one in 330 at 4,500 rpm on a crank free to speed up
+    // and slow down, each a lost burn and a thump), and upstream also lost a spark that fell in the
+    // last step before the cycle wrapped. Here each plug keeps how far the crank is past its own spark
+    // angle, and fires when that distance wraps, which a small move of the advance cannot hide.
+    for (int i = 0; i < m_cylinderCount; ++i) {
+        const double past = positiveMod(cycleAngle - (m_plugs[i].angle - advance), fourPi);
+        const double last = m_plugs[i].past;
+        m_plugs[i].past = past;
+        if (last < 0) continue;
 
-        for (int i = 0; i < m_cylinderCount; ++i) {
-            double adjustedAngle = positiveMod(m_plugs[i].angle - advance, fourPi);
-            const double r0 = m_lastCrankshaftAngle;
-            double r1 = cycleAngle;
-
-            if (m_crankshaft->m_body.v_theta < 0) {
-                if (r1 < r0) {
-                    r1 += fourPi;
-                    adjustedAngle += fourPi;
-                }
-
-                if (adjustedAngle >= r0 && adjustedAngle < r1) {
-                    m_plugs[i].ignitionEvent = m_plugs[i].enabled;
-                }
-            }
-            else {
-                if (r1 > r0) {
-                    r1 -= fourPi;
-                    adjustedAngle -= fourPi;
-                }
-
-                if (adjustedAngle >= r1 && adjustedAngle < r0) {
-                    m_plugs[i].ignitionEvent = m_plugs[i].enabled;
-                }
-            }
+        const bool passed = forward
+            ? last - past > 0.5 * fourPi
+            : past - last > 0.5 * fourPi;
+        if (passed && m_enabled && m_revLimitTimer == 0) {
+            m_plugs[i].ignitionEvent = m_plugs[i].enabled;
         }
     }
 

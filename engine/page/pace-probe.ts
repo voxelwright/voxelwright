@@ -15,14 +15,18 @@
 //   CPU buckets    from main.ts's per-frame `laps` (see `CPU_BUCKETS`), plus `gapMs`: from the end of the last
 //                  drawn frame's work to the start of this one (idle waiting for vsync, and every other task: worker
 //                  messages, GC, far tiles uploaded in their message handlers).
-//   GPU buckets    which passes ran (see `GPU_BUCKETS`, `paceRan`): `untimed` when the bucket's passes ran this frame,
-//                  `idle` when they did not. No GPU bucket carries a number yet. The probe's own timestamp-query
-//                  pairs lost the device on Chrome's Metal backend (M1 Pro, Chrome 158, December 2026: "Metal command
-//                  buffer failed: Insufficient Memory" within three seconds of the city opening) whether it stamped
-//                  every frame, only the frames the frame clock timed, or only the frames it did not, with one query
-//                  set or eight, all buckets or two; with no stamps of its own the same page ran clean. GPU times come
-//                  when the probe reads main.ts's frame clock (the one timestamp owner) instead of stamping beside it.
-//                  `timed` is kept in the format for that, and `analysePace` already reads it.
+//   GPU buckets    what each bucket's passes took on the GPU, read from main.ts's frame clock: the one owner of
+//                  timestamp-query on the page (`paceClockWords`). The probe writes no timestamps of its own: its own
+//                  pairs, in query sets beside the clock's, lost the device on Chrome's Metal backend (M1 Pro,
+//                  Chrome 158, December 2026: "Metal command buffer failed: Insufficient Memory" within three seconds
+//                  of the city opening) however few it wrote. With the probe on, the clock takes a fifth phase
+//                  (`PACE_CLOCK_PHASE`) on every other frame it times, whose pairs time gi, froxel and postFx
+//                  (`PACE_CLOCK_BUCKET_SLOTS` says why visTrace, shade, envProbe, piecesHero and restir have
+//                  none). A bucket is `timed` in a frame whose passes ran
+//                  and were stamped, `untimed` when they ran unstamped (the clock skips a frame while a readback is in
+//                  flight, each phase stamps only some buckets, and five are never stamped), `idle` when they did not.
+//                  Each number is one bucket's own stretch of GPU time, begin to end; they are not a frame's GPU time
+//                  (passes outside every bucket, and the clock's other pairs, fall between them).
 //   events         a bitmask of what happened since the last frame (`mark(bit)`).
 //   eye            where the eye was, SF world metres (x east, y up, z south).
 //
@@ -34,8 +38,21 @@ import type { StudioExtension } from './studio/types.ts'
 
 /** Frames the ring holds: two minutes at 30 fps, one at 60. */
 export const PACE_FRAMES = 3600
+/** The most a page may ask for (`?pace-frames=`): ten minutes at 60 fps, about 3.5 MB. */
+export const PACE_FRAMES_MAX = 36_000
 
-/** Event bits (`mark`). The racing ones (BREAKER_SMASH, CHECKPOINT_BURST, HUD_REFLOW) are wired by the racing stitch. */
+/**
+ * Event bits (`mark`), each raised at its one source:
+ *   TILE_SWAP         world.ts `take` (a worker's sector taken in) and far.ts (a far tile's faces uploaded)
+ *   ENV_PROBE_WARMUP  march.ts, a warm-up frame of the hero's environment probe
+ *   BREAKER_SMASH     racing/pursuit-breakers.ts `Breaker.trigger`: a breaker knocked down (its fall begins)
+ *   BODY_SPAWN        street.ts, a race's cars: a rival or police car put on the road (`putOnRoad`) or its drawn
+ *                     body taken down by the street (`hide`). Not every body made (pieces.ts `add` raised it once, and
+ *                     every street car drawn ticked it on most frames of a drive, so it blamed nothing)
+ *   SHADER_COMPILE    march.ts, a pipeline the frame needed and had to wait for
+ *   CHECKPOINT_BURST  racing/race-core.ts: the player took a gate (race-core's `checkpoint`, the beacon's burst)
+ *   HUD_REFLOW        racing/race-hud.ts: a plate shown or hidden, or the HUD built or taken down (not a number's text)
+ */
 export const TILE_SWAP = 1 << 0
 export const ENV_PROBE_WARMUP = 1 << 1
 export const BREAKER_SMASH = 1 << 2
@@ -84,7 +101,7 @@ export const PACE_GPU_ENV_PROBE = 5
 export const PACE_GPU_PIECES_HERO = 6
 export const PACE_GPU_POST_FX = 7
 
-/** A GPU bucket's status in a frame. Only `timed` carries a number, and nothing sets it yet (see the header). */
+/** A GPU bucket's status in a frame. Only `timed` carries a number (see the header). */
 export const GPU_IDLE = 0
 export const GPU_TIMED = 1
 export const GPU_UNTIMED = 2
@@ -106,6 +123,9 @@ export interface PaceRing {
   readonly targetMs: Float32Array
   readonly simSteps: Uint16Array
   readonly flags: Uint8Array
+  /** Which frame each row holds (`paceProbe.frame`): the clock's words, read back a frame or two later, land only
+   *  on the row of the frame they were encoded in, never on a row reused since (a wrap or a reset). */
+  readonly serial: Uint32Array
   readonly events: Uint16Array
   /** `size * NC`, row-major. */
   readonly cpu: Float32Array
@@ -120,7 +140,7 @@ export function createPaceRing(size = PACE_FRAMES): PaceRing {
   return {
     size, count: 0,
     presentDtMs: new Float32Array(size), targetMs: new Float32Array(size),
-    simSteps: new Uint16Array(size), flags: new Uint8Array(size), events: new Uint16Array(size),
+    simSteps: new Uint16Array(size), flags: new Uint8Array(size), serial: new Uint32Array(size), events: new Uint16Array(size),
     cpu: new Float32Array(size * NC).fill(NaN), gpu: new Float32Array(size * NG).fill(NaN), gpuStatus: new Uint8Array(size * NG), eye: new Float32Array(size * 3),
   }
 }
@@ -128,7 +148,7 @@ export function createPaceRing(size = PACE_FRAMES): PaceRing {
 /** Clears the ring in place (no allocation). */
 export function clearPaceRing(r: PaceRing): void {
   r.count = 0
-  r.flags.fill(0); r.events.fill(0); r.cpu.fill(NaN); r.gpu.fill(NaN); r.gpuStatus.fill(0)
+  r.flags.fill(0); r.serial.fill(0); r.events.fill(0); r.cpu.fill(NaN); r.gpu.fill(NaN); r.gpuStatus.fill(0)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -144,8 +164,12 @@ const CELLS_PER_M = 10
 export interface PaceStart {
   /** Whether the page was asked for the probe (`?pace=1`). */
   readonly on: boolean
+  /** Frames the ring holds (`?pace-frames=`), PACE_FRAMES unless a run longer than two minutes at 30 fps asks for more. */
+  readonly frames?: number
   /** Frames a second the pacer locks drawing at, 0 for every refresh (features/pacing.ts `rate`). */
   readonly rate?: () => number
+  /** Whether the page has a frame clock to read GPU times from (`timestamp-query`; main.ts `gpu.canTime`). */
+  readonly clocked?: boolean
 }
 
 let on = false
@@ -156,10 +180,20 @@ let rate: () => number = () => 0
  *  allocate nothing (engine/test/frame-pace.mjs measures it). */
 const clocks = new Float64Array([NaN, NaN, NaN])
 let row = -1
+/** The serial of the frame being recorded (`paceProbe.frame`); never reset, so words for a frame recorded before a
+ *  reset find no row. */
+let serial = 0
+let clocked = false
 let pendingEvents = 0
 /** GPU buckets whose passes ran this frame, one bit each (`paceRan`). */
 let ran = 0
-const stats = { framesRecorded: 0, displayHz: 0 }
+const stats = {
+  framesRecorded: 0, displayHz: 0,
+  /** Frames whose clock words reached their row, and words that came after their row was gone (wrapped or reset). */
+  clockFrames: 0, clockLate: 0,
+  /** The greatest common divisor of every bucket duration read, in ns: the clock's quantum as Chrome gives it. */
+  gpuTickNs: 0,
+}
 let startedAt = ''
 
 /** Raises an event bit for the frame being recorded (or the next one, if raised between frames). Free when the probe is off. */
@@ -221,7 +255,7 @@ export function paceStatus() {
     on,
     frames: ring ? Math.min(ring.count, ring.size) : 0,
     capacity: ring?.size ?? 0,
-    gpuTiming: on ? 'untimed' : 'off',
+    gpuTiming: !on ? 'off' : clocked ? 'clock' : 'untimed',
     ...stats,
     startedAt,
   }
@@ -231,7 +265,7 @@ export function paceStatus() {
 export function paceReset(): void {
   if (ring) clearPaceRing(ring)
   clocks[0] = NaN; clocks[1] = NaN; row = -1; pendingEvents = 0; ran = 0
-  stats.framesRecorded = 0
+  stats.framesRecorded = 0; stats.clockFrames = 0; stats.clockLate = 0; stats.gpuTickNs = 0
 }
 
 /** The probe's entry points; main.ts calls each once a frame at its one place. */
@@ -241,8 +275,9 @@ export const paceProbe = {
     if (!opts.on || on) return
     on = true
     startedAt = new Date().toISOString()
-    ring = createPaceRing()
+    ring = createPaceRing(opts.frames && opts.frames > 0 ? Math.min(Math.floor(opts.frames), PACE_FRAMES_MAX) : PACE_FRAMES)
     rate = opts.rate ?? (() => 0)
+    clocked = opts.clocked === true
     measureDisplay()
     registerWhenStudio(paceExtension())
   },
@@ -258,6 +293,7 @@ export const paceProbe = {
     const fps = rate()
     r.targetMs[row] = fps > 0 ? 1000 / fps : 0
     r.flags[row] = 0
+    r.serial[row] = ++serial
     r.events[row] = 0
     r.simSteps[row] = 0
     ran = 0
@@ -265,6 +301,12 @@ export const paceProbe = {
     for (let k = 0; k < NC; k++) r.cpu[row * NC + k] = NaN
     clocks[2] = performance.now()
     r.cpu[row * NC + CPU_GAP] = clocks[2] - clocks[1]
+  },
+
+  /** The serial of the frame being recorded, 0 when the probe is off: main.ts keeps it with the clock's readback
+   *  and hands it back to `paceClockWords`. */
+  frame(): number {
+    return on && row >= 0 ? serial : 0
   },
 
   /** After submit, at the frame's end: the CPU buckets from `laps`, the passes that ran, the events and where the eye is. */
@@ -290,6 +332,75 @@ export const paceProbe = {
     stats.framesRecorded++
     clocks[1] = performance.now()
   },
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The frame clock's words (main.ts `clock`, the one timestamp owner)
+
+/** The clock phase that stamps the pace buckets: main.ts takes it on every other timed frame while the probe is on
+ *  (phases 0 to 3 are the clock's own round-robin, unchanged). It writes slots 0 to 5 as every phase does, and puts
+ *  the GI, TAA and froxel pairs on 6/7, 8/9 and 16/17, the slots phases 1 and 0 time them on. */
+export const PACE_CLOCK_PHASE = 4
+
+/**
+ * For each clock phase, which [begin, end] slots of main.ts's 18-slot clock time each GPU bucket (`GPU_BUCKETS`
+ * order; -1: never in that phase). The pairs follow the clock's rule (each slot written at most once a frame, every
+ * pair begun and ended on passes of that frame) and sit on compute passes at both ends. The other buckets have none,
+ * from what Chrome's Metal backend did (M1 Pro, Chrome 158, December 2026):
+ *   shade, piecesHero  render passes. A render pass's beginning is written as its vertex stage starts, ahead of the
+ *                      work before it: the shading pass's read 0.015 ms after the march's first vis pass began, and
+ *                      the overlay pass "took" 14 to 17 ms. Stable, and wrong.
+ *   visTrace           an end on its last pass (`march-vis-edges`, an indirect dispatch, closing the range slot 0
+ *                      opened) lost the device; a stamp on an empty pass after it wrote nothing; and the next pass's
+ *                      beginning is a render pass's.
+ *   restir             stamps on its passes lost the device (#255, test/sf-device-loss.mjs).
+ *   envProbe           compute at both ends (trace, last mip), but only a hero car draws it, and no run could put
+ *                      one on the page: a stamp never run on the GPU is not shipped.
+ * Phases 0 and 1 already time froxel and TAA (16/17, 8/9) and the whole GI (6/7, cascade begin to SVGF end), so the
+ * probe reads those frames with no stamp of its own.
+ */
+export const PACE_CLOCK_BUCKET_SLOTS: readonly (readonly (readonly [number, number])[])[] = [
+  // visTrace, shade, gi, restir, froxel, envProbe, piecesHero, postFx
+  [[-1, -1], [-1, -1], [-1, -1], [-1, -1], [16, 17], [-1, -1], [-1, -1], [8, 9]], // phase 0
+  [[-1, -1], [-1, -1], [6, 7], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1]], // phase 1
+  [[-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1]],
+  [[-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1], [-1, -1]],
+  [[-1, -1], [-1, -1], [6, 7], [-1, -1], [16, 17], [-1, -1], [-1, -1], [8, 9]], // the pace phase
+]
+
+const gcd = (a: number, b: number): number => { while (b) { const t = a % b; a = b; b = t } return a }
+
+/**
+ * Hands the probe a frame's resolved clock words (main.ts, in the clock's readback). `frame` is `paceProbe.frame()`
+ * read as the frame was encoded, `phase` the clock phase it was encoded in. Each bucket that ran that frame and has a
+ * pair in that phase becomes `timed`, with its end less its begin. A slot nothing wrote this frame holds the last time
+ * written to it (0 if never): so a pair counts only where its passes ran, and only if it begins at or after slot 0,
+ * which the march (or the planet) writes first in every frame the clock times. Anything else stays `untimed`. Words
+ * for a frame no longer in the ring (wrapped, or recorded before a reset) are dropped.
+ */
+export function paceClockWords(frame: number, phase: number, words: ArrayLike<bigint>): void {
+  if (!on || !ring || frame <= 0) return
+  const r = ring
+  // How many frames back it was recorded: its row, if still held, is that many before the newest.
+  const back = serial - frame
+  const i = (r.count - 1 - back) % r.size
+  if (back < 0 || back >= Math.min(r.count, r.size) || r.serial[i] !== frame) { stats.clockLate++; return }
+  const pairs = PACE_CLOCK_BUCKET_SLOTS[phase]
+  if (!pairs) return
+  const first = words[0]
+  let any = false
+  for (let b = 0; b < NG; b++) {
+    const [begin, end] = pairs[b]
+    if (begin < 0 || end >= words.length || r.gpuStatus[i * NG + b] === GPU_IDLE) continue
+    const t0 = words[begin], t1 = words[end]
+    if (first === 0n || t0 < first || !(t1 > t0)) continue
+    const ns = Number(t1 - t0)
+    r.gpu[i * NG + b] = ns / 1e6
+    r.gpuStatus[i * NG + b] = GPU_TIMED
+    stats.gpuTickNs = gcd(ns, stats.gpuTickNs)
+    any = true
+  }
+  if (any) stats.clockFrames++
 }
 
 // ---------------------------------------------------------------------------------------------------------------

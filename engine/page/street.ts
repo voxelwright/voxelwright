@@ -65,6 +65,7 @@ import {
 } from './traffic-ai.ts'
 import { type JunctionRouter, type MacroArchetype, type RouterOptions } from './junction-graph.ts'
 import { createRival, REPLAN_COOLDOWN_MS, RIVAL_REPLANNED, RIVAL_STRANDED, updateRival, type RivalState } from './race-ai.ts'
+import { BODY_SPAWN, mark } from './pace-probe.ts'
 
 /** What street life asks of the land (the core's exports). */
 export interface Ground {
@@ -763,6 +764,12 @@ export interface Street {
   /** The roads near a place, for a driver to follow (the checks). */
   roads(x: number, z: number, r: number): { key: string; name: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }[]
   /** Vehicles near a place: where each stands, which way it heads, and what it is (`id` is its own for as long as it is there). */
+  /**
+   * What a woken street car is, to be made again (#711, save.ts `CarKind` 'street'): its model's id, its paint variant
+   * (-1 its base), its name, and the paint word its body is drawn in (the first of its look's paint). Null for a thing
+   * that is not one of the street's cars.
+   */
+  carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number } | null
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   /** Full vehicle state snapshot within `r` cells for black-box telemetry, overlap detection, and replay. */
   snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
@@ -3358,6 +3365,8 @@ export function street(o: {
    * A look's palette in a colour, with what the library says is the vehicle's paint (sf/cars.mjs `rolesOf`) marked
    * polished (kinds.rs POLISHED): pieces.ts draws it as car paint, and its hubs, poles and brass as they were.
    */
+  /** The street's car each woken thing is (`carOf`). */
+  const carByThing = new WeakMap<Thing, Car>()
   const paletteOf = (m: Model, paint: number, i: number) => {
     const p = paint >= 0 ? m.variants[paint].looks[i] : m.looks[i].palette, roles = m.looks[i].roles
     return roles ? p.map((k, j) => (roles[j] === 'paint' ? k | POLISHED : k)) : p
@@ -3751,7 +3760,7 @@ export function street(o: {
     }
     return { head: 0, brake: 0, hazard: 0 }
   }
-  const hide = (c: Car) => { c.piece?.destroy(); c.piece = null; c.shown = ''; c.placed = false; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
+  const hide = (c: Car) => { if (c.piece && (c.racer !== undefined || c.emergency)) mark(BODY_SPAWN); c.piece?.destroy(); c.piece = null; c.shown = ''; c.placed = false; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
 
   // ── Signal heads ──
   /**
@@ -4045,6 +4054,7 @@ export function street(o: {
     if (o2.push) { o.alive.kick(thing, o2.push); c.thrown = true; c.going = { x: NaN, z: NaN, vx: o2.push[0], vz: o2.push[2], dt: 0 } }
     if (o2.asked !== undefined) { wakeLags.push(Math.min(0.15, Math.max(0.02, performance.now() / 1000 - o2.asked))); if (wakeLags.length > 4) wakeLags.shift(); wakeLag = Math.min(...wakeLags) }
     c.thing = thing
+    carByThing.set(thing, c)
     pending.delete(c)
     // (Still drawn where it stood until its body is seen on the road, `landed`: the page sees it in the sky for an
     // answer or two yet, and put away now the car was not there at all for those frames.)
@@ -5062,6 +5072,7 @@ export function street(o: {
     c.next = choose(r, m.kind)
     pose(c)
     traffic.push(c)
+    if (c.racer !== undefined || c.emergency) mark(BODY_SPAWN)
     return c
   }
   /** Retires a stalled/deadlocked/stubbed car immediately when unseen or beyond retire range, or marks it `retiring` while visible so it never pops out onscreen (#379). */
@@ -7079,6 +7090,13 @@ export function street(o: {
         out.push({ key: road.key, name: road.way, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: open(road) })
       }
       return out
+    },
+    carOf(thing) {
+      const c = carByThing.get(thing)
+      if (!c || c.thing !== thing) return null
+      const roles = c.model.looks[0]?.roles, palette = c.model.looks.length ? paletteOf(c.model, c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, 0) : []
+      const at = roles ? roles.indexOf('paint') : -1, coat = at >= 0 ? palette[at] : undefined
+      return { model: c.model.id, paint: c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, name: carName(c.model, c.paint).slice(0, 128), ...(coat !== undefined && Number.isInteger(coat) && coat >= 0 ? { coat } : {}) }
     },
     cars(x, z, r) {
       return [...parked.values(), ...traffic, ...depotCars, ...cables, ...trams].filter((c) => Math.hypot(c.x - x, c.z - z) < r).map((c) => ({ id: c.id, kind: c.kind, model: c.model.kind, service: c.model.serviceId ?? '', x: c.x, y: c.y, z: c.z, heading: c.heading, name: carName(c.model, c.paint), v: c.v, living: !!c.thing, wait: c.wait ?? '', stuck: c.stuck ?? 0 }))

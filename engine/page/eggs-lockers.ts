@@ -13,10 +13,11 @@
 // lockers as a grid: one square a locker, lit as its window is, which shows where its window is or plays it. The
 // grid's last square is in no window of the city (`last`): chosen, it opens its own field under the grid.
 //
-// What has been opened and found is kept in this browser (localStorage), and a browser that keeps nothing starts
+// What has been opened and found is kept in this browser (the save, save.ts), and a browser that keeps nothing starts
 // afresh each time. Fetched with eggs.ts, once the park is shown.
 import type { View } from './march.ts'
 import { LOCKED, NEW, SEEN, header, table, type Key, type State } from './lockers.ts'
+import { save } from './save.ts'
 
 /** A locker as sf/lockers.json has it: its egg, its window, where its glass is (cells); for one kept until it is found, what finds it in the city and a word of where. */
 export interface Locker { egg: string; key: Key; at: readonly [number, number, number]; find?: string; hint?: string }
@@ -100,8 +101,8 @@ export function lockers(o: LockersNeeds) {
   let list: Locker[] = []
   const state: State[] = []
   // ── What this visitor has opened, and the lockers found in the city ──
-  const kept = (() => { try { const k = JSON.parse(localStorage.getItem(KEPT) ?? '{}'); return { seen: new Set<string>(k.seen ?? []), found: new Set<string>(k.found ?? []) } } catch { return { seen: new Set<string>(), found: new Set<string>() } } })()
-  const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify({ seen: [...kept.seen], found: [...kept.found] })) } catch { /* a browser that keeps nothing: afresh next time */ } }
+  const kept = (() => { try { const k = JSON.parse(save.prefs.getItem(KEPT) ?? '{}'); return { seen: new Set<string>(k.seen ?? []), found: new Set<string>(k.found ?? []) } } catch { return { seen: new Set<string>(), found: new Set<string>() } } })()
+  const keep = () => { try { save.prefs.setItem(KEPT, JSON.stringify({ seen: [...kept.seen], found: [...kept.found] })) } catch { /* a browser that keeps nothing: afresh next time */ } }
   const stateOf = (l: Locker): State => (l.find && !kept.found.has(l.find) ? LOCKED : kept.seen.has(l.egg) ? SEEN : NEW)
   const NAMES: Record<State, string> = { [NEW]: 'new', [SEEN]: 'seen', [LOCKED]: 'locked' }
   const opened = () => list.filter((l, i) => state[i] === SEEN).length + (kept.seen.has(o.last.egg) ? 1 : 0)

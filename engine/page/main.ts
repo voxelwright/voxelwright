@@ -50,7 +50,7 @@ import { link } from './link.ts'
 import { realms, type Pose } from './realms.ts'
 import { portal } from './portal.ts'
 import { wheel } from './wheel.ts'
-import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, type Making } from './living.ts'
+import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, type Making, type Thing } from './living.ts'
 import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
@@ -85,6 +85,7 @@ import { createScenarios, headingQuat, type ScenarioEngine } from './scenarios.t
 import { LIBRARY, POLISHED, caster, known, type Spell } from './spells.ts'
 import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
+import { unseen } from './landing-view.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
 import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
@@ -113,7 +114,10 @@ import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
 import { GT_COUPE } from './car-sculpt.ts'
 import { createGarageApp } from './garage.ts'
-import { createCarSummon, defaultCar } from './summon.ts'
+import { carColors, carModels, createCarSummon, defaultCar } from './summon.ts'
+import { fleetModels } from './valet-models.ts'
+import { DROP_SOUND, homecoming, veil } from './homecoming.ts'
+import { footing } from './arrival.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, steerScale, stepFrameClock, type SteerState } from './steer.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
@@ -123,13 +127,21 @@ import { createPhone, type PhoneOS } from './phone.ts'
 import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
-import { paceProbe, paceRan, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
+import { paceClockWords, paceOn, paceProbe, paceRan, PACE_CLOCK_PHASE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
+import { save, type CarKind } from './save.ts'
+import { forgetPlace, remember, replayIntro } from './remember.ts'
 
+// The landing (#708, landing.ts): this page as zahynailo.dev's front page, the realm's first view and nothing of the
+// game. `globalThis.VW_LANDING` is a constant in each bundle (sf/build.mjs `define`: true in the landing's, false in the
+// realm's), so a branch on it leaves the game's code out of the landing's bundle altogether. It is written out in full
+// at every use: esbuild folds the global where it stands, not a const that holds it. Unbundled (serve.mjs) it is read
+// at run time, set by landing.ts.
+declare global { var VW_LANDING: boolean | undefined }
 const query = new URLSearchParams(location.search)
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
 const canvas = document.querySelector('canvas')!
@@ -148,7 +160,8 @@ setHeroSurfaceMask(query.get('surfaceMask') !== '0')
 // An unknown `?crashMode=` keeps the default rather than stopping the page.
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 /** The world's pool of cells on the GPU (MiB) and its makers of sectors, by device class (bay.ts `BUDGETS`): a tablet has less than a laptop (#81). */
-const POOL_MB = BUDGET.pool, WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
+// (The landing's still view filled 139 MB of 256 on a desk, #708: it keeps 160 MB.)
+const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool, WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
 /** Keys, pointer and touch (input.ts), and what is shown over the picture (hud.ts): the one owner of each. */
 const controls = input(canvas, { phone, useButton: document.querySelector('#boom') })
 const over = hud(controls)
@@ -162,7 +175,9 @@ const { report, post: send } = reporter('city-4')
 /** A realm this page runs alone (local.ts) has no page server to send what was measured to. */
 const post: typeof send = LOCAL ? async () => false : send
 if (query.get('status') === '1') document.body.classList.add('status')
-const stageWorkbench = !LOCAL && query.get('stage') === 'workbench'
+/** The hosted Car Podium (podium/build.mjs, page/podium.ts): its page runs the workbench stage and names the workbench's modules, so a bundle reaches them. */
+const podiumHost = (globalThis as unknown as { vwPodium?: import('./podium.ts').PodiumHost }).vwPodium
+const stageWorkbench = !LOCAL && (query.get('stage') === 'workbench' || !!podiumHost)
 let podiumActive = stageWorkbench && query.get('env') !== 'city'
 const headlessSession = query.get('headless') === '1'
 if (stageWorkbench) document.documentElement.classList.add('workbench')
@@ -184,6 +199,8 @@ if (embedded) hear((m) => { if (m.type === 'explore') { if (explores) explores()
  */
 function failCard(o: { title: string; lines: (string | HTMLElement)[]; keys: { label: string; main?: boolean; run: (key: HTMLButtonElement) => void }[]; links?: { label: string; href: string }[] }): void {
   document.documentElement.dataset.failed = '1'
+  // The landing has the plain front page under it (deploy/landing.mjs): `data-failed` shows that, not a card.
+  if (globalThis.VW_LANDING) return
   document.querySelector('.vw-fail')?.remove()
   document.querySelector<HTMLElement>('#boom')?.style.setProperty('display', 'none')
   // (A modal dialog, in the top layer: no dialog open on the page (the drive controls, Your AI, a report) covers it, and
@@ -408,8 +425,8 @@ async function main() {
     dynShadowsAsked ? createDynamicShadows(device, BUDGET.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
     skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
     volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
-    // On phones, defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
-    froxelFogAsked && hasCompute && !phone ? createFroxelFog(device, BUDGET.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
+    // On phones and the landing (#708), defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
+    froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING ? createFroxelFog(device, BUDGET.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
     giAlloc && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
     crumbs(device, gpu.sceneFormat),
     puffs(device, gpu.sceneFormat),
@@ -582,6 +599,11 @@ async function main() {
     : world.levels
   world.farFrom = nearLevels.length
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
+  // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
+  const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
+  if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
+  // Its folder holds the far model's landing cut and none of its bands: the cut is the far model there on every lens.
+  farModel.cutAlone = !!globalThis.VW_LANDING
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
   loading.step('skyline')
   const colours = palette(), stuff = materials()
@@ -635,7 +657,8 @@ async function main() {
     if (ears) run(ears)
     else void startSound().then(run)
   }
-  if (soundEnabled) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
+  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.)
+  if (soundEnabled && !globalThis.VW_LANDING) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
   march.detail = Number(query.get('detail') ?? 1)
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
@@ -655,11 +678,17 @@ async function main() {
   /** Dynamic driving camera offsets set each frame by living.ts (0 whenever not driving). */
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
   // The loader's pictures are of the arrival as the realm frames it (sf/loading.mjs): which one this eye is, or none.
-  const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k))
+  // The arrival (#711) opens on the map, not the first view: the loader is told it has no picture of where the page opens.
+  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') === '1' && query.get('first') !== '1'
+  const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k)) && !arrivalWanted
   loading.view(pictured ? (upright ? 'upright' : 'wide') : null)
   const pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] } = { x: at[0], y: at[1], z: at[2], yaw: (look[0] * Math.PI) / 180, pitch: (Math.max(-90, Math.min(90, look[1])) * Math.PI) / 180 }
   // Feed sector workers immediately (#83) so they begin making near tiles while the rest of page init completes.
   world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
+  // The landing's view stands still (#708): its makers rest once the world is whole (world.ts `restsWhenWhole`).
+  // While they rest its pool's buffer keeps only what it holds (world.ts `fit`), and the march binds the new one.
+  world.restsWhenWhole = !!globalThis.VW_LANDING
+  world.onPoolBuffer = () => march.rebind()
   const street = { x: startX / M, y: core.ground_at(startX, startZ) / M, z: startZ / M }
   let speed = 12
   // A realm the page runs alone opens on its picture (#450, first.ts): its controls come when the visitor engages.
@@ -700,7 +729,8 @@ async function main() {
   // `?boards=0`, boards or a flow that could not be had) the first view ends as it used to, on a key or a click on
   // the picture: nobody is left before a still picture with no way past it.
   let way: import('./explore.ts').Explore | null = null, meant = false, askedAct = false, openly = false
-  const enter = (host: boolean) => { if (!first || first.engaged) return; if (way) { if (host) void way.go(); else way.act() } else if (openly) first.engage(); else if (host) meant = true; else askedAct = true }
+  // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxelwright.world.
+  const enter = (host: boolean) => { if (globalThis.VW_LANDING) { if (!host) globalThis.open(document.documentElement.dataset.play || 'https://voxelwright.world/', '_blank', 'noopener'); return } if (!first || first.engaged) return; if (way) { if (host) void way.go(); else way.act() } else if (openly) first.engage(); else if (host) meant = true; else askedAct = true }
   const noWayIn = () => {
     if (!first || first.engaged || openly) return
     openly = true
@@ -709,6 +739,13 @@ async function main() {
     canvas.addEventListener('click', () => first.engage())
   }
   explores = () => enter(true)
+  // voxelwright.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
+  // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
+  // The arrival (#711, homecoming.ts; `?arrival=1` until it is the default): once the realm is ready the map opens over
+  // downtown and comes down onto the player where they last were, their last car beside them, instead of the picker.
+  const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored
+  const unveil = arrivalAsked ? veil() : null
+  if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
   // after it opened wide, the board that leads in would be off its picture. Asked once, the ask leans from the new
   // framing (explore.ts `reframed`); once the flight has begun the first view is over, and nothing is framed again
@@ -1061,12 +1098,12 @@ async function main() {
   const setWindowEffect = (mode: WindowEffect, keep = true) => {
     if (!WINDOW_EFFECTS.includes(mode)) return
     windowEffect = mode
-    if (keep) try { localStorage.setItem('village.windowEffect', mode) } catch { /* this visit only */ }
+    if (keep) try { save.prefs.setItem('village.windowEffect', mode) } catch { /* this visit only */ }
     ;(globalThis as unknown as { engine: { eggs?: { wakeAudio?(): void } } }).engine?.eggs?.wakeAudio?.()
   }
   const steered = () => !fixed && held < 1e6
-  const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: pacing.rate })) } catch { /* this visit only */ } }
-  const keepUpscaler = () => { try { localStorage.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
+  const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: pacing.rate })) } catch { /* this visit only */ } }
+  const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
     const actual: UpscaleMode = next !== 'off' && !taaPass ? 'off' : next
@@ -1103,7 +1140,7 @@ async function main() {
     flags = (flags & ~(SHADOWS | MIRRORS)) | (PRESETS[p].flags & addressed)
     if (prev !== p) telemetry?.event('graphics_changed', { from: prev, to: p })
     // (Storage may be refused, a private window: the choice is then this visit's.)
-    if (keep) try { localStorage.setItem('village.graphics', p) } catch { /* this visit only */ }
+    if (keep) try { save.prefs.setItem('village.graphics', p) } catch { /* this visit only */ }
   }
   /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.30 to 1.00). An address's `?scale=` wins over it. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
@@ -1121,11 +1158,11 @@ async function main() {
   const keptGraphics = () => {
     let savedResolution = false
     try {
-      const kept = localStorage.getItem('village.graphics')
+      const kept = save.prefs.getItem('village.graphics')
       if (kept && kept in PRESETS) draws(kept as Preset, false)
-      const keptFx = localStorage.getItem('village.windowEffect')
+      const keptFx = save.prefs.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
-      const res = JSON.parse(localStorage.getItem('village.resolution') ?? 'null') as { auto?: unknown; scale?: unknown; target?: unknown } | null
+      const res = JSON.parse(save.prefs.getItem('village.resolution') ?? 'null') as { auto?: unknown; scale?: unknown; target?: unknown } | null
       if (res && typeof res === 'object') {
         const next: { scale?: number; auto?: boolean; target?: number } = {}
         if (typeof res.target === 'number') next.target = res.target
@@ -1137,7 +1174,7 @@ async function main() {
         savedResolution = next.auto !== undefined
         resolve(next, false)
       }
-      const up = JSON.parse(localStorage.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
+      const up = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       if (up && typeof up === 'object') {
         if (!upscalePinned && typeof up.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(up.mode)) {
           setUpscaleMode(up.mode as UpscaleMode, false)
@@ -1176,14 +1213,19 @@ async function main() {
   // The GPU's own time for the march, where the device can say: the page's own march, and the march of the world
   // seen through an open window (#367). The picture's size is steered by their sum: by the page's own alone, a window
   // open cost a second march the steer knew nothing of, and the page ran at 30 frames a second beside it.
+  // With the frame-pace probe on (`?pace=1`, #704) the clock is also the probe's: a fifth phase (pace-probe.ts
+  // `PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs time the probe's GPU buckets. The probe
+  // stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
+  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, rate: () => pacing.rate, clocked: gpu.canTime })
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
     resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
     read: device.createBuffer({ label: 'frame-clock-read', size: 144, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
     busy: false,
     phase: 0,
+    /** Whether the next frame timed is the pace phase's (only with the probe on). */
+    paceTurn: false,
   } : null
-  paceProbe.start({ on: query.get('pace') === '1', rate: () => pacing.rate })
   // ── The sun's maps and the frame (#73) ──
   // A tile of the sun's maps is 4,096 rays through everything up-sun of them (sun.ts). Eight were drawn in any frame
   // that had eight to draw, and whenever the eye moves there are. What a tile takes of the GPU depends on the place and
@@ -1656,8 +1698,12 @@ async function main() {
     const timed = clock && !clock.busy
     // Round-robin strictly matched (begin, end) timestamp pairs across 4 phases on the 18-slot query set
     // so every Metal command buffer stays strictly non-nested and well under Apple Silicon's attachment cap.
-    const timedPhase = timed ? clock.phase : -1
+    const timedPhase = timed ? (clock.paceTurn ? PACE_CLOCK_PHASE : clock.phase) : -1
     const timedBase = timed && timedPhase === 0
+    // The pace phase (probe on only): slots 0 to 5 as every phase, and the GI, TAA and froxel pairs on the slots phases
+    // 0 and 1 give them (pace-probe.ts `PACE_CLOCK_BUCKET_SLOTS`, which says why the other buckets have none).
+    const timedPace = timed && timedPhase === PACE_CLOCK_PHASE
+    const paceFrame = timed ? paceProbe.frame() : 0
     // Whether a window's world was marched this frame: a query nothing wrote keeps what it last read, so the window's
     // time is counted only then (counted always, a window long closed went on costing the picture its size).
     let windowed = false, gtaoRan = false, taaRan = false
@@ -1953,7 +1999,7 @@ async function main() {
           giForceFull: giDoForceFull,
           giAmortizeStride: 8,
           giFlames: flames,
-          giTiming: timedPhase === 1
+          giTiming: timedPhase === 1 || timedPace
             ? {
                 cascadeBegin: { querySet: clock!.set, beginningOfPassWriteIndex: 6 },
                 svgfEnd: { querySet: clock!.set, endOfPassWriteIndex: 7 },
@@ -2330,8 +2376,8 @@ async function main() {
           dt,
           temporalJitter: true,
           reset: taaReset || froxelFogNeedsReset,
-          injectTimestampWrites: timedBase ? { querySet: clock.set, beginningOfPassWriteIndex: 16 } : undefined,
-          integrateTimestampWrites: timedBase ? { querySet: clock.set, endOfPassWriteIndex: 17 } : undefined,
+          injectTimestampWrites: timedBase || timedPace ? { querySet: clock.set, beginningOfPassWriteIndex: 16 } : undefined,
+          integrateTimestampWrites: timedBase || timedPace ? { querySet: clock.set, endOfPassWriteIndex: 17 } : undefined,
         })
         froxelFogNeedsReset = false
         froxelFog.apply(encoder, {
@@ -2377,7 +2423,7 @@ async function main() {
           sharpness: taaSharpness,
           mode: upscaleMode === 'easu' ? 'easu' : 'tsr',
         },
-        timedBase ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 } : undefined,
+        timedBase || timedPace ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 } : undefined,
       )
       const cap = taaPass.stats().capacity
       taaGlowSrc.texture = taaPass.texture
@@ -2456,7 +2502,9 @@ async function main() {
     if (timed) {
       clock.busy = true
       const sampledPhase = timedPhase
-      clock.phase = giRan ? ((clock.phase + 1) & 3) : 0
+      // The pace phase comes between two of the clock's own (probe on only); they keep their order.
+      if (timedPace) clock.paceTurn = false
+      else { clock.phase = giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
       void readMappedTimestampBuffer({
         buffer: clock.read,
         device,
@@ -2464,6 +2512,7 @@ async function main() {
         faults: gpu.faults,
         onDone: () => { clock.busy = false },
         onWords: (words) => {
+          if (paceFrame) paceClockWords(paceFrame, sampledPhase, words)
           const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
           // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
           // nothing wrote keeps what it last read: counted only where tiles were drawn). Held to what a tile can be, so
@@ -2599,7 +2648,8 @@ async function main() {
     if (wait > 0) setTimeout(rehire, wait)
     else rehire()
   }
-  if (!far) moverWorker = hireMover()
+  // (The landing moves nothing, #708: no mover, and what is asked of it is let go, as while one is rehired.)
+  if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
   const repositioned = new Set<number>()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
@@ -3659,6 +3709,8 @@ async function main() {
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
+  // The arrival opens on the map (#711): it is fetched as the page loads, not when the arrival begins.
+  if (arrivalAsked) void ensureMap()
   features.start('carplay', {
     device, format: gpu.sceneFormat, living: alive,
     minimap: () => mapSys,
@@ -4775,6 +4827,8 @@ async function main() {
     requestAnimationFrame(finish)
     setTimeout(finish, 34)
   })
+  /** What each car made again from the save, or set down as the realm's kept car, is (`carKindOf`, #711). */
+  const carKinds = new WeakMap<Thing, CarKind>()
   const setDown = async (gen = ++setDownGen) => {
     const list = LOCAL?.kept ?? []
     const out: (Awaited<ReturnType<typeof alive.spawn>> | null)[] = []
@@ -4796,6 +4850,9 @@ async function main() {
         const [x, , z] = spot ?? k.at, low: [number, number, number] = [Math.round(x - making.size[0] / 2), Math.max(k.at[1], (spot ? spot[1] : core.ground_at(x, z)) + 2), Math.round(z - making.size[2] / 2)]
         const thing = await alive.spawn({ ...making, low })
         if (gen !== setDownGen && thing.alive) { alive.vanish(thing); return null }
+        // The realm's kept car is a garage model too where its file says so (kept/saloon.json): made again as one (#711).
+        const model = /([a-z0-9-]+)\.json$/.exec(k.file)?.[1]
+        if (model && Object.hasOwn(fleetModels, model)) carKinds.set(thing, { from: 'street', model, paint: -1, name: (thing.name || making.name || model).slice(0, 128) })
         return thing
       }))
       if (gen !== setDownGen) return out
@@ -4805,7 +4862,7 @@ async function main() {
     return out
   }
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
-  if (LOCAL?.street && lively && !far) {
+  if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
     // Sculpt robotaxis off the page thread right after first picture (#83).
     // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
@@ -4862,7 +4919,7 @@ async function main() {
     if ((landing && first && !first.engaged) || podiumActive) life.enabled = false
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
-  if (BAY_ON && !far && query.get('neighborhood') !== '0') {
+  if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
     // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
     void nearPicture.then(() => createNeighborhood({
       device, format: gpu.sceneFormat, pieces: falling, land: core,
@@ -4907,7 +4964,7 @@ async function main() {
     for (const p of signboards?.planes ?? []) p.begin()
     loading.done()
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
-    if (LOCAL?.kept?.length && !far) {
+    if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING) {
       const bootGen = setDownGen
       setTimeout(() => { if (setDownGen === bootGen && !resettingNow) void setDown(bootGen) }, 0)
     }
@@ -5082,6 +5139,7 @@ async function main() {
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
+      saved: { forget: () => savedGame.forget(), replayIntro: () => savedGame.replayIntro() },
       ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
     realmUiRef = realmUi
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
@@ -5119,7 +5177,7 @@ async function main() {
       watchers.delete(hatch)
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.
       realmUi.modes?.start()
-      if (first && leads && signboards && !first.engaged) void Promise.all([import('./entry.ts'), lists()]).then(([{ createEntry }, within]) => {
+      if (first && leads && signboards && !first.engaged && !globalThis.VW_LANDING) void Promise.all([import('./entry.ts'), lists()]).then(([{ createEntry }, within]) => {
         let sharedWarmed = false
         entryCtrl = createEntry({
           board: leads, boards: signboards, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,
@@ -5154,7 +5212,8 @@ async function main() {
         Object.assign((globalThis as unknown as { engine: object }).engine, { explore: way, entry: entryCtrl })
         if (meant) void way.go()
         else if (askedAct) { askedAct = false; way.act() }
-      }).catch((e) => { console.error('entry init failed:', e); noWayIn() })
+        else if (arrivalAsked) arriveHome(entryCtrl, within)
+      }).catch((e) => { console.error('entry init failed:', e); unveil?.(); noWayIn() })
       void import('./eggs.ts').then(({ eggs }) => {
         let savedScale: { scale: number; held: number } | null = null
         Object.assign((globalThis as unknown as { engine: object }).engine, { signs, eggs: said = eggs({
@@ -5237,6 +5296,70 @@ async function main() {
   })
   const garageChoice = { ...defaultCar }
   const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon(garageChoice) }
+  /**
+   * What a car is, for the save (#711): the garage's car in its choice, a car made again from the save as it was, a
+   * street car (or the realm's kept car) by its model and paint, else a name only.
+   */
+  const carKindOf = (r: Thing): CarKind => carKinds.get(r)
+    ?? (r === carSummon.car ? { from: 'summon', model: garageChoice.model, color: garageChoice.color } : null)
+    ?? (() => { const c = streetLife?.carOf(r); return c ? { from: 'street' as const, ...c } : null })()
+    ?? { from: 'other', name: (r.name || 'car').slice(0, 128) }
+  // What the game remembers of where the player was (#709, remember.ts): the place on foot, the last car and where it
+  // was left, the visits. Not in a shared world, a scenario, or the first view (the intro, #712, and the arrival, #711, hold it too).
+  const remembering = remember({
+    save,
+    pinned: () => ({ realm: LOCAL?.id ?? null, release: released?.release ?? null }),
+    feet: () => { const f = me.on && !alive.riding ? me.feet : null; return f ? { x: f.at[0], y: f.at[1], z: f.at[2], yaw: f.yaw } : null },
+    riding: () => { const r = alive.riding; return r ? { thing: r, car: carKindOf(r) } : null },
+    where: (t) => { const w = t.alive ? alive.where(t) : null; return w ? { x: w.at[0], y: w.at[1], z: w.at[2], yaw: Math.atan2(w.front[0], -w.front[2]) } : null },
+  })
+  if (far) remembering.hold('shared', true)
+  if (scenarioAsked) remembering.hold('scenario', true)
+  if (globalThis.VW_LANDING) remembering.hold('landing', true)
+  else remembering.visit()
+  watchers.add(() => { remembering.hold('first', !!first && !first.engaged); remembering.tick() })
+  /**
+   * The arrival (#711, homecoming.ts): from the save, to entry.ts's camera. Nothing is remembered while it plays; the
+   * last car is made again beside where the player lands, and kept as what it was.
+   */
+  const arriveHome = (ctrl: import('./entry.ts').EntryController, within: (x: number, z: number) => boolean) => {
+    const ground = { within, feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)), kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) }
+    const home = homecoming({
+      place: save.get('place'), car: save.get('car'), realm: LOCAL?.id ?? null, inside: within,
+      footing: (x, z) => footing(ground, x, z),
+      spots: (xM, zM, r) => neighborhood?.spots(xM, zM, r) ?? [],
+      claim: (at) => neighborhood?.claim(at),
+      hold: (at) => neighborhood?.hold(at),
+      settled: () => neighborhood?.built ?? true,
+      restore: async ({ kind, left }, by) => {
+        const fleet = (m: string): m is keyof typeof fleetModels => Object.hasOwn(fleetModels, m)
+        const ask = kind.from === 'summon' ? (Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color) ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors } : null)
+          : fleet(kind.model) ? { model: kind.model, coat: kind.coat } : null
+        if (!ask) return null
+        const thing = await carSummon.restore(ask, by, left)
+        if (thing) carKinds.set(thing, kind)
+        if (thing && 'color' in ask) Object.assign(garageChoice, ask)
+        return thing
+      },
+      sit: (on) => { me.limbs = on ? { ...me.limbs, move: { n: 7110, name: 'sit' } } : { ...me.limbs, move: undefined } },
+      phone: (on) => { me.phoneReading = on },
+      moving: () => !me.on || !!alive.riding || (me.feet?.speed ?? 0) > 3,
+      watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
+      drop: () => { const v = view(); ears?.voice.play(DROP_SOUND, { at: v.eye, force: 0.6, size: 1, reach: 40, travels: false }) },
+      shown: () => unveil?.(),
+      pointOut: () => {
+        const car = carSummon.car, k = car ? carKindOf(car) : null
+        const name = k?.from === 'summon' ? `${k.color.toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}` : k?.from === 'street' ? k.name : 'car'
+        over.notice(`Your ${name} is parked nearby`, 5000)
+      },
+    })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { homecoming: home.arrived, carSummon })
+    remembering.hold('arrival', true)
+    void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
+  }
+  // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
+  const savedGame = { forget: () => { forgetPlace(save); remembering.hold('reset', true) }, replayIntro: () => replayIntro(save) }
+  Object.assign((globalThis as unknown as { engine: object }).engine, { save, remembering, savedGame })
   watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside ✦ Make at bottom-left (play-hud.ts).
@@ -5500,7 +5623,7 @@ async function main() {
     })
   }
   // Native in-game T3 Studio & Asset Workbench (#98, #630): local dev only; computed URLs keep them out of static sf/build.mjs deploys.
-  const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
+  const studioWanted = !podiumHost && query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
   // and the Race Tuner (F7), each knob reaching the engine.
   features.start('tireRubber', { stamp: (st) => pillars?.onTireSkid(st) })
@@ -5614,8 +5737,8 @@ async function main() {
     const wbMod = ['./workbench', 'ts'].join('.')
     const wbVehMod = ['./workbench-vehicle', 'ts'].join('.')
     const wbReady = Promise.all([
-      import(wbMod) as Promise<typeof import('./workbench.ts')>,
-      import(wbVehMod) as Promise<typeof import('./workbench-vehicle.ts')>,
+      (podiumHost ? podiumHost.workbench() : import(wbMod)) as Promise<typeof import('./workbench.ts')>,
+      (podiumHost ? podiumHost.vehicle() : import(wbVehMod)) as Promise<typeof import('./workbench-vehicle.ts')>,
     ]).then(([wb, wbVeh]) => {
       const setWorkbenchEnvironment = async (env: 'podium' | 'city') => {
         const wantPodium = env === 'podium'
@@ -5729,6 +5852,8 @@ async function main() {
         wake: () => { bodies = Math.max(bodies, 1) },
       }))
       Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
+      // A person at the podium orbits with the mouse; headless capture sessions keep the plain pose.
+      if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
       // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
       if (stageWorkbench) {
         const oracleMod = ['./oracle-glb', 'ts'].join('.')
@@ -5742,12 +5867,14 @@ async function main() {
       }
       const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
       const defaultLightPreset = lightAsked || (stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
-      const assetAsked = query.get('asset')?.trim()
+      const assetAsked = query.get('asset')?.trim() || podiumHost?.asset
       if (stageWorkbench && (assetAsked || defaultLightPreset)) {
         void firstPicture.then(async () => {
           if (assetAsked) {
             await workbench.load({
               url: assetAsked,
+              // A hosted podium ships no bake provenance (pick and provenance are the workshop's).
+              ...(podiumHost ? { provenanceUrl: '' } : {}),
               ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
               ...(query.get('variant') ? { variant: query.get('variant')! } : {}),
             })
@@ -5760,6 +5887,7 @@ async function main() {
           }
         }).catch((e: unknown) => console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`))
       }
+      podiumHost?.ready(workbench)
       return workbench
     }).catch((e: unknown) => console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`))
     if (studioWanted) {

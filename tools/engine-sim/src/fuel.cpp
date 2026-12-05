@@ -15,6 +15,8 @@ Fuel::Fuel() {
     m_maxTurbulenceEffect = 0.0;
     m_burningEfficiencyRandomness = 0.0;
     m_lowEfficiencyAttenuation = 0.0;
+    m_cyclicVariation = 1.0;
+    m_misfire = 1.0;
 }
 
 Fuel::~Fuel() {
@@ -32,6 +34,8 @@ void Fuel::initialize(const Parameters &params) {
     m_maxDilutionEffect = params.maxDilutionEffect;
     m_maxTurbulenceEffect = params.maxTurbulenceEffect;
     m_lowEfficiencyAttenuation = params.lowEfficiencyAttenuation;
+    m_cyclicVariation = params.cyclicVariation;
+    m_misfire = params.misfire;
 }
 
 double Fuel::flameSpeed(

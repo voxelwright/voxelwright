@@ -40,6 +40,9 @@ Engine::Engine() {
     m_initialHighFrequencyGain = 0.01;
     m_initialJitter = 0.5;
     m_initialNoise = 1.0;
+    m_tailpipe = 0.0;
+    m_silencerLoss = 15.0;
+    m_flowNoise = 0.5;
 }
 
 Engine::~Engine() {
@@ -71,6 +74,9 @@ void Engine::initialize(const Parameters &params) {
     m_initialSimulationFrequency = params.initialSimulationFrequency;
     m_initialJitter = params.initialJitter;
     m_initialNoise = params.initialNoise;
+    m_tailpipe = params.tailpipe;
+    m_silencerLoss = params.silencerLoss;
+    m_flowNoise = params.flowNoise;
 
     m_crankshafts = new Crankshaft[m_crankshaftCount];
     m_cylinderBanks = new CylinderBank[m_cylinderBankCount];

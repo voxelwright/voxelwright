@@ -1,6 +1,7 @@
 #include "../include/exhaust_system.h"
 
 #include "../include/units.h"
+#include "../include/constants.h"
 
 ExhaustSystem::ExhaustSystem() {
     m_primaryFlowRate = 0;
@@ -11,6 +12,7 @@ ExhaustSystem::ExhaustSystem() {
     m_audioVolume = 0;
     m_velocityDecay = 0;
     m_flow = 0;
+    m_outletVolume = 0;
     m_index = -1;
     m_impulseResponse = nullptr;
 }
@@ -75,6 +77,11 @@ void ExhaustSystem::process(double dt) {
     flowParams.k_flow = m_outletFlowRate;
 
     m_flow = m_system.flow(flowParams);
+
+    // m_flow is moles into the pipe from outside. Going out, the gas is the pipe's and as hot as it; coming
+    // in, it is air.
+    const double temperature = m_flow < 0 ? m_system.temperature() : units::celcius(25.0);
+    m_outletVolume += -m_flow * constants::R * temperature / units::pressure(1.0, units::atm);
 
     m_system.dissipateExcessVelocity();
     m_system.updateVelocity(dt, m_velocityDecay);
