@@ -4681,7 +4681,8 @@ async function main() {
       return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
     })) : undefined
     let hero: VehicleHero | undefined
-    try { hero = vehicleHero(m, file) }
+    // A paint laid over its roles (the Valet's) is none of its variants: the car's livery comes off.
+    try { hero = vehicleHero(m, file, paint === undefined ? undefined : {}) }
     catch (error) { console.warn(`${file}: ${String(error)}`) }
     return { ...m, cells, fine, hero }
   }

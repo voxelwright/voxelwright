@@ -547,6 +547,18 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   assert.throws(() => parseHeroLivery({ ...spec.livery, roof: [10, 5, 0, 1] }, 'x'), /roof/)
   assert.throws(() => parseHeroLivery({ ...spec.livery, secondaryParts: [16] }, 'x'), /secondaryParts/)
   assert.throws(() => parseHeroLivery({ ...spec.livery, grille: 'chrome' }, 'x'), /grille/)
+
+  // One rule for every spawn path (workbench, street wake, kept car): the record's own paint or the livery's variant
+  // wears the livery, its black and its kit; a civilian variant or a Valet colour wears none of them.
+  globalThis.location ??= { href: 'http://localhost/' }
+  const sha = 'a'.repeat(64)
+  const record = { heroMesh: { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: 1 }, heroLivery: { ...spec.livery } }
+  for (const [paint, on] of [[undefined, true], [{ variant: 'patrol' }, true], [{ variant: 'red' }, false], [{}, false]]) {
+    const hero = vehicleHero(record, 'http://localhost/cars/patrol.json', paint)
+    assert.equal(hero.liveryOn, on, `paint ${JSON.stringify(paint)} wears the livery: ${hero.liveryOn}`)
+    assert.deepEqual(hero.tint, on ? [...spec.livery.primary, 1] : undefined, `paint ${JSON.stringify(paint)} tint`)
+  }
+  assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }).liveryOn, undefined)
 })
 
 test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cleanly when absent', () => {

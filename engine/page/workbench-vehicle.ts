@@ -167,12 +167,7 @@ function buildMakingFromDoc(
     }
   })
 
-  const hero = vehicleHero(doc, url)
-  // A livery is worn by its own variant only: any other paint is plain, with its kit hidden (#584).
-  if (hero?.livery && variant && variant.name !== hero.livery.variant) {
-    hero.liveryOn = false
-    hero.tint = undefined
-  }
+  const hero = vehicleHero(doc, url, variant ? { variant: variant.name } : undefined)
   if (hero?.liveryOn) {
     // The livery's primary paint is already the hero's tint.
   } else if (hero && variant?.name === 'navy') {

@@ -3798,7 +3798,7 @@ export function street(o: {
     const fine = parts.map(({ l, i }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells, ...(m.detailId && outside.has(i) ? { detail: m.detailId } : {}), ...(l.surface ? { surface: l.surface } : {}) } })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
     let hero: VehicleHero | undefined
-    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href) }
+    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined) }
     catch (error) { console.warn(`${m.id}: ${String(error)}`) }
     const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
     c.waking = false

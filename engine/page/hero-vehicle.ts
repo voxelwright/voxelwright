@@ -69,7 +69,7 @@ export interface VehicleHero {
   wheels?: WheelProfile
   tint?: HeroInstance['paintTint']
   paintMaterialId?: number
-  /** The car's own livery (`record.heroLivery`), worn by default: `liveryOn` false paints it plain and hides its kit. */
+  /** The car's own livery (`record.heroLivery`); `liveryOn` (`wearsLivery`) false paints it plain and hides its kit. */
   livery?: HeroLivery
   liveryOn?: boolean
   subMeshes?: readonly HeroSubMeshDescriptor[]
@@ -130,7 +130,17 @@ function validSurfaceMaskDescriptor(raw: unknown): raw is HeroSurfaceMaskDescrip
 const validCharts = (raw: unknown): raw is HeroChart[] => Array.isArray(raw)
   && raw.every(c => Array.isArray(c) && c.length === 6 && c.every(Number.isFinite))
 
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown }, url: string): VehicleHero | undefined {
+/**
+ * The paint a hero car is spawned in (#584): its record's own (`undefined`), one of `record.variants` by its name, or a
+ * colour laid over its paint roles that is none of them (`{}`, as the Valet paints a car).
+ */
+export type HeroPaint = { readonly variant?: string } | undefined
+
+/** Whether a car in `paint` wears `livery`: in its own paint or the livery's variant only; any other is plain, its kit hidden. */
+export const wearsLivery = (livery: HeroLivery, paint: HeroPaint): boolean => paint === undefined || paint.variant === livery.variant
+
+/** The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule). */
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown }, url: string, paint: HeroPaint): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -158,8 +168,9 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
     surfaceMask = { ...doc.heroSurfaceMask, url: new URL(doc.heroSurfaceMask.url, base).href }
   }
   const livery = parseHeroLivery(doc.heroLivery, url)
+  const worn = livery !== undefined && wearsLivery(livery, paint)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
-    ...(livery ? { livery, liveryOn: true, tint: [...livery.primary, 1] as const } : {}),
+    ...(livery ? { livery, liveryOn: worn, ...(worn ? { tint: [...livery.primary, 1] as const } : {}) } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
