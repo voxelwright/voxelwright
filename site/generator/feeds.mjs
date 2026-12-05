@@ -1,12 +1,12 @@
 // llms.txt, Atom feed, sitemap and robots.txt.
 import { escapeHtml as x } from "./markdown.mjs";
-import { markdownTwin, postPath, sitePath } from "../lib/paths.mjs";
+import { frontTwin, markdownTwin, postPath, sitePath } from "../lib/paths.mjs";
 
 /**
- * https://llmstxt.org: H1, a blockquote summary, then H2 sections of links. `front` is the personal front page
- * at the origin's "/" (generator/front.mjs) when the site is mounted below it and the front page is built.
+ * https://llmstxt.org: H1, a blockquote summary, then H2 sections of links. `fronts` are the personal front pages at the
+ * origin's "/" and "/lite/" (generator/front.mjs) when the site is mounted below it and the front page is built.
  */
-export function llmsTxt(site, posts, pages, front = null) {
+export function llmsTxt(site, posts, pages, fronts = []) {
   const abs = (p) => site.origin + markdownTwin(p, site.base);
   const at = (p) => site.origin + sitePath(site.base, p);
   // posts have their own section
@@ -24,7 +24,7 @@ export function llmsTxt(site, posts, pages, front = null) {
     "",
     "## Pages",
     "",
-    ...(front ? [`- [Home](${site.origin}/index.md): ${front.description}`] : []),
+    ...fronts.map((f) => `- [${f.path === "/" ? "Home" : "Home, the light page"}](${site.origin}${frontTwin(f.path)}): ${f.description}`),
     ...pageLinks.map((p) => `- [${p.path === "/" ? "Home" : p.title}](${abs(p.path)})`),
     "",
     "## Optional",
@@ -65,10 +65,10 @@ ${entries.join("\n")}
 `;
 }
 
-/** Every page, and the personal front page at "/" first when `front` is given (see llmsTxt). */
-export function sitemap(site, pages, posts, front = null) {
+/** Every page, and the personal front pages ("/", "/lite/") first when `fronts` are given (see llmsTxt). */
+export function sitemap(site, pages, posts, fronts = []) {
   const dates = new Map(posts.map((p) => [postPath(site.base, p.slug), p.date]));
-  const urls = [...(front ? [front] : []), ...pages]
+  const urls = [...fronts, ...pages]
     .filter((p) => p.path.endsWith("/"))
     .map((p) => `  <url><loc>${x(site.origin + p.path)}</loc>${dates.has(p.path) ? `<lastmod>${dates.get(p.path)}</lastmod>` : ""}</url>`);
   return `<?xml version="1.0" encoding="utf-8"?>

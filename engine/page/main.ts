@@ -85,6 +85,7 @@ import { createScenarios, headingQuat, type ScenarioEngine } from './scenarios.t
 import { LIBRARY, POLISHED, caster, known, type Spell } from './spells.ts'
 import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
+import { unseen } from './landing-view.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
 import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
@@ -130,6 +131,12 @@ import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 
+// The landing (#708, landing.ts): this page as zahynailo.dev's front page, the realm's first view and nothing of the
+// game. `globalThis.VW_LANDING` is a constant in each bundle (sf/build.mjs `define`: true in the landing's, false in the
+// realm's), so a branch on it leaves the game's code out of the landing's bundle altogether. It is written out in full
+// at every use: esbuild folds the global where it stands, not a const that holds it. Unbundled (serve.mjs) it is read
+// at run time, set by landing.ts.
+declare global { var VW_LANDING: boolean | undefined }
 const query = new URLSearchParams(location.search)
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
 const canvas = document.querySelector('canvas')!
@@ -148,7 +155,8 @@ setHeroSurfaceMask(query.get('surfaceMask') !== '0')
 // An unknown `?crashMode=` keeps the default rather than stopping the page.
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 /** The world's pool of cells on the GPU (MiB) and its makers of sectors, by device class (bay.ts `BUDGETS`): a tablet has less than a laptop (#81). */
-const POOL_MB = BUDGET.pool, WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
+// (The landing's still view filled 139 MB of 256 on a desk, #708: it keeps 160 MB.)
+const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool, WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
 /** Keys, pointer and touch (input.ts), and what is shown over the picture (hud.ts): the one owner of each. */
 const controls = input(canvas, { phone, useButton: document.querySelector('#boom') })
 const over = hud(controls)
@@ -186,6 +194,8 @@ if (embedded) hear((m) => { if (m.type === 'explore') { if (explores) explores()
  */
 function failCard(o: { title: string; lines: (string | HTMLElement)[]; keys: { label: string; main?: boolean; run: (key: HTMLButtonElement) => void }[]; links?: { label: string; href: string }[] }): void {
   document.documentElement.dataset.failed = '1'
+  // The landing has the plain front page under it (site/lib/landing.mjs): `data-failed` shows that, not a card.
+  if (globalThis.VW_LANDING) return
   document.querySelector('.vw-fail')?.remove()
   document.querySelector<HTMLElement>('#boom')?.style.setProperty('display', 'none')
   // (A modal dialog, in the top layer: no dialog open on the page (the drive controls, Your AI, a report) covers it, and
@@ -584,6 +594,9 @@ async function main() {
     : world.levels
   world.farFrom = nearLevels.length
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
+  // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
+  const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
+  if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
   loading.step('skyline')
   const colours = palette(), stuff = materials()
@@ -637,7 +650,8 @@ async function main() {
     if (ears) run(ears)
     else void startSound().then(run)
   }
-  if (soundEnabled) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
+  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.)
+  if (soundEnabled && !globalThis.VW_LANDING) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
   march.detail = Number(query.get('detail') ?? 1)
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
@@ -662,7 +676,9 @@ async function main() {
   const pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] } = { x: at[0], y: at[1], z: at[2], yaw: (look[0] * Math.PI) / 180, pitch: (Math.max(-90, Math.min(90, look[1])) * Math.PI) / 180 }
   // Feed sector workers immediately (#83) so they begin making near tiles while the rest of page init completes.
   world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
-  const street = { x: startX / M, y: core.ground_at(startX, startZ) / M, z: startZ / M }
+  // The landing's view stands still (#708): its makers rest once the world is whole (world.ts `restsWhenWhole`).
+  world.restsWhenWhole = !!globalThis.VW_LANDING
+  const street ={ x: startX / M, y: core.ground_at(startX, startZ) / M, z: startZ / M }
   let speed = 12
   // A realm the page runs alone opens on its picture (#450, first.ts): its controls come when the visitor engages.
   // Not after a join the visitor chose (#526: the list's ticket, or the question answered yes in this load): they asked
@@ -702,7 +718,8 @@ async function main() {
   // `?boards=0`, boards or a flow that could not be had) the first view ends as it used to, on a key or a click on
   // the picture: nobody is left before a still picture with no way past it.
   let way: import('./explore.ts').Explore | null = null, meant = false, askedAct = false, openly = false
-  const enter = (host: boolean) => { if (!first || first.engaged) return; if (way) { if (host) void way.go(); else way.act() } else if (openly) first.engage(); else if (host) meant = true; else askedAct = true }
+  // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxelwright.world.
+  const enter = (host: boolean) => { if (globalThis.VW_LANDING) { if (!host) open(document.documentElement.dataset.play || 'https://voxelwright.world/', '_blank', 'noopener'); return } if (!first || first.engaged) return; if (way) { if (host) void way.go(); else way.act() } else if (openly) first.engage(); else if (host) meant = true; else askedAct = true }
   const noWayIn = () => {
     if (!first || first.engaged || openly) return
     openly = true
@@ -711,6 +728,9 @@ async function main() {
     canvas.addEventListener('click', () => first.engage())
   }
   explores = () => enter(true)
+  // voxelwright.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
+  // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
+  if (!globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
   // after it opened wide, the board that leads in would be off its picture. Asked once, the ask leans from the new
   // framing (explore.ts `reframed`); once the flight has begun the first view is over, and nothing is framed again
@@ -2601,7 +2621,8 @@ async function main() {
     if (wait > 0) setTimeout(rehire, wait)
     else rehire()
   }
-  if (!far) moverWorker = hireMover()
+  // (The landing moves nothing, #708: no mover, and what is asked of it is let go, as while one is rehired.)
+  if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
   const repositioned = new Set<number>()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
@@ -4807,7 +4828,7 @@ async function main() {
     return out
   }
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
-  if (LOCAL?.street && lively && !far) {
+  if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
     // Sculpt robotaxis off the page thread right after first picture (#83).
     // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
@@ -4864,7 +4885,7 @@ async function main() {
     if ((landing && first && !first.engaged) || podiumActive) life.enabled = false
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
-  if (BAY_ON && !far && query.get('neighborhood') !== '0') {
+  if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
     // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
     void nearPicture.then(() => createNeighborhood({
       device, format: gpu.sceneFormat, pieces: falling, land: core,
@@ -4909,7 +4930,7 @@ async function main() {
     for (const p of signboards?.planes ?? []) p.begin()
     loading.done()
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
-    if (LOCAL?.kept?.length && !far) {
+    if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING) {
       const bootGen = setDownGen
       setTimeout(() => { if (setDownGen === bootGen && !resettingNow) void setDown(bootGen) }, 0)
     }
@@ -5121,7 +5142,7 @@ async function main() {
       watchers.delete(hatch)
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.
       realmUi.modes?.start()
-      if (first && leads && signboards && !first.engaged) void Promise.all([import('./entry.ts'), lists()]).then(([{ createEntry }, within]) => {
+      if (first && leads && signboards && !first.engaged && !globalThis.VW_LANDING) void Promise.all([import('./entry.ts'), lists()]).then(([{ createEntry }, within]) => {
         let sharedWarmed = false
         entryCtrl = createEntry({
           board: leads, boards: signboards, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,

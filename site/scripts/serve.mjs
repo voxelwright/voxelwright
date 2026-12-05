@@ -32,6 +32,10 @@ const TYPES = {
   ".gltf": "model/gltf+json",
   ".wasm": "application/wasm",
   ".woff2": "font/woff2",
+  // the realm's first view at "/" (#708, deploy/landing.mjs): its sounds and its city's files, gzipped
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".gz": "application/gzip",
 };
 
 /** env.ASSETS for a directory, following htmlHandling "auto-trailing-slash" and notFoundHandling "404-page". */

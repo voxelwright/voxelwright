@@ -19,7 +19,7 @@ import {
   type StressCreakRecord,
   type ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, share, silent, TIER } from './bay.ts'
+import { BAY, end, share, silent, TIER } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -478,6 +478,11 @@ export class World {
   /** True when surveyed far-model ground owns `[x0..x1, z0..z1]` with no failed fetch or overflow edit, so coarse columns past `farFrom` with no edits need not stream redundant tiles until `refreshFar` falls back. */
   farCovered: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null = null
   /**
+   * True for a column box (the world's cells) no picture of this page will see, so it is never made: set only where the
+   * eye stands still (#708, the landing: landing-view.ts). Such a column is held as empty, as one the far model covers.
+   */
+  unseen: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null = null
+  /**
    * How many of the finest cells (a sector's, the eye's) lie along one of the world's (an edit's box, the far model's,
    * `merge`'s): 1, 2 or 4 with `fine` 0, 1 or 2 (#397).
    */
@@ -907,6 +912,7 @@ export class World {
 
   /** Dispatches one batch of Wave 2C-1 pillar commands to a worker core and returns its typed results & drained events (#601). */
   runPillars(commands: readonly PillarCommand[], opts: { drain?: boolean } = {}): Promise<PillarAnswer> {
+    this.wake()
     let target: Maker | null = null
     for (const w of this.workers) {
       if (w.retiring) continue
@@ -1130,8 +1136,41 @@ export class World {
       }
     }
     if (this.plan) this.replan(eye)
+    if (this.asks.length) this.wake()
     this.send()
     this.flush()
+    if (this.restsWhenWhole) this.restIfWhole()
+  }
+
+  /**
+   * Whether the makers rest while there is nothing to make (#708: the landing's view stands still). Once the world has
+   * been whole for `restAfterMs`, every idle maker is let go with its core and its tiles (55 MB of wasm each on a desk);
+   * the next `update` with something to ask, or a pillar command, hires them all again. Off by default: a world whose
+   * eye moves keeps its makers.
+   */
+  restsWhenWhole = false
+  restAfterMs = 3000
+  /** Whether the makers are let go (`restsWhenWhole`) until there is something to make. */
+  resting = false
+  private wholeSince = 0
+  private restIfWhole() {
+    const s = this.stats
+    const idle = !this.resting && !this.asks.length && !this.again.length && !this.rehires.length && s.made > 0 && s.wanted === 0 && s.stale === 0 && s.flying === 0
+      && this.workers.every((w) => w.busy === 0 && w.pillarIds.size === 0)
+    if (!idle) { this.wholeSince = 0; return }
+    const now = performance.now()
+    if (!this.wholeSince) this.wholeSince = now
+    if (now - this.wholeSince < this.restAfterMs) return
+    for (const w of this.workers) { end(w.worker); w.worker.terminate() }
+    this.workers = []
+    this.resting = true
+    this.wholeSince = 0
+  }
+  /** Hires the makers again after they rested: what they held is fetched again from the page's held tiles. */
+  private wake() {
+    if (!this.resting) return
+    this.resting = false
+    for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
   }
 
   /** The columns made without a tile they need, whose time has come: made again, unless something else has been. */
@@ -1208,7 +1247,7 @@ export class World {
         const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
         const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
         const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
-        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(colX0, colZ0, colX1, colZ1)) {
+        if (reach.length === 0 && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
           // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
           // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
           // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
