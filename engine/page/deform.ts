@@ -56,6 +56,10 @@ export interface DeformState {
    * closing speed, impulse. Unlike the six dents it never merges or drops one; `crash-field.ts` builds the grid from it. */
   impacts?: Float32Array
   impactCount?: number
+  /** The tyres the crash field keeps the skin clear of (#584), CRASH_WHEEL_FLOATS each in the struck mesh's fine
+   * cells, as the last impact gave them. Derived from the look every page has, never shared. */
+  wheels?: Float32Array
+  wheelCount?: number
   /** The struck mesh's fine extent and fine cells per 10 cm body cell, as the last impact gave them. */
   readonly fineSize?: Float64Array
   per?: number
@@ -64,6 +68,14 @@ export interface DeformState {
 export const CRASH_IMPACT_FLOATS = 8
 /** Where each field of an impact record starts, in floats (`test/ffi-abi.mjs` holds these against the core's reader). */
 export const CRASH_IMPACT_LANES = { point: 0, inward: 3, closingSpeed: 6, impulse: 7 } as const
+/** Floats in one wheel envelope record: core `crash_field.rs` `WHEEL_FLOATS`. */
+export const CRASH_WHEEL_FLOATS = 6
+/** Where each field of a wheel record starts, in floats (`test/ffi-abi.mjs` holds these against `Wheel::read`). */
+export const CRASH_WHEEL_LANES = { center: 0, radius: 3, halfWidth: 4, axis: 5 } as const
+/** Most wheel envelopes the core reads (`MAX_WHEELS`). */
+export const CRASH_MAX_WHEELS = 16
+/** One tyre's envelope in the struck mesh's fine cells: a cylinder round its axle (`axis` 0, 1 or 2), clearance included. */
+export interface CrashWheel { readonly center: DeformVec3; readonly radius: number; readonly halfWidth: number; readonly axis: 0 | 1 | 2 }
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
 const finite3 = (v: ArrayLike<number>) => Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2])
 function fresh(): DeformState {
@@ -85,6 +97,24 @@ function pushImpact(s: DeformState, point: DeformVec3, inward: DeformVec3, closi
   list[r + L.impulse] = impulse
   s.impacts = list
   s.impactCount = count + 1
+}
+/** Keeps the latest wheel envelopes; a malformed one is left out (the core would refuse the whole build). */
+function setWheels(s: DeformState, wheels: readonly CrashWheel[]) {
+  const list = s.wheels ?? new Float32Array(CRASH_WHEEL_FLOATS * 4)
+  let count = 0, out = list
+  for (const w of wheels) {
+    if (count >= CRASH_MAX_WHEELS) break
+    if (!finite3(w.center) || !(w.radius > 0) || !(w.halfWidth > 0) || !Number.isFinite(w.radius + w.halfWidth) || (w.axis !== 0 && w.axis !== 1 && w.axis !== 2)) continue
+    if ((count + 1) * CRASH_WHEEL_FLOATS > out.length) { const grown = new Float32Array(out.length * 2); grown.set(out); out = grown }
+    const r = count * CRASH_WHEEL_FLOATS, L = CRASH_WHEEL_LANES
+    out.set(w.center, r + L.center)
+    out[r + L.radius] = w.radius
+    out[r + L.halfWidth] = w.halfWidth
+    out[r + L.axis] = w.axis
+    count++
+  }
+  s.wheels = out
+  s.wheelCount = count
 }
 function distanceToCabin(p: ArrayLike<number>, box: Float64Array) {
   return Math.hypot(Math.max(box[0] - p[0], 0, p[0] - box[3]), Math.max(box[1] - p[1], 0, p[1] - box[4]), Math.max(box[2] - p[2], 0, p[2] - box[5]))
@@ -138,7 +168,7 @@ export class VehicleDeformation {
     const s = this.vehicles.get(id)
     if (!s) return
     s.revision++; s.dentCount = 0; s.health = 1; s.hoodDamage = 0; s.scuff = 0; s.maxCrushCells = 0
-    s.glassCrack.fill(0); s.cornerDamage.fill(0); s.cabin.fill(0); s.impactCount = 0
+    s.glassCrack.fill(0); s.cornerDamage.fill(0); s.cabin.fill(0); s.impactCount = 0; s.wheelCount = 0
     for (let i = 0; i < MAX_DENTS; i++) { const d = s.dents[i]; d.center.fill(0); d.dir.fill(0); d.radius = 0; d.depth = 0 }
   }
   /** Moves dents from a fine look or earlier crop into the surviving grid's coordinates. */
@@ -158,6 +188,13 @@ export class VehicleDeformation {
       const r = i * CRASH_IMPACT_FLOATS
       for (let a = 0; a < 3; a++) list[r + a] = list[r + a] * scale + offset[a]
     }
+    const wheels = s.wheels
+    if (wheels) for (let i = 0; i < (s.wheelCount ?? 0); i++) {
+      const r = i * CRASH_WHEEL_FLOATS, L = CRASH_WHEEL_LANES
+      for (let a = 0; a < 3; a++) wheels[r + L.center + a] = wheels[r + L.center + a] * scale + offset[a]
+      wheels[r + L.radius] *= scale
+      wheels[r + L.halfWidth] *= scale
+    }
     if (s.fineSize) for (let a = 0; a < 3; a++) s.fineSize[a] *= scale
     if (s.per) s.per *= scale
     s.revision++
@@ -167,7 +204,7 @@ export class VehicleDeformation {
    * Invalid input is rejected without changing damage; gentle rubs create no state.
    * Call reframeVehicle when the grid corner or cell size changes (pose alone needs no update).
    */
-  recordImpact(id: number, body: BodyState, worldHit: DeformVec3, worldNormal: DeformVec3, closingSpeed: number, push: number, cabinBox?: CabinBox): DeformState | undefined {
+  recordImpact(id: number, body: BodyState, worldHit: DeformVec3, worldNormal: DeformVec3, closingSpeed: number, push: number, cabinBox?: CabinBox, wheels?: readonly CrashWheel[]): DeformState | undefined {
     const old = this.vehicles.get(id), size = body.born.size, q = body.rot
     if (!Number.isFinite(closingSpeed) || closingSpeed < 18 || !Number.isFinite(push) || push < 0 ||
         !Number.isSafeInteger(id) || id < 0 || !finite3(body.pos) || !finite3(body.born.com) || !finite3(size) ||
@@ -219,6 +256,7 @@ export class VehicleDeformation {
     protect(d, s)
     limitConnected(s)
     pushImpact(s, [px, py, pz], [dx, dy, dz], closingSpeed, push)
+    if (wheels) setWheels(s, wheels)
     if (s.fineSize) for (let a = 0; a < 3; a++) s.fineSize[a] = size[a]
     s.per = 1 / body.cell
     s.health = Math.max(0, s.health - (0.002 + severity * severity * 0.3))

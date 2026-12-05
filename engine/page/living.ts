@@ -10,7 +10,7 @@ import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { VehicleDeformation, type DeformState } from './deform.ts'
+import { VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
@@ -1418,6 +1418,21 @@ export function living(o: {
    * struck. The core says where and how fast, not which way: the way out of the look's own box at that place, so
    * a corner is struck from both its sides. The driver's eye and every seat are kept clear, with room for the head.
    */
+  /** The tyres a worn part's crash field keeps its skin clear of (#584), in that part's fine cells: each foot's
+   * carved hub with its tyre's radius and width and 3 cm of clearance. None without a carved wheel profile; every page
+   * carves the same profile from the same look, so every page builds the same field. */
+  const crashWheels = (thing: Thing, low: readonly number[], per: number): CrashWheel[] => {
+    const feet = thing.motor.feet, profile = thing.wheelProfile?.feet
+    if (!profile || profile.length !== feet.length) return []
+    const alongX = thing.motor.front < 2, out: CrashWheel[] = []
+    for (let i = 0; i < feet.length; i++) {
+      const at = feet[i].at, p = profile[i]
+      const hub = [alongX ? at[0] : p.centerLat, p.restHubY, alongX ? p.centerLat : at[2]]
+      out.push({ center: [(hub[0] - low[0]) * per, (hub[1] - low[1]) * per, (hub[2] - low[2]) * per],
+        radius: (p.radius + 0.3) * per, halfWidth: (0.5 * p.width + 0.3) * per, axis: alongX ? 2 : 0 })
+    }
+    return out
+  }
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined) => {
     const worn = looks.get(thing), body = o.piece(thing.id)
     if (!worn || !body) {
@@ -1452,7 +1467,7 @@ export function living(o: {
       const cabin = { min: lo.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number], max: hi.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number] }
       const prev = dents.get(dentId(thing, i))?.glassCrack
       const was0 = prev ? prev[0] : 0, was1 = prev ? prev[1] : 0, was2 = prev ? prev[2] : 0, was3 = prev ? prev[3] : 0
-      const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin)
+      const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
       if (!state) return
       w.piece.deform = state
       if (w.piece.hero && speed > 50) {

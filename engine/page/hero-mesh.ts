@@ -757,6 +757,10 @@ fn octNormal(o: vec2f) -> vec3f {
 fn crashActive() -> bool {
   return obj.crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u;
 }
+// The fragment's test for the same (the grid is bound to the vertex stage only): the page sets it only with a grid.
+fn crashShaded() -> bool {
+  return obj.crashInfo.y > 0.5;
+}
 // Wrinkle and scratch noise on compressed metal: always with the dents, never on a phone's field.
 fn crashDetail() -> bool {
   return obj.crashInfo.y < 0.5 || obj.crashInfo.z > 0.5;
@@ -1214,7 +1218,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.flopPower = 2.4;
       }
     }
-    m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + in.supportScuff.w*.4;
+    // The legacy dents' scuff roughens the paint broadly. The crash field's strain does not: buckled lacquer stays
+    // glossy so the folds catch highlights, and only its scrape streaks below lose the coat.
+    m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + select(in.supportScuff.w*.4, 0.0, crashShaded());
     m.metal = clamp(m.metal * knobs.paint1.x,0,1);
     m.coat = clamp(m.coat * obj.paintTint.w * knobs.paint0.z,0,1);
   }
@@ -1234,7 +1240,10 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.normal = normalize(n + .05*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
       }
       if (front && in.supportScuff.w > 0.12 && crashDetail()) {
-        let foldAmt = smoothstep(0.10, 0.52, in.supportScuff.w);
+        // The crash field's geometry carries its own folds and its strain sits on them, so its wrinkle is a fine
+        // texture only where the sheet bent hard, with no grey crease shadow; the legacy dents keep the old look.
+        let field = crashShaded();
+        let foldAmt = select(smoothstep(0.10, 0.52, in.supportScuff.w), 0.35 * smoothstep(0.30, 0.80, in.supportScuff.w), field);
         // Sharp creased sheet-metal buckling folds catching crisp specular highlights along crumple ridges.
         let crinkleA = deformNoise(in.rest * vec3f(0.16, 0.24, 0.18)) - 0.5;
         let crinkleB = deformNoise(in.rest * vec3f(0.32, 0.44, 0.34) + vec3f(4.7, 2.1, 8.3)) - 0.5;
@@ -1242,16 +1251,19 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let tLen = inverseSqrt(max(dot(t, t), 1e-12));
         let bLen = inverseSqrt(max(dot(b, b), 1e-12));
         m.normal = normalize(m.normal + (t * tLen * (crinkleA * 0.62 + ridge * 0.24 + crinkleB * 0.22) + b * bLen * (crinkleB * 0.42 - crinkleA * 0.34)) * foldAmt);
-        // Directional horizontal scrape streaks + tight folded impact crease (zero polka-dot spots).
+        // Directional horizontal scrape streaks + tight folded impact crease (zero polka-dot spots). On the field
+        // they are tighter and only they lose the clearcoat; the folded lacquer round them stays glossy.
         let scrapeCore = smoothstep(0.54, 0.88, in.supportScuff.w);
         if (scrapeCore > 0.001) {
           let streakCoord = in.rest * vec3f(0.085, 1.40, 0.72);
           let streakA = deformNoise(streakCoord + vec3f(1.3, 0.7, 2.9));
           let streakB = deformNoise(streakCoord * vec3f(1.6, 2.8, 1.9) + vec3f(7.1, 3.4, 5.2));
           let streakField = streakA * 0.62 + streakB * 0.38;
-          let primerStreak = smoothstep(0.66, 0.74, streakField) * scrapeCore * 0.56;
-          let steelStreak = smoothstep(0.75, 0.82, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84;
-          let creaseShadow = smoothstep(0.62, 0.88, abs(crinkleA * 2.0)) * scrapeCore * 0.36;
+          let primerEdge = select(vec2f(0.66, 0.74), vec2f(0.71, 0.76), field);
+          let steelEdge = select(vec2f(0.75, 0.82), vec2f(0.79, 0.83), field);
+          let primerStreak = smoothstep(primerEdge.x, primerEdge.y, streakField) * scrapeCore * 0.56;
+          let steelStreak = smoothstep(steelEdge.x, steelEdge.y, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84;
+          let creaseShadow = select(smoothstep(0.62, 0.88, abs(crinkleA * 2.0)) * scrapeCore * 0.36, 0.0, field);
           let primerCol = vec3f(0.16, 0.17, 0.19);
           let bareSteel = mix(vec3f(0.50, 0.53, 0.58), vec3f(0.68, 0.71, 0.76), streakB);
           m.albedo = mix(m.albedo, primerCol, primerStreak);
@@ -2921,7 +2933,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           uints.set([partMask >>> 0,0,0,0],base+176)
           const crash = crashGridFor(instance.deform)
           words.set([...(instance.deformOrigin ?? [0,0,0]),instance.deformScale ?? 1],base+180)
-          words.set([crash?.texel ?? 1,Number(!!crash),Number(crashSettings().detail),0],base+184)
+          words.set([crash?.texel ?? 1,Number(!!crash?.gpu),Number(crashSettings().detail),0],base+184)
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [...origin], lamps: [...lamps] })
 

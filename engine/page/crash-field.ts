@@ -1,9 +1,9 @@
 // The crash displacement field (#584, proposal 3A): a crashed vehicle's shape as a 10 cm grid the core builds from the
-// impact list `deform.ts` keeps (`DeformState.impacts`), drawn by `hero-mesh.ts` (`crashGrid`). Pages share the
-// impacts, never the grid. This module owns the switch between it and the six analytic dents (`legacy`), the phone
+// impact list `deform.ts` keeps (`DeformState.impacts`) and the wheel envelopes it keeps clear of
+// (`DeformState.wheels`), drawn by `hero-mesh.ts` (`crashGrid`). Pages share the impacts, never the grid. This module owns the switch between it and the six analytic dents (`legacy`), the phone
 // settings, and the one call into `core.wasm` (`engine/core/src/crash_field.rs`).
 
-import { CRASH_IMPACT_FLOATS, type DeformState } from './deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_MAX_WHEELS, CRASH_WHEEL_FLOATS, type DeformState } from './deform.ts'
 import { getFineCore } from './fine-core.ts'
 import { wasmPtr, wasmView } from './wasm.ts'
 
@@ -37,8 +37,9 @@ export function setCrashTier(phone: boolean): void {
 interface CrashCore {
   readonly memory: WebAssembly.Memory
   crash_field_impacts_room(count: number): number
+  crash_field_wheels_room(count: number): number
   crash_field_build(bx: number, by: number, bz: number, per: number, minX: number, minY: number, minZ: number,
-    maxX: number, maxY: number, maxZ: number, halfRes: number, count: number): number
+    maxX: number, maxY: number, maxZ: number, halfRes: number, count: number, wheelCount: number): number
   crash_field_out_ptr(): number
   crash_field_dim(axis: number): number
 }
@@ -46,6 +47,7 @@ function crashCore(): CrashCore | null {
   // `main.ts` registers (and on a new device re-registers) its core with fine-core; read it fresh every build.
   const core = getFineCore() as unknown as Partial<CrashCore> | null
   return core && typeof core.crash_field_build === 'function' && typeof core.crash_field_impacts_room === 'function'
+    && typeof core.crash_field_wheels_room === 'function'
     && typeof core.crash_field_out_ptr === 'function' && typeof core.crash_field_dim === 'function' ? core as CrashCore : null
 }
 
@@ -75,9 +77,14 @@ export function buildCrashField(state: DeformState, halfRes: boolean): CrashBuil
   const room = core.crash_field_impacts_room(count)
   if (!room) return fail(`${count} impacts is more than the core takes`)
   wasmView(Float32Array, core.memory, room, count * CRASH_IMPACT_FLOATS).set(impacts.subarray(0, count * CRASH_IMPACT_FLOATS))
+  // The tyres the crushed skin keeps clear of (none on a vehicle with no carved wheels: only the cabin clamps then).
+  const wheelCount = Math.min(state.wheelCount ?? 0, CRASH_MAX_WHEELS), wheels = state.wheels
+  const wheelRoom = core.crash_field_wheels_room(wheels ? wheelCount : 0)
+  if (!wheelRoom) return fail('the core has no room for the wheels')
+  if (wheels && wheelCount) wasmView(Float32Array, core.memory, wheelRoom, wheelCount * CRASH_WHEEL_FLOATS).set(wheels.subarray(0, wheelCount * CRASH_WHEEL_FLOATS))
   const c = state.cabin
   const texels = core.crash_field_build(Math.ceil(size[0] / per), Math.ceil(size[1] / per), Math.ceil(size[2] / per), per,
-    c[0], c[1], c[2], c[3], c[4], c[5], Number(halfRes), count)
+    c[0], c[1], c[2], c[3], c[4], c[5], Number(halfRes), count, wheels ? wheelCount : 0)
   if (!texels) return fail('the core refused the impacts')
   const dims = [core.crash_field_dim(0), core.crash_field_dim(1), core.crash_field_dim(2)] as const
   // Call the export, then read `memory.buffer` (it moves when the memory grows).

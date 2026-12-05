@@ -13,7 +13,8 @@
 //!
 //! The table is exported as JSON (`abi_layout_json_ptr` / `abi_layout_json_len`, read-only, built once) and the test
 //! compares every size, float count and offset with the TypeScript constants and with the WGSL struct text itself.
-//! `CrashImpact` is the crash field's impact record, measured by reading markers through `Impact::read`.
+//! `CrashImpact` is the crash field's impact record, measured by reading markers through `Impact::read`; `CrashWheel`
+//! its wheel envelope record, through `Wheel::read`.
 //! HeroInstance and TubeLights are not here: this tree has no such struct on either side, so there is nothing to lock.
 
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
@@ -153,6 +154,36 @@ fn crash_impact_json(s: &mut String) {
     );
 }
 
+/// The crash field's wheel envelope record (`crash_field.rs` `Wheel::read`), against the page's `CRASH_WHEEL_LANES`.
+fn crash_wheel_json(s: &mut String) {
+    use crate::crash_field::{WHEEL_FLOATS, Wheel};
+    // Distinct markers, with the axis lane (which must read 0, 1 or 2) found by trying each lane as the axis.
+    let mut lanes = [usize::MAX; 4];
+    for axis_lane in 0..WHEEL_FLOATS {
+        let mut record = [0.0f32; WHEEL_FLOATS];
+        for (i, v) in record.iter_mut().enumerate() {
+            *v = if i == axis_lane { 2.0 } else { 10.0 + i as f32 };
+        }
+        let Some(w) = Wheel::read(&record) else { continue };
+        if w.axis != 2 {
+            continue;
+        }
+        let lane = |v: f32| record.iter().position(|r| *r == v).map_or(usize::MAX, |i| i * 4);
+        lanes = [lane(w.centre[0]), lane(w.radius), lane(w.half_width), axis_lane * 4];
+        break;
+    }
+    let _ = write!(
+        s,
+        "\"CrashWheel\":{{\"size\":{},\"floats\":{},\"offsets\":{{\"center\":{},\"radius\":{},\"half_width\":{},\"axis\":{}}}}},",
+        WHEEL_FLOATS * 4,
+        WHEEL_FLOATS,
+        lanes[0],
+        lanes[1],
+        lanes[2],
+        lanes[3],
+    );
+}
+
 fn path_json(s: &mut String) {
     let mut sig = PathSignature::clear([6.0, 7.0, 8.0]);
     sig.transmission = 1.0;
@@ -182,6 +213,7 @@ pub fn layout_json() -> String {
     room_json(&mut s);
     path_json(&mut s);
     crash_impact_json(&mut s);
+    crash_wheel_json(&mut s);
     layout!(s, Deform, status, pos_r, dir_d);
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
