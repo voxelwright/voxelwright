@@ -82,6 +82,8 @@ export interface Arrival {
   settled?(): boolean
   /** Each drop of the camera begins (its number from 0): a sound. */
   drop?(i: number): void
+  /** The player is down and the title is up: what is theirs round them may be pointed out. */
+  here?(): void
   /** The map has drawn over the world (or the arrival gave way to the dive): a cover over the page may go. */
   shown?(): void
 }
@@ -215,6 +217,11 @@ html.arriving :is(#realm, #minimap, #first .corner) { opacity: 0 !important; poi
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
 const smooth = (t: number) => { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c) }
+/** A point along the quadratic curve from `a` through (towards) `c` to `b`. */
+const bezier3 = (a: readonly number[], c: readonly number[], b: readonly number[], t: number): V3 => {
+  const s = 1 - t
+  return [s * s * a[0] + 2 * s * t * c[0] + t * t * b[0], s * s * a[1] + 2 * s * t * c[1] + t * t * b[1], s * s * a[2] + 2 * s * t * c[2] + t * t * b[2]]
+}
 const easeOutCubic = (t: number) => { const c = clamp(t, 0, 1); return 1 - (1 - c) * (1 - c) * (1 - c) }
 const easeInOutCubic = (t: number) => { const c = clamp(t, 0, 1); return c < 0.5 ? 4 * c * c * c : 1 - ((-2 * c + 2) ** 3) / 2 }
 const turnTo = (from: number, to: number) => {
@@ -806,7 +813,9 @@ export function createEntry(o: EntryNeeds): EntryController {
     const reduced = still.matches
     // The map never turns (a drifting opening, then drops straight down); the swing into the body turns to their facing.
     let plan: Drop[] = []
-    const OPEN = reduced ? 1.0 : 1.3, OPEN_MOST = 2.6, SWING = 1.1, WAIT_MOST = 3.2
+    const OPEN = reduced ? 1.0 : 1.3, OPEN_MOST = 2.6, SWING = 1.3, WAIT_MOST = 3.2
+    /** The swoop's arc bends through a point this far behind and above the eye it ends at (cells): over the street's trees. */
+    const SWOOP_BACK = 140, SWOOP_OVER = 220
     let yawNow = a.from.yaw
     const pinName = () => (placeName && g.pin && g.pin !== g.name ? `${g.pin} · ${placeName}` : g.pin ?? g.name)
     const aspect = () => Math.max(0.4, (o.canvas.clientWidth || innerWidth) / Math.max(1, o.canvas.clientHeight || innerHeight))
@@ -859,13 +868,14 @@ export function createEntry(o: EntryNeeds): EntryController {
         const sp = settle()
         if (!swingFrom) { spawnAtSpot(sp); if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted) }
         o.setFov(openFov())
-        showTitle(g.name, g.sub ?? '')
+        showTitle(g.name, g.sub ?? placeName ?? '', 3200)
         times.settled = performance.now()
         state = 'in'
         if (entering) o.first.engage()
         furnishRealm()
         cancelRun = null
         a.shown?.()
+        a.here?.()
         resolve()
       }
       const down = () => {
@@ -918,10 +928,20 @@ export function createEntry(o: EntryNeeds): EntryController {
             }
             return
           }
-          const u = clamp(t / SWING, 0, 1), e = easeInOutCubic(u), sp = spot!
+          // The swoop: down an arc that comes in from above and behind them (over the trees, not through them), the
+          // camera kept on their head all the way, and only at the end settling to the eye behind them.
+          const u = clamp(t / SWING, 0, 1), e = easeInOutCubic(u), sp = spot!, from = swingFrom!
           const targetEye = sp.onFoot ? behindAt(sp.at, sp.yaw, sp.pitch, 0) : sp.at
-          setPose(mix3(swingFrom!.at, targetEye, e), swingFrom!.yaw + turnTo(swingFrom!.yaw, sp.yaw) * e, swingFrom!.pitch + (sp.pitch - swingFrom!.pitch) * e)
-          o.setFov(swingFrom!.fov + (openFov() - swingFrom!.fov) * e)
+          const fx = Math.sin(sp.yaw), fz = -Math.cos(sp.yaw)
+          const ctrl: V3 = [targetEye[0] - fx * SWOOP_BACK, Math.max(targetEye[1] + SWOOP_OVER, from.at[1] * 0.3 + targetEye[1] * 0.7), targetEye[2] - fz * SWOOP_BACK]
+          const at = bezier3(from.at, ctrl, targetEye, e)
+          const head: V3 = [sp.at[0], sp.at[1] + 14, sp.at[2]]
+          const dx = head[0] - at[0], dy = head[1] - at[1], dz = head[2] - at[2]
+          const lookYaw = Math.atan2(dx, -dz), lookPitch = Math.atan2(dy, Math.max(1, Math.hypot(dx, dz)))
+          const onto = smooth(u / 0.3), settled = smooth((u - 0.72) / 0.28)
+          const yaw0 = from.yaw + turnTo(from.yaw, lookYaw) * onto, pitch0 = from.pitch + (lookPitch - from.pitch) * onto
+          setPose(at, yaw0 + turnTo(yaw0, sp.yaw) * settled, pitch0 + (sp.pitch - pitch0) * settled)
+          o.setFov(from.fov + (openFov() - from.fov) * e)
           if (u >= 1) finish()
         },
       })

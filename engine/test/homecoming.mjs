@@ -93,6 +93,7 @@ console.log('wiring')
     restore: async (car, by) => { log.push(`restore ${car.kind.from} by ${by.x},${by.z} ahead ${by.ahead.toFixed(2)}`); return {} },
     sit: (on) => log.push(on ? 'sit' : 'stand'), phone: (on) => log.push(on ? 'phone' : 'pocket'),
     moving: () => moving, watch: (f) => { watchers.add(f); return () => watchers.delete(f) },
+    pointOut: () => log.push('point out'),
   }
   const { arrival, arrived } = homecoming(needs)
   check(arrival.goal.exact === true && arrival.from === SCENIC && arrival.goal.yaw === SCENIC.yaw, 'a saved place is stood on exactly, from the scenic opening, facing the way it looks')
@@ -101,6 +102,7 @@ console.log('wiring')
   check(log[0] === `restore summon by ${place.x},${place.z} ahead ${headingOf(Math.PI / 2).toFixed(2)}` && arrived.car === 'parked', `the last car is made again beside where they stand, at a kerb in front of them (${log[0]}, ${arrived.car})`)
   const s = arrival.spot({ at: [place.x, 50, place.z], yaw: 1.1 })
   check(s && s.at[0] === place.x + 40 && s.name === 'Square' && arrived.spot?.kind === 'bench' && log.includes('claim'), "the bench is taken, its neighbour kept off it, and its square's name given for the pin")
+  check(!log.includes('point out'), 'the car is not pointed out before they are down')
   arrival.landed({ at: s.at, yaw: s.yaw }, true)
   check(log.slice(-2).join() === 'sit,phone' && arrived.landed, 'they are found sitting, reading their phone')
   for (const f of [...watchers]) f()
@@ -111,6 +113,9 @@ console.log('wiring')
   clock = SETTLE_MS + 1
   for (const f of [...watchers]) f()
   check(log.slice(-3).join() === 'pocket,stand,unclaim' && watchers.size === 0, 'up as they set off, the phone put away, and the bench given back')
+  arrival.here()
+  arrival.here()
+  check(log.filter((l) => l === 'point out').length === 1 && arrived.pointed, 'once down, the car is pointed out as theirs, once')
   const first = homecoming({ ...needs, place: null, car: null })
   check(first.arrival.goal.name === 'North Beach' && first.arrival.goal.sub === 'San Francisco' && !first.arrival.goal.exact && first.arrived.car === 'none', 'a first visit: North Beach, San Francisco, the nearest place with a view')
 }

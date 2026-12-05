@@ -74,7 +74,7 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   await page.screenshot({ path: join(shots, `${name}-landed.png`) })
   const got = await page.evaluate(() => {
     const e = globalThis.engine, h = e.homecoming, f = e.me.feet, car = e.carSummon?.car ?? null, w = car ? e.alive.where(car) : null
-    return { goal: { from: h.goal.from, x: h.goal.x, z: h.goal.z }, spot: h.spot, car: h.car, dropped: h.dropped, landed: h.landed, feet: f ? f.at : null, carAt: w ? w.at : null, sit: e.me.limbs?.move?.name ?? null, phone: e.me.phoneReading, engaged: e.first.engaged, state: e.explore.state, held: e.remembering.held, saved: e.save.get('car') }
+    return { goal: { from: h.goal.from, x: h.goal.x, z: h.goal.z }, spot: h.spot, car: h.car, pointed: h.pointed, dropped: h.dropped, landed: h.landed, feet: f ? f.at : null, carAt: w ? w.at : null, sit: e.me.limbs?.move?.name ?? null, phone: e.me.phoneReading, engaged: e.first.engaged, state: e.explore.state, held: e.remembering.held, saved: e.save.get('car') }
   })
   const rise = await page.evaluate(() => { const y = globalThis.__eyes; let worst = 0; for (let i = 1; i < y.length; i++) worst = Math.max(worst, y[i] - y[i - 1]); return { worst, frames: y.length } })
   return { page, ctx, got, ms, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise }
@@ -97,7 +97,7 @@ try {
     check(r.rise.frames > 30 && r.rise.worst < 3, `the camera only ever comes down, from the map to the street (${r.rise.frames} frames; the most it rose between two was ${r.rise.worst.toFixed(1)} m)`)
     check(r.hudShown === 0, `the game's controls stay hidden while the camera comes down (${r.hudShown} looks showed them)`)
     check(r.builtAtLanding === true, `the squares and shops round them were all built before the map gave way (${r.builtAtLanding})`)
-    check(got.car === 'parked' && !!got.carAt, `the last car is made again and parked (${got.car})`)
+    check(got.car === 'parked' && !!got.carAt && got.pointed === true, `the last car is made again, parked, and pointed out as theirs (${got.car}, ${got.pointed})`)
     const c = got.feet && got.carAt ? Math.hypot(got.feet[0] - got.carAt[0], got.feet[2] - got.carAt[2]) : Infinity
     check(c <= 300, `the car is beside them, within 30 m (${(c / 10).toFixed(1)} m)`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)

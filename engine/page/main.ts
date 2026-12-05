@@ -5347,6 +5347,11 @@ async function main() {
       watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
       drop: () => { const v = view(); ears?.voice.play(DROP_SOUND, { at: v.eye, force: 0.6, size: 1, reach: 40, travels: false }) },
       shown: () => unveil?.(),
+      pointOut: () => {
+        const car = carSummon.car, k = car ? carKindOf(car) : null
+        const name = k?.from === 'summon' ? `${k.color.toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}` : k?.from === 'street' ? k.name : 'car'
+        over.notice(`Your ${name} is parked nearby`, 5000)
+      },
     })
     Object.assign((globalThis as unknown as { engine: object }).engine, { homecoming: home.arrived, carSummon })
     remembering.hold('arrival', true)

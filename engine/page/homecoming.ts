@@ -70,7 +70,7 @@ const SPANS = [1050, 400, 150]
 const turnTo = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from))
 
 /** Where the map is still all map (span, metres), and where it has given way to the street: only the last drop crosses between. */
-export const DISSOLVE = { hi: 360, lo: 175 } as const
+export const DISSOLVE = { hi: 300, lo: 175 } as const
 
 /**
  * The drops from the opening camera down to the goal (metres): three, or four when the goal is far from the opening
@@ -163,6 +163,8 @@ export interface Needs {
   drop?(i: number): void
   /** The map is over the world: the cover (`veil`) may go. */
   shown?(): void
+  /** The player is down and their last car parked: say it is theirs (once). */
+  pointOut?(): void
 }
 
 /** What the arrival found and did, for the Studio and the checks (`engine.homecoming`). */
@@ -171,15 +173,19 @@ export interface Arrived {
   stand: { at: [number, number, number]; yaw: number } | null
   spot: Spot | null
   car: 'none' | 'asked' | 'parked' | 'failed'
-  /** How many drops the camera made, and whether the body is down. */
+  /** How many drops the camera made, whether the body is down, and whether the car was pointed out. */
   dropped: number
   landed: boolean
+  pointed: boolean
 }
 
 /** The arrival for main.ts to hand entry.ts (`arrive`), and what it found (`arrived`). */
 export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
   const g = goal(n.place, n.car, n.realm, n.inside)
-  const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car ? 'asked' : 'none', dropped: 0, landed: false }
+  const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car ? 'asked' : 'none', dropped: 0, landed: false, pointed: false }
+  // Once they are down and the car is there, whichever comes last.
+  let here = false
+  const point = () => { if (!here || arrived.car !== 'parked' || arrived.pointed) return; arrived.pointed = true; n.pointOut?.() }
   const arrival: Arrival = {
     // Standing (not seated), facing the way the map looks from the opening (downtown): the swing need not turn round to them.
     goal: { x: g.x, z: g.z, yaw: SCENIC.yaw, name: g.name, sub: g.from === 'first' ? 'San Francisco' : undefined, pin: g.from === 'first' ? g.name : 'You', exact: g.from !== 'first' },
@@ -189,7 +195,7 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       if (!arrived.spot) n.hold?.({ x: stand.at[0] / M, z: stand.at[2] / M })
       if (!g.car || !n.restore) return
       // By the nearest kerb, one in front of them rather than behind: in the view they arrive to.
-      void n.restore(g.car, { x: stand.at[0], z: stand.at[2], ahead: headingOf(stand.yaw) }).then((t) => { arrived.car = t ? 'parked' : 'failed' }, () => { arrived.car = 'failed' })
+      void n.restore(g.car, { x: stand.at[0], z: stand.at[2], ahead: headingOf(stand.yaw) }).then((t) => { arrived.car = t ? 'parked' : 'failed'; point() }, () => { arrived.car = 'failed' })
     },
     spot(stand) {
       const s = n.spots ? pick({ x: stand.at[0], z: stand.at[2] }, n.spots(stand.at[0] / M, stand.at[2] / M, Math.max(SEAT_REACH, SHOP_REACH) / M + 5), n.footing) : null
@@ -218,6 +224,7 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       })
     },
     settled: () => n.settled?.() ?? true,
+    here: () => { here = true; point() },
     drop: (i) => { arrived.dropped++; n.drop?.(i) },
     shown: () => n.shown?.(),
   }
