@@ -8,7 +8,7 @@ import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type OverlayTemporal, typ
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
-import { deformPointCpu, type DeformState } from './deform.ts'
+import { deformPointCpu, ENGINE_FIRE, type DeformState } from './deform.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
@@ -966,7 +966,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
 
       // Stage 2 (0.52 <= level < 0.78): dark-grey oil & coolant smoke with warmer wisps, no open flame yet.
-      if (level < 0.78) {
+      if (level < ENGINE_FIRE) {
         const frac = Math.max(0, Math.min(1, (level - 0.52) / 0.26))
         const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + 0.85, at[2] + oz * 1.45]
         if (Math.random() < wdt * (8 + 5 * frac)) {
@@ -986,7 +986,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
             size: rnd(1.1, 1.8), grow: rnd(3.2, 4.6), life: rnd(1.5, 2.2),
             heat: 0, cool: 0, rise: 10, drag: 1.6,
             colour: [grey, grey * 0.99, grey * 1.02],
-            cover: 0.28 + 0.10 * frac, late: 0.0, wind: 0.72, drift: forward(rnd(3.0, 4.8)),
+            // Shown only once it has lifted off the bonnet (#584): born on the lip, it read as soot on the paint.
+            cover: 0.28 + 0.10 * frac, late: 0.12, wind: 0.72, drift: forward(rnd(3.0, 4.8)),
           })
         }
         return
@@ -994,7 +995,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
 
       // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + layered, billowing volumetric charcoal smoke
       // with fire-underlit lower billows grading smoothly into softer translucent upper smoke and bright rising embers.
-      const s3 = Math.max(0, Math.min(1, (level - 0.78) / 0.22))
+      const s3 = Math.max(0, Math.min(1, (level - ENGINE_FIRE) / (1 - ENGINE_FIRE)))
       if (thermal) {
         thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
         thermal.mirror?.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)

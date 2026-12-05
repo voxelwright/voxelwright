@@ -11,6 +11,8 @@ import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, CRASH_WHEEL_FLOATS, CRASH_WHEE
 import { BVH_TLAS_NODE_BYTES, BVH_INSTANCE_BYTES, BVH_PARAMS_BYTES, VOXEL_BVH_WGSL } from '../page/voxel-bvh.ts'
 import { CLUSTER_LIGHT_BYTES, CLUSTER_LIGHTS_WGSL } from '../page/lights-cluster.ts'
 import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
+import { CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
+import { HERO_SHADER } from '../page/hero-mesh.ts'
 
 const here = new URL('..', import.meta.url).pathname
 let failures = 0, checked = 0
@@ -80,6 +82,20 @@ const wheel = S('CrashWheel')
 eq('CrashWheel floats vs CRASH_WHEEL_FLOATS', wheel.floats, CRASH_WHEEL_FLOATS)
 eq('CrashWheel size vs CRASH_WHEEL_FLOATS * 4', wheel.size, CRASH_WHEEL_FLOATS * 4)
 for (const [field, lane] of Object.entries(CRASH_WHEEL_LANES)) eq(`CrashWheel.${field} offset vs CRASH_WHEEL_LANES`, wheel.offsets[snake(field)], lane * 4)
+
+// ── The crash field's rig (#584 stage 2): the core's counts against crash-field.ts and the hero shader's array ──
+const rig = S('CrashRig')
+eq('CrashRig floats vs CRASH_RIG_OUT_FLOATS', rig.floats, CRASH_RIG_OUT_FLOATS)
+eq('CrashRig input floats vs CRASH_RIG_IN_FLOATS', rig.in_floats, CRASH_RIG_IN_FLOATS)
+eq('CrashRig groups vs CRASH_RIG_GROUPS', rig.groups, CRASH_RIG_GROUPS)
+eq('CrashRig group input floats vs CRASH_RIG_GROUP_IN', rig.group_in, CRASH_RIG_GROUP_IN)
+const rigWgsl = /\brig:\s*array<vec4f,\s*(\d+)>/.exec(HERO_SHADER)
+eq('hero shader rig array floats vs CrashRig', rigWgsl ? +rigWgsl[1] * 4 : -1, rig.floats)
+// The shader reads the hood at vec4 16..17, the seams at 18, the fender feather at 19 and the half extents from 20.
+eq('CrashRig hood lane (rig[16])', rig.offsets.hood, 16 * 16)
+eq('CrashRig seam lane (rig[18])', rig.offsets.seam, 18 * 16)
+eq('CrashRig fender feather lane (rig[19])', rig.offsets.fender, 19 * 16)
+eq('CrashRig half extent lane (rig[20])', rig.offsets.half, 20 * 16)
 
 // ── The GPU structs: Rust mirror, TypeScript constant and WGSL text must all agree ──
 const gpu = [

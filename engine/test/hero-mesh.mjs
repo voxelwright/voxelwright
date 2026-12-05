@@ -18,6 +18,9 @@ import { heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_RICHTER_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
+import { HERO_INSTANCE_BYTES, HERO_SHADER, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
+import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
+import { ENGINE_FIRE } from '../page/deform.ts'
 
 const tetra = [
   [0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2],
@@ -642,4 +645,208 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
     count++
   }
   assert.equal(count,bake.stats.chassisCells)
+})
+
+// ── Crash stage 2 (#584): the rig's input from a mesh, the shader's rigid parts, hinge, seams and lamp, cold-crash soot ──
+
+/** A mesh of bare vertices: `[x, y, z, layer, subrole, part]` each, positions as half floats (the HMS1 layout). */
+function rigMesh(rows) {
+  const vertices = new Uint8Array(rows.length * 20)
+  const v = new DataView(vertices.buffer)
+  rows.forEach(([x, y, z, layer, sub, part], i) => {
+    const o = i * 20
+    v.setFloat16(o, x, true); v.setFloat16(o + 2, y, true); v.setFloat16(o + 4, z, true); v.setFloat16(o + 6, 1, true)
+    v.setUint8(o + 16, layer); v.setUint8(o + 18, sub); v.setUint8(o + 19, part)
+  })
+  return { vertices }
+}
+/** Eight corners of a box, all with one layer, subrole and part. */
+const boxRows = (lo, hi, layer, sub, part) => [0, 1, 2, 3, 4, 5, 6, 7].map(c =>
+  [c & 1 ? hi[0] : lo[0], c & 2 ? hi[1] : lo[1], c & 4 ? hi[2] : lo[2], layer, sub, part])
+const P = HERO_PART_ID, CHROME = 3, LAMP = 4, PAINT = 0, TRIM = 2
+function frontCar(flip = false) {
+  // A car facing +x (or -x when flipped): kidneys either side of z = 45, lamps outboard, hood from the cowl to the lip.
+  const x = (n) => flip ? 188 - n : n
+  const lohi = (a, b) => [Math.min(x(a[0]), x(b[0])), a[1], a[2]]
+  const hilo = (a, b) => [Math.max(x(a[0]), x(b[0])), b[1], b[2]]
+  const box = (a, b, ...rest) => boxRows(lohi(a, b), hilo(a, b), ...rest)
+  return rigMesh([
+    ...box([166, 9, 9], [185, 35, 81], PAINT, 0, P.FRONT_BUMPER),
+    ...box([181, 24, 28], [185, 35, 44], CHROME, 0, P.FRONT_BUMPER),
+    ...box([181, 24, 46], [185, 35, 62], CHROME, 0, P.FRONT_BUMPER),
+    ...box([2, 12, 10], [24, 35, 80], PAINT, 0, P.REAR_BUMPER),
+    ...box([137, 35, 17], [183, 45, 73], PAINT, 0, P.HOOD),
+    ...box([128, 13, 8], [174, 45, 26], PAINT, 0, P.FENDER_FL),
+    ...box([165, 31, 10], [181, 37, 27], LAMP, 1, P.LAMPS_FRONT),
+    ...box([165, 31, 63], [181, 37, 80], LAMP, 2, P.LAMPS_FRONT),
+    // The left kidney's dark slats and backing, 3 cells behind its chrome; trim further back is not the grille's.
+    ...box([178, 26, 30], [181, 33, 42], TRIM, 0, P.FRONT_BUMPER),
+    ...box([160, 26, 30], [165, 33, 42], TRIM, 9, P.FRONT_BUMPER),
+    ...box([60, 10, 8], [126, 45, 82], PAINT, 0, P.DOOR_FL),
+  ])
+}
+
+test('the crash rig finds each kidney, each headlamp, the hood hinge and the fenders\' rear edge', () => {
+  const rig = heroCrashRig(frontCar())
+  assert.equal(rig.length, CRASH_RIG_IN_FLOATS)
+  // Kidneys: the bumper chrome split at its lateral middle, low side first, as box centre and half extent; the left
+  // one deepened to its slats and backing (x 178), not to the trim 16 cells back.
+  assert.deepEqual([...rig.slice(0, 6)], [181.5, 29.5, 36, 3.5, 5.5, 8])
+  assert.deepEqual([...rig.slice(6, 12)], [183, 29.5, 54, 2, 5.5, 8])
+  // Headlamps by subrole.
+  assert.deepEqual([...rig.slice(12, 15)], [173, 34, 18.5])
+  assert.deepEqual([...rig.slice(18, 21)], [173, 34, 71.5])
+  // Hood: hinge 137 and lip 183 along +x, lateral 17..73, top 45, axis code 0; fenders end at 128, the doors at 60.
+  assert.deepEqual([...rig.slice(24, 32)], [137, 183, 17, 73, 45, 0, 128, 60])
+  // Facing -x: the along coordinate is negated, so the hinge still comes before the lip.
+  const back = heroCrashRig(frontCar(true))
+  assert.deepEqual([...back.slice(24, 32)], [-51, -5, 17, 73, 45, 1, -60, -128])
+  assert.deepEqual([...back.slice(0, 3)], [6.5, 29.5, 36])
+  // A sub-mesh with neither bumper (cockpit, engine bay) has no rig; a car with no chrome has no kidneys.
+  assert.equal(heroCrashRig(rigMesh(boxRows([0, 0, 0], [9, 9, 9], PAINT, 0, P.COCKPIT))), null)
+  const plain = heroCrashRig(rigMesh([
+    ...boxRows([166, 9, 9], [185, 35, 81], PAINT, 0, P.FRONT_BUMPER), ...boxRows([2, 12, 10], [24, 35, 80], PAINT, 0, P.REAR_BUMPER)]))
+  assert.ok(plain.slice(0, 24).every(v => v === 0), 'no kidneys, lamps: every group absent')
+  assert.ok(Number.isNaN(plain[CRASH_RIG_IN_FLOATS - 2]), 'no fenders: no feather')
+  assert.ok(Number.isNaN(plain[CRASH_RIG_IN_FLOATS - 1]), 'no doors: no cabin')
+})
+
+test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
+  const src = HERO_SHADER
+  assert.match(src, /rig: array<vec4f, 24>/)
+  assert.equal(HERO_INSTANCE_BYTES, 752 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig')
+  // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
+  assert.match(src, /if \(crash\) \{ bent = crashMove\(p, n, tags\); \}/)
+  assert.match(src, /if \(crash\) \{ prevP = bent\.pos; \}/)
+  assert.doesNotMatch(src, /crashPosition\(/)
+  // A rigid group's normal turns with its rotation, not with the field's gradient.
+  assert.match(src, /return DeformResult\(obj\.crash\.xyz \+ moved \* obj\.crash\.w, r \* n, 0\.0, 0\.0\);/)
+  // The hood lifts by t (0 at the hinge) times the corners' lifts, which the core caps.
+  assert.match(src, /let t = clamp\(\(along - hood\.x\) \/ span, 0\.0, 1\.0\);/)
+  assert.match(src, /let lift = t \* mix\(hood\.z, hood\.w, s\);/)
+  // An opened front panel's inner face draws as dark primed steel instead of letting the eye through the car.
+  assert.match(src, /&& !crashOpened\(in\)\) \{ return false; \}/)
+  assert.match(src, /let matteBack = !front && \(\(obj\.sizeMode\.w & 4u\) != 0u \|\| m\.charAmt > 0\.5 \|\| openedBack\);/)
+})
+
+test('a smashed front headlamp shades as a cracked lens over broken internals, the tail lamps keep their cavity', () => {
+  const src = HERO_SHADER
+  const lamp = src.slice(src.indexOf('if (shattered && !rear) {'), src.indexOf('} else if (shattered) {'))
+  assert.ok(lamp.length > 200, 'the front shattered branch exists ahead of the rear one')
+  for (const piece of ['lampShards(vec2f(outward, uv.y), lampAA)', 'frontOptics(uv, outward, parallax, footprint)', 'm.coat = 0.75 * (1.0 - gone)', 'm.normal = normalize(m.normal + tUnit * tilt.x + bUnit * tilt.y)']) {
+    assert.ok(lamp.includes(piece), `the smashed lamp uses ${piece}`)
+  }
+  assert.match(src, /fn lampShards\(q: vec2f, aa: f32\) -> vec4f \{/)
+})
+
+test('a cold crash leaves no soot, and debug views draw no smoke', () => {
+  assert.equal(ENGINE_FIRE, 0.78)
+  const living = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
+  // The blow's heat deposit (the only one outside a fire) waits for the engine to burn.
+  const deposit = living.indexOf('w.piece.hero.skin.heat.deposit(at')
+  const gate = living.lastIndexOf('if (w.piece.hero && speed > 50', deposit)
+  assert.ok(gate > 0 && deposit - gate < 400, 'the blow deposit sits under its gate')
+  assert.match(living.slice(gate, deposit), /state\.hoodDamage >= ENGINE_FIRE/)
+  const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  assert.match(main, /if \(!indoors && !off\.has\('puffs'\) && falling\.debugView === 'beauty'\) smoke\.draw\(/)
+  const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(puffs, /if \(level < 0\.78\)|\(level - 0\.78\)/, 'puffs read the fire stage from ENGINE_FIRE')
+})
+
+// ── Crash stage 2 polish (#584): bumper crease, hood gap, lamp, door notch, kidney trim, rig cache ──
+
+test('the bumper cover springs back by position only, so a crease\'s split vertices never tear apart', () => {
+  const src = HERO_SHADER
+  assert.match(src, /bent\.pos -= \(bent\.pos - p\) \* min\(seam\.y, seam\.x \/ max\(len, 1e-4\)\);/)
+  assert.doesNotMatch(src, /bent\.pos \+= bent\.norm \* min\(seam\.y/, 'no pop along the vertex normal')
+  // The rule itself: two vertices of one crease (same rest point and field move, different normals) land together,
+  // and the spring back is the gain of the move, capped (fine cells), and never past the rest point.
+  const pop = (rest, bentPos, gain, cap) => {
+    const d = bentPos.map((v, a) => v - rest[a]), len = Math.hypot(...d), k = Math.min(gain, cap / Math.max(len, 1e-4))
+    return bentPos.map((v, a) => v - d[a] * k)
+  }
+  const rest = [10, 5, 3], moved = [8, 5.4, 3.2]
+  const a = pop(rest, moved, 0.12, 0.6), b = pop(rest, moved, 0.12, 0.6)
+  assert.deepEqual(a, b)
+  const back = Math.hypot(...a.map((v, i) => v - moved[i])), len = Math.hypot(...moved.map((v, i) => v - rest[i]))
+  assert.ok(Math.abs(back - Math.min(0.12 * len, 0.6)) < 1e-9)
+  const far = pop(rest, [-40, 5, 3], 0.12, 0.6)
+  assert.ok(Math.abs(Math.hypot(...far.map((v, i) => v - [-40, 5, 3][i])) - 0.6) < 1e-9, 'the cap holds on a deep crush')
+})
+
+test('the cabin around the doors follows the doors\' still rule, feathered at the fenders and behind the doors', () => {
+  const src = HERO_SHADER
+  assert.match(src, /let isCabin = !isDoor && !isFender && !isFrontEnd && obj\.rig\[19\]\.w > 1\.5;/)
+  assert.match(src, /if \(\(isDoor \|\| \(isFender && obj\.rig\[19\]\.w > 0\.5\) \|\| isCabin\) && seam\.w > seam\.z\) \{/)
+  assert.match(src, /if \(isCabin\) \{ free = max\(free, smoothstep\(0\.0, 1\.0, \(obj\.rig\[19\]\.z - along\) \/ feather\)\); \}/)
+  // The body (sill, pillars), glass and mirrors are cabin; the bumper, hood, front lamps and engine bay are not.
+  const front = src.slice(src.indexOf('let isFrontEnd ='), src.indexOf('let isCabin ='))
+  for (const part of ['FRONT_BUMPER', 'HOOD', 'LAMPS_FRONT', 'ENGINE_BAY']) assert.ok(front.includes(`== ${P[part]}u`), `${part} is front end`)
+  for (const part of ['BODY', 'GLASS_FIXED', 'BOLT_MIRROR_L']) assert.ok(!front.includes(`== ${P[part]}u`), `${part} is cabin`)
+})
+
+test('an opened panel\'s inner face is primed grey steel in soft shadow, never a flat black slot', () => {
+  const src = HERO_SHADER
+  assert.doesNotMatch(src, /m\.ao \*= 0\.45/)
+  const opened = src.slice(src.indexOf('if (openedBack) {'), src.indexOf('let n = m.normal;', src.indexOf('if (openedBack) {')))
+  assert.match(opened, /m\.ao \*= 0\.7;/)
+  assert.match(opened, /m\.metal = 0\.35;/)
+})
+
+test('a smashed headlamp is dense hairline cracks over visible internals, not a stained-glass mosaic', () => {
+  const src = HERO_SHADER
+  assert.match(src, /const LAMP_CELLS = vec2f\(11\.0, 4\.4\);/)
+  assert.match(src, /let width = 0\.0018 \+ 0\.0015 \* near;/)
+  const lamp = src.slice(src.indexOf('if (shattered && !rear) {'), src.indexOf('} else if (shattered) {'))
+  assert.ok(lamp.includes('vec3f(0.58, 0.59, 0.61), crack * (1.0 - gone)'), 'crack lines read clearly on smoked lens')
+  assert.ok(lamp.includes('(1.0 - gone) * (1.0 - crack)'), 'cracks drop clearcoat gloss')
+  assert.ok(lamp.includes('(shards.yw - vec2f(0.5)) * 0.18 * (1.0 - gone)'), 'shards tilt gently')
+  assert.doesNotMatch(lamp, /0\.72, 0\.74, 0\.76/)
+})
+
+test('a kidney carries its matte slats, backing and surrounding bumper paint, fading to the field just past its box', () => {
+  const src = HERO_SHADER
+  assert.match(src, /fn rigGroup\(q: vec3f, tags: vec4u\) -> vec2f \{/)
+  // The two kidneys blend across their bisector within a texel, so the bridge between them never tears.
+  assert.match(src, /let s = smoothstep\(-obj\.crashInfo\.x, obj\.crashInfo\.x, side\);/)
+  assert.match(src, /tags\.x == CHROME_METAL \|\| tags\.x == TRIM_MATTE \|\| tags\.x == BODY_PAINT\)\) \{/)
+  assert.match(src, /w = 1\.0 - smoothstep\(0\.5 \* texel, 1\.5 \* texel, max\(max\(outside\.x, outside\.y\), outside\.z\)\);/)
+  assert.match(src, /else if \(tags\.x == BODY_PAINT\) \{/)
+  assert.match(src, /w = 1\.0 - smoothstep\(0\.0, 1\.5 \* texel, max\(max\(outside\.x, outside\.y\), outside\.z\)\);/)
+  assert.match(src, /return DeformResult\(mix\(bent\.pos, whole\.pos, rigid\.y\), normalize\(mix\(bent\.norm, whole\.norm, rigid\.y\)\)/)
+  // The fade mixes with the sprung-back field move, so a trim vertex leaving the box does not jump by the pop.
+  const tail = src.slice(src.indexOf('bent.pos -= (bent.pos - p) * min(seam.y'))
+  assert.ok(tail.indexOf('mix(bent.pos, whole.pos, rigid.y)') < tail.indexOf('} else if (tags.w == ${P.HOOD}u'.replace('${P.HOOD}', P.HOOD)), 'the mix follows the spring-back')
+})
+
+test('the local rig is made once per mesh and frame, and the doors\' edge moves into the field\'s cells', () => {
+  const mesh = frontCar()
+  const a = crashRigLocalOf(mesh, [10, 2, 4], 2)
+  assert.equal(crashRigLocalOf(mesh, [10, 2, 4], 2), a, 'same mesh, origin and scale: no new array')
+  const b = crashRigLocalOf(mesh, [10, 2, 4], 1)
+  assert.notEqual(b, a, 'a new scale makes a new local rig')
+  assert.equal(crashRigLocalOf(mesh, [10, 2, 4], 1), b)
+  assert.equal(crashRigLocalOf(rigMesh(boxRows([0, 0, 0], [9, 9, 9], PAINT, 0, P.COCKPIT)), [0, 0, 0], 1), null)
+  // rest = field * scale + origin along the forward axis: the fenders' 128 and the doors' 60 at origin 10, scale 2.
+  const h = 24
+  assert.deepEqual([...a.slice(h + 6, h + 8)], [59, 25])
+  assert.deepEqual([...crashRigLocal(heroCrashRig(frontCar(true)), [10, 2, 4], 2).slice(h + 6, h + 8)], [-25, -59])
+})
+
+test('a skin with no rig drawing first after a new impact reuses the last rig, so the grid builds once', () => {
+  const rig = new Float32Array(4), builds = []
+  let entry
+  const draw = (revision, skinRig) => {
+    if (!entry || crashGridStale(entry, revision, 0, skinRig)) {
+      const rigIn = crashRigInput(skinRig, entry?.rigIn)
+      builds.push({ revision, rigged: !!rigIn })
+      entry = { revision, settings: 0, rigAsked: !!rigIn, rigIn }
+    }
+  }
+  // First impact: the engine bay draws first, so the very first build is rigless and the exterior builds again.
+  draw(1, null); draw(1, rig); draw(1, null); draw(1, rig)
+  assert.deepEqual(builds, [{ revision: 1, rigged: false }, { revision: 1, rigged: true }])
+  // Every later impact: one build, with the kept rig, whoever draws first.
+  draw(2, null); draw(2, rig); draw(3, null); draw(3, rig)
+  assert.deepEqual(builds.slice(2), [{ revision: 2, rigged: true }, { revision: 3, rigged: true }])
 })

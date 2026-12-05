@@ -9,9 +9,9 @@ import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
-import { buildCrashField, crashSettings, crashSettingsRevision } from './crash-field.ts'
+import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
 
-export const HERO_INSTANCE_BYTES = 752
+export const HERO_INSTANCE_BYTES = 1136
 export const HERO_VIEW_BYTES = 256
 export const HERO_CUT_CORE = 7
 export const HERO_SOOT = [0.082,0.084,0.090] as const
@@ -22,6 +22,9 @@ export const HERO_BACKING_OFFSETS = [-.5,-1,-1.5,-2,1,-2.5,2,-3,3,-4] as const
 /** GPU-only vertex copy flag marking intact triangles backed by `heroSurfaceOccupancy` (bit 3, outside HMS1). */
 export const HERO_GPU_FLAG_BASELINE_SUPPORTED = 8
 const VERTEX_BYTES = 20
+/** How far behind a kidney's chrome (rest cells) its matte slats and backing still belong to it (#584). */
+const KIDNEY_DEPTH = 6
+const CRASH_RIG_NONE = new Float32Array(CRASH_RIG_OUT_FLOATS)
 const CAP_VERTEX_BYTES = 36
 const align = (bytes: number, step: number) => Math.ceil(bytes / step) * step
 type V3 = readonly [number, number, number]
@@ -156,6 +159,129 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
   }
   if (next !== indexCount) throw fail()
   return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, atlasBytes), atlasSide, ranges, hasEngineBay, hasAlbedoAtlas }
+}
+
+/**
+ * The crash rig's input (#584 stage 2, `crash-field.ts` `CRASH_RIG_IN_FLOATS`) in the mesh's own rest cells: the two
+ * kidneys (the front bumper's chrome split at its lateral middle, low side first, deepened to the dark slats and
+ * backing behind that chrome), the two headlamps (front lamp subroles 1 and 2) as box centre and half extent, then the
+ * hood's cowl hinge and front lip along the forward axis (found from the front bumper to the rear one), its lateral
+ * span, its top and the axis code (0 +x, 1 -x, 2 +z, 3 -z), then the front fenders' rear edge and the doors' rear edge
+ * along that axis (NaN without fenders or doors).
+ * Null when the mesh has neither bumper (a cockpit or engine bay sub-mesh). A part the mesh lacks stays zero: absent.
+ */
+export function heroCrashRig(mesh: Pick<MeshData, 'vertices'>): Float32Array<ArrayBuffer> | null {
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const count = mesh.vertices.byteLength / VERTEX_BYTES
+  const at = (i: number): V3 => [readHalf(v.getUint16(i*VERTEX_BYTES,true)), readHalf(v.getUint16(i*VERTEX_BYTES+2,true)), readHalf(v.getUint16(i*VERTEX_BYTES+4,true))]
+  const box = () => ({ lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity], n: 0 })
+  type Box = ReturnType<typeof box>
+  const grow = (b: Box, p: V3) => { for (let a = 0; a < 3; a++) { b.lo[a] = Math.min(b.lo[a], p[a]); b.hi[a] = Math.max(b.hi[a], p[a]) } b.n++ }
+  const front = box(), rear = box(), chrome = box(), hood = box(), fender = box(), doors = box(), lamps = [box(), box()]
+  for (let i = 0; i < count; i++) {
+    const o = i*VERTEX_BYTES, layer = v.getUint8(o+16), sub = v.getUint8(o+18), part = v.getUint8(o+19)
+    if (part === HERO_PART_ID.FRONT_BUMPER) { grow(front, at(i)); if (layer === HERO_LAYER_ID.CHROME_METAL) grow(chrome, at(i)) }
+    else if (part === HERO_PART_ID.REAR_BUMPER) grow(rear, at(i))
+    else if (part === HERO_PART_ID.HOOD) grow(hood, at(i))
+    else if (part === HERO_PART_ID.FENDER_FL || part === HERO_PART_ID.FENDER_FR) grow(fender, at(i))
+    else if (part >= HERO_PART_ID.DOOR_FL && part <= HERO_PART_ID.DOOR_RR) grow(doors, at(i))
+    else if (part === HERO_PART_ID.LAMPS_FRONT && layer === HERO_LAYER_ID.LAMP && (sub === 1 || sub === 2)) grow(lamps[sub-1], at(i))
+  }
+  if (!front.n || !rear.n) return null
+  const mid = (b: Box): V3 => [(b.lo[0]+b.hi[0])/2, (b.lo[1]+b.hi[1])/2, (b.lo[2]+b.hi[2])/2]
+  const [f, r] = [mid(front), mid(rear)]
+  const axis = Math.abs(f[0]-r[0]) >= Math.abs(f[2]-r[2]) ? 0 : 2, across = 2 - axis
+  const sign = f[axis] >= r[axis] ? 1 : -1
+  const out = new Float32Array(CRASH_RIG_IN_FLOATS)
+  const rearEdge = (b: Box) => b.n >= 8 ? (sign > 0 ? b.lo[axis] : -b.hi[axis]) : NaN
+  out[CRASH_RIG_IN_FLOATS-2] = rearEdge(fender)
+  out[CRASH_RIG_IN_FLOATS-1] = rearEdge(doors)
+  const group = (g: number, b: Box) => {
+    if (b.n < 4) return
+    const c = mid(b)
+    out.set([...c, ...[0,1,2].map(a => (b.hi[a]-b.lo[a])/2)], g*CRASH_RIG_GROUP_IN)
+  }
+  if (chrome.n >= 8) {
+    const split = (chrome.lo[across]+chrome.hi[across])/2, kidneys = [box(), box()]
+    for (let i = 0; i < count; i++) {
+      const o = i*VERTEX_BYTES
+      if (v.getUint8(o+19) !== HERO_PART_ID.FRONT_BUMPER || v.getUint8(o+16) !== HERO_LAYER_ID.CHROME_METAL) continue
+      const p = at(i)
+      grow(kidneys[p[across] < split ? 0 : 1], p)
+    }
+    // Deepen each kidney to the dark slats and backing inside its chrome window (the bumper's matte trim no more than
+    // KIDNEY_DEPTH rest cells behind the frame), so the shader's box holds the whole grille and not just its chrome.
+    const deep = kidneys.map(k => ({ lo: k.lo[axis], hi: k.hi[axis] }))
+    for (let i = 0; i < count; i++) {
+      const o = i*VERTEX_BYTES
+      if (v.getUint8(o+19) !== HERO_PART_ID.FRONT_BUMPER || v.getUint8(o+16) !== HERO_LAYER_ID.TRIM_MATTE) continue
+      const p = at(i)
+      kidneys.forEach((k, g) => {
+        if (k.n < 4 || p[across] < k.lo[across] || p[across] > k.hi[across] || p[1] < k.lo[1] || p[1] > k.hi[1]) return
+        if (p[axis] < k.lo[axis] - KIDNEY_DEPTH || p[axis] > k.hi[axis] + KIDNEY_DEPTH) return
+        deep[g].lo = Math.min(deep[g].lo, p[axis]); deep[g].hi = Math.max(deep[g].hi, p[axis])
+      })
+    }
+    kidneys.forEach((k, g) => { k.lo[axis] = deep[g].lo; k.hi[axis] = deep[g].hi })
+    group(0, kidneys[0]); group(1, kidneys[1])
+  }
+  group(2, lamps[0]); group(3, lamps[1])
+  if (hood.n >= 8) {
+    const along = [sign > 0 ? hood.lo[axis] : -hood.hi[axis], sign > 0 ? hood.hi[axis] : -hood.lo[axis]]
+    out.set([along[0], along[1], hood.lo[across], hood.hi[across], hood.hi[1], (axis === 0 ? 0 : 2) + (sign > 0 ? 0 : 1)], CRASH_RIG_GROUPS*CRASH_RIG_GROUP_IN)
+  }
+  return out
+}
+/** Each mesh's rig input (`heroCrashRig`), found on first use. */
+const crashRigs = new WeakMap<MeshData, Float32Array<ArrayBuffer> | null>()
+function crashRigOf(mesh: MeshData): Float32Array<ArrayBuffer> | null {
+  let rig = crashRigs.get(mesh)
+  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig) }
+  return rig
+}
+/** The rig's input moved from a mesh's rest cells into the crash field's (rest = field * scale + origin). */
+export function crashRigLocal(rig: Float32Array, origin: V3, scale: number): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(rig)
+  for (let g = 0; g < CRASH_RIG_GROUPS; g++) {
+    const o = g*CRASH_RIG_GROUP_IN
+    if (!(rig[o+3] > 0 || rig[o+4] > 0 || rig[o+5] > 0)) continue
+    for (let a = 0; a < 3; a++) { out[o+a] = (rig[o+a]-origin[a])/scale; out[o+3+a] = rig[o+3+a]/scale }
+  }
+  const h = CRASH_RIG_GROUPS*CRASH_RIG_GROUP_IN, code = rig[h+5], axis = code < 1.5 ? 0 : 2, across = 2 - axis, sign = code % 2 ? -1 : 1
+  if (rig[h+1] > rig[h]) {
+    out[h] = (rig[h]-sign*origin[axis])/scale
+    out[h+1] = (rig[h+1]-sign*origin[axis])/scale
+    out[h+2] = (rig[h+2]-origin[across])/scale
+    out[h+3] = (rig[h+3]-origin[across])/scale
+    out[h+4] = (rig[h+4]-origin[1])/scale
+    out[h+6] = (rig[h+6]-sign*origin[axis])/scale
+    out[h+7] = (rig[h+7]-sign*origin[axis])/scale
+  }
+  return out
+}
+/** The last local rig of each mesh and the frame it was made for: a car drawn every frame at one origin and scale
+ * reuses it instead of allocating per instance per frame. */
+const crashRigLocals = new WeakMap<MeshData, { origin: V3; scale: number; local: Float32Array<ArrayBuffer> }>()
+export function crashRigLocalOf(mesh: MeshData, origin: V3, scale: number): Float32Array<ArrayBuffer> | null {
+  const rig = crashRigOf(mesh)
+  if (!rig) return null
+  const last = crashRigLocals.get(mesh)
+  if (last && last.scale === scale && last.origin[0] === origin[0] && last.origin[1] === origin[1] && last.origin[2] === origin[2]) return last.local
+  const local = crashRigLocal(rig, origin, scale)
+  crashRigLocals.set(mesh, { origin: [origin[0], origin[1], origin[2]], scale, local })
+  return local
+}
+/** The rig input a crash grid builds with: the drawing skin's, else the one this state's grid last built with, so a
+ * skin with no front parts (the engine bay) drawing first after a new impact never builds a rigless grid that the
+ * exterior must then build again. */
+export function crashRigInput(rig: Float32Array | null, last: Float32Array | null | undefined): Float32Array | null {
+  return rig ?? last ?? null
+}
+/** Whether a state's cached crash grid must be built again: a new impact or settings revision, or a rigless grid now
+ * offered a rig. */
+export function crashGridStale(entry: { revision: number; settings: number; rigAsked: boolean } | undefined,
+  revision: number, settings: number, rig: Float32Array | null): boolean {
+  return !entry || entry.revision !== revision || entry.settings !== settings || (!entry.rigAsked && !!rig)
 }
 
 function uploadBuffer(device: GPUDevice, label: string, data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>, usage: GPUBufferUsageFlags) {
@@ -693,6 +819,9 @@ export const OEM_MATERIALS: readonly OemMaterial[] = OEM_MATERIALS_PACKED.map(un
 export const OEM_LAYER_MATERIAL_ID = {
   BODY_PAINT: 4, GLASS: 9, TRIM_MATTE: 7, CHROME_METAL: 5, LAMP: 7, CABIN_SHELL: 8, BADGE_PLATE: 3,
 } as const
+/** The HMS1 layer byte of each layer, in `OEM_LAYER_MATERIAL_ID`'s order (the shader's `BODY_PAINT`, `GLASS`, …). */
+const HERO_LAYER_ID = Object.fromEntries(Object.keys(OEM_LAYER_MATERIAL_ID).map((name, i) => [name, i])) as
+  Record<keyof typeof OEM_LAYER_MATERIAL_ID, number>
 const LAYER_REACTIVE = [.55,.85,.10,.80,.25,.10,.35] as const
 const ALPINE_WHITE: V4 = [.80,.81,.82,1]
 const HAS_PAINT_MATERIAL = 1 << 4
@@ -813,6 +942,10 @@ struct Instance {
   crop: vec4i, sizeMode: vec4u, crackCenter: vec4f, parts: vec4u,
   // #584 crash field: rest = local*crash.w + crash.xyz; crashInfo = (fine cells a texel, grid on, noise detail on, 0).
   crash: vec4f, crashInfo: vec4f,
+  // #584 stage 2, crash_field.rs Field::rig in the field's cells: rigid groups 0..3 at [4g..4g+3] (rotation columns with
+  // the centre in w, then translation and presence), the hood at [16..17], the seams at [18], the fender feather at
+  // [19], half extents at [20..23].
+  rig: array<vec4f, 24>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -890,9 +1023,6 @@ fn crashAt(p: vec3f) -> vec4f {
   let uvw = local / (obj.crashInfo.x * vec3f(textureDimensions(crashGrid)));
   return textureSampleLevel(crashGrid, crashSampler, uvw, 0.0);
 }
-fn crashPosition(p: vec3f) -> vec3f {
-  return p + crashAt(p).xyz * obj.crash.w;
-}
 // Moves p by the grid and carries n through the local deformation gradient F = I + J (central differences half a
 // texel apart): n' is the cofactor of F applied to n, so a fold turns the normal as sharply as the grid bends.
 fn crashBend(p: vec3f, n: vec3f) -> DeformResult {
@@ -909,17 +1039,140 @@ fn crashBend(p: vec3f, n: vec3f) -> DeformResult {
   let norm = select(n, normalize(turned) * flip, len2 > 1e-12);
   return DeformResult(p + here.xyz * obj.crash.w, norm, clamp(here.w, 0.0, 1.0), 0.0);
 }
+// #584 stage 2: which rigid group (crash_field.rs Field::rig) a vertex moves with and how wholly: (group or -1,
+// weight). The kidneys are the front bumper's chrome, each to its nearer centre, its matte trim (the dark slats,
+// the frame's inner ring, the backing) inside a kidney's box, and the bumper paint just outside the opening so no
+// dark flank wedge opens beside the chrome surround. Both trim and bumper paint fade smoothly to the field over
+// 1.5 texels past the box so adjacent bumper triangles stretch smoothly instead of tearing. The headlamps are the
+// front lamp subroles 1 and 2.
+fn rigGroup(q: vec3f, tags: vec4u) -> vec2f {
+  if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u && (tags.x == CHROME_METAL || tags.x == TRIM_MATTE || tags.x == BODY_PAINT)) {
+    var best = -1;
+    var bestD = 1e9;
+    var weight = 0.0;
+    let texel = obj.crashInfo.x;
+    for (var g = 0; g < 2; g++) {
+      let b = u32(g) * 4u;
+      if (obj.rig[b + 3u].w < 0.5) { continue; }
+      let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
+      let outside = abs(q - c) - obj.rig[20u + u32(g)].xyz;
+      var w = 1.0;
+      if (tags.x == TRIM_MATTE) {
+        w = 1.0 - smoothstep(0.5 * texel, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
+      } else if (tags.x == BODY_PAINT) {
+        w = 1.0 - smoothstep(0.0, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
+      }
+      if (w <= 0.0) { continue; }
+      let d = length(q - c);
+      if (d < bestD) { bestD = d; best = g; weight = w; }
+    }
+    return vec2f(f32(best), weight);
+  }
+  if (tags.w == ${HERO_PART_ID.LAMPS_FRONT}u && tags.x == LAMP && (tags.z == 1u || tags.z == 2u)) {
+    let g = i32(tags.z) + 1;
+    if (obj.rig[u32(g) * 4u + 3u].w > 0.5) { return vec2f(f32(g), 1.0); }
+  }
+  return vec2f(-1.0, 0.0);
+}
+// Rigid group g's move of the rest point q (field cells) and normal n.
+fn rigMove(g: u32, q: vec3f, n: vec3f) -> DeformResult {
+  let b = g * 4u;
+  let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
+  let r = mat3x3f(obj.rig[b].xyz, obj.rig[b + 1u].xyz, obj.rig[b + 2u].xyz);
+  let moved = c + obj.rig[b + 3u].xyz + r * (q - c);
+  return DeformResult(obj.crash.xyz + moved * obj.crash.w, r * n, 0.0, 0.0);
+}
+// The crash field's move of one vertex, with stage 2's rigid parts, hood hinge and seams on top. Both the current
+// and the previous position come from here, so a part held rigid never smears under TAA.
+fn crashMove(p: vec3f, n: vec3f, tags: vec4u) -> DeformResult {
+  let w = obj.crash.w;
+  let q = (p - obj.crash.xyz) / w;
+  let rigid = rigGroup(q, tags);
+  var whole = DeformResult(p, n, 0.0, 0.0);
+  if (rigid.x >= 0.0) {
+    whole = rigMove(u32(rigid.x), q, n);
+    if (rigid.x < 1.5 && obj.rig[3].w > 0.5 && obj.rig[7].w > 0.5) {
+      // The two kidneys meet at the grille's bridge: within a texel of their bisector a vertex takes a blend of both
+      // moves, so the bridge's chrome and backing stretch a little instead of tearing between two rigid parts.
+      let c0 = vec3f(obj.rig[0].w, obj.rig[1].w, obj.rig[2].w);
+      let c1 = vec3f(obj.rig[4].w, obj.rig[5].w, obj.rig[6].w);
+      let side = dot(q - 0.5 * (c0 + c1), normalize(c1 - c0));
+      let s = smoothstep(-obj.crashInfo.x, obj.crashInfo.x, side);
+      if (s > 0.0 && s < 1.0) {
+        let m0 = rigMove(0u, q, n);
+        let m1 = rigMove(1u, q, n);
+        whole = DeformResult(mix(m0.pos, m1.pos, s), normalize(mix(m0.norm, m1.norm, s)), 0.0, 0.0);
+      }
+    }
+    whole.scuff = clamp(crashAt(p).w, 0.0, 1.0);
+    if (rigid.y >= 1.0) { return whole; }
+  }
+  var bent = crashBend(p, n);
+  let seam = obj.rig[18];
+  let moved = (bent.pos - p) / w;
+  let len = length(moved);
+  let isDoor = tags.w >= ${HERO_PART_ID.DOOR_FL}u && tags.w <= ${HERO_PART_ID.DOOR_RR}u;
+  let isFender = tags.w == ${HERO_PART_ID.FENDER_FL}u || tags.w == ${HERO_PART_ID.FENDER_FR}u;
+  let isFrontEnd = tags.w == ${HERO_PART_ID.FRONT_BUMPER}u || tags.w == ${HERO_PART_ID.HOOD}u
+    || tags.w == ${HERO_PART_ID.LAMPS_FRONT}u || tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+  // The cabin between the fenders' and the doors' rear edges (sill, pillars, roof, glass, mirrors) follows the doors.
+  let isCabin = !isDoor && !isFender && !isFrontEnd && obj.rig[19].w > 1.5;
+  if ((isDoor || (isFender && obj.rig[19].w > 0.5) || isCabin) && seam.w > seam.z) {
+    // An unstruck door ignores the fender's bleed, so its shut line holds; a struck one takes its whole dent. A
+    // fender's rear strip and the cabin around the doors hand over to the same rule, so every edge beside a door that
+    // holds still stays flush with it: no sill or pillar opens a notch at a shut line.
+    var keep = smoothstep(seam.z, seam.w, len);
+    if (!isDoor) {
+      let code = u32(obj.rig[17].z + 0.5);
+      let along = select(1.0, -1.0, (code & 1u) == 1u) * select(q.x, q.z, code >= 2u);
+      let feather = max(obj.rig[19].y, 1.0);
+      var free = smoothstep(0.0, 1.0, (along - obj.rig[19].x) / feather);
+      if (isCabin) { free = max(free, smoothstep(0.0, 1.0, (obj.rig[19].z - along) / feather)); }
+      keep = mix(keep, 1.0, free);
+    }
+    bent.pos = p + (bent.pos - p) * keep;
+    bent.norm = normalize(mix(n, bent.norm, keep));
+    bent.scuff *= keep;
+  } else if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u) {
+    // The cover springs back out of its clips against the crush: a step at the fender and the grille. Position only,
+    // never along the vertex normal, so the split vertices of a crease (the intake surround) move as one.
+    bent.pos -= (bent.pos - p) * min(seam.y, seam.x / max(len, 1e-4));
+    // Trim just past a kidney's box: part rigid, part this sprung-back field move, so nothing jumps where it fades.
+    if (rigid.x >= 0.0) {
+      return DeformResult(mix(bent.pos, whole.pos, rigid.y), normalize(mix(bent.norm, whole.norm, rigid.y)), bent.scuff, bent.crease);
+    }
+  } else if (tags.w == ${HERO_PART_ID.HOOD}u && obj.rig[17].w > 0.5) {
+    // The hood turns about its cowl hinge: nothing at the hinge, each front corner's lift at the lip.
+    let hood = obj.rig[16];
+    let code = u32(obj.rig[17].z + 0.5);
+    let sgn = select(1.0, -1.0, (code & 1u) == 1u);
+    let along = sgn * select(q.x, q.z, code >= 2u);
+    let lat = select(q.z, q.x, code >= 2u);
+    let span = max(hood.y - hood.x, 1.0);
+    let wide = max(obj.rig[17].y - obj.rig[17].x, 1.0);
+    let t = clamp((along - hood.x) / span, 0.0, 1.0);
+    let s = clamp((lat - obj.rig[17].x) / wide, 0.0, 1.0);
+    let lift = t * mix(hood.z, hood.w, s);
+    bent.pos.y += lift * w;
+    // The lid tilts with it: its slope along (towards the lip) and across (towards the higher corner).
+    let slopeAlong = mix(hood.z, hood.w, s) / span * sgn;
+    let slopeLat = t * (hood.w - hood.z) / wide;
+    let grad = select(vec3f(slopeAlong, 0.0, slopeLat), vec3f(slopeLat, 0.0, slopeAlong), code >= 2u);
+    bent.norm = normalize(bent.norm - grad * bent.norm.y);
+  }
+  return bent;
+}
 fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: vec3f, bakedAO: f32) -> SurfaceVertex {
   let crash = crashActive();
   var bent: DeformResult;
-  if (crash) { bent = crashBend(p, n); } else { bent = deformSmooth(p, n, obj.deform, obj.state.w > 0.5); }
+  if (crash) { bent = crashMove(p, n, tags); } else { bent = deformSmooth(p, n, obj.deform, obj.state.w > 0.5); }
   let world = obj.worldMat * vec4f(bent.pos, 1);
   let cur = view.vp * world;
   var prev = vec4f(0);
   if (PREVIOUS && obj.state.x > 0.5 && tags.x != CUT_CORE) {
     // The grid has no previous frame: a crash frame's own bend reads as still, never as a dent-shaped jump.
     var prevP: vec3f;
-    if (crash) { prevP = crashPosition(p); } else { prevP = deformPosition(p, obj.prevDeform, obj.state.w > 0.5); }
+    if (crash) { prevP = bent.pos; } else { prevP = deformPosition(p, obj.prevDeform, obj.state.w > 0.5); }
     prev = view.prevVP * (obj.prevWorldMat * vec4f(prevP, 1));
   }
   let clip = vec4f(cur.xy - view.jitterSize.xy * cur.w, cur.zw);
@@ -962,12 +1215,21 @@ fn supportedCell(p: vec3f) -> vec3i {
   }
   return best;
 }
+// #584 stage 2: front panels a crash field opens (the lifted hood, the popped bumper, the fenders, the lamps). Their
+// inner faces draw as dark primed steel wherever a gap shows them, instead of letting the eye through the car.
+fn crashOpened(in: SurfaceVertex) -> bool {
+  let part = in.tags.w;
+  return crashShaded() && in.tags.x != 1u && in.tags.x != CUT_CORE && (part == ${HERO_PART_ID.HOOD}u
+    || part == ${HERO_PART_ID.FRONT_BUMPER}u || part == ${HERO_PART_ID.FENDER_FL}u || part == ${HERO_PART_ID.FENDER_FR}u
+    || part == ${HERO_PART_ID.LAMPS_FRONT}u);
+}
 fn covered(in: SurfaceVertex, front: bool) -> bool {
   if (in.world.y < view.tubeAnchor.w) { return false; }
   let layer = in.tags.x;
   if (layer != CUT_CORE && !partVisible(in.tags.w)) { return false; }
   if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return false; }
-  if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u) { return false; }
+  if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u
+      && !crashOpened(in)) { return false; }
   for (var i = 0; i < obj.crop.w; i++) {
     if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return false; }
   }
@@ -1261,6 +1523,57 @@ fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
   return clamp(max(max(bullseye, innerCore), web) * scale, 0.0, 1.0);
 }
 
+// #584 stage 2: a smashed headlamp lens in its own (outward, up) coordinates: (crack line 0..1, the shard's hash,
+// 1 where the shard fell out, a second hash). Voronoi shards, smaller towards the blow at the outer lower corner,
+// plus five radial cracks from it. LAMP_CELLS is the shard count across and up, before the blow's crowding.
+const LAMP_CELLS = vec2f(11.0, 4.4);
+fn lampShards(q: vec2f, aa: f32) -> vec4f {
+  let blow = vec2f(0.94, 0.28);
+  let rel = (q - blow) * vec2f(2.6, 1.0);
+  let near = 1.0 - smoothstep(0.0, 0.9, length(rel));
+  let p = vec2f(q.x * LAMP_CELLS.x, q.y * LAMP_CELLS.y) * (1.0 + 0.6 * near);
+  let cell = floor(p);
+  let f = p - cell;
+  var d1 = 9.0;
+  var nearest = vec2f(0.0);
+  var nearCell = vec2f(0.0);
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let o = vec2f(f32(x), f32(y));
+      let c = cell + o;
+      let h = vec2f(deformHash(vec3f(c, 3.1)), deformHash(vec3f(c, 7.7)));
+      let r = o + 0.15 + 0.7 * h - f;
+      let d = dot(r, r);
+      if (d < d1) { d1 = d; nearest = r; nearCell = c; }
+    }
+  }
+  // Distance to the nearest border (the bisector with each neighbour), so the crack lines stay one width.
+  var edge = 9.0;
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      let o = vec2f(f32(x), f32(y));
+      let c = cell + o;
+      if (all(c == nearCell)) { continue; }
+      let h = vec2f(deformHash(vec3f(c, 3.1)), deformHash(vec3f(c, 7.7)));
+      let r = o + 0.15 + 0.7 * h - f;
+      let diff = r - nearest;
+      if (dot(diff, diff) > 1e-6) { edge = min(edge, dot(0.5 * (nearest + r), normalize(diff))); }
+    }
+  }
+  let scale = LAMP_CELLS.x * (1.0 + 0.6 * near);
+  // Hairlines in polycarbonate, a little wider where the blow landed.
+  let width = 0.0018 + 0.0015 * near;
+  // Crazing is dense at the blow and fades across the lens, so its far side reads as one clear pane with a few lines.
+  let veins = aaEdge(edge / scale - width, aa) * (0.55 + 0.45 * near);
+  let angle = atan2(rel.y, rel.x);
+  let spokes = aaEdge(abs(sin(angle * 2.5 + 0.7)) * length(rel) * 0.4 - 0.004, aa) * (1.0 - smoothstep(0.25, 0.95, length(rel)));
+  let id = deformHash(vec3f(nearCell, 11.3));
+  let id2 = deformHash(vec3f(nearCell, 17.9));
+  // A shard falls out more often near the blow, never at the frame's lip.
+  let lip = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y));
+  let gone = step(id2, 0.10 + 0.32 * near) * smoothstep(0.06, 0.12, lip);
+  return vec4f(clamp(max(veins, spokes), 0.0, 1.0), id, gone, id2);
+}
 struct Material {
   albedo: vec3f, emission: vec3f, dispersion: vec3f, rough: f32, metal: f32,
   coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, tangent: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
@@ -1592,7 +1905,47 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let rawLamp = select(obj.lampMask[sub-1u],0.0,(obj.sizeMode.w&4u)!=0u);
         let shattered = rawLamp < -0.5;
         let gain = max(rawLamp, 0.0) * knobs.lamps0.x;
-        if (shattered) {
+        if (shattered && !rear) {
+          // #584 stage 2: a smashed headlamp. The lens stays in its frame as cracked smoked polycarbonate: shards that
+          // each catch the sky at their own tilt, stress-whitened crack lines between them, radial cracks from the
+          // blow at the outer lower corner, and a few shards gone, showing the dark housing. Behind it the reflector
+          // shelves and projector shrouds are dull and broken and the DRL guide survives in pieces.
+          m.optics = 0.0;
+          m.emission = vec3f(0.0);
+          let vDir = normalize(view.eye.xyz - in.world);
+          let tUnit = t * inverseSqrt(max(dot(t, t), 1e-12));
+          let bUnit = b * inverseSqrt(max(dot(b, b), 1e-12));
+          let outDir = select(tUnit, -tUnit, sub == 1u);
+          let vz = max(dot(vDir, n), 0.32);
+          let parallax = clamp(vec2f(dot(vDir, outDir), dot(vDir, bUnit)) / vz, vec2f(-0.75), vec2f(0.75));
+          let optics = frontOptics(uv, outward, parallax, footprint);
+          let shards = lampShards(vec2f(outward, uv.y), lampAA);
+          let gone = shards.z;
+          let crack = shards.x;
+          // Behind the lens: dulled, broken reflector chrome and dark projector bowls in a sooty housing.
+          let shelfKept = step(0.38, shards.y);
+          var inner = vec3f(0.010, 0.011, 0.014);
+          inner = mix(inner, vec3f(0.018, 0.020, 0.026), optics.projDome);
+          inner = mix(inner, vec3f(0.30, 0.31, 0.33), optics.shelf * shelfKept);
+          inner = mix(inner, vec3f(0.42, 0.44, 0.47), optics.drl * step(0.5, shards.y) * 0.8);
+          inner = mix(inner, vec3f(0.006, 0.007, 0.009), optics.gasket);
+          let innerMetal = optics.shelf * shelfKept * 0.85;
+          // The lens over it: smoked where a shard holds, nothing where it fell out, white along each crack.
+          let smoked = inner * 0.78 + vec3f(0.006, 0.007, 0.009);
+          let hole = inner * 0.45;
+          m.albedo = mix(smoked, hole, gone);
+          m.albedo = mix(m.albedo, vec3f(0.58, 0.59, 0.61), crack * (1.0 - gone));
+          m.flopColor = m.albedo;
+          m.metal = mix(innerMetal * 0.6, innerMetal * 0.4, gone) * (1.0 - crack);
+          m.rough = mix(mix(0.30, 0.55, gone), 0.34, crack);
+          m.coat = 0.75 * (1.0 - gone) * (1.0 - crack) * (1.0 - optics.gasket * 0.65);
+          let coatRough2 = 0.03 * 0.03;
+          m.coatRough = sqrt(sqrt(coatRough2 * coatRough2 + variance));
+          m.ao = mix(1.0, 0.45, gone);
+          // Each shard sits at its own tilt, so the sky breaks into facets across the lens.
+          let tilt = (shards.yw - vec2f(0.5)) * 0.18 * (1.0 - gone);
+          m.normal = normalize(m.normal + tUnit * tilt.x + bUnit * tilt.y);
+        } else if (shattered) {
           // Knocked-out smashed headlamp cavity: deep dark recessed housing, crooked broken dual-projector metal buckets,
           // and asymmetric cracked polycarbonate shards clinging only to two corners (zero cartoon starburst!).
           m.optics = 0.0;
@@ -1872,7 +2225,8 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
   var m = mIn;
   // Inner backfaces of ejected breakaway panels and heavily charred surfaces shade as dark matte
   // stamped charred/primed steel with zero clearcoat and zero sky-blue mirror reflection.
-  let matteBack = !front && ((obj.sizeMode.w & 4u) != 0u || m.charAmt > 0.5);
+  let openedBack = !front && crashOpened(in);
+  let matteBack = !front && ((obj.sizeMode.w & 4u) != 0u || m.charAmt > 0.5 || openedBack);
   if (matteBack) {
     let grain = deformNoise(in.rest * 0.45);
     let backCol = mix(vec3f(0.035, 0.037, 0.040), vec3f(0.050, 0.052, 0.056), grain);
@@ -1885,6 +2239,16 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     m.iridescence = 0.0;
     m.anisotropy = 0.0;
     m.coatTint = vec3f(1.0);
+    // A gap into the crushed nose: the panel's primed grey steel edge, in its own soft shadow but still catching the
+    // grazing light, never a flat black slot.
+    if (openedBack) {
+      let primer = mix(vec3f(0.085, 0.088, 0.094), vec3f(0.11, 0.113, 0.12), grain);
+      m.albedo = primer;
+      m.flopColor = primer;
+      m.metal = 0.35;
+      m.rough = 0.6;
+      m.ao *= 0.7;
+    }
   }
   let n = m.normal;
   let v = normalize(view.eye.xyz-in.world);
@@ -2773,16 +3137,25 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const dummyCrash = device.createTexture({ label: 'hero-no-crash', size: [1,1,1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummyCrashView = dummyCrash.createView()
   const crashSampler = device.createSampler({ label: 'hero-crash', minFilter: 'linear', magFilter: 'linear' })
-  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly texel: number; used: number }
+  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly texel: number
+    /** The rig read from the same grid (`CRASH_RIG_OUT_FLOATS`), in the field's cells, shared by every skin of the car. */
+    readonly rig: Float32Array<ArrayBuffer> | null
+    /** A rig input was given to this build (asked once: a refused field or a core with no rig is not asked again). */
+    readonly rigAsked: boolean
+    /** The rig input that build used, kept for the next build of this state when its skin brings none. */
+    readonly rigIn: Float32Array | null; used: number }
   const crashGrids = new Map<DeformState,CrashEntry>()
   let crashFrame = 0
   /** The state's grid, rebuilt in the core only when its impacts or the settings change. */
-  function crashGridFor(state: DeformState | undefined): CrashEntry | undefined {
+  // `rig` is the drawing skin's rig input in the field's cells: a grid first built for a skin with no front parts (the
+  // engine bay) builds again for the first one that has them, so the exterior always gets its rigid kidneys and hood.
+  function crashGridFor(state: DeformState | undefined, rig: Float32Array | null): CrashEntry | undefined {
     if (!state || !(state.impactCount ?? 0) || crashSettings().mode !== 'field') return undefined
     let entry = crashGrids.get(state)
     const settingsRevision = crashSettingsRevision()
-    if (!entry || entry.revision !== state.revision || entry.settings !== settingsRevision) {
-      const built = buildCrashField(state,crashSettings().halfRes)
+    if (!entry || crashGridStale(entry, state.revision, settingsRevision, rig)) {
+      const rigIn = crashRigInput(rig, entry?.rigIn)
+      const built = buildCrashField(state,crashSettings().halfRes,rigIn)
       let gpu: Held<GPUTexture> | null = null
       if (built) {
         const texture = device.createTexture({ label: 'hero-crash-field', size: built.dims, dimension: '3d', format: 'rgba16float',
@@ -2792,7 +3165,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         gpu = hold(texture,t => t.destroy())
       }
       entry?.gpu?.release()
-      entry = { revision: state.revision, settings: settingsRevision, gpu, texel: built?.texel ?? 0, used: crashFrame }
+      entry = { revision: state.revision, settings: settingsRevision, gpu, texel: built?.texel ?? 0, rig: built?.rig ?? null,
+        rigAsked: !!rigIn, rigIn, used: crashFrame }
       crashGrids.set(state,entry)
     }
     entry.used = crashFrame
@@ -3084,9 +3458,12 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           const partMask = instance.partMask ?? HERO_ALL_PARTS
           if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
           uints.set([partMask >>> 0,0,0,0],base+176)
-          const crash = crashGridFor(instance.deform)
-          words.set([...(instance.deformOrigin ?? [0,0,0]),instance.deformScale ?? 1],base+180)
+          const deformOrigin = instance.deformOrigin ?? [0,0,0], deformScale = instance.deformScale ?? 1
+          const crash = crashGridFor(instance.deform, crashRigLocalOf(asset.mesh, deformOrigin, deformScale))
+          words.set([...deformOrigin,deformScale],base+180)
           words.set([crash?.texel ?? 1,Number(!!crash?.gpu),Number(crashSettings().detail),0],base+184)
+          // Absent rig: every group, the hood and the seams read zero and the field bends every vertex as before.
+          words.set(crash?.rig ?? CRASH_RIG_NONE,base+188)
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [...origin], lamps: [...lamps] })
 

@@ -168,6 +168,8 @@ pub struct Field {
     pub dims: [usize; 3],
     /// Fine cells between texel centres.
     pub step: f32,
+    /// Fine cells to one body cell (the spec's `per`), for limits written in body cells.
+    pub per: f32,
     pub disp: Vec<[f32; 3]>,
     pub strain: Vec<f32>,
     /// How hard each texel was scraped by a contact patch, 0..1.
@@ -282,6 +284,7 @@ impl Field {
         }
         self.dims = dims;
         self.step = spec.per * shrink as f32;
+        self.per = spec.per;
         self.disp.clear();
         self.disp.resize(n, [0.0; 3]);
         self.contact.clear();
@@ -634,6 +637,181 @@ pub fn f16_value(h: u16) -> f32 {
     }
 }
 
+// ── Stage 2 (#584): parts that move whole, the hood's hinge and the seams ──
+//
+// The field is smooth at 10 cm, so a part that should stay rigid (a kidney's chrome frame and slats, a headlamp's
+// housing) shears through it like rubber, and panels glued to one skin never open a gap. `Field::rig` reads the built
+// field at points the page names and returns what the vertex shader applies:
+//
+// * **Rigid groups.** Each kidney and each headlamp moves by the field at its centre and turns by the rotation part
+//   of the field's gradient over its own extent (the skew half of `J`, at most `RIGID_TILT`): no stretch and no shear,
+//   so slats stay straight and evenly spaced and a lamp's outline keeps its shape.
+// * **The hood.** It turns about its cowl hinge: nothing moves at the hinge and each front corner lifts by
+//   `HOOD_LIFT_GAIN` of how far that corner was pushed back, softly capped at `HOOD_LIFT_CAP` body cells (3 cm),
+//   between the corners linearly. A hood popped ajar by a front crush, never a hood tenting at the windscreen.
+// * **Seams.** The bumper cover springs back out of the crush (`SEAM_POP_GAIN` of its displacement, at most
+//   `SEAM_POP` body cells, against the displacement and never along a vertex normal, so a crease's split vertices
+//   move together), opening a step at the fender and grille; a door ignores displacement under `DOOR_STILL.0` body
+//   cells and takes all of it from `DOOR_STILL.1`, so the fender's bleed does not jog an unstruck door's shut line. A
+//   fender's last `FENDER_FEATHER` body cells hand over to that rule, so its rear edge stays flush with such a door,
+//   and so does the rest of the cabin between the fenders and the doors' rear edge (sill, pillars, roof, glass),
+//   feathered over the same length at both ends, so no sill or pillar opens a gap beside a door that holds still.
+//
+// Everything is in the field's own fine cells, the frame the page converts its rest points into before sampling.
+
+/// Rigid groups: the two kidneys (lateral low side, high side) and the two headlamps (subrole 1, 2).
+pub const RIG_GROUPS: usize = 4;
+/// Floats the page writes for one rigid group: centre xyz, half extent xyz. A group with no extent is absent.
+pub const RIG_GROUP_IN: usize = 6;
+/// Floats the page writes for the hood: hinge along, front along, lateral low, lateral high, top height, axis code
+/// (0 `+x`, 1 `-x`, 2 `+z`, 3 `-z`: the car's forward axis). `along` is the forward-signed coordinate on that axis.
+pub const RIG_HOOD_IN: usize = 6;
+/// Then two floats: the front fenders' rear edge along the forward axis (NaN when the car has no fenders) and the
+/// doors' rear edge along it (NaN when the car has no doors).
+pub const RIG_IN_FLOATS: usize = RIG_GROUPS * RIG_GROUP_IN + RIG_HOOD_IN + 2;
+/// What `rig` writes, laid out as the shader's `array<vec4f, 24>`:
+/// * group `g` at `16 g`: rotation columns with the centre in their fourth lanes (`R0, cx, R1, cy, R2, cz`), then
+///   translation xyz and 1 when the group is present (0 when absent);
+/// * the hood at 64: hinge along, front along, lift at the lateral low corner, lift at the high corner, lateral low,
+///   lateral high, axis code, 1 when present;
+/// * the seams at 72: bumper pop cap, pop gain, door still-below, door full-from (all fine cells but the gain);
+/// * the fender feather at 76: the fenders' rear edge along, the feather's length, the doors' rear edge along, then
+///   1 when the fender feather is present and 2 when the cabin between it and the doors' rear edge is too;
+/// * each group's half extent at `80 + 4 g` (xyz, 0).
+pub const RIG_OUT_FLOATS: usize = 96;
+pub const RIG_FENDER_OUT: usize = 76;
+pub const RIG_HOOD_OUT: usize = 64;
+pub const RIG_SEAM_OUT: usize = 72;
+pub const RIG_HALF_OUT: usize = 80;
+/// Most a rigid part turns, radians (about 7°): tilted by the crush, never spun.
+pub const RIGID_TILT: f32 = 0.12;
+/// Hood lift per fine cell its front corner was pushed back, and its cap in body cells (3 cm): a lid sprung ajar off
+/// its latch, never a gaping black slot.
+pub const HOOD_LIFT_GAIN: f32 = 0.4;
+pub const HOOD_LIFT_CAP: f32 = 0.3;
+/// The bumper cover's spring back out of the crush per fine cell of displacement, and its cap in body cells (1.5 cm).
+pub const SEAM_POP_GAIN: f32 = 0.12;
+pub const SEAM_POP: f32 = 0.15;
+/// Over this many body cells (30 cm) ahead of its rear edge a fender hands over from the field to the door's rule, so
+/// its rear edge stays flush with an unstruck door instead of carrying the crease's kink into the shut line.
+pub const FENDER_FEATHER: f32 = 3.0;
+/// A door's displacement is dropped below the first (2 cm) and kept whole from the second (7 cm), in body cells: the
+/// fender's bleed into an unstruck door is under a centimetre, a side blow on the door itself moves it 7 cm and more.
+pub const DOOR_STILL: (f32, f32) = (0.2, 0.7);
+
+/// Rodrigues: the rotation by `w` (axis times angle).
+fn rotation(w: [f32; 3]) -> [[f32; 3]; 3] {
+    let angle = dot(w, w).sqrt();
+    let mut r = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    if angle < 1e-9 {
+        return r;
+    }
+    let k = [w[0] / angle, w[1] / angle, w[2] / angle];
+    let (sn, cs) = angle.sin_cos();
+    let kx = [[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]];
+    for row in 0..3 {
+        for col in 0..3 {
+            let kk: f32 = (0..3).map(|m| kx[row][m] * kx[m][col]).sum();
+            r[row][col] += sn * kx[row][col] + (1.0 - cs) * kk;
+        }
+    }
+    r
+}
+
+impl Field {
+    /// The rigid motion of a part centred on `c` with half extent `half`: (rotation `R[row][col]`, translation), so a
+    /// point `p` of it goes to `c + t + R (p - c)`.
+    pub fn rigid(&self, c: [f32; 3], half: [f32; 3]) -> ([[f32; 3]; 3], [f32; 3]) {
+        let t = self.sample(c);
+        // J[r][a] = d u_r / d p_a, a secant across the part (at least a texel), so one bent texel does not tip it.
+        let mut j = [[0f32; 3]; 3];
+        for a in 0..3 {
+            let h = half[a].max(0.5 * self.step);
+            let (mut lo, mut hi) = (c, c);
+            lo[a] -= h;
+            hi[a] += h;
+            let (ul, uh) = (self.sample(lo), self.sample(hi));
+            for r in 0..3 {
+                j[r][a] = (uh[r] - ul[r]) / (2.0 * h);
+            }
+        }
+        // The skew half is the small rotation; the symmetric half (stretch, shear) is what a rigid part refuses.
+        let mut w = [0.5 * (j[2][1] - j[1][2]), 0.5 * (j[0][2] - j[2][0]), 0.5 * (j[1][0] - j[0][1])];
+        let angle = dot(w, w).sqrt();
+        if angle > RIGID_TILT {
+            w = w.map(|v| v * RIGID_TILT / angle);
+        }
+        (rotation(w), t)
+    }
+
+    /// How far the hood's front corners lift, fine cells: `(lateral low corner, lateral high corner)`.
+    pub fn hood_lift(&self, hood: &[f32; RIG_HOOD_IN]) -> (f32, f32) {
+        let [_, front, lat_lo, lat_hi, top, code] = *hood;
+        let axis = if code < 1.5 { 0 } else { 2 };
+        let sign = if code as i32 % 2 == 1 { -1.0 } else { 1.0 };
+        let across = 2 - axis;
+        let inset = self.step;
+        let corner = |lat: f32| {
+            let mut p = [0f32; 3];
+            p[axis] = sign * (front - inset);
+            p[1] = top;
+            p[across] = lat;
+            // Pushed back is displacement against the forward axis.
+            let pushed = (-sign * self.sample(p)[axis]).max(0.0);
+            soft_cap(HOOD_LIFT_GAIN * pushed, HOOD_LIFT_CAP * self.per)
+        };
+        (corner(lat_lo + inset), corner(lat_hi - inset))
+    }
+
+    /// Fills `out` (`RIG_OUT_FLOATS`) from the page's `input` (`RIG_IN_FLOATS`). Absent or invalid groups and hood
+    /// come back with a zero presence lane and an identity motion.
+    pub fn rig(&self, input: &[f32], out: &mut [f32]) {
+        out.fill(0.0);
+        if input.len() < RIG_IN_FLOATS || out.len() < RIG_OUT_FLOATS || self.disp.is_empty() {
+            return;
+        }
+        for g in 0..RIG_GROUPS {
+            let rec = &input[g * RIG_GROUP_IN..(g + 1) * RIG_GROUP_IN];
+            let c = [rec[0], rec[1], rec[2]];
+            let half = [rec[3], rec[4], rec[5]];
+            let o = g * 16;
+            let present = finite3(c) && finite3(half) && half.iter().all(|&h| h >= 0.0) && half.iter().any(|&h| h > 0.0);
+            let (r, t) = if present { self.rigid(c, half) } else { (rotation([0.0; 3]), [0.0; 3]) };
+            for col in 0..3 {
+                for row in 0..3 {
+                    out[o + col * 4 + row] = r[row][col];
+                }
+                out[o + col * 4 + 3] = if present { c[col] } else { 0.0 };
+            }
+            out[o + 12..o + 15].copy_from_slice(&t);
+            out[o + 15] = if present { 1.0 } else { 0.0 };
+            if present {
+                out[RIG_HALF_OUT + 4 * g..RIG_HALF_OUT + 4 * g + 3].copy_from_slice(&half);
+            }
+        }
+        let mut hood = [0f32; RIG_HOOD_IN];
+        hood.copy_from_slice(&input[RIG_GROUPS * RIG_GROUP_IN..RIG_GROUPS * RIG_GROUP_IN + RIG_HOOD_IN]);
+        let [hinge, front, lat_lo, lat_hi, top, code] = hood;
+        if hood.iter().all(|v| v.is_finite()) && front > hinge && lat_hi > lat_lo && top.is_finite()
+            && code >= 0.0 && code <= 3.0 && code.fract() == 0.0
+        {
+            let (lo, hi) = self.hood_lift(&hood);
+            out[RIG_HOOD_OUT..RIG_HOOD_OUT + 8].copy_from_slice(&[hinge, front, lo, hi, lat_lo, lat_hi, code, 1.0]);
+        }
+        let (fender, doors) = (input[RIG_IN_FLOATS - 2], input[RIG_IN_FLOATS - 1]);
+        if fender.is_finite() && out[RIG_HOOD_OUT + 7] > 0.0 && fender < out[RIG_HOOD_OUT + 1] {
+            // The cabin's rule needs the doors behind the fenders; without them only the fender strip feathers.
+            let cabin = doors.is_finite() && doors < fender;
+            out[RIG_FENDER_OUT..RIG_FENDER_OUT + 4].copy_from_slice(&[
+                fender, FENDER_FEATHER * self.per, if cabin { doors } else { 0.0 }, if cabin { 2.0 } else { 1.0 },
+            ]);
+        }
+        out[RIG_SEAM_OUT..RIG_SEAM_OUT + 4].copy_from_slice(&[
+            SEAM_POP * self.per, SEAM_POP_GAIN, DOOR_STILL.0 * self.per, DOOR_STILL.1 * self.per,
+        ]);
+    }
+}
+
 // ── The page's door (one instance on the main thread; see `page/crash-field.ts`) ──
 
 #[derive(Default)]
@@ -641,6 +819,8 @@ struct Door {
     input: Vec<f32>,
     wheels: Vec<f32>,
     field: Field,
+    rig_in: Vec<f32>,
+    rig_out: Vec<f32>,
 }
 
 thread_local! {
@@ -727,6 +907,32 @@ pub extern "C" fn crash_field_out_ptr() -> *const u16 {
 #[unsafe(no_mangle)]
 pub extern "C" fn crash_field_dim(axis: u32) -> u32 {
     DOOR.with_borrow(|door| door.field.dims.get(axis as usize).map_or(0, |&n| n as u32))
+}
+
+/// Room for the rig's input (`RIG_IN_FLOATS` floats, zeroed: every group and the hood absent).
+#[unsafe(no_mangle)]
+pub extern "C" fn crash_field_rig_room() -> *mut f32 {
+    DOOR.with_borrow_mut(|door| {
+        door.rig_in.clear();
+        door.rig_in.resize(RIG_IN_FLOATS, 0.0);
+        door.rig_in.as_mut_ptr()
+    })
+}
+
+/// The rig of the last built field for the input last written into `crash_field_rig_room`: `RIG_OUT_FLOATS` floats,
+/// valid until the next call into the core. Null when no field was built.
+#[unsafe(no_mangle)]
+pub extern "C" fn crash_field_rig() -> *const f32 {
+    DOOR.with_borrow_mut(|door| {
+        if door.field.disp.is_empty() || door.rig_in.len() < RIG_IN_FLOATS {
+            return core::ptr::null();
+        }
+        let Door { rig_in, rig_out, field, .. } = door;
+        rig_out.clear();
+        rig_out.resize(RIG_OUT_FLOATS, 0.0);
+        field.rig(rig_in, rig_out);
+        rig_out.as_ptr()
+    })
 }
 
 #[cfg(test)]
@@ -1374,5 +1580,190 @@ mod tests {
         assert!(corner > 0.54, "the struck corner reads strain {corner}");
         assert!(hood > 0.54, "the hood's crests read strain {hood}");
         assert!(middle < 0.2, "the grille's middle reads strain {middle}");
+    }
+
+    /// The Richter's left kidney in its fine cells (chrome frame x 181..185, y 23.6..35.4, z 27.9..45): the struck side.
+    const KIDNEY: ([f32; 3], [f32; 3]) = ([183.0, 29.5, 36.5], [2.0, 6.0, 8.5]);
+    /// Its hood: cowl hinge at x 137, front lip at 183, z 16.6..73.4, top at y 44.6, forward +x.
+    const HOOD: [f32; RIG_HOOD_IN] = [137.0, 183.0, 16.6, 73.4, 44.6, 0.0];
+    fn rig_input() -> Vec<f32> {
+        let mut input = vec![0f32; RIG_IN_FLOATS];
+        input[..6].copy_from_slice(&[KIDNEY.0[0], KIDNEY.0[1], KIDNEY.0[2], KIDNEY.1[0], KIDNEY.1[1], KIDNEY.1[2]]);
+        input[RIG_GROUPS * RIG_GROUP_IN..RIG_GROUPS * RIG_GROUP_IN + RIG_HOOD_IN].copy_from_slice(&HOOD);
+        input[RIG_IN_FLOATS - 2] = 127.8;
+        input[RIG_IN_FLOATS - 1] = 52.0;
+        input
+    }
+    fn apply(r: [[f32; 3]; 3], t: [f32; 3], c: [f32; 3], p: [f32; 3]) -> [f32; 3] {
+        let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+        [0, 1, 2].map(|i| c[i] + t[i] + r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2])
+    }
+    /// The spread of the gaps between neighbouring slat tops once moved: 0 when they stay evenly spaced.
+    fn slat_gap_spread(moved: &[[f32; 3]]) -> f32 {
+        let gaps: Vec<f32> = moved.windows(2).map(|w| {
+            let d = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
+            dot(d, d).sqrt()
+        }).collect();
+        let (lo, hi) = gaps.iter().fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
+        hi - lo
+    }
+
+    #[test]
+    fn a_kidney_moves_whole_so_its_slats_stay_straight_and_even() {
+        let mut f = Field::default();
+        f.build(&car(false), &six_hits()).unwrap();
+        let (c, half) = KIDNEY;
+        let (r, t) = f.rigid(c, half);
+        // A proper rotation, no more than the tilt cap, and the field's own move at the centre.
+        for a in 0..3 {
+            for b in 0..3 {
+                let rtr: f32 = (0..3).map(|k| r[k][a] * r[k][b]).sum();
+                assert!((rtr - if a == b { 1.0 } else { 0.0 }).abs() < 1e-5, "R is not orthonormal: {r:?}");
+            }
+        }
+        let trace = r[0][0] + r[1][1] + r[2][2];
+        assert!(((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos() <= RIGID_TILT + 1e-4);
+        let centre = f.sample(c);
+        assert_eq!(t, centre);
+        assert!(t[0] < -0.1, "the struck kidney should be pushed back, moved {t:?}");
+        // Nine slat tops across the kidney: the field alone fans them unevenly, the rigid move keeps every gap.
+        let slats: Vec<[f32; 3]> = (0..9).map(|k| [c[0] + 1.0, c[1] + 5.0, c[2] - 8.0 + 2.0 * k as f32]).collect();
+        let rigid: Vec<[f32; 3]> = slats.iter().map(|&p| apply(r, t, c, p)).collect();
+        let raw: Vec<[f32; 3]> = slats.iter().map(|&p| {
+            let u = f.sample(p);
+            [p[0] + u[0], p[1] + u[1], p[2] + u[2]]
+        }).collect();
+        assert!(slat_gap_spread(&rigid) < 1e-4, "rigid slats spread by {}", slat_gap_spread(&rigid));
+        assert!(slat_gap_spread(&raw) > 0.05, "the field alone should fan the slats: {}", slat_gap_spread(&raw));
+        // A straight frame edge stays straight: every moved point lies on the line through the first and last.
+        let (a, b) = (rigid[0], rigid[8]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        for p in &rigid {
+            let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let cross = [ap[1] * ab[2] - ap[2] * ab[1], ap[2] * ab[0] - ap[0] * ab[2], ap[0] * ab[1] - ap[1] * ab[0]];
+            assert!(dot(cross, cross).sqrt() / dot(ab, ab).sqrt() < 1e-4, "a slat top leaves the line");
+        }
+    }
+
+    #[test]
+    fn the_hood_pops_ajar_on_its_struck_corner_and_never_past_the_cap() {
+        let cap = HOOD_LIFT_CAP * 4.0;
+        for hits in [six_hits(), wheel_hits()] {
+            let mut f = Field::default();
+            f.build(&car(false), &hits).unwrap();
+            let (struck, far) = f.hood_lift(&HOOD);
+            assert!(struck <= cap + 1e-5 && far <= cap + 1e-5, "lift {struck} / {far} over the {cap} cap");
+            // Sprung ajar, not gaping: never more than 3 cm (1.2 fine cells of 2.5 cm at 4 per body cell).
+            assert!(struck <= 1.2 + 1e-5, "the struck corner lifts {struck} fine cells, over 3 cm");
+            // The struck (low z) corner opens a visible gap, at least 2 cm; the far one less.
+            assert!(struck >= 0.8, "the struck corner lifts only {struck} fine cells");
+            assert!(struck > far, "the far corner ({far}) lifts more than the struck one ({struck})");
+        }
+        // However deep the crush, the lid sits ajar by about 3 cm (it gaped 5 cm before #584's polish).
+        let deep = soft_cap(HOOD_LIFT_GAIN * 50.0, HOOD_LIFT_CAP * 4.0);
+        assert!(deep > 1.1 && deep <= 1.2 + 1e-5, "a deep crush lifts the corner {deep} fine cells");
+        // A blow on the tail leaves the hood shut.
+        let mut f = Field::default();
+        f.build(&car(false), &[Impact { point: [0.0, 30.0, 45.0], inward: [1.0, 0.0, 0.0], closing_speed: 110.0, impulse: 9000.0 }]).unwrap();
+        let (a, b) = f.hood_lift(&HOOD);
+        assert!(a < 0.05 && b < 0.05, "a rear hit lifts the hood {a} / {b}");
+        // The page's rig carries both lifts with the hinge and front, and a hood facing -x reads its own front.
+        let mut out = vec![0f32; RIG_OUT_FLOATS];
+        f.build(&car(false), &six_hits()).unwrap();
+        f.rig(&rig_input(), &mut out);
+        let h = &out[RIG_HOOD_OUT..RIG_HOOD_OUT + 8];
+        assert_eq!((h[0], h[1], h[6], h[7]), (137.0, 183.0, 0.0, 1.0));
+        assert_eq!((h[2], h[3]), f.hood_lift(&HOOD));
+    }
+
+    #[test]
+    fn the_hood_turns_about_its_hinge_so_the_cowl_stays_put() {
+        // The shader lifts a hood point by its share of the way from hinge to front: 0 at the cowl, the corner's lift at
+        // the lip. Here the same rule over the rig's numbers: the windscreen base never moves.
+        let mut f = Field::default();
+        f.build(&car(false), &six_hits()).unwrap();
+        let mut out = vec![0f32; RIG_OUT_FLOATS];
+        f.rig(&rig_input(), &mut out);
+        let h = &out[RIG_HOOD_OUT..RIG_HOOD_OUT + 8];
+        let lift = |along: f32, lat: f32| {
+            let t = ((along - h[0]) / (h[1] - h[0])).clamp(0.0, 1.0);
+            let s = ((lat - h[4]) / (h[5] - h[4])).clamp(0.0, 1.0);
+            t * (h[2] + (h[3] - h[2]) * s)
+        };
+        for lat in [16.6, 45.0, 73.4] {
+            assert_eq!(lift(137.0, lat), 0.0);
+            assert!(lift(150.0, lat) < 0.3 * HOOD_LIFT_CAP * 4.0);
+            assert!(lift(183.0, lat) <= HOOD_LIFT_CAP * 4.0 + 1e-5);
+        }
+    }
+
+    #[test]
+    fn the_rig_marks_absent_parts_and_writes_the_seams_in_fine_cells() {
+        let mut f = Field::default();
+        f.build(&car(false), &six_hits()).unwrap();
+        let mut input = rig_input();
+        input[RIG_GROUPS * RIG_GROUP_IN + 5] = 7.0; // no such axis
+        let mut out = vec![9f32; RIG_OUT_FLOATS];
+        f.rig(&input, &mut out);
+        assert_eq!(out[15], 1.0, "the kidney is present");
+        for g in 1..RIG_GROUPS {
+            let o = g * 16;
+            assert_eq!(out[o + 15], 0.0, "group {g} has no extent and must be absent");
+            assert_eq!([out[o], out[o + 5], out[o + 10]], [1.0, 1.0, 1.0], "an absent group is the identity");
+            assert_eq!(&out[o + 12..o + 15], &[0.0, 0.0, 0.0]);
+        }
+        assert_eq!(out[RIG_HOOD_OUT + 7], 0.0, "a hood with a bad axis is absent");
+        assert_eq!(&out[RIG_SEAM_OUT..RIG_SEAM_OUT + 4], &[SEAM_POP * 4.0, SEAM_POP_GAIN, DOOR_STILL.0 * 4.0, DOOR_STILL.1 * 4.0]);
+        assert_eq!(&out[RIG_HALF_OUT..RIG_HALF_OUT + 3], &KIDNEY.1);
+        assert_eq!(out[RIG_FENDER_OUT + 3], 0.0, "no fender feather without a hood to place it");
+        let mut good = rig_input();
+        f.rig(&good, &mut out);
+        // The fender feather and the cabin between it and the doors' rear edge (presence 2).
+        assert_eq!(&out[RIG_FENDER_OUT..RIG_FENDER_OUT + 4], &[127.8, FENDER_FEATHER * 4.0, 52.0, 2.0]);
+        // No doors (or doors not behind the fenders): only the fender strip feathers.
+        good[RIG_IN_FLOATS - 1] = f32::NAN;
+        f.rig(&good, &mut out);
+        assert_eq!(&out[RIG_FENDER_OUT..RIG_FENDER_OUT + 4], &[127.8, FENDER_FEATHER * 4.0, 0.0, 1.0]);
+        good[RIG_IN_FLOATS - 1] = 130.0;
+        f.rig(&good, &mut out);
+        assert_eq!(out[RIG_FENDER_OUT + 3], 1.0, "doors ahead of the fenders' edge give no cabin");
+        good[RIG_IN_FLOATS - 2] = f32::NAN;
+        f.rig(&good, &mut out);
+        assert_eq!(out[RIG_FENDER_OUT + 3], 0.0, "a car with no fenders has no feather");
+        // NaN in a group's centre is refused, not sampled.
+        input[0] = f32::NAN;
+        f.rig(&input, &mut out);
+        assert_eq!(out[15], 0.0);
+        // No field yet: everything absent.
+        let empty = Field::default();
+        empty.rig(&rig_input(), &mut out);
+        assert!(out.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn a_blow_on_the_door_itself_moves_it_past_the_still_band() {
+        // A side blow on the front-left door's middle: the door must keep its own dent, not lose it to the gate.
+        let mut f = Field::default();
+        let side = Impact { point: [108.0, 30.0, 0.0], inward: [0.0, 0.0, 1.0], closing_speed: 80.0, impulse: 7000.0 };
+        f.build(&car(false), &[side]).unwrap();
+        let u = f.sample([108.0, 30.0, 3.0]);
+        let moved = dot(u, u).sqrt();
+        assert!(moved > DOOR_STILL.1 * 4.0, "a struck door moves only {moved} fine cells, under the gate's full band");
+    }
+
+    #[test]
+    fn the_unstruck_door_reads_under_the_still_band_at_its_front_edge() {
+        // The front-left door's skin (x 86..130, z 2..14, y 14..45) beside the six-blow corner: the fender's bleed it
+        // picks up stays under `DOOR_STILL.1`, so the door's own gate drops it and its shut line holds.
+        let mut f = Field::default();
+        f.build(&car(false), &six_hits()).unwrap();
+        let mut worst = 0f32;
+        for x in (88..128).step_by(4) {
+            for y in (16..44).step_by(4) {
+                let u = f.sample([x as f32, y as f32, 3.0]);
+                worst = worst.max(dot(u, u).sqrt());
+            }
+        }
+        assert!(worst < DOOR_STILL.1 * 4.0, "the unstruck door moves {worst} fine cells");
     }
 }

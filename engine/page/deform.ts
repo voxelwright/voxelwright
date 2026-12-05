@@ -36,6 +36,8 @@ export interface BodyState {
 }
 export interface CabinBox { min: DeformVec3; max: DeformVec3 }
 export interface Dent { center: Float64Array; radius: number; dir: Float64Array; depth: number }
+/** `hoodDamage` at which a struck engine burns (#37, #584): below it the bonnet steams or smokes and nothing chars. */
+export const ENGINE_FIRE = 0.78
 export interface DeformState {
   readonly dents: readonly Dent[]
   dentCount: number

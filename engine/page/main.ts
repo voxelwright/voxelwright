@@ -2253,7 +2253,8 @@ async function main() {
       }
       if (!mainHero && !indoors && !off.has('pieces') && !off.has('carplay')) drawCarplay()
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
-      if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
+      // Smoke, steam and flames are effects, not surfaces: the material, normal and other debug views leave them out (#584).
+      if (!indoors && !off.has('puffs') && falling.debugView === 'beauty') smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
       if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
 
       // 6. 3D Froxel Volumetric Fog (active only during fog/rain/overcast; composited onto linear HDR BEFORE TAA & bloom).

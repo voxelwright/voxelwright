@@ -34,6 +34,16 @@ export function setCrashTier(phone: boolean): void {
   revision++
 }
 
+/** The rig (#584 stage 2, `crash_field.rs` `Field::rig`): four rigid groups (kidney low and high side, headlamp subroles
+ * 1 and 2) of centre and half extent, then the hood (hinge along, front along, lateral low, lateral high, top, axis
+ * code), then the front fenders' rear edge along and the doors' rear edge along (NaN for none), all in the field's fine
+ * cells. Out: `CRASH_RIG_OUT_FLOATS`, the hero shader's `rig: array<vec4f, 24>`. Held against the core by
+ * `test/ffi-abi.mjs`. */
+export const CRASH_RIG_GROUPS = 4
+export const CRASH_RIG_GROUP_IN = 6
+export const CRASH_RIG_IN_FLOATS = CRASH_RIG_GROUPS * CRASH_RIG_GROUP_IN + 8
+export const CRASH_RIG_OUT_FLOATS = 96
+
 interface CrashCore {
   readonly memory: WebAssembly.Memory
   crash_field_impacts_room(count: number): number
@@ -42,6 +52,8 @@ interface CrashCore {
     maxX: number, maxY: number, maxZ: number, halfRes: number, count: number, wheelCount: number): number
   crash_field_out_ptr(): number
   crash_field_dim(axis: number): number
+  crash_field_rig_room?(): number
+  crash_field_rig?(): number
 }
 function crashCore(): CrashCore | null {
   // `main.ts` registers (and on a new device re-registers) its core with fine-core; read it fresh every build.
@@ -58,6 +70,8 @@ export interface CrashBuild {
   readonly texel: number
   /** `(dx, dy, dz, strain)` half floats, x fastest. A view on the core's memory: valid only until the next core call. */
   readonly view: Uint16Array<ArrayBuffer>
+  /** The rig for the `rig` input given (a copy), or null when none was given or the core has no rig. */
+  readonly rig: Float32Array<ArrayBuffer> | null
 }
 /** One build: how many impacts, the grid it made (null when refused) and why it was refused. */
 export interface CrashBuildRecord { readonly halfRes: boolean; readonly impacts: number; readonly dims: readonly number[] | null; readonly failed: string | null }
@@ -67,8 +81,9 @@ export const crashFieldStatus = (): { mode: CrashMode; halfRes: boolean; impacts
   ({ mode: settings.mode, halfRes: settings.halfRes, impacts: last?.impacts ?? 0, last })
 
 /** Builds `state`'s grid in the core. Null when there is nothing to build or the core refused it (the caller draws the
- * dents instead). Upload `view` before anything else calls the core. */
-export function buildCrashField(state: DeformState, halfRes: boolean): CrashBuild | null {
+ * dents instead). Upload `view` before anything else calls the core. `rig` (`CRASH_RIG_IN_FLOATS`, the field's fine
+ * cells) asks for the rigid parts, hood and seams read from the same grid. */
+export function buildCrashField(state: DeformState, halfRes: boolean, rig?: ArrayLike<number> | null): CrashBuild | null {
   const count = state.impactCount ?? 0, impacts = state.impacts, size = state.fineSize, per = state.per ?? 0
   const fail = (why: string) => { last = { halfRes, impacts: count, dims: null, failed: why }; return null }
   if (!count || !impacts || !size || !(per > 0)) return null
@@ -86,10 +101,18 @@ export function buildCrashField(state: DeformState, halfRes: boolean): CrashBuil
   const texels = core.crash_field_build(Math.ceil(size[0] / per), Math.ceil(size[1] / per), Math.ceil(size[2] / per), per,
     c[0], c[1], c[2], c[3], c[4], c[5], Number(halfRes), count, wheels ? wheelCount : 0)
   if (!texels) return fail('the core refused the impacts')
+  // The rig reads the field just built; it may grow the memory, so it runs before the field's view is taken.
+  let rigOut: Float32Array<ArrayBuffer> | null = null
+  if (rig && rig.length === CRASH_RIG_IN_FLOATS && core.crash_field_rig_room && core.crash_field_rig) {
+    const at = core.crash_field_rig_room()
+    wasmView(Float32Array, core.memory, at, CRASH_RIG_IN_FLOATS).set(rig)
+    const ptr = core.crash_field_rig()
+    if (ptr) rigOut = wasmView(Float32Array, core.memory, ptr, CRASH_RIG_OUT_FLOATS).slice()
+  }
   const dims = [core.crash_field_dim(0), core.crash_field_dim(1), core.crash_field_dim(2)] as const
   // Call the export, then read `memory.buffer` (it moves when the memory grows).
   const out = wasmPtr(core.crash_field_out_ptr())
   const view = new Uint16Array(core.memory.buffer, out, texels * 4)
   last = { halfRes, impacts: count, dims, failed: null }
-  return { dims, texel: per * (halfRes ? 2 : 1), view }
+  return { dims, texel: per * (halfRes ? 2 : 1), view, rig: rigOut }
 }

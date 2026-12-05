@@ -14,7 +14,7 @@
 //! The table is exported as JSON (`abi_layout_json_ptr` / `abi_layout_json_len`, read-only, built once) and the test
 //! compares every size, float count and offset with the TypeScript constants and with the WGSL struct text itself.
 //! `CrashImpact` is the crash field's impact record, measured by reading markers through `Impact::read`; `CrashWheel`
-//! its wheel envelope record, through `Wheel::read`.
+//! its wheel envelope record, through `Wheel::read`; `CrashRig` the float counts and lanes of `Field::rig`.
 //! HeroInstance and TubeLights are not here: this tree has no such struct on either side, so there is nothing to lock.
 
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
@@ -184,6 +184,25 @@ fn crash_wheel_json(s: &mut String) {
     );
 }
 
+/// The crash field's rig (`crash_field.rs` `Field::rig`): its input and output float counts and where the hood, the
+/// seams and the half extents sit in the output, against the page's `CRASH_RIG_*` and the hero shader's `rig` array.
+fn crash_rig_json(s: &mut String) {
+    use crate::crash_field::{RIG_FENDER_OUT, RIG_GROUP_IN, RIG_GROUPS, RIG_HALF_OUT, RIG_HOOD_OUT, RIG_IN_FLOATS, RIG_OUT_FLOATS, RIG_SEAM_OUT};
+    let _ = write!(
+        s,
+        "\"CrashRig\":{{\"size\":{},\"floats\":{},\"in_floats\":{},\"groups\":{},\"group_in\":{},\"offsets\":{{\"hood\":{},\"seam\":{},\"fender\":{},\"half\":{}}}}},",
+        RIG_OUT_FLOATS * 4,
+        RIG_OUT_FLOATS,
+        RIG_IN_FLOATS,
+        RIG_GROUPS,
+        RIG_GROUP_IN,
+        RIG_HOOD_OUT * 4,
+        RIG_SEAM_OUT * 4,
+        RIG_FENDER_OUT * 4,
+        RIG_HALF_OUT * 4,
+    );
+}
+
 fn path_json(s: &mut String) {
     let mut sig = PathSignature::clear([6.0, 7.0, 8.0]);
     sig.transmission = 1.0;
@@ -214,6 +233,7 @@ pub fn layout_json() -> String {
     path_json(&mut s);
     crash_impact_json(&mut s);
     crash_wheel_json(&mut s);
+    crash_rig_json(&mut s);
     layout!(s, Deform, status, pos_r, dir_d);
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
