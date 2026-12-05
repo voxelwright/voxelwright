@@ -59,7 +59,10 @@ let studioBridge = null
 const reports = arg('reports', join(homedir(), '.village', 'engine', 'reports.jsonl'))
 const inboxDir = arg('inbox', DEFAULT_INBOX)
 const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) => send(res, code, body, type), foreign })
-/** What the page may ask for: the folders of pages and the kit they import (../kit/src/index.js), never the server or its tests. */
+/**
+ * What the page may ask for: the folders of pages and the kit they import (../kit/src/index.js), plus the blocks
+ * renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), never the server or its tests.
+ */
 const OPEN = ['probe', 'page', 'kit']
 const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.hms': 'application/octet-stream', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
@@ -71,7 +74,7 @@ const send = (res, code, body, type = 'text/plain; charset=utf-8') => { res.writ
 async function file(res, path, host = '') {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   // Of a plugin (plugins.mjs) a page may have its page side, and no more.
-  if (rel.startsWith('..') || !(OPEN.includes(rel.split(sep)[0]) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
+  if (rel.startsWith('..') || !(OPEN.includes(rel.split(sep)[0]) || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
   let body
   try { body = await readFile(rel.startsWith('plugins') ? join(pluginsDir, rel.slice(8)) : join(root, rel)) } catch { return send(res, 404, 'not here') }
   if (extname(rel) === '.ts') {
