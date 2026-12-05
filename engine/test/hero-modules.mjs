@@ -16,7 +16,7 @@ import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
 import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
 import { decodeMesh, HERO_SHADER, heroSurfaceMaskOn, loadSurfaceMask, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
-import { MASK_TRIM_BAND, maskTrim, pruneMaskSpecks } from '../sf/hero-atlas.mjs'
+import { boltOnIslands, fairNormals, heroShutLines, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, tuckHeroCabin } from '../sf/hero-atlas.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
 function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
@@ -840,4 +840,119 @@ test('mask speck pruning keeps whole panel gaps and drops badge letters, dots an
   assert.equal(trim[at(152, 12)], 1, 'kept beside a coarse pixel')
   pruneMaskSpecks({ ...grid, values: trim, threshold: 0.1, minSpan: 16, edgeShare: Infinity })
   assert.equal(trim[at(152, 12)], 0, 'cleared alone')
+})
+
+/**
+ * A flat sheet in z = 0 of unit cells, `w` x `h`, two triangles a cell, with each cell's part and label from
+ * `cell(x, y)` ([part, label]) and its height from `lift(x, y)` (z of each vertex).
+ */
+function sheet(w, h, cell, lift = () => 0) {
+  const positions = [], indices = [], parts = [], labels = []
+  for (let y = 0; y <= h; y++) for (let x = 0; x <= w; x++) positions.push(...(Array.isArray(lift(x, y)) ? lift(x, y) : [x, y, lift(x, y)]))
+  const v = (x, y) => y * (w + 1) + x
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const [part, label] = cell(x, y)
+    indices.push(v(x, y), v(x + 1, y), v(x + 1, y + 1), v(x, y), v(x + 1, y + 1), v(x, y + 1))
+    parts.push(part, part)
+    labels.push(label, label)
+  }
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), parts: Uint8Array.from(parts), labels: Uint8Array.from(labels) }
+}
+
+test('shut lines run whole and straight along flush panel-part borders, never on glass, creases or a bolt-on foot (#584)', () => {
+  const { DOOR_FL, FENDER_FL, GLASS_FIXED, BODY } = HERO_PART_ID
+  // A door and a fender meeting along a one-cell zigzag (the reduction's staircase), glass along the top, and a small
+  // body-shell island (a mirror foot) on the door.
+  const mesh = sheet(40, 24, (x, y) => y >= 20 ? [GLASS_FIXED, 1]
+    : x >= 6 && x < 9 && y >= 12 && y < 15 ? [BODY, 0]
+    : [x < 20 + (y % 2) ? DOOR_FL : FENDER_FL, 0])
+  const lines = heroShutLines(mesh)
+  assert.equal(lines.length, 1, `one gap: ${JSON.stringify(lines.map((l) => l.parts))}`)
+  const [line] = lines
+  assert.deepEqual(line.parts, [DOOR_FL, FENDER_FL])
+  const ys = line.points.map((p) => p[1])
+  assert.ok(Math.min(...ys) < 0.5 && Math.max(...ys) > 19.5, `the gap runs the door's whole height: ${Math.min(...ys)}..${Math.max(...ys)}`)
+  const inner = line.points.filter((p) => p[1] > 3 && p[1] < 17)
+  assert.ok(inner.every((p) => Math.abs(p[0] - 20.5) < 0.2), `smoothed straight through the zigzag: ${inner.map((p) => p[0].toFixed(2))}`)
+  // Coverage: full along the whole gap, none a cell off it, none inside the door.
+  // Every point between the line's own samples, end to end, and a straight run beside the smoothed middle.
+  const along = [], off = []
+  for (let k = 1; k < line.points.length; k++) for (const t of [0, 0.5]) along.push(...line.points[k-1].map((x, i) => x + (line.points[k][i] - x) * t))
+  for (let y = 3; y < 17; y += 0.1) { along.push(20.5, y, 0); off.push(21.5, y, 0, 12, y, 0) }
+  const up = (n) => Float32Array.from({ length: n * 3 }, (_, i) => i % 3 === 2 ? 1 : 0)
+  const onGap = shutLineCoverage(lines, Float32Array.from(along), up(along.length / 3), new Float32Array(along.length / 3).fill(0.13))
+  assert.ok(Math.min(...onGap) > 0.99, `continuous: min coverage ${Math.min(...onGap)}`)
+  const offGap = shutLineCoverage(lines, Float32Array.from(off), up(off.length / 3), new Float32Array(off.length / 3).fill(0.13))
+  assert.equal(Math.max(...offGap), 0, 'nothing a cell away or on a panel interior')
+  const edge = shutLineCoverage(lines, Float32Array.from([20.5 + SHUT_HALF_WIDTH, 10, 0]), up(1), Float32Array.of(0.13))
+  assert.ok(edge[0] > 0.4 && edge[0] < 0.6, `anti-aliased at the half width: ${edge[0]}`)
+  // A door folding 90 degrees onto its neighbour is a crease, not a gap.
+  const fold = sheet(40, 10, (x) => [x < 20 ? DOOR_FL : FENDER_FL, 0], (x, y) => x <= 20 ? [x, y, 0] : [20, y, x - 20])
+  assert.equal(heroShutLines(fold).length, 0, 'a 90-degree border draws no line')
+  // A part border on trim draws (the mask hides it under black trim); a border with a lamp or glass never does.
+  const glassOnly = sheet(40, 10, (x) => [x < 20 ? DOOR_FL : GLASS_FIXED, x < 20 ? 0 : 1])
+  assert.equal(heroShutLines(glassOnly).length, 0, 'a panel against glass')
+})
+
+test('bolt-on islands are small single-host parts; panels and seam crumbs are not (#584)', () => {
+  const { DOOR_FL, FENDER_FL, BODY } = HERO_PART_ID
+  const mesh = sheet(40, 20, (x, y) => x >= 6 && x < 12 && y >= 8 && y < 14 ? [BODY, 0] : x === 30 && y === 3 ? [BODY, 0] : [x < 20 ? DOOR_FL : FENDER_FL, 0])
+  const islands = boltOnIslands(mesh)
+  assert.equal(islands.length, 1, 'the 36-cell foot; the 1-cell crumb is under BOLT_ON_MIN_AREA')
+  assert.equal(islands[0].length, 72)
+  assert.ok(islands[0].every((f) => mesh.parts[f] === BODY))
+})
+
+test('paint fairing smooths ripples inside a patch and keeps a 60-degree crease sharp (#584)', () => {
+  const w = 30, h = 20
+  const points = [], truth = [], links = []
+  const id = (x, y) => y * w + x
+  const fold = [Math.sin(Math.PI / 3), 0, Math.cos(Math.PI / 3)]
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    points.push(x, y, 0)
+    truth.push(...(x < 15 ? [0, 0, 1] : fold))
+    const near = []
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx, yy = y + dy
+      if ((dx || dy) && xx >= 0 && yy >= 0 && xx < w && yy < h) near.push(id(xx, yy))
+    }
+    links.push(Int32Array.from(near))
+  }
+  // Ripples of about 6 degrees, three cells across: the source's crumpled foil.
+  const noisy = new Float32Array(w * h * 3)
+  for (let k = 0; k < w * h; k++) {
+    const x = k % w, y = Math.floor(k / w)
+    const n = truth.slice(k * 3, k * 3 + 3).map((c, i) => c + (i === 0 ? 0.1 * Math.sin(x * 2.1 + y) : i === 1 ? 0.1 * Math.cos(y * 1.9 - x) : 0))
+    const len = Math.hypot(...n)
+    noisy.set(n.map((c) => c / len), k * 3)
+  }
+  const faired = fairNormals({ normals: noisy, points: Float32Array.from(points), links, iterations: 40, lambda: 0.6, mu: -0.63, sigma: 20 })
+  const error = (normals) => {
+    let sum = 0, count = 0
+    for (let k = 0; k < w * h; k++) {
+      const x = k % w
+      if (x === 14 || x === 15) continue
+      const c = normals[k*3] * truth[k*3] + normals[k*3+1] * truth[k*3+1] + normals[k*3+2] * truth[k*3+2]
+      sum += Math.acos(Math.min(1, c)) ** 2
+      count++
+    }
+    return Math.sqrt(sum / count) * 180 / Math.PI
+  }
+  assert.ok(error(faired) < error(noisy) / 3, `ripples smoothed: ${error(noisy).toFixed(2)} to ${error(faired).toFixed(2)} degrees`)
+  // Across the crease the two sides stay 60 degrees apart.
+  for (let y = 2; y < h - 2; y++) {
+    const a = faired.subarray(id(14, y) * 3, id(14, y) * 3 + 3), b = faired.subarray(id(15, y) * 3, id(15, y) * 3 + 3)
+    const angle = Math.acos(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * 180 / Math.PI
+    assert.ok(angle > 55, `the crease holds at y = ${y}: ${angle.toFixed(1)} degrees`)
+  }
+})
+
+test('cabin vertices that reach the exterior skin are set back inside it (#584)', () => {
+  // A flat roof in z = 0 facing +z; cabin points above it, on it and well below it.
+  const roof = sheet(10, 10, () => [HERO_PART_ID.BODY, 0])
+  const cabin = [{ p: [5, 5, 0.4], n: [0, 0, -1] }, { p: [3, 3, 0], n: [0, 0, -1] }, { p: [6, 6, -2], n: [0, 0, -1] }]
+  const tucked = tuckHeroCabin(cabin, roof)
+  assert.ok(tucked[0].p[2] < -0.1 && tucked[0].p[2] > -0.15, `poking through: ${tucked[0].p[2]}`)
+  assert.ok(tucked[1].p[2] < -0.1, `coplanar: ${tucked[1].p[2]}`)
+  assert.deepEqual(tucked[2].p, [6, 6, -2], 'one well inside stays')
 })

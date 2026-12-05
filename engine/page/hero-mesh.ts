@@ -1346,7 +1346,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let size = vec3f(textureDimensions(baseline));
         let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,obj.state.w > .5);
         let towardRear = select(longitudinal,1.0-longitudinal,(mode & 8u) == 0u);
-        let smoked = mix(vec3f(.48,.50,.52),vec3f(.25,.27,.29),smoothstep(.46,.85,towardRear));
+        // OEM glazing: a light green-grey solar tint on the windscreen and front doors, and privacy glass that steps in
+        // at the B-pillar (about 54% back from the nose) over the rear doors, quarter lights and hatch.
+        let smoked = mix(vec3f(.60,.66,.64),vec3f(.17,.18,.20),smoothstep(.51,.56,towardRear));
         m.dispersion = select(vec3f(.96,.97,.98),smoked,front);
         // Raked windshield reads as laminated glass with a stronger sky sheen than the side panes.
         let axialN = select(in.restNormal.x,in.restNormal.z,obj.state.w > .5);

@@ -17,12 +17,11 @@ const MASK_FILL = 48
 export const MASK_TRIM_BAND = 10
 // Narrowest trim island (mask pixels across, about 4 cm on the Richter's side) the mask keeps.
 const MASK_TRIM_MIN_SPAN = 16
-// A shut-line component (every eight-connected pixel of one chart that draws any shut line) spanning fewer than
-// MASK_SHUT_MIN_SPAN pixels is a badge letter, a dot or a dash, not a panel gap; one with over MASK_SHUT_EDGE_SHARE
-// of its pixels within six of a chart edge is the outline of a lamp, the glass or the chart's own border.
-const MASK_SHUT_MIN_SPAN = 60
-const MASK_SHUT_EDGE_SHARE = 0.5
-// Darkness the mask stores (G) at full shut-line strength.
+// `pruneMaskSpecks` defaults: a component spanning fewer than MASK_SPECK_MIN_SPAN pixels is a speck, and one with over
+// MASK_SPECK_EDGE_SHARE of its pixels within six of a chart edge is an outline.
+const MASK_SPECK_MIN_SPAN = 60
+const MASK_SPECK_EDGE_SHARE = 0.5
+// Darkness the mask stores (G) at full shut-line coverage.
 const MASK_SHUT_GAIN = 0.75
 export const HERO_SURFACE_MASK_SIDE = MASK_SIDE
 
@@ -240,6 +239,18 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     // Faces the shared projection sees inward, edge-on or from below, and faces it squeezes, take charts of their
     // own first, so they neither take mask pixels nor hide a sheet in the occlusion pass that follows.
     for (const f of offSurfaceFaces(faces, size)) hide(f)
+    // A bolt-on (a mirror) and the panel round its foot keep the coarse paint cap and black foot they read cleanly
+    // with: the side chart drew the foot's border from the 4K texture as a notch in the cap and a speck on the door.
+    for (const island of boltOnIslands({ ...exterior, parts: exteriorParts })) {
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+      for (const f of island) for (const p of faces[f].points) for (let i = 0; i < 3; i++) {
+        lo[i] = Math.min(lo[i], p[i] - BOLT_ON_REACH)
+        hi[i] = Math.max(hi[i], p[i] + BOLT_ON_REACH)
+      }
+      faces.forEach((face, f) => {
+        if (face.chart.surface && face.centroid.every((x, i) => x >= lo[i] && x <= hi[i])) hide(f)
+      })
+    }
     for (const f of hiddenSurfaceFaces(faces)) hide(f)
   }
   for (const { chart, points, area, centroid } of faces) {
@@ -345,8 +356,8 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
 
   // Keep the 322K source normal wherever it agrees with the reduced surface: it carries the shoulder
   // line, hood creases and arch lips that ~42K QEM triangles cannot hold in their facets. Samples past
-  // the crease threshold are dropped, and the facet fan normal stands in only where none agree. No
-  // fairing follows: Wave 5A mirror-zebra counts fell with every pass tried (#584).
+  // the crease threshold are dropped, and the facet fan normal stands in only where none agree. The fairing
+  // below then smooths what the source itself rippled.
   let sampleIndex = 0
   for (const group of shades.values()) {
     const sum = [0,0,0]
@@ -360,6 +371,24 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     }
     group.samples = null
     group.transferred = dot(sum, sum) > 1e-12 ? unit(sum) : group.normal
+  }
+  // Class-A fairing of the exterior paint: the transferred 322K normal carries the source's own ripples (the AI mesh's
+  // crumpled-foil dents), so a feature-preserving Taubin pass smooths each continuous paint patch. Shade groups already
+  // stop at 35-degree facet creases and at every label border, and bridge part seams, so doors meet fenders with no step.
+  // The same pass, stronger, smooths each glass pane, whose shattered streaks were the source's own facets.
+  for (const [layer, fairing] of [[0, PAINT_FAIRING], [1, GLASS_FAIRING]]) {
+    const patch = [...shades.values()].filter((group) => group.layer === layer)
+    const index = new Map(patch.map((group, k) => [group, k]))
+    const links = patch.map(() => new Set())
+    for (const face of faces) {
+      if (face.layer !== layer) continue
+      const ks = face.fans.map((fan) => index.get(fan.group))
+      for (const a of ks) for (const b of ks) if (a !== b) links[a].add(b)
+    }
+    const normals = new Float32Array(patch.length * 3), points = new Float32Array(patch.length * 3), guide = new Float32Array(patch.length * 3)
+    patch.forEach((group, k) => { normals.set(group.transferred, k * 3); points.set(group.p, k * 3); guide.set(group.normal, k * 3) })
+    const faired = fairNormals({ normals, points, links: links.map((set) => Int32Array.from(set)), ...fairing, guide })
+    patch.forEach((group, k) => { group.transferred = Array.from(faired.subarray(k * 3, k * 3 + 3)) })
   }
   for (const fan of fans.values()) fan.transferred = fan.group.transferred
 
@@ -461,7 +490,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   for (const { points, normal, chart, layer, part, fans: corners } of faces) {
     const { role } = chart
     const uv = points.map((p) => paintChart(chart,p))
-    if (chart.surface) maskFaces.push({ points, normal, uv, layer, chart })
+    if (chart.surface) maskFaces.push({ points, normal, uv, layer, part, chart })
     const indices = corners.map((fan, i) => {
       let index = fan.charts.get(chart.key)
       if (index === undefined) {
@@ -589,7 +618,9 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     }
   }
 
-  const mask = surfaceMask && maskFaces.length ? rasterSurfaceMask({ maskFaces, source, glb, size }) : null
+  const mask = surfaceMask && maskFaces.length
+    ? rasterSurfaceMask({ maskFaces, source, glb, size, shutLines: heroShutLines({ ...exterior, parts: exteriorParts }) })
+    : null
 
   const appendExtra = (extra, defaultFlags = 0) => {
     if (!extra || !extra.triangles?.length) return
@@ -611,7 +642,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   if (cabin) {
     const cabinPart = cabin.part ?? HERO_PART_ID.COCKPIT
     const firstCabinVertex = vertices.length / 8
-    for (const { p,n } of cabin.vertices) {
+    for (const { p,n } of tuckHeroCabin(cabin.vertices, exterior)) {
       vertices.push(...p,...n,0,0)
       tags.push(cabin.layer,0,0,cabinPart)
     }
@@ -652,6 +683,85 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     atlas, layers, parts,
     ...(mask ? { surfaceMask: mask } : {}),
   }
+}
+
+// A part island touching a single other part and under this share of that part's area is bolted onto it.
+const BOLT_ON_SHARE = 0.1
+// A smaller island (square cells) is a reduction crumb on a seam, not a part.
+const BOLT_ON_MIN_AREA = 4
+// How far past a bolt-on's box (cells) the panel round its foot keeps its coarse layers.
+const BOLT_ON_REACH = 1.5
+
+/**
+ * Bolt-on islands, each a list of faces: an edge-connected component of one panel part that borders exactly one other panel part
+ * and has BOLT_ON_MIN_AREA to under BOLT_ON_SHARE of that part's area (the Richter's mirrors: 100 cells of body shell on 1,586 of door).
+ */
+export function boltOnIslands({ positions, indices, labels, parts }) {
+  const faces = labels.length, vertexCount = positions.length / 3
+  const parent = Int32Array.from({ length: faces }, (_, i) => i)
+  const find = (i) => {
+    while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i] }
+    return i
+  }
+  const area = new Float64Array(faces)
+  for (let f = 0; f < faces; f++) {
+    const [a, b, c] = [0, 1, 2].map((k) => pointAt(positions, indices[f*3+k]))
+    area[f] = Math.hypot(...cross(difference(b, a), difference(c, a))) / 2
+  }
+  const first = new Map(), pairs = []
+  for (let f = 0; f < faces; f++) for (let k = 0; k < 3; k++) {
+    const a = indices[f*3+k], b = indices[f*3+(k+1)%3], key = Math.min(a, b) * vertexCount + Math.max(a, b)
+    const other = first.get(key)
+    if (other === undefined) { first.set(key, f); continue }
+    if (parts[other] === parts[f]) parent[find(other)] = find(f)
+    else pairs.push(other, f)
+  }
+  const partArea = new Map(), islandArea = new Map(), touches = new Map()
+  for (let f = 0; f < faces; f++) {
+    partArea.set(parts[f], (partArea.get(parts[f]) ?? 0) + area[f])
+    islandArea.set(find(f), (islandArea.get(find(f)) ?? 0) + area[f])
+  }
+  for (let k = 0; k < pairs.length; k += 2) for (const [f, g] of [[pairs[k], pairs[k+1]], [pairs[k+1], pairs[k]]]) {
+    if (!touches.has(find(f))) touches.set(find(f), new Set())
+    touches.get(find(f)).add(parts[g])
+  }
+  const islands = new Map()
+  for (let f = 0; f < faces; f++) {
+    const others = touches.get(find(f))
+    if (others?.size !== 1 || !SHUT_PANEL_PARTS.has(parts[f])) continue
+    const [host] = others
+    const area = islandArea.get(find(f))
+    if (!SHUT_PANEL_PARTS.has(host) || area < BOLT_ON_MIN_AREA || area >= BOLT_ON_SHARE * partArea.get(host)) continue
+    if (!islands.has(find(f))) islands.set(find(f), [])
+    islands.get(find(f)).push(f)
+  }
+  return [...islands.values()]
+}
+
+// How far inside the exterior skin (cells, 3 mm) a cabin vertex that reached it is set back.
+const CABIN_TUCK = 0.12
+
+/**
+ * Cabin vertices with every one that reaches within CABIN_TUCK of the exterior skin (or through it: the windscreen's
+ * socket return came out of the A-pillar's side as a dark slash, and the D-pillar's out of the roof's edge) set back
+ * along the nearest exterior face's normal to CABIN_TUCK inside it.
+ */
+export function tuckHeroCabin(cabinVertices, exterior) {
+  const lookup = heroSurface(exterior.positions, exterior.indices, new Uint8Array(exterior.labels.length))
+  const queries = new Float32Array(cabinVertices.length * 7)
+  cabinVertices.forEach(({ p }, k) => queries.set([...p, 0, 0, 0, 0], k * 7))
+  const hits = lookup(queries, -1)
+  return cabinVertices.map(({ p, n }, k) => {
+    const face = hits[k * 5]
+    if (face < 0) return { p, n }
+    const ids = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3))
+    const corners = ids.map((id) => pointAt(exterior.positions, id))
+    const q = blend(corners, Array.from(hits.subarray(k * 5 + 1, k * 5 + 4)))
+    const normal = unit(cross(difference(corners[1], corners[0]), difference(corners[2], corners[0])))
+    const out = dot(difference(p, q), normal)
+    if (out < -CABIN_TUCK) return { p, n }
+    return { p: p.map((x, i) => Math.f16round(x - (out + CABIN_TUCK) * normal[i])), n }
+  })
 }
 
 /**
@@ -743,6 +853,260 @@ function hiddenSurfaceFaces(faces) {
   return hidden
 }
 
+// Shut lines come from the exterior's own panel-part borders (#584 Wave 6A), not the 4K texture: an edge between two
+// opening or breakaway panels (or a panel and the body shell) that meet flush. Bolt-ons, glass, lamps, the bay and the
+// cockpit never draw one.
+const SHUT_PANEL_PARTS = new Set([HERO_PART_ID.BODY, HERO_PART_ID.FRONT_BUMPER, HERO_PART_ID.REAR_BUMPER, HERO_PART_ID.HOOD,
+  HERO_PART_ID.TAILGATE, HERO_PART_ID.DOOR_FL, HERO_PART_ID.DOOR_FR, HERO_PART_ID.DOOR_RL, HERO_PART_ID.DOOR_RR,
+  HERO_PART_ID.FENDER_FL, HERO_PART_ID.FENDER_FR])
+// Two panels meet flush across a gap; a border folding more than this (a mirror foot on its door) is no gap.
+const SHUT_FLUSH = Math.cos(50 * Math.PI / 180)
+// A dead-end branch shorter than this (cells) is a reduction spur off a seam, not a gap.
+const SHUT_SPUR = 3
+// A whole line shorter than this (cells), open or closed, is a stray island border.
+const SHUT_MIN_LENGTH = 6
+// A closed line shorter than this (cells) rings a bolt-on's foot.
+const SHUT_MIN_LOOP = 30
+// A line whose median distance to a longer line is under this (cells) is the far side of a sliver.
+const SHUT_TWIN = 2
+// Resampling step and Gaussian smoothing (cells) that lift the reduction's one-cell zigzag off a part border.
+const SHUT_STEP = 0.4
+const SHUT_SIGMA = 2
+// Half the drawn gap (cells: 0.28 cells is 7 mm on the Richter, about two mask pixels on a side chart).
+export const SHUT_HALF_WIDTH = 0.14
+// How far off a pixel's tangent plane (cells) a smoothed line may sit and still draw on it.
+const SHUT_NORMAL_REACH = 0.6
+
+/**
+ * Smoothed 3D polylines along the flush borders between exterior panel parts (`SHUT_PANEL_PARTS`) on paint or trim
+ * (labels 0 and 2). The border graph drops dead-end spurs under SHUT_SPUR cells and lines under SHUT_MIN_LENGTH, is
+ * split at its junctions, resampled every SHUT_STEP cells and smoothed by a Gaussian of SHUT_SIGMA cells with its ends
+ * held, so a gap runs straight through a junction-free stretch whatever zigzag the reduced triangles take.
+ * Returns `[{ points: number[][], closed, parts: [a, b] }]`.
+ */
+export function heroShutLines({ positions, indices, labels, parts }) {
+  const faces = labels.length
+  const vertexCount = positions.length / 3
+  const P = (i) => [positions[i*3], positions[i*3+1], positions[i*3+2]]
+  const normals = new Array(faces)
+  for (let f = 0; f < faces; f++) {
+    const [a, b, c] = [0, 1, 2].map((k) => P(indices[f*3+k]))
+    normals[f] = unit(cross(difference(b, a), difference(c, a)))
+  }
+  const byEdge = new Map()
+  for (let f = 0; f < faces; f++) for (let k = 0; k < 3; k++) {
+    const a = indices[f*3+k], b = indices[f*3+(k+1)%3]
+    const key = Math.min(a, b) * vertexCount + Math.max(a, b)
+    const list = byEdge.get(key)
+    if (list) list.push(f)
+    else byEdge.set(key, [f])
+  }
+  const surface = (f) => (labels[f] === 0 || labels[f] === 2) && SHUT_PANEL_PARTS.has(parts[f])
+  // Border edges as adjacency lists: vertex -> Map(neighbour -> parts pair).
+  const adjacent = new Map()
+  const link = (a, b, pair) => {
+    if (!adjacent.has(a)) adjacent.set(a, new Map())
+    adjacent.get(a).set(b, pair)
+  }
+  for (const [key, list] of byEdge) {
+    if (list.length !== 2) continue
+    const [f, g] = list
+    if (parts[f] === parts[g] || !surface(f) || !surface(g) || dot(normals[f], normals[g]) < SHUT_FLUSH) continue
+    const a = Math.floor(key / vertexCount), b = key - a * vertexCount
+    const pair = [Math.min(parts[f], parts[g]), Math.max(parts[f], parts[g])]
+    link(a, b, pair)
+    link(b, a, pair)
+  }
+  const length = (a, b) => Math.hypot(...difference(P(a), P(b)))
+  const unlink = (a, b) => {
+    adjacent.get(a)?.delete(b)
+    adjacent.get(b)?.delete(a)
+    if (adjacent.get(a)?.size === 0) adjacent.delete(a)
+    if (adjacent.get(b)?.size === 0) adjacent.delete(b)
+  }
+  // Walks from `start` through `next` along degree-2 vertices to the first vertex that is not.
+  const walk = (start, next) => {
+    const path = [start, next]
+    while (adjacent.get(path.at(-1))?.size === 2 && path.at(-1) !== start) {
+      const [a, b] = adjacent.get(path.at(-1)).keys()
+      path.push(a === path.at(-2) ? b : a)
+    }
+    return path
+  }
+  const pathLength = (path) => path.slice(1).reduce((sum, v, i) => sum + length(path[i], v), 0)
+  for (let changed = true; changed;) {
+    changed = false
+    for (const v of [...adjacent.keys()]) {
+      if (adjacent.get(v)?.size !== 1) continue
+      const path = walk(v, adjacent.get(v).keys().next().value)
+      const end = adjacent.get(path.at(-1))?.size ?? 0
+      if (end >= 3 ? pathLength(path) < SHUT_SPUR : end === 1 && pathLength(path) < SHUT_MIN_LENGTH) {
+        for (let k = 1; k < path.length; k++) unlink(path[k-1], path[k])
+        changed = true
+      }
+    }
+  }
+  const used = new Set()
+  const edgeKey = (a, b) => Math.min(a, b) * vertexCount + Math.max(a, b)
+  const lines = []
+  const take = (path, closed) => {
+    for (let k = 1; k < path.length; k++) used.add(edgeKey(path[k-1], path[k]))
+    if (pathLength(path) < SHUT_MIN_LENGTH) return
+    lines.push({ points: smoothPolyline(path.map(P), closed), closed, parts: adjacent.get(path[0]).get(path[1]) })
+  }
+  for (const [v, next] of adjacent) if (next.size !== 2) {
+    for (const n of next.keys()) if (!used.has(edgeKey(v, n))) take(walk(v, n), false)
+  }
+  for (const [v, next] of adjacent) for (const n of next.keys()) {
+    if (used.has(edgeKey(v, n))) continue
+    const path = walk(v, n)
+    for (let k = 1; k < path.length; k++) used.add(edgeKey(path[k-1], path[k]))
+    // A short closed border with no junction is a bolt-on's foot (a mirror on its door), not a panel gap.
+    if (pathLength(path) >= SHUT_MIN_LOOP) take(path.slice(0, -1), true)
+  }
+  // A line running mostly within SHUT_TWIN of a longer one borders a sliver of a third part between two panels (the
+  // body shell between the hood's side and its fender): the panels meet along the longer line alone.
+  const lengths = lines.map(({ points }) => points.slice(1).reduce((sum, p, k) => sum + Math.hypot(...difference(p, points[k])), 0))
+  return lines.filter(({ points }, j) => {
+    const near = points.map((p) => {
+      let best = Infinity
+      lines.forEach((other, k) => {
+        if (lengths[k] <= lengths[j]) return
+        for (let s = 1; s < other.points.length; s++) best = Math.min(best, segmentDistance(p, other.points[s-1], other.points[s]))
+      })
+      return best
+    }).sort((a, b) => a - b)
+    return !(near[near.length >> 1] < SHUT_TWIN)
+  })
+}
+
+const segmentDistance = (p, a, b) => {
+  const ab = difference(b, a)
+  const t = Math.max(0, Math.min(1, dot(difference(p, a), ab) / Math.max(dot(ab, ab), 1e-12)))
+  return Math.hypot(...difference(p, a.map((x, i) => x + ab[i] * t)))
+}
+
+/** Resamples a polyline every SHUT_STEP and smooths it by a Gaussian of SHUT_SIGMA (ends held on an open one). */
+function smoothPolyline(points, closed) {
+  const loop = closed ? [...points, points[0]] : points
+  let total = 0
+  const at = [0]
+  for (let k = 1; k < loop.length; k++) at.push(total += Math.hypot(...difference(loop[k], loop[k-1])))
+  const count = Math.max(2, Math.round(total / SHUT_STEP) + (closed ? 0 : 1))
+  const step = total / (closed ? count : count - 1)
+  const out = []
+  for (let k = 0, seg = 1; k < count; k++) {
+    const s = Math.min(total, k * step)
+    while (seg < loop.length - 1 && at[seg] < s) seg++
+    const t = (s - at[seg-1]) / Math.max(at[seg] - at[seg-1], 1e-9)
+    out.push(blend([loop[seg-1], loop[seg]], [1 - t, t]))
+  }
+  // Repeated [1/4, 1/2, 1/4] passes: each adds step^2 / 2 to the variance.
+  const passes = Math.round(SHUT_SIGMA * SHUT_SIGMA / (step * step * 0.5))
+  let from = out
+  for (let pass = 0; pass < passes; pass++) {
+    from = from.map((p, k) => {
+      if (!closed && (k === 0 || k === from.length - 1)) return p
+      const a = from[(k - 1 + from.length) % from.length], b = from[(k + 1) % from.length]
+      return p.map((x, i) => x * 0.5 + (a[i] + b[i]) * 0.25)
+    })
+  }
+  return closed ? [...from, from[0]] : from
+}
+
+/**
+ * Coverage (0..1) of the shut lines at each surface point `points[k*3..]` with unit normal `normals[k*3..]` and
+ * footprint `pixel[k]` (cells per mask pixel): a box-filtered band SHUT_HALF_WIDTH either side of the nearest line,
+ * measured in the point's tangent plane so a smoothed line a little off the surface still draws whole.
+ */
+export function shutLineCoverage(lines, points, normals, pixel) {
+  const reach = SHUT_HALF_WIDTH + 1
+  const grid = new Map()
+  const cell = (x) => Math.floor(x / reach)
+  const segments = []
+  for (const { points: line } of lines) for (let k = 1; k < line.length; k++) {
+    const a = line[k-1], b = line[k]
+    const s = segments.length
+    segments.push([a, b])
+    for (let x = cell(Math.min(a[0], b[0]) - reach); x <= cell(Math.max(a[0], b[0]) + reach); x++)
+      for (let y = cell(Math.min(a[1], b[1]) - reach); y <= cell(Math.max(a[1], b[1]) + reach); y++)
+        for (let z = cell(Math.min(a[2], b[2]) - reach); z <= cell(Math.max(a[2], b[2]) + reach); z++) {
+          const key = `${x},${y},${z}`
+          if (!grid.has(key)) grid.set(key, [])
+          grid.get(key).push(s)
+        }
+  }
+  const coverage = new Float32Array(points.length / 3)
+  for (let k = 0; k < coverage.length; k++) {
+    const p = [points[k*3], points[k*3+1], points[k*3+2]]
+    const n = [normals[k*3], normals[k*3+1], normals[k*3+2]]
+    const list = grid.get(`${cell(p[0])},${cell(p[1])},${cell(p[2])}`)
+    if (!list) continue
+    let best = Infinity
+    for (const s of list) {
+      const [a, b] = segments[s]
+      const ab = difference(b, a)
+      const t = Math.max(0, Math.min(1, dot(difference(p, a), ab) / Math.max(dot(ab, ab), 1e-12)))
+      const v = difference(p, a.map((x, i) => x + ab[i] * t))
+      const along = dot(v, n)
+      if (Math.abs(along) > SHUT_NORMAL_REACH) continue
+      best = Math.min(best, Math.hypot(v[0] - along * n[0], v[1] - along * n[1], v[2] - along * n[2]))
+    }
+    const w = Math.max(pixel[k], 1e-3)
+    coverage[k] = Math.max(0, Math.min(1, (SHUT_HALF_WIDTH - best) / w + 0.5))
+  }
+  return coverage
+}
+
+// Paint fairing (#584 Wave 6A), tuned on the Richter's mirror zebra: 8 rounds barely moved the crumple, 120 at 25
+// degrees flowed best but flattened the hood (hood count 9 to 5), and sigma 8 stair-stepped into flat blobs. 40 rounds
+// at 20 degrees keeps door 16/14 and hood 7/8 transitions. Glass panes have no character lines and take twice that.
+export const PAINT_FAIRING = Object.freeze({ iterations: 40, lambda: 0.6, mu: -0.63, sigma: 20 })
+export const GLASS_FAIRING = Object.freeze({ iterations: 80, lambda: 0.6, mu: -0.63, sigma: 30 })
+
+/**
+ * Feature-preserving Taubin fairing of unit normals over a vertex graph (`links[k]`: neighbour indices). Each of
+ * `iterations` rounds takes a `lambda` step then a `mu` step (lambda > 0 > mu, |mu| > lambda, so the pair low-passes
+ * without the shrinking a plain Laplacian brings) toward the inverse-distance-weighted mean of its neighbours, each
+ * weighted by exp(-(angle / sigma degrees)^2 / 2) to its own normal: ripples a few degrees off smooth out, while a
+ * neighbour across a crease (more than CREASE off, 35 degrees) never counts and a soft character line much sharper
+ * than sigma counts little. With `guide` (the reduced mesh's own facet normals), a neighbour whose guide normal turns
+ * more than `lock` degrees from this one's never counts either.
+ */
+export function fairNormals({ normals, points, links, iterations, lambda, mu, sigma, guide = null, lock = 35 }) {
+  const count = links.length
+  const locked = Math.cos(lock * Math.PI / 180)
+  let from = Float32Array.from(normals)
+  const range = 1 / (2 * (sigma * Math.PI / 180) ** 2)
+  for (let round = 0; round < iterations * 2; round++) {
+    const step = round % 2 ? mu : lambda
+    const to = new Float32Array(count * 3)
+    for (let k = 0; k < count; k++) {
+      const n = from.subarray(k * 3, k * 3 + 3)
+      let sx = 0, sy = 0, sz = 0, weight = 0
+      for (const j of links[k]) {
+        const m = from.subarray(j * 3, j * 3 + 3)
+        const c = n[0] * m[0] + n[1] * m[1] + n[2] * m[2]
+        if (c < CREASE) continue
+        if (guide && guide[k*3] * guide[j*3] + guide[k*3+1] * guide[j*3+1] + guide[k*3+2] * guide[j*3+2] < locked) continue
+        const angle = Math.acos(Math.min(1, c))
+        const d = Math.hypot(points[j*3] - points[k*3], points[j*3+1] - points[k*3+1], points[j*3+2] - points[k*3+2])
+        const w = Math.exp(-angle * angle * range) / Math.max(d, 0.3)
+        sx += m[0] * w; sy += m[1] * w; sz += m[2] * w
+        weight += w
+      }
+      let x = n[0], y = n[1], z = n[2]
+      if (weight > 0) {
+        x += step * (sx / weight - n[0]); y += step * (sy / weight - n[1]); z += step * (sz / weight - n[2])
+      }
+      const length = Math.hypot(x, y, z) || 1
+      to[k * 3] = x / length; to[k * 3 + 1] = y / length; to[k * 3 + 2] = z / length
+    }
+    from = to
+  }
+  return from
+}
+
 const smooth = (lo, hi, x) => {
   const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)))
   return t * t * (3 - 2 * t)
@@ -812,7 +1176,7 @@ export function maskTrim({ side, pixels, chart, lum, trimLabel, band = MASK_TRIM
  * edge ramp only thins to a line of bumps. A component with any pixel `keep` accepts stays whole; a cleared one
  * takes the fainter pixels touching it along.
  */
-export function pruneMaskSpecks({ side, pixels, chart, values, edgeDistance = null, keep = null, threshold = 0.02, minSpan = MASK_SHUT_MIN_SPAN, edgeShare = MASK_SHUT_EDGE_SHARE }) {
+export function pruneMaskSpecks({ side, pixels, chart, values, edgeDistance = null, keep = null, threshold = 0.02, minSpan = MASK_SPECK_MIN_SPAN, edgeShare = MASK_SPECK_EDGE_SHARE }) {
   const seen = new Uint8Array(side * side)
   let pruned = 0
   for (const start of pixels) {
@@ -855,10 +1219,11 @@ export function pruneMaskSpecks({ side, pixels, chart, values, edgeDistance = nu
 /**
  * The 2048 x 2048 RGBA8 exterior surface mask over the shared paint/trim charts (#584), rasterized per pixel
  * from the 322K source and its 4K base colour texture: R trim (0 paint .. 255 black trim), G shut-line
- * darkness, B piano-black trim (255 gloss .. 0 satin), A 255 inside a chart (dilated four pixels into its gutter)
- * and 0 outside. Paint colour itself stays flat: only the paint/trim split and the panel gaps come from the texture.
+ * darkness from the exterior's own panel-part borders (`heroShutLines`, never the texture), B piano-black trim
+ * (255 gloss .. 0 satin), A 255 inside a chart (dilated four pixels into its gutter) and 0 outside. Paint colour
+ * itself stays flat: only the paint/trim split comes from the texture.
  */
-function rasterSurfaceMask({ maskFaces, source, glb, size }) {
+function rasterSurfaceMask({ maskFaces, source, glb, size, shutLines }) {
   const side = MASK_SIDE
   const owner = new Int32Array(side * side).fill(-1)
   const depth = new Float32Array(side * side).fill(-Infinity)
@@ -921,47 +1286,6 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
     lum[i] = 0.213*r + 0.715*g + 0.072*b
     trimLabel[i] = source.labels[face] === 2 ? 1 : 0
   })
-  // Separable square max/min filters over the valid pixels only.
-  const filter = (values, radius, pick, empty) => {
-    let from = values
-    for (const [dx, dy] of [[1,0],[0,1]]) {
-      const to = new Float32Array(side * side).fill(NaN)
-      for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
-        const i = y * side + x
-        if (Number.isNaN(values[i])) continue
-        let best = empty
-        for (let t = -radius; t <= radius; t++) {
-          const xx = x + dx*t, yy = y + dy*t
-          if (xx < 0 || yy < 0 || xx >= side || yy >= side) continue
-          const value = from[yy * side + xx]
-          if (!Number.isNaN(value)) best = pick(best, value)
-        }
-        to[i] = best
-      }
-      from = to
-    }
-    return from
-  }
-  // A shut line is a dark feature narrower than five pixels: the black top-hat of a 5 x 5 closing. A wider one
-  // (the broad AO the 4K texture bakes along the cowl, an arch lip, the rocker or a roof rail) stays paint.
-  const closed = filter(filter(lum, 2, Math.max, -Infinity), 2, Math.min, Infinity)
-  // The 4K texture draws a panel gap as a one- or two-texel line whose contrast flickers along it; a small
-  // binomial blur of the top-hat joins it into one continuous line before it is thresholded.
-  const hat = Float32Array.from(lum, (value, i) => value - closed[i])
-  for (const [dx, dy] of [[1,0],[0,side]]) {
-    const from = hat.slice()
-    for (const i of pixels) {
-      if (Number.isNaN(from[i])) continue
-      let sum = 0, weight = 0
-      for (const [t, w] of [[-2,1],[-1,4],[0,6],[1,4],[2,1]]) {
-        const j = i + (dx + dy) * t
-        if (j < 0 || j >= from.length || Number.isNaN(from[j]) || (dx && Math.floor(j / side) !== Math.floor(i / side))) continue
-        sum += from[j] * w
-        weight += w
-      }
-      hat[i] = sum / weight
-    }
-  }
   // Each pixel's chart, so distances, fills and shut-line components never cross from one chart into another.
   const chartIds = new Map()
   const chart = new Int32Array(side * side).fill(-1)
@@ -970,10 +1294,6 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
     if (!chartIds.has(c)) chartIds.set(c, chartIds.size)
     chart[i] = chartIds.get(c)
   }
-  const distance = (seed, max, outside) => maskChartDistance({ side, pixels, chart, seed, max, outside })
-  // Pixels from a mask chart's edge (where glass, a lamp or a badge begins), up to eight: no shut line is drawn
-  // within four, where the source's seal and outline lines sit beside the coarse border.
-  const edgeDistance = distance(() => false, 8, true)
   // Trim from the 4K texture inside a band along the source's paint/trim label border; a pixel without a trusted
   // texel keeps its coarse layer.
   const trim = maskTrim({ side, pixels, chart, lum, trimLabel })
@@ -981,19 +1301,25 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
   // A trim island of trusted texels under MASK_TRIM_MIN_SPAN pixels across is a badge letter or a dark texel beside a
   // stray trim-labelled source facet, never a part: it turns paint. One touching a coarse pixel stays.
   pruneMaskSpecks({ side, pixels, chart, values: trim, keep: (i) => Number.isNaN(lum[i]), threshold: 0.1, minSpan: MASK_TRIM_MIN_SPAN, edgeShare: Infinity })
-  // Nor within four pixels of trim: the shadow the texture bakes beside an arch, sill or rail trim is no panel gap,
-  // and drawn it outlines the trim with a second dark line.
-  const trimDistance = distance((i) => trim[i] > 0.1, 5, false)
-  // A door gap's top-hat is only 10 to 16 deep in the 4K texture (an arch flare seam 55 to 60, the hatch lip 80 to 95,
-  // a badge letter 100), so the ramp starts just over the 0 to 3 of plain paint and saturates at 22; the mask
-  // stores it at MASK_SHUT_GAIN.
+  // Shut lines from the exterior's panel-part borders: every pixel of a panel's paint or trim, trusted texel or not,
+  // by its distance to the nearest smoothed border in its own tangent plane. Trim hides them (a gap under black trim
+  // does not show).
+  const normals = new Float32Array(pixels.length * 3)
+  const footprint = new Float32Array(pixels.length)
+  const cellsPerPixel = maskFaces.map(({ points, uv }) => {
+    const world = Math.hypot(...cross(difference(points[1], points[0]), difference(points[2], points[0])))
+    const [a, b, c] = uv.map((p) => p.map((x) => x * side))
+    return Math.sqrt(world / Math.max(Math.abs(edge(a, b, c)), 1e-9))
+  })
+  pixels.forEach((i, k) => {
+    normals.set(maskFaces[owner[i]].normal, k * 3)
+    footprint[k] = cellsPerPixel[owner[i]]
+  })
+  const coverage = shutLineCoverage(shutLines, positions, normals, footprint)
   const shut = new Float32Array(side * side)
-  for (const i of pixels) {
-    if (Number.isNaN(lum[i])) continue
-    shut[i] = smooth(5, 22, -hat[i]) * (1 - trim[i]) * smooth(3, 6, edgeDistance[i]) * smooth(3, 5, trimDistance[i])
-  }
-  // The texture's badge letters, cowl dashes and lamp outlines pass the top-hat too; only long lines are panel gaps.
-  pruneMaskSpecks({ side, pixels, chart, values: shut, edgeDistance })
+  pixels.forEach((i, k) => {
+    if (SHUT_PANEL_PARTS.has(maskFaces[owner[i]].part)) shut[i] = coverage[k]
+  })
   const out = new Uint8Array(side * side * 4)
   const belt = size[1] * 0.42
   pixels.forEach((i, k) => {
@@ -1001,7 +1327,7 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
     // Window surround, pillar trim and breather above the belt are piano black; arch, sill and bumper trim satin.
     // Gloss eases in over the belt and off as the face turns up, so a roof rail's top shows no specular seam.
     const gloss = smooth(belt - 2, belt + 4, positions[k*3+1]) * smooth(0.76, 0.48, Math.abs(normal[1]))
-    out.set([Math.round(trim[i] * 255), Math.round(shut[i] * MASK_SHUT_GAIN * 255), Math.round(gloss * 255), 255], i * 4)
+    out.set([Math.round(trim[i] * 255), 0, Math.round(gloss * 255), 255], i * 4)
   })
   // A pixel without a trusted source texel takes the trim of the nearest one within MASK_FILL pixels in its chart,
   // so the coarse facet staircase never reappears in a patch; only patches out of reach keep the coarse layer.
@@ -1026,8 +1352,8 @@ function rasterSurfaceMask({ maskFaces, source, glb, size }) {
   for (const i of pixels) {
     if (!Number.isNaN(lum[i]) || fill[i] < 0) continue
     out[i*4] = out[fill[i]*4]
-    out[i*4+1] = 0
   }
+  for (const i of pixels) out[i*4+1] = Math.round(shut[i] * (1 - out[i*4] / 255) * MASK_SHUT_GAIN * 255)
   // Grow each chart four pixels into its gutter so bilinear and mip footprints never read an empty texel.
   for (let pass = 0; pass < 4; pass++) {
     const grown = []
