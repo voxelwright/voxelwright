@@ -181,11 +181,13 @@ public node b58 {
         fuel: fuel(
             max_burning_efficiency: 1.0
         ),
-        // jitter is the edge: 0 renders a pure hum, 0.5 hisses; 0.2 leaves a
-        // little breath above 2 kHz. hf_gain only scales level here.
-        hf_gain: 0.01,
-        noise: 1.0,
-        jitter: 0.2,
+        // The sound is what leaves the tailpipe (#715), so hf_gain, noise and jitter are unused.
+        // With silencer_loss 15 and flow_noise 0.5 the octave bands from 500 Hz to 8 kHz at full
+        // throttle sit inside the spread of four recordings of revving engines (which differ by
+        // 25 dB among themselves), and at idle inside or just under three recorded idles.
+        tailpipe: 1.0,
+        silencer_loss: 15.0,
+        flow_noise: 0.5,
         simulation_frequency: 10000
     )
 
@@ -263,18 +265,21 @@ public node b58 {
 
     // Plenum with the integrated water-to-air charge cooler; short runners.
     // Flow is generous because the real plenum is fed by the turbo.
-    // Closed throttle is a fully shut plate plus an idle-air circuit, like an
-    // electronic throttle: it gives a steady 650 rpm idle at throttle 0, the
-    // off-load setting (a slightly open plate with no idle circuit misfired
-    // at 650 rpm).
+    // Closed throttle leaks about 0.9 cfm past the plate (the electronic
+    // throttle's idle opening) and there is no idle circuit: engine-sim's idle
+    // circuit adds mixture at a 2:1 air-fuel ratio, which with the plate shut
+    // is too rich to light at all, so the engine was only ever turned by the
+    // dyno at throttle 0 and its "idle" was a motored engine (found from the
+    // spark trace, #715). The renderer's idle governor opens the plate from
+    // here until the engine keeps 650 rpm by itself.
     intake intake(
         plenum_volume: 2.5 * units.L,
         plenum_cross_section_area: 40.0 * units.cm2,
         intake_flow_rate: k_carb(1400.0),
         runner_flow_rate: k_carb(700.0),
         runner_length: 10.0 * units.inch,
-        idle_flow_rate: k_carb(0.8),
-        idle_throttle_plate_position: 1.0,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9996,
         velocity_decay: 0.5
     )
 
