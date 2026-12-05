@@ -1,15 +1,13 @@
-// studio.voxelwright.world: a landing page with two doors (Car Podium, Audio Studio) and every published podium build,
+// studio.voxelwright.world: a landing page with two doors (Car Podium, Audio Studio) and the latest podium build,
 // each the engine's page from its own commit with that commit's car bake (engine/podium/build.mjs).
 //
 //   node deploy/studio.mjs publish --car <baked car json> [--allow-dirty] [--allow-unpushed] [--replace] [--no-deploy] [--dry-run]
-//   node deploy/studio.mjs assemble [--out deploy/dist-studio] [--keep 40] [--cache <dir>] [--local <folder of builds>]
+//   node deploy/studio.mjs assemble [--out deploy/dist-studio] [--cache <dir>] [--local <folder of builds>]
 //
 // The car is baked on the machine that has its sources (the workbench, ~/.village), never in CI, so a build is
 // published from there: `publish` builds this checkout's podium with the car beside it, packs it, and uploads it as the
 // GitHub prerelease `studio-<12 hex>` (never Latest, so the realm's releases keep that), then asks the `studio`
-// workflow to deploy. `assemble`, in that workflow or by hand, unpacks the newest `--keep` builds under `/b/<12 hex>/`
-// and writes `/index.json` (branches and commits, for the podium's Settings), the landing page, `/podium` (a redirect
-// to the newest build), `_headers` and `_redirects`. The Worker serves only static assets: no code runs.
+// workflow to deploy. The workflow unpacks the latest release at /podium/ and serves the landing and showroom as static files.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -32,39 +30,12 @@ export const tagOf = (commit) => {
   return `studio-${commit.slice(0, 12)}`
 }
 export const isStudioTag = (tag) => /^studio-[0-9a-f]{12}$/.test(tag)
-export const buildPath = (commit) => `/b/${commit.slice(0, 12)}/`
 
-/** A build's record (its build.json) as the index keeps it, or an error saying what is wrong with it. */
-export function buildEntry(raw, publishedAt) {
-  if (!raw || typeof raw !== 'object') throw new Error('build.json is not an object')
-  const { commit, branch, subject, date, carName } = raw
-  if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) throw new Error('build.json has no full commit')
-  if (typeof branch !== 'string' || !/^[\w./-]{1,200}$/.test(branch) || branch.includes('..')) throw new Error(`build.json has a strange branch: ${String(branch)}`)
-  const at = publishedAt ?? raw.builtAt
-  if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) throw new Error('build has no publish time')
-  return {
-    commit, branch,
-    subject: typeof subject === 'string' ? subject.slice(0, 200) : '',
-    date: typeof date === 'string' ? date : '',
-    publishedAt: new Date(at).toISOString(),
-    carName: typeof carName === 'string' ? carName.slice(0, 80) : 'Car',
-    path: buildPath(commit),
-  }
-}
-
-/**
- * The index the podium's Settings read: newest first, one entry a commit (a later publish of the same commit wins),
- * at most `keep` of them, and `latest` the newest. Builds that did not make the cut are not listed.
- */
-export function studioIndex(entries, { keep = 40 } = {}) {
-  const byCommit = new Map()
-  for (const e of entries) {
-    const had = byCommit.get(e.commit)
-    if (!had || had.publishedAt < e.publishedAt) byCommit.set(e.commit, e)
-  }
-  const builds = [...byCommit.values()].sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : a.publishedAt > b.publishedAt ? -1 : a.commit.localeCompare(b.commit))).slice(0, keep)
-  if (!builds.length) throw new Error('no podium builds to publish: run `node deploy/studio.mjs publish --car …` on the machine with the bake')
-  return { version: 1, latest: builds[0].commit, builds }
+/** Timestamp used to choose a local build, or the release time when it was published. */
+function publishedTime(raw, publishedAt = raw.builtAt) {
+  const time = Date.parse(publishedAt)
+  if (!Number.isFinite(time)) throw new Error('build has no publish time')
+  return time
 }
 
 /** studio.voxelwright.world's Content-Security-Policy: the engine's page needs wasm and workers, nothing off the site. */
@@ -95,20 +66,16 @@ export function studioHeaders() {
     '  Strict-Transport-Security: max-age=31536000; includeSubDomains',
     '  Permissions-Policy: camera=(), microphone=(), geolocation=()',
     `  Content-Security-Policy: ${studioCsp()}`,
-    // A build is one commit's: it changes only when that commit is published again (--replace).
-    '/b/*',
-    '  Cache-Control: public, max-age=600, stale-while-revalidate=86400',
     '/index.json',
+    '  Cache-Control: no-cache',
+    '/podium/*',
+    '  Cache-Control: no-cache',
+    '/landing.js',
     '  Cache-Control: no-cache',
     '/',
     '  Cache-Control: no-cache',
     '',
   ].join('\n')
-}
-
-export function studioRedirects(index) {
-  const to = buildPath(index.latest)
-  return `/podium ${to} 302\n/podium/ ${to} 302\n`
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
@@ -117,8 +84,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
  * The landing page: two doors, on the kit's own page (its ground follows the visitor's light or dark setting).
  * `kitCss` is the kit's stylesheet as published beside it; `/landing.js` gives the parts their voxels where it can.
  */
-export function landingHtml(index, kitCss) {
-  const latest = index.builds[0]
+export function landingHtml(kitCss) {
   return `<!doctype html>
 <html lang="en" data-vx-look="lit">
 <head>
@@ -148,9 +114,8 @@ export function landingHtml(index, kitCss) {
   <main class="doors">
     <article class="vx-card door">
       <h2>Car Podium</h2>
-      <p>The newest ${esc(latest.carName)} on a lit stage. Turn around it, repaint it, change the lights, or pick an earlier build in Settings.</p>
-      <p class="meta">${esc(latest.branch)} · ${esc(latest.commit.slice(0, 7))} · ${esc(latest.publishedAt.slice(0, 10))}</p>
-      <a class="vx-button" href="${esc(buildPath(latest.commit))}">Open the podium</a>
+      <p>Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.</p>
+      <a class="vx-button" href="/podium/">Open the podium</a>
     </article>
     <article class="vx-card door">
       <h2>Audio Studio</h2>
@@ -177,6 +142,7 @@ const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => 
  * page whose record names the commit it is filed under. Returns its build.json.
  */
 export function checkBuild(dir, commit) {
+  tagOf(commit)
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, e.name), st = lstatSync(p)
@@ -195,36 +161,33 @@ export function checkBuild(dir, commit) {
   return built
 }
 
-/** Writes the site: `builds` is [{ dir, entry }] (unpacked folders and their index entries). */
-export function writeSite(out, builds, { keep = 40 } = {}) {
-  const index = studioIndex(builds.map((b) => b.entry), { keep })
-  const kept = new Set(index.builds.map((b) => b.commit))
+/** Install only the most recently published showroom. Old build bookmarks open it too. */
+export function writeSite(out, builds) {
+  const latest = builds.toSorted((a, b) => b.time - a.time)[0]
+  if (!latest) throw new Error('no podium builds to publish')
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
-  for (const b of builds) {
-    if (!kept.has(b.entry.commit)) continue
-    const to = join(out, 'b', b.entry.commit.slice(0, 12))
-    if (existsSync(to)) continue
-    cpSync(b.dir, to, { recursive: true })
-  }
-  // The landing page wears the newest build's kit (its stylesheet and fonts), copied to /kit/.
+  const newest = join(out, 'podium')
+  cpSync(latest.dir, newest, { recursive: true })
   copyRadioIcons(out)
-  const newest = join(out, 'b', index.latest.slice(0, 12))
   cpSync(join(newest, 'kit'), join(out, 'kit'), { recursive: true })
   const kitCss = readdirSync(join(out, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))
   if (!kitCss) throw new Error('the newest build has no kit stylesheet')
   const kitModule = readdirSync(join(newest, 'assets')).find((f) => /^kit-[0-9a-f]{8}\.js$/.test(f))
   if (!kitModule) throw new Error('the newest build has no kit module')
-  writeFileSync(join(out, 'index.html'), landingHtml(index, `/kit/${kitCss}`))
-  writeFileSync(join(out, 'landing.js'), landingScript(`${buildPath(index.latest)}assets/${kitModule}`))
-  writeFileSync(join(out, 'index.json'), `${JSON.stringify(index, null, 1)}\n`)
+  writeFileSync(join(out, 'index.html'), landingHtml(`/kit/${kitCss}`))
+  writeFileSync(join(out, 'landing.js'), landingScript(`/podium/assets/${kitModule}`))
   writeFileSync(join(out, '_headers'), studioHeaders())
-  writeFileSync(join(out, '_redirects'), studioRedirects(index))
+  // The deployment health check reads index.latest and probes the versioned page and build.json.
+  // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.
+  const buildPrefix = `/b/${latest.commit.slice(0, 12)}/`
+  writeFileSync(join(out, 'index.json'), `${JSON.stringify({ latest: latest.commit })}\n`)
+  writeFileSync(join(out, '_redirects'), `${buildPrefix}* /podium/:splat 200\n/b/:commit/ /podium/ 302\n/b/:commit /podium/ 302\n`)
   writeFileSync(join(out, '404.html'), '<!doctype html><meta charset="utf-8"><title>Not here</title><style>body{background:#10141a;color:#e8ecf1;font:16px system-ui;padding:40px}</style><p>Nothing here. <a style="color:inherit" href="/">Voxelwright Studio</a></p>\n')
   writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
   const all = files(out)
-  if (all.length > MAX_FILES) throw new Error(`${all.length} files, over the host's ${MAX_FILES}: lower --keep`)
-  return { index, files: all.length, bytes: all.reduce((n, f) => n + statSync(f).size, 0) }
+  if (all.length > MAX_FILES) throw new Error(`${all.length} files, over the host's ${MAX_FILES}`)
+  return { commit: latest.commit, files: all.length, bytes: all.reduce((n, f) => n + statSync(f).size, 0) }
 }
 
 // ── The command line ──
@@ -253,7 +216,7 @@ async function publish() {
   try {
     const out = join(work, 'build')
     const steps = [
-      ['node', [join('engine', 'podium', 'build.mjs'), ...cars.flatMap((file) => ['--car', file]), '--out', out, '--commit', commit, '--branch', branch, '--index', '/index.json']],
+      ['node', [join('engine', 'podium', 'build.mjs'), ...cars.flatMap((file) => ['--car', file]), '--out', out, '--commit', commit, '--branch', branch]],
       ['tar', ['-czf', join(work, PACK), '-C', out, '.']],
       ...(exists ? [['gh', ['release', 'delete', tag, '--yes', '--cleanup-tag']]] : []),
       ['gh', ['release', 'create', tag, join(work, PACK), join(out, 'build.json'), '--target', commit, '--prerelease', '--latest=false',
@@ -275,8 +238,6 @@ async function publish() {
 
 async function assemble() {
   const out = resolve(repo, arg('out', join('deploy', 'dist-studio')))
-  const keep = Number(arg('keep', '40'))
-  if (!Number.isInteger(keep) || keep < 1) throw new Error('--keep is a whole number of builds')
   const builds = []
   const local = arg('local', null)
   if (local) {
@@ -286,12 +247,12 @@ async function assemble() {
       if (!existsSync(join(dir, 'build.json'))) continue
       const raw = JSON.parse(readFileSync(join(dir, 'build.json'), 'utf8'))
       checkBuild(dir, raw.commit)
-      builds.push({ dir, entry: buildEntry(raw) })
+      builds.push({ dir, time: publishedTime(raw), commit: raw.commit })
     }
   } else {
     const cache = resolve(arg('cache', join(homedir(), '.cache', 'vw-studio')))
     const listed = JSON.parse(run('gh', ['release', 'list', '--limit', '1000', '--json', 'tagName,publishedAt,isPrerelease']))
-    const tags = listed.filter((r) => isStudioTag(r.tagName)).sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1)).slice(0, keep)
+    const tags = listed.filter((r) => isStudioTag(r.tagName)).sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1)).slice(0, 1)
     for (const { tagName, publishedAt } of tags) {
       // A folder per tag and publish time: a replaced release is fetched again.
       const dir = join(cache, `${tagName}-${Date.parse(publishedAt)}`), unpacked = join(dir, 'build')
@@ -304,11 +265,11 @@ async function assemble() {
       const raw = JSON.parse(readFileSync(join(unpacked, 'build.json'), 'utf8'))
       if (tagOf(raw.commit) !== tagName) throw new Error(`${tagName} holds a build of ${raw.commit}`)
       checkBuild(unpacked, raw.commit)
-      builds.push({ dir: unpacked, entry: buildEntry(raw, publishedAt) })
+      builds.push({ dir: unpacked, time: publishedTime(raw, publishedAt), commit: raw.commit })
     }
   }
-  const made = writeSite(out, builds, { keep })
-  console.log(`${relative(process.cwd(), out).split(sep).join('/')}: ${made.index.builds.length} builds on ${new Set(made.index.builds.map((b) => b.branch)).size} branches, newest ${made.index.latest.slice(0, 12)}, ${made.files} files, ${(made.bytes / 1048576).toFixed(1)} MB`)
+  const made = writeSite(out, builds)
+  console.log(`${relative(process.cwd(), out).split(sep).join('/')}: showroom ${made.commit.slice(0, 12)}, ${made.files} files, ${(made.bytes / 1048576).toFixed(1)} MB`)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -316,7 +277,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     if (what === 'publish') await publish()
     else if (what === 'assemble') await assemble()
-    else { console.log('usage: node deploy/studio.mjs publish --car <baked car json> | assemble [--out dir] [--keep 40] [--local dir]'); process.exit(what ? 1 : 0) }
+    else { console.log('usage: node deploy/studio.mjs publish --car <baked car json> | assemble [--out dir] [--local dir]'); process.exit(what ? 1 : 0) }
   } catch (err) {
     console.error(`studio: ${err instanceof Error ? err.message : String(err)}`)
     process.exit(1)
