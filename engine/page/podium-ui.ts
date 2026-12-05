@@ -6,14 +6,12 @@ import { hexToLinearRgb, linearRgbToHex, type AssetWorkbench, type StudioLightPr
 import { STUDIO_LIGHT_PRESETS } from './workbench-lights.ts'
 import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
 import type { PodiumRecord } from './podium.ts'
+// The paint picker and its finishes are the game's too (a garage's respray, #711): one owner, paint.ts.
+import { hexToPaint, paintPicker, paintPickerHtml } from './paint.ts'
 
 /** The scenes a visitor picks from: the tuning-garage rigs, named as a nod and never by the game they nod to. */
 export const PODIUM_SCENES: readonly StudioLightPresetId[] = ['nfs-white', 'nfs-neon', 'nfs-cyber']
 
-/** Body paint finishes in hero-mesh's OEM catalog (ids 0..4); null leaves the variant's own. */
-const FINISHES: readonly (readonly [number | null, string])[] = [
-  [null, 'Factory'], [4, 'Gloss'], [0, 'Metallic'], [1, 'Pearl'], [2, 'Satin'], [3, 'Brushed'],
-]
 /** The camera presets a visitor is offered (the adapter has more, for the workshop), with their names. */
 const CAMERAS: readonly (readonly [string, string])[] = [
   ['three-quarter', 'Corner'], ['front', 'Front'], ['rear', 'Rear'], ['side', 'Side'], ['top', 'Top'],
@@ -52,11 +50,6 @@ export function buildsOn(index: PodiumIndex, branch: string): PodiumBuild[] {
   return index.builds.filter((b) => b.branch === branch).sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : a.publishedAt > b.publishedAt ? -1 : 0))
 }
 
-const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
-const hexToPaint = (hex: string): [number, number, number] => {
-  const n = parseInt(hex.replace('#', ''), 16)
-  return [srgbToLinear(((n >> 16) & 255) / 255), srgbToLinear(((n >> 8) & 255) / 255), srgbToLinear((n & 255) / 255)]
-}
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const title = (s: string) => s.replace(/(^|[-_ ])(\w)/g, (_, sep: string, c: string) => `${sep ? ' ' : ''}${c.toUpperCase()}`)
 const day = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.valueOf()) ? '' : d.toISOString().slice(0, 10) }
@@ -144,10 +137,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
       </div></details>
       <details open><summary>Car</summary><div>
         <div class="vx-toggle-group grid3 variants" role="radiogroup" aria-label="Variant"></div>
-        <div class="row"><input type="color" class="paint" value="#c8ccd0" aria-label="Paint colour"><span class="grow note">Paint colour</span><button class="vx-button paint-reset" type="button">Factory colour</button></div>
-        <div class="vx-toggle-group grid2 finishes" role="radiogroup" aria-label="Finish">
-          ${FINISHES.map(([id, name]) => `<label><input type="radio" name="podium-finish" value="${id ?? ''}"${id === null ? ' checked' : ''}>${name}</label>`).join('')}
-        </div>
+        ${paintPickerHtml({ name: 'podium' })}
         <label class="vx-toggle"><input type="checkbox" role="switch" class="lamps"><span class="vx-switch"></span>Lamps</label>
       </div></details>
       <details open><summary>Camera</summary><div>
@@ -210,19 +200,11 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   })
 
   // ── Car: variants, paint, finish, lamps ──
-  let paintHex = ''
-  let finish: number | null = null
   const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
-  const paint = $<HTMLInputElement>('.paint')
-  paint.oninput = () => { paintHex = paint.value; sendPaint({ colour: hexToPaint(paint.value) }) }
-  $<HTMLButtonElement>('.paint-reset').onclick = () => {
-    paintHex = ''; finish = null; sendPaint({ reset: true })
-    for (const input of root.querySelectorAll<HTMLInputElement>('input[name="podium-finish"]')) input.checked = input.value === ''
-  }
-  $('.finishes').addEventListener('change', (e) => {
-    const v = (e.target as HTMLInputElement).value
-    finish = v === '' ? null : Number(v)
-    sendPaint({ material: finish })
+  const picked = paintPicker(root, 'podium', (c) => {
+    if (c.reset) sendPaint({ reset: true })
+    else if (c.colour) sendPaint({ colour: hexToPaint(c.colour) })
+    else if (c.finish !== undefined) sendPaint({ material: c.finish })
   })
   const variants = $<HTMLDivElement>('.variants')
   const renderVariants = () => {
@@ -239,8 +221,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord): { root: H
   }
   variants.addEventListener('change', (e) => {
     void wb.setVariant(Number((e.target as HTMLInputElement).value)).then(() => {
-      if (paintHex) sendPaint({ colour: hexToPaint(paintHex) })
-      if (finish !== null) sendPaint({ material: finish })
+      if (picked.colour) sendPaint({ colour: hexToPaint(picked.colour) })
+      if (picked.finish !== null) sendPaint({ material: picked.finish })
     })
   })
   const lamps = $<HTMLInputElement>('.lamps')

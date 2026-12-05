@@ -270,6 +270,22 @@ They react to you:
 
 Stunts in a row make a **combo**. A stunt of a different kind from the last raises the multiplier by one, up to 5 (`MAX_MULTIPLIER`). The combo banks when 2.8 s pass with no new stunt (`GRACE_SECONDS`, paused while drifting, airborne, or sustaining Speed Demon) or when you get out. A hard impact (over 4.5 m/s), a ridden-vehicle crash event, staying overturned past 0.5 s, or landing on your roof busts it and loses the points; Reset world (`Backspace`) discards any live run without banking it, and also clears live grapple cables, in-flight rockets and fireballs. Records (best combo, longest drift, biggest jump, total banked) are kept in the save as `voxelwright.stunts.v1` ([What the game remembers](#what-the-game-remembers)).
 
+### Garages
+
+Garages mend and paint your car (`engine/page/garages.ts`, `engine/page/features/garages.ts`). Each is a body shop where one stands in San Francisco's places data, with a bay cut into its own building: a concrete floor with yellow parking lines, strip lights, tool chests and a pegboard, and a roller door you drive through. Nothing a shop sets out, such as a planter or an A-frame sign, stands on the pavement in front of an open garage's door (`keepClear` in `engine/page/neighborhood.ts`). Each garage has an orange wrench pin on the minimap and on the full-screen map, where the pin stands on a stem over its place so your own arrow does not hide it. For now the garages are switched on by `?delivery=1` (Avenue Body Shop on South Van Ness, under the Central Freeway) and `?garages=1` (every garage in the city).
+
+Roll in slowly (under about 10 km/h) until the whole car is through the door. The car is held, its brakes cool at once, and the camera moves up into a corner of the bay that looks at the car's nose. On a phone held upright, the camera stands behind the car in line with it, 8 m back from the car's middle (out in front of the door, never more than 6.4 m into the street) and below the door's top, with a wider lens, so the whole car and the mechanic fit the narrow picture through the doorway. A card at the side (a sheet at the foot of the screen on an upright phone) takes you through the work. The mechanic, in navy coveralls and a cap, stands by the car's front corner on the side away from the camera. On an upright phone they stand beside its rear door instead, on the side where the bay is wider, far enough out that the car's tail never hides them. Either way they keep 1.7 m from the car's middle line, so a car still settling as it comes in does not knock them over. They wave you in, swing a wrench at the dents, sweep the spray gun along the car (a short jet of the paint flies from it onto the car), and wave you off:
+
+1. **Fixing it up.** A mechanic mends the car with sparks and the sound of a wrench. Its dents, glass and wheels are repaired halfway through, as **F** does on the road.
+2. **Respray.** Pick a colour from the swatches, or any colour from the colour well (striped until you pick one, as the car keeps the paint it has), and a finish: **Factory**, **Gloss**, **Metallic**, **Pearl**, **Satin** or **Brushed**. These are the Car Podium's controls (`engine/page/paint.ts`). **Spray** (Enter) sends the jet over the old paint first. A thin cloud of the colour then rises down both sides of the car and clears within about two seconds of the spray ending. About a second in, the car is made again in the new paint where it stands, so the camera stays where it is. You can spray again as often as you like. **Factory colour** goes back to the car's own paint.
+3. **Drive out** (Esc). The car is turned to face the street and the camera goes back behind it.
+
+A car drawn in cells takes the palette colour nearest the one you picked (each swatch is a palette colour exactly), and Satin and Brushed do not shine. The respray is saved with the car (`respray` in the `car` record), so the car made again on your next visit wears it.
+
+**Deliver the K3.** With `?delivery=1` you start in a Richter K3 on South Van Ness, with its tail, nose and one side dented from the chase, 90 m south of Avenue Body Shop. The goal **Deliver the K3** is shown at the top of the screen (on an upright phone, under the car's keys along the top), and the map has a route to the garage. Driving it through the door completes the delivery: the goal and the route are cleared, the K3 is yours to keep, and the garage mends it and resprays it. When you drive out, a tip says that garages across the city do the same, and **Show on map** opens the map with their pins. The intro (#712) hands over this goal when you escape the chase, through `engine.garages.deliver()` (`garagesFeature.deliver()` in the page).
+
+`node engine/test/garages.mjs` checks the rules without a page: the respray as the save keeps it, the swatches, the bay a building holds, a car's clear way through the door, and each step of the work with every way it can stop. `node engine/test/sf-garage.mjs` drives the K3 through Avenue Body Shop's door on a desk and a phone, then sprays it, drives out, and checks the paint again after a reload (`--video` records each run).
+
 ## The HUD
 
 `engine/page/hud.ts` is the one layer of HTML over the picture: the status line, the ask bar, the last few lines people said, cues, the controls card and notices. `engine/page/play-hud.ts` lays out the play controls on top of it, in one of three styles chosen by `?hud=`:
@@ -465,7 +481,7 @@ The game keeps one save in this browser: a single `localStorage` entry, `voxelwr
 | Record | What it holds | Written by |
 | --- | --- | --- |
 | `place` | Where you last stood on foot (cells and facing), with the realm and the release it belongs to | `remember.ts`, once a second, when you have walked more than 1 m or turned |
-| `car` | The last car you drove, where it came to rest after you got out, and when. It is the garage car's model and colour, or a street car's (or the realm's kept car's) model, paint and name, or only the name of anything else that drives. The arrival makes the first two again beside you | `remember.ts`, while you drive it and as it rolls to a stop |
+| `car` | The last car you drove, where it came to rest after you got out, and when. It is the garage car's model and colour, or a street car's (or the realm's kept car's) model, paint and name, or only the name of anything else that drives, with the respray a garage gave it (a colour and a finish). The arrival makes the first two again beside you, in their respray | `remember.ts`, while you drive it and as it rolls to a stop |
 | `visit` | Your first and last visit, and how many visits (a return after half an hour counts again) | `remember.ts` |
 | `intro` | Whether the first-visit intro is unseen, skipped or completed | the intro |
 | `loader` | The loading sequence you chose | the loading page |
@@ -500,6 +516,8 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `fov`, `roll` | Both | Lens width and roll, in degrees |
 | `ll=lat,lon` | Both | Start at that place on Earth in a Bay world (not in a shared world). Two finite numbers, or it is ignored |
 | `first=0` | Realm | Skip the first view |
+| `delivery=1` | Realm | Skip the first view and start in the dented K3 on South Van Ness with the goal **Deliver the K3** to Avenue Body Shop, until the intro hands it over (`engine/page/features/garages.ts`) |
+| `garages=1` | Realm | Open every garage in the city, each pinned on the map (`engine/page/garages.ts`) |
 | `arrival=1` | Realm | Open with the arrival: the map over downtown, then down onto your saved place beside your last car (`engine/page/homecoming.ts`) |
 | `scenario=<name>`, `seed=N` | Realm | Skip the first view and pre-seed a deterministic downtown San Francisco scenario (`pileup-intersection`, `blasted-block`, `rush-hour-rain-night`, `freeway-chain`, `settings-mid-chaos`, `streaming-dash`, `tower-collapse`) via `engine/page/scenarios.ts` |
 | `walk=1` | Both | Start on foot |

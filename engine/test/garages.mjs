@@ -1,0 +1,237 @@
+// The garages' rules (#711, page/garages.ts and page/paint.ts), without a page: a respray as the save keeps it (and
+// one that is not), the swatches each a colour the palette has, a finish that does not shine; the bay a building holds
+// and its door, wide and tall enough for a car, cut through the front; where a car is in it; the eye inside it; and
+// the work, step by step, with every way it can stop (out of the car, the car gone, a car that cannot be made again).
+// The page check (test/sf-garage.mjs) drives the K3 through Avenue Body Shop's door in San Francisco.
+//
+//   node test/garages.mjs
+import { FINISHES, SWATCHES, coatOf, colourHex, hexToPaint, isRespray, nearestColour } from '../page/paint.ts'
+import { parseSave } from '../page/save.ts'
+import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, bayEdit, bayEye, beforeDoor, fitBay, inBay, mechanicAt, openGarages, outOf, service, standing, toRoom, toWorld } from '../page/garages.ts'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+const near = (a, b, d = 1e-6) => Math.abs(a - b) <= d
+
+console.log('paint')
+{
+  check(isRespray({ colour: '#b82929', finish: 2 }) && isRespray({ colour: '#b82929', finish: null }) && isRespray({ colour: '', finish: 4 }), 'a colour and a finish, a colour alone, or a finish alone is a respray')
+  const bad = [{ colour: '', finish: null }, { colour: 'red', finish: null }, { colour: '#B82929', finish: 2 }, { colour: '#b82929', finish: 7 }, { colour: '#b82929' }, ['#b82929', 2], null, '#b82929']
+  check(bad.every((v) => !isRespray(v)), 'nothing else is: no paint at all, a name, upper case, a finish not in the list, a missing finish, an array, null, a string')
+  check(FINISHES.length === 6 && FINISHES[0][0] === null && FINISHES.map(([, n]) => n).join() === 'Factory,Gloss,Metallic,Pearl,Satin,Brushed', "the finishes are the Car Podium's")
+  const off = SWATCHES.filter(([, c]) => nearestColour(colourHex(c)) !== c)
+  check(off.length === 0, `each swatch is a colour the palette has exactly, so a car in cells comes out as its chip shows (${off.map(([n]) => n).join(', ') || 'all'})`)
+  check(new Set(SWATCHES.map(([, c]) => c)).size === SWATCHES.length, 'no two swatches are the same colour')
+  check(coatOf({ colour: '#b82929', finish: 2 }).matte && coatOf({ colour: '#b82929', finish: 3 }).matte && !coatOf({ colour: '#b82929', finish: 4 }).matte && !coatOf({ colour: '#b82929', finish: null }).matte, 'satin and brushed do not shine; gloss and the car\'s own do')
+  check(coatOf({ colour: '', finish: 2 }).colour === null, "a finish alone keeps the car's own colour")
+  const red = coatOf({ colour: colourHex(20), finish: 4 }).colour
+  check(red === 20, `a red picked from its chip is that red (${red})`)
+  const w = hexToPaint('#ffffff'), k = hexToPaint('#000000'), g = hexToPaint('#808080')
+  check(w.every((v) => near(v, 1)) && k.every((v) => v === 0) && near(g[0], 0.2158605, 1e-5), 'a hex is linear light, as the podium takes it')
+}
+
+console.log('the save keeps it')
+{
+  const at = Date.now()
+  const blob = (car) => JSON.stringify({ v: 1, records: { car: { at, value: { car, pose: { x: 1, y: 2, z: 3, yaw: 0 }, left: at, realm: 'sf', release: null } } } })
+  const good = parseSave(blob({ from: 'street', model: 'suv', paint: -1, name: 'Richter K3', respray: { colour: '#b82929', finish: 2 } }))
+  check(good.kind === 'ok' && good.blob.records.car?.value.car.respray?.colour === '#b82929' && good.bad.length === 0, 'a car with its respray is read back')
+  const summon = parseSave(blob({ from: 'summon', model: 'coupe', color: 'Blue', respray: { colour: '', finish: 0 } }))
+  check(summon.kind === 'ok' && !!summon.blob.records.car, "the garage's car keeps a respray too")
+  const none = parseSave(blob({ from: 'street', model: 'suv', paint: -1, name: 'Richter K3' }))
+  check(none.kind === 'ok' && !!none.blob.records.car && none.blob.records.car.value.car.respray === undefined, 'a car never resprayed has none')
+  const wrong = parseSave(blob({ from: 'street', model: 'suv', paint: -1, name: 'Richter K3', respray: { colour: 'javascript:', finish: 2 } }))
+  check(wrong.kind === 'ok' && !wrong.blob.records.car && wrong.bad.length === 1, 'a record with a respray that is not one is dropped, as a stranger\'s data')
+}
+
+// A building as the world has it: solid from x 100 to 120 m and z 190 to 210 m, 10 m tall over ground at 40 m, its
+// front on the west (x = 100 m) facing the street.
+const land = {
+  ground_at: () => 400,
+  top_at: () => 7,
+  world_kind(x, y, z) { return x >= 1000 && x <= 1200 && z >= 1900 && z <= 2100 && y >= 400 && y <= 500 ? 9 : 0 },
+}
+const SITE = { id: 'test', name: 'Test Body Shop', street: 'Test St', x: 100, z: 200, nx: -1, nz: 0, widthM: 9 }
+
+console.log('the bay')
+let bay = null
+{
+  check(GARAGES.some((g) => g.id === DELIVERY_GARAGE), 'the delivery garage is one of the garages')
+  check(GARAGES.every((g) => Math.abs(Math.hypot(g.nx, g.nz) - 1) < 0.01 && g.widthM >= BAY_LEAST.width), 'every garage faces a way and is wide enough for a bay')
+  bay = fitBay(SITE, land)
+  check(!!bay && bay.fit.widthM >= BAY_LEAST.width && bay.fit.depthM >= BAY_LEAST.depth && bay.fit.heightM >= BAY_LEAST.height, `a building holds a bay a car fits in (${bay && `${bay.fit.widthM} by ${bay.fit.depthM}, ${bay.fit.heightM} m high`})`)
+  check(fitBay({ ...SITE, x: 300 }, land) === null, 'where there is no building there is no bay')
+  const small = { ...land, world_kind: (x, y, z) => (x >= 1000 && x <= 1040 && z >= 1980 && z <= 2020 && y >= 400 && y <= 500 ? 9 : 0) }
+  check(fitBay({ ...SITE, widthM: 4 }, small) === null, 'a building too small for a car holds none')
+  if (bay) {
+    const { fit, door } = bay
+    check(door.right - door.left >= 36 && door.high >= 26, `its door is wide and tall enough for a car with room to spare (${(door.right - door.left) / 10} by ${door.high / 10} m; a K3 is 1.9 by 1.7)`)
+    // toWorld and toRoom undo each other, and the room's front is at the door, its inside behind it.
+    const [x, z] = toWorld(fit, 30, 40), [lx, lz] = toRoom(fit, x, z)
+    check(near(lx, 30, 0.6) && near(lz, 40, 0.6) && x > fit.doorX * 10, `a point of the room is in the world behind the door, and back (${lx.toFixed(1)}, ${lz.toFixed(1)})`)
+    const edit = bayEdit(bay)
+    check(edit.words[0] === 5, `the bay is cut as boxes (${edit.words[1]} of them)`)
+    // The door's way through: every cell a car passes through, from the street to the room, is emptied by the last
+    // box that covers it.
+    const boxes = [], n = edit.words[1]
+    for (let i = 0; i < n; i++) boxes.push(Array.from(edit.words.slice(2 + i * 7, 9 + i * 7)))
+    const kindAt = (cx, cy, cz) => { let k = null; for (const [x0, x1, y0, y1, z0, z1, kind] of boxes) if (cx >= x0 && cx < x1 && cy >= y0 && cy < y1 && cz >= z0 && cz < z1) k = kind; return k }
+    const mid = (door.left + door.right) / 2
+    let blocked = 0, inside = 0
+    for (let lz2 = -12; lz2 < 60; lz2 += 2) for (let dl = -10; dl <= 10; dl += 2) for (let up = 2; up <= 18; up += 2) {
+      const [wx, wz] = toWorld(fit, mid + dl, lz2), k = kindAt(wx, fit.floorYCells + up, wz)
+      if (lz2 > 2) inside++
+      if (k !== 0) blocked++
+    }
+    check(blocked === 0 && inside > 0, `a car's way in through the door, 2.1 m wide and 1.8 m high, is open from the pavement to the middle of the room (${blocked} cells in the way)`)
+    const floor = toWorld(fit, mid, 30)
+    check(kindAt(floor[0], fit.floorYCells, floor[1]) > 0 && (kindAt(floor[0], fit.floorYCells, floor[1]) & 15) === 7, 'it has a concrete floor')
+    // In, out, and where the work leaves the car.
+    const s = standing(bay)
+    check(inBay(bay, [s.x, fit.floorYCells + 6, s.z]) && !outOf(bay, [s.x, fit.floorYCells + 6, s.z]), 'the middle of the room is in the bay')
+    const [ox, oz] = toWorld(fit, mid, -20)
+    check(!inBay(bay, [ox, fit.floorYCells + 6, oz]) && outOf(bay, [ox, fit.floorYCells + 6, oz]), 'two metres out of the door is out of it')
+    const [hx, hz] = toWorld(fit, mid, 20)
+    check(!inBay(bay, [hx, fit.floorYCells + 6, hz]), 'a car half through the door is not in yet (all of a K3 is in at 3 m)')
+    check(near(Math.sin(s.yaw), fit.nx, 1e-9) && near(-Math.cos(s.yaw), fit.nz, 1e-9), 'the car is left facing out of the door')
+    // The eye: inside the room, a person's height up, looking at the car.
+    const eye = bayEye(bay, [s.x, fit.floorYCells + 8, s.z], [fit.nx, 0, fit.nz])
+    const back = bayEye(bay, [s.x, fit.floorYCells + 8, s.z], [-fit.nx, 0, -fit.nz])
+    check(toRoom(fit, eye.at[0], eye.at[2])[1] < 20 && toRoom(fit, back.at[0], back.at[2])[1] > fit.depthM * 10 - 20, "the eye is at the end the car's nose points to: the door when it faces out, the back as it comes in")
+    const [elx, elz] = toRoom(fit, eye.at[0], eye.at[2])
+    const look = [Math.sin(eye.yaw), -Math.cos(eye.yaw)], to = [s.x - eye.at[0], s.z - eye.at[2]], tl = Math.hypot(to[0], to[1])
+    check(elx > 2 && elx < fit.widthM * 10 - 2 && elz > 2 && elz < fit.depthM * 10 && eye.at[1] > fit.floorYCells + 12, `the eye that watches the work is inside the room, above head height (${elx.toFixed(0)}, ${elz.toFixed(0)}, ${eye.at[1] - fit.floorYCells} up)`)
+    check((look[0] * to[0] + look[1] * to[1]) / tl > 0.999, 'and looks at the car')
+    // On a phone held upright: behind the car on its line, as far back as the bay lets it be, looking at it.
+    const car = [s.x, fit.floorYCells + 8, s.z], tall = bayEye(bay, car, [-fit.nx, 0, -fit.nz], true), tallOut = bayEye(bay, car, [fit.nx, 0, fit.nz], true)
+    const [tlx, tlz] = toRoom(fit, tall.at[0], tall.at[2]), [clx] = toRoom(fit, car[0], car[2]), [, olz] = toRoom(fit, tallOut.at[0], tallOut.at[2])
+    const tlook = [Math.sin(tall.yaw), -Math.cos(tall.yaw)], tto = [car[0] - tall.at[0], car[2] - tall.at[2]], ttl = Math.hypot(tto[0], tto[1])
+    check(Math.abs(tlx - clx) < 4 && tlz < -15 && tall.at[1] < fit.floorYCells + bay.door.high && (tlook[0] * tto[0] + tlook[1] * tto[1]) / ttl > 0.999, `upright, as it comes in the eye is behind it on its line, out past the door and under its top, looking at it (${tlx.toFixed(0)} by ${clx.toFixed(0)}, ${tlz} out, ${tall.at[1] - fit.floorYCells} up)`)
+    check(olz > fit.depthM * 10 - 6, 'and once it faces out, under the ceiling at the back')
+    // The mechanic: on the floor in the room, by the front corner on the side away from the eye, facing the car.
+    const mech = mechanicAt(bay, car, [-fit.nx, 0, -fit.nz], back.at), [mlx, mlz] = toRoom(fit, mech.at[0], mech.at[2]), [elx2] = toRoom(fit, back.at[0], back.at[2])
+    const mlook = [Math.sin(mech.yaw), -Math.cos(mech.yaw)], mto = [car[0] - mech.at[0], car[2] - mech.at[2]], mtl = Math.hypot(mto[0], mto[1])
+    const mt = mechanicAt(bay, car, [-fit.nx, 0, -fit.nz], tall.at, true), [mtx, mtz] = toRoom(fit, mt.at[0], mt.at[2]), clz = toRoom(fit, car[0], car[2])[1]
+    check(Math.abs(mtx - clx) > 12 && Math.abs(mtx - fit.widthM * 5) <= Math.abs(clx - fit.widthM * 5) + 20 && mtx >= 5 && mtx <= fit.widthM * 10 - 5, `seen from behind (upright), the mechanic stands beside the car where the room is wider (${mtx.toFixed(0)} by ${clx.toFixed(0)})`)
+    check(mtz < clz && mtz > tlz, `seen from behind, they stand beside its rear door, between the eye and the car's middle (${mtz.toFixed(0)}; the car's middle ${clz.toFixed(0)}, the eye ${tlz.toFixed(0)})`)
+    const nearEye = bayEye(bay, [toWorld(fit, clx, 30)[0], car[1], toWorld(fit, clx, 30)[1]], [-fit.nx, 0, -fit.nz], true), deep = bayEye(bay, [toWorld(fit, clx, 70)[0], car[1], toWorld(fit, clx, 70)[1]], [-fit.nx, 0, -fit.nz], true)
+    const [, nlz] = toRoom(fit, nearEye.at[0], nearEye.at[2]), [, dlz] = toRoom(fit, deep.at[0], deep.at[2])
+    check(nlz === -50 && dlz === -36, `upright, the eye keeps 8 m back from the car's middle wherever it stops, at most 6.4 m out and at least 3.6 (${nlz}, ${dlz})`)
+    check(mech.at[1] === fit.floorYCells && mlx >= 5 && mlx <= fit.widthM * 10 - 5 && mlz > toRoom(fit, car[0], car[2])[1] && Math.sign(mlx - clx) === -Math.sign(elx2 - clx) && (mlook[0] * mto[0] + mlook[1] * mto[1]) / mtl > 0.8, `the mechanic stands on the floor by the car's front corner, across from the eye, facing it (${mlx.toFixed(0)}, ${mlz.toFixed(0)})`)
+  }
+}
+{
+  // The pavement before the door is kept clear of a shop's planter (seen at Avenue Body Shop, where one stood by the door).
+  const g = GARAGES.find((s) => s.id === DELIVERY_GARAGE), open = openGarages(false)
+  const at = (out, along) => [g.x + g.nx * out - g.nz * along, g.z + g.nz * out + g.nx * along]
+  check(open.length === 1 && open[0] === DELIVERY_GARAGE && openGarages(true).length === GARAGES.length, 'the delivery opens its garage alone, ?garages=1 all of them')
+  check(beforeDoor(open, ...at(1, -1.1)) && beforeDoor(open, ...at(4, 2)), 'the pavement before the door is kept clear (where the planter stood, and out to the kerb)')
+  check(!beforeDoor(open, ...at(8, 0)) && !beforeDoor(open, ...at(1, g.widthM)) && !beforeDoor(open, ...at(-3, 0)) && !beforeDoor([], ...at(1, 0)), 'but not across the street, along the block, inside the building, or with no garage open')
+}
+
+console.log('the work')
+if (bay) {
+  const s = standing(bay)
+  /** A page for the work: a car the player drives, moved by the check. */
+  const page = () => {
+    const log = [], cars = [{ id: 1, at: [s.x - 400, bay.fit.floorYCells + 6, s.z], front: [bay.fit.nx * -1, 0, 0], speed: 2 }]
+    let riding = cars[0], held = false, paint = null, made = 1, refuse = false, repaired = 0
+    const n = {
+      riding: () => riding,
+      where: (car) => (car.gone ? null : car),
+      bays: () => [bay],
+      hold: (on) => { held = on; log.push(`hold ${on}`) },
+      repair: () => { repaired++; log.push('repair') },
+      remake: async (car, b, p, out) => {
+        log.push(`remake ${p ? p.colour : 'own'}${out ? ' out' : ''}`)
+        await null
+        if (refuse) return null
+        const next = { id: ++made, at: [s.x, b.fit.floorYCells + 6, s.z], front: [b.fit.nx, 0, b.fit.nz], speed: 0 }
+        car.gone = true
+        riding = next
+        paint = p
+        return next
+      },
+      paint: () => paint,
+      step: (phase, _b, through) => { if (through === 0) log.push(phase) },
+      done: (car, _b, p) => log.push(`done ${car.id} ${p ? p.colour : 'own'}`),
+    }
+    return { n, log, get riding() { return riding }, set riding(r) { riding = r }, get held() { return held }, get repaired() { return repaired }, set refuse(v) { refuse = v }, car: cars[0] }
+  }
+  const run = async (w, secs, dt = 0.05) => { for (let t = 0; t < secs; t += dt) { w.tick(dt); await null } }
+
+  {
+    const p = page(), w = service(p.n)
+    await run(w, 0.5)
+    check(w.phase === 'idle', 'nothing happens while the car is out in the street')
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    p.car.speed = 6
+    await run(w, 0.2)
+    check(w.phase === 'idle', 'nor while it is driven through the bay fast (over 3 m/s)')
+    p.car.speed = 1
+    await run(w, 0.1)
+    check(w.phase === 'arriving' && p.held && w.bay === bay, 'brought in slowly, it is held and the work begins')
+    await run(w, ARRIVE_S + REPAIR_S / 2 + 0.1)
+    check(w.phase === 'repair' && p.repaired === 1, 'a mechanic mends it halfway through the repair')
+    await run(w, REPAIR_S)
+    check(w.phase === 'paint' && p.repaired === 1, 'then the respray is up, mended once')
+    w.pick({ colour: '#b82929', finish: 2 })
+    w.spray()
+    check(w.phase === 'spraying', 'spraying begins')
+    await run(w, SPRAY_S + 0.2)
+    check(w.phase === 'paint' && p.log.includes('remake #b82929') && p.riding.id === 2, 'the paint goes on: the car is made again in it where it stands (not turned round), and the respray is up again to look')
+    w.pick({ colour: '', finish: 4 })
+    w.spray()
+    await run(w, SPRAY_S + 0.2)
+    check(p.log.filter((l) => l.startsWith('remake')).length === 2 && p.riding.id === 3, 'it can be sprayed again')
+    w.finish()
+    await run(w, 0.1)
+    check(w.phase === 'leaving' && !p.held && p.log.includes('remake  out') && p.log.includes('done 4 '), `driving out makes it again facing the door, in the paint it wears, and lets it go (${p.log.slice(-3).join()})`)
+    p.riding.at = [s.x - 300, bay.fit.floorYCells + 6, s.z]
+    await run(w, 0.1)
+    check(w.phase === 'idle', 'out of the door, the work is over')
+    // (The two 'repair's are the step beginning and the mending halfway through it.)
+    check(p.log.join() === 'hold true,arriving,repair,repair,paint,spraying,remake #b82929,paint,spraying,remake ,paint,finishing,remake  out,hold false,done 4 ,leaving,idle', `in that order (${p.log.join()})`)
+  }
+  {
+    const p = page(), w = service(p.n)
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    await run(w, ARRIVE_S + REPAIR_S + 0.3)
+    w.finish()
+    await run(w, 0.1)
+    check(w.phase === 'leaving' && p.log.includes('remake own out') && p.log.includes('done 2 own'), "driving out without a spray turns the car round to face out, in its own paint")
+  }
+  {
+    const p = page(), w = service(p.n)
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    await run(w, ARRIVE_S + 0.3)
+    p.riding = null
+    await run(w, 0.1)
+    check(w.phase === 'leaving' && !p.held, 'getting out mid-repair stops the work and lets the car go')
+    p.car.gone = true
+    await run(w, 0.1)
+    check(w.phase === 'idle', 'and once the car is gone it is over')
+  }
+  {
+    const p = page(), w = service(p.n)
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    await run(w, ARRIVE_S + REPAIR_S + 0.3)
+    p.refuse = true
+    w.pick({ colour: '#b82929', finish: null })
+    w.spray()
+    await run(w, SPRAY_S + 0.2)
+    check(w.phase === 'leaving' && !p.held && p.riding === p.car, 'a car that cannot be made again in its new paint ends the work as it is, never left held')
+  }
+  {
+    const p = page(), w = service(p.n)
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    await run(w, ARRIVE_S + 0.3)
+    w.cancel()
+    check(w.phase === 'leaving' && !p.held, 'a reset stops the work and lets the car go')
+    w.spray(); w.finish(); w.pick({ colour: '#000000', finish: null })
+    check(w.phase === 'leaving' && w.picked === null, 'nothing on the card works once it is over')
+  }
+}
+
+if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
+console.log('\ngarages: all passed')

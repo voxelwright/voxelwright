@@ -135,6 +135,8 @@ import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
+import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
+import { coatOf, type Respray } from './paint.ts'
 import { forgetPlace, remember, replayIntro } from './remember.ts'
 
 // The landing (#708, landing.ts): this page as zahynailo.dev's front page, the realm's first view and nothing of the
@@ -144,6 +146,8 @@ import { forgetPlace, remember, replayIntro } from './remember.ts'
 // at run time, set by landing.ts.
 declare global { var VW_LANDING: boolean | undefined }
 const query = new URLSearchParams(location.search)
+// `?delivery=1` (#711) opens on South Van Ness, where the K3's delivery starts (garages.ts `DELIVERY_START`).
+if (query.get('delivery') === '1' && !query.has('at')) { query.set('at', `${DELIVERY_START.x},8,${DELIVERY_START.z}`); query.set('look', '0,-8') }
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
 const canvas = document.querySelector('canvas')!
 // The canvas's size on the page (CSS pixels), kept as the page lays it out (#73). Asked of the canvas in the middle of
@@ -699,7 +703,11 @@ async function main() {
   // to be in that world, and are. An address alone never skips it, nor does a join that failed.
   const chosen = !!joined && (!!ticket || askedYes)
   const scenarioAsked = query.get('scenario')?.trim() || ''
-  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
+  // The K3's delivery (#711, features/garages.ts): `?delivery=1` starts it in the K3 down the street from the garage
+  // until the intro (#712) hands it over; `?garages=1` opens every garage in the city.
+  const deliveryAsked = query.get('delivery') === '1', garagesAsked = query.get('garages') === '1'
+  const garagesOpen = deliveryAsked || garagesAsked ? openGarages(garagesAsked) : []
+  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
@@ -3694,6 +3702,7 @@ async function main() {
   mapSys = createMapSystem({
     device, format: gpu.format, input: controls, hud: over,
     layer: (ctx, map) => racing.mapLayer(ctx, map),
+    markers: () => features.started('garages') ? features.get('garages').markers() : [],
     day: () => march.day,
     engaged: () => first?.engaged ?? true,
     paused: () => paused,
@@ -4754,12 +4763,13 @@ async function main() {
     if (at !== n) throw new Error('a kept thing whose runs do not fill it')
     return out
   }
-  const decodeKept = async (file: string, m: Kept, paint?: number): Promise<Omit<Making, 'low'>> => {
+  const decodeKept = async (file: string, m: Kept, paint?: number, matte = false): Promise<Omit<Making, 'low'>> => {
+    // Paint takes `paint`'s colour, and shines unless a garage sprayed it a matte finish (#711, paint.ts `coatOf`).
     const palette = (r: Runs) => r.palette.map((kind, i) => {
       if (!kind || r.roles?.[i] !== 'paint') return kind
-      return ((paint ?? kind) & 0xff00) | (kind & 0xff) | POLISHED
+      return ((paint ?? kind) & 0xff00) | (kind & 0xff & ~POLISHED) | (matte ? 0 : POLISHED)
     })
-    const body = paint === undefined ? m.body : { ...m.body, palette: palette(m.body) }
+    const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
     const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
     const keptLooks = m.fine ?? (m.heroMesh ? m.looks?.filter(look => look.per >= 4) : undefined)
@@ -4948,6 +4958,7 @@ async function main() {
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
       loadPayload: ensurePlacesPayload,
+      keepClear: garagesOpen.length ? (x, z) => beforeDoor(garagesOpen, x, z) : undefined,
     })).then((n) => {
       neighborhood = n
       if ((landing && first && !first.engaged) || podiumActive) n.enabled = false
@@ -5172,7 +5183,7 @@ async function main() {
     // panel is as it is unasked (explore.ts folds it again on the roof).
     // In a lobby it stays folded, as it is on the roof alone (#526).
     first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-    if (joined || directLL) realmUi.fold(true)
+    if (joined || directLL || deliveryAsked) realmUi.fold(true)
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
@@ -5281,11 +5292,11 @@ async function main() {
     origin: () => { const f = me.feet; return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw } },
     street: () => streetLife,
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    loadFleetCar: async (id, paint) => {
+    loadFleetCar: async (id, paint, matte) => {
       const url = new URL(`../page/valet/${id}.json`, import.meta.url)
       const response = await fetch(url)
       if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
-      return decodeKept(url.href, await response.json() as Kept, paint)
+      return decodeKept(url.href, await response.json() as Kept, paint, matte)
     },
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...GT_COUPE, paint } }
@@ -5344,6 +5355,13 @@ async function main() {
    * The arrival (#711, homecoming.ts): from the save, to entry.ts's camera. Nothing is remembered while it plays; the
    * last car is made again beside where the player lands, and kept as what it was.
    */
+  /** How to make a car of this kind again (summon.ts `Remade`), in a garage's respray (#711), or null for one that cannot be. */
+  const remadeOf = (kind: CarKind, paint: Respray | null): import('./summon.ts').Remade | null => {
+    const respray = paint ? { respray: coatOf(paint) } : {}
+    if (kind.from === 'summon') return Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color) ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, ...respray } : null
+    if (kind.from === 'street') return Object.hasOwn(fleetModels, kind.model) ? { model: kind.model as keyof typeof fleetModels, coat: kind.coat, ...respray } : null
+    return null
+  }
   const arriveHome = (ctrl: import('./entry.ts').EntryController, within: (x: number, z: number) => boolean) => {
     const ground = { within, feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)), kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) }
     const home = homecoming({
@@ -5354,13 +5372,11 @@ async function main() {
       hold: (at) => neighborhood?.hold(at),
       settled: () => neighborhood?.built ?? true,
       restore: async ({ kind, left }, by) => {
-        const fleet = (m: string): m is keyof typeof fleetModels => Object.hasOwn(fleetModels, m)
-        const ask = kind.from === 'summon' ? (Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color) ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors } : null)
-          : fleet(kind.model) ? { model: kind.model, coat: kind.coat } : null
+        const ask = remadeOf(kind, kind.respray ?? null)
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
         if (thing) carKinds.set(thing, kind)
-        if (thing && 'color' in ask) Object.assign(garageChoice, ask)
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color })
         return thing
       },
       sit: (on) => { me.limbs = on ? { ...me.limbs, move: { n: 7110, name: 'sit' } } : { ...me.limbs, move: undefined } },
@@ -5481,6 +5497,9 @@ async function main() {
       }
     },
   })
+  /** Cells put in the world for a room (the walk-ins, the garages' bays): kept in this page's edits, told to the solver; which edit it is, and whether it still is. */
+  const layCells = (edit: Edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true; return world.done().length - 1 }
+  const laidStill = (index: number) => (world.done()[index]?.words.length ?? 0) > 2
   walkInSys = !far ? createWalkInManager({
     device,
     format: gpu.sceneFormat,
@@ -5489,8 +5508,8 @@ async function main() {
     input: controls,
     land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
     terrainReady: p => holds(inner, Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
-    lay: (edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true; return world.done().length - 1 },
-    shellRetained: index => (world.done()[index]?.words.length ?? 0) > 2,
+    lay: layCells,
+    shellRetained: laidStill,
     blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
     pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
@@ -5535,6 +5554,76 @@ async function main() {
   phoneOs.registerApp(delivery.phoneApp())
   if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })
+  // Garages (#711, features/garages.ts): a bay cut into each open garage's building, where the player's car is mended
+  // and resprayed, the paint kept with the car (save.ts `respray`). Not in a shared world.
+  const garages = !far && (deliveryAsked || garagesAsked) ? features.start('garages', {
+    land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
+    open: garagesOpen,
+    ready: (x, z) => holds(inner, Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
+    lay: layCells,
+    retained: laidStill,
+    riding: () => alive.riding,
+    where: (t) => (t.alive ? alive.where(t) : null),
+    speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
+    hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
+    repair: (t) => alive.repair(t),
+    remake: async (t, at, paint) => {
+      const kind = carKindOf(t), ask = remadeOf(kind, paint)
+      const thing = ask ? await carSummon.remake(ask, at, t) : null
+      if (!thing) return null
+      carKinds.set(thing, kind.from === 'other' ? kind : { ...kind, respray: paint ?? undefined })
+      alive.mount(thing)
+      return thing
+    },
+    paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
+    done: () => telemetry?.event('garage'),
+    shot: (by) => { shot = by },
+    eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
+    tall: () => laid.h > laid.w,
+    setEye: (at, yaw, pitch) => jumpEye({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }),
+    fov: () => fov,
+    setFov: (v) => { fov = v },
+    sound: (patch, at, force = 0.7) => ears?.voice.play(patch, { at: [at[0], at[1], at[2]], force, size: 1, reach: 40, travels: false }),
+    sparks: (at) => smoke.emitMoltenSparks([at[0], at[1], at[2]], 3, [0, 0.6, 0], [1, 0.92, 0.76]),
+    mist: (at, colour) => smoke.tireSmoke([at[0], at[1], at[2]], [0, 0, 0], 0.9, colour),
+    jet: (at, toward, colour) => smoke.tireSmoke([at[0], at[1], at[2]], [toward[0], toward[1], toward[2]], 1, colour),
+    route: (x, z, name) => ensureMap().then((ok) => !!ok && !!mapSys?.setDestination(x, z, name)),
+    unroute: () => mapSys?.clearDestination(),
+    openMap: () => mapSys?.toggle(true),
+  }) : null
+  if (garages) {
+    resetting.add(() => garages.reset())
+    if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => garages.folk(seconds)))
+    Object.assign((globalThis as unknown as { engine: object }).engine, { garages })
+  }
+  /**
+   * `?delivery=1` (#711): the K3 on South Van Ness, dented from the chase, the player at the wheel and the goal set,
+   * which is what the intro (#712) hands over as the chase is escaped (it calls `garages.deliver()`).
+   */
+  const startDelivery = async () => {
+    if (!garages) return
+    const gx = Math.round(DELIVERY_START.x * M), gz = Math.round(DELIVERY_START.z * M)
+    me.walk(false)
+    mover.postMessage({ bay: [gx, gz] } as never)
+    shadow?.postMessage({ bay: [gx, gz] } as never)
+    if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+    streetLife?.warmAt(gx, gz)
+    const thing = await carSummon.remake({ model: 'suv' }, { x: gx, y: core.ground_at(gx, gz), z: gz, yaw: DELIVERY_START.yaw })
+    if (!thing) { over.notice('The K3 could not be brought out. Reload to try again.', 6000); return }
+    carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv })
+    alive.mount(thing)
+    // The chase left its mark: the tail rammed, the nose and a flank pushed in, hard enough to see from behind the
+    // wheel and in the bay (a hit from 120 cells a second is a crash's full strength, living.ts `hit`).
+    const w = alive.where(thing)
+    if (w) {
+      const [fx, , fz] = w.front, rx = -fz, rz = fx
+      alive.hit(thing, [w.at[0] - fx * 22 + rx * 6, w.at[1] + 1, w.at[2] - fz * 22 + rz * 6], [-fx, 0.1, -fz], 130, 16000)
+      alive.hit(thing, [w.at[0] + fx * 21 - rx * 6, w.at[1] + 2, w.at[2] + fz * 21 - rz * 6], [fx, 0.1, fz], 120, 15000)
+      alive.hit(thing, [w.at[0] + rx * 9 - fx * 6, w.at[1] + 2, w.at[2] + rz * 9 - fz * 6], [rx, 0.05, rz], 110, 14000)
+    }
+    garages.deliver()
+  }
+  if (garages && deliveryAsked) void firstPicture.then(startDelivery)
   if (!far) {
     controls.always('KeyP', (e) => {
       if (resetInProgress) return true

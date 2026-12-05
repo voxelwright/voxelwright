@@ -117,6 +117,8 @@ export interface NeighborhoodOptions {
   load: () => Promise<ArrayBuffer | null>
   /** Optional shared parsed payload loader (avoids double JSON.parse when map search also consumes places.json). */
   loadPayload?: () => Promise<PlacesPayload | null>
+  /** Where nothing is set down (metres): the pavement before a garage's door (garages.ts `beforeDoor`). */
+  keepClear?: (xM: number, zM: number) => boolean
 }
 
 export interface Neighborhood {
@@ -372,6 +374,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   /** True if (xM, zM) sits on asphalt carriageway (material 6) or water (material 5) or has a solid wall/shrub overhead. */
   const isRoadOrBlocked = (xM: number, zM: number, checkWall = true, blockFoliage = false): boolean => {
+    if (o.keepClear?.(xM, zM)) return true
     const cx = Math.round(xM * M), cz = Math.round(zM * M)
     const topMat = o.land.top_at(cx, cz) & 15
     if (topMat === 6 || topMat === 5) return true

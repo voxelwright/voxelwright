@@ -94,6 +94,70 @@ export interface MapSystemOptions {
    * null behind the camera.
    */
   layer?: (ctx: CanvasRenderingContext2D, map: { project(x: number, z: number): readonly [number, number, ...number[]] | null; pxPerMetre: number; bounds: null }) => void
+  /**
+   * Places of a kind the player can use, pinned on both maps (#711: the garages, features/garages.ts): a round badge
+   * with a glyph, kept at the corner map's edge when off it, named on the full map.
+   */
+  markers?: () => readonly MapMarker[]
+}
+
+/** A pin on both maps (`markers`): where (metres), its name, its badge's colour and glyph (an SVG path in a 24-unit box). */
+export interface MapMarker { x: number; z: number; name: string; colour: string; glyph: string }
+
+const markerGlyphs = new Map<string, Path2D>()
+/** Draws `markers` (a badge each, `r` px, its glyph white), at the canvas' edge when off it if `edge`, named if `named`. */
+function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[], project: (x: number, z: number) => readonly number[] | null, w: number, h: number, r: number, edge: boolean, named: boolean) {
+  for (const m of markers) {
+    const p = project(m.x, m.z)
+    if (!p) continue
+    let [x, y] = p
+    const off = x < r || y < r || x > w - r || y > h - r
+    if (off && !edge) continue
+    if (off) { x = Math.max(r + 2, Math.min(w - r - 2, x)); y = Math.max(r + 2, Math.min(h - r - 2, y)) }
+    ctx.save()
+    ctx.globalAlpha = off ? 0.82 : 1
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.4)'
+    ctx.shadowBlur = 4
+    // On the full map a pin stands over its place on a stem, so the player's arrow there does not hide it.
+    if (named) {
+      ctx.beginPath()
+      ctx.moveTo(x - r * 0.5, y - r - 4)
+      ctx.lineTo(x + r * 0.5, y - r - 4)
+      ctx.lineTo(x, y)
+      ctx.closePath()
+      ctx.fillStyle = m.colour
+      ctx.fill()
+      y -= r + 7
+    }
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fillStyle = m.colour
+    ctx.fill()
+    ctx.shadowBlur = 0
+    ctx.lineWidth = 1.6
+    ctx.strokeStyle = '#ffffff'
+    ctx.stroke()
+    let glyph = markerGlyphs.get(m.glyph)
+    if (!glyph) { glyph = new Path2D(m.glyph); markerGlyphs.set(m.glyph, glyph) }
+    const s = (r * 1.25) / 24
+    ctx.translate(x - 12 * s, y - 12 * s)
+    ctx.scale(s, s)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill(glyph)
+    ctx.restore()
+    if (named && !off) {
+      ctx.save()
+      ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.lineWidth = 3.6
+      ctx.strokeStyle = 'rgba(10, 15, 24, 0.92)'
+      ctx.strokeText(m.name, x + r + 5, y)
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(m.name, x + r + 5, y)
+      ctx.restore()
+    }
+  }
 }
 
 export type MapWaypoint = GpsStop
@@ -2945,6 +3009,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       try { opts.layer(ctx, { project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null }) } catch (e) { console.warn('minimap layer failed', e) }
       ctx.restore()
     }
+    const marked = opts.markers?.()
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), cssW, cssH, cssW < 160 ? 8.5 : 10, true, false)
     const pProj = projectMapPoint(vp, cam.playerX, 0.8, cam.playerZ, cssW, cssH)
     const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
     const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74
@@ -3438,6 +3504,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       }
       ctx.restore()
     }
+
+    const marked = entrySession ? null : opts.markers?.()
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true)
 
     // 4. Player sight cone + GTA VI circular directional arrow badge (hidden in pre-entry picker before player lands)
     if (!entrySession) {
