@@ -5,6 +5,8 @@ import { HERO_SUBROLE, blend, cross, difference, dot, heroSurface, pointAt, unit
 const SIZE = 128
 const GUTTER = 2
 const CREASE = Math.cos(35 * Math.PI / 180)
+// Source samples per incident face when averaging the 322K source normal over a vertex's patch.
+const PATCH_STEPS = 2
 
 function paintChart({ min, max, rect, projected, sign }, p) {
   return projected(p).map((value, i) => {
@@ -203,17 +205,21 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     faces.push({ ids, points, normal, chart, part, fans: [] })
   }
 
-  // Join corners only across same-(layer, part) edges below the crease threshold.
-  // Keeping partId distinct per fan guarantees every vertex corner carries the
-  // exact partId of its triangles (corner[19] in 0..=31) for per-part culling.
+  // Two corner unions over the same edges. `parent` joins same-(layer, part) corners below the crease
+  // threshold into emitted fans, so every vertex carries the exact partId of its triangles (tags[3] in
+  // 0..=31) for per-part culling and HMS1 validation. `shade` ignores part and joins the same corners
+  // across front door / rear door / fender borders, so both sides of a part seam get one normal and the
+  // seam shows no brightness step.
   const parent = Int32Array.from({ length: faces.length * 3 }, (_, i) => i)
-  const root = (i) => {
-    while (parent[i] !== i) {
-      parent[i] = parent[parent[i]]
-      i = parent[i]
+  const shade = Int32Array.from(parent)
+  const find = (set, i) => {
+    while (set[i] !== i) {
+      set[i] = set[set[i]]
+      i = set[i]
     }
     return i
   }
+  const root = (i) => find(parent, i)
   const vertexCount = exterior.positions.length / 3
   const edges = new Map()
   for (let f = 0; f < faces.length; f++) {
@@ -227,12 +233,16 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
         continue
       }
       const other = faces[edge.f]
-      if (other.chart.layer !== chart.layer || other.part !== part || dot(other.normal,normal) < CREASE) continue
+      if (other.chart.layer !== chart.layer || dot(other.normal,normal) < CREASE) continue
+      shade[find(shade, 3*f+i)] = find(shade, 3*edge.f+edge.j)
+      shade[find(shade, 3*f+j)] = find(shade, 3*edge.f+edge.i)
+      if (other.part !== part) continue
       parent[root(3*f+i)] = root(3*edge.f+edge.j)
       parent[root(3*f+j)] = root(3*edge.f+edge.i)
     }
   }
   const fans = new Map(), byVertex = new Map(), samples = []
+  const shades = new Map()
   for (let f = 0; f < faces.length; f++) {
     const face = faces[f]
     const layer = face.chart.layer
@@ -242,19 +252,39 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
       let fan = fans.get(key)
       if (!fan) {
         const vertex = (face.ids[i] * 8 + layer) * 32 + part
-        fan = { p: face.points[i], layer, part, vertex, sum: [0,0,0], charts: new Map(), neighbors: new Set() }
+        const shadeKey = find(shade, 3*f+i)
+        let group = shades.get(shadeKey)
+        if (!group) {
+          group = { p: face.points[i], layer, sum: [0,0,0], faces: [] }
+          shades.set(shadeKey, group)
+        }
+        fan = { p: face.points[i], layer, part, vertex, group, charts: new Map() }
         fans.set(key, fan)
         byVertex.set(vertex, (byVertex.get(vertex) ?? 0) + 1)
       }
       const n = geometricNormals[f]
-      for (let axis = 0; axis < 3; axis++) fan.sum[axis] += n[axis]
+      for (let axis = 0; axis < 3; axis++) fan.group.sum[axis] += n[axis]
+      fan.group.faces.push(f)
       face.fans.push(fan)
     }
   }
-  for (const fan of fans.values()) {
-    fan.normal = dot(fan.sum, fan.sum) > 1e-12 ? unit(fan.sum) : [1, 0, 0]
-    fan.crease = byVertex.get(fan.vertex) > 1
-    samples.push(...fan.p, ...fan.normal, fan.layer)
+  for (const fan of fans.values()) fan.crease = byVertex.get(fan.vertex) > 1
+  // Each group samples the source at its vertex and at PATCH_STEPS points on the way to every incident
+  // face centroid. Averaging them over the vertex's own patch filters the source's micro-noise to the
+  // reduced mesh's density, which a single point sample aliases into torn, faceted bands.
+  for (const group of shades.values()) {
+    group.normal = dot(group.sum, group.sum) > 1e-12 ? unit(group.sum) : [1, 0, 0]
+    group.samples = [[group.p, group.normal, 1]]
+    for (const f of group.faces) {
+      const { points } = faces[f]
+      const centroid = blend(points, [1/3,1/3,1/3])
+      const area = Math.hypot(...geometricNormals[f]) * 0.5
+      for (let k = 1; k <= PATCH_STEPS; k++) {
+        const t = k / PATCH_STEPS
+        group.samples.push([blend([group.p, centroid], [1 - t, t]), unitNormals[f], area / PATCH_STEPS])
+      }
+    }
+    for (const [p, n] of group.samples) samples.push(...p, ...n, group.layer)
   }
 
   const lookup = heroSurface(source.positions, source.indices, source.labels)
@@ -267,48 +297,25 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     return dot(raw,raw) > 0 ? unit(axes.map((axis) => dot(axis, raw))) : fallback
   }
 
+  // Keep the 322K source normal wherever it agrees with the reduced surface: it carries the shoulder
+  // line, hood creases and arch lips that ~42K QEM triangles cannot hold in their facets. Samples past
+  // the crease threshold are dropped, and the facet fan normal stands in only where none agree. No
+  // fairing follows: Wave 5A mirror-zebra counts fell with every pass tried (#584).
   let sampleIndex = 0
-  for (const fan of fans.values()) {
-    const hit = matches.subarray(sampleIndex, sampleIndex + 5)
-    sampleIndex += 5
-    const sourceNormal = hit[0] < 0
-      ? fan.normal
-      : normalAt(sourceCorners(hit[0]), hit.subarray(1,4), fan.normal)
-    fan.transferred = dot(sourceNormal,fan.normal) >= CREASE ? sourceNormal : fan.normal
-  }
-
-  // Smooth layers: paint, glass and lamp lenses. Their transferred source normals carry AI-GLB
-  // micro-noise, so they keep only a light share of it before the multi-pass fairing below.
-  const SMOOTH_LAYER = (layer) => layer <= 1 || layer === 4
-  const CREASE_FAIR = Math.cos(32 * Math.PI / 180)
-  for (const fan of fans.values()) {
-    if (SMOOTH_LAYER(fan.layer)) fan.transferred = unit(blend([fan.transferred, fan.normal], [0.18, 0.82]))
-  }
-
-  // Bilateral smoothing follows each connected paint or glass fan.
-  // At a crease, keep the two sides separate and limit smoothing to the
-  // interior of each side. Spatial weights keep dense microfacets from
-  // pulling the highlights away from larger nearby panels.
-  for (const { fans: corners, chart } of faces) {
-    if (!SMOOTH_LAYER(chart.layer)) continue
-    for (const fan of corners) for (const other of corners) {
-      if (fan !== other && dot(fan.normal,other.normal) >= CREASE_FAIR) fan.neighbors.add(other)
+  for (const group of shades.values()) {
+    const sum = [0,0,0]
+    for (const [, , weight] of group.samples) {
+      const hit = matches.subarray(sampleIndex, sampleIndex + 5)
+      sampleIndex += 5
+      if (hit[0] < 0) continue
+      const n = normalAt(sourceCorners(hit[0]), hit.subarray(1,4), null)
+      if (!n || dot(n, group.normal) < CREASE) continue
+      for (let axis = 0; axis < 3; axis++) sum[axis] += n[axis] * weight
     }
+    group.samples = null
+    group.transferred = dot(sum, sum) > 1e-12 ? unit(sum) : group.normal
   }
-  for (let pass = 0; pass < 52; pass++) {
-    for (const fan of fans.values()) {
-      if (!fan.neighbors.size) continue
-      const sum = fan.transferred.map((x) => x * 0.35)
-      for (const other of fan.neighbors) {
-        const cosine = dot(fan.transferred,other.transferred)
-        if (cosine < CREASE_FAIR) continue
-        const weight = ((cosine-CREASE_FAIR)/(1-CREASE_FAIR)) ** 2 / Math.max(0.4,Math.hypot(...difference(fan.p,other.p)))
-        for (let axis = 0; axis < 3; axis++) sum[axis] += other.transferred[axis] * weight
-      }
-      fan.next = unit(sum)
-    }
-    for (const fan of fans.values()) if (fan.next) fan.transferred = fan.next
-  }
+  for (const fan of fans.values()) fan.transferred = fan.group.transferred
 
   // Optional localized normal fairing zones (e.g. central white front bumper bar between kidneys and lower grille)
   // that gently smooth diagonal QEM facets across painted fascia bars without softening chrome or intake creases.

@@ -46,6 +46,8 @@ export const RICHTER_K3_OVERRIDES = Object.freeze({
   minIslandTris: 16,
   semanticPasses: 6,
   panelRecessCells: 0.0,
+  // Kept after the Wave 5A mirror-zebra gate (#584): off leaves QEM keeping source noise (choppy
+  // bands everywhere), and half strength scored no better than this on door and hood transitions.
   fairing: Object.freeze({
     normalIters: 6,
     vertexIters: 8,

@@ -269,8 +269,10 @@ const TRIM_MATTE = 2
  * `inset` and `depth` fine cells under the surface, along smoothed per-part vertex normals. The
  * exterior is only read, so its topology, euler and silhouette are unchanged. Returns an HMS1 extra
  * (`TRIM_MATTE`, `flags = 4` double-sided and exempt from exterior support culling) or null.
+ * The 0.25 inset is twice the 0.125-cell float16 step at x >= 128, so the rim's top edge cannot
+ * quantize up through the panel (the black sliver above the kidney grille, #584).
  */
-export function buildHeroPanelRims(exterior, { depth = 0.55, inset = 0.08, partMask = HERO_RIM_PART_MASK } = {}) {
+export function buildHeroPanelRims(exterior, { depth = 0.55, inset = 0.25, partMask = HERO_RIM_PART_MASK } = {}) {
   const parts = exterior.parts
   if (!parts || parts.length * 3 !== exterior.indices.length) throw new Error('hero panel rims need per-face parts')
   const core = stageHeroGeometry(exterior.positions, exterior.indices)
