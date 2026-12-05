@@ -584,8 +584,8 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   const scale = (c: V3, k: number): V3 => [c[0] * k, c[1] * k, c[2] * k]
 
   // Linear colours: matte rubber a little lighter than the arch liner behind it, the alloy the look's own.
-  const RUBBER_TREAD: V3 = [0.016, 0.017, 0.018]
-  const RUBBER_SIDE: V3 = [0.024, 0.025, 0.027]
+  const RUBBER_TREAD: V3 = [0.010, 0.0105, 0.011]
+  const RUBBER_SIDE: V3 = [0.013, 0.0135, 0.0145]
   const ALLOY: V3 = look.rim ? lin(look.rim) : [0.40, 0.44, 0.49]
   const LIP: V3 = look.rim ? lin(look.rim.map((v) => Math.min(1, v * 1.1))) : [0.50, 0.53, 0.58]
   const BARREL: V3 = scale(ALLOY, 0.32)
