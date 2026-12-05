@@ -12,14 +12,14 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
 
 /** The hero layers, in `OEM_LAYER_MATERIAL_ID` order (engine/page/hero-mesh.ts); 7 is a cut core, 255 nothing. */
 export const ORACLE_LAYERS = Object.freeze(['BODY_PAINT', 'GLASS', 'TRIM_MATTE', 'CHROME_METAL', 'LAMP', 'CABIN_SHELL', 'BADGE_PLATE', 'CUT_CORE'])
 export const LAYER = Object.freeze(Object.fromEntries(ORACLE_LAYERS.map((name, i) => [name, i])))
 export const NO_LAYER = 255
-/** HERO_SUBROLE.GRILLE_INTAKE (engine/sf/hero-mesh.mjs) on TRIM_MATTE: the kidney and intake backing. */
-export const GRILLE_INTAKE_SUBROLE = 9
+/** The kidney and intake backing's sub-role on TRIM_MATTE (page/hero-limits.mjs `HERO_SUBROLES`). */
+export const GRILLE_INTAKE_SUBROLE = HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE
 /** The debug `role` colours the hero shader writes per layer (`display`, DEBUG 1): the page decodes against these. */
 export const ROLE_COLOURS = Object.freeze([[.85, .21, .24], [.08, .65, .76], [.23, .37, .71], [.54, .57, .65], [1, .67, .13], [.38, .24, .16], [.84, .18, .50], [.34, .32, .30]])
 

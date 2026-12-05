@@ -9,7 +9,7 @@ import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { heroPaintFinish, vehicleHero } from '../page/hero-vehicle.ts'
 import { palette } from '../page/march.ts'
-import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '../sf/hero-bake.mjs'
@@ -263,7 +263,7 @@ function assertRearReflectorsMatchMask(bytes, size) {
       const face = rear.ids[pixel]
       if (face === 0xffffffff || mask[pixel] !== MASK_ID.PAINT) continue
       const corner = vertexStart + 20*indices[3*face]
-      assert.ok(data.getUint8(corner+16) !== HERO_LAYER.LAMP || data.getUint8(corner+18) !== HERO_SUBROLE.GENERIC,
+      assert.ok(data.getUint8(corner+16) !== HERO_LAYER.LAMP || data.getUint8(corner+18) !== 0,
         `Rear reflector extends onto paint at (${pixel%W}, ${row})`)
     }
   }
@@ -507,7 +507,7 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
   const tips = buildHeroExhaustTips(spec.exhaustTips)
   const chrome = tips.triangles.filter((t) => t.layer === 3)
   assert.equal(chrome.length, 2 * 2 * 2 * 16 * 2)
-  assert.ok(chrome.every((t) => t.sub === HERO_SUBROLE.DARK_CHROME))
+  assert.ok(chrome.every((t) => t.sub === HERO_SUBROLES.CHROME_METAL.DARK_CHROME))
   for (const { ids } of chrome) {
     const [u0, u1, u2] = ids.map((i) => tips.vertices[i].uv.map((x) => Math.round(x * 65535)))
     assert.notEqual((u1[0] - u0[0]) * (u2[1] - u0[1]), (u1[1] - u0[1]) * (u2[0] - u0[0]), 'a dark-chrome face has degenerate UVs')

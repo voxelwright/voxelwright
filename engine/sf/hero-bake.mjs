@@ -12,11 +12,11 @@ import { buildHeroEngineBay, buildHeroExhaustTips, buildHeroWheelArchLiners, mer
 import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
 import { deriveGenericVehicleCuts, detectVehicleLandmarks } from './hero-landmarks.mjs'
 import {
-  HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, buildHeroPanelRims, inspectHeroTopology,
+  MAX_HMS_BYTES, MAX_HMS_TRIANGLES, buildHeroPanelRims, inspectHeroTopology,
   packHeroMesh, prepareAndReduceHeroExterior, quantizeHeroExterior, reduceHeroExterior,
 } from './hero-mesh.mjs'
 import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
-import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID, heroSubrole } from '../page/hero-limits.mjs'
 import { HERO_VEHICLES, heroVehicle } from './hero-vehicles.mjs'
 import { buildHeroEquipment } from './hero-equipment.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
@@ -101,7 +101,8 @@ function markRoles(exterior, size, marks) {
   const roles = new Uint8Array(exterior.labels.length)
   for (const { view, layer, role, line, radius } of marks ?? []) {
     const { W, H, ids } = views[view]
-    if (!Object.hasOwn(HERO_SUBROLE,role)) throw new Error(`unknown Richter detail subrole ${role}`)
+    const sub = heroSubrole(layer, role)
+    if (sub === undefined) throw new Error(`unknown sub-role ${role} on layer ${layer}`)
     for (let i = 1; i < line.length; i++) {
       const [ax,ay] = line[i-1], [bx,by] = line[i]
       const dx = bx-ax, dy = by-ay, span = dx*dx+dy*dy
@@ -110,7 +111,7 @@ function markRoles(exterior, size, marks) {
           const t = Math.max(0, Math.min(1, ((x-ax)*dx+(y-ay)*dy)/span))
           if ((x-ax-t*dx)**2 + (y-ay-t*dy)**2 > radius**2) continue
           const face = ids[y*W+x]
-          if (exterior.labels[face] === layer) roles[face] = HERO_SUBROLE[role]
+          if (exterior.labels[face] === layer) roles[face] = sub
         }
       }
     }

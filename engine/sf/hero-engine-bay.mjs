@@ -2,12 +2,12 @@
 // arch liners / undertray sealing for curve-sliced multi-part hero vehicles (#584).
 // Parameterized by bay box and wheel wells so Cars #2-#11 share the exact same builder.
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { HERO_SUBROLE } from './hero-mesh.mjs'
+import { HERO_SUBROLES } from '../page/hero-limits.mjs'
 
 const TRIM_MATTE = 2
 const CHROME_METAL = 3
 // Engine bay sub-roles read by hero-mesh.ts's ENGINE_BAY shading (0 stays deep undercoat black).
-export const BAY_COVER = 1, BAY_CAP = 2, BAY_FRAME = 3, BAY_TANK = 4
+export const { BAY_COVER, BAY_CAP, BAY_FRAME, BAY_TANK } = HERO_SUBROLES.TRIM_MATTE
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
 const add = (a, b, s = 1) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
@@ -300,7 +300,7 @@ export function buildHeroWheelArchLiners({
 export function buildHeroExhaustTips({ tips, x, depth = 1.6, mid, segments = 16, part = HERO_PART_ID.REAR_BUMPER, finish = 'chrome' }) {
   if (finish !== 'chrome' && finish !== 'dark') throw new Error(`unknown exhaust tip finish ${finish}`)
   const b = createBuilder()
-  const chromeSub = finish === 'dark' ? HERO_SUBROLE.DARK_CHROME : 0
+  const chromeSub = finish === 'dark' ? HERO_SUBROLES.CHROME_METAL.DARK_CHROME : 0
   for (const { z, y, r, rIn } of tips) {
     for (const side of [-1, 1]) {
       const zc = mid + side * Math.abs(z - mid)

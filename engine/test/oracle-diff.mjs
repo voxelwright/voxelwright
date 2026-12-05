@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { HERO_SUBROLE } from '../sf/hero-mesh.mjs'
+import { HERO_SUBROLES } from '../page/hero-limits.mjs'
 import {
   analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
@@ -122,7 +122,7 @@ function scene() {
     else if (x >= 31 && x < 34) paintPixel(c, x, y, { layer: LAYER.CHROME_METAL, baked: 240, raw: 200 })
     else paintPixel(c, x, y, { layer: LAYER.TRIM_MATTE, baked: TRIM_SRC + TINT, raw: TRIM_SRC, subrole: GRILLE_INTAKE_SUBROLE })
   }
-  assert.equal(GRILLE_INTAKE_SUBROLE, HERO_SUBROLE.GRILLE_INTAKE, 'the copied subrole id matches the bake')
+  assert.equal(GRILLE_INTAKE_SUBROLE, HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE, 'the copied subrole id matches the bake')
   const f = captureFields(c, { tolerancePx: 1 })
   assert.equal(f.paintTrim[20 * W + 30], 0, 'the slat side between backing and chrome is enclosed')
   assert.equal(f.paintTrim[5 * W + 30], 1, 'paint 7 px above the backing is still read')
