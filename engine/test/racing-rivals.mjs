@@ -156,7 +156,7 @@ const init = {
     for (let i = 0; i < 10; i++) step(0.05)
     return true
   },
-  drive: { hold: false, boost: null }, throttle: () => false, nitroKey: () => false,
+  drive: { hold: false, boost: null, keep: false }, wrecked: () => false, reset: async () => true, mend: () => {}, throttle: () => false, nitroKey: () => false,
   look: () => () => {}, modal: () => {}, shared: () => false, street: () => st, notice: () => {}, storage: null,
   ui: { menu: () => ({ isOpen: false, open() {}, close() {}, handleKey: () => false, destroy() {} }), hud: () => ({ update() {}, finish() {}, handleKey: () => false, destroy() {} }) },
 }
@@ -225,10 +225,12 @@ console.log('3. two minutes with the eye on the grid')
 
 console.log('4. a restart')
 {
-  racingFeature.key({ code: 'KeyR' })
+  // (While racing R puts the player's car back on the course, #704; a restart is the finish card's R or the countdown's.)
+  if (racingFeature.state === 'racing') racingFeature.race.restart()
+  else racingFeature.key({ code: 'KeyR' })
   for (let i = 0; i < 60; i++) { tick(1 / 20); await new Promise((r) => setTimeout(r, 1)) }
   const onGrid = st.snapshot(view.eye[0], view.eye[2], 1000).filter((c) => c.racer)
-  check(racingFeature.state === 'countdown' && racingFeature.rivals === RIVALS && onGrid.length === RIVALS, `R: the countdown again, every rival back on the grid as a street car (${onGrid.length})`)
+  check(racingFeature.state === 'countdown' && racingFeature.rivals === RIVALS && onGrid.length === RIVALS, `a restart: the countdown again, every rival back on the grid as a street car (${onGrid.length})`)
   racingFeature.end()
   check((st.holdGrid?.(null).length ?? 0) === 0 && racingFeature.rivals === 0, 'end: no rivals, nothing held')
 }

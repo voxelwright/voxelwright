@@ -8,6 +8,7 @@ import {
   ON_COURSE, checkpointGuide, countdownLabel, deriveFinish, deriveHud, finishActionForKey, formatDelta, formatDistance, formatLap, formatPosition,
   formatSpeed, formatTime, raceHud,
 } from '../page/racing/race-hud.ts'
+import { routeGuide, LOOK_MAX, LOOK_MIN } from '../page/racing/race-route.ts'
 import { RACE_MAP_COLORS, copFlash, drawRaceMapLayer } from '../page/racing/race-minimap.ts'
 import { readFileSync } from 'node:fs'
 import { DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, menuCourses, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
@@ -20,6 +21,7 @@ const COURSES = menuCourses(parseCourses(JSON.parse(readFileSync(new URL('../sf/
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps
+const near_ = (a, b) => Math.abs(a - b) < 1e-6
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 // ── A stand-in DOM: just what the three files touch ────────────────────────────────────────────────────────────────
@@ -74,6 +76,55 @@ check(formatLap(2, 2) === '2/2' && formatLap(3, 2) === '2/2' && formatLap(0, 3) 
 check(formatTime(42.349) === '42.34' && formatTime(62.35) === '1:02.35' && formatTime(0) === '0.00' && formatTime(NaN) === '0.00', 'time: truncated hundredths, minutes past 60 s')
 check(formatDistance(42, 'kmh') === '42 m' && formatDistance(480, 'kmh') === '480 m' && formatDistance(1250, 'kmh') === '1.3 km', 'distance in metres and kilometres')
 check(formatDistance(100, 'mph') === '330 ft' && formatDistance(2000, 'mph') === '1.2 mi', 'distance in feet and miles for mph')
+
+// ── 1b. The arrow along the road (#704: the lead's look at 2110 m) ───────────────────────────────────────────────────
+console.log('route arrow')
+{
+  // Bay to Broadway's tunnel, in metres: from the east portal west through the bore, a turn at its far end and back east on the
+  // road beside it (25 m off) to Washington Square, so from the bore the next gate lies behind the car.
+  const line = [53023.6, 66290.2, 51868.9, 66507.9, 51542.6, 66566.9, 51100, 66640, 51100, 66600, 51600, 66535, 51921.6, 66176]
+  const gates = [{ x: 51868.9, z: 66507.9, radius: 16 }, { x: 51542.6, z: 66566.9, radius: 16 }, { x: 51921.6, z: 66175.7, radius: 16 }]
+  const g = routeGuide(line, gates)
+  check(g && g.gateAt.length === 3 && g.gateAt.every((s, i) => i === 0 || s > g.gateAt[i - 1]) && g.gateAt[2] > g.gateAt[1] + 800, `the gates stand in order along the line (at ${g?.gateAt.map(Math.round).join(', ')} of ${Math.round(g?.length ?? 0)} m)`)
+  const out = { bearing: 0, distance: 0, onRoute: false }
+  // The car driven along the line, a point every 10 m, facing the way each stretch runs.
+  const pts = []
+  for (let i = 0; i + 3 < line.length; i += 2) {
+    const dx = line[i + 2] - line[i], dz = line[i + 3] - line[i + 1], len = Math.hypot(dx, dz), yaw = Math.atan2(dx, -dz)
+    for (let d = 0; d < len; d += 10) pts.push({ x: line[i] + (dx * d) / len, z: line[i + 1] + (dz * d) / len, yaw, bore: i === 4 })
+  }
+  // Driven along the whole line: the car's place only moves forward, the distance only falls, the road beside the bore (25 m
+  // off) is not taken for it on the way back, and on the straight through the bore the arrow stays near the nose.
+  let prev = Infinity, worst = 0, off = 0, maxBearing = 0, atBore = null
+  for (const p of pts) {
+    const o = g.update(p, 20, 2, out)
+    if (!o.onRoute) { off++; continue }
+    if (o.distance > prev + 1e-6) worst = Math.max(worst, o.distance - prev)
+    prev = o.distance
+    if (p.bore && p.x > 51100 + 150) maxBearing = Math.max(maxBearing, Math.abs(o.bearing))
+    if (p.bore && !atBore && p.x <= 51172) atBore = { ...o, p }
+  }
+  check(off === 0 && worst === 0, `driving the line end to end the distance only falls and the car is never lost (${pts.length} points, ${off} off the route, worst rise ${worst.toFixed(1)} m)`)
+  // Heading west in the bore, 750 m (east-west) from the gate, as the frame at 2110 m shows: the straight line points behind, the road ahead.
+  const carAt = atBore.p, straight = checkpointGuide(carAt, gates[2])
+  check(Math.abs(straight.bearing) > 2.4, `(the straight line to the gate points behind the car there: ${straight.bearing.toFixed(2)} rad, ${Math.round(straight.distance)} m)`)
+  check(atBore.onRoute && Math.abs(atBore.bearing) < 0.12 && maxBearing < 0.12, `heading west in the bore, the arrow points ahead along it (${atBore.bearing.toFixed(3)} rad here, at most ${maxBearing.toFixed(3)} rad along the straight)`)
+  check(atBore.distance > straight.distance + 150 && Math.abs(atBore.distance - (g.gateAt[2] - (g.gateAt[1] + Math.hypot(carAt.x - 51542.6, carAt.z - 66566.9)))) < 1, `and the distance is the road's, ${Math.round(atBore.distance)} m, not the straight line's ${Math.round(straight.distance)} m`)
+  // The look-ahead: 40 m standing, 80 m from 30 m/s, and never past the gate.
+  g.reset()
+  const on = { x: 53023.6 + (51868.9 - 53023.6) * 0.1, z: 66290.2 + (66507.9 - 66290.2) * 0.1 }, yawE = Math.atan2(51868.9 - 53023.6, -(66507.9 - 66290.2))
+  const slow = g.update({ ...on, yaw: yawE + 0.5 }, 0, 0, { ...out }), fast = (g.reset(), g.update({ ...on, yaw: yawE + 0.5 }, 40, 0, { ...out }))
+  check(LOOK_MIN === 40 && LOOK_MAX === 80 && Math.abs(slow.bearing + 0.5) < 0.02 && Math.abs(fast.bearing + 0.5) < 0.02, 'on a straight stretch the arrow is the car\'s yaw off the line whatever the look-ahead')
+  const near = routeGuide([0, 0, 0, -200, 100, -300], [{ x: 0, z: -20, radius: 5 }]).update({ x: 0, z: 0, yaw: 0 }, 30, 0, { ...out })
+  check(near.onRoute && Math.abs(near.bearing) < 1e-6 && near.distance > 15 && near.distance < 25, `a gate nearer than the look-ahead is aimed at itself (${near.distance.toFixed(1)} m)`)
+  const bend = routeGuide([0, 0, 0, -20, 100, -20], [{ x: 100, z: -20, radius: 5 }]).update({ x: 0, z: 0, yaw: 0 }, 0, 0, { ...out })
+  check(bend.onRoute && bend.bearing > 0.3 && bend.bearing < 1.2, `40 m ahead of the car on a turn to the right, the arrow leans right (${bend.bearing.toFixed(2)} rad)`)
+  // Off the line (a shortcut, a break) or past a gate not taken: the straight line.
+  const lost = g.update({ x: 51000, z: 67500, yaw: 0 }, 20, 2, { ...out }), back = (g.reset(), g.update({ x: 51921.6, z: 66176 - 60 + 1, yaw: 0 }, 20, 0, { ...out }))
+  check(lost.onRoute === false && near_(lost.distance, Math.hypot(51921.6 - 51000, 66175.7 - 67500)), `off the line the arrow falls back to the straight line (${Math.round(lost.distance)} m)`)
+  check(g.update({ x: 0, z: 0, yaw: 0 }, 0, 9) === null && routeGuide([1, 1], []) === null, 'no such gate, or a line with no length, gives no guide')
+  void back
+}
 
 console.log('split delta')
 {

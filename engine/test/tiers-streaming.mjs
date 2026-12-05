@@ -319,6 +319,47 @@ check('a stall restarts the schedule: no burst of catch-up frames afterwards', (
   assert.equal(p.due(1533.4), true)
   p.reset(); assert.equal(p.due(2000), true); assert.equal(p.due(2001), false)
 })
+/** Refreshes of a display at `hz` with Gaussian rAF jitter (`sd` ms, Box-Muller, seeded): Gate 1 measured sd 1.07 ms (#704). */
+const refreshes = (hz, seconds, sd, seed = 11) => {
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+  const out = []
+  for (let i = 0; i < hz * seconds; i++) out.push(i * (1000 / hz) + sd * Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd()))
+  return out
+}
+/** Each admitted interval in whole refreshes. */
+const vsyncsOf = (times, hz) => times.slice(1).map((t, i) => Math.round((t - times[i]) / (1000 / hz)))
+check('30 on 60 Hz with Gaussian rAF jitter (sd 1.2 ms): every frame two refreshes apart for a minute (#704)', () => {
+  const p = createFramePacer(30)
+  const t = refreshes(60, 60, 1.2).filter((now) => p.due(now))
+  const v = vsyncsOf(t, 60)
+  const off = v.filter((n) => n !== 2).length
+  assert.equal(off, 0, `${off} of ${v.length} intervals were not two refreshes: ${[...new Set(v)].join(', ')}`)
+})
+check('30 on a display a little off 60 Hz (59.9 and 60.1, jittered): no refresh skipped as the schedule drifts (#704)', () => {
+  for (const hz of [59.9, 60.1]) {
+    const p = createFramePacer(30)
+    const v = vsyncsOf(refreshes(hz, 120, 0.8).filter((now) => p.due(now)), hz)
+    assert.equal(v.filter((n) => n !== 2).length, 0, `${hz} Hz: ${[...new Set(v)].join(', ')}`)
+  }
+})
+check('a refresh the browser never offered: the late frame restarts the schedule, no 17 ms catch-up frame (#704)', () => {
+  const p = createFramePacer(30)
+  const ms = 1000 / 60
+  for (let i = 0; i <= 20; i++) p.due(i * ms) // learn 60 Hz, frames at 0, 2, 4 ... 20
+  // Refresh 22 (the due one) is not offered: the GPU was behind. Refresh 23 is late, and is drawn.
+  assert.equal(p.due(23 * ms), true, 'the late frame is drawn at once')
+  assert.equal(p.due(24 * ms), false, 'one refresh after a late frame is not a frame (it was: 50 ms then 17 ms)')
+  assert.equal(p.due(25 * ms), true, 'a whole interval after the late frame')
+  assert.equal(p.due(26 * ms), false)
+  assert.equal(p.due(27 * ms), true)
+})
+check('30 on 120 Hz: the pacer learns the refresh and draws every fourth one, jittered (#704)', () => {
+  const p = createFramePacer(30)
+  const t = refreshes(120, 20, 0.6).filter((now) => p.due(now))
+  assert.ok(Math.abs(p.period - 1000 / 120) < 0.3, `learned ${p.period}`)
+  const v = vsyncsOf(t, 120).slice(4)
+  assert.equal(v.filter((n) => n !== 4).length, 0, `${[...new Set(v)].join(', ')}`)
+})
 check('fixed step: 120 Hz at 60 fps is 2 steps a frame, 240 Hz at 30 fps is 8, alpha stays in [0, 1)', () => {
   const a = createFixedStep(120)
   for (let i = 0; i < 600; i++) { const r = a.advance(1000 / 60); assert.equal(r.steps, 2); assert.ok(r.alpha >= 0 && r.alpha < 1) }

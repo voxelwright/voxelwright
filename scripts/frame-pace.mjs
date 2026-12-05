@@ -292,16 +292,17 @@ async function driveRace(page, tool) {
   let state = 'countdown', last = 0, pilot = null
   while (Date.now() - startedAt < seconds * 1000) {
     await page.waitForTimeout(1000)
-    ;({ state, pilot } = await page.evaluate(() => ({ state: globalThis.engine.features.get('racing').state, pilot: globalThis.__racePilot?.status() ?? null })))
+    let resets
+    ;({ state, pilot, resets } = await page.evaluate(() => ({ state: globalThis.engine.features.get('racing').state, pilot: globalThis.__racePilot?.status() ?? null, resets: globalThis.engine.features.get('racing').resets })))
     if (state === 'finished' || state === 'idle' || pilot?.error) break
-    if (Date.now() - last > 10_000) { last = Date.now(); say(`  ${Math.round((Date.now() - startedAt) / 1000)} s: ${state}, gate ${pilot?.taken}/${pilot?.total}, ${pilot?.alongM}/${pilot?.lineM} m along the line, ${pilot?.recoveries} recoveries`) }
+    if (Date.now() - last > 10_000) { last = Date.now(); say(`  ${Math.round((Date.now() - startedAt) / 1000)} s: ${state}, gate ${pilot?.taken}/${pilot?.total}, ${pilot?.alongM}/${pilot?.lineM} m along the line, ${pilot?.recoveries} recoveries, ${resets ?? 0} resets`) }
   }
   const recordedS = Math.round((Date.now() - startedAt) / 100) / 10
   pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
   const after = await page.evaluate(() => {
     const f = globalThis.engine.features.get('racing'), r = f.race
     const standings = r ? r.standings().map((s) => ({ racerId: s.racerId, name: s.name, place: s.place, finished: s.finished, finishS: s.finishMs === null ? null : s.finishMs / 1000, taken: s.taken, total: s.total, distanceM: Math.round(s.distanceM) })) : []
-    return { state: f.state, standings, rivals: f.rivals, rivalsOnStreet: f.rivalsOnStreet, cops: f.cops, clockS: r ? r.clockMs / 1000 : null }
+    return { state: f.state, standings, rivals: f.rivals, rivalsOnStreet: f.rivalsOnStreet, cops: f.cops, clockS: r ? r.clockMs / 1000 : null, wrecks: f.wrecks ?? null, resets: f.resets ?? null }
   })
   const me = after.standings.find((s) => s.racerId === 'player')
   const finished = after.state === 'finished' && !!me?.finished
@@ -315,6 +316,8 @@ async function driveRace(page, tool) {
     result: {
       course: id, finished, finishS: me?.finishS ?? null, place: me?.place ?? null, gatesTaken: me?.taken ?? pilot?.taken ?? 0, gatesTotal: me?.total ?? pilot?.total ?? 0,
       standings: after.standings, rivals: after.rivals, cops: after.cops, recordedS, pilot,
+      // Wrecks the player's car had, and times it was put back on the course (features/racing.ts, #704).
+      wrecks: after.wrecks, resets: after.resets,
     },
   }
 }

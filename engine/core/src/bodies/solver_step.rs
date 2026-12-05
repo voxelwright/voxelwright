@@ -1395,6 +1395,11 @@ impl Bodies {
             if let Some(live) = &mut b.live {
                 live.jolt = live.jolt.max(knock);
             }
+            // A kept vehicle (a racer's car, #704) is spared and marked wrecked: the page puts it back on the course.
+            let fails = match &mut b.live {
+                Some(live) if fails && live.keep => { live.wrecked = true; false }
+                _ => fails,
+            };
             let b = &self.list[i];
             if b.count >= WHOLE && !b.asleep && fails && !b.live.as_ref().is_some_and(|live| live.figure) {
                 let whole = self.take_out(i, false);

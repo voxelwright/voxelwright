@@ -35,10 +35,10 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 /** Poses `glbBytes` with `pose`, checks its components and rasters the five views (scale 4) of the body. */
 export async function stageHeroMasks(glbBytes, pose) {
-  const { getFineCore, wasmBakeMesh, wasmBakeRasterViews } = await import('../page/fine-core.ts')
+  const { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } = await import('../page/fine-core.ts')
   const glb = readGlb(glbBytes, { hero: true })
   const baked = wasmBakeMesh(glb.verts, glb.indices, { ...pose, largestComponentOnly: true })
-  if (!baked) throw new Error('wasmBakeMesh failed (is engine/page/core.wasm built? npm --prefix engine run core)')
+  if (!baked) throw new Error(describeCoreFailure('wasmBakeMesh'))
   const { components, membership } = inspectHeroTopology(baked.posedVerts, glb.indices)
   if (components.length !== 5 || components.some((c) => c.invalidEdges)) {
     throw new Error(`expected a body and 4 wheels with no invalid edges, got ${JSON.stringify(components.map((c) => [c.triangles, c.invalidEdges]))}`)

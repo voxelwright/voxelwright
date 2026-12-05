@@ -5815,6 +5815,23 @@ async function main() {
       },
       grid,
       drive: alive.race,
+      wrecked: () => !!alive.riding?.state?.wrecked,
+      // A wreck's (or R's) reset (#704): the car it drives, else one made for someone on foot, put down on the course
+      // facing the race's way, still, and refitted leaving `wear` of its crumple reserve spent; its fire goes out.
+      reset: async (xM, zM, heading, yM, wear) => {
+        const x = Math.round(xM * M), z = Math.round(zM * M)
+        const g = yM !== null ? yM * M : core.ground_at(x, z)
+        if (!(g > -25)) return false
+        const ridden = alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null
+        const car = ridden ?? await alive.spawn(fineCar([x, g + 5, z]))
+        if (!car?.alive) return false
+        alive.place(car, [x, g + 8, z], headingQuat(car.motor.front, heading - Math.PI / 2))
+        alive.kick(car, [0, 0, 0])
+        if (alive.riding !== car) alive.mount(car)
+        alive.refit(car, wear)
+        return true
+      },
+      mend: () => { const r = alive.riding; if (r && (r.controls ?? 'drive') === 'drive') alive.repair(r) },
       throttle: () => controls.held('KeyW') || controls.held('ArrowUp'),
       nitroKey: () => controls.held('ShiftLeft') || controls.held('ShiftRight'),
       look: (config) => {
