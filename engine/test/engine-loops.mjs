@@ -4,16 +4,21 @@
 // sounds like: the firing frequency where the engine's geometry puts it, no
 // click where the loop comes round, off load under on load, and louder with rpm.
 //
-//   node engine/test/engine-loops.mjs [--pack engine/page/sound/ai] [--only b58]
+//   node engine/test/engine-loops.mjs [--pack engine/page/sound/ai] [--only b58] [--node-only]
+//
+// Then, in Chrome, the page itself: told a car by name it plays that car's
+// engine, at the pitch the rpm asks for, in place of the shared engine beds.
 //
 // Prints a row per loop; exits 1 on any failure. Skips (exit 0) when the
 // manifest has no engines yet.
 
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { peaks, rms, db } from './ears.mjs'
+import { chrome, serve } from './kit.mjs'
 import { engineFor, rungs, realRpm } from '../page/sound/sim-engine.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -100,5 +105,85 @@ for (const [id, e] of engines) {
     if (i && on !== undefined && on < level.get(`${rpms[i - 1]}on`) - 1) fail(`${id} ${rpms[i]}: on load quieter than at ${rpms[i - 1]} rpm`)
   }
 }
+if (!args.includes('--node-only')) await inChrome()
 console.log(failed ? `engine-loops: ${failed} failed` : `engine-loops: ${engines.length} engines pass`)
 process.exit(failed ? 1 : 0)
+
+/** Drives each engine's first car through the page's sound at two rpm and listens to `voice.out`. */
+async function inChrome() {
+  console.log('in Chrome')
+  const packServer = createServer((req, res) => {
+    const rel = (req.url || '/').replace(/^\/+/, '').split('?')[0]
+    const full = join(PACK, rel)
+    if (rel.includes('..') || !existsSync(full)) { res.writeHead(404); res.end(); return }
+    res.writeHead(200, { 'Content-Type': rel.endsWith('.json') ? 'application/json' : 'audio/mpeg', 'Access-Control-Allow-Origin': '*' })
+    res.end(readFileSync(full))
+  })
+  await new Promise((r) => packServer.listen(0, '127.0.0.1', r))
+  const app = await serve('/dev/null')
+  const browser = await chrome()
+  try {
+    const page = await (await browser.newContext()).newPage()
+    page.on('pageerror', (e) => fail(`page error: ${e.message}`))
+    await page.goto(`${app.url}/page/sound/lab.html`)
+    await page.mouse.click(100, 100)
+    await page.evaluate(async (url) => {
+      const { sound, SET } = await import('/page/sound/sound.ts')
+      const v = await sound({ aiManifestUrl: url, aiMode: 'ai' })
+      await v.context.resume()
+      await v.ai.ready
+      await v.context.audioWorklet.addModule('/page/sound/tap.ts')
+      const tap = new AudioWorkletNode(v.context, 'village-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] })
+      v.out.connect(tap)
+      const parts = []
+      tap.port.onmessage = (e) => parts.push(e.data)
+      globalThis.__eng = { v, SET, parts }
+    }, `http://127.0.0.1:${packServer.address().port}/manifest.json`)
+    for (const [id, e] of engines) {
+      const car = e.cars[0]
+      // The game's rpm for a real rpm, as sim-engine.ts reads it back.
+      const game = (rpm) => 0.15 + 0.84 * (rpm - e.idle) / (e.redline - e.idle)
+      for (const rpm of [e.idle * 1.6, e.redline * 0.7].map(Math.round)) {
+        const got = await page.evaluate(async ([car, r]) => {
+          const { v, SET, parts } = globalThis.__eng
+          v.ai.engineCar(car)
+          v.set(SET.engineKind, 0); v.set(SET.engineLoad, 1); v.set(SET.engineRpm, r)
+          const until = Date.now() + 8000
+          while (!v.ai.simEngine.live && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50))
+          v.set(SET.engineRpm, r)
+          await new Promise((ok) => setTimeout(ok, 700))
+          parts.length = 0
+          await new Promise((ok) => setTimeout(ok, 1000))
+          const n = parts.reduce((a, p) => a + p.l.length, 0), x = new Float32Array(n)
+          let o = 0
+          for (const p of parts) { x.set(p.l, o); o += p.l.length }
+          return { x: Array.from(x), sr: v.context.sampleRate, id: v.ai.simEngine.id, live: v.ai.simEngine.live }
+        }, [car, game(rpm)])
+        const x = Float32Array.from(got.x)
+        const fire = rpm / 60 * e.cylinders * 2 / (e.stroke ?? 4)
+        const top = peaks(x, got.sr, { size: 1 << Math.floor(Math.log2(x.length)), most: 12, floor: 1e-4 }).filter((q) => q.hz > 15 && q.hz < fire * 4).slice(0, 3)
+        const hit = top.some((q) => Math.abs(q.hz / fire - 1) < 0.05 || Math.abs(q.hz / fire / 2 - 1) < 0.05)
+        console.log(`  ${car} -> ${got.id}${got.live ? '' : ' (not live)'} at ${rpm} rpm: ${db(rms(x)).toFixed(1)} dB, peaks ${top.map((q) => q.hz.toFixed(0)).join('/')} (fire ${fire.toFixed(0)})`)
+        if (got.id !== id || !got.live) fail(`${car}: the page chose ${got.id} (live ${got.live}), want ${id} sounding`)
+        if (!hit) fail(`${car} at ${rpm} rpm: the page's output has no peak at the firing frequency ${fire.toFixed(1)} Hz`)
+        if (!(db(rms(x)) > -45)) fail(`${car} at ${rpm} rpm: the page is silent (${db(rms(x)).toFixed(1)} dB)`)
+      }
+    }
+    // Leaving the car silences it.
+    const after = await page.evaluate(async () => {
+      const { v, SET, parts } = globalThis.__eng
+      v.ai.engineCar(null); v.set(SET.engineRpm, 0)
+      await new Promise((ok) => setTimeout(ok, 500))
+      parts.length = 0
+      await new Promise((ok) => setTimeout(ok, 500))
+      let s = 0, n = 0
+      for (const p of parts) for (const q of p.l) { s += q * q; n++ }
+      return { id: v.ai.simEngine.id, rms: Math.sqrt(s / Math.max(1, n)) }
+    })
+    if (after.id !== null || after.rms > 1e-3) fail(`out of the car the engine still sounds (${after.id}, rms ${after.rms})`)
+  } finally {
+    await browser.close().catch(() => {})
+    app.stop()
+    packServer.close()
+  }
+}
