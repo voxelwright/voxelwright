@@ -144,6 +144,8 @@ interface Car {
   thrown?: boolean
   /** When this car was woken by a driven-vehicle crash (sim seconds), for cap recycling. */
   crashed?: number
+  /** During a race (`raceTraffic`): when this wreck was last in sight (the street's `simTime`, seconds). */
+  seenAt?: number
   /** Last non-waking contact timestamp (seconds), for cooldown on rail/non-motorized vehicles. */
   hitAt?: number
   /** Alive, and still drawn where it stood: until the solver's answers show its body on the road (`wake`). And what is done with it then. */
@@ -821,6 +823,16 @@ export interface Street {
    * turns onto it or into a junction on it. A race's cars and routed cars are not held. Returns the roads held.
    */
   holdGrid(grid: { slots: readonly GridSlot[]; against: boolean; ahead: number } | null): readonly string[]
+  /**
+   * The street's own traffic while a race runs (features/racing.ts, from the grid until the race is cleared; null lets
+   * it go), #704: traffic stays a hazard the player can read, never a wall. `density` (0 to 1, the menu's Traffic) scales
+   * how many cars the street makes. The tunnels on `line` (the racing line, x, z cells) and the roads that lead only into
+   * them are held as `holdGrid` holds a grid's roads, for the whole race: a bore has no way round, so its own cars are
+   * kept out, and those in it now go where they are out of sight. No robotaxi stages a freeze (one frozen now drives
+   * on), a race's car is not woken into a wreck by a crash (it is struck as a bus is), and a wreck goes a second after
+   * it was last in sight, not 180 m away. Returns the roads held.
+   */
+  raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
   /** Tells a race's car what speed to hold (cells a second). False when that car is no longer driving here (the street let it go). */
   pace(carId: number, cellsPerSecond: number): boolean
   /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
@@ -4151,7 +4163,16 @@ export function street(o: {
         if (wasLanding || !retiredUnmoved || c.slot === undefined || c.evicted) hide(c)
         continue
       }
-      if (c.thrown) { if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c); continue }
+      if (c.thrown) {
+        // In a race a wreck goes a second after it was last in sight (#704): kept until the eye was 180 m off, one in the
+        // Broadway Tunnel stood across the racing line for two minutes while the player kept backing off it in view.
+        if (racing && c.crashed !== undefined && lastView) {
+          if (c.seenAt === undefined || !unseen(w.at[0], w.at[2], lastView)) c.seenAt = simTime
+          else if (simTime - c.seenAt > RACE_WRECK_GONE) { sleep(c); raceWrecksStat++; continue }
+        }
+        if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c)
+        continue
+      }
       // A car cut where it stands (#332) is let go of its slot as one driven off is: put to sleep in it, the slot drew
       // the whole car there again.
       const moved = Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25 || o.alive.carved(c.thing)
@@ -4405,7 +4426,7 @@ export function street(o: {
       const n = roads.get(k)
       if (!n) continue
       if (n.blocked || activeCongested.has(n.key)) { anyBlocked = true; continue }
-      if (heldRoads.has(n.key) || !open(n)) continue
+      if (roadHeld(n.key) || !open(n)) continue
       along(r.p, r.cum, r.len, P); along(n.p, n.cum, 0, Q)
       const straight = P.tx * Q.tx + P.tz * Q.tz
       let like = (0.3 + Math.max(0, straight) * 2) * (n.flags & 4 ? 0.3 : 1) * (n.lanes)
@@ -4568,6 +4589,7 @@ export function street(o: {
     const stationBoost = maxStationFactor(eye[0], eye[2])
     const cap = Math.round(70 + 18 * stationBoost)
     want = Math.min(cap, Math.round(want * (1 + 0.35 * stationBoost) * hourly(TRAFFIC, o.hour())))
+    if (racing) want = Math.round(want * racing.density)
     const cars = carModels()
     const firstRobotaxi = ROBOTAXI_SERVICES.length ? robotaxiModels.get(ROBOTAXI_SERVICES[0].id) : undefined
     if ((!cars.length && !firstRobotaxi) || !total) return
@@ -4577,7 +4599,7 @@ export function street(o: {
       let lo = 0, hi = shares.length - 1
       while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
       const r = near[lo]
-      if (!r || heldRoads.has(r.key) || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
+      if (!r || roadHeld(r.key) || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
       const s = random() * r.len, lane = Math.floor(random() * r.lanes)
       lanePoint(r, lane, s, P)
       const sg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
@@ -4653,7 +4675,7 @@ export function street(o: {
       for (let at = moved; at < s0; at += p.apart) {
         let on: (typeof here)[number] | null = null
         for (const h of here) if (h.s0 <= at) on = h
-        if (!on || at - on.s0 > on.r.len || heldRoads.has(on.r.key) || !open(on.r)) continue
+        if (!on || at - on.s0 > on.r.len || roadHeld(on.r.key) || !open(on.r)) continue
         const s = at - on.s0, lane = on.r.lanes - 1
         lanePoint(on.r, lane, s, P)
         const d = Math.hypot(P.x - eye[0], P.z - eye[2])
@@ -5026,7 +5048,16 @@ export function street(o: {
   /** Roads the street's own traffic is kept off (a race's grid and the road ahead of it, `holdGrid`): none spawns on
    * them, none turns onto them; a race's cars and routed cars go as they would. */
   const heldRoads = new Set<string>()
-  const civilHeld = (c: Car, r: Road | null | undefined) => !!r && heldRoads.size > 0 && heldRoads.has(r.key) && c.racer === undefined && !c.macro
+  /** The race on now (`raceTraffic`): how many of its cars the street makes (0 to 1), and the roads held race-long (the tunnels on its line). */
+  let racing: { density: number; held: Set<string> } | null = null
+  /** Seconds a race's wreck stays once out of sight (`raceTraffic`): a second, so a glance back still finds it. */
+  const RACE_WRECK_GONE = 1.0
+  /** Cells either side of a race's line within which a tunnel road is the race's (the bores lie 15 m or more apart). */
+  const RACE_BORE_REACH = 60
+  let raceWrecksStat = 0
+  /** Whether the street's own cars are kept off a road: a race's grid and the road ahead (`holdGrid`), or a race's tunnels (`raceTraffic`). */
+  const roadHeld = (key: string) => heldRoads.has(key) || (racing !== null && racing.held.has(key))
+  const civilHeld = (c: Car, r: Road | null | undefined) => !!r && roadHeld(r.key) && c.racer === undefined && !c.macro
   /** Roads with a line within `reach` cells of (x, z), from the road grid. */
   const roadsNearPoint = (x: number, z: number, reach: number): Road[] => {
     const out = new Set<Road>()
@@ -5432,7 +5463,7 @@ export function street(o: {
         const dEye = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
         const rtPos: [number, number, number] = [c.x, c.y + 11, c.z]
         if (c.rtStuck) {
-          if (nowDrive >= c.rtStuck.until) {
+          if (nowDrive >= c.rtStuck.until || racing) {
             c.rtStuck = undefined
             c.rtCool = nowDrive + 45
             if (dEye < 420) o.onRobotaxiAudio?.({ kind: 'yield', at: rtPos })
@@ -5469,7 +5500,7 @@ export function street(o: {
               why = 'robotaxi-stuck'
             }
           }
-        } else if (dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !traffic.some((o2) => o2 !== c && o2.rtStuck && Math.hypot(o2.x - c.x, o2.z - c.z) < 450)) {
+        } else if (!racing && dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !traffic.some((o2) => o2 !== c && o2.rtStuck && Math.hypot(o2.x - c.x, o2.z - c.z) < 450)) {
           if (left > 14 && left < 78 && busyJunction(r.b) && c.rtNode !== r.b) {
             c.rtNode = r.b
             const nearOtherRT = traffic.some((o2) => o2 !== c && o2.model.kind === 'robotaxi' && Math.hypot(o2.x - c.x, o2.z - c.z) < 180)
@@ -6733,7 +6764,8 @@ export function street(o: {
       // cannot be made solid by pushes: thrown back off one for want of room, a car pressed on by the pile behind it
       // went into it all the same, and stayed (0.66 s and 5.6 s, 2 m deep, in two runs of test/crash-stack.mjs). Room is
       // made by sending away a car that has come to rest, the furthest and oldest, before any still thrown.
-      if (c.model.motor) {
+      // (A race's car is not woken into a wreck while a race runs: it is struck as a bus is, below, and races on, #704.)
+      if (c.model.motor && !(racing && c.racer !== undefined)) {
         const by = movers[0].ridden ? movers[0] : m
         makeCrashRoom(by.x, by.z, riding, m.thing, now)
         if (c.kind === 'traffic') { const idx = traffic.indexOf(c); if (idx >= 0) traffic.splice(idx, 1); letGo(c); c.kind = 'parked' }
@@ -7256,6 +7288,35 @@ export function street(o: {
       }
       return [...heldRoads]
     },
+    raceTraffic(race) {
+      if (!race) { racing = null; return [] }
+      const held = new Set<string>()
+      const line = race.line
+      if (line) {
+        // The tunnels the line runs through: every tunnel road within reach of a point of it (a point every 10 m).
+        for (let i = 0; i + 1 < line.length; i += 2) {
+          const x0 = line[i], z0 = line[i + 1], x1 = i + 3 < line.length ? line[i + 2] : x0, z1 = i + 3 < line.length ? line[i + 3] : z0
+          const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 100))
+          for (let k = 0; k < steps; k++) {
+            const x = x0 + ((x1 - x0) * k) / steps, z = z0 + ((z1 - z0) * k) / steps
+            for (const r of roadsNearPoint(x, z, RACE_BORE_REACH)) if (r.tunnel || r.excavatedTunnel || r.layer < 0) held.add(r.key)
+          }
+        }
+        // And the roads that lead only into them: a car on one would wait at the portal, on the racing line, for good.
+        for (let pass = 0, grew = held.size > 0; grew && pass < 4; pass++) {
+          grew = false
+          for (const r of roads.values()) if (!held.has(r.key) && r.next.length > 0 && r.next.every((k) => held.has(k))) { held.add(r.key); grew = true }
+        }
+      }
+      racing = { density: Math.max(0, Math.min(1, race.density)), held }
+      // The street's own cars on them now go where nobody sees them; one in sight drives out.
+      for (let i = traffic.length - 1; i >= 0; i--) {
+        const c = traffic[i]
+        if (c.racer !== undefined || c.macro || !c.road || !held.has(c.road.key) || (lastView && !unseen(c.x, c.z, lastView))) continue
+        letGo(c); hide(c); traffic.splice(i, 1)
+      }
+      return [...held]
+    },
     pace(carId, cellsPerSecond) {
       const c = traffic.find((t) => t.id === carId)
       if (!c || c.racer === undefined) return false
@@ -7306,7 +7367,7 @@ export function street(o: {
       const tracked = new Set<Car>([...parked.values(), ...traffic, ...depotCars, ...cables, ...trams, ...pending.keys(), ...showcase, ...living])
       let orphanedDrawn = 0
       for (const c of drawn) if (!tracked.has(c)) orphanedDrawn++
-      return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, parked: parked.size, drawn: drawn.size, orphanedDrawn, takenSlots: takenSlots.size, heldSquares: [...squareRecords.keys()], wakeLag, reactive: { sentAway: sentAwayStat, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking }
+      return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, parked: parked.size, drawn: drawn.size, orphanedDrawn, takenSlots: takenSlots.size, heldSquares: [...squareRecords.keys()], wakeLag, reactive: { sentAway: sentAwayStat, raceWrecks: raceWrecksStat, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking }
     },
     get red() { return shown.filter((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }; return q.sig && lightFor(junctionOf(q.sig), q.cdx!, q.cdz!, o.clock()) === 'red' }).map((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }, j = junctionOf(q.sig!); return { seed: p.seed, node: q.sig, u: Math.round(cycleAt(j, o.clock())), phase: phaseOf(j, q.cdx!, q.cdz!), axis: [j.ax, j.az].map((v) => Math.round(v * 100) / 100), dir: [q.cdx!, q.cdz!].map((v) => Math.round(v * 100) / 100), at: [Math.round(p.at[0]), Math.round(p.at[2])], jat: [Math.round(j.x), Math.round(j.z)] } }) },
     lineup(at, heading = 0, gap = 22) {
