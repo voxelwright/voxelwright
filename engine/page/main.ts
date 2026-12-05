@@ -5558,7 +5558,7 @@ async function main() {
     shot: (by) => { shot = by },
     eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
     tall: () => laid.h > laid.w,
-    setEye: (at, yaw, pitch) => { jumped(); Object.assign(pose, { x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }) },
+    setEye: (at, yaw, pitch) => jumpEye({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }),
     fov: () => fov,
     setFov: (v) => { fov = v },
     sound: (patch, at, force = 0.7) => ears?.voice.play(patch, { at: [at[0], at[1], at[2]], force, size: 1, reach: 40, travels: false }),
