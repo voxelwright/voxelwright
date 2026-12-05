@@ -1525,7 +1525,7 @@ fn stripOptics(uv: vec2f, outward: f32, aspect: f32, parallax: vec2f, footprint:
   let drlCore = aaEdge(d - 0.022, aa);
   let drlGlow = exp(-max(d - 0.05, 0.0) * 30.0);
   let deep = p - parallax * 0.06 * vec2f(aspect, 1.0);
-  let c = vec2f(clamp(0.64 * aspect, 0.3, aspect - 0.3), 0.6);
+  let c = vec2f(clamp(0.64 * aspect, 0.3, max(aspect - 0.3, 0.3)), 0.6);
   let rP = length(deep - c);
   let projDome = aaEdge(rP - 0.17, aa) * (1.0 - drl);
   let shroud = aaEdge(abs(rP - 0.21) - 0.025, aa);
