@@ -192,7 +192,7 @@ for (const [id, e] of engines) {
 const RIPPLE_DB = 3
 // Between a free idle and the rung above it. The idle is an engine firing by itself and the rung above an engine
 // driven with its throttle shut: two different sounds, and two unlike loops crossfaded by amplitude lose 3 dB at
-// the midpoint by arithmetic, where two alike lose nothing. Measured -3.2 dB at worst over 40 start phases (#715).
+// the midpoint by arithmetic, where two alike lose nothing. Measured -3.5 dB at worst over 300 start phases (#715).
 const RIPPLE_IDLE_DB = 4
 function ripple(e, x, scramble) {
   const loops = e.points.map((p) => ({ rpm: p.rpm, on: p.load === 'on', cycles: p.cycles, data: x.slice(Math.round(p.start * SR), Math.round((p.start + p.length) * SR)) }))
