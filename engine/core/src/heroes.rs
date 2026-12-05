@@ -1032,7 +1032,7 @@ pub fn bridge_deck_m(sort: u32, u: f32, w: f32, layer_hint: i32) -> Option<f32> 
         GOLDEN_GATE if (GG_SOUTH..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 15.0 => {
             Some(gg_road(u))
         }
-        BAY_BRIDGE if (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
+        BAY_BRIDGE if (BB_WEST - BB_WEST_REACH..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
             let upper = bb_road(u);
             Some(if layer_hint <= 1 { upper - 7.6 } else { upper })
         }
@@ -1307,8 +1307,22 @@ const BB_EAST: f32 = 1436.4;
 const BB_PLANE: f32 = 10.1;
 const BB_PANEL: f32 = 9.14;
 const BB_ROAD: f32 = 66.0;
-/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249).
-const BB_WEST_ROAD: f32 = 53.2;
+/// A lane's width, and where a roadway's edge lines are: five lanes of 3.3 m, the street's own lane (street.ts
+/// `LANE`), with the edge lines 0.35 m outside the outer two. The map draws each roadway's way 1.4 to 1.8 m right of
+/// the deck's middle and traffic rides four lanes about it, so it fills the four right-hand lanes to within 5 cm and
+/// the left one stays clear (#712).
+const BB_LANE: f32 = 3.3;
+const BB_EDGE: f32 = 8.6;
+/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249): the first vertex
+/// of the surveyed span that carries the road on (sf/bridges-survey.json.br, way 8921938, 52.8 m to its top cell).
+/// At 53.2 the roadway met that span as a 0.3 m lip across all five lanes (#712).
+const BB_WEST_ROAD: f32 = 52.9;
+/// How far past its west end the upper roadway runs on, in its cells and in the height it answers with (m): the
+/// surveyed span begins 1.1 m on.
+const BB_WEST_REACH: f32 = 2.0;
+/// Half a tower leg's width across the bridge (m), about the cable's plane: its inner face stands 0.3 m outside the
+/// roadway's edge line. At 2.2 the legs stood 0.35 m into each outer lane, over the edge line (#712).
+const BB_LEG: f32 = 1.2;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
 
@@ -1379,17 +1393,17 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return 0;
         }
         let lw = aw - BB_PLANE;
-        if lw.abs() <= 2.2f32.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
+        if lw.abs() <= BB_LEG.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
             return steel;
         }
-        let between = BB_PLANE - 2.2 - aw;
+        let between = BB_PLANE - BB_LEG - aw;
         if between > 0.0 && du.abs() <= 1.6f32.max(s * 0.5) {
             // Over the upper roadway a portal, then panels of crossed braces to a strut at the top; under the lower
             // roadway one tall panel.
             let (foot, head) = (BB_ROAD + 9.0, high - 4.0);
             let panels = ((head - foot) / 24.0).round().max(1.0);
             let tall = (head - foot) / panels;
-            let wide = 2.0 * (BB_PLANE - 2.2);
+            let wide = 2.0 * (BB_PLANE - BB_LEG);
             let square = |tall: f32| 1.0 / (1.0 + (tall / wide) * (tall / wide)).sqrt();
             let t = (w + wide / 2.0) / wide;
             if y >= foot && y < head {
@@ -1419,6 +1433,15 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return steel;
         }
     }
+    // The upper roadway runs on BB_WEST_REACH past the west end, onto the surveyed span that carries the road on (#712:
+    // that span's cells begin 1.1 m past the end, and the metre between was a slot across all five lanes).
+    if (BB_WEST - BB_WEST_REACH..BB_WEST).contains(&u) {
+        if dy <= 0.0 && dy > -(0.8f32.max(s)) && aw <= BB_PLANE {
+            return if dy <= -(0.3f32.max(s)) { steel } else { kind(ASPHALT, OWN) };
+        }
+        // (Its rail too, as line `rail` below draws it.)
+        return if dy > 0.0 && dy <= 1.1f32.max(s) && s <= 1.0 && (aw - BB_PLANE).abs() <= 0.15f32.max(s * 0.5) { steel } else { 0 };
+    }
     if dy > 1.4 || dy < -9.2 - s * 0.5 || !(BB_WEST..BB_EAST).contains(&u) {
         return 0;
     }
@@ -1426,7 +1449,22 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
     for road in [0.0, -7.6] {
         let d = dy - road;
         if d <= 0.0 && d > -(0.8f32.max(s)) && aw <= BB_PLANE {
-            return if d > -(0.3f32.max(s)) { kind(ASPHALT, OWN) } else { steel };
+            if d <= -(0.3f32.max(s)) {
+                return steel;
+            }
+            // Five lanes one way on each roadway (#712): the upper runs west (to -u), the lower east. Dashed white
+            // between lanes (Caltrans' freeway dash: 12 ft of paint in every 48), a solid white line at the right
+            // edge and a yellow one at the left, as a one-way carriageway is painted.
+            if s <= 0.4 {
+                let left = if road == 0.0 { w } else { -w };
+                if (aw - BB_EDGE).abs() < 0.12 {
+                    return if left > 0.0 { kind(PLASTER, colour(3, 4)) } else { kind(PLASTER, WHITE) };
+                }
+                if ((aw - BB_LANE * 0.5).abs() < 0.08 || (aw - BB_LANE * 1.5).abs() < 0.08) && u.rem_euclid(14.6) < 3.7 {
+                    return kind(PLASTER, WHITE);
+                }
+            }
+            return kind(ASPHALT, OWN);
         }
     }
     if dy > 0.0 {
@@ -3286,11 +3324,35 @@ mod tests {
             assert_ne!(bay_bridge(at, high - 0.05, BB_PLANE, 0.1), 0);
             assert_eq!(bay_bridge(at, high + 0.05, BB_PLANE, 0.1), 0);
         }
+        // A tower's legs stand clear of both roadways' lanes, edge lines included (#712: they stood on the lines).
+        for (at, _) in BB_TOWERS {
+            for deck in [bb_road(at) + 1.0, bb_road(at) - 6.6] {
+                for w in [BB_EDGE + 0.2, -BB_EDGE - 0.2] {
+                    assert_eq!(bay_bridge(at, deck, w, 0.1), 0, "a leg in the roadway at {at} m, {w} m across, {deck} m up");
+                }
+                assert_ne!(bay_bridge(at, deck, BB_PLANE, 0.1), 0, "the leg itself at {at} m");
+            }
+        }
         let middle = (BB_TOWERS[2].0 + BB_TOWERS[3].0) / 2.0;
         let cable = bb_cable(middle).unwrap().0;
         assert!(cable > BB_ROAD + 3.0 && cable < BB_ROAD + 14.0, "the cable is {cable} m up at the middle of a span");
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 7.65, 0.05, 0.1)), ASPHALT);
+        // Each roadway is painted as five lanes one way (#712): dashes between lanes, an edge line each side (yellow
+        // on the left of the way it is driven: the upper deck runs west, to -u; the lower east), and plain asphalt
+        // in a lane's middle and between dashes. Far cells are not painted.
+        let (dash, gap) = (middle - middle.rem_euclid(14.6) + 1.0, middle - middle.rem_euclid(14.6) + 8.0);
+        for deck in [BB_ROAD - 0.05, BB_ROAD - 7.65] {
+            for lane in [-1.5, -0.5, 0.5, 1.5] {
+                assert_eq!(material(bay_bridge(dash, deck, lane * BB_LANE + 0.02, 0.1)), PLASTER, "a dash at {lane} lanes");
+                assert_eq!(material(bay_bridge(gap, deck, lane * BB_LANE + 0.02, 0.1)), ASPHALT, "a gap at {lane} lanes");
+            }
+            assert_eq!(material(bay_bridge(dash, deck, BB_LANE, 0.1)), ASPHALT, "a lane's middle");
+            assert_eq!(material(bay_bridge(dash, deck, 0.05, 0.8)), ASPHALT, "no paint in far cells");
+        }
+        let (white, yellow) = (kind(PLASTER, WHITE), kind(PLASTER, colour(3, 4)));
+        assert_eq!([bay_bridge(gap, BB_ROAD - 0.05, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 0.05, -BB_EDGE, 0.1)], [yellow, white], "upper deck, westbound");
+        assert_eq!([bay_bridge(gap, BB_ROAD - 7.65, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 7.65, -BB_EDGE, 0.1)], [white, yellow], "lower deck, eastbound");
         assert_eq!(bay_bridge(middle, BB_ROAD - 4.0, 0.05, 0.1), 0);
         assert_eq!(bay_bridge(middle, 30.0, 0.05, 0.1), 0);
     }
@@ -3367,6 +3429,14 @@ mod tests {
         assert!((bb_up - BB_WEST_ROAD).abs() < 0.1 && (bb_up - bb_lo - 7.6).abs() < 0.1);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_up - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_lo - 0.05, 0.05, 0.1)), ASPHALT);
+        // The upper roadway's cells run on past the west end to the surveyed span's (#712: a metre had none).
+        for past in [0.05f32, 1.0, 1.9] {
+            assert_eq!(material(bay_bridge(BB_WEST - past, bb_up - 0.05, 0.05, 0.1)), ASPHALT, "no road {past} m past the west end");
+            assert_eq!(material(bay_bridge(BB_WEST - past, bb_up - 0.05, BB_PLANE - 0.1, 0.1)), ASPHALT, "no road at its edge {past} m past the west end");
+        }
+        assert_eq!(bay_bridge(BB_WEST - BB_WEST_REACH - 0.1, bb_up - 0.05, 0.05, 0.1), 0);
+        assert_eq!(bay_bridge(BB_WEST - 1.0, bb_up + 0.5, 0.05, 0.1), 0, "nothing stands on it");
+        assert_ne!(bay_bridge(BB_WEST - 1.0, bb_up + 0.5, BB_PLANE, 0.1), 0, "its rail runs on with it");
     }
 
     #[test]

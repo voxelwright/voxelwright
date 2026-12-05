@@ -612,8 +612,11 @@ pub fn bridges() -> i32 {
 /// Falls back to hero suspension bridge decks (Golden Gate Bridge, Bay Bridge) for `layer >= 1` so traffic rides on
 /// the roadway deck instead of dropping onto the shore or water beneath (#228, #249).
 pub fn bridge_y(x: i32, z: i32, layer: i32) -> i32 {
-    let by = BRIDGES.with_borrow(|b| b.deck_y_for_layer(x, z, layer));
-    if by != i32::MIN {
+    // A surveyed deck of the road's own layer is the answer. One of another layer is the answer only where no hero
+    // bridge has a deck: at the Bay Bridge's west end the surveyed lower roadway runs a metre further under the hero's
+    // upper one than the surveyed upper roadway reaches, and a road on the upper one must not be given it (#712).
+    let surveyed = BRIDGES.with_borrow(|b| b.deck_for_layer(x, z, layer));
+    if let Some((by, 0)) = surveyed {
         return by;
     }
     let (heroes, hero_n) = heroes_at(x, z, 1);
@@ -628,7 +631,7 @@ pub fn bridge_y(x: i32, z: i32, layer: i32) -> i32 {
             }
         }
     }
-    i32::MIN
+    surveyed.map_or(i32::MIN, |(by, _)| by)
 }
 
 /// Excavated Broadway Tunnel driving-surface top cell (`floor_g + 1`, matching `feet_at` & `bridge_y`)
