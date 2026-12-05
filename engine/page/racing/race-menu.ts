@@ -237,6 +237,10 @@ export function raceMenu(options: RaceMenuOptions): RaceMenu {
   dialog.addEventListener('close', () => { if (opened) { opened = false; options.onOpenChange?.(false) } })
   cancel.addEventListener('click', () => setOpen(false))
   go.addEventListener('click', start)
+  // Keys pressed in the open menu are its own: the page gives no key of its own to a focused dialog (input.ts
+  // `inDialog`, #383), so Enter, Escape and F6 are taken here, and a key taken goes no further (an F6 that closed the
+  // menu would otherwise reach the page's F6 and open it again).
+  dialog.addEventListener('keydown', (ev) => { if (menu.handleKey(ev as KeyboardEvent)) ev.stopPropagation() })
 
   options.mount.append(dialog)
   show()

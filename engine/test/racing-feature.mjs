@@ -6,7 +6,7 @@
 //
 //   node test/racing-feature.mjs
 import { readFileSync } from 'node:fs'
-import { racingFeature, CELLS_PER_M } from '../page/features/racing.ts'
+import { racingFeature, CELLS_PER_M, RACE_HIDES } from '../page/features/racing.ts'
 import { emptyFrame } from '../page/feature-registry.ts'
 import { courseById, lapGates, parseCourses } from '../page/racing/courses.ts'
 import { gridSlots } from '../page/racing/race-core.ts'
@@ -62,6 +62,17 @@ const init = {
     hud: () => ({ update() {}, finish() {}, handleKey: () => false, destroy() {}, root: null, view: null }),
   },
 }
+// The page's root and head, as the feature hides the free-roam chrome through them (#704: the "Car ▸ Controls" card
+// showed through the Position plate). Only the class on <html> and the one style it adds are kept.
+const html = new Set(), styles = []
+globalThis.document = {
+  documentElement: { classList: { toggle: (c, on) => { if (on) html.add(c); else html.delete(c); return on }, contains: (c) => html.has(c) } },
+  getElementById: (id) => styles.find((st) => st.id === id) ?? null,
+  createElement: () => ({ id: '', textContent: '' }),
+  head: { append: (st) => styles.push(st) },
+}
+const chromeHidden = () => html.has('racing')
+
 const frame = emptyFrame()
 const tick = (seconds, rate = 1) => { frame.dt = seconds; frame.worldRate = rate; racingFeature.onTick(seconds, frame) }
 
@@ -83,6 +94,7 @@ console.log('the one start path')
   page.shared = false
   page.gridOk = false
   check(!(await racingFeature.start(buildRaceConfig({}, courses))) && racingFeature.state === 'idle' && page.restores === page.looks, 'a car that cannot be put on the grid ends the start, and the sky is put back')
+  check(!chromeHidden(), 'and the free-roam chrome is back')
   page.gridOk = true
 
   const ok = await racingFeature.start(buildRaceConfig({ course: 'bay-to-broadway' }, courses))
@@ -90,6 +102,9 @@ console.log('the one start path')
   check(ok && racingFeature.state === 'countdown' && racingFeature.race?.course.id === 'bay-to-broadway', 'the menu\'s course id finds Bay to Broadway and the race is in its countdown')
   check(near(g[0], slot[0]) && near(g[1], slot[1]) && near(g[2], (bay.start.headingDeg * Math.PI) / 180), `the car goes on the first grid slot facing the start's heading (${g[0].toFixed(1)}, ${g[1].toFixed(1)})`)
   check(racingFeature.race.standings().length === 1, 'with no street router the race is the player alone')
+  const rule = styles.find((st) => st.id === 'race-chrome-style')?.textContent ?? ''
+  check(RACE_HIDES.includes('#card') && rule.includes('html.racing #card') && /display:\s*none\s*!important/.test(rule), 'the controls card ("Car ▸ Controls", top left, under Position) is among what a race hides')
+  check(chromeHidden(), 'the countdown: the free-roam chrome is hidden')
 }
 
 console.log('countdown, clock and keys')
@@ -106,6 +121,7 @@ console.log('countdown, clock and keys')
   for (let i = 0; i < 4 * 60; i++) tick(1 / 60)
   check(racingFeature.state === 'racing' && page.drive.hold === false && page.drive.boost === false, 'GO: racing, the car let go, the boost the race\'s (no nitrous burning)')
   check(racingFeature.timeScale === 1, 'no Zone, the world at full pace')
+  check(chromeHidden(), 'racing: the free-roam chrome is still hidden')
 }
 
 console.log('a drive to the finish (metres and cells at the edge)')
@@ -127,6 +143,7 @@ console.log('a drive to the finish (metres and cells at the edge)')
   }
   tick(1 / 60)
   check(taken === lapGates(bay).length && racingFeature.state === 'finished', `every gate taken (${taken}, the finish last): the race is finished`)
+  check(chromeHidden(), 'finished, under the finish card: the free-roam chrome is still hidden')
   check(racingFeature.key({ code: 'KeyR' }) && racingFeature.state === 'countdown', 'R from the finish races again')
 }
 
@@ -139,6 +156,7 @@ console.log('every way out')
   check(put.length >= 1 && boxes > 1000 && out.length === put.length && out.every((e, i) => e.data.length === put[i].data.length && e.data.every((v, k) => (k % 7 === 6 ? v === 0 : v === put[i].data[k]))), `the pursuit breakers along Bay to Broadway were stamped into the world (${put.length} breakers, ${boxes} boxes) and end takes exactly those cells back out`)
   check(cuts >= 1, `the drive clipped a breaker's pillar on the way, and its cut went out of the world (${cuts} cut)`)
   check(racingFeature.state === 'idle' && racingFeature.race === null && page.drive.hold === false && page.drive.boost === null && page.restores === page.looks, 'end: idle, the car its own again, the sky as it was')
+  check(!chromeHidden(), 'and the free-roam chrome is back')
   check(!racingFeature.key({ code: 'KeyR' }), 'and R is rain and the radio\'s again')
   await racingFeature.start(buildRaceConfig({}, courses))
   check(racingFeature.key({ code: 'F6' }) && racingFeature.state === 'idle' && page.restores === page.looks, 'F6 during a race ends it')
@@ -148,7 +166,9 @@ console.log('every way out')
   racingFeature.destroy(); racingFeature.init(slow, { frame, perf: null })
   const pending = racingFeature.start(buildRaceConfig({}, courses))
   await new Promise((r) => setTimeout(r, 5))
+  check(racingFeature.state === 'starting' && chromeHidden(), 'while the car is on its way to the grid the race has begun, and the free-roam chrome is already hidden')
   racingFeature.end()
+  check(!chromeHidden(), 'ended on the way: the chrome is back')
   release()
   check(!(await pending) && racingFeature.state === 'idle' && racingFeature.race === null, 'a start ended while the car was on its way stays ended')
   racingFeature.destroy()
