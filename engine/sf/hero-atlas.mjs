@@ -420,10 +420,12 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   }
   // Lamp lenses (#584): a lens is one smooth moulding, but the generated sources' lens facets fold and their normals
   // scatter (16 degrees between neighbours on the patrol's tail lamps), which the coated lamp shading drew as crumpled
-  // foil. Every lamp vertex takes the normal of a quadric fitted to the lens positions round it (`fairLensNormals`).
+  // foil. Every rear lamp vertex (tail lamps, bars, reflectors) takes the faired lens normal (`fairLensNormals`). The
+  // headlamps keep theirs: their drawn normals carry the projector bowls behind the lens (the Richter's), which the
+  // fairing washed into a milky sheen, and no car's headlamp lens has drawn crumpled.
   {
     const lensNormals = fairLensNormals({ positions: exterior.positions, indices: exterior.indices,
-      faces: faces.flatMap((face, f) => face.layer === 4 ? [f] : []) })
+      faces: faces.flatMap((face, f) => face.layer === 4 && face.centroid[0] < size[0] / 2 ? [f] : []) })
     for (const group of shades.values()) if (group.layer === 4 && lensNormals.has(group.vertex)) group.transferred = lensNormals.get(group.vertex)
   }
   for (const fan of fans.values()) fan.transferred = fan.group.transferred
