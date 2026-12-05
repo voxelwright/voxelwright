@@ -14,13 +14,13 @@
 // (Part 4 fails on the core and bridges before #712: lips of 0.4 to 0.8 m at 3,914, 4,957 and 5,262 to 5,321 m, the
 // lower roadway's height given for the upper one at 2,856 m, and no deck for a street car before Paul Avenue.)
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
 import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, openSteps, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
-import { bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../sf/bridges.mjs'
+import { AGAINST_TRAFFIC, bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../sf/bridges.mjs'
 
 const here = new URL('..', import.meta.url).pathname
 const failures = []
@@ -267,6 +267,40 @@ if (existsSync(wasm)) {
     assert.deepEqual(said([...by.keys()]), said(STILL_OPEN).filter((k) => !k.endsWith('level now')), 'a side open onto a step that is not listed')
     assert.deepEqual(STILL_OPEN.filter((k) => !by.has(k)), [], 'listed as open and level now: take it off the list')
   })
+  // The street graphs are the city run's, on this machine only (sf/build.mjs --graphs).
+  const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
+  if (existsSync(graphs)) {
+    test('the spans flagged as stored against their traffic are those the street graph drives the other way', () => {
+      // Every one-way span (no twoWay flag) against the graph's roads of its way, each driven from its first node to
+      // its last: a road whose direction meets the span's nearest piece at more than 90 degrees runs against it.
+      const byWay = new Map()
+      for (const f of readdirSync(graphs).filter((f) => f.endsWith('.json'))) for (const r of JSON.parse(readFileSync(join(graphs, f), 'utf8')).roads) {
+        const w = r.id.split('/')[0]
+        if (!byWay.has(w)) byWay.set(w, new Map())
+        byWay.get(w).set(r.id, r)
+      }
+      const against = [], mixed = []
+      for (const sp of bridgesSurvey().spans) {
+        if (sp.flags & (1 << 12)) continue
+        let along = 0, back = 0
+        for (const r of byWay.get(String(sp.wid))?.values() ?? []) {
+          const [a, b] = r.line, mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2
+          let best = null
+          for (let i = 1; i < sp.v.length; i++) {
+            const p = sp.v[i - 1], q = sp.v[i], dx = q[0] - p[0], dz = q[1] - p[1], t = Math.max(0, Math.min(1, ((mx - p[0]) * dx + (mz - p[1]) * dz) / (dx * dx + dz * dz || 1)))
+            const d = Math.hypot(mx - p[0] - dx * t, mz - p[1] - dz * t)
+            if (!best || d < best.d) best = { d, dx, dz }
+          }
+          if ((b[0] - a[0]) * best.dx + (b[1] - a[1]) * best.dz > 0) along++
+          else back++
+        }
+        if (along && back) mixed.push(String(sp.wid))
+        else if (back && !against.includes(String(sp.wid))) against.push(String(sp.wid))
+      }
+      assert.deepEqual(mixed, [], 'a span the graph drives both ways')
+      assert.deepEqual(against.sort(), [...AGAINST_TRAFFIC].sort())
+    })
+  } else console.log('  skip the spans against their traffic: no street graphs here (VILLAGE_BAY_GRAPHS)')
   test('101 South reaches its bridge over Paul Avenue on a deck, for a road of either layer', () => {
     // Before the fix (sf/bridges.mjs SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.
     for (let s = 11_008; s <= 11_028; s += 2) { const p = along(route, s); assert.notEqual(deckAt(Math.round(p.x * 10), Math.round(p.z * 10), 0), null, `no deck for a street car at ${s} m`) }

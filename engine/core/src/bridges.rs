@@ -25,6 +25,9 @@ pub const FLAG_BARRIER_R: u16 = 4;
 pub const FLAG_CAP_START: u16 = 16;
 pub const FLAG_CAP_END: u16 = 32;
 pub const FLAG_TWO_WAY: u16 = 4096;
+/// The span's vertices run against its traffic (sf/bridges.mjs AGAINST_TRAFFIC): its left as driven is the core's
+/// `signed >= 0` side, where on a span stored as driven it is the other.
+pub const FLAG_AGAINST: u16 = 8192;
 
 const VFLAG_LEFT_OPEN: u8 = 1;
 const VFLAG_RIGHT_OPEN: u8 = 2;
@@ -1123,12 +1126,20 @@ fn deck_marking(d: &BridgeHit, size: i32) -> Option<Kind> {
     let white = kind(CONCRETE, grey(1));
     let yellow = kind(CONCRETE, colour(4, 4));
     let lanes = d.lanes();
-    let half_w = if size >= 4 { 2.0f32 } else if size >= 2 { 1.1 } else { 0.85 };
+    // A line takes the same number of columns in every row of the grid it crosses (#712): two at the finest cells,
+    // one coarser. Judged by each column's middle against a band of fixed width, a line at an angle to the grid took
+    // one column in some rows and two in others, and its dashes were zig-zags.
+    let slant = d.out_x.abs().max(d.out_z.abs());
+    let half = 0.5 * slant * if size >= 2 { size as f32 } else { 2.0 };
+    let on = |off: f32| off >= -half && off < half;
 
     if d.is_motorway() {
-        // Solid outer edge stripes ~1.0 m inward from the Jersey barrier
-        if d.edge_dist >= 9.2 && d.edge_dist <= 9.2 + half_w * 2.1 {
-            return Some(if d.signed > 0.0 { yellow } else { white });
+        // Solid edge lines 1.0 m in from the deck's edge: yellow on the left as driven, white on the right. The core's
+        // `signed >= 0` side is the right of a span in the order the survey lists its vertices (#712: yellow stood on
+        // the right of 272 of the city's 289 one-way spans).
+        if on(d.edge_dist - 9.2 - half) {
+            let left = if d.flags & FLAG_AGAINST != 0 { d.signed >= 0.0 } else { d.signed < 0.0 };
+            return Some(if left { yellow } else { white });
         }
         // Dashed white lane lines between lanes (3.4 m lane spacing, 3.0 m dash every 9.0 m)
         if lanes >= 2 && d.edge_dist > 14.0 {
@@ -1137,11 +1148,8 @@ fn deck_marking(d: &BridgeHit, size: i32) -> Option<Kind> {
             let u = d.signed + total_w * 0.5;
             if u > lane_w * 0.5 && u < total_w - lane_w * 0.5 {
                 let k = (u / lane_w).round();
-                if k >= 1.0 && k < lanes as f32 {
-                    let dist = (u - k * lane_w).abs();
-                    if dist <= half_w && d.along.rem_euclid(90.0) < 30.0 {
-                        return Some(white);
-                    }
+                if k >= 1.0 && k < lanes as f32 && on(u - k * lane_w) && d.along.rem_euclid(90.0) < 30.0 {
+                    return Some(white);
                 }
             }
         }
@@ -1151,14 +1159,14 @@ fn deck_marking(d: &BridgeHit, size: i32) -> Option<Kind> {
     // Non-motorway city street bridge
     if d.is_two_way() {
         let a = d.signed.abs();
-        if a >= 0.4 && a <= 0.4 + half_w * 1.8 {
+        if a >= 0.4 && a < 0.4 + half * 2.0 {
             return Some(yellow);
         }
         if lanes >= 4 && d.edge_dist > 20.0 {
             let per_dir = lanes / 2;
             for k in 1..per_dir {
                 let pos = k as f32 * 33.0;
-                if (a - pos).abs() <= half_w && d.along.rem_euclid(90.0) < 30.0 {
+                if on(a - pos) && d.along.rem_euclid(90.0) < 30.0 {
                     return Some(white);
                 }
             }
@@ -1168,7 +1176,7 @@ fn deck_marking(d: &BridgeHit, size: i32) -> Option<Kind> {
         let total_w = lanes as f32 * lane_w;
         let u = d.signed + total_w * 0.5;
         let k = (u / lane_w).round();
-        if k >= 1.0 && k < lanes as f32 && (u - k * lane_w).abs() <= half_w && d.along.rem_euclid(90.0) < 30.0 {
+        if k >= 1.0 && k < lanes as f32 && on(u - k * lane_w) && d.along.rem_euclid(90.0) < 30.0 {
             return Some(white);
         }
     }
@@ -1215,6 +1223,57 @@ pub fn grade_rows(cb: &ColumnBridges, ground_g: i32, x: i32, z: i32, low_y: i32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A column of a five-lane one-way motorway deck, `signed` cells from its line (span normal `n`), `edge` cells in
+    /// from its edge, at `along` cells along it.
+    fn lane_hit(signed: f32, edge: f32, along: f32, n: (f32, f32), flags: u16) -> BridgeHit {
+        let side = if signed >= 0.0 { 1.0 } else { -1.0 };
+        BridgeHit {
+            top_g: 100, top4: 400, soffit: 88, thick: 12, edge_dist: edge, signed, hl: 120.0, hr: 120.0, along,
+            on_barrier: false, on_sidewalk: false, ramp_in: false, flags: FLAG_MOTORWAY | (5 << 6) | flags, y4: 400.0,
+            weight: edge, walled: true, out_x: n.0 * side, out_z: n.1 * side,
+        }
+    }
+
+    #[test]
+    fn a_motorway_deck_is_yellow_on_its_left_as_driven() {
+        // (#712: yellow stood on the core's `signed >= 0` side, the right of a span in its stored order.)
+        let yellow = kind(CONCRETE, colour(4, 4));
+        let white = kind(CONCRETE, grey(1));
+        let at = |signed: f32, flags: u16| deck_marking(&lane_hit(signed, 9.7, 0.0, (1.0, 0.0), flags), 1);
+        assert_eq!(at(-110.0, 0), Some(yellow), "stored as driven: its left is signed < 0");
+        assert_eq!(at(110.0, 0), Some(white));
+        assert_eq!(at(110.0, FLAG_AGAINST), Some(yellow), "stored against its traffic");
+        assert_eq!(at(-110.0, FLAG_AGAINST), Some(white));
+    }
+
+    #[test]
+    fn a_lane_line_at_an_angle_takes_as_many_columns_in_every_row() {
+        // (#712: a band 1.7 cells wide took one column in some rows and two in others, and dashes were zig-zags.)
+        for degrees in [0.0f32, 17.0, 30.0, 44.0, 46.0, 62.0, 90.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            // The line's normal, and rows of columns along whichever axis it is nearer.
+            let n = (cos, sin);
+            let rows_along_x = n.0.abs() >= n.1.abs();
+            let mut counts = std::collections::BTreeSet::new();
+            for row in 0..60 {
+                let mut count = 0;
+                // (Where the line crosses this row, and 15 columns either side of it: the next line is 34 or more away.)
+                let (major, minor) = if rows_along_x { (n.0, n.1) } else { (n.1, n.0) };
+                let mid = (-(row as f32 + 0.5) * minor / major).round() as i32;
+                for col in mid - 15..mid + 15 {
+                    let (x, z) = if rows_along_x { (col as f32 + 0.5, row as f32 + 0.5) } else { (row as f32 + 0.5, col as f32 + 0.5) };
+                    // The first lane line of five lanes of 34 cells is 51 cells from the line.
+                    let signed = x * n.0 + z * n.1 - 51.0;
+                    if deck_marking(&lane_hit(signed, 60.0, 10.0, n, 0), 1) == Some(kind(CONCRETE, grey(1))) {
+                        count += 1;
+                    }
+                }
+                counts.insert(count);
+            }
+            assert_eq!(counts.into_iter().collect::<Vec<_>>(), vec![2], "at {degrees} degrees");
+        }
+    }
 
     fn make_test_bin(spans: &[(u16, u8, &[(i32, i32, i32, u8, u8, u8)])], piers: &[(i32, i32, i16, i16, u8, i8, i8, u8, u8)]) -> Vec<u8> {
         let n_verts: usize = spans.iter().map(|s| s.2.len()).sum();
