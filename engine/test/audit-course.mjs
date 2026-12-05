@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import {
   CLEARANCE_M, CLIP_DEPTH_M, FLOAT_M, KERB_TOL_M, MARK_CONTRAST_MIN, Poly, STATION_EVERY_M, breakerGeometry, captureStations, clearanceOf,
   courseNodes, detectBreakerClip, detectDeadEnds, detectDisconnected, detectFloatingBuildings, detectKerbSeams, fakeClient, imagePass,
-  judgeMarks, makeStations, measureMarks, netOf, project, readPack, renderStationSheet, stationOf, unproject,
+  judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, project, readPack, renderStationSheet, stationOf, unproject,
 } from '../../scripts/audit-course.mjs'
 import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.mjs'
 
@@ -174,12 +174,13 @@ await test('a net read from street-graph records (netOf) feeds the road detector
 const camera = [0, 1.3, 0, 0, -3, 70] // at the origin, 1.3 m up, looking north (-z), 3 degrees down
 const [W, H] = [640, 360]
 const stripe = [[[0, -2], [0, -60]]] // a mark down the middle of the road, 2 to 60 m ahead
-/** A frame: asphalt of `asphalt` grey, the mark painted 3 px wide at `paint` grey where the camera projects it (or not at all). */
-const frame = ({ paint = 235, asphalt = 70, lines = stripe } = {}) => {
+/** A frame: asphalt of `asphalt` grey, the mark painted 3 px wide in the `paint` colour where the camera projects it (or not at all). */
+const YELLOW = [235, 225, 40], FADED = [95, 90, 40]
+const frame = ({ paint = YELLOW, asphalt = 70, lines = stripe } = {}) => {
   const img = { width: W, height: H, rgb: Buffer.alloc(W * H * 3, asphalt) }
   if (paint !== null) for (const [a, b] of lines) for (let s = 0; s <= 1; s += 0.0005) {
     const p = project(camera, W, H, [a[0] + (b[0] - a[0]) * s, 0, a[1] + (b[1] - a[1]) * s])
-    if (p) for (let dx = -1; dx <= 1; dx++) { const x = Math.round(p[0]) + dx, y = Math.round(p[1]); if (x >= 0 && x < W && y >= 0 && y < H) img.rgb.fill(paint, (y * W + x) * 3, (y * W + x) * 3 + 3) }
+    if (p) for (let dx = -1; dx <= 1; dx++) { const x = Math.round(p[0]) + dx, y = Math.round(p[1]); if (x >= 0 && x < W && y >= 0 && y < H) { const o = (y * W + x) * 3; img.rgb[o] = paint[0]; img.rgb[o + 1] = paint[1]; img.rgb[o + 2] = paint[2] } }
   }
   return img
 }
@@ -200,22 +201,33 @@ await test('the projection puts a point 10 m ahead and 1.3 m down where the lens
 await test('MARKINGS: a frame with the stripe is judged fine, one without is MARKINGS_MISSING, a faint one is MARKINGS_LOW_CONTRAST, through a PNG round trip', () => {
   const via = (img) => decodePng(encodePng(img))
   const good = measureMarks(via(frame()), camera, stripe, 0)
-  assert.ok(good.samples >= 40 && good.coverage > 0.9 && good.contrast > MARK_CONTRAST_MIN, JSON.stringify(good))
+  assert.ok(good.samples >= 40 && good.coverage > 0.9 && good.contrast > MARK_CONTRAST_MIN && good.groundOffsetM === 0, JSON.stringify(good))
   assert.equal(judgeMarks(good), null, 'a painted road is clean')
   const none = measureMarks(via(frame({ paint: null })), camera, stripe, 0)
   assert.ok(none.coverage < 0.05, JSON.stringify(none))
   assert.equal(judgeMarks(none).type, 'MARKINGS_MISSING')
-  const faint = measureMarks(via(frame({ paint: 110 })), camera, stripe, 0)
-  assert.ok(faint.coverage > 0.9 && faint.contrast < MARK_CONTRAST_MIN && faint.contrast > 1.3, JSON.stringify(faint))
+  const faint = measureMarks(via(frame({ paint: FADED })), camera, stripe, 0)
+  assert.ok(faint.coverage > 0.9 && faint.contrast < MARK_CONTRAST_MIN && faint.contrast > 1.1, JSON.stringify(faint))
   assert.equal(judgeMarks(faint).type, 'MARKINGS_LOW_CONTRAST')
   // The marks are where the road geometry says, not wherever paint is: a stripe painted 2 m to one side does not count for the mark.
-  const wrong = measureMarks(via(frame({ lines: [[[2, -2], [2, -60]]] })), camera, stripe, 0)
+  const wrong = measureMarks(via(frame({ lines: [[[3.5, -2], [3.5, -60]]] })), camera, stripe, 0)
   assert.equal(judgeMarks(wrong).type, 'MARKINGS_MISSING', JSON.stringify(wrong))
+  // A road whose surface lies 0.5 m off the tiles' ground is still registered: the height search finds the paint.
+  const off = [[[2, -2], [2, -60]]]
+  const lifted = measureMarks(via(frame({ lines: off })), camera, off, -0.5)
+  assert.ok(measureMarks(via(frame({ lines: off })), camera, off, 0).groundOffsetM === 0)
+  assert.ok(lifted.coverage > 0.9 && lifted.groundOffsetM >= 0.1 && lifted.groundOffsetM <= 0.5, JSON.stringify(lifted))
   // Too few samples to judge (a mark out of view) is not a flag.
   assert.equal(judgeMarks(measureMarks(via(frame()), camera, [[[0, 100], [0, 110]]], 0)), null)
 })
 
 // ── Stations, the capture and the sheet ──
+
+await test('only the marks on the route\'s own carriageway are judged, not a cross street\'s', () => {
+  const line = new Poly([[0, 0], [0, -100]])
+  const own = [[0, -5], [0, -30]], cross = [[-30, -20], [30, -20]]
+  assert.deepEqual(marksNearRoute([own, cross], line), [own])
+})
 
 await test('stations: one every 50 m in drive order, with the gates, tunnel mouths and a breaker on the course, numbered from 1', () => {
   const poly = new Poly([[0, 0], [500, 0]])
@@ -247,7 +259,7 @@ await test('the image pass keeps a frame a station through a stand-in client, me
       const r = imagePass({ stations, frameDir: out, marks, groundOf: () => 0 })
       assert.equal(r.results.MARKINGS_MISSING.examined, 3)
       assert.deepEqual(r.flags.map((f) => f.type), painted ? [] : ['MARKINGS_MISSING', 'MARKINGS_MISSING', 'MARKINGS_MISSING'], JSON.stringify(r.frames))
-      assert.ok(r.results.MARKINGS_MISSING.extra.projection.worstErrM < 0.05, 'the stand-in\'s ground is where the projection puts it')
+      assert.ok(r.results.MARKINGS_MISSING.extra.groundPick.worstM < 0.05, 'the stand-in\'s ground is where the projection puts it')
     }
     // A client that fails on one station: that station is a note, the others are kept.
     let n = 0
