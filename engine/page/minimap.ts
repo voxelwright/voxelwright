@@ -177,7 +177,6 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
   ctx.save()
   ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
   ctx.textBaseline = 'middle'
-  ctx.lineWidth = 3.6
   kept.forEach(({ m, x, y, off }, i) => {
     if (off) return
     const tw = ctx.measureText(m.name).width
@@ -187,9 +186,12 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
     if (!box) return
     labels.push(box)
     const tx = box === right ? x + r + 5 : x - r - 5
+    // (On a dark plate, so the map's own marks, a one-way arrow or a tree, never show between its words.)
+    ctx.fillStyle = 'rgba(13, 17, 25, 0.78)'
+    ctx.beginPath()
+    ctx.roundRect(box[0], box[1] + 1, box[2] - box[0], box[3] - box[1] - 2, 4)
+    ctx.fill()
     ctx.textAlign = box === right ? 'left' : 'right'
-    ctx.strokeStyle = 'rgba(10, 15, 24, 0.92)'
-    ctx.strokeText(m.name, tx, y)
     ctx.fillStyle = '#ffffff'
     ctx.fillText(m.name, tx, y)
   })
