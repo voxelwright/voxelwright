@@ -12,6 +12,8 @@
 //   needsFile a path (from the repo root) that must exist, else the check is skipped; for generated assets.
 //   skip      a reason string = cannot run at all from a clean clone; shown as skip.
 //   seconds   rough wall time on the M-series dev Mac, used only to start the slow ones first.
+//   profiles  ['fast', ...] = the check belongs to those `--profile=<name>` runs (see PROFILES below).
+//   profileOnly true = never part of a plain `npm run check`; runs only under its `--profile` (or by name with --only).
 //
 // Facts measured on the dev Mac (see README, "Checks"): every self-starting check takes its ports
 // from --dev/--host, so the runner hands each one its own pair and no default port is used (the
@@ -23,13 +25,13 @@ const SOFTWARE_GL = 'timeouts or time bounds on a hosted Linux runner, in softwa
 
 export const CHECKS = [
   // Static
-  { name: 'skills', cwd: 'home', run: ['node', '../scripts/skills.mjs', 'check'], seconds: 1 },
-  { name: 'docs', cwd: 'home', run: ['node', '../scripts/docs.mjs'], seconds: 4 },
-  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs', '../scripts/checks.test.mjs'], seconds: 1 },
-  { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], seconds: 2 },
+  { name: 'skills', cwd: 'home', run: ['node', '../scripts/skills.mjs', 'check'], profiles: ['fast'], seconds: 1 },
+  { name: 'docs', cwd: 'home', run: ['node', '../scripts/docs.mjs'], profiles: ['fast'], seconds: 4 },
+  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs', '../scripts/checks.test.mjs'], profiles: ['fast'], seconds: 1 },
+  { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], profiles: ['fast'], seconds: 2 },
   { name: 'docs-site', cwd: 'home', run: ['node', '../scripts/mint.mjs'], seconds: 30 },
-  { name: 'hygiene', cwd: 'home', run: ['node', '--test', '../scripts/hygiene.test.mjs'], seconds: 5 },
-  { name: 'antigravity-mcp', cwd: 'home', run: ['node', '--test', '../scripts/antigravity-mcp.test.mjs'], seconds: 1 },
+  { name: 'hygiene', cwd: 'home', run: ['node', '--test', '../scripts/hygiene.test.mjs'], profiles: ['fast'], seconds: 5 },
+  { name: 'antigravity-mcp', cwd: 'home', run: ['node', '--test', '../scripts/antigravity-mcp.test.mjs'], profiles: ['fast'], seconds: 1 },
   { name: 'host-typecheck', cwd: 'host', run: ['npm', 'run', 'typecheck'], seconds: 10 },
   { name: 'home-typecheck', cwd: 'home', run: ['npm', 'run', 'typecheck'], seconds: 10 },
   { name: 'home-build', cwd: 'home', run: ['npm', 'run', 'build'], seconds: 15 },
@@ -103,6 +105,74 @@ export const CHECKS = [
   { name: 'theme-ask', cwd: 'home', run: ['node', 'scripts/check-theme-ask.mjs', '--dev={dev}', '--host={host}'], local: SOFTWARE_GL, seconds: 60 },
   { name: 'villager', cwd: 'home', run: ['node', 'scripts/check-villager.mjs', '--dev={dev}', '--host={host}'], local: SOFTWARE_GL, seconds: 60 },
 ]
+
+// Scoped profiles (`npm run check -- --profile=<name>`): a named slice of the checks for a worktree that touches one
+// area, so a change to page/main.ts or page/living.ts need not wake the world-GPU checks.
+//
+// `fast` is the root's static checks (about 3 s, no GPU, no engine build). The others run the engine's own runner,
+// `engine/test/all.mjs --only <names>`, so its core build, GPU turn lease and job limits stay its own: this file only
+// names which of its checks belong to an area. The lists are data; `profileProblems` fails a name that all.mjs no longer
+// has, and any of HEAVY_WORLD_GPU, so a rename or a creeping list is caught at once instead of after a 600 s timeout.
+// Not covered here: the SF realm (`npm --prefix engine run sf`), which needs dist-sf (scripts/worktree-link.mjs).
+/** The world-GPU checks no profile may include: each streams or breaks a whole city and is what times out on an iGPU. */
+export const HEAVY_WORLD_GPU = ['city', 'blast', 'falls']
+
+/** The engine checks each profile runs through all.mjs, by the names in its `checks` list. */
+export const ENGINE_PROFILES = {
+  car: {
+    about: 'driving, cars and their input: no GPU',
+    checks: ['drive-touch', 'drive-cam', 'riding', 'fleet-handling', 'turns', 'driver-headroom', 'coupe-liner', 'car-detail', 'car-cabin', 'sculpt-cars', 'robotaxi-shape', 'seated-rider', 'keys', 'gamepad', 'feature-registry'],
+    seconds: 40,
+  },
+  render: {
+    about: 'shaders, post effects and lighting, one GPU turn each; shadows, glass and effects-clock (each over a minute and starved on a shared iGPU) and effects-reset-flash are left to engine/test/all.mjs or check-remote',
+    checks: ['wgsl-dawn-check', 'split-shade', 'postfx-themes', 'retrowave-road', 'main-lighting', 'effects-compositing', 'froxel-seam', 'night-racing-shade'],
+    seconds: 180,
+  },
+  ai: {
+    about: 'residents, traffic and crowds, minds and their wiring: no GPU',
+    checks: ['ai-statetree', 'eqs-perception', 'living-city-hybrid', 'nav-rvo', 'sf-residents', 'social-ui', 'witness-dispatch', 'world-living-city', 'traffic-ai', 'traffic-dead-end', 'crowd-wiring', 'ped-stuck-sunk', 'able'],
+    seconds: 40,
+  },
+  audio: {
+    about: 'the sound engine, music, radio and AI audio',
+    checks: ['acoustics', 'sound', 'sound-combat', 'music', 'ai-audio', 'audio-workbench', 'radio', 'radio-providers'],
+    seconds: 120,
+  },
+}
+
+/** Every `--profile` name and what it is, for --help and errors. */
+export const PROFILES = {
+  fast: { about: "the root's static checks (skills, docs, hygiene, the MCP and check-runner tests): about 3 s, no GPU, no engine" },
+  ...Object.fromEntries(Object.entries(ENGINE_PROFILES).map(([name, p]) => [name, { about: `${p.about} (engine/test/all.mjs --only ${p.checks.length} checks)` }])),
+}
+
+for (const [name, p] of Object.entries(ENGINE_PROFILES)) {
+  CHECKS.push({ name: `engine-${name}`, cwd: 'engine', run: ['node', 'test/all.mjs', '--only', p.checks.join(',')], profiles: [name], profileOnly: true, serial: true, local: `a --profile=${name} slice of engine/test/all.mjs; CI runs the whole engine suite itself`, seconds: p.seconds })
+}
+
+/**
+ * What is wrong with the profiles, as lines of text (empty when fine): a profile naming a check all.mjs does not
+ * have (`allNames`, from the engine runner), naming one twice, or naming a HEAVY_WORLD_GPU check.
+ */
+export function profileProblems(allNames, profiles = ENGINE_PROFILES) {
+  const known = new Set(allNames)
+  const problems = []
+  for (const [name, p] of Object.entries(profiles)) {
+    const unknown = p.checks.filter((c) => !known.has(c))
+    if (unknown.length) problems.push(`profile ${name} names engine checks all.mjs does not have: ${unknown.join(', ')}`)
+    const heavy = p.checks.filter((c) => HEAVY_WORLD_GPU.includes(c))
+    if (heavy.length) problems.push(`profile ${name} includes world-GPU checks that time out on an integrated GPU: ${heavy.join(', ')}`)
+    const twice = p.checks.filter((c, i) => p.checks.indexOf(c) !== i)
+    if (twice.length) problems.push(`profile ${name} lists ${[...new Set(twice)].join(', ')} twice`)
+  }
+  return problems
+}
+
+/** The check names engine/test/all.mjs runs, read from its source (importing it would run it). */
+export function engineCheckNames(allSource) {
+  return [...allSource.matchAll(/^\s*\['([a-z0-9][a-z0-9.-]*)',\s*'(?:node|cargo|npx)'/gm)].map((m) => m[1])
+}
 
 const FAIL_LINE = /^\s*(FAIL\b|not ok\b|✖|✗|AssertionError\b|(?:[A-Z]\w*)?Error:)|\berror TS\d+:/
 

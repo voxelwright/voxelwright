@@ -787,8 +787,10 @@ mod tests {
         assert_eq!(melee_set_color(id, f32::NAN, 1.0, 1.0), 0);
         assert_eq!(melee_set_color(id, 1.0, f32::INFINITY, 1.0), 0);
         assert_eq!(melee_set_color(id, 1.0, 1.0, f32::NEG_INFINITY), 0);
-        let color = ARENA.with_borrow(|a| a.world.weapon(id).unwrap().plasma_color);
-        assert_eq!(color, [1.0, 2.0, 3.0], "non-finite colour must not overwrite valid plasma_color");
+        // The colour as the page reads it: `melee_blade`'s slots 7..10.
+        let b = melee_blade(id);
+        let color = unsafe { [*b.add(7), *b.add(8), *b.add(9)] };
+        assert_eq!(color, [1.0, 2.0, 3.0], "non-finite colour must not overwrite the blade's colour");
     }
 
     #[test]

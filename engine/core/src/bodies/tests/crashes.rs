@@ -1,0 +1,682 @@
+use super::*;
+
+#[test]
+fn car_survives_oblique_wall_scrape_and_moderate_bump() {
+    for glance in [true, false] {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        if glance {
+            let z = low[2] + 22;
+            let wall: Vec<Run> = (2400..2432).map(|y|
+                Run { x0: low[0] - 20, x1: low[0] + 200, y, z, kind: kind(crate::kinds::STEEL, OWN) }).collect();
+            bodies.ground.push(Edit::Runs(wall), false, None);
+        } else {
+            living::tests::car(&mut bodies, [low[0] + 52, low[1], low[2]]);
+        }
+        let id = living::tests::car(&mut bodies, low);
+        // 76 km/h oblique scrape, or a 54 km/h bump into another car that can give way.
+        bodies.kick(id, if glance { [195.0, 0.0, 80.0] } else { [150.0, 0.0, 0.0] });
+        let out = living::tests::run(&mut bodies, 0.25, id, [1.0, 0.0, 0.0]);
+        assert!(has_record(&out, STRUCK, id) || (!glance && has_record(&out, STRUCK, 1)), "collision must be told");
+        assert!(!has_record(&out, BROKE, id));
+        let b = living::tests::the(&bodies, id);
+        eprintln!("glance={glance}: velocity={:?}, wear={}, jolt={}", b.vel, b.wear, b.live.as_ref().unwrap().jolt);
+        assert!(b.live.is_some() && b.wear < 1.0);
+        assert!(b.wear > 0.0, "a substantial bump consumes some chassis integrity");
+        if glance { assert!(b.vel[0] > 160.0, "a glance keeps forward momentum: {:?}", b.vel); }
+        assert!(bodies.drive(id, -1.0, 0.5, 0.0, false, false), "still drivable");
+    }
+}
+
+#[test]
+fn chassis_wear_accumulates_but_curb_chatter_does_not() {
+    let mut b = Body::new(1, block([4, 4, 4], kind(crate::kinds::STEEL, OWN)), [4, 4, 4], [0; 3]);
+    for _ in 0..1000 { assert!(!b.crumple(30.0, 120.0)); }
+    assert_eq!(b.wear, 0.0);
+    assert!(!b.crumple(125.0, 120.0), "one blow above the former binary threshold is survivable");
+    let mut failed = false;
+    for _ in 0..10 { failed |= b.crumple(125.0, 120.0); }
+    assert!(failed && b.wear == 1.0, "repeated severe blows exhaust the chassis");
+    b.wear = 0.0;
+    assert!(b.crumple(145.0, 120.0), "a catastrophic blow fails a fresh chassis");
+}
+
+#[test]
+fn repeated_survivable_collisions_eventually_break_the_chassis() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let origin = living::tests::spot(&bodies, id);
+    let mut previous = 0.0;
+    for hit in 0..20 {
+        let x = low[0] + 50;
+        let wall: Vec<Run> = (2400..2432).flat_map(|y| (low[2] - 8..low[2] + 30)
+            .map(move |z| Run { x0: x, x1: x + 2, y, z, kind: kind(crate::kinds::STEEL, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        assert!(bodies.place(id, origin, [0.0, 0.0, 0.0, 1.0]));
+        bodies.kick(id, [100.0, 0.0, 0.0]);
+        let out = living::tests::run(&mut bodies, 0.25, id, [1.0, 0.0, 0.0]);
+        if has_record(&out, BROKE, id) {
+            assert!(hit > 0, "a fresh chassis survives this blow");
+            return;
+        }
+        let b = living::tests::the(&bodies, id);
+        assert!(b.wear > previous && b.live.as_ref().unwrap().jolt < 144.0);
+        previous = b.wear;
+    }
+    panic!("repeated collisions never exhausted chassis integrity");
+}
+
+#[test]
+fn overturned_car_recovers_onto_wheels_with_steering_input() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let pos = living::tests::spot(&bodies, id);
+    // Flip the car completely upside down (180 degrees around X) resting on the road.
+    assert!(bodies.place(id, [pos[0], low[1] as f32 + 5.5, pos[2]], [1.0, 0.0, 0.0, 0.0]));
+    let _ = living::tests::run(&mut bodies, 0.5, id, [0.0, 0.0, 0.0]);
+    let before_up = turn(living::tests::the(&bodies, id).rot, [0.0, 1.0, 0.0])[1];
+    assert!(before_up < -0.5, "car should start resting upside down (up.y={before_up})");
+    // Steer to right the overturned car.
+    let _ = living::tests::run(&mut bodies, 2.5, id, [0.0, 1.0, 0.0]);
+    let after = living::tests::the(&bodies, id);
+    let after_up = turn(after.rot, [0.0, 1.0, 0.0])[1];
+    assert!(after_up > 0.85, "overturned car must roll back onto its wheels when steered (up.y={after_up})");
+    assert!(after.live.as_ref().unwrap().on >= 2, "recovered car should land on its wheels");
+}
+
+#[test]
+fn shattered_vehicle_shards_pass_to_dust_and_extinguish_lamps() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    // Put glowing headlight LAMP voxels on the car chassis before shattering.
+    let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+    let mut lit = 0;
+    for cell in &mut bodies.list[idx].cells {
+        if *cell != 0 && lit < 8 {
+            *cell = kind(crate::kinds::LAMP, OWN);
+            lit += 1;
+        }
+    }
+    let edits_before = bodies.ground.edits.len();
+    let whole = bodies.list.remove(idx);
+    bodies.shatter(whole);
+    assert!(!bodies.list.is_empty(), "shattered vehicle should spawn tumbling shards");
+    for shard in &bodies.list {
+        assert!(shard.passing, "vehicle wreck shards must be marked passing so they never bake into roads");
+        assert!(
+            !shard.cells.iter().any(|&c| material(c) == crate::kinds::LAMP),
+            "vehicle wreck shards must extinguish LAMP voxels"
+        );
+    }
+    // Advance until all shards come to rest and verify zero permanent road edits were baked.
+    for _ in 0..400 {
+        bodies.advance(0.05);
+        if bodies.list.is_empty() {
+            break;
+        }
+    }
+    assert!(bodies.list.is_empty(), "passing vehicle shards should settle into dust and clear");
+    assert_eq!(
+        bodies.ground.edits.len(),
+        edits_before,
+        "shattered vehicle shards must not bake static voxel debris into the road"
+    );
+}
+
+#[test]
+fn crash_fragments_have_bounded_points_and_small_debris_becomes_dust() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let whole = bodies.list.pop().unwrap();
+    bodies.shatter(whole);
+    assert!(has_record(&bodies.out, BROKE, id));
+    assert!(bodies.list.iter().all(|b| b.points.len() <= 48 && (b.count >= 80 || b.lump)));
+    while bodies.list.len() < DEBRIS {
+        bodies.list.push(Body::new(bodies.next, block([4, 4, 4], kind(BRICK, OWN)), [4, 4, 4], low));
+        bodies.next += 1;
+    }
+    let whole = Body::new(bodies.next, block([5, 5, 5], kind(BRICK, OWN)), [5, 5, 5], low);
+    bodies.out.clear();
+    bodies.shatter(whole);
+    assert_eq!(bodies.list.len(), DEBRIS, "small pieces do not expand a crowded debris field");
+    assert!(bodies.out.windows(2).any(|w| w == [DUST, 5]));
+}
+
+#[test]
+fn crush_release_reaches_above_impact_and_respects_total_fragment_budget() {
+    let mut bodies = Bodies::new();
+    // A floating brick block entirely above the hit. A short box with the old -48 y offset misses it.
+    let at = [760, 2410, 4055];
+    let rows: Vec<Run> = (at[1]..at[1] + 5).flat_map(|y| (at[2] - 4..at[2] + 5)
+        .map(move |z| Run { x0: at[0] - 4, x1: at[0] + 5, y, z, kind: kind(BRICK, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(rows), false, None);
+    bodies.crush(at, 9000.0, true); // radius two, smallest support scan
+    for _ in 0..12 {
+        if bodies.support_jobs.is_empty() { break; }
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    assert!(bodies.support_jobs.is_empty(), "crush release job must finish within 0.2 s");
+    assert!(!bodies.ground.solid(at[0], at[1] + 4, at[2]), "unsupported brick above the crater releases");
+    assert!(bodies.list.len() <= CRASH_LUMPS);
+    assert!(bodies.list.iter().all(|b| b.points.len() <= LUMP_POINTS && (b.count >= 40 || b.passing)));
+}
+
+#[test]
+fn crush_severing_tall_street_tree_releases_upper_trunk_and_canopy() {
+    let mut bodies = Bodies::new();
+    // Ground slab at y = 2400 with a 10 m tall street tree (trunk y = 2401..2475, canopy y = 2470..2500).
+    let cx = 760;
+    let cz = 4055;
+    let mut rows: Vec<Run> = Vec::new();
+    for z in cz - 20..=cz + 20 {
+        rows.push(Run { x0: cx - 20, x1: cx + 21, y: 2400, z, kind: kind(CONCRETE, OWN) });
+    }
+    for y in 2401..2476 {
+        for z in cz - 1..=cz + 1 {
+            rows.push(Run { x0: cx - 1, x1: cx + 2, y, z, kind: kind(WOOD, OWN) });
+        }
+    }
+    for y in 2470..2500 {
+        for z in cz - 8..=cz + 8 {
+            rows.push(Run { x0: cx - 8, x1: cx + 9, y, z, kind: kind(LEAVES, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(rows), false, None);
+    // Vehicle hits the base of the trunk at y = 2410.
+    bodies.crush([cx, 2410, cz], 500_000.0, true);
+    for _ in 0..12 {
+        if bodies.support_jobs.is_empty() { break; }
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    assert!(bodies.support_jobs.is_empty(), "tree crush release job must finish within 0.2 s");
+    assert!(!bodies.ground.solid(cx, 2450, cz), "severed upper tree trunk must not remain floating in mid-air");
+    assert!(!bodies.ground.solid(cx, 2485, cz), "severed tree canopy must not remain floating in mid-air");
+    assert!(bodies.list.len() <= CRASH_LUMPS);
+}
+
+/// Run alone on the target machine: cargo test --release car_crash_step_time -- --ignored --nocapture.
+/// Wall rebuilds/spawns are outside the timer; every advance, including collision and settlement, is inside.
+#[test]
+#[ignore = "wall-clock budget: run alone, not beside the rest of the suite"]
+fn car_crash_step_time_stays_within_60fps_budget() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let mut times = Vec::new();
+    let (mut peak, mut hits, mut broken) = (0, 0, 0);
+    for crash in 0..12 {
+        let x = low[0] + 110;
+        let wall: Vec<Run> = (2399..2432).flat_map(|y| (low[2] - 8..low[2] + 30)
+            .map(move |z| Run { x0: x, x1: x + 2, y, z, kind: kind(BRICK, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        if crash % 2 == 1 {
+            living::tests::car(&mut bodies, [low[0] + 60, low[1], low[2]]);
+        }
+        let id = living::tests::car(&mut bodies, low);
+        bodies.kick(id, [if crash % 3 == 0 { 110.0 } else { 220.0 }, 0.0, 0.0]);
+        for _ in 0..90 {
+            bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            let start = std::time::Instant::now();
+            bodies.advance(1.0 / 60.0);
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+            peak = peak.max(bodies.list.len());
+            let mut i = 0;
+            while i < bodies.out.len() {
+                hits += (bodies.out[i] == STRUCK) as usize;
+                broken += (bodies.out[i] == BROKE) as usize;
+                i += 2 + bodies.out[i + 1] as usize;
+            }
+        }
+        bodies.vanish(id);
+    }
+    times.sort_by(f64::total_cmp);
+    let (p50, p95, max) = (times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1]);
+    eprintln!("crash advance ms p50={p50:.3} p95={p95:.3} max={max:.3}; peak bodies={peak}, hits={hits}, broke={broken}, crushes={}", bodies.crushes);
+    assert!(hits >= 12 && broken > 0 && bodies.crushes > 0, "must exercise collisions and destruction");
+    assert!(peak <= 128, "pileup has {peak} bodies");
+    assert!(p95 < 5.0 && max < 16.0, "crash advance exceeded the 60 FPS budget");
+}
+
+/// Where a body's middle of mass is in the world, to more places than an `f32` of the world's cells holds.
+fn place(bodies: &Bodies, id: u32) -> [f64; 3] {
+    bodies.place_of(bodies.list.iter().find(|b| b.id == id).unwrap())
+}
+
+/// How far a block in the air goes along x and z in one second of steps, let go at `low` going `speed` along both.
+fn flown(low: [i32; 3], speed: f32) -> [f64; 2] {
+    // Explicitly sets/tests automatic origin centering itself (#350).
+    let mut bodies = Bodies::with_unshifted_origin();
+    // Free whatever `ORIGIN_HELD` says: this is about where it goes.
+    bodies.fixed = false;
+    let size = [2, 2, 2];
+    let mut body = Body::new(1, block(size, kind(CONCRETE, OWN)), size, low).seat(bodies.origin);
+    body.vel = [speed, 0.0, speed];
+    bodies.list.push(body);
+    let from = place(&bodies, 1);
+    let mut steps = 0;
+    for _ in 0..120 {
+        bodies.advance(STEP);
+        steps += bodies.steps;
+    }
+    assert_eq!(steps, 120, "a second is 120 steps");
+    let to = place(&bodies, 1);
+    assert!((from[1] - to[1] - 49.4).abs() < 0.5, "it fell freely, and met nothing: {} cells", from[1] - to[1]);
+    [to[0] - from[0], to[2] - from[2]]
+}
+
+/// Slow things move as far in San Francisco as they do by the world's first cell (#321). The city stands half a
+/// million cells out along x and z, where an `f32` of the world's cells holds a sixteenth of a cell along z and a
+/// thirty-second along x: a step of anything slower than 3.75 cells a second was rounded away there, and what was
+/// faster went in jumps of 7.5.
+#[test]
+fn slow_things_move_as_far_in_san_francisco_as_at_the_first_cell() {
+    // Where someone arrives (engine/sf/realm.json), and high enough over it to fall for a second.
+    let (sf, near) = ([516_466, 3000, 664_022], [8, 3000, 8]);
+    for speed in [2.0, 3.0, 5.0, 10.0] {
+        let (there, here) = (flown(sf, speed), flown(near, speed));
+        if std::env::var("WATCH").is_ok() {
+            eprintln!("{speed} cells/s: in San Francisco {there:?}, by the first cell {here:?}");
+        }
+    }
+    for speed in [2.0, 3.0, 5.0, 10.0] {
+        let (there, here) = (flown(sf, speed), flown(near, speed));
+        for (a, name) in ["x", "z"].into_iter().enumerate() {
+            assert!((here[a] - speed as f64).abs() < 1e-3, "at {speed} cells/s by the first cell it went {} along {name}", here[a]);
+            assert!((there[a] - here[a]).abs() < 1e-3, "at {speed} cells/s in San Francisco it went {} along {name}, and {} by the first cell", there[a], here[a]);
+        }
+    }
+}
+
+/// A ragdoll at rest no more holds the origin than a body asleep does (#321). Someone struck down by the arrival
+/// cell lies still; then what is awake is 140,000 cells away along the street, and there a ball going 0.2 cells a
+/// second goes 0.2 cells in a second. While every ragdoll counted as awake, the origin stayed halfway between,
+/// where an `f32` holds a 128th of a cell, and the ball went nowhere.
+#[test]
+fn a_ragdoll_at_rest_does_not_hold_the_origin() {
+    use crate::ragdoll::BoneId;
+    let sf = [516_466, 664_022];
+    let g = city::ground(sf[0], sf[1]);
+    // Struck as a blow knocks someone down, and as a blade cuts a limb off.
+    for (impulse, cut) in [([900.0, 500.0, 300.0], 0.0), ([700.0, 400.0, -300.0], 400.0)] {
+        // Explicitly sets/tests automatic origin centering itself (#350).
+        let mut bodies = Bodies::with_unshifted_origin();
+        // Free whatever `ORIGIN_HELD` says: this is about where it goes.
+        bodies.fixed = false;
+        let limp = bodies.ragdoll_spawn([sf[0] as f32, (g + 1) as f32, sf[1] as f32], 0.0);
+        assert!(bodies.ragdoll_hit(limp, BoneId::Chest.index() as u32, impulse, cut));
+        for _ in 0..600 {
+            bodies.advance(1.0 / 60.0);
+        }
+        let far = [(sf[0] + 140_000) as f32, 3000.0, sf[1] as f32];
+        bodies.throw_ball(far, [0.2, 0.0, 0.2], 1, kind(CONCRETE, OWN));
+        let id = bodies.list.last().unwrap().id;
+        let from = place(&bodies, id);
+        for _ in 0..60 {
+            bodies.advance(1.0 / 60.0);
+        }
+        let to = place(&bodies, id);
+        let went = [to[0] - from[0], to[2] - from[2]];
+        assert!(went.iter().all(|w| (w - 0.2).abs() < 1e-3), "cut {cut}: at 0.2 cells/s it went {went:?}, counted from {:?}", bodies.origin);
+    }
+}
+
+/// The dust a cut through the street throws up rises from the cut (#321): each puff is the middle of a chunk of
+/// the kerf's cells, which in San Francisco an `f32` summed tens of cells off.
+#[test]
+fn a_cut_in_san_francisco_throws_its_dust_up_from_the_cut() {
+    let (x, z) = (516_466, 664_022);
+    let g = city::ground(x, z);
+    let mut bodies = Bodies::new();
+    // Free whatever `ORIGIN_HELD` says: this is about where it goes.
+    bodies.fixed = false;
+    let eye = [x as f32 + 0.5, (g + 4) as f32, z as f32 + 0.5];
+    // A sheet across x, from the eye along the street and down into the ground.
+    bodies.out.clear();
+    bodies.cleave_wedge(eye, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], 1.2, 300.0, [0.0; 3]);
+    let (mut i, out, mut puffs, mut worst) = (0, &bodies.out, 0, 0.0f32);
+    while i < out.len() {
+        let (tag, n) = (out[i], out[i + 1] as usize);
+        if tag == DUST {
+            for k in (i + 2..i + 2 + n).step_by(5) {
+                worst = worst.max((f32::from_bits(out[k]) - eye[0]).abs());
+                puffs += 1;
+            }
+        }
+        i += 2 + n;
+    }
+    assert!(puffs > 0, "the cut threw up dust");
+    assert!(worst <= KERF + 0.5, "a puff rose {worst} cells from the sheet; the kerf is {} across", 2.0 * KERF);
+}
+
+/// A ragdoll at rest wakes when it is struck, and when the ground under it is blown away (and falls); two that
+/// lie on each other rest together; and each is let go `RAGDOLL_RETIRE` after it was last struck, when nobody
+/// draws it any more.
+#[test]
+fn ragdolls_at_rest_wake_rest_together_and_are_let_go() {
+    use crate::ragdoll::BoneId;
+    let (x, z) = (X + 20, Z + 40);
+    let g = city::ground(x, z);
+    let mut bodies = Bodies::new();
+    let feet = [x as f32, (g + 1) as f32, z as f32];
+    let (a, b) = (bodies.ragdoll_spawn(feet, 0.0), bodies.ragdoll_spawn(add(feet, [3.0, 0.0, 0.0]), 0.0));
+    let chest = BoneId::Chest.index() as u32;
+    assert!(bodies.ragdoll_hit(a, chest, [600.0, 300.0, 0.0], 0.0) && bodies.ragdoll_hit(b, chest, [-600.0, 300.0, 0.0], 0.0));
+    let run = |bodies: &mut Bodies, s: f32| for _ in 0..(s * 60.0) as usize { bodies.advance(1.0 / 60.0) };
+    run(&mut bodies, 8.0);
+    assert!(bodies.ragdolls.iter().all(|r| r.resting()), "the two came to rest");
+    assert_eq!(bodies.busy(), 0, "nothing at rest keeps the solver going");
+    // Struck again, the first wakes and the second sleeps on.
+    assert!(bodies.ragdoll_hit(a, chest, [0.0, 400.0, 0.0], 0.0));
+    assert!(!bodies.ragdolls[0].resting() && bodies.ragdolls[1].resting());
+    run(&mut bodies, 8.0);
+    assert!(bodies.ragdolls.iter().all(|r| r.resting()), "the two came to rest again");
+    // The street under the second is dug out 21 s after it was struck, past `RAGDOLL_QUIET_MOST`: it wakes,
+    // and falls.
+    run(&mut bodies, 5.0);
+    let pelvis = |bodies: &Bodies, i: usize| bodies.origin.world(bodies.ragdolls[i].ragdoll.bones[BoneId::Pelvis.index()].pos);
+    let before = pelvis(&bodies, 1);
+    let c = bodies.origin.cell(bodies.ragdolls[1].ragdoll.bones[BoneId::Pelvis.index()].pos);
+    let hole = (c[1] - 12..c[1]).flat_map(|y| (c[2] - 14..c[2] + 14).map(move |z| Run { x0: c[0] - 14, x1: c[0] + 14, y, z, kind: 0 }));
+    bodies.change(hole.collect());
+    assert!(!bodies.ragdolls[1].resting(), "what it lay on was dug out");
+    run(&mut bodies, 1.0);
+    assert!(before[1] - pelvis(&bodies, 1)[1] > 1.0, "it fell into the hole: {before:?} to {:?}", pelvis(&bodies, 1));
+    // Each is let go 30 s after it was last struck: the second, struck first, at 30 s, and the first at 38.
+    run(&mut bodies, 8.5);
+    assert_eq!(bodies.ragdolls.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a], "the second was let go 30 s after it was struck");
+    run(&mut bodies, 8.0);
+    assert!(bodies.ragdolls.is_empty(), "and so was the first");
+    assert!(!bodies.ragdoll_hit(a, chest, [0.0, 400.0, 0.0], 0.0), "a ragdoll let go is not there to strike");
+}
+
+/// A blow on a bone already cut off is no blow (#321): it does not wake the ragdoll, nor put off its being let go.
+/// A shockwave aims at the chest, which a blade has often taken, and kept everyone it cut awake 30 s more.
+#[test]
+fn a_blow_on_a_bone_cut_off_neither_wakes_nor_keeps_a_ragdoll() {
+    use crate::ragdoll::BoneId;
+    let (x, z) = (X + 20, Z + 40);
+    let mut bodies = Bodies::new();
+    let id = bodies.ragdoll_spawn([x as f32, (city::ground(x, z) + 1) as f32, z as f32], 0.0);
+    let chest = BoneId::Chest.index() as u32;
+    assert!(bodies.ragdoll_hit(id, chest, [700.0, 400.0, -300.0], 400.0), "the blade cuts the chest away");
+    let run = |bodies: &mut Bodies, s: f32| for _ in 0..(s * 60.0) as usize { bodies.advance(1.0 / 60.0) };
+    run(&mut bodies, 25.0);
+    assert!(bodies.ragdolls[0].resting(), "it came to rest");
+    assert!(!bodies.ragdoll_hit(id, chest, [0.0, 400.0, 0.0], 0.0), "the chest is not there to strike");
+    assert!(bodies.ragdolls[0].resting() && bodies.busy() == 0, "and it rests on");
+    run(&mut bodies, 5.5);
+    assert!(bodies.ragdolls.is_empty(), "it is let go 30 s after the blade, not 30 s after the blow that missed");
+}
+
+/// A ragdoll let go wakes what rests on it or against it (#321): someone who got up from a light blow left their
+/// standing ragdoll behind, and one knocked onto it slept in the air when it went.
+#[test]
+fn a_ragdoll_let_go_wakes_the_one_resting_against_it() {
+    use crate::ragdoll::BoneId;
+    let (x, z) = (X + 20, Z + 40);
+    let g = city::ground(x, z);
+    let mut bodies = Bodies::new();
+    let feet = [x as f32, (g + 1) as f32, z as f32];
+    let (a, b) = (bodies.ragdoll_spawn(feet, 0.0), bodies.ragdoll_spawn(add(feet, [3.0, 0.0, 0.0]), 0.0));
+    let chest = BoneId::Chest.index() as u32;
+    assert!(bodies.ragdoll_hit(a, chest, [600.0, 300.0, 0.0], 0.0) && bodies.ragdoll_hit(b, chest, [-600.0, 300.0, 0.0], 0.0));
+    for _ in 0..8 * 60 {
+        bodies.advance(1.0 / 60.0);
+    }
+    assert!(bodies.ragdolls.iter().all(|r| r.resting()), "the two came to rest");
+    let ((alo, ahi), (blo, bhi)) = (bodies.ragdolls[0].bounds(), bodies.ragdolls[1].bounds());
+    assert!((0..3).all(|k| alo[k] <= bhi[k] + 1.0 && ahi[k] + 1.0 >= blo[k]), "the two lie against each other");
+    // The second is let go now: the first, which lay against it, wakes.
+    bodies.ragdolls[1].since_struck = RAGDOLL_RETIRE;
+    bodies.advance(1.0 / 60.0);
+    assert_eq!(bodies.ragdolls.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a], "the second was let go");
+    assert!(!bodies.ragdolls[0].resting(), "and the first, which lay against it, woke");
+}
+
+/// A ragdoll still falling is not stopped in the air when `RAGDOLL_QUIET_MOST` has gone by (#321): one knocked
+/// off a height that takes longer than that to fall is still falling, not frozen where it was.
+#[test]
+fn a_ragdoll_still_falling_is_not_stopped_in_the_air() {
+    use crate::ragdoll::BoneId;
+    let (x, z) = (X + 20, Z + 40);
+    let mut bodies = Bodies::new();
+    let id = bodies.ragdoll_spawn([x as f32, (city::ground(x, z) + 6000) as f32, z as f32], 0.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [600.0, 300.0, 0.0], 0.0));
+    for _ in 0..21 * 60 {
+        bodies.advance(1.0 / 60.0);
+    }
+    let r = &bodies.ragdolls[0];
+    let fall = -r.ragdoll.bones[BoneId::Pelvis.index()].vel[1];
+    assert!(!r.resting() && fall > 100.0, "21 s on it is still falling: resting {}, {fall} cells a second", r.resting());
+}
+
+/// A ball that bounces on and stays whole goes the same wherever places are counted from, as nearly as it goes the
+/// same at one origin when it is started a hair off (#335, #354's review). A steel ball is thrown at a car that
+/// is driving, comes off its side and its roof, and goes on down the street corner over corner: eight times it
+/// lands and leaves again in two and a half seconds, and it does not break.
+///
+/// What was found. Two runs of one scene differ between origins by rounding and nothing else: a place is as
+/// coarse as an `f32` is at its distance from the origin. That is a start a hair off, and every landing of a small
+/// body on its corners makes it more: at one origin, a ball started 0.0001 cells along z ends 0.02 cells away,
+/// one started 0.001 ends 0.09 away (back) or 0.2 (on), and one started 0.001 higher ends nine cells away. So the
+/// bound is not one on rounding. It is: no origin that the solver may be at moves the ball as far as a
+/// thousandth of a cell along its way does (within `NEAR` and as far again a place is 0.00006 cells coarse;
+/// measured, such origins end 0.0007 to 0.017 cells apart), and none by a tenth of a cell.
+///
+/// With the origin held at the world's first cell, 4,100 cells off, as only a test can have it, places are
+/// 0.0005 cells coarse: a ball in flight at 160 cells a second is put 0.33 of that too far at every step (0.02
+/// cells a second), is 0.005 cells off after a second, and ends half a cell away. That is held to the cell and a
+/// half everything in the scene below is.
+///
+/// Not this, and not mended: a ball thrown from a whole cell at four thirds of a cell a step, not turning, has
+/// its points on the faces of cells every third step, and which cell such a point is in is the last bit of its
+/// place. With no car in its way this ball first lands in such a step, and it then ends 13 cells away for a
+/// start 0.00001 cells off, or for an origin 64 cells off (measured). That is #390, and the test after this one
+/// is its bar. A touch is found only once a point is in a cell, a step at a time, 1.3 cells apart at this speed:
+/// nothing sweeps the way between (rigid-bodies, rule 11).
+#[test]
+fn a_ball_that_bounces_and_stays_whole_goes_the_same_wherever_places_are_counted_from() {
+    // `origin`: where places are counted from throughout, or nothing for wherever the solver puts it. `hops`: it
+    // is moved before every call. `nudge`: how far off the ball is started.
+    let scene = |origin: Option<[i32; 2]>, hops: bool, nudge: V| {
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        if let Some(o) = origin {
+            bodies.fixed = true;
+            bodies.recentre_on(Origin { x: o[0], z: o[1] });
+        }
+        bodies.next = 4;
+        let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+        let (mut landings, mut touching) = (0, false);
+        for frame in 0..150 {
+            if hops {
+                let to = [[X + 300, Z - 400], [X, Z], [X - 500, Z + 500], [X + 64, Z + 64]][frame % 4];
+                bodies.recentre_on(Origin { x: to[0], z: to[1] });
+            }
+            if frame == 10 {
+                bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(crate::kinds::STEEL, OWN));
+                let b = bodies.list.last_mut().unwrap();
+                b.pos = add(b.pos, nudge);
+            }
+            bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            if let Some(b) = bodies.list.iter().find(|b| b.id == 5) {
+                landings += (b.touched > 0 && !touching) as usize;
+                touching = b.touched > 0;
+            }
+        }
+        let ball = bodies.list.iter().find(|b| b.id == 5).expect("the ball is whole at the end");
+        assert_eq!(ball.count, 33, "and has lost none of its cells");
+        (bodies.place_of(ball), landings)
+    };
+    let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+    let (free, landings) = scene(None, false, [0.0; 3]);
+    assert!(landings >= 6, "the ball landed and left again {landings} times");
+    // What a start a thousandth of a cell off along the way it is thrown comes to, at one origin.
+    let hair = apart(free, scene(None, false, [0.0, 0.0, 1e-3]).0).min(apart(free, scene(None, false, [0.0, 0.0, -1e-3]).0));
+    assert!(hair > 0.02, "started a thousandth of a cell off, the ball ends {hair:.4} cells away: it no longer makes a hair more at each landing, and the bounds below can be tighter");
+    for (what, origin, hops) in [("held 64 cells off", Some([X + 64, Z + 64]), false), ("held 500 cells off", Some([X + 300, Z - 400]), false), ("held 700 cells off", Some([X - 500, Z + 500]), false), ("moved before every call", None, true)] {
+        let (at, _) = scene(origin, hops, [0.0; 3]);
+        let by = apart(free, at);
+        assert!(by < 0.1 && by < hair, "with the origin {what} the ball ends {by:.4} cells from where it does with the origin free ({at:?} and {free:?}); a start a thousandth of a cell off ends {hair:.4} away");
+    }
+    let (at, _) = scene(Some([0, 0]), false, [0.0; 3]);
+    assert!(apart(free, at) < 1.5, "with the origin held at the first cell the ball ends {:.3} cells from where it does with the origin free", apart(free, at));
+}
+
+/// The same ball with no car in its way: thrown from a whole cell at four thirds of a cell a step and not
+/// turning, its points are on the faces of cells every third step, and it first lands in such a step. Which cell
+/// a point on a face is in is the last bit of its place, which the origin changes: with the origin 64 cells off
+/// it ends three cells from where it does with the origin free (#390's bar: it fails today).
+#[test]
+#[ignore = "#390: a point on an exact cell face goes by the last bit of its place, so a ball thrown from a whole cell ends 3 cells apart between origins 64 cells apart"]
+fn a_ball_thrown_from_a_whole_cell_goes_the_same_wherever_places_are_counted_from() {
+    let scene = |origin: Option<[i32; 2]>| {
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        if let Some(o) = origin {
+            bodies.fixed = true;
+            bodies.recentre_on(Origin { x: o[0], z: o[1] });
+        }
+        // The car is made and taken away again: with the origin free, places are counted from where it was.
+        bodies.next = 4;
+        let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+        assert!(bodies.vanish(car));
+        for frame in 0..150 {
+            if frame == 10 {
+                bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(crate::kinds::STEEL, OWN));
+            }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        bodies.list.iter().find(|b| b.id == 5).map(|b| bodies.place_of(b)).expect("the ball is whole at the end")
+    };
+    let (free, held) = (scene(None), scene(Some([X + 64, Z + 64])));
+    let apart = (0..3).map(|k| (free[k] - held[k]).powi(2)).sum::<f64>().sqrt();
+    assert!(apart < 0.1, "with the origin held 64 cells off the ball ends {apart:.3} cells from where it does with the origin free ({held:?} and {free:?})");
+}
+
+/// What the solver tells of a scene, and where its bodies end, are the same wherever places are counted from
+/// (#321): the same scene is run with the origin left at the world's first cell, and with it moved before every
+/// call, near and far (which every place kept has to follow, and every cell asked of the world has to allow for).
+/// A block is dropped on the street and lies down as cells; a car is driven, and struck by a ball; a plank hangs
+/// from the world by a rope; a ragdoll stands and is shot at; and something is held in orbit.
+#[test]
+fn a_scene_goes_the_same_wherever_places_are_counted_from() {
+    let scene = |free: bool, hops: bool| {
+        let ground = city::ground(X, Z);
+        // Explicitly sets/tests Origin::default() vs free vs hopped origins itself (#350).
+        let mut bodies = Bodies::with_unshifted_origin();
+        bodies.fixed = !free;
+        // The car first: with the origin free it is born with nothing awake, and places are counted from it.
+        bodies.next = 4;
+        let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+        assert_eq!((car, bodies.origin != Origin::default()), (4, free), "the origin goes to the first thing made, if it is free");
+        let origin = bodies.origin;
+        let size = [8, 4, 6];
+        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 12, Z]).seat(origin));
+        let plank = [6, 1, 2];
+        bodies.list.push(Body::new(2, block(plank, kind(crate::kinds::WOOD, OWN)), plank, [X + 40, ground + 60, Z]).seat(origin));
+        bodies.list.push(Body::new(3, block([3, 3, 3], kind(crate::kinds::STEEL, OWN)), [3, 3, 3], [X - 30, ground + 1, Z + 8]).seat(origin));
+        let hook = [(X + 43) as f32, (ground + 80) as f32, Z as f32 + 1.0];
+        assert_ne!(bodies.add_rope(0, 2, hook, [(X + 43) as f32, (ground + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
+        let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 40) as f32], 0.0);
+        let (mut put, mut struck, mut ball) = (Vec::new(), 0, [0.0f64; 3]);
+        for frame in 0..150 {
+            if hops {
+                // Here, a few hundred metres off, and back by the first cell: every place kept has to follow.
+                // (No further: counted from across the city a place is coarse, which is what the origin is for.)
+                let to = [[X + 3000, Z - 2000], [X, Z], [0, 0], [X - 700, Z + 900]][frame % 4];
+                bodies.recentre_on(Origin { x: to[0], z: to[1] });
+            }
+            match frame {
+                5 => assert_eq!(bodies.capture_orbit([(X - 30) as f32, (ground + 2) as f32, (Z + 8) as f32], 6.0, 4), 1, "the steel is taken hold of"),
+                10 => bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(BRICK, OWN)),
+                20 => { bodies.ballistics_fire(crate::ballistics::Caliber::Rifle556, [(X + 20) as f32, (ground + 12) as f32, (Z + 90) as f32], [0.0, 0.0, -1.0]); }
+                _ => {}
+            }
+            bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+            bodies.hang_tick(1.0 / 60.0);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            if frame == 50 {
+                ball = bodies.list.iter().find(|b| b.id == 5).map(|b| bodies.place_of(b)).expect("the ball is still about");
+            }
+            let (mut i, out) = (0, &bodies.out);
+            while i < out.len() {
+                let (tag, n) = (out[i], out[i + 1] as usize);
+                if tag == EDIT {
+                    put.extend(out[i + 8..i + 2 + n].iter().copied());
+                }
+                struck += (tag == STRUCK) as usize;
+                i += 2 + n;
+            }
+        }
+        let places: Vec<(u32, [f64; 3])> = bodies.list.iter().map(|b| (b.id, bodies.place_of(b))).collect();
+        let pelvis = bodies.ragdolls.iter().find(|r| r.id == limp).map(|r| bodies.origin.world(r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos)).unwrap();
+        // What the last call told whoever draws is where things are in the world, as near as an `f32` of its cells is.
+        let (mut i, out, mut told) = (0, &bodies.out, 0);
+        while i < out.len() {
+            let (tag, n) = (out[i], out[i + 1] as usize);
+            let said = |k: usize| [0, 1, 2].map(|a| f32::from_bits(out[k + a]) as f64);
+            if tag == MOVES {
+                for k in (i + 2..i + 2 + n).step_by(8) {
+                    let at = places.iter().find(|p| p.0 == out[k]).expect("a body told of is there").1;
+                    assert!((0..3).all(|a| (said(k + 1)[a] - at[a]).abs() < 1e-3), "body {} is told at {:?} and is at {at:?}", out[k], said(k + 1));
+                    told += 1;
+                }
+            } else if tag == POSE && out[i + 2] == limp {
+                assert!((0..3).all(|a| (said(i + 3)[a] - pelvis[a]).abs() < 1e-3), "the ragdoll is told at {:?} and is at {pelvis:?}", said(i + 3));
+                told += 1;
+            }
+            i += 2 + n;
+        }
+        assert_eq!(told, places.len() + 1, "every body and the ragdoll are told of");
+        (put, struck, places, pelvis, hook, ground, ball)
+    };
+    // Held at the first cell; free, as the page and a world process run it; and moved about by hand.
+    let (held, free, hopped) = (scene(false, false), scene(true, false), scene(false, true));
+    for (a, b) in held.2.iter().zip(&free.2) {
+        let apart = (0..3).map(|k| (a.1[k] - b.1[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(a.0 == b.0 && apart < 1.5, "body {} ends at {:?} with the origin held and body {} at {:?} with it free", a.0, a.1, b.0, b.1);
+    }
+    // The ball (5) bounces off the car (#335: a shot no longer lands dead) and breaks where it next comes down, on
+    // a corner at six metres a second: a knock of 51 cells a second, where brick takes 48 (`FLAT` and `EDGE` do
+    // not come into it, a corner's push is carried by one place). It is held to a tighter bound where it is in
+    // the air between the two. A ball that stays whole and goes on bouncing is the test above.
+    let apart = (0..3).map(|k| (held.6[k] - free.6[k]).powi(2)).sum::<f64>().sqrt();
+    assert!(apart < 0.05, "after it struck the car the ball is at {:?} with the origin held and at {:?} with it free", held.6, free.6);
+    assert!(!held.2.iter().any(|p| p.0 == 5) && !free.2.iter().any(|p| p.0 == 5), "and it has broken on the street by the end");
+    assert_eq!(held.2.len(), free.2.len(), "the same bodies are left with the origin free");
+    let apart = (0..3).map(|k| (held.3[k] - free.3[k]).powi(2)).sum::<f64>().sqrt();
+    assert!(apart < 1.5 && free.1 > 0, "with the origin free the ragdoll's pelvis ends at {:?}, and held at {:?}; the car was struck {} times", free.3, held.3, free.1);
+    // What is put into the world: the same cells, but for the few that a heap's last grains fall one way or the other.
+    let cells = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| (r[1] - r[0]) as i32).sum::<i32>();
+    let low = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| r[2] as i32).min();
+    assert!(cells(&held.0) >= 8 * 4 * 6 / 2, "the block lay down as cells: {}", cells(&held.0));
+    assert!((cells(&held.0) - cells(&hopped.0)).abs() <= cells(&held.0) / 10 && low(&held.0) == low(&hopped.0), "as many cells are put into the world, on the same ground: {} from {:?} and {} from {:?}", cells(&held.0), low(&held.0), cells(&hopped.0), low(&hopped.0));
+    assert_eq!(low(&held.0), Some(held.5 + 1), "on the street");
+    assert!(held.1 > 0 && hopped.1 > 0, "the ball struck the car: {} and {}", held.1, hopped.1);
+    assert_eq!(held.2.iter().map(|p| p.0).collect::<Vec<_>>(), hopped.2.iter().map(|p| p.0).collect::<Vec<_>>(), "the same bodies are left");
+    for (a, b) in held.2.iter().zip(&hopped.2) {
+        let apart = (0..3).map(|k| (a.1[k] - b.1[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart < 1.5, "body {} ends at {:?} with the origin held and {:?} with it moved", a.0, a.1, b.1);
+    }
+    let apart = (0..3).map(|k| (held.3[k] - hopped.3[k]).powi(2)).sum::<f64>().sqrt();
+    assert!(apart < 1.5, "the ragdoll's pelvis ends at {:?} and {:?}", held.3, hopped.3);
+    // And each is where it should be in the world: the car went up the street, the plank still hangs from its hook.
+    for run in [&held, &free, &hopped] {
+        let car = run.2.iter().find(|p| p.0 == 4).expect("the car is whole").1;
+        assert!(car[0] > (X - 10) as f64 + 40.0 && (car[2] - (Z + 30) as f64).abs() < 40.0, "the car drove along x: {car:?}");
+        let plank = run.2.iter().find(|p| p.0 == 2).expect("the plank hangs").1;
+        let from_hook = (0..3).map(|k| (plank[k] - run.4[k] as f64).powi(2)).sum::<f64>().sqrt();
+        assert!(from_hook < 26.0 && plank[1] > run.5 as f64 + 30.0, "the plank hangs from its hook: {plank:?}, {from_hook} from it");
+    }
+}

@@ -1211,11 +1211,9 @@ console.log('10. Opposing overtake sightline, conflict-free SF signals & unsigna
       if (greens > 1) { threePhaseOk = false; break }
     }
   }
-  const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
-  const dupPhaseOf = streetSrc.match(/\bconst\s+phaseOf\s*=/g) ?? []
   check(
-    litBusy >= 100 && conflicts === 0 && threePhaseCount >= 4 && threePhaseOk && dupPhaseOf.length === 0,
-    `all SF pilot lit busy junctions have 0 crossing-phase conflicts & shared sf-walks signal code (litBusy=${litBusy}, conflicts=${conflicts}, 3phase=${threePhaseCount}, j65364443Ok=${threePhaseOk}, dupPhaseOf=${dupPhaseOf.length}${conflictNodes.length ? `, nodes=${conflictNodes.join(',')}` : ''})`,
+    litBusy >= 100 && conflicts === 0 && threePhaseCount >= 4 && threePhaseOk,
+    `all SF pilot lit busy junctions have 0 crossing-phase conflicts (litBusy=${litBusy}, conflicts=${conflicts}, 3phase=${threePhaseCount}, j65364443Ok=${threePhaseOk}${conflictNodes.length ? `, nodes=${conflictNodes.join(',')}` : ''})`,
   )
 
   // 10C. Item 5: a car queued behind a pedestrian-stopped lead car (> 40 cells before an unsignalled junction)

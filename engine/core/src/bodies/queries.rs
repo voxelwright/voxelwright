@@ -1,0 +1,1319 @@
+use super::*;
+
+impl Ground {
+    /// One block of the world (`support::BLOCK` cells a side, at block coordinates `b`) as its sector's `Coarse` keeps
+    /// it: what it is of (its strongest stuff; the ground's own if it is all ground; nothing if it is empty), and how
+    /// many of its cells are built. Makes the sector if it is not yet made.
+    #[inline]
+    pub(super) fn block(&mut self, b: [i32; 3]) -> (Kind, u8) {
+        let slot = self.slot([b[0] >> 4, b[1] >> 4, b[2] >> 4]);
+        match &self.slots[slot] {
+            Sector::Air => (0, 0),
+            Sector::Solid => (EARTH as Kind, 0),
+            Sector::Bits(_, _, coarse) => {
+                let i = (b[0] & 15) as usize + ACROSS * ((b[2] & 15) as usize + ACROSS * (b[1] & 15) as usize);
+                (coarse.kind[i], coarse.count[i])
+            }
+        }
+    }
+
+    /// Makes up to `most` of the sectors a box reaches that are not yet made. Pins the box against
+    /// `evict_sectors` until `blocks` consumes it so small phone caps never livelock a 100-sector `WIDE` box (#255).
+    /// Returns how many it made, and whether all of the box's are now there.
+    #[cfg(test)]
+    pub(super) fn ready(&mut self, low: [i32; 3], size: [usize; 3], most: usize) -> (usize, bool) {
+        self.pinned_box = Some(Self::sector_box_of(low, size));
+        let s = SIDE as i32;
+        let mut made = 0;
+        for sy in low[1].div_euclid(s)..=(low[1] + size[1] as i32 - 1).div_euclid(s) {
+            for sz in low[2].div_euclid(s)..=(low[2] + size[2] as i32 - 1).div_euclid(s) {
+                for sx in low[0].div_euclid(s)..=(low[0] + size[0] as i32 - 1).div_euclid(s) {
+                    if let Some(&slot) = self.sectors.get(&[sx, sy, sz]) {
+                        self.asked = self.asked.wrapping_add(1);
+                        self.sector_stamps[slot as usize] = self.asked;
+                        continue;
+                    }
+                    if made == most {
+                        return (made, false);
+                    }
+                    self.slot([sx, sy, sz]);
+                    made += 1;
+                }
+            }
+        }
+        (made, true)
+    }
+
+    /// A box of whole sectors, all of them made (`ready`), in blocks. Lazily builds any missing sector via `slot()`
+    /// so it can never panic, then unpins the box and reclaims excess unpinned sectors back to steady-state caps (#255).
+    #[cfg(test)]
+    pub(super) fn blocks(&mut self, low: [i32; 3], size: [usize; 3]) -> support::Blocks {
+        self.pinned_box = Some(Self::sector_box_of(low, size));
+        let (s, by) = (SIDE as i32, support::BLOCK);
+        let mut region = Region::new(low, [size[0] / by, size[1] / by, size[2] / by]);
+        let mut count = vec![0u8; region.cells.len()];
+        for sy in 0..size[1] / SIDE {
+            for sz in 0..size[2] / SIDE {
+                for sx in 0..size[0] / SIDE {
+                    let key = [low[0].div_euclid(s) + sx as i32, low[1].div_euclid(s) + sy as i32, low[2].div_euclid(s) + sz as i32];
+                    let slot = match self.sectors.get(&key).copied() {
+                        Some(slot) => slot as usize,
+                        None => self.slot(key),
+                    };
+                    for y in 0..ACROSS {
+                        for z in 0..ACROSS {
+                            let to = region.at(sx * ACROSS, sy * ACROSS + y, sz * ACROSS + z);
+                            let from = ACROSS * (z + ACROSS * y);
+                            match &self.slots[slot] {
+                                Sector::Air => {}
+                                Sector::Solid => region.cells[to..to + ACROSS].fill(EARTH as Kind),
+                                Sector::Bits(_, _, coarse) => {
+                                    region.cells[to..to + ACROSS].copy_from_slice(&coarse.kind[from..from + ACROSS]);
+                                    count[to..to + ACROSS].copy_from_slice(&coarse.count[from..from + ACROSS]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.pinned_box = None;
+        self.evict_sectors(None);
+        support::Blocks { region, count, by }
+    }
+
+    /// Downsamples one 64³ sector of cells into the `ACROSS × ACROSS × ACROSS` (`16³`) 4-cell block slice
+    /// at `(dst_sx, dst_sy, dst_sz)` of `blocks`, matching `Ground::make` + `Ground::blocks` bit-for-bit (#541).
+    pub(super) fn downsample_cells_to_blocks4(
+        cells: &[Kind],
+        dst_sx: usize,
+        dst_sy: usize,
+        dst_sz: usize,
+        r: &mut Region,
+        count: &mut [u8],
+    ) {
+        let (mut any, mut all, mut any_built) = (false, true, false);
+        for by in 0..ACROSS {
+            for bz in 0..ACROSS {
+                let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + by, dst_sz * ACROSS + bz);
+                for bx in 0..ACROSS {
+                    let mut best: Kind = 0;
+                    let mut best_rk = 0u32;
+                    let mut built = 0u8;
+                    for dy in 0..support::BLOCK {
+                        for dz in 0..support::BLOCK {
+                            let row = at_cell(bx * support::BLOCK, by * support::BLOCK + dy, bz * support::BLOCK + dz);
+                            for dx in 0..support::BLOCK {
+                                let k = cells[row + dx];
+                                if k != 0 {
+                                    any = true;
+                                    let rk = support::rank(k);
+                                    if best == 0 || rk > best_rk {
+                                        best = k;
+                                        best_rk = rk;
+                                    }
+                                    if !support::is_ground(k) {
+                                        built += 1;
+                                        any_built = true;
+                                    }
+                                } else {
+                                    all = false;
+                                }
+                            }
+                        }
+                    }
+                    r.cells[to + bx] = best;
+                    count[to + bx] = built;
+                }
+            }
+        }
+        if !any {
+            return;
+        }
+        if all && !any_built {
+            for by in 0..ACROSS {
+                for bz in 0..ACROSS {
+                    let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + by, dst_sz * ACROSS + bz);
+                    r.cells[to..to + ACROSS].fill(EARTH as Kind);
+                }
+            }
+        }
+    }
+
+    /// Samples one 64³ sector directly into a `by = 4` `support::Blocks` slice without allocating or pinning
+    /// a 172 KB `Sector::Bits` slot (#541). When `overwrite` is true (re-sampling a mutated sector in place),
+    /// air/ground branches explicitly clear any stale `cells`/`count` values from the previous sample.
+    /// Returns `true` if a cold `fill_of` ran and `false` on a cache or span hit.
+    pub(super) fn sample_sector_blocks4(
+        &mut self,
+        key: [i32; 3],
+        dst_sx: usize,
+        dst_sy: usize,
+        dst_sz: usize,
+        overwrite: bool,
+        blocks: &mut support::Blocks,
+    ) -> bool {
+        let r = &mut blocks.region;
+        let count = &mut blocks.count;
+        if let Some(&slot) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[slot as usize] = self.asked;
+            for y in 0..ACROSS {
+                for z in 0..ACROSS {
+                    let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                    let from = ACROSS * (z + ACROSS * y);
+                    match &self.slots[slot as usize] {
+                        Sector::Air => {
+                            if overwrite {
+                                r.cells[to..to + ACROSS].fill(0);
+                                count[to..to + ACROSS].fill(0);
+                            }
+                        }
+                        Sector::Solid => {
+                            r.cells[to..to + ACROSS].fill(EARTH as Kind);
+                            if overwrite {
+                                count[to..to + ACROSS].fill(0);
+                            }
+                        }
+                        Sector::Bits(_, _, coarse) => {
+                            r.cells[to..to + ACROSS].copy_from_slice(&coarse.kind[from..from + ACROSS]);
+                            count[to..to + ACROSS].copy_from_slice(&coarse.count[from..from + ACROSS]);
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        let has_edits = self.sector_edits.contains_key(&key);
+        if !has_edits {
+            let (first, last) = city::span(key[0], key[2], 0);
+            if key[1] > last {
+                if overwrite {
+                    for y in 0..ACROSS {
+                        for z in 0..ACROSS {
+                            let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                            r.cells[to..to + ACROSS].fill(0);
+                            count[to..to + ACROSS].fill(0);
+                        }
+                    }
+                }
+                return false;
+            }
+            if key[1] < first {
+                for y in 0..ACROSS {
+                    for z in 0..ACROSS {
+                        let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                        r.cells[to..to + ACROSS].fill(EARTH as Kind);
+                        if overwrite {
+                            count[to..to + ACROSS].fill(0);
+                        }
+                    }
+                }
+                return false;
+            }
+        }
+        if let Some((kept, stamp)) = self.kept.get_mut(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            *stamp = self.asked;
+            match kept {
+                Kept::Same(0) => {
+                    if overwrite {
+                        for y in 0..ACROSS {
+                            for z in 0..ACROSS {
+                                let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                                r.cells[to..to + ACROSS].fill(0);
+                                count[to..to + ACROSS].fill(0);
+                            }
+                        }
+                    }
+                }
+                Kept::Same(k) => {
+                    let cell_kind = if support::is_ground(*k) { EARTH as Kind } else { *k };
+                    let built = if support::is_ground(*k) { 0u8 } else { 64u8 };
+                    for y in 0..ACROSS {
+                        for z in 0..ACROSS {
+                            let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                            r.cells[to..to + ACROSS].fill(cell_kind);
+                            if built != 0 || overwrite {
+                                count[to..to + ACROSS].fill(built);
+                            }
+                        }
+                    }
+                }
+                Kept::Cells(cells) => {
+                    Self::downsample_cells_to_blocks4(cells, dst_sx, dst_sy, dst_sz, r, count);
+                }
+            }
+            return false;
+        }
+        self.fills += 1;
+        let edits = &self.edits;
+        if let Some(indices) = self.sector_edits.get(&key) {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+        } else {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+        }
+        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        Self::downsample_cells_to_blocks4(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
+        true
+    }
+
+    /// Samples vertical sectors `start_sy..sy_n` of one `(dst_sx, dst_sz)` column into `blocks` (`by = 8`),
+    /// respecting `*budget_fills` strictly so at most `budget_fills` full 262k-cell `fill_of` calls occur per frame.
+    /// Returns `(next_sy, did_work)` where `next_sy == sy_n` means the column finished, and `did_work == false`
+    /// means the entire column was unedited air above `city::span` (free to skip).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sample_col_coarse8(
+        &mut self,
+        base_sx: i32,
+        base_sy: i32,
+        base_sz: i32,
+        dst_sx: usize,
+        dst_sz: usize,
+        start_sy: usize,
+        sy_n: usize,
+        budget_fills: &mut usize,
+        blocks: &mut support::Blocks,
+    ) -> (usize, bool) {
+        const B8: usize = 8; // 64 / 8 blocks per sector axis
+        let s = SIDE as i32;
+        let r = &mut blocks.region;
+        let count = &mut blocks.count;
+        let mut unedited_bay_mask = 0u32;
+        let mut bay_edits_mask = 0u32;
+        let mut did_work = false;
+        let mut next_sy = sy_n;
+        let (first, last) = city::span(base_sx, base_sz, 0);
+
+        for dst_sy in start_sy..sy_n {
+            let key = [base_sx, base_sy + dst_sy as i32, base_sz];
+            let indices_opt = self.sector_edits.get(&key);
+
+            // 1. Already in `self.kept`: always exact (even when edited), downsample ignoring RUBBLE.
+            if let Some((kept, _)) = self.kept.get(&key) {
+                match kept {
+                    Kept::Same(0) => {}
+                    Kept::Same(k0) => {
+                        did_work = true;
+                        let built = if !support::is_ground(*k0) && !rubble(*k0) { 64u8 } else { 0u8 };
+                        for by in 0..B8 {
+                            for bz in 0..B8 {
+                                let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                r.cells[to..to + B8].fill(*k0);
+                                count[to..to + B8].fill(built);
+                            }
+                        }
+                    }
+                    Kept::Cells(cells) => {
+                        did_work = true;
+                        Self::downsample_cells_to_coarse8(cells, dst_sx, dst_sy, dst_sz, r, count);
+                    }
+                }
+                continue;
+            }
+
+            // Classify edits on this sector:
+            // In Bay mode, blasts (`Edit::Ball { kind: 0 }`), air-clearing `Edit::Runs` (`kind == 0`), and pure
+            // `RUBBLE` runs are all applied directly at `8x8x8` block resolution on top of `bay::column_built` with
+            // ZERO 262k-cell `fill_of` calls! Only non-rubble solid fills / fine edits fall back to `fill_of`.
+            let mut needs_full_fill = false;
+            let mut has_bay_edits = false;
+            if let Some(indices) = indices_opt {
+                let (x0_s, y0_s, z0_s) = (key[0] * s, key[1] * s, key[2] * s);
+                let (x1_s, y1_s, z1_s) = (x0_s + s - 1, y0_s + s - 1, z0_s + s - 1);
+                for &ei in indices {
+                    match &self.edits[ei as usize] {
+                        Edit::Ball { centre, radius, kind: 0 } => {
+                            let dx = if centre[0] < x0_s { (x0_s - centre[0]) as i64 } else if centre[0] > x1_s { (centre[0] - x1_s) as i64 } else { 0 };
+                            let dy = if centre[1] < y0_s { (y0_s - centre[1]) as i64 } else if centre[1] > y1_s { (centre[1] - y1_s) as i64 } else { 0 };
+                            let dz = if centre[2] < z0_s { (z0_s - centre[2]) as i64 } else if centre[2] > z1_s { (centre[2] - z1_s) as i64 } else { 0 };
+                            let sr = (*radius as i64) * 24 / 16 + 4;
+                            if dx * dx + dy * dy + dz * dz <= sr * sr {
+                                if crate::bay::on() {
+                                    has_bay_edits = true;
+                                } else {
+                                    needs_full_fill = true;
+                                    break;
+                                }
+                            }
+                        }
+                        Edit::Runs(runs) | Edit::Rows(runs) if crate::bay::on() && !runs.is_empty() && runs.iter().all(|r| rubble(r.kind)) => {
+                            // `TallFar` ignores RUBBLE when computing structural cross-sections.
+                        }
+                        Edit::Runs(runs) | Edit::Rows(runs) if crate::bay::on() && !runs.is_empty() && runs.iter().all(|r| r.kind == 0) => {
+                            has_bay_edits = true;
+                        }
+                        Edit::Boxes(boxes) if crate::bay::on() && !boxes.is_empty() && boxes.iter().all(|b| b.kind == 0) => {
+                            has_bay_edits = true;
+                        }
+                        _ => {
+                            needs_full_fill = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. Unedited or coarse-edited Bay sector: check span, then batch-sample Bay columns once.
+            if !needs_full_fill {
+                if key[1] > last {
+                    continue;
+                }
+                if key[1] < first && !has_bay_edits {
+                    for by in 0..B8 {
+                        for bz in 0..B8 {
+                            let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                            r.cells[to..to + B8].fill(EARTH as Kind);
+                        }
+                    }
+                    continue;
+                }
+                if crate::bay::on() {
+                    unedited_bay_mask |= 1u32 << dst_sy;
+                    if has_bay_edits {
+                        bay_edits_mask |= 1u32 << dst_sy;
+                    }
+                    continue;
+                }
+                if !has_bay_edits {
+                    if let Some(&slot) = self.sectors.get(&key) {
+                        match &self.slots[slot as usize] {
+                            Sector::Air => {}
+                            Sector::Solid => {
+                                for by in 0..B8 {
+                                    for bz in 0..B8 {
+                                        let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                        r.cells[to..to + B8].fill(EARTH as Kind);
+                                    }
+                                }
+                            }
+                            Sector::Bits(_, _, coarse) => {
+                                did_work = true;
+                                for by in 0..B8 {
+                                    for bz in 0..B8 {
+                                        let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                        for bx in 0..B8 {
+                                            let mut best: Kind = 0;
+                                            let mut best_rk = 0u32;
+                                            let mut built_cells = 0u32;
+                                            for dy in 0..2 {
+                                                for dz in 0..2 {
+                                                    let base = ACROSS * (bz * 2 + dz + ACROSS * (by * 2 + dy));
+                                                    for dx in 0..2 {
+                                                        let cidx = base + bx * 2 + dx;
+                                                        let k = coarse.kind[cidx];
+                                                        if k != 0 {
+                                                            let rk = support::rank(k);
+                                                            if best == 0 || rk > best_rk {
+                                                                best = k;
+                                                                best_rk = rk;
+                                                            }
+                                                        }
+                                                        built_cells += coarse.count[cidx] as u32;
+                                                    }
+                                                }
+                                            }
+                                            r.cells[to + bx] = best;
+                                            count[to + bx] = (built_cells.div_ceil(8)).min(64) as u8;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // 3. Structurally edited uncached (or uncached procedural city) sector: respect `budget_fills` strictly!
+            if *budget_fills == 0 {
+                next_sy = dst_sy;
+                break;
+            }
+            *budget_fills -= 1;
+            did_work = true;
+            let edits = &self.edits;
+            if let Some(indices) = self.sector_edits.get(&key) {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+            } else {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+            }
+            Self::downsample_cells_to_coarse8(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
+        }
+
+        // Batch-fill all unedited Bay `sy` layers in this column with fast 1-point center `bay::column_built`
+        // (adding 2 extra diagonal corners only on ultra-tall >160 m sky spires so narrow tapered tips are never missed).
+        if unedited_bay_mask != 0 {
+            did_work = true;
+            let spire_band = (base_sy + sy_n as i32) * s >= 1600 && last * s >= 1600;
+            for bz in 0..B8 {
+                let wz0 = base_sz * s + (bz as i32) * 8;
+                for bx in 0..B8 {
+                    let wx0 = base_sx * s + (bx as i32) * 8;
+                    let (mut g, mut top, mut wall_kind) = crate::bay::column_built(wx0 + 4, wz0 + 4);
+                    if spire_band {
+                        for &(ox, oz) in &[(0i32, 0i32), (7, 7)] {
+                            let (gi, ti, wk) = crate::bay::column_built(wx0 + ox, wz0 + oz);
+                            g = g.min(gi);
+                            if ti > top {
+                                top = ti;
+                            }
+                            if wall_kind == 0 && wk != 0 {
+                                wall_kind = wk;
+                            }
+                        }
+                    }
+                    let mut mask = unedited_bay_mask;
+                    while mask != 0 {
+                        let dst_sy = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        let y_lo = (base_sy + dst_sy as i32) * s;
+                        for by in 0..B8 {
+                            let by0 = y_lo + (by as i32) * 8;
+                            let by1 = by0 + 8;
+                            let to = r.at(dst_sx * B8 + bx, dst_sy * B8 + by, dst_sz * B8 + bz);
+                            if by1 <= g + 2 {
+                                r.cells[to] = EARTH as Kind;
+                            } else if top > g && by0 <= top {
+                                let built_layers = (top.min(by1 - 1) - by0.max(g + 2) + 1).max(0) as u32;
+                                if built_layers > 0 {
+                                    r.cells[to] = if wall_kind != 0 { wall_kind } else { crate::kinds::kind(CONCRETE, crate::kinds::OWN) };
+                                    count[to] = (built_layers * 8).min(64) as u8;
+                                } else if by0 <= g + 1 {
+                                    r.cells[to] = EARTH as Kind;
+                                }
+                            } else if by0 <= g + 1 {
+                                r.cells[to] = EARTH as Kind;
+                            }
+                        }
+                    }
+                }
+            }
+            // Apply blasts and air-clearing `Edit::Runs` directly at `8x8x8` block resolution (0 `fill_of` calls!).
+            let mut emask = bay_edits_mask;
+            while emask != 0 {
+                let dst_sy = emask.trailing_zeros() as usize;
+                emask &= emask - 1;
+                let key = [base_sx, base_sy + dst_sy as i32, base_sz];
+                let Some(indices) = self.sector_edits.get(&key) else { continue };
+                let (x_lo, y_lo, z_lo) = (key[0] * s, key[1] * s, key[2] * s);
+                let (x_hi, y_hi, z_hi) = (x_lo + s, y_lo + s, z_lo + s);
+                for &ei in indices {
+                    match &self.edits[ei as usize] {
+                        Edit::Ball { centre, radius, kind: 0 } => {
+                            let dx_s = if centre[0] < x_lo { (x_lo - centre[0]) as i64 } else if centre[0] >= x_hi { (centre[0] - x_hi + 1) as i64 } else { 0 };
+                            let dy_s = if centre[1] < y_lo { (y_lo - centre[1]) as i64 } else if centre[1] >= y_hi { (centre[1] - y_hi + 1) as i64 } else { 0 };
+                            let dz_s = if centre[2] < z_lo { (z_lo - centre[2]) as i64 } else if centre[2] >= z_hi { (centre[2] - z_hi + 1) as i64 } else { 0 };
+                            let sr = (*radius as i64) * 24 / 16 + 4;
+                            if dx_s * dx_s + dy_s * dy_s + dz_s * dz_s > sr * sr {
+                                continue;
+                            }
+                            let seed = crate::hash::hash(centre[0], centre[2], centre[1] as u32);
+                            let bb = crate::scratch::BlastBounds::new(*centre, *radius, seed);
+                            for by in 0..B8 {
+                                let wy0 = y_lo + (by as i32) * 8;
+                                let dy = ((wy0 + 4) as i64 - bb.centre[1]).abs().saturating_sub(4);
+                                if dy * dy > bb.max_reach2 {
+                                    continue;
+                                }
+                                for bz in 0..B8 {
+                                    let wz0 = z_lo + (bz as i32) * 8;
+                                    let dz = ((wz0 + 4) as i64 - bb.centre[2]).abs().saturating_sub(4);
+                                    if dy * dy + dz * dz > bb.max_reach2 {
+                                        continue;
+                                    }
+                                    let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                    for bx in 0..B8 {
+                                        let k = r.cells[to + bx];
+                                        if k == 0 {
+                                            continue;
+                                        }
+                                        let m = material(k) as usize;
+                                        let wx0 = x_lo + (bx as i32) * 8;
+                                        let dx = ((wx0 + 4) as i64 - bb.centre[0]).abs().saturating_sub(4);
+                                        if dx * dx + dy * dy + dz * dz > bb.max_r2[m] {
+                                            continue;
+                                        }
+                                        // Sample 8 sub-octant centers (`+2, +6`) for accurate partial block erosion.
+                                        let mut kept_oct = 0u32;
+                                        for &oy in &[2i32, 6] {
+                                            let wy = (wy0 + oy) as i64;
+                                            let ddy = wy - bb.centre[1];
+                                            let ddy2 = ddy * ddy;
+                                            for &oz in &[2i32, 6] {
+                                                let wz = (wz0 + oz) as i64;
+                                                let ddz = wz - bb.centre[2];
+                                                let ddyz2 = ddy2 + ddz * ddz;
+                                                for &ox in &[2i32, 6] {
+                                                    let wx = (wx0 + ox) as i64;
+                                                    let ddx = wx - bb.centre[0];
+                                                    let d2 = ddyz2 + ddx * ddx;
+                                                    if !bb.hits(wx, wy, wz, d2, k) {
+                                                        kept_oct += 1;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if kept_oct == 0 {
+                                            r.cells[to + bx] = 0;
+                                            count[to + bx] = 0;
+                                        } else if kept_oct < 8 {
+                                            count[to + bx] = ((count[to + bx] as u32 * kept_oct) / 8) as u8;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Edit::Runs(runs) | Edit::Rows(runs) if !runs.is_empty() && runs.first().is_some_and(|r0| r0.kind == 0) => {
+                            let first_i = runs.partition_point(|rr| rr.y < y_lo);
+                            let last_i = runs.partition_point(|rr| rr.y < y_hi);
+                            let slice = if first_i <= last_i { &runs[first_i..last_i] } else { runs.as_slice() };
+                            let coarse_stride = runs.len() >= 64;
+                            for rr in slice {
+                                if rr.kind != 0 {
+                                    continue;
+                                }
+                                if coarse_stride && ((rr.y & 7) != 4 || (rr.z & 7) != 4) {
+                                    continue;
+                                }
+                                if rr.z < z_lo || rr.z >= z_hi || rr.x1 <= x_lo || rr.x0 >= x_hi {
+                                    continue;
+                                }
+                                let by = ((rr.y - y_lo) >> 3) as usize;
+                                let bz = ((rr.z - z_lo) >> 3) as usize;
+                                let bx0 = ((rr.x0.max(x_lo) - x_lo) >> 3) as usize;
+                                let bx1 = (((rr.x1.min(x_hi) - x_lo + 7) >> 3) as usize).min(B8);
+                                let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                if coarse_stride {
+                                    for bx in bx0..bx1 {
+                                        r.cells[to + bx] = 0;
+                                        count[to + bx] = 0;
+                                    }
+                                } else {
+                                    for bx in bx0..bx1 {
+                                        let rx0 = rr.x0.max(x_lo + (bx as i32) * 8);
+                                        let rx1 = rr.x1.min(x_lo + (bx as i32) * 8 + 8);
+                                        if rx0 < rx1 {
+                                            let sub = (((rx1 - rx0) as u32) + 7) >> 3;
+                                            let c = count[to + bx].saturating_sub(sub as u8);
+                                            count[to + bx] = c;
+                                            if c == 0 && !support::is_ground(r.cells[to + bx]) {
+                                                r.cells[to + bx] = 0;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Edit::Boxes(boxes) => {
+                            for b in boxes {
+                                if b.kind != 0 || b.x1 <= x_lo || b.x0 >= x_hi || b.y1 <= y_lo || b.y0 >= y_hi || b.z1 <= z_lo || b.z0 >= z_hi {
+                                    continue;
+                                }
+                                let bx0 = ((b.x0.max(x_lo) - x_lo) >> 3) as usize;
+                                let bx1 = (((b.x1.min(x_hi) - x_lo + 7) >> 3) as usize).min(B8);
+                                let by0 = ((b.y0.max(y_lo) - y_lo) >> 3) as usize;
+                                let by1 = (((b.y1.min(y_hi) - y_lo + 7) >> 3) as usize).min(B8);
+                                let bz0 = ((b.z0.max(z_lo) - z_lo) >> 3) as usize;
+                                let bz1 = (((b.z1.min(z_hi) - z_lo + 7) >> 3) as usize).min(B8);
+                                for by in by0..by1 {
+                                    let block_y0 = y_lo + (by as i32) * 8;
+                                    // Clear block when the box clears its upper portion (including ground-straddling boxes starting at `col_ground + 2`).
+                                    if b.y1 < block_y0 + 6 {
+                                        continue;
+                                    }
+                                    for bz in bz0..bz1 {
+                                        let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                        for bx in bx0..bx1 {
+                                            r.cells[to + bx] = 0;
+                                            count[to + bx] = 0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (next_sy, did_work)
+    }
+
+    pub(super) fn downsample_cells_to_coarse8(
+        cells: &[Kind],
+        dst_sx: usize,
+        dst_sy: usize,
+        dst_sz: usize,
+        r: &mut Region,
+        count: &mut [u8],
+    ) {
+        const B8: usize = 8;
+        for by in 0..B8 {
+            for bz in 0..B8 {
+                let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                for bx in 0..B8 {
+                    let mut best: Kind = 0;
+                    let mut best_rk = 0u32;
+                    let mut built = 0u32;
+                    // Every cell, not every second one: a floor or a wall one cell thick at an odd place was not seen,
+                    // and was left standing in the air when the tower round it came down (#254). The count is the
+                    // built cells over eight, as the blocks' own counts are added up (`count` 0..=64).
+                    for dy in 0..8 {
+                        for dz in 0..8 {
+                            let row = at_cell(bx * 8, by * 8 + dy, bz * 8 + dz);
+                            for dx in 0..8 {
+                                let k = cells[row + dx];
+                                if k == 0 {
+                                    continue;
+                                }
+                                let rk = support::rank(k);
+                                if best == 0 || rk > best_rk {
+                                    best = k;
+                                    best_rk = rk;
+                                }
+                                if !support::is_ground(k) && !rubble(k) {
+                                    built += 1;
+                                }
+                            }
+                        }
+                    }
+                    r.cells[to + bx] = best;
+                    count[to + bx] = built.div_ceil(8).min(64) as u8;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn box_hits_col(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
+        let Some(indices) = self.col_edits.get(&[x >> 6, z >> 6]) else {
+            return false;
+        };
+        indices.iter().any(|&i| {
+            let (a, b) = self.boxes[i as usize];
+            if !(a[0] <= x && x < b[0] && a[2] <= z && z < b[2] && a[1] <= y1 && y0 < b[1]) {
+                return false;
+            }
+            if let Edit::Ball { centre, radius, kind: 0 } = &self.edits[i as usize] {
+                let reach = (*radius as i64) * 44 / 16 + 1;
+                let dx = (x - centre[0]) as i64;
+                let dz = (z - centre[2]) as i64;
+                let dy = if centre[1] < y0 {
+                    (y0 - centre[1]) as i64
+                } else if centre[1] > y1 {
+                    (centre[1] - y1) as i64
+                } else {
+                    0
+                };
+                if dx * dx + dy * dy + dz * dz > reach * reach {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
+    #[inline]
+    pub(crate) fn has_edit_in_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        self.boxes.iter().any(|(a, b)| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_count(&self) -> usize {
+        self.kept.len()
+    }
+
+    pub(super) fn make(&mut self, key: [i32; 3]) -> Sector {
+        // Far under the ground or over the roofs nothing needs making, unless an edit reached there.
+        let (first, last) = city::span(key[0], key[2], 0);
+        let has_edits = self.sector_edits.contains_key(&key);
+        if (key[1] < first || key[1] > last) && !has_edits {
+            return if key[1] < first { Sector::Solid } else { Sector::Air };
+        }
+        if let Some((kept, _)) = self.kept.get(&key) {
+            match kept {
+                Kept::Same(0) => return Sector::Air,
+                Kept::Same(k) if burns(material(*k)).0 == 0 && support::is_ground(*k) => return Sector::Solid,
+                Kept::Same(k) => {
+                    self.scratch.start_raw(key[0], key[1], key[2], 0);
+                    self.scratch.cells.fill(*k);
+                }
+                Kept::Cells(cells) => {
+                    self.scratch.start_raw(key[0], key[1], key[2], 0);
+                    self.scratch.cells.copy_from_slice(cells);
+                }
+            }
+        } else {
+            self.fills += 1;
+            let edits = &self.edits;
+            if let Some(indices) = self.sector_edits.get(&key) {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+            } else {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+            }
+            self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        }
+        // Fast pre-check: cleared skyscraper sectors are 100% air — avoid allocating 172 KB of Bits+Fuel+Coarse just to discard it.
+        if !self.scratch.cells.iter().any(|&k| k != 0) {
+            return Sector::Air;
+        }
+        let mut bits = Box::new([0u64; CELLS / 64]);
+        let mut fuel = Box::new([0u64; CELLS / 64]);
+        let mut coarse = Coarse::new(0);
+        let (mut any, mut all, mut built) = (false, true, false);
+        for (i, &kind) in self.scratch.cells.iter().enumerate() {
+            if kind != 0 {
+                bits[i >> 6] |= 1 << (i & 63);
+                let b = Coarse::block(i);
+                if coarse.kind[b] == 0 || support::rank(kind) > support::rank(coarse.kind[b]) {
+                    coarse.kind[b] = kind;
+                }
+                if !support::is_ground(kind) {
+                    coarse.built[i >> 6] |= 1 << (i & 63);
+                    coarse.count[b] += 1;
+                    built = true;
+                }
+                let mat = material(kind);
+                if burns(mat).0 != 0 {
+                    coarse.sorted(i, mat);
+                    fuel[i >> 6] |= 1 << (i & 63);
+                }
+                any = true;
+            } else {
+                all = false;
+            }
+        }
+        // A sector that is all ground is under the ground: nothing there burns. One solid with something built (the
+        // inside of a big building filled to its walls) is kept as it is, or every question asked in blocks would take
+        // it for earth, and a cut through the building would leave its top held by its own middle.
+        if !any { Sector::Air } else if all && !built { Sector::Solid } else { Sector::Bits(bits, fuel, coarse) }
+    }
+
+    /// Where a sector is kept, made if it is not yet.
+    #[inline]
+    pub(super) fn slot(&mut self, key: [i32; 3]) -> usize {
+        if key == self.last.0 {
+            return self.last.1 as usize;
+        }
+        self.asked = self.asked.wrapping_add(1);
+        let stamp = self.asked;
+        let slot = match self.sectors.get(&key) {
+            Some(&slot) => {
+                self.sector_stamps[slot as usize] = stamp;
+                slot
+            }
+            None => {
+                let made = self.make(key);
+                let is_bits = matches!(made, Sector::Bits(_, _, _));
+                let slot = match self.spare.pop() {
+                    Some(slot) => {
+                        self.slots[slot as usize] = made;
+                        self.sector_stamps[slot as usize] = stamp;
+                        slot
+                    }
+                    None => {
+                        self.slots.push(made);
+                        self.sector_stamps.push(stamp);
+                        self.slots.len() as u32 - 1
+                    }
+                };
+                self.sectors.insert(key, slot);
+                if is_bits || self.sectors.len() > self.sector_bits_limit().saturating_mul(8) {
+                    self.evict_sectors(Some(key));
+                }
+                slot
+            }
+        };
+        self.last = (key, slot);
+        slot as usize
+    }
+
+    /// Drops `y` quickly through known `Sector::Air` sectors (64 cells at a time) while above `floor`.
+    #[inline]
+    pub(super) fn skip_air_down(&mut self, x: i32, mut y: i32, z: i32, floor: i32) -> i32 {
+        while y > floor {
+            let sy = (y - 1) >> 6;
+            let key = [x >> 6, sy, z >> 6];
+            if let Some(&slot) = self.sectors.get(&key) {
+                if matches!(self.slots[slot as usize], Sector::Air) {
+                    let bottom = sy << 6;
+                    y = bottom.max(floor);
+                    continue;
+                }
+            } else if crate::bay::on() && !self.box_hits_col(x, z, floor, y - 1) {
+                let (_, last) = city::span(key[0], key[2], 0);
+                if sy > last {
+                    y = ((last + 1) << 6).max(floor);
+                    continue;
+                }
+            }
+            break;
+        }
+        y
+    }
+
+    #[inline]
+    pub fn solid(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let key = [x >> 6, y >> 6, z >> 6];
+        let slot = if key == self.last.0 {
+            Some(self.last.1 as usize)
+        } else if let Some(&s) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[s as usize] = self.asked;
+            self.last = (key, s);
+            Some(s as usize)
+        } else if crate::bay::on() && !self.box_hits_col(x, z, y, y) {
+            return crate::bay::solid_single(x, y, z);
+        } else {
+            None
+        };
+        let slot = slot.unwrap_or_else(|| self.slot(key));
+        match &self.slots[slot] {
+            Sector::Air => false,
+            Sector::Solid => true,
+            Sector::Bits(bits, _, _) => {
+                let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                bits[i >> 6] >> (i & 63) & 1 != 0
+            }
+        }
+    }
+
+    /// Samples a 3D strided grid of solidity flags (`0` air, `1` solid) at world cells
+    /// `(ox + ix * step, oy + iy * step, oz + iz * step)` for `ix in 0..nx, iz in 0..nz, iy in 0..ny`,
+    /// writing `out[ix + nx * (iz + nz * iy)]`.
+    ///
+    /// Iterates sector-by-sector (`64³`) so each overlapping sector is visited at most once and never
+    /// touches the 512 KB `Ground::kept` cache. Unedited Bay sectors answer directly via `bay::solid_single`
+    /// in column-major `(iz, ix, iy)` order to hit `SOLID_CACHE` without allocating `Sector::Bits` slots.
+    pub fn sample_solid_box(
+        &mut self,
+        ox: i32,
+        oy: i32,
+        oz: i32,
+        step: i32,
+        nx: usize,
+        ny: usize,
+        nz: usize,
+        out: &mut Vec<u8>,
+    ) {
+        out.clear();
+        if step <= 0 || nx == 0 || ny == 0 || nz == 0 {
+            return;
+        }
+        let Some(total) = nx.checked_mul(ny).and_then(|v| v.checked_mul(nz)) else {
+            return;
+        };
+        if total > 262_144 {
+            return;
+        }
+        if out.capacity() > 65_536 && total <= 32_768 {
+            out.shrink_to(32_768);
+        }
+        out.resize(total, 0);
+
+        let step64 = step as i64;
+        let axis_range = |o: i32, n: usize, s: i32| -> Option<(usize, usize)> {
+            let o64 = o as i64;
+            let lo = (s as i64) << 6;
+            let hi = lo + 63;
+            if hi < o64 {
+                return None;
+            }
+            let i0 = if lo <= o64 { 0 } else { ((lo - o64 + step64 - 1) / step64) as usize };
+            let i1 = (((hi - o64) / step64) as usize).min(n - 1);
+            (i0 <= i1).then_some((i0, i1))
+        };
+
+        let x_max = (ox as i64 + (nx as i64 - 1) * step64) as i32;
+        let y_max = (oy as i64 + (ny as i64 - 1) * step64) as i32;
+        let z_max = (oz as i64 + (nz as i64 - 1) * step64) as i32;
+        let (sx0, sx1) = (ox >> 6, x_max >> 6);
+        let (sy0, sy1) = (oy >> 6, y_max >> 6);
+        let (sz0, sz1) = (oz >> 6, z_max >> 6);
+        let plane = nx * nz;
+        let bay_on = crate::bay::on();
+
+        for sy in sy0..=sy1 {
+            let Some((iy0, iy1)) = axis_range(oy, ny, sy) else { continue };
+            for sz in sz0..=sz1 {
+                let Some((iz0, iz1)) = axis_range(oz, nz, sz) else { continue };
+                for sx in sx0..=sx1 {
+                    let Some((ix0, ix1)) = axis_range(ox, nx, sx) else { continue };
+                    let key = [sx, sy, sz];
+                    let existing = if key == self.last.0 {
+                        Some(self.last.1 as usize)
+                    } else if let Some(&s) = self.sectors.get(&key) {
+                        self.asked = self.asked.wrapping_add(1);
+                        self.sector_stamps[s as usize] = self.asked;
+                        self.last = (key, s);
+                        Some(s as usize)
+                    } else {
+                        None
+                    };
+
+                    if existing.is_none() && bay_on && !self.sector_edits.contains_key(&key) {
+                        // Column-major order keeps `bay::SOLID_CACHE` hot for every vertical sample.
+                        for iz in iz0..=iz1 {
+                            let wz = oz + (iz as i32) * step;
+                            let z_off = iz * nx;
+                            for ix in ix0..=ix1 {
+                                let wx = ox + (ix as i32) * step;
+                                let col_off = z_off + ix;
+                                for iy in iy0..=iy1 {
+                                    let wy = oy + (iy as i32) * step;
+                                    if crate::bay::solid_single(wx, wy, wz) {
+                                        out[iy * plane + col_off] = 1;
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let slot = existing.unwrap_or_else(|| self.slot(key));
+                    match &self.slots[slot] {
+                        Sector::Air => {}
+                        Sector::Solid => {
+                            for iy in iy0..=iy1 {
+                                let y_off = iy * plane;
+                                for iz in iz0..=iz1 {
+                                    let row = y_off + iz * nx;
+                                    out[row + ix0..=row + ix1].fill(1);
+                                }
+                            }
+                        }
+                        Sector::Bits(bits, _, _) => {
+                            for iy in iy0..=iy1 {
+                                let ly = ((oy + (iy as i32) * step) & 63) as usize;
+                                let y_off = iy * plane;
+                                for iz in iz0..=iz1 {
+                                    let lz = ((oz + (iz as i32) * step) & 63) as usize;
+                                    let row = y_off + iz * nx;
+                                    for ix in ix0..=ix1 {
+                                        let lx = ((ox + (ix as i32) * step) & 63) as usize;
+                                        let i = at(lx, ly, lz);
+                                        if (bits[i >> 6] >> (i & 63)) & 1 != 0 {
+                                            out[row + ix] = 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the cell is there and is of something that burns. As quick as `solid`: a fire asks it of every neighbour.
+    #[inline]
+    pub fn fuel(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let slot = self.slot([x >> 6, y >> 6, z >> 6]);
+        match &self.slots[slot] {
+            Sector::Bits(_, fuel, _) => {
+                let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                fuel[i >> 6] >> (i & 63) & 1 != 0
+            }
+            _ => false,
+        }
+    }
+
+    /// What the cell is made of, if it is there and is of something that burns; nothing (0) if not. As quick as
+    /// `fuel`. A fire asked `kind` of each neighbour that could burn, and a street on fire burns in more sectors than
+    /// are kept whole: while it also came down, every such asking made a sector again from thousands of edits, and
+    /// one call of the solver took 9 to 15 s.
+    #[inline]
+    pub fn fuel_stuff(&mut self, x: i32, y: i32, z: i32) -> u8 {
+        if !self.fuel(x, y, z) {
+            return 0;
+        }
+        let slot = self.slot([x >> 6, y >> 6, z >> 6]);
+        let Sector::Bits(_, _, coarse) = &self.slots[slot] else { return 0 };
+        let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+        FUELS[(coarse.sort[0][i >> 6] >> (i & 63) & 1 | (coarse.sort[1][i >> 6] >> (i & 63) & 1) << 1) as usize]
+    }
+
+    /// Scans `self.sector_edits[&key]` in reverse for the latest edit writing `(cx, cy, cz)`,
+    /// returning `(Some((pos_in_indices, kind)), saw_later_blast)`, `(None, saw_any_blast)`, or
+    /// `None` when an active `Edit::Fine` covers `(cx, cy, cz)` while `self.scratch.finer` is on
+    /// and the caller must fall back to full-sector evaluation.
+    #[inline]
+    pub(super) fn eval_edits_at(&self, cx: i32, cy: i32, cz: i32, key: [i32; 3], respect_fine: bool) -> Option<(Option<(usize, Kind)>, bool)> {
+        let Some(indices) = self.sector_edits.get(&key) else {
+            return Some((None, false));
+        };
+        let mut saw_blast = false;
+        for (pos, &idx) in indices.iter().enumerate().rev() {
+            let i = idx as usize;
+            let (lo, hi) = self.boxes[i];
+            if cx < lo[0] || cx >= hi[0] || cy < lo[1] || cy >= hi[1] || cz < lo[2] || cz >= hi[2] {
+                continue;
+            }
+            match &self.edits[i] {
+                Edit::Runs(runs) | Edit::Rows(runs) => {
+                    if let Some(k) = self.run_index[i].find(runs, cx, cy, cz) {
+                        return Some((Some((pos, k)), saw_blast));
+                    }
+                }
+                Edit::Boxes(boxes) => {
+                    if let Some(bx) = boxes.iter().rev().find(|b| {
+                        b.x0 <= cx && cx < b.x1 && b.y0 <= cy && cy < b.y1 && b.z0 <= cz && cz < b.z1
+                    }) {
+                        return Some((Some((pos, crate::scratch::plain(bx.kind))), saw_blast));
+                    }
+                }
+                Edit::Ball { centre, radius, kind: 0 } => {
+                    if *radius > 0 {
+                        let reach = (*radius as i64) * 44 / 16 + 1;
+                        let dx = (cx as i64).saturating_sub(centre[0] as i64);
+                        let dy = (cy as i64).saturating_sub(centre[1] as i64);
+                        let dz = (cz as i64).saturating_sub(centre[2] as i64);
+                        let d2 = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz));
+                        if d2 <= reach.saturating_mul(reach) {
+                            saw_blast = true;
+                        }
+                    }
+                }
+                Edit::Ball { centre, radius, kind } => {
+                    if *radius >= 0 {
+                        let dx = (cx as i64).saturating_sub(centre[0] as i64);
+                        let dy = (cy as i64).saturating_sub(centre[1] as i64);
+                        let dz = (cz as i64).saturating_sub(centre[2] as i64);
+                        let r = *radius as i64;
+                        let d2 = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz));
+                        if d2 <= r.saturating_mul(r) {
+                            return Some((Some((pos, crate::scratch::plain(*kind))), saw_blast));
+                        }
+                    }
+                }
+                Edit::Fine(..) => {
+                    if respect_fine && self.scratch.finer {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some((None, saw_blast))
+    }
+
+    /// Applies any blasts at `sector_edits[&key][start_pos..]` to a non-air cell `(cx, cy, cz)` of `kind`.
+    #[inline]
+    pub(super) fn apply_blasts_at(&self, cx: i32, cy: i32, cz: i32, key: [i32; 3], start_pos: usize, k: Kind) -> Kind {
+        let Some(indices) = self.sector_edits.get(&key) else {
+            return k;
+        };
+        for &idx in &indices[start_pos..] {
+            let i = idx as usize;
+            let (lo, hi) = self.boxes[i];
+            if cx < lo[0] || cx >= hi[0] || cy < lo[1] || cy >= hi[1] || cz < lo[2] || cz >= hi[2] {
+                continue;
+            }
+            if let Edit::Ball { centre, radius, kind: 0 } = &self.edits[i] {
+                if *radius > 0 {
+                    let bb = crate::scratch::BlastBounds::new(*centre, *radius, crate::scratch::lumps(centre));
+                    let dx = (cx as i64).saturating_sub(centre[0] as i64);
+                    let dy = (cy as i64).saturating_sub(centre[1] as i64);
+                    let dz = (cz as i64).saturating_sub(centre[2] as i64);
+                    let d2 = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz));
+                    if bb.hits(cx as i64, cy as i64, cz as i64, d2, k) {
+                        return 0;
+                    }
+                }
+            }
+        }
+        k
+    }
+
+    /// What the cell is made of, without allocating or evicting 512 KB `Ground::kept` sectors (#307).
+    /// On unedited procedural town columns, treats the top surface and its unedited 1-cell street riser face (`cy == g - 1`
+    /// while `y = g` above it is unedited) as `city::top` so tilted suspension rays never drop to subsurface `EARTH`, while
+    /// crater floors exposed by clearing `y = g` read `EARTH` consistently whether `kept` is warm or cold.
+    /// Otherwise reads warm `self.kept` when present, or evaluates edits in `sector_edits[key]` via `RunIndex`
+    /// before falling back to the procedural surface.
+    pub(crate) fn live_kind_no_alloc(&mut self, cx: i32, cy: i32, cz: i32) -> Kind {
+        let bay = crate::bay::on();
+        let key = [cx >> 6, cy >> 6, cz >> 6];
+        if bay {
+            return self.kind_no_alloc(cx, cy, cz);
+        }
+        let has_col_edit = self.box_hits_col(cx, cz, cy, cy);
+        if !has_col_edit {
+            let g = crate::city::ground(cx, cz);
+            if cy > g + 2 {
+                return crate::kinds::kind(CONCRETE, crate::kinds::OWN);
+            }
+            if cy >= g {
+                return crate::city::top(cx, cz);
+            }
+            // A 1-cell street riser face (`cy == g - 1`) counts as street surface only when the surface cell `(cx, g, cz)`
+            // directly above it is still unedited; when an edit or blast clears `y = g`, the exposed crater floor is `EARTH`.
+            if cy == g - 1 && !self.box_hits_col(cx, cz, g, g) {
+                return crate::city::top(cx, cz);
+            }
+        }
+        if let Some(kept) = self.kept.get_mut(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            kept.1 = self.asked;
+            return match &kept.0 {
+                Kept::Same(kind) => *kind,
+                Kept::Cells(cells) => cells[at((cx & 63) as usize, (cy & 63) as usize, (cz & 63) as usize)],
+            };
+        }
+        let (base, saw_blast) = if has_col_edit {
+            self.eval_edits_at(cx, cy, cz, key, false).unwrap_or((None, false))
+        } else {
+            (None, false)
+        };
+        let (start_pos, k) = match base {
+            Some((pos, kind)) => (pos + 1, kind),
+            None => {
+                let g = crate::city::ground(cx, cz);
+                let proc_kind = if cy > g + 2 {
+                    crate::kinds::kind(CONCRETE, crate::kinds::OWN)
+                } else if cy >= g {
+                    crate::city::top(cx, cz)
+                } else {
+                    crate::kinds::kind(EARTH, crate::kinds::OWN)
+                };
+                (0, proc_kind)
+            }
+        };
+        if saw_blast && k != 0 {
+            self.apply_blasts_at(cx, cy, cz, key, start_pos, k)
+        } else {
+            k
+        }
+    }
+
+    /// Exact single-cell kind query that never builds or evicts 262,144-cell `Ground::kept` sectors in Bay mode.
+    /// Used by main-thread FFI (`world_kind`) and perception/acoustics rays (`VoxelQuery`) so querying across
+    /// many edited sectors (e.g. walk-in storefront shells on phones where `keep_limit == 8`) stays allocation-free
+    /// and never thrashes `fill_of`. Falls back to `kind` in non-Bay procedural town mode.
+    #[inline]
+    pub fn kind_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        let key = [x >> 6, y >> 6, z >> 6];
+        if let Some(kept) = self.kept.get_mut(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            kept.1 = self.asked;
+            return match &kept.0 {
+                Kept::Same(kind) => *kind,
+                Kept::Cells(cells) => cells[at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
+            };
+        }
+        if !crate::bay::on() {
+            return self.kind(x, y, z);
+        }
+        if !self.sector_edits.contains_key(&key) {
+            return crate::bay::kind_single(x, y, z);
+        }
+        let Some((base, saw_blast)) = self.eval_edits_at(x, y, z, key, true) else {
+            return self.kind(x, y, z);
+        };
+        let (start_pos, k) = match base {
+            Some((pos, kind)) => (pos + 1, kind),
+            None => (0, crate::bay::kind_single(x, y, z)),
+        };
+        if saw_blast && k != 0 {
+            self.apply_blasts_at(x, y, z, key, start_pos, k)
+        } else {
+            k
+        }
+    }
+
+    /// Exact single-cell solidity query that never builds 262,144-cell `Sector::Bits` slots in Bay mode.
+    /// Reads warm `sectors`/`kept` first, then evaluates overlapping edits via `RunIndex` and falls back to
+    /// `bay::solid_single` (only calling `bay::kind_single` when a blast covers the cell). Falls back to `solid`
+    /// in non-Bay procedural town mode.
+    #[inline]
+    pub fn solid_no_alloc(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let key = [x >> 6, y >> 6, z >> 6];
+        let slot = if key == self.last.0 {
+            Some(self.last.1 as usize)
+        } else if let Some(&s) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[s as usize] = self.asked;
+            self.last = (key, s);
+            Some(s as usize)
+        } else {
+            None
+        };
+        if let Some(slot) = slot {
+            return match &self.slots[slot] {
+                Sector::Air => false,
+                Sector::Solid => true,
+                Sector::Bits(bits, _, _) => {
+                    let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                    bits[i >> 6] >> (i & 63) & 1 != 0
+                }
+            };
+        }
+        if !crate::bay::on() {
+            return self.solid(x, y, z);
+        }
+        if let Some(kept) = self.kept.get_mut(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            kept.1 = self.asked;
+            return match &kept.0 {
+                Kept::Same(kind) => *kind != 0,
+                Kept::Cells(cells) => cells[at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)] != 0,
+            };
+        }
+        if !self.sector_edits.contains_key(&key) {
+            return crate::bay::solid_single(x, y, z);
+        }
+        let Some((base, saw_blast)) = self.eval_edits_at(x, y, z, key, true) else {
+            return self.solid(x, y, z);
+        };
+        if !saw_blast {
+            return match base {
+                Some((_, kind)) => kind != 0,
+                None => crate::bay::solid_single(x, y, z),
+            };
+        }
+        let (start_pos, k) = match base {
+            Some((pos, kind)) => (pos + 1, kind),
+            None => (0, crate::bay::kind_single(x, y, z)),
+        };
+        k != 0 && self.apply_blasts_at(x, y, z, key, start_pos, k) != 0
+    }
+
+    /// What the cell is made of. Slower than `solid`: its sector is made whole, and the last few asked about are kept.
+    /// In unedited Bay columns, answers directly from the single column without building a 262,144-cell sector (#73).
+    pub fn kind(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        let key = [x >> 6, y >> 6, z >> 6];
+        let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+        if let Some(kept) = self.kept.get_mut(&key) {
+            self.asked += 1;
+            kept.1 = self.asked;
+            return match &kept.0 {
+                Kept::Same(kind) => *kind,
+                Kept::Cells(cells) => cells[i],
+            };
+        }
+        if crate::bay::on() && !self.box_hits_col(x, z, y, y) {
+            return crate::bay::kind_single(x, y, z);
+        }
+        self.keep(key);
+        match &self.kept[&key].0 {
+            Kept::Same(kind) => *kind,
+            Kept::Cells(cells) => cells[i],
+        }
+    }
+
+    /// Top solid cell + 1 at or below `y` within `depth` cells (edits and all), or `i32::MIN` if none (#73).
+    pub fn under(&mut self, x: i32, y: i32, z: i32, depth: i32) -> i32 {
+        if crate::bay::on() && !self.box_hits_col(x, z, y - depth, y) {
+            return crate::bay::under(x, y, z, depth);
+        }
+        let end = y - depth;
+        let mut at = y;
+        while at > end {
+            if self.solid_no_alloc(x, at, z) {
+                return at + 1;
+            }
+            at -= 1;
+        }
+        i32::MIN
+    }
+}

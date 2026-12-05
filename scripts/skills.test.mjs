@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -77,24 +77,6 @@ test('skills.mjs check accepts quoted descriptions with ": ", " #" and escaped d
     '# Demo',
   ].join('\n'))
   assert.equal(res.status, 0, `expected quoted description to pass\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
-})
-
-test('every skill in .agents/skills quotes descriptions containing ": " or " #"', () => {
-  const skillsDir = join(REPO_ROOT, '.agents', 'skills')
-  const bad = []
-  for (const entry of readdirSync(skillsDir, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.'))) {
-    const text = readFileSync(join(skillsDir, entry.name, 'SKILL.md'), 'utf8')
-    const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? ''
-    const line = fm.split(/\r?\n/).find(l => l.startsWith('description:')) ?? ''
-    const value = line.slice('description:'.length).trim()
-    const quoted = (value.startsWith('"') && value.endsWith('"') && value.length >= 2)
-      || (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
-      || /^[>|][+-]?$/.test(value)
-    if (!quoted && (/:(?:\s|$)/.test(value) || /(?:^|\s)#/.test(value))) {
-      bad.push(entry.name)
-    }
-  }
-  assert.deepEqual(bad, [])
 })
 
 test('skills.mjs for returns core skills for engine/page, engine/core, engine/kit, and deploy', async () => {

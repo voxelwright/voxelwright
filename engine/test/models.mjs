@@ -757,7 +757,6 @@ await step('#386 task 4: ask.ts supports AbortController Stop and header timeout
   try {
     const eye = () => ({ eye: [0, 17, 0], toward: [0, 0, -1] })
     const a = asker(eye, () => 'Ada', { headerTimeoutMs: 40, quietMs: 60_000 })
-    assert.equal(typeof a.stop, 'function', 'asker() must expose stop()')
     assert.equal(a.stop(), false, 'stop() returns false when nothing is active')
 
     // 1) Header timeout: first request stalls on headers, times out in plain words, and second queued request runs!

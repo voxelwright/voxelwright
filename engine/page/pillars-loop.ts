@@ -25,7 +25,7 @@ import {
   type DrainedPillarEvents,
   type PillarWasmCore,
 } from './contraptions.ts'
-import type { WorldDecalInput } from './decals.ts'
+import type { TireSkidStamp, WorldDecalInput } from './decals.ts'
 import type { Edit } from './edits.ts'
 import type { FroxelFogUpdateParams, FroxelOrographicParams } from './froxel-fog.ts'
 import type { GlowSource } from './glow.ts'
@@ -185,7 +185,6 @@ export interface PillarsLoop {
   /** Active look theme shortcut. */
   readonly lookTheme: LookThemeId
   setLookTheme(theme: LookThemeId, persist?: boolean): LookThemeId
-  setMotionBlur(enabled: boolean, strength?: number): void
   setDof(dof: DofSettings | boolean | null): void
   setFrameInterp(enabled: boolean): void
   /** Captures and downloads a supersampled Cinema Photo PNG with HUD progress feedback (1C). */
@@ -244,6 +243,8 @@ export interface PillarsLoop {
   onBlast(at: readonly [number, number, number], radius: number): void
   onLaserHit(from: V3, to: V3, normal: V3): void
   onVehicleSkid(from: V3, to: V3, normal: V3, strength?: number): void
+  /** Lays tyre rubber that lasts lap after lap (decals.ts `addTireSkid`), making the decal system on first use. */
+  onTireSkid(stamp: TireSkidStamp): void
   /** Restores `#snap=` or `#world=` from `location.hash` once initial world state is ready (6A). */
   restoreHashSnapshot(): Promise<boolean>
   /** Active snapshot portal dropped by the player, if any. */
@@ -389,7 +390,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   }
   motionQuery?.addEventListener?.('change', onReducedMotionChange)
 
-  let motionBlurWanted = false
   let dofWanted = false
   let photoBusy = false
 
@@ -427,10 +427,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     return applied
   }
 
-  const setMotionBlur = (enabled: boolean, strength = 0.55) => {
-    motionBlurWanted = Boolean(enabled)
-    march.setMotionBlur(motionBlurWanted && !reduced ? strength : 0)
-  }
 
   const setDof = (dof: DofSettings | boolean | null) => {
     if (dof === false || dof === null) {
@@ -1242,10 +1238,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   // ── Per-Frame Orchestration Hooks ───────────────────────────────────────
   const realmLookOptions: RealmLookOptions = {
     onLookTheme: (theme) => { setLookTheme(theme, true) },
-    get motionBlur() { return motionBlurWanted },
     get dof() { return dofWanted },
     get frameInterp() { return march.frameInterp },
-    onMotionBlur: (on) => setMotionBlur(on),
     onDof: (on) => setDof(on),
     onFrameInterp: (on) => setFrameInterp(on),
     photo: () => { void captureCinemaPhoto() },
@@ -1723,6 +1717,15 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     })
   }
 
+  const onTireSkid = (stamp: TireSkidStamp) => {
+    if (march.decalSystem) { march.decalSystem.ring.addTireSkid(stamp); return }
+    decalsInitPromise ??= march.ensureDecalSystem(phone ? 64 : 256).then(
+      () => {},
+      (e: unknown) => { console.warn('pillars: decal system init failed:', e); decalsInitPromise = null },
+    )
+    void decalsInitPromise.then(() => { march.decalSystem?.ring.addTireSkid(stamp) })
+  }
+
   let lastCapturedFrame: BufferFrame | null = null
   const captureBuffers = async (): Promise<BufferCapture | null> => {
     try {
@@ -1743,7 +1746,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     wasmRagdolls,
     get lookTheme() { return march.lookTheme },
     setLookTheme,
-    setMotionBlur,
     setDof,
     setFrameInterp,
     captureCinemaPhoto,
@@ -1784,6 +1786,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     onBlast,
     onLaserHit,
     onVehicleSkid,
+    onTireSkid,
     restoreHashSnapshot,
     get lastSnapshotPortal() { return lastSnapshotPortal },
     get uiVisible() { return uiVisible },

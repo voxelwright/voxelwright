@@ -42,7 +42,7 @@ Or step by step:
 
 ```sh
 npm ci --prefix site && npm ci --prefix deploy
-npm --prefix engine run core && node engine/sf/build.mjs
+npm --prefix engine run core -- --release && node engine/sf/build.mjs
 npm --prefix site run build && node deploy/assemble.mjs
 (cd deploy && npx cf deploy --mode world)     # voxelwright.world from dist-world
 (cd deploy && npx cf deploy)                  # zahynailo.dev from dist
@@ -149,7 +149,7 @@ Flags: `--dry-run`, `--update` (refresh an already-published release in place), 
 
 ## Roll back
 
-CI deploys `voxelwright` first, then `zahynailo`, and rolls a Worker back itself when its live check fails after the upload (see [the guide](../guide/deploy.md#in-ci)). By hand, select the Worker by name, and add a version ID after `rollback` to pick one:
+CI builds `voxelwright` and `zahynailo` one at a time (they share one build output folder), checks them side by side, and rolls a Worker back itself when its live check fails after the upload (see [the guide](../guide/deploy.md#in-ci)). By hand, select the Worker by name, and add a version ID after `rollback` to pick one:
 
 ```sh
 cd deploy

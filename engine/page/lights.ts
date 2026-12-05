@@ -190,7 +190,9 @@ struct LocalLights {
  * When `withOcclusion` is true (march.ts), `worldClear(p, n, lPos)` is guarded by the WGSL `override LOCAL_OCCLUDE`
  * constant plus `allowOcc` (skipping mirror/through-pane rays where `shadows == 2u`) and `hitDist < 600.0` (60 m),
  * so Daytime, Low, and Medium pipelines compile out 100% of octree-probe code.
- * When `withWet` is true (march.ts), wet roads reflect elongated specular streaks from car lights and street lamps.
+ * When `withWet` is true (march.ts), wet roads reflect elongated specular streaks from car lights and street lamps,
+ * through restir.ts `wetLightSheen`: the same streak the clustered and ReSTIR paths draw (rendering rule 13), so the
+ * caller must also include `NIGHT_SURFACE_WGSL` (march-shade.ts does).
  */
 export const localLightsEval = (opts: { withOcclusion?: boolean; withWet?: boolean } = {}) => /* wgsl */ `
 fn localLightMask(p: vec3f) -> vec2u {
@@ -268,11 +270,7 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
         }
         ${opts.withWet ? `if (wet > 0.02) {
           // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps.
-          let off = back - L;
-          let across = dot(off.xz, side);
-          let streak = exp(-across * across * 420.0 - max(dot(off, off) - across * across, 0.0) * 6.5);
-          let sheen = pow(ndh, 24.0) * 0.22 + streak * 0.52;
-          sum += rad * sheen * wet * l.shape.w * 0.65;
+          sum += rad * (wetLightSheen(back, side, L, ndh, wet) * l.shape.w);
         }` : ''}
       }
     }
@@ -285,6 +283,11 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
 `
 
 const QUALITY_LEVEL: Record<LightQuality, number> = { low: 0, medium: 1, high: 2 }
+
+/** How far the player's low beam reaches (cells: 100 m), past the 30 m it reached before #662's retroreflection needed it. */
+export const PLAYER_LOW_BEAM_RANGE = 1000
+/** How far the player's high beam reaches (cells: 150 m). Other cars keep 30 m and 48 m: their beams light the road round them, not lane paint far ahead. */
+export const PLAYER_HIGH_BEAM_RANGE = 1500
 
 /** Per-preset lighting budgets, guaranteed reserves, & ranges (cells; 10 cells = 1 m). */
 const TIER: Record<LightQuality, {
@@ -731,7 +734,10 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       if (head > 0.02) {
         const hi = Math.max(0, Math.min(1, head - 1.0))
         const low = Math.min(head, 1.0)
-        const range = hi > 0.2 ? 480 : 300
+        // The player's own beams reach as a real low beam does (#662): far enough down the road that retroreflective
+        // lane paint and signs light 50-100 m ahead. Light still falls off by inverse square past the beam's `dHalf`, so
+        // dark asphalt at 60 m takes about a twentieth of what it takes at 15 m; only the retro lobe brings the paint back.
+        const range = player ? (hi > 0.2 ? PLAYER_HIGH_BEAM_RANGE : PLAYER_LOW_BEAM_RANGE) : hi > 0.2 ? 480 : 300
         const dHalf = hi > 0.2 ? 96 : 68
         const pitchDown = hi > 0.2 ? 0.075 : 0.145
         const d0x = fx - ux * pitchDown, d0y = fy - uy * pitchDown, d0z = fz - uz * pitchDown

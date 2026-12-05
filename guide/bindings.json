@@ -133,7 +133,14 @@
     "engine/page/march.ts": "lines:\\[.#8f959c.,"
   },
   ".agents/skills/rigid-bodies/SKILL.md": {
-    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/breakup.rs": "lines:^(?:pub\\(super\\) )?pub const (G|STEP):|^(?:pub\\(super\\) )?const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^(?:pub\\(super\\) )?const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/cleave.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/far.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/ground.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/release.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/solver_step.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/tests/blasts.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
     "engine/core/src/bodies/sleep.rs": "lines:^const (UP|ON|HUNG_SPEED|HUNG_SPIN|HUNG_FOR|GHOST_MOVED|GHOST_TURNED):|fn (rouse|tally|holds|ties|settle|lets_go|take_out|moved|stir_about_moved|busy_now|ground_came|propagate_wakes|wake_in_aabb|wake_in_water|asleep_unsupported|asleep_unsupported_some|eval_joints|lies)\\(",
     "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|pub fn (warm|warm_hits|warm_misses)\\(|^pub const DEFAULT_WARM_START_SCALE:|^pub struct ManifoldCache",
     "engine/core/src/joints.rs": "lines:pub const (RIGID|CABLE|MOTOR): Self|^(velocity_iters|position_iters|warm_start_factor|pos_slop|max_pos_correction|max_ang_correction): |let a1 = 2\\.0 \\* self\\.zeta|pub fn (solve_velocities|solve_positions)\\(",
@@ -178,7 +185,8 @@
     "engine/page/almanac.ts": "lines:^export const SF|^export function (weatherOf|heavens)"
   },
   ".agents/skills/simulation-numerics/SKILL.md": {
-    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):|^pub fn advance\\(|^fn step\\(|^self\\.owed = \\(self\\.owed|^let ease = \\(\\(t\\.depth - 0\\.05\\)",
+    "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):|^pub fn advance\\(|^fn step\\(|^self\\.owed = \\(self\\.owed|^let ease = \\(\\(t\\.depth - 0\\.05\\)",
+    "engine/core/src/bodies/solver_step.rs": "lines:^(?:pub\\(super\\) )?pub const (G|STEP):|^(?:pub\\(super\\) )?const (STEPS|FEW_STEPS|MANY):|^(?:pub\\(super\\) )?pub fn advance\\(|^(?:pub\\(super\\) )?fn step\\(|^(?:pub\\(super\\) )?self\\.owed = \\(self\\.owed|^(?:pub\\(super\\) )?let ease = \\(\\(t\\.depth - 0\\.05\\)",
     "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|^pub struct ManifoldCache",
     "engine/core/src/joints.rs": "lines:^pub\\(crate\\) fn quat_integrate\\(|^pub const (RIGID|CABLE|MOTOR): Self|^pub fn coeffs\\(self, h: f32\\)",
     "engine/core/src/ragdoll.rs": "lines:^pub const RAGDOLL_STEP:|^bone\\.vel = v_clamp_len\\(",
@@ -233,7 +241,7 @@
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB)|^const GUARD_MINUTES"
   },
   ".agents/skills/vehicle-dynamics/SKILL.md": {
-    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
+    "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
     "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
     "engine/page/mover.ts": "lines:living_(motor|drive_aux)"
   },
@@ -274,7 +282,7 @@
       "scripts.test"
     ],
     ".github/workflows/master.yml": "lines:^- run: cargo",
-    ".github/workflows/deploy.yml": "lines:^- run: npm test",
+    ".github/workflows/deploy.yml": "lines:npm test",
     "scripts/checks.mjs": "checks",
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
   },
@@ -1016,7 +1024,7 @@
     "engine/page/recorder.ts": "lines:^export type AnomalyKind =|^\\| '[a-z_]+'$|^const (KEYFRAME_MS|KEYFRAMES_MAX|STALL_MS) =|^export const CRASH_(STORAGE_KEY|HEARTBEAT_MS) =",
     "engine/core/Cargo.toml": "lines:^panic =",
     "engine/probe/gpu.ts": "lines:addEventListener\\('uncapturederror'|device\\.lost\\.then",
-    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const NEAR:",
+    "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const NEAR:",
     "engine/test/all.mjs": "lines:again, alone",
     "engine/studio/mcp.mjs": "lines:passive anomaly detectors"
   },
@@ -1069,5 +1077,27 @@
     "tools/hms1/shader.wgsl": "lines:^struct OemMaterial|^fn oemReflect",
     "tools/hms1/verify.py": "lines:^def acceptance|result\\(\"Alloy held-out log RMSE\"",
     "tools/hms1/results/residuals.json": "lines:all_log_rmse"
+  },
+  "guide/racing.md": {
+    "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",
+    "engine/page/racing/race-core.ts": "lines:^export const (COUNTDOWN_MS|LAUNCH|TELEPORT_M|BEST_KEY) =|^export type (RacePhase|LaunchGrade) =|^export (function|interface) |^  (countdown|launch|checkpoint|lap|finish|reset|phase): ",
+    "engine/page/racing/checkpoints.ts": "lines:^  (heightM|coveredHeightM|glowWidthM|minCorePixels|fadeNearM|burstMs|afterStrength|otherOpenStrength): |^export const BEACON_(CYAN|AMBER)|^export (async )?function |depthWriteEnabled|srcFactor",
+    "engine/sf/races/sf-courses.json": "file",
+    "engine/page/keys.ts": "lines:KeyR:",
+    "engine/test/all.mjs": "lines:'racing-core'|'audit-course'",
+    "scripts/audit-course.mjs": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M) =",
+    "engine/sf/corridor-shots.mjs": "lines:^export (async )?function (mcpClient|decodePng|encodePng)"
+  },
+  "guide/macro-routing.md": {
+    "engine/bay/junction_graph.py": "lines:^J_[A-Z_, ]+ =|^SIMPLIFY =|^VERSION =|^if len\\(sys.argv\\)",
+    "engine/page/junction-graph.ts": "lines:^(weight|escalateAfter|escalation) =|^export const (MACRO_ARCHETYPES|ROUTE_PROFILES)|^(emergency|racer|interceptor): \\{",
+    "engine/page/race-ai.ts": "lines:^export const (RACE_LOOKAHEAD|CLOG_THRESHOLD|REPLAN_COOLDOWN_MS)|^export (function|class) ",
+    "engine/page/traffic-ai.ts": "types:MacroRouteView,MacroRouteCursor",
+    "engine/page/street.ts": "lines:^const MACRO_[A-Z_]+ =|^export (class StreetMacro|function acceptMacroRoad)|^  (junctions|velocity)\\?:",
+    "engine/page/racing/rivals.ts": "lines:^export const (MAX_RIVALS|PACE_RANGE|PACE_DEAD_ZONE|BIAS_SLEW|DRAFT_RANGE|STOP_SHORT)|^(apexRunner|shortcutHunter|draftCloser|brawler): \\{|^(start|roadsChanged|hazard|step)\\(|^export class ",
+    "engine/page/racing/pursuit.ts": "lines:^export const (HEAT_MAX|UNITS_FOR_HEAT|EVADE_SECONDS|COOLDOWN_SECONDS|SPEEDING_GRACE|HEAT_CRASH|HEAT_COP_CRASH|DISABLE_REACH|DISABLE_MS|BUST_SPEED|BUST_RADIUS|BUST_SECONDS|PLAN_MS|MAX_DT)|^(step|breakerCollapse|collision|emitLights|takeNitroBonus|reset)\\(|^export (function|class) ",
+    "engine/test/all.mjs": "lines:'(junction-graph|racing-ai|racing-breakers)'",
+    "engine/page/racing/pursuit-breakers.ts": "lines:^export const (STEP|CAR_ROOF|KERB_GAP_M|GANTRY_CLEARANCE_M|MIN_BLOCK_M|MIN_SPACING_M|ROAR_KMH|BREAKER_KINDS|CORRIDORS)|breakKmh: \\d+|releaseSec: |^export (function|class) ",
+    "engine/sf/races/breakers.json": "lines:\"(id|kind|corridor)\":"
   }
 }

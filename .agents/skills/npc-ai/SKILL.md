@@ -41,7 +41,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
 ## Our ground truth
 
 - **Units.** A cell is 10 cm; times are seconds unless a module says ms. `G = 98.0` cells/s², body `STEP = 1/120`
-  s (`engine/core/src/bodies.rs`). San Francisco sits near x 516 000, z 664 000 cells, where one `f32` step is
+  s (`engine/core/src/bodies/mod.rs`). San Francisco sits near x 516 000, z 664 000 cells, where one `f32` step is
   0.0625 cells.
 
   | Real | Ours |

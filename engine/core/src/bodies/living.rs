@@ -126,6 +126,13 @@ fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
     (0.08 + 2.5 * severity) * 0.9
 }
 
+/// [`crush_depth_for_impact`] for `test/wasm-parity.mjs`, which holds it against the page's `recordImpact` curve
+/// (`deform.ts`). It stays here because `living` is private to `bodies`; an export is reachable from anywhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn crush_depth_for_impact_export(closing_speed: f32, push: f32) -> f32 {
+    crush_depth_for_impact(closing_speed, push)
+}
+
 /// A foot: where the ray starts (from the body's own low corner, in cells), how far down it reaches, and whether it
 /// steers and drives. `pressed` and `spun` are how far it is pushed in and how far it has rolled, for drawing a wheel.
 pub struct Foot {
@@ -4641,20 +4648,6 @@ pub mod tests {
         eprintln!("scooter downhill speed after 10 s: {speed:.1} cells/s (top 165)");
         // Main, without the overspeed drag, reached 211.7 here; with it the scooter settles near 180.
         assert!(speed < 195.0, "downhill speed must be bounded by overspeed drag: {speed:.1} (top 165)");
-    }
-
-    /// Item 9 (#307): no exact `go == 0.0` cliff — tiny analog throttle on a 13% hill must not roll backwards.
-    #[test]
-    fn tiny_analog_throttle_holds_on_steep_hill_without_cliff() {
-        let mut bodies = Bodies::new();
-        let id = fleet(&mut bodies, "prius", [3300, city::ground(3321, 4064) + 4, 4055]);
-        run(&mut bodies, 1.5, id, [0.0; 3]);
-        let x0 = spot(&bodies, id)[0];
-        // Feather throttle at go = 0.02 (below gravity break-even) for 2 seconds facing uphill.
-        run(&mut bodies, 2.0, id, [0.02, 0.0, 0.0]);
-        let dx = spot(&bodies, id)[0] - x0;
-        eprintln!("Prius on 13% hill with go=0.02 for 2 s: dx={dx:.2} cells");
-        assert!(dx > -1.0, "tiny analog throttle on 13% hill must not roll backward: dx={dx:.2}");
     }
 
     /// #349 review: light throttle moves every fleet vehicle from a standstill on the flat, forward and in reverse,

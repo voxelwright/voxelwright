@@ -4,14 +4,22 @@
 // the same bytes), so a build is kept by that pair in ~/.village/engine/core-cache and copied (cloned on APFS, never
 // linked) into a checkout whose core/ is committed and clean. A core/ with changes is always built and never kept.
 //
-//   npm run core            (node core/build.mjs [--no-cache])
+// Two profiles (Cargo.toml): `--fast` (`fast-wasm`: opt-level 2, no LTO, 16 codegen units, incremental) is the default
+// for local work and rebuilds in a fraction of the time; `--release` (LTO, one codegen unit) is what a production
+// deploy ships. With neither flag, CI (the `CI` environment variable) builds release and everything else builds fast.
+//
+//   npm run core                     (node core/build.mjs [--fast | --release] [--no-cache])
+//   npm --prefix engine run core -- --release
 import { execFileSync } from 'node:child_process'
 import { constants, copyFileSync, existsSync, mkdirSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core'), out = join(engine, 'page', 'core.wasm')
-const built = join(core, 'target', 'wasm32-unknown-unknown', 'release', 'village_core.wasm')
+const args = process.argv.slice(2)
+if (args.includes('--fast') && args.includes('--release')) { console.error('core: pass --fast or --release, not both'); process.exit(2) }
+const profile = args.includes('--release') ? 'release' : args.includes('--fast') ? 'fast-wasm' : process.env.CI ? 'release' : 'fast-wasm'
+const built = join(core, 'target', 'wasm32-unknown-unknown', profile, 'village_core.wasm')
 const cache = join(homedir(), '.village', 'engine', 'core-cache')
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: core, encoding: 'utf8' }).trim()
 
@@ -34,21 +42,21 @@ const remap = () => {
 
 /** The key of what is committed under core/ and the compiler, or null when core/ has changes or git cannot say. */
 const key = () => {
-  if (process.argv.includes('--no-cache')) return null
+  if (args.includes('--no-cache')) return null
   try {
     if (run('git', ['status', '--porcelain', '--', '.']) !== '') return null
     const tree = run('git', ['rev-parse', 'HEAD:./'])
     const rustc = run('rustc', ['-V']).replace(/[^\w.-]+/g, '_')
-    return `${tree}-${rustc}-${REMAPPED}`
+    return `${tree}-${rustc}-${REMAPPED}-${profile}`
   } catch { return null }
 }
 
 const k = key(), kept = k && join(cache, `${k}.wasm`)
 if (kept && existsSync(kept)) {
   place(kept, out)
-  console.log(`core: kept build ${k.slice(0, 12)}`)
+  console.log(`core: kept ${profile} build ${k.slice(0, 12)}`)
 } else {
-  execFileSync('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown', ...remap()], { cwd: core, stdio: 'inherit' })
+  execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...remap()], { cwd: core, stdio: 'inherit' })
   place(built, out)
   if (kept) { mkdirSync(cache, { recursive: true }); place(built, kept) }
 }
