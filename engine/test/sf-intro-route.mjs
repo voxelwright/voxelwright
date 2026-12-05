@@ -3,7 +3,7 @@
 // The owner fixed the route, so what is wrong on it is fixed in the city: this lists what is wrong.
 //
 //   node test/sf-intro-route.mjs --dist <an sf/build.mjs folder> [--out DIR] [--survey] [--drive] [--shots [--shots-every 2]]
-//                                [--kmh 160] [--from 0] [--to <metres>] [--lane-offset 0] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
+//                                [--kmh 160] [--from 0] [--to <metres>] [--lane-offset 0] [--hold] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
 //
 // Two passes, both by default:
 //   survey  the eye is flown down the road station by station (every STATION_M); once the world round it is whole, the
@@ -14,6 +14,7 @@
 //   drive   a real car (the page's own, real physics) is driven down the middle at `--kmh` by a pad's analog axes
 //           (the page reads `navigator.getGamepads`, which the run stands in for), following the line by pure pursuit,
 //           or a line `--lane-offset` metres to its right (negative: left), no farther out than the outer lane's middle.
+//           `--hold` steers that line without the pad's dead zone (see `HOLD` below). A car that breaks is logged `GONE`.
 //           `driveFaults` reads its log: OFF_LINE, IMPACT (speed lost at once), AIRBORNE, FELL, STALL. A car that
 //           stops, falls or leaves the road is set down again RESPAWN_AHEAD_M on, so one run lists every fault.
 //           Traffic is off unless `--traffic` (street cars are their own fault class: the drive names what it hit).
@@ -297,7 +298,7 @@ if (isMain) {
   const both = !has('survey') && !has('drive'), doSurvey = both || has('survey'), doDrive = both || has('drive')
   const kmh = Number(arg('kmh', '160')), scale = arg('scale', '0.5'), route = routeOf(), shotsEvery = Math.max(1, Number(arg('shots-every', '1'))), settleMs = Number(arg('settle-ms', '20000'))
   const [width, height] = arg('size', '1280x720').split('x').map(Number)
-  const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres)))), laneOffset = Number(arg('lane-offset', '0'))
+  const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres)))), laneOffset = Number(arg('lane-offset', '0')), hold = process.argv.includes('--hold')
   if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist`); process.exit(1) }
   mkdirSync(out, { recursive: true })
   const { launchChrome, turn, realmShot } = await import('./kit.mjs')
@@ -424,7 +425,7 @@ if (isMain) {
       const roadAt = new Map(sections.map((c) => [Math.round(c.s / SAMPLE_M), c.surf[HALF_SPAN_M] === NONE ? null : c.surf[HALF_SPAN_M] / 10]))
       const first = along(route, from)
       await settle(first, (roadAt.get(Math.round(from / SAMPLE_M)) ?? 60) + 14)
-      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF, MOTOR, OFFSET }) => {
+      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF, MOTOR, OFFSET, HOLD }) => {
         const e = globalThis.engine, pad = globalThis.__pad
         const state = globalThis.__introDrive = { done: false, error: null, s: from, log: [], events: [], respawns: 0, maxV: 0, wall: 0, clock: 0 }
         const spot = (s) => {
@@ -478,7 +479,7 @@ if (isMain) {
           requestAnimationFrame(step)
           if (busy || !car) return
           const w = e.alive.where(car), wall = performance.now() / 1000
-          if (!w) { busy = true; void setDown(state.s + AHEAD, 'the car is gone').then(() => { busy = false; prevAt = null }).catch((err) => { state.error = String(err); state.done = true }); return }
+          if (!w) { state.events.push({ kind: 'GONE', s: Math.round(state.s), broken: !car.alive }); busy = true; void setDown(state.s + AHEAD, 'the car is gone').then(() => { busy = false; prevAt = null }).catch((err) => { state.error = String(err); state.done = true }); return }
           const x = w.at[0] / 10, y = w.at[1] / 10, z = w.at[2] / 10
           const told = Number.isFinite(car.state?.speed) ? Math.abs(car.state.speed) / 10 : null
           if (prevAt && wall > prevT) {
@@ -497,7 +498,20 @@ if (isMain) {
           let turn = want - facing
           while (turn > Math.PI) turn -= 2 * Math.PI
           while (turn < -Math.PI) turn += 2 * Math.PI
-          pad.axes[0] = Math.max(-1, Math.min(1, turn * 2.4))
+          // `turn * 2.4` through the pad settles 1-2 m wide of the line on a bend: a bend wants a raw stick of about
+          // 0.16 (the pad's 0.12 dead zone, then its cubic, gamepad.ts `steerCurve`), which this asks only with metres
+          // of error; in an outer lane that is the barrier (#712: 4,565, 4,665 and 5,390 m). `--hold` steers pure
+          // pursuit's own wheel angle, atan(2 wheelbase sin(bearing) / lookahead), through the car's fade with speed
+          // (living.rs `curve`) and the inverse of the pad's curve: it holds the outer lanes there within 0.1 m, but cuts
+          // the R 300 m bend at 5,100-5,260 m by about 2 m. (A Stanley steer on the lane's line rang at ~0.1 s a frame.)
+          if (HOLD) {
+            const look = Math.hypot(aim.x - x, aim.z - z), wheel = Math.atan2(2 * 2.6 * Math.sin(turn), Math.max(look, 1))
+            const r = Math.min(1.5, (v * 10) / MOTOR.top), fade = 1 / (1 + r * 1.15 + r * r * 0.55)
+            const u = Math.max(-1, Math.min(1, wheel / (MOTOR.steer * fade)))
+            let n = Math.abs(u)
+            for (let k = 0; k < 6; k++) n -= (0.3 * n + 0.7 * n * n * n - Math.abs(u)) / (0.3 + 2.1 * n * n)
+            pad.axes[0] = u === 0 ? 0 : Math.sign(u) * (0.12 + 0.88 * Math.max(0, Math.min(1, n)))
+          } else pad.axes[0] = Math.max(-1, Math.min(1, turn * 2.4))
           const gas = v < target ? Math.min(1, (target - v) / 4 + 0.35) : 0, brake = v > target + 4 ? 0.5 : 0
           pad.buttons[7].value = gas; pad.buttons[7].pressed = gas > 0.5
           pad.buttons[6].value = brake; pad.buttons[6].pressed = brake > 0.5
@@ -517,7 +531,7 @@ if (isMain) {
           }
         }
         void setDown(from, null).then(() => { busy = false; requestAnimationFrame(step) }).catch((err) => { state.error = String(err); state.done = true })
-      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M, MOTOR: DRIVE_MOTOR, OFFSET: laneOffset })
+      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M, MOTOR: DRIVE_MOTOR, OFFSET: laneOffset, HOLD: hold })
       // (Twelve times the drive's own time: this host's integrated GPU runs the world at about an eighth of real time at 1280x720.)
       const t0 = Date.now(), budget = ((to - from) / (kmh / 3.6)) * 12 * 1000 + 240_000
       let said = -1
