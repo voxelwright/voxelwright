@@ -5069,7 +5069,7 @@ async function main() {
       return true
     }
     features.start('racing', {
-      courses: () => fetch(new URL('sf/races/sf-courses.json', location.href)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`sf-courses.json: ${r.status}`)))),
+      courses: () => fetch(new URL('races/sf-courses.json', location.href)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`sf-courses.json: ${r.status}`)))),
       mount: over.panel('race'),
       kit: { adopt: (root) => { void import(/* @vite-ignore */ new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(root)).catch(() => {}) } },
       ground: (xM, zM) => { const g = core.ground_at(Math.round(xM * M), Math.round(zM * M)); return g > -25 ? g / M : null },
@@ -5095,7 +5095,7 @@ async function main() {
       },
       shared: () => !!far,
       street: () => streetLife,
-      breakers: () => fetch(new URL('sf/races/breakers.json', location.href)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`breakers.json: ${r.status}`)))),
+      breakers: () => fetch(new URL('races/breakers.json', location.href)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`breakers.json: ${r.status}`)))),
       edit: (data, box) => make(boxEdit(data, box), [Math.round((box[0] + box[3]) / 2), Math.round((box[1] + box[4]) / 2), Math.round((box[2] + box[5]) / 2)]),
       mixer: () => ears?.mixer ?? null,
       notice: (text, ms) => { over.notice(text, ms) },
