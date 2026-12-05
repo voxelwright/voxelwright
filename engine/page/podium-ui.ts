@@ -44,7 +44,7 @@ body:has(#podium-panel) { background: #131921; }
   inline-size: min(calc(var(--vx) * 84), calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: calc(var(--vx) * 2);
   padding: calc(var(--vx) * 4) calc(var(--vx) * 4) calc(var(--vx) * 3); font: 400 14px/1.4 var(--vx-font); color: var(--vx-ink); pointer-events: auto; overflow: clip; } /* clip: focus and scrollIntoView cannot scroll the header away */
 #podium-name { position: fixed; z-index: 6; left: max(14px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); margin: 0;
-  font: 500 12px/1.4 var(--vx-font); letter-spacing: .04em; color: #eff2fa; text-shadow: 0 1px 3px #060910, 0 0 6px #060910; pointer-events: none; }
+  font: 500 12px/1.4 var(--vx-font); letter-spacing: .04em; color: #eff2fa; background: rgb(8 12 18 / 72%); padding: 2px 6px; border-radius: 3px; pointer-events: none; }
 #podium-gear { position: fixed; z-index: 7; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); }
 #podium-gear, #podium-panel .fold { --vx: 3px; min-inline-size: 44px; min-block-size: 44px; }
 #podium-gear[hidden], #podium-panel[hidden] { display: none; }

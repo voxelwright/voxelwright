@@ -674,7 +674,7 @@ test('choosing a podium paint keeps the existing car and restores the selected f
     chunks: () => [], carved: () => false, look: () => ({ parts: pieces }), where: () => ({ at: [5, 5, 5] }),
     heroStatus: () => ({ status: 'ready' }),
     spawn(making) {
-      pieces.push({ cell: 0.25, skin: making.fine[0].cells, hero: { ...making.hero } })
+      pieces.push({ cell: 0.25, skin: making.fine[0].cells, hero: { ...making.hero, skin: { lampSources: [] } } })
       return { id: 1, alive: true, hero: making.hero }
     },
     vanish() { assert.fail('a paint change despawned the standing car') },
