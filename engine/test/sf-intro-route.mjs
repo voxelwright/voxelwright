@@ -308,7 +308,7 @@ if (isMain) {
     let sections = []
     if (doSurvey) {
       console.log('survey:')
-      let lastY = 60, unsettled = 0
+      let lastY = 60, lastTail = null, unsettled = 0
       for (let s0 = Math.floor(from / STATION_M) * STATION_M; s0 < to; s0 += STATION_M) {
         const mid = along(route, Math.min(to, s0 + STATION_M / 2))
         if (!(await settle(mid, lastY + 14))) unsettled++
@@ -359,10 +359,13 @@ if (isMain) {
         }, { cols, half: HALF_SPAN_M, NONE, lo: OBSTRUCTION_FROM, hi: OBSTRUCTION_TO, railEvery: RAIL_EVERY, sample: SAMPLE_M })
         sections.push(...read)
         const known = read.map((c) => c.surf[HALF_SPAN_M]).filter((y) => y !== NONE)
-        if (known.length) lastY = known[known.length >> 1] / 10
+        // (The frame's eye stands 7 m before the station: over the road as it is there, not as it is 50 m on. On the
+        // upper deck's 3.5% fall the station's middle is 2 m lower, which put the eye under the road.)
+        const roadHere = known.length ? Math.max(known[0] / 10, lastTail ?? -Infinity) : lastY
+        if (known.length) { lastY = known[known.length >> 1] / 10; lastTail = known.at(-1) / 10 }
         if (has('shots') && (s0 / STATION_M) % shotsEvery === 0) {
           const eye = along(route, Math.max(0, s0 - 7)), look = along(route, s0)
-          await page.evaluate(({ x, z, y, yaw }) => Object.assign(globalThis.engine.pose, { x, z, y, yaw, pitch: -0.07 }), { x: eye.x, z: eye.z, y: lastY + 2.4, yaw: Math.atan2(look.dx, -look.dz) })
+          await page.evaluate(({ x, z, y, yaw }) => Object.assign(globalThis.engine.pose, { x, z, y, yaw, pitch: -0.07 }), { x: eye.x, z: eye.z, y: roadHere + 2.4, yaw: Math.atan2(look.dx, -look.dz) })
           await page.waitForTimeout(1500)
           await realmShot(page, join(out, `station-${String(s0).padStart(5, '0')}.png`))
         }
