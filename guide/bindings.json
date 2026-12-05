@@ -1062,7 +1062,7 @@
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
     "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
-    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far\\)"
+    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
   },
   ".agents/skills/code-craft/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",

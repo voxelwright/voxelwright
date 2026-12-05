@@ -129,7 +129,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
   `ball` or `edit` (with `radius`, `spark`, `release`); every other ask is dropped there.
 - **What the world does with them:** `bodies_blast`, `bodies_ignite`, `bodies_throw`, or `edit` then
   `bodies_release` at the ask's `release` point; then it echoes to every page.
-- **Street life** (traffic, pedestrians, near misses, crashes) is made only when `LOCAL?.street && lively && !far`
+- **Street life** (traffic, pedestrians, near misses, crashes) is made only when `LOCAL?.street && lively && !far` (and never on zahynailo.dev's landing, `VW_LANDING`)
   (`main.ts`): a shared world has none.
 - **The rocket.** `shockwaveBlast` in `main.ts` calls `fight` (returns under `far`) and then `strike`, which posts
   `{ blast }`: in a shared world the crater is made for everyone, without the shockwave and shrapnel.
