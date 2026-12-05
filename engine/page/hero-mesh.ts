@@ -1297,28 +1297,34 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.normal = normalize(m.normal + (t * tLen * (crinkleA * 0.62 + ridge * 0.24 + crinkleB * 0.22) + b * bLen * (crinkleB * 0.42 - crinkleA * 0.34)) * foldAmt);
         // Directional horizontal scrape streaks + tight folded impact crease (zero polka-dot spots). On the field
         // they are tighter and only they lose the clearcoat; the folded lacquer round them stays glossy.
-        let scrapeCore = smoothstep(0.54, 0.88, in.supportScuff.w) * paintShare;
+        // On the crash field, bend strain peaks on fold crests (0.36..0.58) and contact patches (0.65..0.85) while
+        // flat faces stay under 0.12: draw thin horizontal ridge scratches (not wide blobs) in neutral primer/satin steel.
+        let scrapeCore = select(smoothstep(0.54, 0.88, in.supportScuff.w), smoothstep(0.38, 0.82, in.supportScuff.w), field) * paintShare;
         if (scrapeCore > 0.001) {
           let streakCoord = in.rest * vec3f(0.085, 1.40, 0.72);
           let streakA = deformNoise(streakCoord + vec3f(1.3, 0.7, 2.9));
           let streakB = deformNoise(streakCoord * vec3f(1.6, 2.8, 1.9) + vec3f(7.1, 3.4, 5.2));
           let streakField = streakA * 0.62 + streakB * 0.38;
-          let primerEdge = select(vec2f(0.66, 0.74), vec2f(0.71, 0.76), field);
-          let steelEdge = select(vec2f(0.75, 0.82), vec2f(0.79, 0.83), field);
-          let primerStreak = smoothstep(primerEdge.x, primerEdge.y, streakField) * scrapeCore * 0.56;
-          let steelStreak = smoothstep(steelEdge.x, steelEdge.y, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84 * paintShare;
+          // Thin horizontal ridge scratches wrapping from front bumper around the corner onto the fender.
+          let scratchA = 1.0 - abs(deformNoise(in.rest * vec3f(0.11, 3.60, 0.14) + vec3f(1.3, 0.7, 2.9)) * 2.0 - 1.0);
+          let scratchB = 1.0 - abs(deformNoise(in.rest * vec3f(0.17, 6.20, 0.22) + vec3f(7.1, 3.4, 5.2)) * 2.0 - 1.0);
+          let patchGate = smoothstep(0.34, 0.66, deformNoise(in.rest * vec3f(0.22, 0.55, 0.24) + vec3f(3.1, 1.7, 5.4)));
+          let scratchLine = max(scratchA * 0.72 + scratchB * 0.28, scratchB) * patchGate;
+          let fieldPrimer = smoothstep(mix(0.86, 0.74, scrapeCore), mix(0.93, 0.83, scrapeCore), scratchLine) * scrapeCore * 0.78;
+          let primerStreak = select(smoothstep(0.66, 0.74, streakField) * scrapeCore * 0.56, fieldPrimer, field);
+          let steelStreak = select(smoothstep(0.75, 0.82, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84, smoothstep(mix(0.91, 0.83, scrapeCore), mix(0.97, 0.90, scrapeCore), scratchLine) * smoothstep(0.56, 0.86, in.supportScuff.w) * 0.65, field) * paintShare;
           let creaseShadow = select(smoothstep(0.62, 0.88, abs(crinkleA * 2.0)) * scrapeCore * 0.36, 0.0, field);
-          let primerCol = vec3f(0.16, 0.17, 0.19);
-          let bareSteel = mix(vec3f(0.50, 0.53, 0.58), vec3f(0.68, 0.71, 0.76), streakB);
+          let primerCol = select(vec3f(0.16, 0.17, 0.19), vec3f(0.14, 0.14, 0.15), field);
+          let bareSteel = select(mix(vec3f(0.50, 0.53, 0.58), vec3f(0.68, 0.71, 0.76), streakB), mix(vec3f(0.42, 0.43, 0.45), vec3f(0.56, 0.57, 0.59), scratchB), field);
           m.albedo = mix(m.albedo, primerCol, primerStreak);
           m.albedo = mix(m.albedo, bareSteel, steelStreak);
           m.albedo *= (1.0 - creaseShadow);
           m.flopColor = mix(m.flopColor, primerCol, primerStreak);
           m.flopColor = mix(m.flopColor, bareSteel, steelStreak);
-          m.rough = mix(m.rough, 0.64, primerStreak);
-          m.rough = mix(m.rough, 0.28, steelStreak);
-          m.metal = mix(m.metal, 0.14, primerStreak);
-          m.metal = mix(m.metal, 0.84, steelStreak);
+          m.rough = mix(m.rough, select(0.64, 0.70, field), primerStreak);
+          m.rough = mix(m.rough, select(0.28, 0.44, field), steelStreak);
+          m.metal = mix(m.metal, select(0.14, 0.06, field), primerStreak);
+          m.metal = mix(m.metal, select(0.84, 0.45, field), steelStreak);
           m.coat *= (1.0 - max(primerStreak * 0.85, steelStreak));
           m.iridescence *= (1.0 - max(primerStreak, steelStreak));
           m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerStreak, steelStreak));

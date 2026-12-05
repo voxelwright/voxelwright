@@ -744,8 +744,9 @@ test('a phone uploads the 2048 surface mask from its 1024 mip; other tiers keep 
 })
 
 test('masked trim takes no paint crash wrinkle or scrape, and piano-black trim is satin-gloss (#584)', () => {
-  for (const part of ['let paintShare = 1.0 - trimAmt;', 'field) * paintShare;', 'in.supportScuff.w) * paintShare;', '* 0.84 * paintShare;']) {
-    assert.ok(HERO_SHADER.includes(part), `shader keeps masked trim out of the paint's crash shading: ${part}`)
+  assert.ok(HERO_SHADER.includes('let paintShare = 1.0 - trimAmt;'), 'shader defines paintShare from trimAmt')
+  for (const name of ['foldAmt', 'scrapeCore', 'steelStreak']) {
+    assert.match(HERO_SHADER, new RegExp(`let ${name} = [^\\n]*\\* paintShare;`), `shader keeps masked trim out of ${name}`)
   }
   for (const part of ['mix(trimPreset.coatRoughness, .14, gloss)', 'mix(trimPreset.roughness, .28, gloss)', 'mix(trimPreset.coatWeight, .35, gloss)']) {
     assert.ok(HERO_SHADER.includes(part), `Shadowline trim: ${part}`)
