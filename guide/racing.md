@@ -88,3 +88,27 @@ The check runs in [all.mjs](https://github.com/voxelwright/voxelwright/blob/main
 - restart and the R key, and listeners;
 - the beacons' heights, colours, widths, chevron direction, bursts and triangle budget;
 - a straight-line drive through each real course to its finish.
+
+### Auditing a course's corridor
+
+```sh
+node scripts/audit-course.mjs bay-to-broadway --no-images   # the geometric pass: CPU only, about a second
+node scripts/audit-course.mjs bay-to-broadway --dist DIR    # plus one headless Chrome session and a contact sheet
+node scripts/audit-course.mjs bay-to-broadway --reanalyse DIR   # the image detectors over frames a run kept, no browser
+node engine/test/audit-course.mjs                           # every detector on a planted defect and a clean control
+```
+
+[audit-course.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/audit-course.mjs) takes a course id from `sf-courses.json`. It routes the start and gates on the street graph with the junction router the rivals drive, then numbers stations in drive order: one every 50 m, every gate, each Broadway Tunnel mouth (read from the route's tunnel edges) and each pursuit breaker within 25 m of the route. It writes `audit-<course>.json` (stations and flags with type, station, x and z, measured value and threshold, and a summary line per type) and, with images, `contact-sheet-<course>.png` beside it, into `.check/audit/<course>` unless `--out` says otherwise. It reports and never fixes. A detector that could not run says why in the report: zero flags means it looked.
+
+Corridor-shots (`engine/sf/corridor-shots.mjs`) owns the cameras and the browser driver. The audit reuses its MCP client, its PNG codec and its sheet drawing, with a camera of its own at each station: car height, looking along the course, noon, clear. The geometric detectors read the pinned release's street graphs and level-0 tiles, so they need the staged release under `~/.village` (or `--release`); on the pilot squares alone the road detectors run and the building detectors say they were skipped.
+
+| Flag | What it measures | Threshold and where it comes from |
+| --- | --- | --- |
+| `DEAD_END` | A drivable road end within 40 m of the course with no onward road | The street graph carries no cul-de-sac mapping, so none is exempt. An end whose line, carried on 30 m, leaves the loaded squares ran off the data and is not flagged. |
+| `DISCONNECTED` | A road piece within 40 m in another component than the gates' | Undirected, so a one-way street is not a break. |
+| `FLOATING_BUILDING` | A footprint's base above the lowest ground under it | 0.5 m. The report prints the spread of every building's gap: a median off zero would be a datum fault, not floating buildings. |
+| `BREAKER_CLIP` | A breaker's world box sinking into a footprint, or its box (a gantry's legs) too near the carriageway | A cell (10 cm) of sinking; `KERB_GAP_M` (0.3 m) of clearance and `GANTRY_CLEARANCE_M` of clear height from `pursuit-breakers.ts`. The carriageway is the manifest's measured width. |
+| `KERB_SEAM` | Two kerb ends within 1 m, running toward each other, that miss by a gap or a step | 5.3 cm: the kerb simplifier's 2.8 cm Ramer-Douglas-Peucker tolerance plus its 2.5 cm quantisation in `sf/kerbs.mjs`. The asphalt edge in the tiles is not read (it needs the core). |
+| `MARKINGS_MISSING`, `MARKINGS_LOW_CONTRAST` | The yellow centre lines the page draws (`sf/marks.mjs`), projected into the frame, against the asphalt beside them | Painted when 1.3:1 over the asphalt, missing below half, low contrast under 3:1 (WCAG 2.1 1.4.11). The 1.3 and the half have no source in the repository: tune them with `--reanalyse`. No station in a bore is judged. |
+
+The frames are kept (`frames/<station>.png` and its `.json`) with the camera, the raw coverage and contrast, and how far `game_pick` found the ground from where the projection puts it, so a threshold can be moved without another browser run. The release the courses were read from and the one the audit read are both in the report. The page it photographs must be a build of that release (`node engine/sf/build.mjs --fast --out DIR`).
