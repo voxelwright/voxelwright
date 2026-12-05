@@ -348,7 +348,9 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
     get mixer() { return voice.mixer },
     cleave, rewind, blastHush: blastHushed,
     /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
-    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain } | null) {
+    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain; car?: string } | null) {
+      // The car's own simulated engine, by its name (only combustion cars have one).
+      voice.ai?.engineCar(v && (v.kind ?? 'combustion') === 'combustion' ? v.car ?? '' : null)
       if (v?.kind) voice.set(SET.engineKind, POWERTRAIN_CODE[v.kind] ?? 0)
       else if (!v) voice.set(SET.engineKind, 0)
       voice.set(SET.engineRpm, v ? v.rpm : 0)

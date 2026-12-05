@@ -308,12 +308,43 @@ What people say has no voice unless the address asks for one. In a shared world,
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
 
+## A car's own engine
+
+Every combustion car plays its own engine, simulated. [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of a real engine design and makes its sound from the exhaust. Nothing is simulated while you play: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
+
+| Car | Engine |
+| --- | --- |
+| Richter K3 | BMW B58 3.0 L inline-six turbo |
+| sports coupe | 4.5 L flat-plane V8 |
+| Apex Courier RS | 2.5 L turbo flat-four, unequal-length headers |
+| blue saloon, and any car a player makes | 2.0 L inline-four |
+| delivery van | 3.5 L 60-degree V6 |
+| box truck | 7.4 L big-block V8 |
+| kart | 200 cc single |
+| FogRunner 150 moped | 150 cc single |
+
+Which car plays which engine is [profiles.json](https://github.com/voxelwright/voxelwright/blob/main/tools/engine-sim/engines/voxelwright/profiles.json): its `match` is tested against the car's name. Electric cars and scooters keep their own beds.
+
+**How a set is made.** For each engine, `engine-loops.mjs` holds the crank on engine-sim's dynamometer at a ladder of rpm from idle to redline, each rung at most 28% above the last, once with the throttle open (on load) and once closed (off load: the car coasting, the engine turned by the wheels). From each render it cuts a loop of a whole number of engine cycles (two turns of the crank), about 1.2 s, and folds its last 30 ms over its first so it comes round without a click. Each loop is set to a designed loudness, from -27 dB at idle to -17 dB at redline on load and 8 dB under that off load, and the loops are laid end to end, each twice, in one MP3 per engine (about 0.5 MB). The manifest's `engines` entry says where each loop's window starts. The window starts half a loop in, so if a browser's decoder shifts the file by a few milliseconds the window still holds the same periodic sound.
+
+**How it plays.** [sim-engine.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sim-engine.ts) plays every loop of the driven car's engine at once, silent until wanted. The game's rpm (0.15 at idle, 1 at the shift) becomes the engine's own between its idle and redline. The two rungs either side sound together, each bent to that rpm and weighted by how near it is (equal power by log rpm). The pedal crossfades on load and off load. It goes into the same cabin and vehicle acoustics as the other driven beds. While it sounds, the shared `engine` and `engine_high` beds and the synthesiser's engine stay silent; the `turbo` whistle, tyres, road and foley are unchanged. Until a car's engine has loaded, or when there is no engine pack, the shared beds play as before.
+
+**Checked by** `node engine/test/engine-loops.mjs`: each loop's firing frequency (rpm / 60 × cylinders / 2 for a four-stroke) is among its strongest peaks, there is no click where it comes round, the window is periodic, off load is at least 3 dB under on load, and on load does not get quieter as rpm rises. It also holds the player's sums and that every car in `profiles.json` gets its engine.
+
+To change an engine, edit its `.mr` under `tools/engine-sim/engines/voxelwright/`, then:
+
+```sh
+uvx cmake -S tools/engine-sim -B tools/engine-sim/build && uvx cmake --build tools/engine-sim/build -j 16
+node engine/sound/engine-loops.mjs --only b58
+node engine/test/engine-loops.mjs --only b58
+```
+
 ## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
 
 When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, and replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips.
 
 - **Powertrain-aware vehicles & autonomous Waymo/PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
-  - **Combustion cars**: dual-RPM `engine` + `engine_high` crossfade, `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
+  - **Combustion cars**: each car's own simulated engine (see [A car's own engine](#a-cars-own-engine)); the shared dual-RPM `engine` + `engine_high` crossfade plays until it loads or when there is none. Also the `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
   - **Electric cars** (PayMo robotaxis, Pious Hybrid, EVs): single-speed direct drive with low-speed AVAS harmonic hum (`ev_hum`), smooth traction inverter whine (`ev_motor`), soft power-latch door (`world_ev_door`), boot chime (`world_ev_start`), and electric torque surge (`world_ev_boost`) with zero combustion shift or exhaust pops.
   - **Electric scooters** (`VoltZip E-Scooter`): brushless hub-motor whirr (`scooter_motor`), light 10-inch wheel asphalt buzz (`scooter_roll`), rental unlock/lock digital chirps (`world_scooter_unlock`/`lock`), metallic handlebar bell (`world_scooter_bell`), and light curb landing clack (`world_scooter_thump`).
   - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum (`waymo_avas`) plus lifelike stuck-in-traffic cues (`world_waymo_stuck_chime`, `world_waymo_hazard_tick`, `world_waymo_lidar_scan`, `world_waymo_brake_sigh`, `world_waymo_support_beep`, `world_waymo_reverse`, and `world_waymo_yield`).

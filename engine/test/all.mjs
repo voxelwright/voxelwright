@@ -260,6 +260,7 @@ let checks = [
   ['sound-combat', 'node', ['test/sound-combat.mjs'], false],
   ['race-mix', 'node', ['ears/race-mix.mjs'], false],
   ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
+  ['engine-loops', 'node', ['test/engine-loops.mjs'], false],
   ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
