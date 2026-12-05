@@ -26,7 +26,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
-import { getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
+import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
 import { bakeReviewedHero, heroModulesHaveCockpit, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
 
@@ -4186,7 +4186,7 @@ export function bakeGlbGeometryStage(opts) {
         creaseCos,
         largestComponentOnly: true,
       })
-      if (!baked) throw new Error('wasmBakeMesh failed (core.wasm not loaded or invalid mesh)')
+      if (!baked) throw new Error(describeCoreFailure(`wasmBakeMesh on ${glbPath}`))
       writeHeroGeomCache(heroGeomCachePath, baked)
       cacheHit = false
     }
@@ -4260,7 +4260,7 @@ export function bakeGlbGeometryStage(opts) {
     creaseCos,
     largestComponentOnly: Boolean(recipe),
   })
-  if (!baked) throw new Error('wasmBakeMesh failed (core.wasm not loaded or invalid mesh)')
+  if (!baked) throw new Error(describeCoreFailure(`wasmBakeMesh on ${glbPath}`))
   if (recipe && heroGeomCachePath) writeHeroGeomCache(heroGeomCachePath, baked)
 
   const source = recipe ? selectHeroBody(glb, baked, recipe) : null

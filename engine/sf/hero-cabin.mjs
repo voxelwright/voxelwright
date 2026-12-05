@@ -100,13 +100,51 @@ function intersection(origin, target, a, b, c) {
 }
 
 /**
+ * Seal columns measured off the exterior (#584): each of `columns` (`[x, yTop, yFoot]`, fine cells) stands `inset`
+ * cells inside the narrowest outer skin between its foot and top, so it can never poke through the door. The skin at
+ * a height is the farthest exterior vertex from the centreline within `reach` cells of x and half a cell of that
+ * height; heights with no vertex are skipped. Returns `{ top, foot }` in the hand-numbered form, both at that dz.
+ */
+export function deriveHeroSeals({ positions }, size, { columns, inset = 2.8, reach = 1.5 }) {
+  const midZ = size[2] * 0.5
+  const top = [], foot = []
+  for (const [x, yTop, yFoot] of columns) {
+    const lo = Math.floor(yFoot), hi = Math.ceil(yTop)
+    const skin = new Float64Array(hi - lo + 1).fill(-1)
+    for (let v = 0; v < positions.length; v += 3) {
+      const px = positions[v], py = positions[v + 1]
+      if (Math.abs(px - x) > reach || py < lo - 0.5 || py > hi + 0.5) continue
+      const k = Math.round(py) - lo, dz = Math.abs(positions[v + 2] - midZ)
+      if (dz > skin[k]) skin[k] = dz
+    }
+    const narrowest = Math.min(...[...skin].filter((d) => d >= 0))
+    if (!Number.isFinite(narrowest)) throw new Error(`no exterior skin near seal column x ${x}, y ${yFoot}-${yTop}`)
+    const dz = Math.round((narrowest - inset) * 100) / 100
+    top.push([x, yTop, dz])
+    foot.push([x, yFoot, dz])
+  }
+  return { top, foot }
+}
+
+/** How far each seal column stands inside the exterior skin (negative: it pokes through), top and foot, in cells. */
+export function heroSealClearance(exterior, size, seals) {
+  return seals.top.map(([x, yTop, dzTop], i) => {
+    const [, yFoot, dzFoot] = seals.foot[i]
+    const { top: [[, , skin]] } = deriveHeroSeals(exterior, size, { columns: [[x, Math.max(yTop, yFoot), Math.min(yTop, yFoot)]], inset: 0 })
+    return Math.round((skin - Math.max(dzTop, dzFoot)) * 100) / 100
+  })
+}
+
+/**
  * Form rounded inward returns along the reviewed glass sockets in fine cells. `spec` is the car's cabin spec (a hero's
  * `cabin` in sf/hero-vehicles.mjs): how many pane sockets it has (`panes`), whether it takes the D-pillar baffles
  * behind a rear quarter glass (`dPillarBaffles`), and its A-pillar / door-card seals (`seals`: five `[x, y, dz]`
  * columns, `top` and `foot`, `dz` out from the centreline). A spec without seals throws: they are the car's own.
  */
 export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined, spec }) {
-  const { panes, dPillarBaffles, seals } = spec ?? {}
+  const { panes, dPillarBaffles } = spec ?? {}
+  // `seals.columns` (a car without hand numbers): measured off this exterior, `inset` inside its skin.
+  const seals = spec?.seals?.columns ? deriveHeroSeals(exterior, outside.size, spec.seals) : spec?.seals
   if (!Number.isInteger(panes) || typeof dPillarBaffles !== 'boolean' || !seals?.top || !seals?.foot) {
     throw new Error(`hero cabin spec needs panes, dPillarBaffles and seals (got ${JSON.stringify(spec ?? null)})`)
   }
