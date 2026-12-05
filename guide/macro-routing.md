@@ -21,7 +21,7 @@ Over the 155 squares of the pinned release, 191,971 road segments fold into 19,3
 
 ### In the release
 
-[sf/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/build.mjs) folds the graph from the release's own street graphs (the `graph/` files its manifest lists), through [sf/junctions.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/junctions.mjs). It writes the result beside the road's marks as `bay/junctions.bin` and names it in the realm record (`street.junctions`). The fold takes about 10 s. Its result is kept in `~/.village/engine/sf/junctions/`, keyed by the exporter's source and the digests of the release's graph files, so a rebuild of the same release reuses it. A build that cannot make the graph fails. The deploy serves `bay/` files Brotli-compressed with the rest of the bay's files.
+[sf/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/build.mjs) folds the graph from the release's own street graphs (the street graph files its manifest lists), through [sf/junctions.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/junctions.mjs). It writes the result beside the road's marks as `<out>/bay/junctions.bin` and names it in the realm record (`street.junctions`). The fold takes about 10 s. Its result is kept in `~/.village/engine/sf/junctions/`, keyed by the exporter's source and the digests of the release's graph files, so a rebuild of the same release reuses it. A build that cannot make the graph fails. The deploy serves `bay/` files Brotli-compressed with the rest of the bay's files.
 
 The page asks for the graph only when a race starts. `loadJunctionGraph` in [junction-graph.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/junction-graph.ts) fetches a file once and gives every later caller the same graph. It rejects with the reason when the answer is not 200, the file is not a `VJG1` graph, or 15 s pass. A failure is not kept, so the next race asks again.
 
@@ -35,7 +35,7 @@ What the pinned release's graph costs, measured in Node by `junction-release.mjs
 | Held once built | 21.8 MiB: 20.1 MiB of typed arrays and 1.7 MiB of JS heap |
 | Passing through the young generation while it builds | 167 MiB, garbage once built |
 
-The 21.8 MiB counts against the phone's JS budget (`BUDGET.js`, 450 MiB, in [phone-memory.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/phone-memory.mjs)), during races only.
+The 21.8 MiB counts against the phone's JS budget (the `js` entry of `BUDGET`, 450 MiB, in [phone-memory.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/phone-memory.mjs)), during races only.
 
 ## The router
 
@@ -70,7 +70,7 @@ The router allocates nothing once it is warm: no objects, no strings and no boxe
 
 `macroHandoff` in [traffic-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traffic-ai.ts) gives local driving the road to take at each junction on the route. Inside an edge it returns nothing, because there is only one way on. When the route's next road is cratered or congested, it hands the junction to the existing local detour planner and marks the route for a replan from wherever the detour leads. `macroEdgeOfRoad` finds the edge a car is on, so a replan can start from it.
 
-Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader that resolves with the graph (`loadJunctionGraph` on the realm's `bay/junctions.bin`). The street does not call it as street life wakes: only `macro.load()` does, which a race calls as it starts. `load` builds the router once and resolves `ready`, `off` (the realm has no graph) or `failed` (logged as a warning; asking again tries again). Calls made while it loads share that load.
+Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader that resolves with the graph (`loadJunctionGraph` on the realm's `junctions.bin` beside the road's marks). The street does not call it as street life wakes: only `macro.load()` does, which a race calls as it starts. `load` builds the router once and resolves `ready`, `off` (the realm has no graph) or `failed` (logged as a warning; asking again tries again). Calls made while it loads share that load.
 
 ```ts
 await street.macro.load()                      // 'ready' | 'off' | 'failed'
@@ -94,7 +94,7 @@ The street keeps the router's live costs in step every frame. Rain is copied acr
 
 ## Rival packs and police pursuits
 
-Two controllers in `engine/page/racing/` drive a race and a chase on top of `race-ai.ts`. Neither moves a car. The game writes each car's macro edge, fraction along it, speed and lane offset into typed-array columns, calls `step(nowMs)` once a frame with the integer millisecond clock, and reads the outputs back. Nothing in the page calls them yet.
+Two controllers in `engine/page/racing/` drive a race and a chase on top of `race-ai.ts`. Neither moves a car. The game writes each car's macro edge, fraction along it, speed and lane offset into typed-array columns, calls `step(nowMs)` once a frame with the integer millisecond clock, and reads the outputs back. In the page, `features/racing.ts` runs them during a race ([racing](/racing)).
 
 [rivals.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/racing/rivals.ts) runs a `RivalPack` of up to six rivals (a race runs four to six) through a list of checkpoint junctions. Each frame it writes each rival's target speed, its physical cap, whether it burns nitrous, and the lane offset it wants.
 
@@ -148,7 +148,7 @@ A barricade works the other way round. While it stands, `seal` closes its alley'
 - the clearance: a roadside breaker stands at least 0.3 m off the carriageway, and a hit at its weakest pillar lands it across at least 2 m of road; a gantry clears 4.6 m
 - the spacing between breakers
 
-Nothing in the game calls this yet. The page still has to stamp the blueprints into the world, pass car hits to `hit`, step the field each frame, and tell the pursuit director where each one landed (`breakerCollapse`).
+In a race, `features/racing.ts` stamps the blueprints near the course into the world, passes car hits to `hit`, steps the field each frame, and tells the pursuit director where each one landed (`breakerCollapse`).
 
 ## Checks
 
