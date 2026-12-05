@@ -345,6 +345,36 @@ def refine_arch_radii_from_faces(
     return bz_c, r_wheel, r_outer, r_inner
 
 
+def trim_lobe_to_contact(low, L, H, tag):
+    """Drops a low bumper lip or splitter from one wheel's ground-band vertices.
+
+    A lip that hangs into the band beside the tyre (steiner's front lip, lon 0.35-0.47 at 5-8% of
+    the height, beside a tyre at 0.22-0.33) drags the 5-95 percentile centre of the band forward:
+    the wheel component and the arch carve landed 5% of the length off the arch and left the
+    source wheel inside it. The tyre is what touches the ground, so the centre of the vertices
+    within 2% of the height of the lowest one is the wheel's. When the band's centre sits more
+    than 1% of the length from it, keep the band symmetric about the contact centre, as wide as
+    its side away from the lip. Otherwise the band is returned as it was.
+    """
+    zs = sorted(p[2] for p in low)
+    z_bot = percentile(zs, 0.01)
+    contact = sorted(p[1] for p in low if p[2] <= z_bot + 0.02 * H)
+    if len(contact) < 20:
+        return low
+    lons = sorted(p[1] for p in low)
+    c0 = percentile(contact, 0.50)
+    lo, hi = percentile(lons, 0.05), percentile(lons, 0.95)
+    if abs(0.5 * (lo + hi) - c0) <= 0.01 * L:
+        return low
+    half = 1.05 * min(c0 - lo, hi - c0)
+    kept = [p for p in low if abs(p[1] - c0) <= half]
+    if len(kept) < 40:
+        return low
+    print(f'split_wheels: {tag} lobe trimmed to the ground contact (centre {0.5 * (lo + hi):.4f} -> {c0:.4f}, '
+          f'{len(low)} -> {len(kept)} vertices)', file=sys.stderr, flush=True)
+    return kept
+
+
 def auto_detect_wheels(car_obj, lum_fn, has_texture, cfg):
     """Auto-detect longitudinal axis, 4 wheel axles, track, width, and stepped arch radii."""
     coords = [v.co for v in car_obj.data.vertices]
@@ -411,6 +441,7 @@ def auto_detect_wheels(car_obj, lum_fn, has_texture, cfg):
             if len(low) >= 40:
                 break
         assert low, f'Could not detect ground-contact wheel lobe for {tag} in bbox {bb_min}..{bb_max}'
+        low = trim_lobe_to_contact(low, L, H, tag)
         lons = sorted(p[1] for p in low)
         lats = sorted(abs(p[0]) for p in low)
         zs = sorted(p[2] for p in low)
