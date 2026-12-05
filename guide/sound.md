@@ -320,7 +320,7 @@ Every combustion car plays its own engine, simulated. [engine-sim](https://githu
 | blue saloon, and any car a player makes | 2.0 L inline-four |
 | delivery van | 3.5 L 60-degree V6 |
 | box truck | 7.4 L big-block V8 |
-| kart | 200 cc single |
+| kart | 206 cc single (a racing kart's four-stroke) |
 | FogRunner 150 moped | 150 cc single |
 
 Which car plays which engine is [profiles.json](https://github.com/voxelwright/voxelwright/blob/main/tools/engine-sim/engines/voxelwright/profiles.json): its `match` is tested against the car's name. Electric cars and scooters keep their own beds.
@@ -329,7 +329,7 @@ Which car plays which engine is [profiles.json](https://github.com/voxelwright/v
 
 **How it plays.** [sim-engine.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sim-engine.ts) plays every loop of the driven car's engine at once, silent until wanted. The game's rpm (0.15 at idle, 1 at the shift) becomes the engine's own between its idle and redline. The two rungs either side sound together, each bent to that rpm and weighted by how near it is (equal power by log rpm). The pedal crossfades on load and off load. It goes into the same cabin and vehicle acoustics as the other driven beds. While it sounds, the shared `engine` and `engine_high` beds and the synthesiser's engine stay silent; the `turbo` whistle, tyres, road and foley are unchanged. Until a car's engine has loaded, or when there is no engine pack, the shared beds play as before.
 
-**Checked by** `node engine/test/engine-loops.mjs`: each loop's firing frequency (rpm / 60 × cylinders / 2 for a four-stroke) is among its strongest peaks, there is no click where it comes round, the window is periodic, off load is at least 3 dB under on load, and on load does not get quieter as rpm rises. It also holds the player's sums and that every car in `profiles.json` gets its engine.
+**Checked by** `node engine/test/engine-loops.mjs`: each loop sits on the harmonics of its own engine cycle at its rpm (rpm / 120 for a four-stroke), at least 6 dB above the gaps between them and above the same comb a semitone off, there is no click where it comes round, the window is periodic, off load is at least 3 dB under on load, and on load does not get quieter as rpm rises. It also holds the player's sums and that every car in `profiles.json` gets its engine.
 
 To change an engine, edit its `.mr` under `tools/engine-sim/engines/voxelwright/`, then:
 

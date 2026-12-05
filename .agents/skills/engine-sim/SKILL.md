@@ -32,14 +32,26 @@ Needs GCC (C++17), flex and bison; no Boost. About 40 s cold on 32 cores. Our po
 - **Speed**: a six at its 10 kHz simulation frequency renders about 1.7x real time on one core; `engine-loops.mjs` runs one process per point, so a whole car (about 20 loops) takes about 6 s on 32 cores.
 - **Trap, fixed (found by a profile agent)**: `dynamometer.cpp` holds whichever way the crank already spins, and engines run with `v_theta < 0`. Started from rest the dyno held `+rpm`: the engine ran backwards, a closed throttle pumped exhaust into the intake at 8 atm and was 12x louder than wide open. The renderer now seeds every crankshaft at `-rpm` first. Any new driver of the simulator must do the same.
 - Levels are raw simulator units (rms 1e3 to 1e6); only ratios between points of one engine mean anything. The upstream app hides this with an automatic leveller.
+- **Trap, fixed**: the compiled `Engine` keeps its gas (plenum, runners, exhaust) from one simulator to the next, so a second point in one run started from the first one's pressures. A multi-point run now re-runs itself once per point (`/proc/self/exe`); `3000:1,1000:0` gives the same `1000:0` file byte for byte as `1000:0` alone.
+- **Warmup**: a closed throttle at 1000 rpm or below needs about 4 s to pump the plenum down (0.2 to 0.5 atm); `engine-loops.mjs` warms those points 4.5 s, the rest 1.5 s.
 - 2JZ at 3000 rpm after the fix: wide open 24 dB over throttle 0, both steady. Firing peaks land exactly at rpm/60 x cylinders/2.
+
+## Writing an engine (what the three profile lanes measured, December 5, 2026)
+
+- Timbre comes from the exhaust impulse response, the pipe layout and how freely the primaries flow. `hf_gain` only scales level; `noise` did nothing audible; `jitter` (0.2 to 0.3) is the roughness and brightness knob.
+- The impulse responses in `es/sound-library` swing 10 to 15 dB within an octave, so loudness against rpm follows the response more than the engine. The loop builder sets each loop's level by design, so dips in raw level do not reach the game.
+- Bank-to-bank differences make burble: unequal primary lengths (the boxer's left bank 0.7 m longer) or a different pipe per bank (the big-block) put energy on half orders; identical banks and a shared bright response (the flat-plane V8) cancel into a clean firing order.
+- Runner and passage volume set how quiet the overrun is: with a 150 mm passage to the B58's turbine, overrun at 5000 rpm was as loud as full load.
+- `off` other than 0 makes idle almost as loud as wide open (0.01 throttle was 1.6 dB under at 650 rpm); all eight engines use 0.
+- No boost and no CVT: engine-sim has no turbo model and the gearbox is a list of gears (the dyno holds rpm, so it does not matter for loops).
+- Community engines are at catalog.engine-sim.parts (`/api/parts/<id>` serves the `.mr`). None states a licence; use them for cross-checking numbers only and credit what was looked at.
 
 ## From renders to the game
 
 - `tools/engine-sim/engines/voxelwright/profiles.json`: per engine `id`, `cars`, `match` (regex on the car's lower-case name), `mr`, `cylinders`, `stroke`, `idle`, `redline`, optional `off` (off-load throttle, default 0) and `gain`; `fallback` for made cars.
 - `node engine/sound/engine-loops.mjs [--only id] [--keep dir] [--profiles f --pack dir]`: rpm ladder with rungs at most 1.28x apart, on and off load; loops of whole 720-degree cycles near 1.2 s with a 30 ms equal-power fold; designed loudness (-27 dB idle to -17 dB redline RMS on load, 8 dB less off load); each loop tiled twice in one 80 kbps mono MP3 per engine, the loop window starting half a loop in so an MP3 decoder's offset cannot break the seam. Writes `manifest.json` `engines` and `engineFallback`.
 - `engine/page/sound/sim-engine.ts`: all loops of the chosen engine run from the start at gain 0; the two rungs either side of the rpm sound, bent by at most about 13%, weighted equal-power by log rpm; on/off load crossfaded by the game's load (0.12 to 0.5). `ai.ts` owns it (`engineCar(name)`, `simEngine`), and while it is live the shared `engine`/`engine_high` beds and the synth engine are silent.
-- `node engine/test/engine-loops.mjs [--node-only]`: firing frequency (or its octave) among the three strongest peaks of each loop, no seam click (second difference at the junction under 3x the loop's 99.9th percentile), the window periodic (under -12 dB), levels and ordering; then in Chrome the page's own output at two rpm per car. Measured on a 2JZ pack: seams 0.2 to 0.7x, wraps -34 to -56 dB; in Chrome 64 Hz at 1280 rpm and 245 Hz at 4900 rpm, as a six should.
+- `node engine/test/engine-loops.mjs [--node-only]`: each loop puts at least 6 dB more on the harmonics of its own cycle (rpm/120 for a four-stroke) than halfway between them, and 6 dB more than the same comb a semitone off (`comb()`; real loops 10 to 33 dB, a semitone off 5 dB or less). The firing frequency itself is no test: a single at idle fires at 13 Hz and is heard by its harmonics, and an unequal-header boxer leads on half orders. Also no seam click (second difference at the junction under 3x the loop's 99.9th percentile), the window periodic (under -12 dB), levels and ordering; then in Chrome the page's own output at two rpm per car. Eight engines, 156 loops, 3.6 MB: seams 0.0 to 0.6x, wraps -17 to -59 dB.
 
 ## Not built, not verified
 
