@@ -205,7 +205,7 @@ console.log('the junction graph, asked for by a race')
   const h = (bay.start.headingDeg * Math.PI) / 180
   const slots = gridSlots(bay, 5).map(([x, z]) => ({ x: x * CELLS_PER_M, z: z * CELLS_PER_M, heading: Math.atan2(-Math.cos(h), Math.sin(h)), road: 'r', lane: 0, s: 0 }))
   const holds = []
-  const street = { macro: { router: null, load: async () => { asked++; return 'failed' } }, spawnRacer: () => null, spawnEmergency: () => null, pace: () => false, remove: () => false, where: () => false, warmAt() {}, racerGrid: () => ({ slots, against: false }), holdGrid: (g) => { holds.push(g); return g ? ['r'] : [] } }
+  const street = { macro: { router: null, load: async () => { asked++; return 'failed' } }, spawnRacer: () => null, spawnEmergency: () => null, pace: () => false, remove: () => false, where: () => false, warmAt() {}, racerGrid: () => ({ slots, against: false }), holdGrid: (g) => { holds.push(g); return g ? ['r'] : [] }, raceTraffic: () => [] }
   racingFeature.init({ ...init, street: () => street }, { frame, perf: null })
   check(asked === 0, 'nothing asks for the junction graph before a race starts')
   const before = page.notices.length
