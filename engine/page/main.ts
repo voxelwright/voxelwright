@@ -5564,6 +5564,9 @@ async function main() {
       },
       shared: () => !!far,
       street: () => streetLife,
+      breakers: () => fetch(new URL('sf/races/breakers.json', location.href)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`breakers.json: ${r.status}`)))),
+      edit: (data, box) => make(boxEdit(data, box), [Math.round((box[0] + box[3]) / 2), Math.round((box[1] + box[4]) / 2), Math.round((box[2] + box[5]) / 2)]),
+      mixer: () => ears?.mixer ?? null,
       notice: (text, ms) => { over.notice(text, ms) },
       beacons: () => checkpointBeacons(device, gpu.sceneFormat),
     })

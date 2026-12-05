@@ -28,9 +28,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { PerformanceObserver } from 'node:perf_hooks'
 import {
-  BREAKER_KINDS, BreakerField, CAR_ROOF, CELLS_PER_M, CORRIDORS, HAZARD_LETHAL, HAZARD_NONE, HAZARD_WARN, PART_EMPTY,
+  BREAKER_KINDS, Breaker, BreakerField, CAR_ROOF, CELLS_PER_M, CORRIDORS, HAZARD_LETHAL, HAZARD_NONE, HAZARD_WARN, PART_EMPTY,
   PART_HEAD, Q_LOW, Q_X, Q_Z, SMASH_FLAG, SMASH_HOLD_MS, STEP, blueprintFor, containerGate, donutSign, neonGantry, overlaps,
-  timberBarricade, validateBreakers,
+  timberBarricade, validateBreakers, stampBoxes,
 } from '../page/racing/pursuit-breakers.ts'
 import { MATRIX, mixer } from '../page/sound/mixer.ts'
 import { latLonToWorldM } from '../sf/places.mjs'
@@ -429,6 +429,57 @@ for (const b of field.breakers) {
   })
 }
 console.log(`     street graph: ${graphs}${missing.length ? `; not here for ${missing.join(', ')}` : ''}`)
+
+// ── Stamping into the world (#704) ──
+ok('a stamp is one box of 10 cm cells per 20 cm voxel (2 x 2 x 2 on a quarter turn), turned to the road, with no hole', () => {
+  let most = 0
+  for (const p of manifest.placements) {
+    const b = new Breaker(p), g = b.blueprint.grid
+    let filled = 0
+    for (const k of g.cells) if (k) filled++
+    most = Math.max(most, g.size[0] * g.size[1] * g.size[2])
+    const { data, box } = stampBoxes(b, 100)
+    assert.equal(data.length, filled * 7, `${p.id}: one box a voxel`)
+    for (let i = 0; i < data.length; i += 7) {
+      const wx = data[i + 1] - data[i], wz = data[i + 5] - data[i + 4]
+      assert.ok((wx === STEP || wx === STEP + 1) && (wz === STEP || wz === STEP + 1) && data[i + 3] - data[i + 2] === STEP && data[i + 6] !== 0)
+      assert.ok(Math.hypot(data[i] + 1 - b.ox, data[i + 4] + 1 - b.oz) <= b.reach + STEP, `${p.id}: a box beyond the breaker's reach`)
+    }
+    assert.ok(box[1] === 100 && box[3] > box[0] && box[5] > box[2])
+    const out = stampBoxes(b, 100, 0)
+    assert.ok(out.data.length === data.length && out.data.every((v, i) => (i % 7 === 6 ? v === 0 : v === data[i])), 'kind 0 takes back out exactly what went in')
+  }
+  // AGENTS.md's 50K line: the walk is over the 20 cm grid, never the 10 cm one.
+  assert.ok(most < 50000, `largest 20 cm grid ${most} voxels`)
+  // A quarter turn lays exactly eight cells a voxel; an oblique one at least as many, overlapping, and a solid run of
+  // voxels stays solid: every cell between two neighbouring voxels' centres is in a box.
+  const donut = manifest.placements.find((p) => p.kind === 'donut')
+  for (const bearing of [0, 90, 33, 45, 324.4]) {
+    const b = new Breaker({ ...donut, road: { ...donut.road, bearingDeg: bearing } }), g = b.blueprint.grid
+    const [w, h, d] = g.size
+    const { data } = stampBoxes(b, 0)
+    const cells = new Set()
+    for (let i = 0; i < data.length; i += 7) for (let x = data[i]; x < data[i + 1]; x++) for (let y = data[i + 2]; y < data[i + 3]; y++) for (let z = data[i + 4]; z < data[i + 5]; z++) cells.add(`${x},${y},${z}`)
+    const filled = data.length / 7
+    if (bearing % 90 === 0) assert.equal(cells.size, filled * 8, `bearing ${bearing}: eight cells a voxel`)
+    else assert.ok(cells.size >= filled * 4, `bearing ${bearing}: ${cells.size} cells for ${filled} voxels`)
+    const [ox, , oz] = g.origin
+    const at = (x, z) => [b.ox + b.ax * (x + 0.5 - ox) * STEP + b.fx * (z + 0.5 - oz) * STEP, b.oz + b.az * (x + 0.5 - ox) * STEP + b.fz * (z + 0.5 - oz) * STEP]
+    let holes = 0, pairs = 0
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x + 1 < w; x++) {
+      if (!g.cells[x + w * (z + d * y)] || !g.cells[x + 1 + w * (z + d * y)]) continue
+      pairs++
+      const [ax, az] = at(x, z), [bx, bz] = at(x + 1, z)
+      for (let t = 0; t <= 1; t += 0.125) if (!cells.has(`${Math.floor(ax + (bx - ax) * t)},${y * STEP},${Math.floor(az + (bz - az) * t)}`)) holes++
+    }
+    assert.ok(pairs > 0 && holes === 0, `bearing ${bearing}: ${holes} cells missing between ${pairs} neighbouring voxels`)
+  }
+  // The cut that brings it down: only a pillar's weak band.
+  const b = new Breaker(donut), weak = b.blueprint.pillars[0].weak
+  const cut = stampBoxes(b, 0, 0, weak)
+  assert.ok(cut.data.length > 0 && cut.data.length < stampBoxes(b, 0).data.length)
+  console.log(`     largest 20 cm grid ${most} voxels; a donut's first stilt cut is ${cut.data.length / 7} boxes`)
+})
 
 // ── 5. Allocation ──
 ok('step, hazardAt and takedowns allocate nothing once warm', () => {

@@ -31,9 +31,11 @@
 import type { EngineFrame, Feature } from '../feature-registry.ts'
 import type { LocalLightSink } from '../lights.ts'
 import type { Street } from '../street.ts'
-import { createAbilities, type Abilities } from '../racing/abilities.ts'
+import type { Mixer } from '../sound/mixer.ts'
+import { ROAR, createAbilities, type Abilities } from '../racing/abilities.ts'
 import { beaconLooks, bindFlares, createFlares, type CheckpointBeacons, type GroundAt } from '../racing/checkpoints.ts'
-import { courseById, lapGates, parseCourses, type Course, type CoursesDoc, type Gate } from '../racing/courses.ts'
+import { courseById, distanceToSegmentM, lapGates, parseCourses, type Course, type CoursesDoc, type Gate } from '../racing/courses.ts'
+import { Breaker, BreakerField, Q_ACROSS, Q_ALONG, Q_X, Q_Z, stampBoxes, type BreakerManifest } from '../racing/pursuit-breakers.ts'
 import { createNitro, type Nitro, type RacingBody } from '../racing/nitro.ts'
 import { PURSUIT_BUSTED, PURSUIT_CHASE, PURSUIT_COOLDOWN, PURSUIT_EVADE, PursuitDirector, SUSPECT_EDGE, SUSPECT_SPEED, SUSPECT_T, SUSPECT_X, SUSPECT_Y, SUSPECT_Z, UNIT_EMPTY, UNIT_WRECKED, CRASH_TRAFFIC } from '../racing/pursuit.ts'
 import { createRace, gridSlots, restartKey, type Race, type RacePhase, type RaceStorage } from '../racing/race-core.ts'
@@ -52,6 +54,10 @@ export const RACE_HIDES = ['drive-hud', 'stunts'] as const
 const GATE_SNAP = 600
 /** How far (cells) a car may be from the junction graph and still be on it. */
 const CAR_SNAP = 250
+/** Pursuit breakers stand in a race when they are this close to its route (metres): the corridor it drives. */
+export const BREAKER_CORRIDOR_M = 120
+/** The player's car as a hit on a breaker's pillars: its half-width, cells. */
+const CAR_HIT_RADIUS = 12
 
 export type RaceState = 'idle' | 'starting' | RacePhase
 
@@ -99,6 +105,12 @@ export interface RacingInit {
   shared(): boolean
   /** The street, once street life runs. */
   street(): RaceStreet | null
+  /** sf/races/breakers.json, as fetched. */
+  breakers?(): Promise<unknown>
+  /** Puts boxes of cells into the world (edits.ts `boxes`: x0, x1, y0, y1, z0, z1, kind each, cells); kind 0 empties. */
+  edit?(data: Int32Array, box: readonly [number, number, number, number, number, number]): void
+  /** The racing mix, once sound has started: a breaker's smash pulses it. */
+  mixer?(): Pick<Mixer, 'pulse'> | null
   notice?(text: string, ms?: number): void
   /** Where best times are kept; `localStorage` by default. */
   readonly storage?: RaceStorage | null
@@ -186,6 +198,15 @@ const copIds = new Int32Array(6).fill(-1)
 const copTarget = new Int32Array(6).fill(-1)
 let copsMost = 0
 const pose = new Float64Array(5)
+
+// Pursuit breakers along the race's corridor, and what was put into the world for them (taken back out by `end`).
+let field: BreakerField | null = null
+let breakerDoc: BreakerManifest | null = null
+const stamped: Array<{ data: Int32Array; box: readonly [number, number, number, number, number, number] }> = []
+/** Per breaker: the street's height under it (cells, NaN when not stamped), and how far its fall has been told on (0 standing, 1 cut, 2 landed). */
+let breakerGround = new Float64Array(0)
+let breakerTold = new Uint8Array(0)
+const fallQ = new Float64Array(9)
 
 // The HUD's state, rewritten in place each frame.
 const hudState: RaceHudState = {
@@ -356,6 +377,56 @@ function countCops(): number {
   return n
 }
 
+async function setupBreakers(c: Course, street: RaceStreet | null): Promise<void> {
+  if (!o?.breakers) return
+  if (!breakerDoc) {
+    try { breakerDoc = (await o.breakers()) as BreakerManifest } catch (e) { console.warn('racing: no pursuit breakers', e); return }
+  }
+  const route = [c.start.at, ...lapGates(c).map((g) => g.at)]
+  const near = (p: readonly [number, number]) => { for (let i = 0; i + 1 < route.length; i++) if (distanceToSegmentM(p, route[i], route[i + 1]) <= BREAKER_CORRIDOR_M) return true; return false }
+  const placements = (breakerDoc?.placements ?? []).filter((p) => near(p.at))
+  if (!placements.length) return
+  field = new BreakerField(placements, { router: street?.macro.router ?? null, mixer: o.mixer?.() ?? null, nitro: (_by, amount) => nitro.refill(amount, 'smash') })
+  field.seal()
+  breakerGround = new Float64Array(field.breakers.length).fill(NaN)
+  breakerTold = new Uint8Array(field.breakers.length)
+  for (let i = 0; i < field.breakers.length; i++) {
+    const b = field.breakers[i], g = o.ground(b.ox / CELLS_PER_M, b.oz / CELLS_PER_M)
+    if (g === null || !o.edit) continue
+    breakerGround[i] = Math.round(g * CELLS_PER_M)
+    const stamp = stampBoxes(b, breakerGround[i])
+    o.edit(stamp.data, stamp.box)
+    stamped.push(stamp)
+  }
+}
+
+/** A breaker's fall, told on: its cut pillars go out of the world (the world's support brings the rest down), and where it lands the police are taken down. */
+function stepBreakers(nowMs: number): void {
+  if (!field) return
+  field.step(nowMs)
+  for (let i = 0; i < field.breakers.length; i++) {
+    const b: Breaker = field.breakers[i]
+    if (b.state === 'intact' || breakerTold[i] >= 2) continue
+    if (breakerTold[i] === 0) {
+      breakerTold[i] = 1
+      const gy = breakerGround[i]
+      if (o?.edit && gy === gy) for (let k = 0; k < b.blueprint.pillars.length; k++) if (b.cut[k]) { const cut = stampBoxes(b, gy, 0, b.blueprint.pillars[k].weak); o.edit(cut.data, cut.box) }
+    }
+    if (b.state === 'collapsed') {
+      breakerTold[i] = 2
+      b.mass(b.landAt, fallQ)
+      cops?.breakerCollapse(i, fallQ[Q_X], fallQ[Q_Z], Math.max(fallQ[Q_ALONG], fallQ[Q_ACROSS]), nowMs)
+    }
+  }
+}
+
+function clearBreakers(): void {
+  field?.resetRace()
+  field = null
+  if (o?.edit) for (const s of stamped) { const out = new Int32Array(s.data); for (let i = 6; i < out.length; i += 7) out[i] = 0; o.edit(out, s.box) }
+  stamped.length = 0
+}
+
 function finishAction(action: FinishAction): void {
   if (action === 'retry') { if (race?.restart()) state = race.phase; return }
   if (action === 'next' && doc && course) {
@@ -426,6 +497,8 @@ export const racingFeature: RacingFeature = {
       copsMost = Math.round(c.police.density * 6)
       if (copsMost > 0 && street.macro.router) cops = new PursuitDirector(street.macro.router)
     }
+    await setupBreakers(found, street)
+    if (mine !== run) return false
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
     hudState.ability.kind = c.ability
     hudState.laps = found.laps
@@ -447,6 +520,7 @@ export const racingFeature: RacingFeature = {
     if (race) { race.abort(); race.reset() }
     race = null; restart = null; course = null; gates = []
     clearCars()
+    clearBreakers()
     flares.clear()
     nitro.reset(); abilities.reset(); timeScale = 1
     if (o) { o.drive.hold = false; o.drive.boost = null }
@@ -515,6 +589,8 @@ export const racingFeature: RacingFeature = {
     if (down !== throttleWas) { live.throttle('player', down, clock); throttleWas = down }
     const street = o.street()
     if (street) { stepRivals(street, car); stepCops(street, car, Math.round(clock)) }
+    if (field && car && live.phase === 'racing') field.hit(car.x, car.z, CAR_HIT_RADIUS, car.kmh, Math.sin(car.yaw), -Math.cos(car.yaw), Math.round(clock))
+    stepBreakers(Math.round(clock))
     if (cops?.state === PURSUIT_BUSTED) { say('Busted.'); racingFeature.end(); return }
     // Phase from the race (race-core owns it).
     state = live.phase
@@ -528,6 +604,8 @@ export const racingFeature: RacingFeature = {
       const bonus = cops?.takeNitroBonus() ?? 0
       if (bonus > 0) nitro.refill(bonus, 'smash')
       const a = abilities.step({ dt, self, press: abilityPress ? hudState.ability.kind : null, draft: n.draft.strength, drifting: car.drifting, nearMisses: n.nearMisses })
+      // A Roar clips any breaker pillar in its reach (pursuit-breakers.ts owns what it knocks down).
+      if (field) for (const ev of a.events) if (ev.kind === 'roar') field.roar(car.x, car.z, ROAR.radius * CELLS_PER_M, Math.round(clock))
       timeScale = a.timeScale
       o.drive.boost = n.nitro > 0 || clock < launchUntil
     } else {

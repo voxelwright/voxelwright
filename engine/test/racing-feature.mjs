@@ -26,6 +26,7 @@ const page = {
   car: null, grids: [], notices: [], looks: 0, restores: 0, modal: [], shared: false, gridOk: true, throttle: false,
   drive: { hold: false, boost: null },
   menuOpened: 0,
+  edits: [],
 }
 const init = {
   courses: async () => raw,
@@ -45,6 +46,9 @@ const init = {
   modal: (open) => page.modal.push(open),
   shared: () => page.shared,
   street: () => null,
+  breakers: async () => JSON.parse(readFileSync(new URL('../sf/races/breakers.json', import.meta.url), 'utf8')),
+  edit: (data, box) => page.edits.push({ data, box }),
+  mixer: () => null,
   notice: (text) => page.notices.push(text),
   storage: null,
   ui: {
@@ -128,7 +132,12 @@ console.log('a drive to the finish (metres and cells at the edge)')
 
 console.log('every way out')
 {
+  const put = page.edits.filter((e) => e.data[6] !== 0), boxes = put.reduce((n, e) => n + e.data.length / 7, 0)
+  const cuts = page.edits.filter((e) => e.data[6] === 0).length, before = page.edits.length
   racingFeature.end()
+  const out = page.edits.slice(before)
+  check(put.length >= 1 && boxes > 1000 && out.length === put.length && out.every((e, i) => e.data.length === put[i].data.length && e.data.every((v, k) => (k % 7 === 6 ? v === 0 : v === put[i].data[k]))), `the pursuit breakers along Bay to Broadway were stamped into the world (${put.length} breakers, ${boxes} boxes) and end takes exactly those cells back out`)
+  check(cuts >= 1, `the drive clipped a breaker's pillar on the way, and its cut went out of the world (${cuts} cut)`)
   check(racingFeature.state === 'idle' && racingFeature.race === null && page.drive.hold === false && page.drive.boost === null && page.restores === page.looks, 'end: idle, the car its own again, the sky as it was')
   check(!racingFeature.key({ code: 'KeyR' }), 'and R is rain and the radio\'s again')
   await racingFeature.start(buildRaceConfig({}, courses))
