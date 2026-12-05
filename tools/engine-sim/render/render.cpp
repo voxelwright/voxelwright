@@ -252,7 +252,6 @@ int main(int argc, char **argv) {
             out.c_str(), rpm0, rpm1, engine->getRpm(), throttle, kept.size() / (double)audioRate, peak, rms);
 
         sim->releaseSimulation();
-        sim->destroy();
         delete sim;
         return ok;
     };
