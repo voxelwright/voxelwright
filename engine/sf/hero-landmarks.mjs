@@ -455,6 +455,8 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     panelRecessCells: overrides.panelRecessCells ?? 0.0,
     fairing: overrides.fairing ? Object.freeze({ ...defaultFairing, ...overrides.fairing }) : defaultFairing,
     reduceTarget: overrides.reduceTarget ?? 42_000,
+    // Robust paint-normal fairing in chartHeroMesh (#584): off unless a car opts in (`true` or PAINT_FAIRING overrides).
+    paintFairing: overrides.paintFairing ?? null,
     // Every car gets solid rimmed opening/breakaway panels; `false` turns the flanges off.
     panelRims: overrides.panelRims === false ? false : Object.freeze({ depth: 0.55, inset: 0.25, ...(overrides.panelRims ?? {}) }),
     undertrayClips: Object.freeze([...(overrides.undertrayClips ?? [])]),

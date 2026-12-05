@@ -200,6 +200,7 @@ export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutS
     size: baked.size,
     marks: recipe.marks ?? [],
     normalSmoothZones: cutSpec.normalSmoothZones,
+    paintFairing: cutSpec.paintFairing ?? null,
     badges: cutSpec.badges,
     intake: cutSpec.intake,
   })
@@ -307,6 +308,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     size: baked.size,
     marks: recipe.marks ?? [],
     normalSmoothZones: resolvedCutSpec.normalSmoothZones,
+    paintFairing: resolvedCutSpec.paintFairing ?? null,
     badges: resolvedCutSpec.badges,
     intake: resolvedCutSpec.intake,
     surfaceMask: true,
