@@ -15,8 +15,9 @@
 // the chevron are drawn here in CSS and SVG: the kit's meter is a green channel that cannot flare at the redline or
 // turn red, and it has no ring. (Not yet seen in the realm: see the guide.)
 
+import { ABILITY_NAMES, type AbilityKind } from './abilities.ts'
+
 export type SpeedUnit = 'mph' | 'kmh'
-export type AbilityKind = 'zone' | 'roar' | 'agro'
 export type HeatStatus = 'clear' | 'evading' | 'busted' | 'cooldown'
 export type RacePhase = 'grid' | 'racing' | 'finished'
 export type DeltaTone = 'ahead' | 'behind' | 'even'
@@ -68,7 +69,6 @@ export const GO_HOLD = 0.9
 export const DELTA_EVEN = 0.005
 /** Within this many radians of straight ahead the chevron is "on" the checkpoint. */
 export const ON_COURSE = 0.2
-export const ABILITY_NAMES: Record<AbilityKind, string> = { zone: 'ZONE', roar: 'ROAR', agro: 'AGRO' }
 export const HEAT_NAMES: Record<Exclude<HeatStatus, 'clear'>, string> = { evading: 'EVADING', busted: 'BUSTED', cooldown: 'COOLDOWN' }
 /** The kit lamp's light for each Heat status: at work, caught, and calming down. */
 export const HEAT_LIGHTS: Record<HeatStatus, string> = { clear: 'go', evading: 'accent', busted: 'stop', cooldown: 'go' }

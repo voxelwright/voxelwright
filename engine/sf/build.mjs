@@ -578,6 +578,9 @@ if (realm.rules?.making) {
   console.log(`  the shelf: ${index.length} kept things (${index.map((e) => e.name).join(', ')})`)
 }
 
+// ── Races (#704, page/features/racing.ts): the courses and the pursuit breakers, which the page asks for by address ──
+for (const file of ['sf-courses.json', 'breakers.json']) put(`sf/races/${file}`, readFileSync(join(root, 'sf', 'races', file), 'utf8'))
+
 // ── Street life (#450, page/street.ts) not in the release: each square's graph (sf/life.py) and the kept vehicles (sf/cars.mjs) ──
 if (realm.street && !(manifest.life && manifest.cars) && !streetManifest) {
   cpSync(join(root, 'sf/pilot-life'), join(out, 'sf', realm.street.life), { recursive: true })
