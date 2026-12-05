@@ -141,6 +141,43 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   console.log(`res-governor guard: held ${held.scales[1799]}, GPU miss -> ${missed.scales[1799].toFixed(3)}, CPU miss -> ${cpu.scales[1799]}`)
 }
 
+// ── 6b. Quality mode at the Broadway Tunnel's east portal: a step in GPU cost that 0.65 misses and 0.5 fits. ──────
+{
+  // Lane 2Q measured it: 27 to 34 of every 40 frames missed the 30 lock at 0.65 (the tier's rest), for about 200 frames, until the guard
+  // had crept to 0.5 at 0.05 a step. The cost scales with the pixels; 6 ms of fixed passes, K 40 then 80: at the 0.67 rest that
+  // is 24 then 42 ms, at 0.5 it is 26 ms. The guard must reach a scale that fits in a few frames, hold it, and climb
+  // back slowly after the portal.
+  const portal = (at) => (i) => ({ k: i >= at && i < at + 600 ? 80 : 40, fixed: 6 })
+  for (const at of [300, 301, 302]) {
+    const a = run({ frames: 1500, role: 'guard', budget: B30, lockMs: B30, load: portal(at) })
+    const fitScale = Math.sqrt((B30 * GOVERNOR_DEFAULTS.aimShare - 6) / 80)
+    const reached = firstBelow(a.scales, at, fitScale + 1e-9)
+    assert.ok(reached <= 10, `portal(${at}): reached the scale that fits (${fitScale.toFixed(3)}) in ${reached} frames (want <= 10)`)
+    const missed = a.costs.slice(at, at + 40).filter((c) => c > B30).length
+    assert.ok(missed <= 10, `portal(${at}): ${missed} of the first 40 frames missed the lock`)
+    assert.equal(a.costs.slice(at + 40, at + 600).filter((c) => c > B30).length, 0, `portal(${at}): misses after settling`)
+    assert.equal(changesIn(a.scales, at + 15, at + 600), 0, `portal(${at}): the scale moved inside the portal after settling`)
+    assert.ok(a.scales[at + 599] >= RANGE.min, 'portal: stays in range')
+    // After the portal: the raise is slow (0.05 a step after 240 calm frames), never past the rest.
+    let back = Infinity
+    for (let i = at + 600; i < a.scales.length; i++) if (a.scales[i] >= RANGE.quality - 0.03) { back = i - (at + 600); break }
+    assert.ok(back >= 240, `portal(${at}): climbed back after ${back} frames (want a slow raise, >= 240)`)
+    assert.ok(Math.max(...a.scales) <= RANGE.quality + 1e-9, `portal(${at}): rose over the rest`)
+  }
+  const a = run({ frames: 1500, role: 'guard', budget: B30, lockMs: B30, load: portal(300) })
+  // Control: the old creep (0.05 a step, a 90-frame hold) takes seconds, as in the measured race.
+  const creep = run({ frames: 1500, role: 'guard', budget: B30, lockMs: B30, load: portal(300), config: { guardJump: false } })
+  const slowFrames = firstBelow(creep.scales, 300, 0.55)
+  assert.ok(slowFrames > 60, `portal control: the creep reached the fit in ${slowFrames} frames, should be slow`)
+  // A reading's noise alone does not lower the scale while the lock holds.
+  const calm = run({ frames: 1800, role: 'guard', budget: B30, lockMs: B30, load: () => ({ k: 40, fixed: 6, jitter: 0.5 }) })
+  assert.equal(calm.downs, 0, 'portal: noisy readings lowered the scale while the lock held')
+  // A CPU-bound step does not jump either.
+  const cpu = run({ frames: 900, role: 'guard', budget: B30, lockMs: B30, load: (i) => ({ k: 40, fixed: 6, cpu: i >= 300 ? 45 : 3 }) })
+  assert.equal(cpu.downs, 0, 'portal: lowered the scale for a CPU-bound step')
+  console.log(`res-governor portal: ${RANGE.quality} -> ${a.scales[320].toFixed(3)} in ${firstBelow(a.scales, 300, 0.55)} frames, ${a.costs.slice(300, 340).filter((c) => c > B30).length} of 40 missed (creep: ${slowFrames} frames); back at the rest after the portal`)
+}
+
 // ── 7. Without a clock (Safari, phones): late intervals steer, the CPU guard holds, drops back off. ───────────
 {
   const gpuBound = run({ frames: 1200, clocked: false, load: () => ({ k: 22 }) })
