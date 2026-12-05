@@ -139,6 +139,9 @@ const isInsideDir = (rootDir, targetPath, allowEqual = false) => {
   return !r.startsWith('..') && !r.startsWith('/') && !r.startsWith('\\') && !r.includes(':')
 }
 
+/** The last `/workbench/bake` request: `{ running, id, started, ended?, ok?, result?, error? }`. */
+let lastBake = null
+
 async function runWorkbenchBake(body) {
   const glb = typeof body.glb === 'string' ? resolve(body.glb) : ''
   const id = typeof body.id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(body.id) ? body.id : ''
@@ -265,13 +268,24 @@ async function handleWorkbenchRoute(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/workbench/bake') {
     const body = await readJsonBody(req, res)
     if (!body) return true
+    lastBake = { running: true, id: String(body.id ?? ''), started: Date.now() }
     try {
       const result = await runWorkbenchBake(body)
+      lastBake = { running: false, id: lastBake.id, started: lastBake.started, ended: Date.now(), ok: true, result }
       send(res, 200, JSON.stringify(result), TYPES['.json'])
     } catch (e) {
       const status = typeof e?.status === 'number' ? e.status : 500
-      send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), TYPES['.json'])
+      const error = e instanceof Error ? e.message : String(e)
+      lastBake = { running: false, id: lastBake.id, started: lastBake.started, ended: Date.now(), ok: false, error }
+      send(res, status, JSON.stringify({ ok: false, error }), TYPES['.json'])
     }
+    return true
+  }
+
+  // How the last bake ended, for a CLI whose connection dropped mid-bake (`bakeThroughDaemon` in sf/workbench.mjs).
+  // The bake is synchronous, so this answers only once it has ended.
+  if (req.method === 'GET' && url.pathname === '/workbench/bake/last') {
+    send(res, 200, JSON.stringify({ ok: true, bake: lastBake }), TYPES['.json'])
     return true
   }
 

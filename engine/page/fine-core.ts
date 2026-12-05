@@ -437,6 +437,17 @@ export interface BakedMeshResult {
   }
 }
 
+/**
+ * Why a bake step that needs `core.wasm` got nothing back, saying what to run (the one owner of these words): a fresh
+ * worktree has no `engine/page/core.wasm`, and a bare "failed" sent people hunting.
+ */
+export function describeCoreFailure(step: string, status: { mode: 'wasm' | 'ts'; error: string | null } = fineCoreStatus()): string {
+  if (status.mode !== 'wasm') {
+    return `${step} failed: engine/page/core.wasm is not loaded (${status.error ?? 'not found'}); build it with \`npm --prefix engine run core\``
+  }
+  return `${step} failed: core.wasm rejected the mesh (no triangles, or none left after the pose)`
+}
+
 /** Runs the Rust/Wasm true-surface mesh baker (`core/src/bake.rs`, #262) on triangle geometry. */
 export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: BakeMeshOptions = {}): BakedMeshResult | null {
   const c = getFineCore()

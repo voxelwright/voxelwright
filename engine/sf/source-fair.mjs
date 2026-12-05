@@ -362,7 +362,7 @@ export function inpaintFaces(tex, uvs, indices, faces, ring) {
 export async function fairSourceGlb({ glbBytes, pose, erase = [], fair = SOURCE_FAIR_DEFAULTS, log = () => {} }) {
   const { json, bin } = parseGlb(glbBytes)
   const { readGlb } = await import('./bake-mesh.mjs')
-  const { wasmBakeMesh } = await import('../page/fine-core.ts')
+  const { describeCoreFailure, wasmBakeMesh } = await import('../page/fine-core.ts')
   const { readPng, writePng } = await import('./detail.mjs')
   for (const node of json.nodes ?? []) if (node.matrix || node.translation || node.rotation || node.scale) throw new Error('source fairing expects identity node transforms')
   // The body: the primitive with the most vertices.
@@ -377,7 +377,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], fair = SOURCE_
   const glb = readGlb(glbBytes)
   const t0 = performance.now()
   const baked = wasmBakeMesh(glb.verts, glb.indices, { ...pose, largestComponentOnly: true })
-  if (!baked) throw new Error('wasmBakeMesh failed')
+  if (!baked) throw new Error(describeCoreFailure('wasmBakeMesh'))
   let first = 0
   for (let i = 0; i + n * 3 <= glb.verts.length; i += 3) if (glb.verts[i] === local[0] && glb.verts[i + 1] === local[1] && glb.verts[i + 2] === local[2]) { first = i / 3; break }
   const posedAll = baked.posedVerts.subarray(first * 3, first * 3 + n * 3)
