@@ -1078,6 +1078,14 @@
     "tools/hms1/verify.py": "lines:^def acceptance|result\\(\"Alloy held-out log RMSE\"",
     "tools/hms1/results/residuals.json": "lines:all_log_rmse"
   },
+  "guide/racing.md": {
+    "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",
+    "engine/page/racing/race-core.ts": "lines:^export const (COUNTDOWN_MS|LAUNCH|TELEPORT_M|BEST_KEY) =|^export type (RacePhase|LaunchGrade) =|^export (function|interface) |^  (countdown|launch|checkpoint|lap|finish|reset|phase): ",
+    "engine/page/racing/checkpoints.ts": "lines:^  (heightM|coveredHeightM|glowWidthM|minCorePixels|fadeNearM|burstMs|afterStrength|otherOpenStrength): |^export const BEACON_(CYAN|AMBER)|^export (async )?function |depthWriteEnabled|srcFactor",
+    "engine/sf/races/sf-courses.json": "file",
+    "engine/page/keys.ts": "lines:KeyR:",
+    "engine/test/all.mjs": "lines:'racing-core'"
+  },
   "guide/macro-routing.md": {
     "engine/bay/junction_graph.py": "lines:^J_[A-Z_, ]+ =|^SIMPLIFY =|^VERSION =|^if len\\(sys.argv\\)",
     "engine/page/junction-graph.ts": "lines:^(weight|escalateAfter|escalation) =|^export const (MACRO_ARCHETYPES|ROUTE_PROFILES)|^(emergency|racer|interceptor): \\{",
