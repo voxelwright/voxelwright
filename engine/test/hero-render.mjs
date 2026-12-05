@@ -688,9 +688,8 @@ try {
     const behind = greenCabin.behind[0]
     const neutral = .2126*behind[0]+.7152*behind[1]+.0722*behind[2]
     const tintRatio = transmission.rgb.map((v,i)=>v/(.42*behind[i]+.58*neutral)/(1-transmission.opacity))
-    expect('glass transmits a neutral smoked view of the actual opaque capture',
-      greenCabin.probe[0].source==='hero-glass' && tintRatio.every(v=>v>.23 && v<.55)
-      && Math.max(...tintRatio)-Math.min(...tintRatio)<.07,tintRatio)
+    expect('front glass transmits the OEM solar tint (.60, .66, .64) of the actual opaque capture',
+      greenCabin.probe[0].source==='hero-glass' && vector(tintRatio,[.60,.66,.64],.02),tintRatio)
     // A coarse far skin has no cabin behind its panes (#584): opaqueGlass draws them in the opaque pass as dark
     // smoked privacy glass, so the bright paint behind the pane never shows, and the glass pass leaves them alone.
     const paneAt = [[20,11]]

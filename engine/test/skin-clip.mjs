@@ -538,20 +538,22 @@ console.log('\n6. puffs.ts (3-stage engine steam -> oil smoke -> fire + charred 
   )
 
   const s3 = sampleStage(0.85, [1, 0, 0])
-  const s3Flame = s3.rows.filter((p) => p.late < 0 && p.heat >= 0.7 && Math.abs(p.a - 0.22) < 0.001)
+  const s3Flames = s3.rows.filter((p) => p.late < 0 && p.heat >= 0.78)
+  const s3Primary = s3Flames.filter((p) => Math.abs(p.a - 0.24) < 0.001)
   const s3Soot = s3.rows.filter((p) => p.r < 0.30 && p.heat === 0)
   check(
-    s3Flame.length === 1 && s3Soot.length > 0 && s3.emittedLights.length > 0,
-    `Stage 3 (0.85) emits roaring attached flame + thick dark soot (${s3Soot.length}) + firelight (${s3.emittedLights.length})`,
+    s3Flames.length === 6 && s3Primary.length === 1 && s3Soot.length > 0 && s3.emittedLights.length > 0,
+    `Stage 3 (0.85) emits 6 roaring attached flame tongues (1 primary) + thick dark soot (${s3Soot.length}) + firelight (${s3.emittedLights.length})`,
   )
 
   // Stationary charred hulk with out=undefined at level=1.0!
   const hulk = sampleStage(1.0, undefined)
-  const hulkFlame = hulk.rows.filter((p) => p.late < 0 && p.heat >= 0.85 && Math.abs(p.a - 0.22) < 0.001)
+  const hulkFlames = hulk.rows.filter((p) => p.late < 0 && p.heat >= 0.78)
+  const hulkPrimary = hulkFlames.filter((p) => Math.abs(p.a - 0.24) < 0.001 && p.heat >= 0.95)
   const hulkSoot = hulk.rows.filter((p) => p.r < 0.30 && p.heat === 0)
   check(
-    hulkFlame.length === 1 && hulkSoot.length > 0 && hulk.emittedLights.length > 0,
-    `stationary charred hulk (level=1.0, out=undefined) emits flame + dark soot (${hulkSoot.length}) + firelight`,
+    hulkFlames.length === 6 && hulkPrimary.length === 1 && hulkSoot.length > 0 && hulk.emittedLights.length > 0,
+    `stationary charred hulk (level=1.0, out=undefined) emits 6 flame tongues (1 primary) + dark soot (${hulkSoot.length}) + firelight`,
   )
 
   // World-clock freeze (worldRate = 0): engine skips spawning across all 3 stages!
