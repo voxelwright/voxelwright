@@ -43,8 +43,9 @@ const EXHAUST_RING = (r) => Array.from({ length: 16 }, (_, i) => [22.5 + r * Mat
 export const RICHTER_K3_OVERRIDES = Object.freeze({
   id: 'suv',
   mid: MID,
-  // Its Tripo 3.0 source's doors and quarters wobble on black gloss; fair the paint normals (#584).
-  paintFairing: true,
+  // Its Tripo 3.0 source's doors and quarters wobble on black gloss in lumps 40-60 cm across, larger than the
+  // patrol's, so its paint normals are faired over a wider reach (#584).
+  paintFairing: Object.freeze({ radius: 20, keepDeg: 25, residualDeg: 5 }),
   minIslandTris: 16,
   semanticPasses: 6,
   panelRecessCells: 0.0,
