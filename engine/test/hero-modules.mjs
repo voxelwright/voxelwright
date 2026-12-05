@@ -16,7 +16,7 @@ import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
 import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
 import { decodeMesh, HERO_SHADER, heroSurfaceMaskOn, loadSurfaceMask, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
-import { boltOnIslands, fairNormals, heroShutLines, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, tuckHeroCabin } from '../sf/hero-atlas.mjs'
+import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
 function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
@@ -903,7 +903,7 @@ test('bolt-on islands are small single-host parts; panels and seam crumbs are no
   assert.ok(islands[0].every((f) => mesh.parts[f] === BODY))
 })
 
-test('paint fairing smooths ripples inside a patch and keeps a 60-degree crease sharp (#584)', () => {
+test('glass fairing (GLASS_FAIRING) smooths ripples inside a pane and keeps a 60-degree crease sharp (#584)', () => {
   const w = 30, h = 20
   const points = [], truth = [], links = []
   const id = (x, y) => y * w + x
@@ -926,7 +926,7 @@ test('paint fairing smooths ripples inside a patch and keeps a 60-degree crease 
     const len = Math.hypot(...n)
     noisy.set(n.map((c) => c / len), k * 3)
   }
-  const faired = fairNormals({ normals: noisy, points: Float32Array.from(points), links, iterations: 40, lambda: 0.6, mu: -0.63, sigma: 20 })
+  const faired = fairNormals({ normals: noisy, points: Float32Array.from(points), links, ...GLASS_FAIRING })
   const error = (normals) => {
     let sum = 0, count = 0
     for (let k = 0; k < w * h; k++) {
@@ -947,12 +947,165 @@ test('paint fairing smooths ripples inside a patch and keeps a 60-degree crease 
   }
 })
 
-test('cabin vertices that reach the exterior skin are set back inside it (#584)', () => {
+test('cabin vertices that reach the exterior skin are set back CABIN_TUCK inside it (#584)', () => {
   // A flat roof in z = 0 facing +z; cabin points above it, on it and well below it.
   const roof = sheet(10, 10, () => [HERO_PART_ID.BODY, 0])
   const cabin = [{ p: [5, 5, 0.4], n: [0, 0, -1] }, { p: [3, 3, 0], n: [0, 0, -1] }, { p: [6, 6, -2], n: [0, 0, -1] }]
   const tucked = tuckHeroCabin(cabin, roof)
-  assert.ok(tucked[0].p[2] < -0.1 && tucked[0].p[2] > -0.15, `poking through: ${tucked[0].p[2]}`)
-  assert.ok(tucked[1].p[2] < -0.1, `coplanar: ${tucked[1].p[2]}`)
+  assert.ok(Math.abs(tucked[0].p[2] + CABIN_TUCK) < 0.02, `poking through: ${tucked[0].p[2]}`)
+  assert.ok(Math.abs(tucked[1].p[2] + CABIN_TUCK) < 0.02, `coplanar: ${tucked[1].p[2]}`)
   assert.deepEqual(tucked[2].p, [6, 6, -2], 'one well inside stays')
+  // float16 steps are 0.125 at 128 and up: a tuck at x 150 must not round back onto the skin.
+  const far = sheet(4, 4, () => [HERO_PART_ID.BODY, 0], (x, y) => [150 + x, y, 0])
+  const [deep] = tuckHeroCabin([{ p: [152, 2, 0.05], n: [0, 0, -1] }], far)
+  assert.ok(deep.p[2] <= -CABIN_TUCK + 0.07, `after float16 rounding at x 150: ${deep.p[2]}`)
+})
+
+test('cabin triangles spanning a concave skin are tucked between their corners, and a move never crosses a thin wall (#584)', () => {
+  // A valley: two planes falling 2 cells to a fold along y = 5 (the cowl under a hood's rear edge, a tailgate's dish),
+  // skin facing +z. A flat cabin triangle at z = -0.8 has its corners well inside but its middle out through the fold.
+  const valley = sheet(10, 10, () => [HERO_PART_ID.BODY, 0], (x, y) => [x, y, -2 + Math.abs(y - 5) * 0.4])
+  const skinZ = (y) => -2 + Math.abs(y - 5) * 0.4
+  const corners = [{ p: [1, 0.5, -1.6], n: [0, 0, -1] }, { p: [9, 0.5, -1.6], n: [0, 0, -1] }, { p: [5, 9.5, -1.6], n: [0, 0, -1] }]
+  for (const { p } of corners) assert.ok(p[2] < skinZ(p[1]) - CABIN_TUCK, 'every corner starts inside the skin')
+  // Depth inside the skin (negative: out through it) at every point of a 10-step grid over the triangle.
+  const depths = (vs) => {
+    const out = []
+    for (let a = 0; a <= 10; a++) for (let b = 0; a + b <= 10; b++) {
+      const w = [1 - (a + b) / 10, a / 10, b / 10]
+      const p = [0, 1, 2].map((i) => vs.reduce((sum, v, k) => sum + v.p[i] * w[k], 0))
+      out.push(skinZ(p[1]) - p[2])
+    }
+    return out
+  }
+  assert.ok(Math.min(...depths(corners)) < 0, 'the middle starts out through the fold')
+  assert.ok(Math.min(...depths(tuckHeroCabin(corners, valley))) < 0, 'testing corners alone leaves it poking out')
+  const tucked = tuckHeroCabin(corners, valley, [[0, 1, 2]])
+  assert.ok(Math.min(...depths(tucked)) > CABIN_TUCK * 0.45, `every sample sits inside: ${Math.min(...depths(tucked)).toFixed(3)}`)
+  assert.equal(tucked.stats.poking, 0)
+  assert.ok(tucked.every((v, k) => Math.hypot(...v.p.map((x, i) => x - corners[k].p[i])) <= CABIN_TUCK_MAX + 1e-6), 'no move past CABIN_TUCK_MAX')
+  // A thin wall: a slab 0.6 cells thick (a pillar). A vertex through its outer face must not be pushed through the
+  // inner one, and one far outside moves no more than CABIN_TUCK_MAX.
+  const top = sheet(8, 8, () => [HERO_PART_ID.BODY, 0])
+  const under = sheet(8, 8, () => [HERO_PART_ID.BODY, 0], (x, y) => [8 - x, y, -0.6])
+  const slab = {
+    positions: Float32Array.from([...top.positions, ...under.positions]),
+    indices: Uint32Array.from([...top.indices, ...Array.from(under.indices, (i) => i + top.positions.length / 3)]),
+    labels: Uint8Array.from([...top.labels, ...under.labels]),
+  }
+  const [inWall, far] = tuckHeroCabin([{ p: [4, 4, 0.1], n: [0, 0, -1] }, { p: [2, 2, 5], n: [0, 0, -1] }], slab)
+  assert.ok(inWall.p[2] < 0 && inWall.p[2] > -0.6, `kept inside the wall: ${inWall.p[2]}`)
+  assert.ok(5 - far.p[2] <= CABIN_TUCK_MAX + 1e-6, `capped: moved ${5 - far.p[2]}`)
+})
+
+/** Eight-connected components of `values > threshold` on a `side` grid, with their bounding-box spans. */
+function gapComponents(side, values, threshold) {
+  const seen = new Uint8Array(side * side), spans = []
+  for (let start = 0; start < side * side; start++) {
+    if (seen[start] || !(values[start] > threshold)) continue
+    const stack = [start]
+    seen[start] = 1
+    let x0 = side, x1 = 0, y0 = side, y1 = 0
+    while (stack.length) {
+      const i = stack.pop(), x = i % side, y = (i - x) / side
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy, j = yy * side + xx
+        if (xx < 0 || yy < 0 || xx >= side || yy >= side || seen[j] || !(values[j] > threshold)) continue
+        seen[j] = 1
+        stack.push(j)
+      }
+    }
+    spans.push(Math.max(x1 - x0, y1 - y0) + 1)
+  }
+  return spans
+}
+
+test('the stored shut-line mask keeps whole gaps and no component under MASK_SHUT_MIN_SPAN pixels (#584)', () => {
+  // A 200-pixel gap, a 40-pixel gap cut by black trim into a 30 and a 6 pixel piece, and a row of 3-pixel dots (a gap
+  // drawn on a squeezed chart rim with an isotropic footprint).
+  const side = 220
+  const at = (x, y) => y * side + x
+  const pixels = Array.from({ length: side * side }, (_, i) => i)
+  const chart = new Int32Array(side * side)
+  const shut = new Float32Array(side * side), trim = new Float32Array(side * side)
+  for (let x = 10; x < 210; x++) shut[at(x, 20)] = shut[at(x, 21)] = 1
+  for (let x = 10; x < 50; x++) shut[at(x, 60)] = 1
+  for (let x = 40; x < 44; x++) trim[at(x, 60)] = 1
+  for (let x = 10; x < 200; x += 6) for (let k = 0; k < 3; k++) shut[at(x + k, 100)] = 0.9
+  const gap = shutMaskValues({ side, pixels, chart, shut, trim: (i) => trim[i] })
+  const spans = gapComponents(side, gap, 0.08)
+  assert.deepEqual(spans.sort((a, b) => a - b), [30, 200], `components at the 8% check: ${spans}`)
+  assert.equal(gap[at(100, 20)], 1, 'a whole gap is stored at full darkness (MASK_SHUT_GAIN 1)')
+  assert.ok(spans.every((span) => span >= MASK_SHUT_MIN_SPAN))
+})
+
+test('a squeezed chart rim draws a gap as one fainter continuous line, not a row of dots (#584)', () => {
+  // A gap along x at y = 0 on a plane facing +z. Mask pixels step 0.05 cells along the gap and 1.2 cells across it.
+  const lines = [{ points: [[0, 0, 0], [20, 0, 0]], closed: false, parts: [0, 5], panels: [0, 5] }]
+  const points = [], normals = [], pixel = [], axes = []
+  for (let k = 0; k < 200; k++) for (const across of [-1.2, 0, 1.2]) {
+    points.push(5 + k * 0.05, across + 0.37 * Math.sin(k * 1.7), 0)
+    normals.push(0, 0, 1)
+    pixel.push(Math.sqrt(0.05 * 1.2))
+    axes.push(0.05, 0, 0, 0, 1.2, 0)
+  }
+  const middle = (cover) => Array.from({ length: 200 }, (_, k) => Math.max(cover[k * 3], cover[k * 3 + 1], cover[k * 3 + 2]))
+  const iso = middle(shutLineCoverage(lines, Float32Array.from(points), Float32Array.from(normals), Float32Array.from(pixel)))
+  assert.ok(iso.some((c) => c < 0.08) && iso.some((c) => c > 0.5), 'an isotropic footprint drops in and out (the old stipple)')
+  const across = middle(shutLineCoverage(lines, Float32Array.from(points), Float32Array.from(normals), Float32Array.from(pixel), Float32Array.from(axes)))
+  const expected = 2 * SHUT_HALF_WIDTH / 1.2
+  assert.ok(across.every((c) => Math.abs(c - expected) < 0.02 || c === 0 && false), `steady ${expected.toFixed(3)}: ${Math.min(...across).toFixed(3)}..${Math.max(...across).toFixed(3)}`)
+  // A pixel of another part than the line's panels never draws it.
+  const off = shutLineCoverage(lines, Float32Array.of(10, 0, 0), Float32Array.of(0, 0, 1), Float32Array.of(0.1), null, Uint8Array.of(3))
+  assert.equal(off[0], 0)
+})
+
+test('shut lines meet cleanly at junctions, keep short connectors, clip only the twinned stretch and skip hidden borders (#584)', () => {
+  const { DOOR_FL, DOOR_RL, FENDER_FL, BODY, HOOD } = HERO_PART_ID
+  const P = (line, k) => line.points[k]
+  const distanceTo = (line, p) => Math.min(...line.points.slice(1).map((q, k) => {
+    const a = line.points[k], ab = q.map((x, i) => x - a[i]), ap = p.map((x, i) => x - a[i])
+    const t = Math.max(0, Math.min(1, (ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2]) / Math.max(ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2, 1e-12)))
+    return Math.hypot(...ap.map((x, i) => x - ab[i] * t))
+  }))
+  // A T: front and rear doors side by side over a sill (BODY). Their shared border (x = 20, zigzagging) ends on the
+  // sill line (y = 6) and must touch it, with the sill running straight through the junction.
+  const tee = sheet(40, 20, (x, y) => y < 6 ? [BODY, 0] : [x < 20 + (y % 2) ? DOOR_FL : DOOR_RL, 0])
+  const lines = heroShutLines(tee)
+  const sill = lines.find((l) => l.panels.includes(BODY))
+  const door = lines.find((l) => !l.panels.includes(BODY))
+  assert.ok(sill && door, JSON.stringify(lines.map((l) => l.panels)))
+  assert.ok(Math.min(...sill.points.map((p) => p[0])) < 0.5 && Math.max(...sill.points.map((p) => p[0])) > 39.5, 'the sill line runs through the junction')
+  assert.ok(sill.points.every((p) => Math.abs(p[1] - 6) < 0.05), 'and stays straight across it')
+  const end = [P(door, 0), P(door, door.points.length - 1)].sort((a, b) => a[1] - b[1])[0]
+  assert.ok(distanceTo(sill, end) < 0.01, `the door gap ends on the sill line: ${distanceTo(sill, end)}`)
+  // A one-cell sliver of BODY between a hood and a fender along half their border: the hood/body line along it stays,
+  // the fender/body line keeps its own stretch past the sliver and loses only the twinned one.
+  const sliver = sheet(40, 20, (x, y) => x < 20 ? [HOOD, 0] : x === 20 && y < 10 ? [BODY, 0] : [FENDER_FL, 0])
+  const sl = heroShutLines(sliver)
+  const fender = sl.filter((l) => l.panels.includes(FENDER_FL))
+  const reach = (l) => [Math.min(...l.points.map((p) => p[1])), Math.max(...l.points.map((p) => p[1]))]
+  assert.ok(fender.some((l) => reach(l)[1] > 19.5 && reach(l)[0] < 10.5), `the fender's own stretch survives: ${JSON.stringify(sl.map((l) => [l.panels, reach(l)]))}`)
+  for (const l of sl) for (const other of sl) {
+    if (l === other) continue
+    const twinned = l.points.filter((p) => p[1] > 1 && p[1] < 9 && distanceTo(other, p) < 0.5).length
+    assert.ok(twinned < 3, 'no two lines run doubled along the sliver')
+  }
+  // A short connector between two junctions stays: two door seams 3 cells apart joined along the sill.
+  const step = sheet(30, 12, (x, y) => y < 4 ? [BODY, 0] : [x < 12 ? DOOR_FL : x < 15 ? DOOR_RL : HOOD, 0])
+  const sillPieces = heroShutLines(step).filter((l) => l.panels.includes(BODY))
+  const covered = (x) => sillPieces.some((l) => distanceTo(l, [x, 4, 0]) < 0.05)
+  assert.ok([0.5, 12.5, 13.5, 14.5, 29.5].every(covered), 'the sill gap is whole, through the 3-cell connector')
+  // A border whose two faces the mask leaves out (inside a wheel well) draws nothing.
+  const visible = Uint8Array.from(tee.labels, (_, f) => Math.floor(f / 2) % 40 < 30 ? 1 : 0)
+  const hiddenSide = heroShutLines({ ...tee, visible })
+  assert.ok(hiddenSide.every((l) => l.points.every((p) => p[0] < 30.5)), 'no line over hidden faces')
+})
+
+test('triangleDistance measures to the face, not its box (#584)', () => {
+  const a = [0, 0, 0], b = [10, 0, 0], c = [0, 10, 0]
+  assert.equal(triangleDistance([2, 2, 3], a, b, c), 3)
+  assert.ok(Math.abs(triangleDistance([8, 8, 0], a, b, c) - Math.hypot(3, 3)) < 1e-9, 'beyond the hypotenuse, inside the box')
+  assert.equal(triangleDistance([-4, 0, 3], a, b, c), 5)
 })

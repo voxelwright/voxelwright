@@ -22,7 +22,10 @@ const MASK_TRIM_MIN_SPAN = 16
 const MASK_SPECK_MIN_SPAN = 60
 const MASK_SPECK_EDGE_SHARE = 0.5
 // Darkness the mask stores (G) at full shut-line coverage.
-const MASK_SHUT_GAIN = 0.75
+const MASK_SHUT_GAIN = 1
+// Faintest G a gap keeps (the 8% that counts as drawn), and the narrowest drawn gap component (pixels across).
+const MASK_SHUT_MIN = 0.08
+export const MASK_SHUT_MIN_SPAN = 25
 export const HERO_SURFACE_MASK_SIDE = MASK_SIDE
 
 function paintChart({ min, max, rect, projected, sign }, p) {
@@ -247,8 +250,10 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
         lo[i] = Math.min(lo[i], p[i] - BOLT_ON_REACH)
         hi[i] = Math.max(hi[i], p[i] + BOLT_ON_REACH)
       }
+      // Within BOLT_ON_REACH of the island's own faces, not of its box: a long thin island's box would blank a band.
       faces.forEach((face, f) => {
-        if (face.chart.surface && face.centroid.every((x, i) => x >= lo[i] && x <= hi[i])) hide(f)
+        if (!face.chart.surface || !face.centroid.every((x, i) => x >= lo[i] && x <= hi[i])) return
+        if (island.some((g) => triangleDistance(face.centroid, ...faces[g].points) <= BOLT_ON_REACH)) hide(f)
       })
     }
     for (const f of hiddenSurfaceFaces(faces)) hide(f)
@@ -356,8 +361,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
 
   // Keep the 322K source normal wherever it agrees with the reduced surface: it carries the shoulder
   // line, hood creases and arch lips that ~42K QEM triangles cannot hold in their facets. Samples past
-  // the crease threshold are dropped, and the facet fan normal stands in only where none agree. The fairing
-  // below then smooths what the source itself rippled.
+  // the crease threshold are dropped, and the facet fan normal stands in only where none agree.
   let sampleIndex = 0
   for (const group of shades.values()) {
     const sum = [0,0,0]
@@ -375,19 +379,19 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   // Exterior paint keeps the transferred 322K source normals (bilateral Taubin staircased curved tailgate panels into
   // flat blotches and smeared the black door reflection). Smooth each glass pane with GLASS_FAIRING instead, whose
   // shattered streaks came from the source's own facets.
-  for (const [layer, fairing] of [[1, GLASS_FAIRING]]) {
-    const patch = [...shades.values()].filter((group) => group.layer === layer)
-    const index = new Map(patch.map((group, k) => [group, k]))
-    const links = patch.map(() => new Set())
+  {
+    const glass = [...shades.values()].filter((group) => group.layer === 1)
+    const index = new Map(glass.map((group, k) => [group, k]))
+    const links = glass.map(() => new Set())
     for (const face of faces) {
-      if (face.layer !== layer) continue
+      if (face.layer !== 1) continue
       const ks = face.fans.map((fan) => index.get(fan.group))
       for (const a of ks) for (const b of ks) if (a !== b) links[a].add(b)
     }
-    const normals = new Float32Array(patch.length * 3), points = new Float32Array(patch.length * 3), guide = new Float32Array(patch.length * 3)
-    patch.forEach((group, k) => { normals.set(group.transferred, k * 3); points.set(group.p, k * 3); guide.set(group.normal, k * 3) })
-    const faired = fairNormals({ normals, points, links: links.map((set) => Int32Array.from(set)), ...fairing, guide })
-    patch.forEach((group, k) => { group.transferred = Array.from(faired.subarray(k * 3, k * 3 + 3)) })
+    const normals = new Float32Array(glass.length * 3), points = new Float32Array(glass.length * 3), guide = new Float32Array(glass.length * 3)
+    glass.forEach((group, k) => { normals.set(group.transferred, k * 3); points.set(group.p, k * 3); guide.set(group.normal, k * 3) })
+    const faired = fairNormals({ normals, points, links: links.map((set) => Int32Array.from(set)), ...GLASS_FAIRING, guide })
+    glass.forEach((group, k) => { group.transferred = Array.from(faired.subarray(k * 3, k * 3 + 3)) })
   }
   for (const fan of fans.values()) fan.transferred = fan.group.transferred
 
@@ -618,7 +622,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   }
 
   const mask = surfaceMask && maskFaces.length
-    ? rasterSurfaceMask({ maskFaces, source, glb, size, shutLines: heroShutLines({ ...exterior, parts: exteriorParts }) })
+    ? rasterSurfaceMask({ maskFaces, source, glb, size, shutLines: heroShutLines({ ...exterior, parts: exteriorParts, visible: faces.map(({ chart }) => chart.surface) }) })
     : null
 
   const appendExtra = (extra, defaultFlags = 0) => {
@@ -641,7 +645,8 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   if (cabin) {
     const cabinPart = cabin.part ?? HERO_PART_ID.COCKPIT
     const firstCabinVertex = vertices.length / 8
-    for (const { p,n } of tuckHeroCabin(cabin.vertices, exterior)) {
+    const tuckedCabin = tuckHeroCabin(cabin.vertices, exterior, cabin.triangles)
+    for (const { p,n } of tuckedCabin) {
       vertices.push(...p,...n,0,0)
       tags.push(cabin.layer,0,0,cabinPart)
     }
@@ -684,11 +689,34 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   }
 }
 
+/** Distance from `p` to the triangle `a b c` (Ericson, Real-Time Collision Detection 5.1.5). */
+export function triangleDistance(p, a, b, c) {
+  const ab = difference(b, a), ac = difference(c, a), ap = difference(p, a)
+  const d1 = dot(ab, ap), d2 = dot(ac, ap)
+  const at = (q) => Math.hypot(...difference(p, q))
+  if (d1 <= 0 && d2 <= 0) return at(a)
+  const bp = difference(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp)
+  if (d3 >= 0 && d4 <= d3) return at(b)
+  const vc = d1 * d4 - d3 * d2
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(a.map((x, i) => x + ab[i] * d1 / (d1 - d3)))
+  const cp = difference(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp)
+  if (d6 >= 0 && d5 <= d6) return at(c)
+  const vb = d5 * d2 - d1 * d6
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(a.map((x, i) => x + ac[i] * d2 / (d2 - d6)))
+  const va = d3 * d6 - d5 * d4
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const t = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+    return at(b.map((x, i) => x + (c[i] - x) * t))
+  }
+  const denom = 1 / (va + vb + vc), v = vb * denom, w = vc * denom
+  return at(a.map((x, i) => x + ab[i] * v + ac[i] * w))
+}
+
 // A part island touching a single other part and under this share of that part's area is bolted onto it.
 const BOLT_ON_SHARE = 0.1
 // A smaller island (square cells) is a reduction crumb on a seam, not a part.
 const BOLT_ON_MIN_AREA = 4
-// How far past a bolt-on's box (cells) the panel round its foot keeps its coarse layers.
+// How far from a bolt-on's faces (cells) the panel round its foot keeps its coarse layers.
 const BOLT_ON_REACH = 1.5
 
 /**
@@ -737,30 +765,110 @@ export function boltOnIslands({ positions, indices, labels, parts }) {
   return [...islands.values()]
 }
 
-// How far inside the exterior skin (cells, 3 mm) a cabin vertex that reached it is set back.
-const CABIN_TUCK = 0.12
+// How far inside the exterior skin (cells, 12.5 mm) the cabin is set back wherever it reaches it. Four float16 steps at
+// x < 128 and four at x >= 128 (0.125 there), so the rounding never puts a vertex back on the skin.
+export const CABIN_TUCK = 0.5
+// Farthest (cells) the tuck moves one cabin vertex.
+export const CABIN_TUCK_MAX = 2
+// Rounds of interior checks, and samples per triangle edge (a triangle is checked on a grid of that many steps).
+const CABIN_TUCK_ROUNDS = 6
+const CABIN_TUCK_GRID = 4
 
 /**
- * Cabin vertices with every one that reaches within CABIN_TUCK of the exterior skin (or through it: the windscreen's
- * socket return came out of the A-pillar's side as a dark slash, and the D-pillar's out of the roof's edge) set back
- * along the nearest exterior face's normal to CABIN_TUCK inside it.
+ * Cabin vertices (`{ p, n }`) set back inside the exterior skin wherever the cabin reaches within CABIN_TUCK of it or
+ * through it: the windscreen's socket return came out of the A-pillar's side as a dark slash, the cowl return through
+ * the cowl valley under the hood's rear edge and the rear window's return out of the tailgate beside the roundel, where
+ * the tailgate's skin flickered against it. Every vertex and a grid over every triangle in `triangles` (index triples)
+ * is tested, since a flat triangle spanning a concave skin pokes through between corners that sit inside it; a corner
+ * moves along the nearest face's inward normal by its share of the deepest request, over a few rounds. A move is halved
+ * until the point stays inside its nearest skin (it never crosses a thin pillar into the opposite skin) and never
+ * exceeds CABIN_TUCK_MAX. Returns the vertices, with `stats` ({ moved, maxMove, poking }: points still within half the
+ * tuck of the skin) on the array.
  */
-export function tuckHeroCabin(cabinVertices, exterior) {
+export function tuckHeroCabin(cabinVertices, exterior, triangles = []) {
   const lookup = heroSurface(exterior.positions, exterior.indices, new Uint8Array(exterior.labels.length))
-  const queries = new Float32Array(cabinVertices.length * 7)
-  cabinVertices.forEach(({ p }, k) => queries.set([...p, 0, 0, 0, 0], k * 7))
-  const hits = lookup(queries, -1)
-  return cabinVertices.map(({ p, n }, k) => {
-    const face = hits[k * 5]
-    if (face < 0) return { p, n }
-    const ids = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3))
-    const corners = ids.map((id) => pointAt(exterior.positions, id))
-    const q = blend(corners, Array.from(hits.subarray(k * 5 + 1, k * 5 + 4)))
-    const normal = unit(cross(difference(corners[1], corners[0]), difference(corners[2], corners[0])))
-    const out = dot(difference(p, q), normal)
-    if (out < -CABIN_TUCK) return { p, n }
-    return { p: p.map((x, i) => Math.f16round(x - (out + CABIN_TUCK) * normal[i])), n }
+  // Signed distance (out of the skin) and inward normal of the nearest exterior face for each point.
+  const skin = (points) => {
+    const queries = new Float32Array(points.length * 7)
+    points.forEach((p, k) => queries.set(p, k * 7))
+    const hits = lookup(queries, -1)
+    return points.map((p, k) => {
+      const face = hits[k * 5]
+      if (face < 0) return null
+      const corners = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3), (id) => pointAt(exterior.positions, id))
+      const q = blend(corners, Array.from(hits.subarray(k * 5 + 1, k * 5 + 4)))
+      const normal = unit(cross(difference(corners[1], corners[0]), difference(corners[2], corners[0])))
+      return { out: dot(difference(p, q), normal), normal }
+    })
+  }
+  const start = cabinVertices.map(({ p }) => [...p])
+  const at = start.map((p) => [...p])
+  const grid = []
+  for (let i = 0; i <= CABIN_TUCK_GRID; i++) for (let j = 0; i + j <= CABIN_TUCK_GRID; j++) {
+    grid.push([CABIN_TUCK_GRID - i - j, i, j].map((x) => x / CABIN_TUCK_GRID))
+  }
+  const samples = () => {
+    const list = at.map((_, v) => ({ corners: [v], weights: [1] }))
+    for (const ids of triangles) for (const w of grid) {
+      if (w.some((x) => x === 1)) continue
+      list.push({ corners: ids, weights: w })
+    }
+    return list
+  }
+  const points = (list) => list.map(({ corners, weights }) => blend(corners.map((v) => at[v]), weights))
+  let poking = 0
+  for (let round = 0; round < CABIN_TUCK_ROUNDS; round++) {
+    const list = samples()
+    const depth = skin(points(list))
+    // Per vertex, the deepest move any sample asks of it: the sample's shortfall times the vertex's share of it.
+    const request = at.map(() => null)
+    list.forEach(({ corners, weights }, k) => {
+      const hit = depth[k]
+      if (!hit || hit.out <= -CABIN_TUCK * (round ? 0.9 : 1)) return
+      const short = hit.out + CABIN_TUCK, peak = Math.max(...weights)
+      corners.forEach((v, c) => {
+        const amount = short * weights[c] / peak
+        if (!request[v] || amount > request[v].amount) request[v] = { amount, normal: hit.normal }
+      })
+    })
+    const asked = request.flatMap((r, v) => r ? [v] : [])
+    if (!asked.length) break
+    // Halve any move that would leave its point outside the skin it is nearest (through a thin pillar), and cap it.
+    let scale = asked.map(() => 1)
+    for (let tries = 0; tries < 4; tries++) {
+      const proposed = asked.map((v, k) => {
+        const { amount, normal } = request[v]
+        let move = at[v].map((x, i) => x - amount * scale[k] * normal[i])
+        const total = difference(move, start[v]), length = Math.hypot(...total)
+        if (length > CABIN_TUCK_MAX) move = start[v].map((x, i) => x + total[i] * CABIN_TUCK_MAX / length)
+        return move
+      })
+      const check = skin(proposed)
+      let again = false
+      asked.forEach((v, k) => {
+        if (scale[k] === 0) return
+        if (check[k] && check[k].out > 0) {
+          scale[k] = tries === 3 ? 0 : scale[k] / 2
+          again = true
+        } else {
+          at[v] = proposed[k]
+          scale[k] = 0
+        }
+      })
+      if (!again) break
+    }
+  }
+  const final = skin(points(samples()))
+  poking = final.filter((hit) => hit && hit.out > -CABIN_TUCK / 2).length
+  let moved = 0, maxMove = 0
+  const out = cabinVertices.map(({ n }, v) => {
+    const p = at[v].map((x) => Math.f16round(x))
+    const move = Math.hypot(...difference(p, start[v]))
+    if (move > 1e-6) { moved++; maxMove = Math.max(maxMove, move) }
+    return { p: move > 1e-6 ? p : cabinVertices[v].p, n }
   })
+  out.stats = { moved, maxMove, poking }
+  return out
 }
 
 /**
@@ -876,14 +984,34 @@ export const SHUT_HALF_WIDTH = 0.14
 // How far off a pixel's tangent plane (cells) a smoothed line may sit and still draw on it.
 const SHUT_NORMAL_REACH = 0.6
 
+// A path end leaving a junction within 45 degrees of straight on from another continues it through the junction.
+const SHUT_THROUGH = Math.cos(135 * Math.PI / 180)
+// Farthest apart (cells) two dead ends heading at each other (cosine above SHUT_ALIGNED) are joined as one gap.
+const SHUT_BRIDGE = 8
+const SHUT_ALIGNED = 0.9
+// Two stretches nearer than SHUT_TWIN that run within 30 degrees of parallel are a sliver's two sides.
+const SHUT_PARALLEL = Math.cos(30 * Math.PI / 180)
+// Farthest (cells) a line's end moves to meet the line it ends on, and how far back along it (cells) the move eases out.
+const SHUT_SNAP_REACH = 1.5
+const SHUT_SNAP_FADE = 2
+
 /**
  * Smoothed 3D polylines along the flush borders between exterior panel parts (`SHUT_PANEL_PARTS`) on paint or trim
- * (labels 0 and 2). The border graph drops dead-end spurs under SHUT_SPUR cells and lines under SHUT_MIN_LENGTH, is
- * split at its junctions, resampled every SHUT_STEP cells and smoothed by a Gaussian of SHUT_SIGMA cells with its ends
- * held, so a gap runs straight through a junction-free stretch whatever zigzag the reduced triangles take.
- * Returns `[{ points: number[][], closed, parts: [a, b] }]`.
+ * (labels 0 and 2) where at least one side is a face `visible` keeps (all by default; the bake passes the surface
+ * mask's own faces, so a border inside a wheel well or under an arch return never draws a ghost onto the panel beside
+ * it, while a door's bottom edge rolling under its sill still draws). The border graph
+ * drops dead-end spurs under SHUT_SPUR cells, dead-end lines under SHUT_MIN_LENGTH (a connector between two junctions
+ * stays whatever its length) and closed junction-free loops under SHUT_MIN_LOOP (a bolt-on's foot). A line runs on
+ * through a junction where another leaves it nearly straight, two dead ends heading at each other across under
+ * SHUT_BRIDGE cells join, and each line is resampled every SHUT_STEP cells and
+ * smoothed by a Gaussian of SHUT_SIGMA cells with its ends held, so a gap runs straight whatever zigzag the reduced
+ * triangles take. Where a shorter line runs within SHUT_TWIN of a longer one and nearly parallel to it (the body sliver
+ * between a hood's side and its fender) only that stretch goes, and the cut end meets the longer line. A line that ends
+ * at a junction is snapped onto the longest line there, so junctions meet with no hook or gap.
+ * Returns `[{ points: number[][], closed, parts: [a, b], panels }]`: `parts` is the pair along most of the line and
+ * `panels` every part it borders (a line runs on through a junction from one pair of panels to the next).
  */
-export function heroShutLines({ positions, indices, labels, parts }) {
+export function heroShutLines({ positions, indices, labels, parts, visible = null }) {
   const faces = labels.length
   const vertexCount = positions.length / 3
   const P = (i) => [positions[i*3], positions[i*3+1], positions[i*3+2]]
@@ -911,6 +1039,7 @@ export function heroShutLines({ positions, indices, labels, parts }) {
     if (list.length !== 2) continue
     const [f, g] = list
     if (parts[f] === parts[g] || !surface(f) || !surface(g) || dot(normals[f], normals[g]) < SHUT_FLUSH) continue
+    if (visible && !visible[f] && !visible[g]) continue
     const a = Math.floor(key / vertexCount), b = key - a * vertexCount
     const pair = [Math.min(parts[f], parts[g]), Math.max(parts[f], parts[g])]
     link(a, b, pair)
@@ -945,45 +1074,192 @@ export function heroShutLines({ positions, indices, labels, parts }) {
       }
     }
   }
+  const junction = (v) => (adjacent.get(v)?.size ?? 0) >= 3
   const used = new Set()
   const edgeKey = (a, b) => Math.min(a, b) * vertexCount + Math.max(a, b)
-  const lines = []
-  const take = (path, closed) => {
+  let paths = []
+  const collect = (path) => {
     for (let k = 1; k < path.length; k++) used.add(edgeKey(path[k-1], path[k]))
-    if (pathLength(path) < SHUT_MIN_LENGTH) return
-    lines.push({ points: smoothPolyline(path.map(P), closed), closed, parts: adjacent.get(path[0]).get(path[1]) })
+    const pair = adjacent.get(path[0]).get(path[1])
+    return { ids: path, closed: false, parts: pair, panels: new Set(pair), length: pathLength(path), through: new Set() }
   }
   for (const [v, next] of adjacent) if (next.size !== 2) {
-    for (const n of next.keys()) if (!used.has(edgeKey(v, n))) take(walk(v, n), false)
+    for (const n of next.keys()) if (!used.has(edgeKey(v, n))) {
+      const path = collect(walk(v, n))
+      // A short line with a dead end is a stray island border; a short connector between two junctions is a gap.
+      if (path.length >= SHUT_MIN_LENGTH || junction(path.ids[0]) && junction(path.ids.at(-1))) paths.push(path)
+    }
   }
   for (const [v, next] of adjacent) for (const n of next.keys()) {
     if (used.has(edgeKey(v, n))) continue
-    const path = walk(v, n)
-    for (let k = 1; k < path.length; k++) used.add(edgeKey(path[k-1], path[k]))
+    const path = collect(walk(v, n))
     // A short closed border with no junction is a bolt-on's foot (a mirror on its door), not a panel gap.
-    if (pathLength(path) >= SHUT_MIN_LOOP) take(path.slice(0, -1), true)
+    if (path.length >= SHUT_MIN_LOOP) paths.push({ ...path, ids: path.ids.slice(0, -1), closed: true })
   }
-  // A line running mostly within SHUT_TWIN of a longer one borders a sliver of a third part between two panels (the
-  // body shell between the hood's side and its fender): the panels meet along the longer line alone.
-  const lengths = lines.map(({ points }) => points.slice(1).reduce((sum, p, k) => sum + Math.hypot(...difference(p, points[k])), 0))
-  return lines.filter(({ points }, j) => {
-    const near = points.map((p) => {
-      let best = Infinity
-      lines.forEach((other, k) => {
-        if (lengths[k] <= lengths[j]) return
-        for (let s = 1; s < other.points.length; s++) best = Math.min(best, segmentDistance(p, other.points[s-1], other.points[s]))
-      })
-      return best
-    }).sort((a, b) => a - b)
-    return !(near[near.length >> 1] < SHUT_TWIN)
+  // Continue each line through a junction along the branch nearest straight on, so a gap meeting another at a T keeps
+  // its own course instead of bending into the junction's raw vertex.
+  const heading = (ids, J) => {
+    const seq = ids[0] === J ? ids : [...ids].reverse()
+    let k = 1, s = length(seq[0], seq[1])
+    while (k < seq.length - 1 && s < 2) s += length(seq[k], seq[++k])
+    return unit(difference(P(seq[k]), P(J)))
+  }
+  const junctions = new Set(paths.flatMap(({ ids, closed }) => closed ? [] : [ids[0], ids.at(-1)]).filter(junction))
+  for (const J of junctions) for (;;) {
+    const ends = []
+    paths.forEach((path, i) => {
+      if (path.closed) return
+      if (path.ids[0] === J) ends.push({ i, first: true, heading: heading(path.ids, J) })
+      if (path.ids.at(-1) === J) ends.push({ i, first: false, heading: heading([...path.ids].reverse(), J) })
+    })
+    let best = null
+    for (let a = 0; a < ends.length; a++) for (let b = a + 1; b < ends.length; b++) {
+      const turn = dot(ends[a].heading, ends[b].heading)
+      if (turn < SHUT_THROUGH && (!best || turn < best.turn)) best = { a: ends[a], b: ends[b], turn }
+    }
+    if (!best) break
+    const { a, b } = best
+    const into = paths[a.i], from = paths[b.i]
+    if (a.i === b.i) {
+      paths[a.i] = { ...into, ids: into.ids.slice(0, -1), closed: true, through: new Set([...into.through, J]) }
+      continue
+    }
+    const head = a.first ? [...into.ids].reverse() : into.ids
+    const tail = b.first ? from.ids : [...from.ids].reverse()
+    const merged = {
+      ids: [...head, ...tail.slice(1)], closed: false, length: into.length + from.length,
+      parts: into.length >= from.length ? into.parts : from.parts, panels: new Set([...into.panels, ...from.panels]),
+      through: new Set([...into.through, ...from.through, J]),
+    }
+    paths = paths.filter((_, i) => i !== a.i && i !== b.i)
+    paths.push(merged)
+  }
+  // Two dead ends of lines sharing a panel, within SHUT_BRIDGE of each other and each heading straight at the other, are
+  // one gap the reduction broke (the right front door's bottom edge on the Richter): join them across.
+  for (;;) {
+    const ends = []
+    paths.forEach((path, i) => {
+      if (path.closed) return
+      for (const first of [true, false]) {
+        const v = first ? path.ids[0] : path.ids.at(-1)
+        if (!junction(v)) ends.push({ i, first, v, heading: heading(first ? path.ids : [...path.ids].reverse(), v) })
+      }
+    })
+    let best = null
+    for (const a of ends) for (const b of ends) {
+      if (a.i === b.i) continue
+      const gap = difference(P(b.v), P(a.v)), d = Math.hypot(...gap)
+      if (!(d > 1e-6 && d < SHUT_BRIDGE) || best && d >= best.d) continue
+      const toward = gap.map((x) => x / d)
+      if (dot(a.heading, toward) > -SHUT_ALIGNED || dot(b.heading, toward) < SHUT_ALIGNED) continue
+      if (![...paths[a.i].panels].some((part) => paths[b.i].panels.has(part))) continue
+      best = { a, b, d }
+    }
+    if (!best) break
+    const { a, b, d } = best
+    const into = paths[a.i], from = paths[b.i]
+    const head = a.first ? [...into.ids].reverse() : into.ids
+    const tail = b.first ? from.ids : [...from.ids].reverse()
+    paths = paths.filter((_, i) => i !== a.i && i !== b.i)
+    paths.push({
+      ids: [...head, ...tail], closed: false, length: into.length + d + from.length,
+      parts: into.length >= from.length ? into.parts : from.parts, panels: new Set([...into.panels, ...from.panels]),
+      through: new Set([...into.through, ...from.through]),
+    })
+  }
+  const smoothed = paths.map(({ ids, closed, parts, panels, through }) => {
+    const points = smoothPolyline(ids.map(P), closed)
+    return { points, closed, parts, panels, through, ends: closed ? [] : [ids[0], ids.at(-1)].map((v) => junction(v) ? v : -1), length: polylineLength(points) }
   })
+
+  // Clip each line's stretches that twin a longer one (processed first), keeping runs of SHUT_MIN_LENGTH or more.
+  smoothed.sort((a, b) => b.length - a.length)
+  const kept = []
+  for (const line of smoothed) {
+    const points = line.closed ? line.points.slice(0, -1) : line.points
+    const twin = points.map((p, k) => {
+      const along = unit(difference(points[Math.min(k + 1, points.length - 1)], points[Math.max(k - 1, 0)]))
+      for (const other of kept) {
+        const near = nearestOnPolyline(other.points, p)
+        if (near.distance < SHUT_TWIN && Math.abs(dot(along, near.direction)) > SHUT_PARALLEL) return other
+      }
+      return null
+    })
+    if (!twin.some(Boolean)) {
+      kept.push({ ...line, points, snap: line.ends.map(() => null) })
+      continue
+    }
+    // A closed line starts at a twinned point so that its runs are open.
+    const start = line.closed ? twin.findIndex(Boolean) : 0
+    const order = points.map((_, k) => (k + start) % points.length)
+    if (line.closed) order.push(start)
+    let run = []
+    const flush = (before, after) => {
+      if (run.length > 1 && polylineLength(run.map((k) => points[k])) >= SHUT_MIN_LENGTH) {
+        const ends = [before ? -1 : line.ends[0] ?? -1, after ? -1 : line.ends[1] ?? -1]
+        kept.push({ ...line, points: run.map((k) => points[k]), closed: false, ends, snap: [before, after] })
+      }
+      run = []
+    }
+    let previous = null
+    for (const k of order) {
+      if (twin[k]) {
+        if (run.length) flush(previous, twin[k])
+        previous = twin[k]
+      } else {
+        run.push(k)
+      }
+    }
+    flush(previous, null)
+  }
+  for (const line of kept) line.length = polylineLength(line.points)
+
+  // Meet each held end with the line it ends on: the twin a clip cut it from, or the longest other line at its junction.
+  for (const line of kept) {
+    if (line.closed) continue
+    for (const [side, target] of line.snap.entries()) {
+      let onto = target
+      const J = line.ends[side]
+      if (!onto && J >= 0) {
+        for (const other of kept) {
+          if (other === line || !(other.through.has(J) || other.ends.includes(J))) continue
+          if (!onto || other.length > onto.length) onto = other
+        }
+      }
+      if (!onto || onto.length < line.length && !target) continue
+      const end = side ? line.points.length - 1 : 0
+      const near = nearestOnPolyline(onto.points, line.points[end])
+      if (!(near.distance > 1e-6 && near.distance < SHUT_SNAP_REACH)) continue
+      const shift = difference(near.point, line.points[end])
+      let s = 0
+      for (let k = end, step = side ? -1 : 1; k >= 0 && k < line.points.length; k += step) {
+        if (k !== end) s += Math.hypot(...difference(line.points[k], line.points[k - step]))
+        if (s >= SHUT_SNAP_FADE) break
+        const t = 1 - s / SHUT_SNAP_FADE, w = t * t * (3 - 2 * t)
+        line.points[k] = line.points[k].map((x, i) => x + shift[i] * w)
+      }
+    }
+  }
+  // A connector shorter than the gap is wide draws nothing its junction does not.
+  return kept.filter(({ points }) => polylineLength(points) >= SHUT_HALF_WIDTH * 2)
+    .map(({ points, closed, parts, panels }) => ({ points: closed ? [...points, points[0]] : points, closed, parts, panels: [...panels].sort((a, b) => a - b) }))
 }
 
-const segmentDistance = (p, a, b) => {
-  const ab = difference(b, a)
-  const t = Math.max(0, Math.min(1, dot(difference(p, a), ab) / Math.max(dot(ab, ab), 1e-12)))
-  return Math.hypot(...difference(p, a.map((x, i) => x + ab[i] * t)))
+const polylineLength = (points) => points.slice(1).reduce((sum, p, k) => sum + Math.hypot(...difference(p, points[k])), 0)
+
+/** The nearest point of a polyline to `p`, its distance and the unit direction of the segment it lies on. */
+function nearestOnPolyline(points, p) {
+  let best = { distance: Infinity, point: points[0], direction: [1, 0, 0] }
+  for (let s = 1; s < points.length; s++) {
+    const a = points[s-1], ab = difference(points[s], a)
+    const t = Math.max(0, Math.min(1, dot(difference(p, a), ab) / Math.max(dot(ab, ab), 1e-12)))
+    const q = a.map((x, i) => x + ab[i] * t)
+    const distance = Math.hypot(...difference(p, q))
+    if (distance < best.distance) best = { distance, point: q, direction: unit(ab) }
+  }
+  return best
 }
+
 
 /** Resamples a polyline every SHUT_STEP and smooths it by a Gaussian of SHUT_SIGMA (ends held on an open one). */
 function smoothPolyline(points, closed) {
@@ -1015,18 +1291,23 @@ function smoothPolyline(points, closed) {
 
 /**
  * Coverage (0..1) of the shut lines at each surface point `points[k*3..]` with unit normal `normals[k*3..]` and
- * footprint `pixel[k]` (cells per mask pixel): a box-filtered band SHUT_HALF_WIDTH either side of the nearest line,
- * measured in the point's tangent plane so a smoothed line a little off the surface still draws whole.
+ * footprint `pixel[k]` (cells per mask pixel): a band SHUT_HALF_WIDTH either side of the nearest line, measured in the
+ * point's tangent plane so a smoothed line a little off the surface still draws whole, box-filtered by the pixel's
+ * width across the line. With `axes` (`axes[k*6..]`: the cells one mask pixel spans along the mask's x, then its y),
+ * that width is the pixel's own extent across the line: an end chart's rim squeezes the side of the car into a few
+ * pixels, and an isotropic footprint drew a gap there as a row of full dots between empty pixels instead of one fainter
+ * continuous line. With `pointParts` (each point's part), a line draws only on the panels it borders (`panels`), never
+ * on a sliver of a third part beside it (the body strip behind the hood's rear edge filled whole).
  */
-export function shutLineCoverage(lines, points, normals, pixel) {
+export function shutLineCoverage(lines, points, normals, pixel, axes = null, pointParts = null) {
   const reach = SHUT_HALF_WIDTH + 1
   const grid = new Map()
   const cell = (x) => Math.floor(x / reach)
   const segments = []
-  for (const { points: line } of lines) for (let k = 1; k < line.length; k++) {
+  for (const { points: line, panels = null } of lines) for (let k = 1; k < line.length; k++) {
     const a = line[k-1], b = line[k]
     const s = segments.length
-    segments.push([a, b])
+    segments.push([a, b, panels])
     for (let x = cell(Math.min(a[0], b[0]) - reach); x <= cell(Math.max(a[0], b[0]) + reach); x++)
       for (let y = cell(Math.min(a[1], b[1]) - reach); y <= cell(Math.max(a[1], b[1]) + reach); y++)
         for (let z = cell(Math.min(a[2], b[2]) - reach); z <= cell(Math.max(a[2], b[2]) + reach); z++) {
@@ -1041,18 +1322,28 @@ export function shutLineCoverage(lines, points, normals, pixel) {
     const n = [normals[k*3], normals[k*3+1], normals[k*3+2]]
     const list = grid.get(`${cell(p[0])},${cell(p[1])},${cell(p[2])}`)
     if (!list) continue
-    let best = Infinity
+    let best = Infinity, nearest = -1
     for (const s of list) {
-      const [a, b] = segments[s]
+      const [a, b, panels] = segments[s]
+      if (pointParts && panels && !panels.includes(pointParts[k])) continue
       const ab = difference(b, a)
       const t = Math.max(0, Math.min(1, dot(difference(p, a), ab) / Math.max(dot(ab, ab), 1e-12)))
       const v = difference(p, a.map((x, i) => x + ab[i] * t))
       const along = dot(v, n)
       if (Math.abs(along) > SHUT_NORMAL_REACH) continue
-      best = Math.min(best, Math.hypot(v[0] - along * n[0], v[1] - along * n[1], v[2] - along * n[2]))
+      const d = Math.hypot(v[0] - along * n[0], v[1] - along * n[1], v[2] - along * n[2])
+      if (d < best) { best = d; nearest = s }
     }
-    const w = Math.max(pixel[k], 1e-3)
-    coverage[k] = Math.max(0, Math.min(1, (SHUT_HALF_WIDTH - best) / w + 0.5))
+    if (nearest < 0) continue
+    let w = pixel[k]
+    if (axes) {
+      const across = cross(n, unit(difference(segments[nearest][1], segments[nearest][0])))
+      const a = axes.subarray(k * 6, k * 6 + 6)
+      w = Math.abs(dot(a.subarray(0, 3), across)) + Math.abs(dot(a.subarray(3, 6), across))
+    }
+    w = Math.max(w, 1e-3)
+    // The share of the pixel's width across the line that the band covers.
+    coverage[k] = Math.max(0, Math.min(best + w / 2, SHUT_HALF_WIDTH) - Math.max(best - w / 2, -SHUT_HALF_WIDTH)) / w
   }
   return coverage
 }
@@ -1215,6 +1506,19 @@ export function pruneMaskSpecks({ side, pixels, chart, values, edgeDistance = nu
 }
 
 /**
+ * The mask's G per pixel (0..1): shut-line coverage `shut[i]` hidden under trim (`trim(i)`, 0..1) at MASK_SHUT_GAIN,
+ * with every gap component drawn at MASK_SHUT_MIN or more but spanning under MASK_SHUT_MIN_SPAN pixels cleared, with its
+ * fainter rim. Trim cuts a gap into pieces, and a squeezed chart edge into dots; a fragment that short is a speck or a
+ * tick beside an arch, never a gap.
+ */
+export function shutMaskValues({ side, pixels, chart, shut, trim }) {
+  const gap = new Float32Array(side * side)
+  for (const i of pixels) gap[i] = shut[i] * (1 - trim(i)) * MASK_SHUT_GAIN
+  pruneMaskSpecks({ side, pixels, chart, values: gap, threshold: MASK_SHUT_MIN, minSpan: MASK_SHUT_MIN_SPAN, edgeShare: Infinity })
+  return gap
+}
+
+/**
  * The 2048 x 2048 RGBA8 exterior surface mask over the shared paint/trim charts (#584), rasterized per pixel
  * from the 322K source and its 4K base colour texture: R trim (0 paint .. 255 black trim), G shut-line
  * darkness from the exterior's own panel-part borders (`heroShutLines`, never the texture), B piano-black trim
@@ -1304,16 +1608,22 @@ function rasterSurfaceMask({ maskFaces, source, glb, size, shutLines }) {
   // does not show).
   const normals = new Float32Array(pixels.length * 3)
   const footprint = new Float32Array(pixels.length)
-  const cellsPerPixel = maskFaces.map(({ points, uv }) => {
-    const world = Math.hypot(...cross(difference(points[1], points[0]), difference(points[2], points[0])))
+  const axes = new Float32Array(pixels.length * 6)
+  // Cells one mask pixel spans along the mask's x and y on each face (the inverse of its UV map's Jacobian).
+  const pixelAxes = maskFaces.map(({ points, uv }) => {
+    const e = difference(points[1], points[0]), f = difference(points[2], points[0])
     const [a, b, c] = uv.map((p) => p.map((x) => x * side))
-    return Math.sqrt(world / Math.max(Math.abs(edge(a, b, c)), 1e-9))
+    const [du1, dv1] = difference(b, a), [du2, dv2] = difference(c, a)
+    const det = du1 * dv2 - du2 * dv1
+    if (Math.abs(det) < 1e-9) return [0, 0, 0, 0, 0, 0]
+    return [...e.map((x, i) => (x * dv2 - f[i] * dv1) / det), ...e.map((x, i) => (f[i] * du1 - x * du2) / det)]
   })
   pixels.forEach((i, k) => {
     normals.set(maskFaces[owner[i]].normal, k * 3)
-    footprint[k] = cellsPerPixel[owner[i]]
+    axes.set(pixelAxes[owner[i]], k * 6)
+    footprint[k] = Math.sqrt(Math.hypot(...cross(pixelAxes[owner[i]].slice(0, 3), pixelAxes[owner[i]].slice(3))))
   })
-  const coverage = shutLineCoverage(shutLines, positions, normals, footprint)
+  const coverage = shutLineCoverage(shutLines, positions, normals, footprint, axes, Uint8Array.from(pixels, (i) => maskFaces[owner[i]].part))
   const shut = new Float32Array(side * side)
   pixels.forEach((i, k) => {
     if (SHUT_PANEL_PARTS.has(maskFaces[owner[i]].part)) shut[i] = coverage[k]
@@ -1351,7 +1661,8 @@ function rasterSurfaceMask({ maskFaces, source, glb, size, shutLines }) {
     if (!Number.isNaN(lum[i]) || fill[i] < 0) continue
     out[i*4] = out[fill[i]*4]
   }
-  for (const i of pixels) out[i*4+1] = Math.round(shut[i] * (1 - out[i*4] / 255) * MASK_SHUT_GAIN * 255)
+  const gap = shutMaskValues({ side, pixels, chart, shut, trim: (i) => out[i*4] / 255 })
+  for (const i of pixels) out[i*4+1] = Math.round(gap[i] * 255)
   // Grow each chart four pixels into its gutter so bilinear and mip footprints never read an empty texel.
   for (let pass = 0; pass < 4; pass++) {
     const grown = []
