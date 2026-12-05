@@ -531,12 +531,20 @@ void PistonEngineSimulator::writeBodyToSynthesizer() {
     // p^2 = W rho0 c0 / (2 pi d^2), less what the bonnet and body take off (bay_loss, dB):
     //
     // 1. The body. A machine turns a small share of the power it loses to rubbing and knocking into
-    //    sound. Rubbing: the pistons' friction and the crankshaft's (bearings, pumps, the valve gear's
-    //    drive), BODY_FRICTION_EFFICIENCY of it; a millionth is the usual order for a well-made
-    //    machine. Impacts: piston slap and the valves seating (CombustionChamber::mechanics),
-    //    BODY_IMPACT_EFFICIENCY of each blow's energy; a struck structure rings, so far more of an
-    //    impact's energy leaves as sound than of smooth rubbing's. Both are estimates of an order of
-    //    magnitude, not measurements of this engine; body_noise scales them together.
+    //    sound; about a millionth of the power lost is the usual order for a well-made one. Rubbing:
+    //    the pistons' friction and the crankshaft's (its bearings, and the pumps, chain and valve gear
+    //    it drives), BODY_FRICTION_EFFICIENCY of it, a steady whirr. Impacts: piston slap and the
+    //    valves seating (CombustionChamber::mechanics), BODY_IMPACT_EFFICIENCY of each blow's energy,
+    //    a tick that is never the same twice; a struck structure rings, so far more of a blow's energy
+    //    leaves as sound than of smooth rubbing's. Both are estimates of an order of magnitude, not
+    //    measurements of this engine. At a millionth and a ten-thousandth the B58's idle came out
+    //    within 2 dB of a recorded idle's level from 350 Hz to 5.6 kHz with nothing fitted, but it was
+    //    a steady hiss, 17 dB of rubbing over the impacts, where recorded idles tick unevenly (the
+    //    peak of their 500 Hz to 3 kHz envelope is 4 to 10 times its mean; ours was 2.4). The balance
+    //    below keeps that level and gives the impacts most of it (peak 3.6 to 4.5 times the mean). Three
+    //    thousandths is high for a struck structure: the impacts here also stand in for the knocks the
+    //    simulator does not have (injectors, lifters, the chain on its sprockets). body_noise scales
+    //    both together.
     // 2. The intake. The throttle's jet (Intake::process) makes its noise inside the manifold, and
     //    what is heard is what passes the manifold's wall (INTAKE_WALL_LOSS, dB) and then the bay.
     //
@@ -548,7 +556,7 @@ void PistonEngineSimulator::writeBodyToSynthesizer() {
     if (body <= 0 && intake <= 0) return;
 
     constexpr double AIR_DENSITY = 1.2, AIR_SOUND_SPEED = 343.0;
-    constexpr double BODY_FRICTION_EFFICIENCY = 1e-6, BODY_IMPACT_EFFICIENCY = 1e-4;
+    constexpr double BODY_FRICTION_EFFICIENCY = 5e-7, BODY_IMPACT_EFFICIENCY = 3e-3;
     constexpr double INTAKE_WALL_LOSS = 25.0;
     const double timestep = getTimestep();
     const double distance = std::max(0.5, m_engine->getEngineDistance());

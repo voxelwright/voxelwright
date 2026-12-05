@@ -128,6 +128,54 @@ export function cycleLater(w, sr, f0) {
 }
 const IDLE_ALIKE = [0.6, 0.93]
 
+/**
+ * An octave band's share of a loop's sound from 44 Hz to 11.3 kHz, dB (the mean of Hann-windowed 8,192-point
+ * spectra half a window apart).
+ */
+export function octave(w, sr, centre) {
+  const size = 8192, bin = sr / size, p = new Float64Array(size / 2)
+  for (let from = 0; from + size <= w.length; from += size / 2) { const q = spectrum(w, from, size); for (let i = 0; i < p.length; i++) p[i] += q[i] }
+  const sum = (lo, hi) => { let s = 0; for (let i = Math.ceil(lo / bin); i * bin < hi && i < p.length; i++) s += p[i]; return s }
+  return 10 * Math.log10(Math.max(sum(centre / Math.SQRT2, centre * Math.SQRT2), 1e-30) / Math.max(sum(44, 11314), 1e-30))
+}
+/**
+ * An idling engine's own noise (#715). From a few hundred hertz up a recorded idle is mostly a bed that does not
+ * repeat: the block and covers ringing from slaps, valves and rubbing, and the intake's hiss. The tailpipe alone
+ * leaves those bands nearly empty and puts what hiss it has in a burst at each firing. Two readings of the idle loop:
+ * its 500 Hz and 1 kHz octave bands against a recorded idle's (-16.2 and -19.2 dB of the whole, a public-domain
+ * recording with its speed evened), within IDLE_BED_DB; and how alike the loudness of its 1 to 3 kHz band is to
+ * itself one firing later (`firingLater`), at most IDLE_TICK. The B58's idle before it had a body measured -21.4
+ * and -28.1 dB, and 0.92 one firing later, and fails all three; with one, -17.1 and -20.1 dB, and 0.39.
+ */
+const IDLE_BED = { 500: -16.2, 1000: -19.2 }, IDLE_BED_DB = 4, IDLE_TICK = 0.6
+/** The loudness of `w` between `lo` and `hi` Hz against itself one firing later: 1 ticks evenly with every firing, 0 is a steady bed. */
+export function firingLater(w, sr, fire, lo = 1000, hi = 3000) {
+  // Two one-pole corners each side, then the rectified sound smoothed over a quarter of a firing.
+  const pole = (hz) => 1 - Math.exp(-2 * Math.PI * hz / sr)
+  const a = pole(hi), b = pole(lo), c = pole(4 * fire)
+  let l1 = 0, l2 = 0, h1 = 0, h2 = 0, e1 = 0, e2 = 0
+  const env = new Float32Array(w.length)
+  // The loop is periodic: run it through twice so the filters have settled when the second pass is kept.
+  for (let i = 0; i < 2 * w.length; i++) {
+    const x = w[i % w.length]
+    l1 += a * (x - l1); l2 += a * (l1 - l2)
+    h1 += b * (l2 - h1); h2 += b * (h1 - h2)
+    const band = l2 - 2 * h1 + h2
+    e1 += c * (Math.abs(band) - e1); e2 += c * (e1 - e2)
+    if (i >= w.length) env[i - w.length] = e2
+  }
+  let mean = 0
+  for (const v of env) mean += v
+  mean /= env.length
+  let best = -1
+  for (let L = Math.round(sr / fire * 0.97); L <= Math.round(sr / fire * 1.03); L++) {
+    let ab = 0, aa = 0, bb = 0
+    for (let i = 0; i < env.length; i++) { const u = env[i] - mean, v = env[(i + L) % env.length] - mean; ab += u * v; aa += u * u; bb += v * v }
+    best = Math.max(best, ab / Math.sqrt(aa * bb))
+  }
+  return best
+}
+
 /** The largest second difference within a few samples of `at`, against the 99.9th percentile of the window's own. */
 function click(x, from, to, at) {
   const d = []
@@ -178,6 +226,12 @@ for (const [id, e] of engines) {
       const alike = cycleLater(w, SR, f0)
       console.log(`        idling by itself: ${alike.toFixed(2)} like itself one cycle later`)
       if (!(alike >= IDLE_ALIKE[0] && alike <= IDLE_ALIKE[1])) fail(`${id} idle: ${alike.toFixed(2)} like itself one cycle later, want ${IDLE_ALIKE[0]} to ${IDLE_ALIKE[1]} (a held or motored engine is 0.98, noise near 0)`)
+      // And it has a body: a bed from 500 Hz up as a recorded idle has, not a tick with each firing.
+      const bed = Object.keys(IDLE_BED).map((hz) => ({ hz: Number(hz), db: octave(w, SR, Number(hz)), want: IDLE_BED[hz] }))
+      const tick = firingLater(w, SR, f0 * e.cylinders)
+      console.log(`        its own noise: ${bed.map((q) => `${q.hz} Hz band ${q.db.toFixed(1)} dB of the whole (recorded ${q.want})`).join(', ')}; 1-3 kHz loudness ${tick.toFixed(2)} like itself one firing later`)
+      for (const q of bed) if (Math.abs(q.db - q.want) > IDLE_BED_DB) fail(`${id} idle: its ${q.hz} Hz band is ${q.db.toFixed(1)} dB of the whole, a recorded idle's ${q.want}; want within ${IDLE_BED_DB} dB (an idle with no body of its own is 5 to 9 dB under)`)
+      if (!(tick <= IDLE_TICK)) fail(`${id} idle: its 1-3 kHz band is ${tick.toFixed(2)} like itself one firing later, want at most ${IDLE_TICK} (hiss that comes in a burst with each firing is 0.9; a recorded idle's bed 0.3 to 0.45)`)
     }
   }
   const rpms = [...new Set(e.points.map((p) => p.rpm))]

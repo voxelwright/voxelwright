@@ -185,6 +185,12 @@ public node b58 {
         // With silencer_loss 15 and flow_noise 0.5 the octave bands from 500 Hz to 8 kHz at full
         // throttle sit inside the spread of four recordings of revving engines (which differ by
         // 25 dB among themselves), and at idle inside or just under three recorded idles.
+        // The engine's own noise (body_noise, intake_noise) is heard from where the tailpipe is
+        // heard: a metre behind the car, 4.3 m from the engine, past a closed bonnet (bay_loss).
+        // It is the idle's bed from 500 Hz up and is lost under the exhaust on load.
+        // cylinder_spread lets the six breathe 6.5% differently (one deviation), which is what
+        // makes one firing differ from the next under load; 0.065 is the most that keeps the
+        // cylinders' work within about 5% of each other at 4,500 rpm.
         tailpipe: 1.0,
         silencer_loss: 15.0,
         flow_noise: 0.5,
@@ -192,7 +198,7 @@ public node b58 {
         intake_noise: 1.0,
         engine_distance: 4.3,
         bay_loss: 10.0,
-        cylinder_spread: 0.05,
+        cylinder_spread: 0.065,
         simulation_frequency: 10000
     )
 
