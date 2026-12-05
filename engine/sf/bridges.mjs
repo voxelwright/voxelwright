@@ -33,29 +33,39 @@ const VERSION = 1
 const MAX_DELTA = 30000
 
 /**
- * Spans the survey draws shorter than the structure is, each made good by vertices added at one end (x, z, y4, hl, hr,
- * vflags, as the survey writes them). The survey takes a span's ends from the street graph's bridge way; where the
- * ground was cut away for longer than that way, the road met the cut as a trench and then the deck's end as a wall.
- * A fix names the survey's own first or last vertex, so a survey that has moved on fails here instead of being bent.
+ * Spans the survey draws shorter than the structure is, each made good by one more span that ends on the survey's own
+ * end vertex (`joins`: the way and its first or last x, z, y4). The survey takes a span's ends from the street graph's
+ * bridge way; where the ground was cut away for longer than that way, the road met the cut as a trench and then the
+ * deck's end as a wall. The added span carries the street graph's layer for the road that leads onto the bridge, so
+ * street traffic on that road rides it too (`bay_bridge_y` gives a layer-0 road only layer-0 decks). A fix names the
+ * vertex it joins, so a survey that has moved on fails here instead of being bent.
  */
 export const SPAN_FIXES = [
   {
-    // US-101 South over Paul Avenue (#712, the intro chase's road at 11,010 m): the ground falls 5 m in the 22 m
-    // before the surveyed span begins, and the deck's end stood 5.6 m over the bottom. The deck now begins on the
-    // last whole ground north of the cut (24.0 m up, a 3.5% grade to the old end), as a grounded ramp-in.
-    wid: '48191417', end: 'start', was: [527488, 746499, 990], add: [[527418, 746275, 956, 140, 116, 6]],
+    // US-101 South onto its bridge over Paul Avenue (#712, the intro chase's road at 11,006 to 11,030 m): the ground
+    // falls 5 m in the 22 m before the surveyed span begins, and that span's end stood 5.6 m over the bottom. This
+    // deck begins on the last whole ground north of the cut, as wide as the road there (a grounded ramp-in for its
+    // first 2 m, barriers after), and climbs 3.5% to the surveyed end.
+    joins: { wid: '48191417', end: 'start', at: [527488, 746499, 990] },
+    span: {
+      wid: '48191417', name: 'James Lick Freeway', hw: 'motorway', kind: 'approach', layer: 0, thick: 16,
+      // motorway, both barriers, an elevated junction at its end, 5 lanes, layer 0
+      flags: 1 | 2 | 4 | 32 | (5 << 6) | (2 << 9),
+      v: [[527418, 746275, 956, 110, 116, 6], [527430, 746314, 962, 115, 116, 2], [527488, 746499, 990, 140, 116, 2]],
+    },
   },
 ]
 
-/** `survey` with SPAN_FIXES applied (a new object; the survey itself is left alone). */
+/** `survey` with SPAN_FIXES' spans added (a new object; the survey itself is left alone). */
 export function fixedSpans(survey, fixes = SPAN_FIXES) {
-  const spans = (survey?.spans ?? []).map((s) => ({ ...s }))
+  const spans = [...(survey?.spans ?? [])]
   for (const f of fixes) {
-    const s = spans.find((x) => String(x.wid) === f.wid)
-    if (!s) throw new Error(`bridges: the survey has no span for way ${f.wid}: drop or redo its fix`)
-    const at = f.end === 'start' ? s.v[0] : s.v.at(-1)
-    if (at[0] !== f.was[0] || at[1] !== f.was[1] || at[2] !== f.was[2]) throw new Error(`bridges: way ${f.wid}'s ${f.end} is ${at.slice(0, 3)}, not the ${f.was} its fix was written for: redo the fix`)
-    s.v = f.end === 'start' ? [...f.add, ...s.v] : [...s.v, ...f.add]
+    const s = spans.find((x) => String(x.wid) === f.joins.wid)
+    if (!s) throw new Error(`bridges: the survey has no span for way ${f.joins.wid}: drop or redo its fix`)
+    const at = f.joins.end === 'start' ? s.v[0] : s.v.at(-1), mine = f.joins.end === 'start' ? f.span.v.at(-1) : f.span.v[0]
+    if ([0, 1, 2].some((k) => at[k] !== f.joins.at[k])) throw new Error(`bridges: way ${f.joins.wid}'s ${f.joins.end} is ${at.slice(0, 3)}, not the ${f.joins.at} its fix was written for: redo the fix`)
+    if ([0, 1, 2].some((k) => mine[k] !== at[k])) throw new Error(`bridges: the fix for way ${f.joins.wid} does not end on the vertex it joins`)
+    spans.push(f.span)
   }
   return { ...survey, spans }
 }
