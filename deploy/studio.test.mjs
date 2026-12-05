@@ -66,7 +66,8 @@ test('the landing page has both doors and never says the name the scenes nod to'
   assert.match(html, /href="\/b\/f6f6f6f6f6f6\/"/)
   assert.match(html, /<h2>Audio Studio<\/h2>/)
   assert.ok(html.includes(`href="${AUDIO_STUDIO}"`))
-  assert.doesNotMatch(html, /<script/i)
+  // One script, from the site itself (the CSP allows no inline script).
+  assert.deepEqual([...html.matchAll(/<script[^>]*>/g)].map((m) => m[0]), ['<script type="module" src="/landing.js">'])
   assert.doesNotMatch(html, /nfs|need for speed/i)
 })
 
@@ -75,6 +76,8 @@ const fakeBuild = (dir, commit, extra = {}) => {
   mkdirSync(join(dir, 'kit'), { recursive: true })
   mkdirSync(join(dir, 'car'), { recursive: true })
   writeFileSync(join(dir, 'kit', 'voxelmorphism-12345678.css'), ':root{}')
+  mkdirSync(join(dir, 'assets'), { recursive: true })
+  writeFileSync(join(dir, 'assets', 'kit-87654321.js'), 'export const adopt = () => {}')
   writeFileSync(join(dir, 'car', 'suv.json'), '{}')
   writeFileSync(join(dir, 'index.html'), `<script type="application/json" id="podium">${JSON.stringify({ commit })}</script>`)
   writeFileSync(join(dir, 'build.json'), JSON.stringify(raw(commit, 'main', '2026-12-05T00:00:00Z', extra)))
@@ -117,5 +120,6 @@ test('the site holds each kept build under /b/, the index, the landing, headers 
     assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /href="\/kit\/voxelmorphism-12345678\.css"/)
     assert.match(readFileSync(join(out, '_redirects'), 'utf8'), /^\/podium \/b\/b2b2b2b2b2b2\/ 302$/m)
     assert.match(readFileSync(join(out, '_headers'), 'utf8'), /Content-Security-Policy/)
+    assert.equal(readFileSync(join(out, 'landing.js'), 'utf8'), 'import { adopt } from "/b/b2b2b2b2b2b2/assets/kit-87654321.js"\nadopt()\n')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

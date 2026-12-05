@@ -110,7 +110,10 @@ export function studioRedirects(index) {
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
-/** The landing page: two doors. `kitCss` is the kit's stylesheet as published beside it (`/kit/voxelmorphism-….css`). */
+/**
+ * The landing page: two doors, on the kit's own page (its ground follows the visitor's light or dark setting).
+ * `kitCss` is the kit's stylesheet as published beside it; `/landing.js` gives the parts their voxels where it can.
+ */
 export function landingHtml(index, kitCss) {
   const latest = index.builds[0]
   return `<!doctype html>
@@ -118,37 +121,31 @@ export function landingHtml(index, kitCss) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#10141a">
 <title>Voxelwright Studio</title>
-<meta name="description" content="Look at Voxelwright's latest car on the podium, or listen through the game's sound.">
+<meta name="description" content="Look at Voxelwright's newest car on the podium, or listen through the game's sound.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="${esc(kitCss)}">
 <style>
-  html, body { margin: 0; min-height: 100%; background: #10141a; color: var(--vx-ink, #e8ecf1); }
-  body { font: 400 16px/1.5 var(--vx-font, system-ui, sans-serif); overflow-x: clip; }
-  main { box-sizing: border-box; max-width: 980px; margin: 0 auto; padding: max(40px, 8vh) 16px 48px; display: grid; gap: 28px; }
-  header h1 { margin: 0; font: 600 clamp(28px, 6vw, 44px)/1.05 var(--vx-font); letter-spacing: 0.04em; text-transform: uppercase; }
-  header p { margin: 8px 0 0; color: var(--vx-ink-quiet, #9aa6b4); max-width: 46ch; }
-  .doors { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; }
-  .door { box-sizing: border-box; display: grid; gap: 14px; align-content: start; padding: 24px; }
-  .door h2 { margin: 0; font: 600 22px/1.15 var(--vx-font); }
-  .door p { margin: 0; color: var(--vx-ink-quiet, #9aa6b4); }
-  .door .meta { font: 400 12px/1.4 var(--vx-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
-  .door .vx-button { justify-self: start; text-decoration: none; }
-  footer { font-size: 13px; color: var(--vx-ink-quiet, #9aa6b4); }
-  footer a { color: inherit; }
+  .hero h1 { margin: 0; font: 600 clamp(30px, 6vw, 48px)/1.05 var(--vx-font); letter-spacing: 0.04em; text-transform: uppercase; }
+  .hero p { margin: 10px 0 0; color: var(--vx-ink-quiet); max-inline-size: 46ch; font-size: 18px; }
+  .doors { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: calc(var(--vx) * 8); }
+  .door { box-sizing: border-box; display: grid; gap: 14px; align-content: start; padding: calc(var(--vx) * 8); }
+  .door h2 { margin: 0; font: 600 24px/1.15 var(--vx-font); }
+  .door p { margin: 0; color: var(--vx-ink-quiet); }
+  .door .meta { font: 400 12px/1.4 var(--vx-mono); overflow-wrap: anywhere; }
+  .door .vx-button { justify-self: start; text-decoration: none; margin-block-start: 6px; margin-inline-start: calc(var(--vx) * 2); }
 </style>
 </head>
-<body>
-<main>
-  <header>
+<body class="vx-page">
+<div class="vx-page-column">
+  <header class="hero">
     <h1>Voxelwright Studio</h1>
     <p>Where the game's cars and sound are made, open to look at and listen to.</p>
   </header>
-  <section class="doors">
+  <main class="doors">
     <article class="vx-card door">
       <h2>Car Podium</h2>
-      <p>The newest ${esc(latest.carName)} on a lit stage. Turn around it, repaint it, change the lights, or pick any earlier build from Settings.</p>
+      <p>The newest ${esc(latest.carName)} on a lit stage. Turn around it, repaint it, change the lights, or pick an earlier build in Settings.</p>
       <p class="meta">${esc(latest.branch)} · ${esc(latest.commit.slice(0, 7))} · ${esc(latest.publishedAt.slice(0, 10))}</p>
       <a class="vx-button" href="${esc(buildPath(latest.commit))}">Open the podium</a>
     </article>
@@ -158,13 +155,17 @@ export function landingHtml(index, kitCss) {
       <p class="meta">audio.voxelwright.world</p>
       <a class="vx-button" href="${AUDIO_STUDIO}">Open the audio studio</a>
     </article>
-  </section>
-  <footer>A part of <a href="https://voxelwright.world/">Voxelwright</a>. The podium needs a browser with WebGPU.</footer>
-</main>
+  </main>
+  <footer class="vx-page-foot"><p>A part of <a href="https://voxelwright.world/">Voxelwright</a>. The podium needs a browser with WebGPU.</p></footer>
+</div>
+<script type="module" src="/landing.js"></script>
 </body>
 </html>
 `
 }
+
+/** The landing's one script: the kit, from the newest build, gives its parts their voxels. */
+export const landingScript = (kitModule) => `import { adopt } from ${JSON.stringify(kitModule)}\nadopt()\n`
 
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
@@ -208,7 +209,10 @@ export function writeSite(out, builds, { keep = 40 } = {}) {
   cpSync(join(newest, 'kit'), join(out, 'kit'), { recursive: true })
   const kitCss = readdirSync(join(out, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))
   if (!kitCss) throw new Error('the newest build has no kit stylesheet')
+  const kitModule = readdirSync(join(newest, 'assets')).find((f) => /^kit-[0-9a-f]{8}\.js$/.test(f))
+  if (!kitModule) throw new Error('the newest build has no kit module')
   writeFileSync(join(out, 'index.html'), landingHtml(index, `/kit/${kitCss}`))
+  writeFileSync(join(out, 'landing.js'), landingScript(`${buildPath(index.latest)}assets/${kitModule}`))
   writeFileSync(join(out, 'index.json'), `${JSON.stringify(index, null, 1)}\n`)
   writeFileSync(join(out, '_headers'), studioHeaders())
   writeFileSync(join(out, '_redirects'), studioRedirects(index))
