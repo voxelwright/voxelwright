@@ -29,6 +29,10 @@
 #include <string>
 #include <vector>
 #include <unistd.h>
+#include <spawn.h>
+#include <sys/wait.h>
+
+extern char **environ;
 
 namespace fs = std::filesystem;
 
@@ -134,6 +138,29 @@ int main(int argc, char **argv) {
     double sweep0 = 0, sweep1 = 0, sweepT = 0;
     const bool sweeping = !sweepArg.empty();
     if (sweeping && std::sscanf(sweepArg.c_str(), "%lf:%lf:%lf", &sweep0, &sweep1, &sweepT) != 3) usage("bad --sweep");
+
+    // Each point gets a fresh process: the compiled Engine keeps its gas (plenum, runners,
+    // exhaust) from one simulator to the next, so a closed-throttle point rendered after a
+    // wide-open one would start at 1 atm and still be pumping down (found in #715).
+    if (!sweeping && points.size() > 1) {
+        bool all = true;
+        for (const Point &p : points) {
+            char one[64];
+            std::snprintf(one, sizeof(one), "%.17g:%.17g", p.rpm, p.throttle);
+            std::vector<std::string> a = { argv[0], enginePath.string(), "--out", outDir, "--points", one,
+                "--seconds", std::to_string(seconds), "--warmup", std::to_string(warmup),
+                "--seed", std::to_string(seed), "--gain", std::to_string(gain) };
+            if (frequencyOverride > 0) { a.push_back("--frequency"); a.push_back(std::to_string(frequencyOverride)); }
+            std::vector<char *> av;
+            for (std::string &x : a) av.push_back(x.data());
+            av.push_back(nullptr);
+            pid_t pid = 0;
+            int status = 0;
+            if (posix_spawn(&pid, "/proc/self/exe", nullptr, nullptr, av.data(), environ) != 0 || waitpid(pid, &status, 0) < 0
+                || !WIFEXITED(status) || WEXITSTATUS(status) != 0) all = false;
+        }
+        return all ? 0 : 1;
+    }
 
     // A wrapper that imports the engine and runs its main, like assets/main.mr.
     const fs::path wrapper = fs::temp_directory_path() / ("engine-sim-render-" + std::to_string(::getpid()) + ".mr");
