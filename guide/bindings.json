@@ -1,36 +1,36 @@
 {
-  ".agents/skills/adversarial-review/SKILL.md": {
-    "AGENTS.md": "lines:^- Reviews are a tool"
+  ".agents/skills/adversarial-review/reference.md": {
+    "AGENTS.md": "lines:^Build Voxelwright|^Work in candidate"
   },
-  ".agents/skills/bay-sources/SKILL.md": {
+  ".agents/skills/bay-sources/reference.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
-  ".agents/skills/cell-engine/SKILL.md": {
+  ".agents/skills/cell-engine/reference.md": {
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|UNIFORM)|^pub type Kind"
   },
-  ".agents/skills/claude-agent-sdk/SKILL.md": {
+  ".agents/skills/claude-agent-sdk/reference.md": {
     "host/package.json": [
       "dependencies.@anthropic-ai/claude-agent-sdk",
       "dependencies.zod"
     ]
   },
-  ".agents/skills/claude-code-headless/SKILL.md": {
+  ".agents/skills/claude-code-headless/reference.md": {
     "engine/make/model.mjs": "lines:^const args =|^if .*args.push"
   },
-  ".agents/skills/documentation-maintenance/SKILL.md": {
-    "AGENTS.md": "lines:^- Change docs|^- Keep README commands",
+  ".agents/skills/documentation-maintenance/reference.md": {
+    "AGENTS.md": "lines:^Build Voxelwright|^Work in candidate",
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
   },
-  ".agents/skills/facade-evidence/SKILL.md": {
+  ".agents/skills/facade-evidence/reference.md": {
     "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument"
   },
-  ".agents/skills/fal-model-api/SKILL.md": {
+  ".agents/skills/fal-model-api/reference.md": {
     "engine/make/drawn.mjs": "lines:^export const ENDPOINT|^export async function falDrawer"
   },
-  ".agents/skills/game-hud/SKILL.md": {
+  ".agents/skills/game-hud/reference.md": {
     "engine/page/realm-ui.ts": "lines:^export function realmControls"
   },
-  ".agents/skills/game-ux/SKILL.md": {
+  ".agents/skills/game-ux/reference.md": {
     "engine/page/gamepad.ts": "lines:^export const (STICK_DEADZONE|TRIGGER_DEADZONE|TOUCH_DEADZONE) =",
     "engine/page/keys.ts": "lines:^export const (OWN|YIELDED|FREE)",
     "engine/page/loading.ts": "lines:^export type Stage",
@@ -38,14 +38,14 @@
     "engine/page/maker.ts": "lines:^const UNDO =",
     "engine/page/index.html": "lines:^<meta name=\"viewport\""
   },
-  ".agents/skills/game-sound/SKILL.md": {
+  ".agents/skills/game-sound/reference.md": {
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET)|^const MV|^if \\(m\\.(define|notes|set|hush|release|glide|place)",
     "engine/page/sound/world.ts": "lines:^(drive|carEvent|horn)\\(|^for \\(const s of told\\.struck\\)|^voice\\.set\\(SET\\.(muffle|cover|wind),|radio\\.duck\\(",
     "engine/plugins/sound/check.mjs": "lines:includes\\(\\`\\$\\{k\\} \\(",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(whoosh|whooshTail): \\{ how|^const MIN_WHOOSH_KMH =|^const (targetGain|amt) =|^for \\(const lateral of|^if \\(absSide > "
   },
-  ".agents/skills/game-studio/SKILL.md": {
+  ".agents/skills/game-studio/reference.md": {
     ".mcp.json": [
       "mcpServers.voxelwright-game"
     ],
@@ -59,30 +59,30 @@
       "scripts.studio"
     ]
   },
-  ".agents/skills/google-ai-audio/SKILL.md": {
+  ".agents/skills/google-ai-audio/reference.md": {
     "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (resolveApiKey|extractAudioFromInteraction|generateLyriaClip|importLocalAudio|generateCatalog)",
     "engine/page/sound/ai.ts": "lines:^export (interface|function) (AiManifest|AiAudio|createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)"
   },
-  ".agents/skills/jolt-physics/SKILL.md": {
+  ".agents/skills/jolt-physics/reference.md": {
     "home/package.json": [
       "dependencies.jolt-physics"
     ],
     "home/src/engine/jolt.ts": "lines:^import .*jolt-physics"
   },
-  ".agents/skills/lead-orchestration/SKILL.md": {
-    "AGENTS.md": "lines:^- The lead decides|^- GitHub's check workflows"
+  ".agents/skills/lead-orchestration/reference.md": {
+    "AGENTS.md": "lines:^Build Voxelwright|^Work in candidate"
   },
-  ".agents/skills/lobby-transport/SKILL.md": {
+  ".agents/skills/lobby-transport/reference.md": {
     "probes/lobby-transport/package.json": [
       "dependencies"
     ]
   },
-  ".agents/skills/master-server/SKILL.md": {
+  ".agents/skills/master-server/reference.md": {
     "master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
     "master/Cargo.toml": "lines:^(edition|axum|tokio|hyper|hyper-util|tower|tower-http|http-body-util|serde|serde_json|clap) ="
   },
-  ".agents/skills/mintlify-docs/SKILL.md": {
+  ".agents/skills/mintlify-docs/reference.md": {
     "guide/docs.json": [
       "name",
       "navigation.groups"
@@ -90,7 +90,7 @@
     "scripts/mint.mjs": "lines:^const MINT|mint validate",
     "scripts/doc-site.mjs": "lines:errors.push\\(`"
   },
-  ".agents/skills/performance/SKILL.md": {
+  ".agents/skills/performance/reference.md": {
     "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic",
     "engine/core/.cargo/config.toml": "file",
     "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE",
@@ -108,17 +108,17 @@
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
     "engine/serve.mjs": "lines:^const HEADERS ="
   },
-  ".agents/skills/quickjs-sandbox/SKILL.md": {
+  ".agents/skills/quickjs-sandbox/reference.md": {
     "home/package.json": [
       "dependencies.@jitl/quickjs-wasmfile-release-sync",
       "dependencies.quickjs-emscripten-core"
     ],
     "home/src/invent/limits.ts": "lines:^\\w+:"
   },
-  ".agents/skills/raw-webgpu/SKILL.md": {
+  ".agents/skills/raw-webgpu/reference.md": {
     "engine/blocks/renderer.ts": "lines:^export async function renderer"
   },
-  ".agents/skills/rendering/SKILL.md": {
+  ".agents/skills/rendering/reference.md": {
     "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
     "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
     "engine/page/taa.ts": "lines:^export const HALTON_COUNT",
@@ -132,7 +132,7 @@
     "engine/page/march-shade.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
     "engine/page/march.ts": "lines:\\[.#8f959c.,"
   },
-  ".agents/skills/rigid-bodies/SKILL.md": {
+  ".agents/skills/rigid-bodies/reference.md": {
     "engine/core/src/bodies/breakup.rs": "lines:^(?:pub\\(super\\) )?pub const (G|STEP):|^(?:pub\\(super\\) )?const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^(?:pub\\(super\\) )?const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
     "engine/core/src/bodies/cleave.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
     "engine/core/src/bodies/far.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
@@ -155,22 +155,22 @@
     "engine/page/main.ts": "lines:rubble\\.step\\(encoder",
     "engine/world.mjs": "lines:Nobody else decides anything"
   },
-  ".agents/skills/rust-wasm-core/SKILL.md": {
+  ".agents/skills/rust-wasm-core/reference.md": {
     "engine/core/.cargo/config.toml": "file",
     "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic|^\\[.*dependencies",
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|^const built =|out = join"
   },
-  ".agents/skills/sandbox-runtime/SKILL.md": {
+  ".agents/skills/sandbox-runtime/reference.md": {
     "host/package.json": [
       "dependencies.@anthropic-ai/sandbox-runtime",
       "dependencies.pngjs",
       "dependencies.@types/pngjs"
     ]
   },
-  ".agents/skills/sdf-sculpting/SKILL.md": {
+  ".agents/skills/sdf-sculpting/reference.md": {
     "home/src/engine/world.ts": "lines:^snapshot\\(\\): Snapshot|^restore\\(s: Snapshot"
   },
-  ".agents/skills/seat-transport/SKILL.md": {
+  ".agents/skills/seat-transport/reference.md": {
     "street/package.json": [
       "dependencies.@modelcontextprotocol/sdk",
       "dependencies.@fails-components/webtransport",
@@ -181,10 +181,10 @@
       "dependencies.node-datachannel"
     ]
   },
-  ".agents/skills/sf-sky/SKILL.md": {
+  ".agents/skills/sf-sky/reference.md": {
     "engine/page/almanac.ts": "lines:^export const SF|^export function (weatherOf|heavens)"
   },
-  ".agents/skills/simulation-numerics/SKILL.md": {
+  ".agents/skills/simulation-numerics/reference.md": {
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):|^pub fn advance\\(|^fn step\\(|^self\\.owed = \\(self\\.owed|^let ease = \\(\\(t\\.depth - 0\\.05\\)",
     "engine/core/src/bodies/solver_step.rs": "lines:^(?:pub\\(super\\) )?pub const (G|STEP):|^(?:pub\\(super\\) )?const (STEPS|FEW_STEPS|MANY):|^(?:pub\\(super\\) )?pub fn advance\\(|^(?:pub\\(super\\) )?fn step\\(|^(?:pub\\(super\\) )?self\\.owed = \\(self\\.owed|^(?:pub\\(super\\) )?let ease = \\(\\(t\\.depth - 0\\.05\\)",
     "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|^pub struct ManifoldCache",
@@ -205,29 +205,29 @@
       "arrive.at"
     ]
   },
-  ".agents/skills/site-craft/SKILL.md": {
+  ".agents/skills/site-craft/reference.md": {
     "site/static/site.js": "lines:site-craft|use\\("
   },
-  ".agents/skills/sound-judge/SKILL.md": {
+  ".agents/skills/sound-judge/reference.md": {
     "engine/test/judged.mjs": "lines:^const hard|^const was|^const fresh"
   },
-  ".agents/skills/streaming-music/SKILL.md": {
+  ".agents/skills/streaming-music/reference.md": {
     "engine/page/sound/radio-providers.ts": "lines:^export (const|function|interface) (CURATED_PLAYLISTS|ENABLED_STREAMING_PROVIDERS|SPOTIFY_SCOPES|createYouTubeProvider|createSpotifyProvider|createAppleMusicProvider|MusicProvider)"
   },
-  ".agents/skills/technology-grounding/SKILL.md": {
-    "AGENTS.md": "lines:^- When work enters|^Adding a vendor"
+  ".agents/skills/technology-grounding/reference.md": {
+    "AGENTS.md": "lines:^Build Voxelwright|^Work in candidate"
   },
-  ".agents/skills/tsl-stylised-post/SKILL.md": {
+  ".agents/skills/tsl-stylised-post/reference.md": {
     "home/package.json": [
       "dependencies.three"
     ],
     "home/src/plugins/postfx.ts": "types:Chain"
   },
-  ".agents/skills/ui-craft/SKILL.md": {
-    "AGENTS.md": "lines:^- Look before you score|^reference. A listed defect",
+  ".agents/skills/ui-craft/reference.md": {
+    "AGENTS.md": "lines:^Build Voxelwright|^Work in candidate",
     "engine/kit/tools/physical-specimens.mjs": "lines:^const pageOptions|^async function specimens"
   },
-  ".agents/skills/visual-effects/SKILL.md": {
+  ".agents/skills/visual-effects/reference.md": {
     "engine/page/crumbs.ts": "lines:^const (MOST|CARRIED_MOST) =|return vec4f\\(clamp\\(tone, vec3f\\(0\\.0\\), vec3f\\(1\\.0\\)\\), 1\\.0\\);|let gravity = select\\(",
     "engine/page/puffs.ts": "lines:^const (MOST|GRID_PUFFS_MAX) =|if \\(h < 0\\.16\\) continue",
     "engine/page/smoke-grid.ts": "lines:^export const SMOKE_(GRID|CELL)_SIZE|^const (PRESSURE_ITERS|SOR_OMEGA)",
@@ -236,37 +236,33 @@
     "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
     "engine/page/main.ts": "lines:^const OVERLAY_STAGES = "
   },
-  ".agents/skills/webkit-footprint/SKILL.md": {
+  ".agents/skills/webkit-footprint/reference.md": {
     "engine/test/webkit/host.swift": "file",
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB)|^const GUARD_MINUTES"
   },
-  ".agents/skills/vehicle-dynamics/SKILL.md": {
+  ".agents/skills/vehicle-dynamics/reference.md": {
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
     "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
     "engine/page/mover.ts": "lines:living_(motor|drive_aux)"
   },
-  ".agents/skills/village-home-stack/SKILL.md": {
+  ".agents/skills/village-home-stack/reference.md": {
     "home/package.json": [
       "dependencies.three",
       "dependencies.cordis",
       "scripts.measure"
     ]
   },
-  ".agents/skills/voxel-world/SKILL.md": {
+  ".agents/skills/voxel-world/reference.md": {
     "home/src/engine/voxels.ts": "lines:^export (interface Voxels|const KINDS|function voxels)"
   },
-  ".agents/skills/web-audio-voice/SKILL.md": {
+  ".agents/skills/web-audio-voice/reference.md": {
     "home/src/voice/context.ts": "types:AudioUser,SharedAudio",
     "home/package.json": [
       "devDependencies.playwright"
     ]
   },
   "AGENTS.md": {
-    "package.json": [
-      "scripts.check"
-    ],
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
-    "scripts/checks.mjs": "lines:name: 'docs"
+    "SECURITY.md": "lines:^The owner reserves"
   },
   "CONTRIBUTING.md": {
     "engine/package.json": [
@@ -300,7 +296,7 @@
     "engine/bay/fetch.py": "lines:^(LAYERS|SF) ="
   },
   "DESIGN.md": {
-    ".agents/skills/game-hud/SKILL.md": "lines:^[1-5]\\. \\*\\*(Nothing|Corners|Seven|Number|A wheel)"
+    "engine/page/realm-ui.ts": "lines:^export function realmControls"
   },
   "README.md": {
     "site/package.json": [
@@ -516,7 +512,7 @@
     "engine/test/all.mjs": "lines:\\['blocks',"
   },
   "guide/building.md": {
-    "AGENTS.md": "lines:^- Track work in GitHub issues|^`\\[#<issue>\\] <change>`|^- GitHub's check workflows|^the Mac is the gate|^- Reviews are a tool|^- Record every dispatch|^- When work enters a new",
+    "AGENTS.md": "lines:^Build Voxelwright|^Work in candidate",
     "scripts/check.mjs": "lines:^const \\{ values, positionals \\} = parseArgs|^ci: \\{|^webgl: \\{|^jobs: \\{|^const logDir",
     ".claude/hooks/dispatch-log.mjs": "lines:^// PostToolUse hook|^// every mcp__",
     "engine/package.json": [
@@ -996,7 +992,7 @@
     "street/vite.config.ts": "lines:server: \\{ port",
     "scripts/checks.mjs": "lines:cwd: 'street'"
   },
-  ".agents/skills/developer-experience/SKILL.md": {
+  ".agents/skills/developer-experience/reference.md": {
     "package.json": [
       "scripts.check",
       "scripts.dev"
@@ -1012,15 +1008,15 @@
     "engine/world.mjs": "lines:^const wrong = ",
     "engine/plugins.mjs": "lines:^const (NAME|PLUGINS_MOST)"
   },
-  ".agents/skills/agentic-development/SKILL.md": {
+  ".agents/skills/agentic-development/reference.md": {
     ".claude/hooks/dispatch-log.mjs": "lines:^function effortOf|/effort/i",
     ".claude/settings.json": [
       "hooks.PostToolUse"
     ],
-    "scripts/skills.mjs": "lines:^function parseFrontmatter",
-    "AGENTS.md": "lines:^- Choose each agent's model|^- Reviews are a tool|^- Name states and metrics honestly"
+    "scripts/skills.mjs": "lines:^export const AREA_RULES|^function cmdFor",
+    "AGENTS.md": "lines:^Build Voxelwright|^Work in candidate"
   },
-  ".agents/skills/debugging/SKILL.md": {
+  ".agents/skills/debugging/reference.md": {
     "engine/page/recorder.ts": "lines:^export type AnomalyKind =|^\\| '[a-z_]+'$|^const (KEYFRAME_MS|KEYFRAMES_MAX|STALL_MS) =|^export const CRASH_(STORAGE_KEY|HEARTBEAT_MS) =",
     "engine/core/Cargo.toml": "lines:^panic =",
     "engine/probe/gpu.ts": "lines:addEventListener\\('uncapturederror'|device\\.lost\\.then",
@@ -1028,7 +1024,7 @@
     "engine/test/all.mjs": "lines:again, alone",
     "engine/studio/mcp.mjs": "lines:passive anomaly detectors"
   },
-  ".agents/skills/npc-ai/SKILL.md": {
+  ".agents/skills/npc-ai/reference.md": {
     "engine/core/src/nav/heightfield.rs": "lines:^pub const (TILE_CELLS|NAV_STEP|AGENT_TALL|STEP_MAX|VAULT_MAX|DROP_MAX|CLIMB_MAX):",
     "engine/core/src/nav/rvo.rs": "lines:^pub const MAX_AGENTS:|^const (MAX_NEIGHBORS|GRID_BUCKETS):",
     "engine/core/src/nav/astar.rs": "lines:const MAX_(FINE|PORTAL)_EXPANSIONS|^fn string_pull\\(",
@@ -1041,21 +1037,21 @@
     "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
     "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far\\)"
   },
-  ".agents/skills/code-craft/SKILL.md": {
+  ".agents/skills/code-craft/reference.md": {
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
     "engine/tsconfig.json": "lines:\"(strict|erasableSyntaxOnly|verbatimModuleSyntax|allowJs|include)\"",
     "engine/core/src/lib.rs": "lines:static INSTANCE: RefCell<Instance>|pub extern \"C\" fn edits_room\\(|^pub mod |^mod ",
     "engine/page/mover.ts": "lines:^interface Core \\{|^self\\.onmessage = |^export interface AskFields \\{|^export type Ask = |^let dead = ",
     "engine/page/main.ts": "lines:const wait = rehireDelay\\(\\+\\+moverLosses\\)|loseMover\\(moverWorker, \\{ cause: 'failed'"
   },
-  ".agents/skills/game-math/SKILL.md": {
+  ".agents/skills/game-math/reference.md": {
     "engine/core/src/bay.rs": "lines:^//! The frame: a cell is 10 cm",
     "engine/core/src/hash.rs": "lines:^//! Numbers that are the same|^pub fn (hash|hash3|unit|pick|noise)\\(|let \\(ux, uz\\) = ",
     "engine/probe/gpu.ts": "lines:^export const NEAR|^export function (viewProjection|camera|chance)\\(",
     "engine/page/neighborhood.ts": "lines:^function yawQuat\\(",
     "engine/core/src/lib.rs": "lines:pub extern \"C\" fn living_walk\\("
   },
-  ".agents/skills/game-mechanics/SKILL.md": {
+  ".agents/skills/game-mechanics/reference.md": {
     "engine/rules/things.mjs": "lines:^const (MADE_MOST|LINES_MOST|WEDGED|COURSE_MOST|TUNE)|^  const over = ",
     "engine/rules/blows.mjs": "lines:^const (BOX|SPEED|OWN_THROW|PUSH_MOST|BLAST_MOST|CARRIED) ",
     "engine/rules/hands.mjs": "lines:^const (OFFERS_MOST|GIRTH|ARM|SHOWS_MOST) ",
@@ -1064,7 +1060,7 @@
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns|bears|leans)\\(",
     "engine/page/link.ts": "lines:if \\(!ask\\.blast && !ask\\.ignite"
   },
-  ".agents/skills/game-design/SKILL.md": {
+  ".agents/skills/game-design/reference.md": {
     "engine/rules/hands.mjs": "lines:Nothing here knows what an action is for",
     "engine/rules/bodies.mjs": "lines:^export const CAN ",
     "engine/make/director.mjs": "lines:^export const WISH ",

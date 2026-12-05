@@ -1,6 +1,6 @@
 # Access: text, contrast, colour, motion, flashes, captions
 
-Depth for rules 10–14 and 20–24 of [SKILL.md](../SKILL.md). Sources in [sources.md](../sources.md). `game-hud`
+Depth for rules 10–14 and 20–24 of [reference.md](../reference.md). Sources in [sources.md](../sources.md). `game-hud`
 already sets HUD text at 18 px and 4.5:1 (its rule 24), targets at 44 px (16), and less motion for cues (23).
 
 ## Numbers, with where they come from

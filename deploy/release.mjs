@@ -16,7 +16,16 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = dirname(here)
 const DEFAULT_REPO = 'voxelwright/voxelwright'
 
+// Tag syntax only. Use parseDeployTag to validate the calendar date.
 export const DEPLOY_TAG_RE = /^v(\d{4})\.(\d{2})\.(\d{2})\.(\d+)$/
+
+function isDeployDate(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000-')) return false
+  const iso = `${date}T00:00:00.000Z`
+  const parsed = new Date(iso)
+  // Date can roll an invalid day into the next month.
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === iso
+}
 
 export const AREAS = [
   { id: 'realm', heading: 'San Francisco Realm & Engine', label: 'realm' },
@@ -53,7 +62,7 @@ const ROOT_CAUSE_HEADING_RE = /^root\s+causes?(?:\s|\(|:|$)/i
 const ISSUE_REF_FRAGMENT = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|part\\s+of|related\\s+to|see|tracking)\\s*:?\\s*#\\d+(?:\\s*,\\s*#\\d+)*'
 const ISSUE_REF_LINE_RE = new RegExp(`^${ISSUE_REF_FRAGMENT}(?:\\s*[,;]\\s*${ISSUE_REF_FRAGMENT})*\\.?$`, 'i')
 const NOISE_LINE_RE = /^(?:docs-unchanged:.*|🤖\s*generated\s+with.*|co-authored-by:.*|signed-off-by:.*)$/i
-const DOCS_ONLY_BULLET_RE = /^[-*]\s+(?:\*\*)?(?:docs?(?:\s*\([^)]*\))?|[^*\n]*?(?:SKILL\.md|guide\/|stamps\.json|README\.md)[^*\n]*)(?:\*\*)?\s*:/i
+const DOCS_ONLY_BULLET_RE = /^[-*]\s+(?:\*\*)?(?:docs?(?:\s*\([^)]*\))?|[^*\n]*?(?:(?:SKILL|reference)\.md|guide\/|stamps\.json|README\.md)[^*\n]*)(?:\*\*)?\s*:/i
 const NOISY_BULLET_RE = /^[-*]\s+(?:\*\*)?(?:regression\s+(?:checks?|tests?)|tests?(?:\s*\([^)]*\))?|(?:unit|integration|local|mac|ally|ci|safari)\s+(?:checks?|tests?|verification)|(?:independent|adversarial|non-author|code)?\s*review|verification|merge\s+notes?|bench(?:marks?)?|evidence)(?:\s*\([^)]*\))?(?:\*\*)?\s*:/i
 const TEST_PATH_BULLET_RE = /^[-*]\s+\*\*(?:`?(?:[^*\n]*\/)?test\/[^*\n]*|`?[^*\n]*\.test\.[cm]?[jt]s`?)\*\*\s*:/i
 const COMMAND_BULLET_RE = /^[-*]\s+`(?:cd|npm|npx|node|cargo|git|TMPDIR=|bash|sh)\b[^`]+`/i
@@ -92,11 +101,11 @@ export function parseReleaseArgs(argv) {
     tag: values.tag ?? null,
     date: values.date ?? null,
   }
-  if (opts.date && !/^\d{4}-\d{2}-\d{2}$/.test(opts.date)) {
-    throw new Error(`--date must be YYYY-MM-DD (got ${opts.date})`)
+  if (opts.date !== null && !isDeployDate(opts.date)) {
+    throw new Error(`--date must be a real Gregorian date in YYYY-MM-DD format (got ${opts.date})`)
   }
-  if (opts.tag && !DEPLOY_TAG_RE.test(opts.tag)) {
-    throw new Error(`--tag must match vYYYY.MM.DD.N (got ${opts.tag})`)
+  if (opts.tag !== null && !parseDeployTag(opts.tag)) {
+    throw new Error(`--tag must match vYYYY.MM.DD.N with a real Gregorian date (got ${opts.tag})`)
   }
   if (opts.offline && opts.update) {
     throw new Error('--update cannot be used with --offline')
@@ -109,7 +118,7 @@ export function parseReleaseArgs(argv) {
 
 export function parseDeployTag(tag) {
   const m = typeof tag === 'string' ? DEPLOY_TAG_RE.exec(tag) : null
-  if (!m) return null
+  if (!m || !isDeployDate(`${m[1]}-${m[2]}-${m[3]}`)) return null
   return {
     year: Number(m[1]),
     month: Number(m[2]),
@@ -128,14 +137,15 @@ export function compareDeployTags(a, b) {
 }
 
 export function formatUtcDatePrefix(date = new Date()) {
-  if (typeof date === 'string') {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`invalid date: ${date}`)
-    return `v${date.replaceAll('-', '.')}`
+  let dateText = date
+  if (typeof date !== 'string') {
+    const yyyy = String(date.getUTCFullYear()).padStart(4, '0')
+    const mm = String(date.getUTCMonth() + 1).padStart(2, '0')
+    const dd = String(date.getUTCDate()).padStart(2, '0')
+    dateText = `${yyyy}-${mm}-${dd}`
   }
-  const yyyy = String(date.getUTCFullYear()).padStart(4, '0')
-  const mm = String(date.getUTCMonth() + 1).padStart(2, '0')
-  const dd = String(date.getUTCDate()).padStart(2, '0')
-  return `v${yyyy}.${mm}.${dd}`
+  if (!isDeployDate(dateText)) throw new Error(`invalid date: ${dateText}`)
+  return `v${dateText.replaceAll('-', '.')}`
 }
 
 export function nextDeployTag(existingTags, date = new Date()) {
@@ -526,6 +536,7 @@ function topicOfItem(item) {
 }
 
 export function formatReleaseTitle(tag, items) {
+  if (!parseDeployTag(tag)) throw new Error(`invalid deploy tag: ${tag}`)
   if (!items.length) return `${tag} — Maintenance deploy`
   if (items.length === 1) return `${tag} — ${truncateTitle(items[0].title, 120)}`
   const sorted = [...items].sort((a, b) => (TOPIC_PRIORITY.get(topicOfItem(a)) ?? 99) - (TOPIC_PRIORITY.get(topicOfItem(b)) ?? 99))
@@ -580,6 +591,8 @@ export function renderReleaseNotes({
   runUrl = null,
   customNotes = null,
 }) {
+  if ((tag != null || previousTag !== null) && !parseDeployTag(tag)) throw new Error(`invalid deploy tag: ${tag}`)
+  if (previousTag !== null && !parseDeployTag(previousTag)) throw new Error(`invalid previous deploy tag: ${previousTag}`)
   const lines = [
     'Deployed to [voxelwright.world](https://voxelwright.world/) and [zahynailo.dev](https://zahynailo.dev/).',
   ]
@@ -673,7 +686,7 @@ export function renderReleaseNotes({
 
 export function findReleaseState(releases, { sha, resolveTag, isAncestor }) {
   const deployReleases = (releases ?? [])
-    .filter((r) => !r.draft && DEPLOY_TAG_RE.test(r.tag_name))
+    .filter((r) => !r.draft && parseDeployTag(r.tag_name))
     .sort((a, b) => compareDeployTags(b.tag_name, a.tag_name))
 
   let matchedIndex = -1
@@ -702,7 +715,7 @@ export function findReleaseState(releases, { sha, resolveTag, isAncestor }) {
 
 function git(args, { cwd = repoRoot, allowFailure = false } = {}) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd()
+    return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).replace(/\r?\n$/, '')
   } catch (err) {
     if (allowFailure) return null
     throw err
@@ -909,8 +922,7 @@ async function main() {
 
   const localTags = (git(['tag', '--list', 'v*'], { allowFailure: true }) ?? '')
     .split('\n')
-    .map((t) => t.trim())
-    .filter((t) => DEPLOY_TAG_RE.test(t))
+    .filter(parseDeployTag)
 
   let releases = []
   if (api) {
@@ -933,11 +945,11 @@ async function main() {
   const sinceRef = opts.since
     ? git(['rev-parse', '--verify', `${opts.since}^{commit}`])
     : (previous?.sha ?? resolveBootstrapSince(sha, process.env))
-  const previousTag = opts.since ? (DEPLOY_TAG_RE.test(opts.since) ? opts.since : null) : (previous?.tag ?? null)
+  const previousTag = opts.since ? (parseDeployTag(opts.since) ? opts.since : null) : (previous?.tag ?? null)
 
   const allDeployTags = new Set([
     ...localTags,
-    ...releases.map((r) => r.tag_name).filter((t) => DEPLOY_TAG_RE.test(t)),
+    ...releases.map((r) => r.tag_name).filter(parseDeployTag),
   ])
   const tag = opts.tag ?? nextDeployTag(allDeployTags, opts.date ?? new Date())
 
@@ -1046,7 +1058,7 @@ async function main() {
         return
       }
       const retryTag = nextDeployTag(
-        [...allDeployTags, ...refreshed.map((r) => r.tag_name).filter((t) => DEPLOY_TAG_RE.test(t))],
+        [...allDeployTags, ...refreshed.map((r) => r.tag_name).filter(parseDeployTag)],
         opts.date ?? new Date(),
       )
       created = await api.createRelease(createPayload(retryTag))

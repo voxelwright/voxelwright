@@ -1,6 +1,6 @@
 # TypeScript craft for the page and the servers
 
-Read with [../SKILL.md](../SKILL.md) rules 12 to 15. Quotes are from pages listed in [../sources.md](../sources.md).
+Read with [../reference.md](../reference.md) rules 12 to 15. Quotes are from pages listed in [../sources.md](../sources.md).
 How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free hot paths are `performance`.
 
 ## What the compiler checks, and what it does not

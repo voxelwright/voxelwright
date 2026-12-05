@@ -71,7 +71,7 @@ Strict reads the change before running any of it and refuses unless all of this 
 - the worktree's `.git` is still the plain link git made for it;
 - it only adds or changes plain files inside `features/<name>/` (no links, no executables, no
   dotfiles, and no file a coding agent loads as instructions: `CLAUDE.md`, `AGENTS.md`,
-  `GEMINI.md`, `SKILL.md`), and only for features whose flag is off: one that is on is live
+  `GEMINI.md`, SKILL.md), and only for features whose flag is off: one that is on is live
   code, and changing it is not a flag-off change;
 - in `site.config.mjs` nothing differs except new names set to `false` in the one-line `flags`
   literal;

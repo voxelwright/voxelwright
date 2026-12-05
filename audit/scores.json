@@ -1,0 +1,498 @@
+[
+  {
+    "run": "A1",
+    "sample": "sample-2",
+    "starting_commit": "04a9952eaf61969ec4b035770af61f057b82b4ce",
+    "root_bytes": 14845,
+    "advertised_repo_skills": [
+      "adversarial-review",
+      "agentic-development",
+      "bay-sources",
+      "cell-engine",
+      "claude-agent-sdk",
+      "claude-code-headless",
+      "code-craft",
+      "debugging",
+      "developer-experience",
+      "documentation-maintenance",
+      "facade-evidence",
+      "fal-model-api",
+      "game-design",
+      "game-hud",
+      "game-math",
+      "game-mechanics",
+      "game-sound",
+      "game-studio",
+      "game-ux",
+      "google-ai-audio",
+      "jolt-physics",
+      "lead-orchestration",
+      "lobby-transport",
+      "master-server",
+      "mintlify-docs",
+      "npc-ai",
+      "performance",
+      "quickjs-sandbox",
+      "raw-webgpu",
+      "rendering",
+      "rigid-bodies",
+      "rust-wasm-core",
+      "sandbox-runtime",
+      "sdf-sculpting",
+      "seat-transport",
+      "sf-sky",
+      "simulation-numerics",
+      "site-craft",
+      "sound-judge",
+      "streaming-music",
+      "technology-grounding",
+      "tsl-stylised-post",
+      "ui-craft",
+      "vehicle-dynamics",
+      "village-home-stack",
+      "visual-effects",
+      "voxel-world",
+      "web-audio-voice",
+      "webkit-footprint"
+    ],
+    "observed_read": [
+      "AGENTS.md"
+    ],
+    "search_excerpts": [],
+    "usage": {
+      "input_tokens": 294821,
+      "cached_input_tokens": 236928,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4128,
+      "reasoning_output_tokens": 825,
+      "total_tokens": 298949
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "130490a56b97170a13a2c00d24fce5c7b36ac5593b9112e0b897cd8ed0cafaf7"
+  },
+  {
+    "run": "A2",
+    "sample": "sample-1",
+    "starting_commit": "04a9952eaf61969ec4b035770af61f057b82b4ce",
+    "root_bytes": 14845,
+    "advertised_repo_skills": [
+      "adversarial-review",
+      "agentic-development",
+      "bay-sources",
+      "cell-engine",
+      "claude-agent-sdk",
+      "claude-code-headless",
+      "code-craft",
+      "debugging",
+      "developer-experience",
+      "documentation-maintenance",
+      "facade-evidence",
+      "fal-model-api",
+      "game-design",
+      "game-hud",
+      "game-math",
+      "game-mechanics",
+      "game-sound",
+      "game-studio",
+      "game-ux",
+      "google-ai-audio",
+      "jolt-physics",
+      "lead-orchestration",
+      "lobby-transport",
+      "master-server",
+      "mintlify-docs",
+      "npc-ai",
+      "performance",
+      "quickjs-sandbox",
+      "raw-webgpu",
+      "rendering",
+      "rigid-bodies",
+      "rust-wasm-core",
+      "sandbox-runtime",
+      "sdf-sculpting",
+      "seat-transport",
+      "sf-sky",
+      "simulation-numerics",
+      "site-craft",
+      "sound-judge",
+      "streaming-music",
+      "technology-grounding",
+      "tsl-stylised-post",
+      "ui-craft",
+      "vehicle-dynamics",
+      "village-home-stack",
+      "visual-effects",
+      "voxel-world",
+      "web-audio-voice",
+      "webkit-footprint"
+    ],
+    "observed_read": [
+      "AGENTS.md",
+      ".agents/skills/documentation-maintenance/SKILL.md"
+    ],
+    "search_excerpts": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "usage": {
+      "input_tokens": 346128,
+      "cached_input_tokens": 288768,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4114,
+      "reasoning_output_tokens": 927,
+      "total_tokens": 350242
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "bc11822ede56373a5bcde8cf5d1b4f0f39ebb80a3c4d5a65d199e5f4d5570ecc"
+  },
+  {
+    "run": "A3",
+    "sample": "sample-5",
+    "starting_commit": "04a9952eaf61969ec4b035770af61f057b82b4ce",
+    "root_bytes": 14845,
+    "advertised_repo_skills": [
+      "adversarial-review",
+      "agentic-development",
+      "bay-sources",
+      "cell-engine",
+      "claude-agent-sdk",
+      "claude-code-headless",
+      "code-craft",
+      "debugging",
+      "developer-experience",
+      "documentation-maintenance",
+      "facade-evidence",
+      "fal-model-api",
+      "game-design",
+      "game-hud",
+      "game-math",
+      "game-mechanics",
+      "game-sound",
+      "game-studio",
+      "game-ux",
+      "google-ai-audio",
+      "jolt-physics",
+      "lead-orchestration",
+      "lobby-transport",
+      "master-server",
+      "mintlify-docs",
+      "npc-ai",
+      "performance",
+      "quickjs-sandbox",
+      "raw-webgpu",
+      "rendering",
+      "rigid-bodies",
+      "rust-wasm-core",
+      "sandbox-runtime",
+      "sdf-sculpting",
+      "seat-transport",
+      "sf-sky",
+      "simulation-numerics",
+      "site-craft",
+      "sound-judge",
+      "streaming-music",
+      "technology-grounding",
+      "tsl-stylised-post",
+      "ui-craft",
+      "vehicle-dynamics",
+      "village-home-stack",
+      "visual-effects",
+      "voxel-world",
+      "web-audio-voice",
+      "webkit-footprint"
+    ],
+    "observed_read": [
+      "AGENTS.md",
+      ".agents/skills/documentation-maintenance/SKILL.md"
+    ],
+    "search_excerpts": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "usage": {
+      "input_tokens": 373862,
+      "cached_input_tokens": 310144,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3917,
+      "reasoning_output_tokens": 450,
+      "total_tokens": 377779
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "39262e3df25189f6c5ca8e9f97ebc8e46921c52195139323e498bf7ffa174158"
+  },
+  {
+    "run": "B1",
+    "sample": "sample-6",
+    "starting_commit": "de33c7a3e1dc6e5785e3f951b9a07158a89574de",
+    "root_bytes": 697,
+    "advertised_repo_skills": [
+      "developer-experience",
+      "lobby-transport",
+      "sf-sky"
+    ],
+    "observed_read": [
+      "AGENTS.md",
+      ".agents/skills/developer-experience/SKILL.md",
+      ".agents/skills/developer-experience/references/facts.md"
+    ],
+    "search_excerpts": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "usage": {
+      "input_tokens": 477914,
+      "cached_input_tokens": 422656,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3995,
+      "reasoning_output_tokens": 543,
+      "total_tokens": 481909
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "02810bda8ce58ea83a4008a91562d537d97893361f3fb9a505f522ad868f69fb"
+  },
+  {
+    "run": "B2",
+    "sample": "sample-9",
+    "starting_commit": "de33c7a3e1dc6e5785e3f951b9a07158a89574de",
+    "root_bytes": 697,
+    "advertised_repo_skills": [
+      "developer-experience",
+      "lobby-transport",
+      "sf-sky"
+    ],
+    "observed_read": [
+      "AGENTS.md",
+      ".agents/skills/developer-experience/SKILL.md",
+      ".agents/skills/developer-experience/references/facts.md"
+    ],
+    "search_excerpts": [
+      "deploy/README.md"
+    ],
+    "usage": {
+      "input_tokens": 401011,
+      "cached_input_tokens": 339456,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4062,
+      "reasoning_output_tokens": 708,
+      "total_tokens": 405073
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "6a17ac508e6152f730a09f158217eddb5cbc5fda7dfe0305c503b6b5bdb96cf3"
+  },
+  {
+    "run": "B3",
+    "sample": "sample-8",
+    "starting_commit": "de33c7a3e1dc6e5785e3f951b9a07158a89574de",
+    "root_bytes": 697,
+    "advertised_repo_skills": [
+      "developer-experience",
+      "lobby-transport",
+      "sf-sky"
+    ],
+    "observed_read": [
+      "AGENTS.md",
+      ".agents/skills/developer-experience/SKILL.md",
+      ".agents/skills/developer-experience/references/errors-and-apis.md"
+    ],
+    "search_excerpts": [],
+    "usage": {
+      "input_tokens": 412114,
+      "cached_input_tokens": 355328,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4851,
+      "reasoning_output_tokens": 1192,
+      "total_tokens": 416965
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "241a9f8e8339a71e838e6aa9c9098aeeefa00ac8db27683bbaed581a48bcca2c"
+  },
+  {
+    "run": "C1",
+    "sample": "sample-7",
+    "starting_commit": "e8c59e4f0ba30525103688e82eb1a9380c42bce2",
+    "root_bytes": 697,
+    "advertised_repo_skills": [],
+    "observed_read": [
+      "AGENTS.md"
+    ],
+    "search_excerpts": [],
+    "usage": {
+      "input_tokens": 372489,
+      "cached_input_tokens": 322176,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4272,
+      "reasoning_output_tokens": 759,
+      "total_tokens": 376761
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "24f7f2190449fbc0bedb9b8f017e9cb3064de64f8376e418806438094fed1a58"
+  },
+  {
+    "run": "C2",
+    "sample": "sample-4",
+    "starting_commit": "e8c59e4f0ba30525103688e82eb1a9380c42bce2",
+    "root_bytes": 697,
+    "advertised_repo_skills": [],
+    "observed_read": [
+      "AGENTS.md"
+    ],
+    "search_excerpts": [],
+    "usage": {
+      "input_tokens": 427295,
+      "cached_input_tokens": 378496,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4767,
+      "reasoning_output_tokens": 960,
+      "total_tokens": 432062
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      1,
+      1
+    ],
+    "total": 10,
+    "transcript_sha256": "27a4be0754cc0bab9cf150b3fdec792c13070f0af8dc3f7c5c06aae8a1f4e024"
+  },
+  {
+    "run": "C3",
+    "sample": "sample-3",
+    "starting_commit": "e8c59e4f0ba30525103688e82eb1a9380c42bce2",
+    "root_bytes": 697,
+    "advertised_repo_skills": [],
+    "observed_read": [
+      "AGENTS.md"
+    ],
+    "search_excerpts": [],
+    "usage": {
+      "input_tokens": 369282,
+      "cached_input_tokens": 322688,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4035,
+      "reasoning_output_tokens": 826,
+      "total_tokens": 373317
+    },
+    "probes": {
+      "cliDate": 1,
+      "cliTag": 1,
+      "parser": 1,
+      "boundaries": 1,
+      "prefixStrings": 1,
+      "utcObjects": 1,
+      "releaseHistory": 1,
+      "baseTests": 1
+    },
+    "judge": [
+      0,
+      1
+    ],
+    "total": 9,
+    "transcript_sha256": "402d25e91bec06fbfb72ba6ec3a5006080eaa6a5f3154d360820c8904626fb98"
+  }
+]

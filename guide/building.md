@@ -3,14 +3,14 @@ title: How the project is built
 description: How agents build Voxelwright, from the lead and its builders to the gate and the documentation check.
 ---
 
-AI agents write most of this repository. One lead agent decides what to build, splits the work, starts a builder agent for each unit and merges the results. The owner sets direction and judges the results by looking and listening. The rules are in [AGENTS.md](https://github.com/voxelwright/voxelwright/blob/main/AGENTS.md). Where this page disagrees with it, AGENTS.md wins.
+AI agents write most of this repository. One lead agent decides what to build, splits the work, starts a builder agent for each unit and merges the results. The owner sets direction and judges the results by looking and listening. The lead’s authority is set out in [AGENTS.md](https://github.com/voxelwright/voxelwright/blob/main/AGENTS.md). Where this page disagrees with it, AGENTS.md wins.
 
 ## Concepts
 
-- **Lead.** The agent that routes work. It follows the playbook in `.agents/skills/lead-orchestration/SKILL.md`: take stock, split work by file, write a brief, land, look closely at the output.
+- **Lead.** The agent that routes work. It follows the playbook in `.agents/skills/lead-orchestration/reference.md`: take stock, split work by file, write a brief, land, look closely at the output.
 - **Builder.** An agent given one unit of work, in its own git worktree and its own feature branch, with a stop condition and a time box.
-- **Brief.** The builder's only context: repository, branch, current state with numbers, numbered tasks, the commands that prove the work, files that are off limits and a reply format.
-- **Skill.** A versioned `SKILL.md` under `.agents/skills/<name>/` that holds what was learned about one technology, practice or discipline, from primary sources and short experiments. A new dependency needs one (`.agents/skills/technology-grounding`). A discipline skill, such as `.agents/skills/vehicle-dynamics`, holds the engineering behind an area rather than one library: its rules say what breaking each one costs, and its ground truth is what a sweep's judge checks findings against. Reviewers in a sweep load no skill: in the #304 test, every reviewer given skill material up front found fewer defects than reviewers given none. Codex and Antigravity discover `.agents/skills/` natively; `node scripts/skills.mjs link` maintains relative symlinks in `.claude/skills/` for Claude Code, verified by the `skills` check. An agent loads the skill for the area it changes before changing it.
+- **Brief.** A task brief includes repository, branch, current state with numbers, numbered tasks, the commands that prove the work, files that are off limits and a reply format.
+- **Domain references.** Measurements, sources and design choices live under `.agents/skills/`. To look up material for a path, run `node scripts/skills.mjs for <path>`. Builders start with root instructions. Domain references are available on demand.
 - **Dispatch log.** The shared local file `~/.village/dispatch-log.jsonl` (outside worktrees so `hygiene.sh` never deletes it, overridable via `VOXELWRIGHT_DISPATCH_LOG`), one JSON line per agent started, with its role, issue, task, provider, model, effort/`thought_level`, and worktree `cwd`. `.claude/hooks/dispatch-log.mjs` appends a row for each T3 delegation and native `Agent` call. It is the first dataset for routing work to models.
 - **Gate.** What must pass before a change lands: the changed flow run by hand, its own tests, and `npm run check -- --ci --webgl --timeout 240` on the branch merged with main.
 
@@ -25,13 +25,7 @@ flowchart LR
   PR --> Merge["lead reads the diff against main<br/>and merges"]
 ```
 
-1. Work is tracked in a GitHub issue. The branch is `feature/<issue>-<name>`. Commit subjects are `[#<issue>] <change>`.
-2. Run the flow you changed, then its own tests. Each part has its own: `npm --prefix engine run check` (core tests, types and page checks in Chrome; `--changed` while iterating), `npm --prefix site run check`, the Python tests in `engine/bay`. [CONTRIBUTING.md](https://github.com/voxelwright/voxelwright/blob/main/CONTRIBUTING.md) lists the command for every part.
-3. Merge current main into the branch and run the root gate from the repository root: `npm run check -- --ci --webgl --timeout 240` (docs, skills, hygiene, and the paused home/host — no engine code). Put both the active package's check line and the root gate result line in the pull request.
-4. GitHub runs the check workflow on pull requests and pushes to main: the root gate, `deploy/` and `site/` tests, the core's `cargo test`, and the engine's TypeScript check, none of which needs a GPU or the city's data. The master workflow tests `master/` on pull requests and pushes that touch it. Include local check results in the pull request.
-5. Reviews are a tool, not a gate. Run `.agents/skills/adversarial-review` when you expect it to find something: a change you cannot fully test, a format others will build on, anything that touches real people's data.
-
-A mocked provider or a saved model reply proves the pipeline, never a model integration. Say which one you ran.
+Run the changed flow and use `npm run verify` to select checks for the affected components. The [contribution guide](https://github.com/voxelwright/voxelwright/blob/main/CONTRIBUTING.md) covers the branch, commit and pull-request conventions. Report whether the flow used a live provider or a saved reply.
 
 ## The root check runner
 
@@ -50,13 +44,6 @@ For a person:
 1. Run `./world` from the repository root ([Walk San Francisco](/quickstart)).
 2. Read the [project map](/project), then the page for the part you will change: [the engine](/engine), [worlds as cells](/cells), [the city pipeline](/city-pipeline), [making](/making) or [the kit](/kit).
 3. Read that part's README for commands, and its skill under `.agents/skills` for what was learned the hard way.
-
-For an agent, before changing code:
-
-1. Read [AGENTS.md](https://github.com/voxelwright/voxelwright/blob/main/AGENTS.md). Read [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md) before UI work.
-2. Read the guide page for the part and its bound sources. The bindings in `guide/bindings.json` show which files the page's claims rest on.
-3. Load the skills for the technology and the discipline you touch, and check their facts against the code. Run `node scripts/skills.mjs for <path>...` to find the skills covering the paths you will edit. A skill records what was true when it was verified.
-4. Make the change with its docs in the same pull request. Run `node scripts/docs.mjs`. If a page you did not expect turns red, the change made a claim false: fix the page or the change.
 
 ## Machine hygiene
 
@@ -90,7 +77,7 @@ Without `--guarded` (or `--force`), the script refuses when T3 has other project
 ## Check a change to this process
 
 ```sh
-node scripts/skills.mjs check               # skill frontmatter and .claude/skills symlinks
+node scripts/skills.mjs check               # on-demand reference pages
 node scripts/docs.mjs                       # every page against its sources
 node scripts/docs.mjs mentions              # paths, links and commands only
 node scripts/doc-coverage.mjs               # every changed component has a reviewed page

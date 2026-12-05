@@ -69,7 +69,7 @@ sequenceDiagram
   D-->>P: down: frames
 ```
 
-Signalling is whole-offer: each side gathers its candidates before it sends anything, so a join is one request to the master. Gathering stops at `complete`, or once a server-reflexive candidate has come and 300 ms pass with no new one, or at 3 s. With no STUN server it stops 600 ms after the last candidate (`gathered` in `wire.ts`). Why WebRTC and not WebTransport is in [the lobby-transport skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/lobby-transport/SKILL.md).
+Signalling is whole-offer: each side gathers its candidates before it sends anything, so a join is one request to the master. Gathering stops at `complete`, or once a server-reflexive candidate has come and 300 ms pass with no new one, or at 3 s. With no STUN server it stops 600 ms after the last candidate (`gathered` in `wire.ts`). Why WebRTC and not WebTransport is in [the lobby-transport reference](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/lobby-transport/reference.md).
 
 A page in a lobby draws its own release's tiles and asks the server only for the world: what is kept, what happens, and what people do.
 

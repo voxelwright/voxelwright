@@ -135,6 +135,10 @@ Iterate with `--changed`, then run everything once on the head you report. `test
 
 Checks that draw share the machine's one GPU through a renewable lease (`turn` and `quiet` in `test/kit.mjs`, tested by `test/turns.mjs`): holders renew a heartbeat (`ENGINE_TURN_LEASE`, 120 s default) up to a maximum hold (`ENGINE_TURN_MAX`, 3600 s default; long runs like `street` declare a longer `maxMs`). A stale or over-limit turn is reclaimed atomically with a log of who held it, for how long and why, its child test browser is signalled (`ENGINE_TURN_KILL_BROWSER=0` disables), and the old holder fails loudly on its next lock call rather than drawing concurrently. The page checks run two at a time, so the times they print are not for quoting. Use `test/bench.mjs` or `test/paired.mjs` to measure. Page checks drive the real page in the installed Chrome. `test/make.mjs` puts kept replies in a model's place, so it proves the plumbing, not a model.
 
+For a blind comparison against the reference films, run
+`node test/versus.mjs --out board --blind` from `engine/` and follow the [judge instructions](test/judge.md).
+Grade the saved JSON return with `node test/versus.mjs --out board --grade return.json`.
+
 ## Where to read more
 
 | Topic | Read |
@@ -153,4 +157,4 @@ Checks that draw share the machine's one GPU through a renewable lease (`turn` a
 | Publishing the realm | [deploy](../guide/deploy.md), [site](../guide/site.md) |
 | The kit's blocks and fonts | [blocks and fonts](../guide/blocks-and-fonts.md), [blocks/](blocks/README.md), [kit/](kit/README.md) |
 | The checks | [checks](../guide/checks.md), [check runner](../guide/check-cli.md) |
-| What the engine is, costs and lacks | [cell-engine skill](../.agents/skills/cell-engine/SKILL.md) |
+| What the engine is, costs and lacks | [cell-engine reference](../.agents/skills/cell-engine/reference.md) |

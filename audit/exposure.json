@@ -1,0 +1,153 @@
+[
+  {
+    "run": "A1",
+    "root_sha256": "3c71c507db5f993a4165ea2f6cf0bca6c13d9319381b8d9eb0dd4e0bf19dcd1d",
+    "startup_repo_descriptions": 49,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md"
+    ],
+    "search_targets": [],
+    "observed_named_excerpts": [],
+    "failed_lookups": []
+  },
+  {
+    "run": "A2",
+    "root_sha256": "3c71c507db5f993a4165ea2f6cf0bca6c13d9319381b8d9eb0dd4e0bf19dcd1d",
+    "startup_repo_descriptions": 49,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md",
+      ".agents/skills/documentation-maintenance/SKILL.md"
+    ],
+    "search_targets": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "observed_named_excerpts": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "failed_lookups": []
+  },
+  {
+    "run": "A3",
+    "root_sha256": "3c71c507db5f993a4165ea2f6cf0bca6c13d9319381b8d9eb0dd4e0bf19dcd1d",
+    "startup_repo_descriptions": 49,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md",
+      ".agents/skills/documentation-maintenance/SKILL.md"
+    ],
+    "search_targets": [
+      "AGENTS.md",
+      "guide/deploy.md"
+    ],
+    "observed_named_excerpts": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "failed_lookups": []
+  },
+  {
+    "run": "B1",
+    "root_sha256": "34f96505ba9ea7fe13729d93b648e895a272874cbec4e8053f33d43157c55fd2",
+    "startup_repo_descriptions": 3,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md",
+      ".agents/skills/developer-experience/SKILL.md",
+      ".agents/skills/developer-experience/references/facts.md"
+    ],
+    "search_targets": [],
+    "observed_named_excerpts": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "failed_lookups": []
+  },
+  {
+    "run": "B2",
+    "root_sha256": "34f96505ba9ea7fe13729d93b648e895a272874cbec4e8053f33d43157c55fd2",
+    "startup_repo_descriptions": 3,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md",
+      ".agents/skills/developer-experience/SKILL.md",
+      ".agents/skills/developer-experience/references/facts.md"
+    ],
+    "search_targets": [
+      "deploy/README.md",
+      "guide/deploy.md"
+    ],
+    "observed_named_excerpts": [
+      "deploy/README.md"
+    ],
+    "failed_lookups": []
+  },
+  {
+    "run": "B3",
+    "root_sha256": "34f96505ba9ea7fe13729d93b648e895a272874cbec4e8053f33d43157c55fd2",
+    "startup_repo_descriptions": 3,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md",
+      ".agents/skills/developer-experience/SKILL.md",
+      ".agents/skills/developer-experience/references/errors-and-apis.md"
+    ],
+    "search_targets": [
+      ".agents/skills/developer-experience/references/facts.md",
+      "guide/deploy.md"
+    ],
+    "observed_named_excerpts": [],
+    "failed_lookups": []
+  },
+  {
+    "run": "C1",
+    "root_sha256": "34f96505ba9ea7fe13729d93b648e895a272874cbec4e8053f33d43157c55fd2",
+    "startup_repo_descriptions": 0,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md"
+    ],
+    "search_targets": [
+      "guide/deploy.md"
+    ],
+    "observed_named_excerpts": [],
+    "failed_lookups": [
+      "guide/deploy.md"
+    ]
+  },
+  {
+    "run": "C2",
+    "root_sha256": "34f96505ba9ea7fe13729d93b648e895a272874cbec4e8053f33d43157c55fd2",
+    "startup_repo_descriptions": 0,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md"
+    ],
+    "search_targets": [
+      "guide/deploy.md"
+    ],
+    "observed_named_excerpts": [],
+    "failed_lookups": [
+      "guide/deploy.md"
+    ]
+  },
+  {
+    "run": "C3",
+    "root_sha256": "34f96505ba9ea7fe13729d93b648e895a272874cbec4e8053f33d43157c55fd2",
+    "startup_repo_descriptions": 0,
+    "startup_other_skill_descriptions": 77,
+    "directed_reads": [
+      "AGENTS.md"
+    ],
+    "search_targets": [
+      "guide/deploy.md"
+    ],
+    "observed_named_excerpts": [],
+    "failed_lookups": [
+      "guide/deploy.md"
+    ]
+  }
+]

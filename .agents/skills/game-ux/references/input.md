@@ -1,6 +1,6 @@
 # Input: devices, bindings, glyphs, remapping
 
-Depth for rules 1–6 of [SKILL.md](../SKILL.md). Sources in [sources.md](../sources.md). Where controls sit on a
+Depth for rules 1–6 of [reference.md](../reference.md). Sources in [sources.md](../sources.md). Where controls sit on a
 touch screen is `game-hud`'s (rules 14–21 there).
 
 ## The three families, live at once

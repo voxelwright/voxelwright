@@ -50,7 +50,7 @@ cells, and where it bends for us.
   Its reciprocity and guarantees are "in practice, constantly violated" by agents that do not play along.
 - **For us.** Players, woken cars and rule actors that climb do not reciprocate; give them static or velocity-only
   flags. The overlap pass after ORCA hides failures; count how often it moves someone, or the crowd's real
-  failure rate is invisible. Positions are absolute `f32` (see SKILL.md rule 8).
+  failure rate is invisible. Positions are absolute `f32` (see reference.md rule 8).
 
 ## Navigation: nav tiles against navmeshes
 

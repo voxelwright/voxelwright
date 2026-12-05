@@ -18,6 +18,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pr-conventions:
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: scripts
+      - run: node scripts/pr-conventions.mjs
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -124,7 +136,7 @@ jobs:
           path: .engine-core-passed
           key: *core-key
 
-  # TypeScript only: no install scripts and no Playwright browser download.
+  # TypeScript and the offline board grader: no install scripts and no Playwright browser download.
   engine-types:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -142,3 +154,4 @@ jobs:
           cache-dependency-path: engine/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npx tsc --noEmit
+      - run: node --test test/board-grade.test.mjs

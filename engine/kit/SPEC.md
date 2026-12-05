@@ -203,8 +203,8 @@ high with 4 of travel, a card 5, a menu 6, a dialog 7, and cuts a well 4 deep.
   `--vx-slide-*`, `springCurve`), so a plain key goes down in about 170 ms at contact and comes back in about
   270 ms with the same 14% carry past rest. Its side is a registered length (`--_lift`), so the
   body follows the face. A mouse resting on a plain key raises it half a voxel: the body grows up
-  and to the left and the face stays under the pointer, so the hit box never moves. A plain switch
-  slides on SLIDE the same way. With less motion a plain key or switch changes state at once. `PORT=5989 node tools/feel.mjs` checks all of it.
+  and to the left and the face stays under the pointer, so the hit box never moves. With less motion a plain
+  key or switch changes state at once. `PORT=5989 node tools/feel.mjs` checks all of it.
 
 ## 7. Motion: building and breaking
 
@@ -463,7 +463,7 @@ text face on top of them.
 
 ## 16. The kit
 
-Every registered part is in `components` in `src/index.js`, grouped in the guide
-([The kit](../../guide/kit.md#the-parts)); which tool each uses is in [BUILDING.md](BUILDING.md).
-A part's file in `src/components/` opens with a comment describing it, usually with its markup.
-The catalogue pages are under `showcase/parts/`. Button icons are in `src/core/icons.js`.
+Browse the working examples in the [parts catalog](showcase/parts/index.html).
+The [guide](../../guide/kit.md#the-parts) groups the kit's parts.
+The registry is `components` in `src/index.js`. A part's file in `src/components/` opens
+with a comment describing it, usually with its markup. Button icons are in `src/core/icons.js`.

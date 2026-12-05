@@ -154,7 +154,7 @@ export const thing = {
 
 Omit `build` for a part that only adds behaviour. Inside `build`, `m.part(name)` gives a `Part` with `box`, `slab`, `carve`, `plot` and `text`; take every depth from `live.look` (`rise`, `travel`, `well`, `slab`, `float`, `dialog`, `groove`), never a number; use only the kit's materials, so a theme can recolour them.
 
-Before writing one, decide what real object it is. BUILDING.md has the five tools (key, surface, groove, well and float, plus "none") and a settled table of which tool each part uses. The short version:
+Before writing one, decide what real object it is. BUILDING.md has the five tools (key, surface, groove, well and float, plus "none") and links to the working specimens in the parts catalog. The short version:
 
 1. Reach for "none" first. A part that is only words gets no voxels.
 2. Only what can be pressed stands up. One main action per group.
@@ -202,4 +202,4 @@ PORT=5989 node tools/links.mjs          # every showcase page loads
 PORT=5989 node tools/default.mjs        # which renderer draws in each case
 ```
 
-[HILL.md](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/HILL.md) lists the full set of gates and how a change to the look is judged. Run `npm test` in `site/` for the tailored build. For any visual change, follow the `ui-craft` skill's screenshot and review loop ([SKILL.md](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/ui-craft/SKILL.md)).
+[HILL.md](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/HILL.md) lists the full set of gates and how a change to the look is judged. Run `npm test` in `site/` for the tailored build. For any visual change, follow the `ui-craft` skill's screenshot and review loop ([reference.md](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/ui-craft/reference.md)).

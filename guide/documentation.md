@@ -7,9 +7,9 @@ Every README, skill and guide page names the source it describes. When that sour
 
 Five checks run in `npm run check -- --ci`:
 
-- **`skills`** checks every skill's YAML frontmatter and its `.claude/skills/` symlink.
+- **`skills`** checks the on-demand reference library.
 - **`docs`** compares each page with the source it is bound to, and checks every path, link, command and flag it mentions.
-- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates.
+- **`docs-mentions`** runs the unit tests for documentation, verification routing, reference lookup and the dispatch log.
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 

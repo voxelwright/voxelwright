@@ -1,6 +1,6 @@
 # Checks and flakes
 
-Depth for rules 2 to 4 of [SKILL.md](../SKILL.md). Sources in [sources.md](../sources.md).
+Sources in [sources.md](../sources.md).
 
 ## What Google measured
 

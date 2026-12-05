@@ -1,6 +1,6 @@
 """Extract San Francisco neighborhood storefronts, plazas, and street furniture from compliant open data.
 
-Sources (see DATA-LICENSES.md and .agents/skills/bay-sources/SKILL.md):
+Sources (see DATA-LICENSES.md and .agents/skills/bay-sources/reference.md):
   - Overture Maps Places (2026-11-18.0/places.pmtiles): CDLA-Permissive-2.0 / Apache-2.0
   - OpenStreetMap (plazas, squares, parks, benches, bookcases, fountains, shops): ODbL 1.0
   - DataSF Recreation & Parks Properties (gtr9-ntp6): PDDL 1.0

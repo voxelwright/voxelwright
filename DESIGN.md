@@ -23,12 +23,11 @@
 
 The [kit specification](engine/kit/SPEC.md) covers how light travels through materials, where indicators
 sit when unlit, how shortcut caps stand above text, and how hardware moves and sounds. Use the
-[UI Craft review](.agents/skills/ui-craft/SKILL.md) to judge the result under the hand.
+[UI Craft review](.agents/skills/ui-craft/reference.md) to judge the result under the hand.
 
 ## Game HUD
 
-The controls laid over the realm's picture while someone plays follow their own rules, in the
-[game HUD skill](.agents/skills/game-hud/SKILL.md). Nothing but the open tool wheel covers the character's box.
+The [game HUD](.agents/skills/game-hud/reference.md) keeps the character visible during play. Only the open tool wheel covers the character's box.
 The corners and edges hold the controls, and tools are chosen from a wheel with the number keys as a
 second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, `explore.ts` or
 `input.ts`. `engine/test/sf-hud.mjs` fails a control that meets the character's box.
@@ -37,5 +36,5 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
 
 Everything else the player meets (the first minutes, keyboard, touch and gamepad and switching between them,
 menus and focus, waiting, errors and recovery, text size, contrast, colour, motion comfort, captions, and making
-by talking) follows the [game UX skill](.agents/skills/game-ux/SKILL.md). Read it with the HUD skill before
+by talking) follows the [game UX reference](.agents/skills/game-ux/reference.md). Read it with the HUD reference before
 changing a menu, a panel, a prompt or an input path.

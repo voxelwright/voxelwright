@@ -21,4 +21,4 @@ confirmed.
 
 The first pass (also 2026-11-21) opened Apple's game-controls and accessibility pages, XAG 101, 102 and 107,
 the Game Accessibility Guidelines list, Android's touch target page, the Minecraft wiki's Hotbar page, Wikipedia's
-pie menu page (citing Callahan et al. 1988) and Hoober's 2013 UXmatters study. SKILL.md cites them inline.
+pie menu page (citing Callahan et al. 1988) and Hoober's 2013 UXmatters study. reference.md cites them inline.

@@ -50,7 +50,7 @@ Our traffic is kinematic: cars ride lanes in `street.ts` and become physics bodi
   distance at `0.8·effBrake` fits), stop signs with an occupancy map, left turns yielding to oncoming cars, a local
   detour search, and timeouts that recycle stuck cars.
 - What the sources give: lights as standing vehicles (Treiber). No source opened for this skill measures
-  junction deadlock handling in games; judge recycling by whether a player can see it (SKILL.md rule 13).
+  junction deadlock handling in games; judge recycling by whether a player can see it (reference.md rule 13).
 
 ## Pedestrians and cars
 

@@ -1,6 +1,6 @@
 # Rust craft for the engine core
 
-Read with [../SKILL.md](../SKILL.md) rules 4 to 11. Quotes are from pages listed in [../sources.md](../sources.md).
+Read with [../reference.md](../reference.md) rules 4 to 11. Quotes are from pages listed in [../sources.md](../sources.md).
 How the crate is built and loaded is `rust-wasm-core`; hot-loop speed is `performance`.
 
 ## Panics, `Result` and the trap

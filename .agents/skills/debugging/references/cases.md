@@ -1,7 +1,7 @@
 # Cases from this repository
 
 Each case is told from its issue or PR, read on 2026-12-01. For each: what was seen, how the cause was found,
-what the cause was, what now guards it, and the lesson. The rule numbers point to `SKILL.md`.
+what the cause was, what now guards it, and the lesson. The rule numbers point to `reference.md`.
 
 ## 1. Slow motion lost in San Francisco (#317 → #321 → #331)
 

@@ -3,7 +3,7 @@
 // with >=200x200 visible viewport per YouTube ToS). Spotify and Apple Music remain ready in code behind
 // `ENABLED_STREAMING_PROVIDERS` (disabled in the UI until developer accounts are configured, or `?radio_providers=all`).
 //
-// See `.agents/skills/streaming-music/SKILL.md` for grounded vendor requirements, ToS rules, and limits.
+// See `.agents/skills/streaming-music/reference.md` for grounded vendor requirements, ToS rules, and limits.
 
 export type ProviderId = 'fm' | 'youtube' | 'spotify' | 'apple'
 export type ExternalProviderId = 'youtube' | 'spotify' | 'apple'

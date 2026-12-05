@@ -1,6 +1,6 @@
 # Frames, angles, matrices and quaternions
 
-Read with [../SKILL.md](../SKILL.md) rules 1 to 6. Renormalising quaternions, the hemisphere check before a blend,
+Read with [../reference.md](../reference.md) rules 1 to 6. Renormalising quaternions, the hemisphere check before a blend,
 and wrapping angles without loops are `simulation-numerics` rule 10; they are not repeated here.
 
 ## Our frame

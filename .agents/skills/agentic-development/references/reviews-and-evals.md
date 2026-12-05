@@ -1,6 +1,6 @@
 # Reviews, judges and evaluating agents
 
-Depth for rules 2, 5, 7 and 10 of [SKILL.md](../SKILL.md). Sources are in [sources.md](../sources.md).
+Depth for rules 2, 5, 7 and 10 of [reference.md](../reference.md). Sources are in [sources.md](../sources.md).
 
 ## Why a model checking its own work is weak
 

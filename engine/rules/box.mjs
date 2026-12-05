@@ -15,7 +15,7 @@
 //     rule that a quiet one lets run.
 //   - The clock, kept by the world (run.mjs): what the count does not see (a regex that backtracks, a native sort)
 //     is ended with the rule's whole thread.
-// Why QuickJS and not V8 in the thread itself: .agents/skills/quickjs-sandbox/SKILL.md.
+// Why QuickJS and not V8 in the thread itself: .agents/skills/quickjs-sandbox/reference.md.
 import { newQuickJSWASMModuleFromVariant, newVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-wasmfile-release-sync'
 

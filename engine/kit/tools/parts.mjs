@@ -2,7 +2,9 @@
 // check under tools/parts. Prints one line a run and the failing lines under it.
 //   PORT=5989 node tools/parts.mjs [name ...]      exit 1 if anything fails
 import { readdir } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+
+execFileSync('python3', ['tools/specimen-index.py'], { stdio: 'inherit' });
 
 const only = process.argv.slice(2);
 const pages = (await readdir('showcase/parts')).filter((n) => n.endsWith('.html')).map((n) => n.slice(0, -5)).filter((n) => n !== 'index' && (!only.length || only.includes(n))).sort();

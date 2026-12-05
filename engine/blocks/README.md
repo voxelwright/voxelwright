@@ -56,4 +56,4 @@ kit's tools expect. Use this one when you work on the renderer itself.
 The pages and scripts in `proof/` (`index.html`, `proof.js`, `run.mjs`, `look.mjs`,
 `showcase.mjs`, `cost.mjs`, `stand.mjs`) run against `node blocks/serve.mjs` (default port `5990`).
 They were the measurements behind choosing one canvas per part. The findings are in the guide page and in the `raw-webgpu` skill
-(`../../.agents/skills/raw-webgpu/SKILL.md`).
+(`../../.agents/skills/raw-webgpu/reference.md`).

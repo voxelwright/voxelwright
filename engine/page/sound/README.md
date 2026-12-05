@@ -2,7 +2,7 @@
 
 Every sound the engine plays is synthesised here as it plays, from patches: small JSON objects that describe what is struck, plucked, blown or rubbed. No recording is used. `dsp.ts` is the synthesiser and runs on the audio thread as an AudioWorklet; everything else runs on the page's main thread and decides what to play, where and how loud.
 
-The concepts, the patch form, the signal chain and how sound is judged are in [guide/sound.md](../../../guide/sound.md). The sources and measurements behind it are in the [game-sound skill](../../../.agents/skills/game-sound/SKILL.md).
+The concepts, the patch form, the signal chain and how sound is judged are in [guide/sound.md](../../../guide/sound.md). The sources and measurements behind it are in the [game-sound reference](../../../.agents/skills/game-sound/reference.md).
 
 **Two rules hold in every file here.** A patch is data and is never run: `patch()` in `patch.ts` is its only reader and refuses anything outside the form. Loudness is capped inside `dsp.ts`, after everything, so no patch or level can exceed `CEILING`.
 

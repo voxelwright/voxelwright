@@ -37,7 +37,13 @@ jobs:
             site/package-lock.json
             deploy/package-lock.json
 
-      # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
+      - name: require production egg media
+        if: github.repository == 'voxelwright/voxelwright' && vars.EGG_OVERLAY_TAG == ''
+        run: |
+          echo 'Set EGG_OVERLAY_TAG before publishing the production Workers.' >&2
+          exit 1
+
+      # Other installations opt in before either build. The release tag pins the bytes we unpack, so it keys the cache.
       - name: cache egg media
         id: egg-cache
         if: vars.EGG_OVERLAY_TAG != ''

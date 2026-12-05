@@ -1,6 +1,6 @@
 # Data licences
 
-Each layer keeps its source terms when baked. Local Bay packs and derived tiles live outside Git. The tracked SF pilot release manifests and landing metadata include credits for their inputs. Planet tiles use Overture. The page's blended tiles can contain both Overture and local lidar. Credit each contributing source when distributing the corresponding data. [Source checks and release details](.agents/skills/bay-sources/SKILL.md)
+Each layer keeps its source terms when baked. Local Bay packs and derived tiles live outside Git. The tracked SF pilot release manifests and landing metadata include credits for their inputs. Planet tiles use Overture. The page's blended tiles can contain both Overture and local lidar. Credit each contributing source when distributing the corresponding data. [Source checks and release details](.agents/skills/bay-sources/reference.md)
 
 | Layer | Source and attribution | Terms |
 | --- | --- | --- |

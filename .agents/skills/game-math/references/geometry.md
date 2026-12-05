@@ -1,6 +1,6 @@
 # Rays, boxes, grids and closest points
 
-Read with [../SKILL.md](../SKILL.md) rules 7 to 9. Quotes are from sources in [../sources.md](../sources.md).
+Read with [../reference.md](../reference.md) rules 7 to 9. Quotes are from sources in [../sources.md](../sources.md).
 Float comparison in general is `simulation-numerics` rule 8; this file is about geometric predicates.
 
 ## Ray against box: the slab test

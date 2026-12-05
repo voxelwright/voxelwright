@@ -10,7 +10,7 @@ pages move; re-open before quoting a number in a new rule.
 | Source | Used for | Verdict |
 |---|---|---|
 | [AGENTS.md](../../../AGENTS.md) | Failed or interrupted actions never become success; every owner-found fault becomes a check | Opened |
-| [DESIGN.md](../../../DESIGN.md), [game-hud](../game-hud/SKILL.md) | What is already ruled for the HUD; rule numbers cited as HUD n | Opened |
+| [DESIGN.md](../../../DESIGN.md), [game-hud](../game-hud/reference.md) | What is already ruled for the HUD; rule numbers cited as HUD n | Opened |
 | [engine/kit/SPEC.md](../../../engine/kit/SPEC.md) §4, §6, §7, §10, §11 | Palette roles and text contrast, press springs, motion by frequency, accessibility, plain version | Opened |
 | PR #351 (`gh pr view 351`) | Portrait `.drive-util` offset moved from `+72px` to `+88px`; recorder skips layout checks under the on-screen keyboard | Opened |
 | #304 comments (`gh issue view 304 --comments`) | Batch 1's 2026-12-01 `sports.rs` test: reviewers given skill material found fewer defects than reviewers given nothing | Opened |

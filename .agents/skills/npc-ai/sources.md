@@ -113,5 +113,5 @@ listed with what was opened instead; nothing else is taken from them.
   https://arxiv.org/pdf/2611.05427 **(lead)** — adoption shares, 32 of 42, seven, 2.6 to 15 s.
 - Martin Braas Andreasen, Lukas Esterle, "Fixed-Persona SLMs with Modular Memory: Scalable NPC Dialogue on
   Consumer Hardware", 2025. https://arxiv.org/pdf/2511.10277 **(lead)** — RTX 2070 Super, TTFT, 5.49 s, 34.58 s.
-- Our own measurements of the model binary: `.agents/skills/claude-code-headless/SKILL.md` (first word 0.6 to
+- Our own measurements of the model binary: `.agents/skills/claude-code-headless/reference.md` (first word 0.6 to
   0.7 s when started ahead).

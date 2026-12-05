@@ -110,7 +110,7 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 - `?view=2d`, the footer's "Plain page" link, reduced motion or no WebGPU keep a page plain.
 - A part the site needs and the kit lacks goes into the kit, not into `static/site.css`.
 
-The design rules are in the [site-craft skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/site-craft/SKILL.md).
+The design rules are in the [site-craft reference](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/site-craft/reference.md).
 
 ## The landing
 

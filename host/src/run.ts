@@ -33,8 +33,8 @@ export type StageEvent = { stage: string } | { stage: 'check'; check: string; pa
 export const candidateId = (executor: string) => `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')}-${randomBytes(3).toString('hex')}-${executor}`
 
 export function instructions(request: string, repo: string): string {
-  const uiCraft = existsSync(join(repo, '.agents/skills/ui-craft/SKILL.md'))
-    ? 'Follow the rubric in .agents/skills/ui-craft/SKILL.md for look and feel. You cannot open a browser here;\n  the controller takes the screenshot, so judge the scene from the code and the existing plugins.\n'
+  const uiCraft = existsSync(join(repo, '.agents/skills/ui-craft/reference.md'))
+    ? 'Follow the rubric in .agents/skills/ui-craft/reference.md for look and feel. You cannot open a browser here;\n  the controller takes the screenshot, so judge the scene from the code and the existing plugins.\n'
     : ''
   return `You are changing a candidate copy of Village, a family home rendered as a 3D browser scene in home/
 (TypeScript, Vite, three.js on WebGPU, every piece a Cordis plugin). Someone in the family asked:
@@ -42,7 +42,7 @@ export function instructions(request: string, repo: string): string {
 "${request}"
 
 Do it as one new home plugin:
-- Read .agents/skills/village-home-stack/SKILL.md and two existing files in home/src/plugins/ first.
+- Read .agents/skills/village-home-stack/reference.md and two existing files in home/src/plugins/ first.
 - Add home/src/plugins/<name>.ts in the same shape: default export { name, inject: ['stage'], apply(ctx) },
   objects added with own(ctx, ...), and the import.meta.hot line at the end.
 - main.ts loads every file in home/src/plugins/ by itself. Do not edit main.ts.

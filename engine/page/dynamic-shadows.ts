@@ -10,7 +10,7 @@
 //   - Depth-only instanced OBB/proxy box caster pipeline (up to 2,048 boxes in 1 draw call)
 //   - Depth-only rigid triangle-list mesh caster (`drawMesh`) + `pieces.ts` merged-face caster (`drawPieceFaces`)
 //   - Safari-safe `DYNAMIC_SHADOW_WGSL` sampling library using `textureSampleCompareLevel`
-//     (safe inside branches & loops per `raw-webgpu/SKILL.md`), 4-tap rotated PCF with
+//     (safe inside branches & loops per `raw-webgpu/reference.md`), 4-tap rotated PCF with
 //     hardware bilinear comparison filtering, normal-offset receiver bias, and smooth cascade cross-fade
 //
 // Units: 1 cell = 0.1 m (10 cells = 1 m), Y-up world space, `sunDir` pointing toward the sun

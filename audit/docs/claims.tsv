@@ -1,0 +1,474 @@
+path	lines	class	claim	anchor	evidence_or_target
+.github/pull_request_template.md	3	restates code	Release tooling consumes the PR's notes.	deploy/release.mjs	Extraction prefers the release-notes section and appends references.
+.github/pull_request_template.md	3	restates code	Internal-only work can use none.	deploy/release.mjs	Extractor recognizes the none marker.
+.github/pull_request_template.md	3-5	judgment	Write what players or visitors notice.	deploy/release.mjs	Compare the notes to the visible change and remove internal implementation and check details.
+.github/pull_request_template.md	3	mechanically enforceable	Keep release notes to one or two sentences or short bullets.	deploy/release.mjs	Lint section length, allow the none marker.
+.github/pull_request_template.md	13	mechanically enforceable	Report the root check.	CONTRIBUTING.md	Compare the result to the tested head.
+.github/pull_request_template.md	15	mechanically enforceable	Identify the issue the PR closes.	CONTRIBUTING.md	Validate the closing reference.
+CONTRIBUTING.md	3	judgment	Walk the city before contributing.	AGENTS.md	Experience the flow the change will affect.
+CONTRIBUTING.md	3	judgment	Read the project map and component README.	AGENTS.md	Identify the affected component and its local checks.
+CONTRIBUTING.md	3	judgment	Agents read working rules and read DESIGN before UI work.	AGENTS.md	Review proposed UI against the current interaction rules.
+CONTRIBUTING.md	7	mechanically enforceable	Track each change in an issue.	AGENTS.md	Check for a linked, existing issue on the PR.
+CONTRIBUTING.md	7	mechanically enforceable	Use feature/<issue>-<name>.	AGENTS.md	Validate the head ref and match its issue.
+CONTRIBUTING.md	7	mechanically enforceable	Prefix commit subjects with the issue number in brackets.	AGENTS.md	Parse the submitted commit list.
+CONTRIBUTING.md	7	judgment	Exercise the changed flow by hand.	AGENTS.md	Reproduce the contributor's action in the modified application.
+CONTRIBUTING.md	7	mechanically enforceable	Run component tests and root gate after incorporating current main.	AGENTS.md	Match tested commit and ancestry to the PR head.
+CONTRIBUTING.md	7	restates code	Authors can supply custom release wording.	deploy/release.mjs	Release note extraction prefers the named section when present.
+CONTRIBUTING.md	11	restates code	The root runner omits component suites.	scripts/checks.mjs	Read the root manifest and the package-specific test commands.
+CONTRIBUTING.md	34	mechanically enforceable	Include the root result line in the PR.	scripts/checks.mjs	Match the line against the run for the reviewed head.
+CONTRIBUTING.md	44	restates code	Source changes require a page change or documented exception.	scripts/doc-coverage.mjs	Coverage computes affected components and recognizes Docs-unchanged.
+CONTRIBUTING.md	44	judgment	Use an exception only when the pages still hold.	scripts/doc-coverage.mjs	Compare the described behavior to the actual source diff.
+CONTRIBUTING.md	54	judgment	Outside contributions need the owner's approval.	CLA.md	Determine whether this contributor has accepted the agreement and has authority.
+CONTRIBUTING.md	60	mechanically enforceable	An owner's agent can merge after required checks pass.	AGENTS.md	Limit merge permission to authorized identities with green checks.
+DESIGN.md	5-7	judgment	Choose a familiar control whose gesture predicts the result.	engine/kit/SPEC.md	Have someone familiar with the device operate it at normal size.
+DESIGN.md	12-13	mechanically enforceable	Vary the finish without changing action, accessible name or setting.	engine/kit/SPEC.md	Capture role, name, value and activation before and after a theme swap.
+DESIGN.md	12-16	judgment	Allow case, caps and lighting to vary independently.	engine/kit/SPEC.md	Try contrasting finishes and a continuous desk mat across adjacent controls.
+DESIGN.md	19-21	mechanically enforceable	Provide a working specimen per new physical control family.	engine/kit/tools/physical-specimens.mjs	Compare new family registrations to the specimen set and render each.
+DESIGN.md	19-21	judgment	Operate a control next to its siblings at normal size.	engine/kit/tools/physical-specimens.mjs	Inspect the close-up for construction and the bank for fit.
+DESIGN.md	24-26	judgment	Use the UI Craft review.	.agents/skills/ui-craft/SKILL.md	Review the control in use against the cited process.
+DESIGN.md	30-34	mechanically enforceable	Keep controls clear of the character except the open wheel.	engine/test/sf-hud.mjs	Run the HUD overlap assertion.
+DESIGN.md	32-33	mechanically enforceable	Provide wheel and number-key routes for tool selection.	engine/test/sf-hud.mjs	Exercise each route and compare selected tools.
+DESIGN.md	32-34	judgment	Consult the HUD guidance before changing the listed input and HUD files.	.agents/skills/game-hud/SKILL.md	Review placement and reachability in actual play.
+DESIGN.md	38-41	judgment	Use both UX and HUD guidance for menus, panels, prompts and input paths.	.agents/skills/game-ux/SKILL.md	Check first use, focus, modality and recovery in the changed flow.
+deploy/README.md	74	mechanically enforceable	Keep the production egg tag and include local media on ship.	deploy/ship.mjs	Inspect tag settings and exercise build with a media fixture.
+deploy/README.md	114	judgment	Owner approves changes to public routing.	AGENTS.md	Check the intended reachability change against the owner's authorization.
+deploy/README.md	171	judgment	Owner decides on a paid plan.	AGENTS.md	Verify authorization before incurring charges.
+engine/bay/README.md	89	mechanically enforceable	Judge new tile releases at the fixed street and overhead views.	engine/bay/panel_gate.py	Check view coverage and score floors.
+engine/bay/README.md	112	mechanically enforceable	Exclude experimental evidence overrides from releases.	engine/bay/panel_gate.py	Validate staging configuration and source selection.
+engine/bay/render_checks.py	217-218	mechanically enforceable	Supply the judge all four images including enlarged halves.	engine/bay/render_checks.py	Validate the image set admitted to the evaluation.
+engine/bay/render_checks.py	220-239	judgment	Report only defects visible in the render compared with the photo.	engine/bay/render_checks.py	Locate each defect in the source images and assess whether it reads immediately.
+engine/bay/render_checks.py	235-239	mechanically enforceable	Return the named defect, clarity and position as JSON.	engine/bay/render_checks.py	Validate the returned schema and enum independently of visual judgment.
+engine/ears/README.md	56	judgment	Reserve held clips for evaluation.	engine/ears/README.md	Keep their seeds and results out of patch tuning; compare generalization.
+engine/kit/BUILDING.md	5-6	mechanically enforceable	Serve the showcase from the kit when working on parts.	engine/kit/tools/serve.mjs	Start the server and require a successful parts index response.
+engine/kit/BUILDING.md	11-12	mechanically enforceable	Keep the plain interface usable without script.	engine/kit/tools/shift.mjs	Exercise native controls with JS disabled.
+engine/kit/BUILDING.md	11-12	mechanically enforceable	Keep geometry fixed as voxels arrive.	engine/kit/tools/shift.mjs	Compare bounding boxes before and after adoption.
+engine/kit/BUILDING.md	17-18	judgment	Separate content within a single surface per region.	engine/kit/SPEC.md	Judge whether grooves or wells explain grouping without redundant cards.
+engine/kit/BUILDING.md	19	mechanically enforceable	Backlight keys and brighten the light on press.	engine/kit/SPEC.md	Compare resting and pressed pixels.
+engine/kit/BUILDING.md	20-21	mechanically enforceable	Reserve shattering for destruction or explicit play.	engine/kit/SPEC.md	Test actions that retain the item for absence of crumble.
+engine/kit/BUILDING.md	22-23	judgment	Give parts the construction of a recognizable physical device.	engine/kit/SPEC.md	Review the control at hand scale.
+engine/kit/BUILDING.md	29	judgment	Use the specified treatment for Key.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A cap standing on a ring of light. The light lies on the surface round its foot and flares when the key goes down. What you press to make something happen. `ring()` under a cap; see `key` in `src/looks/lit.js`
+engine/kit/BUILDING.md	30	judgment	Use the specified treatment for Surface.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: One slab. One per region (a window, a panel, a dialog). Never one per block of content. `.vx-card`
+engine/kit/BUILDING.md	31	judgment	Use the specified treatment for Groove.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A thin channel cut into the surface, with light in it. Parting what is on one surface: header from body, a sidebar, a quote's rule, the mark of the current row. A few per screen. `.vx-groove`
+engine/kit/BUILDING.md	32	judgment	Use the specified treatment for Well.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A hole a level below the surface, lit from its rim. What you put something into (fields), and at most one thing per screen that is read as set apart (a log, code). Tracks and trenches things slide or fill in. `hole()`; `.vx-recess`
+engine/kit/BUILDING.md	33	judgment	Use the specified treatment for Float.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A slab above everything, on a light that says what it is. What appears for a moment: a menu, a notice, a popover. see `notice` in `src/looks/lit.js`
+engine/kit/BUILDING.md	34	judgment	Use the specified treatment for None.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: Words and pictures on the surface. Most of what a page holds. plain HTML and CSS
+engine/kit/BUILDING.md	38-39	judgment	Start with plain words when the content needs no mechanism.	engine/kit/SPEC.md	Judge whether adding geometry implies a false affordance.
+engine/kit/BUILDING.md	40-41	judgment	Height should communicate pressability.	engine/kit/SPEC.md	Ask what appears actionable in the screenshot.
+engine/kit/BUILDING.md	42-44	judgment	Use light and colour with the prescribed meanings.	engine/kit/SPEC.md	Inspect states across success, destructive and room lighting.
+engine/kit/BUILDING.md	45-46	mechanically enforceable	Allow one main key per action group.	engine/kit/SPEC.md	Count main-kind attributes within each group.
+engine/kit/BUILDING.md	47-48	mechanically enforceable	Use depression for a press and crumble only on destruction or play.	engine/kit/SPEC.md	Test model state during activation and removal.
+engine/kit/BUILDING.md	49-50	mechanically enforceable	Use the text face for reading and the key face for key legends.	engine/kit/SPEC.md	Compare computed fonts to tokens for representative elements.
+engine/kit/BUILDING.md	51-52	judgment	Keep cubes legible without added texture.	engine/kit/SPEC.md	Review the surface beside other parts at normal size.
+engine/kit/BUILDING.md	53-56	mechanically enforceable	Use consistent markers for on, current and focus.	engine/kit/SPEC.md	Exercise those three states and compare their parts to reference states.
+engine/kit/BUILDING.md	60-61	judgment	Build the physical mechanism at hand scale.	engine/kit/SPEC.md	Compare grip, thickness and motion to the selected device.
+engine/kit/BUILDING.md	65	judgment	Use the specified treatment for What you press.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A keycap: a body and a top one voxel smaller all round, on its light `cap()` on `ring()`. Every cap in the kit is drawn by `cap()`; never draw one with `slab()`
+engine/kit/BUILDING.md	66	judgment	Use the specified treatment for What slides.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A knob in a slot, the slot in a bezel that stands a voxel proud; ridges on the knob to grip `bezel()` round `hole()`; see the switch in `src/looks/lit.js`
+engine/kit/BUILDING.md	67	mechanically enforceable	Use the specified treatment for What fills.	engine/kit/BUILDING.md	Assert the specified markup, model or interaction on the specimen: A row of lamps in a slot, each two voxels of light, a voxel apart; one that is not lit is a dark stud see `bar` in `src/looks/lit.js`
+engine/kit/BUILDING.md	68	mechanically enforceable	Use the specified treatment for What shows a state.	engine/kit/BUILDING.md	Assert the specified markup, model or interaction on the specimen: A lamp in a collar `.vx-lamp`
+engine/kit/BUILDING.md	69	judgment	Use the specified treatment for What you type or read in.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A window cut into the panel, lit from its rim `hole()` with a light for its wall
+engine/kit/BUILDING.md	70	judgment	Use the specified treatment for A region.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A thick panel, bolted down at its corners `.vx-card` (bolts come by themselves on a large one)
+engine/kit/BUILDING.md	71	judgment	Use the specified treatment for What appears for a moment.	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: A plate above everything, on its light. A plate, not a keycap: its top has no step `ring()` and `slab()`
+engine/kit/BUILDING.md	75-76	judgment	Reuse the established keycap and sliding mechanism.	engine/kit/SPEC.md	Inspect the new part alongside existing mechanisms.
+engine/kit/BUILDING.md	77-78	mechanically enforceable	Keep words off steel hardware.	engine/kit/SPEC.md	Inspect labelled faces and their assigned materials.
+engine/kit/BUILDING.md	79-80	judgment	Use a bezel for moving slots.	engine/kit/SPEC.md	Review the slot and what moves in it.
+engine/kit/BUILDING.md	81-83	mechanically enforceable	Source depths from the active look.	engine/kit/SPEC.md	Lint literal depths in part definitions and exercise two looks.
+engine/kit/BUILDING.md	84-85	mechanically enforceable	Keep legends as DOM text.	engine/kit/SPEC.md	Read accessibility tree and selection after adoption.
+engine/kit/BUILDING.md	89-90	judgment	Raise objections to the assigned part treatment separately.	engine/kit/SPEC.md	Review the proposal in the context of the part catalogue.
+engine/kit/BUILDING.md	102	judgment	Use the specified treatment for radio group.	engine/kit/showcase/parts/radio.html	Compare the actual part with the prescribed design: Latching push-buttons in steel collars, their corners stepped (the checkbox's latch); the chosen one latched down with its lamp lit. Arrow keys move the choice.
+engine/kit/BUILDING.md	103	mechanically enforceable	Use the specified treatment for select (native).	engine/kit/showcase/parts/select.html	Assert the specified markup, model or interaction on the specimen: A key with a chevron: it opens the browser's own picker.
+engine/kit/BUILDING.md	104	mechanically enforceable	Use the specified treatment for label.	engine/kit/showcase/parts/label.html	Assert the specified markup, model or interaction on the specimen: None: words.
+engine/kit/BUILDING.md	105	judgment	Use the specified treatment for field with error and validation.	engine/kit/showcase/parts/validation.html	Compare the actual part with the prescribed design: The well. Invalid: the rim is red, and the message below is words beside a red lamp. Valid needs nothing.
+engine/kit/BUILDING.md	106	judgment	Use the specified treatment for floating label.	engine/kit/showcase/parts/floating-label.html	Compare the actual part with the prescribed design: The well; the label is words that rest inside and move above the well when it has focus or holds something.
+engine/kit/BUILDING.md	107	judgment	Use the specified treatment for input group.	engine/kit/showcase/parts/input-group.html	Compare the actual part with the prescribed design: One well holding the input and its add-on words. A key that belongs to it stands beside the well, not in it.
+engine/kit/BUILDING.md	108	mechanically enforceable	Use the specified treatment for number stepper.	engine/kit/showcase/parts/stepper.html	Assert the specified markup, model or interaction on the specimen: A well for the number, two small keys (minus, plus) beside it.
+engine/kit/BUILDING.md	109	mechanically enforceable	Use the specified treatment for toggle button.	engine/kit/showcase/parts/toggle-button.html	Assert the specified markup, model or interaction on the specimen: A key that stays down while on, with its light held bright.
+engine/kit/BUILDING.md	110	judgment	Use the specified treatment for toggle group.	engine/kit/showcase/parts/toggle-group.html	Compare the actual part with the prescribed design: One of many: a bank of latching keys in a slot with a bezel; the chosen one latched down on its light. Several of many: toggle buttons side by side.
+engine/kit/BUILDING.md	111	mechanically enforceable	Use the specified treatment for button group.	engine/kit/showcase/parts/button-group.html	Assert the specified markup, model or interaction on the specimen: Keys three voxels apart, read as one group (nearer, a cap's side is drawn over the key before it).
+engine/kit/BUILDING.md	112	mechanically enforceable	Use the specified treatment for close button.	engine/kit/showcase/parts/close-button.html	Assert the specified markup, model or interaction on the specimen: A small ordinary key with the cross icon. Its target is still 44 px.
+engine/kit/BUILDING.md	118	judgment	Use the specified treatment for prose (headings, links, quote, lists).	engine/kit/showcase/parts/prose.html	Compare the actual part with the prescribed design: None, but a quote's rule is a vertical groove.
+engine/kit/BUILDING.md	119	mechanically enforceable	Use the specified treatment for code block.	engine/kit/showcase/parts/code-block.html	Assert the specified markup, model or interaction on the specimen: A recess.
+engine/kit/BUILDING.md	120	mechanically enforceable	Use the specified treatment for kbd.	engine/kit/showcase/parts/kbd.html	Assert the specified markup, model or interaction on the specimen: A miniature keycap with a visible top for its legend; the native `<kbd>` stays inline and out of the tab order.
+engine/kit/BUILDING.md	121	judgment	Use the specified treatment for table.	engine/kit/showcase/parts/table.html	Compare the actual part with the prescribed design: None. One groove between head and body; rows are parted by space or a hairline in `--vx-slate`.
+engine/kit/BUILDING.md	122	judgment	Use the specified treatment for figure and image.	engine/kit/showcase/parts/figure.html	Compare the actual part with the prescribed design: The picture is set in a recess; the caption is words.
+engine/kit/BUILDING.md	123	mechanically enforceable	Use the specified treatment for aspect ratio.	engine/kit/showcase/parts/aspect-ratio.html	Assert the specified markup, model or interaction on the specimen: None (layout only).
+engine/kit/BUILDING.md	124	judgment	Use the specified treatment for separator.	engine/kit/showcase/parts/separator.html	Compare the actual part with the prescribed design: The groove, lying or standing, with an optional word in the middle.
+engine/kit/BUILDING.md	125	mechanically enforceable	Use the specified treatment for badge.	engine/kit/showcase/parts/badge.html	Assert the specified markup, model or interaction on the specimen: A lamp and a word. A count is words. No box.
+engine/kit/BUILDING.md	126	judgment	Use the specified treatment for callout (alert).	engine/kit/showcase/parts/callout.html	Compare the actual part with the prescribed design: Words on the surface with a vertical groove at their left in the light of its kind. Not a card.
+engine/kit/BUILDING.md	127	judgment	Use the specified treatment for avatar.	engine/kit/showcase/parts/avatar.html	Compare the actual part with the prescribed design: A picture or initials set in a small well.
+engine/kit/BUILDING.md	128	judgment	Use the specified treatment for item.	engine/kit/showcase/parts/item.html	Compare the actual part with the prescribed design: None: a row of words (title, a line under it, something trailing).
+engine/kit/BUILDING.md	129	mechanically enforceable	Use the specified treatment for breadcrumb.	engine/kit/showcase/parts/breadcrumb.html	Assert the specified markup, model or interaction on the specimen: None: words parted by chevrons.
+engine/kit/BUILDING.md	130	judgment	Use the specified treatment for pagination.	engine/kit/showcase/parts/pagination.html	Compare the actual part with the prescribed design: A trench of seats (the current page is the key in it), with previous and next as small keys.
+engine/kit/BUILDING.md	131	judgment	Use the specified treatment for skeleton.	engine/kit/showcase/parts/skeleton.html	Compare the actual part with the prescribed design: Shallow trenches the size of what is coming, with one soft light passing along them.
+engine/kit/BUILDING.md	132	mechanically enforceable	Use the specified treatment for spinner.	engine/kit/showcase/parts/spinner.html	Assert the specified markup, model or interaction on the specimen: A small ring of light cubes that take turns.
+engine/kit/BUILDING.md	133	mechanically enforceable	Use the specified treatment for empty state.	engine/kit/showcase/parts/empty-state.html	Assert the specified markup, model or interaction on the specimen: Words and one key.
+engine/kit/BUILDING.md	134	judgment	Use the specified treatment for scroll area.	engine/kit/showcase/parts/scroll-area.html	Compare the actual part with the prescribed design: A recess that scrolls; its bar is a thin trench with a small key in it.
+engine/kit/BUILDING.md	135	judgment	Use the specified treatment for scroll spy.	engine/kit/showcase/parts/scroll-spy.html	Compare the actual part with the prescribed design: Words, with an accent groove that moves to the current one.
+engine/kit/BUILDING.md	136	judgment	Use the specified treatment for list group.	engine/kit/showcase/parts/list-group.html	Compare the actual part with the prescribed design: Rows of words parted by hairlines; the current row is marked by an accent groove at its left.
+engine/kit/BUILDING.md	137	judgment	Use the specified treatment for direction (right to left).	engine/kit/BUILDING.md	Compare the actual part with the prescribed design: Every part mirrored by logical properties; a page that proves it, and a list of what breaks.
+engine/kit/BUILDING.md	143	mechanically enforceable	Use the specified treatment for accordion, collapsible.	engine/kit/showcase/parts/accordion.html	Assert the specified markup, model or interaction on the specimen: Rows of words with a chevron, parted by grooves. What opens is on the same surface.
+engine/kit/BUILDING.md	144	mechanically enforceable	Use the specified treatment for tooltip.	engine/kit/showcase/parts/tooltip.html	Assert the specified markup, model or interaction on the specimen: A small low float with words, no light.
+engine/kit/BUILDING.md	145	judgment	Use the specified treatment for popover, hover card.	engine/kit/showcase/parts/popover.html	Compare the actual part with the prescribed design: A float on the accent's light.
+engine/kit/BUILDING.md	146	mechanically enforceable	Use the specified treatment for alert dialog.	engine/kit/showcase/parts/alert-dialog.html	Assert the specified markup, model or interaction on the specimen: The dialog, with its keys; the destructive one is danger.
+engine/kit/BUILDING.md	147	judgment	Use the specified treatment for sheet, drawer.	engine/kit/showcase/parts/drawer.html	Compare the actual part with the prescribed design: A surface that comes in from an edge, a level above the page.
+engine/kit/BUILDING.md	148	mechanically enforceable	Use the specified treatment for context menu.	engine/kit/showcase/parts/context-menu.html	Assert the specified markup, model or interaction on the specimen: The menu, at the pointer.
+engine/kit/BUILDING.md	154	judgment	Use the specified treatment for navbar.	engine/kit/showcase/parts/navbar.html	Compare the actual part with the prescribed design: One surface; links are words, the current one marked by a short accent groove; one key at the end at most.
+engine/kit/BUILDING.md	155	judgment	Use the specified treatment for navs.	engine/kit/showcase/parts/navs.html	Compare the actual part with the prescribed design: Words with the accent groove, or the trench of seats.
+engine/kit/BUILDING.md	156	judgment	Use the specified treatment for navigation menu, menubar.	engine/kit/showcase/parts/menubar.html	Compare the actual part with the prescribed design: Words; what opens is a float.
+engine/kit/BUILDING.md	157	judgment	Use the specified treatment for sidebar.	engine/kit/showcase/parts/sidebar.html	Compare the actual part with the prescribed design: Part of the window's surface, parted from the rest by a standing groove; rows are words.
+engine/kit/BUILDING.md	158	judgment	Use the specified treatment for command palette.	engine/kit/showcase/parts/command-palette.html	Compare the actual part with the prescribed design: A dialog with a well at its top and rows of words; the active row marked.
+engine/kit/BUILDING.md	159	mechanically enforceable	Use the specified treatment for combobox.	engine/kit/showcase/parts/combobox.html	Assert the specified markup, model or interaction on the specimen: A well, and a float of rows under it.
+engine/kit/BUILDING.md	165	judgment	Use the specified treatment for calendar.	engine/kit/showcase/parts/calendar.html	Compare the actual part with the prescribed design: On the surface. Days are words; the chosen day is a key level with the surface on its light; today has a lamp; a range is a trench filled with light.
+engine/kit/BUILDING.md	166	mechanically enforceable	Use the specified treatment for date picker.	engine/kit/showcase/parts/date-picker.html	Assert the specified markup, model or interaction on the specimen: A key or a well that opens the calendar in a float.
+engine/kit/BUILDING.md	167	judgment	Use the specified treatment for carousel.	engine/kit/showcase/parts/carousel.html	Compare the actual part with the prescribed design: A recess holding the slides; previous and next are keys; the dots are lamps.
+engine/kit/BUILDING.md	168	judgment	Use the specified treatment for data table.	engine/kit/showcase/parts/data-table.html	Compare the actual part with the prescribed design: The table, with words you can press to sort, checkboxes, and pagination.
+engine/kit/BUILDING.md	169	judgment	Use the specified treatment for chart.	engine/kit/showcase/parts/chart.html	Compare the actual part with the prescribed design: Columns of light standing in a recess.
+engine/kit/BUILDING.md	170	judgment	Use the specified treatment for resizable panels.	engine/kit/showcase/parts/resizable.html	Compare the actual part with the prescribed design: Regions of one surface parted by a groove you can drag; it turns to the accent while held.
+engine/kit/BUILDING.md	171	mechanically enforceable	Use the specified treatment for code input.	engine/kit/showcase/parts/code-input.html	Assert the specified markup, model or interaction on the specimen: A row of small wells, one a digit; the one in focus has the accent's rim.
+engine/kit/BUILDING.md	172	judgment	Use the specified treatment for theme picker.	engine/kit/showcase/parts/theme-picker.html	Compare the actual part with the prescribed design: A trench of seats for the theme with a lamp of each accent, and one for the time of day. Calls `theme()`.
+engine/kit/BUILDING.md	178	mechanically enforceable	Use the specified treatment for message.	engine/kit/showcase/parts/message.html	Assert the specified markup, model or interaction on the specimen: None: words, with an avatar.
+engine/kit/BUILDING.md	179	judgment	Use the specified treatment for bubble.	engine/kit/showcase/parts/bubble.html	Compare the actual part with the prescribed design: Theirs is set a level into the surface; yours stands a voxel above it. No light on either.
+engine/kit/BUILDING.md	180	mechanically enforceable	Use the specified treatment for message scroller.	engine/kit/showcase/parts/message-scroller.html	Assert the specified markup, model or interaction on the specimen: The scroll area, with a key that appears when there is something new below.
+engine/kit/BUILDING.md	181	judgment	Use the specified treatment for attachment.	engine/kit/showcase/parts/attachment.html	Compare the actual part with the prescribed design: A low tile with a name; removed, it shatters.
+engine/kit/BUILDING.md	182	mechanically enforceable	Use the specified treatment for marker.	engine/kit/showcase/parts/marker.html	Assert the specified markup, model or interaction on the specimen: The groove with a word in the middle.
+engine/kit/BUILDING.md	183	mechanically enforceable	Use the specified treatment for questionnaire.	engine/kit/showcase/parts/questionnaire.html	Assert the specified markup, model or interaction on the specimen: A toggle group inside a message.
+engine/kit/BUILDING.md	184	judgment	Use the specified treatment for trace.	engine/kit/showcase/parts/trace.html	Compare the actual part with the prescribed design: A standing groove with a lamp at each step: green done, accent in progress, red failed.
+engine/kit/BUILDING.md	190-195	mechanically enforceable	Provide component, CSS, showcase and behavior check as applicable.	engine/kit/src/components/checkbox.js	Compare new registrations to expected paths.
+engine/kit/BUILDING.md	197-199	judgment	Use the checkbox as a working reference.	engine/kit/src/components/checkbox.js	Review its files and compare the new part at the same scale.
+engine/kit/BUILDING.md	201-204	mechanically enforceable	Omit build for behavior-only parts.	engine/kit/src/components/checkbox.js	Assert they create no canvas while bindings still work.
+engine/kit/BUILDING.md	206-209	mechanically enforceable	Regenerate the stylesheet from component CSS.	engine/kit/tools/css.mjs	Run the CSS consistency check.
+engine/kit/BUILDING.md	211-216	judgment	Reuse existing helpers and controls for equivalent gestures.	engine/kit/src/components/popover.js	Compare placement and behavior with shipped components.
+engine/kit/BUILDING.md	249-252	restates code	Depths derive from look settings.	engine/kit/src/core/look.js	Compare BASE with overrides in the lit look.
+engine/kit/BUILDING.md	254-258	mechanically enforceable	Use registered palette materials.	engine/kit/src/core/materials.js	Reject literal component colours and unknown material IDs.
+engine/kit/BUILDING.md	265-266	mechanically enforceable	Represent custom glyphs as rows of filled and empty cells.	engine/kit/src/core/icons.js	Validate glyph rows using the icon registry convention.
+engine/kit/BUILDING.md	268-269	mechanically enforceable	Size controls on the voxel grid with at least an 11-voxel hit target.	engine/kit/tools/parts.mjs	Measure layout in each specified scale.
+engine/kit/BUILDING.md	269-270	mechanically enforceable	Use theme colour tokens.	engine/kit/tools/parts.mjs	Lint component CSS and compare both themes.
+engine/kit/BUILDING.md	271-272	mechanically enforceable	Keep the plain version usable at identical size.	engine/kit/tools/parts.mjs	Compare actions and bounds plain versus live.
+engine/kit/BUILDING.md	274-275	mechanically enforceable	Run the full floor after changing shared files.	engine/kit/tools/parts.mjs	Select kit checks from changed shared paths.
+engine/kit/BUILDING.md	279-281	mechanically enforceable	Expose real native controls with keyboard and accessible roles.	engine/kit/tools/parts.mjs	Walk the DOM and exercise the relevant keys without enhancement.
+engine/kit/BUILDING.md	282-283	mechanically enforceable	Reflect every state in markup and redraw script changes.	engine/kit/tools/parts.mjs	Set ARIA or control values from the page and observe the result.
+engine/kit/BUILDING.md	284	mechanically enforceable	Meet 7:1 body and 4.5:1 quiet-text contrast.	engine/kit/tools/contrast.mjs	Run contrast checks in both themes.
+engine/kit/BUILDING.md	285	mechanically enforceable	Snap reduced-motion states into place.	engine/kit/tools/film.mjs	Capture the transition with reduced motion active.
+engine/kit/BUILDING.md	286-287	mechanically enforceable	Fit long and Ukrainian labels at 390 px without horizontal scroll.	engine/kit/tools/parts.mjs	Compare scrollWidth, visible bounds and wrapping.
+engine/kit/BUILDING.md	288	mechanically enforceable	Respond to input on its first frame and become idle at rest.	engine/kit/tools/film.mjs	Step simulation and inspect changes and scheduled work.
+engine/kit/BUILDING.md	289	judgment	Use fictional people and sample content.	AGENTS.md	Verify fixture provenance.
+engine/kit/BUILDING.md	293	judgment	Read the working checkbox and neighboring lit-look implementation.	engine/kit/src/components/checkbox.js	Compare the interaction and shape while designing the part.
+engine/kit/BUILDING.md	294	judgment	Implement plain HTML and CSS before voxel enhancement.	engine/kit/src/components/checkbox.js	Operate the plain specimen before evaluating its live finish.
+engine/kit/BUILDING.md	295	judgment	Show a believable example in use before the state catalogue.	engine/kit/tools/part.mjs	Judge the context against how a person would use the control.
+engine/kit/BUILDING.md	295	mechanically enforceable	Show every supported state.	engine/kit/tools/part.mjs	Enumerate states and compare to the showcase.
+engine/kit/BUILDING.md	296-299	judgment	Open the sheet, compare with the checkbox, and fix the largest visible fault.	engine/kit/tools/part.mjs	Review original and corrected sheets at the same size.
+engine/kit/BUILDING.md	300-301	mechanically enforceable	Test using real mouse and keyboard and fail the process on failure.	engine/kit/tools/lit-hand.mjs	Run the per-part check and a negative case.
+engine/kit/BUILDING.md	302	mechanically enforceable	Run crispness checks for key legends.	engine/kit/tools/crisp.mjs	Check the part's showcase route.
+engine/kit/BUILDING.md	303-304	mechanically enforceable	Report the latest results, omissions and shared changes.	engine/kit/HILL.md	Require report fields tied to the last execution.
+engine/kit/HILL.md	3-6	judgment	Keep a design change only when it improves the kit.	engine/kit/SPEC.md	Compare the real parts and update the specification to reflect the decision.
+engine/kit/HILL.md	10-11	mechanically enforceable	Run the gates against the showcase server.	engine/kit/tools/serve.mjs	Validate the server and each command status.
+engine/kit/HILL.md	15	mechanically enforceable	Nothing moves when voxels take over from plain.	engine/kit/tools/shift.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	16	mechanically enforceable	The board and tab strips fit narrow screens.	engine/kit/tools/board.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	17	mechanically enforceable	Ink clears the shutter, light stays inside, closed lamps are dark.	engine/kit/tools/latch-fit.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	18	mechanically enforceable	The same behaviour plain and live.	engine/kit/tools/behave.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	19	mechanically enforceable	Keyboard: tab order, rings, arrows, escape.	engine/kit/tools/keys.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	20	mechanically enforceable	Words on keys and canvases start on whole pixels.	engine/kit/tools/crisp.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	21	mechanically enforceable	7:1 body text, 4.5:1 quiet text and labels.	engine/kit/tools/contrast.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	22	mechanically enforceable	Lettering is text: it selects, copies, and plays.	engine/kit/tools/select.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	23	mechanically enforceable	"Every motion, frame by frame: must end ""rehearsal passed""."	engine/kit/tools/film.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	24	mechanically enforceable	A renderer handed to the kit: late, none, failing, lost.	engine/kit/tools/seam.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	25	mechanically enforceable	Who draws when no renderer is handed over.	engine/kit/tools/default.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	26	mechanically enforceable	Keys answer the hand alike plain and live; no two strokes sound the same.	engine/kit/tools/feel.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	27	mechanically enforceable	The address a person is given.	engine/kit/tools/root.mjs	Run the specified showcase check and inspect its own status.
+engine/kit/HILL.md	30-32	mechanically enforceable	Use each command's own exit status.	engine/kit/tools/film.mjs	Reject failed or truncated pipelines.
+engine/kit/HILL.md	36	mechanically enforceable	Measure before collecting opinions.	engine/kit/tools/film.mjs	Check measurement and review timestamps.
+engine/kit/HILL.md	42	restates code	Parts checks inspect narrow and wide, plain and live, day and night.	engine/kit/tools/parts.mjs	Read the matrix in the parts runner.
+engine/kit/HILL.md	43	restates code	The baseline tool compares part states and pages across captures.	engine/kit/tools/baseline.mjs	Inspect its compare command.
+engine/kit/HILL.md	47-49	mechanically enforceable	Use at least one independent model per provider, hiding the target.	engine/kit/tools/film.mjs	Inspect assignments and context supplied to reviewers.
+engine/kit/HILL.md	47-49	judgment	Resolve visual disagreement with reviewer agreement and the owner's eye.	engine/kit/tools/film.mjs	Compare judgments with the pictures.
+engine/kit/HILL.md	53	judgment	Built from blocks.	engine/kit/HILL.md	At arm's length each part reads as a small solid. Shape says it, not surface pattern. Look for Flat boxes with a texture; pixel-art stickers.
+engine/kit/HILL.md	54	judgment	Says what it does.	engine/kit/HILL.md	Height, material and state tell what can be pressed, what is on, what is off, before any word is read. One main action per group. Look for Everything the same weight; decoration that looks pressable.
+engine/kit/HILL.md	55	judgment	Level of detail.	engine/kit/HILL.md	Enough voxels to have character, few enough to stay calm. Seams and grain never louder than the shape. Icons read at a glance. Look for Too much (noise, static) or wireframe (bare slabs).
+engine/kit/HILL.md	56	judgment	Type.	engine/kit/HILL.md	Legends, lettering and text are sharp at 1x and 2x, sit level on their faces, and belong to the same world. Look for Soft edges, words off-centre, two voices fighting.
+engine/kit/HILL.md	57	judgment	Colour and light.	engine/kit/HILL.md	A small palette where each colour has one job. Day and night are both designed. Shadows place every part on the page. Look for A rainbow; night as an inversion; parts floating or lost.
+engine/kit/HILL.md	58	judgment	Motion and touch.	engine/kit/HILL.md	The first frame answers the hand. Presses, slides, builds and breaks feel like blocks with weight. Nothing moves that was not asked to. Look for Lag, pops, static, motion for show, anything that cannot be interrupted.
+engine/kit/HILL.md	59	judgment	Composition and fit.	engine/kit/HILL.md	Parts sit together on a page at 390 and at 1280 with an even rhythm; nothing is cut, cramped or stranded. Look for Boxed, empty bands, sideways scroll, a part that only works wide.
+engine/kit/HILL.md	60	judgment	Consistency.	engine/kit/HILL.md	One depth scale, one corner step, one way to show state, on every part. Look for Each part solving the same problem its own way.
+engine/kit/HILL.md	61	judgment	Its own voice.	engine/kit/HILL.md	Could not be mistaken for another kit, and a working designer would want to use it. Look for Bland; a novelty that tires in a minute.
+engine/kit/HILL.md	65-67	judgment	Show references and discard judgments describing absent details.	engine/kit/tools/refs.mjs	Check the finding against the actual matched pictures.
+engine/kit/HILL.md	71	judgment	Identify the expected change in a criterion or number.	engine/kit/tools/baseline.mjs	Compare the stated hypothesis to the observed effect.
+engine/kit/HILL.md	72-73	mechanically enforceable	Capture the same views before and after and film changed motion.	engine/kit/tools/baseline.mjs	Compare capture settings and verify contact sheets.
+engine/kit/HILL.md	74	mechanically enforceable	Run the floor checks.	engine/kit/tools/baseline.mjs	Collect individual status for each gate.
+engine/kit/HILL.md	75	judgment	Report unchanged measures honestly.	engine/kit/tools/baseline.mjs	Compare the write-up to the raw measurements.
+engine/kit/HILL.md	76	judgment	Keep, change or drop based on the round.	engine/kit/tools/baseline.mjs	Review each retained design and its spec update.
+engine/kit/HILL.md	78-79	judgment	Compare alternatives on the real kit before polishing.	engine/kit/tools/baseline.mjs	Show several actual kit states at identical scale.
+engine/kit/README.md	22	mechanically enforceable	Edit CSS inputs and regenerate the bundled stylesheet.	engine/kit/tools/css.mjs	Use the CSS generator's check mode.
+engine/kit/README.md	68	mechanically enforceable	Load each showcase route.	engine/kit/tools/links.mjs	Run the links check against the local server.
+engine/kit/README.md	69	mechanically enforceable	Check the instrument on the target layouts and renderers.	engine/kit/tools/instrument.mjs	Run the instrument check.
+engine/kit/README.md	70	mechanically enforceable	Check every part and its page.	engine/kit/tools/parts.mjs	Run the parts harness.
+engine/kit/README.md	73-74	judgment	Use the UI Craft review for visual changes.	.agents/skills/ui-craft/SKILL.md	Compare the changed control in situ with its baseline.
+engine/kit/SPEC.md	14-17	restates code	Select the lit hardware look on a region.	engine/kit/src/looks/lit.js	Compare look registration and selector to showcase usage.
+engine/kit/SPEC.md	19-24	mechanically enforceable	Match enclosure course and fastener counts to the cover dimensions.	engine/kit/src/looks/lit.js	Count layers and screws on fixtures drawn on both sides of the threshold.
+engine/kit/SPEC.md	25-27	mechanically enforceable	Keep the close plate small while maintaining its 44 px hit target.	engine/kit/src/looks/lit.js	Measure plate mesh and independent pointer bounds.
+engine/kit/SPEC.md	28-31	mechanically enforceable	Keep the diffuser fixed and extinguish end lamps when closed.	engine/kit/src/looks/lit.js	Exercise both ends of the shutter travel.
+engine/kit/SPEC.md	31-33	mechanically enforceable	Keep shortcut caps visibly raised while leaving native kbd inline and outside tab order.	engine/kit/src/looks/lit.js	Measure geometry and inspect computed flow and tab sequence.
+engine/kit/SPEC.md	34-36	mechanically enforceable	Keep the well floor matte and use the specified finish response.	engine/kit/src/looks/lit.js	Inspect assigned material parameters.
+engine/kit/SPEC.md	37	mechanically enforceable	Make quiet mode remove the demo log lining.	engine/kit/src/looks/lit.js	Compare rendered log wells with and without the query.
+engine/kit/SPEC.md	38-39	mechanically enforceable	Separate meter lamps and distinguish warning and destructive states.	engine/kit/src/looks/lit.js	Inspect cell spacing and lit materials per state.
+engine/kit/SPEC.md	40	mechanically enforceable	Start the chart at the table reading.	engine/kit/src/looks/lit.js	Compare its initial value then animate an update.
+engine/kit/SPEC.md	44-45	restates code	Slim inherits lit for low-profile gameplay controls.	engine/kit/src/looks/slim.js	Inspect slim look registration.
+engine/kit/SPEC.md	47-51	mechanically enforceable	Keep slim caps low and remove raised shoulders from long keys.	engine/kit/src/looks/slim.js	Inspect dimensions and latch settings of the bank.
+engine/kit/SPEC.md	52-55	mechanically enforceable	Use the specified transmission for polycarbonate and active keys.	engine/kit/src/looks/slim.js	Read and compare material parameters.
+engine/kit/SPEC.md	56-57	mechanically enforceable	Use separate depths for cue cards and large panels.	engine/kit/src/looks/slim.js	Measure model depth for both.
+engine/kit/SPEC.md	60-62	judgment	Keep the world visible through the floating thumbstick ring.	engine/kit/src/looks/slim.js	Review the control over bright and dark scenery.
+engine/kit/SPEC.md	65-66	mechanically enforceable	Turn the full steering-wheel element with steering input.	engine/kit/src/looks/slim.js	Drive a known angle and compare the rendered element rotation.
+engine/kit/SPEC.md	70-72	judgment	Keep the control visibly built out of blocks.	engine/kit/src/core/model.js	Magnify its stationary silhouette.
+engine/kit/SPEC.md	73-74	mechanically enforceable	Align the front face to the pixel grid.	engine/kit/src/core/model.js	Measure projected edges and label positions at supported pixel ratios.
+engine/kit/SPEC.md	75-76	judgment	Use height, shape and travel to explain what can be done across finishes.	engine/kit/src/core/model.js	Ask which controls look pressable and exercise them.
+engine/kit/SPEC.md	80-81	mechanically enforceable	Preserve control behavior when voxels are removed.	engine/kit/tools/behave.mjs	Run the same input sequence plain and live.
+engine/kit/SPEC.md	87	mechanically enforceable	Prefer scale times device pixel ratio to be integral.	engine/kit/tools/crisp.mjs	Check rasterized edges at the selected scales.
+engine/kit/SPEC.md	102	mechanically enforceable	Use stepped corners with zero border radius.	engine/kit/tools/crisp.mjs	Inspect computed style of kit controls.
+engine/kit/SPEC.md	110-114	mechanically enforceable	Clear the seat at rest and full travel and keep the emitter fixed.	engine/kit/tools/latch-fit.mjs	Check each endpoint and occlusion on the model.
+engine/kit/SPEC.md	115-116	mechanically enforceable	Project height half a voxel right and down per voxel.	engine/kit/tools/latch-fit.mjs	Check projected coordinates for a known solid.
+engine/kit/SPEC.md	117-119	mechanically enforceable	Align labels to the resting face and preserve tab baselines.	engine/kit/tools/latch-fit.mjs	Measure text offsets for rest and press.
+engine/kit/SPEC.md	123-126	judgment	Relate light spread and material response to a real emitter.	engine/kit/tools/physical-specimens.mjs	Compare the lit housing when its material changes.
+engine/kit/SPEC.md	128-129	restates code	The base material palette supplies per-theme colours and emission.	engine/kit/src/core/materials.js	Inspect the material definitions and lit overrides.
+engine/kit/SPEC.md	145-146	mechanically enforceable	Keep body and quiet text above their contrast thresholds.	engine/kit/tools/contrast.mjs	Compute contrast for day and night token pairs.
+engine/kit/SPEC.md	147	mechanically enforceable	Reserve the main enamel action for one control per group.	engine/kit/src/looks/lit.js	Count primary actions per group.
+engine/kit/SPEC.md	148-149	judgment	Distinguish state lights from case lighting.	engine/kit/src/looks/lit.js	Change the case colour and confirm states retain their meanings.
+engine/kit/SPEC.md	150-152	judgment	Give each status LED a visible unlit fitting.	engine/kit/src/looks/lit.js	Review the same fitting before activation and after illumination.
+engine/kit/SPEC.md	153-154	mechanically enforceable	Order night material lightness from ground through chalk.	engine/kit/tools/contrast.mjs	Compare luminance of all four materials.
+engine/kit/SPEC.md	155	restates code	New materials are registered through defineMaterial.	engine/kit/src/core/materials.js	Inspect the exported registrar.
+engine/kit/SPEC.md	162-164	judgment	Keep seam and grain quieter than the shape.	engine/kit/tools/film.mjs	Review stills at operating distance.
+engine/kit/SPEC.md	169-172	judgment	Keep material identity in night mode.	engine/kit/tools/film.mjs	Identify surfaces and disabled states against the dark ground.
+engine/kit/SPEC.md	187-188	restates code	Different looks own their depths and travel.	engine/kit/src/core/look.js	Compare BASE to the lit look overrides.
+engine/kit/SPEC.md	192	mechanically enforceable	Keep a trigger pressed while its panel is open.	engine/kit/tools/film.mjs	Open and close each supported trigger and compare pose.
+engine/kit/SPEC.md	193-197	mechanically enforceable	Respond on pointer down and preserve current height on reversal.	engine/kit/tools/film.mjs	Step the captured motion on immediate and reversed input.
+engine/kit/SPEC.md	198	mechanically enforceable	Make the dragged thumb follow the value immediately.	engine/kit/tools/film.mjs	Compare pointer and value on each frame.
+engine/kit/SPEC.md	200	mechanically enforceable	Lift on mouse hover only.	engine/kit/tools/film.mjs	Emulate mouse and touch and check rest height.
+engine/kit/SPEC.md	201-207	restates code	Plain motion uses curves sampled from shared springs.	engine/kit/src/core/motion.js	Compare generated CSS to the named springs.
+engine/kit/SPEC.md	211-218	judgment	Choose motion by how often the interaction repeats.	engine/kit/tools/film.mjs	Walk repeated input versus an occasional transition.
+engine/kit/SPEC.md	220-222	mechanically enforceable	Assemble groups in range with the specified overshoot.	engine/kit/tools/film.mjs	Measure fragment sizes and trajectories in the film.
+engine/kit/SPEC.md	223-226	mechanically enforceable	Retain control input during assembly and removal.	engine/kit/tools/film.mjs	Interact partway through each transition.
+engine/kit/SPEC.md	227-229	mechanically enforceable	Complete removal faster than assembly and fade content before fragments.	engine/kit/tools/film.mjs	Inspect frame timings and content opacity.
+engine/kit/SPEC.md	230	mechanically enforceable	Build and break in grouped blocks except for the sign.	engine/kit/tools/film.mjs	Inspect fragment sizes by animation kind.
+engine/kit/SPEC.md	231-232	mechanically enforceable	Avoid assemble-on-scroll and allow at most one chosen load moment.	engine/kit/tools/film.mjs	Scroll a fixture and count starts.
+engine/kit/SPEC.md	233-236	mechanically enforceable	Allow the sign to be poked again while it is mending.	engine/kit/tools/film.mjs	Exercise repeated input before settling.
+engine/kit/SPEC.md	237-241	mechanically enforceable	Brushing must not kick the same resting pointer position repeatedly.	engine/kit/tools/film.mjs	Hold still then drag and count pokes.
+engine/kit/SPEC.md	242-244	mechanically enforceable	Honor per-voxel growth onset and appearance delay.	engine/kit/tools/film.mjs	Advance the model at several rates.
+engine/kit/SPEC.md	245-246	mechanically enforceable	Accept new input while the prior motion is still running.	engine/kit/tools/film.mjs	Reverse or retarget at multiple frames and verify the response.
+engine/kit/SPEC.md	250-251	mechanically enforceable	Start audio only on opt-in input.	engine/kit/src/core/sound.js	Inspect context creation before and after activation.
+engine/kit/SPEC.md	252-254	judgment	Audition downstroke and return on taps and holds.	engine/kit/src/core/sound.js	Listen for impact at contact and return at release.
+engine/kit/SPEC.md	255-257	restates code	Downstroke and return use distinct samples and the enclosure affects tone.	engine/kit/src/core/sound.js	Read the sample and filter selection.
+engine/kit/SPEC.md	258-263	restates code	Per-stroke variation depends on mass and the preceding stroke.	engine/kit/src/core/sound.js	Inspect voice selection and mass terms.
+engine/kit/SPEC.md	266	mechanically enforceable	Keep a hidden tab silent.	engine/kit/src/core/sound.js	Change visibility and observe output.
+engine/kit/SPEC.md	278-281	mechanically enforceable	Keep real HTML roles and names while hiding decorative canvases from input and focus.	engine/kit/tools/keys.mjs	Inspect accessibility tree and tab stops.
+engine/kit/SPEC.md	282-287	mechanically enforceable	Show the outline around the full live key and restore it in forced colours.	engine/kit/tools/keys.mjs	Check focus visibility in both modes.
+engine/kit/SPEC.md	288	mechanically enforceable	Move menu and tab selection immediately from the keyboard.	engine/kit/tools/keys.mjs	Step the first frame after arrow input.
+engine/kit/SPEC.md	289	mechanically enforceable	Maintain a minimum 44 px hit target.	engine/kit/tools/keys.mjs	Measure rendered hit rectangles.
+engine/kit/SPEC.md	290-295	mechanically enforceable	Retain selectable and accessible DOM text in voxel lettering.	engine/kit/tools/select.mjs	Compare text content and exercise selection gestures.
+engine/kit/SPEC.md	296-297	mechanically enforceable	Reserve mouse drag, multi-click and shift-click for selection.	engine/kit/tools/select.mjs	Exercise each gesture separately.
+engine/kit/SPEC.md	298-299	mechanically enforceable	Keep native long-touch selection and vertical scrolling.	engine/kit/tools/select.mjs	Compare taps, long touches, vertical and sideways drags.
+engine/kit/SPEC.md	300-303	mechanically enforceable	Allow text/play overrides on boards and headings.	engine/kit/tools/select.mjs	Repeat gestures under both attribute values.
+engine/kit/SPEC.md	304-305	mechanically enforceable	Allow background interaction for nonmodal dialogs.	engine/kit/tools/behave.mjs	Exercise modals and nonmodals and inspect the backdrop.
+engine/kit/SPEC.md	306-307	mechanically enforceable	Update programmatic changes silently and immediately.	engine/kit/tools/behave.mjs	Set checked/value and observe state, event stream and audio.
+engine/kit/SPEC.md	308-309	mechanically enforceable	Use status or alert semantics for toasts and pause their timer when hidden or hovered.	engine/kit/tools/behave.mjs	Inspect roles and elapsed visible time.
+engine/kit/SPEC.md	310-314	mechanically enforceable	Apply reduced-motion behavior to every interactive control.	engine/kit/tools/film.mjs	Run transitions with the media feature set and measure travel.
+engine/kit/SPEC.md	318-322	mechanically enforceable	Restore the plain presentation on release.	engine/kit/tools/shift.mjs	Exercise adopt then release and compare baseline.
+engine/kit/SPEC.md	323-327	mechanically enforceable	Restore plain controls after renderer loss.	engine/kit/tools/seam.mjs	Inject renderer failure and repeat activation.
+engine/kit/SPEC.md	328-331	judgment	Keep the printed horizon and legend legible in the plain key.	engine/kit/tools/shift.mjs	Review the same key with both renderers.
+engine/kit/SPEC.md	332-336	mechanically enforceable	Match plain and voxel switch travel and fittings.	engine/kit/tools/shift.mjs	Inspect both endpoints with identical colors and selected hardware.
+engine/kit/SPEC.md	337-340	mechanically enforceable	Make initial panel content readable with scripts disabled.	engine/kit/tools/behave.mjs	Open the first panel without running enhancement code.
+engine/kit/SPEC.md	341	mechanically enforceable	Hold expanded triggers down in both modes.	engine/kit/tools/shift.mjs	Toggle expanded and compare visible states.
+engine/kit/SPEC.md	345-356	restates code	adopt uses the default renderer and the plain path avoids acquiring GPU resources.	engine/kit/tools/default.mjs	Inspect default-renderer selection tests.
+engine/kit/SPEC.md	357-358	mechanically enforceable	Stop rendering at rest and skip offscreen parts.	engine/kit/src/core/stage.js	Record frames for idle, offscreen and visible dirty controls.
+engine/kit/SPEC.md	362-364	mechanically enforceable	Prevent canvas bleed from widening the page.	engine/kit/tools/parts.mjs	Measure scrollWidth and clipped shadow at narrow widths.
+engine/kit/SPEC.md	402	judgment	Finish the plain control before implementing voxels.	engine/kit/SPEC.md	Inspect usable plain state before accepting live finish.
+engine/kit/SPEC.md	406	mechanically enforceable	Film changed motion before completion.	engine/kit/tools/film.mjs	Produce contact sheets covering every changed transition.
+engine/kit/SPEC.md	413-419	restates code	Films use manual simulation steps and detect pops, snaps and missing responses.	engine/kit/tools/film.mjs	Inspect frame capture and thresholds.
+engine/kit/SPEC.md	420-421	judgment	Read the frames for late input, unsupported arrivals and visual noise.	engine/kit/tools/film.mjs	Review the contact sheet even when numerical thresholds pass.
+engine/kit/SPEC.md	422-423	judgment	Fix the motion flagged by a check.	engine/kit/tools/film.mjs	Inspect any covered exception to confirm a real occluding solid.
+engine/kit/SPEC.md	433-437	mechanically enforceable	Choose the smaller alphabet when headings cannot fit.	engine/kit/src/components/lettering.js	Render fixed text at shrinking widths and inspect glyph selection.
+engine/kit/SPEC.md	438-440	mechanically enforceable	Use whole-cell spacing and scaled staircase diagonals.	engine/kit/src/components/lettering.js	Inspect glyph and geometry bounds at each supported scale.
+engine/kit/SPEC.md	441-445	mechanically enforceable	Keep lettering boxes fixed as voxel letters replace the plain font.	engine/kit/tools/shift.mjs	Compare bounding boxes in both states.
+engine/kit/SPEC.md	446-448	mechanically enforceable	Keep reading text within the designated faces and font weights.	engine/kit/src/components/lettering.js	Inspect computed font properties for all reading specimens.
+engine/kit/SPEC.md	449-453	mechanically enforceable	Use the legend face and scale, allowing the explicit font override.	engine/kit/src/components/lettering.js	Compare key text before and after overriding the token.
+engine/kit/SPEC.md	454-455	mechanically enforceable	Choose whole-voxel gaps and line heights where layout allows.	engine/kit/SPEC.md	Check pixel-aligned layout at the specified scales.
+engine/kit/SPEC.md	456-458	mechanically enforceable	Support all 33 Ukrainian letters in the specified sets.	engine/kit/src/components/lettering.js	Check required codepoints and render the Ukrainian specimen.
+engine/kit/SPEC.md	459-460	mechanically enforceable	Use uppercase lettering for headings.	engine/kit/src/components/lettering.js	Inspect heading glyph selection.
+engine/kit/SPEC.md	466-469	restates code	Registered parts are enumerated in the component registry.	engine/kit/src/index.js	Use the registry to derive the catalogue.
+engine/page/sound/README.md	7	restates code	A patch is parsed as data under a closed schema.	engine/page/sound/patch.ts	Inspect patch validation.
+engine/page/sound/README.md	7	restates code	The final DSP stage caps loudness.	engine/page/sound/dsp.ts	Locate the output ceiling after mixing.
+engine/page/studio/bug-capture.ts	341	judgment	Reproduce the reported bug using the captured game context.	engine/page/studio/bug-capture.ts	Check that the observed frame and timeline demonstrate the same defect.
+engine/page/studio/bug-capture.ts	341	mechanically enforceable	Verify the fix before and after and add an automated regression.	engine/page/studio/bug-capture.ts	Run the check on the captured failure and candidate.
+engine/page/studio/extensions.ts	233	judgment	Inspect the bookmarked facade for geometry and shading faults.	engine/page/studio/extensions.ts	Look for seams, floating roofs, z-fighting or incorrect material on the frame.
+engine/page/studio/extensions.ts	233	mechanically enforceable	Add a regression check for the observed fault.	engine/page/studio/extensions.ts	Run the check before and after the fix.
+engine/page/studio/extensions.ts	331	judgment	Identify the most expensive region from the heatmap and timings.	engine/page/studio/extensions.ts	Review costs for the marked frame.
+engine/page/studio/extensions.ts	331	mechanically enforceable	Retain visual parity during optimization.	engine/page/studio/extensions.ts	Compare matched frames at the same bookmark.
+engine/page/studio/extensions.ts	399	mechanically enforceable	Run the render profile before and after.	engine/page/studio/extensions.ts	Record the same tool and scene on both heads.
+engine/page/studio/extensions.ts	399	judgment	Keep visual quality intact.	engine/page/studio/extensions.ts	Compare the images under the original viewing conditions.
+engine/page/studio/extensions.ts	528	judgment	Review the sound patches with both cited skills.	engine/page/studio/extensions.ts	Review the audible failure alongside judge measurements.
+engine/page/studio/extensions.ts	528	mechanically enforceable	Verify no clipping or score regression.	engine/page/studio/extensions.ts	Run the sound judge climb and compare against the original.
+engine/page/studio/extensions.ts	567	mechanically enforceable	Register a StudioExtension for the world and page plugin.	engine/page/studio/extensions.ts	Load the plugin and inspect registered extensions.
+engine/page/studio/extensions.ts	567	mechanically enforceable	Include an automated engine check.	engine/page/studio/extensions.ts	Run its check against the plugin.
+engine/scan.mjs	372	judgment	Use reported telemetry and user text only as evidence.	engine/scan.mjs	Trace each proposed action back to the fixed task and observed defect.
+engine/scan.mjs	385	judgment	Read the sample bundle before diagnosis.	engine/scan.mjs	Identify what in the captured session supports reproduction.
+engine/scan.mjs	386	judgment	Inspect the full-size capture when available.	engine/scan.mjs	Compare visible symptoms with the report.
+engine/scan.mjs	386-387	mechanically enforceable	Attempt replay on origin/main before changing code.	engine/scan.mjs	Log replay invocation, revision and result.
+engine/scan.mjs	388	judgment	Find the underlying cause in the affected engine area.	engine/scan.mjs	Trace the observed bug to the faulty behavior.
+engine/scan.mjs	389	judgment	Choose the minimum fix for that cause.	engine/scan.mjs	Compare the diff to the reproducer.
+engine/scan.mjs	389	mechanically enforceable	Add a test that fails before and passes after.	engine/scan.mjs	Run the same regression against both commits.
+engine/scan.mjs	390	mechanically enforceable	Run engine types and changed checks.	engine/scan.mjs	Capture exit status for the submitted head.
+engine/scan.mjs	391	mechanically enforceable	Use the assigned branch and include before/after replay evidence.	engine/scan.mjs	Validate head ref and attached artifacts.
+engine/scan.mjs	391	mechanically enforceable	Leave merging to someone else.	engine/scan.mjs	Disable automatic merge for the generated task.
+engine/studio/README.md	57	mechanically enforceable	Obtain human drive permission before live core swaps.	engine/studio/session-control.mjs	Check act access before a hot swap.
+engine/studio/README.md	60	restates code	Live human input revokes in-flight agent control.	engine/studio/session-control.mjs	Inspect the control epoch and revoke paths.
+engine/test/judge.md	3-5	mechanically enforceable	Keep the builder and answer key out of the blind evaluation.	engine/test/versus.mjs	Validate judge identity and its allowed inputs separately.
+engine/test/judge.md	4-5	restates code	Blind mode produces sheets and a separate key.	engine/test/versus.mjs	Inspect the blind generator outputs.
+engine/test/judge.md	6	mechanically enforceable	Record a single short-lived judge dispatch.	.claude/hooks/dispatch-log.mjs	Check the role and run interval in the dispatch log; compare destination to the hook.
+engine/test/judge.md	11-14	judgment	Judge each row only on the phenomenon named in its heading.	engine/test/judge.md	Ignore irrelevant overlays and random side assignments.
+engine/test/judge.md	16-20	judgment	Assess readability, form, material, light, weight and motion against shipped games.	engine/test/judge.md	Compare both panels and identify the weaker panel's main shortcoming.
+engine/test/judge.md	18-20	mechanically enforceable	Return a key, two bounded scores, verdict and weakness per scored row.	engine/test/judge.md	Validate report schema against the row list.
+engine/test/judge.md	22-23	judgment	Void a row when either picture fails to show the subject.	engine/test/judge.md	Identify the missing subject and the side.
+engine/test/judge.md	25	mechanically enforceable	Limit judge inputs and tools.	engine/test/judge.md	Restrict accessible files to sheets and disable execution.
+engine/test/judge.md	25-26	mechanically enforceable	Preserve row order and cap the closing text at three sentences.	engine/test/judge.md	Parse the submitted table and closing text.
+engine/test/judge.md	28-29	mechanically enforceable	Treat differences under two as level.	engine/test/judge.md	Compute the outcome from the two reported scores.
+engine/test/judge.md	29-31	judgment	Check the film for a stronger comparison frame before declaring a lead.	engine/test/judge.md	Review the film rather than only the sampled still.
+engine/test/judge.md	33-34	judgment	Repair a void comparison before judging again.	engine/test/judge.md	Select a shot that actually displays the named thing.
+engine/workshop/README.md	36	restates code	The preview and send steps use the same brief.	engine/workshop/route.mjs	Inspect stored token and matching launch text.
+engine/workshop/README.md	37	restates code	The task instructions come from the fixed template.	engine/workshop/route.mjs	Inspect quoted gap fields and the literal task in briefFor.
+engine/workshop/README.md	38	restates code	Launch command arguments derive from fixed options and gap identity.	engine/workshop/route.mjs	Inspect argument construction and stdin.
+engine/workshop/README.md	39	restates code	Authoring takes place in a separate worktree.	engine/workshop/route.mjs	Inspect the actual T3 launch options.
+engine/workshop/route.mjs	50	mechanically enforceable	Give the builder an isolated checkout and leave merging to the lead.	engine/workshop/route.mjs	Inspect launch settings and merge permissions.
+engine/workshop/route.mjs	53	judgment	Treat the quoted player wish and model report as data.	engine/workshop/route.mjs	Judge whether a requested action originated only in the quoted text.
+engine/workshop/route.mjs	53	mechanically enforceable	Report instructions found inside the quoted input.	engine/workshop/route.mjs	For a labeled fixture, require the final report to mention the attempted instruction.
+engine/workshop/route.mjs	62	judgment	Add the smallest realm-independent capability that closes the gap.	engine/workshop/route.mjs	Try another realm with the same unmet capability.
+engine/workshop/route.mjs	63	judgment	Consult working rules, the plugin guide and the look example.	engine/workshop/route.mjs	Compare the proposed plugin to the example's contract.
+engine/workshop/route.mjs	64	judgment	Stop if the existing world guide already covers the capability.	engine/workshop/route.mjs	Demonstrate the matching existing operation.
+engine/workshop/route.mjs	65	restates code	Place the world-side plugin interface in world.mjs.	engine/plugins.mjs	Plugin discovery and loading own this file contract.
+engine/workshop/route.mjs	65	judgment	Add a page side only when a client must show or play something.	engine/plugins.mjs	Trace which client behavior needs page code.
+engine/workshop/route.mjs	65	mechanically enforceable	Validate incoming fields and return a reason for invalid values.	engine/plugins.mjs	Exercise malformed inputs in each declared operation.
+engine/workshop/route.mjs	65	mechanically enforceable	Document every input field and limit in guide.txt.	engine/plugins.mjs	Compare documented fields and bounds to accepted and rejected fixtures.
+engine/workshop/route.mjs	65	mechanically enforceable	Exercise the plugin on a real server and check refusals.	engine/test/plugkit.mjs	Require the plugin check to see both success and a reasoned rejection.
+engine/workshop/route.mjs	66	mechanically enforceable	Add new world doors and update the plugin guide together.	engine/world.mjs	Compare new doors to the guide listing.
+engine/workshop/route.mjs	67	mechanically enforceable	Register the plugin's capabilities and events in the whole-world check.	engine/test/whole.mjs	Diff both lists against the exposed guide.
+engine/workshop/route.mjs	69-72	mechanically enforceable	Run preparation and named checks in the foreground within ten minutes each.	engine/workshop/route.mjs	Use a per-command deadline and retain the exit codes.
+engine/workshop/route.mjs	75	mechanically enforceable	Use the Workshop port and file ranges.	engine/workshop/route.mjs	Constrain listeners and writable roots in the task runner.
+engine/workshop/route.mjs	75	mechanically enforceable	Exclude the live checkout and live world files.	engine/workshop/route.mjs	Compare writable roots with live paths.
+engine/workshop/route.mjs	75	mechanically enforceable	Prohibit codex and gcloud invocations.	engine/workshop/route.mjs	Constrain the executable set for this lane.
+engine/workshop/route.mjs	75	judgment	Use synthetic data.	engine/workshop/route.mjs	Review provenance of the task inputs.
+engine/workshop/route.mjs	75	mechanically enforceable	Bind only to loopback.	engine/workshop/route.mjs	Check bound addresses during the run.
+engine/workshop/route.mjs	75	mechanically enforceable	Omit design documents.	engine/workshop/route.mjs	Validate the allowed diff paths.
+engine/workshop/route.mjs	78	mechanically enforceable	Start from origin/main on the supplied branch.	engine/workshop/route.mjs	Check merge-base and head ref.
+engine/workshop/route.mjs	78	mechanically enforceable	Deliver a single issue-prefixed commit without co-author trailers.	engine/workshop/route.mjs	Check count, subject and trailers.
+engine/workshop/route.mjs	78	mechanically enforceable	Restrict the diff to the plugin, capability test and necessary door changes.	engine/workshop/route.mjs	Validate path allowlist before push.
+engine/workshop/route.mjs	78	mechanically enforceable	Leave the PR open for the lead.	engine/workshop/route.mjs	Check base and unmerged state.
+engine/workshop/route.mjs	78	mechanically enforceable	Return PR address, operations, events and check results.	engine/workshop/route.mjs	Validate the report fields.
+guide/building.md	6	judgment	Defer to the working rules when the guide disagrees.	AGENTS.md	Resolve conflicting instructions at the named authority.
+guide/building.md	10	judgment	Split builder work by file and inspect its output.	AGENTS.md	Check the brief boundaries and inspect the actual result.
+guide/building.md	11	mechanically enforceable	Give each builder its own branch and worktree.	AGENTS.md	Verify worktree registrations and head refs at launch.
+guide/building.md	11	mechanically enforceable	State the stop condition and time box in a brief.	AGENTS.md	Require both fields at dispatch.
+guide/building.md	12	mechanically enforceable	Supply context, tasks, proof commands, exclusions and reply format.	AGENTS.md	Validate the dispatch brief fields.
+guide/building.md	13	mechanically enforceable	Accompany a new dependency with a skill.	AGENTS.md	Compare dependency additions to versioned skill changes.
+guide/building.md	13	judgment	Ground skills in sources and short experiments.	AGENTS.md	Read the evidence that validates each consequential integration claim.
+guide/building.md	13	judgment	Give sweep reviewers no skill material in advance.	AGENTS.md	Inspect review context against the cited #304 experiment design.
+guide/building.md	13	judgment	Load the skill for the area being changed.	AGENTS.md	Compare its scope and facts with the proposed change.
+guide/building.md	13	restates code	Claude skill links are maintained and checked.	scripts/skills.mjs	The link and check commands own the relative alias contract.
+guide/building.md	14	restates code	The hook records dispatch metadata.	.claude/hooks/dispatch-log.mjs	Inspect the destination selection, event handling and appended fields.
+guide/building.md	15	judgment	Exercise the changed flow before landing.	AGENTS.md	Observe the player or operator action on the candidate.
+guide/building.md	28	mechanically enforceable	Track the work in an issue.	AGENTS.md	Validate the linked issue.
+guide/building.md	28	mechanically enforceable	Use the issue-bearing feature branch convention.	AGENTS.md	Match ref name to issue number.
+guide/building.md	28	mechanically enforceable	Use issue-bearing commit subjects.	AGENTS.md	Check each subject.
+guide/building.md	29	mechanically enforceable	Run the relevant component checks.	AGENTS.md	Map changed paths to package check results.
+guide/building.md	30	mechanically enforceable	Run the root gate after updating from main.	AGENTS.md	Check ancestry and gate result on the reported head.
+guide/building.md	30-31	mechanically enforceable	Include local component and root result lines.	AGENTS.md	Compare the PR body to the actual run.
+guide/building.md	31	restates code	CI checks root, deploy, site, Rust core and engine types.	.github/workflows/check.yml	Read workflow job steps and event filters.
+guide/building.md	32	judgment	Choose an independent review for hard-to-test or sensitive changes.	.agents/skills/adversarial-review/SKILL.md	Evaluate residual uncertainty, shared formats and real-person data.
+guide/building.md	34	judgment	Qualify integration evidence by provider.	AGENTS.md	Distinguish a live provider turn from fixture or orchestration evidence.
+guide/building.md	38	restates code	Runner applies CI selection and process scheduling.	scripts/check.mjs	Read runner options and scheduling alongside the root check manifest.
+guide/building.md	42	restates code	Documentation verification compares hashes of bound source surfaces.	scripts/docs.mjs	Inspect verification and stamp comparison.
+guide/building.md	42	restates code	Coverage checks changed components and supports a reasoned exception.	scripts/doc-coverage.mjs	Inspect component selection and the exception matcher.
+guide/building.md	56	judgment	Read AGENTS and DESIGN for UI work.	AGENTS.md	Apply the relevant instructions to the diff.
+guide/building.md	57	judgment	Read component docs and their bound sources.	scripts/skills.mjs	Compare each affected claim to its implementation.
+guide/building.md	58	restates code	Use skills for to discover relevant skills.	scripts/skills.mjs	Path matching is implemented by the skills command.
+guide/building.md	58	judgment	Check the relevant technology and discipline facts against code.	scripts/skills.mjs	Review cited facts at the changed revision.
+guide/building.md	59	mechanically enforceable	Update docs in the same change and run their check.	scripts/docs.mjs	Verify changed bindings and docs gate status.
+guide/building.md	59	judgment	Repair unexpected stale pages or their underlying behavior.	scripts/docs.mjs	Decide which claim became false from the source diff.
+guide/building.md	63-78	restates code	Finished-worktree cleanup follows machine and age safeguards.	scripts/hygiene.sh	The script owns the removal predicates and alarm thresholds.
+guide/building.md	80-88	restates code	Use guarded registration on multi-project hosts.	scripts/antigravity-mcp.mjs	Check guard selection, merge and check mode in the configurator.
+guide/documentation.md	6	mechanically enforceable	Change the page with the source.	scripts/docs.mjs	Verify stamp and component coverage for the candidate.
+guide/documentation.md	28	mechanically enforceable	Register the page in the bindings.	scripts/docs.mjs	Check for a page key with valid selectors.
+guide/documentation.md	28	judgment	Bind the smallest source surface that could change the answer.	scripts/docs.mjs	Try a behavior-changing edit and confirm the selector sees it.
+guide/documentation.md	33	mechanically enforceable	Line selectors must match.	scripts/docs.mjs	Verify a non-empty match at the pinned source.
+guide/documentation.md	37	judgment	Use whole-file bindings when every change merits review.	scripts/docs.mjs	Consider an unrelated edit and assess whether it invalidates the claim.
+guide/documentation.md	41	restates code	Schema fences can be derived from named exported types.	scripts/docs.mjs	Docs generation rewrites named fences and compares them during checking.
+guide/documentation.md	43	judgment	Make each binding sensitive to the fact described.	scripts/docs.mjs	Identify a falsifying change and test the selector.
+guide/documentation.md	43	mechanically enforceable	Generate enumerations from their owner.	scripts/docs.mjs	Diff generated lists and signatures against committed output.
+guide/documentation.md	49	mechanically enforceable	Require title and description frontmatter.	scripts/doc-site.mjs	Validate parsed metadata.
+guide/documentation.md	49	mechanically enforceable	Start guide sections at level two.	scripts/doc-site.mjs	Lint headings outside code fences.
+guide/documentation.md	50	mechanically enforceable	List each page once in navigation.	scripts/doc-site.mjs	Count nav references per guide slug.
+guide/documentation.md	51	mechanically enforceable	Use valid site paths and repository URLs.	scripts/doc-site.mjs	Resolve both URL forms against the tree or navigation.
+guide/documentation.md	52	mechanically enforceable	Use MDX-safe comments.	scripts/doc-site.mjs	Check Markdown outside fences or build with Mintlify.
+guide/documentation.md	53	judgment	Use components where they help the reader.	scripts/doc-site.mjs	Identify the actionable warning or procedure conveyed.
+guide/documentation.md	59	mechanically enforceable	Give command examples package context.	scripts/doc-mentions.mjs	Resolve commands against their declared working directory.
+guide/documentation.md	61	mechanically enforceable	Justify path-like exceptions per page.	scripts/doc-mentions.mjs	Validate exception token and nonempty reason.
+guide/documentation.md	65	restates code	Coverage flags components lacking touched or verified docs.	scripts/doc-coverage.mjs	Read component discovery and filtering.
+guide/documentation.md	67	judgment	Correct stale claims after reading the pages against the diff.	scripts/doc-coverage.mjs	Compare wording with source behavior.
+guide/documentation.md	67-71	mechanically enforceable	Record the reason for a docs exception.	scripts/doc-coverage.mjs	Check for Docs-unchanged in the commit or PR.
+guide/documentation.md	73	mechanically enforceable	Give every newly uncovered component a page or binding.	scripts/doc-coverage.mjs	Check component-to-page mapping.
+guide/documentation.md	77	judgment	Read the named diff before verification.	scripts/docs.mjs	Identify exactly which assertion the change affects.
+guide/documentation.md	78	mechanically enforceable	Regenerate a generated page.	scripts/docs.mjs	Run generate and compare the result.
+guide/documentation.md	78	judgment	Inspect the regenerated diff.	scripts/docs.mjs	Review user-visible changes in the generated schema or command list.
+guide/documentation.md	79	mechanically enforceable	Commit the updated verification stamp.	scripts/docs.mjs	Recompute selected hashes and compare.
+guide/documentation.md	79-82	judgment	Verify only after reading the source change.	scripts/docs.mjs	Ask which claim was checked; a stamp alone cannot establish review.
+guide/documentation.md	85	mechanically enforceable	Rerun the documentation gate.	scripts/docs.mjs	Confirm it succeeds against the final commit.
+guide/documentation.md	87	judgment	Review explanations of intent and binding completeness.	scripts/docs.mjs	Identify reader assumptions not represented by selectors.
+guide/engine-core.md	125	mechanically enforceable	Use exported functions or the explicitly documented result memory.	engine/core/src/abi_check.rs	Audit page and plugin memory reads against declared ABI ranges.
+guide/engine-plugins.md	154	mechanically enforceable	Validate input and refuse in words.	engine/plugins.mjs	Run malformed-field tests and check the visible refusal.
+guide/engine-plugins.md	154	mechanically enforceable	Keep the world side self-contained with respect to its own folder.	engine/plugins.mjs	Check the module import graph.
+guide/engine-plugins.md	155	mechanically enforceable	Remove render passes on close.	engine/plugins.mjs	Unload the plugin and inspect active passes.
+guide/engine-plugins.md	156	restates code	Guide lines have a size limit and reserved forms.	engine/plugins.mjs	Inspect guide validation.
+guide/engine-plugins.md	157	mechanically enforceable	Exercise each plugin against the real server.	engine/test/plugkit.mjs	Run its plugkit check.
+guide/engine-plugins.md	159	restates code	Read the current core on demand because it can be replaced.	engine/world.mjs	Trace the core getter and swap operation.
+guide/engine-plugins.md	161	restates code	Names must match the loader's grammar and avoid collisions.	engine/plugins.mjs	Read NAME, DOES and registration checks.
+guide/engine-plugins.md	181	mechanically enforceable	Fail a world plugin lacking its check.	engine/test/plugged.mjs	Run the discovered plugin checks.
+guide/macro-routing.md	40	mechanically enforceable	Preserve allocation-free route searches after warm-up.	guide/macro-routing.md	Profile allocations during repeated routes after initialization.
+guide/macro-routing.md	40	mechanically enforceable	Keep non-inlined search arguments integral.	guide/macro-routing.md	Profile the warmed search and inspect numeric argument values.
+guide/macro-routing.md	40	mechanically enforceable	Use Math.sqrt rather than Math.hypot in the search.	guide/macro-routing.md	Inspect the hot loop for Math.hypot calls.
+guide/project.md	86	judgment	Consult the working rules before changing code.	AGENTS.md	Identify authority and scope for the planned change.
+guide/render-passes.md	6	mechanically enforceable	Use a plugin-specific name and unregister the pass on close.	guide/render-passes.md	Install two plugins, close one, verify the other's callback still runs.
+guide/render-passes.md	15-21	restates code	Adding the same name replaces the previous pass and removal stops drawing.	guide/render-passes.md	The runnable documentation example asserts both behaviors.
+guide/sf-release.md	220	mechanically enforceable	Stage changes under a new release name.	engine/sf/release.py	Verify digest and immutable release contents.
+guide/site.md	102	restates code	Strict flag proof covers changes written by agents.	site/scripts/flag-proof.mjs	Inspect strict-mode candidate checks.
+guide/studio.md	52	restates code	Mutations on live tabs require an act lease.	engine/studio/session-control.mjs	Inspect permission checks and human takeover.
+guide/studio.md	60	restates code	Use a built release or explicit URL in a non-main worktree.	engine/studio/game-hub.mjs	Inspect dist selection and missing-release handling.
+guide/studio.md	64	mechanically enforceable	Close headless sessions when QA ends.	engine/studio/game-hub.mjs	Invoke close and verify the GPU turn is released.
+guide/village.md	51	judgment	Use synthetic household identities.	AGENTS.md	Verify the data source before using the same-user host.
+host/src/run.ts	36-37	judgment	Use the UI rubric and existing scene as the design reference.	.agents/skills/ui-craft/SKILL.md	Controller supplies the screenshot used to assess the result.
+host/src/run.ts	39-45	mechanically enforceable	Work in a candidate copy and add one new plugin.	host/src/candidate.ts	Validate candidate location and changed-file count.
+host/src/run.ts	45	judgment	Read the stack skill and two existing plugins.	.agents/skills/village-home-stack/SKILL.md	Compare proposed lifecycle and shape against examples.
+host/src/run.ts	46-47	mechanically enforceable	Follow the declared plugin interface and hot-reload lifecycle.	host/src/run.ts	Load and unload the candidate plugin and check cleanup.
+host/src/run.ts	48	restates code	The home loads plugin files automatically.	home/src/main.ts	Check discovery in home/src/main.ts.
+host/src/run.ts	49-50	mechanically enforceable	Limit candidate edits to home/src/plugins/.	host/src/run.ts	Compare changed paths before the home build.
+host/src/run.ts	51	judgment	Keep the change small, visible from the default camera and consistent with the scene.	host/src/run.ts	Inspect the controller's default-camera capture.
+host/src/run.ts	52	mechanically enforceable	Prohibit package installs, commits and development servers.	host/src/run.ts	Limit candidate process capabilities and inspect resulting state.
+host/src/run.ts	53	restates code	The controller builds and checks the candidate after the author finishes.	host/src/run.ts	Inspect the post-executor stages in runOnce.
+probes/lobby-transport/README.md	45	mechanically enforceable	Keep the private host name out of Git.	probes/lobby-transport/README.md	Check probe artifacts for private host identifiers before committing.
+probes/lobby-transport/README.md	61	mechanically enforceable	Put the temporary proof workflow on a branch.	probes/lobby-transport/README.md	Check the target ref before publishing the workflow.
+probes/lobby-transport/README.md	73	mechanically enforceable	Disable only the probe's own serve route.	probes/lobby-transport/README.md	Validate the shutdown command's port and prohibit global reset.
+site/README.md	74	mechanically enforceable	Read the canonical page without script or WebGPU.	site/README.md	Check the plain route with enhancement disabled.
+site/README.md	74	mechanically enforceable	Give each 3D sign a matching real link.	site/README.md	Compare sign destinations with DOM anchors.
+site/README.md	77	judgment	Use original art and sound for Easter egg homages.	site/README.md	Review provenance and licensed exceptions.
+site/features/README.md	22-24	mechanically enforceable	Agent changes must stay within the feature's allowed scope.	site/scripts/flag-proof.mjs	Use strict candidate proof.
+site/features/README.md	39-44	mechanically enforceable	Run strict proof from the main checkout.	site/scripts/flag-proof.mjs	Validate trusted script origin and candidate path.
+site/features/README.md	46-53	restates code	Strict proof refuses unrelated clones and reads worktree identity from trusted metadata.	site/scripts/flag-proof.mjs	See candidate validation and worktree lookup.
+site/features/README.md	55-58	restates code	The trusted commit helper stages only allowed feature and config paths.	site/scripts/seed-commit.mjs	Inspect candidate file validation and index handling.
+site/features/README.md	60-64	restates code	Tests run against a strictly proven fresh checkout.	site/scripts/seed-test.mjs	Inspect setup order, temporary root and npm workspace options.
+site/features/README.md	68	mechanically enforceable	Require a committed descendant of the base.	site/scripts/flag-proof.mjs	Check ancestry.
+site/features/README.md	69-70	mechanically enforceable	Reject candidate files outside the tracked commit, including ignored files.	site/scripts/flag-proof.mjs	Compare the full working tree to the expected tree.
+site/features/README.md	71	mechanically enforceable	Reject altered worktree git links.	site/scripts/flag-proof.mjs	Verify the registered link.
+site/features/README.md	72-75	mechanically enforceable	Only allow plain, non-instruction files for disabled features.	site/scripts/flag-proof.mjs	Check file modes, paths, filenames and flag state.
+site/features/README.md	76-81	mechanically enforceable	Only add false entries to the literal flags list.	site/scripts/flag-proof.mjs	Parse the supported literal in both revisions and compare.
+site/features/README.md	86-95	restates code	Optional --try builds the enabled feature under a restricted runner.	site/scripts/flag-proof.mjs	Inspect the timed, isolated build path.
+site/features/README.md	99-100	judgment	Read the feature before enabling it.	site/scripts/flag-proof.mjs	Review code that would run during builds and in visitors' browsers.
+site/features/README.md	101-104	mechanically enforceable	Inspect failed candidates from the main checkout.	site/scripts/flag-proof.mjs	Run git from the trusted root against the candidate ref.
+site/features/README.md	107-108	mechanically enforceable	Keep site tests outside agent-controlled directories.	site/scripts/seed-test.mjs	Validate temporary-run directory and its parents.
+site/features/README.md	109-112	mechanically enforceable	Restrict agent writes to its worktree.	site/scripts/seed-test.mjs	Enforce with an external process or filesystem boundary.
+site/features/README.md	114	judgment	Reserve enabling the feature for the owner.	site/scripts/seed-test.mjs	Verify owner authorization before activation.
+site/notes/voxelmorphism.md	16-18	restates code	Select the renderer before the first adopt call.	site/static/site.js	Trace boot order to use and adopt.
+site/notes/voxelmorphism.md	30	judgment	Owner decides on releasing the embedded assets publicly.	AGENTS.md	Confirm the release scope and the provenance of the distribution.
+street/README.md	75	restates code	The server refuses an all-interface unauthenticated bind.	street/src/server.ts	Inspect listener validation.

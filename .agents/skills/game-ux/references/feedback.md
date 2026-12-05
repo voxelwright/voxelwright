@@ -1,6 +1,6 @@
 # Feedback, waiting, errors, the first minutes, and making by talking
 
-Depth for rules 7–9 and 15–21, 25 of [SKILL.md](../SKILL.md). Sources in [sources.md](../sources.md).
+Depth for rules 7–9 and 15–21, 25 of [reference.md](../reference.md). Sources in [sources.md](../sources.md).
 
 ## The three time limits
 

@@ -1,6 +1,6 @@
 // Client-side RDR2/GTA 6 social interaction & living-city status HUD (#164).
 //
-// Obeys .agents/skills/game-hud/SKILL.md:
+// Obeys .agents/skills/game-hud/reference.md:
 //   - Zero clutter at rest: completely hidden (`hidden`, `display: none`, `pointer-events: none`)
 //     when no NPC/resident is within 6 m (60 cells) in the forward 70° view cone, or while driving,
 //     typing, in the first view, viewing the map, or opening a menu/wheel.
@@ -588,7 +588,7 @@ export function selectSocialTarget(
   return best
 }
 
-// ── Scoped Auto-Hiding HUD Styles (game-hud/SKILL.md compliant) ──────────────
+// ── Scoped Auto-Hiding HUD Styles (game-hud/reference.md compliant) ──────────────
 
 const STYLE_ID = 'vw-social-style'
 const STYLE_CSS = /* css */ `

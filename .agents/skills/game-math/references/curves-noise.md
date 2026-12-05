@@ -1,6 +1,6 @@
 # Curves, easing, noise, randomness and sampling
 
-Read with [../SKILL.md](../SKILL.md) rules 6 and 10 to 13. Quotes are from sources in [../sources.md](../sources.md).
+Read with [../reference.md](../reference.md) rules 6 and 10 to 13. Quotes are from sources in [../sources.md](../sources.md).
 Rate-independent smoothing is `simulation-numerics` rule 5; it is only pointed to here.
 
 ## Curves and splines

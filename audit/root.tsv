@@ -1,0 +1,47 @@
+baseline_lines	class	claim or source	disposition or enforcement
+3-12	restatement	Components and names	guide/project.md
+13-16	judgment	Original systemic game and iteration pace	Project guide
+18-22	judgment	Lead directs project and Village is paused	Project guide; dated appointment available in Git
+26-35	judgment	Proportionate evidence and working branches	CONTRIBUTING.md and minimal root
+39-42	reference	Historical car review outcomes	Git history
+44-50	judgment	Pivot without relaxing privacy	Project and security policy
+51-57	judgment	Independent assessment and early pivot	Minimal root and review reference; pivot timing is advisory
+61	enforceable	Documentation coverage and exemption	scripts/doc-coverage.mjs
+62-63	enforceable	Issue branch and commit conventions	scripts/pr-conventions.mjs checks PR source branches and non-merge commits in CI for contributor work; dependency bot exempt
+64-65	judgment	Lead ownership and builder isolation	Lead reference and T3 isolated dispatch
+66-67	judgment	Exercise changed flow and report what ran	Minimal root; command exit alone cannot identify representative flow
+68-77	enforceable	Select root and component checks	scripts/verify.mjs and CI
+78-82	judgment	Integration evidence and selective review	Contribution guide and review reference
+83-85	restatement	CI job list	.github/workflows/check.yml
+85-86	enforceable	PR check results	.github/pull_request_template.md collects them; human verifies relevance
+87-89	judgment	Ship reversible work and use shortest sufficient proof	Minimal root retains small changes and actual-output verification
+90	restatement	Studio startup and provider configuration	package.json and scripts/antigravity-mcp.mjs
+90	judgment	Game verification surface	Domain game-studio reference
+91-93	judgment	Keep evidence short and public guide useful	CONTRIBUTING.md and docs coverage gate
+94	enforceable	Release notes on active component PRs	.github/workflows/release-notes.yml
+95	enforceable	Egg media enabled by default and overlay required	.github/workflows/deploy.yml and deploy/ship.test.mjs
+96-97	judgment	Owner-only decisions	Minimal root and SECURITY.md
+101-102	reference	Retrospective	Git history
+104-110	judgment	Independent full-size visual review and artifact evidence	Visual review reference and minimal root
+111-112	enforceable	Known failure must fail on old artifact	Individual regressions; no universal proof of coverage
+113-114	judgment	Lead sees the actual picture and reports it	UI review criteria; mandatory report embedding retired
+115-116	judgment	Validate assumptions behind projections	Retired from default instructions
+117-120	enforceable	Cross-lane routing and branch age/size	Targets retired; no global CI timing gate
+124-145	judgment	Model choice, escalation and vendor route	Root authority boundary; historic model ranking retired
+146-149	judgment	Capacity allocation and selection of further work	Lead scheduling decision
+150-152	enforceable	Fresh scoped threads and dispatch context	T3 isolated dispatch; on-demand lead reference
+153-156	judgment	Timebox, independent visual score, short-lived delegate	Task-specific judgment
+157	enforceable	Record dispatch	Model hook and scripts/dispatch-log.test.mjs; Codex dispatches logged separately
+158-161	judgment	Ground new dependencies in evidence	Technology grounding reference
+165	judgment	UI design source	CONTRIBUTING.md pointer to DESIGN.md
+167-169	judgment	Maintained tools, single owner and honest measurements	On-demand development references
+170-171	enforceable	Test interruption and replay semantics	Feature-specific failure tests; no general linter
+172-173	judgment	Warm product language and placement of controls	DESIGN.md
+174-184	judgment	Rust boundary for heavy kernels and shared authoritative logic	Rust reference
+185-186	enforceable	Layout and parity compatibility	engine/test/ffi-abi.mjs and engine/test/wasm-parity.mjs
+187-189	enforceable	Single worklet artifact	engine/sf/build.mjs bundles the worklet
+187-198	judgment	Performance tradeoffs across JS, Wasm, WGSL and hot loops	On-demand Rust/WebGPU references and profiling
+202-205	judgment	Synthetic data and privacy boundary	Minimal root and SECURITY.md
+206-209	judgment	Secrets, private files and untrusted content	Minimal root and SECURITY.md
+210-213	judgment	Physical test copies and candidate-only controller changes	Minimal root and SECURITY.md
+214-220	judgment	Authorized actions and owner-reserved decisions	Minimal root and SECURITY.md

@@ -10,6 +10,7 @@ import {
   extractReleaseSummary,
   findReleaseState,
   formatReleaseTitle,
+  formatUtcDatePrefix,
   nextDeployTag,
   parseDeployTag,
   parseReleaseArgs,
@@ -40,6 +41,38 @@ test('parseReleaseArgs parses flags and validates option values', () => {
   assert.throws(() => parseReleaseArgs(['--dry-run', '--offline', '--update']), /--update cannot be used with --offline/)
 })
 
+test('deploy dates and tags require real Gregorian dates in four-digit years', () => {
+  for (const date of ['0000-01-01', '10000-01-01', '2026-00-01', '2026-13-01', '2026-01-00', '2026-04-31', '2026-02-29', '1900-02-29', '2026-01-01\n', '']) {
+    const tag = `v${date.replaceAll('-', '.')}.1`
+    assert.throws(() => parseReleaseArgs(['--date', date]), /YYYY-MM-DD/, date)
+    assert.throws(() => parseReleaseArgs(['--tag', tag]), /vYYYY\.MM\.DD\.N/, tag)
+    assert.throws(() => formatUtcDatePrefix(date), /invalid date/, date)
+    assert.throws(() => nextDeployTag([], date), /invalid date/, date)
+    assert.equal(parseDeployTag(tag), null, tag)
+    assert.ok(compareDeployTags(tag, 'v0001.01.01.1') < 0, tag)
+  }
+  assert.throws(() => parseReleaseArgs(['--tag=']), /vYYYY\.MM\.DD\.N/)
+
+  for (const date of ['0001-01-01', '0096-02-29', '2000-02-29', '2024-02-29', '9999-12-31']) {
+    const prefix = `v${date.replaceAll('-', '.')}`
+    const tag = `${prefix}.0010`
+    const [year, month, day] = date.split('-').map(Number)
+    assert.equal(parseReleaseArgs(['--date', date, '--tag', tag]).tag, tag)
+    assert.deepEqual(parseDeployTag(tag), { year, month, day, seq: 10 })
+    assert.equal(formatUtcDatePrefix(date), prefix)
+    assert.equal(formatUtcDatePrefix(new Date(`${date}T23:59:59Z`)), prefix)
+    assert.equal(nextDeployTag([tag], date), `${prefix}.11`)
+  }
+})
+
+test('UTC date formatting rejects invalid Date objects and years outside 0001–9999', () => {
+  for (const date of [new Date(NaN), new Date('0000-12-31'), new Date('-000001-01-01'), new Date('+010000-01-01')]) {
+    assert.throws(() => formatUtcDatePrefix(date), /invalid date/)
+    assert.throws(() => nextDeployTag([], date), /invalid date/)
+  }
+  assert.equal(formatUtcDatePrefix(new Date('2000-03-01T00:30:00+01:00')), 'v2000.02.29')
+})
+
 test('nextDeployTag and compareDeployTags increment numerically and ignore non-deploy tags', () => {
   const existing = [
     'sf-data-5367939661d7a890',
@@ -48,6 +81,7 @@ test('nextDeployTag and compareDeployTags increment numerically and ignore non-d
     'v2026.11.26.1',
     'v2026.11.26.9',
     'v2026.11.26.10',
+    'v2026.11.26.99\n',
   ]
   assert.equal(nextDeployTag(existing, '2026-11-26'), 'v2026.11.26.11')
   assert.equal(nextDeployTag(existing, '2026-11-27'), 'v2026.11.27.1')
@@ -175,7 +209,7 @@ test('classifyArea and summarizeTouchedAreas prioritize product areas over docs'
   )
 })
 
-test('findReleaseState detects idempotent existing release and ignores sf-data releases', () => {
+test('findReleaseState detects idempotent existing releases and skips invalid deploy dates', () => {
   const tagMap = new Map([
     ['v2026.11.26.2', 'aaaa2222'],
     ['v2026.11.26.1', 'aaaa1111'],
@@ -186,8 +220,12 @@ test('findReleaseState detects idempotent existing release and ignores sf-data r
     { tag_name: 'v2026.11.26.1', draft: false, html_url: 'https://example/1' },
     { tag_name: 'v2026.11.26.2', draft: false, html_url: 'https://example/2' },
     { tag_name: 'v2026.11.26.3', draft: true, html_url: 'https://example/draft' },
+    { tag_name: 'v2026.11.31.1', draft: false, html_url: 'https://example/invalid' },
   ]
-  const resolveTag = (t) => tagMap.get(t) ?? null
+  const resolveTag = (t) => {
+    assert.notEqual(t, 'v2026.11.31.1')
+    return tagMap.get(t) ?? null
+  }
   const isAncestor = (a, b) => a !== b && a.startsWith('aaaa')
 
   const already = findReleaseState(releases, { sha: 'aaaa2222', resolveTag, isAncestor })
@@ -197,6 +235,15 @@ test('findReleaseState detects idempotent existing release and ignores sf-data r
   assert.equal(next.existing, null)
   assert.equal(next.previous.tag, 'v2026.11.26.2')
   assert.equal(next.previous.sha, 'aaaa2222')
+})
+
+test('release titles and changelog links reject invalid deploy tags', () => {
+  const tag = 'v2000.02.29.1'
+  const invalid = 'v1900.02.29.1'
+  const sha = 'aaaa2222'
+  assert.throws(() => formatReleaseTitle(invalid, []), /invalid deploy tag/)
+  assert.throws(() => renderReleaseNotes({ tag: invalid, sha }), /invalid deploy tag/)
+  assert.throws(() => renderReleaseNotes({ tag, previousTag: invalid, sha }), /invalid previous deploy tag/)
 })
 
 test('classifyTopic groups realm work into player-facing topics and handles internal/noisy summaries cleanly', () => {

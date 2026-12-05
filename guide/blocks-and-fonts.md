@@ -77,7 +77,7 @@ The renderer says `ownsCanvas: true`, and the kit then hands it each part's canv
 - Drawing into one hidden canvas and copying with `drawImage` makes the page's thread wait for the GPU on every part in Safari, and with a source rectangle it copies the wrong pixels.
 - One canvas under the whole window redraws everything on every change and cannot put cubes between two layers of HTML, such as a dialog over a card.
 
-The measurements and other WebGPU traps are in the `raw-webgpu` skill, under "Many small transparent pictures in a page" ([SKILL.md](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/raw-webgpu/SKILL.md)).
+The measurements and other WebGPU traps are in the `raw-webgpu` skill, under "Many small transparent pictures in a page" ([reference.md](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/raw-webgpu/reference.md)).
 
 ## What it costs
 

@@ -1,6 +1,6 @@
 # Errors and creator APIs
 
-Depth for rules 6 and 8 of [SKILL.md](../SKILL.md). Sources in [sources.md](../sources.md).
+Sources in [sources.md](../sources.md).
 
 ## Anatomy of an error a reader can act on
 

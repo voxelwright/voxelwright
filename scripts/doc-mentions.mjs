@@ -57,14 +57,6 @@ export function mentions(page, content, fs = workingTree, ignores = {}) {
   const dirs = ancestors(dirname(page))
   const declared = content.match(/^Run commands from `([.\w/-]+)`/m)?.[1]
   if (declared) dirs.unshift(declared)
-  else if (page.endsWith('/SKILL.md')) {
-    // Skills sit outside their packages. An unambiguous package in the front
-    // matter supplies the same context as a README inside that package.
-    const scope = content.match(/^description: (.+)$/m)?.[1] ?? ''
-    const packages = new Set([...scope.matchAll(/\b([\w-]+)\//g)]
-      .map(match => match[1]).filter(dir => fs.file(join(dir, 'package.json'))))
-    if (packages.size === 1) dirs.unshift(...packages)
-  }
   const inside = path => !isAbsolute(path) && normalize(path).replace(/\/$/, '') !== '..' && !normalize(path).startsWith('../')
   const find = (name, bases, test = fs.exists) => bases.map(dir => join(dir, name)).find(path => inside(path) && test(path))
   let cwd, fence

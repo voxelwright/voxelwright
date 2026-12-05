@@ -63,4 +63,4 @@ its intents do not move anyone (see [facts.md](facts.md)). The walkers people se
 - Ours (`dispatch.mjs`, `memory.mjs`): no omniscience (no witness, no report), a report window the player can
   interrupt, descriptors of what was seen instead of who it was, gossip limited to two hops. These are
   observed-only today. No source opened for this skill measures witness systems; judge them against rules 3, 14
-  and 16 of SKILL.md.
+  and 16 of reference.md.

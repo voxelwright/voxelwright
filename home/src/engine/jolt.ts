@@ -1,5 +1,5 @@
 // The Jolt adapter (jolt-physics 1.1.1, single-thread wasm), promoted from the #74 bench.
-// Recipes and limits: .agents/skills/jolt-physics/SKILL.md. Every `new J.X()` lives on the
+// Recipes and limits: .agents/skills/jolt-physics/reference.md. Every `new J.X()` lives on the
 // wasm heap until J.destroy: temporaries are destroyed where made, per-frame calls reuse
 // one scratch Vec3/RVec3/Quat, and dispose() frees the whole world.
 import initJolt from 'jolt-physics/wasm'

@@ -1,6 +1,6 @@
 # The JS ↔ wasm edge and worker messages
 
-Read with [../SKILL.md](../SKILL.md) rules 3, 4, 12 and 13. Memory views, `memory.buffer` detaching on growth and
+Read with [../reference.md](../reference.md) rules 3, 4, 12 and 13. Memory views, `memory.buffer` detaching on growth and
 one instance per worker are `rust-wasm-core`; NaN and infinity crossing the edge are `simulation-numerics` rule 9.
 This file is about what happens when something goes wrong on the way across.
 

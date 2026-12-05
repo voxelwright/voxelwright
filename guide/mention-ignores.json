@@ -1,5 +1,5 @@
 {
-  ".agents/skills/bay-sources/SKILL.md": {
+  ".agents/skills/bay-sources/reference.md": {
     "photos.js": "File from the external Spawn implementation.",
     "street.js": "File from the external Spawn implementation.",
     "heights.js": "File from the external Spawn implementation.",
@@ -10,47 +10,47 @@
     "packs/tiles/": "Local tile cache.",
     "ept-data/D-X-Y-Z.laz": "Template for an external lidar tile key."
   },
-  ".agents/skills/cell-engine/SKILL.md": {
+  ".agents/skills/cell-engine/reference.md": {
     "page/core.wasm": "Cargo build output copied by engine/core/build.mjs.",
     "../../text.mjs": "Example import relative to a generated rule module.",
     "core.wasm": "Compiled Rust build output."
   },
-  ".agents/skills/claude-agent-sdk/SKILL.md": {
+  ".agents/skills/claude-agent-sdk/reference.md": {
     "sdk.d.ts": "Declaration in the installed Anthropic SDK."
   },
-  ".agents/skills/facade-evidence/SKILL.md": {
+  ".agents/skills/facade-evidence/reference.md": {
     "keys/mapillary.token": "Private key file under the external bay cache."
   },
-  ".agents/skills/fal-model-api/SKILL.md": {
+  ".agents/skills/fal-model-api/reference.md": {
     "fal5.py": "Private benchmark under ~/.village/engine/fast-voxels."
   },
-  ".agents/skills/game-hud/SKILL.md": {
+  ".agents/skills/game-hud/reference.md": {
     "boxes/": "Private HUD measurement captures."
   },
-  ".agents/skills/jolt-physics/SKILL.md": {
+  ".agents/skills/jolt-physics/reference.md": {
     "Examples/": "Examples directory in upstream JoltPhysics.js.",
     "jolt-physics.wasm.wasm": "Wasm asset in the installed Jolt package."
   },
-  ".agents/skills/master-server/SKILL.md": {
+  ".agents/skills/master-server/reference.md": {
     "axum-0.8.9/src/serve/mod.rs": "Dependency source in the Cargo registry."
   },
-  ".agents/skills/quickjs-sandbox/SKILL.md": {
+  ".agents/skills/quickjs-sandbox/reference.md": {
     "doc/": "Documentation in upstream quickjs-emscripten."
   },
-  ".agents/skills/rust-wasm-core/SKILL.md": {
+  ".agents/skills/rust-wasm-core/reference.md": {
     "engine/page/core.wasm": "Cargo build output copied by engine/core/build.mjs."
   },
-  ".agents/skills/seat-transport/SKILL.md": {
+  ".agents/skills/seat-transport/reference.md": {
     "lib/session.js": "Source in installed transport packages.",
     "server/streamableHttp.d.ts": "Source in installed transport packages.",
     "lib/stream-transport.mjs": "Adapter in the historical seat probe."
   },
-  ".agents/skills/sound-judge/SKILL.md": {
+  ".agents/skills/sound-judge/reference.md": {
     "kept.json": "Private listener calibration under ~/.village.",
     "people-model.json": "Private listener calibration under ~/.village.",
     "people-musiceval.json": "Private listener calibration under ~/.village."
   },
-  ".agents/skills/tsl-stylised-post/SKILL.md": {
+  ".agents/skills/tsl-stylised-post/reference.md": {
     "BleachBypass.js": "Three.js addon shipped with the pinned three package.",
     "BloomNode.js": "Three.js addon shipped with the pinned three package.",
     "CRT.js": "Three.js addon shipped with the pinned three package.",
@@ -69,7 +69,7 @@
     "examples/jsm/tsl/display/": "Directories in the installed three package.",
     "src/nodes/": "Directories in the installed three package."
   },
-  ".agents/skills/village-home-stack/SKILL.md": {
+  ".agents/skills/village-home-stack/reference.md": {
     "FilmNode.js": "Installed Three.js addon.",
     "three/addons/tsl/display/BloomNode.js": "Installed Three.js addon."
   },
@@ -160,7 +160,7 @@
     "./voxelmorphism.css": "Package export subpath in engine/kit/package.json.",
     "vendor/village/": "Site build output under the site's output folder."
   },
-  ".agents/skills/adversarial-review/SKILL.md": {
+  ".agents/skills/adversarial-review/reference.md": {
     ".agents/dispatch-log.jsonl": "Local output written when an agent is dispatched."
   },
   "guide/building.md": {

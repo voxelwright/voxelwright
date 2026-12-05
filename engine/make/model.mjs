@@ -1,6 +1,6 @@
 // The model (#220): the asker's own Claude Code, run once for one reply, on the asker's own machine and
 // subscription. It is given no tools, no servers, no settings and no files, it keeps no session, and it is run in
-// an empty folder made for it. Why each flag: .agents/skills/claude-code-headless/SKILL.md.
+// an empty folder made for it. Why each flag: .agents/skills/claude-code-headless/reference.md.
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'

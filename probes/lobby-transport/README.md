@@ -10,7 +10,7 @@ A finished, time-boxed experiment, not product code. It asked how a browser on a
 - **libdatachannel needs STUN servers as IPv4 literals.** With a hostname and no IPv6 route, gathering never ends.
 - **An https page reaching `127.0.0.1` on the visitor's machine**: Chromium allows it only after the visitor grants local network access; Safari refuses `fetch` outright but allows WebTransport by certificate hash.
 
-The measurements, versions and what was not verified are in the [lobby-transport skill](../../.agents/skills/lobby-transport/SKILL.md). Raw results are in `results/`.
+The measurements, versions and what was not verified are in the [lobby-transport reference](../../.agents/skills/lobby-transport/reference.md). Raw results are in `results/`.
 
 ## Still used
 

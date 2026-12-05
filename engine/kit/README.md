@@ -71,5 +71,5 @@ PORT=5989 node tools/parts.mjs          # every part page and every part's own c
 ```
 
 The full set of gates is in [HILL.md](HILL.md). Visual changes follow the `ui-craft` skill
-(`../../.agents/skills/ui-craft/SKILL.md`). The site's tailored build of the kit is checked by
+(`../../.agents/skills/ui-craft/reference.md`). The site's tailored build of the kit is checked by
 `npm test` in `site/`.
