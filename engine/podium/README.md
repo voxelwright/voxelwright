@@ -15,3 +15,5 @@ Set `bakes` to the directory holding the workbench outputs, or pass their indivi
 `dist-podium/` is a folder any host of plain files serves. `deploy/studio.mjs publish` builds and uploads one for the
 current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium-studio-voxelwright-world) says how the
 pieces fit, and `node test/podium.mjs` checks the build.
+
+On a WebGPU host, serve the built folder and run `node test/podium-visit.mjs <build-url>` from the engine directory. It holds the car mesh request during startup, checks the displayed vehicle and radio, then interrupts a car load to exercise recovery.
