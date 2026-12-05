@@ -88,9 +88,10 @@ try {
     assert.ok(existsSync(join(out, 'car', meshName)) && existsSync(join(out, 'car', maskName)))
     assert.equal(JSON.parse(readFileSync(join(out, 'build.json'), 'utf8')).commit, commit)
     // What a visitor reads in the podium's controls and the light rigs' names.
-    const ui = readFileSync(join(out, 'assets', assets.find((f) => /^c-podium-ui-/.test(f))), 'utf8')
-    for (const word of ['Night Garage', 'Heat Neon', 'Palm Split']) assert.ok(assets.some((f) => f.endsWith('.js') && readFileSync(join(out, 'assets', f), 'utf8').includes(word)), word)
-    assert.doesNotMatch(ui, /NFS/)
+    const scripts = assets.filter((f) => f.endsWith('.js')).map((f) => [f, readFileSync(join(out, 'assets', f), 'utf8')])
+    for (const word of ['Night Garage', 'Heat Neon', 'Palm Split']) assert.ok(scripts.some(([, text]) => text.includes(word)), word)
+    // Nothing the page ships names the game the scenes nod to: not a label, not a shader's comment (only the ids, nfs-*).
+    for (const [f, text] of scripts) assert.doesNotMatch(text.replace(/nfs-(white|neon|cyber)/g, ''), /\bnfs\b|need for speed/i, f)
   })
 } finally {
   rmSync(work, { recursive: true, force: true })
