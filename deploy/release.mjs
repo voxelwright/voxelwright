@@ -47,6 +47,7 @@ const TOPIC_PRIORITY = new Map(TOPICS.map((topic, index) => [topic.id, index]))
 
 const SKIP_HEADING_RE = /^(?:checks?|verification|how\s+it\s+was\s+(?:checked|made|tested)|testing|test\s+plan|(?:crash\s+)?benchmarks?|before\s*\/\s*after|visual|screenshots?|still\s+missing|not\s+done|known\s+gaps?|costs?\b|docs?-unchanged|(?:local|mac|ally|ci|safari)\s+verification|verification(?:\s*(?:&|and)\s*review)?|(?:independent|adversarial|non-author|code)?\s*review\b|merge\s+notes?\b|follow-?ups?\b|evidence\b|rollback\b|checks?\s*(?:&|and)\s*review)\b/i
 const RELEASE_NOTES_HEADING_RE = /^release\s+notes\b/i
+const RELEASE_NOTE_PLACEHOLDER_RE = /^(?:todo|tbd|n\/a|internal|skip|none|placeholder|(?:add|insert|write) release notes(?: here)?)?[.!?…]*$/i
 const CHANGE_HEADING_RE = /^(?:summary|changes|what\s+changed|what\s+changes|highlights|behaviou?r|details|overview|fix(?:es)?)\b/i
 const ROOT_CAUSE_HEADING_RE = /^root\s+causes?(?:\s|\(|:|$)/i
 const ISSUE_REF_FRAGMENT = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|part\\s+of|related\\s+to|see|tracking)\\s*:?\\s*#\\d+(?:\\s*,\\s*#\\d+)*'
@@ -211,23 +212,24 @@ function cleanLine(line) {
 }
 
 function splitMarkdownSections(markdown) {
-  const sections = [{ heading: null, level: 0, lines: [] }]
-  let inFence = false
+  const sections = [{ heading: null, level: 0, lines: [], prose: [] }]
+  let fence = null
   for (const rawLine of markdown.split('\n')) {
-    const trimmed = rawLine.trim()
-    if (/^```|^~~~/.test(trimmed)) {
-      inFence = !inFence
-      sections.at(-1).lines.push(rawLine)
-      continue
-    }
-    if (!inFence) {
+    const section = sections.at(-1)
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine)
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null
+    } else if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1]
+    } else {
       const heading = /^(#{1,3})\s+(.+?)\s*$/.exec(rawLine)
       if (heading) {
-        sections.push({ heading: heading[2].trim(), level: heading[1].length, lines: [] })
+        sections.push({ heading: heading[2].trim(), level: heading[1].length, lines: [], prose: [] })
         continue
       }
+      section.prose.push(rawLine)
     }
-    sections.at(-1).lines.push(rawLine)
+    section.lines.push(rawLine)
   }
   return sections
 }
@@ -330,13 +332,19 @@ function cleanDistilledBullet(bullet) {
   return out
 }
 
-export function extractReleaseSummary(body, { singleItem = false, title = '' } = {}) {
+function hasReleaseNoteText(line) {
+  const text = cleanLine(line).trim()
+    .replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, '')
+    .replace(/^[\s*_`<[\]]+|[\s*_`>[\]]+$/g, '')
+  return !RELEASE_NOTE_PLACEHOLDER_RE.test(text)
+}
+
+export function extractReleaseSummary(body, { singleItem = false, title = '', requireExplicit = false } = {}) {
   if (!body || !String(body).trim()) return null
   const normalized = String(body)
     .replace(/\r\n?/g, '\n')
     .replace(/<!--[\s\S]*?-->/g, '')
-    .trim()
-  if (!normalized) return null
+  if (!normalized.trim()) return null
 
   const sections = splitMarkdownSections(normalized)
 
@@ -348,11 +356,12 @@ export function extractReleaseSummary(body, { singleItem = false, title = '' } =
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim()
-    if (/^(?:none|internal|n\/a|skip)\.?$/i.test(cleaned)) {
+    if (/^none\.?$/i.test(cleaned) || (!requireExplicit && /^(?:internal|n\/a|skip)\.?$/i.test(cleaned))) {
       return { source: 'internal', markdown: '' }
     }
-    if (cleaned) return { source: 'explicit', markdown: cleaned }
+    if (explicit.prose.some(hasReleaseNoteText)) return { source: 'explicit', markdown: cleaned }
   }
+  if (requireExplicit) return null
 
   // Priority 2: distill intro and substantive change sections while dropping check/verification logs.
   const maxBullets = singleItem ? 5 : 3
