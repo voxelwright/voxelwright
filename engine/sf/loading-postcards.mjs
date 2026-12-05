@@ -31,7 +31,7 @@ const out = join(here, 'sf/loaders')
 mkdirSync(out, { recursive: true })
 
 /** Each card's size, and how much larger it is taken. */
-const SIZE = [2400, 1200], OVER = 1.5
+const SIZE = [2400, 1200], OVER = 1.25
 
 /**
  * The cards, in the order they are shown. `eye` is [x, y, z, yaw, pitch, fov] in metres and degrees (yaw clockwise
@@ -40,17 +40,18 @@ const SIZE = [2400, 1200], OVER = 1.5
  * with x and y the point held at the window's middle as shares of the card's width and height, zoom over what just
  * covers the window.
  */
+// (Not yet: views from Twin Peaks. Towards downtown the Bay ends in the world's edge, the sky's ground in a brown
+// band where the East Bay should be; towards the Golden Gate, Marin is coarse and the lidar's trees melted.)
 const CARDS = [
   { id: 'ladies', title: 'Alamo Square with the skyline behind, at sunset', eye: [49885, 77, 68858, 90.0, -4.8, 36], hour: 17.8, sky: 'clear', fog: 0, rain: 0, look: 'ghibli', pan: { wide: [[0.58, 0.5, 1.02], [0.44, 0.5, 1.1]], upright: [[0.62, 0.5, 1], [0.4, 0.5, 1.04]] } },
-  { id: 'bridge', title: 'The Golden Gate from Crissy Field at sunset', eye: [47600, 25, 65150, -78, 2, 30], hour: 17.6, sky: 'clear', fog: 0.2, rain: 0, look: 'natural', pan: { wide: [[0.46, 0.52, 1.02], [0.56, 0.5, 1.12]], upright: [[0.5, 0.5, 1], [0.6, 0.5, 1.04]] } },
-  { id: 'night', title: 'Downtown lit at night', eye: [53630, 260, 68020, -37.9, -6.4, 36], hour: 20.5, sky: 'clear', fog: 0.05, rain: 0, look: 'natural', pan: { wide: [[0.5, 0.52, 1.02], [0.5, 0.5, 1.12]], upright: [[0.46, 0.5, 1], [0.54, 0.5, 1.06]] } },
-  { id: 'crest', title: 'Russian Hill above the bay in the morning', eye: [51187.7, 86.4, 66013.2, -15, -3, 40], hour: 9.5, sky: 'clear', fog: 0.2, rain: 0, look: 'ghibli', pan: { wide: [[0.5, 0.42, 1.02], [0.52, 0.52, 1.1]], upright: [[0.48, 0.5, 1], [0.6, 0.5, 1.04]] } },
-  { id: 'downtown', title: 'Over the city to the bay at golden hour', eye: [53630, 260, 68020, -37.9, -6.4, 36], hour: 17.4, sky: 'clear', fog: 0.1, rain: 0, look: 'ghibli', pan: { wide: [[0.5, 0.5, 1.12], [0.5, 0.48, 1.02]], upright: [[0.44, 0.5, 1.02], [0.56, 0.5, 1.02]] } },
+  { id: 'dusk', title: 'Downtown at dusk, its windows lit under a red sky', eye: [53630, 260, 68020, -37.9, -6.4, 36], hour: 18.15, sky: 'clear', fog: 0.05, rain: 0, look: 'natural', pan: { wide: [[0.5, 0.52, 1.02], [0.5, 0.5, 1.12]], upright: [[0.46, 0.5, 1], [0.54, 0.5, 1.06]] } },
+  { id: 'bridge', title: 'The Golden Gate from Crissy Field before sunset', eye: [47600, 25, 65150, -78, 2, 30], hour: 17.6, sky: 'clear', fog: 0, rain: 0, look: 'natural', pan: { wide: [[0.46, 0.52, 1.02], [0.56, 0.5, 1.12]], upright: [[0.5, 0.5, 1], [0.6, 0.5, 1.04]] } },
+  { id: 'neon', title: 'Downtown by night in the Retrowave look', eye: [53630, 260, 68020, -37.9, -6.4, 36], hour: 20.5, sky: 'clear', fog: 0.05, rain: 0, look: 'retrowave', pan: { wide: [[0.5, 0.5, 1.12], [0.5, 0.48, 1.02]], upright: [[0.54, 0.5, 1.02], [0.46, 0.5, 1.02]] } },
 ]
 
 const keep = arg('keep', null), only = arg('only', null)?.split(',')
 const site = await plain(dist, '127.0.0.1', 0, {}), back = await turn(), browser = await chromium.launch(CHROME)
-const work = mkdtempSync(join(tmpdir(), 'postcards-'))
+const work = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'postcards-'))
 const file = join(here, 'sf/loaders/postcards.json'), before = (() => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return { cards: [] } } })()
 const made = new Map(before.cards.map((c) => [c.id, c]))
 try {

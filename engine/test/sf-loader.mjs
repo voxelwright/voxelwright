@@ -21,14 +21,14 @@
 // Every card and film sf/loaders/ lists must be named in the page and written beside it.
 // Each visit says how long the place took to be shown, so that the loaders' cost to the page can be compared.
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { decodePng } from '../sf/corridor-shots.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf'))
+const dist = resolve(here, arg('dist', 'dist-sf'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {

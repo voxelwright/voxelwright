@@ -37,8 +37,43 @@
       }
     },
     {
+      "id": "dusk",
+      "title": "Downtown at dusk, its windows lit under a red sky",
+      "file": "card-dusk.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": {
+        "wide": [
+          [
+            0.5,
+            0.52,
+            1.02
+          ],
+          [
+            0.5,
+            0.5,
+            1.12
+          ]
+        ],
+        "upright": [
+          [
+            0.46,
+            0.5,
+            1
+          ],
+          [
+            0.54,
+            0.5,
+            1.06
+          ]
+        ]
+      }
+    },
+    {
       "id": "bridge",
-      "title": "The Golden Gate from Crissy Field at sunset",
+      "title": "The Golden Gate from Crissy Field before sunset",
       "file": "card-bridge.webp",
       "size": [
         2400,
@@ -72,9 +107,9 @@
       }
     },
     {
-      "id": "night",
-      "title": "Downtown lit at night",
-      "file": "card-night.webp",
+      "id": "neon",
+      "title": "Downtown by night in the Retrowave look",
+      "file": "card-neon.webp",
       "size": [
         2400,
         1200
@@ -83,93 +118,23 @@
         "wide": [
           [
             0.5,
-            0.52,
-            1.02
+            0.5,
+            1.12
           ],
           [
             0.5,
-            0.5,
-            1.12
+            0.48,
+            1.02
           ]
         ],
         "upright": [
-          [
-            0.46,
-            0.5,
-            1
-          ],
           [
             0.54,
             0.5,
-            1.06
-          ]
-        ]
-      }
-    },
-    {
-      "id": "crest",
-      "title": "Russian Hill above the bay in the morning",
-      "file": "card-crest.webp",
-      "size": [
-        2400,
-        1200
-      ],
-      "pan": {
-        "wide": [
-          [
-            0.5,
-            0.42,
             1.02
           ],
           [
-            0.52,
-            0.52,
-            1.1
-          ]
-        ],
-        "upright": [
-          [
-            0.48,
-            0.5,
-            1
-          ],
-          [
-            0.6,
-            0.5,
-            1.04
-          ]
-        ]
-      }
-    },
-    {
-      "id": "downtown",
-      "title": "Over the city to the bay at golden hour",
-      "file": "card-downtown.webp",
-      "size": [
-        2400,
-        1200
-      ],
-      "pan": {
-        "wide": [
-          [
-            0.5,
-            0.5,
-            1.12
-          ],
-          [
-            0.5,
-            0.48,
-            1.02
-          ]
-        ],
-        "upright": [
-          [
-            0.44,
-            0.5,
-            1.02
-          ],
-          [
-            0.56,
+            0.46,
             0.5,
             1.02
           ]
