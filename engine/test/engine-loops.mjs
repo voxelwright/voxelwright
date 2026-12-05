@@ -220,7 +220,7 @@ async function inChrome() {
     await page.mouse.click(100, 100)
     await page.evaluate(async (url) => {
       const { sound, SET } = await import('/page/sound/sound.ts')
-      const v = await sound({ aiManifestUrl: url, aiMode: 'ai' })
+      const v = await sound({ aiManifestUrl: url, aiMode: 'ai', simEngines: true })
       await v.context.resume()
       await v.ai.ready
       await v.context.audioWorklet.addModule('/page/sound/tap.ts')

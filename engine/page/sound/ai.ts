@@ -326,6 +326,8 @@ export function createAiAudio(
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
     sfxCacheCapBytes?: number
+    /** Play each combustion car's own simulated engine (`?engines=sim`) instead of the shared beds. Off until it sounds real (#715). */
+    simEngines?: boolean
   } = {},
 ): AiAudio {
   const queryMode = (() => {
@@ -493,7 +495,7 @@ export function createAiAudio(
   simEngine = createSimEngine(context, opts.vehicleInput ?? worldInput, () => manifest?.engines, loadBuffer)
   let engineCarName: string | null = null
   const chooseEngine = () => {
-    const id = mode === 'ai' && manifest && engineCarName !== null ? engineFor(manifest.engines, engineCarName, manifest.engineFallback) : null
+    const id = opts.simEngines && mode === 'ai' && manifest && engineCarName !== null ? engineFor(manifest.engines, engineCarName, manifest.engineFallback) : null
     simEngine?.choose(id)
     updateSimEngine()
   }

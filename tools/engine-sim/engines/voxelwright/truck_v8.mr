@@ -25,9 +25,11 @@
 // each bank has its own pipe of a different length, so each pipe carries an
 // uneven pulse train and the half orders (1st and 2nd order of the crank)
 // stay strong against the 4th-order firing note. The long pipe (215 in) plays
-// through the dark, reverberant mild_exhaust_0_reverb impulse response and
-// the short one (180 in) through minimal_muffling_02, so the two banks do not
-// cancel each other's half orders either.
+// through the brighter minimal_muffling_01 impulse response and the short one
+// (180 in) through minimal_muffling_02, so the two banks do not cancel each
+// other's half orders either. With the dark mild_exhaust_0_reverb on the long
+// pipe the idle put 23-27 dB less above 300 Hz than below it: silent on a phone
+// or laptop speaker (#715). Now 8 dB on load, 14 dB off load.
 
 import "engine_sim.mr"
 
@@ -111,9 +113,9 @@ public node truck_v8_engine {
             burning_efficiency_randomness: 0.5,
             max_burning_efficiency: 0.8
         ),
-        hf_gain: 0.006,
+        hf_gain: 0.010,
         noise: 1.0,
-        jitter: 0.4,
+        jitter: 0.3,     // less hiss: the idle comb is 5 Hz fine and noise smears it
         simulation_frequency: 9000
     )
 
@@ -197,7 +199,7 @@ public node truck_v8_engine {
         es_params,
         length: 215 * units.inch,
         audio_volume: 4.0,
-        impulse_response: ir_lib.mild_exhaust_0_reverb)
+        impulse_response: ir_lib.minimal_muffling_01)
     exhaust_system exhaust1(
         es_params,
         length: 180 * units.inch,

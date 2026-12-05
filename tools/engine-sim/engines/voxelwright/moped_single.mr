@@ -1,7 +1,10 @@
 // moped_single: the FogRunner 150 moped. A 150 cc air-cooled two-valve single
 // behind a CVT, so it lives high in its rev range: idles soft, then sits at
-// 6000-8000 rpm under way. A long, fat silencer box turns its pulses into a
-// muffled, nasal hum, quieter and higher than the kart.
+// 6000-8000 rpm under way. A short downpipe into a small can: at speed a
+// buzzy, nasal, raspy drone with its weight from 300 Hz to 2 kHz, the loudest
+// tone the 4th order of the firing (225 Hz at 6750 rpm), rising with rpm.
+// The sound is the primary's pressure (the silencer volume does not reach it),
+// so the bright response, short primaries and jitter set the timbre (#715).
 //
 // Structure adapted from Ange Yaghi's engine-sim `assets/engines/atg-video-1/
 // 01_honda_trx520.mr` (MIT, Copyright 2022 AngeTheGreat; tools/engine-sim/LICENSE),
@@ -36,9 +39,9 @@ public node moped_single_engine {
         redline: 8500 * units.rpm,
         fuel: fuel(max_burning_efficiency: 0.85),
         throttle_gamma: 1.5,
-        hf_gain: 0.002,
+        hf_gain: 0.008,        // derivative-led: a sharp, buzzy pulse
         noise: 0.2,
-        jitter: 0.2,
+        jitter: 0.3,           // rasp; at 0.4 the idle loop's hiss no longer survives MP3 as a clean loop
         simulation_frequency: 20000
     )
 
@@ -97,7 +100,7 @@ public node moped_single_engine {
 
     exhaust_system_parameters es_params(
         outlet_flow_rate: k_carb(60.0),
-        primary_tube_length: 20.0 * units.inch,
+        primary_tube_length: 6.0 * units.inch,  // short downpipe: about 8 dB more above 300 Hz than the 20 in one
         primary_flow_rate: k_carb(80.0),
         velocity_decay: 0.5,
         volume: 4.0 * units.L
@@ -107,7 +110,7 @@ public node moped_single_engine {
         es_params,
         length: 700 * units.mm,
         audio_volume: 0.55,
-        impulse_response: ir_lib.mild_exhaust_0
+        impulse_response: ir_lib.minimal_muffling_01  // mild_exhaust_0 put a fixed 142 Hz thud on every rpm
     )
 
     cylinder_bank b0(bank_params, angle: 0 * units.deg)
@@ -118,7 +121,7 @@ public node moped_single_engine {
         intake: intake,
         exhaust_system: exhaust0,
         ignition_wire: wires.wire1,
-        primary_length: 500 * units.mm
+        primary_length: 150 * units.mm
     )
 
     engine.add_cylinder_bank(b0)
@@ -149,7 +152,7 @@ public node moped_single_engine {
             intake_camshaft: intake_cam,
             exhaust_camshaft: exhaust_cam,
             intake_runner_volume: 25.0 * units.cc,
-            exhaust_runner_volume: 25.0 * units.cc,
+            exhaust_runner_volume: 12.0 * units.cc,  // short port: sharper pulses
             flow_attenuation: 0.4,
             intake_runner_cross_section_area: 3.5 * units.cm2,
             exhaust_runner_cross_section_area: 3.5 * units.cm2

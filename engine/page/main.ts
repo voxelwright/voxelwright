@@ -601,7 +601,7 @@ async function main() {
   const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
     if (soundPromise) return soundPromise
-    soundPromise = sound({ vehicleAcoustics }).then((voice) => {
+    soundPromise = sound({ vehicleAcoustics, simEngines: query.get('engines') === 'sim' }).then((voice) => {
       const cabinSeal = () => {
         const car = alive.riding
         if (!alive.inside || !car?.cabin?.enclosed) return 0

@@ -98,6 +98,8 @@ export interface SoundOpts {
   aiManifestUrl?: string
   /** Initial playback mode ('ai' uses Google AI assets when present; 'synth' forces procedural AudioWorklet). */
   aiMode?: 'ai' | 'synth'
+  /** Each combustion car plays its own simulated engine (`?engines=sim`, #715). */
+  simEngines?: boolean
   /** Optional live voxel-acoustics probe for real-time wall occlusion and breach diffraction. */
   acoustics?: AcousticProbe | null
 }
@@ -110,7 +112,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   await context.audioWorklet.addModule(new URL('./dsp.ts', import.meta.url))
   const vehicle = opts.vehicleAcoustics === true
   const node = new AudioWorkletNode(context, 'village-voice', { processorOptions: { vehicle }, numberOfInputs: vehicle ? 1 : 0, numberOfOutputs: 1, outputChannelCount: [2] })
-  const ai = createAiAudio(context, { vehicleInput: vehicle ? node : undefined, manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode })
+  const ai = createAiAudio(context, { vehicleInput: vehicle ? node : undefined, manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode, simEngines: opts.simEngines })
   // Merge AudioWorklet synth and Google AI sample/music buses into one master ceiling stage (-1 dBFS) -> out -> destination.
   const mix = context.createGain()
   const limiter = context.createWaveShaper()
