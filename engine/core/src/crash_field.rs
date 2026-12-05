@@ -1,4 +1,4 @@
-//! The crash displacement field (#584, proposal 3A, tuned in 3B): one vehicle's crushed shape as a 3D grid of
+//! The crash displacement field (#584, proposal 3A, tuned in 3B and 3C): one vehicle's crushed shape as a 3D grid of
 //! displacements at 10 cm body-cell spacing, built from its impact list and its wheel envelopes alone.
 //!
 //! Players share only the impacts (`point`, `inward`, `closing_speed`, `impulse` in the vehicle's own fine cells) and
@@ -6,27 +6,31 @@
 //! lists with this one binary. Each impact, in order, acts on the shape the earlier ones left:
 //!
 //! * **Contact crush.** Everything in front of a plane `plane` fine cells behind the struck point, along `inward`, is
-//!   pushed back onto that plane (keeping `RESIDUAL` of its thickness), so a corner flattens and intrudes the way a
-//!   wall leaves it instead of rounding into a pillow. A second blow on the same spot sets its plane behind where the
-//!   first left the skin, and raises the push along its direction to its own rather than adding to it, so impacts
-//!   accumulate with no cap on how many and the crushed slab never folds through itself. The push fades over a wide
-//!   band at the footprint's edge, so a crumple feathers into the intact panel behind it instead of ending at a wall.
-//! * **Accordion buckle.** Just behind the plane the sheet folds out from the car's long axis and upward (never
-//!   down): one rounded crest and a shallower valley behind it, raised-cosine profiles at least two body cells wide,
-//!   so a ridge runs continuously across the struck corner instead of aliasing into a row of spikes. Blows raise the
-//!   fold to their own height rather than stacking on it, and a soft cap keeps the rise under `RISE_CAP` body cells,
-//!   well below the cowl.
-//! * **Wheel and cabin clamps.** A last pass limits every texel's displacement to 0.8 of its distance from each wheel
-//!   envelope and from the survival box, less one texel diagonal (a soft limit, so it bends no crease of its own). A
-//!   point between texels takes a mix of texels at most that far beyond it, so no interpolated vertex reaches a tyre or
-//!   the box either, and texels in them do not move at all.
+//!   pushed back onto that plane (keeping `RESIDUAL` of its thickness), so a face flattens the way a wall leaves it
+//!   instead of rounding into a pillow. A second blow on the same spot sets its plane behind where the first left the
+//!   skin, and raises the push along its direction to its own rather than adding to it, so impacts accumulate with no
+//!   cap on how many and the crushed slab never folds through itself.
+//! * **Contact core.** Round the blow's line the skin goes back at least `CORE_PUSH` of the crush depth, out to
+//!   `CORE_LEN` of it behind the plane, so a struck corner goes in past the fascia beside it even when the page's point
+//!   stands off a rounded corner (the workbench's corner blows land about 30 cm off the skin). Slab and core are
+//!   narrow inboard of the struck point and feather wide outboard, round the corner and back along the side.
+//! * **Pleats.** Behind the core the sheet folds out from the car's long axis and upward (never down): a crest and an
+//!   inward valley, raised cosines 1.75 texels a half, so creases read across a fender and the hood without aliasing
+//!   into spikes. Blows raise the pleats to their own height rather than stacking, and a soft cap keeps the rise under
+//!   `RISE_CAP` body cells, well below the cowl.
+//! * **Wheel and cabin clamps.** A last pass limits every texel's displacement to 0.8 of its distance from the
+//!   survival box, less one texel diagonal; a tyre limits only the part towards it that way, and the rest to half
+//!   again as much (soft limits, so they bend no crease of their own). The envelopes are convex and a point between
+//!   texels takes a mix of texels at most that far beyond it, so no interpolated vertex reaches a tyre or the box
+//!   either, and texels in them do not move at all.
 //!
 //! Then each texel gets a strain from the bending the field makes: the length of the vector Laplacian of the
-//! displacement (how sharply the sheet turns over one body cell), plus a little of the volume squeeze, faded out
-//! where the texel itself barely moved, clamped to `0..1`. A uniformly crushed face or a slab of air pushed back whole
-//! bends nowhere, so it reads near zero; skin a clamp holds still and the still foot of a fold read nothing; fold
-//! crests, valleys and the crush rim carry it. The page reads `(dx, dy, dz, strain)` as `rgba16float`, x fastest,
-//! then y, then z (`writeTexture`'s order), displacement in the vehicle's fine cells.
+//! displacement (how sharply the sheet turns over one body cell), plus a little of the volume squeeze, or the contact
+//! patch's scrape where a hard blow struck, faded out where the texel itself barely moved, clamped to `0..1`. A
+//! uniformly crushed face or a slab of air pushed back whole bends nowhere, so it reads near zero; skin a clamp holds
+//! still and the still foot of a fold read nothing; fold crests, valleys, the crush rim and the struck patch carry it.
+//! The page reads `(dx, dy, dz, strain)` as `rgba16float`, x fastest, then y, then z (`writeTexture`'s order),
+//! displacement in the vehicle's fine cells.
 
 use crate::bodies::{crush_cells, impact_severity};
 use std::cell::RefCell;
@@ -45,6 +49,26 @@ pub const WHEEL_FLOATS: usize = 6;
 pub const MAX_WHEELS: usize = 16;
 /// Highest the buckle lifts the sheet, in body cells (12 cm): a popped hood corner, not a tent up to the windscreen.
 pub const RISE_CAP: f32 = 1.2;
+/// The crushed slab's full and zero widths, as shares of the footprint's reach: narrow inboard of the struck point, so a
+/// wall half a metre in from a struck corner leaves the fascia there nearly whole; 3B's wide feather outboard of it.
+const SLAB_IN: (f32, f32) = (0.1, 0.45);
+const SLAB_OUT: (f32, f32) = (0.5, 1.0);
+/// The contact core the same way: flat out to the first share, gone by the second. In it the skin goes back `CORE_PUSH`
+/// of the crush depth more than the slab round it, letting go over `CORE_LEN` of the crush depth (and a bit) behind the
+/// plane.
+const CORE_IN: (f32, f32) = (0.12, 0.4);
+const CORE_OUT: (f32, f32) = (0.2, 0.7);
+/// Across-car distance, as a share of the reach, over which those profiles turn from outboard to inboard.
+const INBOARD_BLEND: f32 = 0.5;
+const CORE_PUSH: f32 = 0.6;
+const CORE_LEN: f32 = 1.0;
+/// The pleats behind the core, nearest first: a crest out, a valley in. Two fit between a nose and its wheel arch on a
+/// 10 cm grid; a third would alias into a row of spikes.
+const FOLD_TRAIN: [f32; 2] = [1.0, -0.6];
+/// The pleats' height, as a share of the crush depth (their slope, not their height, is what reads in the paint).
+const FOLD_AMP: f32 = 0.32;
+/// Strain the contact patch reads at full scrape: over the bare-steel threshold, so the struck face shows its scrape.
+const CONTACT_STRAIN: f32 = 0.85;
 /// Body cells over which the sheet's turn is read as strain: a fold crest reads as bare steel, the crush rim as a
 /// crease, a flat crushed face as nothing.
 const BEND_LENGTH: f32 = 0.8;
@@ -146,6 +170,8 @@ pub struct Field {
     pub step: f32,
     pub disp: Vec<[f32; 3]>,
     pub strain: Vec<f32>,
+    /// How hard each texel was scraped by a contact patch, 0..1.
+    pub contact: Vec<f32>,
     /// `(dx, dy, dz, strain)` as IEEE half floats, four per texel.
     pub packed: Vec<u16>,
 }
@@ -170,6 +196,12 @@ fn bump(x: f32, centre: f32, half: f32) -> f32 {
 /// `x` limited softly to `0..cap`: unchanged while small, never past `cap`, with no corner to crease the sheet.
 fn soft_cap(x: f32, cap: f32) -> f32 {
     if x <= 0.0 || cap <= 0.0 { 0.0 } else { cap * (x / cap).tanh() }
+}
+
+/// `len` limited softly to `room`: untouched up to half of it, then eased onto it (C1, never past it), so no hard
+/// knee reads as a crease ringing the tyre or the cabin.
+fn ease(len: f32, room: f32) -> f32 {
+    if len <= 0.5 * room { len } else if room > 0.0 { room * (0.5 + 0.5 * ((len / room - 0.5) * 2.0).tanh()) } else { 0.0 }
 }
 
 impl Field {
@@ -252,6 +284,8 @@ impl Field {
         self.step = spec.per * shrink as f32;
         self.disp.clear();
         self.disp.resize(n, [0.0; 3]);
+        self.contact.clear();
+        self.contact.resize(n, 0.0);
         let size = spec.body.map(|b| b as f32 * spec.per);
         for hit in impacts {
             self.apply(hit, size, spec.per);
@@ -276,27 +310,39 @@ impl Field {
         // The crush ramps in over half a body cell either side of the plane (C1), so the slab meets the fold without a
         // kink of its own.
         let ramp = 0.5 * per;
-        // A rounded crest two body cells at least each side of its top, then a shallower valley: the same ridge on a
-        // phone's coarser grid, and both end with zero slope.
-        let crest_half = (2.0 * per).max(0.55 * depth);
-        let valley_half = 0.9 * crest_half;
-        let valley_at = 2.0 * crest_half + valley_half;
-        let fold_end = valley_at + valley_half;
-        let amp = 0.45 * depth;
+        // The contact core: flat out to `core_flat`, gone by `core_edge`. Whatever lies in it, up to `core_len` behind
+        // the plane, goes back `core_push` more than the slab round it, so the struck corner intrudes past the fascia
+        // beside it, even where the page's point stands off a rounded corner and the plane alone misses the skin.
+        let core_push = CORE_PUSH * depth;
+        let core_len = CORE_LEN * depth;
+        let core_fade = (2.0 * per).max(2.5 * core_push);
+        // Short pleats behind the core, three texels a pleat on any grid: an outward crest, then an inward valley, each a
+        // raised cosine meeting the next with zero slope.
+        let crest_half = (1.75 * self.step).max(0.4 * depth);
+        let fold_end = 2.0 * crest_half * FOLD_TRAIN.len() as f32;
+        let amp = FOLD_AMP * depth;
         let up = [0.0, 1.0, 0.0];
         let up_d = dot(up, d);
         let mut up_perp = [up[0] - up_d * d[0], up[1] - up_d * d[1], up[2] - up_d * d[2]];
         let up_len = dot(up_perp, up_perp).sqrt();
         up_perp = if up_len > 1e-3 { up_perp.map(|v| v / up_len) } else { [0.0; 3] };
         let middle = size.map(|s| 0.5 * s);
+        // How hard the contact scraped the paint: none for a knock, all of it for a real crash.
+        let scrape = smooth((severity - 0.2) / 0.5);
 
-        // Wide feather bands: the crush keeps full depth to half its reach, the fold a little less, and both fade to
-        // nothing smoothly over the rest, so the crumple's edge along a fender is a slope, not a wall.
-        let (lat_in, lat_out) = (0.5 * reach, reach);
-        let (fold_in, fold_out) = (0.45 * reach, 1.15 * reach);
-        // Only texels this blow can move: a box round the struck point holding its footprint, the crushed slab and
-        // the fold behind it (whatever sits in front of the plane lies outside the car).
-        let extent = fold_out + plane + fold_end + ramp + self.step;
+        // The slab's push peaks on the struck axis and falls off smoothly to nothing at the footprint's edge (the fascia
+        // half a metre away keeps most of its shape); the fold fades over a wider band, so the crumple's edge along a
+        // fender is a slope, not a wall.
+        // Inboard of the struck point (towards the car's middle, across it) the slab and the core are narrow, so the
+        // fascia beside a struck corner keeps its shape; outboard (round the corner and back along the side) they
+        // feather wide, so the fender eases into the intact panel. A blow near the middle is the same both ways.
+        let across = if size[0] < size[2] { 0 } else { 2 };
+        let towards_middle = (middle[across] - hit.point[across]).signum();
+        let off_centre = smooth(((hit.point[across] - middle[across]).abs() / (0.5 * size[across]) - 0.15) / 0.35);
+        let (fold_in, fold_out) = (0.35 * reach, 1.1 * reach);
+        // Only texels this blow can move: a box round the struck point holding its footprint, the crushed slab, the
+        // core and the fold behind them (whatever sits in front of the plane lies outside the car).
+        let extent = fold_out.max(SLAB_OUT.1 * reach).max(SLAB_IN.0 * reach + 1.5 * (1.0 - RESIDUAL) * (plane + ramp)) + plane + core_len + core_fade.max(fold_end) + ramp + self.step;
         let mut lo = [0usize; 3];
         let mut hi = [0usize; 3];
         for a in 0..3 {
@@ -320,22 +366,52 @@ impl Field {
                         continue;
                     }
                     let r = r2.max(0.0).sqrt();
+                    let side = q[across] - h * d[across];
+                    // Blended on how far inboard the texel sits, not on its bearing, so the profile turns no corner
+                    // close to the axis.
+                    let inboard = off_centre * smooth(0.5 + side * towards_middle / (INBOARD_BLEND * reach));
+                    let mix = |o: (f32, f32), i: (f32, f32)| (reach * (o.0 + (i.0 - o.0) * inboard), reach * (o.1 + (i.1 - o.1) * inboard));
+                    let (lat_in, lat_out) = mix(SLAB_OUT, SLAB_IN);
+                    let (core_flat, core_edge) = mix(CORE_OUT, CORE_IN);
+                    let core_flat = core_flat.max(per);
+                    let core_edge = core_edge.max(core_flat + 2.0 * self.step);
+                    let core = 1.0 - smooth((r - core_flat) / (core_edge - core_flat));
                     let mut moved = u;
                     let x_in = plane - h;
+                    let mut push = 0.0;
                     if x_in > -ramp {
+                        let reach_in = if x_in >= ramp { x_in } else { (x_in + ramp) * (x_in + ramp) / (4.0 * ramp) };
+                        // The deeper in front of the plane, the further the slab moves, so the wider it feathers out
+                        // sideways: never more than half a cell of push across a cell, or the grid folds over.
+                        let band = (lat_out - lat_in).max(1.5 * (1.0 - RESIDUAL) * reach_in);
+                        let lat = 1.0 - smooth((r - lat_in) / band);
+                        push = reach_in * (1.0 - RESIDUAL) * lat;
+                    }
+                    // Full on the plane and in front of it, letting go smoothly behind it.
+                    let gate = 1.0 - smooth((h - plane) / (core_len + core_fade));
+                    if core > 0.0 && gate > 0.0 {
+                        push = push.max(core_push * core * gate);
+                        // The contact patch: the struck face and the skin just behind it, not the sheet the fold bends.
+                        let patch = 1.0 - smooth((r - core_flat) / (core_flat + per));
+                        let touch = scrape * patch * (1.0 - smooth((h - plane - 0.5 * core_len) / (0.5 * core_len)));
+                        self.contact[idx] = self.contact[idx].max(touch);
+                    }
+                    if push > 0.0 {
                         // Raise the push along this blow to at least its own, never add to it: a spot crushed twice
                         // keeps RESIDUAL of its slab, not RESIDUAL squared, and the map stays one-to-one.
-                        let reach_in = if x_in >= ramp { x_in } else { (x_in + ramp) * (x_in + ramp) / (4.0 * ramp) };
-                        let lat = 1.0 - smooth((r - lat_in) / (lat_out - lat_in));
-                        let push = reach_in * (1.0 - RESIDUAL) * lat;
                         let more = (push - dot(u, d)).max(0.0);
                         for a in 0..3 {
                             moved[a] += more * d[a];
                         }
                     }
-                    let behind = h - plane;
+                    // The pleats start where the core's push begins to let go, on one plane across the footprint: a
+                    // start that followed the core's edge, or one inside its fade, shears the grid until it folds over.
+                    let behind = h - (plane + core_len);
                     if behind > 0.0 && behind < fold_end {
-                        let profile = bump(behind, crest_half, crest_half) - 0.45 * bump(behind, valley_at, valley_half);
+                        let mut profile = 0.0;
+                        for (k, &w) in FOLD_TRAIN.iter().enumerate() {
+                            profile += w * bump(behind, (2 * k + 1) as f32 * crest_half, crest_half);
+                        }
                         let lat = 1.0 - smooth((r - fold_in) / (fold_out - fold_in));
                         // Out from the long axis through the middle of the car, leaning up, never down: a hood corner
                         // pops up and a fender bulges out, but a low bumper corner does not sag into a bib.
@@ -376,40 +452,53 @@ impl Field {
         }
     }
 
-    /// Room a texel centred at `c` has to move: 0.8 of its distance from the survival box and from every wheel
-    /// envelope, less one texel diagonal.
-    fn room(&self, spec: &Spec, c: [f32; 3]) -> f32 {
-        let margin = SQRT3 * self.step;
+    /// Room a texel centred at `c` has to move: 0.8 of its distance from the survival box, less one texel diagonal.
+    fn cabin_room(&self, spec: &Spec, c: [f32; 3]) -> f32 {
         let g = |a: usize| (spec.cabin_min[a] - c[a]).max(c[a] - spec.cabin_max[a]).max(0.0);
         let (gx, gy, gz) = (g(0), g(1), g(2));
-        let mut room = 0.8 * ((gx * gx + gy * gy + gz * gz).sqrt() - margin).max(0.0);
-        for w in &spec.wheels {
-            room = room.min(0.8 * (w.away(c).0 - margin).max(0.0));
-        }
-        room
+        0.8 * ((gx * gx + gy * gy + gz * gz).sqrt() - SQRT3 * self.step).max(0.0)
     }
 
     fn clamp_clear(&mut self, spec: &Spec) {
+        let margin = SQRT3 * self.step;
         for z in 0..self.dims[2] {
             let cz = self.centre(z);
             for y in 0..self.dims[1] {
                 let cy = self.centre(y);
                 for x in 0..self.dims[0] {
                     let idx = self.index(x, y, z);
-                    let u = self.disp[idx];
-                    let len2 = dot(u, u);
-                    if len2 == 0.0 {
+                    let mut u = self.disp[idx];
+                    if dot(u, u) == 0.0 {
                         continue;
                     }
-                    let room = self.room(spec, [self.centre(x), cy, cz]);
-                    let len = len2.sqrt();
-                    // Untouched up to half the room, then eased onto it (C1, never past it): no hard knee to read
-                    // as a crease ringing the tyre or the cabin.
-                    if len > 0.5 * room {
-                        let kept = if room > 0.0 { room * (0.5 + 0.5 * ((len / room - 0.5) * 2.0).tanh()) } else { 0.0 };
-                        let k = kept / len;
-                        self.disp[idx] = u.map(|v| v * k);
+                    let c = [self.centre(x), cy, cz];
+                    // The survival box holds the whole move, whichever way it goes.
+                    let len = dot(u, u).sqrt();
+                    let kept = ease(len, self.cabin_room(spec, c));
+                    if kept < len {
+                        u = u.map(|v| v * kept / len);
                     }
+                    // A tyre holds the part of the move towards it to the same room, and the rest (along it, or away)
+                    // to a half again as much: the crush folds and bulges round the arch instead of shrinking whole, but
+                    // the arch's lip does not lift off the tyre. The envelope is convex, so a texel that keeps any of
+                    // its gap along the way out stays clear of it.
+                    for w in &spec.wheels {
+                        let (g, n) = w.away(c);
+                        let room = 0.8 * (g - margin).max(0.0);
+                        if room <= 0.0 {
+                            u = [0.0; 3];
+                            break;
+                        }
+                        let t = dot(u, n);
+                        let towards = ease((-t).max(0.0), room);
+                        let side = [u[0] - t * n[0], u[1] - t * n[1], u[2] - t * n[2]];
+                        let free = [side[0] + t.max(0.0) * n[0], side[1] + t.max(0.0) * n[1], side[2] + t.max(0.0) * n[2]];
+                        let free_len = dot(free, free).sqrt();
+                        let free_kept = ease(free_len, 1.5 * room);
+                        let k = if free_len > 0.0 { free_kept / free_len } else { 0.0 };
+                        u = [free[0] * k - towards * n[0], free[1] * k - towards * n[1], free[2] * k - towards * n[2]];
+                    }
+                    self.disp[idx] = u;
                 }
             }
         }
@@ -481,7 +570,8 @@ impl Field {
                     // Only sheet that moved: the still foot of a fold and skin a clamp holds back read no strain.
                     let u = self.disp[idx];
                     let moved = smooth((dot(u, u).sqrt() - MOVED_FROM) / (MOVED_FULL - MOVED_FROM));
-                    self.strain[idx] = ((bend + SQUEEZE_WEIGHT * squeeze) * moved).clamp(0.0, 1.0);
+                    let bent = bend + SQUEEZE_WEIGHT * squeeze;
+                    self.strain[idx] = (bent.max(CONTACT_STRAIN * self.contact[idx]) * moved).clamp(0.0, 1.0);
                 }
             }
         }
@@ -733,15 +823,20 @@ mod tests {
     #[test]
     fn a_wall_flattens_the_face_and_buckles_the_sheet_behind_it() {
         let mut f = Field::default();
-        let hit = front_hit(120.0);
+        // Struck three texels in from the front face, so a cap of skin lies far enough in front of the plane for the
+        // slab, not the core, to drive it.
+        let hit = Impact { point: [176.0, 36.0, 30.0], ..front_hit(120.0) };
         f.build(&car(false), &[hit]).unwrap();
         let severity = impact_severity(hit.closing_speed, hit.impulse);
         let plane = crush_cells(hit.closing_speed, hit.impulse) * 4.0;
         let reach = (2.5 + 10.5 * severity.sqrt()) * 4.0;
         // A rounded nose: before the blow the skin near the struck point spans `plane` fine cells along the blow.
-        // After it, every texel of that cap within the footprint sits within RESIDUAL of the plane: flat, not round.
+        // After it, every texel of that cap the slab drives (on the struck axis, far enough in front of the plane that
+        // the core's push is the lesser) sits within RESIDUAL of the plane: flat, not round.
+        let slab_only = plane - CORE_PUSH * plane / (1.0 - RESIDUAL);
+        let crest_half = (1.75 * 4.0f32).max(0.4 * plane);
         let (mut before_lo, mut before_hi, mut after_lo, mut after_hi) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        let mut crest_lift = 0f32;
+        let (mut crest_lift, mut core_least, mut cores) = (0f32, f32::MAX, 0);
         for z in 0..f.dims[2] {
             for y in 0..f.dims[1] {
                 for x in 0..f.dims[0] {
@@ -750,16 +845,21 @@ mod tests {
                     let h = hit.point[0] - c[0];
                     let u = f.disp[f.index(x, y, z)];
                     // The crush eases in over the body cell before the plane (`ramp`); the face proper lies in front.
-                    if lateral < 0.4 * reach && h < plane - 2.0 {
+                    if lateral < SLAB_IN.0 * reach && h < slab_only - 2.0 {
                         let moved = h - u[0];
                         before_lo = before_lo.min(h);
                         before_hi = before_hi.max(h);
                         after_lo = after_lo.min(moved);
                         after_hi = after_hi.max(moved);
                     }
-                    // The first fold's crest: just behind the plane, near the struck point's height, pushed outward.
-                    let crest = h - plane;
-                    if lateral < 0.3 * reach && crest > 0.0 && crest < 2.0 * (8.0f32).max(0.55 * plane) {
+                    // Nearer the plane, on the struck axis, the core takes the skin back further than the slab would.
+                    if lateral < CORE_IN.0 * reach && h > slab_only + 2.0 && h < plane {
+                        core_least = core_least.min(-u[0]);
+                        cores += 1;
+                    }
+                    // The first pleat's crest: behind the core, near the struck point's height, pushed outward.
+                    let crest = h - plane - CORE_LEN * plane;
+                    if lateral < 0.3 * reach && crest > 0.0 && crest < 2.0 * crest_half {
                         let out = [0.0, c[1] - 36.0, c[2] - 46.0];
                         let len = dot(out, out).sqrt().max(1e-3);
                         crest_lift = crest_lift.max((u[1] * (out[1] / len + 0.6) + u[2] * out[2] / len) / 1.17);
@@ -771,7 +871,8 @@ mod tests {
         assert!(after_hi - after_lo <= RESIDUAL * (before_hi - before_lo) + 0.01, "the face spans {after_lo}..{after_hi} after the crush");
         assert!(after_hi <= plane + 0.01 && after_lo >= plane - RESIDUAL * (plane - before_lo) - 0.01,
             "the face spans {after_lo}..{after_hi}, not at the plane {plane}");
-        assert!(crest_lift > 0.3 * 0.45 * plane, "the sheet behind the crush lifts only {crest_lift}");
+        assert!(cores > 0 && core_least >= 0.99 * CORE_PUSH * plane, "the struck patch goes back only {core_least} ({cores} texels)");
+        assert!(crest_lift > 0.3 * FOLD_AMP * plane, "the sheet behind the crush lifts only {crest_lift}");
     }
 
     #[test]
@@ -804,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn strain_peaks_on_the_fold_not_across_the_face() {
+    fn strain_peaks_on_the_fold_and_the_contact_not_across_the_face() {
         // An inset blow, so a slab of skin and air lies in front of its plane: crushed flat and pushed back whole.
         let mut f = Field::default();
         let hit = Impact { point: [166.0, 36.0, 46.0], inward: [-1.0, 0.0, 0.0], closing_speed: 120.0, impulse: 9000.0 };
@@ -812,42 +913,44 @@ mod tests {
         let severity = impact_severity(hit.closing_speed, hit.impulse);
         let plane = crush_cells(hit.closing_speed, hit.impulse) * 4.0;
         let reach = (2.5 + 10.5 * severity.sqrt()) * 4.0;
-        let crest_half = (8.0f32).max(0.55 * plane);
-        let fold_end = 2.0 * crest_half + 2.0 * 0.9 * crest_half;
-        let (mut face, mut faces, mut fold, mut folds) = (0f32, 0, 0f32, 0);
-        let (mut best, mut best_h) = (0f32, 0f32);
+        let crest_half = (1.75 * 4.0f32).max(0.4 * plane);
+        let fold_from = plane + CORE_LEN * plane;
+        let fold_end = fold_from + 4.0 * crest_half;
+        let (mut face, mut faces, mut face_most, mut fold, mut folds, mut contact, mut fold_best) = (0f32, 0, 0f32, 0f32, 0, 0f32, 0f32);
         for z in 0..f.dims[2] {
             for y in 0..f.dims[1] {
                 for x in 0..f.dims[0] {
                     let c = [f.centre(x), f.centre(y), f.centre(z)];
                     let lateral = ((c[1] - hit.point[1]).powi(2) + (c[2] - hit.point[2]).powi(2)).sqrt();
-                    if lateral > 0.4 * reach {
-                        continue;
-                    }
                     let h = hit.point[0] - c[0];
                     let s = f.strain[f.index(x, y, z)];
                     if h < plane - 2.0 * f.step {
-                        face += s;
-                        faces += 1;
-                    } else if h < plane + fold_end {
+                        // The contact patch on the axis; the crushed face round it, clear of the patch and inside where
+                        // the slab starts to feather out (its outer edge is the crush rim, which may crease).
+                        if lateral < CORE_OUT.0 * reach {
+                            contact = contact.max(s);
+                        } else if lateral > 2.0 * CORE_OUT.0 * reach && lateral < SLAB_OUT.0 * reach {
+                            face += s;
+                            faces += 1;
+                            face_most = face_most.max(s);
+                        }
+                    } else if h > fold_from && h < fold_end && lateral < 0.4 * reach {
                         fold += s;
                         folds += 1;
-                    }
-                    if s > best {
-                        best = s;
-                        best_h = h;
+                        fold_best = fold_best.max(s);
                     }
                 }
             }
         }
         let (face, fold) = (face / faces as f32, fold / folds as f32);
-        assert!(faces > 50, "only {faces} face texels");
-        // The wrinkle detail starts at 0.12 and bare steel at 0.54: the flat crushed face (the old field gave it a
-        // 0.35 plateau) stays clean, the fold carries the strain and its crest shows steel.
-        assert!(face < 0.12, "face strain {face}");
-        assert!(fold > 3.0 * face, "fold strain {fold} against face {face}");
-        assert!(best > 0.54, "peak strain {best}");
-        assert!(best_h > plane - f.step && best_h < plane + fold_end + f.step, "peak strain at {best_h}, plane {plane}");
+        assert!(faces > 50 && folds > 50, "only {faces} face and {folds} fold texels");
+        // The wrinkle detail starts at 0.30 and bare steel at 0.54 (`hero-mesh.ts`): the flat crushed face (the old
+        // field gave it a 0.35 plateau) stays clean, the fold carries the strain and its crest shows steel, and so
+        // does the patch the wall struck.
+        assert!(face < 0.15 && face_most < 0.30, "face strain {face}, at most {face_most}");
+        assert!(fold > face, "fold strain {fold} against face {face}");
+        assert!(fold_best > 0.54, "the fold's crest reads strain {fold_best}");
+        assert!(contact > 0.54, "the contact patch reads strain {contact}");
     }
 
     #[test]
@@ -1119,5 +1222,109 @@ mod tests {
         assert_eq!(f.build(&spec, &three_hits()), Err(Reject::BadWheel));
         assert_eq!(Wheel::read(&[1.0, 2.0, 3.0, 4.0, 5.0, 1.5]), None);
         assert_eq!(Wheel::read(&[1.0, 2.0, 3.0, 4.0, 5.0, 2.0]).map(|w| w.axis), Some(2));
+    }
+
+    /// The workbench SUV (`crashed-fl`): its body, survival box and four tyres as the page passes them.
+    fn suv() -> Spec {
+        let w = |x: f32, z: f32| Wheel { centre: [x, 14.207, z], radius: 15.407, half_width: 6.599, axis: 2 };
+        Spec { body: [47, 18, 23], per: 4.0, cabin_min: [91.92, 23.0, 24.92], cabin_max: [109.52, 79.0, 65.08],
+            wheels: vec![w(151.48, 14.229), w(151.48, 75.45), w(40.08, 14.184), w(40.08, 75.405)], half_res: false }
+    }
+    /// Its `crashed-fl` blows as the page records them: the corner, the hood lip, the low corner. The corner points
+    /// sit on the box's rounded corner, about 30 cm off the skin.
+    fn suv_hits() -> Vec<Impact> {
+        let corner = [-0.90587, 0.04758, 0.42088];
+        vec![
+            Impact { point: [186.528, 21.623, 7.649], inward: corner, closing_speed: 116.0, impulse: 10200.0 },
+            Impact { point: [173.564, 37.215, 20.075], inward: [-0.94029, 0.04213, 0.33777], closing_speed: 98.0, impulse: 7400.0 },
+            Impact { point: [186.364, 12.849, 8.287], inward: corner, closing_speed: 104.0, impulse: 8400.0 },
+        ]
+    }
+    /// Points on its skin, picked from the workbench render (`workbench.mjs pick`, rest fine cells): the struck
+    /// corner's bumper within 5 fine cells of the corner blow's line, the fascia beside the left grille and at the
+    /// grille's middle, and the hood from the windscreen's foot (x 130) to the nose.
+    const SUV_CORNER: [[f32; 3]; 11] = [[170.7, 21.4, 9.9], [172.3, 23.8, 10.6], [172.4, 19.2, 10.8], [173.9, 18.2, 11.7],
+        [174.1, 19.2, 14.3], [174.1, 22.7, 11.3], [175.4, 26.2, 12.3], [175.4, 23.9, 15.2], [175.6, 20.5, 12.4],
+        [175.7, 20.4, 15.1], [176.6, 25.1, 13.7]];
+    const SUV_FASCIA_LEFT: [[f32; 3]; 12] = [[182.1, 32.4, 30.6], [182.9, 32.6, 40.1], [183.0, 34.9, 32.4], [183.1, 17.6, 40.8],
+        [183.2, 15.5, 33.5], [183.2, 35.0, 35.6], [183.4, 25.2, 32.5], [183.9, 23.9, 42.7], [184.1, 28.9, 42.0],
+        [184.3, 25.2, 38.2], [184.6, 21.7, 30.8], [184.8, 19.4, 30.6]];
+    const SUV_FASCIA_MIDDLE: [[f32; 3]; 12] = [[182.1, 35.7, 57.5], [183.1, 14.6, 48.9], [183.2, 16.8, 57.0], [183.2, 15.9, 48.5],
+        [183.3, 29.0, 51.4], [183.5, 23.6, 55.8], [183.6, 27.7, 55.2], [183.7, 25.0, 55.2], [184.3, 25.1, 46.0],
+        [184.3, 18.2, 59.1], [184.4, 26.4, 49.6], [184.6, 22.3, 58.3]];
+    const SUV_HOOD: [[f32; 3]; 41] = [[125.0, 41.6, 12.3], [127.8, 43.0, 12.7], [127.1, 44.4, 13.2], [128.5, 41.6, 12.2],
+        [131.7, 41.5, 12.2], [130.9, 42.9, 12.8], [134.8, 41.5, 12.3], [133.9, 42.9, 13.0], [132.2, 44.4, 14.4],
+        [137.8, 41.5, 12.3], [136.4, 42.9, 13.5], [138.5, 42.9, 14.4], [140.7, 41.4, 12.5], [143.5, 41.4, 12.6],
+        [140.8, 42.9, 15.0], [144.1, 40.0, 12.1], [146.8, 40.0, 12.2], [146.2, 41.3, 12.8], [149.6, 40.0, 12.3],
+        [151.0, 41.3, 13.6], [151.1, 42.8, 16.2], [155.3, 38.7, 12.1], [154.7, 40.0, 12.6], [155.2, 41.3, 14.9],
+        [157.8, 38.7, 12.3], [157.2, 40.0, 12.8], [159.5, 40.0, 13.2], [163.1, 37.5, 12.1], [161.5, 40.0, 13.8],
+        [162.3, 41.5, 18.5], [165.2, 37.5, 12.6], [166.5, 38.7, 13.8], [166.0, 40.1, 17.2], [169.1, 37.5, 13.7],
+        [169.1, 38.9, 16.5], [168.3, 40.3, 20.3], [172.6, 36.5, 15.2], [173.3, 37.9, 20.2], [172.7, 39.3, 23.9],
+        [176.8, 36.9, 24.8], [177.8, 37.0, 26.6]];
+    /// The windscreen's foot on the SUV's hood, fine cells along x (picked as the lowest glass).
+    const SUV_COWL: f32 = 130.0;
+
+    /// How far points went back along the corner blow, on average.
+    fn back_along_corner(f: &Field, points: &[[f32; 3]]) -> f32 {
+        let d = suv_hits()[0].inward;
+        points.iter().map(|&p| dot(f.sample(p), d)).sum::<f32>() / points.len() as f32
+    }
+    /// The strain of the texel nearest a point.
+    fn strain_near(f: &Field, p: [f32; 3]) -> f32 {
+        let i = |a: usize| ((p[a] / f.step - 0.5).round().clamp(0.0, (f.dims[a] - 1) as f32)) as usize;
+        f.strain[f.index(i(0), i(1), i(2))]
+    }
+
+    #[test]
+    fn the_struck_corner_goes_in_past_the_fascia_beside_it() {
+        let mut f = Field::default();
+        f.build(&suv(), &suv_hits()).unwrap();
+        let corner = back_along_corner(&f, &SUV_CORNER);
+        let left = back_along_corner(&f, &SUV_FASCIA_LEFT);
+        let middle = back_along_corner(&f, &SUV_FASCIA_MIDDLE);
+        // 3B moved the corner's skin 1.9 fine cells, the fascia beside the left grille 7.3 (the hood-lip blow pushed
+        // the whole face back as a slab) and the grille's middle 1.8: no corner to see. The corner now goes in at
+        // least 6 cm, and 5 cm past both (the tyre a few centimetres behind the bumper bounds how far it can go).
+        assert!(corner >= 2.4, "the corner's skin goes back {corner} fine cells");
+        assert!(corner - left >= 2.0 && corner - middle >= 2.0,
+            "the corner goes back {corner}, the fascia beside the grille {left}, the grille's middle {middle}");
+    }
+
+    #[test]
+    fn the_hood_folds_across_its_middle_not_at_the_cowl() {
+        let mut f = Field::default();
+        f.build(&suv(), &suv_hits()).unwrap();
+        // The highest rise in each 4-cell band of the hood, from the cowl to the nose.
+        let mut bands = [0f32; 14];
+        for p in SUV_HOOD {
+            let b = (((p[0] - 126.0) / 4.0).floor() as usize).min(13);
+            bands[b] = bands[b].max(f.sample(p)[1]);
+        }
+        let x = |b: usize| 126.0 + 4.0 * b as f32;
+        let peak = (0..14).fold(0, |m, b| if bands[b] > bands[m] { b } else { m });
+        let top = bands[peak];
+        assert!(top <= RISE_CAP * 4.0 + 1e-3 && top > 1.5, "the hood rises {top} fine cells");
+        assert!(x(peak) >= SUV_COWL + 12.0 && x(peak) <= 172.0, "the hood peaks at x {}", x(peak));
+        // Clean at the windscreen's foot.
+        let cowl = (0..14).filter(|&b| x(b) < SUV_COWL + 8.0).map(|b| bands[b]).fold(0f32, f32::max);
+        assert!(cowl <= 0.25 * top, "{cowl} fine cells of rise at the cowl against {top}");
+        // A fold, not a pillow: on both sides of its crest the sheet drops to half the peak within 12 fine cells (30
+        // cm). 3B's swell stayed above 0.86 of its peak from x 150 to x 178.
+        let near = |b: usize| (0..14).filter(move |&c| c != b && (x(c) - x(b)).abs() <= 12.0);
+        let folded = near(peak).any(|c| c < peak && bands[c] <= 0.5 * top) && near(peak).any(|c| c > peak && bands[c] <= 0.5 * top);
+        assert!(folded, "no fold across the hood: {bands:?}");
+    }
+
+    #[test]
+    fn the_contact_and_the_crests_scrape_and_the_face_stays_clean() {
+        let mut f = Field::default();
+        f.build(&suv(), &suv_hits()).unwrap();
+        let corner = SUV_CORNER.iter().map(|&p| strain_near(&f, p)).fold(0f32, f32::max);
+        let hood = SUV_HOOD.iter().map(|&p| strain_near(&f, p)).fold(0f32, f32::max);
+        let middle = SUV_FASCIA_MIDDLE.iter().map(|&p| strain_near(&f, p)).sum::<f32>() / SUV_FASCIA_MIDDLE.len() as f32;
+        // Bare steel starts at 0.54 (`hero-mesh.ts`). 3B read 0.41 at most on the struck corner: no scrape anywhere.
+        assert!(corner > 0.54, "the struck corner reads strain {corner}");
+        assert!(hood > 0.54, "the hood's crests read strain {hood}");
+        assert!(middle < 0.2, "the grille's middle reads strain {middle}");
     }
 }
