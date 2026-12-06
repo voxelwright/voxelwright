@@ -32,7 +32,7 @@ const probe = await import('../page/pace-probe.ts')
 const { analysePace, measurePeriod, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
   PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_FROXEL, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX,
   PACE_CLOCK_PHASE, PACE_CLOCK_BUCKET_SLOTS, PACE_FRAMES_MAX, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP,
-  BREAKER_SMASH, CHECKPOINT_BURST, HUD_REFLOW, EVENT_NAMES } = probe
+  BREAKER_SMASH, CHECKPOINT_BURST, HUD_REFLOW, FAR_UPLOAD, BOX_SHIFT, POOL_EVICT, EVENT_NAMES } = probe
 
 // ── 5 (child): the allocation measurement ──
 if (process.argv.includes('--alloc-child')) {
@@ -49,7 +49,7 @@ if (process.argv.includes('--alloc-child')) {
   // Every event bit is raised every frame, as a race's worst frame would raise them (a gate, a smash, a spawn, a reflow).
   const record = (i) => {
     paceProbe.frameStart(stamps[i % 3600])
-    mark(TILE_SWAP); mark(ENV_PROBE_WARMUP); mark(BREAKER_SMASH); mark(BODY_SPAWN); mark(SHADER_COMPILE); mark(CHECKPOINT_BURST); mark(HUD_REFLOW)
+    mark(TILE_SWAP); mark(ENV_PROBE_WARMUP); mark(BREAKER_SMASH); mark(BODY_SPAWN); mark(SHADER_COMPILE); mark(CHECKPOINT_BURST); mark(HUD_REFLOW); mark(FAR_UPLOAD); mark(BOX_SHIFT); mark(POOL_EVICT)
     paceRan(PACE_GPU_SHADE)
     sink[0] = paceProbe.frame()
     paceProbe.frameEnd(laps, frame)

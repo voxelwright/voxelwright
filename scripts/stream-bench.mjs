@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+// The streaming bench (#704): one command that carries the eye along a race course at a fixed speed and says what the
+// stream did in every frame's interval and what kept each late frame waiting. No pilot and no luck: the eye is on a
+// rail (the racer's route through every gate, features/racing.ts `racingLine`), at car height, where it is by the
+// clock, so two runs at one speed ask the world for the same sectors and far tiles in the same seconds.
+//
+//   node scripts/stream-bench.mjs [--course bay-to-broadway] [--speeds 0,20,40,80] [--mode quality|performance]
+//                                 [--dist DIR] [--out DIR] [--from 0] [--to M] [--dwell 45] [--repeat 1] [--label TEXT]
+//       Serves an SF release build (engine/dist-sf, or --dist: `node engine/sf/build.mjs --fast --out DIR`), opens it in
+//       a headed Chrome with both probes on (`?pace=1&stream=1`, after taking a GPU turn, engine/test/kit.mjs), steps
+//       into the realm, and for each speed in metres a second: puts the eye at the start, waits for the world round it,
+//       empties both rings, runs the rail to the course's end (or --to metres), and reads the rings back. Speed 0
+//       stands at the start for --dwell seconds: the control, with street life and the picture but no stream. The
+//       street's traffic and people are the AI on the road, spawned and let go round the eye as it moves (the report
+//       counts the moving cars within 150 m). A race's rivals are not here: they top out near 25 m/s (the Gate 2
+//       pilot's best was 91 km/h), so a rail at 40 to 80 m/s leaves them behind in seconds; a race at the same settings
+//       is `scripts/frame-pace.mjs --race`.
+//   node scripts/stream-bench.mjs --compare before/stream-bench.json after/stream-bench.json
+//       Prints each speed's figures side by side.
+//
+// Writes into --out (default ./stream-bench-out): per run `v<speed>[-r<k>]/` with ring.json and pace-report.json (the
+// pace probe's, so `scripts/frame-pace.mjs --compare` reads them), stream.json and stream-report.json; and
+// stream-bench.json, the table. The figures and their definitions are engine/page/stream-probe.ts `analyseStream`.
+//
+// A late frame is an interval of 1.5 targets or more. Each is put in one class by what the interval's own rows show:
+// main-thread (a rAF callback ran late; `by` names sectors, far, a script the browser named, gc?, or unknown),
+// no-refresh (the thread was free and the browser offered no refresh: the GPU queue or the compositor), frame-work
+// (the frame before overran in its own laps) or pacer (refreshes were offered and let go by).
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { loadavg } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const engine = join(root, 'engine')
+const { analysePace, CPU_BUCKETS, PACE_SCHEMA } = await import(join(engine, 'page', 'pace-probe.ts'))
+const { analyseStream, STREAM_SCHEMA } = await import(join(engine, 'page', 'stream-probe.ts'))
+const { courseDistanceM } = await import(join(root, 'scripts', 'race-pilot.mjs'))
+
+const { values: opt, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    course: { type: 'string', default: 'bay-to-broadway', description: 'the course whose racing line is the rail (sf-courses.json id)' },
+    speeds: { type: 'string', default: '0,20,40,80', description: 'rail speeds, metres a second (0: stand at the start, the control)' },
+    mode: { type: 'string', default: 'quality', description: 'quality (locked 30) or performance (every refresh)' },
+    dist: { type: 'string', description: 'the SF release build to serve (default engine/dist-sf, else the main checkout\'s)' },
+    out: { type: 'string', default: 'stream-bench-out', description: 'where the rings and reports go' },
+    from: { type: 'string', default: '0', description: 'metres along the line the rail starts at' },
+    to: { type: 'string', description: 'metres along the line the rail ends at (default: the line\'s end)' },
+    dwell: { type: 'string', default: '45', description: 'seconds a speed of 0 stands' },
+    repeat: { type: 'string', default: '1', description: 'runs of each speed' },
+    eye: { type: 'string', default: '1.3', description: 'the eye\'s height over the road, metres' },
+    size: { type: 'string', default: '1280x720', description: 'the page\'s viewport, CSS pixels' },
+    settle: { type: 'string', default: '90', description: 'seconds to wait for the world round the start before each run' },
+    label: { type: 'string', description: 'a word for the report' },
+    'quiet-wait': { type: 'string', default: '300', description: 'seconds to wait for every GPU turn before measuring beside others (CONTENDED)' },
+    compare: { type: 'boolean', description: 'print two stream-bench.json tables side by side (two paths)' },
+    help: { type: 'boolean', short: 'h', description: 'this text' },
+  },
+})
+const say = (s) => console.log(`stream-bench: ${s}`)
+if (opt.help) {
+  console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n'))
+  process.exit(0)
+}
+
+const f = (v, w = 8) => String(v === null || v === undefined ? '-' : v).padStart(w)
+/** One line a run: what the table and --compare print. */
+const row = (r) => `${f(`${r.speed} m/s${r.repeat ? ` #${r.repeat + 1}` : ''}`, 11)}${f(r.frames, 7)}${f(r.seconds, 7)}${f(r.dtMs.p50, 7)}${f(r.dtMs.p99, 7)}${f(r.dtMs.max, 7)}${f(r.late, 6)}${f(r.late25, 6)}${f(r.latePerMin, 8)}${f(r.stream.takesPerS, 8)}${f(r.stream.takeMB, 8)}${f(r.stream.farTiles, 6)}${f(r.stream.takeMs.max, 8)}${f(r.stream.farMs.max, 7)}${f(r.stream.wantedPct, 8)}${f(r.gpuDoneMs.p50, 7)}${f(r.gpuDoneMs.p99, 7)}${f(r.rafLateMs.max, 8)}  ${Object.entries(r.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join('; ') || 'none late'}`
+const HEAD = `${f('speed', 11)}${f('frames', 7)}${f('s', 7)}${f('dt p50', 7)}${f('p99', 7)}${f('max', 7)}${f('late', 6)}${f('2.5x', 6)}${f('late/min', 8)}${f('takes/s', 8)}${f('take MB', 8)}${f('far', 6)}${f('take ms^', 8)}${f('far ms^', 7)}${f('wanted%', 8)}${f('gpu p50', 7)}${f('p99', 7)}${f('rafLate^', 8)}  late frames by cause`
+
+// ── --compare ──
+if (opt.compare) {
+  if (positionals.length !== 2) { console.error('--compare wants two paths: before/stream-bench.json after/stream-bench.json'); process.exit(2) }
+  const [a, b] = positionals.map((p) => JSON.parse(readFileSync(resolve(p), 'utf8')))
+  console.log(HEAD)
+  for (const [name, doc] of [['before', a], ['after', b]]) {
+    console.log(`${name}: ${doc.label ?? ''} ${doc.mode}${doc.contended ? ' CONTENDED' : ''}, load ${doc.load?.join(' ')}, ${doc.chrome}`)
+    for (const r of doc.runs) console.log(row(r))
+  }
+  process.exit(0)
+}
+
+/** Page side: the racing line of a course, x, z cells, without starting its race (null: no router, or a gate off the graph). */
+async function courseLine(id) {
+  const e = globalThis.engine
+  // The junction graph is asked for by the first race (street.ts `macro.load`); the bench asks as a race would.
+  const loaded = e.street?.macro ? await e.street.macro.load() : 'off'
+  const router = e.street?.macro?.router
+  if (!router) return { error: `no junction router (engine.street.macro.load said ${loaded})` }
+  // The page's own modules, beside its main one (sf/index.html: `../page/main.js`).
+  const base = [...document.querySelectorAll('script[type=module]')].map((s) => s.src).find((s) => /page\/main\.js/.test(s)) ?? new URL('../page/main.js', location.href).href
+  const racing = await import(new URL('./features/racing.js', base).href)
+  const courses = await import(new URL('./racing/courses.js', base).href)
+  const doc = courses.parseCourses(await (await fetch(new URL('races/sf-courses.json', location.href))).json())
+  const course = courses.courseById(doc, id)
+  if (!course) return { error: `no course ${id} in sf-courses.json` }
+  const line = racing.racingLine(router, course)
+  return line ? { line: Array.from(line) } : { error: 'no racing line: the start or a gate is off the junction graph' }
+}
+
+/** Page side: the rail. `start(speed, fromM, toM)` puts the eye on the line and moves it by the clock; `status()` says where it is. */
+function installRail({ line, eyeM }) {
+  const e = globalThis.engine
+  globalThis.__streamRail?.stop()
+  const n = line.length / 2, cum = new Float64Array(n)
+  for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(line[2 * i] - line[2 * i - 2], line[2 * i + 1] - line[2 * i - 1])
+  const P = [0, 0]
+  const at = (s) => {
+    let i = 0, j = n - 1
+    if (s >= cum[n - 1]) i = n - 2
+    else if (s > 0) { while (j - i > 1) { const m = (i + j) >> 1; if (cum[m] <= s) i = m; else j = m } }
+    const seg = cum[i + 1] - cum[i] || 1, u = Math.max(0, Math.min(1, (s - cum[i]) / seg))
+    P[0] = line[2 * i] + (line[2 * i + 2] - line[2 * i]) * u; P[1] = line[2 * i + 1] + (line[2 * i + 3] - line[2 * i + 1]) * u
+    return P
+  }
+  /** The road's top under a point (cells in, metres out): the bore's floor inside a tunnel, the ground elsewhere. */
+  const road = (xc, zc) => { const t = e.tunnelY?.(xc, zc) ?? -1e9; return t > -1e8 ? t / 10 : e.ground(xc / 10, zc / 10) }
+  const st = { running: true, speed: 0, from: 0, to: cum[n - 1], s: 0, t0: 0, done: true, y: NaN, yaw: NaN, buried: 0, samples: 0, cars: 0, carsMax: 0, carSamples: 0, lastSample: 0 }
+  const place = (now, snap) => {
+    const s = st.done && !snap ? st.s : Math.min(st.to, st.from + st.speed * 10 * (now - st.t0) / 1000)
+    st.s = s
+    if (s >= st.to && st.speed > 0) st.done = true
+    const [x, z] = at(s)
+    const [ax, az] = at(Math.min(cum[n - 1], s + 200))
+    const y = road(x, z) + eyeM, yaw = Math.atan2(ax - x, -(az - z))
+    // The height and the heading follow the line a little late, as a car's eye does: a kerb is not a jolt, a corner not a cut.
+    if (snap || !Number.isFinite(st.y)) { st.y = y; st.yaw = yaw }
+    else { st.y += (y - st.y) * 0.12; st.yaw += Math.atan2(Math.sin(yaw - st.yaw), Math.cos(yaw - st.yaw)) * 0.12 }
+    e.pose.x = x / 10; e.pose.y = st.y; e.pose.z = z / 10; e.pose.yaw = st.yaw; e.pose.pitch = -0.05
+    // Twice a second: whether the eye is inside something; every two seconds, the street's moving cars within 150 m
+    // (street.ts `count` makes lists, so not every frame).
+    if (now - st.lastSample > 500) {
+      st.lastSample = now; st.samples++
+      if (e.kind(x, st.y * 10, z) !== 0) st.buried++
+      if (st.samples % 4 === 0 && e.street?.count) { const cars = e.street.count(e.view(), 1500).traffic; st.cars += cars; st.carSamples++; st.carsMax = Math.max(st.carsMax, cars) }
+    }
+  }
+  const tick = () => { if (!st.running) return; place(performance.now(), false); requestAnimationFrame(tick) }
+  if (e.me?.on) e.me.walk(false)
+  requestAnimationFrame(tick)
+  globalThis.__streamRail = {
+    lineM: cum[n - 1] / 10,
+    /** Stands at `fromM`, the eye snapped there. */
+    stand(fromM) { st.speed = 0; st.from = fromM * 10; st.s = st.from; st.done = true; st.y = NaN; st.yaw = NaN; place(performance.now(), true) },
+    start(speed, fromM, toM) { st.speed = speed; st.from = fromM * 10; st.to = Math.min(cum[n - 1], toM * 10); st.s = st.from; st.t0 = performance.now(); st.done = speed <= 0; st.buried = 0; st.samples = 0; st.cars = 0; st.carSamples = 0; st.carsMax = 0 },
+    status: () => ({ alongM: Math.round(st.s / 10), done: st.done, buried: st.buried, samples: st.samples, carsMean: st.carSamples ? Math.round(st.cars / st.carSamples) : null, carsMax: st.carsMax }),
+    stop() { st.running = false },
+  }
+  return cum[n - 1] / 10
+}
+
+const displays = () => {
+  if (process.platform !== 'darwin') return null
+  try {
+    const doc = JSON.parse(execFileSync('system_profiler', ['SPDisplaysDataType', '-json'], { encoding: 'utf8', timeout: 20_000 }))
+    return doc.SPDisplaysDataType.flatMap((g) => (g.spdisplays_ndrvs ?? []).map((d) => ({ name: d._name, resolution: d._spdisplays_resolution ?? null })))
+  } catch { return null }
+}
+const load = () => loadavg().map((v) => Math.round(v * 10) / 10)
+
+const kit = await import(join(engine, 'test', 'kit.mjs'))
+const speeds = opt.speeds.split(',').map(Number).filter((v) => Number.isFinite(v) && v >= 0)
+const repeats = Math.max(1, Number(opt.repeat) || 1)
+if (opt.mode !== 'quality' && opt.mode !== 'performance') { console.error('--mode is quality or performance'); process.exit(2) }
+const [vw, vh] = opt.size.split('x').map(Number)
+const out = resolve(opt.out)
+let back = () => {}, stopServer = () => {}, browser = null
+try {
+  back = await kit.turn({ maxMs: 3600_000 })
+  // Every turn on the GPU, so that no other lane's check draws beside the measurement (kit.mjs `quiet`): waited for
+  // --quiet-wait seconds, and a run made without it is CONTENDED and says who held the other turn.
+  const alone = await kit.quiet({ within: Number(opt['quiet-wait']) * 1000, maxMs: 3600_000 })
+  const others = alone ? [] : kit.holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${String(h.what).slice(0, 120)})`)
+  const giveTurn = back
+  back = () => { alone?.(); giveTurn() }
+  say(alone ? 'every GPU turn is held: nothing else draws beside this run' : `CONTENDED: the GPU was not had alone in ${opt['quiet-wait']} s; beside this run: ${others.join('; ') || 'unknown'}`)
+  const { resolveSfDist, studioModuleHandler } = await import(join(engine, 'studio', 'game-hub.mjs'))
+  const { plain } = await import(join(engine, 'player', 'serve.mjs'))
+  const dist = await resolveSfDist(opt.dist, engine)
+  const site = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engine) })
+  stopServer = site.stop
+  const address = `${site.url}/sf/index.html?hour=12&rain=0&fog=0&pace=1&stream=1&rest=0&studio=1&headless=1&mode=${opt.mode}&pace-frames=36000`
+  // The heap's size to the byte, not to Chrome's coarse buckets: a collection is read off it.
+  browser = await kit.launchChrome({ ...kit.CHROME, headless: false, args: [...kit.CHROME.args, '--enable-precise-memory-info'] })
+  const context = await browser.newContext({ viewport: { width: vw, height: vh } })
+  const page = await context.newPage()
+  page.on('pageerror', (e) => say(`page error: ${e.message}`))
+  say(`opening ${address}`)
+  await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 120_000 })
+  await page.waitForFunction(() => Boolean(globalThis.engine?.world), null, { timeout: 180_000 })
+  say('the page is up; waiting for the first whole view')
+  await page.evaluate(async () => {
+    if (globalThis.engine.studio) return
+    const studio = await import('/__vw-studio/page/studio/index.ts')
+    await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas') ?? document.querySelector('canvas') })
+  })
+  // Both probes must be in what the build serves: a dist made before the stream probe has no `stream` extension.
+  const probes = await page.waitForFunction(() => { const ids = globalThis.engine?.studio?.registry?.list?.().map((x) => x.id) ?? []; return ids.includes('pace') && ids.includes('stream') }, null, { timeout: 60_000 }).then(() => true, () => false)
+  if (!probes) throw new Error(`${dist} serves no stream probe (Studio extensions pace and stream): build it from this checkout (node engine/sf/build.mjs --fast --out DIR)`)
+  const tool = (ext, name) => page.evaluate(async ([ext, name]) => {
+    const st = globalThis.engine.studio
+    return st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === name).run(st.ctx, {})
+  }, [ext, name])
+  // In the realm, as a player is: street life and people are only there.
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
+  if (await page.evaluate(() => globalThis.engine.explore.state !== 'in')) await page.evaluate(() => globalThis.engine.explore.go())
+  await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 })
+  say('in the realm')
+  await page.evaluate((m) => { globalThis.engine.perf.mode = m }, opt.mode)
+  const got = await page.evaluate(courseLine, opt.course)
+  if (got.error) throw new Error(got.error)
+  const lineM = await page.evaluate(installRail, { line: got.line, eyeM: Number(opt.eye) })
+  const fromM = Number(opt.from) || 0, toM = Math.min(lineM, opt.to ? Number(opt.to) : lineM)
+  say(`${opt.course}: the line is ${Math.round(lineM)} m; the rail runs ${fromM} to ${Math.round(toM)} m, ${opt.mode}`)
+  /** The eye at the start and the world round it whole for two seconds on end (the first frames after the jump still say the old place is whole). */
+  const settle = async () => {
+    await page.evaluate((m) => globalThis.__streamRail.stand(m), fromM)
+    await page.waitForTimeout(500)
+    return page.evaluate(async (limitMs) => {
+      const whole = () => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }
+      const t0 = performance.now()
+      let since = whole() ? t0 : 0
+      while (performance.now() - t0 < limitMs) {
+        await new Promise((r) => setTimeout(r, 100))
+        if (!whole()) since = 0
+        else if (!since) since = performance.now()
+        else if (performance.now() - since >= 2000) return true
+      }
+      return false
+    }, Number(opt.settle) * 1000)
+  }
+  const runs = []
+  mkdirSync(out, { recursive: true })
+  for (let k = 0; k < repeats; k++) for (const speed of speeds) {
+    const settled = await settle()
+    const before = load()
+    await page.evaluate(() => { const st = globalThis.engine.studio, t = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'reset').run(st.ctx, {}); t('pace'); t('stream') })
+    await page.evaluate(([v, a, b]) => globalThis.__streamRail.start(v, a, b), [speed, fromM, toM])
+    const seconds = speed > 0 ? (toM - fromM) / speed : Number(opt.dwell)
+    say(`${speed} m/s${repeats > 1 ? ` #${k + 1}` : ''}: ${Math.round(seconds)} s${settled ? '' : ' (the world had not settled at the start)'}, load ${before.join(' ')}`)
+    const began = Date.now()
+    while (Date.now() - began < (seconds + 20) * 1000) {
+      await page.waitForTimeout(1000)
+      if (speed > 0 ? (await page.evaluate(() => globalThis.__streamRail.status())).done : Date.now() - began >= seconds * 1000) break
+    }
+    const rail = await page.evaluate(() => globalThis.__streamRail.status())
+    // Both rings read in one task, so no frame is drawn between the two dumps and their rows line up.
+    const { pace, stream, sinceFrameMs } = await page.evaluate(() => {
+      const st = globalThis.engine.studio, dump = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'dump').run(st.ctx, {})
+      const pace = dump('pace'), stream = dump('stream')
+      return { pace, stream, sinceFrameMs: stream.frames ? performance.now() - stream.startMs[stream.frames - 1] : null }
+    })
+    const wallS = (Date.now() - began) / 1000
+    const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
+    if (pace.schema !== PACE_SCHEMA || stream.schema !== STREAM_SCHEMA) throw new Error(`unexpected dump schemas ${pace.schema}, ${stream.schema}`)
+    const dir = join(out, `v${speed}${repeats > 1 ? `-r${k + 1}` : ''}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace))
+    writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
+    const paceReport = analysePace(pace)
+    writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, bench: { speed, fromM, toM }, probe: pace.meta } }, null, 1)}\n`)
+    // The two rings are reset together and take one row a drawn frame: they must line up, or the join below lies.
+    const aligned = pace.frames === stream.frames
+    const work = pace.presentDtMs.map((_, i) => CPU_BUCKETS.reduce((a, b) => (b === 'gapMs' ? a : a + (pace.cpu[b][i] ?? 0)), 0))
+    const report = analyseStream(stream, { targetMs: paceReport.targetMs, periodMs: paceReport.periodMs, workMs: aligned ? work : undefined, top: 60 })
+    for (const h of report.lates) { const c = courseDistanceM(Float64Array.from(got.line), h.at[0], h.at[2]); h.courseM = c.alongM }
+    // A page that stopped drawing leaves no row to say so: the wall clock against the ring's own seconds does.
+    const stalledS = Math.max(0, Math.round((wallS - report.seconds) * 10) / 10)
+    const run = { speed, repeat: repeats > 1 ? k : 0, settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
+    writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
+    runs.push(run)
+    if (!aligned) say(`  the rings do not line up (${pace.frames} pace rows, ${stream.frames} stream rows): frame work was left out of the classes`)
+    if (rail.buried) say(`  the eye was inside something at ${rail.buried} of ${rail.samples} samples`)
+    if (stalledS > 2) say(`  the page drew for ${report.seconds} s of ${run.wallS} s: ${stalledS} s are in no row (the last frame began ${run.sinceFrameMs} ms before the dump)`)
+    if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
+    console.log(HEAD); console.log(row(run))
+    say(`  GPU done p50/p95 ms by what the interval sent: quiet ${report.gpuDoneBy.quiet.p50}/${report.gpuDoneBy.quiet.p95} (${report.gpuDoneBy.quiet.frames} frames), uploads ${report.gpuDoneBy.uploads.p50}/${report.gpuDoneBy.uploads.p95} (${report.gpuDoneBy.uploads.frames}), sun tiles ${report.gpuDoneBy.sun.p50}/${report.gpuDoneBy.sun.p95} (${report.gpuDoneBy.sun.frames}); late with stream work ${report.lateWithStream.pct}% of ${report.lateWithStream.intervals}, without ${report.lateWithoutStream.pct}% of ${report.lateWithoutStream.intervals}; street cars near ${rail.carsMean} (most ${rail.carsMax})`)
+    for (const h of report.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}; heap -${h.heapDropMB} MB`)
+  }
+  const doc = { schema: 'voxelwright.stream-bench/1', course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
+  writeFileSync(join(out, 'stream-bench.json'), `${JSON.stringify(doc, null, 1)}\n`)
+  console.log(`\n${HEAD}`)
+  for (const r of runs) console.log(row(r))
+  say(`wrote ${join(out, 'stream-bench.json')}`)
+} finally {
+  await browser?.close().catch(() => {})
+  stopServer()
+  back()
+}
+process.exit(process.exitCode ?? 0)

@@ -5,7 +5,8 @@
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
 import { streamForColumn, type Edit } from './edits.ts'
-import { mark, TILE_SWAP } from './pace-probe.ts'
+import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
+import { streamAsk, streamMoved, streamOn, streamTake } from './stream-probe.ts'
 import { releaseBuffer } from './wasm.ts'
 import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, WorkerAnswer } from './worker.ts'
 import {
@@ -369,6 +370,7 @@ export class World {
     if (this.podium) worker.postMessage({ podium: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
+      const began = streamOn() ? performance.now() : 0
       if (isPillarAnswer(e.data)) {
         const reply = e.data
         slot.pillarIds.delete(reply.id)
@@ -414,6 +416,7 @@ export class World {
         releaseBuffer(msg.words?.buffer)
         releaseBuffer(msg.sizes?.buffer)
       }
+      if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes)
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
       const recycleNow = performance.now()
@@ -1081,6 +1084,8 @@ export class World {
       level.dirty = true
       level.statsDirty = true
       this.moved.push(level.index)
+      mark(BOX_SHIFT)
+      streamMoved(level.index)
       this.plan = true
       // Each slot now belongs to one sector of the new box: drop what it held if that was another.
       for (let wy = 0; wy < g[1]; wy++) for (let wz = 0; wz < g[2]; wz++) for (let wx = 0; wx < g[0]; wx++) {
@@ -1311,6 +1316,7 @@ export class World {
         w.asked.add(askId)
         w.askedAt.set(askId, performance.now())
         w.askedInfo.set(askId, { level: ask.level, sx: ask.sx, sz: ask.sz })
+        streamAsk()
         w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
       }
     }
@@ -1629,8 +1635,13 @@ export class World {
   }
 
   /** A worker's answer: keep each sector that is still wanted. */
+  /** What the last `take` wrote to the pool (words), put out of it and flushed, for stream-probe.ts. */
+  private tookWords = 0
+  private tookEvicts = 0
+  private tookFlushes = 0
   private take(answer: Answer) {
     mark(TILE_SWAP)
+    this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
     const level = this.levels[answer.level]
     const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0
@@ -1668,6 +1679,7 @@ export class World {
       if (room < 0 && this.freed.length > 0) {
         level.dirty = true
         this.flush()
+        this.tookFlushes++
         room = this.pool.take(n)
       }
       if (room < 0 && level.at[slot] >= 0 && this.pool.canTakeAfterGiving(n, level.at[slot], level.size[slot])) {
@@ -1678,9 +1690,12 @@ export class World {
         level.show(slot, 0, 0)
         this.deferFree(oldAt, oldSize)
         this.flushInternal(false)
+        this.tookFlushes++
         room = this.pool.take(n)
       }
       if (room < 0) {
+        mark(POOL_EVICT)
+        this.tookEvicts++
         room = this.evictFor(n, level, slot, answer.sx, sy, answer.sz, state === STALE_FLYING)
       }
       if (room < 0) {
@@ -1694,6 +1709,7 @@ export class World {
       level.size[slot] = n
       level.state[slot] = READY
       this.device.queue.writeBuffer(this.poolBuffer, room * 4, answer.words, from, n)
+      this.tookWords += n
       // The root says which is the highest leaf that holds anything (tree.rs).
       level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
     }
