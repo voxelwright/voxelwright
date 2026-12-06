@@ -198,11 +198,11 @@ try {
         const block = s.cars.filter((c) => s.police.includes(c.id)).map((c) => {
           route.project(c.x, c.z, route.nearest(c.x, c.z), fix)
           const p = route.spot(fix.s, fix.i), turn = Math.abs(Math.atan2(Math.sin(c.h - Math.atan2(p.dz, p.dx)), Math.cos(c.h - Math.atan2(p.dz, p.dx))))
-          return { before: ROADBLOCK_M - fix.s / M, turn: Math.min(turn, Math.PI - turn) * 180 / Math.PI }
+          return { before: ROADBLOCK_M - fix.s / M, turn: Math.min(turn, Math.PI - turn) * 180 / Math.PI, up: (c.y - s.ground) / M }
         }).filter((c) => c.before > -5 && c.before < 40)
         if (block.length >= 3) {
           judgedBlock = true
-          console.log(`  the roadblock's police: ${block.map((c) => `${c.before.toFixed(0)} m before it, turned ${c.turn.toFixed(0)}°`).join('; ')}`)
+          console.log(`  the roadblock's police: ${block.map((c) => `${c.before.toFixed(0)} m before it, turned ${c.turn.toFixed(0)}°, ${c.up.toFixed(1)} m over the K3's road`).join('; ')}`)
           const bad = block.filter((c) => c.before < BLOCK_CLEAR_M || c.turn < BLOCK_TURN_DEG)
           if (bad.length) fail(`${bad.length} of the roadblock's police stand nose-on against its barrier (under ${BLOCK_CLEAR_M} m before it or turned under ${BLOCK_TURN_DEG}°): they merge into it`)
         }
@@ -288,8 +288,9 @@ try {
       for (const c of s.cars) models.add(c.model)
       console.log(`  ${Math.round((Date.now() - t0) / 1000)} s: K3 ${Math.round(s.kmh)} km/h, nearest police ${Number.isFinite(near) ? `${Math.round(near)} m` : 'none'} of ${s.cars.length}, out of range ${s.lost.toFixed(1)} s`)
     }
-    // The city line keeps 30 m off the route (it may cross under or over it): a return seen on it is a street crossing
-    // the route taken for the route, and it puts the pack back behind the K3.
+    // The city line keeps 30 m off the route where it is sampled (every tenth of an edge; between them it may cross
+    // under or over it, as it does near 11,900 m at a shallow angle): a return seen on it is a street crossing the route
+    // taken for the route, and it puts the pack back behind the K3.
     const back = await waitEvent('back on the route', 0)
     if (back) fail(`the K3 was taken as back on the route at ${back.s} m while it drove on into the city`)
     const s = await sample()
