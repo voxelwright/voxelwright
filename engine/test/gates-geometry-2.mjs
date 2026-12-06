@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { defineHeroVehicles, HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
 import { gate as doorHandles, measureHandles } from '../sf/gates/door-handles.mjs'
 import { gate as parts, measureParts } from '../sf/gates/parts.mjs'
-import { TYRE_LIMITS, gate as tyres, measureWheelMesh, tyreFaults } from '../sf/gates/tyres.mjs'
+import { TYRE_LIMITS, gate as tyres, limitsFor, measureWheelMesh, tyreFaults } from '../sf/gates/tyres.mjs'
 import { buildWheelMesh } from '../page/wheels.ts'
 import { getFineCore } from '../page/fine-core.ts'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
@@ -34,9 +34,10 @@ const quad = (a, b, c, d, extra) => [{ p: [a, b, c], ...extra }, { p: [a, c, d],
 /**
  * A slab car 190 long, 60 tall, 80 wide: both side walls as 0.5-cell grids whose surface carries a smooth dent (depth 1.2,
  * 10 x 3.5 cells) at each `(x, y)` of `dents` on `sides`, with the shading normals the dents' slope gives; a roof and
- * the ends flat. The doors are parts 6 (right) and 5 (left), x 70-130.
+ * the ends flat. The doors are parts 6 (right) and 5 (left), x 70-130; with `four`, a front door x 90-130 (parts 6 and 5) and a
+ * rear door x 50-90 (parts 8 and 7).
  */
-function slabCar({ dents = [[80, 32]], sides = ['right', 'left'] } = {}) {
+function slabCar({ dents = [[80, 32]], sides = ['right', 'left'], four = false } = {}) {
   const X = 190, Y = 60, Z = 80, step = 0.5, t = []
   const dentAt = (x, y, list) => list.reduce((s, [cx, cy]) => s + 1.2 * Math.exp(-(((x - cx) / 4) ** 2) - (((y - cy) / 1.4) ** 2)), 0)
   for (const side of ['right', 'left']) {
@@ -50,7 +51,8 @@ function slabCar({ dents = [[80, 32]], sides = ['right', 'left'] } = {}) {
     }
     for (let x = 0; x < X; x += step) for (let y = 5; y < Y; y += step) {
       const pts = [[x, y], [x + step, y], [x + step, y + step], [x, y + step]]
-      const part = x >= 70 && x <= 130 && y < 45 ? (side === 'right' ? 6 : 5) : 0
+      const door = four ? (x >= 90 && x <= 130 ? 0 : x >= 50 && x < 90 ? 2 : -1) : (x >= 70 && x <= 130 ? 0 : -1)
+      const part = door >= 0 && y < 45 ? (side === 'right' ? 6 : 5) + door : 0
       t.push(...quad(...pts.map(([a, b]) => at(a, b)), { layer: 0, part, n: pts.map(([a, b]) => normal(a, b)) }).map((tri) => ({ ...tri, n: tri.p.map(([a, b]) => normal(a, b)) })))
     }
   }
@@ -67,8 +69,13 @@ test('the door-handle gate passes one bump per door and fails a second on one si
   assert.equal(one.handles.left.length, 1)
   const two = await measureHandles(slabCar({ dents: [[80, 32], [112, 31]] }), {})
   assert.equal(two.handles.right.length, 2, `two dents on the right door: ${JSON.stringify(two.handles)}`)
-  assert.ok(two.faults.length >= 1 && /on the right side for 1 door/.test(two.faults[0]), two.faults.join('; '))
+  assert.ok(two.faults.some((f) => /on the right side for 1 door/.test(f)), two.faults.join('; '))
   assert.equal(two.handles.left.length, 2, 'and on the left door')
+  // A four-door car: a bump on each door passes; two on the front door fail although its side has two doors.
+  const each = await measureHandles(slabCar({ dents: [[95, 32], [60, 32]], four: true }), {})
+  assert.deepEqual(each.faults, [], `one per door: ${JSON.stringify(each.handles)}`)
+  const front = await measureHandles(slabCar({ dents: [[95, 32], [120, 31]], four: true }), {})
+  assert.ok(front.faults.some((f) => /on one door of the right side/.test(f)), `two on the front door: ${front.faults.join('; ')}`)
   const oneSided = await measureHandles(slabCar({ dents: [[80, 32]], sides: ['right'] }), {})
   assert.deepEqual(oneSided.faults, [], 'a missing handle on one side is not B4')
 })
@@ -83,11 +90,11 @@ function markerCar(size, sides) {
   }
   return mesh(t)
 }
-const MARKER = { name: 'rear side marker', layer: 'lamp', minArea: 3.7, zone: { x: [0.06, 0.22], y: [0.1, 0.45], z: [0.9, 1] } }
+const MARKER = { name: 'rear side marker', layer: 'lamp', minArea: 2.6, zone: { x: [0.06, 0.22], y: [0.1, 0.45], z: [0.9, 1] } }
 
 test('the parts gate fails a reflector baked as a dot or on one side and passes the tall one (m9)', () => {
   const area = (m, side) => measureParts(m, null, [MARKER]).find((r) => r.side === side).area
-  assert.equal(area(markerCar(1.4, ['right', 'left']), 'right'), 8.4, 'the reference reflector 1.4 x 6 on the right')
+  assert.equal(area(markerCar(1.4, ['right', 'left']), 'right'), 8.4, 'a 1.4 x 6 reflector on the right')
   for (const r of measureParts(markerCar(1.4, ['right', 'left']), null, [MARKER])) assert.ok(r.area >= MARKER.minArea, `${r.side} ${r.area}`)
   const dot = measureParts(markerCar(0.3, ['right', 'left']), null, [MARKER])
   assert.ok(dot.every((r) => r.area < MARKER.minArea), `a 0.3 x 6 sliver: ${JSON.stringify(dot.map((r) => r.area))}`)
@@ -116,13 +123,19 @@ test('the registry validates a car\'s parts', () => {
   bad([{ name: 'x', layer: 'lamp', minArea: 1, zone: { x: [0.5, 0.2] } }], /zone "x"/)
   bad([{ name: 'x', layer: 'lamp', minArea: 1 }, { name: 'x', layer: 'trim', minArea: 1 }], /twice/)
   bad([], /non-empty/)
-  assert.ok(HERO_VEHICLES.patrol.parts.length >= 2 && HERO_VEHICLES.suv.parts.length >= 1)
+  assert.ok(HERO_VEHICLES.patrol.parts.length >= 1 && HERO_VEHICLES.suv.parts.length >= 1)
 })
 
 test('the tyre gate fails a tall sidewall, grey shiny rubber, and a tyre lighter than its rim (m13, M6)', () => {
   const good = measureWheelMesh(buildWheelMesh(HERO_VEHICLES.patrol.wheels), HERO_VEHICLES.patrol.wheels)
-  assert.deepEqual(tyreFaults(good), [], JSON.stringify(good))
-  assert.ok(good.sidewall > 0.3 && good.sidewall < 0.4, `sidewall ${good.sidewall}`)
+  // Every car's bead seat .72 draws .338: 41% taller than the Interceptor's reference (.24, m13) and inside the Richter's (.333).
+  assert.equal(good.sidewall, 0.338)
+  assert.match(tyreFaults(good, limitsFor('patrol')).join(' '), /sidewall is 0\.338 of the rim radius \(limit 0\.276\)/)
+  assert.deepEqual(tyreFaults(good, limitsFor('suv')), [])
+  assert.deepEqual(tyreFaults(good, TYRE_LIMITS), [], 'a car with no measured reference may stand at the tallest one')
+  // A bead seat of .78 draws the reference's .24.
+  const fixed = measureWheelMesh(buildWheelMesh({ ...HERO_VEHICLES.patrol.wheels, size: 0.78 }), HERO_VEHICLES.patrol.wheels)
+  assert.deepEqual(tyreFaults(fixed, limitsFor('patrol')), [], JSON.stringify(fixed))
   // The wheel mesh's default bead seat (.64) is the old tall tyre.
   const tall = measureWheelMesh(buildWheelMesh({ size: 0.64 }), {})
   assert.ok(tall.sidewall > TYRE_LIMITS.maxSidewall, `size .64 reads ${tall.sidewall}`)
@@ -161,7 +174,8 @@ test('the gates on the baked cars', { skip: !existsSync(join(BAKES, 'steiner')) 
   }
   console.table(rows)
   const at = (label, car) => rows.find((r) => r.bake === label && r.car === car)
-  assert.ok(rows.filter((r) => r.bake === 'new').every((r) => r.tyres === 'pass'), 'every current tyre passes')
+  assert.equal(at('new', 'patrol').tyres, 'fail', "the patrol's sidewall is taller than its reference (m13)")
+  assert.ok(rows.filter((r) => r.bake === 'new' && r.car !== 'patrol').every((r) => r.tyres === 'pass'), 'the other cars read inside their limit')
   assert.equal(at('new', 'patrol').parts, 'fail', "the patrol's baked rocker has no black skirt and its rear flank marker is a dot (m9, m10)")
   if (HAS_CORE && at('old', 'patrol')) assert.equal(at('old', 'patrol')['door-handles'], 'fail', "the old patrol bake's second door handle (B4)")
   if (HAS_CORE && at('new', 'patrol')) assert.equal(at('new', 'patrol')['door-handles'], 'pass', 'its second handle was erased')

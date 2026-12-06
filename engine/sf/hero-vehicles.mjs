@@ -255,9 +255,9 @@ const HEROES = {
     wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
     // Twin angular blades and an amber brow; its corner lenses are indicators; the raised pincer tail lamps.
     lamps: { head: 'blade', brow: true, aux: 'amber', tail: 'pincer' },
-    // Its reference's black sill strip (podium-white-side, richter-refs/generated/side-profile-studio.jpg): about 80 x 2
-    // cells along the rocker, 55 of them in the zone between the axles, so 110 square cells there; half of it is the floor.
-    parts: [{ name: 'sill', layer: 'trim', minArea: 50, zone: { x: [0.32, 0.62], y: [0, 0.17] } }],
+    // Its reference's black sill (richter-refs/generated/side-profile-studio.jpg, 6.5 px a cell): 4,960 near-black pixels in
+    // the zone between the axles' 360 x 22 px box, 117 square cells; half of it is the floor.
+    parts: [{ name: 'sill', layer: 'trim', minArea: 58, zone: { x: [0.32, 0.62], y: [0, 0.17] } }],
     // A confident, high-grip hill climber (151 km/h).
     handling: { power: 96, top: 420, grip: 1.48, steer: 0.54, tough: 460, sport: 0.15, heavy: 0.25 },
     // Its baked motor has carried no sport or heavy trait since #262 (only its shelf build does); kept so.
@@ -309,13 +309,11 @@ const HEROES = {
     wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
     // A slim lamp with its guide along the lower edge; white running hooks in the bumper; twin-ring tail lamps.
     lamps: { head: 'strip', brow: false, aux: 'white', tail: 'rings' },
-    // From its reference (patrol-refs/generated/left.png, 5.9 px a cell): a tall red reflector 1.4 x 5.4 cells on each
-    // rear flank (7.4 square cells; the baked one was a 1.7 cell dot on one side only) and a black skirt 1.2 cells high
-    // along the rocker (68 square cells in the zone between the axles). Half of each is the floor.
-    parts: [
-      { name: 'rear side marker', layer: 'lamp', minArea: 3.7, zone: { x: [0.06, 0.22], y: [0.1, 0.45], z: [0.9, 1] } },
-      { name: 'sill', layer: 'trim', minArea: 34, zone: { x: [0.32, 0.62], y: [0, 0.17] } },
-    ],
+    // From its reference (ref-left.jpg, 5.86 px a cell): the tall red reflector on each rear flank, 182 red pixels, 5.3
+    // square cells (the baked one is a 1.7 cell dot on one side only); half of it is the floor. The m10 sill is not listed:
+    // the reference's skirt is a pale body-colour moulding with a shadowed underside (157 near-black pixels, 4.6 cells), not
+    // a black strip, so presence of "black trim" is not what the reference shows.
+    parts: [{ name: 'rear side marker', layer: 'lamp', minArea: 2.6, zone: { x: [0.06, 0.22], y: [0.1, 0.45], z: [0.9, 1] } }],
     // A rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h).
     handling: { power: 150, top: 600, grip: 1.30, steer: 0.58, tough: 460, sport: 0.85, heavy: 0.10 },
     panoramicRoof: false,
