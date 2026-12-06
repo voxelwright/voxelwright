@@ -1,6 +1,6 @@
 // The source gate (engine/sf/source-gate.mjs, #584) on synthetic cars: a symmetric box car with round arches, one
-// handle per door and four round wheels passes; a doubled handle, a lobed wheel, a small wheel ahead of its arch and
-// a crumpled panel each fail the check that owns them. Needs engine/page/core.wasm (`npm --prefix engine run core`).
+// handle per door and four round wheels passes; a doubled handle, a lobed wheel, a small wheel ahead of its arch, a
+// crumpled panel and a dented side each fail the check that owns them. Needs engine/page/core.wasm (`npm --prefix engine run core`).
 import assert from 'node:assert/strict'
 import { judgeSource, measureWheel, fitCircle } from '../sf/source-gate.mjs'
 
@@ -18,13 +18,14 @@ function makeMesh() {
 }
 
 /** The body as flat grid faces (sides with arch cut-outs, top, ends) plus any extra boxes (handles). */
-function boxCar({ handles = [], crumple = false } = {}) {
+function boxCar({ handles = [], crumple = false, dent = 0 } = {}) {
   const m = makeMesh(), { L, y0, y1, half, step, archR, axles } = CAR
   const inArch = (x, y) => axles.some((ax) => Math.hypot(x - ax, y - CAR.wheelR) < archR)
   for (const side of [1, -1]) {
     for (let x = 0; x < L - 1e-9; x += step) for (let y = y0; y < y1 - 1e-9; y += step) {
       if (inArch(x + step / 2, y + step / 2)) continue
-      const z = side * half, c = [[x, y, z], [x + step, y, z], [x + step, y + step, z], [x, y + step, z]]
+      // `dent` pushes the right side in over its rear half: the car is no longer symmetric.
+      const z = side * (half - (side > 0 && x >= L / 2 ? dent : 0)), c = [[x, y, z], [x + step, y, z], [x + step, y + step, z], [x, y + step, z]]
       m.quad(side > 0 ? c : [c[0], c[3], c[2], c[1]], [0, 0, side])
     }
   }
@@ -103,15 +104,20 @@ const lobed = await judge(boxCar({ handles }), wheels({ RL: { lobe: 0.15 } }))
 assert.ok(failing(lobed).includes('wheels'), 'a lobed wheel fails wheels')
 assert.match(lobed.checks.wheels.faults.join(' '), /RL is \d+% out of round/)
 
+assert.deepEqual(good.checks.arches.warnings, [], 'round arches do not warn')
+
 // The steiner's old split: a small wheel centred on a lobe dragged forward, ahead of its arch.
 const ahead = await judge(boxCar({ handles }), [...wheels().slice(0, 2), wheel('RL', CAR.axles[1] - 0.25, 0.75, { r: 0.24 }), wheel('RR', CAR.axles[1] - 0.25, -0.75, { r: 0.24 })])
 assert.ok(failing(ahead).includes('wheels'), 'a small rear axle fails wheels')
 assert.match(ahead.checks.wheels.faults.join(' '), /radii differ/)
-assert.ok(failing(ahead).includes('arches'), 'a wheel ahead of its arch fails arches')
+assert.match(ahead.checks.arches.faults.join(' '), /off its arch's centre/, 'a wheel ahead of its arch fails arches')
 
 const crumpled = await judge(boxCar({ handles, crumple: true }))
 assert.ok(failing(crumpled).includes('smoothness'), `a crumpled panel fails smoothness (fine ${crumpled.checks.smoothness.fine})`)
 assert.match(crumpled.checks.smoothness.remedy, /source-fair/)
+
+const dented = await judge(boxCar({ handles, dent: 0.1 }))
+assert.ok(failing(dented).includes('symmetry'), `a side pushed in 10 cm fails symmetry (p95 ${dented.checks.symmetry.sideP95Cells} cells)`)
 
 // No wheel components: the wheel and arch checks are not measured, and the verdict is never a pass.
 const bare = await judge(boxCar({ handles }), [])
@@ -122,4 +128,4 @@ const noDoors = await judgeSource({ body: boxCar({ handles }), wheels: wheels(),
 assert.equal(noDoors.checks.features.status, 'not measured')
 assert.equal(noDoors.verdict, 'incomplete')
 
-console.log(`source-gate: box car passes; doubled handle, lobed wheel, wheel ahead of its arch and crumpled panel fail (${good.triangles} triangles, ${good.seconds.paint} s a car)`)
+console.log(`source-gate: box car passes; doubled handle, lobed wheel, wheel ahead of its arch, crumpled panel and dented side fail (${good.triangles} triangles, ${good.seconds.paint} s a car)`)

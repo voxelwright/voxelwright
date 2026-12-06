@@ -16,7 +16,8 @@
 //   wheels      four wheel components, round, of one radius, paired across each axle;
 //   features    door-handle-sized bumps in the side normal field: per side at most one per door, the same count on
 //               both sides;
-//   arches      the arch opening round the wheel against a circle (a hard D-cut leaves straight runs);
+//   arches      the wheel centred in its arch opening; the opening against a circle (a hard D-cut leaves straight
+//               runs) warns, since angular arches can be the design;
 //   paint       the paint texture's own colour: shading or tint baked into it (reported, not gated: it does not yet
 //               separate the pious's baked wedge).
 // Thresholds are in `GATE_LIMITS`, each with the sources it was set from.
@@ -75,11 +76,13 @@ export const GATE_LIMITS = Object.freeze({
     mirrorCells: 2.5,
   }),
   /**
-   * Circle-fit residual (share of the radius) of the arch opening from 20 degrees below the axle line on each side:
-   * round arches .011-.017 (patrol, steiner, pious, adler, furia rear), hard walls .033-.043 (rove, furia front,
-   * polygon). A wheel off its arch's centre: steiner's old split 1.4 radii, the rest under .05.
+   * A wheel off its arch's centre (share of its radius) is gated: steiner's old split 1.1, the rest under .05.
+   * The circle-fit residual of the arch opening (share of the radius, from 20 degrees below the axle line on each
+   * side) only warns past `warnResidual`: round arches read .011-.017 (patrol, steiner, pious, adler, furia rear),
+   * hard walls .033-.043, but those are the rove's D-cut cladding, the furia's front and the polygon's angular arches
+   * (its design), while the adler's known D-cut rear arch reads round.
    */
-  arches: Object.freeze({ fromDeg: -20, toDeg: 200, stepDeg: 4, reach: 2.2, maxResidual: 0.025, maxOffsetAlong: 0.15 }),
+  arches: Object.freeze({ fromDeg: -20, toDeg: 200, stepDeg: 4, reach: 2.2, warnResidual: 0.025, maxOffsetAlong: 0.15 }),
   /** Reported, not gated: the pious's baked grey wedge scores lowest of all (shaded 3%, against 4-19%). */
   paint: Object.freeze({ radiusCells: 2, shadeLuma: 25, tintChroma: 12, maxShadedShare: null, maxTintShare: null }),
 })
@@ -90,7 +93,7 @@ export const REMEDIES = Object.freeze({
   symmetry: 'regenerate',
   wheels: 're-split with the car\'s --long/--fit-tall/--fit-wide; if it still fails, regenerate',
   features: 'regenerate (an invented or missing detail is in the source)',
-  arches: 're-split; if the arch stays cut, regenerate',
+  arches: 're-split with the car\'s own flags; if the wheel stays off its arch, regenerate',
   paint: 'regenerate',
 })
 
@@ -460,9 +463,9 @@ export function fitCircle(points) {
 
 /**
  * The arch opening round each wheel in its side view: rays from the wheel's centre over the top (`fromDeg` to
- * `toDeg`), each stopping at the first body nearer than the wheel's mid plane, fitted with a circle. A round arch
- * leaves small residuals; a hard D-cut (a straight wall or flat top) leaves long straight runs off the circle.
- * Also reports how far the arch's centre sits from the wheel's along the car (a wheel ahead of its arch).
+ * `toDeg`), each stopping at the first body nearer than the wheel's mid plane, fitted with a circle. Fails when the
+ * arch's centre sits off the wheel's along the car (a wheel ahead of its arch); warns when the opening is not round
+ * (a hard D-cut's straight wall or flat top).
  */
 export function checkArches(views, posed, { scale = GATE.scale } = {}, limits = GATE_LIMITS.arches) {
   if (posed.wheels.length !== 4) return { status: 'not measured', why: 'needs four wheel components' }
@@ -490,14 +493,14 @@ export function checkArches(views, posed, { scale = GATE.scale } = {}, limits = 
     const worst = Math.max(...res.map(Math.abs)) / fit.r
     arches.push({ tag: w.tag, rays: points.length, open: open.length, archRadius: cells(fit.r, scale), wheelRadius: m.radius, residual: +rms.toFixed(4), worst: +worst.toFixed(4), offsetAlong: +((fit.cx - cx) / R).toFixed(3) })
   }
-  const faults = []
+  const faults = [], warnings = []
   for (const a of arches) {
     if (a.status) continue
-    if (a.residual > limits.maxResidual) faults.push(`arch ${a.tag} is not round: residual ${a.residual} of its radius (limit ${limits.maxResidual})`)
+    if (a.residual > limits.warnResidual) warnings.push(`arch ${a.tag} is not round (residual ${a.residual} of its radius, warns past ${limits.warnResidual}): read it beside the reference; a hard wall the design lacks means regenerate`)
     if (Math.abs(a.offsetAlong) > limits.maxOffsetAlong) faults.push(`wheel ${a.tag} sits ${Math.abs(a.offsetAlong)} of its radius off its arch's centre along the car (limit ${limits.maxOffsetAlong})`)
   }
   const status = faults.length ? 'fail' : arches.some((a) => a.status) ? 'not measured' : 'pass'
-  return { status, faults, arches }
+  return { status, faults, warnings, arches }
 }
 
 /**
@@ -573,6 +576,7 @@ function printScorecard(file, card) {
   for (const [name, c] of Object.entries(card.checks)) {
     line(`  ${c.status.padEnd(12)} ${name}${c.why ? `: ${c.why}` : ''}`)
     for (const f of c.faults ?? []) line(`               - ${f}`)
+    for (const w of c.warnings ?? []) line(`               ! ${w}`)
     if (c.remedy) line(`               remedy: ${c.remedy}`)
   }
 }
