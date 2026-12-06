@@ -57,11 +57,13 @@ try {
   if (st0.failed || st0.state === 'failed') throw new Error(`the intro did not start: ${JSON.stringify(st0.events)}`)
 
   // What the page says each sample: the intro's state and metres, the K3's lane, and every police car on the street.
-  const sample = () => page.evaluate(({ M }) => {
+  /** A page that stops answering fails the check, rather than leaving it waiting. */
+  const answer = (p, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`the page did not answer ${what} in 60 s`)), 60_000))])
+  const sample = () => answer(page.evaluate(({ M }) => {
     const e = globalThis.engine, i = e.intro, k3 = e.alive.riding, w = k3 && e.alive.where(k3)
     const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, z: c.z })) : []
     return { state: i.state, m: i.metres, lost: i.lost, police: i.police, cars, at: w ? [w.at[0], w.at[1], w.at[2]] : null, kmh: e.alive.telemetry?.kmh ?? 0, events: i.events.length, delivery: e.garages?.delivery ?? null }
-  }, { M })
+  }, { M }), 'a sample')
   const route = await import('../page/intro/chase.ts').then((m) => new m.Route())
   const fix = { s: 0, right: 0, d: 0, i: 1 }
   const along = (x, z) => { route.project(x, z, route.nearest(x, z), fix); return { s: fix.s / M, right: fix.right / M } }

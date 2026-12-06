@@ -87,7 +87,7 @@ interface Core {
   living_drive_aux?(id: number, boost: number, wetness: number, surfaceGrip: number): number
   living_repair(id: number): number
   living_keep?(id: number, on: number): number
-  living_pilot?(id: number, count: number, offset: number, speed: number): number
+  living_pilot(id: number, count: number, offset: number, speed: number): number
   living_wear?(id: number, wear: number): number
   living_end(id: number): number
   living_figure(x: number, y: number, z: number, wide: number, tall: number, deep: number): number
@@ -317,7 +317,7 @@ async function handle(data: Ask): Promise<void> {
     if (ask.vanish !== undefined) core.living_vanish(ask.vanish)
     const motor = (id: number, numbers: Float32Array) => { const room = core.edits_room(numbers.length); wasmView(Float32Array, core.memory, room, numbers.length).set(numbers); return core.living_motor(id, numbers.length) }
     if (ask.motor) motor(ask.motor.id, ask.motor.numbers)
-    if (ask.pilot && core.living_pilot) {
+    if (ask.pilot) {
       const line = ask.pilot.line
       if (line?.length) wasmView(Float32Array, core.memory, core.edits_room(line.length), line.length).set(line)
       core.living_pilot(ask.pilot.id, line?.length ?? 0, ask.pilot.offset, ask.pilot.speed)
