@@ -84,7 +84,54 @@ to save seeks, which is what would not fit on the disc.)*
 
 ## What we measured
 
-See the table in `guide/engine-page.md` ("The stream probe") for how to read the figures, and the pull request that
-added this file for the runs. In short:
+**The Gate 1 and Gate 2 races (six rings, 69,493 frames; no stream probe yet).** The hitch clusters were tagged
+`TILE_SWAP`. Read again from the rings (`~/.cache/vw-704/gate1`, `gate2`):
 
-MEASURED
+- `TILE_SWAP` was set on 21 to 54% of all frames of a race. A frame of 2 targets or more was as likely without it as
+  with it: with it 0.1 to 0.9% of frames, without it 0.1 to 1.1%, lower with the bit in three of the six races. The
+  bit placed nothing.
+- The lost time was not in the frame. Late frames followed about 8 ms of frame work, the run's ordinary figure;
+  `tileUnpackMs` had a mean of 0.2 ms; the whole excess was in `gapMs`, between frames.
+- A box's origin moving (worked out from the eye's place, for every level) was not followed by more late frames in
+  the half second after it in three races at any level. In two more the rate was at most 3.4 points higher (level 4,
+  q30-1). In the sixth (Gate 1's p60b) it was 5.8 points higher at level 0, but that car stood wrecked for 8,907
+  frames at 1.8% late, which is what "not moving" compares against there.
+- The late rate fell with speed. Over the six races, by the eye's speed over the half second before: under 1 m/s
+  3.5% of frames late, 1 to 5 m/s 24.2%, 5 to 10 m/s 12.8%, 10 to 15 m/s 3.5%, 15 to 20 m/s 3.3%, over 20 m/s 3.2%.
+  The stream's work is proportional to speed (4.7 columns a metre, below). The clusters are where the car crawls: the
+  east portal at 3 to 7 m/s, the bus stop at 3,893 m, the pilot backing off a wall.
+- The same clusters did not recur at the same metres from race to race.
+
+So the Gate 2 clusters were not the stream's. What they were is in the bench's and the race's classes below.
+
+BENCH
+
+**What the stream asks for at a speed (the simulator, `engine/test/stream-sim.mjs`; the page's own planner).** Four
+near boxes of 16 sectors a side ask for 4.7 columns a metre of travel (2.5 from the finest box, half as many from
+each coarser), whatever the frame rate: 94 columns a second at 20 m/s, 188 at 40, 375 at 80. Eight makers can make
+`8000 / ms` columns a second at `ms` a column, so the stream keeps up to `1700 / ms` m/s. Past that the finest box
+suffers first: at 80 m/s with 40 ms columns it is whole only 14 m ahead of the eye (0.18 s of travel) where its reach
+is 56 m. Under 1% of what the makers make is wasted on sectors that have left the box.
+
+SIMREAL
+
+## Each technique against what we measured
+
+MAPPING
+
+## Sources
+
+| Tag | Source | Status |
+| --- | --- | --- |
+| Vermeij | Obbe Vermeij's posts on GTA III's streaming, as quoted in 80 Level, [GTA 3 Developer Explained Why He Had To Slow Players Down](https://80.lv/articles/gta-3-developer-explained-why-he-had-to-slow-players-down/) (26 April 2024) | Opened (the article; the posts it embeds were not in the fetched text) |
+| Courrèges | Adrian Courrèges, [GTA V - Graphics Study - Part 2](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study-part-2/) (2 November 2015), "Level of Detail" and "Asset Streaming". A frame analysis from outside Rockstar | Opened |
+| FiveM-LOD | Cfx.re docs, [Assets manual, part 6: LODs](https://docs.fivem.net/docs/assets-manual/beginner-series/part-6/). Community documentation of GTA V's map data | Opened |
+| RAGEMP | RAGE Multiplayer wiki, [Streaming::setFocusPosAndVel](https://ragemp2wiki.pages.dev/streaming-setfocusposandvel) and the pages for `newLoadSceneStart`, `prefetchSrl`, `setSrlTime`, `beginSrl`, `endSrl`, `setHdArea`, `setReduceVehicleModelBudget`, `setVehiclePopulationBudget`, `setPedPopulationBudget`. Community documentation of the game's script natives | Opened (signatures only; no descriptions on the pages) |
+| UE-WP | Epic, [World Partition](https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine) | Opened |
+| UE-streaming | Epic, [Streaming settings in the project settings](https://dev.epicgames.com/documentation/en-us/unreal-engine/streaming-settings-of-the-unreal-engine-project-settings) | Opened |
+| UE-API | Epic, [FWorldPartitionStreamingSource](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Engine/FWorldPartitionStreamingSource) | Not opened (the page rendered empty); the two member names come from a search summary |
+| PCGamesN | Samuel Willetts, [Forza Horizon 5's design made possible by gaming SSDs](https://www.pcgamesn.com/forza-horizon-5/gaming-ssds-graphics-design) (5 November 2021), quoting Mike Brown and Gareth Harwood of Playground Games | Opened |
+| Cerny | Mark Cerny on Spider-Man's speed and the hard drive, reported by [Tom's Hardware](https://www.tomshardware.com/news/sony-demos-playstation-5-storage-spider-man,39395.html) from Wired's April 2019 interview | Not opened (the quote is from a search summary) |
+| GDC-SM | Elan Ruskin, [Marvel's Spider-Man: A Technical Postmortem](https://gdcvault.com/play/1026496) (GDC 2019), [video](https://www.youtube.com/watch?v=KDhKyIZd3O8) | Abstract opened; the talk not opened |
+| GDC-SO | Elan Ruskin, [Streaming in Sunset Overdrive's Open World](https://gdcvault.com/play/1022268/Streaming-in-Sunset-Overdrive-s) (GDC 2015) | Abstract opened; the talk not opened |
+| DF-FH5 | Digital Foundry's Forza Horizon 5 tech interview (Eurogamer) | Not opened (the host refuses this fetcher) |
