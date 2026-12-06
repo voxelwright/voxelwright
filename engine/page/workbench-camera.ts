@@ -10,6 +10,8 @@ export interface ShotCamera {
   yaw: number
   pitch: number
   fov?: number
+  /** The car's own tilt as a quaternion (x, y, z, w) while the eye rides in it: it turns the whole picture. */
+  tilt?: readonly number[] | null
 }
 
 /**
@@ -30,16 +32,12 @@ export function presetCamera(preset: { offset: readonly [number, number, number]
 /** The seat view's lens (degrees, vertical): the page's default `fov`, pinned so the shot never inherits the last shot's (a warm page kept it: the Ally's seat frame was 1.6 times zoomed). */
 export const SEAT_FOV = 70
 
-/** The sight a driver's eye has at rest (rad): the head's own pitch in `living.ts` `view(true)`, `head[1]`. */
-export const SEAT_HEAD_PITCH = -0.08
-
-/**
- * Where the driver's eye is at rest and which way it looks, from the shot spec and the car alone: `seat` is the eye's
- * offset from the car's origin (cells, as the vehicle presets build it), `aheadYaw` the way the car's front faces
- * (radians, 0 north). The page's live camera is what the shot photographs; this is the pose it must settle to.
- */
-export function seatCamera(preset: { fov?: number }, origin: readonly [number, number, number], seat: readonly [number, number, number], aheadYaw: number): ShotCamera {
-  return { x: (origin[0] + seat[0]) / 10, y: (origin[1] + seat[1]) / 10, z: (origin[2] + seat[2]) / 10, yaw: aheadYaw, pitch: SEAT_HEAD_PITCH, ...(preset.fov !== undefined ? { fov: preset.fov } : {}) }
+/** The angle between two tilts (radians); 0 for two with none, and a half turn for one tilted and one not. */
+export function tiltAngle(a: readonly number[] | null | undefined, b: readonly number[] | null | undefined): number {
+  if (!a && !b) return 0
+  if (!a || !b) return Math.PI
+  const dot = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
+  return 2 * Math.acos(Math.min(1, dot))
 }
 
 /** True when two cameras are the same to within `eps` (metres and radians; degrees for the field of view). */
@@ -47,6 +45,7 @@ export function sameCamera(a: ShotCamera, b: ShotCamera, eps = 1e-4): boolean {
   const turn = (p: number, q: number) => { const d = Math.abs(p - q) % (2 * Math.PI); return Math.min(d, 2 * Math.PI - d) }
   return Math.abs(a.x - b.x) <= eps && Math.abs(a.y - b.y) <= eps && Math.abs(a.z - b.z) <= eps
     && turn(a.yaw, b.yaw) <= eps && Math.abs(a.pitch - b.pitch) <= eps && Math.abs((a.fov ?? 0) - (b.fov ?? 0)) <= eps
+    && tiltAngle(a.tilt, b.tilt) <= eps
 }
 
 // ── Strobes ──

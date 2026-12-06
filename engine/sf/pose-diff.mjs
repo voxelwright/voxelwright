@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tiltAngle } from '../page/workbench-camera.ts'
 
 /** The most the eye may differ (metres), its angles (radians) and its lens (degrees). */
 export const POSE_TOLERANCE = Object.freeze({ metres: 0.02, radians: 0.002, degrees: 0.01 })
@@ -25,6 +26,9 @@ export function comparePoses(a, b, name = 'driver-seat') {
     deltas[k] = d
     if (!(d <= POSE_TOLERANCE[unit])) problems.push(`${k} differs by ${d.toPrecision(3)} ${unit} (limit ${POSE_TOLERANCE[unit]})`)
   }
+  // The car's tilt turns the whole picture in the seat: two hosts that agree on the eye and not on this are framed differently.
+  deltas.tilt = tiltAngle(sa.camera.tilt, sb.camera.tilt)
+  if (!(deltas.tilt <= POSE_TOLERANCE.radians)) problems.push(`tilt differs by ${deltas.tilt.toPrecision(3)} radians (limit ${POSE_TOLERANCE.radians})`)
   return { ok: problems.length === 0, deltas, problems, viewports: [sa.camera.viewport ?? null, sb.camera.viewport ?? null] }
 }
 

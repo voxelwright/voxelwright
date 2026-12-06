@@ -337,8 +337,8 @@ const HEROES = {
     workbench: {
       suites: {
         'patrol-livery': PATROL_LIVERY_SHOTS,
-        // The livery, then the pearl-white civilian paint (no livery, no kit) on the podium and the noon street.
-        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false }), ...PATROL_BLACK_SHOTS],
+        // The livery, then the pearl-white civilian paint (no livery, no kit) on the podium and the noon street, and from its driver's seat.
+        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false }), { ...CITY_SHOTS.find((s) => s.name === 'driver-seat'), variant: 'white' }, ...PATROL_BLACK_SHOTS],
       },
       crops: PATROL_CROPS,
     },

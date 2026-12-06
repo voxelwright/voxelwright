@@ -10,7 +10,7 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
-import { lookAtCamera, sameCamera, type ShotCamera } from './workbench-camera.ts'
+import { lookAtCamera, presetCamera, sameCamera, type ShotCamera } from './workbench-camera.ts'
 import { WORKBENCH_DEBUG_VIEWS } from './studio/workbench-presets.ts'
 import type { ShaderProbeBreakdown } from './shader-probe.ts'
 import {
@@ -238,7 +238,7 @@ export interface LoadedAssetHandle {
 
 export interface AssetWorkbenchHost {
   readonly pieces: Pieces
-  readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number }
+  readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
   readonly canvas: HTMLCanvasElement
   view(): {
     eye: readonly [number, number, number]
@@ -1193,7 +1193,7 @@ async function settleSeat(host: AssetWorkbenchHost): Promise<boolean> {
   let last: ShotCamera | null = null, still = 0
   for (let n = 0; n < SEAT_SETTLE_MAX; n++) {
     await nextFrames(1)
-    const now: ShotCamera = { x: host.pose.x, y: host.pose.y, z: host.pose.z, yaw: host.pose.yaw, pitch: host.pose.pitch }
+    const now: ShotCamera = { x: host.pose.x, y: host.pose.y, z: host.pose.z, yaw: host.pose.yaw, pitch: host.pose.pitch, tilt: host.pose.tilt ? [...host.pose.tilt] : null }
     still = last && sameCamera(last, now, 1e-4) ? still + 1 : 0
     if (still >= SEAT_SETTLE_STILL) return true
     last = now
@@ -1381,11 +1381,14 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
 
   /** Whether the last staged seat eye stopped moving before the frame (null: the last camera was no seat). */
   let seatSettled: boolean | null = null
+  /** How far (metres) the settled seat eye is from where the preset puts it, for the manifest; null when the last camera was no seat. */
+  let seatEyeDelta: number | null = null
   let orbitState: { azimuth: number; elevation: number; distance: number; yawOffset: number; pitchOffset: number } | null = null
   const applyCameraPose = async (
     presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number },
   ) => {
     seatSettled = null
+    seatEyeDelta = null
     if (typeof presetOrPose === 'string' || presetOrPose.preset) {
       if (!active) throw new Error('no asset loaded in workbench')
       const name = typeof presetOrPose === 'string' ? presetOrPose : presetOrPose.preset!
@@ -1402,6 +1405,9 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
         // The seat's lens is the shot's own, never whatever the page had before (a warm page keeps the last shot's).
         if (preset.fov !== undefined) host.setFov?.(preset.fov)
         seatSettled = await settleSeat(host)
+        // Where the preset puts the eye, against where the game's own seat camera settled it: recorded, not enforced.
+        const want = presetCamera(preset, active.origin)
+        seatEyeDelta = Math.hypot(host.pose.x - want.x, host.pose.y - want.y, host.pose.z - want.z)
         lastScenario = null
       } else {
         if (enterSeat && active.meta?.()?.riding) {
@@ -1835,7 +1841,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       await nextFrames(envChanged && targetEnv === 'city' ? 6 : 2)
       return {
         ...workbench.status(),
-        staged: { envChanged, skippedPristine, seatSettled },
+        staged: { envChanged, skippedPristine, seatSettled, seatEyeDelta },
       }
     },
     async action(name, params = {}) {

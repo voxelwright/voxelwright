@@ -1713,6 +1713,7 @@ async function cmdShot(opts = {}) {
     ...(variant !== undefined ? { variant: typeof variant === 'number' ? stagedStatus?.asset?.variants?.[variant] ?? variant : variant } : {}),
     camera,
     ...(stagedStatus?.staged?.seatSettled !== undefined && stagedStatus.staged.seatSettled !== null ? { seatSettled: stagedStatus.staged.seatSettled } : {}),
+    ...(typeof stagedStatus?.staged?.seatEyeDelta === 'number' ? { seatEyeDelta: stagedStatus.staged.seatEyeDelta } : {}),
     ...(crash?.impacts ? { crash } : {}),
     size: outSize,
     luma,

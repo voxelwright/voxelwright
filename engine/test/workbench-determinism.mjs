@@ -10,7 +10,7 @@
 // (page/workbench-camera.ts), the suites, and manifests built here in the old and the new form.
 import assert from 'node:assert/strict'
 import { createAssetWorkbench } from '../page/workbench.ts'
-import { SEAT_FOV, STROBE_PHASES, lookAtCamera, presetCamera, sameCamera, seatCamera, strobeLights, strobeMask, strobePhase } from '../page/workbench-camera.ts'
+import { SEAT_FOV, STROBE_PHASES, lookAtCamera, presetCamera, sameCamera, strobeLights, strobeMask, strobePhase, tiltAngle } from '../page/workbench-camera.ts'
 import { capturePinProblems } from '../sf/capture-pins.mjs'
 import { comparePoses } from '../sf/pose-diff.mjs'
 import { lightsSpec } from '../sf/gates/night-shots.mjs'
@@ -99,11 +99,16 @@ await test('a seat that is not entered fails the shot instead of photographing t
   await assert.rejects(() => wb.stageShot({ preset: 'seat' }), /seat view was not entered/)
 })
 
-await test('the seat eye pose the spec asks for is a pure function of the car', () => {
-  const a = seatCamera({ fov: SEAT_FOV }, [1000, 200, 3000], [-12, 14, 5], 0)
-  assert.ok(sameCamera(a, seatCamera({ fov: SEAT_FOV }, [1000, 200, 3000], [-12, 14, 5], 0)))
-  assert.equal(a.fov, SEAT_FOV)
-  assert.ok(!sameCamera(a, seatCamera({ fov: 48 }, [1000, 200, 3000], [-12, 14, 5], 0)), 'a different lens is a different camera')
+await test('the seat records where the preset puts the eye against where it settled, and a tilt makes two cameras differ', async () => {
+  const { wb, host } = await stagedWorkbench({ width: 1280, height: 720, dpr: 1 })
+  const out = await wb.stageShot({ preset: 'seat' })
+  const want = presetCamera(PRESETS[2], [1000, 200, 3000])
+  assert.ok(Math.abs(out.staged.seatEyeDelta - Math.hypot(host.pose.x - want.x, host.pose.y - want.y, host.pose.z - want.z)) < 1e-9)
+  assert.ok(out.staged.seatEyeDelta > 1, 'the stub seat is not where the preset puts it, and the delta says so')
+  const flat = { x: 1, y: 2, z: 3, yaw: 0.5, pitch: -0.08, fov: SEAT_FOV }
+  assert.ok(sameCamera(flat, { ...flat, tilt: null }))
+  assert.ok(!sameCamera(flat, { ...flat, tilt: [0, 0, 0.0087, 0.99996] }), 'the car tilted 1 degree frames the picture differently')
+  assert.ok(tiltAngle([0, 0, 0, 1], [0, 0, 0, -1]) < 1e-6, 'q and -q are one tilt')
 })
 
 await test('strobe phases are masks of the patrol clock: red bits 0-1, blue 2-3, the default dark, a bad name refused', () => {
@@ -122,6 +127,7 @@ await test('every resolved shot of every suite pins a strobe phase; the patrol h
   const patrol = resolveWorkbenchSuite('patrol-all').shots
   assert.ok(patrol.some((s) => s.variant === 'patrol' && strobeLights(strobeMask(s.strobe), 'red')), 'patrol-all has a livery shot with red pinned lit')
   assert.ok(patrol.some((s) => s.variant === 'patrol' && strobeLights(strobeMask(s.strobe), 'blue')), 'patrol-all has a livery shot with blue pinned lit')
+  assert.ok(patrol.some((s) => s.preset === 'seat'), 'patrol-all has the driver-seat shot the hosts are compared on')
   const lights = lightsSpec('patrol').shots
   assert.ok(lights.filter((s) => /^night-(head|tail)-/.test(s.name)).every((s) => s.strobe === 'off'))
   assert.ok(lights.some((s) => s.strobe === 'red') && lights.some((s) => s.strobe === 'blue'))
@@ -161,6 +167,9 @@ await test('pose diff: the same seat shot on two hosts agrees whatever the viewp
   const zoomed = comparePoses(here, run(camera(48)))
   assert.ok(!zoomed.ok && /fov differs by 22/.test(zoomed.problems.join(';')))
   assert.ok(!comparePoses(here, run(camera(SEAT_FOV, { x: 100.4 }))).ok)
+  const tilted = comparePoses(run(camera(SEAT_FOV, { tilt: [0, 0, 0, 1] })), run(camera(SEAT_FOV, { tilt: [0, 0, 0.0174, 0.99985] })))
+  assert.ok(!tilted.ok && /tilt differs/.test(tilted.problems.join(';')), 'a car tilted 2 degrees on one host is framed differently')
+  assert.ok(comparePoses(run(camera(SEAT_FOV, { tilt: [0, 0, 0, 1] })), run(camera(SEAT_FOV, { tilt: [0, 0, 0, -1] }))).ok)
   assert.ok(!comparePoses(here, { shots: [shot('driver-seat')] }).ok, 'a run that recorded no camera cannot be compared')
 })
 
