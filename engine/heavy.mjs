@@ -294,7 +294,10 @@ async function runner(id) {
     if (Date.now() - said > 60_000) {
       said = Date.now()
       const ahead = live.filter((o) => sameLine(o, t, overlap) && o.id !== t.id && (o.state === 'running' || order(o, t) < 0))
-      console.log(`heavy: ${id} waiting behind ${ahead.length ? ahead.map((o) => `${o.kind}${o.label ? ` ${o.label}` : ''} (${o.state})`).join(', ') : legacyWaits ? 'a lane on flock' : 'nobody'}`)
+      const why = ahead.length ? ahead.map((o) => `${o.kind}${o.label ? ` ${o.label}` : ''} (${o.state})`).join(', ')
+        : legacyWaits ? 'a lane on flock'
+          : t.cls === 'gpu' ? `a free GPU turn (held by ${gpuTurns().map((h) => `pid ${h.pid} ${h.what.slice(0, 80)}`).join('; ') || 'nobody'})` : 'nobody'
+      console.log(`heavy: ${id} waiting for ${why}`)
     }
     await sleep(500)
   }
