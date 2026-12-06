@@ -8,10 +8,13 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { deviationPieces, maskDeviation } from '../sf/gates/edge-roughness.mjs'
 import { measureTips } from '../sf/gates/exhaust-round.mjs'
-import { GATES } from '../sf/gates/index.mjs'
+import { GATES as ALL_GATES } from '../sf/gates/index.mjs'
 import { MAX_MEDIAN_DEG, measureLenses } from '../sf/gates/lens-crumple.mjs'
 import { SYMMETRY_LIMITS, measureSymmetry } from '../sf/gates/symmetry.mjs'
 import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
+
+// The merged list holds every lane's gates; this lane's are the ones that read the bake.
+const GATES = ALL_GATES.filter((g) => g.reads === 'bake')
 
 /** A decoded mesh (`decodeHms`'s shape) from triangles `{ p: [[x,y,z]x3], layer, sub?, part?, n?: [[nx,ny,nz]x3] }`. */
 function mesh(triangles) {
