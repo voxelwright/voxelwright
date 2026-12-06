@@ -6,7 +6,7 @@ import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRes
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
-import { LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY, packLivery, type HeroLivery } from './hero-livery.ts'
+import { LAMP_AUX_WHITE, LAMP_HEAD, LAMP_HEAD_SHIFT, LAMP_NO_BROW, LAMP_TAIL, LAMP_TAIL_SHIFT, LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY, packLamps, packLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
@@ -1485,6 +1485,67 @@ fn frontOptics(uv: vec2f, outward: f32, parallax: vec2f, footprint: vec2f) -> Fr
 
   return FrontOptics(visor, visorRib, brow, browCore, drl, drlCore, drlGlow, shelf, projDome, blueAccent, gasket);
 }
+// A round lamp (the registry's ring head, #584): four light-guide points round one rectangular projector, inside a
+// bright reflector ring under a dark rim. q is lens space, one unit per lens height, centred; aspect the lens's own.
+fn ringOptics(uv: vec2f, outward: f32, aspect: f32, parallax: vec2f, footprint: vec2f) -> FrontOptics {
+  let aa = max(footprint.x * aspect, footprint.y);
+  let q = (vec2f(outward, uv.y) - vec2f(0.5)) * vec2f(aspect, 1.0);
+  let deep = q - parallax * 0.05 * vec2f(aspect, 1.0);
+  let rim = 0.5 * min(aspect, 1.0);
+  let r = length(q);
+  let gasket = 1.0 - aaEdge(r - rim * 0.95, aa);
+  let ring = aaEdge(abs(r - rim * 0.86) - 0.022, aa);
+  let projDome = aaEdge(boxDist(deep - vec2f(0.0, -0.02) * rim * 2.0, vec2f(0.13, 0.09) * rim * 2.0) - 0.03 * rim * 2.0, aa);
+  let slot = aaEdge(boxDist(deep - vec2f(0.0, 0.33) * rim * 2.0, vec2f(0.07, 0.022) * rim * 2.0), aa);
+  var petal = 1e3;
+  for (var k = 0; k < 4; k++) {
+    let a = 0.785398 + 1.570796 * f32(k);
+    let dir = vec2f(cos(a), sin(a));
+    let local = deep - dir * rim * 0.56;
+    // Each point is a short lozenge across the ring's radius, as the reference's four petals sit.
+    let along = vec2f(dot(local, vec2f(-dir.y, dir.x)), dot(local, dir));
+    petal = min(petal, boxDist(along, vec2f(0.085, 0.030) * rim * 2.0) - 0.022 * rim * 2.0);
+  }
+  let outline = aaEdge(abs(petal) - 0.012, aa);
+  let fill = aaEdge(petal, aa);
+  // A lit outline over a faint body: a solid bright fill blooms across the small lens and reads milky, where the
+  // reference's interior stays smoked between the points.
+  let drl = max(outline, fill * 0.22);
+  let drlCore = aaEdge(abs(petal) - 0.005, aa);
+  let drlGlow = exp(-max(petal, 0.0) * 90.0) * 0.4;
+  let shelf = max(ring, slot) * (1.0 - drl) * (1.0 - projDome);
+  return FrontOptics(0.0, 0.0, 0.0, 0.0, drl, drlCore, drlGlow, shelf, projDome * (1.0 - drl), 0.0, gasket);
+}
+// A slim lamp (the registry's strip head): one projector bowl in a reflector shroud over a light-guide strip along
+// the lens's lower edge that turns up at its outer end. Lens space as ringOptics.
+fn stripOptics(uv: vec2f, outward: f32, aspect: f32, parallax: vec2f, footprint: vec2f) -> FrontOptics {
+  let aa = max(footprint.x * aspect, footprint.y);
+  let p = vec2f(outward * aspect, uv.y);
+  let d = min(lineDist(p, vec2f(0.03 * aspect, 0.27), vec2f(0.80 * aspect, 0.20)),
+    lineDist(p, vec2f(0.80 * aspect, 0.20), vec2f(0.95 * aspect, 0.64)));
+  let drl = aaEdge(d - 0.05, aa);
+  let drlCore = aaEdge(d - 0.022, aa);
+  let drlGlow = exp(-max(d - 0.05, 0.0) * 30.0);
+  let deep = p - parallax * 0.06 * vec2f(aspect, 1.0);
+  let c = vec2f(clamp(0.64 * aspect, 0.3, max(aspect - 0.3, 0.3)), 0.6);
+  let rP = length(deep - c);
+  let projDome = aaEdge(rP - 0.17, aa) * (1.0 - drl);
+  let shroud = aaEdge(abs(rP - 0.21) - 0.025, aa);
+  let shelf = max(shroud, aaEdge(boxDist(deep - vec2f(c.x * 0.45, 0.58), vec2f(c.x * 0.3, 0.025)), aa)) * (1.0 - drl) * (1.0 - projDome);
+  let edgeD = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  let gasket = aaEdge(edgeD - 0.032, max(footprint.x, footprint.y));
+  return FrontOptics(0.0, 0.0, 0.0, 0.0, drl, drlCore, drlGlow, shelf, projDome, 0.0, gasket);
+}
+// The car's own headlamp signature (instance parts.y, page/hero-livery.ts packLamps): blade (0, the look every
+// hero drew before cars carried one), ring or strip, with or without the amber brow.
+fn headOptics(uv: vec2f, outward: f32, aspect: f32, parallax: vec2f, footprint: vec2f) -> FrontOptics {
+  let style = (obj.parts.y >> ${LAMP_HEAD_SHIFT}u) & 3u;
+  if (style == ${LAMP_HEAD.ring}u) { return ringOptics(uv, outward, aspect, parallax, footprint); }
+  if (style == ${LAMP_HEAD.strip}u) { return stripOptics(uv, outward, aspect, parallax, footprint); }
+  var o = frontOptics(uv, outward, parallax, footprint);
+  if ((obj.parts.y & ${LAMP_NO_BROW}u) != 0u) { o.brow = 0.0; o.browCore = 0.0; }
+  return o;
+}
 const REAR_ASPECT = vec2f(2.2,1);
 fn rearSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   return lineDist(p,a*REAR_ASPECT,b*REAR_ASPECT);
@@ -2017,6 +2078,8 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       let outward = select(uv.x,1.0-uv.x,sub == SUB_LAMP_FL || sub == SUB_LAMP_RR);
       let footprint = abs(du)+abs(dv);
       let lampAA = max(.56*footprint.y,footprint.x);
+      // The lens's own width over height, from the chart's tangents (world length per unit of u and of v).
+      let lensAspect = clamp(length(t) / max(length(b), 1e-6), 0.25, 8.0);
       if (sub == 0u) {
         let size = vec3f(textureDimensions(baseline));
         let frontZ = obj.state.w > 0.5;
@@ -2024,6 +2087,15 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let frontHalf = (longitudinal >= .5) != ((obj.sizeMode.w & 8u) != 0u);
         m.albedo = select(vec3f(.32,.009,.016),vec3f(.64,.20,.015),frontHalf);
         m.rough = .14;
+        if (frontHalf && (obj.parts.y & ${LAMP_AUX_WHITE}u) != 0u) {
+          // The car's other front lenses are running lights (registry lamps.aux white): a clear lens over a frosted
+          // guide that lights white with the headlamps' running gain. Amber stays for a car whose are indicators.
+          m.albedo = vec3f(.58,.60,.64);
+          m.flopColor = m.albedo;
+          m.rough = .22;
+          let gain = max(max(obj.lampMask[0], obj.lampMask[1]), 0.0) * knobs.lamps0.x * select(1.0, 0.0, (obj.sizeMode.w & ${4 | WRECKED}u) != 0u);
+          m.emission = vec3f(8.2, 8.7, 9.5) * 0.6 * gain * knobs.lamps0.y;
+        }
       } else if (sub > SUB_LAMP_RR) {
         // #584 patrol strobes (sf/hero-equipment.mjs): red, blue and amber lenses glowing low and flashing in
         // double pulses, red and blue and each side out of phase.
@@ -2053,7 +2125,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let outDir = select(tUnit, -tUnit, sub == SUB_LAMP_FL);
           let vz = max(dot(vDir, n), 0.32);
           let parallax = clamp(vec2f(dot(vDir, outDir), dot(vDir, bUnit)) / vz, vec2f(-0.75), vec2f(0.75));
-          let optics = frontOptics(uv, outward, parallax, footprint);
+          let optics = headOptics(uv, outward, lensAspect, parallax, footprint);
           let shards = lampShards(vec2f(outward, uv.y), lampAA);
           let gone = shards.z;
           let crack = shards.x;
@@ -2117,16 +2189,42 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let bLen = inverseSqrt(max(dot(b, b), 1e-12));
           m.normal = normalize(m.normal + (t * tLen * (cornerA - cornerB) * 0.24 + b * bLen * (brokenRing * 0.22 - crackLine * 0.28)));
         } else if (rear) {
-          let p = vec2f(outward,uv.y)*REAR_ASPECT;
-          let rearAA = max(footprint.x*REAR_ASPECT.x,footprint.y);
-          let panel = 1.0-aaEdge(abs(outward-.555)-.013,footprint.x);
-          let d = rearGuideDist(p)-.048;
+          // The car's own tail signature (packLamps): the pincer (0, the look every hero drew before), two rounded
+          // rings with ribbed reflectors inside, or one guide along the lens's middle.
+          let tailStyle = (obj.parts.y >> ${LAMP_TAIL_SHIFT}u) & 3u;
+          var p = vec2f(outward,uv.y)*REAR_ASPECT;
+          var rearAA = max(footprint.x*REAR_ASPECT.x,footprint.y);
+          var panel = 1.0-aaEdge(abs(outward-.555)-.013,footprint.x);
+          var d = rearGuideDist(p)-.048;
+          var reverseDist = min(rearSegment(p,vec2f(.14,.45),vec2f(.53,.51)),
+            rearSegment(p,vec2f(.58,.52),vec2f(.77,.52)));
+          var wrap = aaEdge(boxDist(p-vec2f(.97,.51)*REAR_ASPECT,vec2f(.022,.16)),rearAA);
+          var reverseBar = 0.0;
+          if (tailStyle == ${LAMP_TAIL.rings}u) {
+            p = vec2f(outward*lensAspect,uv.y);
+            rearAA = max(footprint.x*lensAspect,footprint.y);
+            panel = 1.0;
+            wrap = 0.0;
+            let half = vec2f(max(.25*lensAspect-.06,.05), .30);
+            let a = boxDist(p-vec2f(.25*lensAspect,.5),half-vec2f(.16))-.16;
+            let c = boxDist(p-vec2f(.75*lensAspect,.5),half-vec2f(.16))-.16;
+            d = min(abs(a),abs(c))-.045;
+            // Ribbed reflectors fill each ring, inside the guide.
+            let inner = aaEdge(min(a,c)+.11,rearAA);
+            let rib = smoothstep(.35,.65,abs(fract(uv.y*7.0)-.5)*2.0);
+            reverseBar = inner*mix(.45,.85,rib);
+            reverseDist = 1e3;
+          } else if (tailStyle == ${LAMP_TAIL.bar}u) {
+            p = vec2f(outward*lensAspect,uv.y);
+            rearAA = max(footprint.x*lensAspect,footprint.y);
+            panel = 1.0;
+            wrap = 0.0;
+            d = lineDist(p,vec2f(.03*lensAspect,.5),vec2f(.97*lensAspect,.5))-.09;
+            reverseDist = 1e3;
+          }
           let ribbon = aaEdge(d,rearAA);
           let core = aaEdge(d+.023,rearAA);
-          let reverseDist = min(rearSegment(p,vec2f(.14,.45),vec2f(.53,.51)),
-            rearSegment(p,vec2f(.58,.52),vec2f(.77,.52)));
-          let reverseBar = aaEdge(reverseDist-.024,rearAA)*panel;
-          let wrap = aaEdge(boxDist(p-vec2f(.97,.51)*REAR_ASPECT,vec2f(.022,.16)),rearAA);
+          reverseBar = max(reverseBar, aaEdge(reverseDist-.024,rearAA)*panel);
           let ruby = max(ribbon*panel,wrap*.40);
           m.albedo = mix(vec3f(.010,.012,.016),vec3f(.26,.008,.014),ruby);
           m.albedo = mix(m.albedo,vec3f(.20,.22,.24),reverseBar);
@@ -2146,7 +2244,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let outDir = select(tUnit, -tUnit, sub == SUB_LAMP_FL);
           let vz = max(dot(vDir, n), 0.32);
           let parallax = clamp(vec2f(dot(vDir, outDir), dot(vDir, bUnit)) / vz, vec2f(-0.75), vec2f(0.75));
-          let optics = frontOptics(uv, outward, parallax, footprint);
+          let optics = headOptics(uv, outward, lensAspect, parallax, footprint);
           var housingCol = vec3f(0.008, 0.010, 0.014);
           var housingRough = 0.14;
           var housingMetal = 0.0;
@@ -3087,6 +3185,8 @@ export interface HeroInstance {
   /** The hero's livery; its grille and plates always apply, its second colour only while `liveryOn`. */
   readonly livery?: HeroLivery
   readonly liveryOn?: boolean
+  /** The car's drawn lamp signature (`packLamps`); none draws the look every hero had before. */
+  readonly lamps?: HeroLamps
 }
 export interface HeroView {
   /** Main camera light grid offset from this view (also used by the mirrored podium camera). */
@@ -3607,7 +3707,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           words.set(instance.crackCenter ?? [0,0,0,0],base+172)
           const partMask = instance.partMask ?? HERO_ALL_PARTS
           if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
-          uints.set(packLivery(partMask, instance.livery, instance.liveryOn),base+176)
+          const parts = packLivery(partMask, instance.livery, instance.liveryOn)
+          parts[1] = (parts[1] | packLamps(instance.lamps)) >>> 0
+          uints.set(parts,base+176)
           const deformOrigin = instance.deformOrigin ?? [0,0,0], deformScale = instance.deformScale ?? 1
           const crash = crashGridFor(instance.deform, crashRigLocalOf(asset.mesh, deformOrigin, deformScale))
           words.set([...deformOrigin,deformScale],base+180)

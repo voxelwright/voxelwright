@@ -67,6 +67,14 @@ When the first view changes too (a new pin, the arrival, the lens, the air or th
 cd engine && node sf/loading.mjs
 ```
 
+The loader has two other ways to load, picked in the realm's settings (**Loading screen**) or by `?loader=`: the podium (the Car Podium's black Richter K3 under Heat Neon, a looping film the engine renders from a Car Podium build) and the postcards (the city's best views in its looks). Render them again when the K3, the look of the night or the city's looks change, and commit `engine/sf/loaders/`. Each needs ffmpeg (libx264 for the film, libwebp for the stills and cards) and the GPU; the podium's two films take about an hour each on a handheld (every frame is drawn at twice its size), the cards a few minutes. `sf/build.mjs` writes each file beside the page under a name of its bytes (`loader-*`).
+
+```sh
+gh release download studio-<commit> -p podium.tar.gz -D "$HOME/podium" && tar -xzf "$HOME/podium/podium.tar.gz" -C "$HOME/podium"   # or node engine/podium/build.mjs
+cd engine && node sf/loading-podium.mjs --podium "$HOME/podium"   # sf/loaders/podium-*.mp4, its posters and stills
+cd engine && node sf/loading-postcards.mjs --no-build   # sf/loaders/card-*.webp
+```
+
 ## The share card
 
 `og-world.png` is the city poster (`site/static/landing/ina.webp`) under a Voxelmorphism plate: VOXELWRIGHT in Vox Block, "San Francisco in 10 cm WebGPU voxels" in Vox Zakon Text and `voxelwright.world` in IBM Plex Mono, the kit's chalk, ink and signal yellow. It was drawn once as an HTML page and screenshotted at 1200 × 630 with headless Chrome. Draw it again the same way when the city's look changes, and open it at full size before committing it.

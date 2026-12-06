@@ -7,7 +7,7 @@
 //
 // Units: metres where a site is named (as the places data has it), cells (10 cm) for the bay and every car.
 // Strictly erasable TypeScript.
-import { boxes, rows, type Edit } from './edits.ts'
+import { boxes, type Edit } from './edits.ts'
 import { fitWalkInFootprint, type WalkInPlacement } from './walkin-interiors.ts'
 import type { InteriorLand, StorePlaceMeta } from './interiors.ts'
 import type { Respray } from './paint.ts'
@@ -140,7 +140,7 @@ export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: numb
   }
   return null
 }
-/** Whether a bay is square to the grid (its cells are cut as boxes; one at an angle, as rows). */
+/** Whether each part of the bay can be cut as one box. */
 const square = (fit: WalkInPlacement) => (Math.abs(fit.nx) === 1 && fit.nz === 0) || (Math.abs(fit.nz) === 1 && fit.nx === 0)
 
 /** A point of the room (cells: `lx` across from its left, `lz` in from its front) in the world (cells, x and z). */
@@ -195,7 +195,7 @@ export function bayEdit(bay: Bay): Edit {
   put(door.right, door.right + 1, 1, door.high + 2, -1, 1, k(STEEL, grey(9)))
   put(door.left - 1, door.right + 1, door.high + 1, door.high + 2, -1, 1, k(STEEL, grey(9)))
   if (door.high + 4 < H - 1) put(door.left, door.right, door.high + 1, door.high + 4, 1, 4, k(STEEL, grey(7)))
-  return square(fit) ? squareCells(bay, parts) : angledCells(bay, parts)
+  return square(fit) ? squareCells(bay, parts) : angledBoxes(bay, parts)
 }
 
 /** A bay square to the grid: each part a box of world cells (edits.ts tag 5). */
@@ -212,38 +212,38 @@ function squareCells(bay: Bay, parts: readonly number[]): Edit {
 }
 
 /**
- * A bay at an angle to the grid (Mission Street, SoMa): each world cell in its box is the last part its middle falls
- * in, in the room's own terms, laid as rows (edits.ts tag 1: x runs sorted by y, then z, then x).
+ * Slice each angled part into boxes between the same X edges over consecutive Z rows. Test the cell
+ * centres in room coordinates and keep the part order so later parts can overwrite earlier ones.
+ * Boxes survive phone edit pruning in both the renderer and the mover (#763).
  */
-function angledCells(bay: Bay, parts: readonly number[]): Edit {
-  const { fit, box } = bay, [x0, y0, z0, x1, y1, z1] = box, nx = x1 - x0, nz = z1 - z0
-  // (Each column's place in the room, and the parts that cover it, found once: the rise is then a lookup.)
-  const cover: (number[] | null)[] = new Array(nx * nz).fill(null)
-  for (let z = z0; z < z1; z++) {
-    for (let x = x0; x < x1; x++) {
-      const [lxF, lzF] = toRoom(fit, x + 0.5, z + 0.5), lx = Math.floor(lxF), lz = Math.floor(lzF)
-      let here: number[] | null = null
-      for (let i = 0; i < parts.length; i += 7) if (lx >= parts[i] && lx < parts[i + 1] && lz >= parts[i + 4] && lz < parts[i + 5]) (here ??= []).push(i)
-      cover[(z - z0) * nx + x - x0] = here
-    }
-  }
-  const runs: number[] = []
-  for (let y = y0; y < y1; y++) {
-    const ly = y - fit.floorYCells
+function angledBoxes(bay: Bay, parts: readonly number[]): Edit {
+  const { fit, box } = bay, [x0, , z0, x1, , z1] = box, y0 = fit.floorYCells
+  const out: number[] = []
+  for (let i = 0; i < parts.length; i += 7) {
+    const [lx0, lx1, ly0, ly1, lz0, lz1, kind] = parts.slice(i, i + 7)
+    let last = -1
     for (let z = z0; z < z1; z++) {
-      let from = x0, was = -1
-      for (let x = x0; x <= x1; x++) {
-        let kind = -1
-        const here = x < x1 ? cover[(z - z0) * nx + x - x0] : null
-        if (here) for (const i of here) if (ly >= parts[i + 2] && ly < parts[i + 3]) kind = parts[i + 6]
-        if (kind === was) continue
-        if (was >= 0) runs.push(from, x, y, z, was)
-        from = x
-        was = kind
+      let from = x0
+      let to = x0
+      for (let x = x0; x < x1; x++) {
+        const [lx, lz] = toRoom(fit, x + 0.5, z + 0.5)
+        if (lx >= lx0 && lx < lx1 && lz >= lz0 && lz < lz1) {
+          if (from === to) from = x
+          to = x + 1
+        } else if (from < to) {
+          break
+        }
+      }
+      if (from === to) continue
+      if (last >= 0 && out[last] === from && out[last + 1] === to && out[last + 5] === z) {
+        out[last + 5] = z + 1
+      } else {
+        last = out.length
+        out.push(from, to, y0 + ly0, y0 + ly1, z, z + 1, kind)
       }
     }
   }
-  return rows(runs, box)
+  return boxes(Int32Array.from(out), box)
 }
 
 /** How far out from its door a bay's way in is kept drivable (cells): across the pavement and over the kerb into the street. */

@@ -20,10 +20,11 @@
 //
 // The file: little-endian int32 words, 'MARK', the count of squares covered and of segments, each square's x0, z0, x1,
 // z1, then each segment's x0, z0, x1, z1 and style (cells of 10 cm, x east and z south of the frame's origin). A
-// style's low four bits are STYLE, the next two its colour (COLOUR).
+// style's low four bits are STYLE, the next two its colour (COLOUR), and bits 8 to 23 its ceiling (CEILING_SHIFT).
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CEILING_SHIFT } from '../page/marks.ts'
 
 export const STYLE = { whiteLine: 1, whiteDash: 2, yellowDouble: 3, crossBars: 4, crossLines: 5, railsCable: 6, rails: 7 }
 export const COLOUR = { white: 0, yellow: 1, rainbow: 2 }
@@ -206,6 +207,79 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
   return { covers, segs }
 }
 
+/**
+ * A style's ceiling, from bit CEILING_SHIFT (page/marks.ts) for 16 bits: the top (cells) of the lowest deck over the
+ * segment, plus one; 0 where no deck is over it. A mark is drawn on the ground alone, and the ground under a deck is
+ * lower than it: the march draws no mark on a surface within CEILING_CLEAR of its ceiling or over it. A mark is flat,
+ * a line in x and z: drawn by those alone, the streets under the Bay Bridge's approach painted its deck 50 m over
+ * them, across its lanes (#712).
+ */
+/** The ceiling a style carries (cells), or null. */
+export const ceilingOf = (style) => { const c = (style >>> CEILING_SHIFT) & 0xffff; return c ? c - 1 : null }
+/** How far apart a segment's decks are read, and where a segment is cut when they change (cells): a dash's period (page/marks.ts, 3 m in 9 m), so a dashed line keeps its phase across the cut. */
+const DECK_STEP = 90
+/** And how far apart along each piece the deck is read (cells). */
+const DECK_READ = 20
+
+/**
+ * The marks with a ceiling on every segment a deck stands over (`deckTop(x, z)`: the top, in cells, of the lowest deck
+ * over that column, or null; `coreDecks` reads the core's). A line is cut into pieces of DECK_STEP where a deck begins
+ * or ends over it, so the street beyond keeps its paint, and each piece under a deck takes the lowest top along it.
+ * A crossing is never cut (its bars are spaced from its ends) and takes the lowest over its whole length.
+ */
+export function underDecks({ covers, segs }, deckTop) {
+  const out = []
+  const lowest = (x0, z0, dx, dz, from, to) => {
+    let low = null
+    for (let t = from; ; t = Math.min(to, t + DECK_READ)) {
+      const y = deckTop(Math.round(x0 + dx * t), Math.round(z0 + dz * t))
+      if (y !== null && (low === null || y < low)) low = y
+      if (t >= to) return low
+    }
+  }
+  const put = (a, b, style, low) => out.push([a[0], a[1], b[0], b[1], low === null ? style : (style & ((1 << CEILING_SHIFT) - 1)) | (Math.min(0xfffe, Math.max(0, low)) + 1) << CEILING_SHIFT])
+  for (const s of segs) {
+    const [x0, z0, x1, z1, style] = s, l = Math.hypot(x1 - x0, z1 - z0), kind = style & 15
+    if (!l) { out.push(s); continue }
+    const dx = (x1 - x0) / l, dz = (z1 - z0) / l, at = (t) => [Math.round(x0 + dx * t), Math.round(z0 + dz * t)]
+    if (kind === STYLE.crossBars || kind === STYLE.crossLines || l <= DECK_STEP) { put([x0, z0], [x1, z1], style, lowest(x0, z0, dx, dz, 0, l)); continue }
+    // Pieces of DECK_STEP from the segment's start, the last shorter; neighbours both under a deck, or both not, are one.
+    let from = 0, low = lowest(x0, z0, dx, dz, 0, Math.min(DECK_STEP, l))
+    for (let t = DECK_STEP; t < l; t += DECK_STEP) {
+      const next = lowest(x0, z0, dx, dz, t, Math.min(t + DECK_STEP, l))
+      if ((next === null) === (low === null)) { if (next !== null && next < low) low = next; continue }
+      put(from ? at(from) : [x0, z0], at(t), style, low)
+      from = t; low = next
+    }
+    put(from ? at(from) : [x0, z0], [x1, z1], style, low)
+  }
+  return { covers, segs: out }
+}
+
+/**
+ * The lowest deck over a column, as the core has it (`deckTop` for underDecks): the surveyed decks (`bridges`, sf/bridges.mjs
+ * bridgesBin) and the landmarks' (`heroes`, sf/heroes.json), read from a core (`wasm`, page/core.wasm's bytes) for
+ * each layer a road can have.
+ */
+export async function coreDecks({ wasm, bridges, heroes }) {
+  const { place } = await import('../page/bay.ts')
+  const api = (await WebAssembly.instantiate(await WebAssembly.compile(wasm))).exports
+  api.bay_begin()
+  for (const h of heroes) {
+    if (h.only === 'night') continue
+    const p = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])
+    api.bay_hero(h.sort, Math.round(p.x), Math.round(p.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - p.z, toward.x - p.x) * 1e6))
+  }
+  const room = api.bay_room(bridges.length)
+  new Uint8Array(api.memory.buffer, room, bridges.length).set(bridges)
+  if (api.bay_bridges() < 0) throw new Error('the core did not take the bridges\' bytes')
+  return (x, z) => {
+    let low = null
+    for (let layer = 0; layer <= 4; layer++) { const y = api.bay_bridge_y(x, z, layer); if (y > -1_000_000 && (low === null || y < low)) low = y }
+    return low
+  }
+}
+
 /** The marks of every graph in a folder, with the rails and crossing colours the repo keeps (sf/street-tags.json, sf/crossing-colours.json). */
 export function marksIn(dir, tags = join(HERE, 'street-tags.json'), colours = join(HERE, 'crossing-colours.json')) {
   const graphs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
@@ -215,8 +289,9 @@ export function marksIn(dir, tags = join(HERE, 'street-tags.json'), colours = jo
 /** What some marks hold, in words: squares, segments and each style's count. */
 export function said(bytes) {
   const w = new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4), nc = w[1], ns = w[2], by = {}
-  for (let i = 0; i < ns; i++) { const s = w[3 + nc * 4 + i * 5 + 4], name = `${Object.keys(STYLE).find((k) => STYLE[k] === (s & 15))}${s >> 4 ? '/' + Object.keys(COLOUR)[s >> 4] : ''}`; by[name] = (by[name] ?? 0) + 1 }
-  return `${nc} squares, ${ns} segments, ${bytes.length} bytes ${JSON.stringify(by)}`
+  let under = 0
+  for (let i = 0; i < ns; i++) { const s = w[3 + nc * 4 + i * 5 + 4], c = (s >> 4) & 3, name = `${Object.keys(STYLE).find((k) => STYLE[k] === (s & 15))}${c ? '/' + Object.keys(COLOUR)[c] : ''}`; by[name] = (by[name] ?? 0) + 1; if (ceilingOf(s) !== null) under++ }
+  return `${nc} squares, ${ns} segments (${under} under a deck), ${bytes.length} bytes ${JSON.stringify(by)}`
 }
 
 /** The squares some marks cover, with no segments (marks-squares.bin): all the core reads (bay.rs `marks`). */

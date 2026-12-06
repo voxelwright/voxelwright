@@ -173,8 +173,32 @@ const civilian = (paint, { badges = true } = {}) => [
  * none), `modules` (its modular GLB pack), `paints` (its own paint names, each to the colour its voxel looks take),
  * `tail`, `powertrain`, `badges` (false: none), `panoramicRoof`, `bakeHandlingTraits` (false: its bake keeps no sport
  * or heavy trait), `sourceFix` (`from`, the generated GLB, and the `erase` boxes and `fair` options
- * `source-fair.mjs --id <id>` turns it into `glb` with).
+ * `source-fair.mjs --id <id>` turns it into `glb` with), `lamps` (the drawn lamp signature, `HERO_LAMP_STYLES`; left
+ * out, `DEFAULT_HERO_LAMPS`).
  */
+/**
+ * The lamp signatures hero-mesh.ts draws inside a car's lenses (#584), by shape: `head` the headlamp's light guides
+ * (`blade`: two angular L blades round twin projectors; `ring`: a round lamp's four light-guide points round one
+ * projector, inside a bright ring; `strip`: one projector over a light-guide strip along the lens's lower edge that
+ * turns up at its outer end), `brow` an amber strip across its top, `aux` the colour of the other front lamp lenses
+ * (bumper and intake strips, side markers: `white` daytime-running guides, `amber` indicators), and `tail` the tail
+ * lamp's guides (`pincer`: two raised blades and their outer return; `rings`: two rounded loops side by side; `bar`:
+ * one guide along the lens's middle).
+ */
+export const HERO_LAMP_STYLES = Object.freeze({
+  head: Object.freeze(['blade', 'ring', 'strip']),
+  aux: Object.freeze(['white', 'amber']),
+  tail: Object.freeze(['pincer', 'rings', 'bar']),
+})
+/** A car with no `lamps`: plain shapes that suit most lenses, white running lights, no brow. */
+export const DEFAULT_HERO_LAMPS = Object.freeze({ head: 'strip', brow: false, aux: 'white', tail: 'bar' })
+
+/** Hero `id`'s lamp signature (`record.heroLamps`): its entry's `lamps` over `DEFAULT_HERO_LAMPS`, or null for no hero. */
+export function heroLamps(id) {
+  const h = heroVehicle(id)
+  return h ? { ...DEFAULT_HERO_LAMPS, ...h.lamps } : null
+}
+
 const HEROES = {
   suv: {
     id: 'suv',
@@ -198,6 +222,8 @@ const HEROES = {
     },
     // Bright machined double-spoke Y wheels with cobalt calipers and crimson centre caps.
     wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
+    // Twin angular blades and an amber brow; its corner lenses are indicators; the raised pincer tail lamps.
+    lamps: { head: 'blade', brow: true, aux: 'amber', tail: 'pincer' },
     // A confident, high-grip hill climber (151 km/h).
     handling: { power: 96, top: 420, grip: 1.48, steer: 0.54, tough: 460, sport: 0.15, heavy: 0.25 },
     // Its baked motor has carried no sport or heavy trait since #262 (only its shelf build does); kept so.
@@ -247,6 +273,8 @@ const HEROES = {
     },
     // Split five-spoke Y wheels in satin black paint over red calipers.
     wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // A slim lamp with its guide along the lower edge; white running hooks in the bumper; twin-ring tail lamps.
+    lamps: { head: 'strip', brow: false, aux: 'white', tail: 'rings' },
     // A rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h).
     handling: { power: 150, top: 600, grip: 1.30, steer: 0.58, tough: 460, sport: 0.85, heavy: 0.10 },
     panoramicRoof: false,
@@ -303,6 +331,8 @@ const HEROES = {
     },
     // Ten thin graphite spokes in five pairs over yellow calipers.
     wheels: { spokes: 5, paired: true, rim: [0.32, 0.33, 0.345], caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // Round lamps with four light-guide points; white blades over the intakes; one light bar across the tail.
+    lamps: { head: 'ring', brow: false, aux: 'white', tail: 'bar' },
     // Rear-engine, all-wheel grip, the quickest off the line (209 km/h).
     handling: { power: 160, top: 580, grip: 1.52, steer: 0.62, tough: 400, sport: 0.95, heavy: 0.0 },
     panoramicRoof: false,
@@ -462,6 +492,13 @@ export function defineHeroVehicles(table) {
       for (const s of list) shots.add(s.name)
     }
     for (const shot of Object.keys(hero.workbench.crops)) if (!shots.has(shot)) throw fail(`crops for shot "${shot}", which none of its suites has`)
+    if (hero.lamps !== undefined) {
+      const lamps = hero.lamps
+      if (!lamps || typeof lamps !== 'object') throw fail('"lamps" is not an object')
+      for (const [field, value] of Object.entries(lamps)) {
+        if (field === 'brow' ? typeof value !== 'boolean' : !HERO_LAMP_STYLES[field]?.includes(value)) throw fail(`"lamps.${field}" is not one of its styles`)
+      }
+    }
   }
   return deepFreeze(table)
 }

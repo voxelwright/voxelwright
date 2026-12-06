@@ -429,14 +429,13 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   }
   // Lamp lenses (#584): a lens is one smooth moulding, but the generated sources' lens facets fold and their normals
   // scatter (16 degrees between neighbours on the patrol's tail lamps), which the coated lamp shading drew as crumpled
-  // foil. Every rear lamp vertex (tail lamps, bars, reflectors) takes the faired lens normal (`fairLensNormals`). The
-  // headlamps keep theirs: their drawn normals carry the projector bowls behind the lens (the Richter's), which the
-  // fairing washed into a milky sheen, and no car's headlamp lens has drawn crumpled.
-  {
-    const lensNormals = fairLensNormals({ positions: exterior.positions, indices: exterior.indices,
-      faces: faces.flatMap((face, f) => face.layer === 4 && face.centroid[0] < size[0] / 2 ? [f] : []) })
-    for (const group of shades.values()) if (group.layer === 4 && lensNormals.has(group.vertex)) group.transferred = lensNormals.get(group.vertex)
-  }
+  // foil. Every rear lamp shade group (tail lamps, bars, reflectors) takes the faired lens normal (`fairLensNormals`).
+  // The mesh it fairs is the shade groups', split at CREASE as the drawn normals are, not the exterior's shared
+  // vertices: on shared vertices both walls of a moulded ring took one mean normal, and the patrol's twin rings and
+  // inner slats faired away into one flat sheet whose wavy reflection drew as a cloudy grey wash. The headlamps keep
+  // theirs: their drawn normals carry the projector bowls behind the lens (the Richter's), which the fairing washed
+  // into a milky sheen, and no car's headlamp lens has drawn crumpled.
+  fairRearLenses(faces, size)
   for (const fan of fans.values()) fan.transferred = fan.group.transferred
 
   // Optional localized normal fairing zones (e.g. central white front bumper bar between kidneys and lower grille)
@@ -1481,8 +1480,29 @@ export function fairNormals({ normals, points, links, iterations, lambda, mu, si
 /** Defaults the patrol and the Richter K3 were checked with (vehicle-pipeline skill). */
 export const PAINT_FAIRING = Object.freeze({ radius: 12, residualDeg: 4, keepFromDeg: 8, keepDeg: 14, reweights: 3, minNeighbours: 12, creaseDeg: 35, priorDeg: 8 })
 
-/** Lamp lenses: the mean's reach in fine cells (a tail lamp is 8-12 cells tall) and the facing gate in degrees. */
-export const LENS_FAIRING = Object.freeze({ radius: 8, facingDeg: 50 })
+/**
+ * Fairs every rear lamp lens (layer 4, centroid behind the middle of `size`) on the chart's shade groups (`faces[f]`
+ * `{ layer, centroid, fans: [{ group: { p, transferred } }] }`), setting each group's `transferred` normal. The groups
+ * are split at creases, so a moulded ring's two walls keep their own normals.
+ */
+export function fairRearLenses(faces, size, options = LENS_FAIRING) {
+  const lens = faces.filter((face) => face.layer === 4 && face.centroid[0] < size[0] / 2)
+  const groups = [...new Set(lens.flatMap((face) => face.fans.map((fan) => fan.group)))]
+  const index = new Map(groups.map((group, k) => [group, k]))
+  const positions = new Float32Array(groups.length * 3)
+  groups.forEach((group, k) => positions.set(group.p, k * 3))
+  const indices = Uint32Array.from(lens.flatMap((face) => face.fans.map((fan) => index.get(fan.group))))
+  const lensNormals = fairLensNormals({ positions, indices, faces: lens.map((_, f) => f) }, options)
+  groups.forEach((group, k) => { if (lensNormals.has(k)) group.transferred = lensNormals.get(k) })
+}
+
+/**
+ * Lamp lenses: the mean's reach in fine cells (a tail lamp is 8-12 cells tall), the facing gate in degrees, and how
+ * many times the mean runs (each pass reads the last one's normals). One pass at 8 left the patrol's faired lens
+ * wavy enough that a studio strip reflected as blotches; three straighten it while the gate keeps each wall (two at
+ * 12 did as well on the patrol but bent a curved lens near its outline).
+ */
+export const LENS_FAIRING = Object.freeze({ radius: 8, facingDeg: 50, iterations: 3 })
 
 /**
  * Smooth lens normals (#584): every vertex of the given `faces` (triangle ids into `indices`) takes the
@@ -1490,9 +1510,10 @@ export const LENS_FAIRING = Object.freeze({ radius: 8, facingDeg: 50 })
  * the lens faces, counting only those facing within `facingDeg` of the neighbourhood's own mean. Crumpled facets
  * average out; a lens that wraps a corner or turns over a bevel keeps each face apart. A quadric fitted to the
  * positions instead (tried first) bent over the bevels of the steiner's thin tail bar, a few cells tall, and drew
- * white veins across it. Returns vertex -> normal.
+ * white veins across it. With `iterations` above 1 each pass means the last pass's normals. Give it a mesh split at
+ * creases (the chart's shade groups): a vertex shared by two walls has one normal. Returns vertex -> normal.
  */
-export function fairLensNormals({ positions, indices, faces }, { radius = LENS_FAIRING.radius, facingDeg = LENS_FAIRING.facingDeg } = LENS_FAIRING) {
+export function fairLensNormals({ positions, indices, faces }, { radius = LENS_FAIRING.radius, facingDeg = LENS_FAIRING.facingDeg, iterations = LENS_FAIRING.iterations } = LENS_FAIRING) {
   const facing = Math.cos(facingDeg * Math.PI / 180)
   const sum = new Map(), adj = new Map()
   for (const f of faces) {
@@ -1506,9 +1527,15 @@ export function fairLensNormals({ positions, indices, faces }, { radius = LENS_F
       for (const other of ids) if (other !== id) adj.get(id).add(other)
     }
   }
-  const own = new Map([...sum].map(([v, s]) => [v, unit(s)]))
-  const out = new Map(), spread = 1 / (2 * (radius / 2) ** 2)
-  for (const v of sum.keys()) {
+  let own = new Map([...sum].map(([v, s]) => [v, unit(s)]))
+  const spread = 1 / (2 * (radius / 2) ** 2)
+  for (let pass = 0; pass < iterations; pass++) own = lensMeanPass(positions, own, adj, radius, spread, facing)
+  return own
+}
+
+function lensMeanPass(positions, own, adj, radius, spread, facing) {
+  const out = new Map()
+  for (const v of own.keys()) {
     const p = pointAt(positions, v)
     const near = [v], seen = new Set(near)
     for (let k = 0; k < near.length; k++) for (const j of adj.get(near[k])) {

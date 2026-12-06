@@ -1,7 +1,7 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
 import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
-import { parseHeroLivery, type HeroLivery } from './hero-livery.ts'
+import { parseHeroLamps, parseHeroLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
 import { palette } from './march.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
@@ -73,6 +73,8 @@ export interface VehicleHero {
   /** The car's own livery (`record.heroLivery`); `liveryOn` (`wearsLivery`) false paints it plain and hides its kit. */
   livery?: HeroLivery
   liveryOn?: boolean
+  /** The car's drawn lamp signature (`record.heroLamps`); none draws the look every hero had before. */
+  lamps?: HeroLamps
   subMeshes?: readonly HeroSubMeshDescriptor[]
   /** Live screen anchors over a modular cockpit GLB (`record.heroCockpit`). */
   cockpit?: HeroCockpitAnchors
@@ -179,7 +181,7 @@ export function heroAppearance(livery: HeroLivery | undefined, paint: HeroPaint,
  * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
  * caller has none: a plain paint then keeps the hero's own white unless it is a named OEM finish).
  */
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown; heroLamps?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -207,8 +209,9 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
     surfaceMask = { ...doc.heroSurfaceMask, url: new URL(doc.heroSurfaceMask.url, base).href }
   }
   const livery = parseHeroLivery(doc.heroLivery, url)
+  const lamps = parseHeroLamps(doc.heroLamps, url)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
-    ...heroAppearance(livery, paint, outside), ...(livery ? { livery } : {}),
+    ...heroAppearance(livery, paint, outside), ...(livery ? { livery } : {}), ...(lamps ? { lamps } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
@@ -280,6 +283,7 @@ export interface WornHero {
   readonly paintMaterialId?: number
   readonly livery?: HeroLivery
   readonly liveryOn?: boolean
+  readonly lamps?: HeroLamps
   readonly ejected?: boolean
   readonly hulk?: boolean
   partMask?: number
@@ -472,6 +476,7 @@ export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): He
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
       ...(hero.liveryOn ? {} : { partMask: ((hero.partMask ?? HERO_ALL_PARTS) & ~hero.livery.equipmentParts) >>> 0 }) } : {}),
+    ...(hero.lamps ? { lamps: hero.lamps } : {}),
     paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,

@@ -15,6 +15,7 @@ import type { WindowEffect } from './eggs-pictures.ts'
 import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
 import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } from './looks.ts'
 import { legends } from './typeface.ts'
+import { loaderChoice } from './loaders/choice.ts'
 
 export interface RealmLookOptions {
   onLookTheme?(theme: LookThemeId): void
@@ -194,6 +195,7 @@ const STYLE = /* css */ `
 #realm .realm-looks .themes { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 6px; }
 #realm .themes label { cursor: pointer; padding: 2px 8px; border: 1px solid currentColor; border-radius: 1em; }
 #realm .realm-looks > label { display: block; }
+#realm .realm-loader .loader-note { margin: 0 0 4px; font-size: 12px; opacity: 0.75; }
 /* The graphics: three quality tiers across one row, with Medium given extra room so its words stay clear of its walls. */
 #realm .sky .graphics { grid-auto-flow: column; grid-template-columns: 1fr 1.4fr 1fr; }
 #realm .sky .win-fx { display: grid; gap: calc(var(--vx) * 2); }
@@ -485,7 +487,7 @@ export function realmControls(page: RealmPage) {
     looks.append(label)
   }
   const lookSection = root.querySelector('.part.gfx') ?? root.querySelector('.part.world')!
-  lookSection.append(looks)
+  lookSection.append(looks, loaderChoice())
   for (const action of realmCaptureActions(page)) {
     const button = document.createElement('button')
     button.type = 'button'

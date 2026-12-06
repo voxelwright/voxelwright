@@ -358,12 +358,18 @@ if (ground && !ground.squares && !ground.remote) {
   // A staged release has no road's marks beside it: made from the city's street graphs, as `/bay/marks.bin` always was.
   // An address's release never reads this machine's bake: without marks beside it, it keeps the bake's paint.
   const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
-  try { const m = await import('./sf/marks.mjs'), made = m.marksIn(graphs); ground.marks = m.marksBytes(made); ground.squares = m.squaresBytes(made) } catch (e) { console.error(`no road marks from ${graphs}: ${e.message}: the world and its pages keep the bake's paint`) }
-  if (!ground.kerbs) {
-    try { const k = await import('./sf/kerbs.mjs'); ground.kerbs = k.kerbsBytes(k.kerbsIn(graphs)) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
-  }
   if (!ground.bridges) {
     try { const b = await import('./sf/bridges.mjs'); ground.bridges = b.bridgesBin() } catch (e) { console.error(`no surveyed bridges: ${e.message}: highways keep the bare-earth DEM`) }
+  }
+  try {
+    const m = await import('./sf/marks.mjs')
+    let made = m.marksIn(graphs)
+    // Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
+    try { made = m.underDecks(made, await m.coreDecks({ wasm: readFileSync(join(root, 'page', 'core.wasm')), bridges: ground.bridges ?? new Uint8Array(0), heroes: JSON.parse(readFileSync(join(root, 'sf', 'heroes.json'), 'utf8')) })) } catch (e) { console.error(`road marks with no decks over them: ${e.message}: streets under a bridge paint its deck`) }
+    ground.marks = m.marksBytes(made); ground.squares = m.squaresBytes(made)
+  } catch (e) { console.error(`no road marks from ${graphs}: ${e.message}: the world and its pages keep the bake's paint`) }
+  if (!ground.kerbs) {
+    try { const k = await import('./sf/kerbs.mjs'); ground.kerbs = k.kerbsBytes(k.kerbsIn(graphs)) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
   }
 }
 if (ground?.remote) {

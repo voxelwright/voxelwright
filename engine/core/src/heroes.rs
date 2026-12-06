@@ -110,7 +110,15 @@ pub fn surface_at(sort: u32, u: f32, w: f32, _ground_m: f32, s: f32) -> Option<K
 /// World-aware landmark cell query receiving both `up` (metres above `h.foot`) and `over_g` (metres above local
 /// ground `c.g`), allowing gardens and sloped valley parterres to hug hills while buildings stay level (#60).
 pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) -> Kind {
+    kind_at_world_on(sort, u, up, over_g, w, s, 1.0)
+}
+
+/// `kind_at_world` on a grid the landmark's frame is turned against: `slant` is the larger of its `u` axis's x and z
+/// parts (1 where its frame runs with the grid, 0.71 at 45 degrees). A painted line takes as many cells in every row
+/// of the grid it crosses by it (#712).
+pub fn kind_at_world_on(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32, slant: f32) -> Kind {
     match sort {
+        BAY_BRIDGE => bay_bridge_on(u, up, w, s, slant),
         GOLDEN_GATE if (u > GG_ANCHOR_N || u < GG_ANCHOR_S) && up - over_g >= gg_road(u) => 0,
         JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
         BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
@@ -1326,14 +1334,26 @@ const BB_LEG: f32 = 1.2;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
 
-/// Upper-deck height along the Bay Bridge western span: descends evenly west of the Rincon tower to meet I-80 at 53.2 m (#249).
+/// Where the upper roadway comes level with BB_ROAD: this far into the main span past the Rincon tower (m).
+const BB_CREST_PAST: f32 = 100.0;
+/// The upper roadway's grade where it meets the surveyed span at the west end (rise per metre eastward): the surveyed
+/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.mjs PROFILE_FIXES).
+const BB_WEST_GRADE: f32 = 0.012;
+
+/// Upper-deck height along the Bay Bridge western span: from the surveyed span's height and grade at the west end up
+/// to BB_ROAD, level from BB_CREST_PAST metres past the Rincon tower, on one cubic (#249). The straight 3.75% it was
+/// broke 3.75% at the tower and 2.7% at the west joint, each within a metre: a crest and a dip a car at 160 km/h goes
+/// light or bottoms out over (#712).
 fn bb_road(u: f32) -> f32 {
-    if u < BB_TOWERS[0].0 {
-        let t = ((BB_TOWERS[0].0 - u) / (BB_TOWERS[0].0 - BB_WEST)).clamp(0.0, 1.0);
-        BB_ROAD + (BB_WEST_ROAD - BB_ROAD) * t
-    } else {
-        BB_ROAD
+    let end = BB_TOWERS[0].0 + BB_CREST_PAST;
+    if u >= end {
+        return BB_ROAD;
     }
+    let span = end - BB_WEST;
+    let t = ((u - BB_WEST) / span).clamp(0.0, 1.0);
+    // Hermite: height BB_WEST_ROAD and grade BB_WEST_GRADE at t = 0, BB_ROAD and level at t = 1.
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * BB_WEST_ROAD + (t3 - 2.0 * t2 + t) * span * BB_WEST_GRADE + (3.0 * t2 - 2.0 * t3) * BB_ROAD
 }
 
 /// How high a cable's middle is: hung between the towers' tops, and from each end tower and each inner tower down
@@ -1363,6 +1383,11 @@ fn bb_cable(u: f32) -> Option<(f32, f32)> {
 }
 
 fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    bay_bridge_on(u, y, w, s, 1.0)
+}
+
+/// The Bay Bridge's cell `s` wide at (u, y, w), on a grid its frame is turned against by `slant` (kind_at_world_on).
+fn bay_bridge_on(u: f32, y: f32, w: f32, s: f32, slant: f32) -> Kind {
     let steel = kind(STEEL, grey(6));
     let concrete = kind(CONCRETE, grey(5));
     let aw = w.abs();
@@ -1457,10 +1482,15 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             // edge and a yellow one at the left, as a one-way carriageway is painted.
             if s <= 0.4 {
                 let left = if road == 0.0 { w } else { -w };
-                if (aw - BB_EDGE).abs() < 0.12 {
+                // Each line takes two cells in every row of the grid at the finest cells, one coarser: judged by a
+                // band of fixed width across the bridge, which is turned against the grid, a line took one cell in
+                // some rows and two in others and its dashes were zig-zags (#712).
+                let half = 0.5 * slant * if s < 0.15 { 0.2 } else { s };
+                let on = |off: f32| off >= -half && off < half;
+                if on(aw - BB_EDGE) {
                     return if left > 0.0 { kind(PLASTER, colour(3, 4)) } else { kind(PLASTER, WHITE) };
                 }
-                if ((aw - BB_LANE * 0.5).abs() < 0.08 || (aw - BB_LANE * 1.5).abs() < 0.08) && u.rem_euclid(14.6) < 3.7 {
+                if (on(aw - BB_LANE * 0.5) || on(aw - BB_LANE * 1.5)) && u.rem_euclid(14.6) < 3.7 {
                     return kind(PLASTER, WHITE);
                 }
             }
@@ -3427,6 +3457,37 @@ mod tests {
         let bb_up = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 2).expect("Bay Bridge west upper deck");
         let bb_lo = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 1).expect("Bay Bridge west lower deck");
         assert!((bb_up - BB_WEST_ROAD).abs() < 0.1 && (bb_up - bb_lo - 7.6).abs() < 0.1);
+        // The upper roadway's first lane line, the bridge turned against the world's grid: as many cells in every row
+        // (#712: one in some rows and two in others, and its dashes were zig-zags).
+        for degrees in [0.0f32, 21.0, 39.0, 58.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let slant = cos.abs().max(sin.abs());
+            let mut counts = std::collections::BTreeSet::new();
+            for row in 0..80 {
+                let mut count = 0;
+                for col in -200..200 {
+                    // World x along the grid's rows, z down them; the bridge's u along (cos, sin), w across it.
+                    let (x, z) = (col as f32 * 0.1 + 0.05, row as f32 * 0.1 + 0.05);
+                    let (x, z) = if cos.abs() >= sin.abs() { (z, x) } else { (x, z) };
+                    let (u, w) = (x * cos + z * sin, z * cos - x * sin);
+                    // (Within a dash of the upper roadway, 307 m west of the middle anchorage.)
+                    if w.abs() < 1.5 && bay_bridge_on(-14.6 * 21.0 + 0.3 + u.rem_euclid(3.0), BB_ROAD - 0.05, BB_LANE * 0.5 + w, 0.1, slant) == kind(PLASTER, WHITE) {
+                        count += 1;
+                    }
+                }
+                counts.insert(count);
+            }
+            assert_eq!(counts.into_iter().collect::<Vec<_>>(), vec![2], "the bridge turned {degrees} degrees");
+        }
+        // The roadway turns no faster than 1% in 8 m anywhere, and leaves the west end at the surveyed span's grade
+        // (#712: a straight 3.75% broke at the Rincon tower and at the west joint, each a crest or a dip at 160 km/h).
+        let mut u = BB_WEST + 8.0;
+        while u <= BB_EAST - 8.0 {
+            let turn = (bb_road(u + 8.0) - bb_road(u)) / 8.0 - (bb_road(u) - bb_road(u - 8.0)) / 8.0;
+            assert!(turn.abs() < 0.01, "the roadway turns {:.2}% in 8 m at {u} m", turn * 100.0);
+            u += 1.0;
+        }
+        assert!(((bb_road(BB_WEST + 4.0) - bb_road(BB_WEST)) / 4.0 - BB_WEST_GRADE).abs() < 0.002);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_up - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_lo - 0.05, 0.05, 0.1)), ASPHALT);
         // The upper roadway's cells run on past the west end to the surveyed span's (#712: a metre had none).

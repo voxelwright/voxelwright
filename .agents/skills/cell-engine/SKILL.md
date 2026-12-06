@@ -620,7 +620,10 @@ front coming down, staying down and losing no cell.
   asking afterwards is that a ray over deep water walks on down to the floor: the `far`
   bench row is 8% dearer (38.7 against 35.8 ms).
 - A coarse column under the sea keeps its ground a cell under the top, however shallow the
-  water, so far shallows stay water.
+  water, so far shallows stay water. The Bay does the same (`bay.rs` `under_the_sea`, #710):
+  without it a coarse cell, being what its middle is, filled with the bed (3 m down) up to the
+  sea's own level from 6.4 m cells on, was met before the sea, and the far Bay was a flat
+  beige band of sand in every view over it (`the_far_bay_is_sea_not_its_bed`).
 - `test/sea.mjs`: looks down over the lake meet the top at the eye's height over it, also on
   the last three cells of water before the shore, with skips and without; from under it no
   look meets it.
