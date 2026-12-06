@@ -360,9 +360,11 @@ export class World {
   /**
    * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`. Off unless
    * asked for (`?asknow=1`): asks then leave once a drawn frame. On, the makers took twice the columns a second at
-   * 80 m/s (591 against 293), and the makers' message handlers held the page's thread up to 46 ms in an interval
-   * where they had held it 2.5 ms; until that is split and bounded it stays a switch. It also goes on handing out
-   * the planned columns while the frame loop is paused or the tab hidden (the plan is finite: it ends).
+   * 80 m/s (591 against 296) and the finest box was whole 42 m ahead of the eye where it had been 8 m; and more
+   * frames were late at every speed (21 against 13 at 80 m/s, 39 against 28 at 40, 64 against 45 at 20, one run
+   * each). Until that is understood it stays a switch. On, a column's edits are merged (`tidy`, up to 60 ms) in the
+   * maker's message handler instead of in the frame, and the planned columns go on being handed out while the frame
+   * loop is paused or the tab hidden (the plan is finite: it ends).
    */
   askOnAnswer = false
   /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */

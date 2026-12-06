@@ -80,8 +80,8 @@ to save seeks, which is what would not fit on the disc.)*
   `prefetchAway` ranks a tile by the nearer of its distance from the eye and from where the eye is heading (#651).
 - **The stand-in** is the next coarser box, then the far model: a sector not yet here is drawn coarser, never as a
   hole. The sun's maps for a box that moved are aged and redrawn a few tiles a frame under `sunMost`.
-- So of the techniques above we had the stand-in, the far model's lead and the far uploads' budget. Until #704 the
-  near boxes had no lead, and their makers were asked once a frame.
+- So of the techniques above we have the stand-in, the far model's lead and the far uploads' budget. The near boxes
+  have no lead and their makers are asked once a frame, unless the two switches of #704 are on (below).
 
 ## What we measured
 
@@ -133,8 +133,10 @@ display, Quality, every GPU turn held; one run a speed, so read differences of a
   20 m/s. It is the one place the bench saw a tile decoded on the page's thread delay a frame.
 - Two frames of 84 ms at 20 m/s (1,433 m and 4,130 m) followed 57 ms in `World.update` itself, and the stretch through
   the tunnel has an update of 10 to 14 ms every eleven frames. That is the stream's, on the page's thread, in the
-  frame. Its parts were not timed in that run; in the two races below the longest was `send`'s `tidy` (a column's
-  edits merged on the page's thread), 7.7 and 9.6 ms at most.
+  frame. Timed in the later runs, it is `send`'s `tidy`: a column's edits merged on the page's thread (`merge_rows`
+  in the page's own core). It took 47 to 60 ms three to five times a pass, every pass, between 1,000 and 1,260 m
+  (the approach to the tunnel), and its parts add up to the pace ring's `tileUnpackMs` to a tenth of a millisecond.
+  In the two races its most was 7.7 and 9.6 ms.
 - The makers were half idle while the stream fell behind. From 40 to 80 m/s the columns taken a second stayed at
   285 to 293, with sectors wanted on 95% and 99.9% of frames and 3.0 and 3.7 of 6 makers busy. Asks left once a drawn
   frame (`update`), two a maker: twelve a frame, 360 a second at 30 fps, however fast a maker answers (10 to 13 ms a
@@ -165,6 +167,25 @@ race each way, so only the stream's own figures are read as a difference).**
 - The late rate by the eye's speed fell as in the Gate rings: before, 16% under 5 m/s and 0.9% over 20 m/s.
 - The stream cost the thread 10.2 ms in its worst interval, and a late frame was no likelier with it.
 
+**The two switches both ways on the rail (one build, one GPU turn, the switches on first; one run each).**
+
+| Speed | Switches | Late | Columns a second | Makers busy | Frames with sectors wanted | Finest box whole ahead, 5th percentile | GPU done p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 80 m/s | off | 13 (0.7%) | 296 | 3.54 | 99.9% | 8 m (0.08 s) | 55.8 ms |
+| 80 m/s | on | 21 (1.2%) | 591 | 5.53 | 99.6% | 41.6 m (0.44 s) | 94.5 ms |
+| 40 m/s | off | 28 (0.8%) | 288 | 2.88 | 94.2% | 28.8 m (0.68 s) | 90.4 ms |
+| 40 m/s | on | 39 (1.1%) | 368 | 3.29 | 71.7% | 44.8 m (1.02 s) | 98.1 ms |
+| 20 m/s | off | 45 (0.6%) | 172 | 1.58 | 59.3% | 40 m (1.87 s) | 97 ms |
+| 20 m/s | on | 64 (0.9%) | 188 | 1.77 | 40.3% | 44.8 m (2.17 s) | 99.2 ms |
+
+- Asked as they answer, the makers took twice the columns at 80 m/s and the finest cells reached five times as far
+  ahead. That is what the switch is for, and what was predicted before the run.
+- More frames were late with the switches on at every speed. The off runs agree with the first bench (13, 42 and 56
+  late at 80, 40 and 20 m/s), so the off spread is 13 to 13, 28 to 42, 45 to 56, and on is above it at 80 and 20.
+  It was not predicted. Two things could do it and the run does not tell them apart: the finer picture costs the GPU
+  more (done p95 55.8 to 94.5 ms at 80 m/s), and `tidy` then runs in the makers' message handlers (36 to 60 ms in
+  the worst interval). The on arm also ran first each time. So both switches ship off.
+
 **What the stream asks for at a speed (the simulator, `engine/test/stream-sim.mjs`; the page's own planner).** A
 box of 16 sectors a side that moves a sector gains a face of 16 columns, so a metre of straight, level travel asks
 2.5 columns of the finest box and half as many of each coarser: 5 a metre for nine boxes. On Course 1 it measured 9
@@ -181,10 +202,10 @@ sectors that have left the box.
 | --- | --- |
 | Slow the player to the stream | Not needed at race speeds: at 20 m/s the stream keeps up with 1.8 of 6 makers. It falls behind from about 32 m/s asked once a frame (290 columns a second at 9 a metre). |
 | A stand-in is always there | We have it (the next coarser box, then the far model), which is why a stream that falls behind showed no late frames, only coarser cells ahead. Keep it: never block a frame on a sector. |
-| The request leads the eye | The far model had it (#651). The near boxes now order their asks by the nearer of the eye and where it is heading (`world.ts` `askAway`). It changes nothing until the makers are past their reach; then the road ahead stays whole. |
-| Budgets a frame | The far uploads have one (#255) and need it: one far tile is up to 5 MB. Sector uploads measured 2.5 ms an interval at most and were not given one. The work that did overrun a frame is `World.update` (above). |
+| The request leads the eye | The far model had it (#651). The near boxes can order their asks by the nearer of the eye and where it is heading (`world.ts` `askAway`, `?nearlead=1`). It changes nothing until the makers are past their reach; then, in the simulator, the road ahead stays whole. Not measured alone in the browser. |
+| Budgets a frame | The far uploads have one (#255) and need it: one far tile is up to 5 MB. Sector uploads measured 2.5 ms an interval at most and were not given one. The stream work that does overrun a frame has no budget: `tidy`, up to 60 ms in one call. It is the first thing to fix: merge on a maker, or keep a column's merged edits when it leaves the box so they are not merged again each pass (not yet tried). |
 | Choosing what gives when behind | We give detail, never time: a late sector is drawn coarser. Unreal's "block on slow streaming" is the opposite choice, and wrong for a race. |
-| Storage sets the ceiling | Not ours: tiles come from the HTTP cache and packs. Our ceiling is the makers' time (10 to 13 ms a column on worker threads) and, until this change, how often they were asked. |
+| Storage sets the ceiling | Not ours: tiles come from the HTTP cache and packs. Our ceiling is how often the makers are asked (once a frame: 290 columns a second) and then their time (9 to 13 ms a column on worker threads). |
 | Recorded request lists along a known path | Not built. A race's line is known before the countdown; the stream could be warmed along it. Only worth it if a race needs more than the lead gives. |
 
 ## Sources
