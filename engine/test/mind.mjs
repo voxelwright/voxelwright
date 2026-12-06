@@ -151,6 +151,8 @@ const until = async (what, ask, ms = 5000) => {
 }
 const rule = (id, source) => post('ask', { by: 'tester', rule: { id, name: id, source } })
 const how = async (id) => (await get('rules')).find((r) => r.id === id)
+// Handling a rejection can report another error before this check sees the first one.
+const hasRuleError = async (id, pattern) => (await how(id)).errors.some(({ why }) => pattern.test(why))
 const around = () => get('around?by=wren&within=1200')
 const heard = async () => (await around()).heard.map((h) => h.text)
 const person = async (name) => (await around()).people.find((p) => p.name === name)
@@ -260,7 +262,7 @@ try {
   await until('the actor thinks', async () => (await person('Odile')).doing === 'thinking', 2000)
   check(true, 'while no words have come the actor is seen to think')
   await post('say', { by: 'wren', text: 'and this meanwhile' })
-  await until('refused', async () => /still thinking/.test((await how('baker')).error), 2000)
+  await until('refused', () => hasRuleError('baker', /still thinking/), 2000)
   check(true, 'an actor is asked one thing at a time')
 
   // What the world does with answers it should not trust.
@@ -270,12 +272,12 @@ try {
   check((await fetch(`${server.url}/world/minds?voice=short`)).status === 400 && (await post('mind', { n: 'x' })).refused === 400, 'and so is one that is not an answer')
   check((await fetch(`${server.url}/world/mind`, { method: 'POST', headers: { Origin: 'http://elsewhere.example' }, body: '{}' })).status === 403, 'a page of another site cannot answer for anyone')
   await post('say', { by: 'wren', text: 'stranger' })
-  await until('said', async () => /not an actor of this rule/.test((await how('baker')).error), 2000)
+  await until('said', () => hasRuleError('baker', /not an actor of this rule/), 2000)
   check(true, 'a rule can ask only its own actors to think')
 
   // More than a rule may ask at once; then more than the voice will answer in a minute.
   await post('say', { by: 'wren', text: 'everyone' })
-  await until('capped', async () => /thinking at once/.test((await how('baker')).error), 3000)
+  await until('capped', () => hasRuleError('baker', /thinking at once/), 3000)
   check(true, 'a rule has at most eight actors thinking at once')
   await until('the voice turns the rest away', async () => v.counts.refused >= 1, 4000)
   check(replies <= 8, `the voice answers at most what it was told to in a minute (${replies} replies, ${v.counts.refused} turned away) whatever the world asks for`)
@@ -319,7 +321,7 @@ try {
     ['lamp: answered in prose', 'read lamp-4 {"lamp":null,"sure":null} failed: the reading was not in the form asked for', 'a reading with no notes in it has failed'],
   ]) { await wait(1100); await post('say', { by: 'wren', text: say }); await until(what, async () => (await heard()).includes(expect), 4000); check(true, what) }
   await post('say', { by: 'wren', text: 'lamp: bare' })
-  await until('refused', async () => /needs notes/.test((await how('lamps')).error), 3000)
+  await until('refused', () => hasRuleError('lamps', /needs notes/), 3000)
   check(true, 'a reading with nothing to read for is refused')
   await wait(1100)
   await post('say', { by: 'wren', text: 'tell me quietly what you sell' })
