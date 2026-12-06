@@ -14,6 +14,10 @@
 //!   does not grow with speed.
 //!
 //! Its speed is the one asked, or less where a bend within braking distance asks for less (`LAT_A`, `BRAKE_A`).
+//! A pilot told to follow another body (`Bodies::follow`, the intro's police behind the K3) holds a gap behind it
+//! instead: the lead is put on this pilot's own line where it is each substep (not read off the lead's pilot, which a
+//! car the player drives has none of), and the speed asked is the lead's along the line plus a closing term on the gap
+//! (`FOLLOW_GAIN`, at most `FOLLOW_OVER` over and `FOLLOW_UNDER` under), never over the speed asked, which is then a cap.
 //! A vehicle given a pilot is the pilot's until it is taken off (`Bodies::pilot` with no line and a negative speed),
 //! whatever the page tells it meanwhile: the player's input takes over at handover only by the pilot being cleared.
 
@@ -36,6 +40,32 @@ const BRAKE_A: f32 = 55.0;
 const SHIFT_SPEED: f32 = 20.0;
 /// The throttle's gain on the speed error (per cell a second).
 const GAIN: f32 = 0.06;
+/// Following (`Follow`): how hard the gap is closed (1/s), and the most over and under the lead's speed it asks for
+/// that (cells a second: 25 and 20 m/s). 10 m short of the gap asks 12 m/s more.
+const FOLLOW_GAIN: f32 = 1.2;
+const FOLLOW_OVER: f32 = 250.0;
+const FOLLOW_UNDER: f32 = 200.0;
+
+/// A body followed at a gap (`Bodies::follow`).
+pub struct Follow {
+    /// The body followed, and how far behind its middle this car's front axle is held (cells along the line).
+    pub lead: u32,
+    pub gap: f32,
+    /// Where the lead is this substep (world cells, x z) and its velocity (cells a second, x z), set by the solver
+    /// before the pilot flies; None when it is gone (the pilot then holds the speed asked).
+    pub at: Option<([f64; 2], [f32; 2])>,
+    /// The segment the lead was last put on (a search starts there); 0 before the first.
+    seg: usize,
+    /// Cells along the line the lead was last put at, and the gap's error then (cells, + this car is too far back).
+    pub s: f64,
+    pub err: f32,
+}
+
+impl Follow {
+    pub fn new(lead: u32, gap: f32) -> Follow {
+        Follow { lead, gap: if gap.is_finite() { gap.max(0.0) } else { 0.0 }, at: None, seg: 0, s: 0.0, err: 0.0 }
+    }
+}
 
 pub struct Pilot {
     /// The line in the world's cells, and the cells driven at each of its points.
@@ -47,7 +77,8 @@ pub struct Pilot {
     offset_now: f32,
     /// Cells a second asked; 0 stops it.
     pub speed: f32,
-    /// The segment the car was last on (a search starts there), and the cells driven to the front axle's point.
+    /// The segment the car was last on (a search starts there; 0 before the first, which searches the whole line: a
+    /// car piloted kilometres along it), and the cells driven to the front axle's point.
     seg: usize,
     pub s: f64,
     /// Cells right of the lane's line the front axle is (for a check).
@@ -55,6 +86,8 @@ pub struct Pilot {
     /// The wheel angle and throttle it last asked (radians, -1 to 1).
     pub steer: f32,
     pub go: f32,
+    /// A body followed at a gap, if any.
+    pub follow: Option<Follow>,
 }
 
 impl Pilot {
@@ -82,7 +115,7 @@ impl Pilot {
             return None;
         }
         let offset = if offset.is_finite() { offset } else { 0.0 };
-        Some(Pilot { x, z, at, offset, offset_now: offset, speed: speed.max(0.0), seg: 1, s: 0.0, off: 0.0, steer: 0.0, go: 0.0 })
+        Some(Pilot { x, z, at, offset, offset_now: offset, speed: speed.max(0.0), seg: 0, s: 0.0, off: 0.0, steer: 0.0, go: 0.0, follow: None })
     }
 
     /// The line's length (cells).
@@ -96,7 +129,7 @@ impl Pilot {
         let s = s.clamp(0.0, self.length());
         let mut i = 1;
         // (A short walk from the cursor: `s` is near the car.)
-        if self.at[self.seg.min(n - 1) - 1] <= s {
+        if self.seg > 0 && self.at[self.seg.min(n - 1) - 1] <= s {
             i = self.seg.min(n - 1);
         }
         while i < n - 1 && self.at[i] < s {
@@ -132,9 +165,16 @@ impl Pilot {
 
     /// Projects a place (world cells) onto the line near the cursor: cells along, and cells right of the line.
     fn project(&mut self, px: f64, pz: f64) -> (f64, f64) {
+        let (seg, s, right) = self.project_near(self.seg, px, pz);
+        self.seg = seg;
+        (s, right)
+    }
+
+    /// Projects a place onto the line near segment `seg` (the whole line for 0): the segment, cells along, cells right.
+    fn project_near(&self, seg: usize, px: f64, pz: f64) -> (usize, f64, f64) {
         let n = self.x.len();
-        let (lo, hi) = (self.seg.saturating_sub(4).max(1), (self.seg + 12).min(n - 1));
-        let mut best = (f64::INFINITY, self.seg, 0.0, 0.0);
+        let (lo, hi) = if seg == 0 { (1, n - 1) } else { (seg.saturating_sub(4).max(1), (seg + 12).min(n - 1)) };
+        let mut best = (f64::INFINITY, seg.max(1), 0.0, 0.0);
         for i in lo..=hi {
             let (ax, az, bx, bz) = (self.x[i - 1], self.z[i - 1], self.x[i], self.z[i]);
             let seg = (self.at[i] - self.at[i - 1]).max(1e-6);
@@ -147,8 +187,7 @@ impl Pilot {
                 best = (d, i, self.at[i - 1] + t, (px - qx) * -dz + (pz - qz) * dx);
             }
         }
-        self.seg = best.1;
-        (best.2, best.3)
+        (best.1, best.2, best.3)
     }
 
     /// One substep: from the car's front axle (world cells), its velocity along the ground (cells a second), its yaw
@@ -174,8 +213,20 @@ impl Pilot {
         let cross = -(CROSS * e).atan2(v + CROSS_SOFT);
         let damp = -YAW_DAMP * (yaw_rate - v * k);
         self.steer = ff + heading + cross + damp;
-        // Speed: the asked, or what lets it slow in time for the tightest bend within braking distance.
+        // Speed: the asked (following: the lead's along the line and the gap closed, the asked a cap), or what lets it
+        // slow in time for the tightest bend within braking distance.
         let mut want = self.speed;
+        if let Some((lead_at, lead_vel)) = self.follow.as_ref().and_then(|f| f.at) {
+            let f_seg = self.follow.as_ref().map_or(0, |f| f.seg);
+            let (seg, ls, _) = self.project_near(f_seg, lead_at[0], lead_at[1]);
+            let (_, _, lx, lz) = self.point(ls);
+            let lead_along = lead_vel[0] * lx as f32 + lead_vel[1] * lz as f32;
+            let f = self.follow.as_mut().unwrap();
+            f.seg = seg;
+            f.s = ls;
+            f.err = (ls - f.gap as f64 - s) as f32;
+            want = (lead_along + (FOLLOW_GAIN * f.err).clamp(-FOLLOW_UNDER, FOLLOW_OVER)).clamp(0.0, self.speed);
+        }
         if want > 0.0 {
             let reach = (v * v / (2.0 * BRAKE_A)) as f64 + 300.0;
             let mut d = 0.0;
@@ -282,6 +333,50 @@ mod driven {
             assert!(s > 9000.0, "it drives the whole line at offset {offset}: {s:.0} cells");
             assert!(worst < 3.0, "within 0.3 m of the lane at offset {offset}: {worst:.2} cells");
             assert!(fast > 340.0 && slow > 250.0, "it holds speed at offset {offset}: {slow:.0}-{fast:.0}");
+        }
+    }
+
+    #[test]
+    fn the_pack_follows_the_k3_at_its_gaps_and_stops_behind_it() {
+        // The intro's pack (page/intro/chase.ts `PACK`): gaps 24, 30, 44 and 58 m, a lane left, right, the K3's, left.
+        let pack = [(240.0f32, -33.0f32), (300.0, 33.0), (440.0, 0.0), (580.0, -33.0)];
+        let mut bodies = Bodies::new();
+        let low = pad(&mut bodies);
+        let l = line();
+        let k3 = fleet(&mut bodies, "k3", [low[0] + 700, low[1], low[2]]);
+        // Each a little further back than its gap, standing: they have to catch up from rest.
+        let cops: Vec<u32> = pack.iter().map(|&(gap, lane)| fleet(&mut bodies, "patrol", [low[0] + 700 - gap as i32 - 60, low[1], low[2] + lane as i32])).collect();
+        run(&mut bodies, 0.5, k3, [0.0; 3]);
+        assert!(bodies.pilot(k3, &l, 0.0, 389.0));
+        for (&id, &(gap, lane)) in cops.iter().zip(&pack) {
+            assert!(bodies.pilot(id, &l, lane, 560.0));
+            assert!(bodies.follow(id, k3, gap));
+        }
+        let (mut worst, mut near, mut stopped) = (0.0f32, f32::INFINITY, 0usize);
+        for step in 0..(60 * 70) {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let (s, _) = bodies.piloted(k3).unwrap();
+            let k = spot(&bodies, k3);
+            for &id in &cops {
+                let c = spot(&bodies, id);
+                assert!(c[1] > 2390.0, "a police car stays on the pad: {c:?}");
+                near = near.min(((c[0] - k[0]).powi(2) + (c[2] - k[2]).powi(2)).sqrt());
+                // Formed (8 s in) and until the K3 brakes for the line's end: each within 8 m of its gap.
+                if step > 60 * 8 && s < 9500.0 {
+                    worst = worst.max(bodies.following(id).expect("it sees the K3").abs());
+                }
+            }
+            let v = { let b = the(&bodies, k3); (b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]).sqrt() };
+            if s > 9500.0 && v < 2.0 { stopped += 1; if stopped > 180 { break; } }
+        }
+        eprintln!("pack: worst {:.1} m off a gap, nearest {:.1} m to the K3", worst / 10.0, near / 10.0);
+        assert!(stopped > 180, "the K3 drove the line and stopped at its end");
+        assert!(worst < 80.0, "every police car within 8 m of its gap at speed: {:.1} m", worst / 10.0);
+        assert!(near > 40.0, "none comes within 4 m of the K3's middle, even as it stops dead: {:.1} m", near / 10.0);
+        for &id in &cops {
+            let v = { let b = the(&bodies, id); (b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]).sqrt() };
+            assert!(v < 10.0, "stopped behind it: {v}");
         }
     }
 

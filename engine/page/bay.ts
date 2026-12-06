@@ -1556,6 +1556,21 @@ export function forgetFar<T extends { box: readonly [number, number, number, num
   }
 }
 
+/** The road a feature names for a while in place of the nearest way (`nameRoad`), and the label's repaint. */
+let namedRoad: string | null = null
+let repaintWhere: (() => void) | null = null
+/**
+ * Names the road in the place's label bottom left until called with null (the intro's chase, #712: the map's ways
+ * have no deck or carriageway, so on the elevated I-80 the nearest way is a street under it, and on 101 South it is
+ * the northbound side). The name replaces the whole line, the nearest address too, and is shown at once.
+ */
+export function nameRoad(name: string | null): void {
+  const next = name?.trim() || null
+  if (next === namedRoad) return
+  namedRoad = next
+  repaintWhere?.()
+}
+
 /**
  * Where one is, said as a map would: the street underfoot and the nearest address, bottom left, with whose data the
  * place is made from. `at` is the eye's place in cells. Nothing here says who lives anywhere: the data does not.
@@ -1602,6 +1617,7 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
     const [x, z] = at()
     ensure(x, z)
     forgetFar(loaded, x, z, (square, url) => { asked.delete(square); namedCache.delete(url) }, entries)
+    if (namedRoad !== null) { if (line.textContent !== namedRoad) line.textContent = namedRoad; return }
     let street = '', least = 400 ** 2
     let address: Names['addresses'][number] | null = null, best = 300 ** 2
     for (const s of loaded.values()) {
@@ -1619,6 +1635,7 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
     const neat = (s: string) => s.replace(/\b0?(\d+)(St|Nd|Rd|Th)\b/g, (_, n: string, suf: string) => n + suf.toLowerCase())
     line.textContent = [street, address ? `${address[2]} ${address[3]}` : ''].filter(Boolean).map(neat).join(' · ')
   }
+  repaintWhere = update
   void Promise.all(firstBatch).then(update)
   setInterval(update, 500)
 }

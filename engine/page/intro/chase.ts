@@ -38,8 +38,13 @@ export const PACK: readonly { gap: number; lane: number }[] = [
   { gap: 44, lane: 0 },
   { gap: 58, lane: -1 },
 ]
-/** How hard a pack car closes on its gap (1/s), and the most it goes over or under the K3's speed for it (m/s). */
-export const PACE_GAIN = 0.8, PACE_OVER = 22, PACE_UNDER = 18
+/**
+ * The most a pack car goes (cells a second, 200 km/h; the Interceptor's top is 216): the core's pilot holds each one at
+ * its gap behind the K3 (core bodies/pilot.rs `Follow`), the K3's speed plus a pull of up to 25 m/s, never over this.
+ */
+export const PACK_TOP = 555
+/** The paint every police car wears: the Interceptor's Bay Highway Patrol livery, with its light bar and strobes. */
+export const POLICE_LIVERY = 'patrol'
 /** A pack car that has the K3 in sight when it leaves the route (within this, metres) follows it into the city. */
 export const FOLLOW_M = 90
 /** What a police car follows at in the city (m/s, 108 km/h): the K3 can get away from it. */
@@ -115,15 +120,6 @@ export const laneOffset = (lane: number, lanes: number) => (lane - (lanes - 1) /
 export const k3Lane = (lanes: number) => Math.floor((lanes - 1) / 2)
 /** A pack car's lane: the K3's moved by `by`, kept on the road. */
 export const packLane = (lanes: number, by: number) => Math.max(0, Math.min(lanes - 1, k3Lane(lanes) + by))
-
-/**
- * The speed a pack car is told (cells a second): the K3's, plus a pull towards its gap along the route (metres; a car
- * further back than its gap goes faster), within PACE_OVER over and PACE_UNDER under. Never below 0.
- */
-export function packPace(k3Speed: number, gapNow: number, gapWant: number): number {
-  const pull = Math.max(-PACE_UNDER, Math.min(PACE_OVER, (gapNow - gapWant) * PACE_GAIN))
-  return Math.max(0, k3Speed + pull * M)
-}
 
 /** What a police car following the K3 in the city is told (cells a second): up to CITY_COP_MS, slower as it closes. */
 export function cityPace(k3Speed: number, metresAway: number): number {

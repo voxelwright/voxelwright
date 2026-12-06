@@ -19,6 +19,8 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here } from './kit.mjs'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
+import { ENGINE_FIRE } from '../page/deform.ts'
+import { hudFaults } from './intro-hud.mjs'
 import { HANDOVER_M, M, PACK, PURSUIT_SPEED, ROADBLOCK_M, RETRY_M, k3Lane, laneOffset } from '../page/intro/chase.ts'
 
 /** A pack car counts as keeping up within this of its gap (metres), after the pack has had KEEP_FROM_S to form. */
@@ -33,6 +35,10 @@ const [width, height] = arg('size', '640x360').split('x').map(Number)
 const from = Number(arg('from', '4600')), handover = Number(arg('handover', String(HANDOVER_M))), police = arg('police', 'patrol')
 const legs = new Set(arg('only', 'pack,roadblock,exit').split(','))
 const shots = has('shots'), watch = Number(arg('watch', '0'))
+/** `--plant a,b`: old behaviours the page puts back (page/intro/plant.ts), each to show this check fails on it. */
+const plant = arg('plant', '')
+/** The I-80 to 101 ramp, metres along the route, where a racer kept to the line by x and z alone went down to the street beneath. */
+const RAMP = [5930, 6045], DECK_SLACK = 25
 mkdirSync(out, { recursive: true })
 const failures = [], notes = []
 const fail = (why) => { failures.push(why); console.log(`  FAIL ${why}`) }
@@ -48,7 +54,7 @@ try {
   const context = await browser.newContext({ viewport: { width, height } })
   const page = await context.newPage()
   page.on('pageerror', (e) => errors.push(e.message))
-  const q = ['intro=1', 'sound=0', 'scale=0.5', 'hour=16', `from=${from}`, `handover=${handover}`, `police=${police}`]
+  const q = ['intro=1', 'sound=0', 'scale=0.5', 'hour=16', `from=${from}`, `handover=${handover}`, `police=${police}`, ...(plant ? [`introPlant=${plant}`] : [])]
   const began = Date.now()
   await page.goto(`${site.url}/sf/index.html?${q.join('&')}`)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || ['pursuit', 'chase', 'failed'].includes(globalThis.engine?.intro?.state), null, { timeout: 420_000 })
@@ -61,13 +67,23 @@ try {
   const answer = (p, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`the page did not answer ${what} in 60 s`)), 60_000))])
   const sample = () => answer(page.evaluate(({ M }) => {
     const e = globalThis.engine, i = e.intro, k3 = e.alive.riding, w = k3 && e.alive.where(k3)
-    const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, z: c.z, v: c.v, wait: c.wait })) : []
-    return { state: i.state, m: i.metres, lost: i.lost, police: i.police, cars, at: w ? [w.at[0], w.at[1], w.at[2]] : null, kmh: e.alive.telemetry?.kmh ?? 0, events: i.events.length, delivery: e.garages?.delivery ?? null }
+    const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, y: c.y, z: c.z, v: c.v, wait: c.wait })) : []
+    return { state: i.state, m: i.metres, lost: i.lost, police: i.police, cars, at: w ? [w.at[0], w.at[1], w.at[2]] : null, ground: w ? w.at[1] - k3.size[1] * 0.5 : NaN, kmh: e.alive.telemetry?.kmh ?? 0, gear: e.alive.telemetry?.gear ?? 0, heat: k3 ? (e.alive.damage(k3)?.hoodDamage ?? 0) : 0, events: i.events.length, delivery: e.garages?.delivery ?? null }
   }, { M }), 'a sample')
   const route = await import('../page/intro/chase.ts').then((m) => new m.Route())
   const fix = { s: 0, right: 0, d: 0, i: 1 }
   const along = (x, z) => { route.project(x, z, route.nearest(x, z), fix); return { s: fix.s / M, right: fix.right / M } }
   const models = new Set()
+  // What the HUD shows over the chase (test/intro-hud.mjs): each kind of fault once, with where it was seen.
+  const hudSeen = new Map()
+  const lookHud = async (s, k) => {
+    if (!['pursuit', 'chase'].includes(s.state)) return
+    const onFreeway = Math.abs(k.right) < 15
+    for (const f of await answer(hudFaults(page, { onFreeway, phone: width < 600 }), 'the HUD')) {
+      const kind = f.split(':')[0]
+      if (!hudSeen.has(kind)) { hudSeen.set(kind, `${f} (at ${Math.round(s.m)} m)`); console.log(`  HUD ${f} at ${Math.round(s.m)} m`) }
+    }
+  }
   const shot = async (name, back = false) => {
     if (!shots) return
     // Looking back (X held, as a player does) for the police behind the K3.
@@ -80,7 +96,11 @@ try {
   if (legs.has('pack')) {
     console.log(`pack: ${from} m to the handover at ${handover} m`)
     const t0 = Date.now(), samples = []
-    let shotPack = false, watched = 0, moved = { m: from, at: Date.now() }
+    // Looking back at the pack: on the bridge's west span (before the anchorage) and on I-80 through SoMa.
+    const packShots = [{ name: 'pack-bridge', to: CHASE_ROUTE.marks.anchorage }, { name: 'pack-i80', to: CHASE_ROUTE.marks.lick }]
+    let watched = 0, moved = { m: from, at: Date.now() }, heat = 0
+    // The K3's road height by metre along the route (cells), and the police cars seen on the ramp off it.
+    const deck = [], offDeck = []
     for (;;) {
       await page.waitForTimeout(500)
       const s = await sample()
@@ -89,10 +109,20 @@ try {
         const k = along(s.at[0], s.at[2]), lanes = route.spot(k.s * M).lanes
         // Only the pack's cars: the street's own police (also the Interceptor) come and go.
         const ours = s.cars.filter((c) => s.police.includes(c.id)), gaps = ours.map((c) => k.s - along(c.x, c.z).s)
+        deck.push([k.s, s.ground])
+        if ((Date.now() - t0) / 1000 > 3) await lookHud(s, k)
+        for (const c of ours) {
+          const cs = along(c.x, c.z).s
+          if (cs < RAMP[0] || cs > RAMP[1]) continue
+          const near = deck.reduce((b, d) => (Math.abs(d[0] - cs) < Math.abs(b[0] - cs) ? d : b), [Infinity, NaN])
+          if (Math.abs(near[0] - cs) < 20 && Math.abs(c.y - near[1]) > DECK_SLACK) offDeck.push({ m: Math.round(cs), y: Math.round(c.y), deck: Math.round(near[1]) })
+        }
         samples.push({ t: (Date.now() - t0) / 1000, m: s.m, right: k.right, lane: k.right - laneOffset(k3Lane(lanes), lanes) / M, kmh: s.kmh, gaps, kmhs: ours.map((c) => Math.round(c.v * 0.36)), waits: ours.map((c) => c.wait), lanes, state: s.state })
-        if (!shotPack && gaps.filter((g) => g > 0 && g < 100).length >= 3) { shotPack = true; await shot('pack', true) }
+        const ps = packShots.find((p) => !p.done && s.m < p.to && (p.name !== 'pack-i80' || s.m > CHASE_ROUTE.marks.anchorage + 600))
+        if (ps && gaps.filter((g) => g > 0 && g < 100).length >= 3) { ps.done = true; await shot(ps.name, true) }
         if (watched < watch && Date.now() - t0 > watched * 3000) { await realmShot(page, join(out, `watch-${String(watched).padStart(2, '0')}.png`)); console.log(`  watch ${watched}: ${s.m.toFixed(0)} m, ${s.kmh.toFixed(0)} km/h, ${k.right.toFixed(2)} m right`); watched++ }
       }
+      if (s.heat > heat + 0.05) { console.log(`  the K3's engine at ${s.heat.toFixed(2)} at ${Math.round(s.m)} m`); heat = s.heat }
       if (s.m > moved.m + 20) moved = { m: s.m, at: Date.now() }
       if (s.state !== 'pursuit') break
       if (Date.now() - moved.at > 120_000) { fail(`the K3 stopped at ${Math.round(s.m)} m while driven for the player`); break }
@@ -102,6 +132,9 @@ try {
     const end = await sample()
     if (end.state !== 'chase') fail(`after the drive the chase is ${end.state}, not the player's`)
     else await shot('handover')
+    // Handed over whole: a K3 whose engine burns (or smokes) at the handover was struck on the way.
+    if (end.heat >= ENGINE_FIRE) fail(`the K3 is burning at the handover (engine ${end.heat.toFixed(2)})`)
+    else console.log(`  the K3's engine at the handover: ${end.heat.toFixed(2)} (burns at ${ENGINE_FIRE})`)
     const formed = samples.filter((x) => x.t >= KEEP_FROM_S && x.state === 'pursuit')
     const keeping = formed.filter((x) => x.gaps.filter((g) => g > 0 && g < Math.max(...PACK.map((p) => p.gap)) + PACK_SLACK_M).length >= 3)
     // Off its lane, where the road has had the same lanes for 200 m (where they change, the K3 moves over to its new lane).
@@ -111,6 +144,8 @@ try {
     console.log(`  ${formed.length} samples over ${Math.round(formed.at(-1)?.m ?? from) - from} m: three or more police keeping up in ${keeping.length}; K3 ${Math.round(kmh[Math.floor(kmh.length / 2)] ?? 0)} km/h median, ${worstLane.toFixed(2)} m worst off its lane`)
     notes.push({ leg: 'pack', samples: formed.length, keeping: keeping.length, worstLane, medianKmh: kmh[Math.floor(kmh.length / 2)] ?? 0 })
     if (!formed.length || keeping.length < formed.length * KEEP_SHARE) fail(`the pack kept up in ${keeping.length} of ${formed.length} samples (needs ${Math.round(KEEP_SHARE * 100)}%)`)
+    if (offDeck.length) fail(`a police car on the ramp left its deck: ${JSON.stringify(offDeck.slice(0, 3))} (y and the deck's, cells)`)
+    else console.log(`  no police car left the ramp's deck (${RAMP[0]}-${RAMP[1]} m)`)
     if (worstLane > LANE_SLACK_M) fail(`the K3 wandered ${worstLane.toFixed(2)} m from its lane while driven for the player`)
     writeFileSync(join(out, 'pack.json'), JSON.stringify(samples))
   }
@@ -136,7 +171,7 @@ try {
     await page.waitForTimeout(1000)
     // Straight down the lanes into it.
     await drive(Array.from(route.line), 0, 360)
-    let shotBlock = false
+    let shotBlock = false, shot101 = false
     const t0 = Date.now()
     let wreck = null, said = 0, stood = false, moved = { m: 0, at: Date.now() }
     while (!wreck && Date.now() - t0 < 600_000) {
@@ -146,7 +181,10 @@ try {
       if (Math.abs(s.m - moved.m) > 5) moved = { m: s.m, at: Date.now() }
       if (Date.now() - moved.at > 90_000) { await realmShot(page, join(out, `stuck-${width}x${height}.png`)); fail(`the K3 stood at ${Math.round(s.m)} m short of the roadblock, not wrecked`); stood = true; break }
       for (const c of s.cars) models.add(c.model)
+      if (s.at && Date.now() - t0 > 3000) await lookHud(s, along(s.at[0], s.at[2]))
       if (!shotBlock && s.m > ROADBLOCK_M - 160) { shotBlock = true; await shot('roadblock') }
+      // The pack on 101 South, looking back, once one is near.
+      if (!shot101 && s.m > ROADBLOCK_M - 700 && s.cars.some((c) => s.police.includes(c.id) && c.d < 100)) { shot101 = true; await shot('pack-101', true) }
       wreck = await page.evaluate(() => globalThis.engine.intro.events.find((e) => e.kind === 'wrecked' && e.t >= (globalThis.__since ?? 0)) ?? null)
       if (s.m > ROADBLOCK_M + 20) { fail(`the K3 got through the roadblock (at ${Math.round(s.m)} m)`); break }
     }
@@ -211,6 +249,8 @@ try {
 
   const all = await page.evaluate(() => globalThis.engine.intro.events)
   writeFileSync(join(out, 'events.json'), JSON.stringify({ notes, events: all }, null, 1))
+  for (const f of hudSeen.values()) fail(`the HUD during the chase: ${f}`)
+  if (!hudSeen.size) console.log('  the HUD: no stunt banner, overlap, wrong road or gear 1 seen')
   console.log(`police models seen: ${[...models].join(', ') || 'none'}`)
   if (!models.size) fail('no police car was seen on the street')
   for (const m of models) if (m !== 'patrol') fail(`a police car is the ${m}, not the Caliber Interceptor (patrol)`)
