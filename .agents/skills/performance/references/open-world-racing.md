@@ -18,7 +18,9 @@ is 34 to 40 ms; the fixed part alone is the 16.7 ms of a 60 fps frame. The page'
 a frame standing and 6.4 to 7.1 ms in a race, so the frame is the GPU's. Left out one at a time at the Embarcadero at
 scale 0.5 (32.4 ms): shading 9.9 ms, the TAA resolve 7.2, local lights 5.0 (ReSTIR 1.4 of it), GI 5.0, the far model
 2.4, cars and pieces 1.7, the froxel fog 1.6 more than the plain fog that replaces it. These overlap (the light loop
-and the GI lookup are inside the shading) and do not add up; the runner's `chain` gives steps that do, and has not been run yet.
+and the GI lookup are inside the shading) and do not add up. Left out one after another they do: the TAA resolve is 22% of the frame, the shading 21%, GI 13%,
+local lights 6%, the fog 5%, the far model 5%, cars 2%, and 25% is left for the visibility trace, GTAO and the last
+pass (that run was 1.55 times slower than the rest, so only its shares are used).
 
 ## 1. Costs that do not shrink with the render scale
 

@@ -420,7 +420,7 @@ The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `
 
 ### A reading: 5 December 2026, M1 Pro
 
-Chrome 158 on Metal, desktop tier, preset High, DPR 1, at the Quick Race's first pick (10 PM, fog 0.1, dry), every GPU turn held while measuring. The machine's load average was 80 and over from other lanes' builds, so the page's own thread figures are an upper bound. All figures are ms a frame. This is one reading on one machine; run the command for today's.
+Chrome 158 on Metal, desktop tier, preset High, DPR 1, at the Quick Race's first pick (10 PM, fog 0.1, dry), every GPU turn held while measuring. The machine's load average was 80 and over from other lanes' builds, so the page's own thread figures are an upper bound. All figures are ms a frame. This is one reading on one machine; run the command for today's. Another lane drew outside the turn system from about 18:22 to 18:30 and from 18:50 to 19:10 that evening. The ablation first run fell in the first window, showed it (baselines of 32 ms jumping to 45 to 68) and was thrown away and run again at 18:32; the sweep ended about a minute before that window, and its two widest rows are marked; nothing was measured in the second.
 
 **The frame is the GPU's, and half of it does not shrink with the render scale.** On a 1920x1080 canvas, three repeats of each within 3 ms, but for the tunnel at 0.7 and 1.0, whose repeats ranged over 5.1 and 9.4 ms (its least bursts fit 17.6 + 39.1):
 
@@ -451,7 +451,23 @@ The page as it runs drew a frame every 25 to 29 ms at 0.35 and every 34 to 42 ms
 
 These savings overlap and do not add up: the light loop and the GI lookup run inside the shading, so the shading's 9.9 holds part of the lights' 5.0. The frame clock's own spans there: the march 23.6 (72% of the frame), TAA 6.2, GI 3.0, the froxel fog 4.0, GTAO 0.3, the cluster cull 0.2. A span is from a pass's start to its end, and the fog's 4.0 against the 1.6 it saves says passes overlap on this GPU. Clouds and dynamic shadows are off at night; `hero` and `envProbe` are idle in a race until hero cars race.
 
-**Not measured in this reading:** the chain (parts left out one after another, whose steps add up and whose remainder is the visibility trace, GTAO and the last pass), and the same parts at a second scale, which would split each into what follows the render's pixels and what does not. Until then the visibility trace has no figure of its own, and the last column above is by each pass's sizing in the code, not by measurement.
+**The chain: the same parts left out one after another**, whose steps add up. It was run an hour later than the tables above, at the same view and scale, and the whole frame was 1.55 times slower then (50.1 ms against 32.4, the TAA clock 9.6 against 6.2), steadily and with every turn held: something outside the turn system was drawing. So read the shares, not the milliseconds.
+
+| Then without | Saves, of 50.1 | Share of the frame | In the earlier run's milliseconds |
+|---|---|---|---|
+| `taa` | 11.2 | 22% | 7.2 |
+| `froxelFog` | 2.5 | 5% | 1.6 |
+| `far` | 2.4 | 5% | 1.6 |
+| `pieces` | 1.2 | 2% | 0.8 |
+| `people`, `signs`, `under`, `wheels`, `puffs`, `water`, `grass` together | 0.6 | 1% | 0.4 |
+| `lights` | 2.9 | 6% | 1.9 |
+| `gi` | 6.3 | 13% | 4.1 |
+| `shade` | 10.5 | 21% | 6.8 |
+| Left: the visibility trace, GTAO, the last pass, the frame's overhead | 12.5 | 25% | 8.1 |
+
+Three repeats of each cumulative saving ranged over 0.5 to 2.5 ms, and 4.7 for the step that leaves out GI. The lights save less here than alone (6% against 15%), and the shading less (21% against 31%): alone, each is credited with work the other does.
+
+**Not measured:** the same parts at scale 1.0, which would split each into what follows the render's pixels and what does not. They were run at 19:39 beside something drawing (a baseline of 124 ms ranging over 62, against 85.9 in the sweep) and thrown away, so the last column of the first table is by each pass's sizing in the code.
 
 **Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it; which pass or upload it is was not found (streaming is lane G3-F2's). This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
 
