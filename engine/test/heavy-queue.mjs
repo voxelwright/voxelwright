@@ -51,7 +51,7 @@ try {
   {
     const { home, env } = fresh(); homes.push(home)
     const file = join(home, 'order.txt')
-    submit(env, ['cpu', '--label', 'a', ...marker(file, 'a', 1500)])
+    submit(env, ['cpu', '--label', 'a', '--input', 'in.txt', '--output', file, ...marker(file, 'a', 1500)])
     await sleep(300)
     submit(env, ['cpu', '--label', 'b', ...marker(file, 'b', 200)])
     await sleep(50)
@@ -68,8 +68,10 @@ try {
     const ordered = ['a', 'b', 'c'].map((n) => s[n]).sort((x, y) => x.start - y.start)
     check(ordered.every((x, i) => i === 0 || x.start >= ordered[i - 1].end), 'a cpu and a gpu job never ran at once (overlap off)')
     check(done.every((e) => Number.isFinite(e.waitMs) && Number.isFinite(e.runMs) && Number.isInteger(e.positionAtSubmit)), 'the log has each job\'s place in line, wait and run time')
+    check(byLabel.a?.inputs?.[0]?.endsWith('in.txt') && byLabel.a.outputs?.[0] === file, 'and those named on submit (--input, --output)')
     check(byLabel.b?.positionAtSubmit === 1 && byLabel.c?.positionAtSubmit === 2, `places in line when each came (b ${byLabel.b?.positionAtSubmit}, c ${byLabel.c?.positionAtSubmit})`)
     check(byLabel.d?.argv?.includes('--offline') && byLabel.d.code !== 0, 'a bake runs in a fresh process (--offline), whatever daemon is up')
+    check(byLabel.d?.host && byLabel.d.inputs?.[0] === join(home, 'no-such.glb') && byLabel.d.outputs?.[0]?.endsWith(join('.voxelwright', 'workbench', 'assets')), 'a job record names its host and the files a bake reads and writes')
     check(byLabel.a.waitMs < 2000 && byLabel.c.waitMs >= 1500, `waits are measured (a ${byLabel.a.waitMs} ms, c ${byLabel.c.waitMs} ms)`)
   }
 

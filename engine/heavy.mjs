@@ -15,9 +15,11 @@
 //     with a state file of the job's, started and stopped by the job);
 //   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), removed when it ends: /tmp is a 16 GB tmpfs;
 //   - is stopped by process number with everything it started, whatever way it ends;
-//   - is logged (`~/.village/heavy/log.jsonl`): place in line when it came, wait, run time, exit code.
+//   - is logged (`~/.village/heavy/log.jsonl`): place in line when it came, wait, run time, peak memory, exit code;
+//   - is one command with its host (this machine today) and the files it reads and writes named in its record
+//     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
 //
-//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--] <args...>
+//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--input <path>]... [--output <path>]... [--] <args...>
 //   node engine/heavy.mjs wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
 //   node engine/heavy.mjs <kind> [...] [--] <args...>      # submit and wait to the end
 //   node engine/heavy.mjs status [--last <n>] [--json]
@@ -28,7 +30,7 @@
 // (sf/source-fair.mjs) take that script's arguments; split, cpu and gpu take a whole command.
 import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -47,6 +49,30 @@ const RETRY = 75
 /** Exit code of `wait` that stopped waiting while the job goes on. */
 export const STILL_GOING = 124
 const PRIO = { high: 1, normal: 0, low: -1 }
+/** Where jobs run. Only this machine today; the field is there so another host can be named later. */
+export const LOCAL_HOST = hostname()
+/** The value a script's `--name` flag has in `args`, or undefined. */
+const valueOf = (args, name) => { const i = args.indexOf(`--${name}`); if (i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--')) return args[i + 1]; return args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) }
+/**
+ * The files a job reads and writes, as absolute paths: those named on submit (`--input`, `--output`) and, for the kinds
+ * the queue knows, those in their own arguments. A job record names them so a job never depends on a shared working
+ * folder or on what an earlier job left without saying so (a capture's input is the folder its bake wrote).
+ */
+export function jobFiles(kind, args, { inputs = [], outputs = [] } = {}, cwd = process.cwd()) {
+  const abs = (p) => (p ? resolve(cwd, p) : null)
+  const ins = [...inputs], outs = [...outputs]
+  if (kind === 'bake') {
+    const glb = args.find((a, i) => !a.startsWith('--') && (i === 0 || !args[i - 1].startsWith('--') || ['--hero-only', '--no-cache', '--no-provenance', '--swap', '--offline'].includes(args[i - 1])))
+    ins.push(glb, valueOf(args, 'masks'))
+    outs.push(valueOf(args, 'out-dir') ?? join(WORKTREE, '.voxelwright', 'workbench', 'assets'))
+  }
+  if (kind === 'capture') {
+    ins.push(valueOf(args, 'workbench-dir') ?? join(WORKTREE, '.voxelwright', 'workbench', 'assets'), valueOf(args, 'refs'), valueOf(args, 'glb'))
+    outs.push(valueOf(args, 'out'))
+  }
+  const uniq = (list) => [...new Set(list.filter(Boolean).map(abs))]
+  return { inputs: uniq(ins), outputs: uniq(outs) }
+}
 const node = process.execPath
 const script = (rel) => (args) => [node, join(WORKTREE, rel), ...args]
 /** What each kind runs (paths in this worktree, so a job runs the submitting checkout's code) and on which class. */
@@ -99,7 +125,8 @@ const sameLine = (a, b, overlap) => !overlap || a.cls === b.cls
 const logJob = (t, code, how) => {
   const ranFrom = t.turnAt ?? t.started
   const entry = {
-    id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, worktree: t.worktree, cwd: t.cwd, argv: t.argv,
+    id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, worktree: t.worktree, cwd: t.cwd, argv: t.argv,
+    inputs: t.inputs ?? [], outputs: t.outputs ?? [],
     submitted: t.submitted, started: t.started ?? null, turnAt: t.turnAt ?? null, ended: Date.now(),
     waitMs: ranFrom ? ranFrom - t.submitted : null, runMs: ranFrom ? Date.now() - ranFrom : null,
     positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, code, how,
@@ -160,7 +187,7 @@ export function legacyLock() {
   return { held, waiting }
 }
 
-function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd() } = {}) {
+function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), inputs = [], outputs = [] } = {}) {
   const k = KINDS[kind]
   if (!k) throw new Error(`unknown kind "${kind}": one of ${Object.keys(KINDS).join(', ')}`)
   if (!(prio in PRIO)) throw new Error(`--prio is high, normal or low, not "${prio}"`)
@@ -170,7 +197,7 @@ function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd() }
   const submitted = Date.now()
   const id = `${submitted}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`
   const overlap = readConfig().overlap
-  const ticket = { id, kind, cls: k.cls, prio: PRIO[prio], label, worktree: WORKTREE, cwd: resolve(cwd), argv, submitted, state: 'waiting', attempts: 0 }
+  const ticket = { id, kind, cls: k.cls, prio: PRIO[prio], label, host: LOCAL_HOST, worktree: WORKTREE, cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs }, cwd), submitted, state: 'waiting', attempts: 0 }
   ticket.positionAtSubmit = liveTickets().filter((o) => sameLine(o, ticket, overlap) && order(o, ticket) < 0).length
   mkdirSync(jobDir(id), { recursive: true })
   writeJson(ticketFile(id), ticket)
@@ -429,6 +456,7 @@ export function parseHeavyArgs(argv) {
     if (a === '--') { i++; break }
     const [name, given] = a.split(/=(.*)/s)
     if (name === '--prio' || name === '--label' || name === '--max' || name === '--last') { opts[name.slice(2)] = given ?? argv[++i]; continue }
+    if (name === '--input' || name === '--output') { (opts[`${name.slice(2)}s`] ??= []).push(given ?? argv[++i]); continue }
     if (a === '--json') { opts.json = true; continue }
     break
   }
@@ -437,7 +465,7 @@ export function parseHeavyArgs(argv) {
 }
 
 const USAGE = `usage:
-  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--] <args...>
+  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--input <path>]... [--output <path>]... [--] <args...>
   node engine/heavy.mjs wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
   node engine/heavy.mjs <kind> [--prio ...] [--label ...] [--] <args...>   (submit and wait)
   node engine/heavy.mjs status [--last <n>] [--json]
@@ -463,7 +491,7 @@ async function main() {
   const kind = submitOnly ? argv[0] : cmd
   if (!KINDS[kind]) { console.log(`heavy: unknown command or kind "${kind}"\n${USAGE}`); return 2 }
   const { opts, rest } = parseHeavyArgs(submitOnly ? argv.slice(1) : argv)
-  const job = submit(kind, rest, { prio: opts.prio ?? 'normal', label: opts.label ?? '' })
+  const job = submit(kind, rest, { prio: opts.prio ?? 'normal', label: opts.label ?? '', inputs: opts.inputs ?? [], outputs: opts.outputs ?? [] })
   console.log(JSON.stringify(job))
   if (submitOnly) return 0
   return waitFor(job.id)

@@ -146,7 +146,10 @@ and when to break them, is in `agentic-development`.
   starts and the daemon is stopped when the capture ends. `node
   engine/heavy.mjs status` shows what runs, what waits, lanes still on `flock
   ~/.village/heavy.lock` (the queue holds that lock too, so they still
-  exclude each other) and who holds the GPU turns. Before the queue, a bake of
+  exclude each other) and who holds the GPU turns. Each job's record names
+  its host (this machine only, for now), the files it reads and writes
+  (`--input`, `--output`, and a bake's or capture's own) and, once done, its
+  wait, run time and peak memory, so jobs can later move to other hosts. Before the queue, a bake of
   107-118 s took up to 1,223 s, and three idle daemons from one lane held both
   turns while another lane's captures timed out.
 - Disk: `scripts/hygiene.sh` runs hourly from launchd. It removes clean, merged
