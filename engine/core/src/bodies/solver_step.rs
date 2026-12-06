@@ -1376,28 +1376,29 @@ impl Bodies {
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
-            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool)> = None;
+            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
                 let vehicle = body.live.as_ref().is_some_and(|live| live.rides());
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
-                // A vehicle that glances off a wall scrapes it and breaks none of it (`GLANCE_SIN`, #704).
-                if vehicle && body.live.as_ref().is_some_and(|live| {
+                // A vehicle that glances off a wall scrapes it (`GLANCE_SIN`, #704): masonry and steel are not broken so.
+                let glances = vehicle && body.live.as_ref().is_some_and(|live| {
                     let met = add(live.was, cross(body.spin, t.ra));
                     -t.closing < GLANCE_SIN * dot(met, met).sqrt()
-                }) { continue; }
+                });
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
-            if let Some((at, push, id, live, fragments)) = worst {
+            if let Some((at, push, id, live, fragments, glances)) = worst {
                 // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
-                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) {
+                let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
+                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
