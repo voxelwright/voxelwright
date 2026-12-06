@@ -363,6 +363,29 @@ export function streamDump(): StreamDump {
 // ---------------------------------------------------------------------------------------------------------------
 // Judging a dump (scripts/stream-bench.mjs and engine/test/stream-probe.mjs share this one copy)
 
+/** A hold of the page's thread over a budget (`stallsOver`): who, how long, in which row, and where the eye was. */
+export interface Stall { frame: number; by: string; ms: number; at: [number, number, number] }
+
+/**
+ * Every hold of the page's thread over `budgetMs` a dump shows (#704's budget is 8 ms), by who held it: each of the
+ * page's own handlers (`held`, one hold each), `World.update` (`update`, its parts summed: one call a frame), and the
+ * stream's handlers (`sectors taken`, `far tiles`: the interval's sum of several, so over the budget only together).
+ * The browser's long tasks are not here: they say a task was long, not whose.
+ */
+export function stallsOver(d: StreamDump, budgetMs: number): Stall[] {
+  const out: Stall[] = []
+  for (let i = 0; i < d.frames; i++) {
+    const at = d.eye[i]
+    for (const name of HELD_BY) { const v = d.held?.[name]?.[i] ?? 0; if (v > budgetMs && !name.startsWith('mover ')) out.push({ frame: i, by: name, ms: v, at }) }
+    let up = 0
+    for (const name of UPDATE_PARTS) if (name !== 'reach' && name !== 'tidy') up += d.update?.[name]?.[i] ?? 0
+    if (up > budgetMs) out.push({ frame: i, by: 'world.update', ms: Math.round(up * 10) / 10, at })
+    if (d.takeMs[i] > budgetMs) out.push({ frame: i, by: 'sectors taken', ms: d.takeMs[i], at })
+    if (d.farMs[i] > budgetMs) out.push({ frame: i, by: 'far tiles', ms: d.farMs[i], at })
+  }
+  return out
+}
+
 /**
  * What kept a late frame waiting, from the interval's own rows:
  *   main-thread  a rAF callback ran `rafLateMs` after its timestamp, by most of the time no refresh was offered for:

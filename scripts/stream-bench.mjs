@@ -44,7 +44,7 @@ import { parseArgs } from 'node:util'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
 const { analysePace, CPU_BUCKETS, PACE_SCHEMA } = await import(join(engine, 'page', 'pace-probe.ts'))
-const { analyseStream, STREAM_SCHEMA } = await import(join(engine, 'page', 'stream-probe.ts'))
+const { analyseStream, stallsOver, STREAM_SCHEMA } = await import(join(engine, 'page', 'stream-probe.ts'))
 const { courseDistanceM, installRacePilot } = await import(join(root, 'scripts', 'race-pilot.mjs'))
 
 const { values: opt, positionals } = parseArgs({
@@ -69,6 +69,7 @@ const { values: opt, positionals } = parseArgs({
     race: { type: 'boolean', description: 'instead of the rail: drive the course\'s race with the race pilot, both probes on, countdown to finish' },
     timeout: { type: 'string', default: '600', description: 'with --race: seconds before an unfinished race is given up' },
     judge: { type: 'string', description: 'judge again the rings a run left in this folder (v<speed>/), with no browser' },
+    'stall-budget': { type: 'string', description: 'ms: name every hold of the page\'s thread over it in each run (stream-probe.ts `stallsOver`) and exit 1 if any (#704: 8)' },
     profile: { type: 'boolean', description: 'a CPU profile of the page\'s thread over each rail run (CDP): main.cpuprofile and profile.json (ms a second by function, self and with callees). It costs the thread a little: name work with it, never time frames with it' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
@@ -404,6 +405,15 @@ try {
     if (stalledS > 2) say(`  the page drew for ${report.seconds} s of ${run.wallS} s: ${stalledS} s are in no row (the last frame began ${run.sinceFrameMs} ms before the dump)`)
     if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
     tell(run)
+    if (opt['stall-budget']) {
+      const budget = Number(opt['stall-budget']), stalls = stallsOver(stream, budget)
+      run.stalls = { budgetMs: budget, count: stalls.length, worst: stalls.sort((a, b) => b.ms - a.ms).slice(0, 12) }
+      writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
+      const by = {}
+      for (const x of stalls) by[x.by] = Math.max(by[x.by] ?? 0, x.ms)
+      say(stalls.length ? `  STALLS over ${budget} ms: ${stalls.length} (${Object.entries(by).map(([k, v]) => `${k} up to ${Math.round(v * 10) / 10}`).join(', ')})` : `  no hold of the page's thread over ${budget} ms`)
+      if (stalls.length) process.exitCode = 1
+    }
   }
   const doc = { schema: 'voxelwright.stream-bench/1', line: got.line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, query: q ?? null, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
   writeFileSync(join(outV, 'stream-bench.json'), `${JSON.stringify(doc, null, 1)}\n`)

@@ -9,11 +9,14 @@
 //      shows (a late callback with the sectors' handler time, with the far uploads', with a script the browser named,
 //      with a fall in the heap; no refresh offered, behind a slow GPU queue or not; the frame before's own work;
 //      refreshes offered and let go by), and the late rates with and without stream work are counted apart.
+//   8. The page's own handlers (#704): each one's longest hold in an interval lands on its row, the judge names a late
+//      frame by the one that held the thread (and by the mover's part that held it most), and `stallsOver` lists every
+//      hold over a budget by who.
 //
 //   node engine/test/stream-probe.mjs
 import assert from 'node:assert/strict'
 
-const { streamProbe, streamOn, streamTake, streamFar, streamAsk, streamMoved, streamUpdate, streamAhead, streamDump, streamStatus, streamReset, createStreamRing, dumpStreamRing, analyseStream, STREAM_SCHEMA } = await import('../page/stream-probe.ts')
+const { streamProbe, streamOn, streamTake, streamFar, streamAsk, streamMoved, streamUpdate, streamAhead, streamDump, streamStatus, streamReset, createStreamRing, dumpStreamRing, analyseStream, stallsOver, streamHeld, HELD, HELD_BY, STREAM_SCHEMA } = await import('../page/stream-probe.ts')
 
 let n = 0
 const ok = async (name, fn) => { await fn(); console.log(`ok ${++n} ${name}`) }
@@ -165,6 +168,34 @@ await ok('with no target given the judge takes the median interval, and a quiet 
   const r = analyseStream(dumpOf(quiet(50)))
   assert.equal(r.targetMs, 33.3); assert.equal(r.late, 0); assert.deepEqual(r.by, {})
   assert.equal(r.lateWithStream.pct, null)
+})
+
+await ok('the page\'s own handlers: their holds land on the row, name a late frame, and are listed over a budget', () => {
+  // Through the live ring: two holds of the mover in one interval keep the longer; the next interval starts empty.
+  streamReset()
+  const t = performance.now()
+  streamProbe.raf(t); streamProbe.frameStart(t, { wanted: 0, flying: 0 }); streamProbe.frameEnd(null, [0, 0, 0], 0)
+  streamHeld(HELD.mover, 3); streamHeld(HELD.mover, 96.5); streamHeld(HELD['mover living'], 90); streamHeld(HELD['bay take'], 12)
+  streamProbe.raf(t + 33); streamProbe.frameStart(t + 33, { wanted: 0, flying: 0 }); streamProbe.frameEnd(null, [0, 0, 0], 0)
+  streamProbe.raf(t + 66); streamProbe.frameStart(t + 66, { wanted: 0, flying: 0 }); streamProbe.frameEnd(null, [0, 0, 0], 0)
+  const live = streamDump()
+  assert.deepEqual([live.held.mover, live.held['mover living'], live.held['bay take']], [[0, 96.5, 0], [0, 90, 0], [0, 12, 0]])
+  // The judge on synthetic intervals.
+  const rows = [...quiet(20), { rafDtMs: 133, rafHoleMs: 116, rafLateMs: 100 }, ...quiet(3), { rafDtMs: 66.7, rafHoleMs: 50, rafLateMs: 33 }, ...quiet(3)]
+  const d = dumpOf(rows)
+  d.held = Object.fromEntries(HELD_BY.map((k) => [k, rows.map(() => 0)]))
+  d.held.mover[20] = 98; d.held['mover edits'][20] = 3; d.held['mover living'][20] = 91
+  d.held['bay take'][24] = 36
+  d.held.smoother[10] = 9
+  d.update.send[5] = 7; d.update.flush[5] = 2
+  const r = analyseStream(d, { targetMs: 33.3, periodMs: 16.7 })
+  const by = Object.fromEntries(r.lates.map((l) => [l.frame, l.by]))
+  assert.deepEqual(by, { 20: 'mover (living)', 24: 'bay take' })
+  assert.equal(r.lates.find((l) => l.frame === 20).held, 'mover (living) 98')
+  assert.deepEqual(r.stream.held.mover, { p99: r.stream.held.mover.p99, max: 98, over8: 1 })
+  // Over 8 ms: the mover, the tile take, the smoother and World.update (its parts summed); the mover's parts are inside the mover.
+  const st = stallsOver(d, 8).map((x) => `${x.frame} ${x.by} ${x.ms}`)
+  assert.deepEqual(st, ['5 world.update 9', '10 smoother 9', '20 mover 98', '24 bay take 36'])
 })
 
 console.log(`stream-probe: ok (${n} checks)`)
