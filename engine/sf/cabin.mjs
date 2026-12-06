@@ -25,7 +25,7 @@
 
 import { GLASS, cabinKind as k, grey, hue } from './cabin-kinds.mjs'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
-import { dashStation } from '../page/carplay.ts'
+import { dashDisplay, dashStation } from '../page/carplay.ts'
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 
@@ -256,7 +256,8 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false, modular
 
   // The Richter's: a binnacle hooded over two dials behind the wheel, and a crisp widescreen display (30 x 16 cm) on the dash.
   const dl = (14 * Math.PI) / 180, dn = [-Math.cos(dl), Math.sin(dl)], du = [Math.sin(dl), Math.cos(dl)]
-  const dx0 = xf + 0.05, dh = 0.080, dw = 0.15, dy0 = top0 + 0.012 + dh * Math.cos(dl)
+  // Where it stands and how big: the live screen's own rule (`dashDisplay`), slimmer under a low windscreen's sight line.
+  const { x0: dx0, y0: dy0, dh, dw } = dashDisplay(eye, { ...outside, cells: OK })
   function richterScreens(X, Y, Z) {
     // The display.
     {

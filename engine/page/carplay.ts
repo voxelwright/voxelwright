@@ -220,6 +220,36 @@ function dashTopAt(eye: readonly [number, number, number], out: OutsideCells, xf
 }
 
 /**
+ * The Richter K3 layout's display on the dash (#584), metres, the one `cabin.mjs` lays its bezel by and the live screen
+ * stands on: its centre `x0`, `y0` (the bezel standing 1.2 cm over the dash top at `dashStation`'s face, leaning back
+ * 14 degrees) and its half height `dh` and half width `dw`, 8 and 15 cm. On a dash `dashStation` pulled back under
+ * its windscreen (the Adler's, with 10 cm of room under the driver's sight line over the windscreen's foot), the bezel
+ * keeps its top 1 cm under that line and is that much slimmer, as its interior references show a slim screen, and no
+ * its screen more than 3.2 times as wide as tall. Elsewhere the bezel stands as it always has (the patrol's, pious's, rove's and
+ * furia's stand over that line, and their frames were accepted so).
+ */
+export function dashDisplay(eye: readonly [number, number, number], out: OutsideCells): { readonly x0: number; readonly y0: number; readonly dh: number; readonly dw: number } {
+  const ex = eye[0] / M, ey = eye[1] / M
+  const lean = (14 * Math.PI) / 180, cosL = Math.cos(lean), sinL = Math.sin(lean)
+  const station = dashStation(eye, out), xf = station.x
+  const top0 = dashTopAt(eye, out, xf)
+  const x0 = xf + 0.05
+  let dh = 0.080, dw = 0.15
+  const foot = station.shift < 0 ? windscreenFoot(out, eye, eye[2] / M) : null
+  if (foot && foot[1] < ey && foot[0] - ex > 1e-4) {
+    // The bezel's top edge (x0 + sin dh, top0 + 0.012 + 2 dh cos) 1 cm under the sight line ey + (x - ex) slope.
+    const slope = (foot[1] - ey) / (foot[0] - ex)
+    const room = (ey + (x0 - ex) * slope - 0.01 - top0 - 0.012) / (2 * cosL - sinL * slope)
+    if (room < dh) {
+      dh = Math.max(0.035, room)
+      // Its screen (the bezel less 1.2 cm a side) at most 3.2:1, which a 480-row canvas paints in square pixels.
+      dw = Math.min(dw, 0.012 + 3.2 * (dh - 0.012))
+    }
+  }
+  return { x0, y0: top0 + 0.012 + dh * cosL, dh, dw }
+}
+
+/**
  * Computes the exact local-space dashboard screen placement (in 10 cm body cells) matching `engine/sf/cabin.mjs`
  * lines 195–242, positioned 2.5 mm proud of the dark voxel screen face so it sits flush inside the bezel with zero z-fighting.
  */
@@ -266,16 +296,15 @@ export function computeCarPlayScreenLocal(
     // Richter K3: 14 deg lean, bezel front a = +0.010 m, screen proud at a = +0.018 m (30 x 16 cm bezel).
     leanRad = (14 * Math.PI) / 180
     const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
-    const dx0 = xf + 0.05
-    const dh = 0.080, dw = 0.15
-    const dy0 = top0 + 0.012 + dh * cosL
+    const { x0: dx0, y0: dy0, dh, dw } = dashDisplay(opts.eye, out)
     const proud = 0.018
     cxM = dx0 - cosL * proud
     cyM = dy0 + sinL * proud
     czM = middle
     halfWM = dw - 0.012 // 0.138 m -> 0.276 m wide
     halfHM = dh - 0.012 // 0.068 m -> 0.136 m tall
-    pixels = SUV_PIXELS
+    // A slimmer display (`dashDisplay`) paints square pixels at its own aspect.
+    pixels = dh < 0.080 ? anchoredPixels(halfWM / halfHM, SUV_PIXELS[1], 768, 1600) : SUV_PIXELS
   }
 
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)

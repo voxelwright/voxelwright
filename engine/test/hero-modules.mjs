@@ -723,13 +723,18 @@ test('a long-hooded GT keeps its display behind its own windscreen foot; a car w
   assert.ok(Math.abs(station.x - (footX - DASH_SETBACK)) < 1e-9 && station.shift < -0.2, `dash face at ${station.x} m (shift ${station.shift})`)
   const screen = computeCarPlayScreenLocal('suv', { eye, outside: gt })
   for (const p of corners(screen)) assert.ok(p[0] / 10 < footX - 0.02, `display corner ${p.map((c) => c.toFixed(2))} stands behind the windscreen foot at ${footX} m`)
-  // It stands on the dash top as the Richter's does, its top under the eye: the driver looks over it.
-  const top = Math.max(...corners(screen).map((p) => p[1] / 10))
-  assert.ok(top < 0.98 - 0.04, `display top ${top.toFixed(3)} m under the eye at 0.98 m`)
+  // It stands on the dash top, its top under the driver's sight line over the windscreen's foot (the Richter layout's
+  // 16 cm bezel stood over that line and covered the road: the Adler's first driver-seat frame), slimmer to fit, its
+  // canvas at its own aspect.
+  const sight = (x) => 0.98 + (x - 2.471) * ((34 / 40 - 0.98) / (footX - 2.471))
+  for (const p of corners(screen)) assert.ok(p[1] / 10 < sight(p[0] / 10), `display corner ${p.map((c) => c.toFixed(2))} under the sight line (${sight(p[0] / 10).toFixed(3)} m there)`)
+  assert.ok(screen.heightM < 0.136 && screen.widthM / screen.heightM <= 3.2 + 1e-9, `a ${screen.widthM.toFixed(3)} x ${screen.heightM.toFixed(3)} m screen`)
+  assert.ok(Math.abs(screen.pixels[0] / screen.pixels[1] / (screen.widthM / screen.heightM) - 1) < 0.03, `pixels ${screen.pixels.join('x')}`)
   // A windscreen with room (the patrol's middle foot, 0.72 m before the eye): the place every hero baked clear with.
   const roomy = computeCarPlayScreenLocal('suv', { eye, outside: look(128) })
   assert.equal(dashStation(eye, look(128)).shift, 0)
   assert.ok(Math.abs(roomy.center[0] / 10 - (2.471 + DASH_REACH + 0.05 - 0.018 * Math.cos((14 * Math.PI) / 180))) < 1e-9)
+  assert.deepEqual([roomy.widthM, roomy.heightM, ...roomy.pixels].map((v) => +v.toFixed(6)), [0.276, 0.136, 1024, 480])
   // Glass over the eye is no windscreen foot before the driver (the Polygon's tall cab reads one 0.3 m over its eye).
   assert.equal(dashStation(eye, look(110, 44)).shift, 0)
 })
