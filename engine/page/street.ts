@@ -150,6 +150,10 @@ interface Car {
   crashed?: number
   /** During a race (`raceTraffic`): when this wreck was last in sight (the street's `simTime`, seconds). */
   seenAt?: number
+  /** During a race (`raceTraffic`): a wreck in the race's way, where it last moved and when (the street's `simTime`, seconds). */
+  raceRest?: { x: number; z: number; at: number }
+  /** During a race: when a wreck in the race's way was shoved aside (`raceWreckRule`). */
+  raceAside?: number
   /** Last non-waking contact timestamp (seconds), for cooldown on rail/non-motorized vehicles. */
   hitAt?: number
   /** Alive, and still drawn where it stood: until the solver's answers show its body on the road (`wake`). And what is done with it then. */
@@ -589,6 +593,70 @@ export function offLine(line: ArrayLike<number>, x: number, z: number): number {
   }
   return Math.sqrt(best)
 }
+// ── A race's line on the street (#704 Gate 3) ──
+// What the street's own traffic does round a race's line (`raceTraffic`): the roads along it, its junctions, its wrecks.
+
+/** A race's line (x, z cells, in order) with its segments bucketed by RACE_LINE_BUCKET cells. */
+export interface RaceLine { readonly p: Float64Array; readonly buckets: Map<number, number[]> }
+const RACE_LINE_BUCKET = 400
+const raceBucket = (bx: number, bz: number) => (bx + 32768) * 65536 + (bz + 32768)
+/** Cells from a race's line within which a road runs along it: its racing line stands up to a lane (3.3 m) right of the drawn line. */
+export const RACE_ROAD_REACH = 50
+/** Cells from a racer (the player or a race's car) within which a junction on the line is marshalled: 150 m, four seconds at race pace. */
+export const RACE_MARSHAL_REACH = 1500
+/** Cells either side of the line within which a wreck stands in the race's way: half a car's length and the race's lane. */
+export const RACE_WRECK_LINE = 45
+/** Seconds a wreck in a race's way stands still before it is shoved aside, and seconds after that before it is cleared. */
+export const RACE_WRECK_REST = 1, RACE_WRECK_CLEAR = 2.5
+/** Cells a second a wreck in the race's way is shoved aside at: a slide of two or three metres towards the nearer side. */
+export const RACE_WRECK_SHOVE = 80
+
+export function raceLineIndex(line: ArrayLike<number>): RaceLine {
+  const p = Float64Array.from(line), buckets = new Map<number, number[]>()
+  for (let i = 0; i + 3 < p.length; i += 2) {
+    const x0 = Math.floor(Math.min(p[i], p[i + 2]) / RACE_LINE_BUCKET), x1 = Math.floor(Math.max(p[i], p[i + 2]) / RACE_LINE_BUCKET)
+    const z0 = Math.floor(Math.min(p[i + 1], p[i + 3]) / RACE_LINE_BUCKET), z1 = Math.floor(Math.max(p[i + 1], p[i + 3]) / RACE_LINE_BUCKET)
+    for (let bx = x0; bx <= x1; bx++) for (let bz = z0; bz <= z1; bz++) {
+      const k = raceBucket(bx, bz), list = buckets.get(k)
+      if (list) list.push(i); else buckets.set(k, [i])
+    }
+  }
+  return { p, buckets }
+}
+
+/**
+ * The nearest point of a race's line to (x, z) within `reach` cells: into `out` its distance, the side (cells, + right
+ * of the line's way) and the line's way there. False when no point of it is that near.
+ */
+export function raceLineNear(l: RaceLine, x: number, z: number, reach: number, out: { d: number; side: number; tx: number; tz: number }): boolean {
+  const p = l.p
+  let best = reach
+  let found = false
+  for (let bx = Math.floor((x - reach) / RACE_LINE_BUCKET); bx <= Math.floor((x + reach) / RACE_LINE_BUCKET); bx++) for (let bz = Math.floor((z - reach) / RACE_LINE_BUCKET); bz <= Math.floor((z + reach) / RACE_LINE_BUCKET); bz++) {
+    for (const i of l.buckets.get(raceBucket(bx, bz)) ?? []) {
+      const ax = p[i], az = p[i + 1], dx = p[i + 2] - ax, dz = p[i + 3] - az, l2 = dx * dx + dz * dz
+      if (l2 < 1e-6) continue
+      const u = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)), d = Math.hypot(ax + u * dx - x, az + u * dz - z)
+      if (d > best) continue
+      const len = Math.sqrt(l2)
+      best = d; found = true
+      out.d = d; out.tx = dx / len; out.tz = dz / len; out.side = ((x - ax) * -dz + (z - az) * dx) / len
+    }
+  }
+  return found
+}
+
+/**
+ * What a race does with a woken wreck (#704 Gate 3; a robotaxi van lay across a crosswalk on the line for 34 s at
+ * Gate 2): one out of the race's way is kept; one in it that has stood RACE_WRECK_REST seconds is shoved aside
+ * (`asideS` null: not yet), and one still in the way RACE_WRECK_CLEAR seconds after that is cleared.
+ */
+export function raceWreckRule(restS: number, asideS: number | null, inWay: boolean): 'keep' | 'aside' | 'clear' {
+  if (!inWay) return 'keep'
+  if (asideS === null) return restS >= RACE_WRECK_REST ? 'aside' : 'keep'
+  return asideS >= RACE_WRECK_CLEAR ? 'clear' : 'keep'
+}
+
 /** Streetcar rails within this many cells of lane 0's middle push the lanes over (#72). */
 const RAIL_CLEAR = 28
 /**
@@ -789,7 +857,7 @@ export interface Street {
   /** Whether `(x, z)` with half-width `half` (cells) intrudes into any streetcar or cable-car track envelope. */
   inTrack(x: number, z: number, half?: number): boolean
   /** The roads near a place, for a driver to follow (the checks). */
-  roads(x: number, z: number, r: number): { key: string; name: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }[]
+  roads(x: number, z: number, r: number): { key: string; name: number; a: number; b: number; ctl: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }[]
   /** Vehicles near a place: where each stands, which way it heads, and what it is (`id` is its own for as long as it is there). */
   /**
    * What a woken street car is, to be made again (#711, save.ts `CarKind` 'street'): its model's id, its paint variant
@@ -4232,6 +4300,18 @@ export function street(o: {
         if (racing && c.crashed !== undefined && lastView) {
           if (c.seenAt === undefined || !unseen(w.at[0], w.at[2], lastView)) c.seenAt = simTime
           else if (simTime - c.seenAt > RACE_WRECK_GONE) { sleep(c); raceWrecksStat++; continue }
+          // One in sight in the race's way is shoved aside once it has come to rest, and cleared if it is still there.
+          if (racing.line) {
+            if (!c.raceRest || Math.hypot(w.at[0] - c.raceRest.x, w.at[2] - c.raceRest.z) > 3) c.raceRest = { x: w.at[0], z: w.at[2], at: simTime }
+            const inWay = raceLineNear(racing.line, w.at[0], w.at[2], RACE_WRECK_LINE, RN)
+            const act = raceWreckRule(simTime - c.raceRest.at, c.raceAside === undefined ? null : simTime - c.raceAside, inWay)
+            if (act === 'aside') {
+              c.raceAside = simTime
+              const k = RN.side >= 0 ? 1 : -1
+              o.alive.kick(c.thing, [-RN.tz * k * RACE_WRECK_SHOVE, 12, RN.tx * k * RACE_WRECK_SHOVE])
+              raceWreckShoves++
+            } else if (act === 'clear') { sleep(c); raceWrecksStat++; raceWrecksCleared++; continue }
+          }
         }
         if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c)
         continue
@@ -5125,12 +5205,58 @@ export function street(o: {
    * them, none turns onto them; a race's cars and routed cars go as they would. */
   const heldRoads = new Set<string>()
   /** The race on now (`raceTraffic`): how many of its cars the street makes (0 to 1), and the roads held race-long (the tunnels on its line). */
-  let racing: { density: number; held: Set<string> } | null = null
+  let racing: { density: number; held: Set<string>; line: RaceLine | null; ways: Map<string, number>; nodes: Map<number, boolean> } | null = null
+  /** The racers this frame (the player and a race's cars), x, z cells in pairs: who a junction on the line is marshalled for. */
+  const racers: number[] = []
+  const RS = { x: 0, z: 0, tx: 0, tz: 0 }, RN = { d: 0, side: 0, tx: 0, tz: 0 }
+  /** Which way road `r` runs along the race's line: 1 the race's way, -1 against it, 0 not along it (most of three points of it agree). */
+  const raceWay = (r: Road): number => {
+    if (!racing?.line) return 0
+    let w = racing.ways.get(r.key)
+    if (w !== undefined) return w
+    const fr = r.len > 60 ? [0.25, 0.5, 0.75] : [0.5]
+    let votes = 0
+    for (const f of fr) {
+      along(r.p, r.cum, r.len * f, RS)
+      if (raceLineNear(racing.line, RS.x, RS.z, RACE_ROAD_REACH, RN) && Math.abs(RN.tx * RS.tx + RN.tz * RS.tz) > 0.85) votes += Math.sign(RN.tx * RS.tx + RN.tz * RS.tz)
+    }
+    w = Math.abs(votes) * 2 > fr.length ? Math.sign(votes) : 0
+    racing.ways.set(r.key, w)
+    return w
+  }
+  /** Whether the race's line goes through junction `node` (a road into it or out of it runs along the line). */
+  const raceNode = (node: number): boolean => {
+    if (!racing?.line) return false
+    let on = racing.nodes.get(node)
+    if (on !== undefined) return on
+    on = (roadsTo.get(node) ?? []).some((r) => raceWay(r) !== 0) || (roadsFrom.get(node) ?? []).some((r) => raceWay(r) !== 0)
+    racing.nodes.set(node, on)
+    return on
+  }
+  /** Whether a racer is within RACE_MARSHAL_REACH of (x, z): a junction there on the line is marshalled. */
+  const marshalled = (x: number, z: number) => {
+    for (let i = 0; i + 1 < racers.length; i += 2) if (Math.abs(racers[i] - x) < RACE_MARSHAL_REACH && Math.abs(racers[i + 1] - z) < RACE_MARSHAL_REACH && Math.hypot(racers[i] - x, racers[i + 1] - z) < RACE_MARSHAL_REACH) return true
+    return false
+  }
+  /**
+   * What a race's marshal at the junction road `r` ends in says to the street's own car `c` on it: 'go' along the line
+   * either way (or turning off it), 'hold' crossing it or turning across the race's way, '' where no racer is near or
+   * the line does not go through (the junction's own sign, lights and turns).
+   */
+  const raceMarshal = (c: Car, r: Road): '' | 'go' | 'hold' => {
+    if (!raceNode(r.b)) return ''
+    along(r.p, r.cum, r.len, RS)
+    if (!marshalled(RS.x, RS.z)) return ''
+    const way = raceWay(r)
+    if (way === 1) return 'go'
+    if (way === -1) return c.next && turning(r, c.next) === 1 ? 'hold' : 'go'
+    return 'hold'
+  }
   /** Seconds a race's wreck stays once out of sight (`raceTraffic`): a second, so a glance back still finds it. */
   const RACE_WRECK_GONE = 1.0
   /** Cells either side of a race's line within which a tunnel road is the race's (the bores lie 15 m or more apart). */
   const RACE_BORE_REACH = 60
-  let raceWrecksStat = 0
+  let raceWrecksStat = 0, raceWreckShoves = 0, raceWrecksCleared = 0
   /** Whether the street's own cars are kept off a road: a race's grid and the road ahead (`holdGrid`), or a race's tunnels (`raceTraffic`). */
   const roadHeld = (key: string) => heldRoads.has(key) || (racing !== null && racing.held.has(key))
   const civilHeld = (c: Car, r: Road | null | undefined) => !!r && roadHeld(r.key) && c.racer === undefined && !c.macro
@@ -5326,6 +5452,14 @@ export function street(o: {
       pedPts.push([b[0], b[2]])
     }
     const nearMissPeds = nearPeds.length ? pedPts.concat(nearPeds) : pedPts
+    // Who a race's junctions are marshalled for this frame: the player (the eye when nobody rides) and a race's cars.
+    racers.length = 0
+    if (racing?.line) {
+      const me = o.alive.riding ? o.alive.where(o.alive.riding) : null
+      if (me) racers.push(me.at[0], me.at[2])
+      else racers.push(view.eye[0], view.eye[2])
+      for (const t of traffic) if (t.racer !== undefined) racers.push(t.x, t.z)
+    }
 
     for (let i = traffic.length - 1; i >= 0; i--) {
       const c = traffic[i], r = c.road!
@@ -5422,7 +5556,12 @@ export function street(o: {
       let emergencyCaution = false
       let leftTurnCheck: { ax: number; az: number } | null = null
       const line = (at: number, because: string) => { if (left - at < gap) { gap = left - at; lead = 0; why = because } held = true }
-      if (left < 150 && busyJunction(r.b)) {
+      // A race's marshal at a junction on its line, while a racer is near (#704 Gate 3): the street's own cars along the
+      // line go through its sign or lights and do not stop for a turn (a queue at a sign on the line pinned the player
+      // between a bus and the kerb at Gate 1 and Gate 2); one crossing the line, or turning across it, waits at its line.
+      const marshal = left < 150 && racing?.line && !isEmergencyActive && busyJunction(r.b) ? raceMarshal(c, r) : ''
+      if (marshal === 'hold' && left > 25) line(30, 'marshal')
+      if (left < 150 && busyJunction(r.b) && !marshal) {
         const j = junctionOf(r.b)
         along(r.p, r.cum, r.len, P)
         const ax = P.tx, az = P.tz
@@ -5481,7 +5620,8 @@ export function street(o: {
         }
       }
       // A bus pulls up at each of its route's stops on this road and stands there a while for whoever gets on and off.
-      if (c.route) {
+      // (Not on a race's line, the race's way: a bus standing at a stop there is a wall, #704 Gate 3.)
+      if (c.route && !(racing?.line && raceWay(r) === 1)) {
         const R = c.route
         for (const [ri, at] of R.piece.stops) {
           if (ri !== R.i || at <= R.served) continue
@@ -7227,7 +7367,7 @@ export function street(o: {
       for (const road of roads.values()) {
         if (Math.hypot(road.mx - x, road.mz - z) > r + road.len / 2) continue
         probes = Math.max(probes, 1)
-        out.push({ key: road.key, name: road.way, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: open(road) })
+        out.push({ key: road.key, name: road.way, a: road.a, b: road.b, ctl: road.ctl, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: open(road) })
       }
       return out
     },
@@ -7422,7 +7562,7 @@ export function street(o: {
           for (const r of roads.values()) if (!held.has(r.key) && r.next.length > 0 && r.next.every((k) => held.has(k))) { held.add(r.key); grew = true }
         }
       }
-      racing = { density: Math.max(0, Math.min(1, race.density)), held }
+      racing = { density: Math.max(0, Math.min(1, race.density)), held, line: line && line.length >= 4 ? raceLineIndex(line) : null, ways: new Map(), nodes: new Map() }
       // The street's own cars on them now go where nobody sees them; one in sight drives out.
       for (let i = traffic.length - 1; i >= 0; i--) {
         const c = traffic[i]
@@ -7482,7 +7622,7 @@ export function street(o: {
       const tracked = new Set<Car>([...parked.values(), ...traffic, ...depotCars, ...cables, ...trams, ...pending.keys(), ...showcase, ...living])
       let orphanedDrawn = 0
       for (const c of drawn) if (!tracked.has(c)) orphanedDrawn++
-      return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, parked: parked.size, drawn: drawn.size, orphanedDrawn, takenSlots: takenSlots.size, heldSquares: [...squareRecords.keys()], wakeLag, reactive: { sentAway: sentAwayStat, raceWrecks: raceWrecksStat, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking }
+      return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, parked: parked.size, drawn: drawn.size, orphanedDrawn, takenSlots: takenSlots.size, heldSquares: [...squareRecords.keys()], wakeLag, reactive: { sentAway: sentAwayStat, raceWrecks: raceWrecksStat, raceWreckShoves, raceWrecksCleared, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking }
     },
     get red() { return shown.filter((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }; return q.sig && lightFor(junctionOf(q.sig), q.cdx!, q.cdz!, o.clock()) === 'red' }).map((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }, j = junctionOf(q.sig!); return { seed: p.seed, node: q.sig, u: Math.round(cycleAt(j, o.clock())), phase: phaseOf(j, q.cdx!, q.cdz!), axis: [j.ax, j.az].map((v) => Math.round(v * 100) / 100), dir: [q.cdx!, q.cdz!].map((v) => Math.round(v * 100) / 100), at: [Math.round(p.at[0]), Math.round(p.at[2])], jat: [Math.round(j.x), Math.round(j.z)] } }) },
     lineup(at, heading = 0, gap = 22) {

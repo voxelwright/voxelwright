@@ -18,11 +18,24 @@
 //       x, z. A run that does not finish (time out, busted, a gate missed, the ring overrun, the device lost) exits 1.
 //   node scripts/frame-pace.mjs --dump ring.json [--target-ms N] [--out DIR]
 //       Judges a ring already dumped (the Studio tool `game_ext_pace_dump`, or a run's ring.json).
+//   node scripts/frame-pace.mjs --bench [--scale 0.5|0.7|1] [--size 1920x1080] [--sf | --race <course-id> | --url URL] ...
+//       A cost measurement, not a pacing one (#704 gate 3): the page at a fixed backbuffer whatever the display (default
+//       1920x1080 CSS pixels at one device pixel each), the render scale pinned (default 0.7; the governor off, no
+//       quality step shed), drawing every refresh, and Chrome's vsync and frame-rate limit off (--disable-gpu-vsync
+//       --disable-frame-rate-limit), so each interval is what the frame cost, CPU or GPU, not a whole refresh. The report's
+//       `run.bench` says the per-frame cost (interval, main-thread work, the march's GPU span); its lock figures mean nothing.
+//       It fails when the canvas or the scale is not what was asked, or a quality step is shed.
+//   --stall N (with --race)
+//       A stall hook: when the player's car has gone under 5 m along the racing line in N seconds, a screenshot
+//       (qa/stall-K-<m>m.png, with the ring frames it covered) and the street round it; at the end qa/stalls.json holds
+//       each stall with the ring's frames from a second before it to its end, and qa/trace.json the 1 Hz trace.
 //   node scripts/frame-pace.mjs --compare before.json after.json
 //       Prints the deltas between two reports (pace-report.json) or two rings, marking each that got worse.
 //       A before-report made with the old raw-millisecond figures is judged again in vsyncs from the ring.json beside it;
 //       with no ring it says plainly that its lock, sawtooth and hitch figures are not comparable (the raw rows still are).
 //
+// Every run's report records the sizes it drew at (`run.sizes`: CSS viewport, device pixels a CSS pixel, the canvas's
+// backbuffer, the scale and the size the march drew), read from the page at the start and end of recording.
 // Writes into --out (default ./frame-pace-out): ring.json (a run), pace-report.json and pace-strip.png. The report's
 // figures and their definitions are pace-probe.ts `analysePace` (one copy, the unit test's too): frames are judged in
 // whole vsyncs of the display's period measured from the run; the old raw-millisecond figures are kept under `raw`.
@@ -34,7 +47,7 @@ import { parseArgs } from 'node:util'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
-const { analysePace, CPU_BUCKETS, GPU_BUCKETS, EVENT_NAMES, PACE_SCHEMA } = await import(join(engine, 'page', 'pace-probe.ts'))
+const { analysePace, CPU_BUCKETS, GPU_BUCKETS, EVENT_NAMES, PACE_SCHEMA, PACE_REPORT_SCHEMA, percentile } = await import(join(engine, 'page', 'pace-probe.ts'))
 const { encodePng, canvas, rect, text } = await import(join(engine, 'sf', 'corridor-shots.mjs'))
 const { installRacePilot, courseDistanceM } = await import(join(root, 'scripts', 'race-pilot.mjs'))
 
@@ -51,7 +64,10 @@ const { values: opt, positionals } = parseArgs({
     seconds: { type: 'string', default: '60', description: 'how long to record' },
     settle: { type: 'string', default: '90', description: 'seconds to wait for the world round the eye before recording' },
     eval: { type: 'string', description: 'JavaScript run in the page (an async function body) before recording, to start what is measured' },
-    size: { type: 'string', default: '1280x720', description: 'the page\'s viewport, CSS pixels' },
+    size: { type: 'string', description: 'the page\'s viewport, CSS pixels, at one device pixel each (default 1280x720; 1920x1080 with --bench)' },
+    bench: { type: 'boolean', description: 'measure cost: fixed backbuffer, pinned scale, every refresh drawn, vsync and the frame-rate limit off' },
+    scale: { type: 'string', description: 'with --bench: the render scale to pin (default 0.7)' },
+    stall: { type: 'string', description: 'with --race: seconds under 5 m along the line that count as a stall (a screenshot and the ring frames round it)' },
     out: { type: 'string', default: 'frame-pace-out', description: 'where ring.json, pace-report.json and pace-strip.png go' },
     label: { type: 'string', description: 'a word for the report and the strip (e.g. "smoke, not a measurement")' },
     'require-timed': { type: 'string', description: 'GPU buckets (comma-separated) that must each be timed at least once, or the run fails' },
@@ -62,7 +78,6 @@ const { values: opt, positionals } = parseArgs({
   },
 })
 
-const PACE_REPORT_SCHEMA = 'voxelwright.pace-report/2'
 const say = (s) => console.log(`frame-pace: ${s}`)
 
 if (opt.help) {
@@ -71,18 +86,21 @@ if (opt.help) {
 }
 
 /**
- * A report from a path holding a report or a ring dump. A report made before the vsync figures (schema /1) is judged
- * again from the ring beside it (`ring.json`, when it holds the same frames); with no ring its lock, sawtooth and
- * hitch figures are in the old raw milliseconds and cannot be compared with vsync ones: `notComparable` says so.
+ * A report from a path holding a report or a ring dump. A report made before the divisor pacer (schema /2: its period
+ * may be several refreshes, 18.2 ms for Gate 2's Performance on 165 Hz) or before the vsync figures (/1) is judged
+ * again from the ring beside it (`ring.json`, when it holds the same frames). A /2 report with no ring is kept as it
+ * was, marked `periodUnchecked`; a /1 report with no ring has its lock, sawtooth and hitch figures in the old raw
+ * milliseconds and cannot be compared with vsync ones: `notComparable` says so.
  */
 const reportOf = (path, targetMs) => {
   const doc = JSON.parse(readFileSync(path, 'utf8'))
   if (doc.schema === PACE_REPORT_SCHEMA) return doc
   if (doc.schema === PACE_SCHEMA) return analysePace(doc, { targetMs })
-  if (doc.schema === 'voxelwright.pace-report/1') {
+  if (doc.schema === 'voxelwright.pace-report/1' || doc.schema === 'voxelwright.pace-report/2') {
     const ringPath = join(dirname(resolve(path)), 'ring.json')
     const ring = existsSync(ringPath) ? JSON.parse(readFileSync(ringPath, 'utf8')) : null
     if (ring?.schema === PACE_SCHEMA && ring.frames === doc.frames) return { ...analysePace(ring), recomputedFrom: ringPath }
+    if (doc.schema === 'voxelwright.pace-report/2') return { ...doc, periodUnchecked: `${path} was judged before the divisor pacer and has no ring beside it: its period ${doc.periodMs} ms (${doc.periodFrom}) may be several refreshes` }
     const { lockPct, sawtoothP95, hitches15x, hitches25x, discontinuities, targetMs: rawTarget, targetFrom } = doc
     return { ...doc, schema: PACE_REPORT_SCHEMA, lockPct: null, sawtoothP95: null, hitchesMissed: null, hitches25x: null, alternatingPct: null, standard: null,
       raw: { targetMs: rawTarget, targetFrom, lockPct, sawtoothP95, hitches15x, hitches25x, discontinuities }, notComparable: `${path} was made with the old raw-millisecond figures and has no ring beside it to judge again` }
@@ -116,7 +134,9 @@ if (opt.compare) {
   for (const [name, r] of [['before', a], ['after', b]]) {
     if (r.notComparable) console.log(`NOT COMPARABLE (${name}): ${r.notComparable}. Its lock, sawtooth and hitch rows below are blank; the raw rows and the per-pass times still compare.`)
     else if (r.recomputedFrom) console.log(`${name}: old-format report judged again in vsyncs from ${r.recomputedFrom}`)
-    if (r.periodMs) console.log(`${name}: period ${r.periodMs} ms (${r.periodFrom}), target ${r.targetVsyncs} vsync${r.targetVsyncs === 1 ? '' : 's'}`)
+    else if (r.periodUnchecked) console.log(`PERIOD UNCHECKED (${name}): ${r.periodUnchecked}`)
+    if (r.periodMs) console.log(`${name}: period ${r.periodMs} ms (${r.periodFrom}${r.refreshHz ? `, ${r.refreshHz} Hz` : ''}), target ${r.targetVsyncs} vsync${r.targetVsyncs === 1 ? '' : 's'}${r.targetFps ? ` (${r.targetFps} fps)` : ''}`)
+    if (r.run?.sizes) console.log(`${name}: canvas ${r.run.sizes.canvas?.join('x') ?? '-'}, drawn at ${r.run.sizes.render?.join('x') ?? '-'} (scale ${r.run.sizes.scale ?? '-'})${r.run.bench ? `, bench ${JSON.stringify(r.run.bench.cost)}` : ''}`)
   }
   console.log(`${'figure'.padEnd(26)}${'before'.padStart(10)}${'after'.padStart(10)}${'delta'.padStart(10)}`)
   for (const [name, x, y, dir, noise] of rows) {
@@ -290,10 +310,49 @@ async function driveRace(page, tool) {
   if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
   const line = await page.evaluate(() => globalThis.__racePilot.line)
   let state = 'countdown', last = 0, pilot = null
+  // --stall N: a 1 Hz trace, and a screenshot and the street round the car when it has gone under 5 m in N seconds.
+  const stallS = opt.stall !== undefined ? Number(opt.stall) : null
+  const qaDir = join(out, 'qa'), trace = [], stalls = []
+  let stall = null
+  if (stallS !== null) mkdirSync(qaDir, { recursive: true })
+  const shot = async (name) => {
+    const path = join(qaDir, `${name}.png`)
+    const from = (await tool('status')).framesRecorded
+    await page.screenshot({ path })
+    // (A screenshot holds the page's frames up: the ring frames it covered are kept with it, to be read as its own.)
+    const to = (await tool('status')).framesRecorded
+    say(`  stall: wrote ${path} (ring frames ${from}-${to})`)
+    return { path, ringFrames: [from, to] }
+  }
+  const streetRound = () => page.evaluate(() => {
+    const e = globalThis.engine, s = e.street, rid = e.alive?.riding, w = rid && e.alive.where(rid)
+    const x = w ? w.at[0] : e.pose.x * 10, z = w ? w.at[2] : e.pose.z * 10
+    let cars = null
+    try { cars = s?.snapshot(x, z, 500).map((c) => ({ ...c, dM: Math.round(Math.hypot(c.x - x, c.z - z)) / 10 })) } catch (err) { cars = String(err) }
+    return { carM: [x / 10, z / 10], kmh: e.alive?.telemetry?.kmh ?? null, riding: !!rid, cars }
+  })
   while (Date.now() - startedAt < seconds * 1000) {
     await page.waitForTimeout(1000)
-    let resets
-    ;({ state, pilot, resets } = await page.evaluate(() => ({ state: globalThis.engine.features.get('racing').state, pilot: globalThis.__racePilot?.status() ?? null, resets: globalThis.engine.features.get('racing').resets })))
+    let resets, at
+    ;({ state, pilot, resets, at } = await page.evaluate(() => {
+      const e = globalThis.engine, f = e.features.get('racing'), rid = e.alive?.riding, w = rid && e.alive.where(rid)
+      return { state: f.state, pilot: globalThis.__racePilot?.status() ?? null, resets: f.resets, at: { x: Math.round(w ? w.at[0] : e.pose.x * 10) / 10, z: Math.round(w ? w.at[2] : e.pose.z * 10) / 10, kmh: Math.round(e.alive?.telemetry?.kmh ?? 0), scale: e.scale ?? null, shed: e.governor?.shed ?? null, wrecks: f.wrecks ?? null } }
+    }))
+    if (stallS !== null) {
+      const tS = (Date.now() - startedAt) / 1000
+      trace.push({ tS, state, alongM: pilot?.alongM ?? null, recoveries: pilot?.recoveries ?? null, resets, ...at })
+      const back = trace.findLast((q) => q.tS <= tS - stallS)
+      if (state === 'racing' && back?.state === 'racing' && pilot && pilot.alongM - back.alongM < 5) {
+        if (!stall) {
+          stall = { fromS: back.tS, toS: tS, atM: pilot.alongM, toM: pilot.alongM }
+          stall.shot = await shot(`stall-${stalls.length}-${Math.round(pilot.alongM)}m`)
+          stall.street = await streetRound()
+          stalls.push(stall)
+          say(`  stall: under 5 m in ${stallS} s at ${pilot.alongM} m along the line, from ${Math.round(back.tS)} s`)
+        }
+        stall.toS = tS; stall.toM = pilot.alongM
+      } else stall = null
+    }
     if (state === 'finished' || state === 'idle' || pilot?.error) break
     if (Date.now() - last > 10_000) { last = Date.now(); say(`  ${Math.round((Date.now() - startedAt) / 1000)} s: ${state}, gate ${pilot?.taken}/${pilot?.total}, ${pilot?.alongM}/${pilot?.lineM} m along the line, ${pilot?.recoveries} recoveries, ${resets ?? 0} resets`) }
   }
@@ -312,15 +371,25 @@ async function driveRace(page, tool) {
   if (me && me.taken < me.total) failed.push(`${me.taken} of ${me.total} gates taken`)
   // A pilot that had to back off a wall still finished by driving; the count says how cleanly.
   return {
-    failed, line,
+    failed, line, trace, stalls,
     result: {
       course: id, finished, finishS: me?.finishS ?? null, place: me?.place ?? null, gatesTaken: me?.taken ?? pilot?.taken ?? 0, gatesTotal: me?.total ?? pilot?.total ?? 0,
       standings: after.standings, rivals: after.rivals, cops: after.cops, recordedS, pilot,
       // Wrecks the player's car had, and times it was put back on the course (features/racing.ts, #704).
       wrecks: after.wrecks, resets: after.resets,
+      stalls: stallS === null ? null : stalls.map((x) => ({ fromS: x.fromS, toS: x.toS, atM: x.atM, toM: x.toM, shot: x.shot.path })),
     },
   }
 }
+
+/** Each stall's ring frames, from a second before its shot to its end (the ring's frame k is the k-th since the countdown). */
+const stallFrames = (dump, stalls) => stalls.map((x) => {
+  const [from] = x.shot.ringFrames
+  const lo = Math.max(0, from - 60), hi = Math.min(dump.frames, from + Math.round((x.toS - x.fromS) * 60) + 60)
+  const rows = []
+  for (let i = lo; i < hi; i++) rows.push({ frame: i, presentDtMs: dump.presentDtMs[i], targetMs: dump.targetMs[i], events: EVENT_NAMES.filter((_, b) => (dump.events[i] ?? 0) & (1 << b)), eye: dump.eye[i], cpu: Object.fromEntries(CPU_BUCKETS.map((n) => [n, dump.cpu[n]?.[i] ?? null])) })
+  return { ...x, ringFrames: [lo, hi], frames: rows }
+})
 
 /** What macOS says of its displays (name, pixels, refresh), so a report says what its intervals were measured on. */
 const displays = () => {
@@ -333,11 +402,16 @@ const displays = () => {
 
 const kit = await import(join(engine, 'test', 'kit.mjs'))
 const seconds = opt.race ? Number(opt.timeout) : Number(opt.seconds)
-const [vw, vh] = opt.size.split('x').map(Number)
+const [vw, vh] = (opt.size ?? (opt.bench ? '1920x1080' : '1280x720')).split('x').map(Number)
 if (opt.mode && opt.mode !== 'quality' && opt.mode !== 'performance') { console.error('--mode is quality or performance'); process.exit(2) }
+const benchScale = opt.bench ? Number(opt.scale ?? 0.7) : null
+if (benchScale !== null && !(benchScale >= 0.3 && benchScale <= 1)) { console.error('--scale is a render scale from 0.3 to 1 (0.5, 0.7 or 1)'); process.exit(2) }
+if (opt.scale !== undefined && !opt.bench) { console.error('--scale pins the render scale for --bench; without it the governor steers'); process.exit(2) }
+if (opt.stall !== undefined && !(opt.race && Number(opt.stall) > 0)) { console.error('--stall N wants --race and N seconds over 0'); process.exit(2) }
 if (opt.race) opt.sf = true
 // A race records from the countdown to the finish: the ring is sized for the time out at 60 fps (pace-probe.ts caps it).
-const ringFrames = opt.race ? Math.ceil(seconds * 62) + 600 : 0
+// A bench run draws as fast as it can: sized for 300 fps (36,000 frames at most, two minutes at 300).
+const ringFrames = opt.bench ? Math.min(36_000, Math.ceil(seconds * 300) + 600) : opt.race ? Math.ceil(seconds * 62) + 600 : 0
 const query = `pace=1&rest=0&studio=1&headless=1${opt.mode ? `&mode=${opt.mode}` : ''}${ringFrames ? `&pace-frames=${ringFrames}` : ''}`
 let back = () => {}, stopServer = () => {}, browser = null
 try {
@@ -356,8 +430,10 @@ try {
     stopServer = server.stop
     address = `${server.url}/city?fly=0&${query}`
   }
-  browser = await kit.launchChrome({ ...kit.CHROME, headless: false })
-  const context = await browser.newContext({ viewport: { width: vw, height: vh } })
+  // --bench: vsync and the frame-rate limit off, so requestAnimationFrame runs as fast as the frame's cost allows (an
+  // empty WebGPU page on Chrome 158 on the M1 Pro: 0.2 ms intervals, against 16.7 ms with them on, December 2026).
+  browser = await kit.launchChrome({ ...kit.CHROME, headless: false, args: [...kit.CHROME.args, ...(opt.bench ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : [])] })
+  const context = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1 })
   const page = await context.newPage()
   page.on('pageerror', (e) => say(`page error: ${e.message}`))
   page.on('console', (m) => { if (m.type() === 'error') say(`page console error: ${m.text().slice(0, 300)}`) })
@@ -382,16 +458,36 @@ try {
   if (!settled) say(`the world was still being made after ${opt.settle} s: recording anyway`)
   if (opt.mode) await page.evaluate((m) => { globalThis.engine.perf.mode = m }, opt.mode)
   if (opt.fps !== undefined) await page.evaluate((f) => { globalThis.engine.perf.rate = f }, Number(opt.fps))
+  if (opt.bench) {
+    // Every refresh drawn (the pacer off) at the pinned scale: `engine.scale` pins the governor (no step shed).
+    await page.evaluate((scale) => { globalThis.engine.perf.rate = 0; globalThis.engine.scale = scale }, benchScale)
+    // (Two seconds for the pinned scale to be drawn: the upscaler's render size is the last frame's.)
+    await page.waitForTimeout(2000)
+  }
   if (opt.eval) await page.evaluate(async (body) => { await new Function(`return (async () => { ${body} })()`)() }, opt.eval)
+  /** The sizes the page draws at, and (bench) the march's GPU span as the frame clock smooths it. */
+  const sizesNow = () => page.evaluate(() => {
+    const e = globalThis.engine, c = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+    const st = e.upscaler?.stats?.() ?? null, scale = e.scale ?? null
+    const render = st?.renderSize ? [st.renderSize[0], st.renderSize[1]] : c && scale ? [Math.round(c.width * scale), Math.round(c.height * scale)] : null
+    return { viewport: [innerWidth, innerHeight], devicePixelRatio, canvas: c ? [c.width, c.height] : null, scale, render, renderFrom: st?.renderSize ? 'upscaler' : 'canvas x scale', shed: e.governor?.shed ?? null, pinned: e.graphics?.pinned ?? null, gpuMarchMs: e.gpuMs ?? null, cpuMs: e.cpuMs ?? null, lockedFps: e.perf?.lockedFps ?? null, refreshHz: e.perf?.refreshHz ?? null }
+  })
+  const benchGpu = []
+  let sizes = null
   const race = opt.race ? await driveRace(page, tool) : null
   if (!race) {
     await tool('reset')
-    say(`recording ${seconds} s`)
-    await page.waitForTimeout(seconds * 1000)
+    sizes = { start: await sizesNow() }
+    say(`recording ${seconds} s${opt.bench ? ` (bench: canvas ${sizes.start.canvas?.join('x')}, drawn at ${sizes.start.render?.join('x')})` : ''}`)
+    for (let t = 0; t < seconds; t++) {
+      await page.waitForTimeout(1000)
+      if (opt.bench) benchGpu.push(await page.evaluate(() => globalThis.engine.gpuMs ?? null))
+    }
   }
+  sizes = { ...(sizes ?? {}), end: await sizesNow() }
   const status = await tool('status')
   const dump = await tool('dump')
-  const perf = await page.evaluate(() => ({ mode: globalThis.engine.perf?.mode ?? null, rate: globalThis.engine.perf?.rate ?? null, tier: globalThis.engine.perf?.tier ?? null }))
+  const perf = await page.evaluate(() => { const p = globalThis.engine.perf; return { mode: p?.mode ?? null, rate: p?.rate ?? null, tier: p?.tier ?? null, refreshHz: p?.refreshHz ?? null, lockedFps: p?.lockedFps ?? null, intervalMs: p?.interval ?? null } })
   const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, 'ring.json'), JSON.stringify(dump))
@@ -404,7 +500,33 @@ try {
   if (status.framesRecorded > status.capacity) failed.push(`${status.framesRecorded} frames recorded into a ring of ${status.capacity}: the first ${status.framesRecorded - status.capacity} are lost`)
   if (race) failed.push(...race.failed)
   if (race) race.result.failed = race.failed
-  finish(dump, { address: address.replace(/#.*/, ''), seconds: race ? race.result.recordedS : seconds, settled, perf, gpuFaults, viewport: [vw, vh], headed: true, displays: displays(), chrome: browser.version() }, race ? { ...race.result, line: race.line } : null)
+  let bench = null
+  if (opt.bench) {
+    const s = sizes.end, want = [vw, vh]
+    if (!s.canvas || s.canvas[0] !== want[0] || s.canvas[1] !== want[1]) failed.push(`bench: the canvas is ${s.canvas?.join('x')}, not ${want.join('x')}`)
+    if (s.scale === null || Math.abs(s.scale - benchScale) > 0.005) failed.push(`bench: the scale is ${s.scale}, not ${benchScale}`)
+    if (s.shed) failed.push(`bench: ${s.shed} quality steps shed (the governor was not off)`)
+    if (s.lockedFps !== null && s.refreshHz !== null && s.lockedFps < s.refreshHz - 0.5) failed.push(`bench: the pacer locks at ${s.lockedFps} fps, not every refresh`)
+    // The per-frame cost: each interval (uncapped, it is the frame's cost, CPU or GPU, whichever is longer), the main
+    // thread's own work in the frame (every CPU bucket but the idle gap), and the march's GPU span (the frame clock's pair,
+    // smoothed, sampled once a second: the whole GPU frame is at least this).
+    const dts = dump.presentDtMs.filter((v) => typeof v === 'number' && v < 1000)
+    const work = dump.presentDtMs.map((_, i) => CPU_BUCKETS.filter((b) => b !== 'gapMs').reduce((a, b) => a + (dump.cpu[b]?.[i] ?? 0), 0)).filter((v, i) => dump.drawn[i] && v > 0)
+    const q = (v, p) => { const x = percentile(v, p); return x === null ? null : Math.round(x * 100) / 100 }
+    const gpu = benchGpu.filter((v) => typeof v === 'number' && v > 0)
+    bench = {
+      vsync: 'off (--disable-gpu-vsync --disable-frame-rate-limit): intervals are cost, not refreshes', scale: benchScale, backbuffer: s.canvas, drawnAt: s.render,
+      cost: { frameMs: { p50: q(dts, 50), p95: q(dts, 95), p99: q(dts, 99) }, fps: dts.length ? Math.round((1000 / percentile(dts, 50)) * 10) / 10 : null, cpuWorkMs: { p50: q(work, 50), p95: q(work, 95) }, gpuMarchMs: { p50: q(gpu, 50), max: gpu.length ? Math.round(Math.max(...gpu) * 100) / 100 : null, samples: gpu.length } },
+    }
+    say(`bench: ${s.canvas?.join('x')} backbuffer drawn at ${s.render?.join('x')} (scale ${s.scale}): frame p50 ${bench.cost.frameMs.p50} ms (${bench.cost.fps} fps), p95 ${bench.cost.frameMs.p95} ms; main-thread work p50 ${bench.cost.cpuWorkMs.p50} ms, p95 ${bench.cost.cpuWorkMs.p95} ms; march GPU span p50 ${bench.cost.gpuMarchMs.p50} ms`)
+  }
+  if (race?.stalls?.length) {
+    writeFileSync(join(out, 'qa', 'stalls.json'), JSON.stringify(stallFrames(dump, race.stalls), null, 1))
+    say(`stalls: ${race.stalls.length} (${race.stalls.map((x) => `${x.atM}-${x.toM} m, ${Math.round(x.fromS)}-${Math.round(x.toS)} s`).join('; ')}): ${join(out, 'qa', 'stalls.json')}`)
+  }
+  if (race && opt.stall !== undefined) writeFileSync(join(out, 'qa', 'trace.json'), JSON.stringify(race.trace))
+  say(`sizes: viewport ${sizes.end.viewport.join('x')} at ${sizes.end.devicePixelRatio} device px, canvas ${sizes.end.canvas?.join('x')}, drawn at ${sizes.end.render?.join('x')} (scale ${sizes.end.scale}, ${sizes.end.renderFrom}); refresh ${sizes.end.refreshHz} Hz, lock ${sizes.end.lockedFps} fps`)
+  finish(dump, { address: address.replace(/#.*/, ''), seconds: race ? race.result.recordedS : seconds, settled, perf, gpuFaults, viewport: [vw, vh], sizes, bench, headed: true, displays: displays(), chrome: browser.version() }, race ? { ...race.result, line: race.line } : null)
   if (race) say(`race: ${race.result.finished ? `finished in ${race.result.finishS} s, place ${race.result.place} of ${race.result.standings.length}` : 'NOT finished'}, gates ${race.result.gatesTaken}/${race.result.gatesTotal}, pilot ${JSON.stringify(race.result.pilot)}`)
   // A run that passes only because nothing was stamped proves nothing about the clock: --require-timed names the buckets
   // that must each have been timed.

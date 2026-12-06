@@ -604,7 +604,6 @@ export function explore(o: Needs): Explore {
         walks.classList.toggle('flying', !afoot)
         ui.kit?.refresh?.(walks)
       }
-      document.documentElement.classList.toggle('flying', o.first.engaged && !afoot)
       if (down) down.hidden = afoot
       if (o.me.canopy && !did.chute) { did.chute = true; card.querySelector('.chute')?.classList.add('done') }
       if (!afoot && !did.flies) { did.flies = true; card.querySelector('.flies')?.classList.add('done') }

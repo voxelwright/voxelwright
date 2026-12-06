@@ -1,0 +1,616 @@
+#!/usr/bin/env node
+// One queue per machine for heavy jobs (#584): bakes, captures, mask cuts, splits, fairs.
+//
+// Lanes used to wrap each heavy step in `flock ~/.village/heavy.lock`, and every workbench daemon held one of the
+// machine's two GPU turns (engine/test/kit.mjs `turn`) for its whole life. A bake took 107-118 s of work and up to
+// 1,223 s of wall-clock; three idle daemons from one lane held both turns and another lane's captures timed out.
+//
+// There is no service to keep up. Each job is a ticket file (`~/.village/heavy/tickets/`), ordered by priority, then
+// by when it came; its runner (a detached process, so a lane's shell timing out never stops the job) waits until it is
+// first in line, then runs the job under `flock ~/.village/heavy.lock` itself, so lanes not yet on the queue still
+// exclude against it. A GPU job takes a GPU turn first and lends it to what it runs (ENGINE_TURN), so its workbench
+// daemon never waits on one. While every turn is held elsewhere a GPU job keeps its place and lets the jobs behind it
+// run; first in line with a turn free, its runner takes the turn and then waits for the lock (giving the turn back
+// after 20 minutes without it), since daemons outside the queue take turns without the lock. Every job:
+//   - runs this worktree's own code in a fresh process (a bake never goes to a daemon; a capture's daemon is its own,
+//     with a state file of the job's, started and stopped by the job);
+//   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), removed when it ends: /tmp is a 16 GB tmpfs;
+//   - is stopped by process number with everything it started, whatever way it ends;
+//   - is logged (`~/.village/heavy/log.jsonl`): place in line when it came, wait, run time, peak memory, exit code;
+//   - is one command with its host (this machine today) and the files it reads and writes named in its record
+//     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
+//
+//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--input <path>]... [--output <path>]... [--] <args...>
+//   node engine/heavy.mjs wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
+//   node engine/heavy.mjs <kind> [...] [--] <args...>      # submit and wait to the end
+//   node engine/heavy.mjs status [--last <n>] [--json]
+//   node engine/heavy.mjs cancel <id>
+//   node engine/heavy.mjs config overlap on|off
+//
+// Kinds: bake (workbench.mjs bake --offline), capture (workbench.mjs run), cut (sf/hero-mask-draft.mjs), fair
+// (sf/source-fair.mjs) take that script's arguments; split, cpu and gpu take a whole command.
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, hostname } from 'node:os'
+import { basename, dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const SELF = fileURLToPath(import.meta.url)
+const WORKTREE = resolve(dirname(SELF), '..')
+/** The machine's data root (VW_DATA_ROOT, else ~/.village): the queue's tickets, log and heavy.lock live under it. */
+export const DATA_ROOT = resolve(process.env.VW_DATA_ROOT || join(homedir(), '.village'))
+export const HEAVY_HOME = join(DATA_ROOT, 'heavy')
+export const LEGACY_LOCK = join(DATA_ROOT, 'heavy.lock')
+export const JOBS_ROOT = join(homedir(), '.cache', 'vw-heavy')
+const TICKETS = join(HEAVY_HOME, 'tickets')
+const LOG = join(HEAVY_HOME, 'log.jsonl')
+const CONFIG = join(HEAVY_HOME, 'config.json')
+/** engine/test/kit.mjs's GPU turns, always under ~/.village whatever the data root. */
+const TURNS_DIR = join(homedir(), '.village', 'engine', 'turns')
+/** Exit code of an attempt that could not have a GPU turn in time: the lock is given back and the job tried again. */
+const RETRY = 75
+/**
+ * How long a GPU job holding a turn waits for heavy.lock before it gives the turn back and tries again (seconds): as
+ * long as kit.mjs waits for a turn. Shorter sends it behind every lane that came to the lock since (one gave up at 10
+ * minutes while lanes on flock took the lock in turn).
+ */
+const LOCK_WAIT_WITH_TURN = 1200
+/** Exit code of `wait` that stopped waiting while the job goes on. */
+export const STILL_GOING = 124
+const PRIO = { high: 1, normal: 0, low: -1 }
+/** Where jobs run. Only this machine today; the field is there so another host can be named later. */
+export const LOCAL_HOST = hostname()
+/** The value a script's `--name` flag has in `args`, or undefined. */
+const valueOf = (args, name) => { const i = args.indexOf(`--${name}`); if (i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--')) return args[i + 1]; return args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) }
+/**
+ * The files a job reads and writes: those named on submit (`--input`, `--output`) and, for the kinds the queue knows,
+ * those in their own arguments. Each is `{ path, equal, asset? }`: an absolute path, how a copy made elsewhere counts as
+ * the same (`byte`; `content`, a bake's records compared as data, as ~/.cache/vw-hosts/cmpbake.mjs does; `pixels`, a
+ * capture's frames), and for a folder of baked assets the id whose files are meant. Their sha256 are filled in as the
+ * job starts (inputs) and ends (outputs). A job record names them so it never depends on a shared working folder or
+ * on what an earlier job left without saying so: a capture's inputs are the bake's record, sidecars and provenance.
+ */
+export function jobFiles(kind, args, { inputs = [], outputs = [], assetId = null } = {}, cwd = process.cwd()) {
+  const at = (path, equal, asset) => (path ? { path: resolve(cwd, path), equal, ...(asset ? { asset } : {}) } : null)
+  const ins = inputs.map((p) => at(p, 'byte')), outs = outputs.map((p) => at(p, 'byte'))
+  const assets = join(WORKTREE, '.voxelwright', 'workbench', 'assets')
+  if (kind === 'bake') {
+    const glb = args.find((a, i) => !a.startsWith('--') && (i === 0 || !args[i - 1].startsWith('--') || ['--hero-only', '--no-cache', '--no-provenance', '--swap', '--offline'].includes(args[i - 1])))
+    ins.push(at(glb, 'byte'), at(valueOf(args, 'masks'), 'byte'))
+    outs.push(at(valueOf(args, 'out-dir') ?? assets, 'content', valueOf(args, 'id')))
+  }
+  if (kind === 'capture') {
+    ins.push(at(valueOf(args, 'workbench-dir') ?? assets, 'content', assetId), at(valueOf(args, 'refs'), 'byte'), at(valueOf(args, 'glb'), 'byte'))
+    outs.push(at(valueOf(args, 'out'), 'pixels'))
+  }
+  const seen = new Set()
+  const uniq = (list) => list.filter((e) => e && !seen.has(`${e.path}|${e.asset ?? ''}`) && seen.add(`${e.path}|${e.asset ?? ''}`))
+  return { inputs: uniq(ins), outputs: uniq(outs) }
+}
+
+/** A baked asset's own files in `dir`: its record, provenance and every sidecar the record names. */
+export function assetFiles(dir, id) {
+  const files = [`${id}.json`, `${id}.prov.json`, `${id}.prov.bin`]
+  const record = readJson(join(dir, `${id}.json`))
+  for (const d of [record?.heroMesh, record?.heroLod1, record?.heroSurfaceMask, ...(record?.heroSubMeshes ?? []).map((s) => s?.descriptor)]) if (d?.url) files.push(d.url)
+  return files.map((f) => join(dir, f)).filter((f) => existsSync(f))
+}
+const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+/** Fills in an entry's sha256: a file's own, or for a folder each file's (`files`) and one over their list; null if missing. */
+export function hashEntry(entry) {
+  const out = { ...entry, sha256: null }
+  try {
+    if (!existsSync(entry.path)) return out
+    if (!statSync(entry.path).isDirectory()) return { ...out, sha256: sha256(entry.path) }
+    const list = entry.asset ? assetFiles(entry.path, entry.asset) : []
+    if (!entry.asset) {
+      const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walk(p); else if (e.isFile() && list.length < 5000) list.push(p) } }
+      walk(entry.path)
+    }
+    const files = list.sort().map((p) => ({ path: relative(entry.path, p), sha256: sha256(p) }))
+    return { ...out, files, sha256: createHash('sha256').update(files.map((f) => `${f.sha256}  ${f.path}\n`).join('')).digest('hex') }
+  } catch { return out }
+}
+/** What a job needs of a host: Node 24 or newer, hardware WebGPU for a GPU job, and the memory its kind last took here. */
+const requirements = (kind, label, cls) => {
+  const like = readLog().filter((e) => e.kind === kind && e.peakRssMb && e.code === 0)
+  const same = like.filter((e) => e.label === label)
+  return { node: '>=24', webgpu: cls === 'gpu', peakRamMb: (same.at(-1) ?? like.at(-1))?.peakRssMb ?? null }
+}
+const node = process.execPath
+const script = (rel) => (args) => [node, join(WORKTREE, rel), ...args]
+/** What each kind runs (paths in this worktree, so a job runs the submitting checkout's code) and on which class. */
+export const KINDS = {
+  bake: { cls: 'cpu', argv: (args) => [...script('engine/sf/workbench.mjs')(['bake', ...args]), '--offline'] },
+  capture: { cls: 'gpu', argv: (args) => script('engine/sf/workbench.mjs')(['run', ...args]) },
+  cut: { cls: 'cpu', argv: script('engine/sf/hero-mask-draft.mjs') },
+  fair: { cls: 'cpu', argv: script('engine/sf/source-fair.mjs') },
+  split: { cls: 'cpu', argv: (args) => args },
+  cpu: { cls: 'cpu', argv: (args) => args },
+  gpu: { cls: 'gpu', argv: (args) => args },
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const pidAlive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
+}
+/** A process's start time (clock ticks since boot, Linux), so a number reused by another process is not taken for it. */
+const procStart = (pid) => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[19] ?? null } catch { return null } }
+const alive = (who) => !!who && pidAlive(who.pid) && (!who.start || procStart(who.pid) === who.start)
+const me = () => ({ pid: process.pid, start: procStart(process.pid) })
+const commandOf = (pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim() } catch { return '' } }
+const secs = (ms) => (ms === undefined || ms === null || !Number.isFinite(ms) ? '-' : ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`)
+
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
+const writeJson = (file, value) => {
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.new`
+  writeFileSync(tmp, JSON.stringify(value))
+  renameSync(tmp, file)
+}
+const ticketFile = (id) => join(TICKETS, `${id}.json`)
+export const jobDir = (id) => join(JOBS_ROOT, id)
+const readTicket = (id) => readJson(ticketFile(id))
+/** Changes a ticket in place (read, change, write whole). Each ticket is written by its own runner and exec only. */
+const updateTicket = (id, change) => {
+  const t = readTicket(id)
+  if (!t) return null
+  Object.assign(t, change)
+  writeJson(ticketFile(id), t)
+  return t
+}
+export const readConfig = () => ({ overlap: false, ...(readJson(CONFIG) ?? {}) })
+const order = (a, b) => (b.prio - a.prio) || (a.submitted - b.submitted) || (a.id < b.id ? -1 : 1)
+/** Which jobs exclude each other: everything, or (overlap on) only jobs of the same class. */
+const sameLine = (a, b, overlap) => !overlap || a.cls === b.cls
+
+/** Appends one finished job to the log, with its times. */
+const logJob = (t, code, how) => {
+  const ranFrom = t.turnAt ?? t.started, ended = Date.now()
+  const entry = {
+    id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, dataRoot: t.dataRoot ?? DATA_ROOT, requires: t.requires ?? null,
+    worktree: t.worktree, cwd: t.cwd, argv: t.argv, inputs: t.inputs ?? [], outputs: t.outputs ?? [],
+    submitted: t.submitted, lockAsked: t.lockAsked ?? null, started: t.started ?? null, turnAt: t.turnAt ?? null, ended,
+    // Waiting in line, then for heavy.lock, then (a GPU job) for its turn: each apart, and the run itself.
+    queueWaitMs: t.lockAsked ? t.lockAsked - t.submitted : null, lockWaitMs: t.started && t.lockAsked ? t.started - t.lockAsked : null,
+    waitMs: ranFrom ? ranFrom - t.submitted : null, runMs: ranFrom ? ended - ranFrom : null,
+    positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, code, how,
+  }
+  mkdirSync(HEAVY_HOME, { recursive: true })
+  appendFileSync(LOG, `${JSON.stringify(entry)}\n`)
+  return entry
+}
+export const readLog = () => {
+  let text = ''
+  try { text = readFileSync(LOG, 'utf8') } catch { return [] }
+  return text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
+}
+
+/**
+ * The tickets still live, oldest first. One whose runner and job have both gone is logged as lost and removed; one
+ * whose runner has not said itself yet is given 30 s.
+ */
+export function liveTickets() {
+  let names = []
+  try { names = readdirSync(TICKETS).filter((n) => n.endsWith('.json')) } catch { return [] }
+  const live = []
+  for (const name of names) {
+    const t = readJson(join(TICKETS, name))
+    if (!t) continue
+    const young = !t.runner && Date.now() - t.submitted < 30_000
+    if (young || alive(t.runner) || alive(t.exec)) { live.push(t); continue }
+    rmSync(join(TICKETS, name), { force: true })
+    logJob(t, null, 'lost: its runner and job ended without finishing it')
+  }
+  return live.sort(order)
+}
+
+/**
+ * Whether ticket `t` may start now: nothing in its line is running and it is first of those waiting that can run. A
+ * GPU job is passed over while every GPU turn is held (`gpuFree` false), so a bake or a cut behind it is not held up
+ * by turns another lane's daemon keeps idle; it keeps its place for when one comes free.
+ */
+export function mayStart(t, live, overlap, gpuFree = true) {
+  const line = live.filter((o) => sameLine(o, t, overlap))
+  if (line.some((o) => o.id !== t.id && o.state === 'running')) return false
+  return line.find((o) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
+}
+
+/** Legacy (`flock`) holders and waiters of heavy.lock other than the queue's own, from /proc/locks. */
+export function legacyLock() {
+  let ino = null
+  try { ino = statSync(LEGACY_LOCK).ino } catch { return { held: [], waiting: [] } }
+  let text = ''
+  try { text = readFileSync('/proc/locks', 'utf8') } catch { return { held: [], waiting: [] } }
+  const held = [], waiting = []
+  for (const line of text.split('\n')) {
+    const m = /^\d+:\s+(->\s+)?FLOCK\s+\S+\s+(READ|WRITE)\s+(\d+)\s+[\da-f]+:[\da-f]+:(\d+)\s/.exec(line)
+    if (!m || Number(m[4]) !== ino) continue
+    const pid = Number(m[3]), what = commandOf(pid)
+    ;(m[1] ? waiting : held).push({ pid, mode: m[2] === 'READ' ? 'shared' : 'exclusive', what, queue: what.includes('heavy.mjs _exec') })
+  }
+  return { held, waiting }
+}
+
+function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
+  const k = KINDS[kind]
+  if (!k) throw new Error(`unknown kind "${kind}": one of ${Object.keys(KINDS).join(', ')}`)
+  if (!(prio in PRIO)) throw new Error(`--prio is high, normal or low, not "${prio}"`)
+  const argv = k.argv(args)
+  if (!argv.length) throw new Error(`${kind} needs a command after --`)
+  pruneJobs()
+  const submitted = Date.now()
+  const id = `${submitted}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`
+  const overlap = readConfig().overlap
+  const ticket = {
+    id, kind, cls: k.cls, prio: PRIO[prio], label, host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
+    worktree: WORKTREE, cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
+  }
+  ticket.positionAtSubmit = liveTickets().filter((o) => sameLine(o, ticket, overlap) && order(o, ticket) < 0).length
+  mkdirSync(jobDir(id), { recursive: true })
+  writeJson(ticketFile(id), ticket)
+  const out = openSync(join(jobDir(id), 'out.log'), 'a')
+  const runner = spawn(node, [SELF, '_run', id], { cwd: ticket.cwd, detached: true, stdio: ['ignore', out, out] })
+  runner.unref()
+  return { id, runnerPid: runner.pid, position: ticket.positionAtSubmit, log: join(jobDir(id), 'out.log') }
+}
+
+/** Up to `bytes` of `file` from `at`, as text. */
+const readPart = (file, at, bytes) => {
+  const fd = openSync(file, 'r')
+  try { const buf = Buffer.alloc(bytes); return buf.subarray(0, readSync(fd, buf, 0, bytes, at)).toString('utf8') } finally { closeSync(fd) }
+}
+/** The end of a job's output (never the whole file: a bake prints its whole result, about 160 MB). */
+const tailOf = (file, bytes = 64 * 1024) => { const size = statSync(file).size; return readPart(file, Math.max(0, size - bytes), bytes) }
+const KEEP_LOG = 2 * 1024 * 1024
+/** Cuts a finished job's output to its first and last 2 MB, so the job folders stay small. */
+export function trimLog(file) {
+  let size = 0
+  try { size = statSync(file).size } catch { return }
+  if (size <= 4 * KEEP_LOG) return
+  const head = readPart(file, 0, KEEP_LOG), tail = readPart(file, size - KEEP_LOG, KEEP_LOG)
+  writeFileSync(file, `${head}\n[heavy: ${size - 2 * KEEP_LOG} bytes of output cut here]\n${tail}`)
+}
+
+/** Removes job folders (their output logs) older than three days. */
+function pruneJobs() {
+  let names = []
+  try { names = readdirSync(JOBS_ROOT) } catch { return }
+  for (const n of names) {
+    const at = Number(n.split('-')[0])
+    if (Number.isFinite(at) && Date.now() - at > 3 * 86_400_000 && !existsSync(ticketFile(n))) rmSync(join(JOBS_ROOT, n), { recursive: true, force: true })
+  }
+}
+
+/**
+ * A GPU turn for job `t`, taken by the runner and lent to what it starts (`back.env`), or null if none comes free in a
+ * few seconds. Taken before heavy.lock: daemons outside the queue take turns without the lock, and a capture that
+ * asked for its turn only once it had the lock lost every free turn to them (#584: one waited over an hour).
+ */
+async function takeTurn(t) {
+  for (const k of ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF', 'ENGINE_QUIET', 'ENGINE_QUIET_REF']) delete process.env[k]
+  process.env.ENGINE_TURN_WAIT ??= '5'
+  const { turn } = await import(pathToFileURL(join(t.worktree, 'engine', 'test', 'kit.mjs')).href)
+  try { return await turn({ mine: false }) } catch { return null }
+}
+
+/** The runner: waits its place, runs the job under the lock (a GPU job with its turn already), logs it. */
+async function runner(id) {
+  const t0 = updateTicket(id, { runner: me() })
+  if (!t0) process.exit(1)
+  let child = null, stopping = false
+  const stop = (sig) => {
+    if (stopping) return
+    stopping = true
+    console.log(`heavy: ${id} cancelled (${sig})`)
+    const exec = readTicket(id)?.exec
+    if (alive(exec)) { try { process.kill(exec.pid, 'SIGTERM') } catch { /* gone */ } }
+    else if (child) { try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ } }
+    if (!child) { const t = readTicket(id); rmSync(ticketFile(id), { force: true }); if (t) logJob(t, null, `cancelled (${sig}) while waiting`); process.exit(130) }
+  }
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => stop(sig))
+  let said = 0
+  for (;;) {
+    const t = readTicket(id)
+    if (!t) process.exit(130)
+    const { overlap } = readConfig()
+    const live = liveTickets()
+    // With overlap on, queue jobs share the lock: one that would join them stands aside for a lane still on flock.
+    const legacyWaits = overlap && live.some((o) => o.state === 'running') && legacyLock().waiting.some((w) => !w.queue)
+    if (mayStart(t, live, overlap, gpuTurnFree()) && !legacyWaits) {
+      updateTicket(id, { state: 'running', attempts: (t.attempts ?? 0) + 1 })
+      let lent = null
+      if (t.cls === 'gpu') {
+        lent = await takeTurn(t)
+        if (!lent) { updateTicket(id, { state: 'waiting' }); await sleep(1000); continue }
+        updateTicket(id, { turnTaken: Date.now() })
+        console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) has a GPU turn; taking ${LEGACY_LOCK}`)
+      } else console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}`)
+      const wait = lent ? ['-w', String(LOCK_WAIT_WITH_TURN), '-E', String(RETRY)] : []
+      updateTicket(id, { lockAsked: Date.now() })
+      child = spawn('flock', [...wait, overlap ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
+        cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}) },
+      })
+      const code = await new Promise((done) => {
+        child.once('error', (e) => { console.log(`heavy: could not start flock: ${e.message}`); done(127) })
+        child.once('exit', (c, sig) => done(c ?? 128 + (sig === 'SIGKILL' ? 9 : 15)))
+      })
+      child = null
+      lent?.()
+      if (lent) updateTicket(id, { turnTaken: null })
+      if (code === RETRY && lent && !readTicket(id)?.started) console.log(`heavy: ${id} no heavy.lock in ${LOCK_WAIT_WITH_TURN} s; gave its GPU turn back`)
+      if (code === RETRY && !stopping) {
+        updateTicket(id, { state: 'waiting', exec: null, started: null })
+        await sleep(3000 + Math.random() * 4000)
+        continue
+      }
+      const done = readTicket(id) ?? t
+      trimLog(join(jobDir(id), 'out.log'))
+      rmSync(ticketFile(id), { force: true })
+      const entry = logJob(done, code, stopping ? 'cancelled' : code === 0 ? 'ok' : 'failed')
+      console.log(`heavy: ${id} ended ${code}: waited ${secs(entry.waitMs)}, ran ${secs(entry.runMs)}`)
+      process.exit(code)
+    }
+    if (Date.now() - said > 60_000) {
+      said = Date.now()
+      const ahead = live.filter((o) => sameLine(o, t, overlap) && o.id !== t.id && (o.state === 'running' || order(o, t) < 0))
+      const why = ahead.length ? ahead.map((o) => `${o.kind}${o.label ? ` ${o.label}` : ''} (${o.state})`).join(', ')
+        : legacyWaits ? 'a lane on flock'
+          : t.cls === 'gpu' ? `a free GPU turn (held by ${gpuTurns().map((h) => `pid ${h.pid} ${h.what.slice(0, 80)}`).join('; ') || 'nobody'})` : 'nobody'
+      console.log(`heavy: ${id} waiting for ${why}`)
+    }
+    await sleep(500)
+  }
+}
+
+/** Kills `pid` (and its group, when it leads one) with TERM, then KILL after `graceMs`; never another process. */
+async function stopPid(pid, graceMs = 4000) {
+  if (!pidAlive(pid)) return
+  const leads = (() => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[2] === String(pid) } catch { return false } })()
+  const signal = (sig) => { try { process.kill(leads ? -pid : pid, sig) } catch { /* gone */ } }
+  signal('SIGTERM')
+  const until = Date.now() + graceMs
+  while (Date.now() < until && pidAlive(pid)) await sleep(100)
+  signal('SIGKILL')
+}
+
+/**
+ * Resident memory (MB) of every process in the process groups `pgids`, from /proc: what a job and the daemon it
+ * started hold, sampled while it runs, so the log says how much a bake or capture needs beside another.
+ */
+export function groupRssMb(pgids) {
+  const want = new Set(pgids.map(String))
+  let kb = 0
+  for (const n of readdirSync('/proc')) {
+    if (!/^\d+$/.test(n)) continue
+    try {
+      const stat = readFileSync(`/proc/${n}/stat`, 'utf8').split(') ').pop().split(' ')
+      if (!want.has(stat[2])) continue
+      kb += Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${n}/status`, 'utf8'))?.[1] ?? 0)
+    } catch { /* gone meanwhile */ }
+  }
+  return Math.round(kb / 1024)
+}
+
+/** Every workbench daemon this job's state file names, started or starting: its process and its page server. */
+export function jobDaemons(id) {
+  const state = join(jobDir(id), 'daemon.json')
+  const pids = []
+  const st = readJson(state)
+  if (st) pids.push(st.pid, st.serverPid)
+  const starting = readJson(`${state}.starting`)
+  if (starting) pids.push(starting.pid)
+  return [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))]
+}
+
+/** Inside the lock: a GPU turn for a GPU job, the job itself, and everything it started stopped after. */
+async function exec(id) {
+  const t0 = updateTicket(id, { exec: me(), started: Date.now(), turnAt: null })
+  if (!t0) process.exit(1)
+  // What the job reads, as it is now (the bake it captures may have finished after it was submitted).
+  const t = updateTicket(id, { inputs: (t0.inputs ?? []).map(hashEntry) })
+  const dir = jobDir(id), tmp = join(dir, 'tmp')
+  mkdirSync(tmp, { recursive: true })
+  const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
+  const env = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id }
+  delete env.VW_HEAVY_TURN_LENT
+  // The runner's turn, lent on to the job; any other turn or every-turn hold from the submitting shell is not this job's.
+  for (const k of ['ENGINE_QUIET', 'ENGINE_QUIET_REF', ...(lent ? [] : ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF'])]) { delete env[k]; delete process.env[k] }
+  let back = null
+  if (lent) {
+    env.VW_WORKBENCH_START_MS ??= '300000'
+    updateTicket(id, { turnAt: Date.now() })
+  } else if (t.cls === 'gpu') {
+    // Briefly: the runner saw a turn free; if another took it meanwhile, the lock goes to the next job.
+    process.env.ENGINE_TURN_WAIT ??= '10'
+    const { turn } = await import(pathToFileURL(join(t.worktree, 'engine', 'test', 'kit.mjs')).href)
+    try { back = await turn({ mine: false }) } catch (e) {
+      console.log(`heavy: ${id} no GPU turn yet, giving the lock back: ${e instanceof Error ? e.message.split('\n')[0] : e}`)
+      process.exit(RETRY)
+    }
+    Object.assign(env, back.env)
+    env.VW_WORKBENCH_START_MS ??= '300000'
+    updateTicket(id, { turnAt: Date.now() })
+  }
+  const job = spawn(t.argv[0], t.argv.slice(1), { cwd: t.cwd, env, detached: true, stdio: 'inherit' })
+  updateTicket(id, { jobPid: job.pid })
+  let peakRssMb = 0
+  const sampler = setInterval(() => { try { peakRssMb = Math.max(peakRssMb, groupRssMb([job.pid, ...jobDaemons(id)])) } catch { /* no /proc */ } }, 2000)
+  let signalled = null
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { signalled = sig; try { process.kill(-job.pid, 'SIGTERM') } catch { /* gone */ } })
+  const code = await new Promise((done) => {
+    job.once('error', (e) => { console.log(`heavy: could not start ${t.argv[0]}: ${e.message}`); done(127) })
+    job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
+  })
+  clearInterval(sampler)
+  updateTicket(id, { peakRssMb, outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
+  // Whatever the job left: its own process group, then any daemon its state file names (spawned detached, so in a
+  // group of its own), each by its process number.
+  await stopPid(job.pid, 2000)
+  try { process.kill(-job.pid, 'SIGKILL') } catch { /* none left */ }
+  const left = jobDaemons(id).filter(pidAlive)
+  for (const pid of left) await stopPid(pid)
+  if (left.length) console.log(`heavy: ${id} stopped ${left.length} process(es) its job left running: ${left.join(', ')}`)
+  back?.()
+  rmSync(tmp, { recursive: true, force: true })
+  for (const f of ['daemon.json', 'daemon.json.starting']) rmSync(join(dir, f), { force: true })
+  process.exit(signalled ? 143 : code)
+}
+
+/** Waits for job `id` to end (its exit code) or for `maxMs` (STILL_GOING), saying where it is now and then. */
+async function waitFor(id, maxMs = Infinity) {
+  const began = Date.now()
+  let said = 0
+  for (;;) {
+    const ended = readLog().findLast((e) => e.id === id)
+    if (ended) {
+      const log = join(jobDir(id), 'out.log')
+      let tail = ''
+      try { tail = tailOf(log).split('\n').slice(-40).join('\n') } catch { /* pruned */ }
+      console.log(`${tail}\nheavy: ${id} ${ended.how} (exit ${ended.code}): waited ${secs(ended.waitMs)}, ran ${secs(ended.runMs)}; log ${log}`)
+      return ended.code ?? 1
+    }
+    // A job whose runner and job have both ended with no exit record is logged as lost here (never as done).
+    liveTickets()
+    const t = readTicket(id)
+    if (!t && !readLog().some((e) => e.id === id)) {
+      await sleep(1000)
+      if (!readLog().some((e) => e.id === id)) { console.log(`heavy: no job ${id} queued, running or logged`); return 1 }
+      continue
+    }
+    if (Date.now() - began > maxMs) {
+      console.log(`heavy: ${id} still ${t?.state ?? 'going'}; wait again: node engine/heavy.mjs wait ${id}`)
+      return STILL_GOING
+    }
+    if (t && Date.now() - said > 60_000) {
+      said = Date.now()
+      const live = liveTickets(), overlap = readConfig().overlap
+      const ahead = live.filter((o) => sameLine(o, t, overlap) && o.id !== t.id && (o.state === 'running' || order(o, t) < 0)).length
+      console.log(t.state === 'running' ? `heavy: ${id} running ${secs(Date.now() - (t.turnAt ?? t.started ?? Date.now()))}` : `heavy: ${id} waiting, ${ahead} ahead`)
+    }
+    await sleep(1000)
+  }
+}
+
+/** Who holds the machine's GPU turns (engine/test/kit.mjs places), read from disk. */
+function gpuTurns() {
+  let names = []
+  try { names = readdirSync(TURNS_DIR) } catch { return [] }
+  return names.filter((n) => /^\d+$/.test(n)).map((n) => {
+    const lease = readJson(join(TURNS_DIR, n, 'lease'))
+    let pid = NaN
+    try { pid = Number(readFileSync(join(TURNS_DIR, n, 'pid'), 'utf8')) } catch { /* not said yet */ }
+    return { turn: n, pid, since: lease?.since ?? null, what: commandOf(pid) || lease?.what || '?' }
+  })
+}
+
+/** Whether a GPU turn is free, or held by a process gone or no longer renewing its lease (kit.mjs takes those back). */
+export function gpuTurnFree() {
+  const turns = Number(process.env.ENGINE_TURNS ?? 2)
+  const held = gpuTurns().filter((h) => {
+    if (!pidAlive(h.pid)) return false
+    const lease = readJson(join(TURNS_DIR, h.turn, 'lease'))
+    return !lease || !(lease.leaseMs > 0) || Date.now() - (lease.renewed ?? lease.since) <= lease.leaseMs
+  })
+  return held.length < turns
+}
+
+function status({ last = 10, json = false } = {}) {
+  const live = liveTickets(), { overlap } = readConfig()
+  const legacy = legacyLock(), turns = gpuTurns(), done = readLog().slice(-last)
+  if (json) { console.log(JSON.stringify({ overlap, running: live.filter((t) => t.state === 'running'), waiting: live.filter((t) => t.state !== 'running'), legacy, turns, last: done }, null, 2)); return }
+  const now = Date.now()
+  const where = (t) => (t.worktree === t.cwd ? basename(t.worktree) : `${basename(t.worktree)}/${relative(t.worktree, t.cwd)}`)
+  const name = (t) => `${t.kind}${t.label ? ` ${t.label}` : ''}`
+  const out = [`heavy queue: ${overlap ? 'one cpu and one gpu job at a time' : 'one heavy job at a time'}  (log ${LOG})`]
+  const running = live.filter((t) => t.state === 'running'), waiting = live.filter((t) => t.state !== 'running')
+  out.push(`running (${running.length}):`)
+  const doing = (t) => (!t.started ? `first in line${t.turnTaken ? `, holding a GPU turn ${secs(now - t.turnTaken)}` : ''}, waiting ${secs(now - t.submitted)} so far for heavy.lock`
+    : t.cls === 'gpu' && !t.turnAt ? `has heavy.lock, waiting for a GPU turn (${secs(now - t.submitted)} since it came)`
+      : `waited ${secs((t.turnAt ?? t.started) - t.submitted)}, running ${secs(now - (t.turnAt ?? t.started))}`)
+  for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  ${doing(t)}`)
+  out.push(`waiting (${waiting.length}):`)
+  waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''}`))
+  const others = (list) => list.filter((l) => !l.queue)
+  out.push(`lanes still on flock (${LEGACY_LOCK}): ${others(legacy.held).map((l) => `holding pid ${l.pid} ${l.what.slice(0, 100)}`).join('; ') || 'none holding'}; ${others(legacy.waiting).length} waiting`)
+  for (const l of others(legacy.waiting)) out.push(`    waiting pid ${l.pid} ${l.what.slice(0, 110)}`)
+  out.push(`GPU turns: ${turns.length ? '' : 'none held'}`)
+  for (const h of turns) out.push(`  turn ${h.turn}: pid ${h.pid} since ${h.since ? secs(now - h.since) : '?'} ago: ${h.what.slice(0, 110)}`)
+  out.push(`last ${done.length}:`)
+  for (const e of done) out.push(`  ${new Date(e.ended).toTimeString().slice(0, 8)}  ${e.how.padEnd(9)} exit ${String(e.code ?? '-').padEnd(3)} wait ${secs(e.waitMs).padEnd(8)} run ${secs(e.runMs).padEnd(8)} ${e.peakRssMb ? `${(e.peakRssMb / 1024).toFixed(1)} GB` : '-'}  ${name(e)}  ${basename(e.worktree ?? '')}`)
+  console.log(out.join('\n'))
+}
+
+function cancel(id) {
+  const t = readTicket(id)
+  if (!t) { console.log(`heavy: no live job ${id}`); return 1 }
+  const who = alive(t.runner) ? t.runner : alive(t.exec) ? t.exec : null
+  if (!who) { rmSync(ticketFile(id), { force: true }); logJob(t, null, 'cancelled'); console.log(`heavy: ${id} removed`); return 0 }
+  process.kill(who.pid, 'SIGTERM')
+  console.log(`heavy: ${id} cancelling (pid ${who.pid})`)
+  return 0
+}
+
+/** Parses `[--prio p] [--label l] [--max s] [--last n] [--json] [--] rest`: flags before `--` (or before the first other word for kinds that take a script's own arguments). */
+export function parseHeavyArgs(argv) {
+  const opts = {}, rest = []
+  let i = 0
+  for (; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--') { i++; break }
+    const [name, given] = a.split(/=(.*)/s)
+    if (name === '--prio' || name === '--label' || name === '--max' || name === '--last') { opts[name.slice(2)] = given ?? argv[++i]; continue }
+    if (name === '--input' || name === '--output') { (opts[`${name.slice(2)}s`] ??= []).push(given ?? argv[++i]); continue }
+    if (a === '--json') { opts.json = true; continue }
+    break
+  }
+  rest.push(...argv.slice(i))
+  return { opts, rest }
+}
+
+const USAGE = `usage:
+  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--input <path>]... [--output <path>]... [--] <args...>
+  node engine/heavy.mjs wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
+  node engine/heavy.mjs <kind> [--prio ...] [--label ...] [--] <args...>   (submit and wait)
+  node engine/heavy.mjs status [--last <n>] [--json]
+  node engine/heavy.mjs cancel <id>
+  node engine/heavy.mjs config overlap on|off
+kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls})`).join(', ')}`
+
+async function main() {
+  const [cmd, ...argv] = process.argv.slice(2)
+  if (cmd === '_run') return runner(argv[0])
+  if (cmd === '_exec') return exec(argv[0])
+  if (!cmd || cmd === '--help' || cmd === 'help') { console.log(USAGE); return 0 }
+  if (cmd === 'status') { const { opts } = parseHeavyArgs(argv); status({ last: Number(opts.last ?? 10), json: !!opts.json }); return 0 }
+  if (cmd === 'wait') { const { opts, rest } = parseHeavyArgs(argv.slice(1)); return waitFor(argv[0] ?? rest[0], opts.max ? Number(opts.max) * 1000 : Infinity) }
+  if (cmd === 'cancel') return cancel(argv[0])
+  if (cmd === 'config') {
+    if (argv[0] !== 'overlap' || !['on', 'off'].includes(argv[1])) { console.log(USAGE); return 2 }
+    writeJson(CONFIG, { ...readConfig(), overlap: argv[1] === 'on' })
+    console.log(`heavy: overlap ${argv[1]}`)
+    return 0
+  }
+  const submitOnly = cmd === 'submit'
+  const kind = submitOnly ? argv[0] : cmd
+  if (!KINDS[kind]) { console.log(`heavy: unknown command or kind "${kind}"\n${USAGE}`); return 2 }
+  const { opts, rest } = parseHeavyArgs(submitOnly ? argv.slice(1) : argv)
+  // A capture's asset, so its record names the bake's files it reads.
+  let assetId = null
+  if (kind === 'capture' && rest[0]) {
+    try {
+      const { resolveWorkbenchSuite } = await import(pathToFileURL(join(WORKTREE, 'engine', 'sf', 'workbench-suites.mjs')).href)
+      assetId = resolveWorkbenchSuite(rest[0], valueOf(rest, 'shots')).assetId
+    } catch { /* a suite it cannot read: the folder alone */ }
+  }
+  const job = submit(kind, rest, { prio: opts.prio ?? 'normal', label: opts.label ?? '', inputs: opts.inputs ?? [], outputs: opts.outputs ?? [], assetId })
+  console.log(JSON.stringify(job))
+  if (submitOnly) return 0
+  return waitFor(job.id)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === SELF) {
+  main().then((code) => { if (typeof code === 'number') process.exitCode = code }, (e) => { console.error(`heavy: ${e instanceof Error ? e.message : e}`); process.exitCode = 1 })
+}
