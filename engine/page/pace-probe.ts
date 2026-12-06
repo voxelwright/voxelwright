@@ -10,7 +10,11 @@
 //                  not a present: Chrome gives the page no present time for a WebGPU canvas. The rAF timestamp is
 //                  the frame's vsync-aligned begin time, so it measures when the page was let draw, at the display's
 //                  own rate (a lock at 30 on a 120 Hz panel is every fourth refresh).
-//   targetMs       the interval the frame pacer locks to (features/pacing.ts), 0 when every refresh is drawn.
+//   targetMs       the interval the frame pacer locks to (features/pacing.ts `interval`: a whole number of refreshes,
+//                  30.3 ms for Quality on 165 Hz), 0 when every refresh is drawn.
+//   refreshMs      the display's refresh period the pacer measured from every rAF timestamp, drawn or let go by
+//                  (perf-mode.ts `createRefreshMeter`): what the analyser counts vsyncs in. A clean lock's own
+//                  intervals hold no shorter period (every one is 5 refreshes), so this column is what says it.
 //   simSteps       fixed sim steps the frame ran (perf-mode.ts `createFixedStep`).
 //   CPU buckets    from main.ts's per-frame `laps` (see `CPU_BUCKETS`), plus `gapMs`: from the end of the last
 //                  drawn frame's work to the start of this one (idle waiting for vsync, and every other task: worker
@@ -34,6 +38,7 @@
 //
 // Strictly erasable TypeScript (Node strips the types): engine/test/frame-pace.mjs imports it as it is.
 import type { StudioExtension } from './studio/types.ts'
+import { refreshPeriodOf } from './perf-mode.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // What is recorded
@@ -123,6 +128,8 @@ export interface PaceRing {
   count: number
   readonly presentDtMs: Float32Array
   readonly targetMs: Float32Array
+  /** The display's refresh period the pacer measured when the frame was drawn (NaN when the page gave none). */
+  readonly refreshMs: Float32Array
   readonly simSteps: Uint16Array
   readonly flags: Uint8Array
   /** Which frame each row holds (`paceProbe.frame`): the clock's words, read back a frame or two later, land only
@@ -144,7 +151,7 @@ export interface PaceRing {
 export function createPaceRing(size = PACE_FRAMES): PaceRing {
   return {
     size, count: 0,
-    presentDtMs: new Float32Array(size), targetMs: new Float32Array(size),
+    presentDtMs: new Float32Array(size), targetMs: new Float32Array(size), refreshMs: new Float32Array(size).fill(NaN),
     simSteps: new Uint16Array(size), flags: new Uint8Array(size), serial: new Uint32Array(size), events: new Uint16Array(size),
     cpu: new Float32Array(size * NC).fill(NaN), gpu: new Float32Array(size * NG).fill(NaN), gpuStatus: new Uint8Array(size * NG), eye: new Float32Array(size * 3),
     renderScale: new Float32Array(size).fill(NaN), shed: new Uint8Array(size),
@@ -154,7 +161,7 @@ export function createPaceRing(size = PACE_FRAMES): PaceRing {
 /** Clears the ring in place (no allocation). */
 export function clearPaceRing(r: PaceRing): void {
   r.count = 0
-  r.flags.fill(0); r.serial.fill(0); r.events.fill(0); r.cpu.fill(NaN); r.gpu.fill(NaN); r.gpuStatus.fill(0); r.renderScale.fill(NaN); r.shed.fill(0)
+  r.refreshMs.fill(NaN); r.flags.fill(0); r.serial.fill(0); r.events.fill(0); r.cpu.fill(NaN); r.gpu.fill(NaN); r.gpuStatus.fill(0); r.renderScale.fill(NaN); r.shed.fill(0)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -174,7 +181,11 @@ export interface PaceStart {
   readonly on: boolean
   /** Frames the ring holds (`?pace-frames=`), PACE_FRAMES unless a run longer than two minutes at 30 fps asks for more. */
   readonly frames?: number
-  /** Frames a second the pacer locks drawing at, 0 for every refresh (features/pacing.ts `rate`). */
+  /** The pacer's interval, ms, 0 for every refresh (features/pacing.ts `interval`). */
+  readonly targetMs?: () => number
+  /** The display's refresh period the pacer measured, ms (features/pacing.ts `refreshMs`). */
+  readonly refreshMs?: () => number
+  /** Frames a second the pacer locks drawing at, 0 for every refresh: read only when `targetMs` is not given (tests). */
   readonly rate?: () => number
   /** Whether the page has a frame clock to read GPU times from (`timestamp-query`; main.ts `gpu.canTime`). */
   readonly clocked?: boolean
@@ -182,7 +193,8 @@ export interface PaceStart {
 
 let on = false
 let ring: PaceRing | null = null
-let rate: () => number = () => 0
+let targetOf: () => number = () => 0
+let refreshOf: () => number = () => NaN
 /** The last drawn frame's rAF timestamp [0], when its work ended [1], and when this frame's began [2]: in a typed
  *  array, because a double stored in a module-level `let` is boxed afresh on every store, and the recorder must
  *  allocate nothing (engine/test/frame-pace.mjs measures it). */
@@ -217,7 +229,8 @@ export function paceRan(bucket: number): void {
 /** Whether the probe is recording. */
 export const paceOn = (): boolean => on
 
-/** Counts the display's refresh over 120 rAF ticks of its own (once, at start). */
+/** Counts the display's refresh over 120 rAF ticks of its own (once, at start): the period every delta is a whole
+ *  number of (`refreshPeriodOf`), not their median, which read 83 Hz on a 165 Hz panel whose page was behind. */
 function measureDisplay(): void {
   if (typeof requestAnimationFrame !== 'function') return
   const deltas = new Float64Array(120)
@@ -226,9 +239,8 @@ function measureDisplay(): void {
     if (n >= 0) deltas[n] = t - last
     last = t
     if (++n < deltas.length) { requestAnimationFrame(tick); return }
-    const sorted = Array.from(deltas).sort((a, b) => a - b)
-    const mid = sorted[sorted.length >> 1]
-    stats.displayHz = mid > 0 ? Math.round(1000 / mid) : 0
+    const p = refreshPeriodOf(deltas)
+    stats.displayHz = p ? Math.round(1000 / p) : 0
   }
   requestAnimationFrame(tick)
 }
@@ -284,7 +296,9 @@ export const paceProbe = {
     on = true
     startedAt = new Date().toISOString()
     ring = createPaceRing(opts.frames && opts.frames > 0 ? Math.min(Math.floor(opts.frames), PACE_FRAMES_MAX) : PACE_FRAMES)
-    rate = opts.rate ?? (() => 0)
+    const rate = opts.rate
+    targetOf = opts.targetMs ?? (rate ? () => { const fps = rate(); return fps > 0 ? 1000 / fps : 0 } : () => 0)
+    refreshOf = opts.refreshMs ?? (() => NaN)
     clocked = opts.clocked === true
     measureDisplay()
     registerWhenStudio(paceExtension())
@@ -298,8 +312,8 @@ export const paceProbe = {
     r.count++
     r.presentDtMs[row] = now - clocks[0]
     clocks[0] = now
-    const fps = rate()
-    r.targetMs[row] = fps > 0 ? 1000 / fps : 0
+    r.targetMs[row] = targetOf()
+    r.refreshMs[row] = refreshOf()
     r.flags[row] = 0
     r.serial[row] = ++serial
     r.events[row] = 0
@@ -424,6 +438,8 @@ export interface PaceDump {
   frames: number
   presentDtMs: (number | null)[]
   targetMs: number[]
+  /** The pacer's measured refresh period per frame (absent in dumps from before #704's divisor pacer). */
+  refreshMs?: (number | null)[]
   simSteps: number[]
   drawn: boolean[]
   events: number[]
@@ -442,13 +458,14 @@ export function dumpPaceRing(r: PaceRing, meta: Record<string, unknown> = {}, la
   const held = Math.min(r.count, r.size)
   const n = last !== undefined ? Math.max(0, Math.min(held, Math.floor(last))) : held
   const first = r.count - n
-  const out: PaceDump = { schema: PACE_SCHEMA, meta, frames: n, presentDtMs: [], targetMs: [], simSteps: [], drawn: [], events: [], eye: [], cpu: {}, gpu: {}, renderScale: [], shed: [] }
+  const out: PaceDump = { schema: PACE_SCHEMA, meta, frames: n, presentDtMs: [], targetMs: [], refreshMs: [], simSteps: [], drawn: [], events: [], eye: [], cpu: {}, gpu: {}, renderScale: [], shed: [] }
   for (const name of CPU_BUCKETS) out.cpu[name] = []
   for (const name of GPU_BUCKETS) out.gpu[name] = { ms: [], status: [] }
   for (let j = 0; j < n; j++) {
     const i = (first + j) % r.size
     out.presentDtMs.push(num(r.presentDtMs[i]))
     out.targetMs.push(Math.round(r.targetMs[i] * 1000) / 1000)
+    out.refreshMs!.push(num(r.refreshMs[i]))
     out.simSteps.push(r.simSteps[i])
     out.drawn.push((r.flags[i] & DRAWN) !== 0)
     out.events.push(r.events[i])
@@ -479,11 +496,6 @@ export const PACE_STANDARD = { lockPct: 95, sawtoothP95Ms: 2.5, hitches25x: 0 } 
 export const RAW_LOCK_TOLERANCE_MS = 1.5
 /** An interval over this was a discontinuity the raw figures leave out (the vsync figures count it as a hitch). */
 export const RAW_DISCONTINUITY_MS = 1000
-/** An interval under this is not a refresh (a duplicate rAF callback); it is left out of the period measurement. */
-const PERIOD_FLOOR_MS = 3
-/** The refresh cluster spans this ratio (rAF jitter on one refresh is a few percent; the next refresh is +50% or more). */
-const PERIOD_CLUSTER_RATIO = 1.2
-
 /** Nearest-rank percentile of finite values (`p` 0..100): the smallest value with at least p% of values at or below it. */
 export function percentile(values: readonly number[], p: number): number | null {
   const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b)
@@ -496,31 +508,30 @@ const median = (values: readonly number[]): number | null => percentile(values, 
 const r3 = (v: number | null): number | null => (v === null ? null : Math.round(v * 1000) / 1000)
 
 /**
- * The display's refresh period measured from the run's own intervals: the median of the smallest-interval cluster
- * (the first group of intervals within 20% of each other that holds at least 3 intervals and 1% of the run, so one
- * stray short interval is no cluster). A run that never presents on one refresh (a clean 30 on a 60 Hz screen) shows
- * only its target's cluster; `displayHz` (what the probe counted at start) then says the refresh is a divisor of it.
- * Returns null when there are no intervals to measure.
+ * The display's refresh period for a run (#704), from the best source it has:
+ *   1. `recorded`: the pacer's own measurement, recorded each frame (`refreshMs`); its median. It saw every refresh,
+ *      the ones it let go by too, so it holds even for a clean lock whose intervals are all 5 refreshes.
+ *   2. The intervals' common period (perf-mode.ts `refreshPeriodOf`): the largest period every interval is a whole
+ *      number of. Performance at 165 Hz drew on 3, 4 or 5 refreshes and never 1: its smallest interval was 18.2 ms,
+ *      which the old reading took as the period (`lockPct` 67.9% where the page drew no refresh it was asked to).
+ *   3. `displayHz`, the probe's own count at start, when the intervals are all one multiple of it.
+ * When 1 and 2 disagree (2 is not a whole multiple of 1), `from` says so and 1 is used.
  */
-export function measurePeriod(intervals: readonly number[], displayHz = 0): { periodMs: number; from: string } | null {
-  const v = intervals.filter((x) => Number.isFinite(x) && x >= PERIOD_FLOOR_MS).sort((a, b) => a - b)
-  if (!v.length) return null
-  const need = Math.max(3, Math.ceil(v.length * 0.01))
-  let cluster: number[] | null = null
-  for (let lo = 0; lo < v.length && !cluster; lo++) {
-    let hi = lo
-    while (hi < v.length && v[hi] <= v[lo] * PERIOD_CLUSTER_RATIO) hi++
-    if (hi - lo >= need) cluster = v.slice(lo, hi)
+export function measurePeriod(intervals: readonly number[], displayHz = 0, recorded: readonly number[] = []): { periodMs: number; from: string } | null {
+  const rec = median(recorded.filter((x) => Number.isFinite(x) && x > 0))
+  const common = refreshPeriodOf(intervals.filter((x) => Number.isFinite(x)))
+  if (rec !== null) {
+    if (common === null) return { periodMs: rec, from: 'pacer refresh (recorded)' }
+    const k = common / rec, whole = Math.round(k)
+    const agrees = whole >= 1 && Math.abs(k - whole) < 0.05 * whole
+    return { periodMs: rec, from: agrees ? `pacer refresh (recorded; the intervals' common period ${r3(common)} ms is ${whole === 1 ? 'the same' : `${whole} of it`})` : `pacer refresh (recorded; the intervals' common period ${r3(common)} ms disagrees)` }
   }
-  const c = median(cluster ?? v)!
-  const fromRun = cluster ? 'smallest interval cluster' : 'median interval'
-  // The smallest cluster is the refresh only if it is not itself several refreshes: against the counted display rate,
-  // a cluster of about two or more refreshes is the target's, and the display's period is the one to count in.
+  if (common === null) return null
   if (displayHz > 0) {
-    const p = 1000 / displayHz
-    if (c >= 1.7 * p) return { periodMs: p, from: `display ${displayHz} Hz (no interval on a single refresh; the smallest cluster is ${r3(c)} ms)` }
+    const p = 1000 / displayHz, k = common / p, whole = Math.round(k)
+    if (whole >= 2 && Math.abs(k - whole) < 0.05 * whole) return { periodMs: p, from: `display ${displayHz} Hz (every interval is ${whole} refreshes or a multiple: the intervals' common period ${r3(common)} ms)` }
   }
-  return { periodMs: c, from: fromRun }
+  return { periodMs: common, from: 'intervals\' common period' }
 }
 
 export interface BlameLine { bucket: string; kind: 'cpu' | 'gpu'; frame: 'previous' | 'this'; ms: number; baselineMs: number; excessMs: number }
@@ -554,12 +565,16 @@ export interface RawPace {
 }
 
 export interface PaceReport {
-  schema: 'voxelwright.pace-report/2'
+  schema: typeof PACE_REPORT_SCHEMA
   frames: number
   intervals: number
   /** The display's refresh period, measured from the run (see `measurePeriod`), and where it came from. */
   periodMs: number | null
   periodFrom: string
+  /** `1000 / periodMs`, to one decimal. */
+  refreshHz: number | null
+  /** The rate the lock asks of the display: `1000 / targetMs`, to one decimal (33 for Quality on 165 Hz). */
+  targetFps: number | null
   /** The page's pacing mode in refreshes per frame (30 on a 60 Hz screen is 2, 60 on 60 Hz is 1). */
   targetVsyncs: number
   /** `targetVsyncs * periodMs`. */
@@ -587,11 +602,17 @@ export interface PaceReport {
   definitions: Record<string, string>
 }
 
+/** Report schema: /3 since #704's divisor pacer (the period from the pacer's own refresh or the intervals' common
+ *  period, `refreshHz` and `targetFps`). A /2 report's period may be several refreshes: judge it again from its ring. */
+export const PACE_REPORT_SCHEMA = 'voxelwright.pace-report/3'
+
 export const PACE_DEFINITIONS = {
   presentDtMs: 'requestAnimationFrame timestamp delta between consecutive drawn (pacer-admitted) frames; not a present time',
-  periodMs: 'the display\'s refresh period measured from the run: the median of the smallest-interval cluster (intervals within 20% of each other, at least 3 and 1% of the run); when no interval is on a single refresh and the probe counted the display rate, that rate\'s period',
+  periodMs: 'the display\'s refresh period: the median of the pacer\'s own measurement recorded each frame (refreshMs, from every rAF timestamp); without it, the largest period every interval is a whole number of (perf-mode.ts refreshPeriodOf); when every interval is one multiple of the probe\'s counted display rate, that rate\'s period',
+  refreshHz: '1000 / periodMs',
+  targetFps: '1000 / targetMs: the rate the lock asks of this display (a whole fraction of refreshHz)',
   vsyncs: 'max(1, round(presentDtMs / periodMs)): the interval in whole refreshes',
-  targetVsyncs: 'the page\'s pacing mode in refreshes per frame: max(1, round(pacer lock ms / periodMs)); 1 when every refresh is drawn',
+  targetVsyncs: 'the pacer\'s lock in refreshes per frame: max(1, round(the targetMs column\'s median non-zero value / periodMs)); 1 when every refresh is drawn',
   lockPct: '100 * share of intervals with vsyncs === targetVsyncs',
   sawtoothP95: 'nearest-rank 95th percentile of |vsyncs[i] - vsyncs[i-1]| * periodMs over consecutive frames, in ms: 0 is even, any alternation scores a whole period',
   alternatingPct: '100 * share of consecutive frame pairs with vsyncs[i] !== vsyncs[i-1]',
@@ -649,7 +670,7 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
   const raw = rawFigures(dts, d, opts.targetMs)
 
   const finite = dts.filter((v) => Number.isFinite(v))
-  const measured = measurePeriod(finite, hz)
+  const measured = measurePeriod(finite, hz, (d.refreshMs ?? []).filter((v): v is number => v !== null))
   let periodMs: number | null = measured?.periodMs ?? (hz > 0 ? 1000 / hz : null)
   let periodFrom = measured?.from ?? (hz > 0 ? `display ${hz} Hz` : 'none')
   let wantMs = 0, targetFrom: string
@@ -660,7 +681,7 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
   const period = periodMs
   // Nothing in the run was shorter than the lock and the probe counted no display rate: the lock's own interval is the
   // only period there is, so a locked 30 on a 60 Hz screen would read as one refresh a frame. Say so.
-  if (wantMs > 0 && hz === 0 && Math.abs(period - wantMs) / wantMs < 0.15) periodFrom += ' (equal to the pacer lock: no shorter interval and no display rate, so refreshes are not resolved)'
+  if (wantMs > 0 && hz === 0 && !d.refreshMs?.some((v) => v !== null) && Math.abs(period - wantMs) / wantMs < 0.15) periodFrom += ' (equal to the pacer lock: no shorter interval and no display rate, so refreshes are not resolved)'
   const targetVsyncs = Math.max(1, Math.round(wantMs / period))
   const missedAt = targetVsyncs + 1
   const freezeAt = Math.ceil(2.5 * targetVsyncs)
@@ -735,11 +756,13 @@ export function analysePace(d: PaceDump, opts: { targetMs?: number; top?: number
   const lockPct = ints.length ? Math.round((inLock / ints.length) * 10000) / 100 : null
   const sawtoothP95 = r3(percentile(saw, 95))
   return {
-    schema: 'voxelwright.pace-report/2',
+    schema: PACE_REPORT_SCHEMA,
     frames: n,
     intervals: ints.length,
     periodMs: r3(period),
     periodFrom,
+    refreshHz: Math.round(10000 / period) / 10,
+    targetFps: Math.round(10000 / targetMs) / 10,
     targetVsyncs,
     targetMs: r3(targetMs)!,
     targetFrom,
