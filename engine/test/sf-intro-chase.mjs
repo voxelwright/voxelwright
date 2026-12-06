@@ -44,6 +44,8 @@ const looks = arg('look', '').split(',').filter(Boolean).map(Number)
 const hour = Number(arg('hour', '16'))
 /** The I-80 to 101 ramp, metres along the route, where a racer kept to the line by x and z alone went down to the street beneath. */
 const RAMP = [5930, 6045], DECK_SLACK = 25
+/** The roadblock's police stand at least this far before its barrier (metres), turned at least this far across the road (degrees). */
+const BLOCK_CLEAR_M = 10, BLOCK_TURN_DEG = 30
 mkdirSync(out, { recursive: true })
 const failures = [], notes = []
 const fail = (why) => { failures.push(why); console.log(`  FAIL ${why}`) }
@@ -72,7 +74,7 @@ try {
   const answer = (p, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`the page did not answer ${what} in 60 s`)), 60_000))])
   const sample = () => answer(page.evaluate(({ M }) => {
     const e = globalThis.engine, i = e.intro, k3 = e.alive.riding, w = k3 && e.alive.where(k3)
-    const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, y: c.y, z: c.z, v: c.v, wait: c.wait })) : []
+    const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, y: c.y, z: c.z, v: c.v, h: c.heading, wait: c.wait })) : []
     return { state: i.state, m: i.metres, lost: i.lost, police: i.police, cars, at: w ? [w.at[0], w.at[1], w.at[2]] : null, ground: w ? w.at[1] - k3.size[1] * 0.5 : NaN, roads: w ? e.street.roads(w.at[0], w.at[2], 300).length : 0, kmh: e.alive.telemetry?.kmh ?? 0, gear: e.alive.telemetry?.gear ?? 0, heat: k3 ? (e.alive.damage(k3)?.hoodDamage ?? 0) : 0, events: i.events.length, delivery: e.garages?.delivery ?? null }
   }, { M }), 'a sample')
   const route = await import('../page/intro/chase.ts').then((m) => new m.Route())
@@ -177,7 +179,7 @@ try {
     await page.waitForTimeout(1000)
     // Straight down the lanes into it.
     await drive(Array.from(route.line), 0, 360)
-    let shotBlock = false, shot101 = false
+    let shotBlock = false, shot101 = false, judgedBlock = false
     const t0 = Date.now()
     let wreck = null, said = 0, stood = false, moved = { m: 0, at: Date.now() }
     while (!wreck && Date.now() - t0 < 600_000) {
@@ -189,11 +191,27 @@ try {
       for (const c of s.cars) models.add(c.model)
       if (s.at && Date.now() - t0 > 3000) await lookHud(s, along(s.at[0], s.at[2]))
       if (!shotBlock && s.m > ROADBLOCK_M - 160) { shotBlock = true; await shot('roadblock') }
+      // The roadblock's police, once the K3 is 300 m off: each must stand clear in front of the barrier and turned across
+      // the road. Nose-on against it, dark on its white, they read as part of it from where it is first seen.
+      if (!judgedBlock && s.m > ROADBLOCK_M - 300) {
+        const block = s.cars.filter((c) => s.police.includes(c.id)).map((c) => {
+          route.project(c.x, c.z, route.nearest(c.x, c.z), fix)
+          const p = route.spot(fix.s, fix.i), turn = Math.abs(Math.atan2(Math.sin(c.h - Math.atan2(p.dz, p.dx)), Math.cos(c.h - Math.atan2(p.dz, p.dx))))
+          return { before: ROADBLOCK_M - fix.s / M, turn: Math.min(turn, Math.PI - turn) * 180 / Math.PI }
+        }).filter((c) => c.before > -5 && c.before < 40)
+        if (block.length >= 3) {
+          judgedBlock = true
+          console.log(`  the roadblock's police: ${block.map((c) => `${c.before.toFixed(0)} m before it, turned ${c.turn.toFixed(0)}°`).join('; ')}`)
+          const bad = block.filter((c) => c.before < BLOCK_CLEAR_M || c.turn < BLOCK_TURN_DEG)
+          if (bad.length) fail(`${bad.length} of the roadblock's police stand nose-on against its barrier (under ${BLOCK_CLEAR_M} m before it or turned under ${BLOCK_TURN_DEG}°): they merge into it`)
+        }
+      }
       // The pack on 101 South, looking back, once one is near.
       if (!shot101 && s.m > ROADBLOCK_M - 700 && s.cars.some((c) => s.police.includes(c.id) && c.d < 100)) { shot101 = true; await shot('pack-101', true) }
       wreck = await page.evaluate(() => globalThis.engine.intro.events.find((e) => e.kind === 'wrecked' && e.t >= (globalThis.__since ?? 0)) ?? null)
       if (s.m > ROADBLOCK_M + 20) { fail(`the K3 got through the roadblock (at ${Math.round(s.m)} m)`); break }
     }
+    if (!judgedBlock && !stood) fail("the roadblock's three police were not seen in front of it 300 m out")
     if (!wreck) { if (!stood) fail('driven into the roadblock, the K3 was not wrecked') } else {
       console.log(`  wrecked at ${wreck.s} m (${wreck.note ?? ''})`)
       if (wreck.note !== 'at the roadblock') fail(`the wreck was not counted the roadblock's (${JSON.stringify(wreck)})`)

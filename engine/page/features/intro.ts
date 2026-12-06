@@ -98,6 +98,8 @@ const AXLE = 15
 const APPROACH_M = 1000
 /** The roadblock's police cars are made bodies when the K3 is this near the block (metres). */
 const BLOCK_WAKE_M = 500
+/** Where the roadblock's cars stand: lane (first, middle, last), metres before the barrier, and turned off the road's way (radians). */
+const BLOCK_SPOTS = [{ lane: 0, back: 14, turn: 1.0 }, { lane: 1, back: 20, turn: -1.0 }, { lane: 2, back: 14, turn: 1.0 }]
 /**
  * While the K3 is driven for the player the street's own traffic is held off the route from the pack to this far past
  * the handover (metres): the pilot does not see the street's drawn cars, and the K3 ran into the back of them.
@@ -124,8 +126,6 @@ let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null
 interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number }
 let pack: Cop[] = []
 let blockCars: number[] = []
-/** The roadblock's police cars made bodies (by street id), standing. */
-const blockThings = new Map<number, Thing | null>()
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
 /** The road the location label was last told (`IntroInit.road`), '' for none. */
 let roadTold = ''
@@ -266,23 +266,20 @@ function stageBlock(street: IntroStreet): void {
     held = street.holdLine(line, layers).length > 0
     if (held && !was) log('approach held')
   }
-  if (blockCars.length < 3) {
-    const s = (ROADBLOCK_M - 9) * M, p = route.spot(s)
-    for (const lane of [0, Math.floor(p.lanes / 2), p.lanes - 1].slice(blockCars.length)) {
-      const off = laneOffset(lane, p.lanes)
-      const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: init.police, variant: POLICE_LIVERY, layer: p.layer, emergency: 'police', line: route.line })
+  // Its three Interceptors, made once the K3 is near (bodies: its look's hero, with the livery and strobes, and what it
+  // strikes there is solid; not sooner, as a body is put on the physics' world, which holds the cells only round the
+  // K3). Parked across the lanes, turned to show their doors and light bars, staggered in front of the barrier: nose-on
+  // against it, dark on its white, they read as part of it from where it is first seen.
+  if (blockCars.length < BLOCK_SPOTS.length && fix.s > (ROADBLOCK_M - BLOCK_WAKE_M) * M) {
+    const lanes = route.spot(ROADBLOCK_M * M).lanes
+    for (const spot of BLOCK_SPOTS.slice(blockCars.length)) {
+      const line = introPlant('blockline'), p = route.spot((ROADBLOCK_M - (line ? 9 : spot.back)) * M)
+      const lane = [0, Math.floor(lanes / 2), lanes - 1][spot.lane], off = laneOffset(lane, p.lanes), x = p.x - p.dz * off, z = p.z + p.dx * off
+      if (!init.ready(x, z)) break
+      const made = street.spawnDriven({ at: [x, init.roadTop(Math.round(x), Math.round(z), p.layer), z], heading: headingOf(p.dx, p.dz) + (line ? 0 : spot.turn), model: init.police, variant: POLICE_LIVERY, emergency: 'police' })
       if (!made) break
-      street.pace(made.id, 0)
       blockCars.push(made.id)
-    }
-  }
-  // Standing bodies once the K3 is near (its look's hero, with the livery and strobes; what it strikes there is solid).
-  // (Not sooner: a body is put on the physics' world, which holds the cells only round the K3.)
-  if (fix.s > (ROADBLOCK_M - BLOCK_WAKE_M) * M) {
-    for (const id of blockCars) {
-      if (blockThings.has(id)) continue
-      blockThings.set(id, null)
-      void street.drive(id).then((thing) => { if (thing && blockCars.includes(id)) blockThings.set(id, thing); else if (thing) street.remove(id) })
+      void made.body.then((thing) => { if (thing && !blockCars.includes(made.id)) street.remove(made.id) })
     }
   }
 }
@@ -299,7 +296,6 @@ function clearBlock(street: IntroStreet | null): void {
   if (held && state !== 'pursuit') { street?.holdGrid(null); held = false }
   for (const id of blockCars) street?.remove(id)
   blockCars = []
-  blockThings.clear()
 }
 
 /** A line from a police car to the K3 through the city (x, z cells), by the street's router; null without one. */
