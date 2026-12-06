@@ -194,6 +194,8 @@ interface Car {
   sirenYielding?: boolean
   /** A race's car (`spawnRacer`): the speed it is told to hold, cells a second. It goes through lights and stop signs with a siren's caution. */
   racer?: number
+  /** A race's car kept to a line (`spawnRacer` `line`, x, z cells): at each junction it takes the road nearest the line. */
+  racerLine?: ArrayLike<number>
   /** Accumulated sim time (seconds) held behind a lane obstruction (crater, stalled robotaxi, or stopped car). */
   blockedAheadTime?: number
   /** True when queued behind an obstructed lane so trailing cars proactively change lanes or detour. */
@@ -572,6 +574,16 @@ export interface LaneRoad {
 export function laneOffset(lanes: number, flags: number, lane: number, railShift: number): number {
   return (flags & 1 ? (lane - (lanes - 1) / 2) * LANE_CELLS : (lane + 0.5) * LANE_CELLS) + railShift
 }
+/** How far a place is from a line of x, z pairs (cells). */
+export function offLine(line: ArrayLike<number>, x: number, z: number): number {
+  let best = Infinity
+  for (let i = 0; i + 3 < line.length; i += 2) {
+    const ax = line[i], az = line[i + 1], dx = line[i + 2] - ax, dz = line[i + 3] - az, l2 = dx * dx + dz * dz || 1
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)), px = ax + dx * t - x, pz = az + dz * t - z
+    best = Math.min(best, px * px + pz * pz)
+  }
+  return Math.sqrt(best)
+}
 /** Streetcar rails within this many cells of lane 0's middle push the lanes over (#72). */
 const RAIL_CLEAR = 28
 /**
@@ -775,7 +787,7 @@ export interface Street {
   carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number } | null
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   /** Full vehicle state snapshot within `r` cells for black-box telemetry, overlap detection, and replay. */
-  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
+  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; modelId: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
   /** Traffic AI telemetry counters (#164 Phase 3A). */
   trafficAiStats(): TrafficAiStats
   /**
@@ -809,8 +821,12 @@ export interface Street {
    * of its reach (`where` then says false). `hidden`: only in the street's reach and out of sight (a rival coming back
    * to the street). Null where no road here runs that way or is open, no car model is ready, or, with `hidden`, where
    * it would be seen, out of reach, or the lane is taken. `road`, `lane` and `s`: a place the street gave (a `racerGrid` slot), taken as it is.
+   * `model`: the kept model it is (the coupe when not said); null while that model is not ready, never another.
+   * `emergency`: it runs as one (siren and flashers, traffic yields). `line` (x, z cells): at each junction it takes
+   * the road that keeps nearest the line (the intro's pack on its route, #712), unless the macro router steers it.
+   * `speed` (cells a second): it starts at that speed and holds it until `pace` says otherwise (0, standing, when not said).
    */
-  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
+  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean; model?: string; emergency?: EmergencyKind; line?: ArrayLike<number>; speed?: number }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
   /**
    * A race's grid (features/racing.ts): `n` slots back from `at` (cells) on the street's roads running within 60
    * degrees of `heading` (radians, as `cars` has it), each in a lane whose footprint is all asphalt (`laneGrid`). `against`
@@ -836,6 +852,8 @@ export interface Street {
   raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
   /** Tells a race's car what speed to hold (cells a second). False when that car is no longer driving here (the street let it go). */
   pace(carId: number, cellsPerSecond: number): boolean
+  /** Whether a kept model is in and ready to put on the road (`spawnRacer` `model`). */
+  hasModel(id: string): boolean
   /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
   remove(carId: number): boolean
   /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. */
@@ -4462,6 +4480,18 @@ export function street(o: {
     for (const [n, like] of options) { pick -= like; if (pick <= 0) return n }
     return options[options.length - 1][0]
   }
+  /** Of the roads on from `r`, the open one whose first 30 m keeps nearest a line (x, z cells): null where none is within 15 m of it. */
+  const alongLine = (r: Road, line: ArrayLike<number>): Road | null => {
+    let best: Road | null = null, bestD = 150
+    for (const k of r.next) {
+      const n = roads.get(k)
+      if (!n || n.blocked || !open(n)) continue
+      let d = 0
+      for (const at of [Math.min(n.len, 100), Math.min(n.len, 300)]) { along(n.p, n.cum, at, Q); d = Math.max(d, offLine(line, Q.x, Q.z)) }
+      if (d < bestD) { bestD = d; best = n }
+    }
+    return best
+  }
   /** The road a vehicle takes next: a bus its route's next road (detouring if blocked/congested), anything else as `choose` likes. */
   const nextOf = (c: Car, r: Road): Road | null => {
     if (c.macro && streetMacro) {
@@ -4470,6 +4500,7 @@ export function street(o: {
       const n = streetMacro.next(c.macro, r, simMs(), c.model.kind, activeBlockedSig)
       if (n) return n as Road
     }
+    if (c.racerLine) return alongLine(r, c.racerLine) ?? choose(r, c.model.kind)
     if (!c.route) return choose(r, c.model.kind)
     const n = roads.get(c.route.piece.keys[c.route.i + 1] ?? '')
     if (n && n.a === r.b && !n.blocked && !activeCongested.has(n.key) && open(n)) return n
@@ -5106,7 +5137,7 @@ export function street(o: {
       hold: null, stuck: 0, profile: prof,
     }
     dress(c)
-    c.next = choose(r, m.kind)
+    c.next = nextOf(c, r)
     pose(c)
     traffic.push(c)
     if (c.racer !== undefined || c.emergency) mark(BODY_SPAWN)
@@ -5455,7 +5486,10 @@ export function street(o: {
       const nudged = !!c.honked && nowDrive - c.honked < 2.5
       if (nudged && c.shaken !== undefined) c.shaken = undefined
       if (c.shaken !== undefined && simTime - c.shaken < 5) { v0 = 0.01; gap = Math.min(gap, 1); why = why || 'blast' }
-      if (c.next && left < 200) {
+      // (A racer kept to a line goes on at speed where its next road keeps to that line: a motorway's pieces can meet at
+      // a sharp angle in the graph where the carriageway does not turn, #712.)
+      const onLine = !!c.racerLine && !!c.next && (along(c.next.p, c.next.cum, Math.min(c.next.len, 100), Q), offLine(c.racerLine, Q.x, Q.z) < 60)
+      if (c.next && left < 200 && !onLine) {
         along(r.p, r.cum, r.len, P); along(c.next.p, c.next.cum, 0, Q)
         if (P.tx * Q.tx + P.tz * Q.tz < 0.8) {
           v0 = Math.min(v0, 45 * rf.cornerSpeedScale * Math.max(0.75, 1.12 - 0.14 * profile.caution))
@@ -5530,7 +5564,8 @@ export function street(o: {
       }
       if (nudged && !c.rtStuck && why !== 'lights' && gap > 6) v0 *= 1.18
       const effBrake = BRAKE / rf.brakeMult
-      const effGather = (isRT ? GATHER * 0.86 : GATHER * (0.82 + 0.36 * profile.aggression)) * (isEmergencyActive ? 1.25 : 1)
+      // A race's car with a siren (a police car in a chase, #712) pulls like a pursuit car (about 4.5 m/s²), one going to a call a little harder than traffic.
+      const effGather = (isRT ? GATHER * 0.86 : GATHER * (0.82 + 0.36 * profile.aggression)) * (c.racer !== undefined && c.emergency ? 2.5 : isEmergencyActive ? 1.25 : 1)
       const headway = (0.95 + 0.55 * profile.caution) * rf.gapMult
       // Vehicle-following minGap scales with rain/caution, but stopping at a static road end should pull close to
       // the end node so turnaround/retirement always triggers instead of stranding 4–7 m short (#255).
@@ -7144,7 +7179,7 @@ export function street(o: {
       const push = (c: Car) => {
         if (Math.hypot(c.x - x, c.z - z) >= r) return
         out.push({
-          id: c.id, kind: c.kind, model: c.model.kind, name: carName(c.model, c.paint),
+          id: c.id, kind: c.kind, model: c.model.kind, modelId: c.model.id, name: carName(c.model, c.paint),
           x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10, z: Math.round(c.z * 10) / 10,
           heading: Math.round(c.heading * 1000) / 1000, v: Math.round(c.v * 10) / 10,
           long: c.model.long, wide: c.model.wide,
@@ -7221,7 +7256,7 @@ export function street(o: {
     },
     spawnRacer(opts) {
       const cars = carModels()
-      const m = ready.get('coupe') ?? ready.get('saloon') ?? cars[0]
+      const m = opts.model ? ready.get(opts.model) : ready.get('coupe') ?? ready.get('saloon') ?? cars[0]
       if (!m) return null
       const [x, z] = opts.at
       // (A grid's car is put where the race is putting the eye, which may not have got there yet; one coming back must
@@ -7241,7 +7276,13 @@ export function street(o: {
       lanePoint(r, lane, s, P)
       if (opts.hidden && taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) return null
       const paint = opts.paint !== undefined && opts.paint >= 0 && opts.paint < m.variants.length ? opts.paint : -1
-      const c = putOnRoad(m, { roadKey: r.key, lane, s }, undefined, (car) => { car.racer = 0; car.v = 0; car.paint = paint })
+      const c = putOnRoad(m, { roadKey: r.key, lane, s }, opts.emergency, (car) => {
+        // Standing (a grid's car), or already going at `speed` (one joining a chase at its pace).
+        const v = Math.max(0, opts.speed ?? 0)
+        car.racer = v; car.v = v; car.paint = paint
+        if (opts.emergency) { car.emergency = opts.emergency; car.sirenActive = true }
+        if (opts.line && opts.line.length >= 4) car.racerLine = opts.line
+      })
       return c ? { id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading, road: c.road!.key, paints: m.variants.length } : null
     },
     racerGrid(at, heading, n) {
@@ -7323,6 +7364,7 @@ export function street(o: {
       }
       return [...held]
     },
+    hasModel: (id) => ready.has(id),
     pace(carId, cellsPerSecond) {
       const c = traffic.find((t) => t.id === carId)
       if (!c || c.racer === undefined) return false

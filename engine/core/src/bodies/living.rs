@@ -339,6 +339,10 @@ pub struct Live {
     /// marks it `wrecked` instead (told as LIVE flag 32), until a repair. Off everywhere but the racer's own car.
     pub keep: bool,
     pub wrecked: bool,
+    /// Driven along a line by the solver itself (#712, pilot.rs), until taken off: what it is told meanwhile is not heard.
+    pub pilot: Option<Box<super::pilot::Pilot>>,
+    /// The wheel angle the pilot asked this substep (radians), set in place of the steering the motor works out.
+    pilot_steer: Option<f32>,
 }
 
 impl Live {
@@ -356,6 +360,7 @@ impl Live {
             detached_panels: 0, panel_health: [1.0; 6],
             elec_stall: 0.0,
             keep: false, wrecked: false,
+            pilot: None, pilot_steer: None,
         }
     }
 
@@ -629,6 +634,26 @@ impl Live {
         detached
     }
 
+    /// The pilot's substep (#712, pilot.rs): what it asks is what this vehicle is told, heard as fresh.
+    fn fly_pilot(&mut self, b: &Body, o: Origin, h: f32) {
+        self.pilot_steer = None;
+        if !self.rides() {
+            return;
+        }
+        let Some(pilot) = self.pilot.as_mut() else { return };
+        let front = turn(b.rot, FRONTS[self.front as usize]);
+        let flat = if front[0] * front[0] + front[2] * front[2] > 1e-3 { unit([front[0], 0.0, front[2]]) } else { [self.heading.cos(), 0.0, self.heading.sin()] };
+        // The front axle: the steering feet's mean along the body, from its middle of mass.
+        let (sum, n) = self.feet.iter().filter(|f| f.steers).fold((0.0f32, 0.0f32), |(s, c), f| (s + dot(sub(f.at, b.com), FRONTS[self.front as usize]), c + 1.0));
+        let ahead = if n > 0.0 { sum / n } else { 0.5 * self.wheelbase };
+        let at = o.world(add(b.pos, scale(flat, ahead)));
+        // (Spin about +y turns +x towards -z, which is to the left of travel.)
+        let (wheel, go) = pilot.fly([at[0], at[2]], [b.vel[0], b.vel[2]], -b.spin[1], self.wheelbase.max(1.0), h);
+        self.pilot_steer = Some(wheel);
+        (self.go, self.turn, self.rise) = (go, (wheel / self.steer.max(1e-3)).clamp(-1.0, 1.0), 0.0);
+        self.heard = 0.0;
+    }
+
     /// Whether it rides on feet that roll (a car, a cart): not on legs, nor turned to a down of its own.
     pub(super) fn rides(&self) -> bool {
         !self.feet.is_empty() && !(self.steer == 0.0 && self.upright > 0.0) && self.frame.is_none() && !self.figure
@@ -783,6 +808,7 @@ impl Live {
     fn inner(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, rain_intensity: f32, h: f32, frame: Option<Q>) {
         // Out of its own frame into the world's: for where a ray starts and which way it goes.
         let w = |v: V| frame.map_or(v, |q| turn(q, v));
+        self.fly_pilot(b, o, h);
         self.heard += h;
         let told = self.heard < HOLD;
         if !told {
@@ -1034,7 +1060,14 @@ impl Live {
             let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
             let hb_fade = 1.0 - ((handbrake - 0.5) / 0.3).clamp(0.0, 1.0);
             let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
-            (self.steer * self.steer_now * curve + assist + steer_pull).clamp(-self.steer * 1.1, self.steer * 1.1)
+            if let Some(wheel) = self.pilot_steer {
+                // The pilot sets the wheels' angle itself; the ramp is kept where that angle is, so a handover does not snap.
+                let wheel = wheel.clamp(-self.steer * 1.1, self.steer * 1.1);
+                self.steer_now = (wheel / (self.steer * curve).max(1e-3)).clamp(-1.0, 1.0);
+                wheel
+            } else {
+                (self.steer * self.steer_now * curve + assist + steer_pull).clamp(-self.steer * 1.1, self.steer * 1.1)
+            }
         } else {
             self.steer * turning / (1.0 + rolls.abs() / self.top.max(1.0))
         };
@@ -2410,6 +2443,36 @@ impl Bodies {
             b.rouse();
         }
         true
+    }
+
+    /// Drives a rolling vehicle along a line itself (#712, pilot.rs): `line` x, z pairs in the world's cells, `offset`
+    /// cells right of it, `speed` cells a second. An empty line keeps the line it has and takes the new offset and
+    /// speed; an empty line and a negative speed takes the pilot off (the vehicle is then the page's to tell). Answers
+    /// whether it is a rolling vehicle and, given one, the line was one.
+    pub fn pilot(&mut self, id: u32, line: &[f32], offset: f32, speed: f32) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else { return false };
+        let live = b.live.as_mut().unwrap();
+        if line.is_empty() {
+            if speed < 0.0 {
+                live.pilot = None;
+                live.pilot_steer = None;
+                return true;
+            }
+            let Some(p) = live.pilot.as_mut() else { return false };
+            if offset.is_finite() { p.offset = offset; }
+            if speed.is_finite() { p.speed = speed; }
+        } else {
+            let Some(p) = super::pilot::Pilot::new(line, offset, if speed.is_finite() { speed } else { 0.0 }) else { return false };
+            live.pilot = Some(Box::new(p));
+        }
+        b.rouse();
+        true
+    }
+
+    /// Where a piloted vehicle is on its line: cells along it and cells right of the lane held. None without a pilot.
+    pub fn piloted(&self, id: u32) -> Option<(f64, f32)> {
+        let p = self.list.iter().find(|b| b.id == id)?.live.as_ref()?.pilot.as_ref()?;
+        Some((p.s, p.off))
     }
 
     /// Extra driving state for a living vehicle (#28, #307): nitrous boost (`boost > 0.5`), optional per-vehicle
@@ -4549,6 +4612,8 @@ pub mod tests {
             "turbo" => ([44, 14, 19], 2, 1.11, 84.0, 540.0, 0.62, 0.0, 510.0, 5.8, 3.1, 9.2, 34.8, true, false, 0.85, 0.0),
             "scooter" => ([14, 13, 7], 1, 0.88, 72.0, 165.0, 0.68, 16.0, 320.0, 4.5, 2.2, 2.8, 11.2, false, true, 0.0, 0.0),
             "moped" => ([21, 14, 9], 1, 0.95, 76.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 3.6, 15.4, false, true, 0.0, 0.0),
+            // The Richter K3's handling (sf/hero-vehicles.mjs `suv`) on a 4.8 m box, wheelbase 2.9 m.
+            "k3" => ([48, 17, 20], 2, 1.48, 96.0, 420.0, 0.54, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, true, false, 0.15, 0.25),
             _ => panic!("unknown fleet vehicle {kind_name}"),
         };
         let mut cells = shell(size, kind(STEEL, OWN));

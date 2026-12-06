@@ -78,7 +78,7 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 
 ### Street life and vehicles
 
-`life.index` is `life.py`'s `index.json`: `{version: 1, frame, life: {square: record}, transit}`. `release.py` refuses a life index whose frame differs or whose squares are not exactly the release's `names`. Its objects are one per square plus `transit`, the streetcar, cable car, bus and trolleybus routes. `cars.index` lists the vehicles by id, and each object is `<id>.json`. Every object must match the length and hash its index gives. The formats are in [streets.md](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/streets.md) and the docstring of [life.py](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/life.py).
+`life.index` is `life.py`'s `index.json`: `{version: 1, frame, life: {square: record}, transit}`. `release.py` refuses a life index whose frame differs or whose squares are not exactly the release's `names`. Its objects are one per square plus `transit`, the streetcar, cable car, bus and trolleybus routes. `cars.index` lists the vehicles by id, and each object is `<id>.json`. A hero car (one baked from a photo-made model, such as the Caliber Interceptor `patrol`) also draws from sidecars its record names by content, `<sha256>.hms` and `<sha256>.png` beside it; each is an object of the release too, and `release.py` refuses one whose name is not its own hash. Every object must match the length and hash its index gives. The formats are in [streets.md](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/streets.md) and the docstring of [life.py](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/life.py).
 
 ### The far model
 

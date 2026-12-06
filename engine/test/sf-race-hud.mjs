@@ -134,9 +134,11 @@ try {
     const tr = toast ? r(toast) : null
     const meets = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
     const under = tr ? [...hud.querySelectorAll('.plate')].filter((p) => vis(p) && !p.closest('.finish')).filter((p) => meets(tr, r(p))).map((p) => p.className.split(' ')[2]) : []
-    const kbd = [...hud.querySelectorAll('.finish .hint .vx-kbd')].map((k) => ({ t: k.textContent, vis: vis(k), in: r(k).left >= 0 && r(k).right <= vw && r(k).top >= 0 && r(k).bottom <= vh }))
+    // The keys: every cap on the card, each inside its own button's box and in view, with no hint line and no text under the buttons.
+    const kbd = [...card.querySelectorAll('.vx-kbd')].map((k) => { const b = k.closest('.vx-button'), kr = r(k), br = b && r(b); return { t: k.textContent, vis: vis(k), in: kr.left >= 0 && kr.right <= vw && kr.top >= 0 && kr.bottom <= vh, inButton: !!b && kr.left >= br.left && kr.right <= br.right && kr.top >= br.top && kr.bottom <= br.bottom, button: b?.innerText.replace(/\s+/g, ' ').trim() } })
+    const buttons = [...card.querySelectorAll('.actions .vx-button')], lastBottom = Math.max(...buttons.map((b) => r(b).bottom))
     const text = card.innerText.replace(/\s+/g, ' ')
-    return { card: cr, solid: cvr, vw, vh, left, hasBest: !!best && vis(best), toast: tr, under, kbd, text }
+    return { card: cr, solid: cvr, vw, vh, left, hasBest: !!best && vis(best), toast: tr, under, kbd, text, hints: card.querySelectorAll('.hint').length, below: cr.bottom - lastBottom, words: ['Retry', 'Next Race', 'Free Roam'].map((w) => text.split(w).length - 1) }
   })
   const finishCard = async (label, circuit) => {
     console.log(`\n${label}: the finish`)
@@ -153,7 +155,8 @@ try {
     check(!m.left.length, `${label}: nothing of the race is left behind the card (${m.left.join('; ') || 'none'})`)
     check(!/\d+ (m|km|ft|mi)\b/.test(m.text), `${label}: no stale distance on the card`)
     check(m.hasBest === circuit, `${label}: ${circuit ? 'a circuit shows its best lap' : 'a sprint shows no best lap'} (card reads "${m.text.slice(0, 60)}")`)
-    check(m.kbd.length === 3 && m.kbd.every((k) => k.vis && k.in), `${label}: R, N and F are named and in view (${m.kbd.map((k) => k.t).join(' ')})`)
+    check(m.kbd.length === 3 && m.kbd.every((k) => k.vis && k.in && k.inButton), `${label}: R, N and F are named once each, a key cap inside its button and in view (${m.kbd.map((k) => `${k.t} in "${k.button}"`).join('; ')})`)
+    check(!m.hints && m.words.every((n) => n === 1) && m.below <= 40, `${label}: no key hint is repeated under the buttons (hint lines ${m.hints}, each action named ${m.words.join('/')} times, ${Math.round(m.below)} px of card under the buttons)`)
     // "A new best time." (said when the time is a best and is kept): under no plate.
     check(!m.under.length, `${label}: the notice is not under a plate${m.toast ? ` (said at ${Math.round(m.toast.left)},${Math.round(m.toast.top)})` : ' (none said: not a new best)'}`)
     return m

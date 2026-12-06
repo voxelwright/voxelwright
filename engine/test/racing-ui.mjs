@@ -200,6 +200,15 @@ console.log('HUD')
   check(root.hidden, 'hidden until a state arrives')
   check(root.all((n) => n.hasClass?.('plate')).length === 6 && root.all((n) => n.hasClass?.('plate')).every((n) => n.hasClass('vx-card')), 'every plate is a kit card')
   check(root.all((n) => n.hasClass?.('vx-kbd')).map((n) => n.textContent).join() === 'R,N,F', 'the finish keys are named by kit key caps')
+  {
+    // Each key is named once, inside its own button, and nothing is written under the buttons (the old card repeated a hint line).
+    const fin = byClass(root, 'finish'), caps = fin.all((n) => n.hasClass?.('vx-kbd'))
+    check(caps.length === 3 && caps.every((k) => k.parent.hasClass('vx-button')), 'finish card: one key cap per button, set inside the button')
+    check(fin.all((n) => n.hasClass?.('hint')).length === 0, 'finish card: no hint line under the buttons')
+    check(['Retry', 'Next Race', 'Free Roam'].every((w) => fin.textContent.split(w).length === 2), 'finish card: each action is named once')
+    const row = byClass(fin, 'actions')
+    check(row.parent.children.at(-1) === row, 'finish card: the buttons are the last thing on the card')
+  }
 
   hud.update({ ...racing(), phase: 'grid', countdown: 2.4, raceTime: 0 })
   check(!root.hidden && byClass(root, 'countdown').textContent === '3' && !byClass(root, 'countdown').hidden, 'grid, 2.4 s: the countdown says 3')
@@ -283,7 +292,7 @@ console.log('HUD')
   for (const [action, label] of [['retry', 'Retry'], ['next', 'Next Race'], ['free', 'Free Roam']]) {
     const b = byAttr(card, 'data-action', action)
     b.click()
-    check(b.textContent === label && b.hasClass('vx-button') && actions.at(-1) === action, `the ${label} key makes "${action}"`)
+    check(byClass(b, 'name').textContent === label && b.textContent === `${{ retry: 'R', next: 'N', free: 'F' }[action]}${label}` && b.hasClass('vx-button') && actions.at(-1) === action, `the ${label} key makes "${action}"`)
   }
   actions.length = 0
   check(hud.handleKey('KeyR') && hud.handleKey('KeyN') && hud.handleKey('KeyF') && same(actions, ['retry', 'next', 'free']), 'R, N and F do the same from the keyboard')
