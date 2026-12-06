@@ -25,14 +25,14 @@ import { deriveHeroSeals, heroSealClearance } from '../sf/hero-cabin.mjs'
 import { buildHeroEquipment, STROBE_SUBROLE } from '../sf/hero-equipment.mjs'
 import { buildHeroExhaustTips } from '../sf/hero-engine-bay.mjs'
 import { defineHeroVehicles, HERO_VEHICLES, heroBakeOptions, REQUIRED } from '../sf/hero-vehicles.mjs'
-import { heroKeptLines } from '../sf/cars.mjs'
+import { heroKeptLines, mergePrimaryWithExistingCabin } from '../sf/cars.mjs'
 import { CABINS } from '../sf/cabin.mjs'
 import { WHEEL_PRESETS } from '../sf/bake-mesh.mjs'
 import { HANDLING } from '../sf/fleet.mjs'
 import { CUT_SPECS } from '../sf/hero-bake.mjs'
 import { WORKBENCH_SUITE_ASSETS } from '../sf/workbench-suites.mjs'
 import { packLivery, parseHeroLivery } from '../page/hero-livery.ts'
-import { heroSilhouette } from '../sf/hero-check.mjs'
+import { deformHolds, heroDeformError, heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
@@ -46,6 +46,104 @@ const tetra = [
 ]
 const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
 const corners = faces.flatMap((face) => face.flatMap((id) => tetra[id]))
+
+// One dent at the origin; its field pushes the origin 2.765 fine cells along +z and leaves everything past 10 cells still.
+const deformDent = () => ({ dentCount: 1, front: 0, dents: [{ center: [0, 0, 0], radius: 10, depth: 3, dir: [0, 0, 1] }] })
+const deformMesh = (positions, indices) => ({ positions: Float32Array.from(positions), indices: Uint32Array.from(indices), labels: new Uint8Array(indices.length / 3) })
+// A large flat source face whose centroid is the dent's centre and whose corners are all outside it.
+const bigFace = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0], [0, 1, 2])
+
+test('the deform gate reads the dent field at a large flat source face, not the face\'s own blend', () => {
+  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside a dent, so their blend
+  // of warped corners stays flat while the field pushes their middle in. A reduced mesh that follows the field passes.
+  const state = deformDent()
+  // A dense grid, shifted by a fraction of a step so no sample lands on one of its vertices: the reduced mesh is read
+  // by interpolation, as a baked car's is.
+  const n = 48, step = 0.75, positions = [], indices = []
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(-17.71 + i * step, -17.63 + j * step, 0)
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const a = j * (n + 1) + i
+    indices.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1)
+  }
+  const error = heroDeformError(bigFace, deformMesh(positions, indices), state)
+  assert.ok(error.deformedSurface < 0.5, `a dense grid on the field passes: ${JSON.stringify(error)}`)
+  const flat = heroDeformError(bigFace, bigFace, state)
+  assert.ok(flat.deformedSurface > 1, `the undented face itself fails: ${JSON.stringify(flat)}`)
+  assert.equal(error.status, 'measured')
+  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the dent: ${JSON.stringify(error)}`)
+})
+
+test('the deform gate sees a reduced face that carries the dent past its support', () => {
+  // The cold review of #584: fan the big face around a vertex at the dent's centre. The field is right at that vertex
+  // (a check of centroids alone reads 0), but halfway to the corner (30, -10, 0), 15.8 cells out where the field is
+  // still, the fan moves the surface 1.38 cells; just outside the dent's rim it moves it 1.9.
+  const fan = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0, 0, 0, 0], [3, 0, 1, 3, 1, 2, 3, 2, 0])
+  const error = heroDeformError(bigFace, fan, deformDent())
+  assert.ok(error.deformedSurface >= 0.5, `the fan fails: ${JSON.stringify(error)}`)
+  assert.ok(error.deformedSurface > 1.5, `measured just outside the rim: ${JSON.stringify(error)}`)
+  assert.equal(error.status, 'measured')
+  assert.ok(error.centroids < 0.01, `the centroid alone reads nothing: ${JSON.stringify(error)}`)
+})
+
+test('the deform gate takes a long face that crosses a dent with its centre outside it', () => {
+  // A sliver from x -40 to 40 through the dent: its centroid (13.3, 0, 0) is past the dent's radius plus two cells,
+  // so a check that picks faces by centroid saw no sample and passed. Undented, it misses the field by 2.7 cells.
+  const sliver = deformMesh([-40, 0, 0, 40, 0.5, 0, 40, -0.5, 0], [0, 1, 2])
+  const error = heroDeformError(sliver, sliver, deformDent())
+  assert.ok(error.deformedSurface > 1, `the undented sliver fails: ${JSON.stringify(error)}`)
+  assert.equal(error.status, 'measured')
+  assert.equal(error.faces, 1)
+})
+
+test('the deform gate reports no samples as its own state, and skips zero-area faces', () => {
+  // Far from the dent nothing is compared, which is not a pass at zero error; nor is a face with no area over it.
+  const far = deformMesh([100, 0, 0, 110, 0, 0, 100, 10, 0], [0, 1, 2])
+  const none = heroDeformError(far, far, deformDent())
+  assert.equal(none.status, 'unsampled', JSON.stringify(none))
+  assert.equal(none.deformedSurface, undefined)
+  const zero = deformMesh([-5, 0, 0, 0, 0, 0, 5, 0, 0], [0, 1, 2])
+  const skipped = heroDeformError(zero, bigFace, deformDent())
+  assert.deepEqual([skipped.status, skipped.samples, skipped.degenerate], ['unsampled', 0, 1], JSON.stringify(skipped))
+  // The bake's gate passes a measurement under half a cell and nothing else.
+  assert.equal(deformHolds(none), false)
+  assert.equal(deformHolds({ status: 'unmatched', samples: 3 }), false)
+  assert.equal(deformHolds({ status: 'measured', deformedSurface: Number.NaN }), false)
+  assert.equal(deformHolds({ status: 'measured', deformedSurface: 0.5 }), false)
+  assert.equal(deformHolds({ status: 'measured', deformedSurface: 0.4999 }), true)
+})
+
+// A look of `filled` cells of one kind, then empty ones, as a baked record holds it.
+const uniformLook = (per, filled, size) => {
+  const bytes = [], leb = (v) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
+  const cells = size[0] * size[1] * size[2]
+  if (filled) { leb(filled); leb(1) }
+  if (cells > filled) { leb(cells - filled); leb(0) }
+  return { size, per, low: [0, 0, 0], palette: [0, 0x0101], runs: Buffer.from(bytes).toString('base64') }
+}
+const lookRecord = (looks) => ({ name: 'Fixture', size: [4, 4, 4], looks, variants: [{ name: 'red', looks: looks.map((l) => l.palette) }] })
+
+test('a baked record is written only when the page will draw the looks it wears', () => {
+  // #584 review: the page wears the per-4 outside and the per-8 cabin (living.ts `wornLooks`) and draws none over
+  // 1,500,000 filled cells; the per-2 and per-1 levels are never worn, so they do not count.
+  const dir = mkdtempSync(join(tmpdir(), 'look-budget-'))
+  try {
+    const outside = (filled) => uniformLook(4, filled, [200, 100, 100])
+    const cabin = (filled) => uniformLook(8, filled, [200, 100, 100])
+    assert.throws(() => writeBakedCar(dir, 'over', lookRecord([outside(1_000_000), cabin(500_001)])), /more than the page draws: 1500001/)
+    writeBakedCar(dir, 'exact', lookRecord([outside(1_000_000), cabin(500_000)]))
+    // 1,490,000 worn and 20,000 in the coarse levels: the page draws it, so the bake must not refuse it.
+    writeBakedCar(dir, 'coarse', lookRecord([outside(990_000), cabin(500_000), uniformLook(2, 15_000, [100, 50, 50]), uniformLook(1, 5_000, [50, 25, 25])]))
+    // `cars.mjs --primary-only` puts a reused cabin into a fresh record: a 300,000-cell outside passes on its own, but
+    // with a 1,250,000-cell cabin the page would get 1,550,000.
+    const fresh = lookRecord([outside(300_000), uniformLook(2, 40_000, [100, 50, 50]), uniformLook(1, 5_000, [50, 25, 25])])
+    writeBakedCar(dir, 'fresh', fresh)
+    const merged = mergePrimaryWithExistingCabin(fresh, { look: cabin(1_250_000), variantPalettes: new Map() })
+    assert.deepEqual(merged.looks.map((l) => l.per), [4, 8, 2, 1])
+    assert.throws(() => writeBakedCar(dir, 'merged', merged), /more than the page draws: 1550000/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('unwelded source attribute corners share geometric topology', () => {
   const indices = Uint32Array.from({ length: 12 }, (_, i) => i)
@@ -693,6 +791,8 @@ test('the Caliber Interceptor is a two-door hero with a four-pane cabin, its liv
     assert.deepEqual(hero.tint, on ? [...spec.livery.primary, 1] : tint, `paint ${JSON.stringify(paint)} tint`)
   }
   assert.equal(vehicleHero(record, 'http://localhost/cars/patrol.json', { variant: 'black' }, outside).paintMaterialId, 4)
+  // Bare steel is a finish, not a colour: the brushed alloy with no tint, whatever its silver voxel looks are.
+  assert.deepEqual(heroPaintFinish({ variant: 'steel' }, outside), { paintMaterialId: 3 })
   assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).liveryOn, undefined)
   assert.deepEqual(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/suv.json', { variant: 'red' }, outside).tint, redTint)
   // The palette is ordered with grey first. Counting entries instead of cells would repaint the car grey.

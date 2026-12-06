@@ -21,6 +21,7 @@ import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Living, Making, Motor, Thing } from './living.ts'
+import { isWornLook } from './living.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
@@ -4015,7 +4016,7 @@ export function street(o: {
   const SKY = 3000
   const wakeParts = (m: Model, inside: boolean) => {
     const outside = new Set(lods(m).map((x) => x.i))
-    return m.looks.map((l, i) => ({ l, i })).filter(({ l, i }) => l.per >= 4 && (inside || outside.has(i)))
+    return m.looks.map((l, i) => ({ l, i })).filter(({ l, i }) => isWornLook(l) && (inside || outside.has(i)))
   }
   /** Queues any unbuilt fine looks for `c` and returns whether all parts needed by `wake` are ready. */
   const wakeReady = (c: Car, inside: boolean): boolean => {

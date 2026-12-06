@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here, start, still, turn } from '../test/kit.mjs'
+import { isWornLook } from '../page/hero-limits.mjs'
 
 const out = resolve(arg('out', 'car-shots')), carsFlag = arg('cars', '')
 mkdirSync(out, { recursive: true })
@@ -69,7 +70,7 @@ for (const { id, doc: r } of readEntries()) {
   // Its own looks, not the coarser copies of its outside made for far off: the finest and, for a kept car, its inside.
   const looks = r.looks
     .map((l, idx) => ({ l, idx }))
-    .filter(({ l }) => (lod ? l.per === lod && Math.abs(l.low[0]) < 0.5 : l.per >= 4))
+    .filter(({ l }) => (lod ? l.per === lod && Math.abs(l.low[0]) < 0.5 : isWornLook(l)))
     .map(({ l, idx }) => ({ size: l.size, per: l.per, low: l.low, ...(l.surface ? { surface: l.surface } : {}), cells: Buffer.from(unrun(l.runs, pick ? pick.looks[idx] : l.palette, n(l.size), l.roles.map((x) => x === 'paint')).buffer).toString('base64') }))
   // (With its detail atlas where it has one, sf/detail.mjs: `--no-detail` draws its cells alone.)
   library[id] = { id, name: r.name, size: r.size, body: [...unrun(r.body.runs, bodyPal, n(r.size))], motor: r.motor, seats: r.seats, eye: r.eye, fine: looks, detail: has('no-detail') ? null : r.detail?.png ?? null }

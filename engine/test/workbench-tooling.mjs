@@ -60,6 +60,7 @@ import {
   formatUsage,
   generateRefCompareFromDir,
   latestDaemonSourceMtimeMs,
+  daemonCodeStale,
   assertStagedVariant,
   bakeThroughDaemon,
   requestNoTimeout,
@@ -1258,6 +1259,8 @@ try {
     assert.equal(latestDaemonSourceMtimeMs(root), 700_000, 'bake-mesh.mjs edits mark the daemon stale')
     stamp(join(root, 'sf', 'cars', 'patrol-cuts.mjs'), 800)
     assert.equal(latestDaemonSourceMtimeMs(root), 800_000, 'a car cut spec (sf/cars/*.mjs) edit marks the daemon stale')
+    assert.equal(daemonCodeStale({ daemonSourceMtime: 700_000 }, root), true, 'a daemon older than a cut spec edit bakes old code')
+    assert.equal(daemonCodeStale({ daemonSourceMtime: 800_000 }, root), false, 'a daemon started after it does not')
     assert.equal(latestDaemonSourceMtimeMs(join(tmp, 'no-such-engine')), 0, 'missing sources read as 0')
     assert.ok(latestDaemonSourceMtimeMs() > 0 && latestPageSourceMtimeMs() > 0, 'real engine sources are found')
     console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs, sf/cars/*.mjs)')

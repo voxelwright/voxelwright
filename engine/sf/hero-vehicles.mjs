@@ -14,6 +14,9 @@ import { buildPiousCuts } from './cars/pious-cuts.mjs'
 import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
 import { buildRoveCuts } from './cars/rove-cuts.mjs'
 import { buildSteinerCuts } from './cars/steiner-cuts.mjs'
+import { buildPolygonCuts } from './cars/polygon-cuts.mjs'
+import { buildFuriaCuts } from './cars/furia-cuts.mjs'
+import { buildAdlerCuts } from './cars/adler-cuts.mjs'
 import { CITY_SHOTS, PODIUM_SHOTS, TRACKB_SHOTS } from './workbench-shots.mjs'
 
 const BENCH = join(homedir(), '.village', 'engine', 'asset-bench')
@@ -152,6 +155,22 @@ const ROVE_CROPS = {
   ],
   'podium-headlight': [{ roi: 'headlight-l-3q', x: 440, y: 250, w: 160, h: 100, scale: 4 }],
   'podium-wheel': [{ roi: 'wheel-corner', x: 430, y: 230, w: 240, h: 240, scale: 4 }],
+}
+
+/** The Toro Furia's 4x crops (`ROI_REF_SIZE` 1280 x 720), read off its first frames (2026-12-05). */
+const FURIA_CROPS = {
+  'podium-white-front': [
+    { roi: 'front-bumper', x: 315, y: 430, w: 640, h: 170, scale: 4 },
+    { roi: 'headlight-l', x: 320, y: 440, w: 150, h: 90, scale: 4 },
+    { roi: 'grille', x: 430, y: 495, w: 420, h: 90, scale: 4 },
+  ],
+  'podium-white-side': [{ roi: 'side-paint', x: 460, y: 270, w: 440, h: 190, scale: 4 }],
+  'podium-white-rear': [
+    { roi: 'rear-paint', x: 255, y: 195, w: 750, h: 330, scale: 4 },
+    { roi: 'taillight-l', x: 280, y: 275, w: 160, h: 85, scale: 4 },
+  ],
+  'podium-headlight': [{ roi: 'headlight-l-3q', x: 540, y: 355, w: 140, h: 75, scale: 4 }],
+  'podium-wheel': [{ roi: 'wheel-corner', x: 490, y: 190, w: 240, h: 220, scale: 4 }],
 }
 
 /** A car's civilian frames: the podium shots (less the badge close-ups on a car with no badges) and the noon city shot, in `paint`. */
@@ -444,6 +463,134 @@ const HEROES = {
         'rove-all': civilian('white', { badges: false }),
       },
       crops: ROVE_CROPS,
+    },
+  },
+  // Car #4: the Marconi Polygon (working name), an angular four-door electric pickup in bare stainless steel. Off by
+  // default like the patrol: no shelf record, so it joins the fleet only when `--baked` holds its GLB.
+  polygon: {
+    id: 'polygon',
+    name: 'Marconi Polygon',
+    pose: { long: 224, pad: 2, fitTall: 0.315, fitWide: 0.358, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
+    cuts: buildPolygonCuts,
+    // A grey-and-black minimalist cabin: one wide screen, a two-spoke yoke drawn as the three-spoke wheel.
+    cabin: {
+      look: {
+        seat: k(grey(13)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
+        dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(grey(7)), slot: k(grey(14)), lower: k(grey(14)),
+        card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(14)),
+        rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
+        screen: 'richter', spokes: 'three', headrest: 'one-piece',
+      },
+      panes: 6,
+      dPillarBaffles: false,
+      seals: { columns: [[163.0, 48.5, 31.0], [158.0, 48.5, 31.0], [148.0, 48.1, 31.0], [130.0, 47.7, 31.0], [112.0, 47.5, 31.0]], inset: 2.8 },
+    },
+    // Satin black aero wheels over dark calipers.
+    wheels: { spokes: 6, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // A heavy, quick electric truck (180 km/h).
+    handling: { power: 150, top: 500, grip: 1.25, steer: 0.48, tough: 620, sport: 0.3, heavy: 0.7 },
+    panoramicRoof: false,
+    powertrain: 'electric',
+    // The refs: a thin full-width white bar across the nose, white strips at the bumper's top corners, a full-width red
+    // tail bar.
+    lamps: { head: 'strip', brow: false, aux: 'white', tail: 'bar' },
+    badges: false,
+    // Bare stainless: its own paint, drawn in silver on the voxel looks; the hero finishes it as brushed metal.
+    paints: { steel: 'silver' },
+    colours: ['steel', 'black', 'white', 'silver', 'blue', 'red'],
+    glbs: ['polygon-v1-fair.glb'],
+    glb: join(BENCH, 'polygon-v1', 'out', 'polygon-v1-fair.glb'),
+    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id polygon` (paint normals only).
+    sourceFix: { from: join(BENCH, 'polygon-v1', 'out', 'polygon-v1-split.glb'), erase: [] },
+    refs: join(BENCH, 'polygon-refs'),
+    workbench: {
+      suites: {
+        'polygon-all': [...civilian('steel', { badges: false }), ...blackShots()],
+      },
+      // First boxes are the Steiner's; each is moved onto this car's parts after its first frames.
+      crops: STEINER_CROPS,
+    },
+  },
+  // Car #5: the Toro Furia (working name), a two-door mid-engine wedge supercar with its pop-up lamps closed. Off by
+  // default like the patrol.
+  furia: {
+    id: 'furia',
+    name: 'Toro Furia',
+    pose: { long: 178, pad: 2, fitTall: 0.248, fitWide: 0.457, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
+    cuts: buildFuriaCuts,
+    cabin: {
+      look: {
+        seat: k(grey(13)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
+        dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(grey(7)), slot: k(grey(14)), lower: k(grey(14)),
+        card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(14)),
+        rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
+        screen: 'richter', spokes: 'three', headrest: 'one-piece',
+      },
+      panes: 3, // windscreen and two door glasses: the engine cover is louvred, not glazed
+      dPillarBaffles: false,
+      seals: { columns: [[131.0, 25.5, 19.0], [126.0, 26.0, 19.0], [116.0, 26.8, 19.0], [100.0, 28.2, 19.0], [84.0, 29.6, 19.0]], inset: 2.8 },
+    },
+    // Black five-spoke wheels with a polished lip over red calipers.
+    wheels: { spokes: 5, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.4], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // A mid-engine V12 wedge: the fastest top end, a handful to steer (225 km/h).
+    handling: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05 },
+    panoramicRoof: false,
+    powertrain: 'combustion',
+    // The refs (pop-ups closed): plain clear inboard sections beside amber indicators in the nose, twin round tail lamps
+    // each side.
+    lamps: { head: 'strip', brow: false, aux: 'amber', tail: 'rings' },
+    badges: false,
+    colours: ['red', 'white', 'black', 'silver', 'blue', 'green'],
+    glbs: ['furia-v1-fair.glb'],
+    glb: join(BENCH, 'furia-v1', 'out', 'furia-v1-fair.glb'),
+    sourceFix: { from: join(BENCH, 'furia-v1', 'out', 'furia-v1-split.glb'), erase: [] },
+    refs: join(BENCH, 'furia-refs'),
+    workbench: {
+      suites: {
+        'furia-all': [...civilian('white', { badges: false }), ...blackShots()],
+      },
+      crops: FURIA_CROPS,
+    },
+  },
+  // Car #6: the Adler V8 GT (working name), a two-door front-engine GT coupe. Off by default like the patrol.
+  adler: {
+    id: 'adler',
+    name: 'Adler V8 GT',
+    pose: { long: 182, pad: 2, fitTall: 0.283, fitWide: 0.427, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
+    cuts: buildAdlerCuts,
+    cabin: {
+      look: {
+        seat: k(grey(13)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
+        dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(grey(7)), slot: k(grey(14)), lower: k(grey(14)),
+        card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(14)),
+        rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
+        screen: 'richter', spokes: 'three', headrest: 'one-piece',
+      },
+      panes: 6,
+      dPillarBaffles: false,
+      seals: { columns: [[110.0, 35.0, 23.0], [105.0, 35.0, 23.0], [95.0, 34.8, 23.0], [80.0, 34.5, 23.0], [64.0, 34.2, 23.0]], inset: 2.8 },
+    },
+    // Black ten-spoke wheels over red calipers.
+    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.4], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // A front-engine V8 grand tourer: strong and planted (212 km/h).
+    handling: { power: 150, top: 590, grip: 1.40, steer: 0.55, tough: 440, sport: 0.8, heavy: 0.15 },
+    panoramicRoof: false,
+    powertrain: 'combustion',
+    // The refs: smoked teardrops with a hooked guide along the upper and outer edges round small projectors, slim swept
+    // tail lamps.
+    lamps: { head: 'blade', brow: false, aux: 'white', tail: 'bar' },
+    badges: false,
+    colours: ['white', 'black', 'silver', 'red', 'blue', 'green'],
+    glbs: ['adler-v1-fair.glb'],
+    glb: join(BENCH, 'adler-v1', 'out', 'adler-v1-fair.glb'),
+    sourceFix: { from: join(BENCH, 'adler-v1', 'out', 'adler-v1-split.glb'), erase: [] },
+    refs: join(BENCH, 'adler-refs'),
+    workbench: {
+      suites: {
+        'adler-all': [...civilian('white', { badges: false }), ...blackShots()],
+      },
+      // First boxes are the Steiner's; each is moved onto this car's parts after its first frames.
+      crops: STEINER_CROPS,
     },
   },
 }
