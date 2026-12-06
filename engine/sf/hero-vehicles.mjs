@@ -193,7 +193,9 @@ const civilian = (paint, { badges = true } = {}) => [
  * `tail`, `powertrain`, `badges` (false: none), `panoramicRoof`, `bakeHandlingTraits` (false: its bake keeps no sport
  * or heavy trait), `sourceFix` (`from`, the generated GLB, and the `erase` boxes and `fair` options
  * `source-fair.mjs --id <id>` turns it into `glb` with), `lamps` (the drawn lamp signature, `HERO_LAMP_STYLES`; left
- * out, `DEFAULT_HERO_LAMPS`).
+ * out, `DEFAULT_HERO_LAMPS`), `parts` (what the reference has that the bake must still show, `HERO_PART_LAYERS`: a
+ * list of `{ name, layer, minArea, side?, zone? }` the parts output gate `sf/gates/parts.mjs` looks for; left out, the
+ * gate is `unmeasured` for the car).
  */
 /**
  * The lamp signatures hero-mesh.ts draws inside a car's lenses (#584), by shape: `head` the headlamp's light guides
@@ -209,6 +211,16 @@ export const HERO_LAMP_STYLES = Object.freeze({
   aux: Object.freeze(['white', 'amber']),
   tail: Object.freeze(['pincer', 'rings', 'bar']),
 })
+/**
+ * The layers a registry `parts` entry may name: the HMS1 layers `sf/gates/shell.mjs` `LAYER_NAME` lists, by name. A part
+ * is `{ name, layer, minArea, side?, zone? }`: `minArea` square cells (fine cells, 2.5 cm each on a 4.6 m car) of that
+ * layer seen from the side inside `zone`, on `side` ('left' or 'right', else each of the two); `zone` is `{ x, y, z }`,
+ * each a `[from, to]` share of the shell: `x` of its length from the rear, `y` of its height from the sill, `z` of the
+ * half width from the mid plane (default `[0.6, 1]`, the outer wall). Trim is seen through the paint/trim surface mask,
+ * which draws a rocker's black strip on paint triangles. `minArea` is half the reference's own area.
+ */
+export const HERO_PART_LAYERS = Object.freeze(['paint', 'glass', 'trim', 'chrome', 'lamp', 'badge'])
+
 /** A car with no `lamps`: plain shapes that suit most lenses, white running lights, no brow. */
 export const DEFAULT_HERO_LAMPS = Object.freeze({ head: 'strip', brow: false, aux: 'white', tail: 'bar' })
 
@@ -243,6 +255,9 @@ const HEROES = {
     wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
     // Twin angular blades and an amber brow; its corner lenses are indicators; the raised pincer tail lamps.
     lamps: { head: 'blade', brow: true, aux: 'amber', tail: 'pincer' },
+    // Its reference's black sill strip (podium-white-side, richter-refs/generated/side-profile-studio.jpg): about 80 x 2
+    // cells along the rocker, 55 of them in the zone between the axles, so 110 square cells there; half of it is the floor.
+    parts: [{ name: 'sill', layer: 'trim', minArea: 50, zone: { x: [0.32, 0.62], y: [0, 0.17] } }],
     // A confident, high-grip hill climber (151 km/h).
     handling: { power: 96, top: 420, grip: 1.48, steer: 0.54, tough: 460, sport: 0.15, heavy: 0.25 },
     // Its baked motor has carried no sport or heavy trait since #262 (only its shelf build does); kept so.
@@ -294,6 +309,13 @@ const HEROES = {
     wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
     // A slim lamp with its guide along the lower edge; white running hooks in the bumper; twin-ring tail lamps.
     lamps: { head: 'strip', brow: false, aux: 'white', tail: 'rings' },
+    // From its reference (patrol-refs/generated/left.png, 5.9 px a cell): a tall red reflector 1.4 x 5.4 cells on each
+    // rear flank (7.4 square cells; the baked one was a 1.7 cell dot on one side only) and a black skirt 1.2 cells high
+    // along the rocker (68 square cells in the zone between the axles). Half of each is the floor.
+    parts: [
+      { name: 'rear side marker', layer: 'lamp', minArea: 3.7, zone: { x: [0.06, 0.22], y: [0.1, 0.45], z: [0.9, 1] } },
+      { name: 'sill', layer: 'trim', minArea: 34, zone: { x: [0.32, 0.62], y: [0, 0.17] } },
+    ],
     // A rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h).
     handling: { power: 150, top: 600, grip: 1.30, steer: 0.58, tough: 460, sport: 0.85, heavy: 0.10 },
     panoramicRoof: false,
@@ -648,6 +670,21 @@ export function defineHeroVehicles(table) {
       if (!lamps || typeof lamps !== 'object') throw fail('"lamps" is not an object')
       for (const [field, value] of Object.entries(lamps)) {
         if (field === 'brow' ? typeof value !== 'boolean' : !HERO_LAMP_STYLES[field]?.includes(value)) throw fail(`"lamps.${field}" is not one of its styles`)
+      }
+    }
+    if (hero.parts !== undefined) {
+      if (!Array.isArray(hero.parts) || !hero.parts.length) throw fail('"parts" is not a non-empty list')
+      const named = new Set()
+      for (const part of hero.parts) {
+        if (!part || typeof part.name !== 'string' || !part.name) throw fail('a "parts" entry has no name')
+        if (named.has(part.name)) throw fail(`"parts" names "${part.name}" twice`)
+        named.add(part.name)
+        if (!HERO_PART_LAYERS.includes(part.layer)) throw fail(`part "${part.name}" has layer "${part.layer}", not one of ${HERO_PART_LAYERS.join(', ')}`)
+        if (!(part.minArea > 0)) throw fail(`part "${part.name}" has no positive minArea`)
+        if (part.side !== undefined && part.side !== 'left' && part.side !== 'right') throw fail(`part "${part.name}" has side "${part.side}" (left, right or left out)`)
+        for (const [axis, range] of Object.entries(part.zone ?? {})) {
+          if (!['x', 'y', 'z'].includes(axis) || !Array.isArray(range) || range.length !== 2 || !(range[0] >= 0 && range[0] < range[1] && range[1] <= 1)) throw fail(`part "${part.name}" has a zone "${axis}" that is not a [from, to] share of 0..1`)
+        }
       }
     }
   }
