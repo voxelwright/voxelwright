@@ -44,7 +44,7 @@ import { parseArgs } from 'node:util'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
 const { analysePace, CPU_BUCKETS, PACE_SCHEMA } = await import(join(engine, 'page', 'pace-probe.ts'))
-const { analyseStream, STREAM_SCHEMA } = await import(join(engine, 'page', 'stream-probe.ts'))
+const { analyseStream, stallsOver, STREAM_SCHEMA } = await import(join(engine, 'page', 'stream-probe.ts'))
 const { courseDistanceM, installRacePilot } = await import(join(root, 'scripts', 'race-pilot.mjs'))
 
 const { values: opt, positionals } = parseArgs({
@@ -69,6 +69,10 @@ const { values: opt, positionals } = parseArgs({
     race: { type: 'boolean', description: 'instead of the rail: drive the course\'s race with the race pilot, both probes on, countdown to finish' },
     timeout: { type: 'string', default: '600', description: 'with --race: seconds before an unfinished race is given up' },
     judge: { type: 'string', description: 'judge again the rings a run left in this folder (v<speed>/), with no browser' },
+    'stall-budget': { type: 'string', description: 'ms: name every hold of the page\'s thread over it in each run (stream-probe.ts `stallsOver`) and exit 1 if any (#704: 8)' },
+    shared: { type: 'boolean', description: 'one ordinary GPU turn, beside whatever else draws (no wait for every turn): for interleaved A/B, where both arms see the same contention' },
+    paired: { type: 'string', description: 'a switch the rail alternates in one page, old (A) then new (B), --repeat pairs at each speed: tidy (world.ts tidyOnMakers). Reports each arm\'s median and the paired differences, B - A' },
+    profile: { type: 'boolean', description: 'a CPU profile of the page\'s thread over each rail run or the race (CDP): main.cpuprofile and profile.json (ms a second by function, self and with callees). It costs the thread a little: name work with it, never time frames with it' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
 })
@@ -115,9 +119,43 @@ const tell = (run) => {
   say(`  GPU done p50/p95 ms by what the interval sent: quiet ${run.gpuDoneBy.quiet.p50}/${run.gpuDoneBy.quiet.p95} (${run.gpuDoneBy.quiet.frames} frames), uploads ${run.gpuDoneBy.uploads.p50}/${run.gpuDoneBy.uploads.p95} (${run.gpuDoneBy.uploads.frames}), sun tiles ${run.gpuDoneBy.sun.p50}/${run.gpuDoneBy.sun.p95} (${run.gpuDoneBy.sun.frames})`)
   say(`  whole ahead of the eye, m (p5/median; p5 as seconds of travel): the finest box ${run.stream.aheadM[0].p5}/${run.stream.aheadM[0].p50} (${run.stream.aheadM[0].p5S} s), the next ${run.stream.aheadM[1].p5}/${run.stream.aheadM[1].p50} (${run.stream.aheadM[1].p5S} s); sectors wanted on ${run.stream.wantedPct}% of frames, ${run.stream.makersBusy} makers busy`)
   say(`  World.update's parts, ms an interval (p99/most): ${Object.entries(run.stream.update).map(([k, v]) => `${k} ${v.p99}/${v.max}`).join(', ')}`)
+  if (run.stream.held) say(`  the page's handlers, longest hold an interval, ms (p99/most, intervals of 8 ms or more): ${Object.entries(run.stream.held).map(([k, v]) => `${k} ${v.p99}/${v.max} (${v.over8})`).join(', ')}`)
   say(`  late by eye speed (m/s): ${run.lateBySpeed.map((b) => `${b.mps}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}`)
   say(`  late with stream work ${run.lateWithStream.pct}% of ${run.lateWithStream.intervals}, without ${run.lateWithoutStream.pct}% of ${run.lateWithoutStream.intervals}; late by makers busy: ${run.lateByMakers.map((b) => `${b.makers}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}${run.rail ? `; street cars near ${run.rail.carsMean} (most ${run.rail.carsMax})` : ''}`)
-  for (const h of run.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM ?? '?'} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}${h.update ? ` (world.update ${h.update})` : ''}; heap ${h.heapDropMB > 0 ? 'fell' : 'grew'} ${Math.abs(h.heapDropMB)} MB`)
+  for (const h of run.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM ?? '?'} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}${h.update ? ` (world.update ${h.update})` : ''}${h.held ? `; held by ${h.held}` : ''}; heap ${h.heapDropMB > 0 ? 'fell' : 'grew'} ${Math.abs(h.heapDropMB)} MB`)
+}
+
+/**
+ * What a paired arm is judged by, from its stream ring: the page's thread held by `World.update` (its parts summed, a
+ * frame: the mean, the 99th percentile and the most), merging alone (`tidy`, the most), and the holds over 8 ms by
+ * anything the probe names (stream-probe.ts `stallsOver`).
+ */
+function pagePaired(d) {
+  const n = d.frames, up = new Array(n).fill(0)
+  for (const name of ['move', 'plan', 'send', 'flush']) for (let i = 0; i < n; i++) up[i] += d.update?.[name]?.[i] ?? 0
+  const s = [...up].sort((a, b) => a - b), r2 = (v) => Math.round(v * 100) / 100
+  return {
+    updateMeanMs: r2(up.reduce((a, b) => a + b, 0) / Math.max(1, n)), updateP99Ms: r2(s[Math.floor(0.99 * (n - 1))] ?? 0), updateMaxMs: r2(s[n - 1] ?? 0),
+    tidyMaxMs: r2(Math.max(0, ...(d.update?.tidy ?? []))), stallsOver8: stallsOver(d, 8).length,
+  }
+}
+
+/** A CDP CPU profile as ms a second by function (`name file:line`), self and with its callees, the 60 heaviest of each. */
+function profileByFunction(p) {
+  const byId = new Map(p.nodes.map((n) => [n.id, n])), up = new Map()
+  for (const n of p.nodes) for (const c of n.children ?? []) up.set(c, n.id)
+  const name = (n) => `${n.callFrame.functionName || '(anonymous)'} ${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`
+  const self = new Map(), total = new Map()
+  let ms = 0
+  for (let i = 0; i < p.samples.length; i++) {
+    const dt = (p.timeDeltas[i] ?? 0) / 1000, leaf = byId.get(p.samples[i])
+    ms += dt
+    self.set(name(leaf), (self.get(name(leaf)) ?? 0) + dt)
+    const seen = new Set()
+    for (let id = leaf.id; id !== undefined; id = up.get(id)) { const k = name(byId.get(id)); if (!seen.has(k)) { seen.add(k); total.set(k, (total.get(k) ?? 0) + dt) } }
+  }
+  const s = ms / 1000, top = (m) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => [k, Math.round((v / s) * 100) / 100])
+  return { seconds: Math.round(s * 10) / 10, self: top(self), total: top(total) }
 }
 
 // ── --judge ──
@@ -225,11 +263,12 @@ try {
   back = await kit.turn({ maxMs: 3600_000 })
   // Every turn on the GPU, so that no other lane's check draws beside the measurement (kit.mjs `quiet`): waited for
   // --quiet-wait seconds, and a run made without it is CONTENDED and says who held the other turn.
-  const alone = await kit.quiet({ within: Number(opt['quiet-wait']) * 1000, maxMs: 3600_000 })
+  const alone = opt.shared ? null : await kit.quiet({ within: Number(opt['quiet-wait']) * 1000, maxMs: 3600_000 })
   const others = alone ? [] : kit.holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${String(h.what).slice(0, 120)})`)
   const giveTurn = back
   back = () => { alone?.(); giveTurn() }
-  say(alone ? 'every GPU turn is held: nothing else draws beside this run' : `CONTENDED: the GPU was not had alone in ${opt['quiet-wait']} s; beside this run: ${others.join('; ') || 'unknown'}`)
+  if (opt.shared) say(`shared: one GPU turn, beside ${others.join('; ') || 'nothing that holds a turn'}, load ${load().join(' ')}`)
+  else say(alone ? 'every GPU turn is held: nothing else draws beside this run' : `CONTENDED: the GPU was not had alone in ${opt['quiet-wait']} s; beside this run: ${others.join('; ') || 'unknown'}`)
   const { resolveSfDist, studioModuleHandler } = await import(join(engine, 'studio', 'game-hub.mjs'))
   const { plain } = await import(join(engine, 'player', 'serve.mjs'))
   const dist = await resolveSfDist(opt.dist, engine)
@@ -288,6 +327,8 @@ try {
     const counting = await page.waitForFunction(() => { const s = globalThis.engine.features.get('racing').state; return s === 'countdown' || s === 'racing' }, null, { timeout: 180_000, polling: 16 }).then(() => true, () => false)
     if (!counting) throw new Error('the race never reached its countdown')
     await resetRings()
+    const cdp = opt.profile ? await context.newCDPSession(page) : null
+    if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 1000 }); await cdp.send('Profiler.start') }
     const began = Date.now(), before = load()
     const pilotError = await page.evaluate(installRacePilot)
     if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
@@ -301,12 +342,15 @@ try {
       if (Date.now() - last > 20_000) { last = Date.now(); say(`  ${Math.round((Date.now() - began) / 1000)} s: ${state}, ${pilot?.alongM}/${pilot?.lineM} m, ${pilot?.recoveries} recoveries`) }
     }
     pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
+    const profile = cdp ? (await cdp.send('Profiler.stop')).profile : null
+    if (cdp) await cdp.detach().catch(() => {})
     const { pace, stream, sinceFrameMs } = await dumpRings()
     const wallS = (Date.now() - began) / 1000
     const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
     const dir = join(outV, 'race')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace)); writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
+    if (profile) { writeFileSync(join(dir, 'main.cpuprofile'), JSON.stringify(profile)); writeFileSync(join(dir, 'profile.json'), `${JSON.stringify(profileByFunction(profile), null, 1)}\n`) }
     const { paceReport, report, aligned } = judge(pace, stream, line)
     writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, race: opt.course, probe: pace.meta } }, null, 1)}\n`)
     const run = { speed: 'race', repeat: 0, finished: state === 'finished', aligned, contended: !alone, beside: others, load: [before, load()], wallS: Math.round(wallS * 10) / 10, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), pilot, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
@@ -339,7 +383,13 @@ try {
     }, Number(opt.settle) * 1000)
   }
   const runs = []
-  for (let k = 0; k < repeats; k++) for (const speed of speeds) {
+  // --paired: A (the old way) and B (the new) one after the other at each speed, --repeat pairs, in this one page.
+  const SWITCHES = { tidy: (arm) => { globalThis.engine.world.tidyOnMakers = arm === 'B' } }
+  if (opt.paired && !SWITCHES[opt.paired]) throw new Error(`--paired: no switch ${opt.paired} (${Object.keys(SWITCHES).join(', ')})`)
+  const plan = []
+  for (let k = 0; k < repeats; k++) for (const speed of speeds) for (const arm of opt.paired ? ['A', 'B'] : [null]) plan.push({ k, speed, arm })
+  for (const { k, speed, arm } of plan) {
+    if (arm) await page.evaluate(SWITCHES[opt.paired], arm)
     const settled = await settle()
     const before = load()
     /** What each box's makers have made so far (world.ts `stats.boxes`): the run's share is the difference. */
@@ -347,6 +397,8 @@ try {
     const makers = await page.evaluate(() => globalThis.engine.world.options.workers)
     const boxes0 = await boxesNow()
     await resetRings()
+    const cdp = opt.profile ? await context.newCDPSession(page) : null
+    if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 250 }); await cdp.send('Profiler.start') }
     await page.evaluate(([v, a, b]) => globalThis.__streamRail.start(v, a, b), [speed, fromM, toM])
     const seconds = speed > 0 ? (toM - fromM) / speed : Number(opt.dwell)
     say(`${speed} m/s${repeats > 1 ? ` #${k + 1}` : ''}: ${Math.round(seconds)} s${settled ? '' : ' (the world had not settled at the start)'}, load ${before.join(' ')}`)
@@ -356,22 +408,25 @@ try {
       if (speed > 0 ? (await page.evaluate(() => globalThis.__streamRail.status())).done : Date.now() - began >= seconds * 1000) break
     }
     const rail = await page.evaluate(() => globalThis.__streamRail.status())
+    const profile = cdp ? (await cdp.send('Profiler.stop')).profile : null
+    if (cdp) await cdp.detach().catch(() => {})
     // Per box: sectors made in the run and the makers' ms a sector (what scripts and the stream simulator take as given).
     const boxes = (await boxesNow()).map((b, i) => { const made = b.made - boxes0[i].made, ms = b.ms - boxes0[i].ms; return { made, msEach: made ? Math.round((ms / made) * 100) / 100 : null } })
     const { pace, stream, sinceFrameMs } = await dumpRings()
     const wallS = (Date.now() - began) / 1000
     const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
     if (pace.schema !== PACE_SCHEMA || stream.schema !== STREAM_SCHEMA) throw new Error(`unexpected dump schemas ${pace.schema}, ${stream.schema}`)
-    const dir = join(outV, `v${speed}${repeats > 1 ? `-r${k + 1}` : ''}`)
+    const dir = join(outV, `v${speed}${repeats > 1 ? `-r${k + 1}` : ''}${arm ? `-${arm}` : ''}`)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace))
     writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
+    if (profile) { writeFileSync(join(dir, 'main.cpuprofile'), JSON.stringify(profile)); writeFileSync(join(dir, 'profile.json'), `${JSON.stringify(profileByFunction(profile), null, 1)}\n`) }
     const { paceReport, report, aligned } = judge(pace, stream, got.line)
     writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, bench: { speed, fromM, toM }, probe: pace.meta } }, null, 1)}\n`)
     // The two rings are reset together and take one row a drawn frame: they must line up, or the join below lies.
     // A page that stopped drawing leaves no row to say so: the wall clock against the ring's own seconds does.
     const stalledS = Math.max(0, Math.round((wallS - report.seconds) * 10) / 10)
-    const run = { speed, repeat: repeats > 1 ? k : 0, settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, boxes, makers, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
+    const run = { speed, repeat: repeats > 1 ? k : 0, arm, paired: opt.paired ?? null, shared: !!opt.shared, held: pagePaired(stream), settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, boxes, makers, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
     writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
     runs.push(run)
     if (!aligned) say(`  the rings do not line up (${pace.frames} pace rows, ${stream.frames} stream rows): frame work was left out of the classes`)
@@ -379,6 +434,24 @@ try {
     if (stalledS > 2) say(`  the page drew for ${report.seconds} s of ${run.wallS} s: ${stalledS} s are in no row (the last frame began ${run.sinceFrameMs} ms before the dump)`)
     if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
     tell(run)
+    if (opt['stall-budget']) {
+      const budget = Number(opt['stall-budget']), stalls = stallsOver(stream, budget)
+      run.stalls = { budgetMs: budget, count: stalls.length, worst: stalls.sort((a, b) => b.ms - a.ms).slice(0, 12) }
+      writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
+      const by = {}
+      for (const x of stalls) by[x.by] = Math.max(by[x.by] ?? 0, x.ms)
+      say(stalls.length ? `  STALLS over ${budget} ms: ${stalls.length} (${Object.entries(by).map(([k, v]) => `${k} up to ${Math.round(v * 10) / 10}`).join(', ')})` : `  no hold of the page's thread over ${budget} ms`)
+      if (stalls.length) process.exitCode = 1
+    }
+  }
+  if (opt.paired) for (const speed of speeds) {
+    const of = (arm) => runs.filter((r) => r.speed === speed && r.arm === arm)
+    const A = of('A'), B = of('B'), med = (v) => { const s = [...v].sort((x, y) => x - y); return s.length ? Math.round(s[(s.length - 1) >> 1] * 100) / 100 : null }
+    say(`paired ${opt.paired} at ${speed} m/s, ${Math.min(A.length, B.length)} pairs (A old, B new): median A / median B / median of B - A [least, most]`)
+    for (const key of Object.keys(A[0]?.held ?? {})) {
+      const d = A.slice(0, B.length).map((a, i) => B[i].held[key] - a.held[key])
+      say(`  ${key.padEnd(22)} ${med(A.map((r) => r.held[key]))} / ${med(B.map((r) => r.held[key]))} / ${med(d)} [${Math.min(...d).toFixed(2)}, ${Math.max(...d).toFixed(2)}]`)
+    }
   }
   const doc = { schema: 'voxelwright.stream-bench/1', line: got.line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, query: q ?? null, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
   writeFileSync(join(outV, 'stream-bench.json'), `${JSON.stringify(doc, null, 1)}\n`)

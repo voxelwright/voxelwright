@@ -132,7 +132,9 @@ import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
 import { paceClockWords, paceOn, paceProbe, paceRan, PACE_CLOCK_PHASE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
-import { streamProbe } from './stream-probe.ts'
+import { HELD, streamHeld, streamOn, streamProbe } from './stream-probe.ts'
+import { mergeRows } from './tidy.ts'
+import { refitLook, type RefitPiece } from './refit-look.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -368,19 +370,7 @@ async function main() {
   // (Three whole sizes from 2 to 32 sectors, #81, or the device's own: a link cannot ask for a box past the GPU.)
   const gridAsked = numbers('grid', []), grid = (gridAsked.length === 3 && gridAsked.every((n) => Number.isFinite(n)) ? gridAsked.map((n) => bounded(String(n), 8, 2, 32, true)) : phone ? [8, 8, 8] : [16, 8, 16]) as [number, number, number]
   /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */
-  const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit => {
-    const words = stream(edits)
-    try {
-      const room = core.edits_room(words.length)
-      wasmView(Int32Array, core.memory, room, words.length).set(words)
-    } finally {
-      releaseBuffer(words.buffer)
-    }
-    const n = core.merge_rows(lod, x0, x1, z0, z1), merged = wasmView(Int32Array, core.memory, core.merged_words(), n).slice()
-    let y0 = 0, y1 = 0
-    for (let i = 2; i < n; i += 5) { y0 = i === 2 ? merged[4] : Math.min(y0, merged[i + 2]); y1 = i === 2 ? merged[4] + 1 : Math.max(y1, merged[i + 2] + 1) }
-    return { words: merged, box: [x0, y0, z0, x1, y1, z1] }
-  }
+  const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit => mergeRows(core, edits, lod, x0, x1, z0, z1)
   const world = new World(device, {
     merge,
     surveyedWalls: BAY_ON,
@@ -621,6 +611,9 @@ async function main() {
     : world.levels
   world.farFrom = nearLevels.length
   world.leadAsks = query.get('nearlead') === '1'; world.askOnAnswer = query.get('asknow') === '1'
+  // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
+  // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
+  world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
@@ -2974,10 +2967,13 @@ async function main() {
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
     if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
     const told = readInto(answer.words, moverTold)
+    const lapLiving = streamOn() ? performance.now() : 0
     alive.heard(answer, told)
+    if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
     if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
     if (!far) me.heard(answer, told)
+    const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
     for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
       if (isBoxes) {
@@ -2997,6 +2993,8 @@ async function main() {
       put()
       for (const edit of split) change(edit)
     }
+    if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
+    const lapBorn = told.born.length && streamOn() ? performance.now() : 0
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
     for (const born of told.born) {
@@ -3020,6 +3018,7 @@ async function main() {
       } else { fell.pieces++; fell.cells += born.cells }
       moving.set(born.id, piece)
     }
+    if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
     // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
     // it freed, though a wide building or a tower comes loose over later answers.
     if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }
@@ -3125,6 +3124,7 @@ async function main() {
     }
     } finally {
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+      streamHeld(HELD.mover, performance.now() - t0)
     }
   }
   // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
@@ -3157,14 +3157,20 @@ async function main() {
       smoothPending.delete(k)
       p.reject(err)
     }
-    for (const entry of smoothKeys.values()) clearTimeout(entry.timer)
+    const dropped = [...smoothKeys.values()]
+    for (const entry of dropped) clearTimeout(entry.timer)
     smoothKeys.clear()
     smoothing.clear()
+    for (const entry of dropped) entry.onDrop?.()
   }
   // Had only while something is owed (lent.ts): the sculpt of the player's car left its core holding 168 MB.
   // On phones, share one `streetfaces.ts` worker with `street.ts` so two Wasm instances never coexist (#255).
   const facePool = DEVICE === 'phone' ? sharedLent(() => new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }), 350) : null
   const heardSmooth = (e: MessageEvent<FaceAnswer>) => {
+    const t0 = streamOn() ? performance.now() : 0
+    try { heardSmoothNow(e) } finally { if (t0) streamHeld(HELD.smoother, performance.now() - t0) }
+  }
+  const heardSmoothNow = (e: MessageEvent<FaceAnswer>) => {
     if (typeof e.data?.key !== 'number') return
     const pending = smoothPending.get(e.data.key)
     if (pending) {
@@ -3180,6 +3186,7 @@ async function main() {
     const born = entry?.born
     if (!born || !e.data.faces || !e.data.smooth) {
       if (born) smoothing.delete(born)
+      entry?.onDrop?.()
       return
     }
     const expectedKinds = entry?.kinds
@@ -3262,11 +3269,11 @@ async function main() {
     by.set(key, born)
     return born
   }
-  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array) => {
+  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array, onDrop?: () => void) => {
     smoothing.set(born, [])
     const key = ++smoothAsked
-    const entry = { born, kinds, timer: undefined as unknown as ReturnType<typeof setTimeout> }
-    entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born) }, (t) => { entry.timer = t })
+    const entry = { born, kinds, onDrop, timer: undefined as unknown as ReturnType<typeof setTimeout> }
+    entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born); onDrop?.() }, (t) => { entry.timer = t })
     smoothKeys.set(key, entry)
     const raw = kinds.slice()
     const surf = surface?.length ? surface.slice() : undefined
@@ -3278,10 +3285,13 @@ async function main() {
       smoothKeys.delete(key)
       smoothing.delete(born)
       smootherLent.rest()
+      onDrop?.()
     }
   }
   let smoothAsked = 0
-  const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; timer: ReturnType<typeof setTimeout> }>()
+  /** `?refitnow=1`: a damaged look's square faces made on this thread at once, as before #704 (refit-look.ts). */
+  const refitNow = query.get('refitnow') === '1'
+  const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; onDrop?: () => void; timer: ReturnType<typeof setTimeout> }>()
   let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
   /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
   const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }, 10_000).then((ans) => {
@@ -3337,28 +3347,15 @@ async function main() {
       smoothing.get(born)?.push(piece)
       return piece
     },
+    // A damaged look's faces come from the smoother; the piece keeps its own until then (refit-look.ts, #704).
     refitLook: (piece, kinds, size, surface) => {
-      const sizeTuple: [number, number, number] = [size[0], size[1], size[2]]
-      const cached = lookFaces.get(kinds)?.get(sizeTuple.join())
-      piece.born.size = sizeTuple
-      piece.skin = kinds
-      if (cached?.smooth) {
-        piece.born.cells = cached.cells
-        falling.refit(piece, cached.faces, cached.smooth)
-        return
-      }
-      const quick = thing(kinds, sizeTuple)
-      piece.born.cells = quick.cells
-      falling.refit(piece, quick.faces, undefined)
-      const freshBorn: Born = {
-        ...piece.born,
-        size: sizeTuple,
-        com: [...piece.born.com],
-        low: [...piece.born.low],
-        faces: quick.faces,
-      }
-      smoothen(kinds, sizeTuple, freshBorn, 15_000, surface)
-      smoothing.get(freshBorn)?.push(piece)
+      refitLook(piece, kinds, size, surface, {
+        cached: (k, sz) => lookFaces.get(k)?.get(sz.join()),
+        refit: (p, faces, smooth) => falling.refit(p as Piece, faces, smooth),
+        thing,
+        smoothen: (k, sz, born, surf, onDrop) => { smoothen(k, sz, born, 15_000, surf, onDrop); const waiting = smoothing.get(born); return waiting ? { waiting: waiting as RefitPiece[] } : null },
+        now: refitNow,
+      })
     },
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
@@ -3653,7 +3650,9 @@ async function main() {
         return
       }
       // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
+      const t0 = streamOn() ? performance.now() : 0
       if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      if (t0) streamHeld(HELD.shadow, performance.now() - t0)
     }
     w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
     return w

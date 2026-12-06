@@ -204,6 +204,8 @@ function createWorldHarness() {
   const moving = new Map()
   const sent = []
   const fxLog = { shatterGlass: [], engine: [], sparks: [], track: [], smoke: [], lift: [] }
+  /** The surface each look was asked for with, as given (not copied). */
+  const lookSurfaces = []
   let pendingSpawnResolve = null
 
   const makePiece = (born, opts = {}) => ({
@@ -315,6 +317,7 @@ function createWorldHarness() {
     },
     pose: { x: 10, y: PAD_Y / 10 + 3, z: 10, yaw: 0, pitch: 0 },
     look: (kinds, size, opts) => {
+      lookSurfaces.push(opts?.surface)
       const piece = makePiece(
         { id: 0, cells: countFilled(kinds), size: [...size], com: [0, 0, 0], low: [0, 0, 0], faces: new Uint32Array(0) },
         { skin: kinds, surface: opts?.surface?.slice?.() },
@@ -351,7 +354,7 @@ function createWorldHarness() {
     return told
   }
 
-  return { alive, moving, fxLog, makeEngine, step, sent }
+  return { alive, moving, fxLog, makeEngine, step, sent, lookSurfaces }
 }
 
 console.log('1. Smooth plane cleave + interior reveal + carved() kerb release + aligned split chunk:')
@@ -625,6 +628,21 @@ console.log('\n4. repair() restores intact original fine skin, zero dents, clean
   h.alive.hit(car, [wAfter.at[0] + 10, wAfter.at[1] + 2.5, wAfter.at[2]], [1, 0.25, 0], 120, 7200)
   h.alive.frame(1 / 60)
   check(h.fxLog.shatterGlass.length > 0 && fullGlassCount > 0, `repair() restored intact original glass (${fullGlassCount} glass cells re-shatterable)`)
+}
+
+console.log('A second car of a model and paint wears the first one\'s carved surface (#704):')
+{
+  // Street cars of one model and paint share their fine cells and surface (street.ts `fineCells`). Each one's wear()
+  // decoded and filtered the surface against the kept wheel-well carve again, on the page's thread in the mover's answer.
+  const h = createWorldHarness()
+  const first = makeTestVehicleSpec([80, PAD_Y + 2, 160]), second = makeTestVehicleSpec([80, PAD_Y + 2, 260])
+  second.fine[0].cells = first.fine[0].cells
+  second.fine[0].surface = first.fine[0].surface
+  const a = await h.alive.spawn(first)
+  const b = await h.alive.spawn(second)
+  const [sa, sb] = h.lookSurfaces.slice(-2)
+  check(a.alive && b.alive && sa instanceof Uint32Array && sa.length > 0, `both cars wore a carved surface (${sa?.length ?? 0} words)`)
+  check(sb === sa, 'the second car was given the first one\'s carved surface, not filtered again')
 }
 
 console.log(`\ncar-destruction: PASS (${passed} checks)`)

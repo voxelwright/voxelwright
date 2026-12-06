@@ -992,6 +992,12 @@ export function living(o: {
     if (!out) stripped.set(kinds, out = stripTyres(kinds, size, per, low, motor, profile))
     return out
   }
+  /**
+   * A carved look's surface, by its cells and where its surface came from (the record's text or array, #704): every car
+   * of a model and paint shares both, and each one's `wear` decoded the text and filtered it against the carve again
+   * (42 and 237 ms of a 5-minute race on the page's thread, `mover (living)`). Null: the carve kept no surface.
+   */
+  const carvedSurfaces = new WeakMap<Uint16Array, Map<string | Uint32Array, Uint32Array<ArrayBuffer> | null>>()
   const filledOf = (kinds: Uint16Array) => {
     let n = filledCache.get(kinds)
     if (n !== undefined) return n
@@ -1360,22 +1366,31 @@ export function living(o: {
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
       const decodedRawSurface = typeof f.surface === 'string'
-      const rawSurface = f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
+      const carving = carveWheels && !interior
+      // A car of a model and paint already worn: its carve is kept (wheels.ts) and so is its carved surface.
+      const kept = carving && f.surface ? carvedSurfaces.get(f.kinds)?.get(f.surface) : undefined
+      const rawSurface = kept !== undefined ? (decodedRawSurface ? undefined : f.surface as Uint32Array) : f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
       // A mesh car's looks carry tyres for the street and the garage (sf/bake-mesh.mjs `fillTyres`, #584); awake, its
       // wheels are drawn by the wheel pass in the same cylinders, so its look is carved from a copy without them.
       const heroFeet = thing.hero?.wheels
-      const uncarved = carveWheels && !interior && heroFeet && heroFeet.feet.length === thing.motor.feet.length
+      const uncarved = carving && heroFeet && heroFeet.feet.length === thing.motor.feet.length
         ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
-      let carved = carveWheels && !interior ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
+      let carved = carving ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
+      if (carved && f.surface && kept === undefined) {
+        let bySource = carvedSurfaces.get(f.kinds)
+        if (!bySource) carvedSurfaces.set(f.kinds, (bySource = new Map()))
+        bySource.set(f.surface, carved.surface ?? null)
+      }
       const kinds = carved ? carved.kinds : f.kinds
-      const surface = carved ? carved.surface : rawSurface
+      const surface = carved ? (kept !== undefined ? kept ?? undefined : carved.surface) : rawSurface
       let piece: Piece
       try {
         piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
       } finally {
         if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
-        if (carved?.surface) releaseBuffer(carved.surface.buffer)
+        // (A carved surface is kept for the next car of this model and paint: never let go here.)
+        if (carved?.surface && !f.surface) releaseBuffer(carved.surface.buffer)
       }
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
