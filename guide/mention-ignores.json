@@ -210,6 +210,9 @@
   "guide/engine-page.md": {
     "pace-report.json": "Written by scripts/frame-pace.mjs into its --out folder.",
     "out/ring.json": "Written by scripts/frame-pace.mjs into its --out folder.",
+    "ledger.json": "Written by scripts/frame-ledger.mjs into its --out folder.",
+    "ledger.md": "Written by scripts/frame-ledger.mjs into its --out folder.",
+    "out/ledger/ledger.json": "Written by scripts/frame-ledger.mjs into its --out folder.",
     "out/before.json": "Written by scripts/frame-pace.mjs into its --out folder.",
     "out/after.json": "Written by scripts/frame-pace.mjs into its --out folder."
   }

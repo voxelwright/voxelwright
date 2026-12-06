@@ -26,6 +26,9 @@ as constants. Depth lives in `references/`; read only the file the task needs:
 - [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes
   govern dynamic resolution (signal, headroom, hysteresis, range, upscaling, quality steps), and what
   `res-governor.ts` takes from each.
+- [references/open-world-racing.md](references/open-world-racing.md): what GTA V, Forza, Frostbite, UE5 and others
+  do for a city at speed (pass resolutions, LOD and impostors, occlusion, async compute, per-system budgets, vehicle
+  LODs), each judged against the frame-cost ledger's measured rows (`scripts/frame-ledger.mjs`).
 
 ## Not a rulebook
 

@@ -403,6 +403,84 @@ The report's schema is `voxelwright.pace-report/3`. `--compare` judges an older 
 
 The standards for #704 are `lockPct` ≥ 95, `sawtoothP95` ≤ 2.5 ms (so at most 5% of frame pairs may alternate) and no `hitches25x`, in Quality (at least 30, a whole fraction of the refresh) and Performance (the nearest 60).
 
+## The frame-cost ledger
+
+The probe says when a frame was late. The ledger says where a frame's milliseconds go: `scripts/frame-ledger.mjs` (#704) measures it in the running San Francisco page and writes `ledger.json` and `ledger.md`.
+
+```sh
+node engine/sf/build.mjs --fast --reuse <an earlier dist> --out DIR    # a build of this checkout
+node scripts/frame-ledger.mjs --dist DIR --out out/ledger               # everything, about 25 minutes of GPU
+node scripts/frame-ledger.mjs --dist DIR --only sweep --stations start  # one experiment, one station
+node scripts/frame-ledger.mjs --report out/ledger/ledger.json           # the tables again from what was measured
+```
+
+It writes no GPU timestamp of its own: on Chrome's Metal backend those lose the device inside the march. It measures three ways instead.
+
+- **`burstMs`.** `engine.burst(n)` (`main.ts`) draws `n` whole frames back to back, with no screen refresh waited for, and times them until the GPU has done them all. Chrome on a Mac cannot be made to draw past the display's refresh (`--disable-gpu-vsync --disable-frame-rate-limit` left `requestAnimationFrame` at 60 Hz), so a frame shorter than a refresh is timed this way. It is the GPU's time where the GPU is the slower; `burstCpuMs` is this thread's share. The world's time moves only by what the frames took, so a burst is a still view.
+- **The frame clock.** The page's own spans (`main.ts`): the march from the beam pass to the end of shading (which holds GTAO, GI, ReSTIR and the split reflections), and GI, GTAO, TAA, clusters, dynamic shadows, clouds and froxels on their own.
+- **Ablation.** A part with no clock is left out by name (`engine.off`, [the engine](/engine)) and the frame timed without it. A baseline is taken between every four parts, each part's saving is against the baselines either side of it, and the round is run three times; the spread of the three is in the table. Parts that feed each other are left out together too: GI and ReSTIR share a half-resolution G-buffer, so `gi+restir` saves more than the two apart.
+
+The cameras are stations on a rail: the chase camera of a recorded race (`scripts/frame-ledger-rail.json`), so each station is the view a racer has there. The speed runs fly the same rail at 0, 60, 120 and 240 km/h. The hour and weather are the Quick Race menu's first pick (10 PM, fog 0.1, dry); every race preset has fog, so the froxel fog is in every race frame. The render scale is pinned for each measurement, which turns the dynamic resolution governor off and its shed quality steps back on (`shedAll` sheds them again).
+
+The experiments (`--only`): `sweep` (every station at scales 0.35, 0.5, 0.7 and 1, fitted as fixed + per megapixel), `sizes` (the sweep at other canvas sizes, which separates render pixels from output pixels), `ablate`, `speed`, `cars` (the start grid held in its countdown by `engine.tempo.rate = 0`) and `race` (a minute of the piloted race with a CDP profile of this thread, self time by file).
+
+The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `--quiet-within` seconds for every turn (`kit.quiet`) and holds them for all but the race. A number measured beside another holder is marked `C` in the tables with who it was.
+
+### A reading: 5 December 2026, M1 Pro
+
+Chrome 158 on Metal, desktop tier, preset High, DPR 1, at the Quick Race's first pick (10 PM, fog 0.1, dry), every GPU turn held while measuring. The machine's load average was 80 and over from other lanes' builds, so the page's own thread figures are an upper bound. All figures are ms a frame. This is one reading on one machine; run the command for today's. Another lane drew outside the turn system from about 18:22 to 18:30 and from 18:50 to 19:10 that evening. The ablation first run fell in the first window, showed it (baselines of 32 ms jumping to 45 to 68) and was thrown away and run again at 18:32; the sweep ended about a minute before that window, and its two widest rows are marked; nothing was measured in the second.
+
+**The frame is the GPU's, and half of it does not shrink with the render scale.** On a 1920x1080 canvas, three repeats of each within 3 ms, but for the tunnel at 0.7 and 1.0, whose repeats ranged over 5.1 and 9.4 ms (its least bursts fit 17.6 + 39.1):
+
+| Station (metres along the rail) | Scale 0.35 | 0.5 | 0.7 | 1.0 | Fitted |
+|---|---|---|---|---|---|
+| Start line (0) | 25.2 | 35.5 | 53.7 | 92.2 | 16.2 + 36.7 a render megapixel |
+| Embarcadero (240) | 24.7 | 33.8 | 50.2 | 85.9 | 16.2 + 33.6 |
+| Tunnel (1,900) | 27.5 | 40.1 | 61.5 | 105.3 | 17.5 + 42.6 |
+| Broadway uphill (4,440) | 26.2 | 38.8 | 59.7 | 102.3 | 16.7 + 41.6 |
+
+The page as it runs drew a frame every 25 to 29 ms at 0.35 and every 34 to 42 ms at 0.5, within 2 ms of the bursts. This thread's work was 3 to 6 ms of it. With the same sweep on a 1280x720 canvas (11.8 + 33.1 a megapixel), the Embarcadero fits **7.8 + 33.5 a render megapixel + 4.1 an output megapixel**: the canvas's own pixels cost, whatever the render scale. For Gate 2's canvas and scale (1280x720 at 0.5) that is 19 to 20 ms standing, inside the 18.2 to 24.2 ms that run's 165 Hz intervals could not tell apart. A 3440x1440 canvas was not measured: the page drew nothing once the canvas was that size in a window on a 1920x1080 screen, and why was not found.
+
+**What each part saves when it alone is left out**, at scale 0.5 of 1920x1080 (960x540), three repeats, with the range of the three:
+
+| Part (`engine.off`) | Embarcadero, of 32.4 | Tunnel, of 39.6 | It grows with |
+|---|---|---|---|
+| `shade`: the march's shading pass | 9.9 (0.4) | 10.7 (2.2) | render pixels; lights and GI are looked up inside it |
+| `taa`: the resolve, and the bloom shrinks to the render's size | 7.2 (1.4) | 7.3 (2.6) | output pixels: 2.9 an output megapixel on its own clock |
+| `lights`: local lights, which also stops ReSTIR and the cluster cull | 5.0 (0.4) | 6.2 (2.5) | lamps in reach (88 and 133 here) and render pixels |
+| `gi` | 5.0 (1.2) | 6.4 (0.7) | fixed cascades (1.5 to 3.8 on the clock), then half-size pixels |
+| `gi+restir` | 5.9 (1.1) | 7.7 (0.7) | |
+| `far`: the far model | 2.4 (0.5) | not measured | |
+| `pieces`: cars and loose pieces | 1.7 (1.0) | 1.1 (2.4) | cars in view |
+| `froxelFog`: the froxel volume, less the plain fog drawn in its place | 1.6 (1.3) | 1.1 (1.1) | fixed grid; in every race frame, since every race preset has fog |
+| `restir` | 1.4 (1.9) | 1.8 (0.7) | half-size pixels |
+| `refl`, `wheels`, `under`, `people`, `signs`, `water`, `grass`, `puffs`, `skyLut` | each under 0.6 | `refl` 0.4 | |
+| `shedAll`: the governor's three quality steps | 0.2 (1.2) | not measured | at most about 1 ms standing; the sun tiles' half is untested moving |
+
+These savings overlap and do not add up: the light loop and the GI lookup run inside the shading, so the shading's 9.9 holds part of the lights' 5.0. The frame clock's own spans there: the march 23.6 (72% of the frame), TAA 6.2, GI 3.0, the froxel fog 4.0, GTAO 0.3, the cluster cull 0.2. A span is from a pass's start to its end, and the fog's 4.0 against the 1.6 it saves says passes overlap on this GPU. Clouds and dynamic shadows are off at night; `hero` and `envProbe` are idle in a race until hero cars race.
+
+**The chain: the same parts left out one after another**, whose steps add up. It was run an hour later than the tables above, at the same view and scale, and the whole frame was 1.55 times slower then (50.1 ms against 32.4, the TAA clock 9.6 against 6.2), steadily and with every turn held: something outside the turn system was drawing. So read the shares, not the milliseconds.
+
+| Then without | Saves, of 50.1 | Share of the frame | In the earlier run's milliseconds |
+|---|---|---|---|
+| `taa` | 11.2 | 22% | 7.2 |
+| `froxelFog` | 2.5 | 5% | 1.6 |
+| `far` | 2.4 | 5% | 1.6 |
+| `pieces` | 1.2 | 2% | 0.8 |
+| `people`, `signs`, `under`, `wheels`, `puffs`, `water`, `grass` together | 0.6 | 1% | 0.4 |
+| `lights` | 2.9 | 6% | 1.9 |
+| `gi` | 6.3 | 13% | 4.1 |
+| `shade` | 10.5 | 21% | 6.8 |
+| Left: the visibility trace, GTAO, the last pass, the frame's overhead | 12.5 | 25% | 8.1 |
+
+Three repeats of each cumulative saving ranged over 0.5 to 2.5 ms, and 4.7 for the step that leaves out GI. The lights save less here than alone (6% against 15%), and the shading less (21% against 31%): alone, each is credited with work the other does.
+
+**Not measured:** the same parts at scale 1.0, which would split each into what follows the render's pixels and what does not. They were run at 19:39 beside something drawing (a baseline of 124 ms ranging over 62, against 85.9 in the sweep) and thrown away, so the last column of the first table is by each pass's sizing in the code.
+
+**Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it; which pass or upload it is was not found (streaming is lane G3-F2's). This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
+
+**Cars and the race itself: not measured by the runner in this reading.** The start grid held in its countdown and the piloted race with a CPU profile did not run: the GPU was shared between seven lanes and the runner's turns ran out. So what a race adds to a standing eye (the player's car and its smoke, four rivals, police, speed) has no figure: the race recorded at Gate 2 (`scripts/frame-pace.mjs --race`, Performance, a 1280x720 canvas at scale 0.5, the same night preset) drew a frame every 24.4 to 25.2 ms, which on its 165 Hz screen says only that a frame cost between 18.2 and 24.2 ms, and a standing eye there costs 19 to 20. This thread spent 6.4 to 7.1 ms a frame in that race: the player's tick 1.8, street life 0.9, sectors taken in 0.2, encoding 3.6, the HUD 0.1, with half a millisecond more at 80 km/h than standing.
+
 ## Invariants
 
 - Keys, pointer and touch for play go through `input.ts`: a lane pushes a mode on its stack and pops it, rather than reading keys itself. Some DOM panels, such as the PLAY sign's way in (`explore.ts`), world entry (`entry.ts`), and the AI dialog (`connect.ts`), still listen for their own events.

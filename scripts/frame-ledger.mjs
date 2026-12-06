@@ -1,0 +1,605 @@
+#!/usr/bin/env node
+// The frame-cost ledger's runner (#704): where a race frame's milliseconds go, measured in the running SF page.
+//
+//   node scripts/frame-ledger.mjs --dist DIR [--out DIR] [--only calibrate,sweep,chain,ablate,cars,race,speed,sizes] [--reps 3]
+//        [--size 1920x1080] [--sizes 1280x720,3440x1440] [--scales 0.35,0.5,0.7,1] [--stations start,embarcadero,tunnel,broadway]
+//        [--ablate-at embarcadero,tunnel] [--ablate-scale 0.5] [--names gi,restir,...] [--quiet-within 900] [--lock 31]
+//
+// The GPU is shared (engine/test/kit.mjs): the runner first waits up to --quiet-within seconds for every GPU turn
+// (`kit.quiet`), and no other lane draws a frame while it holds them. So it holds them in stretches: at each break
+// (between experiments, between stations) it gives every turn back once it has held them a third of --hold-min
+// (15 minutes: the longest stretch, with the longest experiment added), stops its page drawing, rests --rest-min (5
+// minutes, or less once nobody else has held a turn for 20 s) and takes them again. If it cannot have every turn, it
+// takes one, measures beside whoever holds another, and every number so measured is marked CONTENDED with who that
+// was. `--quiet-within 0` never waits for them.
+//
+// It boots an SF release build in a headed Chrome (after taking a GPU turn, engine/test/kit.mjs), pins the render scale
+// (which also turns the dynamic resolution governor off and its shed quality steps back on), and measures a frame
+// three ways, none of which writes a GPU timestamp of its own (on Metal those lose the device, pace-probe.ts):
+//
+//   burstMs     `engine.burst` (main.ts): whole frames drawn back to back with no refresh waited for, the screen's own
+//               frames held meanwhile, timed until the GPU has done them all. A burst of 6 and one of 30 are timed and
+//               the frame's time is the slope between them, which leaves out what a burst costs whatever its length
+//               (`calibrate` measures that). It is what a frame costs at the device's own pace: the GPU's time where
+//               the GPU is the slower (`burstCpuMs`, this thread's share, says when it is not). Chrome on a Mac cannot
+//               be made to draw past the display's refresh (--disable-gpu-vsync and --disable-frame-rate-limit leave
+//               rAF at 60 Hz here), so a frame shorter than a refresh is timed this way. The mean of two slopes.
+//   intervalMs  the mean interval between drawn frames as the page runs (every refresh drawn): snapped to refreshes.
+//   doneMs      from `queue.submit` to `onSubmittedWorkDone` of a frame as the page runs: the frame's time on the GPU
+//               and in its queue. With frames queued it counts the queue too, so it is an upper bound.
+//   clock       the page's own frame clock (main.ts): the march's span (beam to shade, with GTAO, GI, ReSTIR and split
+//               reflections inside it), and GI, GTAO, TAA, clusters, dynamic shadows, clouds and froxels on their own.
+//
+// A part with no clock is costed by ablation: `engine.off` (main.ts) leaves it out by name, and the part's cost is the
+// baseline's burstMs less the frame's without it. Baselines are taken again between every four parts and each part's
+// delta is against the two baselines either side of it, three times over, so the GPU's drift under other work cancels.
+//
+// The hour and weather are the Quick Race menu's own first pick (racing/race-menu.ts `DEFAULT_SELECTION`: 10 PM, fog
+// 0.1, dry), which is what a race is run in; --hour, --fog and --rain measure another (sunset is 18.25 and 0.1, the
+// foggy dawn 6 and 0.75). Every race preset has fog, so the froxel fog is in every race frame.
+//
+// The cameras are stations on a rail: the chase camera of a real race (scripts/frame-ledger-rail.json, from Gate 2's
+// run p-1), so a station is the view a racer has there, and the speed runs fly the same rail at set speeds.
+//
+// Experiments (--only, default all but `sizes`):
+//   calibrate  bursts of 6 to 48 frames at one view, fitted as fixed + a frame x frames: what a burst itself costs
+//   sweep   every station at every scale: burstMs = fixed + perMP x megapixels, fitted per station
+//   ablate  every part left out in turn at --ablate-at (the first station gets every part, the others the dearer ones;
+//           `station@scale` ablates at a scale of its own)
+//   chain   --chain's parts left out one after another at the first station: steps that add up, and what is left
+//   speed   the rail from 100 m at 0, 60, 120 and 240 km/h, as the page runs: what moving costs (sun tiles, world.update)
+//   sizes   the scale sweep at other backbuffer sizes at one station: what follows the output's pixels, not the render's
+//   cars    the start grid held in the countdown (the world's tempo at 0): the race's cars in view, and the parts that draw them
+//   race    60 s of a piloted race with a CPU profile of the main thread (CDP), self time by file, and each frame's
+//           speed, overlay passes and doneMs
+// Writes ledger.json (everything measured, with the conditions of each number) and ledger.md (the tables) into --out.
+//   node scripts/frame-ledger.mjs --report DIR/ledger.json     writes ledger.md again from a ledger already measured
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const engine = join(root, 'engine')
+const { installRacePilot } = await import(join(root, 'scripts', 'race-pilot.mjs'))
+
+const { values: opt } = parseArgs({
+  options: {
+    dist: { type: 'string' }, out: { type: 'string', default: 'frame-ledger-out' }, only: { type: 'string', default: 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' },
+    size: { type: 'string', default: '1920x1080' }, sizes: { type: 'string', default: '1280x720,2560x1440,3440x1440' },
+    scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
+    'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
+    reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
+    course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, help: { type: 'boolean', short: 'h' },
+  },
+})
+if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0) }
+const say = (s) => console.log(`frame-ledger: ${s}`)
+const only = new Set(opt.only.split(',').filter(Boolean))
+const REPS = Number(opt.reps), LOCK = Number(opt.lock)
+/** The short and the long burst of a measurement, frames. */
+const BURST = [6, 30]
+
+// ── the report: ledger.md from ledger.json ──
+/** Least squares of y on the columns of X (with a constant): returns the constant first. Solved by Gauss-Jordan on the normal equations. */
+function regress(X, y) {
+  const n = X[0].length + 1, A = Array.from({ length: n }, () => new Float64Array(n + 1))
+  for (let r = 0; r < y.length; r++) { const row = [1, ...X[r]]; for (let i = 0; i < n; i++) { for (let j = 0; j < n; j++) A[i][j] += row[i] * row[j]; A[i][n] += row[i] * y[r] } }
+  for (let i = 0; i < n; i++) {
+    let p = i
+    for (let k = i + 1; k < n; k++) if (Math.abs(A[k][i]) > Math.abs(A[p][i])) p = k
+    ;[A[i], A[p]] = [A[p], A[i]]
+    if (Math.abs(A[i][i]) < 1e-12) return null
+    for (let k = 0; k < n; k++) if (k !== i) { const f = A[k][i] / A[i][i]; for (let j = i; j <= n; j++) A[k][j] -= f * A[i][j] }
+  }
+  return A.map((row, i) => row[n] / row[i])
+}
+function renderLedger(l) {
+  const x = l.experiments ?? {}, f = (v, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '-' : v.toFixed(d)), lines = []
+  const C = (row) => (row.contended ? ' C' : '')
+  lines.push(`# Frame-cost ledger`, '', `Measured ${l.startedAt} to ${l.finishedAt ?? '(not finished)'} by scripts/frame-ledger.mjs. Hour ${l.options?.hour}, fog ${l.options?.fog}, rain ${l.options?.rain}. Page: tier ${l.page?.tier}, preset ${l.page?.preset}, DPR ${l.page?.devicePixelRatio}, ${l.page?.userAgent?.match(/Chrome\/[\d.]+/)?.[0] ?? ''}. Machine: ${l.machine?.cpus}, load average at start ${l.machine?.loadavg?.join(' / ')}.`, '', `Quiet GPU: ${l.quiet}.${l.contended?.length ? ` Rows marked C were measured beside: ${l.contended.join('; ')}.` : ''}`, '', 'All times are ms a frame. `burst` is `engine.burst`: whole frames back to back, timed until the GPU has done them, as the slope between a burst of 6 and one of 30 (the mean of two, then of the repeats; `spread` is the range of the repeats; `least` the least slope seen). A measurement repeats its bursts until two slopes in a row agree within 3%; `unsettled` counts those where none did in six tries, which is something else drawing on the GPU. `march` is the frame clock\'s span from the beam pass to the end of shading, which holds GTAO, GI, ReSTIR and the split reflections.', '')
+  const rowsOf = (rows) => (rows ?? []).filter((r) => r.scale !== undefined)
+  if (x.calibrate) lines.push('## What a burst itself costs', '', `At ${x.calibrate.station}, scale ${x.calibrate.scale}: a burst of n frames took ${f(x.calibrate.fixedMs)} + ${f(x.calibrate.perFrameMs)} x n ms (bursts of 6, 12, 24 and 48, ${l.options.reps} times). The slope between a burst of 6 and one of 30 gave ${f(x.calibrate.slopeMs)} ms a frame, of which this thread ${f(x.calibrate.burstCpuMs)}; the page as it runs drew a frame every ${f(x.calibrate.asRunIntervalMean)} ms.`, '')
+  for (const [title, rows] of [['Scale sweep', x.sweep], ['Other backbuffer sizes (embarcadero)', x.sizes]]) {
+    if (!rows?.length) continue
+    lines.push(`## ${title}`, '', '| station | canvas | scale | render MP | burst | spread | least | burst cpu | march | TAA | GI | GTAO | clouds | dyn shadows | interval as run | cpu work as run |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    for (const r of rowsOf(rows)) lines.push(`| ${r.station}${C(r)} | ${r.canvas.join('x')} | ${r.scale} | ${f(r.renderMP)} | ${f(r.burstMs)} | ${f(r.burstSpread)} | ${f(r.burstMin)} | ${f(r.burstCpuMs)} | ${f(r.marchMs)} | ${f(r.clock.taa)} | ${f(r.clock.gi)} | ${f(r.clock.gtao)} | ${f(r.clock.volClouds)} | ${f(r.clock.dynShadows)} | ${f(r.intervalMean, 1)} | ${f(r.cpuWorkMs)} |`)
+    lines.push('', '| station | canvas | burst = fixed + per render MP | least burst = fixed + per MP | march = fixed + per MP |', '|---|---|---|---|---|')
+    for (const r of rows.filter((r) => r.fit)) lines.push(`| ${r.station} | ${r.canvas.join('x')} | ${f(r.fit.burst.fixedMs)} + ${f(r.fit.burst.perMP)} x MP | ${f(r.fit.burstMin.fixedMs)} + ${f(r.fit.burstMin.perMP)} x MP | ${f(r.fit.march.fixedMs)} + ${f(r.fit.march.perMP)} x MP |`)
+    lines.push('')
+  }
+  // Render pixels against output pixels: one station at every canvas size and scale.
+  const emb = [...rowsOf(x.sweep).filter((r) => r.station === 'embarcadero'), ...rowsOf(x.sizes)]
+  if (new Set(emb.map((r) => r.canvas.join('x'))).size >= 2) {
+    const fitOf = (key) => regress(emb.map((r) => [r.renderMP, r.outputMP]), emb.map((r) => key(r)))
+    const b = fitOf((r) => r.burstMs), m = fitOf((r) => r.burstMin), t = regress(emb.map((r) => [r.outputMP]), emb.map((r) => r.clock.taa ?? 0))
+    lines.push('## Render pixels against output pixels (embarcadero, every canvas size and scale)', '', `Least squares over ${emb.length} rows: burst = fixed + a x render MP + b x output MP.`, '', '| figure | fixed | per render MP | per output MP |', '|---|---|---|---|')
+    if (b) lines.push(`| burst | ${f(b[0])} | ${f(b[1])} | ${f(b[2])} |`)
+    if (m) lines.push(`| least burst | ${f(m[0])} | ${f(m[1])} | ${f(m[2])} |`)
+    if (t) lines.push(`| TAA clock | ${f(t[0])} | - | ${f(t[1])} |`)
+    lines.push('')
+  }
+  for (const a of [...(x.ablate ?? []), ...(x.cars ? [x.cars] : [])]) {
+    const b = a.baseline
+    lines.push(`## Parts left out at ${a.at}${a.scale ? `, scale ${a.scale}` : ''}${a.racing ? ` (the grid held: ${a.racing.rivalsOnStreet} rivals, ${a.racing.cops} police)` : ''}`, '', `Baseline: burst ${f(b.burstMs)} ms (spread ${f(b.burstSpread)} over ${b.all.length} baselines${b.unsettled ? `, ${b.unsettled} of them unsettled` : ''}, this thread ${f(b.burstCpuMs)}), march ${f(b.marchMs)}, at ${b.render?.join('x') ?? '?'} of ${b.canvas.join('x')}${b.look ? `, hour ${b.look.hour}, fog ${b.look.fog}, lights ${b.look.lights}` : ''}. Clock: ${Object.entries(b.clock).map(([k, v]) => `${k} ${f(v)}`).join(', ')}. Running: ${Object.entries(b.active).filter(([, v]) => v).map(([k, v]) => (v === true ? k : `${k} ${v}`)).join(', ')}. Overlay stages: ${b.overlay.stages.join(', ') || 'none'}.`, '', '| part left out | burst saved | spread | each repeat | march span saved | unsettled | this thread a frame without it |', '|---|---|---|---|---|---|---|')
+    for (const p of [...a.parts].sort((p, q) => q.burstDeltaMs - p.burstDeltaMs)) lines.push(`| ${p.part}${C(p)} | ${f(p.burstDeltaMs)} | ${f(p.burstDeltaSpread)} | ${p.reps.map((v) => f(v)).join(', ')} | ${f(p.marchDeltaMs)} | ${p.unsettled ?? '-'} | ${f(p.burstCpuMs)} |`)
+    lines.push('')
+  }
+  if (x.chain) {
+    const c = x.chain
+    lines.push(`## The chain at ${c.at}, scale ${c.scale}: parts left out one after another`, '', `Baseline ${f(c.baseline.burstMs)} ms (spread ${f(c.baseline.burstSpread)}). A part alone overlaps the others, so the savings above do not add up; these steps do. What is left after the last step is what no switch leaves out: the visibility trace, GTAO, the last pass and the frame's own overhead.`, '', '| then without | saves | left | spread of the cumulative saving | this thread a frame |', '|---|---|---|---|---|')
+    for (const r of c.steps) lines.push(`| ${r.step} | ${f(r.stepSavesMs)} | ${f(r.left)} | ${f(r.spread)} | ${f(r.burstCpuMs)} |`)
+    lines.push('')
+  }
+  if (x.speed?.length) {
+    lines.push('## Speed (the rail from 100 m, scale 0.5, as the page runs)', '', '| km/h | repeat | frames | interval mean | interval p95 | march | cpu work mean | p95 | steer | street | update | tend | draw | sun tiles a frame | ms a tile |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    for (const r of x.speed) lines.push(`| ${r.kmh}${C(r)} | ${r.rep + 1} | ${r.frames} | ${f(r.intervalMean, 1)} | ${f(r.intervalP95, 1)} | ${f(r.march)} | ${f(r.cpuWorkMean)} | ${f(r.cpuWorkP95)} | ${f(r.laps.steer)} | ${f(r.laps.street)} | ${f(r.laps.update)} | ${f(r.laps.tend)} | ${f(r.laps.draw)} | ${f(r.sunTilesAFrame)} | ${f(r.sunTileMs)} |`)
+    lines.push('')
+  }
+  for (const key of ['raceLocked', 'raceFree']) {
+    const r = x[key]
+    if (!r) continue
+    lines.push(`## The piloted race, ${key === 'raceFree' ? 'every refresh drawn' : `locked at ${l.options.lock} fps`}${r.contended ? ' (C)' : ''}`, '', `${r.frames} frames at ${f(r.kmhMean, 0)} km/h mean (top ${r.kmhMax}), ${f(r.bodiesMean, 0)} bodies, scale ${r.scale}, ${r.render?.join('x')} of ${r.canvas.join('x')}. Interval mean ${f(r.intervalMean, 1)}, p50 ${f(r.intervalP50, 1)}, p95 ${f(r.intervalP95, 1)}; submit to done p50 ${f(r.doneP50, 1)}, p90 ${f(r.doneP90, 1)}; march ${f(r.clock.march)}; this thread's work ${f(r.cpuWorkMean)} (p95 ${f(r.cpuWorkP95)}).`, '', `Laps, mean: ${Object.entries(r.laps).map(([k, v]) => `${k} ${f(v)}`).join(', ')}.`, '')
+  }
+  if (x.cpuProfile) {
+    lines.push('## The main thread in the race (CDP profile, self time)', '', `${x.cpuProfile.seconds} s, ${x.cpuProfile.frames} frames. ${x.cpuProfile.note}.`, '', '| file | ms a frame | share |', '|---|---|---|')
+    for (const r of x.cpuProfile.files.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share * 100)}% |`)
+    lines.push('', '| function | ms a frame | share |', '|---|---|---|')
+    for (const r of x.cpuProfile.functions.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share * 100)}% |`)
+    lines.push('')
+  }
+  if (l.failed) lines.push('## Not measured', '', ...Object.entries(l.failed).map(([k, v]) => `- ${k}: ${v}`), '')
+  if (l.gpuFaults?.length) lines.push('## GPU faults', '', ...l.gpuFaults.map((g) => `- ${g}`), '')
+  return `${lines.join('\n')}\n`
+}
+if (opt.report) {
+  const path = resolve(opt.report)
+  writeFileSync(join(dirname(path), 'ledger.md'), renderLedger(JSON.parse(readFileSync(path, 'utf8'))))
+  say(`wrote ${join(dirname(path), 'ledger.md')}`)
+  process.exit(0)
+}
+const out = resolve(opt.out)
+mkdirSync(out, { recursive: true })
+
+/** Metres along the rail of each station (the names are the brief's). */
+const STATIONS = { start: 0, embarcadero: 240, tunnel: 1900, broadway: 4440 }
+/** Every part `engine.off` leaves out, in the order measured. `gi+restir` shows the half-res G-buffer the two share. */
+const PARTS = ['shade', 'refl', 'gi', 'restir', 'gi+restir', 'taa', 'froxelFog', 'far', 'lights', 'skyLut', 'dynShadows', 'volClouds', 'pieces', 'wheels', 'under', 'people', 'signs', 'water', 'grass', 'puffs', 'shedAll']
+const rail = JSON.parse(readFileSync(join(root, 'scripts', 'frame-ledger-rail.json'), 'utf8'))
+
+// ── page side ──
+/** Installs the probe: the frame's submit wrapped (doneMs), a tick a refresh (intervals, laps, the clock's readings), the rail. */
+function installLedgerProbe(rail) {
+  const e = globalThis.engine
+  if (globalThis.__ledger) return
+  const q = e.gpu.device.queue, submit = q.submit.bind(q)
+  const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
+  const L = { on: false, submits: 0, seen: 0, lastAt: 0, gaps: [], done: [], laps: [], march: [], marchWas: NaN, rows: [], pose: null, fly: null, row: null }
+  q.submit = (buffers) => {
+    submit(buffers)
+    L.submits++
+    if (!L.on) return
+    const t = performance.now()
+    void q.onSubmittedWorkDone().then(() => { if (L.on) L.done.push(performance.now() - t) })
+  }
+  const n = rail.atMs.length, P = rail.points, STEP = rail.stepM
+  /** The rail's eye `s` metres along, with the heading and slope of the rail there. */
+  const railAt = (s) => {
+    const f = Math.max(0, Math.min(n - 1.001, s / STEP)), i = Math.floor(f), u = f - i
+    const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 3)
+    const dx = P[3 * b] - P[3 * a], dy = P[3 * b + 1] - P[3 * a + 1], dz = P[3 * b + 2] - P[3 * a + 2], run = Math.hypot(dx, dz) || 1
+    return { x: P[3 * i] + (P[3 * i + 3] - P[3 * i]) * u, y: P[3 * i + 1] + (P[3 * i + 4] - P[3 * i + 1]) * u, z: P[3 * i + 2] + (P[3 * i + 5] - P[3 * i + 2]) * u, yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, run) - 0.08 }
+  }
+  const tick = (now) => {
+    requestAnimationFrame(tick)
+    if (L.fly) { const f = L.fly, s = f.from + ((performance.now() - f.began) / 1000) * f.mps; L.pose = railAt(s); f.at = s }
+    // A free eye is held where the station or the rail puts it (the page moves it only by keys).
+    if (L.pose && !e.alive?.riding) Object.assign(e.pose, L.pose)
+    if (L.submits === L.seen) return
+    L.seen = L.submits
+    if (!L.on) { L.lastAt = now; return }
+    if (L.lastAt) L.gaps.push(now - L.lastAt)
+    L.lastAt = now
+    const laps = e.laps, row = new Float32Array(LAPS.length)
+    for (let k = 0; k < LAPS.length; k++) row[k] = laps[LAPS[k]] ?? 0
+    L.laps.push(row)
+    // The march's span as the clock last read it: `engine.gpuMs` is smoothed (a tenth of each new reading), so the
+    // reading itself is the last value plus ten times the step it made.
+    const smoothed = e.gpuMs
+    if (smoothed !== L.marchWas) { if (Number.isFinite(L.marchWas)) L.march.push(L.marchWas + (smoothed - L.marchWas) / 0.1); L.marchWas = smoothed }
+    if (L.row) L.rows.push(L.row(now))
+  }
+  requestAnimationFrame(tick)
+  const mid = (a) => { if (!a.length) return null; const s = Array.from(a).sort((x, y) => x - y); return s[s.length >> 1] }
+  const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null)
+  const pct = (a, p) => { if (!a.length) return null; const s = Array.from(a).sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))] }
+  /** The picture's canvas: the largest on the page (the HUD has small ones of its own). */
+  const canvasSize = () => { let best = [0, 0]; for (const c of document.querySelectorAll('canvas')) if (c.width * c.height > best[0] * best[1]) best = [c.width, c.height]; return best }
+  const r3 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 1000) / 1000)
+  globalThis.__ledger = {
+    railAt,
+    /** Frees the eye and stands it at a station (metres along the rail), or null to let it go. */
+    stand(s) { if (s === null) { L.pose = null; L.fly = null; return } if (e.me?.on) e.me.walk(false); L.fly = null; L.pose = railAt(s); Object.assign(e.pose, L.pose) },
+    /** Flies the rail from `from` metres at `mps` metres a second. */
+    fly(from, mps) { if (e.me?.on) e.me.walk(false); L.fly = { from, mps, began: performance.now(), at: from } },
+    get flownTo() { return L.fly?.at ?? null },
+    begin(row) { L.gaps.length = 0; L.done.length = 0; L.laps.length = 0; L.march.length = 0; L.marchWas = e.gpuMs; L.rows = []; L.row = row ?? null; L.lastAt = 0; L.on = true },
+    end() {
+      L.on = false
+      const laps = {}
+      LAPS.forEach((name, k) => { laps[name] = r3(mean(L.laps.map((r) => r[k]))) })
+      const work = L.laps.map((r) => r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7] - r[8])
+      const t = e.taa.stats?.(), g = e.gpu
+      return {
+        frames: L.gaps.length + 1, intervalMean: r3(mean(L.gaps)), intervalP50: r3(mid(L.gaps)), intervalP95: r3(pct(L.gaps, 0.95)),
+        doneP50: r3(mid(L.done)), doneMean: r3(mean(L.done)), doneP90: r3(pct(L.done, 0.9)), doneN: L.done.length,
+        cpuWorkMean: r3(mean(work)), cpuWorkP95: r3(pct(work, 0.95)), laps,
+        clock: { march: r3(mid(L.march)), marchReadings: L.march.length, gi: r3(e.gi.ms), giCascade: r3(e.gi.cascadeMs), giTrace: r3(e.gi.traceMs), giSvgf: r3(e.gi.svgfMs), gtao: r3(e.gtao.ms), taa: r3(e.taa.ms), cluster: r3(e.clusterLights.ms), dynShadows: r3(e.dynShadows.ms), volClouds: r3(e.volClouds.ms), froxelFog: r3(e.froxelFog.ms) },
+        active: { gi: e.gi.active, restir: e.restir.active, restirLights: e.restir.lights, cluster: e.clusterLights.active, lights: e.clusterLights.count, dynShadows: e.dynShadows.active, volClouds: e.volClouds.active, froxelFog: e.froxelFog.active, skyLut: e.skyLut.active },
+        overlay: { passes: e.overlayPasses.passes, stages: e.overlayPasses.stages },
+        scale: e.scale, render: t?.renderSize ? Array.from(t.renderSize) : null, canvas: canvasSize(),
+        off: Array.from(e.off), rate: e.perf.rate, shed: e.governor.shed, look: { hour: e.hour, rain: r3(e.rain), fog: r3(e.fog), marchFog: r3(e.march.fog), lights: r3(e.march.lights), day: r3(e.march.day), cloud: r3(e.march.cloud) }, sunDrew: e.sunRoom?.drew ?? null, rows: L.rows,
+        world: { wanted: e.world.stats.wanted, stale: e.world.stats.stale }, faults: (g.faults ?? []).length,
+      }
+    },
+  }
+}
+
+// ── node side ──
+const kit = await import(join(engine, 'test', 'kit.mjs'))
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length
+const spread = (a) => Math.max(...a) - Math.min(...a)
+const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 100) / 100)
+/** Whoever else holds a GPU turn now (another lane drawing): a run beside one is CONTENDED. */
+const others = () => kit.holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} ${String(h.what).slice(0, 80)}`)
+const os = await import('node:os')
+
+const ledger = { schema: 'voxelwright.frame-ledger/1', startedAt: new Date().toISOString(), options: opt, rail: { source: rail.source, stations: STATIONS }, machine: { cpus: os.cpus()[0]?.model, loadavg: os.loadavg().map(r2) }, contended: [], experiments: {} }
+const save = () => { writeFileSync(join(out, 'ledger.json'), `${JSON.stringify(ledger, null, 1)}\n`); writeFileSync(join(out, 'ledger.md'), renderLedger(ledger)) }
+
+let back = () => {}, stopServer = () => {}, browser = null, quietBack = null, heldSince = 0
+const HOLD_MS = Number(opt['hold-min']) * 60_000, REST_MS = Number(opt['rest-min']) * 60_000
+// (A runner that has gone on for an hour and a half has gone wrong: it ends, and its turns with it.)
+setTimeout(() => { console.error('frame-ledger: still running after 90 minutes: ending'); process.exit(3) }, 90 * 60_000).unref()
+const within = Number(opt['quiet-within']) * 1000
+try {
+  // Every GPU turn, if they can be had, asked for before the page is opened: one that waits for every turn is let
+  // through by those waiting for one (kit.mjs `turn` stands aside), where a plain wait for a turn among several lanes
+  // can go twenty minutes unanswered. Failing that, one turn, and the numbers are marked CONTENDED.
+  if (within > 0) {
+    say(`waiting up to ${opt['quiet-within']} s for every GPU turn (held now by: ${others().join('; ') || 'nobody'})`)
+    quietBack = await kit.quiet({ within, maxMs: HOLD_MS + 5 * 60_000 })
+  }
+  if (!quietBack) back = await kit.turn({ maxMs: 3 * 3600 * 1000 })
+  heldSince = Date.now()
+  ledger.quiet = quietBack ? `every GPU turn was held while measuring, in stretches of at most ${opt['hold-min']} min with ${opt['rest-min']} min between` : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}`
+  say(`quiet: ${ledger.quiet}`)
+  const { resolveSfDist } = await import(join(engine, 'studio', 'game-hub.mjs'))
+  const { plain } = await import(join(engine, 'player', 'serve.mjs'))
+  const dist = await resolveSfDist(opt.dist, engine)
+  const site = await plain(dist, '127.0.0.1', 0)
+  stopServer = site.stop
+  const [vw, vh] = opt.size.split('x').map(Number)
+  browser = await kit.launchChrome({ ...kit.CHROME, headless: false })
+  const context = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1 })
+  const page = await context.newPage()
+  page.on('pageerror', (e) => say(`page error: ${e.message}`))
+  const address = `${site.url}/sf/index.html?hour=${opt.hour}&rain=${opt.rain}&fog=${opt.fog}&rest=0&headless=1&mode=performance`
+  say(`opening ${address}`)
+  await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 120_000 })
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
+  if (await page.evaluate(() => globalThis.engine.explore.state !== 'in')) await page.evaluate(() => globalThis.engine.explore.go())
+  await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 })
+  await page.evaluate(installLedgerProbe, rail)
+  ledger.page = await page.evaluate(() => ({ userAgent: navigator.userAgent, devicePixelRatio, screen: [screen.width, screen.height], tier: globalThis.engine.perf.tier, preset: globalThis.engine.graphics?.get?.() ?? globalThis.engine.graphics?.preset ?? null, canTime: globalThis.engine.gpu.canTime }))
+  ledger.display = await page.evaluate(() => new Promise((done) => { const d = []; let last = 0; const t = (now) => { if (last) d.push(now - last); last = now; if (d.length < 90) requestAnimationFrame(t); else { d.sort((a, b) => a - b); done({ refreshMs: Math.round(d[45] * 100) / 100 }) } }; requestAnimationFrame(t) }))
+  say(`page ${JSON.stringify(ledger.page)}, display ${JSON.stringify(ledger.display)}`)
+
+  const settle = async (limitMs = 60_000) => page.waitForFunction(() => { const e = globalThis.engine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && (e.march.sun.undrawn ?? 0) === 0 }, null, { timeout: limitMs }).then(() => true, () => false)
+  const setOff = (names) => page.evaluate((names) => { const off = globalThis.engine.off; for (const n of Array.from(off)) off.delete(n); for (const n of names) off.add(n) }, names)
+  /** One measurement at the view and settings the page has now: `wait` ms of frames as the page runs (the clock, the laps, the intervals), then three bursts. */
+  const measure = async ({ wait = 1500, rows = false } = {}) => {
+    await page.evaluate(() => { globalThis.engine.perf.rate = 0 })
+    await sleep(400)
+    await page.evaluate(() => globalThis.__ledger.begin())
+    await sleep(wait)
+    const m = await page.evaluate(() => globalThis.__ledger.end())
+    if (!rows) delete m.rows
+    // Pairs of a short and a long burst: a frame's time is the slope between them, which leaves out what a burst
+    // costs whatever its length (`calibrate`). Something else drawing on the GPU for a second makes one slope wild
+    // (a quiet GPU repeats within a few tenths of a ms), so pairs are taken until two in a row agree within 3%, six at
+    // most: the frame's time is the mean of those two, and `burstClean` says whether any two agreed.
+    const slopes = [], cpus = []
+    let agreed = null
+    for (let i = 0; i < 6 && agreed === null; i++) {
+      const [a, b] = await page.evaluate(async ([n1, n2]) => { const e = globalThis.engine; return [await e.burst(n1), await e.burst(n2)] }, BURST)
+      const slope = (b.ms * b.frames - a.ms * a.frames) / (b.frames - a.frames), prev = slopes.at(-1)
+      if (prev !== undefined && Math.abs(slope - prev) <= Math.max(0.5, 0.03 * Math.min(slope, prev))) agreed = (slope + prev) / 2
+      slopes.push(slope); cpus.push(b.cpuMs)
+    }
+    const sorted = [...slopes].sort((x, y) => x - y)
+    m.burstMs = agreed ?? sorted[(sorted.length - 1) >> 1]; m.burstMin = sorted[0]; m.burstCpuMs = cpus.at(-1); m.burstClean = agreed !== null; m.burstPairs = slopes.length
+    const beside = others()
+    if (beside.length) { m.contended = beside; for (const b of beside) if (!ledger.contended.includes(b)) ledger.contended.push(b) }
+    m.loadavg = r2(os.loadavg()[0])
+    return m
+  }
+  const pin = (scale) => page.evaluate((s) => { globalThis.engine.scale = s }, scale)
+  const stand = async (name) => { await page.evaluate((s) => globalThis.__ledger.stand(s), STATIONS[name]); await sleep(500); const ok = await settle(); await sleep(1500); if (!ok) say(`  ${name}: the world was still being made after 60 s`) }
+  /** Least squares of y on x: y = fixed + per * x. */
+  const fit = (xs, ys) => { const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0; for (let i = 0; i < xs.length; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2 } const per = sxx ? sxy / sxx : 0; return { fixedMs: r2(my - per * mx), perMP: r2(per) } }
+
+  /** The scale sweep at the stations given: per station and scale, REPS interleaved measurements. */
+  const sweep = async (stations, scales) => {
+    const rows = []
+    for (const [k, station] of stations.entries()) {
+      if (k) await breathe()
+      await pin(scales[0]); await stand(station)
+      const at = {}
+      for (let rep = 0; rep < REPS; rep++) for (const scale of scales) {
+        await pin(scale)
+        ;(at[scale] ??= []).push(await measure())
+      }
+      const mine = []
+      for (const scale of scales) {
+        const ms = at[scale], f = ms[0], mp = f.render ? (f.render[0] * f.render[1]) / 1e6 : (f.canvas[0] * f.canvas[1] * scale * scale) / 1e6
+        const row = { station, scale, canvas: f.canvas, render: f.render, renderMP: r2(mp), outputMP: r2((f.canvas[0] * f.canvas[1]) / 1e6), burstMs: r2(mean(ms.map((m) => m.burstMs))), burstSpread: r2(spread(ms.map((m) => m.burstMs))), burstMin: r2(Math.min(...ms.map((m) => m.burstMin))), burstCpuMs: r2(mean(ms.map((m) => m.burstCpuMs))), marchMs: r2(mean(ms.map((m) => m.clock.march))), marchSpread: r2(spread(ms.map((m) => m.clock.march))), intervalMean: r2(mean(ms.map((m) => m.intervalMean))), doneP50: r2(mean(ms.map((m) => m.doneP50))), clock: f.clock, active: f.active, look: f.look, overlay: f.overlay, cpuWorkMs: r2(mean(ms.map((m) => m.cpuWorkMean))), laps: f.laps, contended: ms.some((m) => m.contended), unsettled: ms.filter((m) => !m.burstClean).length, reps: ms.map((m) => ({ burstMs: r2(m.burstMs), burstMin: r2(m.burstMin), pairs: m.burstPairs, march: m.clock.march, taa: m.clock.taa, gi: m.clock.gi, loadavg: m.loadavg })) }
+        rows.push(row); mine.push(row)
+        say(`  ${station} ${f.canvas[0]}x${f.canvas[1]} scale ${scale} (${row.renderMP} MP): burst ${row.burstMs} ms (spread ${row.burstSpread}, least ${row.burstMin}, cpu ${row.burstCpuMs}), march ${row.marchMs}, taa ${f.clock.taa}, gi ${f.clock.gi}, gtao ${f.clock.gtao}, interval ${row.intervalMean}, cpu work ${row.cpuWorkMs}${row.contended ? ' CONTENDED' : ''}${row.unsettled ? ` UNSETTLED x${row.unsettled}` : ''}`)
+      }
+      const fb = fit(mine.map((r) => r.renderMP), mine.map((r) => r.burstMs)), fl = fit(mine.map((r) => r.renderMP), mine.map((r) => r.burstMin)), fm = fit(mine.map((r) => r.renderMP), mine.map((r) => r.marchMs))
+      rows.push({ station, canvas: mine[0].canvas, fit: { burst: fb, burstMin: fl, march: fm } })
+      say(`  ${station}: burst = ${fb.fixedMs} + ${fb.perMP} x MP (least: ${fl.fixedMs} + ${fl.perMP} x MP); march clock = ${fm.fixedMs} + ${fm.perMP} x MP`)
+    }
+    return rows
+  }
+
+  /** Runs one experiment; a failure is written down and the next one still runs. */
+  /**
+   * A break in the measuring: every turn given back if they have been held a third of --hold-min, the page stopped,
+   * a rest, and every turn taken again. Without them again in --quiet-within, one turn, and what follows is CONTENDED.
+   */
+  const breathe = async () => {
+    if (!quietBack || Date.now() - heldSince < HOLD_MS / 3) return
+    const held = Math.round((Date.now() - heldSince) / 1000)
+    await page.evaluate(() => { globalThis.engine.resting = true })
+    quietBack(); quietBack = null
+    say(`every GPU turn given back after ${held} s; resting up to ${opt['rest-min']} min`)
+    ;(ledger.holds ??= []).push({ heldS: held, at: new Date().toISOString() })
+    // (At least a minute; then until nobody else has held a turn for 20 s, or the rest is over.)
+    for (let began = Date.now(), idleSince = 0; Date.now() - began < REST_MS;) {
+      await sleep(2000)
+      if (others().length) idleSince = 0
+      else if (!idleSince) idleSince = Date.now()
+      if (Date.now() - began > 60_000 && idleSince && Date.now() - idleSince > 20_000) break
+    }
+    quietBack = await kit.quiet({ within, maxMs: HOLD_MS + 5 * 60_000 })
+    if (!quietBack) { back = await kit.turn({ maxMs: 3 * 3600 * 1000 }); ledger.quiet += '; then not had again, and what followed was measured beside others' }
+    heldSince = Date.now()
+    say(quietBack ? 'every GPU turn taken again' : 'every GPU turn could not be had again: one turn, CONTENDED')
+    await page.evaluate(() => { globalThis.engine.resting = false })
+    await sleep(3000)
+  }
+  const experiment = async (name, run) => {
+    if (!only.has(name)) return
+    try { await breathe(); await run() } catch (error) { (ledger.failed ??= {})[name] = String(error?.message ?? error); say(`${name} FAILED: ${error?.message ?? error}`) }
+    save()
+  }
+  const scales = opt.scales.split(',').map(Number)
+  /** Parts left out in turn at the view the page is at now. Returns one row a part: its delta in burstMs and in the march's span. */
+  const ablate = async (label, parts) => {
+    const base = [], rows = {}
+    const names = (part) => part.split('+')
+    for (let rep = 0; rep < REPS; rep++) {
+      for (let k = 0; k < parts.length; k++) {
+        if (k % 4 === 0) { await setOff([]); base.push(await measure({ wait: 1800 })) }
+        await setOff(names(parts[k]))
+        const m = await measure({ wait: 1800 })
+        ;(rows[parts[k]] ??= []).push({ m, before: base.length - 1 })
+      }
+      // (The baseline after a group of four is the next group's first, or this one at the cycle's end.)
+      await setOff([]); base.push(await measure({ wait: 1800 }))
+    }
+    await setOff([])
+    const result = []
+    for (const part of parts) {
+      const ds = [], dl = [], dm = []
+      for (const { m, before } of rows[part]) {
+        const b0 = base[before], b1 = base[Math.min(base.length - 1, before + 1)]
+        ds.push((b0.burstMs + b1.burstMs) / 2 - m.burstMs)
+        dl.push((b0.burstMin + b1.burstMin) / 2 - m.burstMin)
+        dm.push((b0.clock.march + b1.clock.march) / 2 - m.clock.march)
+      }
+      const used = rows[part].flatMap(({ m, before }) => [m, base[before], base[Math.min(base.length - 1, before + 1)]])
+      const row = { at: label, part, burstDeltaMs: r2(mean(ds)), burstDeltaSpread: r2(spread(ds)), unsettled: used.filter((m) => !m.burstClean).length, without: rows[part].map(({ m }) => r2(m.burstMs)), burstMinDeltaMs: r2(mean(dl)), marchDeltaMs: r2(mean(dm)), marchDeltaSpread: r2(spread(dm)), reps: ds.map(r2), contended: rows[part].some(({ m }) => m.contended), ranWithout: rows[part][0].m.active, overlayWithout: rows[part][0].m.overlay, burstCpuMs: r2(mean(rows[part].map(({ m }) => m.burstCpuMs))) }
+      result.push(row)
+      const sign = (v) => `${v >= 0 ? 'saves ' : 'costs '}${Math.abs(v)}`
+      say(`  ${label} without ${part}: ${sign(row.burstDeltaMs)} ms of burst (spread ${row.burstDeltaSpread}; ${row.reps.join(', ')}), march span ${sign(row.marchDeltaMs)} ms${row.contended ? ' CONTENDED' : ''}${row.unsettled ? ` UNSETTLED x${row.unsettled}` : ''}`)
+    }
+    const b = base[0]
+    const baseline = { look: b.look, burstMs: r2(mean(base.map((m) => m.burstMs))), burstSpread: r2(spread(base.map((m) => m.burstMs))), burstMin: r2(Math.min(...base.map((m) => m.burstMin))), burstCpuMs: r2(mean(base.map((m) => m.burstCpuMs))), marchMs: r2(mean(base.map((m) => m.clock.march))), intervalMean: r2(mean(base.map((m) => m.intervalMean))), clock: b.clock, active: b.active, overlay: b.overlay, render: b.render, canvas: b.canvas, cpuWorkMs: b.cpuWorkMean, laps: b.laps, all: base.map((m) => r2(m.burstMs)), unsettled: base.filter((m) => !m.burstClean).length, pairs: base.map((m) => m.burstPairs) }
+    say(`  ${label} baseline: burst ${baseline.burstMs} ms (spread ${baseline.burstSpread} over ${base.length}, least ${baseline.burstMin}, cpu ${baseline.burstCpuMs}), march ${baseline.marchMs}, clock ${JSON.stringify(b.clock)}, active ${JSON.stringify(b.active)}`)
+    return { at: label, baseline, parts: result }
+  }
+  // What a burst adds that is not its frames' own time (being told the GPU is done, the first frames' share): bursts
+  // of several lengths are fitted as fixed + a frame x frames. `fixedMs` is that overhead, and it is why a measurement
+  // takes the slope between a short and a long burst (`measure`). The page as it runs is beside it: where the GPU is
+  // the slower and a frame is several refreshes long, its mean interval is the same frame's time, come at another way.
+  await experiment('calibrate', async () => {
+    await pin(0.7); await stand('start')
+    const rows = []
+    for (let rep = 0; rep < REPS; rep++) for (const n of [6, 12, 24, 48]) {
+      const b = await page.evaluate((n) => globalThis.engine.burst(n), n)
+      rows.push({ frames: n, totalMs: r2(b.ms * n), cpuTotalMs: r2(b.cpuMs * n) })
+    }
+    const line = fit(rows.map((r) => r.frames), rows.map((r) => r.totalMs))
+    const asRun = await measure()
+    ledger.experiments.calibrate = { scale: 0.7, station: 'start', rows, fixedMs: line.fixedMs, perFrameMs: line.perMP, asRunIntervalMean: asRun.intervalMean, slopeMs: r2(asRun.burstMs), burstCpuMs: r2(asRun.burstCpuMs) }
+    say(`calibrate: a burst of n frames takes ${line.fixedMs} + ${line.perMP} x n ms; the slope between ${BURST[0]} and ${BURST[1]} frames gives ${r2(asRun.burstMs)} ms a frame (this thread ${r2(asRun.burstCpuMs)}); the page as it runs ${asRun.intervalMean} ms a frame`)
+  })
+
+  await experiment('sweep', async () => {
+    say('sweep: stations x scales')
+    ledger.experiments.sweep = await sweep(opt.stations.split(','), scales)
+  })
+
+  // The parts left out one after another and never put back, in --chain's order (those that read another's work
+  // before it: with the shading left out first, the far model and the cars would draw unhidden). A part's saving
+  // alone overlaps the others' (lights left out also stops ReSTIR and the light loop inside the shading), so the
+  // savings alone do not add up; the chain's steps do, and what is left after the last is what no switch leaves out:
+  // the visibility trace, GTAO, the last pass and the frame's own overhead.
+  await experiment('chain', async () => {
+    const steps = opt.chain.split(','), station = opt['ablate-at'].split(',')[0].split('@')[0], scale = Number(opt['ablate-scale'])
+    await pin(scale); await stand(station)
+    say(`chain at ${station}, scale ${scale}: ${steps.join(', then ')}`)
+    const a = await ablate(station, steps.map((_, k) => steps.slice(0, k + 1).join('+')))
+    const rows = a.parts.map((p, k) => ({ step: steps[k], left: r2(a.baseline.burstMs - p.burstDeltaMs), stepSavesMs: r2(p.burstDeltaMs - (k ? a.parts[k - 1].burstDeltaMs : 0)), cumulativeSavesMs: p.burstDeltaMs, spread: p.burstDeltaSpread, unsettled: p.unsettled, burstCpuMs: p.burstCpuMs }))
+    ledger.experiments.chain = { at: station, scale, baseline: a.baseline, steps: rows, leftMs: rows.at(-1).left }
+    for (const r of rows) say(`  then without ${r.step}: saves ${r.stepSavesMs} ms more (${r.left} ms left, spread ${r.spread})`)
+  })
+
+  const parts = opt.names ? opt.names.split(',') : PARTS
+  /** At a second station only the parts a first look found dear, or that a place changes (the bore has lamps and no sky). */
+  const FEWER = ['shade', 'refl', 'gi', 'restir', 'gi+restir', 'taa', 'froxelFog', 'lights', 'pieces']
+  await experiment('ablate', async () => {
+    ledger.experiments.ablate = []
+    // (A station may name its own scale, `embarcadero@1`: the same parts at two scales split each into what follows
+    // the render's pixels and what does not.)
+    for (const [k, spec] of opt['ablate-at'].split(',').entries()) {
+      const [station, at] = spec.split('@'), scale = Number(at ?? opt['ablate-scale'])
+      if (k) await breathe()
+      await pin(scale); await stand(station)
+      say(`ablate at ${station}, scale ${scale}`)
+      ledger.experiments.ablate.push({ scale, ...(await ablate(station, k === 0 || opt.names ? parts : FEWER)) })
+      save()
+    }
+  })
+
+  /** The race as a player starts it (scripts/frame-pace.mjs `driveRace`): F6, the course, Enter. Returns in the countdown. */
+  let started = false
+  const startRace = async () => {
+    if (started) return
+    await page.evaluate(() => { globalThis.__ledger.stand(null); const e = globalThis.engine; if (!e.me.on) e.me.walk(true) })
+    await pin(0.5)
+    await sleep(1500)
+    await page.bringToFront()
+    let opened = false
+    for (let tries = 0; tries < 3 && !opened; tries++) {
+      await page.keyboard.press('F6')
+      opened = await page.waitForFunction(() => globalThis.engine.features.get('racing').menu?.isOpen, null, { timeout: 15_000 }).then(() => true, () => false)
+    }
+    if (!opened) throw new Error('F6 did not open the Quick Race menu')
+    await page.evaluate((id) => globalThis.engine.features.get('racing').menu.select({ course: id }), opt.course)
+    await page.keyboard.press('Enter')
+    const counting = await page.waitForFunction(() => globalThis.engine.features.get('racing').state === 'countdown', null, { timeout: 180_000, polling: 16 }).then(() => true, () => false)
+    if (!counting) throw new Error('the race never reached its countdown')
+    started = true
+  }
+  await experiment('cars', async () => {
+    await startRace()
+    // The grid held: the world's tempo at 0 stops the race's clock in its countdown, and the cars stand.
+    await page.evaluate(() => { globalThis.engine.tempo.rate = 0 })
+    await sleep(3000)
+    const racing = await page.evaluate(() => { const f = globalThis.engine.features.get('racing'); return { state: f.state, rivals: f.rivals, rivalsOnStreet: f.rivalsOnStreet, cops: f.cops } })
+    say(`cars: the grid held in the countdown ${JSON.stringify(racing)}`)
+    try { ledger.experiments.cars = { racing, ...(await ablate('grid', ['pieces', 'wheels', 'under', 'dynShadows', 'people', 'lights', 'puffs', 'shade', 'gi', 'restir', 'taa'])) } } finally { await page.evaluate(() => { globalThis.engine.tempo.rate = 1 }) }
+  })
+  await experiment('race', async () => {
+    await startRace()
+    await page.evaluate(() => { globalThis.engine.tempo.rate = 1 })
+    await page.waitForFunction(() => globalThis.engine.features.get('racing').state === 'racing', null, { timeout: 60_000, polling: 50 })
+    const pilotError = await page.evaluate(installRacePilot)
+    if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
+    await sleep(8000)
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 250 })
+    for (const rate of [LOCK, 0]) {
+      await page.evaluate((rate) => { globalThis.engine.perf.rate = rate }, rate)
+      await sleep(1500)
+      const profiling = rate === 0
+      if (profiling) await cdp.send('Profiler.start')
+      await page.evaluate(() => globalThis.__ledger.begin(() => { const e = globalThis.engine; return [Math.round(Math.abs(e.alive.telemetry?.kmh ?? 0)), e.overlayPasses.passes, typeof e.bodies === 'number' ? e.bodies : 0] }))
+      await sleep(Number(opt['race-seconds']) * 500)
+      const m = await page.evaluate(() => globalThis.__ledger.end())
+      const beside = others()
+      const key = profiling ? 'raceFree' : 'raceLocked'
+      const rowsOf = m.rows; delete m.rows
+      ledger.experiments[key] = { ...m, kmhMean: r2(mean(rowsOf.map((r) => r[0]))), kmhMax: Math.max(...rowsOf.map((r) => r[0])), bodiesMean: r2(mean(rowsOf.map((r) => r[2]))), contended: beside.length ? beside : undefined, pilot: await page.evaluate(() => globalThis.__racePilot?.status() ?? null) }
+      say(`race ${key} (rate ${rate}): ${m.frames} frames, interval mean ${m.intervalMean} p50 ${m.intervalP50} p95 ${m.intervalP95}, done p50 ${m.doneP50} p90 ${m.doneP90}, march ${m.clock.march}, cpu work ${m.cpuWorkMean} (p95 ${m.cpuWorkP95}), laps ${JSON.stringify(m.laps)}, ${ledger.experiments[key].kmhMean} km/h mean, ${ledger.experiments[key].bodiesMean} bodies${beside.length ? ' CONTENDED' : ''}`)
+      if (profiling) {
+        const { profile } = await cdp.send('Profiler.stop')
+        // Self time by file and by function: a sample is its node's, and its time the delta to the next.
+        const byId = new Map(profile.nodes.map((nd) => [nd.id, nd]))
+        const files = new Map(), fns = new Map()
+        let total = 0
+        for (let i = 0; i < profile.samples.length; i++) {
+          const nd = byId.get(profile.samples[i]), dt = (profile.timeDeltas[i] ?? 0) / 1000
+          const url = nd.callFrame.url ? nd.callFrame.url.replace(/^.*\/sf\//, '').replace(/\?.*/, '') : `(${nd.callFrame.functionName || 'native'})`
+          total += dt
+          files.set(url, (files.get(url) ?? 0) + dt)
+          const fn = `${nd.callFrame.functionName || '(anonymous)'} ${url}:${nd.callFrame.lineNumber + 1}`
+          fns.set(fn, (fns.get(fn) ?? 0) + dt)
+        }
+        const top = (map, n) => [...map].sort((x, y) => y[1] - x[1]).slice(0, n).map(([name, ms]) => ({ name, ms: Math.round(ms), perFrameMs: r2(ms / m.frames), share: r2(ms / total) }))
+        ledger.experiments.cpuProfile = { seconds: r2(total / 1000), frames: m.frames, note: 'main thread only: self time by file and by function while the pilot raced with every refresh drawn; (idle) and (program) are the thread waiting and the browser\'s own work', files: top(files, 40), functions: top(fns, 40) }
+        writeFileSync(join(out, 'race.cpuprofile'), JSON.stringify(profile))
+        for (const f of ledger.experiments.cpuProfile.files.slice(0, 16)) say(`    ${f.name}: ${f.perFrameMs} ms a frame (${Math.round(f.share * 100)}%)`)
+      }
+      save()
+    }
+    await page.evaluate(() => globalThis.__racePilot?.stop())
+  })
+  await experiment('speed', async () => {
+    say('speed: the rail from 100 m at set speeds, as the page runs')
+    await pin(0.5)
+    const rows = []
+    for (let rep = 0; rep < REPS; rep++) for (const kmh of [0, 60, 120, 240]) {
+      await page.evaluate(() => globalThis.__ledger.stand(100)); await sleep(400); await settle(30_000); await sleep(1200)
+      await page.evaluate(() => { globalThis.engine.perf.rate = 0 })
+      await page.evaluate((mps) => { globalThis.__ledger.fly(100, mps); globalThis.__ledger.begin(() => { const r = globalThis.engine.sunRoom; return [r?.drew ?? 0, r ? Math.round(r.tileMs * 100) / 100 : 0] }) }, kmh / 3.6)
+      await sleep(Math.min(12, kmh ? 1300 / (kmh / 3.6) : 8) * 1000)
+      const m = await page.evaluate(() => { const to = globalThis.__ledger.flownTo; const m = globalThis.__ledger.end(); m.flownTo = to; return m })
+      const beside = others(), tiles = m.rows.map((r) => r[0])
+      rows.push({ kmh, rep, flownToM: Math.round(m.flownTo), frames: m.frames, intervalMean: m.intervalMean, intervalP95: m.intervalP95, doneP50: m.doneP50, march: m.clock.march, cpuWorkMean: m.cpuWorkMean, cpuWorkP95: m.cpuWorkP95, laps: m.laps, sunTilesAFrame: r2(mean(tiles)), sunTileMs: m.rows.length ? m.rows[m.rows.length - 1][1] : null, contended: beside.length ? beside : undefined })
+      say(`  ${kmh} km/h: interval mean ${m.intervalMean} p95 ${m.intervalP95}, march ${m.clock.march}, cpu work ${m.cpuWorkMean} (p95 ${m.cpuWorkP95}), update ${m.laps.update}, tend ${m.laps.tend}, street ${m.laps.street}, draw ${m.laps.draw}, sun tiles a frame ${r2(mean(tiles))} at ${rows.at(-1).sunTileMs} ms${beside.length ? ' CONTENDED' : ''}`)
+      ledger.experiments.speed = rows
+    }
+    await page.evaluate(() => globalThis.__ledger.stand(100))
+  })
+
+  await experiment('sizes', async () => {
+    ledger.experiments.sizes = []
+    for (const size of opt.sizes.split(',')) {
+      const [w, h] = size.split('x').map(Number)
+      await page.setViewportSize({ width: w, height: h })
+      await sleep(2500)
+      say(`sizes: ${size}`)
+      // A canvas the page cannot draw (its device lost, or its frames failing) is written down, not measured as 0 ms.
+      const drew = await page.evaluate(async () => { const e = globalThis.engine, b = await e.burst(4); return { ms: b.ms, faults: (e.gpu.faults ?? []).slice(-3), failed: document.documentElement.dataset.failed ?? null, canvas: [e.gpu.context?.canvas?.width ?? 0, e.gpu.context?.canvas?.height ?? 0] } })
+      if (!(drew.ms > 0.5)) { (ledger.failed ??= {})[`sizes ${size}`] = `the page drew nothing at ${size}: ${JSON.stringify(drew)}`; say(`  ${size}: the page drew nothing (${JSON.stringify(drew)})`); break }
+      ledger.experiments.sizes.push(...await sweep(['embarcadero'], scales.filter((x) => x < 1 || w * h < 3e6)))
+      save()
+    }
+    await page.setViewportSize({ width: vw, height: vh })
+    await sleep(2500)
+  })
+
+  ledger.gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
+  ledger.finishedAt = new Date().toISOString()
+  save()
+  say(`wrote ${join(out, 'ledger.json')}${ledger.contended.length ? `; CONTENDED by ${ledger.contended.join('; ')}` : '; no other GPU turn was held'}${ledger.gpuFaults.length ? `; GPU faults: ${ledger.gpuFaults.join(' | ')}` : ''}`)
+} catch (error) {
+  ledger.error = String(error?.stack ?? error)
+  save()
+  say(`FAILED: ${error?.message ?? error}`)
+  process.exitCode = 1
+} finally {
+  // The turns first: a browser that died can leave `close` waiting for good, and a runner that waits there with
+  // every turn held stops every other lane (it did, for 25 minutes, on 2026-12-05).
+  quietBack?.()
+  back()
+  await Promise.race([browser?.close().catch(() => {}), sleep(5000)])
+  stopServer()
+}
+process.exit(process.exitCode ?? 0)
