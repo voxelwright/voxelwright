@@ -10,7 +10,8 @@
 //   exit      from there it takes the Bayshore Boulevard exit; the police must lose it and the delivery must start.
 //
 //   node test/sf-intro-chase.mjs --dist <an sf/build.mjs folder> [--out DIR] [--size 640x360] [--from 4600] [--handover 6125]
-//                                [--police patrol] [--shots] [--watch N] [--only pack,roadblock,exit]
+//                                [--police patrol] [--shots] [--watch N] [--only pack,roadblock,exit] [--hour 16]
+//                                [--plant a,b] [--look M,…]
 //
 // `--police suv` plants the fault the check is for (police spawned as the SUV): it must fail. `--shots` keeps frames of
 // the pack on the bridge, the handover and the roadblock in --out (default .check/intro-chase); `--watch N` keeps
@@ -39,6 +40,8 @@ const shots = has('shots'), watch = Number(arg('watch', '0'))
 const plant = arg('plant', '')
 /** `--look 5750,5900`: look-back frames of the pack at these metres too (pack leg). */
 const looks = arg('look', '').split(',').filter(Boolean).map(Number)
+/** `--hour 21`: the hour of the day the drive is played at (16 by default): the light bars at night. */
+const hour = Number(arg('hour', '16'))
 /** The I-80 to 101 ramp, metres along the route, where a racer kept to the line by x and z alone went down to the street beneath. */
 const RAMP = [5930, 6045], DECK_SLACK = 25
 mkdirSync(out, { recursive: true })
@@ -56,7 +59,7 @@ try {
   const context = await browser.newContext({ viewport: { width, height } })
   const page = await context.newPage()
   page.on('pageerror', (e) => errors.push(e.message))
-  const q = ['intro=1', 'sound=0', 'scale=0.5', 'hour=16', `from=${from}`, `handover=${handover}`, `police=${police}`, ...(plant ? [`introPlant=${plant}`] : [])]
+  const q = ['intro=1', 'sound=0', 'scale=0.5', `hour=${hour}`, `from=${from}`, `handover=${handover}`, `police=${police}`, ...(plant ? [`introPlant=${plant}`] : [])]
   const began = Date.now()
   await page.goto(`${site.url}/sf/index.html?${q.join('&')}`)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || ['pursuit', 'chase', 'failed'].includes(globalThis.engine?.intro?.state), null, { timeout: 420_000 })
