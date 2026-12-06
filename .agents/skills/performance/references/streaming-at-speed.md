@@ -110,7 +110,7 @@ display, Quality, every GPU turn held; one run a speed, so read differences of a
 
 | Speed | Frames | Late (1.5 targets or more) | 2.5 targets | Columns taken a second | Makers busy (of 6) | Pool written | GPU done, median / p95 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 m/s | 1,353 | 0 | 0 | 0 | 0 | 0 | 26.6 / 34 ms |
+| 0 m/s | 1,353 | 0 | 0 | 0 | 0 | 0 | 26.6 / 33.7 ms |
 | 20 m/s | 7,067 | 56 (0.8%) | 1 | 179 | 1.76 | 12.4 MB/s | 35.7 / 95.9 ms |
 | 40 m/s | 3,524 | 42 (1.2%) | 0 | 285 | 3.01 | 21.5 MB/s | 35.6 / 98.1 ms |
 | 80 m/s | 1,776 | 13 (0.7%) | 0 | 293 | 3.71 | 26.0 MB/s | 33.9 / 61.1 ms |

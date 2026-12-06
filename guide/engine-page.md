@@ -64,6 +64,8 @@ sequenceDiagram
   M->>G: march.draw reads trees and boxes
 ```
 
+A box whose origin moves gains a face of columns, and the world asks its makers for them two at a time each. A maker is asked for its next column as it answers (`askOnAnswer`), not at the next frame's `update`: asked once a frame, six makers that take 13 ms a column were sent at most 360 columns a second at 30 fps and stood half idle while the stream fell behind from about 32 m/s. Columns are asked in order of distance, taking the nearer of the eye and where the eye is heading (`askAway`, with the far model's own lead, `perf-mode.ts` `lookahead`), so when the makers are past their reach the road ahead is made before the corners of the face. `?asknow=0` and `?nearlead=0` turn each off, for measuring.
+
 Each sector request carries every edit that reaches its column, so any maker can rebuild the column. When a worker fails, the world replaces it and can request the column again (`hire` in `world.ts`). An answer to an older ask for the same slot is dropped.
 
 A column request can carry physics commands in `pillars`. Their results arrive with the sector data, and setting `drainPillars` also returns queued events such as cable snaps and steam bursts. To run commands without rebuilding a column, use `World.runPillars(commands, { drain: true })`. Its standalone request and reply use `kind: 'pillars'` and a matching request ID. Each call goes to the least busy active maker. Physics state and queued events belong to that worker’s core, so batch dependent commands and their event drain in one request. Losing the worker rejects its pending calls.
@@ -490,6 +492,8 @@ A row is one drawn frame and holds the interval since the last drawn frame began
 - `rafTicks`, `rafHoleMs` and `rafLateMs` say why the frame came when it did. `rafTicks` counts the `requestAnimationFrame` callbacks in the interval (the pacer lets most go by). `rafHoleMs` is the longest step between two rAF timestamps: a refresh the browser never offered. `rafLateMs` is the longest a callback ran after its own timestamp: the thread was busy when the frame was due.
 - `gpuDoneMs` is the time from the frame's last submit to `queue.onSubmittedWorkDone`: how far behind the GPU process and the GPU were.
 - `takeMs`, `takes`, `takeWords`, `evicts` and `takeFlushes` are the sectors taken in (`world.ts`); `makeMs` is what the makers spent making them on their own threads. `farMs`, `farTiles` and `farBytes` are the far tiles uploaded (`far.ts`). `asks` is the columns asked of the makers, `moved` a bit for each box whose origin moved, and `sunTiles` the sun map tiles drawn in the frame.
+- `update` holds `World.update`'s own parts in ms: `move`, `plan`, `send` (with `reach` and `tidy` inside it: a column's edits gathered, and merged) and `flush`. It runs inside the frame, in the pace probe's `tileUnpackMs`.
+- `aheadM` is how far ahead of a moving eye the finest box and the next are whole across the road (`world.ts` `wholeAhead`): past that distance the picture is the next coarser box's cells.
 - `wanted` and `flying` are the sectors not yet here and being made at the frame's start, and `heapMB` is the JS heap in use (a fall is a collection).
 - Beside the ring it keeps the browser's own long tasks and long animation frames, which name the script that held the thread.
 
@@ -498,11 +502,11 @@ Read it through the Studio extension `stream`: `status`, `dump` and `reset` (MCP
 | Class | What the interval showed | `by` |
 | --- | --- | --- |
 | `main-thread` | A rAF callback ran late: something held the thread when the frame was due. | `sectors` or `far` (the stream's handlers, by their measured ms), a script the browser named, `gc?` (the heap fell 8 MB or more), or `unknown` |
-| `no-refresh` | The thread was free and the browser offered no refresh. | `gpu-queue` when the frame before took that long to be done on the GPU, else `compositor` |
-| `frame-work` | The frame before overran in its own laps. | the pace ring's CPU buckets name the lap |
+| `no-refresh` | The thread was free and the browser offered no refresh. | `gpu-queue` when the frame before was slow to be done on the GPU for this run (over the run's 90th percentile), else `compositor` |
+| `frame-work` | The frame before overran in its own laps. | `world.update` and its part when that is where it went; else the pace ring's CPU buckets name the lap |
 | `pacer` | Refreshes were offered on time and let go by. | |
 
-The report also counts late frames with and without stream work in the interval, late frames by how many makers the interval kept busy, and the GPU's done time by what the interval sent it (uploads, sun tiles, neither). Equal rates say the stream is not the cause.
+The report also counts late frames with and without stream work in the interval, by how many makers the interval kept busy and by the eye's speed, and gives the GPU's done time before late frames beside the run's median. The stream's work grows with speed, so equal rates say the stream is not the cause. A GPU done time that holds near three frames for a stretch, with a refresh missed every few frames, is a picture that costs more than the frame: frame cost, not the stream.
 
 ### The streaming bench
 
@@ -511,18 +515,20 @@ The report also counts late frames with and without stream work in the interval,
 ```sh
 node engine/sf/build.mjs --fast --out /tmp/sf-qa            # the build it serves (both probes are in the page)
 node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 0,20,40,80 --mode quality --out out/stream
+node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 40,80 --query "" --query "nearlead=0&asknow=0" --out out/ab   # a switch both ways, one GPU turn
+node scripts/stream-bench.mjs --dist /tmp/sf-qa --race --out out/race-stream       # a race with both probes on
 node scripts/stream-bench.mjs --compare out/before/stream-bench.json out/after/stream-bench.json
 node scripts/stream-bench.mjs --judge out/stream/v40        # judge a run's rings again, with no browser
 node scripts/frame-pace.mjs --compare out/before/v40/pace-report.json out/after/v40/pace-report.json
 ```
 
-Each speed, in metres a second, is one run: the eye is put at the start, the world round it is waited for, both rings are emptied, and the rail runs to the line's end (`--from` and `--to` cut a stretch). Speed 0 stands at the start for `--dwell` seconds. It is the control: the same picture and street life with no stream, so late frames there are not the stream's. The street's traffic and people are the AI on the road; the report counts the moving cars within 150 m. A race's rivals are not in it: they top out near 25 m/s and a rail at 40 to 80 m/s leaves them behind, so a race at the same settings is `scripts/frame-pace.mjs --race`.
+Each speed, in metres a second, is one run: the eye is put at the start, the world round it is waited for, both rings are emptied, and the rail runs to the line's end (`--from` and `--to` cut a stretch). Speed 0 stands at the start for `--dwell` seconds. It is the control: the same picture and street life with no stream, so late frames there are not the stream's. The street's traffic and people are the AI on the road; the report counts the moving cars within 150 m. A race's rivals are not in it: they top out near 25 m/s and a rail at 40 to 80 m/s leaves them behind. `--race` drives the course's race instead, with the race pilot as `scripts/frame-pace.mjs --race` does and both probes on: it is not repeatable as the rail is, and it is the way to put a race's late frames in the classes above. `--query` adds to the page's address; given more than once, each is a session of its own in the same browser and GPU turn, written to its own folder, so a switch is measured both ways on one build.
 
 The bench waits `--quiet-wait` seconds for every GPU turn (`engine/test/kit.mjs` `quiet`). A run made beside another lane's check is marked `contended` and names what held the other turn. Each run's folder holds the pace probe's ring and report and the stream probe's (`stream.json`, `stream-report.json`), and `stream-bench.json` holds the table: late frames by class, the stream's work a second, the makers kept busy, per-box sectors made and the makers' ms each, and the seconds the page drew for against the wall clock (a page that stops drawing leaves no row to say so).
 
 ### The stream simulator
 
-`node engine/test/stream-sim.mjs` runs the page's own streamer (`world.ts` `World`: its boxes, plan, asks and pool) along a line with no browser and no GPU, under makers that take a given time a column and a clock that is the simulation's. It says how many columns a second a speed asks for, how many makers that keeps busy, what share of what they make arrives too late to be used, and how far ahead of the eye each box is whole. `--line out/stream/stream-bench.json` takes the course's line from a bench report, and `--make-ms` the makers' ms a column per box, which the bench measures. The makers' answers are made up, so its bytes are a model and it says nothing of frame time.
+`node engine/test/stream-sim.mjs` runs the page's own streamer (`world.ts` `World`: its boxes, plan, asks and pool) along a line with no browser and no GPU, under makers that take a given time a column and a clock that is the simulation's. It says how many columns a second a speed asks for, how many makers that keeps busy, what share of what they make arrives too late to be used, and how far ahead of the eye each box is whole. `--track out/stream/v20/stream.json` replays the eye's own way from a bench run, hills and all (a box that moves up or down gains a whole layer of sectors), `--line out/stream/stream-bench.json` takes the course's line at one height, and `--make-ms` is the makers' ms a column, which the bench measures. `--ask-a-frame` and `--no-lead` run the streamer as it was before #704. `engine/test/stream-at-speed.mjs` holds what a speed asks for, the ask order and the asking as makers answer on it, and fails on the old order and the old once-a-frame asking. The makers' answers are made up, so its bytes are a model and it says nothing of frame time.
 
 ## Invariants
 
