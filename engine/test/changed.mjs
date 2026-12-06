@@ -164,6 +164,7 @@ export const OUTSIDE_RUNNERS = {
   'listen.mjs': { kind: 'tool', reason: 'audio and video clip recorder' },
   'look.mjs': { kind: 'tool', reason: 'ad-hoc camera screenshot tool' },
   'paired.mjs': { kind: 'tool', reason: 'paired A/B GPU march benchmark' },
+  'terrace-cost.mjs': { kind: 'tool', reason: 'paired GPU cost of the terrace sun probe, one build with ?terraceSun=0 against as shipped' },
   'quickstart.mjs': { kind: 'tool', reason: 'external smoke check against an already-running quickstart server' },
   'quiet.mjs': { kind: 'tool', reason: 'GPU contention measurement tool' },
   'read.mjs': { kind: 'tool', reason: 'report log viewer CLI' },

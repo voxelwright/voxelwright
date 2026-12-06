@@ -5,6 +5,7 @@
 // shaded tread whether what is towards the sun is only the next terrace (march-shade.ts `terraceUpSun`).
 //
 //   node test/sf-terraces.mjs [--dist dist-sf] [--no-build] [--shots ~/.village/engine/sf/terraces]
+//   node test/sf-terraces.mjs --selftest        the stripe metric on synthetic frames; no browser, no GPU
 //
 // At three of Course 1's hills, afternoon sun up the hill, a camera at 2.4 m looking up the road, it reads a strip of
 // sunlit carriageway (clear of the centre line, kerbs and parked cars) row by row: a row whose darkest quarter is well
@@ -65,6 +66,25 @@ export function darkLines(img, [x0, y0, x1, y1]) {
     inLine = dark
   }
   return { lines, light: median(rows) }
+}
+
+/** A synthetic road: smooth light, with a dark row every `every` rows (a terrace's shadow) across `share` of the width. */
+const road = (every, share, w = 1280, h = 720) => {
+  const rgb = Buffer.alloc(w * h * 3)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const dark = every > 0 && y % every < 2 && x < w * share, v = dark ? 90 : 150 + ((x * 7 + y * 3) % 5)
+    rgb.fill(v, (y * w + x) * 3, (y * w + x) * 3 + 3)
+  }
+  return { width: w, height: h, rgb }
+}
+if (has('selftest')) {
+  const strip = [280, 430, 580, 700]
+  const lined = darkLines(road(14, 0.6), strip).lines, plain = darkLines(road(0, 0), strip).lines, thin = darkLines(road(14, 0.1), strip).lines
+  check(lined > MOST_LINES, `a road with a dark row every 14 rows over 60% of its width reads as ${lined} lines (more than ${MOST_LINES})`)
+  check(plain === 0, `a smooth road reads as ${plain} lines`)
+  check(thin === 0, `a dark row over 10% of the width (a patch of paint, a stray car) reads as ${thin} lines`)
+  console.log(failures.length ? `\nFAILED: ${failures.length}` : '\nall ok')
+  process.exit(failures.length ? 1 : 0)
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
