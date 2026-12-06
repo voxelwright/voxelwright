@@ -136,20 +136,28 @@ The owner had been first to spot six visible faults in 14 days.
   - **Google Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `thought_level`
     tuned to the task) is a first-class default on par with Opus — often
     stronger on **server, backend, systems logic, QA tooling, and bugfixing**.
+    Paused for Voxelwright from December 5, 2026 until the owner says
+    otherwise: his Gemini usage is needed elsewhere.
   - **Claude Fable 5.2** (`claudeAgent`, `claude-fable-5-2`, `effort` tuned
     to the task) is for the most challenging, complex work. Fable has its own
     limit on top of the weekly one: never spend it on mundane work, but do use
     it where complexity calls for it.
-  - **Claude Sonnet 5.5** (`claudeAgent`, `claude-sonnet-5-5`) is encouraged
-    (owner, December 5, 2026) for well-specified work: a detector built
-    against a known fault, a pre-screen of frames before a cold review,
-    mechanical edits. In the car retro it found more of the known defects than Opus
-    at half the cost, with more false alarms, so it never passes or fails
-    work by itself.
-  - **ChatGPT/Codex (`gpt-6.2-astra`, `gpt-6.2-sol`)** may be used **only**
-    for targeted, very well-specified tasks with no room for assumptions;
-    still avoid it unless genuinely needed or Anthropic/Google capacity
-    requires it.
+  - **Claude Sonnet 5.5** (`claudeAgent`, `claude-sonnet-5-5`) is the first
+    choice for any well-specified work (owner, December 5, 2026): a fault
+    with a known place, a HUD or layout fix, a detector built against a known
+    fault, wiring, docs, mechanical edits, a pre-screen of frames before a
+    cold review, and most sub-builders inside a lane. Before giving work to
+    Opus, ask whether Sonnet would do it as well; if so, use Sonnet. In the
+    car retro it found more of the known defects than Opus at half the cost,
+    with more false alarms, so it never passes or fails work by itself.
+  - **ChatGPT/Codex** (`codex2`): `gpt-6.2-sol` and `gpt-6.2-astra` take
+    clearly defined coding tasks with a crisp stop condition, and Codex makes
+    new image assets: stand-in references where no photograph exists, and
+    concept art to turn into gameplay (owner, December 5, 2026).
+  - Say the model and why in each brief. Opus and Fable are for ambiguity,
+    look work and faults whose cause is unknown, not for volume.
+- GPU-heavy jobs that do not need the owner's machines can run on his Google
+  Colab GPUs (about 200 hours a month, reachable from a command line).
 - Reach a model only by a route its vendor's terms allow. Delegate to Neon
   through T3 Code's Antigravity provider only (`antigravity`, model
   `gemini-4-neon`, option `thought_level`), and never run or wrap its
