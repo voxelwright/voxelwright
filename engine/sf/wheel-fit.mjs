@@ -15,7 +15,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { axleOf, formatTyreSize, parseTyreSize, proposeTyres, tyreDims } from '../page/wheel-spec.ts'
+import { axleOf, fitKeepingRim, formatTyreSize, parseTyreSize, proposeTyres, tyreDims } from '../page/wheel-spec.ts'
 import { heroVehicle } from './hero-vehicles.mjs'
 import { checkArches, checkWheels, loadSplitGlb, poseSource, rasterSource } from './source-gate.mjs'
 
@@ -79,15 +79,31 @@ export function fitment(measured, { sidewall, rim, oem, spec } = {}) {
       archClearanceMm: m.archRadiusMm ? +(m.archRadiusMm - d.outerRadius).toFixed(1) : null,
     }
   }
+  const reals = {}
+  for (const axle of ['front', 'rear']) reals[axle] = oem?.[axle] ?? (axle === 'rear' ? oem?.front : undefined)
+  // The real car's rim diameter is kept on each axle (and the same front and rear when the real car has that): see fitKeepingRim.
+  const keeps = {}
+  for (const axle of ['front', 'rear']) if (reals[axle] && !rim) keeps[axle] = fitKeepingRim(measured[axle], reals[axle])
+  const mates = reals.front && reals.rear && parseTyreSize(reals.front).rim === parseTyreSize(reals.rear).rim
+  if (mates && keeps.front && keeps.rear && keeps.front.rim !== keeps.rear.rim) {
+    // One axle had to give up an inch: the other follows when it can, so the wheels stay the same size front and rear.
+    const low = keeps.front.rim < keeps.rear.rim ? 'front' : 'rear', high = low === 'front' ? 'rear' : 'front'
+    const follow = fitKeepingRim(measured[high], reals[high], keeps[low].rim)
+    if (follow) keeps[high] = { ...follow, droppedRim: true, why: `follows the ${low} axle down an inch (${keeps[low].why})` }
+  }
   for (const axle of ['front', 'rear']) {
     const m = measured[axle]
-    const real = oem?.[axle] ?? (axle === 'rear' ? oem?.front : undefined)
+    const real = reals[axle]
     const rd = real ? tyreDims(real) : null
     const target = { ...m, ...(rd ? { widthMm: rd.width, sidewall: rd.sidewallRatio } : {}), ...(sidewall ? { sidewall } : {}), ...(rim ? { rim } : {}) }
     const proposals = proposeTyres(target, 3)
     const oemFit = real ? sized(formatTyreSize(parseTyreSize(real)), m) : null
     const oemFits = !!oemFit && Math.abs(oemFit.radiusVsSplit) <= OEM_RADIUS_TOLERANCE * 100 && (oemFit.archClearanceMm ?? Infinity) >= OEM_ARCH_ROOM_MM
-    const pick = oemFits ? { tyre: oemFit.tyre, why: 'the real car\'s size fits' } : proposals[0] ? { tyre: proposals[0].size, why: real ? `the real ${real} is ${oemFit.radiusVsSplit}% off the split's wheel or within ${OEM_ARCH_ROOM_MM} mm of the arch` : 'nearest standard size' } : null
+    const kept = keeps[axle]
+    const off = real ? `the real ${real} is ${oemFit.radiusVsSplit}% off the split's wheel or within ${OEM_ARCH_ROOM_MM} mm of the arch` : 'nearest standard size'
+    const pick = oemFits ? { tyre: oemFit.tyre, why: 'the real car\'s size fits' }
+      : kept ? { tyre: kept.size, droppedRim: kept.droppedRim, why: `${off}; ${kept.why}` }
+      : proposals[0] ? { tyre: proposals[0].size, droppedRim: !!real, why: `${off}${real ? '; no size on the real rim fits, nearest standard size' : ''}` } : null
     out[axle] = { measured: m, oem: oemFit, proposals, pick, current: spec ? sized(axleOf(spec, axle).tyre, m) : null }
   }
   return out
@@ -100,7 +116,7 @@ function print(label, fit) {
     console.log(`  ${axle}: split radius ${m.radiusMm} mm, width ${m.widthMm} mm, arch ${m.archRadiusMm ?? '-'} mm`)
     for (const p of f.proposals) console.log(`    propose ${p.size.padEnd(10)} outer ${p.outerRadiusMm} mm (${p.radiusErr >= 0 ? '+' : ''}${(p.radiusErr * 100).toFixed(1)}%), sidewall ${p.sidewallRatio}`)
     if (f.oem) console.log(`    real    ${f.oem.tyre.padEnd(10)} outer ${f.oem.outerRadiusMm} mm (${f.oem.radiusVsSplit >= 0 ? '+' : ''}${f.oem.radiusVsSplit}%), sidewall ${f.oem.sidewallRatio}, clears the arch by ${f.oem.archClearanceMm ?? '-'} mm`)
-    if (f.pick) console.log(`    pick    ${f.pick.tyre.padEnd(10)} (${f.pick.why})`)
+    if (f.pick) console.log(`    pick    ${f.pick.tyre.padEnd(10)} (${f.pick.why})${f.pick.droppedRim ? ' [RIM DROPPED]' : ''}`)
     if (f.current) console.log(`    entry      ${f.current.tyre.padEnd(10)} outer ${f.current.outerRadiusMm} mm (${f.current.radiusVsSplit >= 0 ? '+' : ''}${f.current.radiusVsSplit}%), sidewall ${f.current.sidewallRatio}, clears the arch by ${f.current.archClearanceMm ?? '-'} mm`)
   }
 }

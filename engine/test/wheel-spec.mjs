@@ -7,10 +7,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildWheelMesh, axleLook } from '../page/wheels.ts'
 import {
-  axleCells, footStart, formatTyreSize, parseTyreSize, proposeTyres, RIM_DESIGNS, RIM_FINISHES, rimShare, sizeProfile,
+  axleCells, footStart, formatTyreSize, parseTyreSize, fitKeepingRim, proposeTyres, RIM_DESIGNS, RIM_FINISHES, rimShare, sizeProfile,
   specFaults, SUSPENSION_SAG, swapWheel, TYRE_KINDS, tyreDims, wheelLook,
 } from '../page/wheel-spec.ts'
 import { HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
+import { fitment } from '../sf/wheel-fit.mjs'
 
 const VERT = 15, TREAD = 1, SIDEWALL = 2, MACHINED = 3
 let passed = 0
@@ -71,7 +72,7 @@ test('a staggered car draws its rear tyres on the feet that do not steer', () =>
   const look = wheelLook(HERO_VEHICLES.patrol.wheels)
   assert.ok(look.rear, 'the patrol is staggered')
   assert.equal(axleLook(look, { steers: true }), look)
-  assert.equal(axleLook(look, { steers: false }).size, rimShare('265/40R18'))
+  assert.equal(axleLook(look, { steers: false }).size, rimShare('265/35R19'))
   assert.equal(axleLook(look, { steers: false }), axleLook(look, { steers: false }), 'one rear look object, so one mesh')
   assert.equal(wheelLook(HERO_VEHICLES.pious.wheels).rear, undefined, 'square cars carry no rear look')
 })
@@ -79,7 +80,7 @@ test('a staggered car draws its rear tyres on the feet that do not steer', () =>
 test('the wheel profile, the foot reach and the spec agree', () => {
   const spec = HERO_VEHICLES.patrol.wheels
   const feet = sizeProfile([2.03, 17.98, 2.03, 17.98].map((centerLat) => ({ radius: 3.37, width: 2.83, centerLat })), spec)
-  assert.deepEqual(feet.map((f) => f.radius), [3.433, 3.433, 3.346, 3.346])
+  assert.deepEqual(feet.map((f) => f.radius), [3.433, 3.433, 3.34, 3.34])
   assert.deepEqual(feet.map((f) => f.width), [2.55, 2.55, 2.65, 2.65])
   // Each wheel's outer face stays flush where the split had it (2.03 - 1.415 = 0.615 cells in from the left edge).
   assert.deepEqual(feet.map((f, i) => +(f.centerLat + (i % 2 ? 1 : -1) * f.width / 2).toFixed(3)), [0.615, 19.395, 0.615, 19.395])
@@ -140,7 +141,7 @@ test('swaps keep the diameter and the arch, or say why not', () => {
   // Down a rim size, same diameter (-0.6%), narrower: fits.
   const minus = swapWheel(stock, stock, 'front', { tyre: '275/35R19' })
   assert.ok(minus.ok, minus.reason)
-  assert.equal(minus.spec.rear.tyre, '265/40R18')
+  assert.equal(minus.spec.rear.tyre, '265/35R19')
   // Chained from the swapped car, still judged against stock.
   assert.ok(swapWheel(minus.spec, stock, 'front', { kind: 'all-season' }).ok)
   const refuse = (change, axle, re) => {
@@ -157,6 +158,57 @@ test('swaps keep the diameter and the arch, or say why not', () => {
   refuse({ kind: 'snow' }, 'front', /no tyre kind "snow"/)
   refuse({ tyre: '285/30R13' }, 'front', /not a size anyone makes/)
   refuse({ tyre: 'big ones' }, 'front', /not a tyre size/)
+})
+
+// The fit keeps the real car's rim diameter (#584): the sidewall takes up the difference, never a smaller rim. Each
+// case below fails on the old picker, which took the nearest standard size on any rim (`proposeTyres` alone, `oldPick`).
+const rimOf = (size) => parseTyreSize(size).rim
+const oldPick = (m, real) => { const d = tyreDims(real); return proposeTyres({ ...m, widthMm: d.width, sidewall: d.sidewallRatio }, 1)[0].size }
+
+test('the patrol keeps its 19 in wheels on both axles', () => {
+  // wheel-fit.mjs patrol: split wheel 333 mm radius, 279.4 wide, arches 377.5 front, 379.7 rear; the real car 255/40R19 and 275/40R19.
+  const measured = { front: { radiusMm: 333, widthMm: 279.4, archRadiusMm: 377.5 }, rear: { radiusMm: 333, widthMm: 279.4, archRadiusMm: 379.7 } }
+  const oem = { front: '255/40R19', rear: '275/40R19' }
+  const fit = fitment(measured, { oem })
+  assert.equal(rimOf(fit.front.pick.tyre), 19)
+  assert.equal(rimOf(fit.rear.pick.tyre), 19)
+  assert.notEqual(rimOf(oldPick(measured.rear, oem.rear)), 19, 'the old picker took an 18 in rear')
+  assert.equal(HERO_VEHICLES.patrol.wheels.rear.tyre, fit.rear.pick.tyre, 'the registry holds the pick')
+})
+
+test('the Furia keeps its 17 in wheels on both axles', () => {
+  const measured = { front: { radiusMm: 296.6, widthMm: 278.6, archRadiusMm: 325.3 }, rear: { radiusMm: 304.2, widthMm: 278.6, archRadiusMm: 354.9 } }
+  const oem = { front: '245/40R17', rear: '335/35R17' }
+  const fit = fitment(measured, { oem })
+  for (const axle of ['front', 'rear']) {
+    const t = parseTyreSize(fit[axle].pick.tyre)
+    assert.equal(t.rim, 17, axle)
+    assert.ok(Math.abs(t.width - parseTyreSize(oem[axle]).width) <= 20, `${axle} stays within 20 mm of the real width`)
+    assert.ok(Math.abs(tyreDims(t).outerRadius / measured[axle].radiusMm - 1) <= 0.04, axle)
+    assert.ok(!fit[axle].pick.droppedRim, axle)
+  }
+  assert.equal(rimOf(oldPick(measured.front, oem.front)), 16, 'the old picker took a 16 in front')
+  assert.equal(rimOf(oldPick(measured.rear, oem.rear)), 15, 'the old picker took a 15 in rear')
+  for (const axle of ['front', 'rear']) assert.equal(HERO_VEHICLES.furia.wheels[axle].tyre, fit[axle].pick.tyre)
+})
+
+test('a wheel whose arch cannot take the real rim drops one inch and says why', () => {
+  // A wheel of 300 mm radius under an arch 315 mm tall (so a tyre may stand at most 307 mm): the lowest 20 in tyre within
+  // 20 mm of 245 wide (225/25R20) is 254 + 56 = 310 mm, which the arch cannot take; a 19 in one (245/25R19, 302.5 mm) fits.
+  const m = { radiusMm: 300, widthMm: 250, archRadiusMm: 315 }
+  assert.equal(fitKeepingRim(m, '245/40R20').droppedRim, true)
+  const dropped = fitKeepingRim(m, '245/40R20')
+  assert.equal(dropped.rim, 19)
+  assert.equal(rimOf(dropped.size), 19)
+  assert.match(dropped.why, /no size on the real 20 in rim .* one inch down/)
+  // Through the fitment: both axles say so, and the pick is flagged.
+  const fit = fitment({ front: m, rear: m }, { oem: { front: '245/40R20' } })
+  assert.equal(fit.front.pick.droppedRim, true)
+  assert.match(fit.front.pick.why, /one inch down/)
+  assert.equal(rimOf(fit.rear.pick.tyre), rimOf(fit.front.pick.tyre), 'the axles stay the same size')
+  // Where the real rim does fit, nothing drops; where nothing fits at all, there is no answer.
+  assert.equal(fitKeepingRim({ radiusMm: 333, widthMm: 270, archRadiusMm: 380 }, '275/40R19').droppedRim, false)
+  assert.equal(fitKeepingRim({ radiusMm: 100, widthMm: 270 }, '275/40R19'), null)
 })
 
 console.log(`wheel-spec: ${passed} passed`)

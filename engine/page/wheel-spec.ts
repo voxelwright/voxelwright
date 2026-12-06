@@ -227,6 +227,39 @@ export function proposeTyres(m: Measured, count = 3) {
   return out.sort((a, b) => a.score - b.score).slice(0, count)
 }
 
+/** A tyre may be this far (mm) from the real car's section width when the sidewall has to make up the diameter. */
+export const FIT_WIDTH_SLACK_MM = 20
+
+/**
+ * The size that keeps the real car's rim diameter (`real`, a size as printed) and takes the difference up in the
+ * sidewall: widths within `FIT_WIDTH_SLACK_MM` of the real one, aspects in steps of 5, the outer radius nearest the
+ * measured wheel (within 4%) that clears the arch by 8 mm. Only when no size on that rim fits does it drop one inch
+ * (`droppedRim`, with the reason): a different rim diameter is what a person sees, a different sidewall is what a real
+ * car does. `rim` overrides the real car's rim diameter (a mate axle's, to keep both axles the same). Null: no fit.
+ */
+export function fitKeepingRim(m: Measured, real: TyreSize | string, rim?: number) {
+  const r = typeof real === 'string' ? parseTyreSize(real) : real
+  const search = (rimIn: number) => {
+    let best: { t: TyreSize; err: number; widthErr: number } | null = null
+    for (const t of standardSizes()) {
+      if (t.rim !== rimIn || Math.abs(t.width - r.width) > FIT_WIDTH_SLACK_MM) continue
+      const d = tyreDims(t)
+      const err = (d.outerRadius - m.radiusMm) / m.radiusMm
+      if (Math.abs(err) > 0.04) continue
+      if (m.archRadiusMm && d.outerRadius > m.archRadiusMm - 8) continue
+      const widthErr = Math.abs(t.width - r.width)
+      if (!best || Math.abs(err) < Math.abs(best.err) - 1e-9 || (Math.abs(Math.abs(err) - Math.abs(best.err)) <= 1e-9 && widthErr < best.widthErr)) best = { t, err, widthErr }
+    }
+    return best
+  }
+  const want = rim ?? r.rim
+  const kept = search(want)
+  if (kept) return { size: formatTyreSize(kept.t), rim: want, droppedRim: false, radiusErr: +kept.err.toFixed(4), why: `the sidewall takes up the difference on the real ${want} in rim` }
+  const lower = search(want - 1)
+  if (lower) return { size: formatTyreSize(lower.t), rim: want - 1, droppedRim: true, radiusErr: +lower.err.toFixed(4), why: `no size on the real ${want} in rim is within 4% of the split's wheel and clears its arch, so one inch down` }
+  return null
+}
+
 // ── Swaps ──
 
 export type SwapResult = { ok: true; spec: WheelSpec } | { ok: false; reason: string }

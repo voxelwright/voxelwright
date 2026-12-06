@@ -302,11 +302,11 @@ const HEROES = {
     },
     // Split five-spoke Y wheels in satin black paint over red calipers.
     // Real car: the photographs' Ford Mustang GT Performance Pack (the generated orthos' Camaro 1LE is not it): 255/40R19
-    // front fits the split (+3.1%); the 275/40R19 rear is 5.5% taller than the split's wheel, so the rear is the
-    // fitment's nearest size at its sidewall ratio, 265/40R18 (wheel-fit.mjs). Offsets nominal.
+    // front fits the split (+3.1%); the 275/40R19 rear is 5.5% taller than the split's wheel, so the rear keeps the
+    // real 19 in rim and the sidewall takes up the difference, 265/35R19 (wheel-fit.mjs). Offsets nominal.
     wheels: {
       front: { tyre: '255/40R19', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 23 },
-      rear: { tyre: '265/40R18', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 43 },
+      rear: { tyre: '265/35R19', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 43 },
       caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
       oem: { car: 'Ford Mustang GT Performance Pack (S550 facelift, 2018-)', front: '255/40R19', rear: '275/40R19', source: 'https://www.goodyear.com/en-us/vehicles/Ford/Mustang/2018/GT (Performance Pack staggered 19 in; tiresize.com 2018 Fastback GT Performance Pkg agrees); photos/ are 2018-2020 facelift GTs on 19 in wheels; the Camaro 1LE of the generated orthos is not the real car' },
     },
@@ -368,10 +368,10 @@ const HEROES = {
     },
     // Ten thin graphite spokes in five pairs over yellow calipers.
     // Real car: Porsche 911 Turbo S (992) on 255/35ZR20 and 315/30ZR21. The front fits (+3.2%); the rear is 7.9%
-    // taller than the split's wheel, so it is the fitment's nearest size at the 21 in tyre's sidewall ratio (wheel-fit.mjs).
+    // taller than the split's wheel, so it keeps the real 21 in rim and a lower sidewall, 295/25R21 (wheel-fit.mjs).
     wheels: {
       front: { tyre: '255/35R20', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 50 },
-      rear: { tyre: '295/30R19', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 54 },
+      rear: { tyre: '295/25R21', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 54 },
       caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Porsche 911 Turbo S (992)', front: '255/35ZR20', rear: '315/30ZR21', source: 'https://www.goodyear.com/en-us/vehicles/Porsche/911/2022/Turbo-S (also tirerack.com/tires/porsche/911-turbo-s; Porsche bulletin lists rear 315/30 ZR 21 for the Turbo S)' },
     },
@@ -423,10 +423,10 @@ const HEROES = {
       },
     },
     // Ten machined spokes in five pairs, dark pockets, grey calipers.
-    // Real car: Toyota Prius Limited (2023) on 195/50R19 all-season tyres, 6.8% taller than the split's wheel: the
-    // fitment's nearest size at its sidewall ratio (wheel-fit.mjs).
+    // Real car: Toyota Prius Limited (2023) on 195/50R19 all-season tyres, 6.8% taller than the split's wheel: it keeps
+    // the real 19 in rim and a lower sidewall, 215/35R19 (wheel-fit.mjs).
     wheels: {
-      front: { tyre: '185/50R18', kind: 'all-season', rim: 'split-5', finish: 'machined-silver', offset: 40 },
+      front: { tyre: '215/35R19', kind: 'all-season', rim: 'split-5', finish: 'machined-silver', offset: 40 },
       caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Toyota Prius Limited (2023, XW60)', front: '195/50R19', rear: '195/50R19', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/Prius/2023/Limited (also mavis.com 2023 Limited; the 19 in wheel is the Limited, the photo-front-3q car)' },
     },
@@ -474,10 +474,10 @@ const HEROES = {
       },
     },
     // Five split spokes in gloss black over black calipers.
-    // Real car: Toyota RAV4 Hybrid XSE (2019-) on 225/60R18 all-season tyres, 5.2% taller than the split's wheel: the
-    // fitment's nearest size at its sidewall ratio (wheel-fit.mjs).
+    // Real car: Toyota RAV4 Hybrid XSE (2019-) on 225/60R18 all-season tyres, 5.2% taller than the split's wheel: it keeps
+    // the real 18 in rim and a lower sidewall, 235/50R18 (wheel-fit.mjs).
     wheels: {
-      front: { tyre: '235/55R17', kind: 'all-season', rim: 'split-5', finish: 'gloss-black', offset: 35 },
+      front: { tyre: '235/50R18', kind: 'all-season', rim: 'split-5', finish: 'gloss-black', offset: 35 },
       caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Toyota RAV4 Hybrid XSE (XA50, 2019-)', front: '225/60R18', rear: '225/60R18', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/RAV4/2019/Hybrid-XSE (the two-tone roof and 18 in multi-spoke alloys of photo-front-3q; the XLE is on 225/65R17, so the old XLE label was wrong)' },
     },
@@ -524,9 +524,9 @@ const HEROES = {
     },
     // Satin black aero wheels over dark calipers.
     // Real car: Tesla Cybertruck Foundation Series on 285/65R20 all-terrain tyres, 10.9% taller than the split's
-    // wheel: the fitment's nearest size at its sidewall ratio (wheel-fit.mjs).
+    // wheel: it keeps the real 20 in rim and a lower sidewall, 285/50R20 (wheel-fit.mjs).
     wheels: {
-      front: { tyre: '285/60R18', kind: 'all-terrain', rim: 'aero-6', finish: 'satin-black', offset: 40 },
+      front: { tyre: '285/50R20', kind: 'all-terrain', rim: 'aero-6', finish: 'satin-black', offset: 40 },
       caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034],
       oem: { car: 'Tesla Cybertruck Foundation Series', front: '285/65R20', rear: '285/65R20', source: 'https://www.tesla.cn/ownersmanual/cybertruck/en_ae/GUID-9284C9F2-A2F2-4604-83BF-6599F47766B7.html (20x9.0J ET58.5 all variants; 285/65R20 per shop.teslarati.com wheel and tyre guide)' },
     },
@@ -575,10 +575,10 @@ const HEROES = {
     },
     // Black five-spoke wheels with a polished lip over red calipers.
     // Real car: Lamborghini Diablo SV (1998) on 245/40ZR17 and 335/35ZR17, 5.8% and 9.5% taller than the split's
-    // wheels: the fitment's nearest sizes at their sidewall ratios (wheel-fit.mjs).
+    // wheels: both axles keep the real 17 in rim and the sidewall takes up the difference, 265/30R17 and 355/25R17 (wheel-fit.mjs).
     wheels: {
-      front: { tyre: '235/40R16', kind: 'performance', rim: 'star-5', finish: 'black', offset: 30 },
-      rear: { tyre: '315/35R15', kind: 'performance', rim: 'star-5', finish: 'black', offset: 45 },
+      front: { tyre: '265/30R17', kind: 'performance', rim: 'star-5', finish: 'black', offset: 30 },
+      rear: { tyre: '355/25R17', kind: 'performance', rim: 'star-5', finish: 'black', offset: 45 },
       caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
       oem: { car: 'Lamborghini Diablo SV (1998)', front: '245/40ZR17', rear: '335/35ZR17', source: 'https://tiresize.com/tires/Lamborghini/Diablo/1998/SV/ (Goodyear and BFGoodrich fitment give 245/40ZR17; tiresize.com says 235/40R17, the original size; rear 335/35ZR17 everywhere; the 18 in sizes are the 1999 MY, the photos are a 1998 SV)' },
     },
@@ -622,10 +622,10 @@ const HEROES = {
     },
     // Black ten-spoke wheels over red calipers.
     // Real car: Aston Martin Vantage (2019-) on 255/40ZR20 and 295/35ZR20, 4.8% and 5.2% taller than the split's
-    // wheels: the fitment's nearest sizes at their sidewall ratios (wheel-fit.mjs).
+    // wheels: both axles keep the real 20 in rim and a lower sidewall, 245/35R20 and 285/30R20 (wheel-fit.mjs).
     wheels: {
-      front: { tyre: '245/40R19', kind: 'performance', rim: 'split-5', finish: 'black', offset: 41 },
-      rear: { tyre: '285/35R19', kind: 'performance', rim: 'split-5', finish: 'black', offset: 61 },
+      front: { tyre: '245/35R20', kind: 'performance', rim: 'split-5', finish: 'black', offset: 41 },
+      rear: { tyre: '285/30R20', kind: 'performance', rim: 'split-5', finish: 'black', offset: 61 },
       caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
       oem: { car: 'Aston Martin Vantage (2018-, V8 coupe)', front: '255/40ZR20', rear: '295/35ZR20', source: 'https://www.goodyear.com/en-us/vehicles/Aston-Martin/Vantage/2022 (also tiresize.com 2022 V8; the F1 Edition 21 in is a different trim; photos are a 2022 coupe)' },
     },
