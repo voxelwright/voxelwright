@@ -1363,3 +1363,27 @@ test('side protrusions read a blade mirror as too thin and a housing as a housin
   const bare = sideProtrusions(Float32Array.from([0, 5, 0, 10, 5, 20, 5, 18, 10]), [11, 21, 21])
   assert.deepEqual(bare, { near: null, far: null }, 'nothing sticking out')
 })
+
+test('sillEdge reads a stepped, flecked rocker edge as ragged and a straight one as clean (#584 rocker)', async () => {
+  const { sillEdge } = await import('../sf/sill-edge.mjs')
+  const W = 400, H = 200
+  const frame = (ragged) => {
+    const data = new Uint8Array(W * H * 4)
+    for (let x = 0; x < W; x++) {
+      // wheels at both ends: paint stops high there
+      const arch = x < 60 || x >= 340
+      const step = ragged && Math.floor(x / 9) % 2 ? 4 : 0
+      const bottom = arch ? 110 : 150 - step
+      for (let y = 0; y < H; y++) {
+        const fleck = ragged && !arch && x % 7 === 0 && y === bottom + 6
+        const v = (y >= 60 && y <= bottom) || fleck ? 230 : 15
+        data.set([v, v, v, 255], (y * W + x) * 4)
+      }
+    }
+    return { width: W, height: H, data }
+  }
+  const clean = sillEdge(frame(false)), rough = sillEdge(frame(true))
+  assert.equal(clean.ragged, false, JSON.stringify(clean))
+  assert.equal(rough.ragged, true, JSON.stringify(rough))
+  assert.ok(rough.travel > 12 && rough.flecks > 0.1, JSON.stringify(rough))
+})
