@@ -64,6 +64,11 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   corner fit under it (`layout()`'s `below`: the steering keys, with Boost over short arrows or beside a smaller wheel
   and the slide's mark beside Boost, or when left-handed a driving cluster only as tall as two short rows). `sf-hud.mjs` counts it among the controls that must not meet; `sf-drive-touch.mjs` shows it over
   each scheme in both hands.
+- **A narrow desk window (#712):** with a fine pointer the minimap stays bottom left and the speed (`drive-hud`) bottom
+  right, so the minimap narrows with the window (`--mm-w: min(244px, 100vw - 250px)`, 140 × 86 at 390 px wide) to keep
+  clear of the speed with DRIFT lit; the street's name and the wand's key over it stand on `--mm-h`. A browser check
+  sized like a phone without touch emulation gets this layout, not the phone's (`test/intro-hud.mjs` checks the two
+  apart in the intro's chase).
 
 **Direction (owner, November 26, #75):** the Make bar opened must always have a way out by touch: a × key before the
 line, a press anywhere on the picture (its click is swallowed, so it does nothing else), or Escape; each gives the keys

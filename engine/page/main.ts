@@ -89,7 +89,7 @@ import { far as farOf, samePath } from './far.ts'
 import { unseen } from './landing-view.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -141,6 +141,7 @@ import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } 
 import { save, type CarKind } from './save.ts'
 import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
 import { HANDOVER_M, Route, START_M } from './intro/chase.ts'
+import { introPlant } from './intro/plant.ts'
 import { coatOf, paintName, type Respray } from './paint.ts'
 import { forgetPlace, introAddress, remember, replayIntro } from './remember.ts'
 
@@ -3413,7 +3414,8 @@ async function main() {
       radio: (action) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter') },
     },
   })
-  const stuntHud = stunts({ alive, hud: over, sound: () => ears?.voice ?? null })
+  // No stunts while the intro's chase (#712) is on: it is set up after this (startIntro), so it is read when asked.
+  const stuntHud = stunts({ alive, hud: over, sound: () => ears?.voice ?? null, quiet: () => { const s = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state; return !introPlant('stunts') && (s === 'pursuit' || s === 'chase') } })
   /** Where under each living thing & destroyed vehicle chunk the ground is darkened (under.ts): footprint contact shadow + blast scorch stain under charred wrecks (#584). */
   const shades = () => {
     const out: { at: readonly [number, number, number]; yaw: number; half: readonly [number, number]; high: number; lift: number; scorch?: number }[] = []
@@ -5787,7 +5789,10 @@ async function main() {
       shadow?.postMessage({ bay: [gx, gz] } as never)
       if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
     }
+    // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
+    if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
     const intro = features.start('intro', {
+      road: nameRoad,
       police: query.get('police') || 'patrol',
       from: Number(query.get('from') ?? START_M),
       handover: Number(query.get('handover') ?? HANDOVER_M),
@@ -5813,7 +5818,7 @@ async function main() {
         return thing
       },
       alive: {
-        pilot: (t, line, offset, speed) => alive.pilot(t, line, offset, speed),
+        pilot: (t, line, offset, speed, follow) => alive.pilot(t, line, offset, speed, follow),
         unpilot: (t) => alive.unpilot(t),
         where: (t) => (t.alive ? alive.where(t) : null),
         place: (t, at, heading) => alive.place(t, at, headingQuat(t.motor.front, heading)),

@@ -256,12 +256,16 @@ export interface MapSystem {
 
 const STYLE = /* css */ `
 /* ── GTA VI-style 3D Minimap HUD ── */
+/* Its size on a desk: 244 x 150, narrower in a narrow window so it keeps clear of the speed (drive-hud, bottom right,
+   about 205 px wide at its widest, with DRIFT lit): at 390 px wide it is 140 x 86 (#712). The street's name over it
+   (play-hud.ts #where) stands on --mm-h. */
+:root { --mm-w: min(244px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) * 150 / 244); }
 #minimap {
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
   bottom: max(18px, env(safe-area-inset-bottom));
-  width: 244px;
-  height: 150px;
+  width: var(--mm-w);
+  height: var(--mm-h);
   z-index: 6;
   cursor: pointer;
   pointer-events: auto;

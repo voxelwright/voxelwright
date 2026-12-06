@@ -1982,6 +1982,14 @@ impl Bodies {
             return;
         }
         let Some(mut live) = self.list[i].live.take() else { return };
+        // A pilot that follows another body (#712, pilot.rs `Follow`): where that body is this substep, in the world.
+        if let Some(f) = live.pilot.as_mut().and_then(|p| p.follow.as_mut()) {
+            let o = self.origin;
+            f.at = self.list.iter().find(|b| b.id == f.lead).map(|b| {
+                let at = o.world(b.pos);
+                ([at[0], at[2]], [b.vel[0], b.vel[2]])
+            });
+        }
         live.step(&mut self.list[i], &mut self.ground, self.origin, self.rain_intensity, h);
         live.was = self.list[i].vel;
         self.list[i].live = Some(live);
@@ -2467,6 +2475,21 @@ impl Bodies {
         }
         b.rouse();
         true
+    }
+
+    /// Has a piloted vehicle follow another body `gap` cells behind it along its line (#712, pilot.rs `Follow`): its
+    /// speed is then the lead's plus the gap closed, the pilot's speed a cap. A negative gap stops following. Answers
+    /// whether it has a pilot.
+    pub fn follow(&mut self, id: u32, lead: u32, gap: f32) -> bool {
+        let Some(p) = self.list.iter_mut().find(|b| b.id == id).and_then(|b| b.live.as_mut()).and_then(|l| l.pilot.as_mut()) else { return false };
+        p.follow = if gap >= 0.0 && lead != id { Some(super::pilot::Follow::new(lead, gap)) } else { None };
+        true
+    }
+
+    /// How far a following vehicle is off its gap (cells, + too far back), None when it follows nothing seen.
+    pub fn following(&self, id: u32) -> Option<f32> {
+        let f = self.list.iter().find(|b| b.id == id)?.live.as_ref()?.pilot.as_ref()?.follow.as_ref()?;
+        f.at.map(|_| f.err)
     }
 
     /// Where a piloted vehicle is on its line: cells along it and cells right of the lane held. None without a pilot.
@@ -4616,6 +4639,8 @@ pub mod tests {
             "moped" => ([21, 14, 9], 1, 0.95, 76.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 3.6, 15.4, false, true, 0.0, 0.0),
             // The Richter K3's handling (sf/hero-vehicles.mjs `suv`) on a 4.8 m box, wheelbase 2.9 m.
             "k3" => ([48, 17, 20], 2, 1.48, 96.0, 420.0, 0.54, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, true, false, 0.15, 0.25),
+            // The Caliber Interceptor's handling (sf/hero-vehicles.mjs `patrol`): the intro's police (#712), rear-driven.
+            "patrol" => ([48, 14, 20], 2, 1.30, 150.0, 600.0, 0.58, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, false, false, 0.85, 0.10),
             _ => panic!("unknown fleet vehicle {kind_name}"),
         };
         let mut cells = shell(size, kind(STEEL, OWN));

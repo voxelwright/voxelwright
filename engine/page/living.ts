@@ -297,9 +297,10 @@ export interface Living {
    * Drives a car along a line itself (#712, core bodies/pilot.rs), stepped with the physics: `line` x, z pairs in the
    * world's cells (null keeps the line it has), held `offset` cells right of it at `speed` cells a second. What its
    * rider's keys and pad say is not heard meanwhile. `off` takes the pilot away: the car is the rider's again, as it
-   * moves. On this page's own solver only (false in a shared world).
+   * moves. On this page's own solver only (false in a shared world). `follow`: hold `gap` cells behind thing `lead`
+   * along the line instead (core pilot.rs `Follow`), `speed` then a cap; null stops following.
    */
-  pilot(thing: Thing, line: Float32Array | null, offset: number, speed: number): boolean
+  pilot(thing: Thing, line: Float32Array | null, offset: number, speed: number, follow?: { lead: Thing; gap: number } | null): boolean
   /** Takes the pilot off a car (`pilot`): from the next step it does what its rider says. */
   unpilot(thing: Thing): void
   readonly things: Thing[]
@@ -1934,9 +1935,9 @@ export function living(o: {
     }),
     drive: tell,
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
-    pilot(thing, line, offset, speed) {
+    pilot(thing, line, offset, speed, follow) {
       if (o.world || !thing.alive) return false
-      o.send({ pilot: { id: thing.id, ...(line ? { line } : {}), offset, speed: Math.max(0, speed) } })
+      o.send({ pilot: { id: thing.id, ...(line ? { line } : {}), offset, speed: Math.max(0, speed), ...(follow !== undefined ? { follow: follow ? { lead: follow.lead.id, gap: follow.gap } : null } : {}) } })
       o.wake()
       return true
     },
@@ -2786,7 +2787,9 @@ export function living(o: {
           if (burnout > 0 || !grounded) want = Math.max(want, 0.22 + Math.max(0, axes.go) * 0.74)
           if (boosting) want = Math.max(want, 0.78 + Math.min(0.2, fwdSpeed / top * 0.2))
           if (drifting && axes.go > 0.2) want = Math.max(want, 0.68 + slipAmt * 0.24)
-          if (gear < 6 && want > 0.91 && shiftCool <= 0 && axes.go > 0.2 && grounded && burnout === 0) {
+          // Up on the throttle near the top of the gear, or past its top whatever the keys say: a car driven by the core
+          // (pilot.rs, #712) or rolling downhill gets there with no throttle of the rider's, and held 1 at 150 km/h.
+          if (gear < 6 && shiftCool <= 0 && grounded && burnout === 0 && ((want > 0.91 && axes.go > 0.2) || fwdSpeed > hi)) {
             gear++
             shiftCool = 0.32
             rpm = Math.max(0.46, rpm - 0.34)
