@@ -104,7 +104,7 @@ try {
     const job = submit(env, ['gpu', '--', process.execPath, '-e', probe])
     const [e] = await logged(home, 1)
     const seen = JSON.parse(readFileSync(out, 'utf8'))
-    check(seen.turn === '1' && !!seen.ref && seen.places === 1 && seen.holder[0] === seen.ppid, 'the job ran on one GPU turn, held by the queue for it (ENGINE_TURN lent)')
+    check(seen.turn === '1' && !!seen.ref && seen.places === 1 && seen.holder[0] === job.runnerPid, 'the job ran on one GPU turn, held by its runner for it (ENGINE_TURN lent)')
     check(Number.isFinite(e.turnAt) && e.turnAt >= e.started, 'the log says when the turn was had')
     check(seen.tmpThere && seen.tmp.startsWith(join(home, '.cache', 'vw-heavy')) && !existsSync(seen.tmp), `temp files under ~/.cache (${seen.tmp.slice(home.length)}), removed after`)
     check(seen.state === join(home, '.cache', 'vw-heavy', job.id, 'daemon.json'), 'a workbench state file of the job\'s own, so it reuses no daemon')
@@ -126,6 +126,24 @@ try {
     const left = alive(pid)
     if (left) process.kill(pid, 'SIGKILL')
     check(!left, 'a daemon the job left running was stopped by its process number')
+  }
+
+  // ── A GPU job takes its turn before it waits for heavy.lock (daemons outside the queue take turns without the lock) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const lock = join(home, '.village', 'heavy.lock')
+    writeFileSync(lock, '')
+    const legacy = spawn('flock', [lock, 'sleep', '2'], { stdio: 'ignore' })
+    await sleep(200)
+    const file = join(home, 'first.txt')
+    const job = submit(env, ['gpu', ...marker(file, 'g', 100)])
+    await sleep(1200)
+    const turns = join(home, '.village', 'engine', 'turns')
+    const held = existsSync(turns) ? readdirSync(turns).map((n) => Number(readFileSync(join(turns, n, 'pid'), 'utf8'))) : []
+    check(held.length === 1 && held[0] === job.runnerPid, `while a lane on flock held heavy.lock, the GPU job already held its turn (${held.length} held, by ${held.join(',') || 'nobody'})`)
+    const [e] = await logged(home, 1)
+    check(e?.code === 0 && (existsSync(turns) ? readdirSync(turns).length : 0) === 0, 'it ran once the lock came, and gave the turn back')
+    legacy.kill()
   }
 
   // ── cancel stops the job; wait --max hands back while it goes on (exit 124) ──

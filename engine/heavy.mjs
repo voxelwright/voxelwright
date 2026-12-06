@@ -10,7 +10,8 @@
 // first in line, then runs the job under `flock ~/.village/heavy.lock` itself, so lanes not yet on the queue still
 // exclude against it. A GPU job takes a GPU turn first and lends it to what it runs (ENGINE_TURN), so its workbench
 // daemon never waits on one. While every turn is held elsewhere a GPU job keeps its place and lets the jobs behind it
-// run; one that finds its turn taken after all waits ENGINE_TURN_WAIT (10 s) and gives the lock back. Every job:
+// run; first in line with a turn free, its runner takes the turn and then waits for the lock (giving the turn back
+// after 10 minutes without it), since daemons outside the queue take turns without the lock. Every job:
 //   - runs this worktree's own code in a fresh process (a bake never goes to a daemon; a capture's daemon is its own,
 //     with a state file of the job's, started and stopped by the job);
 //   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), removed when it ends: /tmp is a 16 GB tmpfs;
@@ -46,6 +47,8 @@ const CONFIG = join(HEAVY_HOME, 'config.json')
 const TURNS_DIR = join(VILLAGE, 'engine', 'turns')
 /** Exit code of an attempt that could not have a GPU turn in time: the lock is given back and the job tried again. */
 const RETRY = 75
+/** How long a GPU job holding a turn waits for heavy.lock before it gives the turn back and tries again (seconds). */
+const LOCK_WAIT_WITH_TURN = 600
 /** Exit code of `wait` that stopped waiting while the job goes on. */
 export const STILL_GOING = 124
 const PRIO = { high: 1, normal: 0, low: -1 }
@@ -217,7 +220,19 @@ function pruneJobs() {
   }
 }
 
-/** The runner: waits its place, runs the job under the lock (again while the GPU turns are elsewhere), logs it. */
+/**
+ * A GPU turn for job `t`, taken by the runner and lent to what it starts (`back.env`), or null if none comes free in a
+ * few seconds. Taken before heavy.lock: daemons outside the queue take turns without the lock, and a capture that
+ * asked for its turn only once it had the lock lost every free turn to them (#584: one waited over an hour).
+ */
+async function takeTurn(t) {
+  for (const k of ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF', 'ENGINE_QUIET', 'ENGINE_QUIET_REF']) delete process.env[k]
+  process.env.ENGINE_TURN_WAIT ??= '5'
+  const { turn } = await import(pathToFileURL(join(t.worktree, 'engine', 'test', 'kit.mjs')).href)
+  try { return await turn({ mine: false }) } catch { return null }
+}
+
+/** The runner: waits its place, runs the job under the lock (a GPU job with its turn already), logs it. */
 async function runner(id) {
   const t0 = updateTicket(id, { runner: me() })
   if (!t0) process.exit(1)
@@ -242,13 +257,23 @@ async function runner(id) {
     const legacyWaits = overlap && live.some((o) => o.state === 'running') && legacyLock().waiting.some((w) => !w.queue)
     if (mayStart(t, live, overlap, gpuTurnFree()) && !legacyWaits) {
       updateTicket(id, { state: 'running', attempts: (t.attempts ?? 0) + 1 })
-      console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}${t.cls === 'gpu' ? ' and a GPU turn' : ''}`)
-      child = spawn('flock', [overlap ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], { cwd: t.cwd, detached: true, stdio: 'inherit' })
+      let lent = null
+      if (t.cls === 'gpu') {
+        lent = await takeTurn(t)
+        if (!lent) { updateTicket(id, { state: 'waiting' }); await sleep(1000); continue }
+        console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) has a GPU turn; taking ${LEGACY_LOCK}`)
+      } else console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}`)
+      const wait = lent ? ['-w', String(LOCK_WAIT_WITH_TURN), '-E', String(RETRY)] : []
+      child = spawn('flock', [...wait, overlap ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
+        cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}) },
+      })
       const code = await new Promise((done) => {
         child.once('error', (e) => { console.log(`heavy: could not start flock: ${e.message}`); done(127) })
         child.once('exit', (c, sig) => done(c ?? 128 + (sig === 'SIGKILL' ? 9 : 15)))
       })
       child = null
+      lent?.()
+      if (code === RETRY && lent && !readTicket(id)?.started) console.log(`heavy: ${id} no heavy.lock in ${LOCK_WAIT_WITH_TURN} s; gave its GPU turn back`)
       if (code === RETRY && !stopping) {
         updateTicket(id, { state: 'waiting', exec: null, started: null })
         await sleep(3000 + Math.random() * 4000)
@@ -315,10 +340,16 @@ async function exec(id) {
   if (!t) process.exit(1)
   const dir = jobDir(id), tmp = join(dir, 'tmp')
   mkdirSync(tmp, { recursive: true })
+  const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
   const env = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id }
-  for (const k of ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF', 'ENGINE_QUIET', 'ENGINE_QUIET_REF']) { delete env[k]; delete process.env[k] }
+  delete env.VW_HEAVY_TURN_LENT
+  // The runner's turn, lent on to the job; any other turn or every-turn hold from the submitting shell is not this job's.
+  for (const k of ['ENGINE_QUIET', 'ENGINE_QUIET_REF', ...(lent ? [] : ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF'])]) { delete env[k]; delete process.env[k] }
   let back = null
-  if (t.cls === 'gpu') {
+  if (lent) {
+    env.VW_WORKBENCH_START_MS ??= '300000'
+    updateTicket(id, { turnAt: Date.now() })
+  } else if (t.cls === 'gpu') {
     // Briefly: the runner saw a turn free; if another took it meanwhile, the lock goes to the next job.
     process.env.ENGINE_TURN_WAIT ??= '10'
     const { turn } = await import(pathToFileURL(join(t.worktree, 'engine', 'test', 'kit.mjs')).href)
