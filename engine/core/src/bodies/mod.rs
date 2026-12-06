@@ -24,6 +24,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 pub mod carve;
 mod hull;
 mod living;
+mod pilot;
 mod sleep;
 #[cfg(test)]
 mod contacts;

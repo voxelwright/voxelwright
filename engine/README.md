@@ -130,6 +130,8 @@ node test/audit-course.mjs        # that auditor's detectors on planted defects 
 node sf/intro/route.mjs           # the intro chase's road (Bay Bridge, I-80 West, US-101 South) from the pinned release into page/intro/chase-route.ts (--check compares)
 node test/sf-intro-route.mjs --dist <a folder sf/build.mjs wrote> --shots   # that road surveyed cell by cell and driven at 160 km/h by a real car: holes, lips, obstructions, missing barriers, impacts, stalls (--survey or --drive alone, --traffic, --guard, --size 640x360 for a drive near real time on a slow GPU)
 node test/intro-route.mjs         # the route file's own shape, and each of that run's detectors on a planted defect and a clean control
+node test/intro-chase.mjs         # the chase's rules without a GPU: its places on the route, lanes, the pack's pace, the escape clock, the roadblock's cells
+node test/sf-intro-chase.mjs --dist <a folder sf/build.mjs wrote> --shots   # ?intro=1 played: the Interceptor pack keeps up to the handover, the roadblock wrecks a car driven into it, an exit loses the police and starts the delivery (--police suv must fail; --only pack,roadblock,exit)
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/read.mjs                # the device reports the server kept

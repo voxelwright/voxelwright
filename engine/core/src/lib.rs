@@ -2007,6 +2007,18 @@ pub extern "C" fn living_keep(id: u32, on: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).keep(id, on != 0) as u32)
 }
 
+/// Drives a rolling vehicle along a line itself (#712, bodies/pilot.rs): `count` f32 words in the edits room are the
+/// line's x, z pairs (the world's cells), held `offset` cells right of it at `speed` cells a second. No words keep its
+/// line and change the offset and speed; no words and a negative speed take the pilot off. Returns 1 if it was taken.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_pilot(id: u32, count: usize, offset: f32, speed: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let line: Vec<f32> = i.edits.iter().take(count).map(|&w| f32::from_bits(w as u32)).collect();
+        reclaim_edits_scratch(&mut i.edits);
+        (line.len() == count && moving(i).pilot(id, &line, offset, speed)) as u32
+    })
+}
+
 /// Sets how much of a rolling vehicle's crumple reserve is spent, `0..1` (#704: a car put back on a race course after
 /// a `living_repair` keeps part of its wear). Returns 1 if it is a rolling vehicle.
 #[unsafe(no_mangle)]

@@ -106,11 +106,12 @@ export function forgetPlace(save: Save): void {
 }
 
 /** The address that plays the intro now, from the page's own (the settings' "Play the intro"): where the player was
- * (`at`, `look`) is dropped, as the intro sets its own start. Until the chase (#712) lands it is the K3's delivery. */
+ * (`at`, `look`) is dropped, as the intro sets its own start. It is the chase (#712, `?intro=1`), which hands over to
+ * the K3's delivery. */
 export function introAddress(href: string): string {
   const u = new URL(href)
-  for (const k of ['at', 'look', 'garages', 'first', 'arrival']) u.searchParams.delete(k)
-  u.searchParams.set('delivery', '1')
+  for (const k of ['at', 'look', 'garages', 'first', 'arrival', 'delivery', 'from', 'handover', 'police']) u.searchParams.delete(k)
+  u.searchParams.set('intro', '1')
   return u.toString()
 }
 
