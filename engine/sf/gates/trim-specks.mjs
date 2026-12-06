@@ -20,9 +20,15 @@ export const SPECK_MARGIN = 35
 /** A pixel that is merely lit (this much over the median) near a speck makes it part of a highlight, not an isolated speck. */
 export const NEIGHBOUR_MARGIN = 20
 export const NEIGHBOUR_RADIUS = 3
-/** A speck is a thin run: at most 2 px wide, 3-12 px tall and at least twice as tall as wide (a vertical tick; slat edges are long and horizontal). */
+/**
+ * A speck is a short thin run: at most 2 px wide, 3-6 px tall (the patrol's ticks are 4-5; the Richter's kidney slat
+ * edges read 8) and at least twice as tall as wide, on a dark ground: the mean luma of the 2 px ring round it is at most
+ * `SPECK_RING_MAX` (the patrol's ticks sit on 24-33, the Richter's slat fragment on 56). Fitted to the patrol, the
+ * Richter and the steiner; a car whose trim is dark and fine-grained may need them re-read.
+ */
 export const SPECK_MAX_WIDTH = 2
-export const SPECK_HEIGHT = Object.freeze([3, 12])
+export const SPECK_HEIGHT = Object.freeze([3, 6])
+export const SPECK_RING_MAX = 40
 
 /** The frames read, with the shot whose crop boxes frame them and the crop's name. */
 export const TRIM_FRAMES = Object.freeze([
@@ -80,6 +86,9 @@ export function trimSpecks(img, box) {
       }
       const w = bx1 - bx0 + 1, h = by1 - by0 + 1
       if (w > SPECK_MAX_WIDTH || h < SPECK_HEIGHT[0] || h > SPECK_HEIGHT[1] || h < 2 * w) continue
+      let ring = 0, ringN = 0
+      for (let yy = by0 - 2; yy <= by1 + 2; yy++) for (let xx = bx0 - 2; xx <= bx1 + 2; xx++) { if (xx >= bx0 && xx <= bx1 && yy >= by0 && yy <= by1) continue; ring += lum[yy * width + xx]; ringN++ }
+      if (ring / ringN > SPECK_RING_MAX) continue
       let alone = true
       for (let yy = by0 - NEIGHBOUR_RADIUS; alone && yy <= by1 + NEIGHBOUR_RADIUS; yy++) {
         for (let xx = bx0 - NEIGHBOUR_RADIUS; xx <= bx1 + NEIGHBOUR_RADIUS; xx++) {

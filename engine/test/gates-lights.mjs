@@ -153,7 +153,7 @@ await test('night-spill: no frames at all is unmeasured, and a car with no hero 
 const grille = (paint) => frame((set) => {
   rect(set, 0, 0, W, H, [200, 200, 205]) // white paint round it
   rect(set, 440, 380, 860, 560, [30, 30, 32])
-  for (const y of [420, 450, 480]) rect(set, 460, y, 840, y + 10, [60, 60, 62]) // bars, brighter than the trim but soft
+  for (const y of [420, 450, 480]) rect(set, 460, y, 840, y + 10, [40, 40, 42]) // bars, a little brighter than the trim
   paint(set)
 })
 
@@ -168,6 +168,10 @@ await test('trim-specks: a clean grille passes, a white tick fails with an overl
   assert.ok(existsSync(bad.where))
   const edge = (set) => rect(set, 480, 440, 640, 441, [200, 200, 200]) // a long thin highlight along a slat
   assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(edge) }) })).status, 'pass')
+  const tall = (set) => rect(set, 500, 424, 501, 432, [210, 210, 210]) // 8 px: a slat edge (the Richter's kidney), not a tick
+  assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(tall) }) })).status, 'pass')
+  const lit = (set) => { rect(set, 495, 420, 506, 436, [90, 90, 92]); rect(set, 500, 424, 501, 429, [210, 210, 210]) } // a tick on a lit patch: not on dark trim
+  assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(lit) }) })).status, 'pass')
   const dim = (set) => rect(set, 500, 424, 501, 429, [48, 48, 50]) // 18 over the trim: below the margin
   assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(dim) }) })).status, 'pass')
 })

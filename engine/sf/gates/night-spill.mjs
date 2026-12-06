@@ -14,10 +14,10 @@ import { heroLamps } from '../hero-vehicles.mjs'
 import { writePng } from '../detail.mjs'
 import { blobsIn, blueLead, boxOf, lumaAt, meanIn, readShot, redLead } from './lamp-frames.mjs'
 
-/** The least red lead (0..255) a lit tail lamp adds to the road band behind it. Source: richter-all city-night-braking (see the test table). */
-export const MIN_TAIL_SPILL = 6
-/** The least luma (0..255) a lit headlamp adds to the road band ahead of it. */
-export const MIN_HEAD_SPILL = 3
+/** The least red lead (0..255) a lit tail lamp adds to the road band behind it. Source: the on-axis captures of 2026-12-05 read 9.3 (pious) to 19.7 (adler) over the lamps-off frame, and 0.0 with `lampGlowGain` 0. */
+export const MIN_TAIL_SPILL = 4
+/** The least luma (0..255) a lit headlamp adds to the road band ahead of it. Source: the same captures read 34 (rove) to 64 (patrol), and 0.0 with `lampGlowGain` 0. */
+export const MIN_HEAD_SPILL = 15
 /** The least pixels of a strobe's colour (lead 60 or more) round a lit lens: the patrol's unlit flat lens is about 200, a lit one 1,200-2,700. */
 export const MIN_STROBE_GLOW = 600
 /** The least saturated lens pixels (channel 235 or more) that make a strobe lens count as lit: the patrol's flat unlit lenses show under 60. */

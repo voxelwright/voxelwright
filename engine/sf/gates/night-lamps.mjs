@@ -2,14 +2,18 @@
 // (`night-head-on`, `night-tail-on`: sf/workbench-shots.mjs `NIGHT_SHOTS`), where the camera sits on the car's axis so
 // the two lamps are the same distance away; the off-axis `city-night-front` view is not read, its near lamp is larger
 // by perspective (the Richter's own ratio there is 0.55).
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writePng } from '../detail.mjs'
-import { blobsIn, boxOf, lumaAt, readShot, redLead } from './lamp-frames.mjs'
+import { boxOf, readShot, redLead } from './lamp-frames.mjs'
 import { NIGHT_FRAME } from './night-frame.mjs'
-import { writeFileSync } from 'node:fs'
 
-/** The least a car's smaller side may bloom, as a share of its larger (area of lit pixels). Source: see the gate's test table. */
+/**
+ * The least a car's smaller side may bloom, as a share of its larger (area of lit pixels). Source: the on-axis captures
+ * of 2026-12-05: patrol, Richter, steiner, rove and adler read 0.91-0.97 at their worse end, pious 0.49 (its right
+ * headlamp blooms twice its left) and furia 0.20 (its left tail lamp is a smaller pair of rings). Peak brightness is
+ * not read: every headlamp saturates to 255 and the tail's peak wobbles with reflections (steiner 0.73 at area 0.96).
+ */
 export const MIN_BLOOM_RATIO = 0.8
 /** The least lit pixels a lamp pair may bloom in all: fewer reads as lamps that are not lit. */
 export const MIN_BLOOM_AREA = 40
@@ -30,18 +34,15 @@ export function bloomSides(img, kind) {
   const box = boxOf(img, NIGHT_FRAME[kind].lamps)
   const axis = img.width / 2
   const test = kind === 'head' ? headLit : tailLit
-  const sides = { left: 0, right: 0, leftPeak: 0, rightPeak: 0 }
-  const blobs = blobsIn(img, box, test, 1)
-  for (const b of blobs) {
-    if (b.cx < axis) sides.left += b.area
-    else sides.right += b.area
-  }
+  const sides = { left: 0, right: 0 }
+  // Per pixel, not per blob: a bar lamp is one blob across the axis and must count half on each side.
   const [x0, y0, x1, y1] = box
   for (let y = y0; y < y1; y++) {
     for (let x = x0; x < x1; x++) {
-      const l = lumaAt(img.data, (y * img.width + x) * 4)
-      if (x < axis) sides.leftPeak = Math.max(sides.leftPeak, l)
-      else sides.rightPeak = Math.max(sides.rightPeak, l)
+      const i = (y * img.width + x) * 4
+      if (!test(img.data, i)) continue
+      if (x < axis) sides.left++
+      else sides.right++
     }
   }
   const hi = Math.max(sides.left, sides.right)
