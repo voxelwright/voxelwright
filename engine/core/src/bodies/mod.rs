@@ -1443,13 +1443,16 @@ pub struct ActiveRagdoll {
     marked: f32,
     /// How far its furthest bone went in the last look.
     went: f32,
+    /// At rest: the cars near it when it lay down, and where each was from its pelvis (#704). One gone or moved (a
+    /// race putting its car back on the course, a car taken away) wakes it, as ground dug out from under it would.
+    under: Option<Vec<(u32, V)>>,
 }
 
 impl ActiveRagdoll {
     fn new(id: u32, ragdoll: crate::ragdoll::Ragdoll) -> Self {
         let prev_pelvis = ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
         let prev_rots = std::array::from_fn(|i| ragdoll.bones[i].rot);
-        Self { id, ragdoll, detached: Vec::new(), prev_pelvis, prev_rots, asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0, went: 0.0 }
+        Self { id, ragdoll, detached: Vec::new(), prev_pelvis, prev_rots, asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0, went: 0.0, under: None }
     }
 
     fn snapshot_prev(&mut self) {
@@ -1472,6 +1475,7 @@ impl ActiveRagdoll {
     /// Something awake touched it, or what it lies on changed: it wakes, and is watched afresh.
     fn stir(&mut self) {
         self.asleep = false;
+        self.under = None;
         self.still = 0.0;
         self.quiet = 0.0;
         self.marks.clear();

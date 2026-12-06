@@ -40,7 +40,7 @@ export const BEACON = {
   /** The burst's ring and column at their brightest. The racer who took the gate is inside the burst: at 1.5 and 2,
    * with no fade near the eye, the column filled the screen white through the night's bloom (#704, at the Broadway
    * Tunnel's portal). Under one, added light stays under the bloom's night threshold. */
-  burstRingStrength: 0.9,
+  burstRingStrength: 0.4,
   burstColumnStrength: 0.8,
   /** How bright the gate after the next one is, against the next. */
   afterStrength: 0.32,

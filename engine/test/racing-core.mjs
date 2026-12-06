@@ -610,7 +610,7 @@ await test('a taken gate bursts without blowing the picture out: the racer insid
     const n = buildBeaconMesh(out, [], flares.active(ms), { eye, pixelAngle: 0.001 }, flat)
     const ring = verts(out, n, KIND_BURST), col = verts(out, n, KIND_COLUMN)
     assert.ok(ring.length > 0, 'the ring is there to see')
-    assert.ok(ring.every((v) => v.a <= 1), `the ring stays under the bloom's threshold ${back} m off: ${Math.max(...ring.map((v) => v.a))}`)
+    assert.ok(ring.every((v) => v.a <= 0.5), `the ring stays well under the bloom's threshold, a racer inside it still reading the road, ${back} m off: ${Math.max(...ring.map((v) => v.a))}`)
     const fade = smoothstepTest(BEACON.fadeNearM[0], BEACON.fadeNearM[1], Math.hypot(back, 2))
     assert.ok(col.every((v) => v.a <= fade + 1e-6), `the column fades near the eye ${back} m off: ${Math.max(0, ...col.map((v) => v.a))} against ${fade}`)
   }

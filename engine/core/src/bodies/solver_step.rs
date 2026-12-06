@@ -403,7 +403,11 @@ impl Bodies {
         let mut near: Vec<usize> = Vec::new();
         for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
             near_cars(&self.list, r, &mut near);
-            if near.iter().any(|&i| { let b = &self.list[i]; dot(b.vel, b.vel) > RAGDOLL_CAR_STIRS * RAGDOLL_CAR_STIRS || dot(b.spin, b.spin) > 0.0025 }) { r.stir() }
+            let pelvis = r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+            let now: Vec<(u32, V)> = near.iter().map(|&i| (self.list[i].id, sub(self.list[i].pos, pelvis))).collect();
+            let moving = near.iter().any(|&i| { let b = &self.list[i]; dot(b.vel, b.vel) > RAGDOLL_CAR_STIRS * RAGDOLL_CAR_STIRS || dot(b.spin, b.spin) > 0.0025 });
+            let changed = r.under.as_ref().is_some_and(|was| was.len() != now.len() || was.iter().zip(&now).any(|(a, b)| a.0 != b.0 || dot(sub(a.1, b.1), sub(a.1, b.1)) > 0.25));
+            if moving || changed { r.stir() } else if r.under.is_none() { r.under = Some(now) }
         }
         // When every ragdoll is asleep, clear any leftover substep debt (no stale debt carried into a later strike)
         // while advancing retirement clocks so resting ragdolls still retire after `RAGDOLL_RETIRE`.
