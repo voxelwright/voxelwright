@@ -1162,7 +1162,20 @@ async function cmdStop() {
   console.log(JSON.stringify({ ok: true, stoppedPid: st.pid }))
 }
 
+/**
+ * Oldest Node the bake runs on. The hero modules call `Math.f16round` (Node 24+); on Colab's Node 22 the bake
+ * crashed minutes in, inside hero-cabin.mjs (#584), so `bake` refuses up front and names the version.
+ */
+export const BAKE_NODE_MAJOR = 24
+/** Why this Node cannot bake, or null when it can. */
+export function bakeNodeProblem(version = process.versions.node, f16round = Math.f16round) {
+  if (Number(String(version).split('.')[0]) >= BAKE_NODE_MAJOR && typeof f16round === 'function') return null
+  return `workbench bake needs Node ${BAKE_NODE_MAJOR} or newer (it uses Math.f16round); this is Node ${version}. Install Node ${BAKE_NODE_MAJOR}+ and run it again.`
+}
+
 async function cmdBake(opts = {}) {
+  const nodeProblem = bakeNodeProblem()
+  if (nodeProblem) throw new Error(nodeProblem)
   const glb = resolve(opts.glb ?? positionals[1] ?? '')
   const id = String(opts.id ?? flag('id', '')).trim()
   if (!glb || !id) throw new Error('bake requires <glb> --id <id>')

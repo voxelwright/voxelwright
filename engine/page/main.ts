@@ -121,6 +121,8 @@ import { footing } from './arrival.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, stepFrameClock } from './steer.ts'
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
+import { parseSetup, readResolutionPrefs, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
+import { createGraphicsSetup, levelSheds } from './graphics-setup.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
 import { initPwa } from './pwa.ts'
 import { createSocial, type SocialCandidate, type SocialController } from './social.ts'
@@ -136,6 +138,7 @@ import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
 import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
+import { HANDOVER_M, Route, START_M } from './intro/chase.ts'
 import { coatOf, paintName, type Respray } from './paint.ts'
 import { forgetPlace, introAddress, remember, replayIntro } from './remember.ts'
 
@@ -148,6 +151,11 @@ declare global { var VW_LANDING: boolean | undefined }
 const query = new URLSearchParams(location.search)
 // `?delivery=1` (#711) opens on South Van Ness, where the K3's delivery starts (garages.ts `DELIVERY_START`).
 if (query.get('delivery') === '1' && !query.has('at')) { query.set('at', `${DELIVERY_START.x},8,${DELIVERY_START.z}`); query.set('look', '0,-8') }
+// `?intro=1` (#712) opens on the Bay Bridge where the chase starts (intro/chase.ts `START_M`, or `?from=<metres>`).
+if (query.get('intro') === '1' && !query.has('at')) {
+  const p = new Route().spot(Number(query.get('from') ?? START_M) * 10)
+  query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`); query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
+}
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
 const canvas = document.querySelector('canvas')!
 // The canvas's size on the page (CSS pixels), kept as the page lays it out (#73). Asked of the canvas in the middle of
@@ -705,7 +713,7 @@ async function main() {
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
   // The loader's pictures are of the arrival as the realm frames it (sf/loading.mjs): which one this eye is, or none.
   // The arrival (#711) opens on the map, not the first view: the loader is told it has no picture of where the page opens.
-  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') !== '0' && query.get('first') !== '1'
+  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') !== '0' && query.get('first') !== '1' && query.get('intro') !== '1'
   const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k)) && !arrivalWanted
   loading.view(pictured ? (upright ? 'upright' : 'wide') : null)
   const pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] } = { x: at[0], y: at[1], z: at[2], yaw: (look[0] * Math.PI) / 180, pitch: (Math.max(-90, Math.min(90, look[1])) * Math.PI) / 180 }
@@ -726,8 +734,10 @@ async function main() {
   // until the intro (#712) hands it over; the settings' "Play the intro" asks for it. Every garage in the city is open
   // (#733) unless `?garages=0` (the landing has none).
   const deliveryAsked = query.get('delivery') === '1'
-  const garagesOpen = !globalThis.VW_LANDING && (deliveryAsked || query.get('garages') !== '0') ? openGarages() : []
-  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
+  // The intro's chase (#712, features/intro.ts): `?intro=1` plays it from the Bay Bridge, then hands over to the delivery.
+  const introAsked = query.get('intro') === '1' && !deliveryAsked && !globalThis.VW_LANDING
+  const garagesOpen = !globalThis.VW_LANDING && (deliveryAsked || introAsked || query.get('garages') !== '0') ? openGarages() : []
+  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && !introAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
@@ -774,8 +784,8 @@ async function main() {
   // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
   // The arrival (#711, homecoming.ts; on unless `?arrival=0`): once the realm is ready the map opens over downtown and
   // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the
-  // K3's delivery, a scenario, a place given by the address or a world joined.
-  const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored && !deliveryAsked && !scenarioAsked && !directLL && !joined
+  // K3's delivery, the intro's chase, a scenario, a place given by the address or a world joined.
+  const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored && !deliveryAsked && !introAsked && !scenarioAsked && !directLL && !joined
   const unveil = arrivalAsked ? veil() : null
   if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
@@ -880,8 +890,8 @@ async function main() {
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })
   }
-  /** Whether the governor has shed a quality step (res-governor.ts `QUALITY_STEPS`): the hooks below apply each. */
-  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step) || off.has('shedAll')
+  /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the Graphics quality level (graphics-setup.ts `levelSheds`): the hooks below apply each. (`shedAll` in `engine.off` sheds them all, for costing them.) */
+  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step) || levelSheds(preset, step) || off.has('shedAll')
   let target: Offscreen | null = null
   const fit = () => {
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.)
@@ -1126,11 +1136,14 @@ async function main() {
   type Preset = keyof typeof PRESETS
   const addressed = flags & (SHADOWS | MIRRORS)
   let preset: Preset = 'high'
-  // The frame rate and dynamic resolution, as the Sky panel's Frame rate bank, switch and manual slider have them: the
-  // frame rate (30 or 60 FPS, or the screen's own rate = 0) is what drawing is locked at (`pacing.rate`) and, with
-  // dynamic resolution on, what the march's scale is steered for (`steer`); with it off, the scale is pinned at the
-  // slider's. Independent of Graphics presets: neither affects the other.
+  // The Graphics preset and dynamic resolution, as the Sky panel's Preset bank, switch and manual slider have them:
+  // Quality and Performance are the two modes (the frame rate is the display's whole fraction pacing.ts picks, never a
+  // number the player chooses); Custom has its own graphics quality (the level above), motion blur, dynamic resolution
+  // and frame-rate limit, and starts from the preset it was chosen on. Changing any of Custom's controls on a preset
+  // is Custom. (The engineer's `target` 30, 60 or 0 and `?fps=max` are the frame rates the checks and --bench ask for.)
   const RATES = [30, 60, 0] as const
+  // (graphics-setup.ts holds the choice; `steered` and `scale` are read by what it keeps, so it is made below.)
+  let choice: ReturnType<typeof createGraphicsSetup>
   const WINDOW_EFFECTS: readonly WindowEffect[] = ['ambilight', 'equalizer', 'off']
   let windowEffect: WindowEffect = 'ambilight'
   const setWindowEffect = (mode: WindowEffect, keep = true) => {
@@ -1141,7 +1154,7 @@ async function main() {
   }
   const steered = () => !fixed && !pacing.governor.pinned
   // (`v: 2` since #704: before it, the landing pinned TSR Quality's 0.67 and any Settings change saved that pin as the player's.)
-  const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ v: 2, auto: steered(), scale, target: pacing.rate })) } catch { /* this visit only */ } }
+  const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
@@ -1181,13 +1194,24 @@ async function main() {
     // (Storage may be refused, a private window: the choice is then this visit's.)
     if (keep) try { save.prefs.setItem('village.graphics', p) } catch { /* this visit only */ }
   }
-  /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.30 to 1.00). An address's `?scale=` wins over it. */
-  const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
-    if (fixed) return
+  choice = createGraphicsSetup({
+    pacing,
+    level: (level, keep) => draws(level, keep),
+    dynamicResolution: () => { if (!fixed) { pacing.governor.unpin(); scale = pacing.governor.scale } },
+    upscaler: (keep) => { if (!upscalePinned) setUpscaleMode(hasCompute && taaAsked ? 'tsr' : 'off', keep) },
+    changed: (setup) => telemetry?.event('graphics_preset', { setup }),
+  }, () => keepResolution())
+  /** The preset and Custom's values: `setup` picks the preset, `limit` is Custom's frame-rate limit, `auto` turns dynamic resolution on or off and `scale` pins a manual scale (0.30 to 1.00); `target` (30, 60 or 0 for every refresh) is the engineer's frame rate. An address's `?scale=` wins over the resolution. */
+  const resolve = (to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; limit?: FpsLimit }, keep = true) => {
     const prevScale = scale, prevAuto = steered(), prevRate = pacing.rate
-    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) pacing.setRate(to.target)
-    if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
-    else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
+    if (to.setup !== undefined && parseSetup(to.setup)) choice.choose(to.setup, keep)
+    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) choice.setEngineerRate(to.target as 0 | 30 | 60)
+    if (to.limit !== undefined) { if (keep) choice.custom(); choice.setLimit(to.limit, keep) }
+    if (!fixed) {
+      if (keep && (to.auto !== undefined || to.scale !== undefined)) choice.custom()
+      if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
+      else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
+    }
     if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
       telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }
@@ -1200,19 +1224,6 @@ async function main() {
       if (kept && kept in PRESETS) draws(kept as Preset, false)
       const keptFx = save.prefs.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
-      const res = JSON.parse(save.prefs.getItem('village.resolution') ?? 'null') as { v?: unknown; auto?: unknown; scale?: unknown; target?: unknown } | null
-      if (res && typeof res === 'object') {
-        const next: { scale?: number; auto?: boolean; target?: number } = {}
-        if (typeof res.target === 'number') next.target = res.target
-        // A pin saved before #704 at the old landing default (TSR Quality, 0.67) was the page's choice, not the player's.
-        const oldDefault = res.v !== 2 && res.auto === false && typeof res.scale === 'number' && Math.abs(res.scale - 0.67) < 0.005
-        if (res.auto === true || oldDefault) next.auto = true
-        else if (res.auto === false || typeof res.scale === 'number') {
-          next.auto = false
-          if (typeof res.scale === 'number') next.scale = res.scale
-        }
-        resolve(next, false)
-      }
       const up = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       if (up && typeof up === 'object') {
         if (!upscalePinned && typeof up.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(up.mode)) {
@@ -1222,24 +1233,35 @@ async function main() {
           setUpscaleSharpness(up.sharpness, false)
         }
       }
+      const prefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
+      if (prefs) {
+        const next: { scale?: number; auto?: boolean } = {}
+        if (prefs.auto !== undefined) next.auto = prefs.auto
+        if (prefs.scale !== undefined) next.scale = prefs.scale
+        resolve(next, false)
+      }
+      // (A preset puts its own values back: a Quality or Performance that was kept is the preset as it was left, and with
+      // nothing kept the page is Performance. Custom is what the kept graphics, upscaler, blur and limit say.)
+      choice.load(prefs)
     } catch { /* storage may be unavailable */ }
   }
   // Apply the landing defaults and saved choices before the first frame is queued.
   if (podiumHost) setUpscalePreset('quality', false)
   if (LOCAL || podiumHost) keptGraphics()
-  // (`?mode=quality` locks at the tier's Quality rate, `?mode=performance` draws every refresh: for this visit, over the kept rate.)
-  if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
+  // (`?mode=quality` or `?mode=performance` is that Graphics preset for this visit, over the kept one. `?fps=max` is the
+  // engineer's way to draw every refresh, for this visit too: Custom, Match display.)
+  choice.address(query)
   const graphics = {
-    presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
-    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed }), set: resolve },
-    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => pacing.setMotionBlur(strength) },
+    presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) { choice.custom(); draws(p as Preset) } },
+    resolution: { get: () => ({ scale, auto: steered(), setup: choice.setup, limit: choice.limit, target: pacing.rate, fixed, lockedFps: pacing.lockedFps, refreshHz: pacing.refreshHz }), set: resolve },
+    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => { choice.custom(); pacing.setMotionBlur(strength) } },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
       get: () => ({ mode: upscaleMode, preset: currentUpscalePreset(), sharpness: taaSharpness, available: !!taaPass }),
-      setMode: (m: UpscaleMode) => setUpscaleMode(m),
-      setPreset: (p: UpscalePreset) => setUpscalePreset(p),
-      setSharpness: (s: number) => setUpscaleSharpness(s),
+      setMode: (m: UpscaleMode) => { choice.custom(); setUpscaleMode(m) },
+      setPreset: (p: UpscalePreset) => { choice.custom(); setUpscalePreset(p) },
+      setSharpness: (s: number) => { choice.custom(); setUpscaleSharpness(s) },
     },
   }
   own.keys.set('KeyH', () => { flags ^= HEAT })
@@ -1255,7 +1277,7 @@ async function main() {
   // With the frame-pace probe on (`?pace=1`, #704) the clock is also the probe's: a fifth phase (pace-probe.ts
   // `PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs time the probe's GPU buckets. The probe
   // stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
-  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, rate: () => pacing.rate, clocked: gpu.canTime })
+  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, targetMs: () => pacing.interval, refreshMs: () => pacing.refreshMs, clocked: gpu.canTime })
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
     resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
@@ -1540,6 +1562,8 @@ async function main() {
   let workbenchLights: ((sink: LocalLightSink, phases: number) => void) | null = null
   let shaderProbeGpu: ShaderProbeGpu | null = null
   let probeSrgbCanvas: OffscreenCanvas | null = null
+  /** The march's first draws with a shade pipeline already told to the recorder (#707). */
+  let coldShadeSeen = 0
   let pendingShaderProbe: {
     uvs: readonly (readonly [number, number])[]
     resolve: (v: ShaderProbeBreakdown[]) => void
@@ -1679,7 +1703,7 @@ async function main() {
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
     shot?.after(dt)
-    const budget = pacing.rate ? Math.max(1000 / pacing.rate, screenMs) : fastestMs
+    const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
     if (!discontinuity) steer(budget, gap, resting)
     // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
     stepSpells(dt)
@@ -2557,6 +2581,9 @@ async function main() {
     laps.present = presentMs
     spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
     telemetry?.onPresented(canvas)
+    // A first draw with a `march-shade` pipeline: on WebKit its Metal compiles now, on the GPU's serial queue, and can
+    // hold the page for seconds; the crash box writes it at once so a tab that dies in it says so (#707).
+    if (march.coldShadeDraws !== coldShadeSeen) { coldShadeSeen = march.coldShadeDraws; telemetry?.event('cold_draw', { n: coldShadeSeen }) }
     lap('draw')
     over.frame(project, playedHud?.parts())
     interiorSys?.projectOverlay(project)
@@ -5251,8 +5278,8 @@ async function main() {
     // panel is as it is unasked (explore.ts folds it again on the roof).
     // In a lobby it stays folded, as it is on the roof alone (#526).
     first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-    if (joined || directLL || deliveryAsked) realmUi.fold(true)
-    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
+    if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
+    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution and preset: { scale, auto, setup, limit, target, fixed }; set with any of scale, auto, setup, limit and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; limit?: FpsLimit }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'engineSound', { get: () => ({ setting: engineSound, playing: soundVoice?.ai ? (soundVoice.ai.simEngines ? 'sim' : 'shared') : null, simEngine: soundVoice?.ai?.simEngine ?? null }), set: (m: EngineSound) => setEngineSound(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
@@ -5655,6 +5682,7 @@ async function main() {
     },
     paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
     done: () => telemetry?.event('garage'),
+    phase: (phase) => telemetry?.event('garage_phase', { phase }),
     shot: (by) => { shot = by },
     eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
     tall: () => laid.h > laid.w,
@@ -5702,6 +5730,64 @@ async function main() {
     garages.deliver()
   }
   if (garages && deliveryAsked) void firstPicture.then(startDelivery)
+  /**
+   * `?intro=1` (#712): the chase. The K3 is made black on the Bay Bridge with the player at its wheel and driven for
+   * them by the core until the handover; the police are the Caliber Interceptor (`?police=` names another model, for a
+   * check that must fail on it). Escaping calls the delivery.
+   */
+  const startIntro = () => {
+    if (!garages) return
+    me.walk(false)
+    const solid = (x: number, y: number, z: number) => { const k = core.world_kind(x, y, z) & 15; return k !== 0 && k !== 5 }
+    // The world round a place for the page's core and the physics' (the mover's and its shadow's), as a car put there needs.
+    const reach = async (x: number, z: number) => {
+      const gx = Math.round(x), gz = Math.round(z)
+      mover.postMessage({ bay: [gx, gz] } as never)
+      shadow?.postMessage({ bay: [gx, gz] } as never)
+      if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+    }
+    const intro = features.start('intro', {
+      police: query.get('police') || 'patrol',
+      from: Number(query.get('from') ?? START_M),
+      handover: Number(query.get('handover') ?? HANDOVER_M),
+      street: () => streetLife,
+      ready: (x, z) => holds(inner, Math.floor(x) - 260, Math.floor(z) - 260, Math.ceil(x) + 260, Math.ceil(z) + 260, 1),
+      roadTop: (x, z, layer) => {
+        const deck = layer >= 1 ? core.bay_bridge_y?.(x, z, layer) ?? -1e9 : -1e9
+        const guess = deck > -1e8 ? deck : core.ground_at(x, z)
+        for (let y = guess + 25; y >= guess - 40; y--) if (solid(x, y, z)) return y + 1
+        return guess
+      },
+      solid,
+      reach,
+      makeK3: async (at) => {
+        const gx = Math.round(at.x), gz = Math.round(at.z)
+        await reach(gx, gz)
+        // Black: the darkest grey on its paint (decodeKept takes the colour from the coat's high byte).
+        const coat = 15 << 8
+        const thing = await carSummon.remake({ model: 'suv', coat }, { x: gx, y: at.y, z: gz, yaw: at.yaw })
+        if (!thing) return null
+        carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv, coat })
+        alive.mount(thing)
+        return thing
+      },
+      alive: {
+        pilot: (t, line, offset, speed) => alive.pilot(t, line, offset, speed),
+        unpilot: (t) => alive.unpilot(t),
+        where: (t) => (t.alive ? alive.where(t) : null),
+        place: (t, at, heading) => alive.place(t, at, headingQuat(t.motor.front, heading)),
+        kick: (t, speed) => alive.kick(t, speed),
+        refit: (t, wear) => alive.refit(t, wear),
+        race: alive.race,
+      },
+      lay: layCells,
+      deliver: () => garages.deliver(),
+      notice: (text, ms) => over.notice(text, ms),
+    })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { intro })
+  }
+  // Once the place round the start is drawn and the loader is told so (`loading.done`): not under the loader.
+  if (garages && introAsked) void nearPicture.then(startIntro)
   if (!far) {
     controls.always('KeyP', (e) => {
       if (resetInProgress) return true
@@ -5933,8 +6019,8 @@ async function main() {
     features,
     raceTuner,
     perf: {
-      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile },
-      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) },
+      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { choice.choose(m, false) }, get profile() { return pacing.profile },
+      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) }, get lockedFps() { return pacing.lockedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
       get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
     },
     rubber: { get stamped() { return tireRubber.stamped } },

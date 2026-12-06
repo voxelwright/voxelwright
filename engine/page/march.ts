@@ -1092,6 +1092,9 @@ export interface OverlayTemporal {
 export interface Marcher {
   /** The last draw used the requested glass pipeline, including any reflections. */
   readonly glassReady: boolean
+  /** How many `march-shade` pipelines have been drawn with for the first time: WebKit compiles a pipeline's Metal at
+   * its first draw, on the GPU process's one serial queue (#431), seconds on a phone, and the crash box keeps each (#707). */
+  readonly coldShadeDraws: number
   /** Draws the world into `to`, and how far off each pixel's thing is into its depth. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, /** Only these pixels of `to` are drawn: x, y, width, height. */ only?: readonly [number, number, number, number], /** Looks begin at this plane and not at the eye: its normal (pointing the way the looks go) and how far along it the plane is, in 10 cm world cells. */ starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra): void
   /** Patches `velocityView` after overlay/banner/car/far passes so dynamic objects get zero TAA smearing and far towers get exact 3D reprojection. */
@@ -1165,6 +1168,14 @@ export interface Marcher {
   maps: boolean
   /** What is straight ahead: how far (10 cm world cells), of what, what colour. `plain` asks without the skips over empty air. */
   pick(view: View, plain?: boolean): Promise<{ t: number; material: number; colour: number } | null>
+  /**
+   * What the last drawn frame saw at viewport `(u, v)` (0..1 from the top left), in `pick`'s shape. It copies one texel
+   * of the frame's own visibility textures (`pickVis0`), so it compiles and draws nothing: `pick` draws a readback
+   * variant of `march-shade` that no frame uses, and WebKit compiles a pipeline's Metal on its first draw, on the GPU
+   * process's one serial queue, which held an iPhone's page for 6.6 s when a feedback report asked (#707). Null before
+   * the first frame and on sky.
+   */
+  pickDrawn(u: number, v: number): Promise<{ t: number; material: number; colour: number } | null>
   /** How many pixels wide a thing must be to be drawn as itself: 1 is every cell that can be seen, 2 is half as fine. */
   detail: number
   /** How hard it rains, 0 to 1. */
@@ -1962,6 +1973,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   if (initMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, gtaoWanted, false, false, false, initUseSplitRefl), initMirrors)
   const shadeMaking = new Map<string, Promise<unknown>>()
   const drawnShadePipelines = new WeakSet<GPURenderPipeline>()
+  let coldShadeDraws = 0
   let coldShadePending = false
   let coldShadeToken = 0
   let lastDrawnShade: {
@@ -3354,6 +3366,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       return next
     },
     get glassReady() { return glassReady },
+    get coldShadeDraws() { return coldShadeDraws },
     get gtaoRan() { return lastGtaoRan },
     get giRan() { return lastGiRan },
     get restirRan() { return lastRestirRan },
@@ -3712,6 +3725,12 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const px = Math.min(lastRenderW - 1, Math.max(0, Math.floor(u * lastRenderW)))
       const py = Math.min(lastRenderH - 1, Math.max(0, Math.floor(v * lastRenderH)))
       return pickVis0FromTex(device, vis0Tex, vis1Tex, [px, py])
+    },
+    async pickDrawn(u, v) {
+      const hit = await self.pickVis0(u, v)
+      // The same words the readback shade packs (march-shade.ts `g.flags & 16u`): material is kind's low four bits, colour its high byte.
+      const material = hit && hit.hitT >= 0 ? hit.kind & 15 : 0
+      return hit && material ? { t: hit.hitT / fineScale, material, colour: (hit.kind >> 8) & 255 } : null
     },
     setHoverHighlight(hit) {
       hoverWords.set(hoverUniform(hit))
@@ -4227,6 +4246,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (!isReadback && !wantUnder) {
           if (!drawnShadePipelines.has(activeShade)) {
             drawnShadePipelines.add(activeShade)
+            coldShadeDraws++
             if (typeof device.queue.onSubmittedWorkDone === 'function') {
               const token = ++coldShadeToken
               coldShadePending = true

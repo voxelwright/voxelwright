@@ -120,7 +120,7 @@ const panelBanks = (page) => page.evaluate(async () => {
     if (Math.max(...ys) - Math.min(...ys) > 1) offLine.push(`${name}: ${ys.map((y) => y.toFixed(1)).join('/')}`)
     seats.forEach((seat, i) => { if (!at[i].inside) spill.push(`${name}/${seat.textContent.trim()}`) })
   }
-  const gfx = document.querySelector('#realm .sky .graphics')
+  const gfx = document.querySelector('#realm .sky .setups')
   const gfxRows = gfx ? new Set([...gfx.querySelectorAll(':scope > label')].map((s) => Math.round(s.getBoundingClientRect().top))).size : 0
   return { banks: groups.length, kit: !!kit, ears, offLine, gfxRows, spill }
 })
@@ -1134,13 +1134,17 @@ try {
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
         const laid = await panelLaid(page)
-        check(laid.parts.join() === 'world,gfx,res,acts' && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+        check(laid.parts.join() === 'world,gfx,acts' && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings panel is in its sections, the resolution's only in Custom (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
         const keys = await page.evaluate(() => ({
           say: !!document.querySelector('#realm .sky .say')?.checkVisibility(),
           graphics: [...document.querySelectorAll('#realm .sky input[name=realm-graphics]')].map((el) => el.value),
           chosen: document.querySelector('#realm .sky input[name=realm-graphics]:checked')?.value,
-          rates: [...document.querySelectorAll('#realm .sky .rates label')].map((el) => el.textContent.trim()),
+          setups: [...document.querySelectorAll('#realm .sky input[name=realm-setup]')].map((el) => el.value),
+          setupText: document.querySelector('#realm .sky .gfx-setup')?.innerText ?? '',
         }))
+        check(keys.setups.join() === 'quality,performance,custom' && !/fps/i.test(keys.setupText), `Preset is Quality, Performance and Custom, with no frame-rate number (${JSON.stringify(keys.setups)})`)
+        // Graphics quality and the rest are Custom's: the keys are not shown until it is chosen.
+        await press('#realm .sky label:has(input[name=realm-setup][value=custom])')
         check(opened && keys.say && keys.graphics.join() === 'low,medium,high' && keys.chosen === 'high', `the Sky panel has a Say key and the graphics, High chosen (${JSON.stringify(keys)})`)
         // Graphics presets change shadows/mirrors only and never change resolution (scale or dynamic resolution state).
         const beforeLow = await page.evaluate(() => ({ scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution }))
@@ -1150,32 +1154,32 @@ try {
         await press('#realm .sky label:has(input[value=high])')
         const high = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution, flags: globalThis.engine.flags }))
         check(high.preset === 'high' && high.scale === beforeLow.scale && high.res.auto === beforeLow.res.auto && (high.flags & 3) === 3, `High again: shadows and mirrors back, resolution untouched (${JSON.stringify(high)})`)
-        // Frame rate and dynamic resolution: the Frame rate keys (clearly labeled FPS) always show; dynamic resolution On hides the slider, Off shows it.
+        // FPS limit and dynamic resolution (Custom's): the limit keys always show in Custom; dynamic resolution On hides the slider, Off shows it.
         await press('#realm .sky label.res-auto')
         const dynOn = await page.evaluate(() => ({
           res: globalThis.engine.graphics.resolution,
-          fpsShown: !!document.querySelector('#realm .sky .res-fps')?.checkVisibility(),
+          fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
           sliderShown: !!document.querySelector('#realm .sky .res-manual')?.checkVisibility(),
-          rates: [...document.querySelectorAll('#realm .sky .rates label')].map((el) => el.textContent.trim()),
+          limits: [...document.querySelectorAll('#realm .sky input[name=realm-limit]')].map((el) => el.value),
         }))
-        check(dynOn.res.auto && dynOn.fpsShown && !dynOn.sliderShown && dynOn.rates.some((t) => /FPS/.test(t)), `Dynamic resolution On shows the Frame rate keys and hides the resolution slider (${JSON.stringify(dynOn)})`)
+        check(dynOn.res.auto && dynOn.fpsShown && !dynOn.sliderShown && dynOn.limits.join() === 'display,30,60,120', `Dynamic resolution On shows the FPS limit keys and hides the resolution slider (${JSON.stringify(dynOn)})`)
         const laidDyn = await panelLaid(page)
-        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly with the Frame rate (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
-        await press('#realm .sky .rates label:has(input[value="30"])')
+        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly with the FPS limit (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
+        await press('#realm .sky label:has(input[name=realm-setup][value=quality])')
         const fps30 = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset, rate: globalThis.engine.perf.rate, mode: globalThis.engine.perf.mode }))
-        check(fps30.res.auto && fps30.res.target === 30 && fps30.rate === 30 && fps30.mode === 'quality' && fps30.preset === 'high', `Frame rate 30 locks drawing at 30 (Quality) without changing graphics preset (${JSON.stringify(fps30)})`)
-        await press('#realm .sky .rates label:has(input[value="60"])')
+        check(fps30.res.auto && fps30.res.target === 30 && fps30.rate === 30 && fps30.mode === 'quality' && fps30.preset === 'high', `Quality locks drawing at its whole fraction near 30, with Graphics quality High (${JSON.stringify(fps30)})`)
+        await press('#realm .sky label:has(input[name=realm-setup][value=performance])')
         await page.evaluate(() => { const el = document.querySelector('#realm .sky input.blur'); el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })) })
         const blurSet = await page.evaluate(() => ({ strength: globalThis.engine.perf.motionBlur, rate: globalThis.engine.perf.rate, shown: document.querySelector('#realm .sky output.blur')?.value, kept: (() => { try { return globalThis.engine.save.prefs.getItem('vw.motionblur') } catch { return null } })(), checkboxes: [...document.querySelectorAll('#realm label')].filter((l) => /motion blur/i.test(l.textContent)).length }))
-        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.rate === 60 && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, apart from the Frame rate (${JSON.stringify(blurSet)})`)
+        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.rate === 60 && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, apart from the preset's frame rate (${JSON.stringify(blurSet)})`)
         await page.evaluate(() => { globalThis.engine.perf.motionBlur = 1 })
         await press('#realm .sky label.res-auto')
         const dynOff = await page.evaluate(() => ({
           res: globalThis.engine.graphics.resolution,
-          fpsShown: !!document.querySelector('#realm .sky .res-fps')?.checkVisibility(),
+          fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
           sliderShown: !!document.querySelector('#realm .sky .res-manual')?.checkVisibility(),
         }))
-        check(!dynOff.res.auto && dynOff.fpsShown && dynOff.sliderShown, `Dynamic resolution Off keeps the Frame rate and shows the resolution slider (${JSON.stringify(dynOff)})`)
+        check(!dynOff.res.auto && dynOff.fpsShown && dynOff.sliderShown, `Dynamic resolution Off keeps the FPS limit and shows the resolution slider (${JSON.stringify(dynOff)})`)
         // (Pinned again for the pictures that follow, as at the start.)
         await page.evaluate((s) => { globalThis.engine.scale = s; try { globalThis.engine.save.prefs.removeItem('village.resolution') } catch {} }, saveShots ? 0.75 : (phone ? 0.35 : 0.5))
         // Say: the line opens with the focus in it (a phone's keyboard comes up for that), stays, and takes what is typed.

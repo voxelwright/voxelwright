@@ -51,6 +51,16 @@ def keep(path, url):
     return path
 
 
+def box_clause(column, s, w, no, ea):
+    """The SoQL filter for a DataSF layer over a box (degrees). A geometry column is asked with `intersects`: Socrata's
+    `within_box` keeps only what lies wholly inside the box, so a long centreline or kerb that runs on past the square's
+    margin was dropped from the square (The Embarcadero and Broadway at the start of Course 1, #704) and its carriageway
+    baked as pavement. Point columns kept as text are filtered by number."""
+    if column is None:
+        return f'latitude::number>{s} AND latitude::number<{no} AND longitude::number>{w} AND longitude::number<{ea}'
+    return f"intersects({column},'POLYGON(({w} {s},{ea} {s},{ea} {no},{w} {no},{w} {s}))')"
+
+
 def square(name, size):
     e, n = (float(v) * 1000 for v in name.split('_'))
     return e, n, e + size, n + size
@@ -69,7 +79,7 @@ def main():
 
     if only in (None, 'sf'):
         for layer, id, column in LAYERS:
-            where = f'within_box({column},{s},{w},{no},{ea})' if column else f'latitude::number>{s} AND latitude::number<{no} AND longitude::number>{w} AND longitude::number<{ea}'
+            where = box_clause(column, s, w, no, ea)
             path = keep(f'{out}/{layer}.geojson', SF.format(id=id) + '?' + urllib.parse.urlencode({'$where': where, '$limit': 200000}))
             print(layer, len(json.load(open(path))['features']))
 
@@ -116,4 +126,5 @@ def main():
         print('lidar bytes', sum(os.path.getsize(f'{out}/lidar/{k}.laz') for k, _ in nodes))
 
 
-main()
+if __name__ == '__main__':
+    main()

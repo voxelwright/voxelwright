@@ -250,6 +250,7 @@
   [data-panel="radio-trigger"] .rt-trig:not([data-vx-live]) { border-radius: 4px; border: 1.5px solid rgba(110, 134, 170, 0.45); background: rgba(18, 24, 36, 0.78); }
   [data-panel="radio-trigger"] .rt-trig .vx-label { display: inline-flex; align-items: center; gap: 6px; }
   [data-panel="radio-trigger"] .rt-trig-kbd { padding: 2px 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); color: rgba(240, 244, 250, 0.76); font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  html:has(.race-hud:not([hidden]) > .finish:not([hidden])) .rt-trig-kbd { display: none; }
   [data-panel="radio-trigger"] .rt-trig-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--radio-accent, #ff4fa0); box-shadow: 0 0 8px var(--radio-accent, #ff4fa0); flex: none; }
   [data-panel="radio-trigger"] .rt-trig-dot[hidden] { display: none; }
   @media (pointer: coarse) {

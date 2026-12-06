@@ -2,9 +2,9 @@
 // the rule hears the words and the notes it asked for, checked. The real server and the real world process; the
 // model is stood in for by replies real models gave (mind-kept.json) and by ones written here to be wrong.
 //
-//   node test/mind.mjs [--out picture.png]
+//   node --expose-gc test/mind.mjs [--out picture.png]
 //   node test/mind.mjs --real [--keep] [--model haiku] [--only id,id]   asks the real model each case (the owner's subscription: sixteen short replies), and keeps what comes
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { key } from '../mind/door.mjs'
@@ -37,6 +37,11 @@ if (has('real')) {
   reader.close()
   if (has('keep')) writeFileSync(KEPT, JSON.stringify(kept, null, 1) + '\n')
   process.exit(failures.length ? 1 : 0)
+}
+
+if (!existsSync(new URL('../page/core.wasm', import.meta.url))) {
+  console.error('Missing engine/page/core.wasm. Build it with npm --prefix engine run core.')
+  process.exit(1)
 }
 
 // What a model answered, read: each kept reply holds what its case asks of any reply.
@@ -134,9 +139,26 @@ let server = await serve('/dev/null', ['--world', file])
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const send = async (path, init) => { for (;;) { const r = await fetch(`${server.url}/world/${path}`, init); if (r.status === 429) { await wait(400); continue } return r.ok ? r.json() : { refused: r.status, why: await r.text() } } }
 const get = (path) => send(path), post = (path, body) => send(path, { method: 'POST', body: JSON.stringify(body) })
-const until = async (what, ask, ms = 5000) => { for (const began = Date.now(); Date.now() - began < ms; await wait(50)) { const v = await ask(); if (v) return v } throw new Error(`never: ${what}`) }
+const streamPage = (world, signal) => {
+  void fetch(`${world}/stream`, { signal }).then((res) => {
+    if (!res.ok || !res.body) throw new Error(`stream returned ${res.status}`)
+    return res.body.pipeTo(new WritableStream())
+  }).catch((e) => { if (!signal.aborted) failures.push(`page stream failed: ${e.message}`) })
+}
+const waitScale = Number(process.env.MIND_WAIT_SCALE ?? 3)
+const until = async (what, ask, ms = 5000) => {
+  const timeout = ms * waitScale
+  if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('MIND_WAIT_SCALE must give a finite, positive wait')
+  for (const began = performance.now(); performance.now() - began < timeout; await wait(50)) {
+    const v = await ask()
+    if (v) return v
+  }
+  throw new Error(`never: ${what}`)
+}
 const rule = (id, source) => post('ask', { by: 'tester', rule: { id, name: id, source } })
 const how = async (id) => (await get('rules')).find((r) => r.id === id)
+// Handling a rejection can report another error before this check sees the first one.
+const hasRuleError = async (id, pattern) => (await how(id)).errors.some(({ why }) => pattern.test(why))
 const around = () => get('around?by=wren&within=1200')
 const heard = async () => (await around()).heard.map((h) => h.text)
 const person = async (name) => (await around()).people.find((p) => p.name === name)
@@ -246,7 +268,7 @@ try {
   await until('the actor thinks', async () => (await person('Odile')).doing === 'thinking', 2000)
   check(true, 'while no words have come the actor is seen to think')
   await post('say', { by: 'wren', text: 'and this meanwhile' })
-  await until('refused', async () => /still thinking/.test((await how('baker')).error), 2000)
+  await until('refused', () => hasRuleError('baker', /still thinking/), 2000)
   check(true, 'an actor is asked one thing at a time')
 
   // What the world does with answers it should not trust.
@@ -256,12 +278,12 @@ try {
   check((await fetch(`${server.url}/world/minds?voice=short`)).status === 400 && (await post('mind', { n: 'x' })).refused === 400, 'and so is one that is not an answer')
   check((await fetch(`${server.url}/world/mind`, { method: 'POST', headers: { Origin: 'http://elsewhere.example' }, body: '{}' })).status === 403, 'a page of another site cannot answer for anyone')
   await post('say', { by: 'wren', text: 'stranger' })
-  await until('said', async () => /not an actor of this rule/.test((await how('baker')).error), 2000)
+  await until('said', () => hasRuleError('baker', /not an actor of this rule/), 2000)
   check(true, 'a rule can ask only its own actors to think')
 
   // More than a rule may ask at once; then more than the voice will answer in a minute.
   await post('say', { by: 'wren', text: 'everyone' })
-  await until('capped', async () => /thinking at once/.test((await how('baker')).error), 3000)
+  await until('capped', () => hasRuleError('baker', /thinking at once/), 3000)
   check(true, 'a rule has at most eight actors thinking at once')
   await until('the voice turns the rest away', async () => v.counts.refused >= 1, 4000)
   check(replies <= 8, `the voice answers at most what it was told to in a minute (${replies} replies, ${v.counts.refused} turned away) whatever the world asks for`)
@@ -305,7 +327,7 @@ try {
     ['lamp: answered in prose', 'read lamp-4 {"lamp":null,"sure":null} failed: the reading was not in the form asked for', 'a reading with no notes in it has failed'],
   ]) { await wait(1100); await post('say', { by: 'wren', text: say }); await until(what, async () => (await heard()).includes(expect), 4000); check(true, what) }
   await post('say', { by: 'wren', text: 'lamp: bare' })
-  await until('refused', async () => /needs notes/.test((await how('lamps')).error), 3000)
+  await until('refused', () => hasRuleError('lamps', /needs notes/), 3000)
   check(true, 'a reading with nothing to read for is refused')
   await wait(1100)
   await post('say', { by: 'wren', text: 'tell me quietly what you sell' })
@@ -327,7 +349,7 @@ try {
   await fetch(`${quay}/say`, { method: 'POST', body: JSON.stringify({ by: 'wren', text: 'anyone there?' }) })
   await until('nobody answers in a realm with no page', async () => (await quayHeard()).some((x) => x.startsWith('failed: nobody voices')), 4000)
   check(many.worlds === 1, 'a realm with nobody at a page in it is not voiced: asking it would keep it awake')
-  void fetch(`${quay}/stream`, { signal: there.signal }).catch(() => {})
+  streamPage(quay, there.signal)
   await until('the realm is voiced', async () => many.worlds === 2, 6000)
   await wait(300)
   await fetch(`${quay}/say`, { method: 'POST', body: JSON.stringify({ by: 'wren', text: 'What do you sell?' }) })
@@ -357,7 +379,7 @@ try {
   await ask('say', { by: 'wren', text: 'Hello? Anyone?' })
   await wait(1500)
   check(!(await talk()) && (await ask('around?by=wren&within=1200')).people.every((p) => p.what !== 'an actor of a rule'), 'with nobody\'s model to answer, a world runs no rule it did not ask for and nobody is stopped in the street')
-  void fetch(`${street}/stream`, { signal: onStreet.signal }).catch(() => {})
+  streamPage(street, onStreet.signal)
   await until('the street is voiced', async () => many.worlds === 2, 6000)
   await until('the engine\'s rule runs', async () => (await talk())?.running, 5000)
   check((await talk()).by === 'the engine' && (await ask('rules')).length === 0 && (await ask('rules?id=talk')).source.includes("on('said'"), 'once a model answers for it, a world with no rules of its own has the engine\'s rule for talk, and shows its text; it is not listed as one of the world\'s own')
@@ -378,6 +400,17 @@ try {
   await ask('ask', { by: 'tester', rule: { id: 'talk', source: hasty } })
   await until('the hasty rule lets them go', async () => { const t = await talk(); return t?.by === 'tester' && t.running && t.actors === 0 }, 12_000)
   check(true, 'left alone, a resident who was stopped is let go')
+  if (typeof globalThis.gc === 'function') {
+    // Give fetch's finalizers time to run after collecting an abandoned response.
+    for (let i = 0; i < 6; i++) {
+      globalThis.gc()
+      await wait(50)
+    }
+    const { realms } = await fetch(`${server.url}/realms`).then((r) => r.json())
+    const pages = realms.find((r) => r.id === plain.id)?.pages
+    if (pages !== 1) throw new Error(`expected one street page after garbage collection, found ${pages}`)
+    check(true, 'the street page stays connected through garbage collection')
+  }
   const again = await until('someone answers again', async () => { const from = (await ask('around?by=wren&within=1200')).heard_up_to; await ask('say', { by: 'wren', text: 'do you remember me' }); await wait(1500); return (await ask(`around?by=wren&within=1200&since=${from}`)).heard?.find((h) => /^I recall \d/.test(h.text)) }, 60_000)
   check(again.name !== answered.name || Number(/\d+/.exec(again.text)[0]) >= 2, `spoken to after that, someone answers again (${again.name}: ${again.text})${again.name === answered.name ? ', the same one, who still remembers' : ''}`)
 

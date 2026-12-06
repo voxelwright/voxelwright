@@ -1,0 +1,396 @@
+// The intro's chase (#712), `?intro=1`: the black K3 driven for the player over the Bay Bridge and onto 101 South
+// with a pack of Caliber Interceptors behind it, then the player's; a roadblock before the county line that cannot
+// be passed whole, the exits before it into the city, and losing the police there hands over to the delivery
+// (features/garages.ts `deliver`). The numbers and rules are intro/chase.ts.
+//
+// States, in order: `waiting` (for the police's model, the street and the road under the start), `pursuit` (the core
+// drives the K3 along the route, core bodies/pilot.rs), `chase` (the player drives; only the input source changed),
+// then `escaped` (the delivery has the car) or `failed` (the intro could not be set up: said, never played without).
+// A wreck in `chase` puts the K3 back: before the last exit when it was the roadblock's, else where it stands.
+// PR 3's opening, prompts and skip hook in at `begin` (where the K3 starts), `handover` and `escape`.
+import type { Feature } from '../feature-registry.ts'
+import type { EngineFrame } from '../feature-registry.ts'
+import type { Edit } from '../edits.ts'
+import type { Thing } from '../living.ts'
+import type { Street } from '../street.ts'
+import { BLOCK_NEAR_M, BLOCK_STAGE_M, FOLLOW_M, HANDOVER_M, LOST_S, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, packPace, roadblockBoxes } from '../intro/chase.ts'
+
+export type IntroStreet = Pick<Street, 'spawnRacer' | 'pace' | 'where' | 'remove' | 'holdGrid' | 'warmAt' | 'snapshot' | 'macro' | 'hasModel'>
+
+export interface IntroInit {
+  /** The model every police car is (`patrol`, the Caliber Interceptor). The intro waits for it and never uses another. */
+  police: string
+  /** Metres along the route where the K3 starts, and where the player takes over (test hooks; PR 3's skip). */
+  from: number
+  handover: number
+  street(): IntroStreet | null
+  /** Whether the world round a place (cells) is in, so a car put there stands on it. */
+  ready(x: number, z: number): boolean
+  /** The road's top under a column (cells: the first empty cell over it) for a road of `layer` (a deck's own, or the ground's). */
+  roadTop(x: number, z: number, layer: number): number
+  /** Whether a cell is solid (for reading the barriers either side of the road). */
+  solid(x: number, y: number, z: number): boolean
+  /** Brings the world round a place (cells) in, for the page and the physics, so that a car put there stands on it. */
+  reach(x: number, z: number): Promise<void>
+  /** Makes the K3, black, standing at a place (cells; yaw 0 north, clockwise), the player at its wheel. */
+  makeK3(at: { x: number; y: number; z: number; yaw: number }): Promise<Thing | null>
+  alive: {
+    pilot(thing: Thing, line: Float32Array | null, offset: number, speed: number): boolean
+    unpilot(thing: Thing): void
+    where(thing: Thing): { at: readonly number[]; front: readonly number[] } | null
+    place(thing: Thing, at: readonly [number, number, number], heading: number): void
+    kick(thing: Thing, speed: readonly [number, number, number]): void
+    refit(thing: Thing, wear: number): void
+    readonly race: { keep: boolean }
+  }
+  /** Puts cells in the world and says which edit it was (main.ts `layCells`). */
+  lay(edit: Edit): number
+  /** The delivery to the garage (garages.ts `deliver`). */
+  deliver(): void
+  notice(text: string, ms?: number): void
+}
+
+export type IntroState = 'off' | 'waiting' | 'pursuit' | 'chase' | 'escaped' | 'failed'
+
+export interface IntroEvent { t: number; kind: string; s: number; note?: string }
+
+export interface IntroFeature extends Feature<'intro', IntroInit> {
+  readonly state: IntroState
+  /** Metres along the route the K3 is (its last fix on it). */
+  readonly metres: number
+  /** What happened, for a check: begun, handover, roadblock, wrecked, retry, left the route, escaped, failed. */
+  readonly events: readonly IntroEvent[]
+  /** The police cars (street ids): the pack and the roadblock's. */
+  readonly police: readonly number[]
+  /** Seconds the police have been out of range (the escape's clock). */
+  readonly lost: number
+  /** Puts the K3 and the pack at `metres` along the route, driven for the player (`pursuit`) or by them (`chase`). */
+  jump(metres: number, mode: 'pursuit' | 'chase'): void
+}
+
+/** How long the intro waits for the police's model and the street before it says it failed (seconds). */
+const WAIT_S = 90
+/** How long a wreck holds before the K3 is put back (seconds). */
+const WRECK_HOLD_S = 1.5
+/** A blow on the K3 near the roadblock that slows it faster than this (cells a second, a second: 2 g) is a wreck there. */
+const BLOCK_BLOW = 200
+/** Driven for the player, a K3 that has not gone this far along the route (cells) in STUCK_S seconds is put back in its lane. */
+const STUCK_CELLS = 50, STUCK_S = 3
+/** The K3 has left the route when this far off the lanes (metres) for LEFT_S. */
+const LEFT_OFF_M = 8, LEFT_S = 0.6
+/** A police car left on the route goes on at this (cells a second) once the K3 has gone. */
+const OVERSHOOT = 340
+/** A follower's route to the K3 is aimed again this often (seconds). */
+const AIM_S = 2
+
+const route = new Route()
+let o: IntroInit | null = null
+let state: IntroState = 'off'
+let k3: Thing | null = null
+let since = 0, clock = 0
+const events: IntroEvent[] = []
+/** The K3 on the route: its fix (segment), cells along, cells right, cells off; its speed (cells a second). */
+const fix = { s: 0, right: 0, d: 0, i: 1 }
+let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null
+/** Each pack car: its street id (-1 when not on the street), its route fix, whether it follows the K3 into the city and when it was last aimed. */
+interface Cop { id: number; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; follows: boolean; aimed: number }
+let pack: Cop[] = []
+let blockCars: number[] = []
+let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
+let leftFor = 0, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false, jumping = 0, lastSpeed = NaN, headway = { s: 0, at: 0 }
+const pose = new Float64Array(5)
+
+const log = (kind: string, note?: string) => { events.push({ t: +clock.toFixed(2), kind, s: Math.round(fix.s / M), ...(note ? { note } : {}) }) }
+
+function fail(why: string): void {
+  state = 'failed'
+  log('failed', why)
+  o?.notice(`The chase could not start: ${why}`, 8000)
+}
+
+/** Where the K3's lane is at `s` cells: the street's own lanes about the route's line. */
+function k3Offset(lanes: number): number { return laneOffset(k3Lane(lanes), lanes) }
+
+function headingOf(dx: number, dz: number): number { return Math.atan2(dz, dx) }
+
+/** Puts a pack car on the street `gap` metres behind `sCells`; false while the street cannot. */
+function spawnCop(street: IntroStreet, c: Cop, sCells: number, hidden: boolean): boolean {
+  const p = route.spot(sCells - c.gap * M, fix.i), lane = packLane(p.lanes, c.lane), off = laneOffset(lane, p.lanes)
+  const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: o!.police, emergency: 'police', line: route.line, speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
+  if (!made) return false
+  c.id = made.id; c.road = made.road; c.follows = false; c.aimed = -Infinity
+  c.fix.i = p.i; c.fix.s = sCells - c.gap * M
+  street.pace(made.id, k3Speed)
+  return true
+}
+
+function clearPack(street: IntroStreet | null): void {
+  for (const c of pack) if (c.id >= 0) street?.remove(c.id)
+  pack = PACK.map((p) => ({ id: -1, road: '', gap: p.gap, lane: p.lane, fix: { s: 0, right: 0, d: 0, i: 1 }, follows: false, aimed: -Infinity }))
+}
+
+/** Puts the K3 at `sCells` in its lane, facing the route's way, moving at `speed` (cells a second). */
+function putK3(sCells: number, speed: number): void {
+  if (!o || !k3) return
+  const p = route.spot(sCells, fix.i), off = k3Offset(p.lanes), x = p.x - p.dz * off, z = p.z + p.dx * off
+  o.alive.place(k3, [x, o.roadTop(Math.round(x), Math.round(z), p.layer) + 8, z], headingOf(p.dx, p.dz))
+  o.alive.kick(k3, [p.dx * speed, 0, p.dz * speed])
+  k3Speed = speed
+  route.project(x, z, p.i, fix)
+  prevAt = null
+}
+
+async function begin(): Promise<void> {
+  const init = o!
+  const p = route.spot(init.from * M), off = k3Offset(p.lanes), x = p.x - p.dz * off, z = p.z + p.dx * off
+  const y = init.roadTop(Math.round(x), Math.round(z), p.layer)
+  const car = await init.makeK3({ x, y: y + 2, z, yaw: Math.atan2(p.dx, -p.dz) })
+  if (!car) { fail('the K3 could not be made'); return }
+  k3 = car
+  init.alive.race.keep = true
+  fix.i = p.i
+  putK3(init.from * M, 30 * M)
+  clearPack(init.street())
+  log('begun')
+  state = init.from < init.handover ? 'pursuit' : 'chase'
+  if (state === 'pursuit') pilot(true)
+  else log('handover')
+}
+
+/** Tells the core to drive the K3 along the route (`fresh`: its line again), in the lane for where it is. */
+function pilot(fresh: boolean): void {
+  if (!o || !k3) return
+  const off = k3Offset(route.spot(fix.s, fix.i).lanes)
+  if (!fresh && off === offsetTold) return
+  offsetTold = off
+  o.alive.pilot(k3, fresh ? route.line : null, off, PURSUIT_SPEED)
+}
+
+/** The roadblock: its barriers laid and its police cars stood across the lanes in front of them. */
+function stageBlock(street: IntroStreet): void {
+  if (!o) return
+  const init = o
+  if (!blockEdit) {
+    const s = ROADBLOCK_M * M, p = route.spot(s), top = (x: number, z: number) => init.roadTop(x, z, p.layer)
+    // Out from the line to the barriers either side, read off the cells (a deck's parapet, a median wall).
+    const y = top(Math.round(p.x), Math.round(p.z))
+    const edge = (side: number) => {
+      for (let a = 20; a <= 160; a++) {
+        const cx = Math.round(p.x - p.dz * a * side), cz = Math.round(p.z + p.dx * a * side)
+        if (init.solid(cx, y + 4, cz)) return a + 2
+      }
+      return 160
+    }
+    const boxes = roadblockBoxes(route, s, -edge(-1), edge(1), top)
+    if (!boxes.length) return
+    blockEdit = { boxes, box: boxesBox(boxes) }
+    init.lay({ words: (() => { const w = new Int32Array(2 + boxes.length); w[0] = 5; w[1] = boxes.length / 7; w.set(boxes, 2); return w })(), box: blockEdit.box })
+    log('roadblock', `${(boxes.length / 14) | 0} columns`)
+  }
+  if (blockCars.length < 3) {
+    const s = (ROADBLOCK_M - 9) * M, p = route.spot(s)
+    for (const lane of [0, Math.floor(p.lanes / 2), p.lanes - 1].slice(blockCars.length)) {
+      const off = laneOffset(lane, p.lanes)
+      const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: init.police, emergency: 'police', line: route.line })
+      if (!made) break
+      street.pace(made.id, 0)
+      blockCars.push(made.id)
+    }
+  }
+}
+
+/** Takes the roadblock away: its cells back to air, its cars off the street. */
+function clearBlock(street: IntroStreet | null): void {
+  if (blockEdit && o) {
+    const b = blockEdit.boxes, air = new Int32Array(b.length)
+    for (let i = 0; i < b.length; i += 7) { air.set(b.subarray(i, i + 6), i); air[i + 6] = 0 }
+    const w = new Int32Array(2 + air.length); w[0] = 5; w[1] = air.length / 7; w.set(air, 2)
+    o.lay({ words: w, box: blockEdit.box })
+  }
+  blockEdit = null
+  for (const id of blockCars) street?.remove(id)
+  blockCars = []
+}
+
+function stepPack(street: IntroStreet, dt: number): void {
+  if (!k3 || !o) return
+  const w = o.alive.where(k3)
+  for (const c of pack) {
+    if (c.id >= 0 && !street.where(c.id, pose)) c.id = -1
+    if (c.id < 0) {
+      // Gone (let go out of sight, or wrecked): one comes back behind, unseen, while the K3 is on the route.
+      if (!left) spawnCop(street, c, fix.s, state !== 'pursuit' || c.fix.s > 0)
+      continue
+    }
+    if (left && c.follows && w) {
+      const d = Math.hypot(pose[0] - w.at[0], pose[2] - w.at[2]) / M
+      if (clock - c.aimed >= AIM_S) { c.aimed = clock; street.macro.route(c.id, w.at[0], w.at[2], 'interceptor') }
+      street.pace(c.id, cityPace(k3Speed, d))
+    } else if (left) {
+      street.pace(c.id, OVERSHOOT)
+    } else {
+      route.project(pose[0], pose[2], c.fix.i, c.fix)
+      street.pace(c.id, packPace(k3Speed, (fix.s - c.fix.s) / M, c.gap))
+    }
+  }
+  void dt
+}
+
+/** Nearest police car to the K3 (metres), Infinity with none on the street. */
+function nearestCop(street: IntroStreet): number {
+  if (!k3 || !o) return Infinity
+  const w = o.alive.where(k3)
+  if (!w) return Infinity
+  let best = Infinity
+  for (const id of [...pack.map((c) => c.id), ...blockCars]) {
+    if (id < 0 || !street.where(id, pose)) continue
+    best = Math.min(best, Math.hypot(pose[0] - w.at[0], pose[2] - w.at[2]) / M)
+  }
+  return best
+}
+
+function escape(street: IntroStreet): void {
+  if (!o) return
+  state = 'escaped'
+  log('escaped')
+  if (held) { street.holdGrid(null); held = false }
+  for (const c of pack) if (c.id >= 0) street.pace(c.id, OVERSHOOT)
+  clearBlock(street)
+  if (k3) o.alive.refit(k3, 0)
+  o.alive.race.keep = false
+  o.notice('You lost them.', 3000)
+  o.deliver()
+}
+
+export const introFeature: IntroFeature = {
+  id: 'intro',
+  init(init: IntroInit) {
+    o = init
+    state = 'waiting'
+    since = 0; clock = 0; starting = false
+    events.length = 0
+    clearPack(null)
+    log('waiting')
+  },
+  get state() { return state },
+  get metres() { return fix.s / M },
+  get events() { return events },
+  get police() { return [...pack.map((c) => c.id).filter((id) => id >= 0), ...blockCars] },
+  get lost() { return lost },
+  jump(metres, mode) {
+    if (!o || !k3 || (state !== 'pursuit' && state !== 'chase')) return
+    const init = o, p = route.spot(metres * M), asked = ++jumping
+    // The world there first (the page's and the physics'), then the K3 and the pack: put on cells not yet made, it falls.
+    void init.reach(p.x, p.z).then(() => {
+      if (o !== init || !k3 || asked !== jumping || (state !== 'pursuit' && state !== 'chase')) return
+      const street = init.street()
+      fix.i = route.nearest(p.x, p.z)
+      putK3(metres * M, 30 * M)
+      clearPack(street)
+      left = false; leftFor = 0; lost = 0; wreckAt = -1; lastSpeed = NaN
+      if (mode === 'pursuit') { state = 'pursuit'; pilot(true) } else { if (state === 'pursuit') init.alive.unpilot(k3); state = 'chase' }
+      log('jump', `${metres} m, ${mode}`)
+    }, (e) => fail(`the world at ${metres} m did not load: ${String(e)}`))
+  },
+  onTick(dt: number, frame: EngineFrame) {
+    if (!o || state === 'off' || state === 'escaped' || state === 'failed') return
+    const init = o, world = dt * frame.worldRate
+    clock += world
+    const street = init.street()
+    if (state === 'waiting') {
+      since += dt
+      const p = route.spot(init.from * M)
+      street?.warmAt(p.x, p.z)
+      if (starting) return
+      if (street?.hasModel(init.police) && init.ready(p.x, p.z)) { starting = true; void street.macro.load(); void begin().catch((e) => fail(String(e))); return }
+      if (since > WAIT_S) fail(street ? `the ${init.police === 'patrol' ? 'Caliber Interceptor' : init.police} did not load` : 'no street life here')
+      return
+    }
+    if (!k3 || !street) return
+    // The K3 on the route, and how fast it goes (from where it was: what the solver says is not handed out).
+    const w = init.alive.where(k3)
+    if (w) {
+      route.project(w.at[0], w.at[2], fix.i, fix)
+      // Its speed as the solver has it (cells a second of the simulation's time, the street's): a slow frame runs the
+      // simulation slower than the page's clock, so a speed read off places by the page's clock is too low.
+      const solved = k3.state?.speed
+      if (solved !== undefined && Number.isFinite(solved)) k3Speed = Math.abs(solved)
+      else if (prevAt && world > 0) k3Speed += (Math.hypot(w.at[0] - prevAt[0], w.at[2] - prevAt[1]) / world - k3Speed) * Math.min(1, world * 8)
+      prevAt = [w.at[0], w.at[2]]
+      street.warmAt(w.at[0], w.at[2])
+    }
+    const here = route.spot(fix.s, fix.i), half = (here.lanes * 3.3) / 2
+    // A wreck (driven for the player or by them): held a moment, then the K3 is put back (before the last exit when it
+    // was the roadblock's, else where it stands).
+    // At the roadblock a blow need not break the K3 to stop it: one that slows it at more than 2 g is a wreck there.
+    const speedNow = k3.state?.speed ?? NaN, blow = world > 0 && (lastSpeed - speedNow) / world > BLOCK_BLOW
+    lastSpeed = speedNow
+    const atBlock = state === 'chase' && !left && blockEdit !== null && Math.abs(fix.s / M - ROADBLOCK_M) < 40
+    const wrecked = !k3.alive || !!k3.state?.wrecked || (atBlock && blow)
+    if (wrecked && wreckAt < 0) {
+      wreckAt = clock
+      wreckNear = state === 'chase' && Math.abs(fix.s / M - ROADBLOCK_M) < BLOCK_NEAR_M && !left
+      log('wrecked', wreckNear ? 'at the roadblock' : undefined)
+      init.notice(wreckNear ? 'Wrecked at the roadblock. Take an exit.' : 'Wrecked.', 2500)
+    }
+    if (wreckAt >= 0 && clock - wreckAt >= WRECK_HOLD_S) {
+      wreckAt = -1
+      if (!k3.alive) { fail('the K3 was destroyed'); return }
+      init.alive.refit(k3, 0.3)
+      if (wreckNear) {
+        putK3(RETRY_M * M, 25 * M)
+        clearPack(street)
+        left = false; leftFor = 0
+        log('retry')
+      } else if (state === 'pursuit') {
+        // Driven for the player: back in its lane where it was, the pilot still on.
+        putK3(fix.s, 25 * M)
+      } else if (w) {
+        init.alive.place(k3, [w.at[0], w.at[1] + 6, w.at[2]], Math.atan2(w.front[2], w.front[0]))
+      }
+    }
+    if (state === 'pursuit') {
+      pilot(false)
+      // Stuck (against a barrier after a knock, across the lanes): put back in its lane a little on, still driven.
+      if (fix.s - headway.s > STUCK_CELLS || wreckAt >= 0) headway = { s: fix.s, at: clock }
+      else if (clock - headway.at > STUCK_S) { log('stuck', 'put back in its lane'); putK3(fix.s + 100, 25 * M); headway = { s: fix.s, at: clock } }
+      // The street's own cars are kept off the road ahead until the player has the wheel (from the last pack car's road on).
+      const last = pack[pack.length - 1]
+      if (!held && last.id >= 0 && last.road) {
+        const p = route.spot(last.fix.s, last.fix.i)
+        held = street.holdGrid({ slots: [{ x: p.x, z: p.z, heading: headingOf(p.dx, p.dz), road: last.road, lane: 0, s: 0 }], against: false, ahead: Math.max(0, init.handover * M - last.fix.s) }).length > 0
+      }
+      if (fix.s >= init.handover * M) {
+        init.alive.unpilot(k3)
+        state = 'chase'
+        if (held) { street.holdGrid(null); held = false }
+        log('handover')
+      }
+    } else {
+      // Off the route (an exit, or across the median): the police near enough follow, the rest go on.
+      const off = Math.abs(fix.right) / M > half + LEFT_OFF_M || fix.d / M > half + LEFT_OFF_M
+      leftFor = off ? leftFor + world : 0
+      if (!left && leftFor >= LEFT_S && w) {
+        left = true
+        for (const c of pack) if (c.id >= 0 && street.where(c.id, pose)) c.follows = Math.hypot(pose[0] - w.at[0], pose[2] - w.at[2]) / M < FOLLOW_M
+        log('left the route', `${pack.filter((c) => c.follows).length} follow`)
+      } else if (left && !off && fix.d / M < half) {
+        // Back on the route: the pack takes up its places again.
+        left = false
+        log('back on the route')
+      }
+      if (fix.s >= (ROADBLOCK_M - BLOCK_STAGE_M) * M && !left) stageBlock(street)
+      lost = lostFor(lost, nearestCop(street), world)
+      if (lost >= LOST_S && left) { escape(street); return }
+    }
+    stepPack(street, world)
+  },
+  destroy() {
+    const street = o?.street() ?? null
+    if (held) street?.holdGrid(null)
+    clearPack(street)
+    clearBlock(street)
+    if (k3 && o) o.alive.unpilot(k3)
+    o = null; k3 = null; state = 'off'; held = false
+  },
+}
