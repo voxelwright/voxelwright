@@ -349,7 +349,7 @@ What a frame holds:
   - `postFx`: the TAA/upscale resolve.
 
   A bucket whose passes ran and were stamped is `timed`, with a number. One whose passes ran unstamped is `untimed`, and one whose passes did not run is `idle`. Neither of those carries a number, and neither is ever 0. Each number is that bucket's own stretch, from its first pass's beginning to its last pass's end. The buckets do not add up to the frame's GPU time: passes outside every bucket (the sun's tiles, GTAO, the half-resolution G-buffer, reflections, clouds, shadows, the blit) fall between them. The mean of a bucket's times is not the frame's GPU time either.
-- `events` is a bitmask raised with `mark(bit)`, each at one source. `TILE_SWAP` comes from `world.ts` taking a made sector and `far.ts` uploading a far tile. `BODY_SPAWN` comes from `street.ts` for a race's cars: a rival or police car put on the road (`putOnRoad`) or its drawn body taken down (`hide`). It used to come from `pieces.ts` `add`, but every street car drawn raised it there, so it was set on most frames of a drive and pointed at nothing. `SHADER_COMPILE` comes from a synchronous pipeline compile in `march.ts`. `ENV_PROBE_WARMUP` comes from the env probe's six-face warmup (first frame, a camera cut, or a sun or weather change). `BREAKER_SMASH` comes from `racing/pursuit-breakers.ts` when a breaker is knocked down (its fall begins; the landing raises nothing). `CHECKPOINT_BURST` comes from `racing/race-core.ts` when the player takes a gate (a rival's gate raises nothing). `HUD_REFLOW` comes from `racing/race-hud.ts` when a plate is shown or put away or the HUD is built or taken down; a number's text changing is not a reflow. `racing-core.mjs`, `racing-breakers.mjs` and `racing-ui.mjs` check that each racing source lands its bit in a recorded frame.
+- `events` is a bitmask raised with `mark(bit)`, each at one source. `TILE_SWAP` comes from `world.ts` taking a made sector; on a drive it is set on about half of all frames and a late frame is no likelier with it than without, so it places nothing by itself. `FAR_UPLOAD` comes from `far.ts` uploading a far tile (it was `TILE_SWAP`'s until Gate 3), `BOX_SHIFT` from `world.ts` when a box's origin moves, and `POOL_EVICT` from `world.ts` when the pool is full and a sector is put out for another. `BODY_SPAWN` comes from `street.ts` for a race's cars: a rival or police car put on the road (`putOnRoad`) or its drawn body taken down (`hide`). It used to come from `pieces.ts` `add`, but every street car drawn raised it there, so it was set on most frames of a drive and pointed at nothing. `SHADER_COMPILE` comes from a synchronous pipeline compile in `march.ts`. `ENV_PROBE_WARMUP` comes from the env probe's six-face warmup (first frame, a camera cut, or a sun or weather change). `BREAKER_SMASH` comes from `racing/pursuit-breakers.ts` when a breaker is knocked down (its fall begins; the landing raises nothing). `CHECKPOINT_BURST` comes from `racing/race-core.ts` when the player takes a gate (a rival's gate raises nothing). `HUD_REFLOW` comes from `racing/race-hud.ts` when a plate is shown or put away or the HUD is built or taken down; a number's text changing is not a reflow. `racing-core.mjs`, `racing-breakers.mjs` and `racing-ui.mjs` check that each racing source lands its bit in a recorded frame.
 - `eye` is where the eye was, in SF world metres.
 - `renderScale` is the scale the frame was drawn at, per axis, and `shed` the quality steps the dynamic resolution governor had shed. The report's `scale` gives the run's min, median and max, the share of frames at the min, the number of changes and the frames with steps shed.
 
@@ -480,6 +480,49 @@ Three repeats of each cumulative saving ranged over 0.5 to 2.5 ms, and 4.7 for t
 **Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it; which pass or upload it is was not found (streaming is lane G3-F2's). This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
 
 **Cars and the race itself: not measured by the runner in this reading.** The start grid held in its countdown and the piloted race with a CPU profile did not run: the GPU was shared between seven lanes and the runner's turns ran out. So what a race adds to a standing eye (the player's car and its smoke, four rivals, police, speed) has no figure: the race recorded at Gate 2 (`scripts/frame-pace.mjs --race`, Performance, a 1280x720 canvas at scale 0.5, the same night preset) drew a frame every 24.4 to 25.2 ms, which on its 165 Hz screen says only that a frame cost between 18.2 and 24.2 ms, and a standing eye there costs 19 to 20. This thread spent 6.4 to 7.1 ms a frame in that race: the player's tick 1.8, street life 0.9, sectors taken in 0.2, encoding 3.6, the HUD 0.1, with half a millisecond more at 80 km/h than standing.
+
+## The stream probe
+
+`?stream=1` turns on the stream probe (`stream-probe.ts`, #704). The frame-pace probe times a frame's own work and calls the rest `gapMs`. Sectors are taken in `Worker.onmessage` and far tiles are uploaded in promise continuations, so all of streaming's work on the page's thread falls in that gap, together with the wait for vsync, garbage collection and a GPU that is behind. The stream probe splits the gap. Off, each hook is one boolean test. On, each drawn frame asks the GPU queue when its work was done (one promise a frame), so a race measured with `?pace=1` alone runs as it did before.
+
+A row is one drawn frame and holds the interval since the last drawn frame began, which is the interval the pace ring's `presentDtMs` measures. Reset together, the two rings line up row for row.
+
+- `rafTicks`, `rafHoleMs` and `rafLateMs` say why the frame came when it did. `rafTicks` counts the `requestAnimationFrame` callbacks in the interval (the pacer lets most go by). `rafHoleMs` is the longest step between two rAF timestamps: a refresh the browser never offered. `rafLateMs` is the longest a callback ran after its own timestamp: the thread was busy when the frame was due.
+- `gpuDoneMs` is the time from the frame's last submit to `queue.onSubmittedWorkDone`: how far behind the GPU process and the GPU were.
+- `takeMs`, `takes`, `takeWords`, `evicts` and `takeFlushes` are the sectors taken in (`world.ts`); `makeMs` is what the makers spent making them on their own threads. `farMs`, `farTiles` and `farBytes` are the far tiles uploaded (`far.ts`). `asks` is the columns asked of the makers, `moved` a bit for each box whose origin moved, and `sunTiles` the sun map tiles drawn in the frame.
+- `wanted` and `flying` are the sectors not yet here and being made at the frame's start, and `heapMB` is the JS heap in use (a fall is a collection).
+- Beside the ring it keeps the browser's own long tasks and long animation frames, which name the script that held the thread.
+
+Read it through the Studio extension `stream`: `status`, `dump` and `reset` (MCP `game_ext_stream_*`). `analyseStream` judges a dump, and `engine/test/stream-probe.mjs` checks the ring and the judge on synthetic intervals. A late frame is an interval of 1.5 targets or more, and each is put in one class:
+
+| Class | What the interval showed | `by` |
+| --- | --- | --- |
+| `main-thread` | A rAF callback ran late: something held the thread when the frame was due. | `sectors` or `far` (the stream's handlers, by their measured ms), a script the browser named, `gc?` (the heap fell 8 MB or more), or `unknown` |
+| `no-refresh` | The thread was free and the browser offered no refresh. | `gpu-queue` when the frame before took that long to be done on the GPU, else `compositor` |
+| `frame-work` | The frame before overran in its own laps. | the pace ring's CPU buckets name the lap |
+| `pacer` | Refreshes were offered on time and let go by. | |
+
+The report also counts late frames with and without stream work in the interval, late frames by how many makers the interval kept busy, and the GPU's done time by what the interval sent it (uploads, sun tiles, neither). Equal rates say the stream is not the cause.
+
+### The streaming bench
+
+[scripts/stream-bench.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/stream-bench.mjs) carries the eye along a course's racing line at a fixed speed, with no pilot: where the eye is depends only on the clock, so two runs at one speed ask the world for the same sectors in the same seconds.
+
+```sh
+node engine/sf/build.mjs --fast --out /tmp/sf-qa            # the build it serves (both probes are in the page)
+node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 0,20,40,80 --mode quality --out out/stream
+node scripts/stream-bench.mjs --compare out/before/stream-bench.json out/after/stream-bench.json
+node scripts/stream-bench.mjs --judge out/stream/v40        # judge a run's rings again, with no browser
+node scripts/frame-pace.mjs --compare out/before/v40/pace-report.json out/after/v40/pace-report.json
+```
+
+Each speed, in metres a second, is one run: the eye is put at the start, the world round it is waited for, both rings are emptied, and the rail runs to the line's end (`--from` and `--to` cut a stretch). Speed 0 stands at the start for `--dwell` seconds. It is the control: the same picture and street life with no stream, so late frames there are not the stream's. The street's traffic and people are the AI on the road; the report counts the moving cars within 150 m. A race's rivals are not in it: they top out near 25 m/s and a rail at 40 to 80 m/s leaves them behind, so a race at the same settings is `scripts/frame-pace.mjs --race`.
+
+The bench waits `--quiet-wait` seconds for every GPU turn (`engine/test/kit.mjs` `quiet`). A run made beside another lane's check is marked `contended` and names what held the other turn. Each run's folder holds the pace probe's ring and report and the stream probe's (`stream.json`, `stream-report.json`), and `stream-bench.json` holds the table: late frames by class, the stream's work a second, the makers kept busy, per-box sectors made and the makers' ms each, and the seconds the page drew for against the wall clock (a page that stops drawing leaves no row to say so).
+
+### The stream simulator
+
+`node engine/test/stream-sim.mjs` runs the page's own streamer (`world.ts` `World`: its boxes, plan, asks and pool) along a line with no browser and no GPU, under makers that take a given time a column and a clock that is the simulation's. It says how many columns a second a speed asks for, how many makers that keeps busy, what share of what they make arrives too late to be used, and how far ahead of the eye each box is whole. `--line out/stream/stream-bench.json` takes the course's line from a bench report, and `--make-ms` the makers' ms a column per box, which the bench measures. The makers' answers are made up, so its bytes are a model and it says nothing of frame time.
 
 ## Invariants
 
