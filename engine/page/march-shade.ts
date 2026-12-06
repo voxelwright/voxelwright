@@ -616,8 +616,9 @@ fn sunMapTap(sl: SunLevel, L: u32, uvCenter: vec2f, dBase: f32, slopeU: f32, slo
 // stands higher than the grade. So a tread that the sun's maps call shaded asks whether what is towards the sun is
 // only the next terrace: the ground one cell higher, of the same stuff as the tread, with air over it, within the
 // reach of that cell's shadow. A kerb (other stuff), a car, a wall or a stair two cells high is none of those and
-// keeps its shadow. Asked only for treads already found shaded whose sunward-most blocker rises no more than a cell
-// and a half over them (sunBlock): a lit road, and a road in the shade of a building, a pole or a car, pay nothing.
+// keeps its shadow. Asked only for treads already found shaded whose sunward-most blocker rises no more than two cells
+// and a half over them (sunBlock; the probe itself refuses a step of two cells): a lit road, and a road in the shade of
+// a building, a pole or a car, pay nothing.
 fn terraceUpSun(c: vec3i, level: u32, stuff: u32) -> bool {
   let across = length(g.sun.xz);
   if (g.sun.y <= 0.0 || across < 1e-4) { return false; }
@@ -1395,9 +1396,9 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         level = s.level;
       }
     }
-    // A ground tread whose shade rises no more than a cell and a half over it, from what the sun map says, and whose
+    // A ground tread whose shade rises no more than two cells and a half over it, from what the sun map says, and whose
     // next terrace towards the sun is all that is there (terraceUpSun), is lit. No second query: nothing to unroll.
-    if (TERRACE_SUN && tread && sunny >= 0.0 && sunny < 0.999 && sunBlock * g.sun.y <= 1.5 / lvh.scale && terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { sunny = 1.0; }
+    if (TERRACE_SUN && tread && sunny >= 0.0 && sunny < 0.999 && sunBlock * g.sun.y <= 2.5 / lvh.scale && terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { sunny = 1.0; }
     var sunVis = max(sunny, 0.0);
     if (sunVis > 0.001 && shadeExtra.atmoInfo.z > 0.5) {
       let dynVis = sampleDynamicSunShadow(select(p, at, bwSmooth) + shadeExtra.anchorInfo.xyz, geomN);
