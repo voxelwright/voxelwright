@@ -115,7 +115,7 @@ import { createMapSystem, type MapSystem } from './minimap.ts'
 import { GT_COUPE } from './car-sculpt.ts'
 import { createGarageApp } from './garage.ts'
 import { carColors, carModels, createCarSummon, defaultCar } from './summon.ts'
-import { fleetModels } from './valet-models.ts'
+import { fleetModels, meshFleet } from './valet-models.ts'
 import { DROP_SOUND, homecoming, veil } from './homecoming.ts'
 import { footing } from './arrival.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
@@ -5342,7 +5342,9 @@ async function main() {
     street: () => streetLife,
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: async (id, paint, matte) => {
-      const url = new URL(`../page/valet/${id}.json`, import.meta.url)
+      // A mesh car (#584) comes from the release's cars folder, beside its mesh files; the page's copy is its voxel look.
+      const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
+      const url = releaseCars ? new URL(`${id}.json`, releaseCars) : new URL(`../page/valet/${id}.json`, import.meta.url)
       const response = await fetch(url)
       if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
       return decodeKept(url.href, await response.json() as Kept, paint, matte)
