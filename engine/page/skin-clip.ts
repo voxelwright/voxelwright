@@ -912,6 +912,62 @@ export function stripAllGlass(
   }
 }
 
+/** Depth fields kept per skin (#704): a car's ejected panels all read its original skin's, which no one writes in place. */
+const shellDepths = new WeakMap<Uint16Array, Map<string, { outside: Uint8Array; depth: Uint8Array }>>()
+
+/**
+ * How deep each filled cell of `kinds` lies under the outside air, 1 for a cell touching it, counted up to `maxDepth`
+ * (0: air, or deeper), with the outside air itself (car-sculpt.ts `outsideAir`). Kept per skin array and size: the whole car's field took 99 ms for the saloon on the page's
+ * thread for every ejected panel (#704, G3 lane P4), its flood allocating an array a cell.
+ */
+export function shellDepth(kinds: Uint16Array, size: SkinVec3, maxDepth: number): { outside: Uint8Array; depth: Uint8Array } {
+  const key = `${size[0]},${size[1]},${size[2]},${maxDepth}`
+  let byKey = shellDepths.get(kinds)
+  const kept = byKey?.get(key)
+  if (kept) return kept
+  const [rw, rh, rd] = size, rTotal = rw * rh * rd, rStrideY = rw * rd
+  const extAir = outsideAir(kinds, size)
+  const depth = new Uint8Array(rTotal)
+  const q = new Int32Array(rTotal)
+  let head = 0, tail = 0
+  for (let y = 0; y < rh; y++) {
+    const yOff = y * rStrideY
+    for (let z = 0; z < rd; z++) {
+      const row = yOff + z * rw
+      for (let x = 0; x < rw; x++) {
+        const i = row + x
+        if (!kinds[i]) continue
+        if (
+          x === 0 || x === rw - 1 || y === 0 || y === rh - 1 || z === 0 || z === rd - 1 ||
+          extAir[i - 1] || extAir[i + 1] ||
+          extAir[i - rw] || extAir[i + rw] ||
+          extAir[i - rStrideY] || extAir[i + rStrideY]
+        ) {
+          depth[i] = 1
+          q[tail++] = i
+        }
+      }
+    }
+  }
+  const step = (j: number, d: number) => { if (kinds[j] && depth[j] === 0) { depth[j] = d; q[tail++] = j } }
+  while (head < tail) {
+    const i = q[head++]
+    const dCur = depth[i]
+    if (dCur >= maxDepth) continue
+    const x = i % rw, rem = (i - x) / rw, z = rem % rd, y = (rem - z) / rd, dn = dCur + 1
+    if (x > 0) step(i - 1, dn)
+    if (x < rw - 1) step(i + 1, dn)
+    if (y > 0) step(i - rStrideY, dn)
+    if (y < rh - 1) step(i + rStrideY, dn)
+    if (z > 0) step(i - rw, dn)
+    if (z < rd - 1) step(i + rw, dn)
+  }
+  if (!byKey) shellDepths.set(kinds, (byKey = new Map()))
+  const made = { outside: extAir, depth }
+  byKey.set(key, made)
+  return made
+}
+
 /**
  * Strips any interior mechanical core voxels (`depth > maxDepth` from exterior `outsideAir`) from an ejected
  * breakaway panel (`cutKind = 5`) so detached hoods/doors stay clean stamped outer sheet metal instead of carrying
@@ -945,46 +1001,8 @@ export function keepExteriorPanelShell(
   const [ox, oy, oz] = opts?.origKinds && opts?.texOffset ? opts.texOffset : [0, 0, 0]
   if (rw <= 0 || rh <= 0 || rd <= 0 || refKinds.length < rw * rh * rd) return copyOut()
 
-  const rTotal = rw * rh * rd
   const rStrideY = rw * rd
-  const extAir = outsideAir(refKinds, refSize)
-  const depth = new Uint8Array(rTotal)
-  const q = new Int32Array(rTotal)
-  let head = 0, tail = 0
-
-  for (let y = 0; y < rh; y++) {
-    const yOff = y * rStrideY
-    for (let z = 0; z < rd; z++) {
-      const row = yOff + z * rw
-      for (let x = 0; x < rw; x++) {
-        const i = row + x
-        if (!refKinds[i]) continue
-        if (
-          x === 0 || x === rw - 1 || y === 0 || y === rh - 1 || z === 0 || z === rd - 1 ||
-          extAir[i - 1] || extAir[i + 1] ||
-          extAir[i - rw] || extAir[i + rw] ||
-          extAir[i - rStrideY] || extAir[i + rStrideY]
-        ) {
-          depth[i] = 1
-          q[tail++] = i
-        }
-      }
-    }
-  }
-  while (head < tail) {
-    const i = q[head++]
-    const dCur = depth[i]
-    if (dCur >= maxDepth) continue
-    const x = i % rw, rem = (i - x) / rw, z = rem % rd, y = (rem - z) / rd
-    for (const [nx, ny, nz] of [[x - 1, y, z], [x + 1, y, z], [x, y - 1, z], [x, y + 1, z], [x, y, z - 1], [x, y, z + 1]]) {
-      if (nx < 0 || ny < 0 || nz < 0 || nx >= rw || ny >= rh || nz >= rd) continue
-      const j = ny * rStrideY + nz * rw + nx
-      if (refKinds[j] && depth[j] === 0) {
-        depth[j] = dCur + 1
-        q[tail++] = j
-      }
-    }
-  }
+  const { outside: extAir, depth } = shellDepth(refKinds, refSize, maxDepth)
 
   const outKinds = kinds.slice()
   const carvedMask = new Uint8Array(total)
