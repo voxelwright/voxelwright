@@ -337,7 +337,8 @@ export function streamDump(): StreamDump {
 
 /**
  * What kept a late frame waiting, from the interval's own rows:
- *   main-thread  a rAF callback ran `rafLateMs` after its timestamp: something held the thread when the frame was due.
+ *   main-thread  a rAF callback ran `rafLateMs` after its timestamp, by most of the time no refresh was offered for:
+ *                something held the thread when the frame was due.
  *                `by` names it: `sectors` or `far` (the stream's handlers, by their measured ms), a script the browser
  *                named (a long animation frame overlapping the interval), `gc?` (the heap fell by 8 MB or more and
  *                nothing else was measured), or `unknown`.
@@ -491,12 +492,15 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
     if (dt >= 2.5 * targetMs) late25++
     const over = dt - targetMs
     const lateMs = d.rafLateMs[i], hole = d.rafHoleMs[i] ?? 0
-    const starve = Math.max(0, hole - periodMs - lateMs)
+    // The refresh time the browser never offered. A thread held for X ms shows as a callback X late and a hole of
+    // X and a refresh: lateness that does not account for the hole (a callback 10 ms late beside a refresh that never
+    // came) is the browser's own delay under a busy GPU, not something holding the thread.
+    const missing = Math.max(0, hole - periodMs)
     const workBefore = opts.workMs ? opts.workMs[i - 1] ?? null : null
     const workOver = workBefore === null ? 0 : Math.max(0, workBefore - medianWork)
     const gpuBefore = d.gpuDoneMs[i - 1]
     let cls: LateClass, who: string
-    if (lateMs >= 0.4 * over && lateMs >= starve) {
+    if (lateMs >= 0.4 * over && lateMs >= 0.7 * missing) {
       cls = 'main-thread'
       // A script the browser named, if a long animation frame overlaps the interval.
       const t0 = d.startMs[i - 1], t1 = d.startMs[i]
@@ -508,7 +512,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
       else if (script && script.ms >= 0.3 * lateMs) who = `${script.invoker} ${script.source}`.trim()
       else if (heapDrop >= 8) who = 'gc?'
       else who = 'unknown'
-    } else if (starve >= 0.4 * over) {
+    } else if (missing >= 0.4 * over) {
       cls = 'no-refresh'
       who = gpuBefore !== null && gpuBefore >= 0.6 * hole && gpuBefore > doneP90 ? 'gpu-queue' : 'compositor'
     } else if (workOver >= 0.4 * over) {
