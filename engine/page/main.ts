@@ -1545,6 +1545,8 @@ async function main() {
   let workbenchLights: ((sink: LocalLightSink, phases: number) => void) | null = null
   let shaderProbeGpu: ShaderProbeGpu | null = null
   let probeSrgbCanvas: OffscreenCanvas | null = null
+  /** The march's first draws with a shade pipeline already told to the recorder (#707). */
+  let coldShadeSeen = 0
   let pendingShaderProbe: {
     uvs: readonly (readonly [number, number])[]
     resolve: (v: ShaderProbeBreakdown[]) => void
@@ -2558,6 +2560,9 @@ async function main() {
     laps.present = presentMs
     spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
     telemetry?.onPresented(canvas)
+    // A first draw with a `march-shade` pipeline: on WebKit its Metal compiles now, on the GPU's serial queue, and can
+    // hold the page for seconds; the crash box writes it at once so a tab that dies in it says so (#707).
+    if (march.coldShadeDraws !== coldShadeSeen) { coldShadeSeen = march.coldShadeDraws; telemetry?.event('cold_draw', { n: coldShadeSeen }) }
     lap('draw')
     over.frame(project, playedHud?.parts())
     interiorSys?.projectOverlay(project)
@@ -5635,6 +5640,7 @@ async function main() {
     },
     paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
     done: () => telemetry?.event('garage'),
+    phase: (phase) => telemetry?.event('garage_phase', { phase }),
     shot: (by) => { shot = by },
     eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
     tall: () => laid.h > laid.w,

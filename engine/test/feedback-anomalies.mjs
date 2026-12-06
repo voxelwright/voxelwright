@@ -4,10 +4,14 @@
 //   3. Post-stall / tab-resume pedestrian snap-teleport guard in `street.ts` + stale `latestFolk` flush in `recorder.ts`
 //   4. Swept living-vehicle blocker stall recycle in `street.ts` (`findSweptBlocker` -> `sweptVehicleStall`)
 //   5. Volumetric spherical front-hemisphere soft-particle depth fade in `puffs.ts`
+//   6. The iPhone bundle of December 5, 2026 (#707): a report reads its pick from the drawn frame and never draws one
+//      (the draw compiled a pipeline and froze the page 6.6 s), and the crash box writes at once when the memory it
+//      can see climbs, and keeps the garage's phases and each first draw with a shade pipeline (a tab died at Avenue
+//      Body Shop's door with none of these on record).
 //
 //   node engine/test/feedback-anomalies.mjs
 import { readFile } from 'node:fs/promises'
-import { auditHudLayout, createRecorder, effectiveHudViewport, isVehicleStuckAnomaly } from '../page/recorder.ts'
+import { auditHudLayout, CRASH_MEMORY_JUMP_BYTES, CRASH_STORAGE_KEY, createRecorder, effectiveHudViewport, isVehicleStuckAnomaly } from '../page/recorder.ts'
 import { puffs } from '../page/puffs.ts'
 import { street } from '../page/street.ts'
 
@@ -204,7 +208,7 @@ console.log('3b. recorder.ts flushes stale latestFolk across > 1.5 s stall witho
       pose: { x: 100, y: 66, z: 100, yaw: 0, pitch: 0 },
       fov: () => 60,
       view: () => ({ eye: [100, 66, 100], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }),
-      march: { pick: async () => null },
+      march: { pickDrawn: async () => null },
       me: { on: true, feet: { at: [100, 50, 100], yaw: 0, speed: 0 }, aloft: false, canopy: false, figure: null },
       input: { top: 'walk', held: () => false, stick: [0, 0] },
       alive: { things: [], riding: null, struck: [], where: () => null, damage: () => null, telemetry: null },
@@ -453,6 +457,53 @@ console.log('5. puffs.ts volumetric spherical front-hemisphere soft-particle dep
       && puffWgsl.includes('if (in.more.w < 0.0)'),
     `puffs.ts WGSL shader compiles with spherical front-hemisphere fade & engine-flame bypass`,
   )
+}
+
+// ── 6. #707: a report never draws; the crash box catches a memory climb and the garage's phases ──
+console.log('6. recorder.ts: report picks from the drawn frame; crash box writes on a memory climb and keeps garage phases (#707)')
+{
+  const kept = new Map()
+  const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) }
+  let wasm = 40 << 20, fromFrame = 0, drawn = 0
+  const rec = createRecorder({
+    build: 'test', localRealm: 'sf', bay: false,
+    env: () => ({}), release: async () => 'test', gpuFaults: () => [],
+    pose: { x: 100, y: 66, z: 100, yaw: 0, pitch: 0 }, fov: () => 60,
+    view: () => ({ eye: [1000, 660, 1000], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pickDrawn: async () => { fromFrame++; return { t: 50, material: 3, colour: 4 } }, pick: async () => { drawn++; return null } },
+    me: { on: false, feet: null, aloft: false, canopy: false, figure: null },
+    input: { top: 'moving', held: () => false, stick: [0, 0] },
+    alive: { things: [], riding: null, rider: null, struck: [], where: () => null, damage: () => null, telemetry: null },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 1, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 8, cpuMs: 4, scale: 1, bodies: 0, loose: 0, burning: 0, paused: false, resting: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 13, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 1000, groundAt: () => 50, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'South Van Ness Ave',
+    endpointBase: null, storage: store, heartbeatMs: 2000,
+    crashState: () => ({ settingsOpen: false, feedbackOpen: false, debris: 0, smokeGrids: 0, smokeCells: 0, pageWasm: wasm, moverWasm: 0, makerWasm: [], gpu: null }),
+  })
+  rec.frame(0.016, 16, 1000)
+  const first = rec.heartbeats
+  wasm += CRASH_MEMORY_JUMP_BYTES / 2
+  rec.frame(0.016, 16, 1300)
+  const small = rec.heartbeats
+  wasm += CRASH_MEMORY_JUMP_BYTES
+  rec.frame(0.016, 16, 1600)
+  const crumb = JSON.parse(kept.get(CRASH_STORAGE_KEY))
+  check(first === 1 && small === 1 && rec.heartbeats === 2 && crumb.memory.pageWasm === wasm,
+    `a climb of ${CRASH_MEMORY_JUMP_BYTES >> 20} MB or more is written at once, half that waits for the heartbeat (heartbeats ${first}, ${small}, ${rec.heartbeats}; crumb ${crumb.memory.pageWasm >> 20} MB)`)
+  rec.event('garage_phase', { phase: 'arriving' })
+  rec.frame(0.016, 16, 3700)
+  const phased = JSON.parse(kept.get(CRASH_STORAGE_KEY))
+  check(phased.events.some((e) => e.kind === 'garage_phase' && e.data?.phase === 'arriving'), `the crash box keeps the garage's phase (${JSON.stringify(phased.events.map((e) => e.kind))})`)
+  rec.event('cold_draw', { n: 7 })
+  const cold = JSON.parse(kept.get(CRASH_STORAGE_KEY))
+  check(cold.events.some((e) => e.kind === 'cold_draw' && e.data?.n === 7), `a first draw with a shade pipeline is in the crash box at once (${JSON.stringify(cold.events.at(-1))})`)
+  const r = await rec.report('', { screenshot: false, submit: false })
+  check(fromFrame === 1 && drawn === 0 && r.payload.pick?.material === 3 && r.payload.pick?.distanceM === 5,
+    `a report reads its pick from the drawn frame and draws none (from the frame ${fromFrame}, drawn ${drawn}, ${JSON.stringify(r.payload.pick && { material: r.payload.pick.material, distanceM: r.payload.pick.distanceM })})`)
+  rec.enabled = false
 }
 
 if (failures.length) {

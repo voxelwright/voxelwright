@@ -182,6 +182,7 @@ let checks = [
   ['stuck-clock', 'node', ['test/stuck-clock.mjs'], false],
   ['sleep-watch', 'node', ['test/sleep-watch.mjs'], false],
   ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
+  ['feedback-capture', 'node', ['test/feedback-capture.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
   ['asset-workbench', 'node', ['test/asset-workbench.mjs'], true],
   ['podium', 'node', ['test/podium.mjs'], false],
