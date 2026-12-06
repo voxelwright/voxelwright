@@ -140,11 +140,14 @@ try {
     const text = card.innerText.replace(/\s+/g, ' ')
     return { card: cr, solid: cvr, vw, vh, left, hasBest: !!best && vis(best), toast: tr, under, kbd, text, hints: card.querySelectorAll('.hint').length, below: cr.bottom - lastBottom, words: ['Retry', 'Next Race', 'Free Roam'].map((w) => text.split(w).length - 1) }
   })
+  const radio = page.locator('[data-panel="radio-trigger"] .rt-trig')
+  const radioKey = radio.locator('.rt-trig-kbd')
   const finishCard = async (label, circuit) => {
     console.log(`\n${label}: the finish`)
     const phase = await finishRace()
     check(phase === 'finished' && await until(page, () => document.querySelector('.race-hud .finish')?.checkVisibility(), 10_000), `taken through every gate the player finishes, and the card is up (phase ${phase})`)
     await page.waitForTimeout(900)
+    check(await radio.isVisible() && await radioKey.isHidden(), `${label}: Radio stays visible with its N cap hidden on the finish card`)
     const m = await finishLook(page)
     if (shots) writeFileSync(join(shots, `${label}-finish.png`), await page.screenshot())
     const cx = (m.card.left + m.card.right) / 2, cy = (m.card.top + m.card.bottom) / 2
@@ -270,6 +273,7 @@ try {
   // The sprint's best is kept now: R from the card runs it again, and at its first gate the split plate has a delta to read.
   await page.keyboard.press('KeyR')
   const second = await until(page, () => globalThis.engine.features.get('racing').state === 'countdown', 10_000) && await until(page, () => globalThis.engine.features.get('racing').state === 'racing', 30_000)
+  check(await page.locator('.race-hud .finish').isHidden() && await radioKey.isVisible(), 'Retry closes the finish card and restores the Radio N cap')
   await page.evaluate(() => { const race = globalThis.engine.features.get('racing').race, g = race.course.checkpoints[0]; for (let k = -2; k <= 2; k++) race.report('player', g.at[0] + k * 10, g.at[1], g.floorM) })
   await page.waitForTimeout(600)
   const splitText = await page.evaluate(() => { const e = document.querySelector('.race-hud .split'); return e && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? e.innerText.replace(/\s+/g, ' ').trim() : '' })
