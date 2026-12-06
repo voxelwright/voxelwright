@@ -381,6 +381,8 @@ node scripts/frame-pace.mjs --compare out/before.json out/after.json            
 node scripts/frame-pace.mjs --race bay-to-broadway --mode quality --dist DIR --out out/race   # a race, countdown to finish, no human
 node scripts/frame-pace.mjs --race bay-to-broadway --mode performance --stall 5 --dist DIR --out out/race   # ... with a screenshot and the ring frames of every stall over 5 s
 node scripts/frame-pace.mjs --bench --scale 0.7 --sf --dist DIR --eval "..." --seconds 30 --out out/bench   # cost, not pacing: 1920x1080, scale pinned, vsync off
+node scripts/qa-gate-frames.mjs --race bay-to-broadway --dist <build> --out out/qa   # frame-pace's race run with screenshots at course stations and after a gate is taken (QA_CAPTURE=1 QA_GATE=2 QA_STATIONS=...; the header says all of them, #704)
+python3 -I scripts/blown-pixels.py frame.png ...                                  # the share of a frame that is at or near white
 ```
 
 Every report records the sizes it drew at under `run.sizes`: the CSS viewport, device pixels a CSS pixel (pinned to 1), the canvas's backbuffer, the render scale and the size the march drew, read at the start and end of recording. A run without `--size` is a 1280×720 viewport, so its backbuffer is 1280×720 whatever the display is. Gate 2's races on the 3440×1440 panel drew at 1280×720, and at the governor's 0.5 floor the march drew 640×360.
