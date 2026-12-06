@@ -22,7 +22,7 @@ import type { Born, Placed, SkinClip, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { decodeSurface } from './fine.ts'
-import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, stripTyres, type WheelProfile } from './wheels.ts'
 import { outsideAir, sculptCoupe } from './car-sculpt.ts'
 import {
   CUT_CAPSULE,
@@ -984,6 +984,14 @@ export function living(o: {
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
+  /** A mesh car's look without its tyres (`stripTyres`), one per look, so `carveWheelWells`' own cache (keyed by
+   * the array it is given) is hit for every car of one look. */
+  const stripped = new WeakMap<Uint16Array, Uint16Array>()
+  const strippedTyres = (kinds: Uint16Array, size: [number, number, number], per: number, low: [number, number, number], motor: Motor, profile: WheelProfile) => {
+    let out = stripped.get(kinds)
+    if (!out) stripped.set(kinds, out = stripTyres(kinds, size, per, low, motor, profile))
+    return out
+  }
   const filledOf = (kinds: Uint16Array) => {
     let n = filledCache.get(kinds)
     if (n !== undefined) return n
@@ -1353,7 +1361,12 @@ export function living(o: {
       const interior = i > 0 && f.per > 4
       const decodedRawSurface = typeof f.surface === 'string'
       const rawSurface = f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
-      let carved = carveWheels && !interior ? carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
+      // A mesh car's looks carry tyres for the street and the garage (sf/bake-mesh.mjs `fillTyres`, #584); awake, its
+      // wheels are drawn by the wheel pass in the same cylinders, so its look is carved from a copy without them.
+      const heroFeet = thing.hero?.wheels
+      const uncarved = carveWheels && !interior && heroFeet && heroFeet.feet.length === thing.motor.feet.length
+        ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
+      let carved = carveWheels && !interior ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       const kinds = carved ? carved.kinds : f.kinds
       const surface = carved ? carved.surface : rawSurface

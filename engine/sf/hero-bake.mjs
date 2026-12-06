@@ -201,6 +201,7 @@ export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutS
     marks: recipe.marks ?? [],
     normalSmoothZones: cutSpec.normalSmoothZones,
     paintFairing: cutSpec.paintFairing ?? null,
+    trimBands: cutSpec.trimBands ?? [],
     badges: cutSpec.badges,
     intake: cutSpec.intake,
   })
@@ -243,6 +244,17 @@ export function resolveHeroCutSpec(id, landmarks, cutSpecOverride = null) {
  * shut-line slicing, subtle 2-3 mm panel recesses, feature-preserving bilateral
  * fairing, and `(label, partId)`-preserving QEM reduction.
  */
+/**
+ * A hero's drawn wheels (`heroWheels`, page/wheels.ts `WheelProfile.feet`) from its source's wheels in fine cells:
+ * front left/right first, then rear left/right, as the motor lists its feet. The bake fills its looks' tyres from the
+ * same profile (sf/bake-mesh.mjs, #584).
+ */
+export const heroWheelsOf = (source) => [...source.wheels.slice(2).sort((a, b) => a.z - b.z), ...source.wheels.slice(0, 2).sort((a, b) => a.z - b.z)]
+  .map(wheel => ({
+    centerLat: wheel.z / 4, restHubY: wheel.y / 4, minY: wheel.ground / 4,
+    radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
+  }))
+
 export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, seats, bodyCoarse, mechanical, cutSpec = null, modules = null }) {
   const t0 = performance.now()
   const vehicleId = recipe?.id ?? recipe?.assetId ?? 'suv'
@@ -309,6 +321,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     marks: recipe.marks ?? [],
     normalSmoothZones: resolvedCutSpec.normalSmoothZones,
     paintFairing: resolvedCutSpec.paintFairing ?? null,
+    trimBands: resolvedCutSpec.trimBands ?? [],
     badges: resolvedCutSpec.badges,
     intake: resolvedCutSpec.intake,
     surfaceMask: true,
@@ -342,11 +355,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     heroLod1Bytes: lod1.bytes,
     heroLod1Charts: lod1.charts,
     // The simulation motor lists front left/right first, followed by rear left/right.
-    heroWheels: [...source.wheels.slice(2).sort((a, b) => a.z - b.z), ...source.wheels.slice(0, 2).sort((a, b) => a.z - b.z)]
-      .map(wheel => ({
-        centerLat: wheel.z / 4, restHubY: wheel.y / 4, minY: wheel.ground / 4,
-        radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
-      })),
+    heroWheels: heroWheelsOf(source),
     heroBadges: resolvedCutSpec.badges || null,
     // The livery (page/hero-livery.ts) with the bolt-on part its equipment rides, which plain paints hide.
     ...(resolvedCutSpec.livery ? { heroLivery: { ...resolvedCutSpec.livery,
