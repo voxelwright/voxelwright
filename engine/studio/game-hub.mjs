@@ -863,6 +863,7 @@ export class GameSessionHub {
     let ownedServer = null
     let ownedSite = null
     let browser = null
+    let pageDiagnostics = null
 
     try {
       const { chromium, CHROME, acquireGpuTurn, launchChrome } = await this.#loadRuntime()
@@ -928,6 +929,7 @@ export class GameSessionHub {
 
       const control = new SessionControl({ agentId, humanControlled: false })
       const diagnostics = { consoleErrors: [], pageErrors: [], httpErrors: [], counts: { consoleErrors: 0, pageErrors: 0, httpErrors: 0 } }
+      pageDiagnostics = diagnostics
       const record = {
         sessionId,
         kind: 'headless',
@@ -1071,6 +1073,11 @@ export class GameSessionHub {
         try { ownedSite?.stop?.() } catch { /* ignore */ }
         safeReleaseTurn()
         this.#stopIdleIfEmpty()
+      }
+      // A page that never came up says why in its own errors; the timeout alone does not.
+      if (err instanceof Error && pageDiagnostics) {
+        const said = [...pageDiagnostics.pageErrors.map((e) => `page error: ${e.message}`), ...pageDiagnostics.consoleErrors.map((e) => `console: ${e.text}`), ...pageDiagnostics.httpErrors.map((e) => `${e.status} ${e.url}${e.failure ? ` (${e.failure})` : ''}`)].slice(0, 8)
+        if (said.length) err.message += `\n  the page reported: ${said.join('\n  ')}`
       }
       throw err
     }

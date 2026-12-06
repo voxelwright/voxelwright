@@ -192,10 +192,15 @@ const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--us
 const chromeExe = process.env.CHROME_EXECUTABLE_PATH ? { executablePath: process.env.CHROME_EXECUTABLE_PATH }
   : process.env.CHROME_CHANNEL ? { channel: process.env.CHROME_CHANNEL }
     : process.platform === 'linux' ? { channel: 'chromium' } : { channel: 'chrome' }
+// VW_CHROME_HEADED=1 draws in a window (an Xvfb display): on a Colab T4 headless Chrome's GPU process crashed on the NVIDIA driver, headed did not.
+// VW_CHROME_ARGS: more Chrome switches for a host the defaults do not fit (a Colab GPU: scripts/colab-capture/run.sh). Its
+// --enable-features replaces ours: with two of that switch Chrome drew WebGPU on neither.
+const extraArgs = (process.env.VW_CHROME_ARGS ?? '').split(/\s+/).filter(Boolean)
+const ownsFeatures = extraArgs.some((a) => a.startsWith('--enable-features='))
 export const CHROME = {
   ...chromeExe,
-  headless: !has('headed'),
-  args: [...(process.platform === 'linux' ? linuxVulkan : ['--enable-unsafe-webgpu', '--use-angle=metal']), '--disable-gpu-shader-disk-cache'],
+  headless: !has('headed') && !process.env.VW_CHROME_HEADED,
+  args: [...(process.platform === 'linux' ? linuxVulkan : ['--enable-unsafe-webgpu', '--use-angle=metal']).filter((a) => !(ownsFeatures && a.startsWith('--enable-features='))), '--disable-gpu-shader-disk-cache', ...extraArgs],
 }
 
 // The static realm runs on Metal on the Mac and on the Ally's AMD GPU through headless Vulkan.

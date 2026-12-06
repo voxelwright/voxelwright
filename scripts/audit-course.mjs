@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Walks a race course and reports what is wrong along its corridor, so nobody chases it one screenshot at a time (#704).
 //
-//   node scripts/audit-course.mjs <course id> [--no-images] [--out DIR] [--release DIR] [--dist DIR]
+//   node scripts/audit-course.mjs <course id> [--no-images] [--out DIR] [--release DIR] [--dist DIR] [--limit N | --stations 1,25,50]
 //   node scripts/audit-course.mjs <course id> --reanalyse DIR     (image detectors over frames a run kept; no browser)
 //
 // Course ids are in engine/sf/races/sf-courses.json (bay-to-broadway, neon-alley-circuit, hillcrest-free-for-all).
@@ -873,6 +873,12 @@ export async function captureStations({ stations, cameras, size, out, dist: dist
     const spawned = await client.call('game_session_spawn', { realm: 'sf', viewport: size, at: first.slice(0, 3), look: first.slice(3, 5), hour, ...(distDir ? { distDir: resolve(distDir) } : {}) }, 660_000)
     sessionId = spawned.sessionId ?? spawned.id
     if (!sessionId) throw new Error(`game_session_spawn gave no session: ${JSON.stringify(spawned).slice(0, 300)}`)
+    // The page reports ready before its first view exists; a slower GPU takes longer to compile and stream what the view needs.
+    for (let waited = 0; waited < 300_000; waited += 2000) {
+      const ready = await client.call('game_eval', { sessionId, expression: `typeof engine.explore === 'function' || typeof engine.explore === 'object'` }).catch(() => null)
+      if (ready?.value === true) break
+      await sleep(2000)
+    }
     await client.call('game_act', { sessionId, action: 'explore' }, 180_000)
     for (const s of stations) {
       let cam = cameras.get(s.n), floorFrom = null
@@ -1121,7 +1127,7 @@ export function imagePass({ stations, frameDir, marks = null, expect = null, gro
 }
 
 /** Runs the whole audit; returns the report (and writes it, with the sheet, when `out` is given). */
-export async function audit({ courseId, images = true, out, release, graphs, dist: distDir, reanalyse = null, settleMs = 1500, limit = null, client = null }) {
+export async function audit({ courseId, images = true, out, release, graphs, dist: distDir, reanalyse = null, settleMs = 1500, limit = null, only = null, client = null }) {
   const doc = parseCourses(JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/sf-courses.json'), 'utf8')))
   const course = doc.courses.find((c) => c.id === courseId)
   if (!course) throw new Error(`No course "${courseId}"; the courses are ${doc.courses.map((c) => c.id).join(', ')}`)
@@ -1156,7 +1162,7 @@ export async function audit({ courseId, images = true, out, release, graphs, dis
       for (const t of ['FRAME_BLACK', 'CAMERA_BURIED', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST', 'MARKINGS_UNREAD']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
       notes.push('image pass skipped: it needs a staged release for the ground height')
     } else {
-      const todo = limit ? stations.slice(0, limit) : stations
+      const todo = only ? stations.filter((s) => only.includes(s.n)) : limit ? stations.slice(0, limit) : stations
       // A bore station's camera is put on the bore's floor at capture (boreFloorM); the tiles' ground stands only where there is no bore.
       const groundOf = (s) => tiles.groundAt(s.x, s.z) ?? 0
       if (!reanalyse) {
@@ -1194,11 +1200,11 @@ function decodeKept(stations, dir) {
 
 async function main() {
   const { values, positionals } = parseArgs({
-    options: { 'no-images': { type: 'boolean' }, out: { type: 'string' }, release: { type: 'string' }, graphs: { type: 'string' }, dist: { type: 'string' }, reanalyse: { type: 'string' }, 'settle-ms': { type: 'string' }, limit: { type: 'string' } },
+    options: { 'no-images': { type: 'boolean' }, out: { type: 'string' }, release: { type: 'string' }, graphs: { type: 'string' }, dist: { type: 'string' }, reanalyse: { type: 'string' }, 'settle-ms': { type: 'string' }, limit: { type: 'string' }, stations: { type: 'string' } },
     allowPositionals: true, strict: true,
   })
   if (positionals.length !== 1) throw new Error('Say which course: node scripts/audit-course.mjs <course id> [--no-images] (ids are in engine/sf/races/sf-courses.json)')
-  const report = await audit({ courseId: positionals[0], images: !values['no-images'], out: values.out, release: values.release, graphs: values.graphs, dist: values.dist, reanalyse: values.reanalyse ?? null, settleMs: Number(values['settle-ms'] ?? 1500), limit: values.limit ? Number(values.limit) : null })
+  const report = await audit({ courseId: positionals[0], images: !values['no-images'], out: values.out, release: values.release, graphs: values.graphs, dist: values.dist, reanalyse: values.reanalyse ?? null, settleMs: Number(values['settle-ms'] ?? 1500), limit: values.limit ? Number(values.limit) : null, only: values.stations ? values.stations.split(',').map(Number) : null })
   console.log(`${report.course.name} (${report.course.id} rev ${report.course.rev}): ${report.lengthM} m, ${report.stations.length} stations`)
   for (const n of report.notes) console.log(`note: ${n}`)
   for (const l of report.summary) console.log(l)
