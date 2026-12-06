@@ -38,7 +38,7 @@ export function decodeHms(bytes) {
     for (let k = 0; k < 3; k++) positions[v * 3 + k] = half(dv.getUint16(o + k * 2, true))
     const n = unoct(dv.getInt16(o + 8, true), dv.getInt16(o + 10, true))
     normals.set(n, v * 3)
-    uvs[v * 2] = half(dv.getUint16(o + 12, true)); uvs[v * 2 + 1] = half(dv.getUint16(o + 14, true))
+    uvs[v * 2] = dv.getUint16(o + 12, true) / 65535; uvs[v * 2 + 1] = dv.getUint16(o + 14, true) / 65535
     layer[v] = bytes[o + 16]; flags[v] = bytes[o + 17]; sub[v] = bytes[o + 18]; part[v] = bytes[o + 19]
   }
   const indices = new Uint16Array(ic)
