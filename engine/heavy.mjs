@@ -29,7 +29,8 @@
 //
 // Kinds: bake (workbench.mjs bake --offline), capture (workbench.mjs run), cut (sf/hero-mask-draft.mjs), fair
 // (sf/source-fair.mjs) take that script's arguments; split, cpu and gpu take a whole command.
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
@@ -37,14 +38,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const SELF = fileURLToPath(import.meta.url)
 const WORKTREE = resolve(dirname(SELF), '..')
-const VILLAGE = join(homedir(), '.village')
-export const HEAVY_HOME = join(VILLAGE, 'heavy')
-export const LEGACY_LOCK = join(VILLAGE, 'heavy.lock')
+/** The machine's data root (VW_DATA_ROOT, else ~/.village): the queue's tickets, log and heavy.lock live under it. */
+export const DATA_ROOT = resolve(process.env.VW_DATA_ROOT || join(homedir(), '.village'))
+export const HEAVY_HOME = join(DATA_ROOT, 'heavy')
+export const LEGACY_LOCK = join(DATA_ROOT, 'heavy.lock')
 export const JOBS_ROOT = join(homedir(), '.cache', 'vw-heavy')
 const TICKETS = join(HEAVY_HOME, 'tickets')
 const LOG = join(HEAVY_HOME, 'log.jsonl')
 const CONFIG = join(HEAVY_HOME, 'config.json')
-const TURNS_DIR = join(VILLAGE, 'engine', 'turns')
+/** engine/test/kit.mjs's GPU turns, always under ~/.village whatever the data root. */
+const TURNS_DIR = join(homedir(), '.village', 'engine', 'turns')
 /** Exit code of an attempt that could not have a GPU turn in time: the lock is given back and the job tried again. */
 const RETRY = 75
 /**
@@ -61,24 +64,59 @@ export const LOCAL_HOST = hostname()
 /** The value a script's `--name` flag has in `args`, or undefined. */
 const valueOf = (args, name) => { const i = args.indexOf(`--${name}`); if (i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--')) return args[i + 1]; return args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) }
 /**
- * The files a job reads and writes, as absolute paths: those named on submit (`--input`, `--output`) and, for the kinds
- * the queue knows, those in their own arguments. A job record names them so a job never depends on a shared working
- * folder or on what an earlier job left without saying so (a capture's input is the folder its bake wrote).
+ * The files a job reads and writes: those named on submit (`--input`, `--output`) and, for the kinds the queue knows,
+ * those in their own arguments. Each is `{ path, equal, asset? }`: an absolute path, how a copy made elsewhere counts as
+ * the same (`byte`; `content`, a bake's records compared as data, as ~/.cache/vw-hosts/cmpbake.mjs does; `pixels`, a
+ * capture's frames), and for a folder of baked assets the id whose files are meant. Their sha256 are filled in as the
+ * job starts (inputs) and ends (outputs). A job record names them so it never depends on a shared working folder or
+ * on what an earlier job left without saying so: a capture's inputs are the bake's record, sidecars and provenance.
  */
-export function jobFiles(kind, args, { inputs = [], outputs = [] } = {}, cwd = process.cwd()) {
-  const abs = (p) => (p ? resolve(cwd, p) : null)
-  const ins = [...inputs], outs = [...outputs]
+export function jobFiles(kind, args, { inputs = [], outputs = [], assetId = null } = {}, cwd = process.cwd()) {
+  const at = (path, equal, asset) => (path ? { path: resolve(cwd, path), equal, ...(asset ? { asset } : {}) } : null)
+  const ins = inputs.map((p) => at(p, 'byte')), outs = outputs.map((p) => at(p, 'byte'))
+  const assets = join(WORKTREE, '.voxelwright', 'workbench', 'assets')
   if (kind === 'bake') {
     const glb = args.find((a, i) => !a.startsWith('--') && (i === 0 || !args[i - 1].startsWith('--') || ['--hero-only', '--no-cache', '--no-provenance', '--swap', '--offline'].includes(args[i - 1])))
-    ins.push(glb, valueOf(args, 'masks'))
-    outs.push(valueOf(args, 'out-dir') ?? join(WORKTREE, '.voxelwright', 'workbench', 'assets'))
+    ins.push(at(glb, 'byte'), at(valueOf(args, 'masks'), 'byte'))
+    outs.push(at(valueOf(args, 'out-dir') ?? assets, 'content', valueOf(args, 'id')))
   }
   if (kind === 'capture') {
-    ins.push(valueOf(args, 'workbench-dir') ?? join(WORKTREE, '.voxelwright', 'workbench', 'assets'), valueOf(args, 'refs'), valueOf(args, 'glb'))
-    outs.push(valueOf(args, 'out'))
+    ins.push(at(valueOf(args, 'workbench-dir') ?? assets, 'content', assetId), at(valueOf(args, 'refs'), 'byte'), at(valueOf(args, 'glb'), 'byte'))
+    outs.push(at(valueOf(args, 'out'), 'pixels'))
   }
-  const uniq = (list) => [...new Set(list.filter(Boolean).map(abs))]
+  const seen = new Set()
+  const uniq = (list) => list.filter((e) => e && !seen.has(`${e.path}|${e.asset ?? ''}`) && seen.add(`${e.path}|${e.asset ?? ''}`))
   return { inputs: uniq(ins), outputs: uniq(outs) }
+}
+
+/** A baked asset's own files in `dir`: its record, provenance and every sidecar the record names. */
+export function assetFiles(dir, id) {
+  const files = [`${id}.json`, `${id}.prov.json`, `${id}.prov.bin`]
+  const record = readJson(join(dir, `${id}.json`))
+  for (const d of [record?.heroMesh, record?.heroLod1, record?.heroSurfaceMask, ...(record?.heroSubMeshes ?? []).map((s) => s?.descriptor)]) if (d?.url) files.push(d.url)
+  return files.map((f) => join(dir, f)).filter((f) => existsSync(f))
+}
+const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+/** Fills in an entry's sha256: a file's own, or for a folder each file's (`files`) and one over their list; null if missing. */
+export function hashEntry(entry) {
+  const out = { ...entry, sha256: null }
+  try {
+    if (!existsSync(entry.path)) return out
+    if (!statSync(entry.path).isDirectory()) return { ...out, sha256: sha256(entry.path) }
+    const list = entry.asset ? assetFiles(entry.path, entry.asset) : []
+    if (!entry.asset) {
+      const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walk(p); else if (e.isFile() && list.length < 5000) list.push(p) } }
+      walk(entry.path)
+    }
+    const files = list.sort().map((p) => ({ path: relative(entry.path, p), sha256: sha256(p) }))
+    return { ...out, files, sha256: createHash('sha256').update(files.map((f) => `${f.sha256}  ${f.path}\n`).join('')).digest('hex') }
+  } catch { return out }
+}
+/** What a job needs of a host: Node 24 or newer, hardware WebGPU for a GPU job, and the memory its kind last took here. */
+const requirements = (kind, label, cls) => {
+  const like = readLog().filter((e) => e.kind === kind && e.peakRssMb && e.code === 0)
+  const same = like.filter((e) => e.label === label)
+  return { node: '>=24', webgpu: cls === 'gpu', peakRamMb: (same.at(-1) ?? like.at(-1))?.peakRssMb ?? null }
 }
 const node = process.execPath
 const script = (rel) => (args) => [node, join(WORKTREE, rel), ...args]
@@ -130,12 +168,14 @@ const sameLine = (a, b, overlap) => !overlap || a.cls === b.cls
 
 /** Appends one finished job to the log, with its times. */
 const logJob = (t, code, how) => {
-  const ranFrom = t.turnAt ?? t.started
+  const ranFrom = t.turnAt ?? t.started, ended = Date.now()
   const entry = {
-    id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, worktree: t.worktree, cwd: t.cwd, argv: t.argv,
-    inputs: t.inputs ?? [], outputs: t.outputs ?? [],
-    submitted: t.submitted, started: t.started ?? null, turnAt: t.turnAt ?? null, ended: Date.now(),
-    waitMs: ranFrom ? ranFrom - t.submitted : null, runMs: ranFrom ? Date.now() - ranFrom : null,
+    id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, dataRoot: t.dataRoot ?? DATA_ROOT, requires: t.requires ?? null,
+    worktree: t.worktree, cwd: t.cwd, argv: t.argv, inputs: t.inputs ?? [], outputs: t.outputs ?? [],
+    submitted: t.submitted, lockAsked: t.lockAsked ?? null, started: t.started ?? null, turnAt: t.turnAt ?? null, ended,
+    // Waiting in line, then for heavy.lock, then (a GPU job) for its turn: each apart, and the run itself.
+    queueWaitMs: t.lockAsked ? t.lockAsked - t.submitted : null, lockWaitMs: t.started && t.lockAsked ? t.started - t.lockAsked : null,
+    waitMs: ranFrom ? ranFrom - t.submitted : null, runMs: ranFrom ? ended - ranFrom : null,
     positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, code, how,
   }
   mkdirSync(HEAVY_HOME, { recursive: true })
@@ -194,7 +234,7 @@ export function legacyLock() {
   return { held, waiting }
 }
 
-function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), inputs = [], outputs = [] } = {}) {
+function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
   const k = KINDS[kind]
   if (!k) throw new Error(`unknown kind "${kind}": one of ${Object.keys(KINDS).join(', ')}`)
   if (!(prio in PRIO)) throw new Error(`--prio is high, normal or low, not "${prio}"`)
@@ -204,7 +244,10 @@ function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), 
   const submitted = Date.now()
   const id = `${submitted}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`
   const overlap = readConfig().overlap
-  const ticket = { id, kind, cls: k.cls, prio: PRIO[prio], label, host: LOCAL_HOST, worktree: WORKTREE, cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs }, cwd), submitted, state: 'waiting', attempts: 0 }
+  const ticket = {
+    id, kind, cls: k.cls, prio: PRIO[prio], label, host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
+    worktree: WORKTREE, cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
+  }
   ticket.positionAtSubmit = liveTickets().filter((o) => sameLine(o, ticket, overlap) && order(o, ticket) < 0).length
   mkdirSync(jobDir(id), { recursive: true })
   writeJson(ticketFile(id), ticket)
@@ -269,6 +312,7 @@ async function runner(id) {
         console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) has a GPU turn; taking ${LEGACY_LOCK}`)
       } else console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}`)
       const wait = lent ? ['-w', String(LOCK_WAIT_WITH_TURN), '-E', String(RETRY)] : []
+      updateTicket(id, { lockAsked: Date.now() })
       child = spawn('flock', [...wait, overlap ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
         cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}) },
       })
@@ -345,8 +389,10 @@ export function jobDaemons(id) {
 
 /** Inside the lock: a GPU turn for a GPU job, the job itself, and everything it started stopped after. */
 async function exec(id) {
-  const t = updateTicket(id, { exec: me(), started: Date.now(), turnAt: null })
-  if (!t) process.exit(1)
+  const t0 = updateTicket(id, { exec: me(), started: Date.now(), turnAt: null })
+  if (!t0) process.exit(1)
+  // What the job reads, as it is now (the bake it captures may have finished after it was submitted).
+  const t = updateTicket(id, { inputs: (t0.inputs ?? []).map(hashEntry) })
   const dir = jobDir(id), tmp = join(dir, 'tmp')
   mkdirSync(tmp, { recursive: true })
   const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
@@ -381,7 +427,7 @@ async function exec(id) {
     job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
   })
   clearInterval(sampler)
-  updateTicket(id, { peakRssMb })
+  updateTicket(id, { peakRssMb, outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
   // Whatever the job left: its own process group, then any daemon its state file names (spawned detached, so in a
   // group of its own), each by its process number.
   await stopPid(job.pid, 2000)
@@ -408,6 +454,8 @@ async function waitFor(id, maxMs = Infinity) {
       console.log(`${tail}\nheavy: ${id} ${ended.how} (exit ${ended.code}): waited ${secs(ended.waitMs)}, ran ${secs(ended.runMs)}; log ${log}`)
       return ended.code ?? 1
     }
+    // A job whose runner and job have both ended with no exit record is logged as lost here (never as done).
+    liveTickets()
     const t = readTicket(id)
     if (!t && !readLog().some((e) => e.id === id)) {
       await sleep(1000)
@@ -531,7 +579,15 @@ async function main() {
   const kind = submitOnly ? argv[0] : cmd
   if (!KINDS[kind]) { console.log(`heavy: unknown command or kind "${kind}"\n${USAGE}`); return 2 }
   const { opts, rest } = parseHeavyArgs(submitOnly ? argv.slice(1) : argv)
-  const job = submit(kind, rest, { prio: opts.prio ?? 'normal', label: opts.label ?? '', inputs: opts.inputs ?? [], outputs: opts.outputs ?? [] })
+  // A capture's asset, so its record names the bake's files it reads.
+  let assetId = null
+  if (kind === 'capture' && rest[0]) {
+    try {
+      const { resolveWorkbenchSuite } = await import(pathToFileURL(join(WORKTREE, 'engine', 'sf', 'workbench-suites.mjs')).href)
+      assetId = resolveWorkbenchSuite(rest[0], valueOf(rest, 'shots')).assetId
+    } catch { /* a suite it cannot read: the folder alone */ }
+  }
+  const job = submit(kind, rest, { prio: opts.prio ?? 'normal', label: opts.label ?? '', inputs: opts.inputs ?? [], outputs: opts.outputs ?? [], assetId })
   console.log(JSON.stringify(job))
   if (submitOnly) return 0
   return waitFor(job.id)

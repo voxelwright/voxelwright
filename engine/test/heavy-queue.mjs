@@ -3,6 +3,7 @@
 //
 //   node test/heavy-queue.mjs
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -72,10 +73,10 @@ try {
     const ordered = ['a', 'b', 'c'].map((n) => s[n]).sort((x, y) => x.start - y.start)
     check(ordered.every((x, i) => i === 0 || x.start >= ordered[i - 1].end), 'a cpu and a gpu job never ran at once (overlap off)')
     check(done.every((e) => Number.isFinite(e.waitMs) && Number.isFinite(e.runMs) && Number.isInteger(e.positionAtSubmit)), 'the log has each job\'s place in line, wait and run time')
-    check(byLabel.a?.inputs?.[0]?.endsWith('in.txt') && byLabel.a.outputs?.[0] === file, 'and those named on submit (--input, --output)')
+    check(byLabel.a?.inputs?.[0]?.path?.endsWith('in.txt') && byLabel.a.outputs?.[0]?.path === file, 'and those named on submit (--input, --output)')
     check(byLabel.b?.positionAtSubmit === 1 && byLabel.c?.positionAtSubmit === 2, `places in line when each came (b ${byLabel.b?.positionAtSubmit}, c ${byLabel.c?.positionAtSubmit})`)
     check(byLabel.d?.argv?.includes('--offline') && byLabel.d.code !== 0, 'a bake runs in a fresh process (--offline), whatever daemon is up')
-    check(byLabel.d?.host && byLabel.d.inputs?.[0] === join(home, 'no-such.glb') && byLabel.d.outputs?.[0]?.endsWith(join('.voxelwright', 'workbench', 'assets')), 'a job record names its host and the files a bake reads and writes')
+    check(byLabel.d?.host && byLabel.d.inputs?.[0]?.path === join(home, 'no-such.glb') && byLabel.d.outputs?.[0]?.path?.endsWith(join('.voxelwright', 'workbench', 'assets')) && byLabel.d.outputs[0].asset === 'zz' && byLabel.d.outputs[0].equal === 'content', 'a job record names its host and the files a bake reads and writes')
     check(byLabel.a.waitMs < 2000 && byLabel.c.waitMs >= 1500, `waits are measured (a ${byLabel.a.waitMs} ms, c ${byLabel.c.waitMs} ms)`)
   }
 
@@ -182,6 +183,30 @@ try {
     check(g?.code === 0 && Number.isFinite(g.turnAt), `the GPU job ran once a turn was free (${g?.attempts} tries)`)
     const s = spans(file)
     check(s.c?.end < s.g?.start, 'a cpu job behind it was not held up while every turn was held elsewhere')
+  }
+
+  // ── A job whose runner ends with no exit record is lost, never done ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const job = submit(env, ['cpu', '--', process.execPath, '-e', 'setTimeout(() => {}, 1500)'])
+    await sleep(700)
+    process.kill(job.runnerPid, 'SIGKILL')
+    const w = heavy(env, ['wait', job.id, '--max', '20'])
+    const [e] = log(home)
+    check(e?.how?.startsWith('lost') && e.code === null && w.code !== 0 && w.code !== 124, `a job whose runner was killed is logged lost, and wait fails (${e?.how}, exit ${w.code})`)
+  }
+
+  // ── The record: host, data root, requirements, inputs and outputs with sha256 and how they compare, times apart ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const out = join(home, 'out.txt'), input = join(home, 'in.txt')
+    writeFileSync(input, 'abc')
+    submit(env, ['gpu', '--input', input, '--output', out, '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(out)}, 'xyz')`])
+    const [e] = await logged(home, 1)
+    const sha = (t) => createHash('sha256').update(t).digest('hex')
+    check(e?.host && e.dataRoot === join(home, '.village') && e.requires?.node === '>=24' && e.requires.webgpu === true, `host, data root and requirements (${JSON.stringify(e?.requires)})`)
+    check(e?.inputs?.[0]?.sha256 === sha('abc') && e.inputs[0].equal === 'byte' && e.outputs?.[0]?.sha256 === sha('xyz'), 'inputs hashed as the job started, outputs as it ended')
+    check(Number.isFinite(e?.queueWaitMs) && Number.isFinite(e?.lockWaitMs) && Number.isFinite(e?.runMs), `wait in line, wait for the lock and run time apart (${e?.queueWaitMs}/${e?.lockWaitMs}/${e?.runMs} ms)`)
   }
 
   // ── Freshness: a job runs the submitting worktree's own code ──
