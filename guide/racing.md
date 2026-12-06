@@ -119,7 +119,7 @@ R is also the page's key for rain and, while driving, the radio ([keys.ts](https
 - a fainter column over the gate after it;
 - a ring on the road as wide as the gate;
 - a chevron over the next gate pointing on to the one after;
-- a burst of light, 0.7 s long, when a gate is taken.
+- a burst of light, 0.7 s long, when a gate is taken: a ring spreading on the road and a column that thins as it fades. The racer who took the gate is inside it, so the column fades near the eye as a standing one does, and neither is bright enough to bloom by night (at 2 and 1.5 it whited out the picture at the Broadway Tunnel's east portal).
 
 A column is nearly as bright at its top as at the street, since the top is the part seen over a hill. It fades out over its last fifth. The next gate is cyan and the finish is amber. In an open race every remaining gate glows, the nearest brightest. A covered gate, such as the tunnel bore, gets a 4.5 m beacon on the bore's floor rather than a column through Russian Hill. Far away, a column widens so its core stays about 2.5 pixels wide. Close up it fades: from 32 m away, and gone at 8 m.
 
