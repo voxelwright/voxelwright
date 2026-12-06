@@ -8,6 +8,7 @@
 // and the field. Importing it loads no wasm.
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { specFaults } from '../page/wheel-spec.ts'
 import { cabinKind as k, grey, hue } from './cabin-kinds.mjs'
 import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
 import { buildPiousCuts } from './cars/pious-cuts.mjs'
@@ -184,7 +185,8 @@ const civilian = (paint, { badges = true } = {}) => [
  * mask's `projection.pose` is bound to); `cuts` (its cut spec, `(landmarks) => spec`); `cabin` (`look`, the colours
  * cabin.mjs lays its voxel cabin in; `panes`, the glass sockets the hero cabin returns; `dPillarBaffles`; `seals`, see
  * `RICHTER_SEALS`; optional `windscreenApron`, false to keep a raked windscreen's side returns out of the side
- * view); `wheels` (its drawn wheels, page/wheels.ts); `handling` (its motor, sf/fleet.mjs's form);
+ * view); `wheels` (its wheel spec, page/wheel-spec.ts: tyre sizes, kinds, rims and finishes per axle, from which its
+ * drawn wheels, `heroWheels` and foot reach derive); `handling` (its motor, sf/fleet.mjs's form);
  * `colours` (its variants); `glbs` (file names `sf/cars.mjs --baked <dir>` looks for); `glb` (the workbench's default
  * source); `refs` (the reference pack whose `manifest.json` `--refs` compares against); `workbench` (`suites`, built-in
  * suite name to shots, and `crops`, shot name to 4x crop boxes at `ROI_REF_SIZE`).
@@ -240,7 +242,15 @@ const HEROES = {
       seals: RICHTER_SEALS,
     },
     // Bright machined double-spoke Y wheels with cobalt calipers and crimson centre caps.
-    wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
+    // Real car (the references): BMW X3 M40i (G01 LCI) on 20 in staggered performance tyres, 245/45R20 and
+    // 275/40R20 (BMW's spec); its side reference reads .333 (sf/gates/tyres.mjs), the front tyre .334. Both fit the
+    // split's arches (+3.8%, wheel-fit.mjs). Offsets nominal.
+    wheels: {
+      front: { tyre: '245/45R20', kind: 'performance', rim: 'split-5', finish: 'machined-silver', offset: 27 },
+      rear: { tyre: '275/40R20', kind: 'performance', rim: 'split-5', finish: 'machined-silver', offset: 43 },
+      caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16],
+      oem: { car: 'BMW X3 M40i (G01 LCI)', front: '245/45R20', rear: '275/40R20', source: 'richter-refs generated/side-profile-studio.jpg and web/g01-lci-m40i-3q.jpg; BMW tyre spec' },
+    },
     // Twin angular blades and an amber brow; its corner lenses are indicators; the raised pincer tail lamps.
     lamps: { head: 'blade', brow: true, aux: 'amber', tail: 'pincer' },
     // A confident, high-grip hill climber (151 km/h).
@@ -291,7 +301,15 @@ const HEROES = {
       },
     },
     // Split five-spoke Y wheels in satin black paint over red calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // The source's car is the generated orthos' (patrol-refs generated/left.png, a Camaro SS 1LE-like coupe, not the
+    // Mustang GT of photos/): Chevrolet's 1LE runs 285/30ZR20 and 305/30ZR20. Its side view reads .24 (sf/gates/tyres.mjs);
+    // the front draws .244. Both fit the split (+2.0%, +3.8%; wheel-fit.mjs). Offsets nominal.
+    wheels: {
+      front: { tyre: '285/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 23 },
+      rear: { tyre: '305/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 43 },
+      caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Chevrolet Camaro SS 1LE (the generated orthos); photos/ are a Mustang GT on 255/40R19 and 275/40R19', front: '285/30ZR20', rear: '305/30ZR20', source: 'patrol-refs generated/left.png; Chevrolet 1LE spec' },
+    },
     // A slim lamp with its guide along the lower edge; white running hooks in the bumper; twin-ring tail lamps.
     lamps: { head: 'strip', brow: false, aux: 'white', tail: 'rings' },
     // A rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h).
@@ -349,7 +367,14 @@ const HEROES = {
       },
     },
     // Ten thin graphite spokes in five pairs over yellow calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.32, 0.33, 0.345], caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // Real car: Porsche 911 Turbo S (992) on 255/35ZR20 and 315/30ZR21. The front fits (+3.2%); the rear is 7.9%
+    // taller than the split's wheel, so it is the fitment's nearest size at the 21 in tyre's sidewall ratio (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '255/35R20', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 50 },
+      rear: { tyre: '295/30R19', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 54 },
+      caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034],
+      oem: { car: 'Porsche 911 Turbo S (992)', front: '255/35ZR20', rear: '315/30ZR21', source: 'steiner-refs photos/ (992 Turbo S); Porsche tyre spec' },
+    },
     // Round lamps with four light-guide points; white blades over the intakes; one light bar across the tail.
     lamps: { head: 'ring', brow: false, aux: 'white', tail: 'bar' },
     // Rear-engine, all-wheel grip, the quickest off the line (209 km/h).
@@ -398,7 +423,13 @@ const HEROES = {
       },
     },
     // Ten machined spokes in five pairs, dark pockets, grey calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], rimFinish: [0.78, 0.36], caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // Real car: Toyota Prius Limited (2023) on 195/50R19 all-season tyres, 6.8% taller than the split's wheel: the
+    // fitment's nearest size at its sidewall ratio (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '185/50R18', kind: 'all-season', rim: 'split-5', finish: 'machined-silver', offset: 40 },
+      caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034],
+      oem: { car: 'Toyota Prius Limited (2023)', front: '195/50R19', source: 'pious-refs photos/photo-side.jpg (Limited); Toyota spec' },
+    },
     // A light front-drive hybrid hatch: gentle power, sure-footed (137 km/h).
     handling: { power: 72, top: 380, grip: 1.30, steer: 0.56, tough: 380, sport: 0.10, heavy: 0.0 },
     panoramicRoof: false,
@@ -443,7 +474,13 @@ const HEROES = {
       },
     },
     // Five split spokes in gloss black over black calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.30], caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // Real car: Toyota RAV4 Hybrid XLE (2019-) on 225/60R18 all-season tyres, 5.2% taller than the split's wheel: the
+    // fitment's nearest size at its sidewall ratio (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '235/55R17', kind: 'all-season', rim: 'split-5', finish: 'gloss-black', offset: 35 },
+      caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034],
+      oem: { car: 'Toyota RAV4 Hybrid XLE (XA50)', front: '225/60R18', source: 'rove-refs photos/ (RAV4 Hybrid); Toyota spec' },
+    },
     // A tall all-wheel-drive hybrid: steady, tough, a little heavy (144 km/h).
     handling: { power: 80, top: 400, grip: 1.32, steer: 0.52, tough: 440, sport: 0.05, heavy: 0.20 },
     panoramicRoof: false,
@@ -486,7 +523,13 @@ const HEROES = {
       seals: { columns: [[163.0, 48.5, 31.0], [158.0, 48.5, 31.0], [148.0, 48.1, 31.0], [130.0, 47.7, 31.0], [112.0, 47.5, 31.0]], inset: 2.8 },
     },
     // Satin black aero wheels over dark calipers.
-    wheels: { spokes: 6, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Real car: Tesla Cybertruck Foundation Series on 285/65R20 all-terrain tyres, 10.9% taller than the split's
+    // wheel: the fitment's nearest size at its sidewall ratio (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '285/60R18', kind: 'all-terrain', rim: 'aero-6', finish: 'satin-black', offset: 40 },
+      caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Tesla Cybertruck Foundation Series', front: '285/65R20', source: 'polygon-refs photos/ (Foundation Series); Tesla spec' },
+    },
     // A heavy, quick electric truck (180 km/h).
     handling: { power: 150, top: 500, grip: 1.25, steer: 0.48, tough: 620, sport: 0.3, heavy: 0.7 },
     panoramicRoof: false,
@@ -531,7 +574,14 @@ const HEROES = {
       seals: { columns: [[131.0, 25.5, 19.0], [126.0, 26.0, 19.0], [116.0, 26.8, 19.0], [100.0, 28.2, 19.0], [84.0, 29.6, 19.0]], inset: 2.8 },
     },
     // Black five-spoke wheels with a polished lip over red calipers.
-    wheels: { spokes: 5, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.4], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Real car: Lamborghini Diablo SV on 235/40ZR18 and 335/30ZR18, 8.8% and 8.2% taller than the split's wheels (the
+    // front would clear its arch by 3 mm): the fitment's nearest sizes at their sidewall ratios (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '245/35R16', kind: 'performance', rim: 'star-5', finish: 'black', offset: 30 },
+      rear: { tyre: '325/30R17', kind: 'performance', rim: 'star-5', finish: 'black', offset: 45 },
+      caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Lamborghini Diablo SV', front: '235/40ZR18', rear: '335/30ZR18', source: 'furia-refs photos/ (Diablo SV); Lamborghini spec' },
+    },
     // A mid-engine V12 wedge: the fastest top end, a handful to steer (225 km/h).
     handling: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05 },
     panoramicRoof: false,
@@ -571,7 +621,14 @@ const HEROES = {
       seals: { columns: [[110.0, 35.0, 23.0], [105.0, 35.0, 23.0], [95.0, 34.8, 23.0], [80.0, 34.5, 23.0], [64.0, 34.2, 23.0]], inset: 2.8 },
     },
     // Black ten-spoke wheels over red calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.4], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Real car: Aston Martin Vantage (2019-) on 255/40ZR20 and 295/35ZR20, 4.8% and 5.2% taller than the split's
+    // wheels: the fitment's nearest sizes at their sidewall ratios (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '245/40R19', kind: 'performance', rim: 'split-5', finish: 'black', offset: 41 },
+      rear: { tyre: '285/35R19', kind: 'performance', rim: 'split-5', finish: 'black', offset: 61 },
+      caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Aston Martin Vantage (2019)', front: '255/40ZR20', rear: '295/35ZR20', source: 'adler-refs photos/ (Vantage); Aston Martin spec' },
+    },
     // A front-engine V8 grand tourer: strong and planted (212 km/h).
     handling: { power: 150, top: 590, grip: 1.40, steer: 0.55, tough: 440, sport: 0.8, heavy: 0.15 },
     panoramicRoof: false,
@@ -643,6 +700,8 @@ export function defineHeroVehicles(table) {
       for (const s of list) shots.add(s.name)
     }
     for (const shot of Object.keys(hero.workbench.crops)) if (!shots.has(shot)) throw fail(`crops for shot "${shot}", which none of its suites has`)
+    const wheelFaults = specFaults(hero.wheels)
+    if (wheelFaults.length) throw fail(`"wheels": ${wheelFaults.join('; ')}`)
     if (hero.lamps !== undefined) {
       const lamps = hero.lamps
       if (!lamps || typeof lamps !== 'object') throw fail('"lamps" is not an object')

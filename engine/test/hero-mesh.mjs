@@ -28,6 +28,7 @@ import { defineHeroVehicles, HERO_VEHICLES, heroBakeOptions, REQUIRED } from '..
 import { heroKeptLines, mergePrimaryWithExistingCabin } from '../sf/cars.mjs'
 import { CABINS } from '../sf/cabin.mjs'
 import { WHEEL_PRESETS } from '../sf/bake-mesh.mjs'
+import { wheelLook } from '../page/wheel-spec.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { CUT_SPECS } from '../sf/hero-bake.mjs'
 import { WORKBENCH_SUITE_ASSETS } from '../sf/workbench-suites.mjs'
@@ -854,7 +855,7 @@ test('a hero is one registry entry: every table reads it, and a missing field th
   for (const h of Object.values(HERO_VEHICLES)) {
     assert.equal(CUT_SPECS[h.id], h.cuts, `${h.id} cut spec`)
     assert.equal(CABINS[h.id], h.cabin.look, `${h.id} cabin colours`)
-    assert.equal(WHEEL_PRESETS[h.id], h.wheels, `${h.id} wheels`)
+    assert.deepEqual(WHEEL_PRESETS[h.id], wheelLook(h.wheels), `${h.id} wheels, drawn from its wheel spec`)
     assert.equal(HANDLING[h.id], h.handling, `${h.id} handling`)
     assert.ok(Object.keys(h.workbench.suites).every((suite) => WORKBENCH_SUITE_ASSETS[suite] === h.id), `${h.id} suites`)
     // A registered hero with no reviewed mask would bake as a plain car without complaint.

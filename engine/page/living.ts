@@ -61,7 +61,17 @@ export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; 
   /** The rim's finish, `[metallic, roughness]` of its spokes and lip: left out, polished alloy (`[0.78, 0.36]`); a painted or powder-coated wheel `[0, 0.5]`. */
   rimFinish?: [number, number]
   /** One baked hero rim centre (`bakeHeroRimCenter`, VERT_FLOATS = 15 per vertex, base64 little-endian f32) drawn on all four wheels in place of the procedural spokes. */
-  rimMesh?: { count: number; dataB64: string } }
+  rimMesh?: { count: number; dataB64: string }
+  /**
+   * Derived from a car's wheel spec (page/wheel-spec.ts `wheelLook`, #584): the rim design's spoke shape (`mesh`: thin
+   * split spokes; `dish`: spokes deep behind the lip; `steelie`: a hubcap over a steel wheel), how deep the spokes sit
+   * (`dish`, 0 flat to 1 deep) and whether a full hubcap covers them; the tyre kind's tread (`rib`, `block` or a
+   * `slick`'s plain crown), shoulder roundness (0 square to 1 round) and sidewall lettering.
+   */
+  shape?: 'straight' | 'swept' | 'split' | 'mesh' | 'dish' | 'steelie'; dish?: number; hubcap?: boolean
+  tread?: 'rib' | 'block' | 'slick'; shoulder?: number; lettering?: boolean
+  /** The rear axle's look when it differs from the front's (a staggered car); its rear feet (those that do not steer) draw it. */
+  rear?: WheelLook }
 /** The motor's numbers in the order the core reads them (with optional trailing `[sport, heavy]` traits). */
 export const numbers = (m: Motor) => Float32Array.from([
   m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough,

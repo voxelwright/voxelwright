@@ -1,0 +1,154 @@
+// Wheels and tyres (#584, page/wheel-spec.ts): the size math, that the drawn wheel stands each car's tyre as its spec
+// says (the m13 defect: every car drew a .338 sidewall from one `size: 0.72`, the patrol 41% taller than its
+// reference's .24), that the foot's reach rests the hub a tyre's radius up, the fitment proposals and the swap rules.
+//
+//   node test/wheel-spec.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { buildWheelMesh, axleLook } from '../page/wheels.ts'
+import {
+  axleCells, footStart, formatTyreSize, parseTyreSize, proposeTyres, RIM_DESIGNS, RIM_FINISHES, rimShare, sizeProfile,
+  specFaults, SUSPENSION_SAG, swapWheel, TYRE_KINDS, tyreDims, wheelLook,
+} from '../page/wheel-spec.ts'
+import { HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
+
+const VERT = 15, TREAD = 1, SIDEWALL = 2, MACHINED = 3
+let passed = 0
+const test = (name, fn) => { fn(); passed++; console.log(`ok - ${name}`) }
+
+/** What sf/gates/tyres.mjs reads off a drawn wheel: (tread crown radius - rim lip radius) / rim lip radius. */
+function drawnSidewall(mesh) {
+  let outer = 0, lip = 0
+  for (let o = 0; o < mesh.length; o += VERT) {
+    const r = Math.hypot(mesh[o], mesh[o + 1]), kind = mesh[o + 13]
+    if (kind === TREAD) outer = Math.max(outer, r)
+    else if (kind === MACHINED) lip = Math.max(lip, r)
+  }
+  return (outer - lip) / lip
+}
+
+test('tyre sizes parse, print and measure', () => {
+  assert.deepEqual(parseTyreSize('245/40R19'), { width: 245, aspect: 40, rim: 19 })
+  assert.deepEqual(parseTyreSize('P245/40ZR19'), { width: 245, aspect: 40, rim: 19 })
+  assert.equal(formatTyreSize(parseTyreSize('285/30 ZR 20')), '285/30R20')
+  for (const bad of ['245/40', '24/40R19', 'R19', '245-40R19']) assert.throws(() => parseTyreSize(bad), /not a tyre size/)
+  const d = tyreDims('245/40R19')
+  assert.equal(d.sidewall, 98)
+  assert.equal(+d.rimRadius.toFixed(1), 241.3)
+  assert.equal(+d.outerRadius.toFixed(1), 339.3)
+  // A 205/55R16 is 632 mm across (every tyre calculator).
+  assert.equal(Math.round(tyreDims('205/55R16').outerRadius * 2), 632)
+})
+
+test('the two measured references read as their real tyres', () => {
+  // sf/gates/tyres.mjs: the patrol's reference .24, the Richter's .333; FLANGE_MM is set from these.
+  assert.ok(Math.abs(tyreDims('285/30R20').sidewallRatio - 0.24) < 0.01)
+  assert.ok(Math.abs(tyreDims('245/45R20').sidewallRatio - 0.333) < 0.01)
+})
+
+test('every hero draws its own tyre (m13: one .72 rim drew .338 on every car)', () => {
+  for (const h of Object.values(HERO_VEHICLES)) {
+    assert.deepEqual(specFaults(h.wheels), [], h.id)
+    const look = wheelLook(h.wheels)
+    for (const [axle, l] of [['front', look], ['rear', look.rear ?? look]]) {
+      const want = tyreDims((axle === 'rear' ? h.wheels.rear ?? h.wheels.front : h.wheels.front).tyre).sidewallRatio
+      const got = drawnSidewall(buildWheelMesh(l))
+      assert.ok(Math.abs(got - want) < 0.005, `${h.id} ${axle}: drawn sidewall ${got.toFixed(3)}, its tyre ${want.toFixed(3)}`)
+    }
+  }
+  // The gate's limits for the two measured cars (sf/gates/tyres.mjs `limitsFor`: the reference within 15%).
+  const patrol = drawnSidewall(buildWheelMesh(wheelLook(HERO_VEHICLES.patrol.wheels)))
+  assert.ok(patrol >= 0.24 / 1.15 && patrol <= 0.24 * 1.15, `patrol ${patrol}`)
+  const suv = drawnSidewall(buildWheelMesh(wheelLook(HERO_VEHICLES.suv.wheels)))
+  assert.ok(suv >= 0.333 / 1.15 && suv <= 0.333 * 1.15, `suv ${suv}`)
+  // The old look fails it: .72 of the wheel draws .338, 41% over the patrol's reference.
+  assert.ok(drawnSidewall(buildWheelMesh({ size: 0.72 })) > 0.24 * 1.15)
+})
+
+test('a staggered car draws its rear tyres on the feet that do not steer', () => {
+  const look = wheelLook(HERO_VEHICLES.patrol.wheels)
+  assert.ok(look.rear, 'the patrol is staggered')
+  assert.equal(axleLook(look, { steers: true }), look)
+  assert.equal(axleLook(look, { steers: false }).size, rimShare('305/30R20'))
+  assert.equal(axleLook(look, { steers: false }), axleLook(look, { steers: false }), 'one rear look object, so one mesh')
+  assert.equal(wheelLook(HERO_VEHICLES.pious.wheels).rear, undefined, 'square cars carry no rear look')
+})
+
+test('the wheel profile, the foot reach and the spec agree', () => {
+  const spec = HERO_VEHICLES.patrol.wheels
+  const feet = sizeProfile([0, 1, 2, 3].map(() => ({ radius: 3.37, width: 2.83, centerLat: 2 })), spec)
+  assert.deepEqual(feet.map((f) => f.radius), [3.395, 3.395, 3.455, 3.455])
+  assert.deepEqual(feet.map((f) => f.width), [2.85, 2.85, 3.05, 3.05])
+  // Standing still a foot settles (1 - SAG) of its reach under its start: the hub, at 3.38, rests the tyre's radius
+  // over the road. (Every hero's feet used to start at the hub with reach 5.5: its hub rested 3.30 over the road
+  // whatever its wheel, the polygon's 0.61 cells under its drawn radius.)
+  for (const axle of ['front', 'rear']) {
+    const start = footStart(spec, axle, 3.38, 5.5)
+    assert.ok(Math.abs(3.38 - (start - 5.5 * (1 - SUSPENSION_SAG)) - axleCells(spec, axle).radius) < 0.002, axle)
+  }
+  // One SAG: the core's.
+  const core = readFileSync(new URL('../core/src/bodies/living.rs', import.meta.url), 'utf8')
+  assert.equal(Number(/const SAG: f32 = ([\d.]+);/.exec(core)[1]), SUSPENSION_SAG)
+})
+
+test('the tyre kind shapes the tread, shoulder and lettering; the rim design the spokes', () => {
+  const kindsOf = (mesh, kind) => { const out = []; for (let o = 0; o < mesh.length; o += VERT) if (mesh[o + 13] === kind) out.push(mesh[o + 14]); return out }
+  const at = buildWheelMesh({ size: 0.6, tread: 'block', lettering: false, shoulder: 0.85 })
+  assert.ok(kindsOf(at, TREAD).every((a) => a === 1), 'blocks on the crown')
+  assert.ok(kindsOf(at, SIDEWALL).every((a) => a >= 1.5), 'no lettering band')
+  assert.ok(kindsOf(buildWheelMesh({ tread: 'slick' }), TREAD).every((a) => a === 2))
+  assert.ok(kindsOf(buildWheelMesh({}), SIDEWALL).some((a) => a > 0.4 && a < 0.7), 'road tyres keep their lettering')
+  // A steel wheel under a hubcap has no spokes and no lug nuts showing; a mesh rim has twice the arms of its spokes.
+  const n = (look) => buildWheelMesh(look).length / VERT
+  // (Lug nuts are hexagons: 6 sides of 2 triangles and a 6-triangle cap, 54 vertices each.)
+  const nuts = 5 * 54
+  assert.equal(n({ shape: 'steelie' }) - n({ spokes: 0 }), 5 * 48 * 6 - nuts, 'a hubcap disc over the wheel, its lug nuts under it')
+  assert.ok(n({ spokes: 10, paired: true, shape: 'mesh' }) > n({ spokes: 5, paired: true }))
+  for (const id of Object.keys(RIM_DESIGNS)) assert.ok(n(wheelLook({ front: { tyre: '225/45R18', kind: 'performance', rim: id, finish: 'graphite', offset: 40 }, caliper: [1, 0, 0], cap: [0, 0, 0] })) > 1000, id)
+  assert.ok(Object.keys(TYRE_KINDS).length >= 4 && Object.keys(RIM_FINISHES).length >= 5)
+})
+
+test('fitment proposes standard sizes for a measured wheel', () => {
+  // The patrol's split (wheel-fit.mjs patrol): radius 333 mm, width 279 mm, arch 377.5 mm; its reference .24.
+  const p = proposeTyres({ radiusMm: 333, widthMm: 279, archRadiusMm: 377.5, sidewall: 0.24 })
+  assert.equal(p.length, 3)
+  for (const s of p) {
+    assert.ok(Math.abs(s.radiusErr) <= 0.04, s.size)
+    assert.ok(Math.abs(s.sidewallRatio - 0.24) < 0.03, s.size)
+    assert.ok(s.outerRadiusMm <= 377.5 - 8, s.size)
+  }
+  assert.ok(p[0].score <= p[1].score)
+  // A tyre the arch cannot take is never proposed.
+  assert.ok(proposeTyres({ radiusMm: 333, widthMm: 279, archRadiusMm: 335 }).every((s) => s.outerRadiusMm <= 327))
+})
+
+test('swaps keep the diameter and the arch, or say why not', () => {
+  const stock = HERO_VEHICLES.patrol.wheels
+  const ok = swapWheel(stock, stock, 'both', { rim: 'mesh-10', finish: 'bright-silver' })
+  assert.ok(ok.ok)
+  assert.equal(ok.spec.front.rim, 'mesh-10')
+  assert.equal(ok.spec.rear.rim, 'mesh-10')
+  assert.equal(stock.front.rim, 'split-5', 'the stock spec is untouched')
+  // Down a rim size, same diameter (-0.6%), narrower: fits.
+  const minus = swapWheel(stock, stock, 'front', { tyre: '275/35R19' })
+  assert.ok(minus.ok, minus.reason)
+  assert.equal(minus.spec.rear.tyre, '305/30R20')
+  // Chained from the swapped car, still judged against stock.
+  assert.ok(swapWheel(minus.spec, stock, 'front', { kind: 'all-season' }).ok)
+  const refuse = (change, axle, re) => {
+    const r = swapWheel(stock, stock, axle, change)
+    assert.equal(r.ok, false, JSON.stringify(change))
+    assert.match(r.reason, re)
+  }
+  refuse({ tyre: '305/35R20' }, 'front', /6\.\d% taller than the stock 285\/30R20 on the front \(at most 3%\)/)
+  refuse({ tyre: '255/30R19' }, 'front', /shorter/)
+  refuse({ tyre: '335/25R20' }, 'front', /stand 25 mm out of their arches \(at most 10\)/)
+  refuse({ offset: 0 }, 'rear', /out of their arches/)
+  refuse({ offset: 70 }, 'rear', /further in, into the suspension/)
+  refuse({ rim: 'wire-spoke' }, 'both', /no rim design "wire-spoke"/)
+  refuse({ kind: 'snow' }, 'front', /no tyre kind "snow"/)
+  refuse({ tyre: '285/30R13' }, 'front', /not a size anyone makes/)
+  refuse({ tyre: 'big ones' }, 'front', /not a tyre size/)
+})
+
+console.log(`wheel-spec: ${passed} passed`)

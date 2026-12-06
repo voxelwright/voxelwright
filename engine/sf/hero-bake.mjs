@@ -19,6 +19,7 @@ import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mj
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID, heroSubrole } from '../page/hero-limits.mjs'
 import { HERO_VEHICLES, heroLamps, heroVehicle } from './hero-vehicles.mjs'
 import { buildHeroEquipment } from './hero-equipment.mjs'
+import { sizeProfile } from '../page/wheel-spec.ts'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
 const DEFAULT_MASKS_ROOT = new URL('./masks/', import.meta.url)
@@ -341,12 +342,14 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     heroCharts: mesh.detailCharts,
     heroLod1Bytes: lod1.bytes,
     heroLod1Charts: lod1.charts,
-    // The simulation motor lists front left/right first, followed by rear left/right.
-    heroWheels: [...source.wheels.slice(2).sort((a, b) => a.z - b.z), ...source.wheels.slice(0, 2).sort((a, b) => a.z - b.z)]
+    // The simulation motor lists front left/right first, followed by rear left/right. Where each wheel sits is the
+    // split's; its radius and width are its tyre's (the car's wheel spec, page/wheel-spec.ts), so the drawn wheel,
+    // the looks' tyres and the foot's reach agree.
+    heroWheels: sizeProfile([...source.wheels.slice(2).sort((a, b) => a.z - b.z), ...source.wheels.slice(0, 2).sort((a, b) => a.z - b.z)]
       .map(wheel => ({
         centerLat: wheel.z / 4, restHubY: wheel.y / 4, minY: wheel.ground / 4,
         radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
-      })),
+      })), heroVehicle(vehicleId)?.wheels),
     heroBadges: resolvedCutSpec.badges || null,
     // The livery (page/hero-livery.ts) with the bolt-on part its equipment rides, which plain paints hide.
     ...(resolvedCutSpec.livery ? { heroLivery: { ...resolvedCutSpec.livery,
