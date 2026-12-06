@@ -5,9 +5,9 @@
 //        [--size 1920x1080] [--sizes 1280x720,3440x1440] [--scales 0.35,0.5,0.7,1] [--stations start,embarcadero,tunnel,broadway]
 //        [--ablate-at embarcadero,tunnel] [--ablate-scale 0.5] [--names gi,restir,...] [--quiet-within 900] [--lock 31]
 //
-// The GPU is shared (engine/test/kit.mjs): once the page is up, the runner waits up to --quiet-within seconds for every
-// GPU turn (`kit.quiet`) and holds them for all but the race. If it cannot have them, it measures beside whoever holds
-// one and every number so measured is marked CONTENDED with who that was. `--quiet-within 0` never waits.
+// The GPU is shared (engine/test/kit.mjs): the runner first waits up to --quiet-within seconds for every GPU turn
+// (`kit.quiet`) and holds them throughout. If it cannot have them, it takes one turn, measures beside whoever holds
+// another, and every number so measured is marked CONTENDED with who that was. `--quiet-within 0` never waits.
 //
 // It boots an SF release build in a headed Chrome (after taking a GPU turn, engine/test/kit.mjs), pins the render scale
 // (which also turns the dynamic resolution governor off and its shed quality steps back on), and measures a frame
@@ -62,7 +62,7 @@ const { values: opt } = parseArgs({
     dist: { type: 'string' }, out: { type: 'string', default: 'frame-ledger-out' }, only: { type: 'string', default: 'calibrate,sweep,ablate,speed,sizes,cars,race' },
     size: { type: 'string', default: '1920x1080' }, sizes: { type: 'string', default: '1280x720,3440x1440' },
     scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
-    'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '900' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' },
+    'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' },
     reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
     course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, help: { type: 'boolean', short: 'h' },
   },
@@ -162,7 +162,7 @@ function installLedgerProbe(rail) {
   if (globalThis.__ledger) return
   const q = e.gpu.device.queue, submit = q.submit.bind(q)
   const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
-  const L = { on: false, submits: 0, seen: 0, lastAt: 0, gaps: [], done: [], laps: [], march: [], rows: [], pose: null, fly: null, row: null }
+  const L = { on: false, submits: 0, seen: 0, lastAt: 0, gaps: [], done: [], laps: [], march: [], marchWas: NaN, rows: [], pose: null, fly: null, row: null }
   q.submit = (buffers) => {
     submit(buffers)
     L.submits++
@@ -191,7 +191,10 @@ function installLedgerProbe(rail) {
     const laps = e.laps, row = new Float32Array(LAPS.length)
     for (let k = 0; k < LAPS.length; k++) row[k] = laps[LAPS[k]] ?? 0
     L.laps.push(row)
-    L.march.push(e.gpuMs)
+    // The march's span as the clock last read it: `engine.gpuMs` is smoothed (a tenth of each new reading), so the
+    // reading itself is the last value plus ten times the step it made.
+    const smoothed = e.gpuMs
+    if (smoothed !== L.marchWas) { if (Number.isFinite(L.marchWas)) L.march.push(L.marchWas + (smoothed - L.marchWas) / 0.1); L.marchWas = smoothed }
     if (L.row) L.rows.push(L.row(now))
   }
   requestAnimationFrame(tick)
@@ -208,19 +211,18 @@ function installLedgerProbe(rail) {
     /** Flies the rail from `from` metres at `mps` metres a second. */
     fly(from, mps) { if (e.me?.on) e.me.walk(false); L.fly = { from, mps, began: performance.now(), at: from } },
     get flownTo() { return L.fly?.at ?? null },
-    begin(row) { L.gaps.length = 0; L.done.length = 0; L.laps.length = 0; L.march.length = 0; L.rows = []; L.row = row ?? null; L.lastAt = 0; L.on = true },
+    begin(row) { L.gaps.length = 0; L.done.length = 0; L.laps.length = 0; L.march.length = 0; L.marchWas = e.gpuMs; L.rows = []; L.row = row ?? null; L.lastAt = 0; L.on = true },
     end() {
       L.on = false
       const laps = {}
       LAPS.forEach((name, k) => { laps[name] = r3(mean(L.laps.map((r) => r[k]))) })
       const work = L.laps.map((r) => r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7] - r[8])
-      const tail = L.march.slice(Math.floor(L.march.length * 0.4))
       const t = e.taa.stats?.(), g = e.gpu
       return {
         frames: L.gaps.length + 1, intervalMean: r3(mean(L.gaps)), intervalP50: r3(mid(L.gaps)), intervalP95: r3(pct(L.gaps, 0.95)),
         doneP50: r3(mid(L.done)), doneMean: r3(mean(L.done)), doneP90: r3(pct(L.done, 0.9)), doneN: L.done.length,
         cpuWorkMean: r3(mean(work)), cpuWorkP95: r3(pct(work, 0.95)), laps,
-        clock: { march: r3(mid(tail)), gi: r3(e.gi.ms), giCascade: r3(e.gi.cascadeMs), giTrace: r3(e.gi.traceMs), giSvgf: r3(e.gi.svgfMs), gtao: r3(e.gtao.ms), taa: r3(e.taa.ms), cluster: r3(e.clusterLights.ms), dynShadows: r3(e.dynShadows.ms), volClouds: r3(e.volClouds.ms), froxelFog: r3(e.froxelFog.ms) },
+        clock: { march: r3(mid(L.march)), marchReadings: L.march.length, gi: r3(e.gi.ms), giCascade: r3(e.gi.cascadeMs), giTrace: r3(e.gi.traceMs), giSvgf: r3(e.gi.svgfMs), gtao: r3(e.gtao.ms), taa: r3(e.taa.ms), cluster: r3(e.clusterLights.ms), dynShadows: r3(e.dynShadows.ms), volClouds: r3(e.volClouds.ms), froxelFog: r3(e.froxelFog.ms) },
         active: { gi: e.gi.active, restir: e.restir.active, restirLights: e.restir.lights, cluster: e.clusterLights.active, lights: e.clusterLights.count, dynShadows: e.dynShadows.active, volClouds: e.volClouds.active, froxelFog: e.froxelFog.active, skyLut: e.skyLut.active },
         overlay: { passes: e.overlayPasses.passes, stages: e.overlayPasses.stages },
         scale: e.scale, render: t?.renderSize ? Array.from(t.renderSize) : null, canvas: canvasSize(),
@@ -244,9 +246,19 @@ const os = await import('node:os')
 const ledger = { schema: 'voxelwright.frame-ledger/1', startedAt: new Date().toISOString(), options: opt, rail: { source: rail.source, stations: STATIONS }, machine: { cpus: os.cpus()[0]?.model, loadavg: os.loadavg().map(r2) }, contended: [], experiments: {} }
 const save = () => { writeFileSync(join(out, 'ledger.json'), `${JSON.stringify(ledger, null, 1)}\n`); writeFileSync(join(out, 'ledger.md'), renderLedger(ledger)) }
 
-let back = () => {}, stopServer = () => {}, browser = null
+let back = () => {}, stopServer = () => {}, browser = null, quietBack = null
+const within = Number(opt['quiet-within']) * 1000
 try {
-  back = await kit.turn({ maxMs: 3 * 3600 * 1000 })
+  // Every GPU turn, if they can be had, asked for before the page is opened: one that waits for every turn is let
+  // through by those waiting for one (kit.mjs `turn` stands aside), where a plain wait for a turn among several lanes
+  // can go twenty minutes unanswered. Failing that, one turn, and the numbers are marked CONTENDED.
+  if (within > 0) {
+    say(`waiting up to ${opt['quiet-within']} s for every GPU turn (held now by: ${others().join('; ') || 'nobody'})`)
+    quietBack = await kit.quiet({ within, maxMs: 3 * 3600 * 1000 })
+  }
+  if (!quietBack) back = await kit.turn({ maxMs: 3 * 3600 * 1000 })
+  ledger.quiet = quietBack ? 'every GPU turn was held throughout' : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}`
+  say(`quiet: ${ledger.quiet}`)
   const { resolveSfDist } = await import(join(engine, 'studio', 'game-hub.mjs'))
   const { plain } = await import(join(engine, 'player', 'serve.mjs'))
   const dist = await resolveSfDist(opt.dist, engine)
@@ -326,19 +338,6 @@ try {
     try { await run() } catch (error) { (ledger.failed ??= {})[name] = String(error?.message ?? error); say(`${name} FAILED: ${error?.message ?? error}`) }
     save()
   }
-  // Every GPU turn, if they can be had: the page stops drawing while it waits (`engine.resting`).
-  let quietBack = null
-  const within = Number(opt['quiet-within']) * 1000
-  if (within > 0) {
-    say(`waiting up to ${opt['quiet-within']} s for every GPU turn (now also held by: ${others().join('; ') || 'nobody'})`)
-    await page.evaluate(() => { globalThis.engine.resting = true })
-    quietBack = await kit.quiet({ within, maxMs: 3 * 3600 * 1000 })
-    await page.evaluate(() => { globalThis.engine.resting = false })
-    await sleep(3000)
-  }
-  ledger.quiet = quietBack ? 'every GPU turn was held for all but the race' : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}: beside ${others().join('; ') || 'nobody now'}`
-  say(`quiet: ${ledger.quiet}`)
-
   const scales = opt.scales.split(',').map(Number)
   /** Parts left out in turn at the view the page is at now. Returns one row a part: its delta in burstMs and in the march's span. */
   const ablate = async (label, parts) => {
@@ -471,8 +470,6 @@ try {
     say(`cars: the grid held in the countdown ${JSON.stringify(racing)}`)
     try { ledger.experiments.cars = { racing, ...(await ablate('grid', ['pieces', 'wheels', 'under', 'dynShadows', 'people', 'lights', 'puffs', 'shade', 'gi', 'restir', 'taa'])) } } finally { await page.evaluate(() => { globalThis.engine.tempo.rate = 1 }) }
   })
-  // The race is this thread's work, profiled: it needs no quiet GPU, and the other lanes have waited long enough.
-  if (quietBack) { quietBack(); quietBack = null; say('every GPU turn but this one given back') }
   await experiment('race', async () => {
     await startRace()
     await page.evaluate(() => { globalThis.engine.tempo.rate = 1 })
@@ -530,6 +527,7 @@ try {
 } finally {
   await browser?.close().catch(() => {})
   stopServer()
+  quietBack?.()
   back()
 }
 process.exit(process.exitCode ?? 0)
