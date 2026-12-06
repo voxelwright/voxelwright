@@ -495,6 +495,57 @@ Three repeats of each cumulative saving ranged over 0.5 to 2.5 ms, and 4.7 for t
 
 **Cars and the race itself: not measured by the runner in this reading.** The start grid held in its countdown and the piloted race with a CPU profile did not run: the GPU was shared between seven lanes and the runner's turns ran out. So what a race adds to a standing eye (the player's car and its smoke, four rivals, police, speed) has no figure: the race recorded at Gate 2 (`scripts/frame-pace.mjs --race`, Performance, a 1280x720 canvas at scale 0.5, the same night preset) drew a frame every 24.4 to 25.2 ms, which on its 165 Hz screen says only that a frame cost between 18.2 and 24.2 ms, and a standing eye there costs 19 to 20. This thread spent 6.4 to 7.1 ms a frame in that race: the player's tick 1.8, street life 0.9, sectors taken in 0.2, encoding 3.6, the HUD 0.1, with half a millisecond more at 80 km/h than standing.
 
+### The march in parts: 5 December 2026, M1 Pro
+
+`--only march` at the Embarcadero station, the same page and preset as the reading above, every GPU turn held, two repeats. The frame was 32.2 ms at scale 0.5 and 57.6 at 0.8: **15.9 ms + 31.4 a rendered megapixel**. A part's two repeats were up to 1.8 ms apart at 0.5 and 3.8 at 0.8, so read sizes and an order, not tenths.
+
+| Part | Saved at 0.5 (0.52 MP) | at 0.8 (1.33 MP) | A rendered megapixel | How |
+|---|---|---|---|---|
+| The beam: a conservative distance at a quarter of the size each way | 1.0 | 2.1 | 1.4 | frozen |
+| Visibility: one ray in four pixels | 2.6 | 4.8 | 2.8 | frozen |
+| Visibility: the flat fill between them | 0.8 | 1.7 | 1.0 | frozen |
+| Visibility: the rays the fill could not answer for | 3.9 | 8.3 | 5.5 | frozen |
+| Visibility, the three together | 7.3 | 12.8 | 6.8 | frozen |
+| GTAO and its depth pre-pass | 0.35 | 0.6 | 0.3 | frozen |
+| Split reflections | 0.55 | 1.8 | 1.5 | left out |
+| Shading | 10.6 | 22.9 | 15.2 | left out |
+| The last pass: bloom, tone map, grade | 2.0 | 3.5 | 1.8 | left out |
+
+So the 12.5 ms that no switch split at Gate 3's start is the visibility trace above all (two thirds of it, and over half of that the rays the fill gives up on), then the last pass, then the beam, with GTAO a few tenths. The march (beam, visibility, shading) is 23.4 of the frame's 31.4 ms a megapixel.
+
+**Inside the shading**, each group compiled out in turn:
+
+| Shading with this compiled out | Saved at 0.5 | at 0.8 | A rendered megapixel |
+|---|---|---|---|
+| Everything but the loads and the writes (so the pass itself is about 1 ms, whatever the size) | 9.5 | 21.8 | 15.3 |
+| The sun's shadow taps | 1.3 | 5.4 | 5.1 |
+| Normals fitted from neighbour cells (a wall off the grid, a hill's steps, kerbs) | 2.2 | 5.0 | 3.4 |
+| Autotile and bevels | 0.7 | 2.9 | 2.7 |
+| Road marks and the surveyed-surface pass | 1.2 | 2.9 | 2.1 |
+| Mirrors' sky and glints | 0.2 | 1.5 | 1.5 |
+| Haze, aerial perspective, fog | -0.2 | 0.75 | 1.2 |
+| The night's own lights on walls | 0.7 | 0.7 | 0 |
+| All seven at once | 7.3 | 16.6 | 11.5 |
+| What that leaves: the lighting itself, with its GI, ReSTIR, GTAO and cluster lookups | | | 3.8 |
+
+Shading pays for reads, not arithmetic: its dear parts each ask the tree or a map many times a pixel.
+
+**The rays, counted** (`--only census`, 960x540; steps, so no clock and no need of a quiet GPU):
+
+| Station | Steps a pixel, as a frame traces | One plain ray a pixel | Answered by the fill with no ray | Pixels that met something within 30 m | Past 100 m | Sky |
+|---|---|---|---|---|---|---|
+| Start line | 9.1 | 21.2 | 18% | 52% | 5% | 25% |
+| Embarcadero | 7.6 | 22.6 | 22% | 47% | 6% | 32% |
+| Tunnel | 9.2 | 16.6 | 15% | 98% | 0.1% | 0% |
+| Broadway uphill | 7.2 | 13.1 | 24% | 82% | 3% | 4% |
+
+- The beam and the fill already save half to two thirds of the steps, and a ray takes 7 to 9. The trace's time is what a ray costs to set out and to walk down the tree where it lands, not steps through air.
+- From a chase camera there are next to no far pixels: under 6% meet anything past 100 m and 0.3% anything past 300 m (with 14 to 17% of the steps at the two open stations). A coarser world far off, or coarser steps there, has nothing to save on here.
+- The fill answers 34 to 51% of the pixels within 10 m and 1 to 12% of those from 30 to 100 m, where a pole, a tree or a car stands in nearly every beam and the fill may not trust its four corners.
+- The sky is a quarter to a third of the picture at the open stations and takes 28 to 29% of the steps there: a ray the beam could not call sky climbs out through every box.
+
+@@GUIDE_CUTS@@
+
 ## Invariants
 
 - Keys, pointer and touch for play go through `input.ts`: a lane pushes a mode on its stack and pops it, rather than reading keys itself. Some DOM panels, such as the PLAY sign's way in (`explore.ts`), world entry (`entry.ts`), and the AI dialog (`connect.ts`), still listen for their own events.

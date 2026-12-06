@@ -3287,9 +3287,12 @@ the check (`engine.marchShot`: the march alone, no jitter, no histories, compare
 3. **The octant skip** (`emptyOctant` in `march-trace.ts`; `?octskip=0`). In an empty child of a node the ray
    stepped a child at a time. One test of the node's mask against a pattern says the 2 x 2 x 2 round it is empty,
    and the step is as wide as two: at sectors, blocks of sixteen and blocks of four. Off under `PLAIN`, so
-   `test/skips.mjs` asks with it and without. @@OCTANT@@
+   `test/skips.mjs` asks with it and without. A plain ray takes 22.3 steps for 24.6 at the Embarcadero (9% fewer)
+   and 12.9 for 13.1 on Broadway uphill (1.6%), and Broadway's picture is the same to the byte. It was expected
+   to take 10 to 20% off the trace (its source measured 21% on a tree with no tight boxes and no roofs); with the
+   beam's head start a ray is 7 to 9 steps and the saving is less than that again. Honest work, not a lever.
 4. **The sky a mirror shows** was worked out for every mirror pixel and thrown away where a traced reflection
-   took its place (`?lazysky=0`). @@LAZY@@
+   took its place (`?lazysky=0`). Expected under 0.5 ms a megapixel; too small to time beside other work.
 5. **A road mark's crossings** were looked for by walking a square's segments a second time, on most asphalt.
    Where every line of a kind runs within 14 degrees of the first, none can cross another (a crossing is over 30
    degrees off), and the second walk is skipped (`MARK_CROSSINGS_LAZY` in `marks.ts`). @@MARKS@@
