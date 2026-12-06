@@ -1144,6 +1144,11 @@ async function stopDaemonProcess(st) {
     try { process.kill(st.pid, 0) } catch { break }
     await new Promise((r) => setTimeout(r, 100))
   }
+  // A daemon still up after its SIGTERM wait would be orphaned once its state file goes, holding a GPU turn idle
+  // (#584: a foreground `serve` outlived it): kill it and its server outright.
+  for (const pid of [st.pid, st.serverPid]) {
+    try { process.kill(pid, 0); process.kill(pid, 'SIGKILL') } catch { /* gone */ }
+  }
   rmSync(statePath, { force: true })
 }
 
