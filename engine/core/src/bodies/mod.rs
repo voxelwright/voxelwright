@@ -61,6 +61,54 @@ const QUEUE_TICK: f32 = 1.0 / 60.0;
 const QUEUE_SLICES: u32 = 2;
 /// The most queued time carried from call to call, seconds: past this, what is owed is let go.
 const QUEUE_BACKLOG: f32 = 0.5;
+/// How a blow to a rolling vehicle's chassis is judged (`judge`, #704). Its measure is the speed the vehicle closed
+/// on what it met, along that thing's face (cells a second), never more than the speed it lost: a wall grazed at 10
+/// degrees and 60 km/h (167 cells a second) is met at 29, the part of the speed that goes into it, not 167. Each
+/// threshold is a share of the vehicle's own `tough` (living.rs `Live::tough`, cells a second).
+///
+/// Under half of `tough` a blow is a scrape: kerb chatter and a wall grazed at speed cost sparks and some speed, and
+/// no reserve (a K3's 460 scrapes up to 230 cells a second, 83 km/h into the wall).
+pub(crate) const SCRAPE_SHARE: f32 = 0.5;
+/// From a scrape to a wreck, a blow spends reserve as the square of how far past `SCRAPE_SHARE` it is over this span,
+/// a quarter of the reserve at the span's end: four of the hardest dents in a row wreck a car.
+pub(crate) const CRUMPLE_SPAN: f32 = 0.7;
+/// Over this share of `tough` one blow wrecks: 1.2 × 460 = 552 cells a second, a K3 head-on into a wall at 200 km/h.
+pub(crate) const WRECK_SHARE: f32 = 1.2;
+/// The most of its closing speed a touch can take from a vehicle along its face: all of it, and the tenth a vehicle
+/// bounces back at over 50 cells a second (solver_step.rs). More than that lost in the step was rubbed off along the
+/// face, which slows a car and is no blow to its chassis.
+pub(crate) const BLOW_BOUNCE: f32 = 1.1;
+
+/// A vehicle that meets the standing world at under 30 degrees (its speed into it under half its speed there, sine)
+/// glances: it scrapes and breaks none of it (solver_step.rs). A riser of the walkway that a 20-degree graze broke
+/// fell loose before the car that broke it, and the car rammed it at its whole speed.
+pub(crate) const GLANCE_SIN: f32 = 0.5;
+
+/// What a blow is to a rolling vehicle's chassis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Blow {
+    /// Sparks, a scrape sound and some speed; no reserve spent.
+    Scrape,
+    /// Reserve spent: a dent.
+    Dent,
+    /// Broken: a kept (racing) car is marked wrecked instead (solver_step.rs).
+    Wreck,
+}
+
+/// Judges a blow of `knock` (cells a second closed along the face met, `SCRAPE_SHARE`) to a chassis of `tough` with
+/// `wear` of its reserve spent (0 whole, 1 spent): what it is and the wear after it.
+pub(crate) fn judge(knock: f32, tough: f32, wear: f32) -> (Blow, f32) {
+    let severe = ((knock / tough - SCRAPE_SHARE) / CRUMPLE_SPAN).max(0.0);
+    let wear = (wear + severe * severe * 0.25).min(1.0);
+    if knock > tough * WRECK_SHARE || wear >= 1.0 {
+        (Blow::Wreck, wear)
+    } else if severe > 0.0 {
+        (Blow::Dent, wear)
+    } else {
+        (Blow::Scrape, wear)
+    }
+}
+
 /// The most points a body meets things at.
 const POINTS: usize = 160;
 /// And for a lump that a blast threw out.
@@ -593,12 +641,11 @@ impl Body {
         }
     }
 
-    /// A chassis crumples before it fails. `tough` still scales both wear and the catastrophic limit.
-    /// Ignore suspension/curb chatter below 50% of tough; repeated substantial blows consume the reserve.
+    /// A chassis crumples before it fails (`judge`). Answers whether this blow broke it.
     fn crumple(&mut self, knock: f32, tough: f32) -> bool {
-        let severe = ((knock / tough - 0.5) / 0.7).max(0.0);
-        self.wear = (self.wear + severe * severe * 0.25).min(1.0);
-        knock > tough * 1.2 || self.wear >= 1.0
+        let (blow, wear) = judge(knock, tough, self.wear);
+        self.wear = wear;
+        blow == Blow::Wreck
     }
 
     /// A body from a box of cells whose low corner is at `low` in the world, placed as counted from the world's first
