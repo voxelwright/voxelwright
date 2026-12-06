@@ -24,6 +24,10 @@
 //   update        `World.update`'s own parts, ms (it runs inside the frame, in the pace probe's `tileUnpackMs`): `move`
 //                 (the boxes' origins, what they let go, the watchdogs), `plan` (`replan`), `send` (asks handed to the
 //                 makers, with `reach` and `tidy` inside it: a column's edits gathered, and merged), `flush`
+//   held          the longest the page's thread was held at once by each of its own handlers of other threads'
+//                 answers (`HELD_BY`, `streamHeld`), ms: the mover's answer (and inside it, its edits and its births),
+//                 the smoother's, the shadow's, and the page core taking a tile (bay.ts). Named whatever their length,
+//                 where the browser names only scripts of 5 ms in frames of 50 ms or more (#704)
 //   asks          columns asked of the makers
 //   moved         which boxes' origins moved (bit per level): each re-ages that level's sun maps (sun.ts `age`)
 //   sunTiles      sun map tiles drawn in this frame
@@ -45,6 +49,15 @@ export const STREAM_FRAMES_MAX = 36_000
 /** `World.update`'s parts (`streamUpdate`): `reach` and `tidy` are inside `send`. */
 export const UPDATE_PARTS = ['move', 'plan', 'send', 'flush', 'reach', 'tidy'] as const
 const NU = UPDATE_PARTS.length
+/**
+ * The page's own handlers of other threads' answers, timed by themselves (`streamHeld`, #704): `mover` is the mover's
+ * whole answer (main.ts `mover.onmessage`), `mover edits` and `mover born` the edits it carried (put in the world and
+ * the page's core) and the bodies born in it (drawn); `smoother` a look's smooth faces, `shadow` the shadow mover's
+ * answer, `bay take` the page's core taking a tile in (bay.ts `take`).
+ */
+export const HELD_BY = ['mover', 'mover edits', 'mover born', 'smoother', 'shadow', 'bay take'] as const
+const NH = HELD_BY.length
+export const HELD = Object.fromEntries(HELD_BY.map((n, i) => [n, i])) as { readonly [K in (typeof HELD_BY)[number]]: number }
 /** Long tasks and long animation frames kept (the newest). */
 const LONG_KEPT = 512
 const CELLS_PER_M = 10
@@ -66,6 +79,8 @@ export interface StreamRing {
   readonly makeMs: Float32Array
   /** `size * UPDATE_PARTS.length`, row-major. */
   readonly update: Float32Array
+  /** `size * HELD_BY.length`, row-major: each handler's longest single hold in the interval. */
+  readonly held: Float32Array
   readonly farMs: Float32Array
   readonly farTiles: Uint16Array
   readonly farBytes: Uint32Array
@@ -87,7 +102,7 @@ export function createStreamRing(size = STREAM_FRAMES): StreamRing {
     size, count: 0,
     startMs: new Float64Array(size), rafDtMs: new Float32Array(size), rafTicks: new Uint16Array(size), rafHoleMs: new Float32Array(size), rafLateMs: new Float32Array(size),
     gpuDoneMs: new Float32Array(size).fill(NaN),
-    takeMs: new Float32Array(size), takes: new Uint16Array(size), takeWords: new Uint32Array(size), evicts: new Uint16Array(size), takeFlushes: new Uint16Array(size), makeMs: new Float32Array(size), update: new Float32Array(size * NU),
+    takeMs: new Float32Array(size), takes: new Uint16Array(size), takeWords: new Uint32Array(size), evicts: new Uint16Array(size), takeFlushes: new Uint16Array(size), makeMs: new Float32Array(size), update: new Float32Array(size * NU), held: new Float32Array(size * NH),
     farMs: new Float32Array(size), farTiles: new Uint16Array(size), farBytes: new Uint32Array(size),
     asks: new Uint16Array(size), moved: new Uint8Array(size), sunTiles: new Uint8Array(size), aheadM: new Float32Array(size * 2).fill(NaN), wanted: new Uint16Array(size), flying: new Uint16Array(size),
     heapMB: new Float32Array(size).fill(NaN), eye: new Float32Array(size * 3), serial: new Uint32Array(size),
@@ -114,8 +129,8 @@ let startedAt = ''
 /** The last rAF timestamp seen [0] and the last drawn frame's [1]: typed, so a store boxes nothing (pace-probe.ts). */
 const clocks = new Float64Array([NaN, NaN])
 /** What the interval has gathered so far: written to the row its drawn frame opens. Typed for the same reason. */
-const acc = new Float64Array(13 + NU)
-const A_TICKS = 0, A_HOLE = 1, A_LATE = 2, A_TAKE_MS = 3, A_TAKES = 4, A_WORDS = 5, A_EVICTS = 6, A_FLUSHES = 7, A_FAR_MS = 8, A_FAR_TILES = 9, A_FAR_BYTES = 10, A_ASKS = 11, A_MAKE_MS = 12, A_UPDATE = 13
+const acc = new Float64Array(13 + NU + NH)
+const A_TICKS = 0, A_HOLE = 1, A_LATE = 2, A_TAKE_MS = 3, A_TAKES = 4, A_WORDS = 5, A_EVICTS = 6, A_FLUSHES = 7, A_FAR_MS = 8, A_FAR_TILES = 9, A_FAR_BYTES = 10, A_ASKS = 11, A_MAKE_MS = 12, A_UPDATE = 13, A_HELD = 13 + NU
 let movedBits = 0
 /** How far ahead the two finest boxes were whole at the interval's update (`streamAhead`); NaN: standing. */
 const aheadNow = new Float32Array([NaN, NaN])
@@ -135,6 +150,11 @@ export function streamTake(ms: number, words: number, evicts: number, flushes: n
 export function streamUpdate(move: number, plan: number, send: number, flush: number, reach: number, tidy: number): void {
   if (!on) return
   acc[A_UPDATE] += move; acc[A_UPDATE + 1] += plan; acc[A_UPDATE + 2] += send; acc[A_UPDATE + 3] += flush; acc[A_UPDATE + 4] += reach; acc[A_UPDATE + 5] += tidy
+}
+
+/** One of the page's handlers (`HELD`) held the thread `ms` at once: the interval keeps each one's longest. */
+export function streamHeld(by: number, ms: number): void {
+  if (on && ms > acc[A_HELD + by]) acc[A_HELD + by] = ms
 }
 
 /** Moving, how far ahead of the eye the finest box and the next are whole, metres (world.ts `wholeAhead`). */
@@ -236,6 +256,7 @@ export const streamProbe = {
     r.rafTicks[row] = sat16(acc[A_TICKS]); r.rafHoleMs[row] = acc[A_HOLE]; r.rafLateMs[row] = acc[A_LATE]
     r.takeMs[row] = acc[A_TAKE_MS]; r.takes[row] = sat16(acc[A_TAKES]); r.takeWords[row] = acc[A_WORDS]; r.evicts[row] = sat16(acc[A_EVICTS]); r.takeFlushes[row] = sat16(acc[A_FLUSHES]); r.makeMs[row] = acc[A_MAKE_MS]
     for (let k = 0; k < NU; k++) r.update[row * NU + k] = acc[A_UPDATE + k]
+    for (let k = 0; k < NH; k++) r.held[row * NH + k] = acc[A_HELD + k]
     r.farMs[row] = acc[A_FAR_MS]; r.farTiles[row] = sat16(acc[A_FAR_TILES]); r.farBytes[row] = acc[A_FAR_BYTES]
     r.asks[row] = sat16(acc[A_ASKS])
     r.moved[row] = movedBits
@@ -292,6 +313,8 @@ export interface StreamDump {
   makeMs?: number[]
   /** `World.update`'s parts, ms, by name (`UPDATE_PARTS`). Absent in dumps made before they were recorded. */
   update?: Record<string, number[]>
+  /** Each handler's longest hold in the interval, ms, by name (`HELD_BY`). Absent in dumps made before it was recorded. */
+  held?: Record<string, number[]>
   farMs: number[]
   farTiles: number[]
   farBytes: number[]
@@ -312,11 +335,13 @@ const num = (v: number): number | null => (Number.isFinite(v) ? Math.round(v * 1
 /** The ring as columns, oldest first (allocates: for tools, never per frame). */
 export function dumpStreamRing(r: StreamRing, meta: Record<string, unknown> = {}, longs: readonly LongEntry[] = []): StreamDump {
   const n = Math.min(r.count, r.size), first = r.count - n
-  const out: StreamDump = { schema: STREAM_SCHEMA, meta, frames: n, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], makeMs: [], update: {}, farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], aheadM: [], wanted: [], flying: [], heapMB: [], eye: [], long: longs.map((e) => ({ ...e, startMs: Math.round(e.startMs * 10) / 10, ms: Math.round(e.ms * 10) / 10 })) }
+  const out: StreamDump = { schema: STREAM_SCHEMA, meta, frames: n, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], makeMs: [], update: {}, held: {}, farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], aheadM: [], wanted: [], flying: [], heapMB: [], eye: [], long: longs.map((e) => ({ ...e, startMs: Math.round(e.startMs * 10) / 10, ms: Math.round(e.ms * 10) / 10 })) }
   for (const name of UPDATE_PARTS) out.update![name] = []
+  for (const name of HELD_BY) out.held![name] = []
   for (let j = 0; j < n; j++) {
     const i = (first + j) % r.size
     for (let k = 0; k < NU; k++) out.update![UPDATE_PARTS[k]].push(num(r.update[i * NU + k]) ?? 0)
+    for (let k = 0; k < NH; k++) out.held![HELD_BY[k]].push(num(r.held[i * NH + k]) ?? 0)
     out.startMs.push(Math.round(r.startMs[i] * 10) / 10)
     out.rafDtMs.push(num(r.rafDtMs[i])); out.rafTicks.push(r.rafTicks[i]); out.rafHoleMs.push(num(r.rafHoleMs[i])); out.rafLateMs.push(num(r.rafLateMs[i]) ?? 0)
     out.gpuDoneMs.push(num(r.gpuDoneMs[i]))
@@ -375,6 +400,8 @@ export interface LateFrame {
   workBeforeMs: number | null
   /** `World.update`'s longest part in the interval, when it took 5 ms or more: `send (tidy) 41.2`. */
   update: string | null
+  /** The page's handler that held the thread longest in the interval, when 5 ms or more: `mover (edits) 96.4`. */
+  held: string | null
   at: [number, number, number]
 }
 
@@ -409,6 +436,11 @@ export interface StreamReport {
     uploadKBMax: number
     /** `World.update`'s parts over the run, ms an interval: the 99th percentile and the most. */
     update: Record<string, { p99: number | null; max: number | null }>
+    /**
+     * The page's handlers over the run: each one's longest single hold an interval, its 99th percentile and the most,
+     * and how many intervals held the thread 8 ms or more at once (#704's budget). The stall budget reads `max`.
+     */
+    held: Record<string, { p99: number | null; max: number | null; over8: number }>
   }
   gpuDoneMs: { p50: number | null; p95: number | null; p99: number | null; max: number | null }
   /** The GPU queue's done time for the frame before each late frame (its median), beside the run's median above. */
@@ -502,6 +534,10 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
     const workBefore = opts.workMs ? opts.workMs[i - 1] ?? null : null
     const workOver = workBefore === null ? 0 : Math.max(0, workBefore - medianWork)
     const gpuBefore = d.gpuDoneMs[i - 1]
+    // The page's own handler that held the thread longest in the interval (its mover's edits or births inside the mover's).
+    let heldName = '', heldMs = 0
+    for (const name of HELD_BY) { const v = d.held?.[name]?.[i] ?? 0; if (v > heldMs && name !== 'mover edits' && name !== 'mover born') { heldMs = v; heldName = name } }
+    if (heldName === 'mover') { const ed = d.held?.['mover edits']?.[i] ?? 0, bo = d.held?.['mover born']?.[i] ?? 0; if (Math.max(ed, bo) >= heldMs / 2) heldName = ed >= bo ? 'mover (edits)' : 'mover (born)' }
     let cls: LateClass, who: string
     if (lateMs >= 0.4 * over && lateMs >= 0.7 * missing) {
       cls = 'main-thread'
@@ -512,6 +548,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
       if (workOver >= 0.5 * lateMs) { cls = 'frame-work'; who = 'the frame before' }
       else if (d.takeMs[i] >= 0.5 * lateMs && d.takeMs[i] >= d.farMs[i]) who = (d.update?.tidy?.[i] ?? 0) >= 0.5 * d.takeMs[i] && (d.update?.send?.[i] ?? 0) < (d.update?.tidy?.[i] ?? 0) ? 'sectors (tidy)' : 'sectors'
       else if (d.farMs[i] >= 0.5 * lateMs) who = 'far'
+      else if (heldMs >= 0.5 * lateMs) who = heldName
       else if (script && script.ms >= 0.3 * lateMs) who = `${script.invoker} ${script.source}`.trim()
       else if (heapDrop >= 8) who = 'gc?'
       else who = 'unknown'
@@ -535,7 +572,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
     lates.push({
       frame: i, dtMs: r1(dt)!, overMs: r1(over)!, class: cls, by: who, rafLateMs: r1(lateMs)!, rafHoleMs: r1(hole)!, rafTicks: d.rafTicks[i], gpuDoneBeforeMs: r1(gpuBefore),
       takeMs: r1(d.takeMs[i])!, farMs: r1(d.farMs[i])!, takes: d.takes[i], farTiles: d.farTiles[i], uploadKB: Math.round((d.takeWords[i] * 4 + d.farBytes[i]) / 1024), moved: d.moved[i],
-      heapDropMB: r1(heapDrop)!, workBeforeMs: r1(workBefore), update, at: d.eye[i - 1],
+      heapDropMB: r1(heapDrop)!, workBeforeMs: r1(workBefore), update, held: heldMs >= 5 ? `${heldName} ${r1(heldMs)}` : null, at: d.eye[i - 1],
     })
   }
   const sum = (a: readonly number[]) => a.reduce((x, y) => x + y, 0)
@@ -573,6 +610,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
       }),
       uploadKBMax: Math.round(Math.max(0, ...upload)),
       update: Object.fromEntries(UPDATE_PARTS.map((name) => [name, { p99: r1(pct(d.update?.[name] ?? [], 99)), max: r1(pct(d.update?.[name] ?? [], 100)) }])),
+      held: Object.fromEntries(HELD_BY.map((name) => { const v = d.held?.[name] ?? []; return [name, { p99: r1(pct(v, 99)), max: r1(pct(v, 100)), over8: v.filter((x) => x >= 8).length }] })),
     },
     gpuDoneMs: { p50: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 50)), p95: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 95)), p99: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 99)), max: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 100)) },
     gpuDoneBeforeLate: { frames: doneBeforeLate.length, p50: r1(pct(doneBeforeLate, 50)) },

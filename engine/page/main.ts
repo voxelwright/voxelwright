@@ -132,7 +132,7 @@ import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
 import { paceClockWords, paceOn, paceProbe, paceRan, PACE_CLOCK_PHASE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
-import { streamProbe } from './stream-probe.ts'
+import { HELD, streamHeld, streamOn, streamProbe } from './stream-probe.ts'
 import { mergeRows } from './tidy.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
@@ -2969,6 +2969,7 @@ async function main() {
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
     if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
     if (!far) me.heard(answer, told)
+    const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
     for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
       if (isBoxes) {
@@ -2988,6 +2989,8 @@ async function main() {
       put()
       for (const edit of split) change(edit)
     }
+    if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
+    const lapBorn = told.born.length && streamOn() ? performance.now() : 0
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
     for (const born of told.born) {
@@ -3011,6 +3014,7 @@ async function main() {
       } else { fell.pieces++; fell.cells += born.cells }
       moving.set(born.id, piece)
     }
+    if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
     // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
     // it freed, though a wide building or a tower comes loose over later answers.
     if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }
@@ -3116,6 +3120,7 @@ async function main() {
     }
     } finally {
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+      streamHeld(HELD.mover, performance.now() - t0)
     }
   }
   // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
@@ -3156,6 +3161,10 @@ async function main() {
   // On phones, share one `streetfaces.ts` worker with `street.ts` so two Wasm instances never coexist (#255).
   const facePool = DEVICE === 'phone' ? sharedLent(() => new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }), 350) : null
   const heardSmooth = (e: MessageEvent<FaceAnswer>) => {
+    const t0 = streamOn() ? performance.now() : 0
+    try { heardSmoothNow(e) } finally { if (t0) streamHeld(HELD.smoother, performance.now() - t0) }
+  }
+  const heardSmoothNow = (e: MessageEvent<FaceAnswer>) => {
     if (typeof e.data?.key !== 'number') return
     const pending = smoothPending.get(e.data.key)
     if (pending) {
@@ -3644,7 +3653,9 @@ async function main() {
         return
       }
       // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
+      const t0 = streamOn() ? performance.now() : 0
       if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      if (t0) streamHeld(HELD.shadow, performance.now() - t0)
     }
     w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
     return w
