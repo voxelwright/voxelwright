@@ -21,6 +21,22 @@ export const CITY_SHOTS = Object.freeze([
   { name: 'driver-seat', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'driver-seat', preset: 'seat' },
 ].map(Object.freeze))
 
+/**
+ * The night lamp shots the output gates read (#584, sf/gates/night-lamps.mjs, night-spill.mjs): on the car's axis, so
+ * the left and right lamps are as far from the camera as each other, each lit and then the same view with the lamps
+ * off (scenario `pristine` at the preset's night hour), the pair a spill is measured against. A car in a livery
+ * takes `variant` (`nightShots`).
+ */
+export const NIGHT_SHOTS = Object.freeze([
+  { name: 'night-head-on', env: 'city', scenario: 'night-front', preset: 'night-front-axis' },
+  { name: 'night-head-off', env: 'city', scenario: 'pristine', preset: 'night-front-axis' },
+  { name: 'night-tail-on', env: 'city', scenario: 'night-braking', preset: 'night-rear-axis' },
+  { name: 'night-tail-off', env: 'city', scenario: 'pristine', preset: 'night-rear-axis' },
+].map(Object.freeze))
+
+/** `NIGHT_SHOTS` for one car, each wearing `variant` when it has one (the patrol's livery carries the light bar). */
+export const nightShots = (variant) => NIGHT_SHOTS.map((s) => ({ ...s, ...(variant ? { variant } : {}) }))
+
 export const TRACKB_SHOTS = Object.freeze([
   { name: 'trackb-crashed-fl', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'crashed-fl', preset: 'close-front-left' },
   { name: 'trackb-sliced-engine', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'sliced-engine', preset: 'engine-bay' },
