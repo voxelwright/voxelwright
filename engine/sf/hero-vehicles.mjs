@@ -291,7 +291,9 @@ const HEROES = {
       },
     },
     // Split five-spoke Y wheels in satin black paint over red calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Rim .78 of the wheel: its reference's tyre stands .24 of the rim's radius above it (ref-left.jpg, 350 against 282 px);
+    // at .72 every car draws .338, 41% taller (m13, sf/gates/tyres.mjs).
+    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.78 },
     // A slim lamp with its guide along the lower edge; white running hooks in the bumper; twin-ring tail lamps.
     lamps: { head: 'strip', brow: false, aux: 'white', tail: 'rings' },
     // A rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h).

@@ -837,6 +837,69 @@ export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, control
   controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
 
 /**
+ * Visits each cell of a look that lies in one of a mesh car's tyre cylinders (#584), the cylinders this pass draws its
+ * wheels in (`profile`, the record's `heroWheels`, about `motor.feet`' hubs along the car). `share` is the cell's
+ * distance from the hub over the tyre's radius. The one owner of which cells a wheel takes: the bake fills them
+ * (`fillTyres`) and a woken car empties them (`stripTyres`) before its arches are carved.
+ */
+function eachTyreCell(
+  size: readonly [number, number, number], per: number, low: readonly [number, number, number],
+  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, visit: (idx: number, share: number) => void,
+): void {
+  const [w, h, d] = size
+  const alongX = (motor.front & 3) < 2
+  profile.feet.forEach((p, i) => {
+    const foot = motor.feet[i]
+    if (!foot) return
+    const hub = alongX ? foot.at[0] : foot.at[2]
+    const lowA = alongX ? low[0] : low[2], lowL = alongX ? low[2] : low[0]
+    const a0 = Math.max(0, Math.floor((hub - p.radius - lowA) * per)), a1 = Math.min((alongX ? w : d) - 1, Math.ceil((hub + p.radius - lowA) * per))
+    const l0 = Math.max(0, Math.floor((p.centerLat - p.width / 2 - lowL) * per)), l1 = Math.min((alongX ? d : w) - 1, Math.ceil((p.centerLat + p.width / 2 - lowL) * per))
+    const y0 = Math.max(0, Math.floor((p.restHubY - p.radius - low[1]) * per)), y1 = Math.min(h - 1, Math.ceil((p.restHubY + p.radius - low[1]) * per))
+    for (let y = y0; y <= y1; y++) {
+      const up = (y + 0.5) / per + low[1] - p.restHubY
+      for (let l = l0; l <= l1; l++) {
+        if (Math.abs((l + 0.5) / per + lowL - p.centerLat) > p.width / 2) continue
+        for (let a = a0; a <= a1; a++) {
+          const r = Math.hypot((a + 0.5) / per + lowA - hub, up)
+          if (r > p.radius) continue
+          visit(alongX ? (y * d + l) * w + a : (y * d + a) * w + l, r / p.radius)
+        }
+      }
+    }
+  })
+}
+
+/**
+ * Fills a mesh car's empty tyre cylinders in a look with `tyre` cells, and the inner `rim` share of each radius with
+ * `rim` cells (#584). A mesh car's arches are baked empty, for the wheels this pass draws; but a parked car before it
+ * wakes, a traffic car and a garage portrait are drawn from its looks alone, and without these they float. Only empty
+ * cells are filled. Returns how many it filled.
+ */
+export function fillTyres(
+  kinds: Uint16Array, size: readonly [number, number, number], per: number, low: readonly [number, number, number],
+  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, tyre: number, rim: number, rimShare: number,
+): number {
+  let n = 0
+  eachTyreCell(size, per, low, motor, profile, (idx, share) => { if (!kinds[idx]) { kinds[idx] = share <= rimShare ? rim : tyre; n++ } })
+  return n
+}
+
+/**
+ * A copy of a mesh car's look with every cell in its drawn wheels' cylinders emptied (#584): what a woken car is
+ * carved from, so its tyres are drawn once, by this pass, and its arches are carved as they were before the bake
+ * filled them (`fillTyres`). The look itself (shared with the parked car and the street) is never changed.
+ */
+export function stripTyres(
+  kinds: Uint16Array, size: readonly [number, number, number], per: number, low: readonly [number, number, number],
+  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile,
+): Uint16Array {
+  const out = kinds.slice()
+  eachTyreCell(size, per, low, motor, profile, (idx) => { out[idx] = 0 })
+  return out
+}
+
+/**
  * Carves static baked wheel voxels out of a drivable vehicle's outer `fine` look so animated 3D wheels
  * steer, spin, and compress cleanly inside the wheel arches with zero z-fighting or double-wheel clipping.
  * Returns a cached copy (never mutates the source buffer used by parked street cars or ghosts).

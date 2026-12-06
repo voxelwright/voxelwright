@@ -153,6 +153,7 @@ let checks = [
   ['skin-clip', 'node', ['test/skin-clip.mjs'], false],
   ['car-destruction', 'node', ['test/car-destruction.mjs'], false],
   ['bake-mesh', 'node', ['test/bake-mesh.mjs'], false],
+  ['mesh-car-wheels', 'node', ['test/mesh-car-wheels.mjs'], false],
   ['hero-mesh', 'node', ['test/hero-mesh.mjs'], false],
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
