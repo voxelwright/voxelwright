@@ -10,6 +10,7 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
+import { lookAtCamera, sameCamera, type ShotCamera } from './workbench-camera.ts'
 import { WORKBENCH_DEBUG_VIEWS } from './studio/workbench-presets.ts'
 import type { ShaderProbeBreakdown } from './shader-probe.ts'
 import {
@@ -1172,21 +1173,32 @@ function lookAtPose(
   eyeOffsetCells: readonly [number, number, number],
   fov?: number,
 ) {
-  const ex = (targetCells[0] + eyeOffsetCells[0]) / 10
-  const ey = (targetCells[1] + eyeOffsetCells[1]) / 10
-  const ez = (targetCells[2] + eyeOffsetCells[2]) / 10
-  const tx = targetCells[0] / 10
-  const ty = targetCells[1] / 10
-  const tz = targetCells[2] / 10
-  const dx = tx - ex
-  const dy = ty - ey
-  const dz = tz - ez
-  host.pose.x = ex
-  host.pose.y = ey
-  host.pose.z = ez
-  host.pose.yaw = Math.atan2(dx, -dz)
-  host.pose.pitch = Math.atan2(dy, Math.max(0.001, Math.hypot(dx, dz)))
+  const cam = lookAtCamera(targetCells, eyeOffsetCells)
+  host.pose.x = cam.x
+  host.pose.y = cam.y
+  host.pose.z = cam.z
+  host.pose.yaw = cam.yaw
+  host.pose.pitch = cam.pitch
   if (fov !== undefined) host.setFov?.(fov)
+}
+
+/** Frames the seat's eye is watched for before its pose counts as settled, and how many in a row must agree. */
+const SEAT_SETTLE_MAX = 90, SEAT_SETTLE_STILL = 4
+/**
+ * Waits for the eye in the seat to stop moving: the car settles on its springs and the head sways for a few frames
+ * after mounting, and a fixed frame count caught a different moment on a slower host. Resolves true once
+ * `SEAT_SETTLE_STILL` frames in a row agree, false after `SEAT_SETTLE_MAX` frames.
+ */
+async function settleSeat(host: AssetWorkbenchHost): Promise<boolean> {
+  let last: ShotCamera | null = null, still = 0
+  for (let n = 0; n < SEAT_SETTLE_MAX; n++) {
+    await nextFrames(1)
+    const now: ShotCamera = { x: host.pose.x, y: host.pose.y, z: host.pose.z, yaw: host.pose.yaw, pitch: host.pose.pitch }
+    still = last && sameCamera(last, now, 1e-4) ? still + 1 : 0
+    if (still >= SEAT_SETTLE_STILL) return true
+    last = now
+  }
+  return false
 }
 
 const nextFrames = (n = 2) => new Promise<void>((resolve) => {
@@ -1367,10 +1379,13 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     applyLightingToHost(useHour)
   }
 
+  /** Whether the last staged seat eye stopped moving before the frame (null: the last camera was no seat). */
+  let seatSettled: boolean | null = null
   let orbitState: { azimuth: number; elevation: number; distance: number; yawOffset: number; pitchOffset: number } | null = null
   const applyCameraPose = async (
     presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number },
   ) => {
+    seatSettled = null
     if (typeof presetOrPose === 'string' || presetOrPose.preset) {
       if (!active) throw new Error('no asset loaded in workbench')
       const name = typeof presetOrPose === 'string' ? presetOrPose : presetOrPose.preset!
@@ -1380,7 +1395,13 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       if (preset.hour !== undefined) host.setHour?.(preset.hour)
       const enterSeat = adapters.get(active.type)?.actions?.enterSeat
       if (preset.seat && enterSeat) {
-        await enterSeat(active, { inside: true }, host)
+        const seated = await enterSeat(active, { inside: true }, host) as { inside?: boolean } | undefined
+        // The seat view is the player's own (`?seat=1`, and never on an upright screen): where it is not offered the
+        // shot would be the chase camera under the seat's name, so it fails instead.
+        if (seated?.inside !== true) throw new Error(`the seat view was not entered (${JSON.stringify(seated)}): it is off with ?seat=0 and on an upright (portrait) viewport`)
+        // The seat's lens is the shot's own, never whatever the page had before (a warm page keeps the last shot's).
+        if (preset.fov !== undefined) host.setFov?.(preset.fov)
+        seatSettled = await settleSeat(host)
         lastScenario = null
       } else {
         if (enterSeat && active.meta?.()?.riding) {
@@ -1814,7 +1835,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       await nextFrames(envChanged && targetEnv === 'city' ? 6 : 2)
       return {
         ...workbench.status(),
-        staged: { envChanged, skippedPristine },
+        staged: { envChanged, skippedPristine, seatSettled },
       }
     },
     async action(name, params = {}) {
