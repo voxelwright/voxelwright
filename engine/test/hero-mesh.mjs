@@ -12,7 +12,7 @@ import { palette } from '../page/march.ts'
 import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
-import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
+import { MASK_CLASSES, MASK_ID, MASK_VIEWS, decodeSemanticMask } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '../sf/hero-bake.mjs'
 import { deriveGenericVehicleCuts, detectVehicleLandmarks } from '../sf/hero-landmarks.mjs'
 import { buildRichterK3Cuts, RICHTER_K3_CUTS } from '../sf/cars/richter-k3-cuts.mjs'
@@ -36,7 +36,7 @@ import { deformHolds, heroDeformError, heroSilhouette } from '../sf/hero-check.m
 import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
-import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
+import { despikeNormals, fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE } from '../page/deform.ts'
@@ -598,7 +598,8 @@ test('cut specs the Richter K3 and patrol bake from are unchanged (their bakes s
   const sha = (o) => createHash('sha256').update(JSON.stringify(o)).digest('hex')
   // The Richter's spec changed on purpose once (#584): `trimBands`, its black sill (m10).
   assert.equal(sha(buildRichterK3Cuts()), '9741d40f72bddf7c6f00cd19faa2c88a06e63bd2f15af04745be4c93c1caf929')
-  assert.equal(sha(buildPatrolCuts()), 'c0ddf8bf37f289079213d61dd6267df43255efc8bde97e019b17206c54a41f55')
+  // The patrol's changed on purpose once (#584): `trimDespike`, its seven grille-bar normal spikes (m2).
+  assert.equal(sha(buildPatrolCuts()), '6148da522135eaacef58eb19382a5d7891d1f0a00b278ed5328a426e1ba76594')
 })
 
 // The Steiner's landmarks as its 2026-12-05 bake detected them (fine cells, rest grid [185, 56, 82]).
@@ -1511,4 +1512,55 @@ test('a skin with no rig drawing first after a new impact reuses the last rig, s
   // Every later impact: one build, with the kept rig, whoever draws first.
   draw(2, null); draw(2, rig); draw(3, null); draw(3, rig)
   assert.deepEqual(builds.slice(2), [{ revision: 2, rigged: true }, { revision: 3, rigged: true }])
+})
+
+test('trim despiking replaces a lone spike and keeps a bevel and a wall (#584, m2)', () => {
+  const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l) }
+  const up = [0, 1, 0], front = [1, 0, 0]
+  // A ring of six vertices round vertex 0, all facing front within a few degrees: vertex 0 stands 55 degrees off.
+  const lean = (deg) => unit([Math.cos(deg * Math.PI / 180), Math.sin(deg * Math.PI / 180), 0])
+  const ring = [1, 2, 3, 4, 5, 6]
+  const normals = [lean(55), lean(2), lean(-3), lean(4), lean(0), lean(-2), lean(3)]
+  const near = [ring, [0, 2], [0, 1, 3], [0, 2, 4], [0, 3, 5], [0, 4, 6], [0, 5]]
+  const out = despikeNormals(normals, near)
+  assert.deepEqual(out.replaced, [0])
+  const angle = (a, b) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180 / Math.PI
+  assert.ok(angle(out.normals[0], front) < 5, 'the spike takes its neighbours\' normal')
+  assert.ok(angle(normals[0], front) > 50, 'the input is left as it was')
+  // A bevel: half its neighbours face front and half face up (a 90 degree wall): their mean length is 0.71, so the
+  // neighbours disagree and the vertex between them stays.
+  const bevel = [unit([1, 1, 0]), front, front, front, up, up, up]
+  assert.deepEqual(despikeNormals(bevel, [[1, 2, 3, 4, 5, 6], ...Array(6).fill([0])]).replaced, [])
+  // Too few neighbours to call a spike: a lone triangle corner.
+  assert.deepEqual(despikeNormals([lean(60), front, front], [[1, 2], [0], [0]]).replaced, [])
+})
+
+test('the patrol\'s reviewed side masks draw its rear side marker whole and the same on both sides (#584, m9)', () => {
+  const dir = new URL('../sf/masks/patrol/', import.meta.url)
+  const meta = JSON.parse(readFileSync(new URL('mask.json', dir), 'utf8'))
+  const sides = ['left', 'right'].map((view) => {
+    const bytes = readFileSync(new URL(`${view}.png`, dir))
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), meta.maskSha256[view], `${view}.png matches mask.json`)
+    const { W, H, mask } = decodeSemanticMask(bytes)
+    // The lamp components inside the flank behind the rear wheel (x 100-135, y 60-100 px of the 4 px a cell side view).
+    const seen = new Uint8Array(W * H), found = []
+    for (let s = 0; s < W * H; s++) {
+      if (mask[s] !== MASK_ID.LAMP || seen[s]) continue
+      const queue = [s]; seen[s] = 1
+      let x0 = W, x1 = 0, y0 = H, y1 = 0
+      for (let k = 0; k < queue.length; k++) {
+        const i = queue[k], x = i % W, y = (i - x) / W
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const j = (y + dy) * W + x + dx; if (x + dx >= 0 && x + dx < W && y + dy >= 0 && y + dy < H && !seen[j] && mask[j] === MASK_ID.LAMP) { seen[j] = 1; queue.push(j) } }
+      }
+      if (x0 >= 100 && x1 <= 135 && y0 >= 60 && y1 <= 100) found.push({ px: queue.length, w: x1 - x0 + 1, h: y1 - y0 + 1 })
+    }
+    return found
+  })
+  // The reference's marker is a tall reflector (ref-left.jpg: 5.3 square cells): one piece, 4+ cells tall, 80+ px (5 cells squared).
+  for (const found of sides) {
+    assert.equal(found.length, 1, 'one marker, not a dot and a tick')
+    assert.ok(found[0].px >= 80 && found[0].h >= 16 && found[0].h >= 2 * found[0].w, `a tall marker: ${JSON.stringify(found[0])}`)
+  }
+  assert.deepEqual(sides[0], sides[1])
 })

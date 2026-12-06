@@ -27,6 +27,8 @@ export const PATROL_OVERRIDES = Object.freeze({
   badges: false,
   // Its Tripo source's panels wobble on black gloss; fair the paint normals (#584).
   paintFairing: true,
+  // Seven grille-bar normals stand 45-55 degrees off their neighbours and draw as 1 px white ticks (m2, #584).
+  trimDespike: true,
   minIslandTris: 16,
   semanticPasses: 6,
   panelRecessCells: 0.0,

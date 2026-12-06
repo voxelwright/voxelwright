@@ -156,7 +156,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null, paintFairing = null, trimBands = [] }) {
+export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null, paintFairing = null, trimDespike = null, trimBands = [] }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -437,6 +437,9 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   // into a milky sheen, and no car's headlamp lens has drawn crumpled.
   fairRearLenses(faces, size)
   for (const fan of fans.values()) fan.transferred = fan.group.transferred
+  // Trim normal spikes (#584, opt-in per car): a trim fan whose normal the source carries 45+ degrees off its agreeing
+  // neighbours lights as a 1 px tick on satin black (the patrol's grille bars, m2); see `despikeNormals`.
+  if (trimDespike) despikeTrimFans(faces, trimDespike === true ? {} : trimDespike)
 
   // Optional localized normal fairing zones (e.g. central white front bumper bar between kidneys and lower grille)
   // that gently smooth diagonal QEM facets across painted fascia bars without softening chrome or intake creases.
@@ -1494,6 +1497,45 @@ export function fairRearLenses(faces, size, options = LENS_FAIRING) {
   const indices = Uint32Array.from(lens.flatMap((face) => face.fans.map((fan) => index.get(fan.group))))
   const lensNormals = fairLensNormals({ positions, indices, faces: lens.map((_, f) => f) }, options)
   groups.forEach((group, k) => { if (lensNormals.has(k)) group.transferred = lensNormals.get(k) })
+}
+
+/**
+ * Trim normal spikes (#584, m2): the generated sources carry a few trim normals that stand 45-55 degrees off every
+ * neighbour (the patrol's grille bars: 7 vertices, each a 1 px tick of studio light on satin black). A spike is a
+ * vertex whose normal is more than `deg` from the mean of its neighbours' normals while those neighbours agree among
+ * themselves (the mean's length over their count is at least `coherence`); it takes that mean. A bevel or a wall has
+ * neighbours that disagree, so it keeps its own normal. `neighbours[v]` lists v's neighbours, `normals[v]` unit
+ * normals; every vertex reads the unchanged input, so the result does not depend on order. Returns the new normals
+ * (the input array, edited in place, is not touched) and how many spikes it replaced.
+ */
+export function despikeNormals(normals, neighbours, { deg = SPIKE_DEG, coherence = SPIKE_COHERENCE, minNeighbours = 3 } = {}) {
+  const cos = Math.cos(deg * Math.PI / 180), out = normals.map((n) => n), replaced = []
+  for (let v = 0; v < normals.length; v++) {
+    const near = neighbours[v]
+    if (!near || near.length < minNeighbours) continue
+    const sum = [0, 0, 0]
+    for (const u of near) for (let i = 0; i < 3; i++) sum[i] += normals[u][i]
+    const length = Math.hypot(...sum)
+    if (length / near.length < coherence) continue
+    const mean = unit(sum)
+    if (dot(mean, normals[v]) < cos) { out[v] = mean; replaced.push(v) }
+  }
+  return { normals: out, replaced }
+}
+/** Spike: degrees off its neighbours' mean, and how tightly those neighbours must agree (mean length over count). Source: the patrol's grille spikes read 45-55 degrees against neighbours agreeing at 0.9+; its bevels and walls, 0.3-0.8. */
+export const SPIKE_DEG = 45
+export const SPIKE_COHERENCE = 0.9
+
+/** `despikeNormals` over the trim fans of a chart's faces (`faces[f].fans[k]` with `layer`, `transferred`): neighbours are the trim fans sharing a face. */
+function despikeTrimFans(faces, options) {
+  const list = [], index = new Map(), links = []
+  for (const face of faces) {
+    if (face.layer !== 2) continue
+    for (const fan of face.fans) if (!index.has(fan)) { index.set(fan, list.length); list.push(fan); links.push(new Set()) }
+    for (const a of face.fans) for (const b of face.fans) if (a !== b) links[index.get(a)].add(index.get(b))
+  }
+  const { normals, replaced } = despikeNormals(list.map((fan) => fan.transferred), links.map((set) => [...set]), options)
+  for (const v of replaced) list[v].transferred = normals[v]
 }
 
 /**

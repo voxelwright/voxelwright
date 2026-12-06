@@ -567,6 +567,8 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     reduceTarget: overrides.reduceTarget ?? 42_000,
     // Robust paint-normal fairing in chartHeroMesh (#584): off unless a car opts in (`true` or PAINT_FAIRING overrides).
     paintFairing: overrides.paintFairing ?? null,
+    // Trim normal spikes in chartHeroMesh (#584): off unless a car opts in (`true` or `despikeNormals` options).
+    ...(overrides.trimDespike ? { trimDespike: overrides.trimDespike } : {}),
     // Boxes of the side wall the surface mask draws as trim whatever the source's texture says (`rasterSurfaceMask`).
     ...(overrides.trimBands ? { trimBands: Object.freeze([...overrides.trimBands]) } : {}),
     // Every car gets solid rimmed opening/breakaway panels; `false` turns the flanges off.
