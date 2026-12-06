@@ -123,6 +123,22 @@ const STEINER_CROPS = {
   'podium-wheel': [{ roi: 'wheel-corner', x: 420, y: 190, w: 260, h: 240, scale: 4 }],
 }
 
+/** The Toro Furia's 4x crops (`ROI_REF_SIZE` 1280 x 720), read off its first frames (2026-12-05). */
+const FURIA_CROPS = {
+  'podium-white-front': [
+    { roi: 'front-bumper', x: 315, y: 430, w: 640, h: 170, scale: 4 },
+    { roi: 'headlight-l', x: 320, y: 440, w: 150, h: 90, scale: 4 },
+    { roi: 'grille', x: 430, y: 495, w: 420, h: 90, scale: 4 },
+  ],
+  'podium-white-side': [{ roi: 'side-paint', x: 460, y: 270, w: 440, h: 190, scale: 4 }],
+  'podium-white-rear': [
+    { roi: 'rear-paint', x: 255, y: 195, w: 750, h: 330, scale: 4 },
+    { roi: 'taillight-l', x: 280, y: 275, w: 160, h: 85, scale: 4 },
+  ],
+  'podium-headlight': [{ roi: 'headlight-l-3q', x: 540, y: 355, w: 140, h: 75, scale: 4 }],
+  'podium-wheel': [{ roi: 'wheel-corner', x: 490, y: 190, w: 240, h: 220, scale: 4 }],
+}
+
 /** A car's civilian frames: the podium shots (less the badge close-ups on a car with no badges) and the noon city shot, in `paint`. */
 const civilian = (paint, { badges = true } = {}) => [
   ...PODIUM_SHOTS.filter((s) => badges || !s.name.startsWith('podium-badge')),
@@ -345,6 +361,9 @@ const HEROES = {
     handling: { power: 150, top: 500, grip: 1.25, steer: 0.48, tough: 620, sport: 0.3, heavy: 0.7 },
     panoramicRoof: false,
     powertrain: 'electric',
+    // The refs: a thin full-width white bar across the nose, white strips at the bumper's top corners, a full-width red
+    // tail bar.
+    lamps: { head: 'strip', brow: false, aux: 'white', tail: 'bar' },
     badges: false,
     // Bare stainless: its own paint, drawn in silver on the voxel looks; the hero finishes it as brushed metal.
     paints: { steel: 'silver' },
@@ -387,6 +406,9 @@ const HEROES = {
     handling: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05 },
     panoramicRoof: false,
     powertrain: 'combustion',
+    // The refs (pop-ups closed): plain clear inboard sections beside amber indicators in the nose, twin round tail lamps
+    // each side.
+    lamps: { head: 'strip', brow: false, aux: 'amber', tail: 'rings' },
     badges: false,
     colours: ['red', 'white', 'black', 'silver', 'blue', 'green'],
     glbs: ['furia-v1-fair.glb'],
@@ -397,8 +419,7 @@ const HEROES = {
       suites: {
         'furia-all': [...civilian('white', { badges: false }), ...blackShots()],
       },
-      // First boxes are the Steiner's; each is moved onto this car's parts after its first frames.
-      crops: STEINER_CROPS,
+      crops: FURIA_CROPS,
     },
   },
   // Car #6: the Adler V8 GT (working name), a two-door front-engine GT coupe. Off by default like the patrol.
@@ -425,6 +446,9 @@ const HEROES = {
     handling: { power: 150, top: 590, grip: 1.40, steer: 0.55, tough: 440, sport: 0.8, heavy: 0.15 },
     panoramicRoof: false,
     powertrain: 'combustion',
+    // The refs: smoked teardrops with a hooked guide along the upper and outer edges round small projectors, slim swept
+    // tail lamps.
+    lamps: { head: 'blade', brow: false, aux: 'white', tail: 'bar' },
     badges: false,
     colours: ['white', 'black', 'silver', 'red', 'blue', 'green'],
     glbs: ['adler-v1-fair.glb'],
