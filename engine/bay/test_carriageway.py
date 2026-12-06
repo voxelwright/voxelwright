@@ -83,14 +83,15 @@ class FakeSquare:
         self.cls = np.zeros((tw, tw), np.uint8)
 
 
-def grey_zip(tw):
+def grey_zip(tw, streets=()):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for name in ("naip.png", "naip-nir.png"):
             png = io.BytesIO()
             Image.new("RGB", (tw, tw), (90, 90, 90)).save(png, "PNG")
             z.writestr(name, png.getvalue())
-        z.writestr("streets.geojson", json.dumps({"type": "FeatureCollection", "features": []}))
+        features = [{"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": line}} for line in streets]
+        z.writestr("streets.geojson", json.dumps({"type": "FeatureCollection", "features": features}))
     buf.seek(0)
     return zipfile.ZipFile(buf)
 
@@ -113,6 +114,23 @@ class CarriagewayKept(unittest.TestCase):
         sq = FakeSquare(E0 - 500000, 0)
         with self.assertRaises(KeyError):
             carriageway(sq, grey_zip(sq.h[9]), g, Counter())
+
+
+
+class OwnLinesKept(unittest.TestCase):
+    """#704: out of the Broadway Tunnel's west portal DataSF draws the bores' centrelines a few metres off OSM's Broadway.
+    Seeded as a paper street's, such a line's front reached the lanes beside OSM's axis first and paved them in strips."""
+
+    def test_datasf_line_within_reach_does_not_pave_the_lanes(self):
+        g = build_graph({"1": ({"highway": "primary", "lanes": "2", "name": "Broadway"}, [(E0, N), (E1, N)])})
+        (x0, z), (x1, _) = (street_graph.cells(*lonlat(e, N)) for e in (E0, E1))
+        sq = FakeSquare((x0 + x1) // 2 - 500, z - 500)
+        # A DataSF line 9 m south of OSM's axis: beyond the half width (6.5 m), within the reach (11.5 m).
+        line = [lonlat(E0, N - 9), lonlat(E1, N - 9)]
+        stats = Counter()
+        carriageway(sq, grey_zip(sq.h[9], [line]), g, stats)
+        rows = slice(100 + 13, 100 + 20)  # 6.5 to 10 m south of the axis
+        self.assertTrue(((sq.cls[rows, :] & 7) == 0).all(), f"lanes paved beside the DataSF line: {dict(stats)}")
 
 
 if __name__ == "__main__":
