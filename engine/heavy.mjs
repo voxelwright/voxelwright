@@ -31,7 +31,7 @@
 // (sf/source-fair.mjs) take that script's arguments; split, cpu and gpu take a whole command.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -257,6 +257,23 @@ function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), 
   return { id, runnerPid: runner.pid, position: ticket.positionAtSubmit, log: join(jobDir(id), 'out.log') }
 }
 
+/** Up to `bytes` of `file` from `at`, as text. */
+const readPart = (file, at, bytes) => {
+  const fd = openSync(file, 'r')
+  try { const buf = Buffer.alloc(bytes); return buf.subarray(0, readSync(fd, buf, 0, bytes, at)).toString('utf8') } finally { closeSync(fd) }
+}
+/** The end of a job's output (never the whole file: a bake prints its whole result, about 160 MB). */
+const tailOf = (file, bytes = 64 * 1024) => { const size = statSync(file).size; return readPart(file, Math.max(0, size - bytes), bytes) }
+const KEEP_LOG = 2 * 1024 * 1024
+/** Cuts a finished job's output to its first and last 2 MB, so the job folders stay small. */
+export function trimLog(file) {
+  let size = 0
+  try { size = statSync(file).size } catch { return }
+  if (size <= 4 * KEEP_LOG) return
+  const head = readPart(file, 0, KEEP_LOG), tail = readPart(file, size - KEEP_LOG, KEEP_LOG)
+  writeFileSync(file, `${head}\n[heavy: ${size - 2 * KEEP_LOG} bytes of output cut here]\n${tail}`)
+}
+
 /** Removes job folders (their output logs) older than three days. */
 function pruneJobs() {
   let names = []
@@ -330,6 +347,7 @@ async function runner(id) {
         continue
       }
       const done = readTicket(id) ?? t
+      trimLog(join(jobDir(id), 'out.log'))
       rmSync(ticketFile(id), { force: true })
       const entry = logJob(done, code, stopping ? 'cancelled' : code === 0 ? 'ok' : 'failed')
       console.log(`heavy: ${id} ended ${code}: waited ${secs(entry.waitMs)}, ran ${secs(entry.runMs)}`)
@@ -450,7 +468,7 @@ async function waitFor(id, maxMs = Infinity) {
     if (ended) {
       const log = join(jobDir(id), 'out.log')
       let tail = ''
-      try { tail = readFileSync(log, 'utf8').split('\n').slice(-40).join('\n') } catch { /* pruned */ }
+      try { tail = tailOf(log).split('\n').slice(-40).join('\n') } catch { /* pruned */ }
       console.log(`${tail}\nheavy: ${id} ${ended.how} (exit ${ended.code}): waited ${secs(ended.waitMs)}, ran ${secs(ended.runMs)}; log ${log}`)
       return ended.code ?? 1
     }

@@ -4,7 +4,7 @@
 //   node test/heavy-queue.mjs
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -206,6 +206,16 @@ try {
     check(s.g.start < s.c1.end && s.c1.start < s.g.end, 'a cpu and a gpu job ran at once')
     check(s.c2.start >= s.c1.end, 'but never two cpu jobs')
     legacy.kill()
+  }
+
+  // ── A job that prints a lot (a bake prints its whole result, about 160 MB) leaves a small log ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const job = submit(env, ['cpu', '--', process.execPath, '-e', "const s='x'.repeat(1<<20)+'\\n';for(let i=0;i<24;i++)process.stdout.write(s);console.log('the end')"])
+    await logged(home, 1)
+    const size = statSync(job.log).size
+    const w = heavy(env, ['wait', job.id])
+    check(size < 5 * 1024 * 1024 && w.code === 0 && /the end/.test(w.out), `a job's 24 MB of output is kept as ${(size / 1048576).toFixed(1)} MB, its end still shown`)
   }
 
   // ── A job whose runner ends with no exit record is lost, never done ──
