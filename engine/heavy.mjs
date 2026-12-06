@@ -378,7 +378,10 @@ function status({ last = 10, json = false } = {}) {
   const out = [`heavy queue: ${overlap ? 'one cpu and one gpu job at a time' : 'one heavy job at a time'}  (log ${LOG})`]
   const running = live.filter((t) => t.state === 'running'), waiting = live.filter((t) => t.state !== 'running')
   out.push(`running (${running.length}):`)
-  for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  waited ${secs((t.turnAt ?? t.started ?? now) - t.submitted)}, ${t.cls === 'gpu' && !t.turnAt ? 'waiting for a GPU turn' : `running ${secs(now - (t.turnAt ?? t.started ?? now))}`}${t.started ? '' : ' (waiting for the lock)'}`)
+  const doing = (t) => (!t.started ? `first in line, waiting ${secs(now - t.submitted)} so far for heavy.lock`
+    : t.cls === 'gpu' && !t.turnAt ? `has heavy.lock, waiting for a GPU turn (${secs(now - t.submitted)} since it came)`
+      : `waited ${secs((t.turnAt ?? t.started) - t.submitted)}, running ${secs(now - (t.turnAt ?? t.started))}`)
+  for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  ${doing(t)}`)
   out.push(`waiting (${waiting.length}):`)
   waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''}`))
   const others = (list) => list.filter((l) => !l.queue)

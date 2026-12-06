@@ -41,9 +41,9 @@ const run = (args, extra = {}) => {
 /** `p`, or 'timeout' after `ms` (the timer unref'd, so it never keeps the check running). */
 const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r('timeout'), ms).unref())])
 
-// Every GPU turn of this home, held by a process of this check's until it ends.
+// Every GPU turn of this home, held by a process of this check's until it ends (or this check does, however it ends).
 const kit = new URL('./kit.mjs', import.meta.url).href
-const holder = spawn(process.execPath, ['--input-type=module', '-e', `import { quiet } from ${JSON.stringify(kit)}; await quiet(); console.log('ready'); setInterval(() => {}, 1000)`], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+const holder = spawn(process.execPath, ['--input-type=module', '-e', `import { quiet } from ${JSON.stringify(kit)}; await quiet(); console.log('ready'); setInterval(() => { if (process.ppid !== ${process.pid}) process.exit(0) }, 500)`], { env, stdio: ['ignore', 'pipe', 'inherit'] })
 await new Promise((done) => { let s = ''; holder.stdout.on('data', (d) => { s += d; if (s.includes('ready')) done() }) })
 
 try {
