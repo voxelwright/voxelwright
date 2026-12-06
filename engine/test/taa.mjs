@@ -1176,6 +1176,78 @@ struct DvOut {
       rp.end()
     }
 
+    // Test 11 (#704): the prepared path against the legacy resolve, on the marched pillar scene with vis0/vis1/surfaceAux.
+    //   a. Parity: 12 frames moving 2 px a frame, 320x180 -> 640x360; the two must agree (f16 colour, 16-bit depth).
+    //   b. Cost: the whole resolve (prepare + accumulate + RCAS against resolve + RCAS) at 640x360 -> 1920x1080 (scale
+    //      1/3), median of 12 interleaved runs each. The prepared path must take at most 0.6 of the legacy time.
+    const prepLegacy = await taaMod.createTaa(device, [OUT_W, OUT_H], { prepared: false })
+    const prepNew = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    let prepParityRmse = 0, prepNonFinite = 0
+    for (let f = 0; f < 12; f++) {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 0, f, 2.0, 0.0, 320, 180)
+      const inp = {
+        color: pColorView, depth: depthView, velocity: velView, vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [320, 180], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: taaMod.haltonJitter(f, 320, 180), reset: f === 0, sharpness: 0.3,
+      }
+      prepLegacy.resolve(enc, inp)
+      prepNew.resolve(enc, inp)
+      device.queue.submit([enc.finish()])
+    }
+    {
+      const a = await readRgba16f(prepLegacy.texture)
+      const b = await readRgba16f(prepNew.texture)
+      prepParityRmse = rmseTone(b, a)
+      const h = inspectHdr(b, 0.5 * OUT_W, 0.5 * OUT_H)
+      prepNonFinite = h.nans + h.infs + h.negatives
+    }
+    const prepPaths = [prepLegacy.stats().path, prepNew.stats().path]
+    prepLegacy.destroy()
+    prepNew.destroy()
+    /** @type {{ legacyMs: number, preparedMs: number } | null} */
+    let prepCost = null
+    if (gpu.canTime) {
+      const BIG_W = 1920, BIG_H = 1080
+      const legacyBig = await taaMod.createTaa(device, [BIG_W, BIG_H], { prepared: false })
+      const preparedBig = await taaMod.createTaa(device, [BIG_W, BIG_H])
+      const querySet = device.createQuerySet({ type: 'timestamp', count: 2 })
+      const resolvedBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+      const timeReadBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      {
+        const enc = device.createCommandEncoder()
+        encodePillarScene(enc, 0, 3, 2.0, 0.0)
+        device.queue.submit([enc.finish()])
+      }
+      const timeOne = async (t, i) => {
+        const enc = device.createCommandEncoder()
+        t.resolve(enc, {
+          color: pColorView, depth: depthView, velocity: velView, vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+          renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [BIG_W, BIG_H],
+          jitter: taaMod.upscaleJitter(i, OUT_W, BIG_W), reset: i === 0, sharpness: 0.3,
+        }, { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 })
+        enc.resolveQuerySet(querySet, 0, 2, resolvedBuf, 0)
+        enc.copyBufferToBuffer(resolvedBuf, 0, timeReadBuf, 0, 16)
+        device.queue.submit([enc.finish()])
+        await timeReadBuf.mapAsync(GPUMapMode.READ)
+        const [t0, t1] = new BigUint64Array(timeReadBuf.getMappedRange().slice(0))
+        timeReadBuf.unmap()
+        return t1 > t0 ? Number(t1 - t0) / 1e6 : null
+      }
+      const lt = [], pt = []
+      for (let i = 0; i < 14; i++) {
+        const l = await timeOne(legacyBig, i), q = await timeOne(preparedBig, i)
+        if (i >= 2 && l !== null && q !== null) { lt.push(l); pt.push(q) }
+      }
+      const med = (xs) => { const v = [...xs].sort((a, b) => a - b); return v[v.length >> 1] }
+      if (lt.length >= 6) prepCost = { legacyMs: med(lt), preparedMs: med(pt) }
+      legacyBig.destroy()
+      preparedBig.destroy()
+      querySet.destroy()
+      resolvedBuf.destroy()
+      timeReadBuf.destroy()
+    }
+
     // Test 8: Same-depth Plane-ID disocclusion (with vs without vis0/vis1).
     const taaPlaneYes = await taaMod.createTaa(device, [OUT_W, OUT_H])
     const taaPlaneNo = await taaMod.createTaa(device, [OUT_W, OUT_H])
@@ -1470,6 +1542,7 @@ struct DvOut {
       test8: { planeYesErr, planeNoErr },
       test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
+      test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost },
       passGpuMs,
       faults: [...gpu.faults],
     }
@@ -1556,6 +1629,17 @@ struct DvOut {
   check(
     t10.sparseRmse < 0.005,
     `Test 10 (sparseVis 2x2 + analytic plane refine parity): RMSE=${t10.sparseRmse.toFixed(5)}${t10.denseMs !== null && t10.sparseMs !== null ? `, dense=${t10.denseMs.toFixed(3)}ms, sparse=${t10.sparseMs.toFixed(3)}ms` : ''}`,
+  )
+  const t11 = report.test11
+  check(
+    t11.prepPaths[0] === 'legacy' && t11.prepPaths[1] === 'prepared' && t11.prepParityRmse < 0.01 && t11.prepNonFinite === 0,
+    `Test 11a (prepared resolve matches legacy, #704): paths ${JSON.stringify(t11.prepPaths)}, RMSE ${t11.prepParityRmse.toFixed(5)}, non-finite ${t11.prepNonFinite}`,
+  )
+  check(
+    t11.prepCost === null || t11.prepCost.preparedMs <= t11.prepCost.legacyMs * 0.6,
+    t11.prepCost === null
+      ? 'Test 11b (prepared resolve cost): timestamp-query unavailable, not timed'
+      : `Test 11b (prepared resolve cost, 640x360 -> 1920x1080): legacy ${t11.prepCost.legacyMs.toFixed(3)} ms, prepared ${t11.prepCost.preparedMs.toFixed(3)} ms (bound 0.6x)`,
   )
   check(
     report.faults.length === 0,

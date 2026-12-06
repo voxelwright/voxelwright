@@ -226,6 +226,13 @@ export function upscaleJitterNdc(
 export interface TaaOptions {
   /** Allocate `rgba8unorm` 16-bit depth + luma-stability history textures (default `true`; disable on phones to save VRAM). */
   depthHistory?: boolean
+  /**
+   * Resolve through the prepared path (#704, default `true`): a render-size pass packs what each render texel offers
+   * (colour, depth, face, plane tag, reactive, albedo) once, and the output-size pass reads only that. `false` keeps the
+   * legacy single pass (`?tsr=legacy`), which reads every raw buffer for every output pixel. Native 1:1 demodulation
+   * always takes the legacy pass.
+   */
+  prepared?: boolean
 }
 
 export interface TaaInput {
@@ -280,6 +287,8 @@ export interface TaaStats {
   outputSize: readonly [number, number]
   /** Last active `renderSize` `[width, height]`. */
   renderSize: readonly [number, number]
+  /** Which resolve drew the last frame: `prepared` (render-size prepare + output-size accumulate), `legacy`, or `easu`. */
+  path: 'prepared' | 'legacy' | 'easu'
 }
 
 export interface FrameInterpInput {
@@ -332,6 +341,8 @@ const PARAMS_BYTES = PARAMS_FLOATS * 4
 const RESOLVE_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-resolve' }
 const EASU_PASS_DESC: GPUComputePassDescriptor = { label: 'fsr-easu' }
 const SHARPEN_PASS_DESC: GPUComputePassDescriptor = { label: 'fsr-rcas' }
+const PREPARE_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-prepare' }
+const ACCUM_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-accumulate' }
 // Functions, not constants: `GPUTextureUsage` exists only in a browser, and Node imports this module for its dt helpers.
 const historyUsage = () =>
   GPUTextureUsage.TEXTURE_BINDING |
@@ -451,22 +462,9 @@ fn unpackReactive(packed: f32) -> f32 {
 }
 `
 
-const RESOLVE_WGSL = /* wgsl */ `
-${COMMON_WGSL}
-
-@group(0) @binding(0) var colorTex: texture_2d<f32>;
-@group(0) @binding(1) var depthTex: texture_depth_2d;
-@group(0) @binding(2) var velTex: texture_2d<f32>;
-@group(0) @binding(3) var historyIn: texture_2d<f32>;
-@group(0) @binding(4) var historyOut: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(5) var linSamp: sampler;
-@group(0) @binding(6) var<uniform> params: TaaParams;
-@group(0) @binding(7) var metaIn: texture_2d<f32>;
-@group(0) @binding(8) var metaOut: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(9) var vis0Tex: texture_2d<u32>;
-@group(0) @binding(10) var vis1Tex: texture_2d<f32>;
-@group(0) @binding(11) var surfaceAuxTex: texture_2d<f32>;
-
+// What the legacy resolve (`?tsr=legacy`) and the prepared accumulate share. Each module that includes it declares
+// `loadKarisClamped`, `loadSurfTagClamped`, `historyIn`, `linSamp` and `metaOut` (WGSL resolves module scope in any order).
+const RESOLVE_SHARED_WGSL = /* wgsl */ `
 // Exact ray-to-AABB clip from history toward neighborhood mean mu.
 // Returns (clippedYCoCg, clipFrac) where clipFrac = 0 means untouched and 1 means clipped all the way to mu.
 struct ClipResult {
@@ -532,17 +530,6 @@ fn easuTapWeight(off: vec2f, dir: vec2f, aniso: vec2f, lob: f32, clp: f32) -> f3
    -off.x * dir.y + off.y * dir.x,
   ) * aniso;
   return lanczos2Fast(dot(v, v), lob, clp);
-}
-
-fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
-  return karisFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
-}
-
-fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
-  let q = clamp(coord, vec2i(0), maxI);
-  let d = textureLoad(depthTex, q, 0);
-  let marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
-  return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
 }
 
 // Silhouette-guided AMD FidelityFX FSR 1.0 EASU (12-tap Edge-Adaptive Spatial Upsampling) in Karis HDR space.
@@ -731,6 +718,37 @@ fn storeMeta(px: vec2i, hasMeta: bool, depthNorm: f32, surfTag: u32, lockVal: f3
     textureStore(metaOut, px, vec4f(d16.x, d16.y, f32(surfTag) / 255.0, packLockReact(lockVal, reactive)));
   }
 }
+`
+
+const RESOLVE_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+@group(0) @binding(0) var colorTex: texture_2d<f32>;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var velTex: texture_2d<f32>;
+@group(0) @binding(3) var historyIn: texture_2d<f32>;
+@group(0) @binding(4) var historyOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var linSamp: sampler;
+@group(0) @binding(6) var<uniform> params: TaaParams;
+@group(0) @binding(7) var metaIn: texture_2d<f32>;
+@group(0) @binding(8) var metaOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(9) var vis0Tex: texture_2d<u32>;
+@group(0) @binding(10) var vis1Tex: texture_2d<f32>;
+@group(0) @binding(11) var surfaceAuxTex: texture_2d<f32>;
+
+fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
+  return karisFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
+}
+
+fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
+  let q = clamp(coord, vec2i(0), maxI);
+  let d = textureLoad(depthTex, q, 0);
+  let marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
+  return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
+}
+
+
+${RESOLVE_SHARED_WGSL}
 
 @compute @workgroup_size(8, 8)
 fn cs_easu(@builtin(global_invocation_id) gid: vec3u) {
@@ -1108,6 +1126,406 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 }
 `
 
+// The prepared TSR path (#704): what the resolve needs from each render texel, worked out once per render texel
+// instead of once per output pixel that lands on it (4x at scale 0.5, 8x at 0.35), packed into one rgba32uint texel:
+//   x: Karis-weighted colour r, g (f16 pair)    y: b (f16, low half) | 16-bit log depth (high half)
+//   z: face (3 bits) | plane tag (8) << 3 | reactive (8) << 11 | marched << 19 | albedo valid << 20
+//   w: demodulation albedo, unorm8 x 3
+// The legacy resolve read depth, vis0 (16 B), vis1 (16 B), colour and surfaceAux for each of 9 taps plus 4 tag
+// neighbours, and up to 60 more for an EASU, for every output pixel; this reads one 16 B texel a tap.
+const PREPARE_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+@group(0) @binding(0) var colorTex: texture_2d<f32>;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var vis0Tex: texture_2d<u32>;
+@group(0) @binding(3) var vis1Tex: texture_2d<f32>;
+@group(0) @binding(4) var surfaceAuxTex: texture_2d<f32>;
+@group(0) @binding(5) var<uniform> params: TaaParams;
+@group(0) @binding(6) var prepOut: texture_storage_2d<rgba32uint, write>;
+
+@compute @workgroup_size(8, 8)
+fn cs_prepare(@builtin(global_invocation_id) gid: vec3u) {
+  let renderSizeI = vec2i(params.renderInfo.xy);
+  let px = vec2i(gid.xy);
+  if (px.x >= renderSizeI.x || px.y >= renderSizeI.y) {
+    return;
+  }
+  let hasVis = params.metaFlags.y > 0.5;
+  let hasSurfAux = params.metaFlags.z > 0.5;
+
+  let d = textureLoad(depthTex, px, 0);
+  var marched = false;
+  var face = 0u;
+  var tag = 0u;
+  if (hasVis) {
+    marched = isMarchedDepth(d, textureLoad(vis1Tex, px, 0).w);
+    if (marched) {
+      let v0 = textureLoad(vis0Tex, px, 0);
+      if (((v0.w >> 23u) & 1u) != 0u) {
+        face = (v0.w >> 20u) & 7u;
+      }
+      tag = visSurfTag(v0, true);
+    }
+  }
+  var albBits = 0u;
+  var react = 0u;
+  var albValid = 0u;
+  if (hasSurfAux && marched) {
+    let aux = textureLoad(surfaceAuxTex, px, 0);
+    albBits = pack4x8unorm(vec4f(clamp(aux.rgb, vec3f(0.25), vec3f(1.0)), 0.0));
+    react = u32(floor(clamp(aux.a, 0.0, 0.90) * 255.0 + 0.5));
+    albValid = 1u;
+  }
+  let col = karisFwd(cleanRgb(textureLoad(colorTex, px, 0).rgb));
+  let d16 = u32(floor(depthToLogNorm(linearizeDepth(d)) * 65535.0 + 0.5));
+  let flags = face | (tag << 3u) | (react << 11u) | (select(0u, 1u, marched) << 19u) | (albValid << 20u);
+  textureStore(prepOut, px, vec4u(pack2x16float(col.rg), (pack2x16float(vec2f(col.b, 0.0)) & 0xffffu) | (d16 << 16u), flags, albBits));
+}
+`
+
+const ACCUM_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+@group(0) @binding(0) var prepTex: texture_2d<u32>;
+@group(0) @binding(1) var velTex: texture_2d<f32>;
+@group(0) @binding(2) var historyIn: texture_2d<f32>;
+@group(0) @binding(3) var historyOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var linSamp: sampler;
+@group(0) @binding(5) var<uniform> params: TaaParams;
+@group(0) @binding(6) var metaIn: texture_2d<f32>;
+@group(0) @binding(7) var metaOut: texture_storage_2d<rgba8unorm, write>;
+
+struct Prep {
+  col: vec3f,
+  depthNorm: f32,
+  face: u32,
+  tag: u32,
+  reactive: f32,
+  marched: bool,
+  albValid: bool,
+  alb: vec3f,
+}
+
+fn unpackPrep(q: vec4u) -> Prep {
+  return Prep(
+    vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x),
+    f32(q.y >> 16u) / 65535.0,
+    q.z & 7u,
+    (q.z >> 3u) & 255u,
+    f32((q.z >> 11u) & 255u) / 255.0,
+    ((q.z >> 19u) & 1u) != 0u,
+    ((q.z >> 20u) & 1u) != 0u,
+    unpack4x8unorm(q.w).rgb,
+  );
+}
+
+fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
+  let q = textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0);
+  return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
+}
+
+fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
+  return (textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0).z >> 3u) & 255u;
+}
+
+${RESOLVE_SHARED_WGSL}
+
+@compute @workgroup_size(8, 8)
+fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
+  let outSizeF = params.outputInfo.xy;
+  let outSizeI = vec2i(outSizeF);
+  let px = vec2i(gid.xy);
+  if (px.x >= outSizeI.x || px.y >= outSizeI.y) {
+    return;
+  }
+
+  let invOut = params.outputInfo.zw;
+  let curUV = (vec2f(px) + 0.5) * invOut;
+  let renderSizeF = params.renderInfo.xy;
+  let invRender = params.renderInfo.zw;
+  let renderMaxI = vec2i(renderSizeF) - vec2i(1, 1);
+  let jitter = params.jitterFlags.xy;
+  let resetFlag = params.jitterFlags.w;
+  let hasMeta = params.metaFlags.x > 0.5;
+  let hasVis = params.metaFlags.y > 0.5;
+  let hasSurfAux = params.metaFlags.z > 0.5;
+  // Native 1:1 demodulation stays on the legacy resolve, which reads the raw buffers it needs.
+  let demodMode = false;
+
+  let renderPos = curUV * renderSizeF;
+  let unjitCenterI = clamp(vec2i(floor(renderPos)), vec2i(0), renderMaxI);
+  let scaleRatio = outSizeF * invRender;
+
+  // Untracked overlays / teleports / occlusions tagged with velocity == (2.0, 2.0) bypass temporal blending (EASU).
+  let centerVel = textureLoad(velTex, unjitCenterI, 0).xy;
+  if (centerVel.x > 1.5 && centerVel.y > 1.5) {
+    let ov = unpackPrep(textureLoad(prepTex, unjitCenterI, 0));
+    let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
+    textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
+    storeMeta(px, hasMeta, ov.depthNorm, ov.tag, 0.0, 1.0);
+    return;
+  }
+
+  let centerI = clamp(vec2i(floor(renderPos - jitter)), vec2i(0), renderMaxI);
+  let center = unpackPrep(textureLoad(prepTex, centerI, 0));
+  let centerMarched = center.marched;
+  let centerFace = center.face;
+  let centerTag = center.tag;
+  let centerNorm = center.depthNorm;
+  var tagL = 0u;
+  var tagR = 0u;
+  var tagU = 0u;
+  var tagD = 0u;
+  if (centerTag != 0u) {
+    tagL = loadSurfTagClamped(centerI + vec2i(-1, 0), renderMaxI);
+    tagR = loadSurfTagClamped(centerI + vec2i( 1, 0), renderMaxI);
+    tagU = loadSurfTagClamped(centerI + vec2i( 0,-1), renderMaxI);
+    tagD = loadSurfTagClamped(centerI + vec2i( 0, 1), renderMaxI);
+  }
+  let surfReactive = select(0.0, center.reactive, hasSurfAux && centerMarched);
+
+  // The same 3x3 render-space pass as the legacy resolve, over prepared texels.
+  var closestNorm = 2.0;
+  var farthestNorm = -1.0;
+  var closestCoord = centerI;
+
+  var sharpSum = vec3f(0.0);
+  var sharpW = 0.0;
+  var fallbackSum = vec3f(0.0);
+  var fallbackW = 0.0;
+
+  var m1 = vec3f(0.0);
+  var m2 = vec3f(0.0);
+  var boxMin = vec3f(1e6);
+  var boxMax = vec3f(-1e6);
+  var albMin = vec3f(1.0);
+  var albMax = vec3f(0.0);
+  var statCount = 0.0;
+
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let tc = clamp(centerI + vec2i(dx, dy), vec2i(0), renderMaxI);
+      let tap = unpackPrep(textureLoad(prepTex, tc, 0));
+
+      if (tap.depthNorm < closestNorm) {
+        closestNorm = tap.depthNorm;
+        closestCoord = tc;
+      }
+      farthestNorm = max(farthestNorm, tap.depthNorm);
+
+      if (tap.albValid) {
+        albMin = min(albMin, tap.alb);
+        albMax = max(albMax, tap.alb);
+      }
+      let cKaris = tap.col;
+      let cYcc = rgbToYCoCg(cKaris);
+
+      statCount += 1.0;
+      m1 += cYcc;
+      m2 += cYcc * cYcc;
+      boxMin = min(boxMin, cYcc);
+      boxMax = max(boxMax, cYcc);
+
+      // Anti-leak 90-degree voxel face bilateral factor (prevents bright walls bleeding onto shaded corners).
+      let faceWeight = select(1.0, 0.15, hasVis && centerFace != 0u && tap.face != 0u && tap.face != centerFace);
+
+      // Exact distance from this render texel's jittered sample to the current output pixel center.
+      let dRender = (vec2f(tc) + 0.5 + jitter) - renderPos;
+      let dOut = dRender * scaleRatio;
+      let dist2Out = dot(dOut, dOut);
+      let dist2Render = dot(dRender, dRender);
+
+      if (dist2Out < 3.2) {
+        let ws = exp(-3.0 * dist2Out) * faceWeight;
+        sharpSum += cKaris * ws;
+        sharpW += ws;
+      }
+
+      let wf = exp(-2.35 * dist2Render) * faceWeight;
+      fallbackSum += cKaris * wf;
+      fallbackW += wf;
+    }
+  }
+
+  let fallbackKaris = fallbackSum / max(fallbackW, 1e-5);
+  let sharpKaris = select(fallbackKaris, sharpSum / max(sharpW, 1e-5), sharpW > 1e-4);
+  let curKaris = mix(fallbackKaris, sharpKaris, smoothstep(0.02, 0.18, sharpW));
+
+  let minDepthNorm = closestNorm;
+  let maxDepthNorm = farthestNorm;
+
+  // Dilated velocity at closest foreground depth (prevUV - curUV).
+  let velRaw = textureLoad(velTex, closestCoord, 0).xy;
+  if (velRaw.x > 1.5 && velRaw.y > 1.5) {
+    if (demodMode) {
+      textureStore(historyOut, px, vec4f(karisInv(curKaris), 0.01));
+    } else {
+      let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
+      textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
+    }
+    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
+    return;
+  }
+  let vel = select(vec2f(0.0), velRaw, abs(velRaw) < vec2f(10.0));
+  let prevUV = curUV + vel;
+  let velPx = length(vel * outSizeF);
+
+  let offScreen = prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0;
+
+  // Max effective sample capacity scales with upscaling area to match adaptive Halton phase coverage.
+  let upscaleArea = clamp(scaleRatio.x * scaleRatio.y, 1.0, 9.0);
+  // Caps are tuned as frames at 60 Hz. Above 60 Hz the static cap grows to the same wall-clock window; below, it keeps
+  // its 60 Hz count, because a still picture has nothing to ghost and fewer samples would only alias more at 30 fps.
+  let fr = params.timeInfo.x;
+  let cap60 = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
+  let maxSamples = max(cap60, dtCap(cap60, fr));
+
+  if (resetFlag > 0.5 || offScreen) {
+    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
+    let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
+    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
+    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
+    return;
+  }
+
+  let hist = fetchHistoryBicubic(prevUV, outSizeF, params.capInfo.zw);
+  let histConf = hist.a;
+  if (histConf <= 0.001) {
+    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
+    let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
+    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
+    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
+    return;
+  }
+
+  // Depth + Voxel Plane/Face ID disocclusion & temporal luma-stability lock from metadata history.
+  var disocc = 0.0;
+  var prevLock = 0.0;
+  var prevReactive = 0.0;
+  if (hasMeta) {
+    let outMaxI = outSizeI - vec2i(1, 1);
+    let prevBase = vec2i(floor(prevUV * outSizeF - vec2f(0.5)));
+    let m00 = textureLoad(metaIn, clamp(prevBase, vec2i(0), outMaxI), 0);
+    let m10 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 0), vec2i(0), outMaxI), 0);
+    let m01 = textureLoad(metaIn, clamp(prevBase + vec2i(0, 1), vec2i(0), outMaxI), 0);
+    let m11 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 1), vec2i(0), outMaxI), 0);
+
+    let p00 = unpackDepthNorm16(m00.xy);
+    let p10 = unpackDepthNorm16(m10.xy);
+    let p01 = unpackDepthNorm16(m01.xy);
+    let p11 = unpackDepthNorm16(m11.xy);
+    let prevMinNorm = min(min(p00, p10), min(p01, p11));
+    let prevMaxNorm = max(max(p00, p10), max(p01, p11));
+
+    // log2(1.25)/18 = 0.0179, log2(1.85)/18 = 0.0493.
+    let logGap = max(minDepthNorm - prevMaxNorm, prevMinNorm - maxDepthNorm);
+    disocc = smoothstep(0.0179, 0.0493, logGap);
+
+    // Exact Voxel Plane/Face ID disocclusion & demodulation boundary rejection.
+    if (hasVis) {
+      let t00 = u32(floor(m00.z * 255.0 + 0.5));
+      let t10 = u32(floor(m10.z * 255.0 + 0.5));
+      let t01 = u32(floor(m01.z * 255.0 + 0.5));
+      let t11 = u32(floor(m11.z * 255.0 + 0.5));
+      if (centerTag != 0u && velPx > 0.25 && t00 != 0u && t10 != 0u && t01 != 0u && t11 != 0u) {
+        let m00Hit = t00 == centerTag || t00 == tagL || t00 == tagR || t00 == tagU || t00 == tagD;
+        let m10Hit = t10 == centerTag || t10 == tagL || t10 == tagR || t10 == tagU || t10 == tagD;
+        let m01Hit = t01 == centerTag || t01 == tagL || t01 == tagR || t01 == tagU || t01 == tagD;
+        let m11Hit = t11 == centerTag || t11 == tagL || t11 == tagR || t11 == tagU || t11 == tagD;
+        if (!m00Hit && !m10Hit && !m01Hit && !m11Hit) {
+          disocc = max(disocc, smoothstep(0.25, 0.85, velPx) * 0.88);
+        }
+      }
+      if (demodMode && velPx > 0.1) {
+        let crossBoundary = (!centerMarched && (t00 != 0u || t10 != 0u || t01 != 0u || t11 != 0u))
+          || (centerMarched && (t00 == 0u || t10 == 0u || t01 == 0u || t11 == 0u));
+        if (crossBoundary) {
+          disocc = max(disocc, smoothstep(0.1, 0.5, velPx) * 0.85);
+        }
+      }
+    }
+
+    prevLock = 0.25 * (unpackLock(m00.w) + unpackLock(m10.w) + unpackLock(m01.w) + unpackLock(m11.w));
+    prevReactive = max(max(unpackReactive(m00.w), unpackReactive(m10.w)), max(unpackReactive(m01.w), unpackReactive(m11.w)));
+  } else {
+    // Lightweight velocity-discontinuity fallback on phones when metaTex is disabled.
+    let velDiffPx = length((vel - select(vec2f(0.0), centerVel, abs(centerVel) < vec2f(10.0))) * outSizeF);
+    disocc = select(0.0, smoothstep(1.2, 4.0, velDiffPx) * 0.55, centerNorm > closestNorm + 1e-4);
+  }
+
+  // 3x3 YCoCg variance clipping:
+  //   - Static: gamma ~ 1.28 (up to 1.48 when depth-stable & luma-locked for zero thin-line shimmer).
+  //   - Moving: tightens to 0.78 (and tightens further where albedo texture variance is high under sub-native motion).
+  //   - Depth/Plane disoccluded or property-reactive (water/lamps/mixed-glass): tightens fast for zero ghosts.
+  let invStat = 1.0 / max(statCount, 1.0);
+  let mu = m1 * invStat;
+  let variance = max(m2 * invStat - mu * mu, vec3f(0.0));
+  let sigma = sqrt(variance);
+
+  let motionT = clamp(velPx * 0.16, 0.0, 1.0);
+  let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc);
+  var gamma = mix(1.28, 0.78, motionT);
+  gamma = mix(gamma, 1.48, staticLock * 0.65);
+  if (hasSurfAux && !demodMode && centerMarched) {
+    let albDiff = max(albMax - albMin, vec3f(0.0));
+    let albSpan = max(albDiff.r, max(albDiff.g, albDiff.b));
+    gamma *= mix(1.0, 0.82, clamp(albSpan * 2.0, 0.0, 1.0) * motionT);
+  }
+  gamma = mix(gamma, 0.55, surfReactive * 0.75);
+  gamma = mix(gamma, 0.30, disocc);
+
+  // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
+  // preventing clipTowardMu from collapsing t -> 0 on neutral concrete, roads, sky, and fog.
+  let clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3);
+  let clipMin = min(max(boxMin, mu - gamma * sigma), mu) - clipEps;
+  let clipMax = max(min(boxMax, mu + gamma * sigma), mu) + clipEps;
+
+  let histYcc = rgbToYCoCg(hist.rgb);
+  let clipped = clipTowardMu(clipMin, clipMax, mu, histYcc);
+  let clippedKaris = yCoCgToRgb(clipped.col);
+
+  // On strong depth/plane disocclusion, blend in crisp edge-adaptive EASU (when upscaling).
+  var incomingKaris = curKaris;
+  if (disocc > 0.45 && !demodMode) {
+    let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis);
+    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.45, 0.90, disocc) * 0.7);
+  }
+
+  // Confidence-driven spatial-temporal accumulation:
+  var hPrev = histConf * maxSamples;
+  // Under motion history is held to the same time window at any rate. Rejection (clip, disocclusion, reactive) stays per
+  // frame: a wrong history is wrong whenever it is seen, and spreading its rejection over time would ghost at 120 Hz.
+  let motionCap = mix(maxSamples, dtCap(5.5, fr), motionT);
+  hPrev = min(hPrev, motionCap);
+  hPrev *= (1.0 - 0.72 * clipped.amount);
+  hPrev *= (1.0 - 0.94 * disocc);
+  hPrev *= (1.0 - 0.80 * surfReactive);
+
+  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
+  let baseFloor = mix(0.45, 0.015, upscaleT);
+  var wFloor = mix(baseFloor, 0.48, max(max(motionT, clipped.amount), disocc));
+  wFloor = max(wFloor, surfReactive * 0.65);
+  let wIn = max(sharpW, wFloor);
+
+  let reactFloor = dtAlpha(min(0.88, surfReactive * surfReactive * 1.45), fr);
+  let alpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
+  let resolvedKaris = mix(clippedKaris, incomingKaris, alpha);
+  let hNew = min(hPrev + wIn, maxSamples);
+
+  // Update temporal luma stability lock (high when static & luma-consistent, instantly released on disocc/motion/reactive).
+  let lCur = ycocgLuma(incomingKaris);
+  let lHist = ycocgLuma(hist.rgb);
+  let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
+  let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - surfReactive);
+  let newLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
+  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
+
+  textureStore(historyOut, px, vec4f(karisInv(resolvedKaris), clamp(hNew / maxSamples, 0.01, 1.0)));
+  storeMeta(px, hasMeta, minDepthNorm, centerTag, newLock, newReactive);
+}
+`
+
 const SHARPEN_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -1395,12 +1813,42 @@ export async function createTaa(
   options: TaaOptions = {},
 ): Promise<TaaPass> {
   const useDepthHistory = options.depthHistory ?? true
+  const usePreparedPath = options.prepared ?? true
 
-  const [resolveModule, sharpenModule, interpModule] = await Promise.all([
+  const [resolveModule, sharpenModule, interpModule, prepareModule, accumModule] = await Promise.all([
     shader(device, 'taa-resolve', RESOLVE_WGSL),
     shader(device, 'taa-sharpen', SHARPEN_WGSL),
     shader(device, 'taa-interp', INTERP_WGSL),
+    shader(device, 'taa-prepare', PREPARE_WGSL),
+    shader(device, 'taa-accumulate', ACCUM_WGSL),
   ])
+
+  const prepareBindLayout = device.createBindGroupLayout({
+    label: 'taa-prepare-layout',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+    ],
+  })
+
+  const accumBindLayout = device.createBindGroupLayout({
+    label: 'taa-accumulate-layout',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
+    ],
+  })
 
   const resolveBindLayout = device.createBindGroupLayout({
     label: 'taa-resolve-layout',
@@ -1449,7 +1897,7 @@ export async function createTaa(
 
   const resolvePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [resolveBindLayout] })
   const interpPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [interpBindLayout] })
-  const [resolvePipeline, easuPipeline, sharpenPipeline, interpDilatePipeline, interpFramePipeline] = await Promise.all([
+  const [resolvePipeline, easuPipeline, sharpenPipeline, interpDilatePipeline, interpFramePipeline, preparePipeline, accumPipeline] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'taa-resolve',
       layout: resolvePipelineLayout,
@@ -1474,6 +1922,16 @@ export async function createTaa(
       label: 'taa-interp-frame',
       layout: interpPipelineLayout,
       compute: { module: interpModule, entryPoint: 'cs_interp_frame' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'taa-prepare',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [prepareBindLayout] }),
+      compute: { module: prepareModule, entryPoint: 'cs_prepare' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'taa-accumulate',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [accumBindLayout] }),
+      compute: { module: accumModule, entryPoint: 'cs_accumulate' },
     }),
   ])
 
@@ -1578,6 +2036,84 @@ export async function createTaa(
   let cachedVis1: GPUTextureView | null = null
   let cachedSurfAux: GPUTextureView | null = null
   let resolveBinds: [GPUBindGroup, GPUBindGroup] | null = null
+
+  // The prepared path's render-size texture (16 B a render texel), grown to the largest render allocation seen; its
+  // bind groups are cached on the views they read, so a steady frame makes none.
+  let prepTex: GPUTexture | null = null
+  let prepView: GPUTextureView | null = null
+  let prepCapW = 0
+  let prepCapH = 0
+  let prepBind: GPUBindGroup | null = null
+  let prepBindKey: readonly GPUTextureView[] = []
+  let accumBinds: [GPUBindGroup, GPUBindGroup] | null = null
+  let accumVelocity: GPUTextureView | null = null
+  let accumPrep: GPUTextureView | null = null
+  let accumHist: GPUTextureView | null = null
+  let lastPath: 'prepared' | 'legacy' | 'easu' = 'legacy'
+
+  const ensurePrep = (w: number, h: number): GPUTextureView => {
+    if (!prepTex || w > prepCapW || h > prepCapH) {
+      prepTex?.destroy()
+      prepCapW = Math.max(prepCapW, w)
+      prepCapH = Math.max(prepCapH, h)
+      prepTex = device.createTexture({
+        label: 'taa-prepared',
+        size: [prepCapW, prepCapH],
+        format: 'rgba32uint',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      prepView = prepTex.createView()
+      prepBind = null
+      accumBinds = null
+    }
+    return prepView!
+  }
+
+  const getPrepBind = (prep: GPUTextureView, color: GPUTextureView, depth: GPUTextureView, vis0: GPUTextureView, vis1: GPUTextureView, surfAux: GPUTextureView): GPUBindGroup => {
+    const key = [prep, color, depth, vis0, vis1, surfAux]
+    if (prepBind && key.every((v, i) => v === prepBindKey[i])) return prepBind
+    prepBindKey = key
+    prepBind = device.createBindGroup({
+      label: 'taa-prepare-bg',
+      layout: prepareBindLayout,
+      entries: [
+        { binding: 0, resource: color },
+        { binding: 1, resource: depth },
+        { binding: 2, resource: vis0 },
+        { binding: 3, resource: vis1 },
+        { binding: 4, resource: surfAux },
+        { binding: 5, resource: { buffer: uniformBuffer } },
+        { binding: 6, resource: prep },
+      ],
+    })
+    return prepBind
+  }
+
+  const getAccumBinds = (prep: GPUTextureView, velocity: GPUTextureView): [GPUBindGroup, GPUBindGroup] => {
+    if (accumBinds && accumPrep === prep && accumVelocity === velocity && accumHist === histView[0]) return accumBinds
+    accumPrep = prep
+    accumVelocity = velocity
+    accumHist = histView[0]
+    const make = (from: 0 | 1): GPUBindGroup => {
+      const to = from === 0 ? 1 : 0
+      return device.createBindGroup({
+        label: `taa-accumulate-${from}to${to}`,
+        layout: accumBindLayout,
+        entries: [
+          { binding: 0, resource: prep },
+          { binding: 1, resource: velocity },
+          { binding: 2, resource: histView[from] },
+          { binding: 3, resource: histView[to] },
+          { binding: 4, resource: sampler },
+          { binding: 5, resource: { buffer: uniformBuffer } },
+          { binding: 6, resource: metaView[from] },
+          { binding: 7, resource: metaView[to] },
+        ],
+      })
+    }
+    accumBinds = [make(0), make(1)]
+    return accumBinds
+  }
 
   let readIdx: 0 | 1 = 0
   let historyValid = false
@@ -1883,28 +2419,52 @@ export async function createTaa(
       const vis0 = input.vis0 ?? dummyVis0View
       const vis1 = input.vis1 ?? dummyVis1View
       const surfAux = input.surfaceAux ?? dummySurfAuxView
-      const binds = getResolveBinds(input.color, input.depth, input.velocity, vis0, vis1, surfAux)
       const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0
       const groupsX = (outW + 7) >> 3
       const groupsY = (outH + 7) >> 3
       const useSharpen = sharpness > 1e-4
       const runPass2 = useSharpen || demodMode
 
-      const passDesc = mode === 'easu' ? EASU_PASS_DESC : RESOLVE_PASS_DESC
-      const resolvePass = encoder.beginComputePass(
-        timing
-          ? {
-              label: passDesc.label,
-              timestampWrites: runPass2
-                ? { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex }
-                : timing,
-            }
-          : passDesc,
-      )
-      resolvePass.setPipeline(mode === 'easu' ? easuPipeline : resolvePipeline)
-      resolvePass.setBindGroup(0, binds[readIdx])
-      resolvePass.dispatchWorkgroups(groupsX, groupsY)
-      resolvePass.end()
+      const prepared = usePreparedPath && mode === 'tsr' && !demodMode
+      lastPath = mode === 'easu' ? 'easu' : prepared ? 'prepared' : 'legacy'
+      if (prepared) {
+        // Render size first (where the clock starts), then the output-size accumulate (where it ends unless RCAS runs).
+        const prep = ensurePrep(allocW, allocH)
+        const prepPass = encoder.beginComputePass(
+          timing
+            ? { label: PREPARE_PASS_DESC.label, timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } }
+            : PREPARE_PASS_DESC,
+        )
+        prepPass.setPipeline(preparePipeline)
+        prepPass.setBindGroup(0, getPrepBind(prep, input.color, input.depth, vis0, vis1, surfAux))
+        prepPass.dispatchWorkgroups((renderW + 7) >> 3, (renderH + 7) >> 3)
+        prepPass.end()
+        const accumPass = encoder.beginComputePass(
+          timing && !runPass2
+            ? { label: ACCUM_PASS_DESC.label, timestampWrites: { querySet: timing.querySet, endOfPassWriteIndex: timing.endOfPassWriteIndex } }
+            : ACCUM_PASS_DESC,
+        )
+        accumPass.setPipeline(accumPipeline)
+        accumPass.setBindGroup(0, getAccumBinds(prep, input.velocity)[readIdx])
+        accumPass.dispatchWorkgroups(groupsX, groupsY)
+        accumPass.end()
+      } else {
+        const passDesc = mode === 'easu' ? EASU_PASS_DESC : RESOLVE_PASS_DESC
+        const resolvePass = encoder.beginComputePass(
+          timing
+            ? {
+                label: passDesc.label,
+                timestampWrites: runPass2
+                  ? { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex }
+                  : timing,
+              }
+            : passDesc,
+        )
+        resolvePass.setPipeline(mode === 'easu' ? easuPipeline : resolvePipeline)
+        resolvePass.setBindGroup(0, getResolveBinds(input.color, input.depth, input.velocity, vis0, vis1, surfAux)[readIdx])
+        resolvePass.dispatchWorkgroups(groupsX, groupsY)
+        resolvePass.end()
+      }
 
       readIdx = writeIdx
       historyValid = mode === 'tsr'
@@ -1952,6 +2512,7 @@ export async function createTaa(
         capacity: [capW, capH] as const,
         outputSize: [lastOutW, lastOutH] as const,
         renderSize: [lastRenderW, lastRenderH] as const,
+        path: lastPath,
       }
     },
     destroy() {
@@ -1968,6 +2529,11 @@ export async function createTaa(
       sharpTex = null
       sharpView = null
       sharpBinds = null
+      prepTex?.destroy()
+      prepTex = null
+      prepView = null
+      prepBind = null
+      accumBinds = null
       interpDilateTex?.destroy()
       interpDilateTex = null
       interpDilateView = null

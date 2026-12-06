@@ -365,6 +365,7 @@ export const BUDGETS = {
     // Quality rests at qualityRenderScale (the TSR Quality preset) and lowers only while its lock is missed. max sizes the targets.
     maxRenderScale: 0.75,
     minRenderScale: 0.5,
+    driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
     sunSide: 512,
     dynShadowSize: 512,
@@ -408,6 +409,7 @@ export const BUDGETS = {
     faces: 5_000_000,
     maxRenderScale: 0.85,
     minRenderScale: 0.5,
+    driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
     sunSide: 1024,
     dynShadowSize: 1024,
@@ -451,6 +453,9 @@ export const BUDGETS = {
     faces: 12_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
+    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
+    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.67,
     sunSide: 1024,
     dynShadowSize: 1024,
@@ -495,6 +500,9 @@ export const BUDGETS = {
     faces: 24_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
+    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
+    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.67,
     sunSide: 2048,
     dynShadowSize: 2048,
@@ -543,6 +551,7 @@ export const BUDGETS = {
     faces: 8_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.6,
+    driveMinRenderScale: 0.6,
     qualityRenderScale: 1.0,
     sunSide: 1024,
     dynShadowSize: 1024,

@@ -4,6 +4,7 @@
 //   node scripts/frame-ledger.mjs --dist DIR [--out DIR] [--only calibrate,sweep,chain,ablate,cars,race,speed,sizes] [--reps 3]
 //        [--size 1920x1080] [--sizes 1280x720,3440x1440] [--scales 0.35,0.5,0.7,1] [--stations start,embarcadero,tunnel,broadway]
 //        [--ablate-at embarcadero,tunnel] [--ablate-scale 0.5] [--names gi,restir,...] [--quiet-within 900] [--lock 31]
+//        [--query tsr=legacy]   (more of the page's own query, for paired runs of one build: #704 times TSR's two resolves)
 //
 // The GPU is shared (engine/test/kit.mjs): the runner first waits up to --quiet-within seconds for every GPU turn
 // (`kit.quiet`), and no other lane draws a frame while it holds them. So it holds them in stretches: at each break
@@ -70,7 +71,7 @@ const { values: opt } = parseArgs({
     scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
     'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
     reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
-    course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, help: { type: 'boolean', short: 'h' },
+    query: { type: 'string', default: '' }, course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, help: { type: 'boolean', short: 'h' },
   },
 })
 if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0) }
@@ -285,7 +286,7 @@ try {
   const context = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1 })
   const page = await context.newPage()
   page.on('pageerror', (e) => say(`page error: ${e.message}`))
-  const address = `${site.url}/sf/index.html?hour=${opt.hour}&rain=${opt.rain}&fog=${opt.fog}&rest=0&headless=1&mode=performance`
+  const address = `${site.url}/sf/index.html?hour=${opt.hour}&rain=${opt.rain}&fog=${opt.fog}&rest=0&headless=1&mode=performance${opt.query ? `&${opt.query}` : ''}`
   say(`opening ${address}`)
   await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 120_000 })
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
@@ -314,6 +315,8 @@ try {
     let agreed = null
     for (let i = 0; i < 6 && agreed === null; i++) {
       const [a, b] = await page.evaluate(async ([n1, n2]) => { const e = globalThis.engine; return [await e.burst(n1), await e.burst(n2)] }, BURST)
+      // A lost device returns its bursts at once (main.ts `burst`): that is a fault to report, not a 0 ms frame (#704).
+      if (a.lost || b.lost) throw new Error(`the GPU device was lost: ${a.lost || b.lost}`)
       const slope = (b.ms * b.frames - a.ms * a.frames) / (b.frames - a.frames), prev = slopes.at(-1)
       if (prev !== undefined && Math.abs(slope - prev) <= Math.max(0.5, 0.03 * Math.min(slope, prev))) agreed = (slope + prev) / 2
       slopes.push(slope); cpus.push(b.cpuMs)
@@ -572,11 +575,14 @@ try {
     ledger.experiments.sizes = []
     for (const size of opt.sizes.split(',')) {
       const [w, h] = size.split('x').map(Number)
+      // The first frames at a new size draw at the scale pinned last: the sweep's largest left 3440x1440's first frames
+      // at scale 1 (4.95 MP of targets) when Gate 3's ledger lost its device there (#704). Pin the smallest first.
+      await pin(Math.min(...scales))
       await page.setViewportSize({ width: w, height: h })
       await sleep(2500)
       say(`sizes: ${size}`)
       // A canvas the page cannot draw (its device lost, or its frames failing) is written down, not measured as 0 ms.
-      const drew = await page.evaluate(async () => { const e = globalThis.engine, b = await e.burst(4); return { ms: b.ms, faults: (e.gpu.faults ?? []).slice(-3), failed: document.documentElement.dataset.failed ?? null, canvas: [e.gpu.context?.canvas?.width ?? 0, e.gpu.context?.canvas?.height ?? 0] } })
+      const drew = await page.evaluate(async () => { const e = globalThis.engine, b = await e.burst(4); return { ms: b.ms, lost: b.lost ?? null, faults: (e.gpu.faults ?? []).slice(-3), failed: document.documentElement.dataset.failed ?? null, canvas: [e.gpu.context?.canvas?.width ?? 0, e.gpu.context?.canvas?.height ?? 0] } })
       if (!(drew.ms > 0.5)) { (ledger.failed ??= {})[`sizes ${size}`] = `the page drew nothing at ${size}: ${JSON.stringify(drew)}`; say(`  ${size}: the page drew nothing (${JSON.stringify(drew)})`); break }
       ledger.experiments.sizes.push(...await sweep(['embarcadero'], scales.filter((x) => x < 1 || w * h < 3e6)))
       save()

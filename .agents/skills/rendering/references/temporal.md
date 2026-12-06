@@ -51,6 +51,13 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   froxel fog, `taa.ts` accumulates demodulated irradiance (`color / max(albedo, 0.25)`) and remodulates in `cs_sharpen`.
 - Tone-mapped weights. Karis weights samples by `1 / (1 + luma)`; it "Maintains chroma" and, applied before post,
   gives "No more flickering bloom". Ours resolves in that space.
+- Work per render texel once, not per output pixel (#704). The resolve's inputs are render-size, so every output
+  pixel that lands on a texel re-reads it: 4 times at scale 0.5, 8 at 0.35. `taa.ts` `cs_prepare` packs each texel's
+  Karis colour (f16), 16-bit log depth, face, plane tag, reactive weight and albedo into one `rgba32uint`, and
+  `cs_accumulate` reads only that. That cut the output-size pass from about 50 raw loads a pixel (`vis0`/`vis1` are
+  16 bytes each), plus up to 60 for an EASU, to 9 to 14 of 16 bytes. FSR 2 orders its passes the same way, with a
+  reconstruct-and-dilate pass at render size before the output-size accumulate *(recall)*. Anything new the resolve
+  reads per tap belongs in the prepared texel, not in the accumulate. `?tsr=legacy` keeps the single pass to compare.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field
   and post come after, on an already stable image. Anything drawn after TAA is unfiltered (our rain).
 
