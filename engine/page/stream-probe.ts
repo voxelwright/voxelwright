@@ -379,6 +379,11 @@ export interface StreamReport {
    * with them says their CPU is taken from the frame (the GPU process and the compositor want cores too).
    */
   lateByMakers: { makers: string; intervals: number; late: number; pct: number | null }[]
+  /**
+   * Late-frame rates by how fast the eye was going over the half second before (m/s). The stream's work grows with
+   * speed (a box's origin moves a sector at a time), so a rate that does not climb with speed is not the stream's.
+   */
+  lateBySpeed: { mps: string; intervals: number; late: number; pct: number | null }[]
   longTasks: number
   heapMB: { min: number | null; max: number | null; drops8MB: number }
   lates: LateFrame[]
@@ -415,9 +420,19 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
   const classes: Record<string, number> = {}, by: Record<string, number> = {}
   let late25 = 0, withN = 0, withLate = 0, withoutN = 0, withoutLate = 0, drops = 0
   const makerBins = [{ makers: '0', under: 1e-9, intervals: 0, late: 0 }, { makers: 'under 1', under: 1, intervals: 0, late: 0 }, { makers: '1 to 3', under: 3, intervals: 0, late: 0 }, { makers: '3 or more', under: Infinity, intervals: 0, late: 0 }]
+  const speedBins = [{ mps: 'under 1', under: 1, intervals: 0, late: 0 }, { mps: '1 to 5', under: 5, intervals: 0, late: 0 }, { mps: '5 to 10', under: 10, intervals: 0, late: 0 }, { mps: '10 to 20', under: 20, intervals: 0, late: 0 }, { mps: '20 to 40', under: 40, intervals: 0, late: 0 }, { mps: '40 or more', under: Infinity, intervals: 0, late: 0 }]
+  /** Row index half a second (by the rows' own start times) before row i, at least one row back. */
+  let back = 0
   for (let i = 1; i < n; i++) {
     const dt = dts[i]
     if (!Number.isFinite(dt)) continue
+    while (back < i - 1 && d.startMs[i - 1] - d.startMs[back + 1] >= 500) back++
+    if (i - 1 > back) {
+      const a = d.eye[back], b = d.eye[i - 1], secs = (d.startMs[i - 1] - d.startMs[back]) / 1000
+      const mps = secs > 0 ? Math.hypot(b[0] - a[0], b[2] - a[2]) / secs : 0
+      const sb = speedBins.find((q) => mps < q.under)!
+      sb.intervals++; if (targetMs > 0 && dt >= 1.5 * targetMs) sb.late++
+    }
     const streamed = d.takes[i] > 0 || d.farTiles[i] > 0
     const isLate = targetMs > 0 && dt >= 1.5 * targetMs
     if (streamed) { withN++; if (isLate) withLate++ } else { withoutN++; if (isLate) withoutLate++ }
@@ -495,6 +510,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
     lateWithStream: { intervals: withN, late: withLate, pct: withN ? Math.round((1000 * withLate) / withN) / 10 : null },
     lateWithoutStream: { intervals: withoutN, late: withoutLate, pct: withoutN ? Math.round((1000 * withoutLate) / withoutN) / 10 : null },
     lateByMakers: makerBins.map((b) => ({ makers: b.makers, intervals: b.intervals, late: b.late, pct: b.intervals ? Math.round((1000 * b.late) / b.intervals) / 10 : null })),
+    lateBySpeed: speedBins.map((b) => ({ mps: b.mps, intervals: b.intervals, late: b.late, pct: b.intervals ? Math.round((1000 * b.late) / b.intervals) / 10 : null })),
     longTasks: d.long.length,
     heapMB: { min: r1(heaps.length ? Math.min(...heaps) : null), max: r1(heaps.length ? Math.max(...heaps) : null), drops8MB: drops },
     lates: lates.slice(0, opts.top ?? 40),

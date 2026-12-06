@@ -143,6 +143,16 @@ await ok('the judge puts each late frame in one class by what its interval shows
   assert.equal(r.lates[0].dtMs, 100)
 })
 
+await ok('late frames are counted by how fast the eye was going', () => {
+  // 3 s standing, then 3 s at 30 m/s (1 m a frame at 30 fps); one late frame in each stretch.
+  const rows = []
+  for (let i = 0; i < 180; i++) rows.push({ eye: [0, 0, i < 90 ? 0 : i - 90], ...(i === 45 || i === 150 ? { rafDtMs: 100, rafHoleMs: 83 } : {}) })
+  const r = analyseStream(dumpOf(rows), { targetMs: 33.3, periodMs: 16.7 })
+  const by = Object.fromEntries(r.lateBySpeed.map((b) => [b.mps, [b.intervals > 0, b.late]]))
+  assert.deepEqual(by['under 1'], [true, 1]); assert.deepEqual(by['20 to 40'], [true, 1]); assert.deepEqual(by['40 or more'], [false, 0])
+  assert.equal(r.lateBySpeed.reduce((a, b) => a + b.late, 0), 2)
+})
+
 await ok('with no target given the judge takes the median interval, and a quiet run has no late frame', () => {
   const r = analyseStream(dumpOf(quiet(50)))
   assert.equal(r.targetMs, 33.3); assert.equal(r.late, 0); assert.deepEqual(r.by, {})

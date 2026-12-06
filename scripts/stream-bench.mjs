@@ -15,6 +15,11 @@
 //       counts the moving cars within 150 m). A race's rivals are not here: they top out near 25 m/s (the Gate 2
 //       pilot's best was 91 km/h), so a rail at 40 to 80 m/s leaves them behind in seconds; a race at the same settings
 //       is `scripts/frame-pace.mjs --race`.
+//   node scripts/stream-bench.mjs --race [--course bay-to-broadway] [--mode quality|performance] [--dist DIR] [--out DIR]
+//       A race instead of the rail: F6 and Enter as a player presses them, the race pilot driving (scripts/race-pilot.mjs,
+//       as `scripts/frame-pace.mjs --race` does), both probes recording from the countdown to the finish. It is not
+//       repeatable as the rail is (traffic and rivals differ run to run); it is the way to put a race's late frames
+//       in the classes below, with the cars, crashes and stalls a rail has none of. Writes `race/`.
 //   node scripts/stream-bench.mjs --compare before/stream-bench.json after/stream-bench.json
 //       Prints each speed's figures side by side.
 //   node scripts/stream-bench.mjs --judge DIR/v40
@@ -39,7 +44,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
 const { analysePace, CPU_BUCKETS, PACE_SCHEMA } = await import(join(engine, 'page', 'pace-probe.ts'))
 const { analyseStream, STREAM_SCHEMA } = await import(join(engine, 'page', 'stream-probe.ts'))
-const { courseDistanceM } = await import(join(root, 'scripts', 'race-pilot.mjs'))
+const { courseDistanceM, installRacePilot } = await import(join(root, 'scripts', 'race-pilot.mjs'))
 
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
@@ -59,6 +64,8 @@ const { values: opt, positionals } = parseArgs({
     label: { type: 'string', description: 'a word for the report' },
     'quiet-wait': { type: 'string', default: '300', description: 'seconds to wait for every GPU turn before measuring beside others (CONTENDED)' },
     compare: { type: 'boolean', description: 'print two stream-bench.json tables side by side (two paths)' },
+    race: { type: 'boolean', description: 'instead of the rail: drive the course\'s race with the race pilot, both probes on, countdown to finish' },
+    timeout: { type: 'string', default: '600', description: 'with --race: seconds before an unfinished race is given up' },
     judge: { type: 'string', description: 'judge again the rings a run left in this folder (v<speed>/), with no browser' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
@@ -103,6 +110,7 @@ const tell = (run) => {
   console.log(HEAD); console.log(row(run))
   if (run.boxes) say(`  sectors made by box (makers' ms each): ${run.boxes.map((b, i) => `${i}: ${b.made} (${b.msEach ?? '-'})`).join(', ')}`)
   say(`  GPU done p50/p95 ms by what the interval sent: quiet ${run.gpuDoneBy.quiet.p50}/${run.gpuDoneBy.quiet.p95} (${run.gpuDoneBy.quiet.frames} frames), uploads ${run.gpuDoneBy.uploads.p50}/${run.gpuDoneBy.uploads.p95} (${run.gpuDoneBy.uploads.frames}), sun tiles ${run.gpuDoneBy.sun.p50}/${run.gpuDoneBy.sun.p95} (${run.gpuDoneBy.sun.frames})`)
+  say(`  late by eye speed (m/s): ${run.lateBySpeed.map((b) => `${b.mps}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}`)
   say(`  late with stream work ${run.lateWithStream.pct}% of ${run.lateWithStream.intervals}, without ${run.lateWithoutStream.pct}% of ${run.lateWithoutStream.intervals}; late by makers busy: ${run.lateByMakers.map((b) => `${b.makers}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}${run.rail ? `; street cars near ${run.rail.carsMean} (most ${run.rail.carsMax})` : ''}`)
   for (const h of run.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM ?? '?'} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}; heap ${h.heapDropMB > 0 ? 'fell' : 'grew'} ${Math.abs(h.heapDropMB)} MB`)
 }
@@ -238,16 +246,65 @@ try {
   // Both probes must be in what the build serves: a dist made before the stream probe has no `stream` extension.
   const probes = await page.waitForFunction(() => { const ids = globalThis.engine?.studio?.registry?.list?.().map((x) => x.id) ?? []; return ids.includes('pace') && ids.includes('stream') }, null, { timeout: 60_000 }).then(() => true, () => false)
   if (!probes) throw new Error(`${dist} serves no stream probe (Studio extensions pace and stream): build it from this checkout (node engine/sf/build.mjs --fast --out DIR)`)
-  const tool = (ext, name) => page.evaluate(async ([ext, name]) => {
-    const st = globalThis.engine.studio
-    return st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === name).run(st.ctx, {})
-  }, [ext, name])
   // In the realm, as a player is: street life and people are only there.
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
   if (await page.evaluate(() => globalThis.engine.explore.state !== 'in')) await page.evaluate(() => globalThis.engine.explore.go())
   await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 })
   say('in the realm')
   await page.evaluate((m) => { globalThis.engine.perf.mode = m }, opt.mode)
+  /** Both rings emptied in one task. */
+  const resetRings = () => page.evaluate(() => { const st = globalThis.engine.studio, t = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'reset').run(st.ctx, {}); t('pace'); t('stream') })
+  /** Both rings read in one task, so no frame is drawn between the two dumps and their rows line up. */
+  const dumpRings = () => page.evaluate(() => {
+    const st = globalThis.engine.studio, dump = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'dump').run(st.ctx, {})
+    const pace = dump('pace'), stream = dump('stream')
+    return { pace, stream, sinceFrameMs: stream.frames ? performance.now() - stream.startMs[stream.frames - 1] : null }
+  })
+  mkdirSync(out, { recursive: true })
+  if (opt.race) {
+    // As scripts/frame-pace.mjs --race: the menu's own picks stand, the pilot drives, the rings run countdown to finish.
+    const racing = (fn, arg) => page.evaluate(fn, arg)
+    await page.bringToFront()
+    let opened = false
+    for (let tries = 0; tries < 3 && !opened; tries++) {
+      await page.keyboard.press('F6')
+      opened = await page.waitForFunction(() => globalThis.engine.features.get('racing').menu?.isOpen, null, { timeout: 15_000 }).then(() => true, () => false)
+    }
+    if (!opened) throw new Error('F6 did not open the Quick Race menu')
+    const picked = await racing((id) => { const m = globalThis.engine.features.get('racing').menu; m.select({ course: id }); return m.selection.course }, opt.course)
+    if (picked !== opt.course) throw new Error(`the menu has no course ${opt.course}`)
+    await page.keyboard.press('Enter')
+    const counting = await page.waitForFunction(() => { const s = globalThis.engine.features.get('racing').state; return s === 'countdown' || s === 'racing' }, null, { timeout: 180_000, polling: 16 }).then(() => true, () => false)
+    if (!counting) throw new Error('the race never reached its countdown')
+    await resetRings()
+    const began = Date.now(), before = load()
+    const pilotError = await page.evaluate(installRacePilot)
+    if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
+    const line = await page.evaluate(() => Array.from(globalThis.__racePilot.line))
+    say(`racing ${opt.course} with both probes on, time out ${opt.timeout} s, load ${before.join(' ')}`)
+    let state = 'countdown', pilot = null, last = 0
+    while (Date.now() - began < Number(opt.timeout) * 1000) {
+      await page.waitForTimeout(1000)
+      ;({ state, pilot } = await racing(() => ({ state: globalThis.engine.features.get('racing').state, pilot: globalThis.__racePilot?.status() ?? null })))
+      if (state === 'finished' || state === 'idle' || pilot?.error) break
+      if (Date.now() - last > 20_000) { last = Date.now(); say(`  ${Math.round((Date.now() - began) / 1000)} s: ${state}, ${pilot?.alongM}/${pilot?.lineM} m, ${pilot?.recoveries} recoveries`) }
+    }
+    pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
+    const { pace, stream, sinceFrameMs } = await dumpRings()
+    const wallS = (Date.now() - began) / 1000
+    const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
+    const dir = join(out, 'race')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace)); writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
+    const { paceReport, report, aligned } = judge(pace, stream, line)
+    writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, race: opt.course, probe: pace.meta } }, null, 1)}\n`)
+    const run = { speed: 'race', repeat: 0, finished: state === 'finished', aligned, contended: !alone, beside: others, load: [before, load()], wallS: Math.round(wallS * 10) / 10, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), pilot, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
+    writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
+    writeFileSync(join(out, 'stream-bench.json'), `${JSON.stringify({ schema: 'voxelwright.stream-bench/1', line: line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: [{ ...run, lates: run.lates.slice(0, 12) }] }, null, 1)}\n`)
+    say(`race ${state === 'finished' ? 'finished' : `NOT finished (${state})`} in ${run.wallS} s; pilot ${JSON.stringify({ maxKmh: pilot?.maxKmh, avgKmh: pilot?.avgKmh, recoveries: pilot?.recoveries })}`)
+    tell(run)
+    if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
+  } else {
   const got = await page.evaluate(courseLine, opt.course)
   if (got.error) throw new Error(got.error)
   const lineM = await page.evaluate(installRail, { line: got.line, eyeM: Number(opt.eye) })
@@ -271,14 +328,13 @@ try {
     }, Number(opt.settle) * 1000)
   }
   const runs = []
-  mkdirSync(out, { recursive: true })
   for (let k = 0; k < repeats; k++) for (const speed of speeds) {
     const settled = await settle()
     const before = load()
     /** What each box's makers have made so far (world.ts `stats.boxes`): the run's share is the difference. */
     const boxesNow = () => page.evaluate(() => globalThis.engine.world.stats.boxes.map((b) => ({ made: b.made, ms: b.ms })))
     const boxes0 = await boxesNow()
-    await page.evaluate(() => { const st = globalThis.engine.studio, t = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'reset').run(st.ctx, {}); t('pace'); t('stream') })
+    await resetRings()
     await page.evaluate(([v, a, b]) => globalThis.__streamRail.start(v, a, b), [speed, fromM, toM])
     const seconds = speed > 0 ? (toM - fromM) / speed : Number(opt.dwell)
     say(`${speed} m/s${repeats > 1 ? ` #${k + 1}` : ''}: ${Math.round(seconds)} s${settled ? '' : ' (the world had not settled at the start)'}, load ${before.join(' ')}`)
@@ -290,12 +346,7 @@ try {
     const rail = await page.evaluate(() => globalThis.__streamRail.status())
     // Per box: sectors made in the run and the makers' ms a sector (what scripts and the stream simulator take as given).
     const boxes = (await boxesNow()).map((b, i) => { const made = b.made - boxes0[i].made, ms = b.ms - boxes0[i].ms; return { made, msEach: made ? Math.round((ms / made) * 100) / 100 : null } })
-    // Both rings read in one task, so no frame is drawn between the two dumps and their rows line up.
-    const { pace, stream, sinceFrameMs } = await page.evaluate(() => {
-      const st = globalThis.engine.studio, dump = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'dump').run(st.ctx, {})
-      const pace = dump('pace'), stream = dump('stream')
-      return { pace, stream, sinceFrameMs: stream.frames ? performance.now() - stream.startMs[stream.frames - 1] : null }
-    })
+    const { pace, stream, sinceFrameMs } = await dumpRings()
     const wallS = (Date.now() - began) / 1000
     const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
     if (pace.schema !== PACE_SCHEMA || stream.schema !== STREAM_SCHEMA) throw new Error(`unexpected dump schemas ${pace.schema}, ${stream.schema}`)
@@ -322,6 +373,7 @@ try {
   console.log(`\n${HEAD}`)
   for (const r of runs) console.log(row(r))
   say(`wrote ${join(out, 'stream-bench.json')}`)
+  }
 } finally {
   await browser?.close().catch(() => {})
   stopServer()
