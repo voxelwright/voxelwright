@@ -225,8 +225,9 @@ function dashTopAt(eye: readonly [number, number, number], out: OutsideCells, xf
  * 14 degrees) and its half height `dh` and half width `dw`, 8 and 15 cm. On a dash `dashStation` pulled back under
  * its windscreen (the Adler's, with 10 cm of room under the driver's sight line over the windscreen's foot), the bezel
  * keeps its top 1 cm under that line and is that much slimmer, as its interior references show a slim screen, and no
- * its screen more than 3.2 times as wide as tall. Elsewhere the bezel stands as it always has (the patrol's, pious's, rove's and
- * furia's stand over that line, and their frames were accepted so).
+ * its screen more than 3.2 times as wide as tall. Elsewhere the bezel stands as it always has: the patrol's, pious's,
+ * rove's and furia's measure over that line (their driver-seat frames were not looked at for this), so changing them
+ * needs its own look.
  */
 export function dashDisplay(eye: readonly [number, number, number], out: OutsideCells): { readonly x0: number; readonly y0: number; readonly dh: number; readonly dw: number } {
   const ex = eye[0] / M, ey = eye[1] / M
