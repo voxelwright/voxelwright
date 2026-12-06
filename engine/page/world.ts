@@ -5,7 +5,9 @@
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
 import { streamForColumn, type Edit } from './edits.ts'
-import { mark, TILE_SWAP } from './pace-probe.ts'
+import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
+import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
+import { createVelocityTracker, lookahead, type LookaheadParams } from './perf-mode.ts'
 import { releaseBuffer } from './wasm.ts'
 import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, WorkerAnswer } from './worker.ts'
 import {
@@ -19,7 +21,7 @@ import {
   type StressCreakRecord,
   type ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, end, share, silent, TIER } from './bay.ts'
+import { BAY, end, lookaheadOf, share, silent, TIER } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -33,6 +35,19 @@ const MISSING = 0, QUEUED = 1, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 
  */
 const MOST_HOLD_OFF = 30_000
 /** A column's key in the maps of what to hold off and retry: a number, so a replan makes no string for each column. */
+/**
+ * How far a column is for asking, in its box's sectors (#704): the nearer of its distance from the eye (`ex, ez`) and
+ * from where the eye is heading (`lx, lz`: the eye shifted along its velocity, held inside the box). `cx, cz` is the
+ * column's middle, all in cells. A box that moves gains a whole face of columns at once; when the makers cannot make
+ * them all before the eye is there (on Course 1 a metre of travel asks for about nine columns, at about 13 ms each),
+ * the ones the eye is heading for are asked first, so the road ahead is whole while the face's far corners wait. With no lead
+ * (`lx = ex, lz = ez`: standing, walking, or `leadAsks` off) it is the distance from the eye, as it was.
+ */
+export function askAway(cx: number, cz: number, ex: number, ez: number, lx: number, lz: number, size: number): number {
+  const d = Math.hypot(cx - ex, cz - ez), a = Math.hypot(cx - lx, cz - lz)
+  return (a < d ? a : d) / size
+}
+
 export const columnKey = (level: number, sx: number, sz: number) => level * 4294967296 + (sx & 0xffff) * 65536 + (sz & 0xffff)
 
 export interface WorldOptions {
@@ -336,6 +351,28 @@ export class World {
   private readonly maxWorkerWasmBytes: number
   private readonly recycleCooldownMs: number
   private plan = true
+  /**
+   * Whether asks lead the eye along its velocity (`askAway`, #704), by the far model's own rule (perf-mode.ts
+   * `lookahead`, #651). Off unless asked for (`?nearlead=1`): the order is then by distance from the eye alone. It
+   * changes nothing until the makers are past their reach, which no race reaches yet.
+   */
+  leadAsks = false
+  /**
+   * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`. Off unless
+   * asked for (`?asknow=1`): asks then leave once a drawn frame. On, the makers took twice the columns a second at
+   * 80 m/s (591 against 296) and the finest box was whole 42 m ahead of the eye where it had been 8 m; and more
+   * frames were late at every speed (21 against 13 at 80 m/s, 39 against 28 at 40, 64 against 45 at 20, one run
+   * each). Until that is understood it stays a switch. On, a column's edits are merged (`tidy`, up to 60 ms) in the
+   * maker's message handler instead of in the frame, and the planned columns go on being handed out while the frame
+   * loop is paused or the tab hidden (the plan is finite: it ends).
+   */
+  askOnAnswer = false
+  /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */
+  leadParams: LookaheadParams = lookaheadOf(TIER)
+  private readonly eyeTracker = createVelocityTracker()
+  /** The lead as of the last update, cells (0, 0: none). */
+  private leadX = 0
+  private leadZ = 0
   /** The boxes that moved in the last update. */
   moved: number[] = []
   stats: WorldStats
@@ -369,6 +406,7 @@ export class World {
     if (this.podium) worker.postMessage({ podium: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
+      const began = streamOn() ? performance.now() : 0
       if (isPillarAnswer(e.data)) {
         const reply = e.data
         slot.pillarIds.delete(reply.id)
@@ -414,6 +452,15 @@ export class World {
         releaseBuffer(msg.words?.buffer)
         releaseBuffer(msg.sizes?.buffer)
       }
+      // With `askOnAnswer`, the maker that answered is asked for its next column now, not at the next frame's `update`
+      // (#704): asked once a frame, a maker that makes a column in 13 ms stands idle for the rest of a 33 ms frame, and
+      // at 40 m/s the stream falls behind with half its makers idle.
+      if (this.askOnAnswer && this.asks.length && !this.resting) {
+        this.send()
+        // What this send spent on columns' edits is this interval's, said now (said at the next `update` it landed a row late).
+        if (began && (this.sentReachMs > 0 || this.sentTidyMs > 0)) { streamUpdate(0, 0, 0, 0, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0 }
+      }
+      if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
       const recycleNow = performance.now()
@@ -1067,10 +1114,16 @@ export class World {
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
+  /** `send`'s ms gathering columns' edits (`getReach`, `streamForColumn`) and merging them (`tidy`), for stream-probe.ts. */
+  private sentReachMs = 0
+  private sentTidyMs = 0
   update(eye: readonly [number, number, number]) {
+    const timed = streamOn(), t0 = timed ? performance.now() : 0
     this.moved.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
     this.lastEye = [ex, ey, ez]
+    const v = this.eyeTracker.update(ex, ez, performance.now())
+    if (this.leadAsks) { const ahead = lookahead(v[0], v[1], this.leadParams); this.leadX = ahead.dx; this.leadZ = ahead.dz } else { this.leadX = 0; this.leadZ = 0 }
     for (const level of this.levels) {
       const size = SIDE << level.index, g = level.grid, o = level.origin
       const ox = Math.floor(ex / size) - (g[0] >> 1)
@@ -1081,6 +1134,8 @@ export class World {
       level.dirty = true
       level.statsDirty = true
       this.moved.push(level.index)
+      mark(BOX_SHIFT)
+      streamMoved(level.index)
       this.plan = true
       // Each slot now belongs to one sector of the new box: drop what it held if that was another.
       for (let wy = 0; wy < g[1]; wy++) for (let wz = 0; wz < g[2]; wz++) for (let wx = 0; wx < g[0]; wx++) {
@@ -1149,10 +1204,19 @@ export class World {
         })
       }
     }
+    const t1 = timed ? performance.now() : 0
     if (this.plan) this.replan(eye)
     if (this.asks.length) this.wake()
+    const t2 = timed ? performance.now() : 0
     this.send()
+    const t3 = timed ? performance.now() : 0
     this.flush()
+    if (timed) {
+      streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0
+      // Moving (over 1 m/s): how far ahead of the eye the two finest boxes are whole, metres.
+      const speed = Math.hypot(v[0], v[1])
+      if (speed > 10) streamAhead(this.wholeAhead(0, v[0] / speed, v[1] / speed) / 10, this.levels.length > 1 ? this.wholeAhead(1, v[0] / speed, v[1] / speed) / 10 : NaN)
+    }
     if (this.restsWhenWhole) this.restIfWhole()
   }
 
@@ -1237,6 +1301,9 @@ export class World {
       const g = level.grid, o = level.origin, size = SIDE << level.index
       let changed = false
       for (let i = 0; i < level.state.length; i++) if (level.state[i] === QUEUED) { level.state[i] = MISSING; changed = true }
+      // Where the eye is heading, held inside this box: no further than half a sector short of its leading face.
+      const reach = (Math.min(g[0], g[2]) / 2 - 0.5) * size, lead = Math.hypot(this.leadX, this.leadZ), held = lead > reach ? reach / lead : 1
+      const lx = eye[0] + this.leadX * held, lz = eye[2] + this.leadZ * held
       for (let sz = o[2]; sz < o[2] + g[2]; sz++) for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
         if (this.holdOff.size) {
           const due = this.holdOff.get(columnKey(level.index, sx, sz))
@@ -1252,7 +1319,7 @@ export class World {
         }
         if (y0 > y1) continue
         // How far the column is from the eye, in this level's sectors: every box fills from its middle outwards, the far ones a little sooner (boxes past the far model's handover come last).
-        const far = Math.hypot((sx + 0.5) * size - eye[0], (sz + 0.5) * size - eye[2]) / size
+        const far = askAway((sx + 0.5) * size, (sz + 0.5) * size, eye[0], eye[2], lx, lz, size)
         this.asks.push({ level: level.index, sx, sz, y0, y1, rank: stale ? -1 : far - level.index * 0.05 + (level.index >= this.farFrom ? 100 : 0) })
         for (let sy = y0; sy <= y1; sy++) {
           const slot = level.slot(sx, sy, sz)
@@ -1280,7 +1347,9 @@ export class World {
         }
         if (!any) continue
         level.statsDirty = true
+        const timed = streamOn(), r0 = timed ? performance.now() : 0
         const reach = this.getReach(ask.level, ask.sx, ask.sz)
+        if (timed) this.sentReachMs += performance.now() - r0
         const size = SIDE << ask.level, f = this.fineScale
         // (the far model knows the world's cells; the sector's are the finest, #397)
         const colX0 = Math.floor((ask.sx * size) / f), colX1 = Math.ceil(((ask.sx + 1) * size) / f)
@@ -1303,17 +1372,47 @@ export class World {
           level.dirty = true
           continue
         }
-        if (reach.length > 0 && this.shouldTidy(reach)) this.tidy(reach, ask.level, ask.sx, ask.sz)
+        if (reach.length > 0 && this.shouldTidy(reach)) {
+          const m0 = timed ? performance.now() : 0
+          this.tidy(reach, ask.level, ask.sx, ask.sz)
+          if (timed) this.sentTidyMs += performance.now() - m0
+        }
         // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
+        const c0 = timed ? performance.now() : 0
         const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod)
+        if (timed) this.sentReachMs += performance.now() - c0
         w.busy++
         const askId = this.nextId++
         w.asked.add(askId)
         w.askedAt.set(askId, performance.now())
         w.askedInfo.set(askId, { level: ask.level, sx: ask.sx, sz: ask.sz })
+        streamAsk()
         w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
       }
     }
+  }
+
+  /**
+   * How far ahead of the eye (as of the last `update`) box `level` is whole across the road, cells: along the heading
+   * `hx, hz` (a unit vector) at the eye's height, the least of three lines, the eye's and one `side` cells to each
+   * side, each followed until a sector that is not here yet or the box's edge. What a fast eye sees of the stream:
+   * past this distance the box's cells are the next coarser box's (stream-probe.ts `aheadM`, test/stream-sim.mjs).
+   */
+  wholeAhead(level: number, hx: number, hz: number, side = 80): number {
+    const L = this.levels[level], eye = this.lastEye
+    if (!L || !eye) return 0
+    const size = SIDE << level, sy = Math.floor(eye[1] / size), step = size / 4
+    let least = Infinity
+    for (let k = -1; k <= 1; k++) {
+      const x = eye[0] - hz * side * k, z = eye[2] + hx * side * k
+      let d = 0
+      for (; d < least; d += step) {
+        const sx = Math.floor((x + hx * d) / size), sz = Math.floor((z + hz * d) / size)
+        if (!L.holds(sx, sy, sz) || L.state[L.slot(sx, sy, sz)] < READY) break
+      }
+      if (d < least) least = d
+    }
+    return least
   }
 
   /** Whether `reach` has enough row edits or row words to merit a `tidy()` pass. */
@@ -1629,8 +1728,13 @@ export class World {
   }
 
   /** A worker's answer: keep each sector that is still wanted. */
+  /** What the last `take` wrote to the pool (words), put out of it and flushed, for stream-probe.ts. */
+  private tookWords = 0
+  private tookEvicts = 0
+  private tookFlushes = 0
   private take(answer: Answer) {
     mark(TILE_SWAP)
+    this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
     const level = this.levels[answer.level]
     const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0
@@ -1668,6 +1772,7 @@ export class World {
       if (room < 0 && this.freed.length > 0) {
         level.dirty = true
         this.flush()
+        this.tookFlushes++
         room = this.pool.take(n)
       }
       if (room < 0 && level.at[slot] >= 0 && this.pool.canTakeAfterGiving(n, level.at[slot], level.size[slot])) {
@@ -1678,9 +1783,12 @@ export class World {
         level.show(slot, 0, 0)
         this.deferFree(oldAt, oldSize)
         this.flushInternal(false)
+        this.tookFlushes++
         room = this.pool.take(n)
       }
       if (room < 0) {
+        mark(POOL_EVICT)
+        this.tookEvicts++
         room = this.evictFor(n, level, slot, answer.sx, sy, answer.sz, state === STALE_FLYING)
       }
       if (room < 0) {
@@ -1694,6 +1802,7 @@ export class World {
       level.size[slot] = n
       level.state[slot] = READY
       this.device.queue.writeBuffer(this.poolBuffer, room * 4, answer.words, from, n)
+      this.tookWords += n
       // The root says which is the highest leaf that holds anything (tree.rs).
       level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
     }
