@@ -131,6 +131,7 @@ import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
 import { paceClockWords, paceOn, paceProbe, paceRan, PACE_CLOCK_PHASE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
+import { streamProbe } from './stream-probe.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -614,6 +615,7 @@ async function main() {
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
     : world.levels
   world.farFrom = nearLevels.length
+  world.leadAsks = query.get('nearlead') === '1'; world.askOnAnswer = query.get('asknow') === '1'
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
@@ -1278,6 +1280,7 @@ async function main() {
   // `PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs time the probe's GPU buckets. The probe
   // stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
   paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, targetMs: () => pacing.interval, refreshMs: () => pacing.refreshMs, clocked: gpu.canTime })
+  streamProbe.start({ on: query.get('stream') === '1', frames: Number(query.get('pace-frames')) || undefined })
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
     resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
@@ -1650,6 +1653,7 @@ async function main() {
     if (lost) return
     // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
     if (bursting && inBurst !== true) { requestAnimationFrame(frame); return }
+    streamProbe.raf(now)
     try {
     // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
     // they are handed is the time since the last frame drawn. (Two milliseconds short still counts, so 60 Hz gives 30.)
@@ -1659,6 +1663,7 @@ async function main() {
     // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
     if (!pacing.due(now)) return
     paceProbe.frameStart(now)
+    streamProbe.frameStart(now, world.stats)
     const began = mark = performance.now()
     const rawGap = Math.max(0, now - frameClock.last)
     // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
@@ -2662,6 +2667,7 @@ async function main() {
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
     drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width); drawnScale.shed = pacing.governor.shed
     paceProbe.frameEnd(laps, engineFrame, drawnScale)
+    streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       telemetry?.error(err, 'frame')
