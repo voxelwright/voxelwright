@@ -408,8 +408,8 @@ export function parseHeavyArgs(argv) {
   for (; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--') { i++; break }
-    const m = /^--(prio|label|max|last)(?:=(.*))?$/.exec(a)
-    if (m) { opts[m[1]] = m[2] ?? argv[++i]; continue }
+    const [name, given] = a.split(/=(.*)/s)
+    if (name === '--prio' || name === '--label' || name === '--max' || name === '--last') { opts[name.slice(2)] = given ?? argv[++i]; continue }
     if (a === '--json') { opts.json = true; continue }
     break
   }

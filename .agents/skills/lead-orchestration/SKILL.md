@@ -75,7 +75,9 @@ and when to break them, is in `agentic-development`.
   - end the turn while checks run: run them in the background and wake on the
     notification, with no polling loops or long foreground timeouts;
   - constraints: off-limit files, the shared GPU, disk, and Mapillary photos
-    kept out of git and public posts;
+    kept out of git and public posts; heavy vehicle steps (bake, capture, mask
+    cut, split, fair) go through the machine's queue, `node engine/heavy.mjs`,
+    never a private `flock` or a daemon the lane starts itself (see The machine);
   - commit format: `[#issue] change`, no co-author lines;
   - a short reply format with a line limit.
 - Give each delegate an isolated worktree through `delegate_task`
@@ -135,6 +137,18 @@ and when to break them, is in `agentic-development`.
   90 minutes on its own parent. Rerun a red page check once, and keep its output, before
   calling it a regression. Nine checks fail under load. Track this in #465
   rather than retrying forever.
+- Heavy jobs share one queue per machine (`engine/heavy.mjs`, #584): a lane
+  runs `node engine/heavy.mjs submit bake|capture|cut|fair|split ...`, which
+  prints a job id at once, then `node engine/heavy.mjs wait <id> --max 540`
+  (exit 124 means still going: call it again). It runs one heavy job at a time,
+  in line by priority then arrival, each in a fresh process with the
+  submitting worktree's own code; a capture gets a GPU turn before its daemon
+  starts and the daemon is stopped when the capture ends. `node
+  engine/heavy.mjs status` shows what runs, what waits, lanes still on `flock
+  ~/.village/heavy.lock` (the queue holds that lock too, so they still
+  exclude each other) and who holds the GPU turns. Before the queue, a bake of
+  107-118 s took up to 1,223 s, and three idle daemons from one lane held both
+  turns while another lane's captures timed out.
 - Disk: `scripts/hygiene.sh` runs hourly from launchd. It removes clean, merged
   worktrees and alarms below 60 GiB free. Long data jobs (the city bake, facade
   paint) keep their own reserve and run from pinned copies under
