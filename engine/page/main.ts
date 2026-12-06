@@ -5738,7 +5738,8 @@ async function main() {
     })
     Object.assign((globalThis as unknown as { engine: object }).engine, { intro })
   }
-  if (garages && introAsked) void firstPicture.then(startIntro)
+  // Once the place round the start is drawn and the loader is told so (`loading.done`): not under the loader.
+  if (garages && introAsked) void nearPicture.then(startIntro)
   if (!far) {
     controls.always('KeyP', (e) => {
       if (resetInProgress) return true

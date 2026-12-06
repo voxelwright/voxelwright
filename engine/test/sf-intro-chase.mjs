@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here } from './kit.mjs'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { HANDOVER_M, M, PACK, ROADBLOCK_M, RETRY_M, k3Lane, laneOffset } from '../page/intro/chase.ts'
+import { HANDOVER_M, M, PACK, PURSUIT_SPEED, ROADBLOCK_M, RETRY_M, k3Lane, laneOffset } from '../page/intro/chase.ts'
 
 /** A pack car counts as keeping up within this of its gap (metres), after the pack has had KEEP_FROM_S to form. */
 const PACK_SLACK_M = 35, KEEP_FROM_S = 6
@@ -98,7 +98,8 @@ try {
     const formed = samples.filter((x) => x.t >= KEEP_FROM_S && x.state === 'pursuit')
     const keeping = formed.filter((x) => x.gaps.filter((g) => g > 0 && g < Math.max(...PACK.map((p) => p.gap)) + PACK_SLACK_M).length >= 3)
     // Off its lane, where the road has had the same lanes for 200 m (where they change, the K3 moves over to its new lane).
-    const worstLane = Math.max(0, ...formed.filter((x) => route.spot((x.m - 200) * M).lanes === x.lanes).map((x) => Math.abs(x.lane)))
+    const settled = (x) => { for (let d = 0; d <= 200; d += 10) if (route.spot((x.m - d) * M).lanes !== x.lanes) return false; return true }
+    const worstLane = Math.max(0, ...formed.filter(settled).map((x) => Math.abs(x.lane)))
     const kmh = formed.map((x) => x.kmh).sort((a, b) => a - b)
     console.log(`  ${formed.length} samples over ${Math.round(formed.at(-1)?.m ?? from) - from} m: three or more police keeping up in ${keeping.length}; K3 ${Math.round(kmh[Math.floor(kmh.length / 2)] ?? 0)} km/h median, ${worstLane.toFixed(2)} m worst off its lane`)
     notes.push({ leg: 'pack', samples: formed.length, keeping: keeping.length, worstLane, medianKmh: kmh[Math.floor(kmh.length / 2)] ?? 0 })
@@ -166,7 +167,25 @@ try {
     const line = []
     for (let i = 0; i < route.x.length && route.at[i] / M < exit.at - 5; i++) line.push(route.x[i], route.z[i])
     line.push(...exit.points)
-    await drive(line, 0, 300)
+    // Then on into the city by the street's own router, 1.5 km on from the ramp's foot the way it points: the police
+    // that follow must be outrun, not left at the foot of the ramp.
+    const p = exit.points, n = p.length
+    const city = await page.evaluate(({ x, z, hx, hz }) => {
+      const r = globalThis.engine.street.macro.router
+      if (!r) return null
+      const e0 = r.nearest(x, z, 400, 0, hx, hz)
+      const e1 = e0 >= 0 ? r.nearest(x + hx * 15_000, z + hz * 15_000, 3000, 0) : -1
+      if (e1 < 0) return null
+      const out = new Int32Array(4096), k = r.route(-1, r.graph.edgeFrom[e1], 'interceptor', out, e0)
+      if (k <= 0) return null
+      const pts = []
+      for (const e of [e0, ...out.subarray(0, k)]) for (let t = 0; t <= 1.0001; t += 0.1) { r.pointAt(e, t); pts.push(r.nearX, r.nearZ) }
+      return pts
+    }, { x: p[n - 2], z: p[n - 1], hx: (p[n - 2] - p[n - 4]) / Math.hypot(p[n - 2] - p[n - 4], p[n - 1] - p[n - 3]), hz: (p[n - 1] - p[n - 3]) / Math.hypot(p[n - 2] - p[n - 4], p[n - 1] - p[n - 3]) })
+    if (!city) throw new Error(`the street's router has no way into the city from the foot of the ${exit.name}`)
+    line.push(...city)
+    console.log(`  driven ${Math.round(exit.metres)} m down the ramp and ${(city.length / 2) | 0} points on into the city`)
+    await drive(line, 0, PURSUIT_SPEED)
     const left = await waitEvent('left the route', 300_000)
     if (!left) fail('the K3 took the exit, but the chase did not see it leave the route')
     else console.log(`  left the route at ${left.s} m (${left.note})`)

@@ -114,7 +114,7 @@ function headingOf(dx: number, dz: number): number { return Math.atan2(dz, dx) }
 /** Puts a pack car on the street `gap` metres behind `sCells`; false while the street cannot. */
 function spawnCop(street: IntroStreet, c: Cop, sCells: number, hidden: boolean): boolean {
   const p = route.spot(sCells - c.gap * M, fix.i), lane = packLane(p.lanes, c.lane), off = laneOffset(lane, p.lanes)
-  const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: o!.police, emergency: 'police', line: route.line, speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
+  const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: o!.police, emergency: 'police', line: route.line, speed: Math.max(k3Speed, k3?.state?.speed ?? 0), ...(hidden ? { hidden: true } : {}) })
   if (!made) return false
   c.id = made.id; c.road = made.road; c.follows = false; c.aimed = -Infinity
   c.fix.i = p.i; c.fix.s = sCells - c.gap * M

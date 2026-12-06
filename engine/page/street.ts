@@ -5561,7 +5561,8 @@ export function street(o: {
       }
       if (nudged && !c.rtStuck && why !== 'lights' && gap > 6) v0 *= 1.18
       const effBrake = BRAKE / rf.brakeMult
-      const effGather = (isRT ? GATHER * 0.86 : GATHER * (0.82 + 0.36 * profile.aggression)) * (isEmergencyActive ? 1.25 : 1)
+      // A race's car with a siren (a police car in a chase, #712) pulls like a pursuit car (about 4.5 m/s²), one going to a call a little harder than traffic.
+      const effGather = (isRT ? GATHER * 0.86 : GATHER * (0.82 + 0.36 * profile.aggression)) * (c.racer !== undefined && c.emergency ? 2.5 : isEmergencyActive ? 1.25 : 1)
       const headway = (0.95 + 0.55 * profile.caution) * rf.gapMult
       // Vehicle-following minGap scales with rain/caution, but stopping at a static road end should pull close to
       // the end node so turnaround/retirement always triggers instead of stranding 4–7 m short (#255).
