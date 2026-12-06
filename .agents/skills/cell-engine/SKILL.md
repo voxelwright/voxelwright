@@ -3259,7 +3259,17 @@ three quarters.
   still compiling is stood in for by another, and a timing taken then is of the wrong shader.
 - **Count steps as a frame takes them.** `engine.steps()` counts one plain ray a pixel, which no frame traces.
   `engine.stepsBy()` counts with the beam's head start and the sparse fill at work (`march.countAsDrawn`) and
-  sorts the steps by how far off what the ray met is. @@CENSUS@@
+  sorts the steps by how far off what the ray met is.
+- **At a racer's render size the rays are already short, and almost nothing is far.** At 960 x 540 a pixel takes
+  7.6 steps at the Embarcadero, 9.2 in the tunnel, 7.2 on Broadway and 9.1 at the start line, where one plain ray a
+  pixel takes 22.6, 16.6, 13.1 and 21.2: the beam and the fill save half to two thirds of the steps. So the trace's
+  6.8 ms a megapixel is mostly what a ray costs to set out and to walk down the tree where it lands, not steps
+  through air, and a cut that saves steps saves little. The fill answers 15 to 24% of pixels without a ray: 34 to
+  51% of those within 10 m, 1 to 12% of those from 30 to 100 m, where a pole, a tree or a car stands in nearly
+  every beam and the fill may not trust its four corners. 47 to 98% of pixels meet something within 30 m, under 6%
+  anything past 100 m and 0.3% anything past 300 m, so a coarser world far off has next to no pixels to save on
+  from a chase camera. The sky is 25 to 32% of the picture at the two open stations and takes 28 to 29% of the
+  steps there (7 to 11 a pixel: a ray the beam could not call sky climbs out through every box).
 
 Five cuts came of it, each a switch, each held by `engine/test/march-cuts.mjs` to the same picture with no clock in
 the check (`engine.marchShot`: the march alone, no jitter, no histories, compared to the byte):

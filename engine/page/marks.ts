@@ -21,6 +21,8 @@ export const CEILING_SHIFT = 8, CEILING_CLEAR = 5
 
 /** The squares the segments are filed by: 256 cells (25.6 m). */
 const SHIFT = 8
+/** Whether a square's segments are walked a second time, for crossings, only where its lines run askew (#704, `marked` below): `?markcross=0` walks them always, as before. */
+const MARK_CROSSINGS_LAZY = new URLSearchParams(globalThis.location?.search ?? '').get('markcross') !== '0'
 /** How far from its segment a mark reaches (a crossing's bars, 1.5 m) and a little over for a footprint's width. */
 const REACH = 24
 
@@ -106,7 +108,7 @@ fn markLines(col: vec3f, slot: u32, d: f32, w: f32) -> vec3f {
 // only where it can find one: where the square holds lines of that kind more than 14 degrees off the first of them.
 // A crossing is a segment over 30 degrees off the nearest one, so lines all within 14 degrees of one of them (a
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
-const MARK_CROSSINGS_LAZY: bool = true;
+const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
 fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
   let nx = marks[2];
   if (nx == 0u || t > 4000.0) { return col; }
@@ -148,6 +150,7 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
   var askew = 0u;
   let segs = marks[6];
   for (var i = first; i < last; i++) {
+    if ((SHADE_CUT & 16384u) != 0u) { tally += 1u; }
     let s = segs + marks[marks[5] + i] * 5u;
     let a = vec2f(vec2i(i32(marks[s]), i32(marks[s + 1u])) - oi);
     let b = vec2f(vec2i(i32(marks[s + 2u]), i32(marks[s + 3u])) - oi);
@@ -199,6 +202,7 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
   }
   if (min(min(near[0], near[1]), min(near[2], near[3])) < 12.0 && (askew != 0u || !MARK_CROSSINGS_LAZY)) {
     for (var i = first; i < last; i++) {
+      if ((SHADE_CUT & 16384u) != 0u) { tally += 1u; }
       let s = segs + marks[marks[5] + i] * 5u;
       let kind = marks[s + 4u] & 15u;
       let ceiling = (marks[s + 4u] >> ${CEILING_SHIFT}u) & 0xffffu;

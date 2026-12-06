@@ -4522,8 +4522,9 @@ async function main() {
 
   /**
    * Debug (#704, test/march-cuts.mjs): the march alone from here, one picture of 640 x 360 with shadows and no mirrors,
-   * no jitter and none of a frame's histories (GTAO starts afresh; one full-size ray a pixel, not the sparse fill, so
-   * two shots trace alike whatever has compiled), as bytes. With a shot taken before, how the two differ: the share
+   * no jitter, no local lights and none of a frame's histories (GTAO starts afresh; one full-size ray a pixel, not the
+   * sparse fill, so two shots trace alike whatever has compiled), as bytes. Hold the sun's tiles still meanwhile
+   * (`engine.off.add('sun')`): a tile drawn again between two shots moves a shadow's edge. With a shot taken before, how the two differ: the share
    * of pixels with any channel more than 2 in 255 apart, and the most any is apart. A cut that changes what a frame
    * costs and not what it shows is held to this. With `mirrors` the glass and the traced reflections are in it,
    * whose noise moves from shot to shot: two such shots of one view differ a little, and say by how much.
@@ -4534,7 +4535,8 @@ async function main() {
       const hdr = offscreen(gpu, size, gpu.sceneFormat), ldr = offscreen(gpu, size, gpu.format)
       const read = device.createBuffer({ size: row * size[1], usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       const encoder = device.createCommandEncoder()
-      march.draw(encoder, hdr, v, SHADOWS | (mirrors ? MIRRORS : 0), 0, undefined, undefined, undefined, { resetHistory: true })
+      // (No local lights: a passing car's headlamps would make two shots of one view two pictures.)
+      march.draw(encoder, hdr, v, SHADOWS | (mirrors ? MIRRORS : 0), 0, undefined, undefined, undefined, { resetHistory: true, skipLocalLights: true })
       blit(encoder, hdr, ldr.color, 0, 0, [1, 0], 0)
       encoder.copyTextureToBuffer({ texture: ldr.texture }, { buffer: read, bytesPerRow: row }, size)
       device.queue.submit([encoder.finish()])

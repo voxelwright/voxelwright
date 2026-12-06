@@ -555,7 +555,8 @@ try {
     }, consts)
     shaderNow = want
     let same = 0
-    for (let i = 0; i < 100 && same < 3; i++) { await sleep(200); const d = await keyNow(); same = d.wanted && d.key === baseKey ? same + 1 : 0 }
+    // (Up to a minute: beside other lanes' work a pipeline can take that long to compile.)
+    for (let i = 0; i < 300 && same < 3; i++) { await sleep(200); const d = await keyNow(); same = d.wanted && d.key === baseKey ? same + 1 : 0 }
     await sleep(600)
     return same >= 3
   }

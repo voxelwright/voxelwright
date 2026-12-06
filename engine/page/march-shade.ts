@@ -177,7 +177,11 @@ override AUTOTILE: bool = true;
 // 4 autotile and bevels, 8 the sun's shadow taps, 16 the night's own lights on walls, 32 road marks and the
 // surveyed-surface pass, 64 mirrors and glints, 128 haze, aerial perspective and fog, 256 the search for a shadow's
 // soft edge (the four taps round the point are kept: what the penumbra costs over a plain shadow), 512 the shadow
-// rays traced where the sun's maps have no tile drawn.
+// rays traced where the sun's maps have no tile drawn. 1024 is not a part left out but the near probes' audit: red
+// where \`solidNear\` or \`kindNear\` answers other than \`solidAt\` or \`kindAt\` for any cell round the one met.
+// 4096, 8192 and 16384 are tallies, shown by a step-count picture (\`COUNT\`) in place of the rays' steps, for costing
+// a cut with no clock: walks down the tree from the top made for the near probes, texels of the sun's maps and
+// spans read, and road-mark segments walked, each a pixel.
 const SHADE_CUT: u32 = 0u;
 
 const INDOORS = 0.45;
@@ -208,6 +212,7 @@ const LAZY_MIRROR_SKY: bool = ${LAZY_MIRROR_SKY ? 'true' : 'false'};
 // (#704, sun-spans.ts) Whether a soft shadow asks the sun maps' spans first. The march says when they are live
 // (Globals.sunMaps bit 1); the ledger swaps this line to cost them.
 const SUN_SPANS: bool = true;
+var<private> tally: u32 = 0u;
 var<private> nearHeld: bool = false;
 var<private> nearLevel: u32;
 var<private> nearBlock: vec3i;
@@ -216,6 +221,7 @@ var<private> nearMid: u32;
 fn nearSeek(c: vec3i, L: u32) {
   let block = c >> vec3u(4u);
   if (!nearHeld || L != nearLevel || any(block != nearBlock)) {
+    if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; }
     nearHeld = true; nearLevel = L; nearBlock = block;
     let entry = sectorOf(c, L);
     nearEntry = entry;
@@ -225,13 +231,13 @@ fn nearSeek(c: vec3i, L: u32) {
   }
 }
 fn solidNear(c: vec3i, L: u32) -> bool {
-  if (!NEAR_PROBES) { return solidAt(c, L); }
+  if (!NEAR_PROBES) { if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; } return solidAt(c, L); }
   nearSeek(c, L);
   return solidInMid(nearEntry, nearMid, c);
 }
 // \`kindAt\`'s answer the same way (a block all of one kind answers 1, as it does there).
 fn kindNear(c: vec3i, L: u32) -> u32 {
-  if (!NEAR_PROBES) { return kindAt(c, L); }
+  if (!NEAR_PROBES) { if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; } return kindAt(c, L); }
   nearSeek(c, L);
   let entry = nearEntry;
   if (entry == 0u) { return 0u; }
@@ -702,6 +708,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     // tap's slope can take off (six texels), every tap is lit; nearer than the least by as much, none is: the
     // answer the taps would give, for one read where they are eight.
     if (SUN_SPANS && (g.sunMaps & 2u) != 0u) {
+      if ((SHADE_CUT & 8192u) != 0u) { tally += 1u; }
       let span = textureLoad(sunSpans, at >> vec2u(${Math.log2(SUN_SPAN)}u), L, 0).rg;
       let slack = select(0.0, 6.0 * texel, L <= 2u);
       if (d - slack >= span.g) { return 1.0; }
@@ -710,6 +717,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);
+    if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let r00 = textureLoad(sunMap, low & wrap, L, 0).r;
     let r10 = textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r;
     let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
@@ -721,6 +729,7 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     let baseVis = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
     if (L > 2u || (SHADE_CUT & 256u) != 0u) { return baseVis; }
 
+    if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let nds = max(dot(nFace, g.sun), 0.18);
     let slopeU = -dot(g.sunU, nFace) / nds;
     let slopeV = -dot(g.sunV, nFace) / nds;
@@ -754,6 +763,7 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     penR *= mix(0.32, 1.0, onPlane);
 
     // 8-tap golden-angle Vogel disk PCF weighted smoothly with continuous bilinear center tap.
+    if ((SHADE_CUT & 8192u) != 0u) { tally += 8u; }
     let wBase = mix(2.2, 0.75, smoothstep(0.75, 2.4, penR));
     var sumLit = baseVis * wBase;
     var sumW = wBase;
@@ -1951,6 +1961,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   let hitValid = ((packed >> 23u) & 1u) != 0u;
   let hasPane = MIRRORS && (((packed >> 24u) & 1u) != 0u) && v1.y >= 0.0;
   work = u32(max(v1.w, 0.0));
+  if ((SHADE_CUT & 28672u) != 0u) { work = 0u; }
 
   var hit: Hit;
   hit.t = select(-1.0, v1.x, hitValid);
@@ -1991,6 +2002,21 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   ${probe ? '' : `if ((SHADE_CUT & 1u) != 0u) {
     let kc = vec3f(f32(hit.kind & 15u) / 15.0, f32((hit.kind >> 8u) & 255u) / 255.0, select(0.0, 0.5, hitValid));
     return Drawn(vec4f(kc, 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
+  }`}
+  ${probe ? '' : `if ((SHADE_CUT & 1024u) != 0u) {
+    // The near probes' audit (test/march-cuts.mjs): every cell within five of the one met (four down to four up) is
+    // asked both ways, a block at a time and from the top of the tree. Red where any answer differs, green where none.
+    var differ = 0u;
+    if (hitValid) {
+      let cAudit = hit.cell - g.level[hit.level].cells;
+      for (var az = -5; az <= 5; az++) { for (var ay = -4; ay <= 4; ay++) { for (var ax = -5; ax <= 5; ax++) {
+        let q = cAudit + vec3i(ax, ay, az);
+        if (solidNear(q, hit.level) != solidAt(q, hit.level)) { differ += 1u; }
+        if (kindNear(q, hit.level) != kindAt(q, hit.level)) { differ += 1u; }
+      } } }
+    }
+    let shown = select(vec3f(0.0, select(0.0, 0.3, hitValid), 0.0), vec3f(0.3, 0.0, 0.0), differ > 0u);
+    return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
   // Fast pure-sky early exit (zero material/lighting/reflection work).
   if (!hasPane && hit.t < 0.0) {
@@ -2331,6 +2357,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, surfAux, seenThrough, depth);
   }
   if ((g.flags & 8u) != 0u) {
+    if ((SHADE_CUT & 28672u) != 0u) { work = tally; }
     return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, surfAux, seenThrough, depth);
   }
   if (hitValid && (g.flags & (4u | 8u | 16u)) == 0u) {

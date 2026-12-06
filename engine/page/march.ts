@@ -1128,6 +1128,9 @@ export interface Marcher {
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
    *  `changeTrace`, if any, the visibility trace's and the sun lines' (#704: the ledger swaps a cut's switch in either). */
   reshade(change: (wgsl: string) => string, changeTrace?: (wgsl: string) => string): Promise<{ compiled: number; ms: number }>
+  /** Debug only (#704): the same texts compiled and thrown away, with no pipeline made of them: whether a change to
+   *  the shaders is WGSL at all, in the seconds that takes on any adapter. Rejects with the compiler's words. */
+  checkShaders(change: (wgsl: string) => string, changeTrace?: (wgsl: string) => string): Promise<void>
   /** Draws a few tiles of the sun's maps as they stand for this view. */
   tend(encoder: GPUCommandEncoder, view: View, ready: boolean | number, most?: number, timing?: { querySet: GPUQuerySet; begin: number; end: number }): number
   /** The sun's maps: an edit must spoil the tiles it touches. */
@@ -4021,6 +4024,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (mirrorsStarted || mirrorsReady) warmShade(true, false, wantNight, under, wantOcc, () => { mirrorsReady = true })
       }
     },
+    async checkShaders(change, changeTrace) { await buildModules(change, changeTrace) },
     async reshade(change, changeTrace) {
       const began = performance.now()
       const nextMods = await buildModules(change, changeTrace)
