@@ -147,9 +147,14 @@ and when to break them, is in `agentic-development`.
   engine/heavy.mjs status` shows what runs, what waits, lanes still on `flock
   ~/.village/heavy.lock` (the queue holds that lock too, so they still
   exclude each other) and who holds the GPU turns. Each job's record names
-  its host (this machine only, for now), the files it reads and writes
-  (`--input`, `--output`, and a bake's or capture's own) and, once done, its
-  wait, run time and peak memory, so jobs can later move to other hosts. Before the queue, a bake of
+  its host (this machine only, for now), its data root (`VW_DATA_ROOT`, else
+  the home folder's `.village`), what it needs (Node 24, WebGPU, the memory
+  its kind last took), the files it reads and writes with their sha256 and
+  how a copy elsewhere counts as equal (`--input`, `--output`, and a bake's or
+  capture's own: a capture reads its bake's record, sidecars and provenance)
+  and, once done, its wait in line, wait for the lock, run time and peak
+  memory, so jobs can later move to other hosts. A job with no exit record
+  is logged lost, never done, and `wait` fails on it. Before the queue, a bake of
   107-118 s took up to 1,223 s, and three idle daemons from one lane held both
   turns while another lane's captures timed out.
 - Disk: `scripts/hygiene.sh` runs hourly from launchd. It removes clean, merged
