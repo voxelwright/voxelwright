@@ -429,7 +429,7 @@ The cameras are stations on a rail: the chase camera of a recorded race (`script
 
 The experiments (`--only`): `sweep` (every station at scales 0.35, 0.5, 0.7 and 1, fitted as fixed + per megapixel), `sizes` (the sweep at other canvas sizes, which separates render pixels from output pixels), `ablate`, `speed`, `cars` (the start grid held in its countdown by `engine.tempo.rate = 0`) and `race` (a minute of the piloted race with a CDP profile of this thread, self time by file).
 
-The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `--quiet-within` seconds for every turn (`kit.quiet`) and holds them for all but the race. A number measured beside another holder is marked `C` in the tables with who it was.
+The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `--quiet-within` seconds for every turn (`kit.quiet`) and holds them for all but the race. A number measured beside another holder is marked `C` in the tables with who it was. On a box busy with other lanes, where no quiet is to be had, `--shared` takes one ordinary turn and holds no other, and `--only paired --paired giOff,restirOff --pairs 6` measures a switch against the page as it is, interleaved A B A B in one page: both arms see the same contention, so the median of the paired savings holds, and the table gives their range and each arm's median.
 
 ### A reading: 5 December 2026, M1 Pro
 
