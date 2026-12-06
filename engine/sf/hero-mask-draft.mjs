@@ -18,7 +18,7 @@
 // ~/.cache/vw-masks/<id>/. Run `--stage-only` first, trace on `stage/<view>-colour.png`, then run again.
 // The Richter's and the patrol's masks were made this way by hand-run scripts before this tool existed.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -197,7 +197,9 @@ async function main(argv) {
   console.error(`${changed} visible pixels changed class through the cut`)
   const written = writeSemanticMasks(out, classified, { assetId: id, assetType: 'vehicle', mode: 'override' })
   // The contact sheet is for review, not the committed folder.
-  if (existsSync(join(out, 'sheet.png'))) renameSync(join(out, 'sheet.png'), join(reviewDir, 'sheet.png'))
+  // Copy and unlink, not rename: the work folder may sit on another device (a tmpfs scratch dir), where rename throws
+  // EXDEV after the masks are written and before mask.json is.
+  if (existsSync(join(out, 'sheet.png'))) { copyFileSync(join(out, 'sheet.png'), join(reviewDir, 'sheet.png')); unlinkSync(join(out, 'sheet.png')) }
   const maskSha256 = Object.fromEntries(VIEWS.map((v) => [v, sha256(readFileSync(join(out, `${v}.png`)))]))
   const { long, pad, fitTall, fitWide, bilateralIters } = hero.pose
   writeFileSync(join(out, 'mask.json'), `${JSON.stringify({
