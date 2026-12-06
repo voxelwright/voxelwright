@@ -179,7 +179,7 @@ try {
     await page.waitForTimeout(1000)
     // Straight down the lanes into it.
     await drive(Array.from(route.line), 0, 360)
-    let shotBlock = false, shot101 = false, judgedBlock = false
+    let shotBlock = false, shotNear = false, shot101 = false, judgedBlock = false
     const t0 = Date.now()
     let wreck = null, said = 0, stood = false, moved = { m: 0, at: Date.now() }
     while (!wreck && Date.now() - t0 < 600_000) {
@@ -191,6 +191,7 @@ try {
       for (const c of s.cars) models.add(c.model)
       if (s.at && Date.now() - t0 > 3000) await lookHud(s, along(s.at[0], s.at[2]))
       if (!shotBlock && s.m > ROADBLOCK_M - 160) { shotBlock = true; await shot('roadblock') }
+      if (!shotNear && s.m > ROADBLOCK_M - 80) { shotNear = true; await shot('roadblock-near') }
       // The roadblock's police, once the K3 is 300 m off: each must stand clear in front of the barrier and turned across
       // the road. Nose-on against it, dark on its white, they read as part of it from where it is first seen.
       if (!judgedBlock && s.m > ROADBLOCK_M - 300) {
