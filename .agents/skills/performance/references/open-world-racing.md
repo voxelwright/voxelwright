@@ -11,7 +11,14 @@ these are quoted or give numbers), **Listing** (only the talk's abstract, slide 
 
 ## Our frame, in one paragraph
 
-LEDGER_SUMMARY
+Measured 2026-12-05 on the M1 Pro, at the Quick Race's first pick (10 PM, fog 0.1, dry), on a 1920x1080 canvas, with
+every GPU turn held. A frame costs **16 to 17.5 ms fixed plus 34 to 43 ms a render megapixel**, the same within 1.5 ms
+at the start line, the Embarcadero, the tunnel and Broadway uphill. At the governor's floor (scale 0.5, 0.52 MP) that
+is 34 to 40 ms; the fixed part alone is the 16.7 ms of a 60 fps frame. The page's own thread spends 3 to 6 ms of work
+a frame standing and 6.4 to 7.1 ms in a race, so the frame is the GPU's. Left out one at a time at the Embarcadero at
+scale 0.5 (32.4 ms): shading 9.9 ms, the TAA resolve 7.2, local lights 5.0 (ReSTIR 1.4 of it), GI 5.0, the far model
+2.4, cars and pieces 1.7, the froxel fog 1.6 more than the plain fog that replaces it. These overlap (the light loop
+and the GI lookup are inside the shading) and do not add up; the ledger's chain gives steps that do.
 
 ## 1. Costs that do not shrink with the render scale
 
@@ -29,7 +36,11 @@ state the resolution of each pass.
 - idTech 6 lists "Dynamic Resolution Scaling" and "Async Post Processing" in its frame-cost section (Listing: slide
   titles only; the per-pass table was not readable).
 
-**Ours.** LEDGER_FIXED
+**Ours.** Half the frame at the floor is fixed. The TAA resolve is sized by the canvas, not by the render
+scale: 5.6 to 6.5 ms on the clock at 2.07 MP of output whatever the scale, and 7.2 ms saved with it left out (the
+bloom behind it shrinks to the render's size too). The GI's cascades are a clipmap of fixed size (1.4 to 2.6 ms of its
+2.0 to 4.5), the froxel volume is a fixed grid (2 to 5 ms on its clock in every race frame, since every race preset
+has fog), and 77 to 152 clustered lamps are lit at night whatever the scale.
 
 **Verdict.** This is our largest measured cost and the one the dynamic resolution governor cannot reach: a governor
 that lowers the render scale saves nothing in a pass sized by the canvas, the clipmap or the froxel grid. Budget each
@@ -55,7 +66,7 @@ shrink them (it has three: `giHalfRate`, `fogHalfRate`, `sunTilesHalfShare`).
 **Ours.** The march already draws the world at a level of detail picked per ray: a coarser level of cells where a
 cell is under `march.detail` pixels, and the far model past the boxes. It needs no LOD chain for the city. What it
 does not have is any use of speed: `detail`, the GI's amortisation and the reflection passes are the same at 0 and at
-240 km/h. LEDGER_SPEED
+240 km/h. The ledger's speed runs say what moving costs today; see its table.
 
 **Verdict.** Worth a time-boxed experiment, not a build: raise `march.detail` and shed the split reflections with
 speed, behind a switch, and measure the march's span on the speed runs. The ledger says how much the march has to
@@ -70,7 +81,8 @@ Generation"). Nanite tests against the last frame's depth pyramid, draws, then r
 
 **Ours.** A marched ray stops at the first thing it hits, so the city needs no occlusion culling: its cost is steps
 a ray, and the quarter-resolution beam pass is our depth pyramid. Occlusion matters only for what is rastered over
-the march: cars, people, signs. LEDGER_OVERLAY
+the march: cars, people, signs. The ledger's `pieces` row is 1.7 ms at the Embarcadero with street traffic in view, and
+people, signs, wheels and the shade under things are each under the 0.5 ms the measurement can tell apart.
 
 **Verdict.** Does not address a measured cost today. Revisit when the ledger's `pieces` row grows with a race of
 twenty cars.
@@ -84,7 +96,9 @@ particles / tex transcoding / most post-processes" (Listing: Sousa, quoted secon
 **Ours.** WebGPU has one queue and no second one to overlap with: a compute pass runs where it is encoded. The idea
 that carries over is the one underneath it, that a pass need not finish in the frame that started it. We already do
 that three ways: the GI's cascades are re-traced over 8 frames, the sun's map tiles have a twelfth of a moving frame,
-and the froxel volume can be refreshed every other frame. LEDGER_AMORT
+and the froxel volume can be refreshed every other frame. The governor's three quality steps shed together (`shedAll`: GI over 16 frames, fog
+every other frame, half the sun's share) saved 0.2 ms with a spread of 1.2 ms on a standing view: at most about 1 ms,
+with the sun tiles' half untested on a moving one.
 
 **Verdict.** Not available to us. Amortise further instead, and count what each amortised pass costs in the frame it
 does run in, which is what a late frame is made of.
@@ -97,7 +111,9 @@ entire car in a single draw call" (Opened). GTA V's study counts a frame as "415
 and 88 render targets", about 1,900 of the draw calls for the G-buffer, about 1,000 for four shadow cascades in one
 1024x4096 texture and 650 for the water's planar reflection (Opened).
 
-**Ours.** We had one number, the march's span, and a governor steering the render scale by it. LEDGER_BUDGET
+**Ours.** We had one number, the march's span, and a governor steering the render scale by it. The ledger shows the march's span is 72 to 77% of the frame at the floor, and that a
+third of the frame (TAA, the far model, cars, fog) was outside anything the governor's cost model counted as growing
+with pixels.
 
 **Verdict.** Adopt it. The ledger is the first budget table; `scripts/frame-ledger.mjs` re-measures it by one
 command, and a pass that grows shows in the PR that grew it.
@@ -136,7 +152,7 @@ command, and a pass that grows shows in the PR that grew it.
 | Adrian Courrèges, *GTA V - Graphics Study*, parts [1](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study/) and [2](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study-part-2/) (2015; the PC DirectX 11 build, reverse-engineered, not Rockstar's own account) | Pass order and resolutions, the reflection cubemap, LOD by compute shader, alpha stippling, single-draw-call districts, headlight sprites, draw-call counts | Opened |
 | Jesper Tingvall, [How to Create AAA Quality Vehicle LODs for Racing Games with Simplygon](https://developer.microsoft.com/en-us/games/articles/2025/12/level-of-detail-vehicle-models-simplygon/) (Microsoft Game Dev, 2025) | Speed masks LOD switches; proxies for distant vehicles; detail on the car's back | Opened (through a summarising fetch) |
 | Arthur Shek (Turn 10), [Simplygon customer story: Forza Motorsport 7](https://simplygon.com/posts/5f1e97cd-b9e9-4746-b669-d6d6e893b662) (2020) | 24 cars, the furthest 9 as one-draw-call proxies, 33 microseconds a car | Opened (through a summarising fetch) |
-| Fabian Bauer (Rockstar), *Creating the Atmospheric World of Red Dead Redemption 2*, [SIGGRAPH 2019 Advances course](https://advances.realtimerendering.com/s2019/index.htm) | That Rockstar's one public rendering talk is on clouds and fog, not on LOD, streaming or frame budgets | Listing |
+| Fabian Bauer (Rockstar), *Creating the Atmospheric World of Red Dead Redemption 2*, [SIGGRAPH 2019 Advances course](https://advances.realtimerendering.com/s2019/index.htm) | That the Rockstar rendering talk this search found is on clouds and fog, not on LOD, streaming or frame budgets | Listing |
 | Ulrich Haar and Sebastian Aaltonen, [GPU-Driven Rendering Pipelines](https://advances.realtimerendering.com/s2015/aaltonenhaar_siggraph2015_combined_final_footer_220dpi.pdf) (SIGGRAPH 2015) | Cluster culling against an occlusion depth pyramid | Listing |
 | Brian Karis, Rune Stubbe, Graham Wihlidal, [Nanite: A Deep Dive](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf) (SIGGRAPH 2021) | Cluster LOD to a pixel-error bound, two-pass occlusion | Recall |
 | Yuriy O'Donnell, [FrameGraph: Extensible Rendering Architecture in Frostbite](https://gdcvault.com/play/1024612/FrameGraph-Extensible-Rendering-Architecture-in) (GDC 2017) | Async compute decided per pass in the frame graph | Listing |
