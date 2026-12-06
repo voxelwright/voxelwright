@@ -461,6 +461,8 @@ try {
   if (opt.bench) {
     // Every refresh drawn (the pacer off) at the pinned scale: `engine.scale` pins the governor (no step shed).
     await page.evaluate((scale) => { globalThis.engine.perf.rate = 0; globalThis.engine.scale = scale }, benchScale)
+    // (Two seconds for the pinned scale to be drawn: the upscaler's render size is the last frame's.)
+    await page.waitForTimeout(2000)
   }
   if (opt.eval) await page.evaluate(async (body) => { await new Function(`return (async () => { ${body} })()`)() }, opt.eval)
   /** The sizes the page draws at, and (bench) the march's GPU span as the frame clock smooths it. */
