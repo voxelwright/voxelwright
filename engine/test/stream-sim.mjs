@@ -5,10 +5,13 @@
 // far ahead of the eye each box is whole.
 //
 //   node engine/test/stream-sim.mjs [--speeds 0,20,40,80] [--fps 30] [--seconds 30] [--workers 8] [--make-ms 8,10,12,14]
-//                                   [--line stream-bench.json] [--levels 9] [--far-from 4]
-//       Prints one line a speed. `--line` takes the course's racing line from a scripts/stream-bench.mjs report (its
-//       `line`, x, z cells); without it the eye goes due north. `--make-ms` is the makers' ms a column, per box from
-//       the finest (the last repeats); a bench report's `boxes` gives measured ones.
+//                                   [--line stream-bench.json] [--levels 9] [--far-from 4] [--no-lead] [--ask-a-frame]
+//       Prints one line a speed. `--track` replays the eye's own way from a bench run's stream.json (its `eye`, metres,
+//       hills and all: a box that moves up or down gains a whole layer of sectors); `--line` takes the course's racing
+//       line from a bench report (its `line`, x, z cells, at one height); without either the eye goes due north. `--make-ms` is the makers' ms a column, per box from
+//       the finest (the last repeats); a bench report's `boxes` gives measured ones. `--no-lead` asks in order of
+//       distance from the eye alone (world.ts `leadAsks` off), and `--ask-a-frame` asks the makers once a frame
+//       (`askOnAnswer` off), both as before #704.
 //
 // What it is not: the makers' answers are made up (a column's sectors near the ground hold `wordsEach` words, the
 // rest are air), so the pool's bytes are a model; nothing is drawn, so it says nothing of frame time. The plan, the
@@ -26,7 +29,7 @@ const CELLS_PER_M = 10
  * Runs the world's streamer along `line` (x, z cells; a straight line north when not given) at `speed` m/s.
  * Returns the run's totals and, per box, how far ahead of the eye it was whole.
  */
-export async function simulateStream({ line = null, speed = 40, fps = 30, seconds = 30, workers = 8, makeMs = [8], grid = [16, 8, 16], levels = 9, farFrom = 4, wordsEach = 3000, eyeY = 13, startM = 0, lead = null } = {}) {
+export async function simulateStream({ line = null, track = null, speed = 40, fps = 30, seconds = 30, workers = 8, makeMs = [8], grid = [16, 8, 16], levels = 9, farFrom = 4, wordsEach = 3000, eyeY = 13, startM = 0, lead = true, askOnAnswer = true, corridorM = 8 } = {}) {
   const realNow = performance.now, prevWorker = globalThis.Worker, prevUsage = globalThis.GPUBufferUsage
   let clock = 0
   const pending = []
@@ -66,52 +69,55 @@ export async function simulateStream({ line = null, speed = 40, fps = 30, second
     world = new World(device, { grid, levels, poolWords: (160 << 20) / 4, workers, merge: () => ({ kind: 'rows', words: new Int32Array(0), minY: 0, maxY: 0 }) })
     world.farFrom = farFrom
     world.farCovered = () => true
-    if (lead && typeof world.setLead === 'function') world.setLead(lead)
-    // The line: cumulative cells, and the point and heading at a distance.
-    const pts = line ? Float64Array.from(line) : Float64Array.of(0, 0, 0, -1e7)
-    const n = pts.length / 2, cum = new Float64Array(n)
-    for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(pts[2 * i] - pts[2 * i - 2], pts[2 * i + 1] - pts[2 * i - 1])
+    world.leadAsks = lead
+    world.askOnAnswer = askOnAnswer
+    // The way: x, z cells with the eye's height (a track's own, else `eyeY`), cumulative cells along the ground, and
+    // the point, heading and height at a distance. A track's points closer than a metre are left out (a standing eye).
+    const way = []
+    if (track) { for (const [x, y, z] of track) { const c = [x * CELLS_PER_M, z * CELLS_PER_M, y * CELLS_PER_M], b = way[way.length - 1]; if (!b || Math.hypot(c[0] - b[0], c[1] - b[1]) >= CELLS_PER_M) way.push(c) } }
+    else if (line) for (let i = 0; i + 1 < line.length; i += 2) way.push([line[i], line[i + 1], eyeY])
+    else way.push([0, 0, eyeY], [0, -1e7, eyeY])
+    const n = way.length, cum = new Float64Array(n)
+    for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1])
     const at = (s) => {
       let i = 0, j = n - 1
       if (s >= cum[n - 1]) i = n - 2
       else if (s > 0) { while (j - i > 1) { const m = (i + j) >> 1; if (cum[m] <= s) i = m; else j = m } }
       const seg = cum[i + 1] - cum[i] || 1, u = Math.max(0, Math.min(1, (s - cum[i]) / seg))
-      const dx = pts[2 * i + 2] - pts[2 * i], dz = pts[2 * i + 3] - pts[2 * i + 1], l = Math.hypot(dx, dz) || 1
-      return [pts[2 * i] + dx * u, pts[2 * i + 1] + dz * u, dx / l, dz / l]
+      const dx = way[i + 1][0] - way[i][0], dz = way[i + 1][1] - way[i][1], l = Math.hypot(dx, dz) || 1
+      return [way[i][0] + dx * u, way[i][1] + dz * u, dx / l, dz / l, way[i][2] + (way[i + 1][2] - way[i][2]) * u]
     }
-    const deliver = () => {
-      pending.sort((a, b) => a.at - b.at)
+    const lengthM = cum[n - 1] / CELLS_PER_M
+    /** Hands the world every answer due by `until`, each at its own time (the world may ask its maker again at once), and leaves the clock at `until`. */
+    const deliver = (until = clock) => {
       let k = 0
-      while (k < pending.length && pending[k].at <= clock) { const p = pending[k++]; p.worker.onmessage?.({ data: p.answer }) }
-      pending.splice(0, k)
+      for (;;) {
+        let first = -1
+        for (let i = 0; i < pending.length; i++) if (pending[i].at <= until && (first < 0 || pending[i].at < pending[first].at)) first = i
+        if (first < 0) break
+        const [p] = pending.splice(first, 1)
+        clock = Math.max(clock, p.at)
+        p.worker.onmessage?.({ data: p.answer })
+        k++
+      }
+      clock = until
       return k
     }
-    /** How far ahead of the eye, along its heading, box `level` is whole at the eye's height (cells), and where the box ends. */
-    const ahead = (level, x, y, z, hx, hz) => {
-      const L = world.levels[level], size = SIDE << level, sy = Math.floor(y / size)
-      let whole = 0
-      for (let d = 0; ; d += size / 4) {
-        const sx = Math.floor((x + hx * d) / size), sz = Math.floor((z + hz * d) / size)
-        if (!L.holds(sx, sy, sz)) return { whole, edge: d }
-        if (L.state[L.slot(sx, sy, sz)] < READY) { // not here yet: the box goes on to its edge
-          let e = d
-          while (L.holds(Math.floor((x + hx * e) / size), sy, Math.floor((z + hz * e) / size))) e += size / 4
-          return { whole, edge: e }
-        }
-        whole = d + size / 4
-      }
-    }
+    /** How far ahead of the eye box `level` is whole across the road (the world's own `wholeAhead`, cells), and the box's reach. */
+    const ahead = (level, hx, hz) => ({ whole: world.wholeAhead(level, hx, hz, corridorM * CELLS_PER_M), edge: (grid[0] / 2) * (SIDE << level) })
     // The world round the start, whole, before the run (as the bench settles before it records).
     const s0 = startM * CELLS_PER_M
     {
-      const [x, z] = at(s0)
+      const [x, z, , , y] = at(s0)
       for (let guard = 0; guard < 20_000; guard++) {
-        deliver()
-        world.update([x, eyeY, z])
+        deliver(clock)
+        world.update([x, y, z])
         if (world.stats.wanted === 0 && world.stats.stale === 0 && pending.length === 0 && guard > 2) break
-        clock += 1000 / fps
+        deliver(clock + 1000 / fps)
       }
     }
+    // No further than the way goes.
+    if (speed > 0) seconds = Math.min(seconds, Math.max(1, lengthM - startM) / speed)
     const t0 = clock, frames = Math.round(seconds * fps)
     const settledWords = poolWords, settledAnswered = answeredWords, settledAsked = asked, settledMake = makeTotal
     const near = Math.min(farFrom, levels)
@@ -119,23 +125,22 @@ export async function simulateStream({ line = null, speed = 40, fps = 30, second
     const perFrame = { asks: [], takes: [], uploadKB: [], wanted: [], flying: [] }
     let boxMoves = 0
     for (let f = 0; f < frames; f++) {
-      clock = t0 + (f * 1000) / fps
       const before = poolWords
-      const takes = deliver()
-      const [x, z, hx, hz] = at(s0 + speed * CELLS_PER_M * ((clock - t0) / 1000))
+      const takes = deliver(t0 + (f * 1000) / fps)
+      const [x, z, hx, hz, y] = at(s0 + speed * CELLS_PER_M * ((clock - t0) / 1000))
       askedThisFrame = 0
-      world.update([x, eyeY, z], speed > 0 ? [hx * speed * CELLS_PER_M, hz * speed * CELLS_PER_M] : undefined)
+      world.update([x, y, z])
       boxMoves += world.moved.length
       perFrame.asks.push(askedThisFrame); perFrame.takes.push(takes); perFrame.uploadKB.push(((poolWords - before) * 4) / 1024)
       perFrame.wanted.push(world.stats.wanted); perFrame.flying.push(world.stats.flying)
-      for (let l = 0; l < near; l++) { const a = ahead(l, x, eyeY, z, hx, hz); aheadM[l].push(a.whole / CELLS_PER_M); edgeM[l].push(a.edge / CELLS_PER_M) }
+      for (let l = 0; l < near; l++) { const a = ahead(l, hx, hz); aheadM[l].push(a.whole / CELLS_PER_M); edgeM[l].push(a.edge / CELLS_PER_M) }
     }
     const pct = (v, p) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))] : null }
     const sum = (v) => v.reduce((a, b) => a + b, 0)
     const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10)
     const answered = answeredWords - settledAnswered, uploaded = poolWords - settledWords
     return {
-      speed, fps, seconds, workers, makeMs, lead: lead ?? null,
+      speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
       asks: asked - settledAsked, asksPerS: r1((asked - settledAsked) / seconds), boxMoves,
       /** The makers' ms asked for a second of the run, as makers kept busy; over `workers` the stream cannot keep up. */
       makersBusy: Math.round(((makeTotal - settledMake) / (seconds * 1000)) * 100) / 100,
@@ -164,12 +169,13 @@ export const SIM_HEAD = `${'speed'.padStart(8)}${'asks/s'.padStart(9)}${'makers'
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values: opt } = parseArgs({ options: {
     speeds: { type: 'string', default: '0,20,40,80' }, fps: { type: 'string', default: '30' }, seconds: { type: 'string', default: '30' }, workers: { type: 'string', default: '8' },
-    'make-ms': { type: 'string', default: '8' }, line: { type: 'string' }, levels: { type: 'string', default: '9' }, 'far-from': { type: 'string', default: '4' }, 'words-each': { type: 'string', default: '3000' }, lead: { type: 'string' },
+    'make-ms': { type: 'string', default: '8' }, line: { type: 'string' }, track: { type: 'string' }, levels: { type: 'string', default: '9' }, 'far-from': { type: 'string', default: '4' }, 'words-each': { type: 'string', default: '3000' }, 'no-lead': { type: 'boolean' }, 'ask-a-frame': { type: 'boolean' },
   } })
   const line = opt.line ? JSON.parse(readFileSync(opt.line, 'utf8')).line : null
+  const track = opt.track ? JSON.parse(readFileSync(opt.track, 'utf8')).eye : null
   console.log(SIM_HEAD)
   for (const speed of opt.speeds.split(',').map(Number)) {
-    const r = await simulateStream({ line, speed, fps: Number(opt.fps), seconds: Number(opt.seconds), workers: Number(opt.workers), makeMs: opt['make-ms'].split(',').map(Number), levels: Number(opt.levels), farFrom: Number(opt['far-from']), wordsEach: Number(opt['words-each']), lead: opt.lead ? Number(opt.lead) : null })
+    const r = await simulateStream({ line, track, speed, fps: Number(opt.fps), seconds: Number(opt.seconds), workers: Number(opt.workers), makeMs: opt['make-ms'].split(',').map(Number), levels: Number(opt.levels), farFrom: Number(opt['far-from']), wordsEach: Number(opt['words-each']), lead: !opt['no-lead'], askOnAnswer: !opt['ask-a-frame'] })
     console.log(simRow(r))
   }
   process.exit(0)

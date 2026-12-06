@@ -14,7 +14,8 @@
 //       street's traffic and people are the AI on the road, spawned and let go round the eye as it moves (the report
 //       counts the moving cars within 150 m). A race's rivals are not here: they top out near 25 m/s (the Gate 2
 //       pilot's best was 91 km/h), so a rail at 40 to 80 m/s leaves them behind in seconds; a race at the same settings
-//       is `scripts/frame-pace.mjs --race`.
+//       is `scripts/frame-pace.mjs --race`. `--query nearlead=0` adds to the page's address; given more than once, each
+//       is a session of its own in the same browser and GPU turn, written to its own folder under --out.
 //   node scripts/stream-bench.mjs --race [--course bay-to-broadway] [--mode quality|performance] [--dist DIR] [--out DIR]
 //       A race instead of the rail: F6 and Enter as a player presses them, the race pilot driving (scripts/race-pilot.mjs,
 //       as `scripts/frame-pace.mjs --race` does), both probes recording from the countdown to the finish. It is not
@@ -62,6 +63,7 @@ const { values: opt, positionals } = parseArgs({
     size: { type: 'string', default: '1280x720', description: 'the page\'s viewport, CSS pixels' },
     settle: { type: 'string', default: '90', description: 'seconds to wait for the world round the start before each run' },
     label: { type: 'string', description: 'a word for the report' },
+    query: { type: 'string', multiple: true, description: 'more of the page\'s address (e.g. nearlead=0); given more than once, each is a session of its own in the same GPU turn, written to its own folder: a switch measured both ways on one build' },
     'quiet-wait': { type: 'string', default: '300', description: 'seconds to wait for every GPU turn before measuring beside others (CONTENDED)' },
     compare: { type: 'boolean', description: 'print two stream-bench.json tables side by side (two paths)' },
     race: { type: 'boolean', description: 'instead of the rail: drive the course\'s race with the race pilot, both probes on, countdown to finish' },
@@ -110,9 +112,11 @@ const tell = (run) => {
   console.log(HEAD); console.log(row(run))
   if (run.boxes) say(`  sectors made by box (makers' ms each): ${run.boxes.map((b, i) => `${i}: ${b.made} (${b.msEach ?? '-'})`).join(', ')}`)
   say(`  GPU done p50/p95 ms by what the interval sent: quiet ${run.gpuDoneBy.quiet.p50}/${run.gpuDoneBy.quiet.p95} (${run.gpuDoneBy.quiet.frames} frames), uploads ${run.gpuDoneBy.uploads.p50}/${run.gpuDoneBy.uploads.p95} (${run.gpuDoneBy.uploads.frames}), sun tiles ${run.gpuDoneBy.sun.p50}/${run.gpuDoneBy.sun.p95} (${run.gpuDoneBy.sun.frames})`)
+  say(`  whole ahead of the eye, m (p5/median; p5 as seconds of travel): the finest box ${run.stream.aheadM[0].p5}/${run.stream.aheadM[0].p50} (${run.stream.aheadM[0].p5S} s), the next ${run.stream.aheadM[1].p5}/${run.stream.aheadM[1].p50} (${run.stream.aheadM[1].p5S} s); sectors wanted on ${run.stream.wantedPct}% of frames, ${run.stream.makersBusy} makers busy`)
+  say(`  World.update's parts, ms an interval (p99/most): ${Object.entries(run.stream.update).map(([k, v]) => `${k} ${v.p99}/${v.max}`).join(', ')}`)
   say(`  late by eye speed (m/s): ${run.lateBySpeed.map((b) => `${b.mps}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}`)
   say(`  late with stream work ${run.lateWithStream.pct}% of ${run.lateWithStream.intervals}, without ${run.lateWithoutStream.pct}% of ${run.lateWithoutStream.intervals}; late by makers busy: ${run.lateByMakers.map((b) => `${b.makers}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}${run.rail ? `; street cars near ${run.rail.carsMean} (most ${run.rail.carsMax})` : ''}`)
-  for (const h of run.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM ?? '?'} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}; heap ${h.heapDropMB > 0 ? 'fell' : 'grew'} ${Math.abs(h.heapDropMB)} MB`)
+  for (const h of run.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM ?? '?'} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}${h.update ? ` (world.update ${h.update})` : ''}; heap ${h.heapDropMB > 0 ? 'fell' : 'grew'} ${Math.abs(h.heapDropMB)} MB`)
 }
 
 // ── --judge ──
@@ -172,9 +176,10 @@ function installRail({ line, eyeM }) {
     const [x, z] = at(s)
     const [ax, az] = at(Math.min(cum[n - 1], s + 200))
     const y = road(x, z) + eyeM, yaw = Math.atan2(ax - x, -(az - z))
-    // The height and the heading follow the line a little late, as a car's eye does: a kerb is not a jolt, a corner not a cut.
+    // The height and the heading follow the line a little late, as a car's eye does: a kerb is not a jolt, a corner not a
+    // cut. Never under the road: at 80 m/s up a hill a height that lags is inside the hill.
     if (snap || !Number.isFinite(st.y)) { st.y = y; st.yaw = yaw }
-    else { st.y += (y - st.y) * 0.12; st.yaw += Math.atan2(Math.sin(yaw - st.yaw), Math.cos(yaw - st.yaw)) * 0.12 }
+    else { st.y = Math.max(y, st.y + (y - st.y) * 0.12); st.yaw += Math.atan2(Math.sin(yaw - st.yaw), Math.cos(yaw - st.yaw)) * 0.12 }
     e.pose.x = x / 10; e.pose.y = st.y; e.pose.z = z / 10; e.pose.yaw = st.yaw; e.pose.pitch = -0.05
     // Twice a second: whether the eye is inside something; every two seconds, the street's moving cars within 150 m
     // (street.ts `count` makes lists, so not every frame).
@@ -213,6 +218,7 @@ const repeats = Math.max(1, Number(opt.repeat) || 1)
 if (opt.mode !== 'quality' && opt.mode !== 'performance') { console.error('--mode is quality or performance'); process.exit(2) }
 const [vw, vh] = opt.size.split('x').map(Number)
 const out = resolve(opt.out)
+const queries = opt.query?.length ? opt.query : ['']
 let back = () => {}, stopServer = () => {}, browser = null
 try {
   back = await kit.turn({ maxMs: 3600_000 })
@@ -228,9 +234,13 @@ try {
   const dist = await resolveSfDist(opt.dist, engine)
   const site = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engine) })
   stopServer = site.stop
-  const address = `${site.url}/sf/index.html?hour=12&rain=0&fog=0&pace=1&stream=1&rest=0&studio=1&headless=1&mode=${opt.mode}&pace-frames=36000`
   // The heap's size to the byte, not to Chrome's coarse buckets: a collection is read off it.
   browser = await kit.launchChrome({ ...kit.CHROME, headless: false, args: [...kit.CHROME.args, '--enable-precise-memory-info'] })
+  // Each --query is a session of its own on the same build, in the same browser and the same GPU turn: a switch measured both ways.
+  for (const [vi, q] of queries.entries()) {
+  const outV = queries.length > 1 ? join(out, q ? q.replace(/[^a-z0-9=]+/gi, '_') : 'default') : out
+  if (queries.length > 1) say(`session ${vi + 1} of ${queries.length}: ${q || 'the page as it is'} -> ${outV}`)
+  const address = `${site.url}/sf/index.html?hour=12&rain=0&fog=0&pace=1&stream=1&rest=0&studio=1&headless=1&mode=${opt.mode}&pace-frames=36000${q ? `&${q}` : ''}`
   const context = await browser.newContext({ viewport: { width: vw, height: vh } })
   const page = await context.newPage()
   page.on('pageerror', (e) => say(`page error: ${e.message}`))
@@ -260,7 +270,7 @@ try {
     const pace = dump('pace'), stream = dump('stream')
     return { pace, stream, sinceFrameMs: stream.frames ? performance.now() - stream.startMs[stream.frames - 1] : null }
   })
-  mkdirSync(out, { recursive: true })
+  mkdirSync(outV, { recursive: true })
   if (opt.race) {
     // As scripts/frame-pace.mjs --race: the menu's own picks stand, the pilot drives, the rings run countdown to finish.
     const racing = (fn, arg) => page.evaluate(fn, arg)
@@ -293,14 +303,14 @@ try {
     const { pace, stream, sinceFrameMs } = await dumpRings()
     const wallS = (Date.now() - began) / 1000
     const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
-    const dir = join(out, 'race')
+    const dir = join(outV, 'race')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace)); writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
     const { paceReport, report, aligned } = judge(pace, stream, line)
     writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, race: opt.course, probe: pace.meta } }, null, 1)}\n`)
     const run = { speed: 'race', repeat: 0, finished: state === 'finished', aligned, contended: !alone, beside: others, load: [before, load()], wallS: Math.round(wallS * 10) / 10, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), pilot, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
     writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
-    writeFileSync(join(out, 'stream-bench.json'), `${JSON.stringify({ schema: 'voxelwright.stream-bench/1', line: line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: [{ ...run, lates: run.lates.slice(0, 12) }] }, null, 1)}\n`)
+    writeFileSync(join(outV, 'stream-bench.json'), `${JSON.stringify({ schema: 'voxelwright.stream-bench/1', line: line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: [{ ...run, lates: run.lates.slice(0, 12) }] }, null, 1)}\n`)
     say(`race ${state === 'finished' ? 'finished' : `NOT finished (${state})`} in ${run.wallS} s; pilot ${JSON.stringify({ maxKmh: pilot?.maxKmh, avgKmh: pilot?.avgKmh, recoveries: pilot?.recoveries })}`)
     tell(run)
     if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
@@ -350,7 +360,7 @@ try {
     const wallS = (Date.now() - began) / 1000
     const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
     if (pace.schema !== PACE_SCHEMA || stream.schema !== STREAM_SCHEMA) throw new Error(`unexpected dump schemas ${pace.schema}, ${stream.schema}`)
-    const dir = join(out, `v${speed}${repeats > 1 ? `-r${k + 1}` : ''}`)
+    const dir = join(outV, `v${speed}${repeats > 1 ? `-r${k + 1}` : ''}`)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace))
     writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
@@ -368,11 +378,13 @@ try {
     if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
     tell(run)
   }
-  const doc = { schema: 'voxelwright.stream-bench/1', line: got.line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
-  writeFileSync(join(out, 'stream-bench.json'), `${JSON.stringify(doc, null, 1)}\n`)
+  const doc = { schema: 'voxelwright.stream-bench/1', line: got.line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, query: q ?? null, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
+  writeFileSync(join(outV, 'stream-bench.json'), `${JSON.stringify(doc, null, 1)}\n`)
   console.log(`\n${HEAD}`)
   for (const r of runs) console.log(row(r))
-  say(`wrote ${join(out, 'stream-bench.json')}`)
+  say(`wrote ${join(outV, 'stream-bench.json')}`)
+  }
+  await context.close()
   }
 } finally {
   await browser?.close().catch(() => {})

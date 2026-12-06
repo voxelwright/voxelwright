@@ -13,7 +13,7 @@
 //   node engine/test/stream-probe.mjs
 import assert from 'node:assert/strict'
 
-const { streamProbe, streamOn, streamTake, streamFar, streamAsk, streamMoved, streamDump, streamStatus, streamReset, createStreamRing, dumpStreamRing, analyseStream, STREAM_SCHEMA } = await import('../page/stream-probe.ts')
+const { streamProbe, streamOn, streamTake, streamFar, streamAsk, streamMoved, streamUpdate, streamAhead, streamDump, streamStatus, streamReset, createStreamRing, dumpStreamRing, analyseStream, STREAM_SCHEMA } = await import('../page/stream-probe.ts')
 
 let n = 0
 const ok = async (name, fn) => { await fn(); console.log(`ok ${++n} ${name}`) }
@@ -37,7 +37,7 @@ await ok('an interval\'s work lands on the row of the frame that closes it', () 
   streamProbe.raf(t); streamProbe.frameStart(t, { wanted: 0, flying: 0 }); streamProbe.frameEnd(null, [5000, 20, 6000], 2)
   // The interval before frame B: sectors and a far tile taken, three refreshes let go by, one of them 30 ms after the
   // last and another answered 12 ms or more late.
-  streamTake(4.5, 1000, 1, 2, 20); streamTake(1.5, 500, 0, 0, 12.5); streamFar(2.25, 40_000); streamAsk(); streamAsk(); streamMoved(0); streamMoved(3)
+  streamTake(4.5, 1000, 1, 2, 20); streamTake(1.5, 500, 0, 0, 12.5); streamFar(2.25, 40_000); streamUpdate(0.5, 2, 40, 1, 3, 35); streamAhead(38.4, 96); streamAsk(); streamAsk(); streamMoved(0); streamMoved(3)
   streamProbe.raf(t + 6); streamProbe.raf(t + 36)
   streamProbe.raf(performance.now() - 12)
   const b = performance.now()
@@ -49,6 +49,9 @@ await ok('an interval\'s work lands on the row of the frame that closes it', () 
   assert.equal(d.frames, 3)
   assert.deepEqual([d.takes[1], d.takeWords[1], d.evicts[1], d.takeFlushes[1], d.farTiles[1], d.farBytes[1], d.asks[1], d.moved[1], d.wanted[1], d.flying[1]], [2, 1500, 1, 2, 1, 40_000, 2, 0b1001, 7, 4])
   assert.equal(d.takeMs[1], 6); assert.equal(d.farMs[1], 2.25); assert.equal(d.makeMs[1], 32.5)
+  assert.deepEqual([d.update.move[1], d.update.plan[1], d.update.send[1], d.update.flush[1], d.update.reach[1], d.update.tidy[1]], [0.5, 2, 40, 1, 3, 35])
+  assert.equal(d.update.send[2], 0)
+  assert.deepEqual(d.aheadM[1].map((v) => Math.round(v * 10) / 10), [38.4, 96]); assert.deepEqual(d.aheadM[2], [null, null], 'standing, nothing is said of ahead')
   assert.equal(d.rafTicks[1], 4, 'three refreshes let go by and the one drawn')
   assert.ok(d.rafHoleMs[1] >= 30, `the longest hole is the 30 ms one or the late one (${d.rafHoleMs[1]})`)
   assert.ok(d.rafLateMs[1] >= 12 && d.rafLateMs[1] < 40, `the latest callback ran 12 ms after its timestamp (${d.rafLateMs[1]})`)
@@ -83,13 +86,15 @@ await ok('the ring keeps the newest frames and dumps them oldest first', () => {
 
 /** A synthetic dump: `rows` are partial rows over a quiet 33.3 ms frame on a 60 Hz screen. */
 const dumpOf = (rows, long = []) => {
-  const d = { schema: STREAM_SCHEMA, meta: {}, frames: rows.length, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], makeMs: [], farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], wanted: [], flying: [], heapMB: [], eye: [], long }
+  const d = { schema: STREAM_SCHEMA, meta: {}, frames: rows.length, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], makeMs: [], update: { move: [], plan: [], send: [], flush: [], reach: [], tidy: [] }, farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], wanted: [], flying: [], heapMB: [], eye: [], long }
   let t = 0
   for (const row of rows) {
     const q = { rafDtMs: 33.3, rafTicks: 2, rafHoleMs: 16.7, rafLateMs: 0.3, gpuDoneMs: 9, takeMs: 0, takes: 0, takeWords: 0, evicts: 0, takeFlushes: 0, makeMs: 0, farMs: 0, farTiles: 0, farBytes: 0, asks: 0, moved: 0, sunTiles: 0, wanted: 0, flying: 0, heapMB: 300, eye: [0, 0, 0], ...row }
     t += q.rafDtMs
     d.startMs.push(t)
-    for (const k of Object.keys(q)) d[k].push(q[k])
+    const up = { move: 0, plan: 0, send: 0, flush: 0, reach: 0, tidy: 0, ...(q.update ?? {}) }
+    for (const k of Object.keys(up)) d.update[k].push(up[k])
+    for (const k of Object.keys(q)) if (k !== 'update') d[k].push(q[k])
   }
   return d
 }
@@ -112,7 +117,7 @@ await ok('the judge puts each late frame in one class by what its interval shows
     ...quiet(3),
     { rafDtMs: 66.7, rafTicks: 4, rafHoleMs: 16.7, rafLateMs: 0.5 }, // 44: refreshes offered and let go by
     ...quiet(3),
-    { rafDtMs: 66.7, rafTicks: 2, rafHoleMs: 50, rafLateMs: 33 }, // 48: the frame before ran 40 ms of its own work
+    { rafDtMs: 66.7, rafTicks: 2, rafHoleMs: 50, rafLateMs: 33, update: { send: 30, tidy: 26 } }, // 48: the frame before ran 40 ms of its own work, 30 of it sending asks (26 merging edits)
     ...quiet(3),
     { rafDtMs: 100, rafHoleMs: 83, rafLateMs: 60 }, // 52: nothing measured
     ...quiet(3),
@@ -127,7 +132,7 @@ await ok('the judge puts each late frame in one class by what its interval shows
   const by = Object.fromEntries(r.lates.map((l) => [l.frame, `${l.class}: ${l.by}`]))
   assert.deepEqual(by, {
     20: 'main-thread: sectors', 24: 'main-thread: far', 28: 'main-thread: Worker.onmessage mover.js take', 32: 'main-thread: gc?',
-    36: 'no-refresh: gpu-queue', 40: 'no-refresh: compositor', 44: 'pacer: refreshes let go by', 48: 'frame-work: the frame before', 52: 'main-thread: unknown',
+    36: 'no-refresh: gpu-queue', 40: 'no-refresh: compositor', 44: 'pacer: refreshes let go by', 48: 'frame-work: world.update send (tidy)', 52: 'main-thread: unknown',
   })
   assert.equal(r.late, 9); assert.equal(r.late25, 7)
   assert.deepEqual(r.classes, { 'main-thread': 5, 'no-refresh': 2, pacer: 1, 'frame-work': 1 })
@@ -138,6 +143,7 @@ await ok('the judge puts each late frame in one class by what its interval shows
   assert.equal(r.stream.makeMs, 450); assert.equal(r.stream.makersBusy, Math.round((450 / (r.seconds * 1000)) * 100) / 100)
   assert.equal(r.stream.uploadKBMax, Math.round((600_000 * 4) / 1024))
   assert.equal(r.heapMB.drops8MB, 1)
+  assert.equal(r.lates.find((l) => l.frame === 48).update, 'send (tidy) 30'); assert.equal(r.stream.update.send.max, 30)
   // The interval at row 20 kept 4.5 makers busy (450 ms made in 100 ms) and was late; the rest kept none.
   assert.deepEqual(r.lateByMakers.map((b) => [b.makers, b.intervals, b.late]), [['0', rows.length - 2, 8], ['under 1', 0, 0], ['1 to 3', 0, 0], ['3 or more', 1, 1]])
   assert.equal(r.lates[0].dtMs, 100)
