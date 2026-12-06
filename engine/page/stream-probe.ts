@@ -167,8 +167,10 @@ function watchLong(): void {
   const base = (url: string) => { const cut = url.split(/[?#]/)[0]; return cut.slice(cut.lastIndexOf('/') + 1) }
   if (types.includes('long-animation-frame')) {
     const o = new PerformanceObserver((list) => {
-      for (const e of list.getEntries() as unknown as { startTime: number; duration: number; blockingDuration: number; renderStart: number; scripts?: { invoker: string; sourceURL: string; sourceFunctionName: string; duration: number }[] }[]) {
-        const scripts = (e.scripts ?? []).map((s) => ({ invoker: s.invoker, source: `${base(s.sourceURL ?? '')}${s.sourceFunctionName ? ` ${s.sourceFunctionName}` : ''}`, ms: Math.round(s.duration * 10) / 10 })).sort((a, b) => b.ms - a.ms).slice(0, 4)
+      for (const e of list.getEntries() as unknown as { startTime: number; duration: number; blockingDuration: number; renderStart: number; scripts?: { invoker: string; sourceURL: string; sourceFunctionName: string; sourceCharPosition?: number; duration: number }[] }[]) {
+        // An unnamed function (a handler set as `w.onmessage = (e) => ...`) is named by where it starts in its file (#704):
+        // `main.js@123456`, which the build's per-module file (not minified) shows as the handler's own line.
+        const scripts = (e.scripts ?? []).map((s) => ({ invoker: s.invoker, source: `${base(s.sourceURL ?? '')}${s.sourceFunctionName ? ` ${s.sourceFunctionName}` : (s.sourceCharPosition ?? -1) >= 0 ? `@${s.sourceCharPosition}` : ''}`, ms: Math.round(s.duration * 10) / 10 })).sort((a, b) => b.ms - a.ms).slice(0, 4)
         keep({ kind: 'loaf', startMs: e.startTime, ms: e.duration, blockingMs: e.blockingDuration, beforeRenderMs: e.renderStart > 0 ? e.renderStart - e.startTime : e.duration, scripts })
       }
     })
