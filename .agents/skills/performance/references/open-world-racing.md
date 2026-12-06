@@ -1,0 +1,151 @@
+# Open-world racing at speed: what shipped engines do, against our measured frame
+
+Version 1, 2026-12-05 (#704, lane G3-F1). Read it beside the frame-cost ledger in
+[guide/engine-page.md](../../../../guide/engine-page.md#the-frame-cost-ledger): every technique below is judged by
+whether it removes a cost that ledger measured. A technique that answers a cost we do not have is listed as such, so
+nobody builds it on the strength of its name.
+
+Evidence classes, as in [sources.md](../sources.md): **Opened** (the page was fetched and read on 2026-12-05; only
+these are quoted or give numbers), **Listing** (only the talk's abstract, slide titles or a search summary were seen),
+**Recall** (not re-read; direction only, never a constant).
+
+## Our frame, in one paragraph
+
+LEDGER_SUMMARY
+
+## 1. Costs that do not shrink with the render scale
+
+**What others do.** They keep every pass that is not the final resolve at the render resolution or below it, and they
+state the resolution of each pass.
+
+- GTA V (PC, Courrèges' frame study, Opened) runs SSAO "at half the original resolution", generates light shafts "at
+  the half resolution", measures tone-map luminance on a buffer "downscaled to ¼th of the resolution" and blooms from
+  "1/16th of the original size". Its planar water reflection is "a tiny 240x120 texture" and its reflection cubemap is
+  128x128 a face.
+- Guerrilla's Decima reached 2160p on PS4 Pro by checkerboard: half the pixels a frame, resolved with the
+  anti-aliasing pass (Listing).
+- Call of Duty: Modern Warfare shades parts of the frame at a rate "matched to how much detail the image needs" in
+  software, in compute, because hardware VRS covered too few devices (Listing: Activision's abstract).
+- idTech 6 lists "Dynamic Resolution Scaling" and "Async Post Processing" in its frame-cost section (Listing: slide
+  titles only; the per-pass table was not readable).
+
+**Ours.** LEDGER_FIXED
+
+**Verdict.** This is our largest measured cost and the one the dynamic resolution governor cannot reach: a governor
+that lowers the render scale saves nothing in a pass sized by the canvas, the clipmap or the froxel grid. Budget each
+such pass in ms, state its resolution beside its name (rendering rule 16), and give the governor quality steps that
+shrink them (it has three: `giHalfRate`, `fogHalfRate`, `sunTilesHalfShare`).
+
+## 2. Level of detail and impostors at speed
+
+**What others do.**
+
+- GTA V picks each object's mesh by distance in a compute shader: "an object will be drawn with a lower or
+  higher-poly mesh, or not drawn at all", and hides the switch with alpha stippling. Whole districts in the distance
+  are one draw call: the Vinewood Hills are "a single draw-call pushing only 2500 triangles". A distant car is two
+  headlight sprites: "only 2 headlights are enough to create the illusion", and "as you come closer, the LOD increases
+  and eventually the full model of the car is drawn". Flying, "meshes are also drawn at a lower LOD than when
+  walking/driving" (Opened).
+- Forza's tool vendor says of racing games: "we can leverage the speed of the cars to mask LOD transitions. So, when a
+  car speeds by, we can be more aggressive with how we switch LOD level", and "what matters is the objects movement
+  relative to the camera" (Opened: Microsoft Game Dev, Simplygon).
+- Unreal Engine 5 replaces authored LOD chains with clusters picked to a pixel-error bound (Nanite) and merges far
+  blocks into baked proxies (HLOD) (Recall).
+
+**Ours.** The march already draws the world at a level of detail picked per ray: a coarser level of cells where a
+cell is under `march.detail` pixels, and the far model past the boxes. It needs no LOD chain for the city. What it
+does not have is any use of speed: `detail`, the GI's amortisation and the reflection passes are the same at 0 and at
+240 km/h. LEDGER_SPEED
+
+**Verdict.** Worth a time-boxed experiment, not a build: raise `march.detail` and shed the split reflections with
+speed, behind a switch, and measure the march's span on the speed runs. The ledger says how much the march has to
+give; the picture at speed, judged beside a still, says whether it shows.
+
+## 3. Visibility and occlusion
+
+**What others do.** GTA V draws front to back for early-Z and frustum-culls shadow casters (Opened; the study never
+mentions occlusion queries). Assassin's Creed Unity culled clusters of triangles on the GPU against a depth pyramid
+built from the last frame's occluders (Listing: the deck's sections are "Mesh Cluster Rendering" and "Occlusion Depth
+Generation"). Nanite tests against the last frame's depth pyramid, draws, then retests what was hidden (Recall).
+
+**Ours.** A marched ray stops at the first thing it hits, so the city needs no occlusion culling: its cost is steps
+a ray, and the quarter-resolution beam pass is our depth pyramid. Occlusion matters only for what is rastered over
+the march: cars, people, signs. LEDGER_OVERLAY
+
+**Verdict.** Does not address a measured cost today. Revisit when the ledger's `pieces` row grows with a race of
+twenty cars.
+
+## 4. Async compute
+
+**What others do.** Frostbite's frame graph can move a pass to the async compute queue from its setup, and extends
+resource lifetimes to the sync point so the overlap is safe (Listing). DOOM (2016) used async compute for "gpu
+particles / tex transcoding / most post-processes" (Listing: Sousa, quoted second-hand).
+
+**Ours.** WebGPU has one queue and no second one to overlap with: a compute pass runs where it is encoded. The idea
+that carries over is the one underneath it, that a pass need not finish in the frame that started it. We already do
+that three ways: the GI's cascades are re-traced over 8 frames, the sun's map tiles have a twelfth of a moving frame,
+and the froxel volume can be refreshed every other frame. LEDGER_AMORT
+
+**Verdict.** Not available to us. Amortise further instead, and count what each amortised pass costs in the frame it
+does run in, which is what a late frame is made of.
+
+## 5. A budget for every system
+
+**What others do.** They write the budget down per system, in the unit the system is counted in. Turn 10 on Forza
+Motorsport 7: "With a budget of 33 microseconds to render each car, we could only achieve this if we rendered the
+entire car in a single draw call" (Opened). GTA V's study counts a frame as "4155 draw calls, 1113 textures involved
+and 88 render targets", about 1,900 of the draw calls for the G-buffer, about 1,000 for four shadow cascades in one
+1024x4096 texture and 650 for the water's planar reflection (Opened).
+
+**Ours.** We had one number, the march's span, and a governor steering the render scale by it. LEDGER_BUDGET
+
+**Verdict.** Adopt it. The ledger is the first budget table; `scripts/frame-ledger.mjs` re-measures it by one
+command, and a pass that grows shows in the PR that grew it.
+
+## 6. Vehicle level of detail for many cars
+
+**What others do.**
+
+- Forza Motorsport 7 went from 16 to 24 cars on track by drawing "the 9 cars furthest from the player with a new
+  low-cost LOD": a generated proxy mesh drawn in one draw call, with its materials rebuilt at race load "to allow for
+  custom paint liveries" (Opened).
+- The same vendor's advice for racing games: give the back of the car more detail, since that is what a racer looks
+  at; use a remeshed proxy "with a new simple baked material" for distant vehicles, and address "draw calls and
+  transparent materials" there too (Opened).
+- GTA V reflects the world in the player's car from one cubemap "generated in realtime at each frame", 128x128 a
+  face, "about 30 draw calls" a face of very low-poly scenery, in which "characters and cars are not rendered". It is
+  then folded into a dual-paraboloid map because the top hemisphere is the one mostly used (Opened).
+
+**Ours.** LEDGER_CARS
+
+**Verdict.** LEDGER_CARS_VERDICT
+
+## What not to copy
+
+- **Draw-call budgets.** Theirs are rasterisers bounded by draw calls and triangles; our city is one full-screen
+  march bounded by steps a ray and by pixels. A draw-call count says nothing about our frame.
+- **Authored LOD chains for the city.** The cell tree is the LOD chain.
+- **Async compute.** There is no second queue in WebGPU.
+- **A cubemap a frame for every car.** GTA V draws one, for the player, of scenery only. Ours rolls its faces and is
+  drawn only for a hero car; the ledger's `envProbe` row is idle in a race until hero cars race.
+
+## Sources
+
+| Source | Used for | Verdict |
+|---|---|---|
+| Adrian Courrèges, *GTA V - Graphics Study*, parts [1](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study/) and [2](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study-part-2/) (2015; the PC DirectX 11 build, reverse-engineered, not Rockstar's own account) | Pass order and resolutions, the reflection cubemap, LOD by compute shader, alpha stippling, single-draw-call districts, headlight sprites, draw-call counts | Opened |
+| Jesper Tingvall, [How to Create AAA Quality Vehicle LODs for Racing Games with Simplygon](https://developer.microsoft.com/en-us/games/articles/2025/12/level-of-detail-vehicle-models-simplygon/) (Microsoft Game Dev, 2025) | Speed masks LOD switches; proxies for distant vehicles; detail on the car's back | Opened (through a summarising fetch) |
+| Arthur Shek (Turn 10), [Simplygon customer story: Forza Motorsport 7](https://simplygon.com/posts/5f1e97cd-b9e9-4746-b669-d6d6e893b662) (2020) | 24 cars, the furthest 9 as one-draw-call proxies, 33 microseconds a car | Opened (through a summarising fetch) |
+| Fabian Bauer (Rockstar), *Creating the Atmospheric World of Red Dead Redemption 2*, [SIGGRAPH 2019 Advances course](https://advances.realtimerendering.com/s2019/index.htm) | That Rockstar's one public rendering talk is on clouds and fog, not on LOD, streaming or frame budgets | Listing |
+| Ulrich Haar and Sebastian Aaltonen, [GPU-Driven Rendering Pipelines](https://advances.realtimerendering.com/s2015/aaltonenhaar_siggraph2015_combined_final_footer_220dpi.pdf) (SIGGRAPH 2015) | Cluster culling against an occlusion depth pyramid | Listing |
+| Brian Karis, Rune Stubbe, Graham Wihlidal, [Nanite: A Deep Dive](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf) (SIGGRAPH 2021) | Cluster LOD to a pixel-error bound, two-pass occlusion | Recall |
+| Yuriy O'Donnell, [FrameGraph: Extensible Rendering Architecture in Frostbite](https://gdcvault.com/play/1024612/FrameGraph-Extensible-Rendering-Architecture-in) (GDC 2017) | Async compute decided per pass in the frame graph | Listing |
+| Tiago Sousa and Jean Geffroy, [The Devil is in the Details: idTech 666](https://www.advances.realtimerendering.com/s2016/Siggraph2016_idTech6.pdf) (SIGGRAPH 2016) | That a frame-cost table, dynamic resolution and async post are in it; the numbers were not readable (the PDF is over the fetch limit) | Listing |
+| Michal Drobot, [Software-based Variable Rate Shading in Call of Duty: Modern Warfare](https://research.activision.com/publications/2020-09/software-based-variable-rate-shading-in-call-of-duty--modern-war) (SIGGRAPH 2020) | Shading rate picked per region, in software | Listing |
+| Giliam de Carpentier and Kohei Ishiyama, [Decima Engine: Advances in Lighting and AA](https://www.advances.realtimerendering.com/s2017/DecimaSiggraph2017.pdf) (SIGGRAPH 2017) | 2160p by checkerboard with the AA resolve | Listing |
+| Elan Ruskin (Insomniac), [Marvel's Spider-Man: A Technical Postmortem](https://gdcvault.com/play/1026496) (GDC 2019) | Streaming a city at traversal speed; belongs to lane G3-F2 (streaming), listed so it is found | Listing |
+
+Not found in a primary source on 2026-12-05, so not claimed here: Forza Horizon's own LOD distances or car LOD
+counts (Digital Foundry's coverage of Forza Horizon 5 says only that its 60 fps mode pares back reflections, ambient
+occlusion, shadows and draw distance and leans on dynamic resolution, and that was read second-hand), and any Rockstar
+account of RAGE's streaming or frame budgets.
