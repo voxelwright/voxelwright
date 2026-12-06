@@ -395,6 +395,31 @@ The figures are defined once, in `pace-probe.ts` `analysePace`, and checked exac
 
 The standards for #704 are `lockPct` ≥ 95, `sawtoothP95` ≤ 2.5 ms (so at most 5% of frame pairs may alternate) and no `hitches25x`, in Quality (locked 30) and Performance (60).
 
+## The frame-cost ledger
+
+The probe says when a frame was late. The ledger says where a frame's milliseconds go: `scripts/frame-ledger.mjs` (#704) measures it in the running San Francisco page and writes `ledger.json` and `ledger.md`.
+
+```sh
+node engine/sf/build.mjs --fast --reuse <an earlier dist> --out DIR    # a build of this checkout
+node scripts/frame-ledger.mjs --dist DIR --out out/ledger               # everything, about 25 minutes of GPU
+node scripts/frame-ledger.mjs --dist DIR --only sweep --stations start  # one experiment, one station
+node scripts/frame-ledger.mjs --report out/ledger/ledger.json           # the tables again from what was measured
+```
+
+It writes no GPU timestamp of its own: on Chrome's Metal backend those lose the device inside the march. It measures three ways instead.
+
+- **`burstMs`.** `engine.burst(n)` (`main.ts`) draws `n` whole frames back to back, with no screen refresh waited for, and times them until the GPU has done them all. Chrome on a Mac cannot be made to draw past the display's refresh (`--disable-gpu-vsync --disable-frame-rate-limit` left `requestAnimationFrame` at 60 Hz), so a frame shorter than a refresh is timed this way. It is the GPU's time where the GPU is the slower; `burstCpuMs` is this thread's share. The world's time moves only by what the frames took, so a burst is a still view.
+- **The frame clock.** The page's own spans (`main.ts`): the march from the beam pass to the end of shading (which holds GTAO, GI, ReSTIR and the split reflections), and GI, GTAO, TAA, clusters, dynamic shadows, clouds and froxels on their own.
+- **Ablation.** A part with no clock is left out by name (`engine.off`, [the engine](/engine)) and the frame timed without it. A baseline is taken between every four parts, each part's saving is against the baselines either side of it, and the round is run three times; the spread of the three is in the table. Parts that feed each other are left out together too: GI and ReSTIR share a half-resolution G-buffer, so `gi+restir` saves more than the two apart.
+
+The cameras are stations on a rail: the chase camera of a recorded race (`scripts/frame-ledger-rail.json`), so each station is the view a racer has there. The speed runs fly the same rail at 0, 60, 120 and 240 km/h. The hour and weather are the Quick Race menu's first pick (10 PM, fog 0.1, dry); every race preset has fog, so the froxel fog is in every race frame. The render scale is pinned for each measurement, which turns the dynamic resolution governor off and its shed quality steps back on (`shedAll` sheds them again).
+
+The experiments (`--only`): `sweep` (every station at scales 0.35, 0.5, 0.7 and 1, fitted as fixed + per megapixel), `sizes` (the sweep at other canvas sizes, which separates render pixels from output pixels), `ablate`, `speed`, `cars` (the start grid held in its countdown by `engine.tempo.rate = 0`) and `race` (a minute of the piloted race with a CDP profile of this thread, self time by file).
+
+The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `--quiet-within` seconds for every turn (`kit.quiet`) and holds them for all but the race. A number measured beside another holder is marked `C` in the tables with who it was.
+
+LEDGER_READING
+
 ## Invariants
 
 - Keys, pointer and touch for play go through `input.ts`: a lane pushes a mode on its stack and pops it, rather than reading keys itself. Some DOM panels, such as the PLAY sign's way in (`explore.ts`), world entry (`entry.ts`), and the AI dialog (`connect.ts`), still listen for their own events.

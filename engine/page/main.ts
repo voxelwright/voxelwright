@@ -1622,8 +1622,10 @@ async function main() {
   let rainTime = 0
   /** Whether `burst` is drawing frames back to back: a frame it draws asks for no next one. */
   let bursting = false
-  const frame = (now: number) => {
+  const frame = (now: number, inBurst?: boolean) => {
     if (lost) return
+    // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
+    if (bursting && inBurst !== true) { requestAnimationFrame(frame); return }
     try {
     // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
     // they are handed is the time since the last frame drawn. (Two milliseconds short still counts, so 60 Hz gives 30.)
@@ -2652,17 +2654,22 @@ async function main() {
    * Debug only (#704, scripts/frame-ledger.mjs): `n` whole frames drawn back to back, with no screen refresh waited for,
    * and what each took, ms: `ms` until the GPU had done them all (the frame's cost at the device's own pace, the GPU's
    * where it is the slower), `cpuMs` on this thread. Chrome on a Mac cannot be made to draw past the refresh rate, so
-   * a frame under a refresh long is timed this way or not at all. The world's time moves by what the frames took.
+   * a frame under a refresh long is timed this way or not at all. The screen's own frames wait meanwhile, and what was
+   * handed to the GPU before is done first, so the burst's frames are all it has; each is drawn in a task of its own,
+   * as a frame is, so its commands go to the GPU while the next is encoded. The world's time moves by what they took.
    */
   const burst = async (n = 24) => {
-    const t0 = performance.now()
-    let cpu = 0
+    const turn = new MessageChannel()
+    const nextTask = () => new Promise<void>((done) => { turn.port1.onmessage = () => done(); turn.port2.postMessage(0) })
     bursting = true
     try {
-      for (let i = 0; i < n; i++) { const t = performance.now(); frame(t); cpu += performance.now() - t; await Promise.resolve() }
-    } finally { bursting = false }
-    await device.queue.onSubmittedWorkDone()
-    return { frames: n, ms: (performance.now() - t0) / n, cpuMs: cpu / n }
+      await device.queue.onSubmittedWorkDone()
+      const t0 = performance.now()
+      let cpu = 0
+      for (let i = 0; i < n; i++) { const t = performance.now(); frame(t, true); cpu += performance.now() - t; await nextTask() }
+      await device.queue.onSubmittedWorkDone()
+      return { frames: n, ms: (performance.now() - t0) / n, cpuMs: cpu / n }
+    } finally { bursting = false; turn.port1.close() }
   }
   /** When the first picture was drawn and when the world round the eye was first whole: ms since the page was asked for. */
   const seen = { first: 0, near: 0, whole: 0 }
