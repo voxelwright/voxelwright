@@ -5194,6 +5194,68 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
         }
     }
 
+    // 3b. East headhouse: 2.5 cm edges along its front plane (lintel, sill, jambs and fin fronts, d = -4.5) and along
+    // where the rectangular mouth meets each bore's vault (d = 14), so neither stair-steps across the 9.6 degree skew
+    // to the cell grid (the first QA pass saw saw-tooth soffit and fin edges and a row of teeth under the lintel).
+    let on_face = (-5.6..=-3.4).contains(&d) && w.abs() <= BW_EH_HALF + 1.0;
+    let on_mouth_end = (13.2..=15.8).contains(&d) && w.abs() < BW_MOUTH_HALF;
+    if on_face || on_mouth_end {
+        let mut sub = [[(0.0f32, 0.0f32); 4]; 4];
+        for (sz, row) in sub.iter_mut().enumerate() {
+            let zf = bz + (sz as f32 + 0.5) * 0.25;
+            for (sx, cell) in row.iter_mut().enumerate() {
+                *cell = broadway_local_f(bx + (sx as f32 + 0.5) * 0.25, zf);
+            }
+        }
+        let (ya, yb) = if on_face { (floor_g + 6, floor_g + BW_EH_TOP) } else { (floor_g + BW_SPRING - 1, floor_g + BW_CROWN + 1) };
+        for y in ya.max(low_y)..=yb.min(y_hi - 1) {
+            let dy = y - floor_g;
+            let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
+            // On the face, heights are whole cells (its edges are horizontal); at the vault's end, quarter cells.
+            let layers = if on_face { 1 } else { 4 };
+            for sy in 0..layers {
+                let dyf = if on_face { dy as f32 } else { dy as f32 + (sy as f32 + 0.5) * 0.25 - 0.5 };
+                let mut grid = [[0u16; 4]; 4];
+                let mut any_diff = false;
+                for sz in 0..4usize {
+                    for sx in 0..4usize {
+                        let (ds, ws) = sub[sz][sx];
+                        let k = if on_face {
+                            broadway_east_headhouse(ds, ws, dy).unwrap_or(0)
+                        } else {
+                            let (bo, bh) = broadway_bore_dims(ds);
+                            let lws = (ws.abs() - bo).abs();
+                            let open = if ds <= 14.0 {
+                                dyf < BW_MOUTH_TOP as f32 + 0.5 && !(ds >= BW_PIER_D && ws.abs() - bo <= -bh)
+                            } else {
+                                broadway_vault_r2(lws, bh, dyf) < 1.0
+                            };
+                            if open { 0 } else if coarse != 0 { coarse } else if ds <= 14.0 { kind(CONCRETE, grey(4)) } else { broadway_lining_kind(dy) }
+                        };
+                        grid[sz][sx] = k;
+                        any_diff |= k != coarse;
+                    }
+                }
+                if !any_diff {
+                    continue;
+                }
+                for (sz, row) in grid.iter().enumerate() {
+                    let mut sx = 0usize;
+                    while sx < 4 {
+                        let k = row[sx];
+                        let start = sx;
+                        while sx < 4 && row[sx] == k { sx += 1; }
+                        if k == coarse { continue; }
+                        let (y0, y1) = if on_face { (y * 4, y * 4 + 4) } else { (y * 4 + sy, y * 4 + sy + 1) };
+                        for yy in y0..y1 {
+                            rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: yy, z: z * 4 + sz as i32, kind: k });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 4. Smooth 2.5 cm exterior median island edges, East Portal stepped wing-walls, & West Portal concrete retaining walls.
     if d < 0.0 || d > BW_LEN {
         let dist_out = if d < 0.0 { -d } else { d - BW_LEN };
@@ -9321,6 +9383,31 @@ mod tests {
         assert!(lit_windows > 0 && unlit_windows > 0, "expected mix of lit ({lit_windows}) and unlit ({unlit_windows}) windows");
     }
 
+    /// The bore's tile under the race's fixed exposure (#704): the first QA pass of the horseshoe bore, its tile at
+    /// 0.8 albedo and glossy, came out a white void with the dado and pinstripe barely reading. The tile constants in
+    /// broadway-wgsl.ts must keep the vault mid-grey, the dado darker than it, and the crown strip dimmed.
+    #[test]
+    fn broadway_tunnel_tile_constants_hold_the_tile_dark_enough() {
+        let src = include_str!("../../page/broadway-wgsl.ts");
+        let num = |name: &str| -> Vec<f32> {
+            let line = src.lines().find(|l| l.trim_start().starts_with(&format!("const {name} ="))).unwrap_or_else(|| panic!("broadway-wgsl.ts has no `const {name}`"));
+            let inner = line.split('=').nth(1).unwrap().trim().trim_end_matches(';');
+            let inner = inner.trim_start_matches("vec3f(").trim_end_matches(')');
+            inner.split(',').map(|v| v.trim().parse::<f32>().unwrap_or_else(|_| panic!("{name}: {v}"))).collect()
+        };
+        let luma = |c: &[f32]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let vault = luma(&num("BW_TILE_VAULT"));
+        let dado = luma(&num("BW_TILE_DADO"));
+        let low = luma(&num("BW_TILE_DADO_LOW"));
+        let stripe = luma(&num("BW_TILE_STRIPE"));
+        assert!((0.35..=0.55).contains(&vault), "vault tile luminance {vault:.3} must sit in 0.35..0.55");
+        assert!(dado <= vault * 0.9, "the dado ({dado:.3}) must read darker than the vault ({vault:.3})");
+        assert!(low < dado && stripe < low, "grime band and pinstripe darker still ({low:.3}, {stripe:.3})");
+        assert!(num("BW_TILE_ROUGH")[0] >= 0.4, "glossy tile mirrors the strip into a white sheet: roughness at least 0.4");
+        let gain = num("BW_STRIP_GAIN")[0];
+        assert!((0.3..=0.7).contains(&gain), "the crown strip's gain {gain} must dim it (0.3..0.7)");
+    }
+
     /// The Broadway Tunnel as street photos show it (#704): each bore a horseshoe tube with one unbroken light strip
     /// along its crown, and the East Portal one rectangular mouth under a headhouse of vertical window fins.
     #[test]
@@ -9370,6 +9457,21 @@ mod tests {
         assert!(edges >= 24, "expected 13 bays of vertical fins on the headhouse, found {edges} fin edges");
         let glass = (0..=880).step_by(5).filter(|&w10| at_world(2.0, w10 as f32 / 10.0, 130).is_some_and(|k| material(k) == GLASS)).count();
         assert!(glass > 40, "glazing between the fins ({glass} samples)");
+        // The headhouse's front plane and the mouth's join to each vault are cut at 2.5 cm, not left as 10 cm steps.
+        for (d, w, what) in [(-4.5f32, 30.0f32, "front plane"), (14.5, 48.0 + 36.0, "mouth-to-vault edge")] {
+            let mut fine = Vec::new();
+            for dd in -3..=3 {
+                for ww in -3..=3 {
+                    let (dq, wq) = (d + dd as f32 * 0.5, w + ww as f32 * 0.5);
+                    let x = BW_PX_I + (BW_PX_F + dq * BW_UX + wq * BW_VX).floor() as i32;
+                    let z = BW_PZ_I + (BW_PZ_F + dq * BW_UZ + wq * BW_VZ).floor() as i32;
+                    for low_y in [384, 448, 512] {
+                        tunnel_fine_rows(x, z, low_y, 395.0, &mut fine);
+                    }
+                }
+            }
+            assert!(!fine.is_empty(), "2.5 cm runs along the East headhouse's {what}");
+        }
         // West Portal cut: a red pipe railing along both raised walkways, top rail about 1 m over the walkway.
         for side in [-1.0f32, 1.0] {
             let mut rails = Vec::new();
@@ -9527,6 +9629,23 @@ mod tests {
             s.start(sx, sy, sz, 0);
             make(&mut s);
             assert_eq!(s.refused, 0, "tunnel sector ({sx},{sy},{sz}) must not exceed FINE_BLOCKS or TREE_WORDS");
+        }
+        // Every sector the East headhouse's 2.5 cm front plane and mouth-to-vault edges reach.
+        let mut hh = std::collections::BTreeSet::new();
+        for w10 in (-1130..=1130).step_by(40) {
+            for d in [-4.5f32, 14.5] {
+                let w = w10 as f32 / 10.0;
+                let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
+                let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
+                for y in [401, 450, 500, 579] {
+                    hh.insert((x.div_euclid(SIDE as i32), (y as i32).div_euclid(SIDE as i32), z.div_euclid(SIDE as i32)));
+                }
+            }
+        }
+        for (sx, sy, sz) in hh {
+            s.start(sx, sy, sz, 0);
+            make(&mut s);
+            assert_eq!(s.refused, 0, "headhouse sector ({sx},{sy},{sz}) must not exceed FINE_BLOCKS or TREE_WORDS");
         }
         clear();
     }

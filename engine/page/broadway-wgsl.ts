@@ -8,6 +8,15 @@
 // - Crisp retroreflective 5x6 Highway Gothic "BROADWAY / TUNNEL" signage and sculpted patinated-bronze relief frieze
 
 export const BROADWAY_WGSL = /* wgsl */ `
+// The bores' glazed tile and crown strip (#704). Kept darker than the photos' white so the bore reads as tiled under the
+// race's fixed exposure (no eye adaptation unless ?adapt=1; races run at night): at 0.8 albedo the first QA pass came
+// out a white void. bay.rs broadway_tunnel_tile_constants_hold_the_tile_dark_enough reads these lines.
+const BW_TILE_VAULT = vec3f(0.50, 0.495, 0.465);
+const BW_TILE_DADO = vec3f(0.42, 0.37, 0.27);
+const BW_TILE_DADO_LOW = vec3f(0.30, 0.265, 0.20);
+const BW_TILE_STRIPE = vec3f(0.30, 0.085, 0.06);
+const BW_TILE_ROUGH = 0.46;
+const BW_STRIP_GAIN = 0.55;
 struct BwSurf {
   albedo: vec3f,
   n: vec3f,
@@ -343,8 +352,11 @@ fn bwSurface(
         // 3a. East Portal headhouse (bay.rs broadway_east_headhouse): weathered board-formed concrete, a deep lintel over
         // the mouth, a relief band, and a tall band of dark glazing between proud vertical fins. Every face is snapped to
         // the tunnel's own axes so the 9.6 degree skew to the cell grid never shows as pleats.
-        if (!done && d >= -5.0 && d <= 62.0 && abs(w) <= 112.6 && dy >= 0.4 && dy <= 184.6 && (stuff == 7u || stuff == 11u || stuff == 12u)
-            && !(abs(w) < 88.0 && dy < 50.6 && d > -4.4) && !(d > 13.5 && abs(w) < 98.5 && dy < 56.0)) {
+        // The bores' end faces just inside the mouth (d 14..15.5) face out of the portal: shade them flat with the headhouse,
+        // not with the vault's normal, or their arch edge reads as a row of dark teeth under the lintel.
+        let endFace = d > 13.5 && d < 15.6 && abs(dot(nIn, vec3f(0.9859887, 0.0, -0.1668122))) > 0.7;
+        if (!done && d >= -5.0 && d <= 62.0 && abs(w) <= 112.6 && dy >= 0.4 && dy <= 184.6 && (stuff == 7u || stuff == 11u || stuff == 12u || (stuff == 9u && endFace))
+            && !(abs(w) < 88.0 && dy < 50.6 && d > -4.4 && !endFace) && !(d > 13.5 && abs(w) < 98.5 && dy < 56.0 && !endFace)) {
           let faceN = vec3f(0.9859887, 0.0, -0.1668122);
           let sideN = vec3f(0.1668122, 0.0, 0.9859887);
           var n = nIn;
@@ -358,9 +370,9 @@ fn bwSurface(
           res.n = n;
           res.smoothed = true;
           let aw = abs(w);
-          let stain = noise2(vec2f(w * 0.9, dy * 0.045)) * 0.6 + noise2(vec2f(w * 0.21, dy * 0.21)) * 0.4;
+          let stain = noise2(vec2f(w * 0.9, dy * 0.045)) * 0.7 + noise2(vec2f(w * 0.08, dy * 0.08)) * 0.3;
           let board = markPeriodic(dy, 6.0, 0.12, aa) * (1.0 - smoothstep(200.0, 700.0, t));
-          var c = vec3f(0.53, 0.51, 0.475) * (0.86 + 0.18 * stain) * (1.0 - 0.10 * board);
+          var c = vec3f(0.53, 0.51, 0.475) * (0.95 + 0.08 * stain) * (1.0 - 0.08 * board);
           var ao = 0.92;
           var rough = 0.86;
           if (stuff == 11u) {
@@ -372,15 +384,18 @@ fn bwSurface(
             rough = 0.40;
             ao = 0.80;
           } else if (aw <= 92.4 && dy > 62.6 && dy <= 90.4) {
-            // The relief band: carved panels gone grey, and tagged over with dark paint as the street has it.
-            let fx = (w + 92.0) / 184.0;
-            let fy2 = (dy - 63.0) / 27.0;
-            let scroll = sin(fx * 75.4 + sin(fy2 * 9.42) * 1.3) * 0.5 + cos(fx * 37.7 - cos(fy2 * 6.28) * 1.4) * 0.5;
-            let relief = smoothstep(-0.3, 0.7, scroll);
-            c = mix(vec3f(0.30, 0.295, 0.28), vec3f(0.50, 0.49, 0.465), relief);
-            let tag = smoothstep(0.62, 0.70, noise2(vec2f(w * 0.16, dy * 0.42)) * 0.7 + noise2(vec2f(w * 0.05, dy * 0.05)) * 0.3);
-            c = mix(c, vec3f(0.06, 0.06, 0.065), tag * 0.85);
-            ao = 0.86;
+            // The relief band: one framed, sunk panel under each window bay, its face carved in shallow vertical flutes.
+            let bayW = 176.0 / 13.0;
+            let u = (w + 88.0) - floor((w + 88.0) / bayW) * bayW;
+            let frameU = markBand(u, 0.0, 1.1, aa) + markBand(u, bayW - 1.1, bayW, aa);
+            let frameV = markBand(dy, 62.6, 64.2, aa) + markBand(dy, 88.8, 90.4, aa);
+            let flute = 0.5 + 0.5 * cos((u - 1.1) / (bayW - 2.2) * 6.2832 * 4.0);
+            c = vec3f(0.47, 0.462, 0.44) * (0.93 + 0.07 * flute);
+            c = mix(c, vec3f(0.33, 0.325, 0.31), clamp(frameU + frameV, 0.0, 1.0));
+            ao = 0.88;
+          } else if (endFace) {
+            c = vec3f(0.34, 0.33, 0.31);
+            ao = 0.62;
           } else if (nIn.y < -0.5) {
             // Soffits: the mouth's ceiling under the lintel and the fins' undersides.
             c *= 0.55;
@@ -423,6 +438,12 @@ fn bwSurface(
           }
         }
 
+        // 3c. The crown light strip (LAMP): its glow is albedo x glow, so its albedo here sets how bright the pipe reads.
+        if (!done && stuff == 15u && d >= 14.0 && d <= 5824.3 && lw <= 3.0 && dy >= 45.0) {
+          res.albedo = albedoIn * BW_STRIP_GAIN;
+          done = true;
+        }
+
         // 4. Inside the bores (d in 14..5824): the horseshoe lining (bay.rs broadway_vault_r2: vertical to the springline at
         // 2.0 m, then a half-ellipse to the crown at 5.2 m) with its analytical normal, so the 10 cm steps of the vault never
         // show, and glazed tile laid in rows along the arc: a grime band at the kerbs, the buff dado to car height under
@@ -455,17 +476,17 @@ fn bwSurface(
               let fade = 1.0 - smoothstep(220.0, 750.0, t);
               let grout = clamp(markPeriodic(s, 1.0, 0.06, aa) + markPeriodic(d + stagger, 2.0, 0.05, aa) * 0.6, 0.0, 1.0) * fade;
               let ring = markPeriodic(d, 60.0, 0.22, aa);
-              var c = vec3f(0.80, 0.79, 0.745);
+              var c = BW_TILE_VAULT;
               if (s < 15.0) {
-                c = mix(vec3f(0.50, 0.44, 0.32), vec3f(0.70, 0.62, 0.45), smoothstep(4.0, 11.0, s));
+                c = mix(BW_TILE_DADO_LOW, BW_TILE_DADO, smoothstep(4.0, 11.0, s));
               }
               c = c + vec3f(kiln, kiln * 0.95, kiln * 0.85);
-              c = mix(c, c * 0.62, grout * 0.55);
-              c = mix(c, vec3f(0.30, 0.11, 0.08), markBand(s, 15.0, 15.45, aa));
-              c = mix(c, vec3f(0.20, 0.19, 0.17), markBand(s, 2.0, 4.6, aa));
-              c *= 1.0 - 0.18 * ring;
+              c = mix(c, c * 0.55, grout * 0.7);
+              c = mix(c, BW_TILE_STRIPE, markBand(s, 15.0, 15.7, aa));
+              c = mix(c, vec3f(0.16, 0.15, 0.135), markBand(s, 2.0, 4.6, aa));
+              c *= 1.0 - 0.22 * ring;
               res.albedo = c;
-              res.rough = select(0.30, 0.42, s < 15.0);
+              res.rough = select(BW_TILE_ROUGH, BW_TILE_ROUGH + 0.1, s < 15.0);
               res.ao = mix(0.78, 1.0, smoothstep(4.0, 14.0, dy));
               done = true;
             }
@@ -509,13 +530,16 @@ fn bwSurface(
               res.ao = mix(0.78, 0.95, smoothstep(3.0, 20.0, dy));
             }
             let formH = markPeriodic(dy, 8.0, 0.14, aa) * (1.0 - smoothstep(300.0, 900.0, t));
-            let joint = markPeriodic(d - 5838.302, 60.0, 0.28, aa);
+            // Poured in 3 m panels: a recessed joint between each, and each pour a slightly different grey.
+            let panel = floor((d - 5838.302) / 30.0);
+            let pour = (wallHash(vec2f(panel, wSide), 1952u) - 0.5) * 0.10;
+            let joint = markPeriodic(d - 5838.302, 30.0, 0.45, aa);
             let micro = (noise2(vec2f(d * 0.22, dy * 0.22)) - 0.5) * 0.028 + (noise2(vec2f(d * 0.06, dy * 0.06)) - 0.5) * 0.032;
             let isWalk = dy <= 6.4 && abs(w) < 86.0;
             let isCoping = dy >= bwCutWallTop(d - 5838.302) - 3.5;
             let streak = noise2(vec2f(d * 0.8, dy * 0.03)) * 0.05;
-            let baseC = select(select(vec3f(0.40, 0.395, 0.38) - vec3f(streak), vec3f(0.50, 0.495, 0.48), isCoping), vec3f(0.46, 0.455, 0.44), isWalk);
-            res.albedo = max(baseC + vec3f(micro), vec3f(0.08)) * (1.0 - 0.10 * formH - 0.16 * joint);
+            let baseC = select(select(vec3f(0.47, 0.465, 0.45) * (1.0 + pour) - vec3f(streak), vec3f(0.56, 0.555, 0.54), isCoping), vec3f(0.46, 0.455, 0.44), isWalk);
+            res.albedo = max(baseC + vec3f(micro), vec3f(0.08)) * (1.0 - 0.10 * formH - 0.38 * joint);
             res.rough = 0.85;
             done = true;
           } else {
