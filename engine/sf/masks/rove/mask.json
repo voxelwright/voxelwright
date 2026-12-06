@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "mode": "override",
+  "assetId": "rove",
+  "assetType": "vehicle",
+  "yAxis": "bottom-up (matches detailAtlas tx,ty)",
+  "views": {
+    "front": {
+      "W": 352,
+      "H": 288
+    },
+    "rear": {
+      "W": 352,
+      "H": 288
+    },
+    "left": {
+      "W": 752,
+      "H": 288
+    },
+    "right": {
+      "W": 752,
+      "H": 288
+    },
+    "top": {
+      "W": 752,
+      "H": 352
+    }
+  },
+  "classes": {
+    "NONE": {
+      "id": 0,
+      "rgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "aliases": [
+        "EMPTY",
+        "VOID"
+      ]
+    },
+    "PAINT": {
+      "id": 1,
+      "rgba": [
+        230,
+        57,
+        70,
+        255
+      ],
+      "aliases": [
+        "ALBEDO"
+      ]
+    },
+    "TRIM": {
+      "id": 2,
+      "rgba": [
+        58,
+        134,
+        255,
+        255
+      ],
+      "aliases": [
+        "MATTE"
+      ]
+    },
+    "GLASS": {
+      "id": 3,
+      "rgba": [
+        0,
+        245,
+        212,
+        255
+      ],
+      "aliases": []
+    },
+    "LAMP": {
+      "id": 4,
+      "rgba": [
+        255,
+        190,
+        11,
+        255
+      ],
+      "aliases": [
+        "EMISSIVE"
+      ]
+    },
+    "WHEEL": {
+      "id": 5,
+      "rgba": [
+        155,
+        93,
+        229,
+        255
+      ],
+      "aliases": []
+    },
+    "CHROME": {
+      "id": 6,
+      "rgba": [
+        216,
+        226,
+        220,
+        255
+      ],
+      "aliases": [
+        "METAL"
+      ]
+    },
+    "RUBBER": {
+      "id": 7,
+      "rgba": [
+        92,
+        71,
+        66,
+        255
+      ],
+      "aliases": [
+        "TYRE"
+      ]
+    },
+    "BADGE": {
+      "id": 8,
+      "rgba": [
+        255,
+        0,
+        110,
+        255
+      ],
+      "aliases": []
+    },
+    "PLATE": {
+      "id": 9,
+      "rgba": [
+        46,
+        196,
+        182,
+        255
+      ],
+      "aliases": []
+    }
+  },
+  "review": "Pearl-white studio source with a black roof (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, backlight and side glass with the black B-pillar and mirrors as trim (the mirrors also in the top and front views, which own most of their faces); headlamps, tail lamps, high stop lamp and rear reflectors; the black roof, rails and D-pillars traced as trim in every view (the top view's texture paints the roof white with pale blobs where the side views paint it black), with the chrome window-line strip under the roof edge as trim; black arch cladding, grille, lower bumpers and exhaust tips as trim (the tips' pale rings traced). A rear plate pocket traced on the tailgate's lower middle (the references show none; the bake needs every layer). Both headlamps traced in the top view too (it owns their up-facing faces: with only the seed's one-sided lamp there, the cut voted the other headlamp paint). Mask written back from the semantic cut.",
+  "sourceSha256": "22bc9aa1d81c8ae210d52f9006144c8926660ba22a0a220abe7aab61770b53c1",
+  "components": [
+    3451172,
+    140,
+    140,
+    140,
+    140
+  ],
+  "componentSha256": "eb36dbf0362de82cb606af4dd4ffefb1058e62afefdbcb7f159ee1b1684513fc",
+  "projection": {
+    "pose": {
+      "long": 184,
+      "pad": 2,
+      "fitTall": 0.366,
+      "fitWide": 0.403,
+      "bilateralIters": 5
+    },
+    "scale": 4,
+    "axes": [
+      "right",
+      "left",
+      "top",
+      "front",
+      "rear"
+    ],
+    "size": [
+      188,
+      72,
+      88
+    ],
+    "component": 0
+  },
+  "maskSha256": {
+    "front": "ac366bfa566157f77258fcf341bdadc66b00dd473ddaee5d2aab4f9481835c49",
+    "rear": "a67f77df836c7a993951932425551added06057e61624f0ea98b80f77f4f567e",
+    "left": "f0f4041a5283b8b3a53f1730003f5b61a5193ee0a4f839932c141271d1f2d4f6",
+    "right": "f0f4041a5283b8b3a53f1730003f5b61a5193ee0a4f839932c141271d1f2d4f6",
+    "top": "bae194c2cabb000e0760c68bbcf2dce8b661338544548cbb8e8256c66ce67431"
+  },
+  "seeds": [],
+  "marks": []
+}
