@@ -22,6 +22,7 @@
 //      1st/2nd luminance moments + spatial 3x3 variance fallback (N < 4), and 5x5 B3-spline
 //      edge-stopping wavelet filtering (step = 1, 2, 4) preserving 90-degree voxel corners.
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
+import { giStride, lightBudget } from './light-budget.ts'
 
 export type Vec3 = readonly [number, number, number]
 
@@ -3039,9 +3040,10 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       const writeSet: 0 | 1 = readSet === 0 ? 1 : 0
       const doReset = !casValid || !!input.reset
       const feedback = Math.max(0, Math.min(0.85, input.bounceFeedback ?? defaultFeedback))
-      const amortizeStride = Math.max(1, Math.min(8, Math.round(input.amortizeStride ?? 1)))
+      // Each cascade's stride and the gather rays follow the lighting budget (light-budget.ts: `giHalfRate`, `giFarLean`).
+      const budget = lightBudget()
       const gatherAlpha = Math.max(0.1, Math.min(1.0, input.gatherTemporalAlpha ?? 0.55))
-      const gatherRaysBase = Math.max(4, Math.min(16, Math.round(input.gatherRays ?? 12)))
+      const gatherRaysBase = Math.max(4, Math.min(16, budget.giGatherRays, Math.round(input.gatherRays ?? 12)))
       const sunDir = unitVec3(input.sunDir)
       const skyGround: Vec3 = input.sky.ground ?? [
         input.sky.horizon[0] * 0.22,
@@ -3077,7 +3079,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
         const src = sources[c]
         const prevValidBit = doReset ? 0 : 1
         const forceFullBit = doReset ? 2 : 0
-        const flags = prevValidBit | forceFullBit | (demandOn ? 4 : 0) | ((amortizeStride & 0xff) << 8)
+        const flags = prevValidBit | forceFullBit | (demandOn ? 4 : 0) | ((giStride(input.amortizeStride, c, budget) & 0xff) << 8)
 
         injectU32[0] = c
         injectU32[1] = dimX
@@ -3341,7 +3343,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       const mode: GiTraceMode = input.mode ?? GI_MODE_STOCHASTIC
       const spp: 1 | 2 = input.spp === 2 ? 2 : 1
       const normEnc: GiNormalEncoding = input.normalEncoding ?? GI_NORMAL_SIGNED
-      const atrousCount = Math.max(0, Math.min(3, Math.round(input.atrousPasses ?? defaultAtrousPasses)))
+      const atrousCount = Math.max(0, Math.min(3, lightBudget().giAtrous, Math.round(input.atrousPasses ?? defaultAtrousPasses)))
       const indScale = Math.max(0, input.indirectScale ?? 1.0)
       const nearDist = input.camera.near ?? NEAR
       const farDist = input.camera.far ?? FAR
