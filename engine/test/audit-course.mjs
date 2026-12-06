@@ -121,6 +121,18 @@ await test('FLOATING_BUILDING flags a base more than 0.5 m over the ground and n
   assert.equal(slope.flags.length, 0)
 })
 
+await test('FLOATING_BUILDING read from the cell world flags only a building with air under it: a base over the low ground the core fills down to is a plinth (#704)', () => {
+  const square = (x, z, w = 10) => [[[x, z], [x + w, z], [x + w, z + w], [x, z + w]]]
+  const buildings = [{ id: 'plinth', base: 1.5, rings: square(100, 10) }, { id: 'hovers', base: 1.5, rings: square(200, 10) }]
+  // The core: under 'hovers' a metre of air in every column, under 'plinth' none.
+  const airUnder = (x) => (x >= 200 ? 1 : 0)
+  assert.deepEqual(detectFloatingBuildings(buildings, course, () => 0).flags.map((f) => f.detail.id), ['plinth', 'hovers'], 'by base alone both are flagged')
+  const r = detectFloatingBuildings(buildings, course, () => 0, { airUnder })
+  assert.deepEqual(r.flags.map((f) => f.detail.id), ['hovers'])
+  assert.equal(r.flags[0].detail.airUnderM, 1)
+  assert.equal(r.filledToGround, 1)
+})
+
 const placement = JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/breakers.json'), 'utf8')).placements
 const donut = placement.find((p) => p.kind === 'donut'), gantry = placement.find((p) => p.kind === 'gantry')
 await test('BREAKER_CLIP flags a building planted in a breaker\'s box and a box moved onto the carriageway, and passes the real placements', () => {

@@ -53,6 +53,9 @@ export const FLOAT_M = 0.5
 export const CLOSED_M = 3
 /** A dead end whose line carried on this far (m) would leave the loaded squares ran off the data, not off the road. */
 export const OFF_DATA_REACH_M = 30
+/** FLOATING_BUILDING read from the cell world: how far (m) from the lowest ground point to look inside the footprint, and how much air (m) under a standing cell counts as a gap a driver could see: three cells. */
+export const FLOAT_LOOK_M = 2
+export const FLOAT_AIR_M = 0.3
 /** BREAKER_CLIP: a box may sink this far (m) into a building footprint: one cell, the world's resolution (10 cm). */
 export const CLIP_DEPTH_M = 0.1
 /** BREAKER_CLIP clearance: from pursuit-breakers.ts, the least gap between a structure and the carriageway (m). */
@@ -319,10 +322,15 @@ export function detectDisconnected(net, course, gateNodes, { nearM = CORRIDOR_M 
 /**
  * FLOATING_BUILDING: buildings `{ id, base, rings }` (metres in x, z; `base` and `groundAt` in metres) near the course whose base is more than
  * FLOAT_M above the lowest ground sampled under the footprint (corners, edge middles, every 2 m inside). `groundAt(x, z)` may answer null (water: not sampled).
+ * The core fills a building's columns from the ground under each one, using the base only to place its storeys, so a base
+ * above the ground is a plinth, not a gap. Given `airUnder(x, z, lowM, topM)` (the metres of air between the ground and the
+ * cells standing at `topM`, read from the cell world the page draws), a building is flagged only where a column inside its
+ * footprint within FLOAT_LOOK_M of its lowest ground has at least FLOAT_AIR_M of air under it; the others are counted as
+ * `filledToGround`.
  */
-export function detectFloatingBuildings(buildings, course, groundAt, { nearM = CORRIDOR_M, thresholdM = FLOAT_M } = {}) {
+export function detectFloatingBuildings(buildings, course, groundAt, { nearM = CORRIDOR_M, thresholdM = FLOAT_M, airUnder = null } = {}) {
   const flags = [], gaps = []
-  let examined = 0, sampledBuildings = 0
+  let examined = 0, sampledBuildings = 0, filledToGround = 0
   for (const b of buildings) {
     const verts = b.rings.flat()
     let near = Infinity, nearP = verts[0]
@@ -339,12 +347,22 @@ export function detectFloatingBuildings(buildings, course, groundAt, { nearM = C
     sampledBuildings++
     const gap = b.base - low
     gaps.push(gap)
-    if (gap > thresholdM) flags.push({ type: 'FLOATING_BUILDING', x: lowAt[0], z: lowAt[1], s: course.project(nearP).s, value: gap, detail: { id: b.id, baseM: b.base, lowestGroundM: low, samples: samples.length } })
+    if (gap <= thresholdM) continue
+    let air = null
+    if (airUnder) {
+      air = 0
+      for (let dz = -FLOAT_LOOK_M; dz <= FLOAT_LOOK_M; dz += 0.2) for (let dx = -FLOAT_LOOK_M; dx <= FLOAT_LOOK_M; dx += 0.2) {
+        const x = lowAt[0] + dx, z = lowAt[1] + dz
+        if (inRings(b.rings, x, z)) air = Math.max(air, airUnder(x, z, low, b.base + 0.5))
+      }
+      if (air < FLOAT_AIR_M) { filledToGround++; continue }
+    }
+    flags.push({ type: 'FLOATING_BUILDING', x: lowAt[0], z: lowAt[1], s: course.project(nearP).s, value: gap, detail: { id: b.id, baseM: b.base, lowestGroundM: low, samples: samples.length, ...(air === null ? {} : { airUnderM: air }) } })
   }
   // The spread of base - lowest ground across every building looked at: a datum fault shows as a median off zero, not as flags.
   gaps.sort((p, q) => p - q)
   const at = (f) => (gaps.length ? Math.round(gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * f))] * 100) / 100 : null)
-  return { flags, examined, sampled: sampledBuildings, gapM: { p10: at(0.1), median: at(0.5), p90: at(0.9), p99: at(0.99) } }
+  return { flags, examined, sampled: sampledBuildings, filledToGround, gapM: { p10: at(0.1), median: at(0.5), p90: at(0.9), p99: at(0.99) } }
 }
 
 /**
@@ -469,6 +487,40 @@ export function readPack(buf) {
     return { base, rings }
   })
   return { gstep: head[4], gw, gx0: head[6], gz0: head[7], ground, buildings }
+}
+
+const CORE = join(ROOT, 'engine/page/core.wasm')
+/**
+ * The cell world the page draws, from a release's level-0 tiles through this checkout's core (no GPU), or null when the
+ * core is not built. `airUnder(x, z, lowM, topM)`: where a cell stands at `topM` (metres), the metres of air between
+ * `lowM` and it in that column; 0 where nothing stands there or the column is solid.
+ */
+export function cellWorld(releaseDir) {
+  if (!releaseDir || !existsSync(CORE)) return null
+  const api = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(CORE)), {}).exports
+  const manifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
+  const level = manifest.levels.find((l) => l.level === 0), size = level.size, loaded = new Set()
+  api.bay_begin()
+  const load = (x, z) => {
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const key = `${Math.floor(x / size) + dx}_${Math.floor(z / size) + dz}`
+      if (loaded.has(key) || !level.tiles[key]) continue
+      loaded.add(key)
+      const bytes = readFileSync(join(releaseDir, level.tiles[key].path)), at = api.bay_room(bytes.length)
+      new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
+      if (api.bay_load() < 0) throw Error(`the core does not read tile ${key}`)
+    }
+  }
+  return {
+    airUnder(x, z, lowM, topM) {
+      const xc = Math.round(x * 10), zc = Math.round(z * 10), top = Math.round(topM * 10)
+      load(xc, zc)
+      if (!api.world_kind(xc, top, zc)) return 0
+      let air = 0
+      for (let y = Math.round(lowM * 10) + 1; y < top; y++) if (!api.world_kind(xc, y, zc)) air++
+      return air / 10
+    },
+  }
 }
 
 /** A release's level-0 tiles by place, read when asked and kept. */
@@ -1056,8 +1108,9 @@ export function geometricPass({ course, route, stations, data, tiles, breakers }
   } else {
     run('FLOATING_BUILDING', () => {
       const { buildings } = tiles.buildingsNear(poly, CORRIDOR_M + 20)
-      const r = detectFloatingBuildings(buildings, poly, (x, z) => tiles.groundAt(x, z))
-      return { flags: r.flags, examined: r.examined, extra: { sampled: r.sampled, buildingsRead: buildings.length, gapM: r.gapM, note: 'a median near 0 with p10 and p90 about +-0.6 m is the city\'s lowest-ground figure and the 1 m ground model disagreeing, not a datum shift' } }
+      const world = cellWorld(data.releaseDir)
+      const r = detectFloatingBuildings(buildings, poly, (x, z) => tiles.groundAt(x, z), { airUnder: world?.airUnder ?? null })
+      return { flags: r.flags, examined: r.examined, extra: { sampled: r.sampled, buildingsRead: buildings.length, filledToGround: world ? r.filledToGround : `not read: ${CORE} is not built (npm --prefix engine run core)`, gapM: r.gapM, note: 'a median near 0 with p10 and p90 about +-0.6 m is the city\'s lowest-ground figure and the 1 m ground model disagreeing, not a datum shift' } }
     })
   }
   const onCourse = breakers.filter((b) => poly.distanceTo(b.at) <= BREAKER_ON_COURSE_M)
