@@ -39,8 +39,8 @@ const MOST_HOLD_OFF = 30_000
  * How far a column is for asking, in its box's sectors (#704): the nearer of its distance from the eye (`ex, ez`) and
  * from where the eye is heading (`lx, lz`: the eye shifted along its velocity, held inside the box). `cx, cz` is the
  * column's middle, all in cells. A box that moves gains a whole face of columns at once; when the makers cannot make
- * them all before the eye is there (eight makers keep up to about 1700 / ms-a-column m/s), the ones the eye is
- * heading for are asked first, so the road ahead is whole while the face's far corners wait. With no lead
+ * them all before the eye is there (on Course 1 a metre of travel asks for about nine columns, at about 13 ms each),
+ * the ones the eye is heading for are asked first, so the road ahead is whole while the face's far corners wait. With no lead
  * (`lx = ex, lz = ez`: standing, walking, or `leadAsks` off) it is the distance from the eye, as it was.
  */
 export function askAway(cx: number, cz: number, ex: number, ez: number, lx: number, lz: number, size: number): number {

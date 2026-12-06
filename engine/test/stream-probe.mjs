@@ -123,6 +123,7 @@ await ok('the judge puts each late frame in one class by what its interval shows
     ...quiet(3),
   ]
   rows[35] = { gpuDoneMs: 80 }
+  // (Row 39, before the other frame with no refresh, was done in the run's ordinary 9 ms.)
   const d = dumpOf(rows, [{ kind: 'loaf', startMs: 0, ms: 0 }])
   // The long animation frame the browser reported inside the interval that closes at row 28.
   d.long = [{ kind: 'loaf', startMs: d.startMs[27] + 5, ms: 70, blockingMs: 20, beforeRenderMs: 62, scripts: [{ invoker: 'Worker.onmessage', source: 'mover.js take', ms: 58 }] }]
@@ -143,6 +144,7 @@ await ok('the judge puts each late frame in one class by what its interval shows
   assert.equal(r.stream.makeMs, 450); assert.equal(r.stream.makersBusy, Math.round((450 / (r.seconds * 1000)) * 100) / 100)
   assert.equal(r.stream.uploadKBMax, Math.round((600_000 * 4) / 1024))
   assert.equal(r.heapMB.drops8MB, 1)
+  assert.deepEqual(r.gpuDoneBeforeLate, { frames: 9, p50: 9 })
   assert.equal(r.lates.find((l) => l.frame === 48).update, 'send (tidy) 30'); assert.equal(r.stream.update.send.max, 30)
   // The interval at row 20 kept 4.5 makers busy (450 ms made in 100 ms) and was late; the rest kept none.
   assert.deepEqual(r.lateByMakers.map((b) => [b.makers, b.intervals, b.late]), [['0', rows.length - 2, 8], ['under 1', 0, 0], ['1 to 3', 0, 0], ['3 or more', 1, 1]])

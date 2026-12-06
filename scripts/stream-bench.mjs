@@ -111,6 +111,7 @@ const judge = (pace, stream, line) => {
 const tell = (run) => {
   console.log(HEAD); console.log(row(run))
   if (run.boxes) say(`  sectors made by box (makers' ms each): ${run.boxes.map((b, i) => `${i}: ${b.made} (${b.msEach ?? '-'})`).join(', ')}`)
+  say(`  GPU done before late frames: median ${run.gpuDoneBeforeLate.p50} ms over ${run.gpuDoneBeforeLate.frames}, the run's median ${run.gpuDoneMs.p50}, p95 ${run.gpuDoneMs.p95}${run.makers ? `; ${run.makers} makers` : ''}`)
   say(`  GPU done p50/p95 ms by what the interval sent: quiet ${run.gpuDoneBy.quiet.p50}/${run.gpuDoneBy.quiet.p95} (${run.gpuDoneBy.quiet.frames} frames), uploads ${run.gpuDoneBy.uploads.p50}/${run.gpuDoneBy.uploads.p95} (${run.gpuDoneBy.uploads.frames}), sun tiles ${run.gpuDoneBy.sun.p50}/${run.gpuDoneBy.sun.p95} (${run.gpuDoneBy.sun.frames})`)
   say(`  whole ahead of the eye, m (p5/median; p5 as seconds of travel): the finest box ${run.stream.aheadM[0].p5}/${run.stream.aheadM[0].p50} (${run.stream.aheadM[0].p5S} s), the next ${run.stream.aheadM[1].p5}/${run.stream.aheadM[1].p50} (${run.stream.aheadM[1].p5S} s); sectors wanted on ${run.stream.wantedPct}% of frames, ${run.stream.makersBusy} makers busy`)
   say(`  World.update's parts, ms an interval (p99/most): ${Object.entries(run.stream.update).map(([k, v]) => `${k} ${v.p99}/${v.max}`).join(', ')}`)
@@ -343,6 +344,7 @@ try {
     const before = load()
     /** What each box's makers have made so far (world.ts `stats.boxes`): the run's share is the difference. */
     const boxesNow = () => page.evaluate(() => globalThis.engine.world.stats.boxes.map((b) => ({ made: b.made, ms: b.ms })))
+    const makers = await page.evaluate(() => globalThis.engine.world.options.workers)
     const boxes0 = await boxesNow()
     await resetRings()
     await page.evaluate(([v, a, b]) => globalThis.__streamRail.start(v, a, b), [speed, fromM, toM])
@@ -369,7 +371,7 @@ try {
     // The two rings are reset together and take one row a drawn frame: they must line up, or the join below lies.
     // A page that stopped drawing leaves no row to say so: the wall clock against the ring's own seconds does.
     const stalledS = Math.max(0, Math.round((wallS - report.seconds) * 10) / 10)
-    const run = { speed, repeat: repeats > 1 ? k : 0, settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, boxes, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
+    const run = { speed, repeat: repeats > 1 ? k : 0, settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, boxes, makers, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
     writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
     runs.push(run)
     if (!aligned) say(`  the rings do not line up (${pace.frames} pace rows, ${stream.frames} stream rows): frame work was left out of the classes`)

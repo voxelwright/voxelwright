@@ -342,8 +342,9 @@ export function streamDump(): StreamDump {
  *                named (a long animation frame overlapping the interval), `gc?` (the heap fell by 8 MB or more and
  *                nothing else was measured), or `unknown`.
  *   no-refresh   the thread was free but the browser offered no refresh for `rafHoleMs`: the GPU process or the
- *                compositor was behind (`by` is `gpu-queue` when the frame before took that long to be done on the
- *                GPU, else `compositor`).
+ *                compositor was behind. `by` is `gpu-queue` when the frame before was slow to be done on the GPU for
+ *                this run (over the run's 90th percentile, and at least six tenths of the hole), else `compositor`:
+ *                a queue that is always a frame deep is the run's ordinary state and explains no one late frame.
  *   frame-work   the frame before spent the excess in its own work (the pace probe's CPU buckets name the lap).
  *   pacer        refreshes were offered on time and let go by: the pacer's slot, or several small slips.
  */
@@ -406,6 +407,8 @@ export interface StreamReport {
     update: Record<string, { p99: number | null; max: number | null }>
   }
   gpuDoneMs: { p50: number | null; p95: number | null; p99: number | null; max: number | null }
+  /** The GPU queue's done time for the frame before each late frame (its median), beside the run's median above. */
+  gpuDoneBeforeLate: { frames: number; p50: number | null }
   /**
    * The GPU queue's done time by what the frame's interval sent it: `uploads` (sectors or far tiles written), `sun`
    * (sun map tiles drawn in the frame), `quiet` (neither). A stream that costs the GPU shows as a gap between them.
@@ -458,6 +461,8 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
   const holes = d.rafHoleMs.filter((v): v is number => v !== null && v > 3)
   const periodMs = opts.periodMs && opts.periodMs > 0 ? opts.periodMs : pct(holes, 5) ?? targetMs
   const medianWork = opts.workMs ? pct(opts.workMs.filter((v): v is number => v !== null), 50) ?? 0 : 0
+  const dones = d.gpuDoneMs.filter((v): v is number => v !== null), doneP90 = pct(dones, 90) ?? Infinity
+  const doneBeforeLate: number[] = []
   const lates: LateFrame[] = []
   const classes: Record<string, number> = {}, by: Record<string, number> = {}
   let late25 = 0, withN = 0, withLate = 0, withoutN = 0, withoutLate = 0, drops = 0
@@ -505,12 +510,13 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
       else who = 'unknown'
     } else if (starve >= 0.4 * over) {
       cls = 'no-refresh'
-      who = gpuBefore !== null && gpuBefore >= 0.6 * hole ? 'gpu-queue' : 'compositor'
+      who = gpuBefore !== null && gpuBefore >= 0.6 * hole && gpuBefore > doneP90 ? 'gpu-queue' : 'compositor'
     } else if (workOver >= 0.4 * over) {
       cls = 'frame-work'; who = 'the frame before'
     } else {
       cls = 'pacer'; who = 'refreshes let go by'
     }
+    if (gpuBefore !== null) doneBeforeLate.push(gpuBefore)
     // `World.update`'s longest part in the interval (it ran in the frame before this one began).
     let upName = '', upMs = 0
     for (const name of UPDATE_PARTS) { const v = d.update?.[name]?.[i] ?? 0; if (v > upMs && name !== 'reach' && name !== 'tidy') { upMs = v; upName = name } }
@@ -562,6 +568,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
       update: Object.fromEntries(UPDATE_PARTS.map((name) => [name, { p99: r1(pct(d.update?.[name] ?? [], 99)), max: r1(pct(d.update?.[name] ?? [], 100)) }])),
     },
     gpuDoneMs: { p50: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 50)), p95: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 95)), p99: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 99)), max: r1(pct(d.gpuDoneMs.map((v) => v ?? NaN), 100)) },
+    gpuDoneBeforeLate: { frames: doneBeforeLate.length, p50: r1(pct(doneBeforeLate, 50)) },
     gpuDoneBy: {
       quiet: doneOf((i) => d.takes[i] === 0 && d.farTiles[i] === 0 && d.sunTiles[i] === 0),
       uploads: doneOf((i) => d.takes[i] > 0 || d.farTiles[i] > 0),
