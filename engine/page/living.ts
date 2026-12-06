@@ -10,7 +10,7 @@ import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { ENGINE_FIRE, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
+import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
@@ -22,7 +22,7 @@ import type { Born, Placed, SkinClip, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { decodeSurface } from './fine.ts'
-import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, stripTyres, type WheelProfile } from './wheels.ts'
 import { outsideAir, sculptCoupe } from './car-sculpt.ts'
 import {
   CUT_CAPSULE,
@@ -273,7 +273,7 @@ export interface CabinFit {
   halfW: number
 }
 
-export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean }
 
 /**
  * The Race Tuner's handling and camera knobs (race-tuner.ts `KNOBS`) as the driven car takes them. The defaults change
@@ -346,6 +346,15 @@ export interface Living {
   carved(thing: Thing): boolean
   /** So much speed given to a thing at once (cells a second): thrown by a blast it was not alive for. On this page's own solver only. */
   kick(thing: Thing, speed: readonly [number, number, number]): void
+  /**
+   * Drives a car along a line itself (#712, core bodies/pilot.rs), stepped with the physics: `line` x, z pairs in the
+   * world's cells (null keeps the line it has), held `offset` cells right of it at `speed` cells a second. What its
+   * rider's keys and pad say is not heard meanwhile. `off` takes the pilot away: the car is the rider's again, as it
+   * moves. On this page's own solver only (false in a shared world).
+   */
+  pilot(thing: Thing, line: Float32Array | null, offset: number, speed: number): boolean
+  /** Takes the pilot off a car (`pilot`): from the next step it does what its rider says. */
+  unpilot(thing: Thing): void
   readonly things: Thing[]
   readonly riding: Thing | null
   /** The thing near enough to get on. */
@@ -1029,6 +1038,20 @@ export function living(o: {
   const filledCache = new WeakMap<Uint16Array, number>()
   const facesCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
+  /** A mesh car's look without its tyres (`stripTyres`), one per look, so `carveWheelWells`' own cache (keyed by
+   * the array it is given) is hit for every car of one look. */
+  const stripped = new WeakMap<Uint16Array, Uint16Array>()
+  const strippedTyres = (kinds: Uint16Array, size: [number, number, number], per: number, low: [number, number, number], motor: Motor, profile: WheelProfile) => {
+    let out = stripped.get(kinds)
+    if (!out) stripped.set(kinds, out = stripTyres(kinds, size, per, low, motor, profile))
+    return out
+  }
+  /**
+   * A carved look's surface, by its cells and where its surface came from (the record's text or array, #704): every car
+   * of a model and paint shares both, and each one's `wear` decoded the text and filtered it against the carve again
+   * (42 and 237 ms of a 5-minute race on the page's thread, `mover (living)`). Null: the carve kept no surface.
+   */
+  const carvedSurfaces = new WeakMap<Uint16Array, Map<string | Uint32Array, Uint32Array<ArrayBuffer> | null>>()
   const filledOf = (kinds: Uint16Array) => {
     let n = filledCache.get(kinds)
     if (n !== undefined) return n
@@ -1375,6 +1398,10 @@ export function living(o: {
   }
   /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
   const repairByHand = () => { if (riding && !race.keep) repairCar(riding) }
+  /** What the core says of how near the driven car is to breaking (#704): its look's health falls to nothing over a
+   * few contacts the chassis shrugs off, and the core's wear is what breaks it. A car the page struck while parked
+   * has no such word, and its look's health stands in (deform.ts `engineLevel`). */
+  const chassisOf = (thing: Thing) => (thing === riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
     const { feet, steer, upright } = thing.motor
@@ -1400,17 +1427,31 @@ export function living(o: {
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
       const decodedRawSurface = typeof f.surface === 'string'
-      const rawSurface = f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
-      let carved = carveWheels && !interior ? carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
+      const carving = carveWheels && !interior
+      // A car of a model and paint already worn: its carve is kept (wheels.ts) and so is its carved surface.
+      const kept = carving && f.surface ? carvedSurfaces.get(f.kinds)?.get(f.surface) : undefined
+      const rawSurface = kept !== undefined ? (decodedRawSurface ? undefined : f.surface as Uint32Array) : f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
+      // A mesh car's looks carry tyres for the street and the garage (sf/bake-mesh.mjs `fillTyres`, #584); awake, its
+      // wheels are drawn by the wheel pass in the same cylinders, so its look is carved from a copy without them.
+      const heroFeet = thing.hero?.wheels
+      const uncarved = carving && heroFeet && heroFeet.feet.length === thing.motor.feet.length
+        ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
+      let carved = carving ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
+      if (carved && f.surface && kept === undefined) {
+        let bySource = carvedSurfaces.get(f.kinds)
+        if (!bySource) carvedSurfaces.set(f.kinds, (bySource = new Map()))
+        bySource.set(f.surface, carved.surface ?? null)
+      }
       const kinds = carved ? carved.kinds : f.kinds
-      const surface = carved ? carved.surface : rawSurface
+      const surface = carved ? (kept !== undefined ? kept ?? undefined : carved.surface) : rawSurface
       let piece: Piece
       try {
         piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
       } finally {
         if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
-        if (carved?.surface) releaseBuffer(carved.surface.buffer)
+        // (A carved surface is kept for the next car of this model and paint: never let go here.)
+        if (carved?.surface && !f.surface) releaseBuffer(carved.surface.buffer)
       }
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
@@ -1562,8 +1603,8 @@ export function living(o: {
       const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
       if (!state) return
       w.piece.deform = state
-      // A blow chars paint only on a car already burning (#584): a cold crash bends and scrapes, it leaves no soot.
-      if (w.piece.hero && speed > 50 && state.hoodDamage >= ENGINE_FIRE) {
+      // A blow chars paint only on a car already burning (#584, #704): a cold crash bends and scrapes, it leaves no soot.
+      if (w.piece.hero && speed > 50 && engineLevel(state.hoodDamage, chassisOf(thing), state.health) >= ENGINE_FIRE) {
         const at = [local[0] / cell, local[1] / cell, local[2] / cell] as const, heat = Math.min(0.4, speed / 200)
         w.piece.hero.skin.heat.deposit(at, 3 / cell, 0.06, heat)
         // Sub-meshes share the parent's rest grid, so the same deposit lands on the cockpit and bay beneath.
@@ -1652,7 +1693,7 @@ export function living(o: {
       const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
-        if (i > 0 && w.per > 4 && farInterior) { w.piece.cell = 0; continue }
+        if (thing.lookHeld || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
         const at = body && placeOf(thing, w.low)
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
       }
@@ -1969,6 +2010,13 @@ export function living(o: {
     }),
     drive: tell,
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
+    pilot(thing, line, offset, speed) {
+      if (o.world || !thing.alive) return false
+      o.send({ pilot: { id: thing.id, ...(line ? { line } : {}), offset, speed: Math.max(0, speed) } })
+      o.wake()
+      return true
+    },
+    unpilot(thing) { if (o.world) return; o.send({ pilot: { id: thing.id, offset: 0, speed: -1 } }); o.wake() },
     heroStatus: (thing) => heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' },
     vanish(thing) {
       if (o.world || !things.includes(thing)) return
@@ -2565,12 +2613,13 @@ export function living(o: {
         const deform = dents.get(dentId(thing, 0))
         body.lampMask = deform ? computeLampMask(deform, lampClock, thing.id) : undefined
       }
-      // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front.
+      // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front:
+      // how far it goes is deform.ts `engineLevel`'s, by how near the car is to breaking (#704).
       if (o.fx?.engine) {
         for (const [thing, worn] of looks) {
           let level = 0, source: Piece | undefined
           for (const { piece } of worn) {
-            const heat = piece.deform?.hoodDamage ?? 0
+            const heat = piece.deform ? engineLevel(piece.deform.hoodDamage, chassisOf(thing), piece.deform.health) : 0
             if (heat > level) { level = heat; source = piece }
           }
           if (level < 0.25 || !source) continue

@@ -4,9 +4,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
-import { CITY_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS } from './workbench-shots.mjs'
+import { CITY_SHOTS, NIGHT_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS } from './workbench-shots.mjs'
 
-export { CITY_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS }
+export { CITY_SHOTS, NIGHT_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS }
 
 /** The workbench's default asset when a suite names none: the Richter K3's source GLB. */
 export const DEFAULT_HERO_GLB = HERO_VEHICLES.suv.glb
@@ -23,7 +23,7 @@ export const WORKBENCH_SUITE_ASSETS = Object.freeze(Object.fromEntries(Object.va
  */
 export const SHOTS_BY_NAME = Object.freeze(Object.fromEntries([
   ...Object.values(HERO_VEHICLES).flatMap((h) => Object.values(h.workbench.suites).flat()),
-  ...PODIUM_SHOTS, ...CITY_SHOTS, ...TRACKB_SHOTS,
+  ...PODIUM_SHOTS, ...CITY_SHOTS, ...NIGHT_SHOTS, ...TRACKB_SHOTS,
 ].map((s) => [s.name, s])))
 
 /**

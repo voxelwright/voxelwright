@@ -321,6 +321,13 @@ export function releaseWornHero(hero: WornHero | undefined) {
   for (const { skin } of hero.subs ?? []) skin.release()
 }
 
+/**
+ * What a hero is posed from: an awake car's worn piece, or a sleeping street car's pose (street-mesh.ts). The same
+ * fields either way, so one path draws a car whatever level it is simulated at (#584).
+ */
+export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'charred' | 'deform' | 'cracks'>
+  & { readonly born: Pick<Piece['born'], 'com' | 'size'> }
+
 /** Eye distance (world cells, 26 m) from which an intact hero car draws its coarse far exterior. */
 export const HERO_LOD1_DIST = 260
 
@@ -444,7 +451,7 @@ export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3) 
  * its box's min corner (`born.com` is zero), so measuring to `pos` would move the switch by up to half the
  * car's diagonal with its heading.
  */
-export function heroEyeDist(piece: Piece, eye: V3): number {
+export function heroEyeDist(piece: HeroPosed, eye: V3): number {
   const [x, y, z, w] = piece.rot
   const s = piece.cell
   const [hx, hy, hz] = piece.born.size.map((n, i) => n / 2 - piece.born.com[i])
@@ -455,7 +462,7 @@ export function heroEyeDist(piece: Piece, eye: V3): number {
 }
 
 /** The piece's hero pose; `lod` picks the skin (`selectHeroSkin`), the full one when omitted. */
-export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
+export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
   const hero = piece.hero
   if (!hero || !(piece.cell > 0)) return undefined
   const [x, y, z, w] = piece.rot
@@ -532,7 +539,7 @@ function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
  * from `eye` (world cells), the hood and doors from the parent's hidden parts, and slicing from its planes. While the
  * exterior draws its coarse far skin (`selectHeroSkin` with the same distance, cabin and `forceLod`) it carries none.
  */
-export function heroSubMeshInstances(piece: Piece, origin: V3,
+export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   lodState: Partial<HeroSubMeshLod> & { readonly eye?: V3; readonly forceLod?: 0 | 1 } = {}): HeroInstance[] {
   const hero = piece.hero
   if (!hero?.subs?.length) return []

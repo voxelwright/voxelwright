@@ -29,7 +29,8 @@ import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
 import { exposedFaces, lookOver, wornLooks } from '../page/living.ts'
-import { bakeReviewedHero, heroModulesHaveCockpit, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
+import { fillTyres } from '../page/wheels.ts'
+import { bakeReviewedHero, heroModulesHaveCockpit, heroWheelsOf, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
 
 const bakeHero = (_opts, input) => bakeReviewedHero(input)
 import { packHeroMechanical, validateHeroMesh } from './hero-mesh.mjs'
@@ -3833,6 +3834,24 @@ export function decodeRuns(r, expectedLen) {
 const matOf = (k) => k & 15
 const colOf = (k) => (k >> 8) & 255
 const darkRubber = (k) => matOf(k) === MAT_ROOFING && colOf(k) >= 13 && colOf(k) <= 15
+/**
+ * The cells a mesh car's looks fill its tyres with (#584): near-black rubber (the drawn tyre's, page/wheels.ts, is
+ * 0.010-0.013 linear; grey 14 is 0.009), and the rim's colour from its drawn wheels (`WheelLook.rim`, sRGB 0-1) as
+ * metal, or as plaster when its finish is painted (`rimFinish[0]` 0), over the inner `size` of the radius. Never the
+ * paint's kind, which every variant repaints, nor steel grey 5 (1292), the bake's uncoloured placeholder (sf/chassis.mjs):
+ * a silver rim that lands on it takes the next grey.
+ */
+export function tyreKindsOf(wheels, paintKind) {
+  const tyre = MAT_ROOFING | (14 << 8)
+  const mat = (wheels?.rimFinish?.[0] ?? 0.78) > 0 ? MAT_STEEL : MAT_PLASTER
+  let col = matchPaletteColour((wheels?.rim ?? [0.76, 0.77, 0.8]).map((c) => c * 255))
+  if ((mat | (col << 8)) === PLACEHOLDER_STEEL) col++
+  let rim = mat | (col << 8)
+  if (rim === paintKind) rim = MAT_PLASTER | (col << 8)
+  return { tyre, rim, rimShare: wheels?.size ?? 0.72 }
+}
+/** Steel grey 5: the bake's uncoloured placeholder, which no look may hold (test/hero-mesh.mjs). */
+const PLACEHOLDER_STEEL = MAT_STEEL | (5 << 8)
 const rolesOf = (pal, isPaint) => pal.map((k) => !k ? '' : matOf(k) === MAT_GLASS ? 'glass' : matOf(k) === MAT_LAMP ? 'lamp' : isPaint(k) ? 'paint' : darkRubber(k) ? 'tyre' : 'trim')
 const repaint = (pal, isPaint, name, shift = 0) => pal.map((k) => (k && isPaint(k) ? matOf(k) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8) : k))
 function shiftOf(cells, isPaint) {
@@ -5468,11 +5487,21 @@ export function bakeGlbToCar(opts) {
   const cabSurface = cab.laid > 0 && cab.surfaceOf ? cab.surfaceOf(inside.kinds) : null
   const cabinLook = cab.laid > 0 ? cropToFilled(inside, cabSurface) : null
   const cabSurfaceB64 = cabinLook?.surface?.length ? encodeSurface(cabinLook.surface) : ''
+  // A mesh car's arches are baked empty, for the wheels page/wheels.ts draws; its outside looks get tyres and rims in
+  // the same cylinders (`fillTyres`, #584), on copies: the physics body, the hero bake and the detail picture keep none.
+  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source) } : null
+  const tyreKinds = tyreProfile ? tyreKindsOf(wheels, paintKind) : null
+  const tyred = (kinds, size, lookPer) => {
+    if (!tyreProfile) return kinds
+    const out = kinds.slice()
+    fillTyres(out, size, lookPer, [0, 0, 0], motor, tyreProfile, tyreKinds.tyre, tyreKinds.rim, tyreKinds.rimShare, wheels ?? {})
+    return out
+  }
   const looks = [
-    { size: baked.size, per: 4, low: [0, 0, 0], ...runsOf(outsideKinds), surface: surfaceB64 },
+    { size: baked.size, per: 4, low: [0, 0, 0], ...runsOf(tyred(outsideKinds, baked.size, 4)), surface: surfaceB64 },
     ...(cabinLook ? [{ size: cabinLook.size, per: inside.per, low: cabinLook.low, ...runsOf(cabinLook.kinds), ...(cabSurfaceB64 ? { surface: cabSurfaceB64 } : {}) }] : []),
-    { size: lod2.size, per: 2, low: [0, 0, 0], ...runsOf(lod2.kinds) },
-    { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(lod1.kinds) },
+    { size: lod2.size, per: 2, low: [0, 0, 0], ...runsOf(tyred(lod2.kinds, lod2.size, 2)) },
+    { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(tyred(lod1.kinds, lod1.size, 1)) },
   ]
   for (const l of looks) l.roles = rolesOf(l.palette, isPaint)
 

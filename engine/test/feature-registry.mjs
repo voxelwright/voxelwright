@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict'
 
 const { FeatureRegistry, emptyFrame } = await import('../page/feature-registry.ts')
-const { pacingFeature } = await import('../page/features/pacing.ts')
+const { pacingFeature, watchDisplay } = await import('../page/features/pacing.ts')
 const { createRubberLayer, STEP, GAP, QUIET_MS } = await import('../page/features/tire-rubber.ts')
 const { racingMixFeature, inZone, ZONE_ON, ZONE_OFF } = await import('../page/features/racing-mix.ts')
 const { mixer, TIER } = await import('../page/sound/mixer.ts')
@@ -65,7 +65,10 @@ ok('the frame rate locks drawing and sets the mode; motion blur is its own kept 
   assert.equal(pacingFeature.rate, 60, '60 by default')
   assert.equal(pacingFeature.mode, 'performance')
   assert.deepEqual(blur.at(-1), [0.25, 20], 'a 90 degree shutter above 30')
-  assert.equal(drawnOf(120), 120, 'a 120 Hz screen at 60 draws every other refresh')
+  // (The refresh is measured from the timestamps: the first 16 are on the 60 Hz assumed, so one more frame is drawn.)
+  assert.ok(Math.abs(drawnOf(120) - 120) <= 1, 'a 120 Hz screen at 60 draws every other refresh')
+  assert.equal(pacingFeature.refreshHz, 120)
+  assert.equal(pacingFeature.lockedFps, 60)
   pacingFeature.setRate(30)
   assert.equal(pacingFeature.mode, 'quality')
   assert.equal(pacingFeature.profile.targetFps, 30)
@@ -90,6 +93,16 @@ ok('the frame rate locks drawing and sets the mode; motion blur is its own kept 
   assert.equal(drawnOf(60), 120, 'Max draws every refresh')
   pacingFeature.setMode('quality')
   assert.equal(pacingFeature.rate, 30, '?mode=quality is the Quality rate')
+  pacingFeature.setMode('performance')
+  assert.equal(pacingFeature.rate, 60, '?mode=performance is near 60, a lock, not every refresh (#704)')
+  // On a 165 Hz screen (one meter across rates): Quality is 33 fps (5 refreshes), Performance 55 (3).
+  let t = 10_000
+  for (let i = 0; i < 165; i++) pacingFeature.due((t += 1000 / 165))
+  assert.equal(pacingFeature.lockedFps, 55)
+  assert.ok(Math.abs(pacingFeature.interval - 3000 / 165) < 0.02)
+  pacingFeature.setMode('quality')
+  assert.equal(pacingFeature.lockedFps, 33)
+  assert.ok(Math.abs(pacingFeature.refreshMs - 1000 / 165) < 0.02)
   pacingFeature.destroy()
   pacingFeature.init({ tier: 'tablet', rate: 60, blur: (s, px) => blur.push([s, px]), reducedMotion: () => true, storage })
   assert.equal(pacingFeature.motionBlur, 0, 'the kept strength')
@@ -195,6 +208,78 @@ ok('steering curve and drift bias', () => {
   assert.equal(driftRise(0, 1, 0, 90, 1), 0, 'not off the throttle')
   assert.ok(Math.abs(driftRise(1, 1, 1, 90, -1) - 0.4) < 1e-9, 'negative bias softens the handbrake at speed')
   assert.equal(driftRise(1, 0, 1, 10, -1), 1, 'a standing burnout keeps its handbrake')
+})
+
+
+// A display's events as a browser has them: `screen` change, `document` fullscreenchange, and a `matchMedia` pixel-ratio query per ratio.
+const fakeDisplay = () => {
+  const screen = new EventTarget(), doc = new EventTarget(), queries = new Map()
+  let ratio = 1, key = '1920x1080@0,0*1'
+  const env = {
+    screen, document: doc,
+    pixelRatio: () => ratio,
+    matchMedia: (q) => { const t = new EventTarget(); queries.set(q, t); return t },
+    key: () => key,
+  }
+  return { env, screen, doc, queries, setRatio: (r) => { ratio = r }, setKey: (k) => { key = k } }
+}
+/** Frames at `hz`, as the pacing feature is called by the page: `due` on every refresh. Returns the time after. */
+const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacingFeature.due((t += 1000 / hz)); return t }
+ok('the window moving or the display changing (screen change, pixel ratio, fullscreen, or the poll) measures the refresh again, at once, keeping the lock until it is agreed', () => {
+  const run = (trigger) => {
+    const d = fakeDisplay()
+    pacingFeature.init({ tier: 'desktop', blur: () => {}, storage: null, display: d.env })
+    pacingFeature.setMode('quality')
+    let t = frames(120, 3)
+    assert.equal(pacingFeature.refreshHz, 120)
+    trigger?.(d)
+    const before = pacingFeature.lockedFps
+    t = frames(60, 0.25, t) // 15 refreshes on the other display: not enough to say, the lock is the old one
+    assert.equal(pacingFeature.lockedFps, before, 'the old lock while it is measured')
+    frames(60, 3, t)
+    const out = { hz: pacingFeature.refreshHz, fps: pacingFeature.lockedFps }
+    pacingFeature.destroy()
+    return out
+  }
+  // (120 to 60 Hz is a whole multiple: a page behind reads the same, so the timestamps alone do not move it.)
+  assert.equal(run(null).hz, 120, 'nothing said: a page 2 refreshes late')
+  assert.equal(run((d) => d.screen.dispatchEvent(new Event('change'))).hz, 60, 'the screen\'s change event')
+  assert.equal(run((d) => d.doc.dispatchEvent(new Event('fullscreenchange'))).hz, 60, 'entering or leaving fullscreen')
+  assert.equal(run((d) => { d.setRatio(2); for (const [, q] of d.queries) q.dispatchEvent(new Event('change')) }).hz, 60, 'a pixel-ratio change (another display)')
+  // The poll, about once a second, as the fallback where the browser tells nothing.
+  const polled = run((d) => d.setKey('2560x1440@1920,0*2'))
+  assert.equal(polled.hz, 60, 'the screen\'s key changed under the poll')
+  assert.equal(polled.fps, 30)
+})
+ok('the display watch listens where the browser has something to listen to, asks again at each new pixel ratio, and lets go on destroy', () => {
+  const d = fakeDisplay()
+  let moved = 0
+  const off = watchDisplay(d.env, () => moved++)
+  assert.equal(d.queries.size, 1); assert.ok(d.queries.has('(resolution: 1dppx)'))
+  d.setRatio(2)
+  d.queries.get('(resolution: 1dppx)').dispatchEvent(new Event('change'))
+  assert.equal(moved, 1); assert.ok(d.queries.has('(resolution: 2dppx)'), 'armed again at the new ratio')
+  d.screen.dispatchEvent(new Event('change')); d.doc.dispatchEvent(new Event('fullscreenchange'))
+  assert.equal(moved, 3)
+  off()
+  d.screen.dispatchEvent(new Event('change')); d.doc.dispatchEvent(new Event('fullscreenchange')); d.queries.get('(resolution: 2dppx)').dispatchEvent(new Event('change'))
+  assert.equal(moved, 3, 'nothing after it is undone')
+  // A browser with none of it: nothing to listen to, nothing thrown.
+  assert.doesNotThrow(() => watchDisplay({}, () => {})())
+  assert.doesNotThrow(() => watchDisplay({ screen: {}, document: { addEventListener() { throw new Error('no') } }, matchMedia: () => { throw new Error('no') } }, () => {})())
+})
+ok('Custom\'s limit: a typed rate locks at the whole fraction of the refresh at or under it; the preset\'s own lock is kept until it is edited', () => {
+  pacingFeature.init({ tier: 'desktop', blur: () => {}, storage: null, display: fakeDisplay().env })
+  let t = frames(165, 3)
+  pacingFeature.setMode('quality'); assert.equal(pacingFeature.lockedFps, 33)
+  pacingFeature.setLimit(30); assert.ok(Math.abs(pacingFeature.lockedFps - 27.5) < 0.2, `a limit is never over: 30 on 165 Hz is ${pacingFeature.lockedFps}`)
+  assert.equal(pacingFeature.mode, 'quality')
+  pacingFeature.setLimit(45); assert.ok(Math.abs(pacingFeature.lockedFps - 41.3) < 0.2)
+  pacingFeature.setLimit(0); assert.equal(pacingFeature.interval, 0, 'every refresh'); assert.equal(pacingFeature.lockedFps, 165)
+  pacingFeature.setMode('performance'); assert.equal(pacingFeature.lockedFps, 55, 'the preset\'s own rounding again')
+  pacingFeature.setLimit(60); assert.equal(pacingFeature.lockedFps, 55)
+  pacingFeature.setLimit(120); assert.equal(pacingFeature.lockedFps, 82.5)
+  pacingFeature.destroy()
 })
 
 console.log(`feature-registry: ${n} checks passed`)

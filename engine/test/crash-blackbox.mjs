@@ -68,7 +68,7 @@ setTimeout(() => { console.log('  FAIL the check finished within 6 minutes (it h
     pose: { x: 10, y: 12, z: 10, yaw: 0, pitch: 0 },
     fov: () => 70,
     view: () => ({ eye: [100, 120, 100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
-    march: { pick: async () => null },
+    march: { pickDrawn: async () => null },
     me: { on: false, feet: null, aloft: false, canopy: false },
     alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
     street: () => null,

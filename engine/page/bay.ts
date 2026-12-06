@@ -7,6 +7,7 @@ import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
+import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
@@ -1261,8 +1262,10 @@ function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean, s
       await new Promise<void>((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)))
     }
     if (!stillWanted()) return
+    const t0 = performance.now()
     out = take(core, body)
     lastMainTakeAt = performance.now()
+    streamHeld(HELD['bay take'], lastMainTakeAt - t0)
   })
   mainTakeChain = next.catch(() => {})
   return next.then(() => out)

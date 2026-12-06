@@ -118,6 +118,10 @@ npm run typecheck
 npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
 node ../scripts/worktree-link.mjs    # link the main checkout's built engine/dist-sf, engine/node_modules and home/node_modules into this worktree (a real folder is never replaced): network-opt, the SF checks, tsc and --profile=fast then run with no build or npm ci
 node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
+# Heavy vehicle jobs, one machine-wide queue (#584): one at a time, each in a fresh process of this worktree
+node heavy.mjs submit bake <bake arguments>     # as workbench.mjs bake takes them; prints {id, runnerPid} at once; also capture, cut, fair, split, cpu, gpu
+node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
+node heavy.mjs status                           # running, waiting, lanes still on flock, GPU turn holders, last jobs
 node test/bench.mjs               # how fast the march is against test/baseline.json
 node test/drive-smooth.mjs --curve    # what going at 0, 60, 120 and 180 km/h costs a frame (--sf <folder> for San Francisco)
 node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded simulated-time downtown drive soak; files full anomalies to inbox (--guard for budget)
@@ -130,6 +134,8 @@ node test/audit-course.mjs        # that auditor's detectors on planted defects 
 node sf/intro/route.mjs           # the intro chase's road (Bay Bridge, I-80 West, US-101 South) from the pinned release into page/intro/chase-route.ts (--check compares)
 node test/sf-intro-route.mjs --dist <a folder sf/build.mjs wrote> --shots   # that road surveyed cell by cell and driven at 160 km/h by a real car: holes, lips, obstructions, missing barriers, impacts, stalls (--survey or --drive alone, --traffic, --guard, --size 640x360 for a drive near real time on a slow GPU)
 node test/intro-route.mjs         # the route file's own shape, and each of that run's detectors on a planted defect and a clean control
+node test/intro-chase.mjs         # the chase's rules without a GPU: its places on the route, lanes, the pack's pace, the escape clock, the roadblock's cells
+node test/sf-intro-chase.mjs --dist <a folder sf/build.mjs wrote> --shots   # ?intro=1 played: the Interceptor pack keeps up to the handover, the roadblock wrecks a car driven into it, an exit loses the police and starts the delivery (--police suv must fail; --only pack,roadblock,exit)
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/read.mjs                # the device reports the server kept

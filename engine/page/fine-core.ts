@@ -54,6 +54,16 @@ export interface FineCore {
   bake_views_mr_ptr(): number
   bake_views_norm_ptr(): number
   bake_view_dims_ptr(): number
+  gate_positions_room(floats: number): number
+  gate_normals_ptr(): number
+  gate_uvs_room(floats: number): number
+  gate_indices_room(count: number): number
+  gate_raster(w: number, h: number, d: number, scale: number): number
+  gate_depth_ptr(): number
+  gate_normal_ptr(): number
+  gate_uv_ptr(): number
+  gate_dims_ptr(): number
+  gate_release(): void
 }
 
 export interface FineCoupeParams {
@@ -542,5 +552,48 @@ export function wasmBakeRasterViews(
     rgba: wasmView(Uint8Array, c.memory, c.bake_views_rgba_ptr(), totalPx * 4).slice(),
     mr: wasmView(Uint8Array, c.memory, c.bake_views_mr_ptr(), totalPx * 4).slice(),
     norm: wasmView(Uint8Array, c.memory, c.bake_views_norm_ptr(), totalPx * 4).slice(),
+  }
+}
+
+export interface GateViewsResult {
+  /** Width and height of `right, left, top, front, rear`, in pixels. */
+  dims: [[number, number], [number, number], [number, number], [number, number], [number, number]]
+  /** Per pixel distance from the view's near face, in pixels; Infinity where nothing is drawn. */
+  depth: Float32Array<ArrayBuffer>
+  /** Per pixel unit interpolated vertex normal (xyz; zeros where nothing is drawn). */
+  normal: Float32Array<ArrayBuffer>
+  /** Per pixel interpolated uv. */
+  uv: Float32Array<ArrayBuffer>
+}
+
+const GATE_REFUSALS: Record<number, string> = { 2: 'bad sizes, scale or array lengths', 3: 'an index past the vertex count', 4: 'a position that is not finite' }
+
+/**
+ * Draws a mesh (positions in cells inside `size`) into the bake's five orthographic views with f32 depth,
+ * interpolated vertex normals and uv (`core/src/source_gate.rs`, #584). Returns null without `core.wasm`; throws on
+ * input the core refuses.
+ */
+export function wasmGateRaster(positions: Float32Array, normals: Float32Array, uvs: Float32Array | null, indices: Uint32Array, size: readonly [number, number, number], scale: number): GateViewsResult | null {
+  const c = getFineCore()
+  if (!c || typeof c.gate_raster !== 'function') return null
+  try {
+    wasmView(Float32Array, c.memory, c.gate_positions_room(positions.length), positions.length).set(positions)
+    wasmView(Float32Array, c.memory, c.gate_normals_ptr(), normals.length).set(normals)
+    const uvPtr = c.gate_uvs_room(uvs?.length ?? 0)
+    if (uvs?.length) wasmView(Float32Array, c.memory, uvPtr, uvs.length).set(uvs)
+    wasmView(Uint32Array, c.memory, c.gate_indices_room(indices.length), indices.length).set(indices)
+    const code = c.gate_raster(size[0], size[1], size[2], scale)
+    if (code !== 1) throw new Error(`gate_raster refused the mesh: ${GATE_REFUSALS[code] ?? `code ${code}`}`)
+    const d = wasmView(Uint32Array, c.memory, c.gate_dims_ptr(), 10).slice()
+    const dims = [0, 1, 2, 3, 4].map((k) => [d[k * 2], d[k * 2 + 1]]) as GateViewsResult['dims']
+    const px = dims.reduce((s, [w, h]) => s + w * h, 0)
+    return {
+      dims,
+      depth: wasmView(Float32Array, c.memory, c.gate_depth_ptr(), px).slice(),
+      normal: wasmView(Float32Array, c.memory, c.gate_normal_ptr(), px * 3).slice(),
+      uv: wasmView(Float32Array, c.memory, c.gate_uv_ptr(), px * 2).slice(),
+    }
+  } finally {
+    c.gate_release()
   }
 }

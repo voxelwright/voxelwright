@@ -78,7 +78,7 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 
 ### Street life and vehicles
 
-`life.index` is `life.py`'s `index.json`: `{version: 1, frame, life: {square: record}, transit}`. `release.py` refuses a life index whose frame differs or whose squares are not exactly the release's `names`. Its objects are one per square plus `transit`, the streetcar, cable car, bus and trolleybus routes. `cars.index` lists the vehicles by id, and each object is `<id>.json`. Every object must match the length and hash its index gives. The formats are in [streets.md](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/streets.md) and the docstring of [life.py](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/life.py).
+`life.index` is `life.py`'s `index.json`: `{version: 1, frame, life: {square: record}, transit}`. `release.py` refuses a life index whose frame differs or whose squares are not exactly the release's `names`. Its objects are one per square plus `transit`, the streetcar, cable car, bus and trolleybus routes. `cars.index` lists the vehicles by id, and each object is `<id>.json`. A hero car (one baked from a photo-made model, such as the Caliber Interceptor `patrol`) also draws from sidecars its record names by content, `<sha256>.hms` and `<sha256>.png` beside it; each is an object of the release too, and `release.py` refuses one whose name is not its own hash. Every object must match the length and hash its index gives. The formats are in [streets.md](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/streets.md) and the docstring of [life.py](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/life.py).
 
 ### The far model
 
@@ -239,7 +239,7 @@ Machines without `~/.village` (CI and a fresh clone running `./world`) get the p
 Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles or the first-view cut (`--landing`) of an existing release. Both print the new digest. The [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md) has the commands.
 </Step>
 <Step title="Check the carriageway and the steps">
-For new tiles, build the candidate (`node engine/sf/build.mjs --from ROOT --fast --out DIR`, which stages it and points DIR at it before any panel) and run `node engine/sf/check-carriageway.mjs --dist DIR` and `node engine/sf/check-steps.mjs --dist DIR`. The first fails where steep asphalt lies off any OSM drivable road (#364) or where Market Street at 3rd is not asphalt (#580), the second where the steps on Greenwich Street stagger across the street (#425).
+For new tiles, build the candidate (`node engine/sf/build.mjs --from ROOT --fast --out DIR`, which stages it and points DIR at it before any panel) and run `node engine/sf/check-carriageway.mjs --dist DIR` and `node engine/sf/check-steps.mjs --dist DIR`. The first fails where steep asphalt lies off any OSM drivable road (#364), where Market Street at 3rd (#580) or the northbound Embarcadero at Course 1's start (#704) is not asphalt, and lists where pavement lies across an OSM through street's lanes (`--strict-lanes` fails on them), the second where the steps on Greenwich Street stagger across the street (#425).
 </Step>
 <Step title="Promote">
 For new tiles, score the 16 places at street level and at 100 m, then rerun with `--panel RECEIPT`. A restock keeps the tiles, so it skips the panel.
