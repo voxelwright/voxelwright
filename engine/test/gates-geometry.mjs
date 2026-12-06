@@ -78,29 +78,63 @@ test('the exhaust gate fails a 16-facet or oval tip and passes a 32-facet round 
   assert.equal(measureTips(boxCar()).length, 0, 'a car with no tips measures none')
 })
 
-test('the lens gate fails crumpled rear lens normals and passes a smooth dome (M4)', () => {
-  // A lens 40 x 24 on a dome of radius 60, 3 cell facets; smooth normals follow the dome, crumpled ones scatter by up to 25 degrees.
-  const build = (crumple) => {
-    const t = []
-    let seed = 7
-    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5
-    const dome = (x, y) => { const z = Math.sqrt(60 * 60 - (x - 20) ** 2 - (y - 12) ** 2); return [x, y, z] }
-    const nrm = (x, y) => {
-      const p = dome(x, y), l = Math.hypot(p[0] - 20, p[1] - 12, p[2])
-      let n = [(p[0] - 20) / l, (p[1] - 12) / l, p[2] / l]
-      if (crumple) { const a = rnd() * 2 * 25 * Math.PI / 180, b = rnd() * 2 * 25 * Math.PI / 180; n = [n[0] + Math.sin(a), n[1] + Math.sin(b), n[2]]; const m = Math.hypot(...n); n = n.map((v) => v / m) }
-      return n
+/**
+ * An indexed rear-lens mesh (`decodeHms`'s shape) from sheets of grid vertices shared by their triangles, as the bake's
+ * lens is: `sheets` is a list of `{ z, flip, normal(x, y) }`, each a 40 x 24 cell lens in 2-cell facets at depth `z`
+ * (`flip` winds it the other way), vertices shared inside a sheet and never between sheets.
+ */
+function lensMesh(sheets) {
+  const positions = [], normals = [], indices = [], layer = [], sub = []
+  for (const { z, flip = false, normal } of sheets) {
+    const base = positions.length / 3, nx = 21, ny = 13
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      positions.push(i * 2, j * 2, z); normals.push(...normal(i * 2, j * 2)); layer.push(4); sub.push(HERO_SUBROLES.LAMP.RL)
     }
-    for (let x = 0; x < 40; x += 2) for (let y = 0; y < 24; y += 2) {
-      const c = [[x, y], [x + 2, y], [x + 2, y + 2], [x, y + 2]]
-      const pts = c.map(([a, b]) => dome(a, b)), ns = c.map(([a, b]) => nrm(a, b))
-      t.push({ p: [pts[0], pts[1], pts[2]], n: [ns[0], ns[1], ns[2]], layer: 4, sub: HERO_SUBROLES.LAMP.RL }, { p: [pts[0], pts[2], pts[3]], n: [ns[0], ns[2], ns[3]], layer: 4, sub: HERO_SUBROLES.LAMP.RL })
+    for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+      const a = base + j * nx + i, b = a + 1, c = a + nx + 1, d = a + nx
+      indices.push(...(flip ? [a, c, b, a, d, c] : [a, b, c, a, c, d]))
     }
-    return mesh(t)
   }
-  const smooth = measureLenses(build(false)), crumpled = measureLenses(build(true))
+  const n = layer.length
+  return { positions: Float32Array.from(positions), normals: Float32Array.from(normals), uvs: new Float32Array(n * 2), layer: Uint8Array.from(layer), flags: new Uint8Array(n), sub: Uint8Array.from(sub), part: new Uint8Array(n), indices: Uint32Array.from(indices), triLayer: new Uint8Array(indices.length / 3).fill(4), triSub: new Uint8Array(indices.length / 3).fill(HERO_SUBROLES.LAMP.RL), triPart: new Uint8Array(indices.length / 3), triangles: indices.length / 3 }
+}
+
+test('the lens gate fails crumpled rear lens normals and passes a smooth dome (M4)', () => {
+  // A lens 40 x 24 on a dome of radius 60, 2 cell facets; smooth normals follow the dome, crumpled ones scatter by up to 25 degrees.
+  let seed = 7
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5
+  const dome = (x, y) => [(x - 20) / 60, (y - 12) / 60, Math.sqrt(1 - ((x - 20) / 60) ** 2 - ((y - 12) / 60) ** 2)]
+  const crumple = (x, y) => {
+    let n = dome(x, y)
+    const a = rnd() * 2 * 25 * Math.PI / 180, b = rnd() * 2 * 25 * Math.PI / 180
+    n = [n[0] + Math.sin(a), n[1] + Math.sin(b), n[2]]
+    const m = Math.hypot(...n)
+    return n.map((v) => v / m)
+  }
+  const smooth = measureLenses(lensMesh([{ z: 0, normal: dome }])), crumpled = measureLenses(lensMesh([{ z: 0, normal: crumple }]))
   assert.ok(smooth.medianDeg < MAX_MEDIAN_DEG / 2, `smooth dome ${smooth.medianDeg}`)
   assert.ok(crumpled.medianDeg > MAX_MEDIAN_DEG, `crumpled ${crumpled.medianDeg}`)
+})
+
+test('the lens gate does not count a lens moulded in stacked layers as crumple (M4, the patrol\'s twin rings)', () => {
+  // Two perfectly smooth sheets a cell apart, one facing +z and one tilted 70 degrees, as an outer lens over an inner slat
+  // sheet. Neighbours taken by distance (the first gate) read the other sheet's normals as scatter (about 35 degrees at
+  // the median) and failed the patrol's faired lens at 17 whatever the fairing did; reached over triangles each sheet is
+  // its own neighbourhood and reads 0.
+  const tilt = (deg) => [Math.sin(deg * Math.PI / 180), 0, Math.cos(deg * Math.PI / 180)]
+  const stacked = lensMesh([{ z: 0, normal: () => tilt(0) }, { z: 1, normal: () => tilt(70) }])
+  const m = measureLenses(stacked)
+  assert.ok(m.medianDeg < 0.5, `two smooth sheets read ${m.medianDeg}`)
+  // What the old distance gate read on the same mesh: every vertex of the sub-role within 3 cells.
+  const old = []
+  const P = stacked.positions, N = stacked.normals
+  for (let v = 0; v < stacked.layer.length; v += 7) {
+    let sx = 0, sy = 0, sz = 0
+    for (let u = 0; u < stacked.layer.length; u++) if (Math.hypot(P[u * 3] - P[v * 3], P[u * 3 + 1] - P[v * 3 + 1], P[u * 3 + 2] - P[v * 3 + 2]) <= 3) { sx += N[u * 3]; sy += N[u * 3 + 1]; sz += N[u * 3 + 2] }
+    old.push((Math.acos(Math.min(1, (sx * N[v * 3] + sy * N[v * 3 + 1] + sz * N[v * 3 + 2]) / (Math.hypot(sx, sy, sz) || 1))) * 180) / Math.PI)
+  }
+  old.sort((a, b) => a - b)
+  assert.ok(old[old.length >> 1] > MAX_MEDIAN_DEG, `the distance gate read ${old[old.length >> 1].toFixed(1)} on smooth sheets`)
 })
 
 test('the edge-roughness measure sees the teeth of a sawtooth border and not a clean strip or a taper (M3)', () => {

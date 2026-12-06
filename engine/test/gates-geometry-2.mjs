@@ -127,14 +127,16 @@ test('the registry validates a car\'s parts', () => {
 })
 
 test('the tyre gate fails a tall sidewall, grey shiny rubber, and a tyre lighter than its rim (m13, M6)', () => {
-  const good = measureWheelMesh(buildWheelMesh(HERO_VEHICLES.patrol.wheels), HERO_VEHICLES.patrol.wheels)
+  // The old shared bead seat (.72), pinned here: the patrol's own wheels now set .78 (#798), which passes.
+  const good = measureWheelMesh(buildWheelMesh({ ...HERO_VEHICLES.patrol.wheels, size: 0.72 }), HERO_VEHICLES.patrol.wheels)
   // Every car's bead seat .72 draws .338: 41% taller than the Interceptor's reference (.24, m13) and inside the Richter's (.333).
   assert.equal(good.sidewall, 0.338)
   assert.match(tyreFaults(good, limitsFor('patrol')).join(' '), /sidewall is 0\.338 of the rim radius \(limit 0\.276\)/)
   assert.deepEqual(tyreFaults(good, limitsFor('suv')), [])
   assert.deepEqual(tyreFaults(good, TYRE_LIMITS), [], 'a car with no measured reference may stand at the tallest one')
-  // A bead seat of .78 draws the reference's .24.
-  const fixed = measureWheelMesh(buildWheelMesh({ ...HERO_VEHICLES.patrol.wheels, size: 0.78 }), HERO_VEHICLES.patrol.wheels)
+  // A bead seat of .78, the patrol's own, draws the reference's .24.
+  assert.equal(HERO_VEHICLES.patrol.wheels.size, 0.78)
+  const fixed = measureWheelMesh(buildWheelMesh(HERO_VEHICLES.patrol.wheels), HERO_VEHICLES.patrol.wheels)
   assert.deepEqual(tyreFaults(fixed, limitsFor('patrol')), [], JSON.stringify(fixed))
   // The wheel mesh's default bead seat (.64) is the old tall tyre.
   const tall = measureWheelMesh(buildWheelMesh({ size: 0.64 }), {})
