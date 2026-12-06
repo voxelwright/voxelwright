@@ -115,15 +115,22 @@ display, Quality, every GPU turn held; one run a speed, so read differences of a
 | 40 m/s | 3,524 | 42 (1.2%) | 0 | 285 | 3.01 | 21.5 MB/s | 35.6 / 98.1 ms |
 | 80 m/s | 1,776 | 13 (0.7%) | 0 | 293 | 3.71 | 26.0 MB/s | 33.9 / 61.1 ms |
 
-- Standing, no frame was late. Moving, about 1% were, at every speed; four times the speed did not raise the rate.
+- Standing, no frame was late. Moving, about 1% were, at 20 m/s and at 40. (The 80 m/s row is weaker: the stream was
+  behind, so the picture was coarser, and the rail's eye was inside something at 10 of 116 samples.)
+- Standing was measured at the start line only, where the GPU's done time is ordinary moving too. So a stretch that
+  is slow on the GPU while moving (below) is not yet told apart from GPU work that comes with moving through it: the
+  next measurement is the bench standing there (`--speeds 0 --from 500`).
 - A late frame was no likelier with stream work in its interval (0.7% of 4,572 at 20 m/s) than without (1.0% of
   2,494).
 - The page's thread spent at most 2.5 ms of an interval taking sectors in and 2.5 ms uploading far tiles.
 - The frame before a late frame took a median of 96 ms to be done on the GPU, against the run's 35.7 ms. Late frames
   sit where the GPU's done time holds near 100 ms for dozens of frames on end, with a refresh missed every eight to
   ten frames whether or not anything was streamed in them: 400 to 600 m at all three speeds (4 to 8% of frames late
-  there), 3,600 to 4,000 m at two of three, 2,600 to 2,800 m. The picture there costs the GPU more than a 33.3 ms
-  frame. That is frame cost, not the stream.
+  there), 3,600 to 4,000 m at two of three, 2,600 to 2,800 m. The GPU queue is behind there, bound to the place and
+  not to what was streamed in those frames.
+- At 40 and 80 m/s the thread was held on three late frames by a `requestAnimationFrame` callback in `bay.js`
+  (36 ms late at 80 m/s): `scheduleMainTake`, the page's own core taking a tile in on the page's thread. None at
+  20 m/s. It is the one place the bench saw a tile decoded on the page's thread delay a frame.
 - Two frames of 84 ms at 20 m/s (1,433 m and 4,130 m) followed 57 ms in `World.update` itself, and the stretch through
   the tunnel has an update of 10 to 14 ms every eleven frames. That is the stream's, on the page's thread, in the
   frame. Its parts were not timed in that run; in the two races below the longest was `send`'s `tidy` (a column's
@@ -145,11 +152,16 @@ race each way, so only the stream's own figures are read as a difference).**
 | Frames with sectors wanted | 28.9% | 50.8% |
 | The finest box whole ahead of the eye, 5th percentile | 46.4 m | 41.6 m |
 
-- A race's late frames are the GPU's: four in five had no refresh offered with the thread free, and the frame before
+- A race's late frames are the GPU's: 468 of 526 had no refresh offered with the thread free, and the frame before
   took a median of 108 to 113 ms to be done on the GPU against the races' 42 to 50 ms.
-- The frames of 2.5 targets were the page's thread held 73 to 145 ms in a worker's message handler in `main.js`
-  (the mover's answer, not the world's makers, whose handler is `world.js`), and one stretch at 896 m with the GPU
-  ten frames behind (done after 266 to 358 ms).
+- The frames of 2.5 targets were the page's thread held 73 to 145 ms in a worker's message handler in `main.js`,
+  with the car at 18 to 20 m/s (the browser names the script and not the function: `main.ts` has the mover's, its
+  shadow's and the smoother's; the world's makers answer in `world.js`), and one stretch at 896 m with the GPU ten
+  frames behind (done after 266 to 358 ms).
+- By Gate 2's clusters, every late frame counted: 2,700 to 2,800 m was late on 7.7% and 8.2% of frames in the two
+  races (no refresh offered, the car at 7 to 12 m/s) and is the one cluster that recurred. 200 to 600 m and 3,600 to
+  3,800 m were at the races' own rate (1.7 to 3.3%). 1,100 to 1,400 m and the east portal had 11 and 4 late frames
+  in one race and none in the other.
 - The late rate by the eye's speed fell as in the Gate rings: before, 16% under 5 m/s and 0.9% over 20 m/s.
 - The stream cost the thread 10.2 ms in its worst interval, and a late frame was no likelier with it.
 
