@@ -451,11 +451,11 @@ The page as it runs drew a frame every 25 to 29 ms at 0.35 and every 34 to 42 ms
 
 These savings overlap and do not add up: the light loop and the GI lookup run inside the shading, so the shading's 9.9 holds part of the lights' 5.0. The frame clock's own spans there: the march 23.6 (72% of the frame), TAA 6.2, GI 3.0, the froxel fog 4.0, GTAO 0.3, the cluster cull 0.2. A span is from a pass's start to its end, and the fog's 4.0 against the 1.6 it saves says passes overlap on this GPU. Clouds and dynamic shadows are off at night; `hero` and `envProbe` are idle in a race until hero cars race.
 
-LEDGER_CHAIN
+**Not measured in this reading:** the chain (parts left out one after another, whose steps add up and whose remainder is the visibility trace, GTAO and the last pass), and the same parts at a second scale, which would split each into what follows the render's pixels and what does not. Until then the visibility trace has no figure of its own, and the last column above is by each pass's sizing in the code, not by measurement.
 
 **Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it. This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
 
-LEDGER_CARS_RACE
+**Cars and the race itself: not measured by the runner in this reading.** The start grid held in its countdown and the piloted race with a CPU profile did not run: the GPU was shared between seven lanes and the runner's turns ran out. What stands in for them is the race recorded at Gate 2 (`scripts/frame-pace.mjs --race`, Performance, a 1280x720 canvas at scale 0.5, the same night preset): a frame every 24.4 to 25.2 ms where a standing eye at the same canvas and scale costs 19.7, so the race itself (the player's car and its smoke, four rivals, police, speed, and a busier machine that day) adds about 5 ms that this reading does not split. This thread spent 6.4 to 7.1 ms a frame in that race: the player's tick 1.8, street life 0.9, sectors taken in 0.2, encoding 3.6, the HUD 0.1, with half a millisecond more at 80 km/h than standing.
 
 ## Invariants
 

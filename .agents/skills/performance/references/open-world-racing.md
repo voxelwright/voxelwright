@@ -132,9 +132,33 @@ command, and a pass that grows shows in the PR that grew it.
   face, "about 30 draw calls" a face of very low-poly scenery, in which "characters and cars are not rendered". It is
   then folded into a dual-paraboloid map because the top hemisphere is the one mostly used (Opened).
 
-**Ours.** LEDGER_CARS
+**Ours.** Race cars are voxel bodies drawn in the shared overlay pass with a glass pass after them; none is a
+hero mesh yet, so the reflection probe is idle in a race. Leaving every car and loose piece out saved 1.7 ms at the
+Embarcadero and 1.1 ms in the tunnel with street traffic in view. The start grid's five cars were not measured on
+their own; a recorded race costs about 5 ms a frame more than a standing eye at the same canvas and scale, and that
+is not split between the cars, their smoke and the speed.
 
-**Verdict.** LEDGER_CARS_VERDICT
+**Verdict.** Not the first cut: cars are under 2 ms of a 33 ms frame today. The two ideas to keep for a field of
+twenty are Forza's (one draw call and one baked material for the far ones) and GTA V's (a far car is its lamps).
+Measure the grid first (`frame-ledger.mjs --only cars`).
+
+## What the ledger says to cut first
+
+Each saving is the part left out alone, which is the most a cut of it can give; they overlap, so they do not add up.
+Figures are the Embarcadero and the tunnel at scale 0.5 of a 1920x1080 canvas (33.8 and 40.1 ms a frame).
+
+1. **Let Performance go under scale 0.5.** 34 to 43 ms a render megapixel is the largest term: 0.35 in place of 0.5
+   is 9.1 and 12.6 ms less (the sweep). The cost is the picture; judge it beside a still.
+2. **Size the resolve and the bloom under the canvas.** 4.1 ms an output megapixel: a 1280x720 canvas in place of
+   1920x1080 is 4.4 ms less at every scale (measured), and the TAA resolve left out is 7.2 ms. At 3440x1440 the same
+   slope is 20 ms of fixed cost (extrapolated, not measured).
+3. **Local lights at night.** 5.0 and 6.2 ms, ReSTIR 1.4 and 1.8 of it, the rest the light loop in the shading with
+   88 to 152 lamps in reach.
+4. **GI.** 5.0 and 6.4 ms, 1.5 to 3.8 of it fixed cascades. The governor's half-rate step is worth at most 1 ms, so
+   this needs a deeper step.
+5. **The far model (2.4), the froxel fog at a race's fog of 0.1 (1.6 and 1.1 over plain fog), cars (1.7 and 1.1).**
+
+Already measured as a pair: a 1280x720 canvas at scale 0.35 costs 15.0 ms a frame, a refresh at 60 Hz with no margin.
 
 ## What not to copy
 
