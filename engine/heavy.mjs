@@ -11,7 +11,7 @@
 // exclude against it. A GPU job takes a GPU turn first and lends it to what it runs (ENGINE_TURN), so its workbench
 // daemon never waits on one. While every turn is held elsewhere a GPU job keeps its place and lets the jobs behind it
 // run; first in line with a turn free, its runner takes the turn and then waits for the lock (giving the turn back
-// after 10 minutes without it), since daemons outside the queue take turns without the lock. Every job:
+// after 20 minutes without it), since daemons outside the queue take turns without the lock. Every job:
 //   - runs this worktree's own code in a fresh process (a bake never goes to a daemon; a capture's daemon is its own,
 //     with a state file of the job's, started and stopped by the job);
 //   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), removed when it ends: /tmp is a 16 GB tmpfs;
@@ -47,8 +47,12 @@ const CONFIG = join(HEAVY_HOME, 'config.json')
 const TURNS_DIR = join(VILLAGE, 'engine', 'turns')
 /** Exit code of an attempt that could not have a GPU turn in time: the lock is given back and the job tried again. */
 const RETRY = 75
-/** How long a GPU job holding a turn waits for heavy.lock before it gives the turn back and tries again (seconds). */
-const LOCK_WAIT_WITH_TURN = 600
+/**
+ * How long a GPU job holding a turn waits for heavy.lock before it gives the turn back and tries again (seconds): as
+ * long as kit.mjs waits for a turn. Shorter sends it behind every lane that came to the lock since (one gave up at 10
+ * minutes while lanes on flock took the lock in turn).
+ */
+const LOCK_WAIT_WITH_TURN = 1200
 /** Exit code of `wait` that stopped waiting while the job goes on. */
 export const STILL_GOING = 124
 const PRIO = { high: 1, normal: 0, low: -1 }
@@ -261,6 +265,7 @@ async function runner(id) {
       if (t.cls === 'gpu') {
         lent = await takeTurn(t)
         if (!lent) { updateTicket(id, { state: 'waiting' }); await sleep(1000); continue }
+        updateTicket(id, { turnTaken: Date.now() })
         console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) has a GPU turn; taking ${LEGACY_LOCK}`)
       } else console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}`)
       const wait = lent ? ['-w', String(LOCK_WAIT_WITH_TURN), '-E', String(RETRY)] : []
@@ -273,6 +278,7 @@ async function runner(id) {
       })
       child = null
       lent?.()
+      if (lent) updateTicket(id, { turnTaken: null })
       if (code === RETRY && lent && !readTicket(id)?.started) console.log(`heavy: ${id} no heavy.lock in ${LOCK_WAIT_WITH_TURN} s; gave its GPU turn back`)
       if (code === RETRY && !stopping) {
         updateTicket(id, { state: 'waiting', exec: null, started: null })
@@ -452,7 +458,7 @@ function status({ last = 10, json = false } = {}) {
   const out = [`heavy queue: ${overlap ? 'one cpu and one gpu job at a time' : 'one heavy job at a time'}  (log ${LOG})`]
   const running = live.filter((t) => t.state === 'running'), waiting = live.filter((t) => t.state !== 'running')
   out.push(`running (${running.length}):`)
-  const doing = (t) => (!t.started ? `first in line, waiting ${secs(now - t.submitted)} so far for heavy.lock`
+  const doing = (t) => (!t.started ? `first in line${t.turnTaken ? `, holding a GPU turn ${secs(now - t.turnTaken)}` : ''}, waiting ${secs(now - t.submitted)} so far for heavy.lock`
     : t.cls === 'gpu' && !t.turnAt ? `has heavy.lock, waiting for a GPU turn (${secs(now - t.submitted)} since it came)`
       : `waited ${secs((t.turnAt ?? t.started) - t.submitted)}, running ${secs(now - (t.turnAt ?? t.started))}`)
   for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  ${doing(t)}`)
