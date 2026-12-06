@@ -1,10 +1,11 @@
 // A sleeping mesh car draws its mesh (#584, page/street-mesh.ts), read from the drawn frame: the shader probe says what
 // drew the pixel at a parked car's middle ('hero-solid' is a hero mesh, 'piece-solid' a voxel look). Every street car
 // is the Interceptor (`?streetModel=patrol`, the release's mesh car). Fails with the switch off, as main draws today:
-// a parked mesh car 20 m and 60 m off is its voxel look. Also walks up to one until it wakes and asserts the pixel
-// stays a hero mesh through the hand-over, takes frames, and reads frame time and the hero GPU cache.
+// a parked mesh car 20 m and 60 m off is its voxel look. Takes frames and reads frame time and the hero GPU cache.
+// `--handover` also walks up to one until it wakes and asserts the pixel stays a hero mesh through the hand-over. It is
+// opt-in and unproven: writing `engine.pose` does not move the walker, so the car never wakes (2026-12-05, Mac run).
 //
-//   node test/street-mesh-page.mjs [--mode on|off] [--dist DIR | --no-build] [--shots DIR] [--json FILE] [--at x,z]
+//   node test/street-mesh-page.mjs [--mode on|off] [--dist DIR | --no-build] [--shots DIR] [--json FILE] [--at x,z] [--handover]
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -112,7 +113,7 @@ try {
     console.log(`  ..   traffic: ${JSON.stringify(hit)}`)
   } else console.log('  ..   no moving Interceptor in sight')
   // The hand-over (switch on): on foot from 22 m to 6 m of a parked one, a step every probe; it wakes at 16 m.
-  if (mode === 'on' && parked.length > 1) {
+  if (mode === 'on' && has('handover') && parked.length > 1) {
     const c = parked[1]
     await lookAt(page, c, 22, 1.6, 2)
     await page.evaluate(() => globalThis.engine.me.walk(true))
