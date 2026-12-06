@@ -102,7 +102,7 @@ const logJob = (t, code, how) => {
     id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, worktree: t.worktree, cwd: t.cwd, argv: t.argv,
     submitted: t.submitted, started: t.started ?? null, turnAt: t.turnAt ?? null, ended: Date.now(),
     waitMs: ranFrom ? ranFrom - t.submitted : null, runMs: ranFrom ? Date.now() - ranFrom : null,
-    positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, code, how,
+    positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, code, how,
   }
   mkdirSync(HEAVY_HOME, { recursive: true })
   appendFileSync(LOG, `${JSON.stringify(entry)}\n`)
@@ -249,6 +249,24 @@ async function stopPid(pid, graceMs = 4000) {
   signal('SIGKILL')
 }
 
+/**
+ * Resident memory (MB) of every process in the process groups `pgids`, from /proc: what a job and the daemon it
+ * started hold, sampled while it runs, so the log says how much a bake or capture needs beside another.
+ */
+export function groupRssMb(pgids) {
+  const want = new Set(pgids.map(String))
+  let kb = 0
+  for (const n of readdirSync('/proc')) {
+    if (!/^\d+$/.test(n)) continue
+    try {
+      const stat = readFileSync(`/proc/${n}/stat`, 'utf8').split(') ').pop().split(' ')
+      if (!want.has(stat[2])) continue
+      kb += Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${n}/status`, 'utf8'))?.[1] ?? 0)
+    } catch { /* gone meanwhile */ }
+  }
+  return Math.round(kb / 1024)
+}
+
 /** Every workbench daemon this job's state file names, started or starting: its process and its page server. */
 export function jobDaemons(id) {
   const state = join(jobDir(id), 'daemon.json')
@@ -282,12 +300,16 @@ async function exec(id) {
   }
   const job = spawn(t.argv[0], t.argv.slice(1), { cwd: t.cwd, env, detached: true, stdio: 'inherit' })
   updateTicket(id, { jobPid: job.pid })
+  let peakRssMb = 0
+  const sampler = setInterval(() => { try { peakRssMb = Math.max(peakRssMb, groupRssMb([job.pid, ...jobDaemons(id)])) } catch { /* no /proc */ } }, 2000)
   let signalled = null
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { signalled = sig; try { process.kill(-job.pid, 'SIGTERM') } catch { /* gone */ } })
   const code = await new Promise((done) => {
     job.once('error', (e) => { console.log(`heavy: could not start ${t.argv[0]}: ${e.message}`); done(127) })
     job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
   })
+  clearInterval(sampler)
+  updateTicket(id, { peakRssMb })
   // Whatever the job left: its own process group, then any daemon its state file names (spawned detached, so in a
   // group of its own), each by its process number.
   await stopPid(job.pid, 2000)
@@ -365,7 +387,7 @@ function status({ last = 10, json = false } = {}) {
   out.push(`GPU turns: ${turns.length ? '' : 'none held'}`)
   for (const h of turns) out.push(`  turn ${h.turn}: pid ${h.pid} since ${h.since ? secs(now - h.since) : '?'} ago: ${h.what.slice(0, 110)}`)
   out.push(`last ${done.length}:`)
-  for (const e of done) out.push(`  ${new Date(e.ended).toTimeString().slice(0, 8)}  ${e.how.padEnd(9)} exit ${String(e.code ?? '-').padEnd(3)} wait ${secs(e.waitMs).padEnd(8)} run ${secs(e.runMs).padEnd(8)} ${name(e)}  ${basename(e.worktree ?? '')}`)
+  for (const e of done) out.push(`  ${new Date(e.ended).toTimeString().slice(0, 8)}  ${e.how.padEnd(9)} exit ${String(e.code ?? '-').padEnd(3)} wait ${secs(e.waitMs).padEnd(8)} run ${secs(e.runMs).padEnd(8)} ${e.peakRssMb ? `${(e.peakRssMb / 1024).toFixed(1)} GB` : '-'}  ${name(e)}  ${basename(e.worktree ?? '')}`)
   console.log(out.join('\n'))
 }
 
