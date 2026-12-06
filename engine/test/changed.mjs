@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -164,6 +164,7 @@ export const OUTSIDE_RUNNERS = {
   'listen.mjs': { kind: 'tool', reason: 'audio and video clip recorder' },
   'look.mjs': { kind: 'tool', reason: 'ad-hoc camera screenshot tool' },
   'paired.mjs': { kind: 'tool', reason: 'paired A/B GPU march benchmark' },
+  'terrace-cost.mjs': { kind: 'tool', reason: 'paired GPU cost of the terrace sun probe, one build with ?terraceSun=0 against as shipped' },
   'quickstart.mjs': { kind: 'tool', reason: 'external smoke check against an already-running quickstart server' },
   'quiet.mjs': { kind: 'tool', reason: 'GPU contention measurement tool' },
   'read.mjs': { kind: 'tool', reason: 'report log viewer CLI' },
