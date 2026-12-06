@@ -3849,15 +3849,20 @@ const darkRubber = (k) => matOf(k) === MAT_ROOFING && colOf(k) >= 13 && colOf(k)
  * The cells a mesh car's looks fill its tyres with (#584): near-black rubber (the drawn tyre's, page/wheels.ts, is
  * 0.010-0.013 linear; grey 14 is 0.009), and the rim's colour from its drawn wheels (`WheelLook.rim`, sRGB 0-1) as
  * metal, or as plaster when its finish is painted (`rimFinish[0]` 0), over the inner `size` of the radius. Never the
- * paint's kind, which every variant repaints.
+ * paint's kind, which every variant repaints, nor steel grey 5 (1292), the bake's uncoloured placeholder (sf/chassis.mjs):
+ * a silver rim that lands on it takes the next grey.
  */
 export function tyreKindsOf(wheels, paintKind) {
   const tyre = MAT_ROOFING | (14 << 8)
-  const col = matchPaletteColour((wheels?.rim ?? [0.76, 0.77, 0.8]).map((c) => c * 255))
-  let rim = ((wheels?.rimFinish?.[0] ?? 0.78) > 0 ? MAT_STEEL : MAT_PLASTER) | (col << 8)
+  const mat = (wheels?.rimFinish?.[0] ?? 0.78) > 0 ? MAT_STEEL : MAT_PLASTER
+  let col = matchPaletteColour((wheels?.rim ?? [0.76, 0.77, 0.8]).map((c) => c * 255))
+  if ((mat | (col << 8)) === PLACEHOLDER_STEEL) col++
+  let rim = mat | (col << 8)
   if (rim === paintKind) rim = MAT_PLASTER | (col << 8)
   return { tyre, rim, rimShare: wheels?.size ?? 0.72 }
 }
+/** Steel grey 5: the bake's uncoloured placeholder, which no look may hold (test/hero-mesh.mjs). */
+const PLACEHOLDER_STEEL = MAT_STEEL | (5 << 8)
 const rolesOf = (pal, isPaint) => pal.map((k) => !k ? '' : matOf(k) === MAT_GLASS ? 'glass' : matOf(k) === MAT_LAMP ? 'lamp' : isPaint(k) ? 'paint' : darkRubber(k) ? 'tyre' : 'trim')
 const repaint = (pal, isPaint, name, shift = 0) => pal.map((k) => (k && isPaint(k) ? matOf(k) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8) : k))
 function shiftOf(cells, isPaint) {
