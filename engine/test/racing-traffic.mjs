@@ -8,9 +8,15 @@
 //      none of the street's own cars is on them, though the street keeps making cars round it;
 //   3. the race's density (the menu's Traffic) makes fewer cars: Low carries well under the street's own number;
 //   4. a robotaxi frozen in a junction drives on, and none freezes while the race runs;
-//   5. let go (null), the bore carries cars again.
+//   5. let go (null), the bore carries cars again;
+//   6. (Gate 3: a bus, a van and a trolleybus at a stop sign on the line pinned the player on the pavement) a junction
+//      on the line is marshalled while a racer is near: the street's own cars along the line no longer stop at its sign
+//      and drive on through, cross traffic waits ('marshal'), and let go the sign stops cars again;
+//   7. a wreck in the race's way (Gate 3: a robotaxi van across a crosswalk on the line) is shoved aside once it has come
+//      to rest and cleared if it is still there (`raceWreckRule`, `raceLineNear`).
 // Sections 2 to 4 fail on the code before this check (no `raceTraffic`: the bore keeps its cars, the menu's Traffic
-// changed nothing).
+// changed nothing). Section 6 fails on the code before Gate 3 (1801 car-frames at the sign in 90 s, none through) and
+// section 7 has no rule to call there.
 //
 //   node test/racing-traffic.mjs
 import { execFileSync } from 'node:child_process'
@@ -19,7 +25,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
-import { BROADWAY_BORE_WAY, lifeSquareBox, street } from '../page/street.ts'
+import * as streetModule from '../page/street.ts'
+const { BROADWAY_BORE_WAY, lifeSquareBox, street, raceWreckRule, raceLineNear, raceLineIndex, RACE_WRECK_LINE, RACE_WRECK_REST, RACE_WRECK_CLEAR } = streetModule
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -145,6 +152,72 @@ view.eye = [mx - (tz / tl) * 1500, 60, mz + (tx / tl) * 1500]; view.forward = [t
 let back = 0
 run(120, () => { back = Math.max(back, civil(boreKeys)) })
 check(back > 0, `with no race the bore carries cars again (most at once: ${back})`)
+
+console.log('6. a junction on the line is marshalled while a racer is near')
+// With no race, the stop-sign road where the street's own cars waited at the sign most (Gate 2's wall: a bus at a sign
+// on the line, a van at the same sign, a trolleybus queued behind). Then the line along it, the eye 30 m before the sign.
+const allRoads = st.roads(view.eye[0], view.eye[2], 30000)
+const byKey = new Map(allRoads.map((r) => [r.key, r]))
+const degree = new Map()
+for (const r of allRoads) for (const n of [r.a, r.b]) degree.set(n, (degree.get(n) ?? 0) + 1)
+const signRoads = allRoads.filter((r) => r.ctl === 1 && (degree.get(r.b) ?? 0) >= 5 && r.line.length >= 4)
+const civilAt = () => st.snapshot(view.eye[0], view.eye[2], 30000).filter((c) => c.kind === 'traffic' && !c.racer)
+const endOf = (r) => { const L = r.line, ex = L[L.length - 2], ez = L[L.length - 1], dx = ex - L[L.length - 4], dz = ez - L[L.length - 3], dl = Math.hypot(dx, dz) || 1; return { ex, ez, fx: dx / dl, fz: dz / dl } }
+const waits = new Map()
+let signRoad = null
+for (const r of signRoads.slice(0, 60)) {
+  const { ex, ez, fx, fz } = endOf(r)
+  view.eye = [ex - fx * 300, 60, ez - fz * 300]; view.forward = [fx, 0, fz]
+  run(20, () => { for (const c of civilAt()) if (c.wait === 'stop sign' && byKey.get(c.road)?.ctl === 1) waits.set(c.road, (waits.get(c.road) ?? 0) + 1) })
+  if ((waits.get(r.key) ?? 0) >= 20) { signRoad = r; break }
+}
+check(!!signRoad, `with no race the street's own cars stop at a sign (${signRoad ? `${waits.get(signRoad.key)} car-frames at ${signRoad.key}` : `none found on ${signRoads.length} sign roads`})`)
+if (signRoad) {
+  // The line: that road, then on through its junction along the straightest road out of it.
+  const { ex, ez, fx, fz } = endOf(signRoad)
+  const outs = allRoads.filter((r) => r.a === signRoad.b && r.b !== signRoad.a)
+  const on = outs.map((r) => ({ r, dot: ((r.line[2] - r.line[0]) * fx + (r.line[3] - r.line[1]) * fz) / (Math.hypot(r.line[2] - r.line[0], r.line[3] - r.line[1]) || 1) })).sort((a, b) => b.dot - a.dot)[0]?.r ?? null
+  const raceLine = [...signRoad.line, ...(on ? on.line.slice(2) : [])]
+  const lineKeys = new Set([signRoad.key, ...(on ? [on.key] : [])])
+  const crossKeys = new Set(allRoads.filter((r) => r.b === signRoad.b && !lineKeys.has(r.key) && !(on && r.a === on.b)).map((r) => r.key))
+  view.eye = [ex - fx * 300, 60, ez - fz * 300]; view.forward = [fx, 0, fz]
+  st.raceTraffic({ line: raceLine, density: 1 })
+  let signWaits = 0, marshalWaits = 0
+  const crossSeen = new Map()
+  const passed = new Set()
+  run(90, () => {
+    for (const c of civilAt()) {
+      if (c.road === signRoad.key && (c.wait === 'stop sign' || c.wait === 'its turn' || c.wait === 'lights')) signWaits++
+      if (crossKeys.has(c.road) && c.wait === 'marshal') marshalWaits++
+      if (crossKeys.has(c.road)) crossSeen.set(c.wait, (crossSeen.get(c.wait) ?? 0) + 1)
+      if (on && c.road === on.key) passed.add(c.id)
+    }
+  })
+  check(signWaits === 0, `on the line none of the street's own cars stops at the sign or waits its turn (${signWaits} car-frames in 90 s; ${waits.get(signRoad.key)} in 20 s with no race)`)
+  check(passed.size > 0, `the street's own cars drive on through the junction along the line (${passed.size})`)
+  console.log(`     cross traffic held by the marshal: ${marshalWaits} car-frames on ${crossKeys.size} roads`, 'waits seen there:', JSON.stringify([...crossSeen]))
+  // The racer 1.5 km off: the junction is the sign's again.
+  view.eye = [ex + 15000, 60, ez]
+  let signAgain = 0
+  run(5)
+  view.eye = [ex - fx * 300, 60, ez - fz * 300]
+  st.raceTraffic(null)
+  run(30, () => { for (const c of civilAt()) if (c.road === signRoad.key && c.wait === 'stop sign') signAgain++ })
+  check(signAgain > 0, `with the race let go the sign stops cars again (${signAgain} car-frames)`)
+}
+
+console.log('7. a wreck in the race\'s way')
+check(typeof raceWreckRule === 'function' && typeof raceLineNear === 'function', 'the street has a rule for a race\'s wrecks (raceWreckRule, raceLineNear)')
+if (typeof raceWreckRule === 'function') {
+  check(raceWreckRule(5, null, false) === 'keep', 'one out of the race\'s way is kept')
+  check(raceWreckRule(RACE_WRECK_REST - 0.1, null, true) === 'keep' && raceWreckRule(RACE_WRECK_REST, null, true) === 'aside', `one in the way is shoved aside once it has stood ${RACE_WRECK_REST} s`)
+  check(raceWreckRule(9, RACE_WRECK_CLEAR - 0.1, true) === 'keep' && raceWreckRule(9, RACE_WRECK_CLEAR, true) === 'clear', `and cleared ${RACE_WRECK_CLEAR} s later if it is still in the way`)
+  // The line runs east along z = 0; a point 3 m south of it (+z) stands right of it, 3 m north left; 10 m off it is out of the way.
+  const L = raceLineIndex([0, 0, 1000, 0, 2000, 0]), out = { d: 0, side: 0, tx: 0, tz: 0 }
+  check(raceLineNear(L, 500, 30, RACE_WRECK_LINE, out) && Math.abs(out.side - 30) < 1e-9 && out.tx === 1, `a wreck 3 m to the right is in the way, on the right (side ${out.side})`)
+  check(raceLineNear(L, 1500, -30, RACE_WRECK_LINE, out) && Math.abs(out.side + 30) < 1e-9, `one 3 m to the left is in the way, on the left (side ${out.side})`)
+  check(!raceLineNear(L, 500, 100, RACE_WRECK_LINE, out), 'one 10 m off is not')
+}
 
 done()
 
