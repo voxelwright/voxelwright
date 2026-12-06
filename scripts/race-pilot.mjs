@@ -5,7 +5,8 @@
 // test/scenarios.mjs's driver on that line instead of a road it picks: a point some metres ahead on the line, the
 // heading error to it turned into A / D held by an accumulator (binary keys, so it pulses), W held, S to slow for what
 // the line does ahead, Shift (the boost, and the race's nitrous) on the straights. Near the next gate it aims at the
-// gate's middle. Stopped for two seconds it backs off, the wheel turned to swing its nose back to the line, and counts that as a recovery: it
+// gate's middle. It passes slower traffic on asphalt or follows at a gap. Wedged for two seconds, it reverses
+// straight before swinging its nose back to the line and counts that as a recovery. It
 // never moves the car by hand, so a finish is a drive.
 //
 // `installRacePilot` is evaluated in the page (no imports, nothing of Node); `courseDistanceM` runs in Node on a report.
@@ -37,7 +38,7 @@ export function installRacePilot() {
   const st = {
     running: true, error: null, idx: 0, s: 0, taken: 0, total: gates.length, standingsAt: 0,
     steerAccum: 0, steering: 0, gas: false, brake: false, boost: false,
-    stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
+    under1MpsS: 0, passSide: 0, straightBack: null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
     lastTick: performance.now(), distM: 0, lastPos: null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [],
   }
   const hold = (code, on) => e.input.hold(code, on)
@@ -48,9 +49,66 @@ export function installRacePilot() {
   const release = () => { setSteer(0); setGas(false); setBrake(false); setBoost(false) }
   const raceStart = performance.now()
 
+  // Project nearby vehicle centres onto the local racing line, including bends. All distances here are cells.
+  const trafficAhead = (cx, cz, speed) => {
+    const reach = Math.max(150, 1.5 * speed)
+    let left = true, right = true, lead = null, alongside = false
+    let first = st.idx
+    while (first > 0 && cum[first] > st.s - 120) first--
+    for (const other of e.street.snapshot(cx, cz, reach + 100)) {
+      let best = Infinity, ahead, side, angle
+      for (let i = first; i + 1 < n && cum[i] <= st.s + reach; i++) {
+        const len = cum[i + 1] - cum[i]
+        if (!len) continue
+        const j = 2 * i
+        const ux = (line[j + 2] - line[j]) / len, uz = (line[j + 3] - line[j + 1]) / len
+        const dx = other.x - line[j], dz = other.z - line[j + 1]
+        const along = dx * ux + dz * uz, lateral = dz * ux - dx * uz
+        const projected = Math.max(0, Math.min(len, along))
+        const miss = Math.hypot(lateral, along - projected)
+        if (miss >= best) continue
+        best = miss; ahead = cum[i] + projected - st.s; side = Math.sign(lateral) * miss; angle = Math.atan2(uz, ux)
+      }
+      const clearance = other.long / 2 + 24 // our nose to their tail, or enough room to merge back
+      if (ahead === undefined || ahead < -clearance || ahead > reach || best > 50) continue
+      if (Math.abs(side + 30) <= 20) left = false
+      if (Math.abs(side - 30) <= 20) right = false
+      if (Math.abs(side) > 20) continue
+      if (ahead <= 0) { alongside = true; continue }
+      if (!lead || ahead < lead.ahead) lead = { ahead, clearance, speed: other.v * Math.cos(other.heading - angle) }
+    }
+    // Both edges of the passing car must stay on asphalt through the manoeuvre.
+    const paved = (offset, end) => {
+      for (let d = 0; ; d = Math.min(end, d + 30)) {
+        at(st.s + d, Q)
+        for (const edge of [offset - 10, offset + 10]) {
+          const x = Math.round(Q[0] - Math.sin(Q[2]) * edge), z = Math.round(Q[1] + Math.cos(Q[2]) * edge)
+          if ((e.top(x, z) & 15) !== 6) return false
+        }
+        if (d === end) return true
+      }
+    }
+    const gap = lead ? lead.ahead - lead.clearance : Infinity
+    const waiting = lead && lead.speed < 5 && gap >= 0 && gap <= 20 && speed < 8
+    if ((lead && (lead.speed < speed || waiting)) || (alongside && st.passSide)) {
+      const end = lead ? lead.ahead + lead.clearance : 50
+      const sides = alongside && st.passSide ? [st.passSide] : st.passSide === 30 ? [30, -30] : [-30, 30]
+      for (const side of sides) {
+        if ((side < 0 ? left : right) && paved(side, end)) return { side, end }
+      }
+      if (lead) {
+        const closing = Math.max(0, speed - lead.speed)
+        // Allow for braking at 7 m/s² before reaching the 0.8 s following gap.
+        return { side: 0, brake: gap <= 10 + 0.8 * speed + closing * closing / 140, follow: true, waiting }
+      }
+    }
+    return { side: 0 }
+  }
+
   const tick = () => {
     if (!st.running) return
     const now = performance.now(), dt = Math.min(0.2, Math.max(0.01, (now - st.lastTick) / 1000))
+    const elapsed = (now - st.lastTick) / 1000
     st.lastTick = now
     const race = f.race
     if (!race || f.state !== 'racing') { release(); return }
@@ -61,9 +119,11 @@ export function installRacePilot() {
     st.maxKmh = Math.max(st.maxKmh, kmh); st.kmhSum += kmh; st.kmhN++
     // Ground speed from where the car is, not the telemetry's (which reads the wheels: spinning against a wall it is not 0).
     let ground = kmh
-    if (st.lastPos) { const d = Math.hypot(cx - st.lastPos[0], cz - st.lastPos[1]) / 10; if (d < 60) { st.distM += d; ground = (d / dt) * 3.6 } }
-    st.lastPos = [cx, cz]
+    if (st.lastPos) { const d = Math.hypot(cx - st.lastPos[0], cz - st.lastPos[1]) / 10; if (d < 60) { st.distM += d; ground = (d / Math.max(0.001, elapsed)) * 3.6 } }
     st.groundKmh += (ground - st.groundKmh) * Math.min(1, dt * 4)
+    // Sample the filtered ground speed: a 50 ms pilot tick can fall between two physics updates.
+    if (st.lastPos && st.groundKmh < 3.6) st.under1MpsS += elapsed
+    st.lastPos = [cx, cz]
     // Gates taken, from the race's standings (a new list each time, so four times a second).
     if (now - st.standingsAt > 250) {
       st.standingsAt = now
@@ -84,15 +144,25 @@ export function installRacePilot() {
     // Backing off a wall or a car: in reverse the wheel turned away from the line swings the nose back to it. Stuck
     // again within 15 m of the last time, it backs further with the wheel the other way.
     st.drivenS += dt
+    if (st.straightBack) {
+      const b = st.straightBack
+      const backed = (b.x - cx) * Math.cos(b.heading) + (b.z - cz) * Math.sin(b.heading)
+      if (backed < 40 && now < b.deadline) { setGas(false); setBoost(false); setBrake(true); setSteer(0); return }
+      st.backUntil = now + b.swingMs
+      st.straightBack = null
+    }
     if (now < st.backUntil) { setGas(false); setBoost(false); setBrake(true); setSteer(st.backDir); return }
+    const traffic = trafficAhead(cx, cz, st.groundKmh / 0.36)
+    st.passSide = traffic.side
+    if (traffic.waiting) { release(); st.stuckS = 0; return }
     if (st.groundKmh < 6) {
       st.stuckS += dt
       if (st.stuckS > 2) {
         const again = st.s - st.lastBackS < 150
         st.stuckS = 0; st.recoveries++; st.lastBackS = st.s
         st.backDir = again ? -st.backDir : st.lastErr > 0 ? -1 : 1
-        st.backUntil = now + (again ? 3000 : 1800)
-        setBrake(false); return
+        st.straightBack = { x: cx, z: cz, heading, deadline: now + 3000, swingMs: again ? 3000 : 1800 }
+        st.steerAccum = 0; release(); return
       }
     } else st.stuckS = Math.max(0, st.stuckS - dt * 2)
 
@@ -105,6 +175,11 @@ export function installRacePilot() {
       const gx = gate.at[0] * 10, gz = gate.at[1] * 10, dg = Math.hypot(gx - cx, gz - cz)
       if (dg < 450 && Math.cos(wrap(Math.atan2(gz - cz, gx - cx) - heading)) > 0.2) { tx = gx; tz = gz }
     }
+    if (traffic.side) {
+      at(st.s + Math.min(look, traffic.end, 120), P)
+      tx = P[0] - Math.sin(P[2]) * traffic.side
+      tz = P[1] + Math.cos(P[2]) * traffic.side
+    }
     const err = wrap(Math.atan2(tz - cz, tx - cx) - heading)
     st.lastErr = err
     // How hard the line turns over the stretch the car needs to slow for: the speed it may carry into it.
@@ -114,8 +189,8 @@ export function installRacePilot() {
     for (let k = 40; k <= reach; k += 40) { at(st.s + k, P); turn = Math.max(turn, Math.abs(wrap(P[2] - Q[2]))) }
     const want = turn > 1.2 ? 45 : turn > 0.7 ? 65 : turn > 0.35 ? 95 : 150
     const aim = Math.abs(err)
-    if (kmh > want + 10) { setGas(false); setBoost(false); setBrake(true); st.brakingS += dt }
-    else { setBrake(false); setGas(true); setBoost(kmh < want && aim < 0.35); if (st.boost) st.boostingS += dt }
+    if (traffic.brake || kmh > want + 10) { setGas(false); setBoost(false); setBrake(true); st.brakingS += dt }
+    else { setBrake(false); setGas(true); setBoost(!traffic.follow && !traffic.side && kmh < want && aim < 0.35); if (st.boost) st.boostingS += dt }
     st.steerAccum += Math.max(-1, Math.min(1, err * 2.8))
     if (st.steerAccum > 0.42) { st.steerAccum -= 1; setSteer(1) }
     else if (st.steerAccum < -0.42) { st.steerAccum += 1; setSteer(-1) }
@@ -125,7 +200,7 @@ export function installRacePilot() {
   const status = () => ({
     error: st.error, taken: st.taken, total: st.total, lineM: Math.round(cum[n - 1] / 10), alongM: Math.round(st.s / 10),
     distM: Math.round(st.distM), maxKmh: Math.round(st.maxKmh), avgKmh: st.kmhN ? Math.round(st.kmhSum / st.kmhN) : 0,
-    recoveries: st.recoveries, offLineMaxM: Math.round(st.offLineMaxM), gateAtS: st.gateAtS.slice(),
+    recoveries: st.recoveries, under1MpsS: Math.round(st.under1MpsS * 10) / 10, offLineMaxM: Math.round(st.offLineMaxM), gateAtS: st.gateAtS.slice(),
     brakingPct: st.drivenS ? Math.round((100 * st.brakingS) / st.drivenS) : 0, boostingPct: st.drivenS ? Math.round((100 * st.boostingS) / st.drivenS) : 0,
   })
   globalThis.__racePilot = {
