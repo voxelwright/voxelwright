@@ -78,3 +78,12 @@ test('reverses four metres with centred wheels before swinging free', () => {
   step()
   assert.ok(held.has('KeyS') && (held.has('KeyA') || held.has('KeyD')))
 })
+
+test('waits behind a stopped car for a few seconds, then backs off and tries again instead of waiting for good', () => {
+  // (Gate 3, Columbus and Chestnut: the pilot stood 290 s behind a robotaxi that would not move.)
+  const { at, step, status } = drive([car(5, 0, 0), car(12, -3), car(14, 3)], () => true)
+  for (let i = 0; i < 100; i++) { step(); at[0] = 1000 }
+  assert.equal(status().recoveries, 0, 'it waits at first')
+  for (let i = 0; i < 300 && status().recoveries === 0; i++) { step(); at[0] = 1000 }
+  assert.ok(status().recoveries >= 1, 'and after a while it backs off')
+})

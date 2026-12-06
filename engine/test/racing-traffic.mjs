@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
 import * as streetModule from '../page/street.ts'
-const { BROADWAY_BORE_WAY, lifeSquareBox, street, raceWreckRule, raceLineNear, raceLineIndex, RACE_WRECK_LINE, RACE_WRECK_REST, RACE_WRECK_CLEAR } = streetModule
+const { BROADWAY_BORE_WAY, lifeSquareBox, street, raceWreckRule, raceLineNear, raceLineIndex, RACE_WRECK_LINE, RACE_WRECK_REST, RACE_WRECK_CLEAR, RACE_GRIDLOCK_S } = streetModule
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -217,6 +217,36 @@ if (typeof raceWreckRule === 'function') {
   check(raceLineNear(L, 500, 30, RACE_WRECK_LINE, out) && Math.abs(out.side - 30) < 1e-9 && out.tx === 1, `a wreck 3 m to the right is in the way, on the right (side ${out.side})`)
   check(raceLineNear(L, 1500, -30, RACE_WRECK_LINE, out) && Math.abs(out.side + 30) < 1e-9, `one 3 m to the left is in the way, on the left (side ${out.side})`)
   check(!raceLineNear(L, 500, 100, RACE_WRECK_LINE, out), 'one 10 m off is not')
+}
+
+console.log('8. a ring of queued cars at a junction on the line goes (Gate 3)')
+// Bay to Broadway runs Columbus Avenue into Chestnut Street at a five-way with lights (the racing line's vertices there,
+// metres, from the staged release). A racer who stops 12 m before it keeps the junction in sight, and a queued car is
+// never "stuck", so the cars waiting on each other through the junction box stood for 290 s in the Ally's race (the
+// pilot was held behind them). With no race the same junction locks the same way in the street alone (about twenty
+// cars, 300 s), which is not the race's to mend; with one, a car queued behind queued cars goes after RACE_GRIDLOCK_S.
+{
+  const J = [515146, 658211]
+  const columbus = [[51613.7, 65905.4], [51511, 65818.4], [51508.6, 65819.3], [51364.1, 65842.6], [51219.3, 65866.9]].flatMap(([x, z]) => [x * 10, z * 10])
+  view.eye = [515202, 60, 658262]; view.forward = [-0.763, 0, -0.646]
+  st.raceTraffic({ line: columbus, density: 1 })
+  const queued = new Map()
+  let longest = 0, peak = 0
+  run(240, () => {
+    const here = st.snapshot(J[0], J[1], 400).filter((c) => c.kind !== 'parked' && !c.racer && Math.hypot(c.x - J[0], c.z - J[1]) < 300)
+    const live = new Set()
+    for (const c of here) {
+      if (c.wait !== 'queue') { queued.delete(c.id); continue }
+      live.add(c.id)
+      const t = (queued.get(c.id) ?? 0) + 0.05
+      queued.set(c.id, t)
+      longest = Math.max(longest, t)
+    }
+    for (const id of queued.keys()) if (!live.has(id)) queued.delete(id)
+    peak = Math.max(peak, live.size)
+  })
+  check(longest <= RACE_GRIDLOCK_S + 10, `no car stands queued behind queued cars at the junction for more than ${RACE_GRIDLOCK_S + 10} s with a racer 12 m off (longest ${longest.toFixed(0)} s, most at once ${peak})`)
+  st.raceTraffic(null)
 }
 
 done()

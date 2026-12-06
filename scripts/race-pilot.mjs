@@ -35,10 +35,12 @@ export function installRacePilot() {
     return out
   }
   const P = [0, 0, 0], Q = [0, 0, 0]
+  /** Seconds the pilot waits behind a car stopped in its way before it backs off. */
+  const WAIT_S = 8
   const st = {
     running: true, error: null, idx: 0, s: 0, taken: 0, total: gates.length, standingsAt: 0,
     steerAccum: 0, steering: 0, gas: false, brake: false, boost: false,
-    under1MpsS: 0, passSide: 0, straightBack: null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
+    under1MpsS: 0, waitS: 0, passSide: 0, straightBack: null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
     lastTick: performance.now(), distM: 0, lastPos: null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [],
   }
   const hold = (code, on) => e.input.hold(code, on)
@@ -154,7 +156,10 @@ export function installRacePilot() {
     if (now < st.backUntil) { setGas(false); setBoost(false); setBrake(true); setSteer(st.backDir); return }
     const traffic = trafficAhead(cx, cz, st.groundKmh / 0.36)
     st.passSide = traffic.side
-    if (traffic.waiting) { release(); st.stuckS = 0; return }
+    // Waiting behind a stopped car it cannot pass is for a few seconds only: after that it backs off and tries again
+    // (a street car that never moves held it 290 s at Gate 3).
+    if (traffic.waiting) st.waitS += dt; else st.waitS = 0
+    if (traffic.waiting && st.waitS < WAIT_S) { release(); st.stuckS = 0; return }
     if (st.groundKmh < 6) {
       st.stuckS += dt
       if (st.stuckS > 2) {
