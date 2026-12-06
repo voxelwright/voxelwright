@@ -11,8 +11,9 @@ import { runGate, runGates, scorecardExit, scorecardText, writeScorecard } from 
 import { clearOracleShots } from '../sf/gates/oracle-shots.mjs'
 import { gate as lampAmber } from '../sf/gates/lamp-amber.mjs'
 import { gate as oracleCrumple } from '../sf/gates/oracle-crumple.mjs'
+import { gate as oracleGrillePaint, MAX_GRILLE_PAINT_PX } from '../sf/gates/oracle-grille-paint.mjs'
 import { MAX_AMBER_SHARE } from '../sf/lamp-look.mjs'
-import { SMOOTHNESS_DEFAULTS } from '../sf/oracle-diff.mjs'
+import { encodeCapture, GRILLE_INTAKE_SUBROLE, LAYER, SMOOTHNESS_DEFAULTS } from '../sf/oracle-diff.mjs'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const tmp = mkdtempSync(join(tmpdir(), 'gates-oracle-'))
@@ -100,6 +101,51 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
   const fail = await oracleCrumple.run({ oracleDir: dir })
   assert.deepEqual([fail.status, fail.measure, fail.where], ['fail', 0.31, 'b.normal.png'])
   ok('oracle-crumple: unmeasured with no defects.json, passes 0.12, fails 0.31 on the baked paint')
+}
+
+// ── Oracle grille paint (M2, m2) on a synthetic capture ──
+// 96x64 at ss 1: white paint all over, a dark trim band along the bottom, a grille backing (GRILLE_INTAKE trim) at
+// x 28-67, y 20-35. The source is dark down to y 40 under the grille: the clean bake draws trim there, the faulty one
+// draws a 30x4 paint tab (120 px, the patrol's white tabs in small).
+function grilleCapture(tab) {
+  const W = 96, H = 64, N = W * H
+  const planes = {
+    bakedLayer: new Uint8Array(N), bakedAlbedo: new Uint8Array(N * 3), bakedNormal: new Int8Array(N * 3), bakedDepth: new Float32Array(N).fill(0.5),
+    rawAlbedo: new Uint8Array(N * 3), rawNormal: new Int8Array(N * 3), rawWheel: new Uint8Array(N), rawDepth: new Float32Array(N).fill(0.5),
+    bakedTags: new Uint8Array(N * 4),
+  }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x
+    const grille = x >= 28 && x < 68 && y >= 20 && y < 36, under = x >= 28 && x < 68 && y >= 36 && y < 40, band = y >= 56
+    const paintTab = tab && under && x >= 33 && x < 63
+    const layer = grille || band || (under && !paintTab) ? LAYER.TRIM_MATTE : LAYER.BODY_PAINT
+    planes.bakedLayer[p] = layer
+    planes.bakedTags.set([layer, 0, grille ? GRILLE_INTAKE_SUBROLE : 0, 1], p * 4)
+    planes.bakedAlbedo.fill(layer === LAYER.BODY_PAINT ? 230 : 30, p * 3, p * 3 + 3)
+    planes.rawAlbedo.fill(grille || under || band ? 35 : 215, p * 3, p * 3 + 3)
+    planes.bakedNormal[p * 3 + 2] = 127; planes.rawNormal[p * 3 + 2] = 127
+  }
+  return encodeCapture({ width: W, height: H, ss: 1, near: 1, far: 1000, cellScale: 1 }, planes)
+}
+{
+  for (const [name, tab, want] of [['clean', false, 'pass'], ['tab', true, 'fail']]) {
+    const dir = join(tmp, `grille-${name}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'defects.json'), JSON.stringify({ top: 8, shots: [{ shot: 'podium-white-front' }] }))
+    writeFileSync(join(dir, 'podium-white-front.capture.bin'), grilleCapture(tab))
+    clearOracleShots()
+    const r = await oracleGrillePaint.run({ oracleDir: dir })
+    assert.equal(r.status, want, `${name}: ${JSON.stringify(r)}`)
+    assert.equal(r.limit, MAX_GRILLE_PAINT_PX)
+    if (tab) { assert.ok(r.measure >= 110 && r.measure <= 120, String(r.measure)); // 1 px misregistration forgiven at the tab's ends
+      assert.match(r.where, /podium-white-front\.albedo\.png$/) } else assert.equal(r.measure, 0)
+  }
+  const none = join(tmp, 'grille-none')
+  mkdirSync(none, { recursive: true })
+  writeFileSync(join(none, 'defects.json'), JSON.stringify({ shots: [{ shot: 'podium-white-front' }] }))
+  clearOracleShots()
+  assert.equal((await oracleGrillePaint.run({ oracleDir: none })).status, 'unmeasured', 'no capture.bin is unmeasured')
+  ok('oracle-grille-paint: a clean grille reads 0 and passes, a 120 px paint tab under it fails, no capture is unmeasured')
 }
 
 console.log('gates-oracle: ok')
