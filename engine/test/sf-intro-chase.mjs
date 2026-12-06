@@ -218,25 +218,38 @@ try {
     // Then on into the city by the street's own router, 1.5 km on from the ramp's foot the way it points: the police
     // that follow must be outrun, not left at the foot of the ramp.
     const p = exit.points, n = p.length
-    const city = await page.evaluate(({ x, z, hx, hz }) => {
+    const cities = await page.evaluate(({ x, z, hx, hz }) => {
       const r = globalThis.engine.street.macro.router
       if (!r) return null
       // The ramp's own edge (it ends at the foot), then a route on from its end to a place 1.5 km on, ahead or to a side
       // (straight ahead may be a one-way the wrong way).
       const e0 = r.nearest(x, z, 400, 0, hx, hz)
       if (e0 < 0) return null
-      const out = new Int32Array(4096)
-      for (const turn of [0, -0.5, 0.5, -1, 1]) {
+      const out = new Int32Array(4096), lines = []
+      for (const turn of [0, -0.5, 0.5, -1, 1, -1.57, 1.57]) {
         const c = Math.cos(turn), sn = Math.sin(turn), e1 = r.nearest(x + (hx * c - hz * sn) * 15_000, z + (hz * c + hx * sn) * 15_000, 3000, 0)
         const k = e1 >= 0 ? r.route(-1, r.graph.edgeFrom[e1], 'interceptor', out, e0) : -1
         if (k <= 0) continue
         const pts = []
         for (const e of out.subarray(0, k)) for (let t = 0; t <= 1.0001; t += 0.1) { r.pointAt(e, t); pts.push(r.nearX, r.nearZ) }
-        return pts
+        lines.push(pts)
       }
-      return null
+      return lines
     }, { x: p[n - 2], z: p[n - 1], hx: (p[n - 2] - p[n - 4]) / Math.hypot(p[n - 2] - p[n - 4], p[n - 1] - p[n - 3]), hz: (p[n - 1] - p[n - 3]) / Math.hypot(p[n - 2] - p[n - 4], p[n - 1] - p[n - 3]) })
-    if (!city) throw new Error(`the street's router has no way into the city from the foot of the ${exit.name}`)
+    // One that keeps off the route once 200 m from the ramp's foot: a way back up onto 101 puts the K3 back in the
+    // chase, the pack back behind it, and there is then no escape to see.
+    const offRoute = (pts) => {
+      let run = 0
+      for (let i = 2; i < pts.length; i += 2) {
+        run += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]) / M
+        if (run < 200) continue
+        route.project(pts[i], pts[i + 1], route.nearest(pts[i], pts[i + 1]), fix)
+        if (fix.d / M < 30) return false
+      }
+      return true
+    }
+    const city = cities?.find(offRoute) ?? null
+    if (!city) throw new Error(`the street's router has no way into the city from the foot of the ${exit.name} that keeps off the route (${cities?.length ?? 0} tried)`)
     line.push(...city)
     console.log(`  driven ${Math.round(exit.metres)} m down the ramp and ${(city.length / 2) | 0} points on into the city`)
     await drive(line, 0, PURSUIT_SPEED)
@@ -253,8 +266,8 @@ try {
       for (const c of s.cars) models.add(c.model)
       console.log(`  ${Math.round((Date.now() - t0) / 1000)} s: K3 ${Math.round(s.kmh)} km/h, nearest police ${Number.isFinite(near) ? `${Math.round(near)} m` : 'none'} of ${s.cars.length}, out of range ${s.lost.toFixed(1)} s`)
     }
-    // The city line never comes back onto the route (it may cross under or over it): a return seen on it is a street
-    // crossing the route taken for the route, and it puts the pack back behind the K3 (the `back` plant).
+    // The city line keeps 30 m off the route (it may cross under or over it): a return seen on it is a street crossing
+    // the route taken for the route, and it puts the pack back behind the K3.
     const back = await waitEvent('back on the route', 0)
     if (back) fail(`the K3 was taken as back on the route at ${back.s} m while it drove on into the city`)
     const s = await sample()

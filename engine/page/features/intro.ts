@@ -517,12 +517,12 @@ export const introFeature: IntroFeature = {
       // Back on it only when driven along it (in its lanes, its way) for LEFT_S: a street that crosses under or over
       // the route passes within its lanes for a moment, and that is not a return.
       const along = w ? w.front[0] * here.dx + w.front[2] * here.dz : 0
-      backFor = left && !off && fix.d / M < half && (along > BACK_ALONG || introPlant('back')) ? backFor + world : 0
+      backFor = left && !off && fix.d / M < half && along > BACK_ALONG ? backFor + world : 0
       if (!left && leftFor >= LEFT_S && w) {
         left = true
         for (const c of pack) if (c.id >= 0 && street.where(c.id, pose)) c.follows = Math.hypot(pose[0] - w.at[0], pose[2] - w.at[2]) / M < FOLLOW_M
         log('left the route', `${pack.filter((c) => c.follows).length} follow`)
-      } else if (left && (introPlant('back') ? backFor > 0 : backFor >= LEFT_S)) {
+      } else if (left && backFor >= LEFT_S) {
         // Back on the route: the pack takes up its places again.
         left = false
         log('back on the route')
