@@ -3,6 +3,7 @@
 //
 //   node test/intro-chase.mjs
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
+import { DECK_SLACK, deckJudge } from './intro-deck.mjs'
 import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes, PACK_TOP } from '../page/intro/chase.ts'
 
 let passed = 0
@@ -69,6 +70,18 @@ for (const lanes of [3, 4, 5]) {
   let gaps = 0
   for (let a = left; a <= right; a += 0.5) { const x = Math.round(p.x + rx * a), z = Math.round(p.z + rz * a); if (!cols.has(`${x},${z}`)) gaps++ }
   check(gaps === 0, `no gap across it (${gaps} missing columns)`)
+}
+
+// The ramp's deck judge (test/intro-deck.mjs), as the drive check feeds it: a car on the deck passes, one on the street
+// beneath (the ramp is some 6 m over it where they cross) fails, and none seen on the ramp is none judged.
+{
+  const on = deckJudge(), under = deckJudge(), none = deckJudge()
+  for (const j of [on, under, none]) for (let m = 5900; m <= 6060; m += 10) j.road(m, 300)
+  for (let m = 5935; m <= 6040; m += 15) { on.car(m + 3, 302); under.car(m + 3, m > 5980 ? 240 : 302) }
+  none.car(5800, 240)
+  check(on.result().judged > 0 && on.result().off.length === 0, `a police car on the ramp's deck is judged and passes (${on.result().judged} judged, at most ${on.result().worst} cells off)`)
+  check(under.result().off.length > 0 && under.result().off[0].deck - under.result().off[0].y > DECK_SLACK, `one that drops to the street beneath is off the deck (${under.result().off.length} of ${under.result().judged})`)
+  check(none.result().judged === 0, 'a car before the ramp is not judged (the drive check fails when none is)')
 }
 
 console.log(failures.length ? `intro-chase: ${failures.length} failed, ${passed} passed` : `intro-chase: ${passed} passed`)

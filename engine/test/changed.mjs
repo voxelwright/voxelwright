@@ -85,6 +85,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-towers.mjs': { kind: 'helper', reason: 'SF tower projection helper imported by SF sign checks' },
   'smooth-shapes.mjs': { kind: 'helper', reason: 'synthetic voxel shapes imported by test/smooth-cars.mjs' },
   'soak-faults.mjs': { kind: 'helper', reason: 'shared soak anomaly fault gate imported by drive-soak, chaos-soak, and sleep-watch' },
+  'intro-deck.mjs': { kind: 'helper', reason: "whether the intro's pack keeps to the ramp's deck, judged from samples, imported by test/sf-intro-chase.mjs (held without a GPU by test/intro-chase.mjs)" },
   'intro-hud.mjs': { kind: 'helper', reason: "the intro chase's HUD faults read from the live page, imported by test/sf-intro-chase.mjs (its judge: test/intro-hud-rules.mjs)" },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)

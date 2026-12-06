@@ -16,6 +16,7 @@
 // `--police suv` plants the fault the check is for (police spawned as the SUV): it must fail. `--shots` keeps frames of
 // the pack on the bridge, the handover and the roadblock in --out (default .check/intro-chase); `--watch N` keeps
 // N frames 3 s apart from the start of the pack leg.
+import { RAMP, deckJudge } from './intro-deck.mjs'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here } from './kit.mjs'
@@ -43,7 +44,6 @@ const looks = arg('look', '').split(',').filter(Boolean).map(Number)
 /** `--hour 21`: the hour of the day the drive is played at (16 by default): the light bars at night. */
 const hour = Number(arg('hour', '16'))
 /** The I-80 to 101 ramp, metres along the route, where a racer kept to the line by x and z alone went down to the street beneath. */
-const RAMP = [5930, 6045], DECK_SLACK = 25
 /** The roadblock's police stand at least this far before its barrier (metres), turned at least this far across the road (degrees). */
 const BLOCK_CLEAR_M = 10, BLOCK_TURN_DEG = 30
 mkdirSync(out, { recursive: true })
@@ -107,7 +107,7 @@ try {
     const packShots = [{ name: 'pack-bridge', to: CHASE_ROUTE.marks.anchorage }, { name: 'pack-i80', to: CHASE_ROUTE.marks.lick }]
     let watched = 0, moved = { m: from, at: Date.now() }, heat = 0
     // The K3's road height by metre along the route (cells), and the police cars seen on the ramp off it.
-    const deck = [], offDeck = []
+    const deck = deckJudge()
     for (;;) {
       await page.waitForTimeout(500)
       const s = await sample()
@@ -116,15 +116,10 @@ try {
         const k = along(s.at[0], s.at[2]), lanes = route.spot(k.s * M).lanes
         // Only the pack's cars: the street's own police (also the Interceptor) come and go.
         const ours = s.cars.filter((c) => s.police.includes(c.id)), gaps = ours.map((c) => k.s - along(c.x, c.z).s)
-        deck.push([k.s, s.ground])
+        deck.road(k.s, s.ground)
         if ((Date.now() - t0) / 1000 > 3) await lookHud(s, k)
         if (looks.length && s.m >= looks[0]) { await shot(`look-${looks.shift()}`, true) }
-        for (const c of ours) {
-          const cs = along(c.x, c.z).s
-          if (cs < RAMP[0] || cs > RAMP[1]) continue
-          const near = deck.reduce((b, d) => (Math.abs(d[0] - cs) < Math.abs(b[0] - cs) ? d : b), [Infinity, NaN])
-          if (Math.abs(near[0] - cs) < 20 && Math.abs(c.y - near[1]) > DECK_SLACK) offDeck.push({ m: Math.round(cs), y: Math.round(c.y), deck: Math.round(near[1]) })
-        }
+        for (const c of ours) deck.car(along(c.x, c.z).s, c.y)
         samples.push({ t: (Date.now() - t0) / 1000, m: s.m, roads: s.roads, right: k.right, lane: k.right - laneOffset(k3Lane(lanes), lanes) / M, kmh: s.kmh, gaps, kmhs: ours.map((c) => Math.round(c.v * 0.36)), waits: ours.map((c) => c.wait), lanes, state: s.state })
         const ps = packShots.find((p) => !p.done && s.m < p.to && (p.name !== 'pack-i80' || s.m > CHASE_ROUTE.marks.anchorage + 600))
         if (ps && gaps.filter((g) => g > 0 && g < 100).length >= 3) { ps.done = true; await shot(ps.name, true) }
@@ -152,8 +147,10 @@ try {
     console.log(`  ${formed.length} samples over ${Math.round(formed.at(-1)?.m ?? from) - from} m: three or more police keeping up in ${keeping.length}; K3 ${Math.round(kmh[Math.floor(kmh.length / 2)] ?? 0)} km/h median, ${worstLane.toFixed(2)} m worst off its lane`)
     notes.push({ leg: 'pack', samples: formed.length, keeping: keeping.length, worstLane, medianKmh: kmh[Math.floor(kmh.length / 2)] ?? 0 })
     if (!formed.length || keeping.length < formed.length * KEEP_SHARE) fail(`the pack kept up in ${keeping.length} of ${formed.length} samples (needs ${Math.round(KEEP_SHARE * 100)}%)`)
+    const { judged, worst, off: offDeck } = deck.result()
     if (offDeck.length) fail(`a police car on the ramp left its deck: ${JSON.stringify(offDeck.slice(0, 3))} (y and the deck's, cells)`)
-    else console.log(`  no police car left the ramp's deck (${RAMP[0]}-${RAMP[1]} m)`)
+    else if (!judged && from < RAMP[0] && handover > RAMP[1]) fail(`no pack car was seen on the ramp (${RAMP[0]}-${RAMP[1]} m) to judge whether it kept to its deck`)
+    else console.log(`  no police car left the ramp's deck (${RAMP[0]}-${RAMP[1]} m): ${judged} judged, at most ${(worst / M).toFixed(1)} m off it`)
     if (worstLane > LANE_SLACK_M) fail(`the K3 wandered ${worstLane.toFixed(2)} m from its lane while driven for the player`)
     writeFileSync(join(out, 'pack.json'), JSON.stringify(samples))
   }
