@@ -1,15 +1,15 @@
-// Body colour on the grille (#584, M2 and m2 of the patrol retro): baked paint where the source GLB has dark trim, at
+// Body colour on the grille (#584, M2 and m3 of the patrol retro): baked paint where the source GLB has dark trim, at
 // the grille. Read from the diff oracle's albedo channel (bake against its own source, paint/trim normalised) on every
 // oracle shot, kept to pixels within `GRILLE_REACH_PX` of the bake's grille: its GRILLE_INTAKE backing or its chrome.
 import { dilate, extractBlobs, GRILLE_INTAKE_SUBROLE, LAYER } from '../oracle-diff.mjs'
 import { oracleShot, oracleShotNames } from './oracle-shots.mjs'
 
 /** How far from the grille backing or chrome a stray paint pixel counts (output px): the patrol's tabs sat 1-6 px under
- * the lower grille's slats, its specks on the upper bars. */
+ * the lower grille's slats, its pale strip along the hood's front edge just over the upper grille. */
 export const GRILLE_REACH_PX = 8
 /** Largest stray paint blob at the grille (output px). Richter K3 (wave6a-fix2 oracle) reads 35 at most (a 3 px strip
- * along a 3q intake edge); the patrol at 109be2bb 1899 (the lower grille's white tabs) and 134 / 97 (the upper bars'
- * specks). */
+ * along a 3q intake edge); the patrol at 109be2bb 1899 (the lower grille's white tabs, M2) and 134 / 97 (the pale strip along
+ * the hood's front edge over the upper grille, in m3's box). m2's white ticks on the grille bars are 1-2 px: under it. */
 export const MAX_GRILLE_PAINT_PX = 60
 
 /** Per pixel, the albedo error where the bake reads paint and the source trim, within reach of the grille. */
@@ -29,7 +29,7 @@ export function grillePaintError(capture, analysis, reachPx = GRILLE_REACH_PX) {
 
 export const gate = {
   id: 'oracle-grille-paint',
-  defects: ['M2', 'm2'],
+  defects: ['M2', 'm3'],
   reads: 'oracle',
   async run({ oracleDir }) {
     const names = oracleShotNames(oracleDir)
