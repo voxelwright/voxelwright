@@ -15,6 +15,9 @@
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
 import { vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { createStreetMesh, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
+import type { HeroRenderer } from './hero-mesh.ts'
+import type { WheelVehicle } from './wheels.ts'
 import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
@@ -155,6 +158,8 @@ interface Car {
   hitAt?: number
   /** Alive, and still drawn where it stood: until the solver's answers show its body on the road (`wake`). And what is done with it then. */
   landing?: boolean
+  /** When its landing began to wait for its own hero mesh (simTime, street-mesh.ts): it is drawn as the street's mesh until then. */
+  heldSince?: number
   then?: (t: Thing) => void
   /** Alive and thrown: where it was last seen to have moved to, how fast it goes on the ground (cells a second), and the seconds since. */
   going?: { x: number; z: number; vx: number; vz: number; dt: number }
@@ -828,6 +833,13 @@ export interface Street {
   readonly people: readonly Person[]
   /** Drives, parks and draws the vehicles: once a frame, before the pieces are drawn. */
   frame(dt: number, view: View): void
+  /**
+   * Sleeping cars of a mesh model drawn as their hero mesh this frame (street-mesh.ts, `?streetMesh=1`, #584), posed
+   * from the street's state, for main.ts `prepareHero`; their voxel looks are left out of the colour passes. Call
+   * after `frame`. `meshWheels` are their wheels, for wheels.ts.
+   */
+  meshCars(view: View): readonly StreetMeshCar[]
+  meshWheels(): readonly WheelVehicle[]
   /** Everything as it was: the traffic begins again, every parked car is back at its kerb. */
   reset(): void
   /** Callback fired on a high-speed clean close pass (> 65 km/h within ~2.0 m lateral clearance, 3 s per-car cooldown). */
@@ -1417,6 +1429,10 @@ export function street(o: {
    * `macro.load()` (a race starting), never as street life wakes: cars the game routes (`macro.route`) follow it at
    * junctions. A rejection leaves city routing `failed` until `load` is called again. */
   junctions?: (opts: RouterOptions) => Promise<JunctionRouter>
+  /** The hero renderer (main.ts `loadHeroRenderer`): sleeping cars of a mesh model draw as their hero mesh with it while `streetMeshOn()` (street-mesh.ts, #584). */
+  heroRenderer?: () => Promise<HeroRenderer>
+  /** Every parked and traffic car is this model when it is ready (`?streetModel=patrol`): for checks and frames. */
+  onlyModel?: string
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
@@ -3864,7 +3880,7 @@ export function street(o: {
     }
     return { head: 0, brake: 0, hazard: 0 }
   }
-  const hide = (c: Car) => { if (c.piece && (c.racer !== undefined || c.emergency)) mark(BODY_SPAWN); c.piece?.destroy(); c.piece = null; c.shown = ''; c.placed = false; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
+  const hide = (c: Car) => { if (c.piece && (c.racer !== undefined || c.emergency)) mark(BODY_SPAWN); streetMesh?.release(c.id); c.piece?.destroy(); c.piece = null; c.shown = ''; c.placed = false; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
 
   // ── Signal heads ──
   /**
@@ -3991,9 +4007,15 @@ export function street(o: {
     for (const svc of ROBOTAXI_SERVICES) best = Math.max(best, stationFactorAt(svc.station, x, z))
     return best
   }
-  const carModels = () => library.filter((c) => c.kind === 'car').map((c) => ready.get(c.id)).filter((m): m is Model => !!m)
+  const carModels = () => {
+    const only = o.onlyModel ? ready.get(o.onlyModel) : undefined
+    if (only) return [only]
+    return library.filter((c) => c.kind === 'car').map((c) => ready.get(c.id)).filter((m): m is Model => !!m)
+  }
   /** What drives a road: registered robotaxi services (surging around each service's own depot), vans/trucks off small streets, and everyday SF cars. */
   const mixOf = (r: Road, cars: Model[]): Model => {
+    const only = o.onlyModel ? ready.get(o.onlyModel) : undefined
+    if (only) return only
     let totalW = 0
     const weights: [Model, number][] = []
     for (const svc of ROBOTAXI_SERVICES) {
@@ -4062,7 +4084,7 @@ export function street(o: {
         if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
         const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
         if (g <= -25) continue
-        const van = ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
+        const van = o.onlyModel ? undefined : ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
         if (liveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, liveBoxes)) continue
         const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i, slotKey: s.key, square: s.square }
         settle(c, true)
@@ -4158,6 +4180,9 @@ export function street(o: {
     if (o2.push) { o.alive.kick(thing, o2.push); c.thrown = true; c.going = { x: NaN, z: NaN, vx: o2.push[0], vz: o2.push[2], dt: 0 } }
     if (o2.asked !== undefined) { wakeLags.push(Math.min(0.15, Math.max(0.02, performance.now() / 1000 - o2.asked))); if (wakeLags.length > 4) wakeLags.shift(); wakeLag = Math.min(...wakeLags) }
     c.thing = thing
+    // Drawn as its mesh while asleep: its own look waits for its own hero, so waking changes nothing on screen.
+    // (Not one struck away: it leaves where it stood at once, and the street's mesh would stay behind.)
+    if (c.piece?.meshDrawn && !o2.push) thing.lookHeld = true
     carByThing.set(thing, c)
     pending.delete(c)
     // (Still drawn where it stood until its body is seen on the road, `landed`: the page sees it in the sky for an
@@ -4214,6 +4239,9 @@ export function street(o: {
     }
     return k
   }
+  /** Sleeping cars of a mesh model drawn as their hero mesh (street-mesh.ts, #584). */
+  const streetMesh = o.heroRenderer ? createStreetMesh({ renderer: o.heroRenderer, cars: o.cars,
+    primary: (m) => wakeParts(m as Model, false)[0]?.i, cells: (m, paint, i) => fineCells(m as Model, paint, i) }) : undefined
   /** Lets a living car go back to being drawn where it stands, if it was never moved and nobody is near it. */
   const sleep = (c: Car) => {
     if (!c.thing) return
@@ -4233,6 +4261,17 @@ export function street(o: {
       if (!c.landing) continue
       const w = c.thing?.alive ? o.alive.where(c.thing) : null
       if (w && w.at[1] - c.y > SKY / 2) { show(c, view); continue }
+      // Held while its own hero loads (the GPU asset is the street's, already resident), for at most 1.5 s.
+      if (c.thing?.lookHeld) {
+        const status = o.alive.heroStatus(c.thing).status
+        c.heldSince ??= simTime
+        if (status !== 'ready' && status !== 'failed' && status !== 'legacy' && simTime - c.heldSince < 1.5) { show(c, view); continue }
+        // Its own look shows from the next frame (living.ts places it before this runs): this one is still the street's.
+        c.thing.lookHeld = false
+        show(c, view)
+        continue
+      }
+      c.heldSince = undefined
       // (What was to be done with it, now that it is where it is: whoever took it is sat in it on the road, not in the sky.)
       const then = c.then
       c.landing = false; c.then = undefined
@@ -7031,9 +7070,37 @@ export function street(o: {
   /** What street life needs from the network, asked for once it is first on. */
   const begin = () => { askLife(); askCars() }
   const laps: Record<string, number> = {}
+  const meshShown: StreetMeshCar[] = []
+  const meshWheelList: WheelVehicle[] = []
   const self: Street = {
     folk,
     get people() { return shown },
+    meshCars(view) {
+      meshShown.length = 0
+      meshWheelList.length = 0
+      const mesh = streetMesh
+      if (!mesh) return meshShown
+      const meshOn = streetMeshOn()
+      for (const c of drawn) {
+        const p = c.piece, m = c.model, motor = m.motor
+        if (!p) continue
+        const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
+        const type = meshOn && motor && m.heroMesh ? mesh.type(m, c.paint) : undefined
+        const pose = type && motor && streetMeshWanted(true, d) ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps) : undefined
+        p.meshDrawn = !!pose
+        if (!pose || !type || !motor) {
+          if (!meshOn || d > STREET_MESH_DIST * 1.25) mesh.release(c.id)
+          continue
+        }
+        meshShown.push(pose)
+        // Its wheels as wheels.ts poses a living car's: the middle of its foot is `pos`, so `bornCom` is that middle.
+        meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+          bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
+          look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}) })
+      }
+      return meshShown
+    },
+    meshWheels: () => meshWheelList,
     frame(dt, view) {
       if (!on) { for (const c of [...parked.values(), ...traffic, ...depotCars, ...cables, ...trams]) hide(c); hideStations(); for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' } headsShown.clear(); return }
       begin()

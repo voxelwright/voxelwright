@@ -1,5 +1,6 @@
-import { createHeroRenderer, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
-import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { createHeroRenderer, heroCacheStats, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
+import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type HeroPosed, type VehicleHero } from './hero-vehicle.ts'
+import { nearestPosed, setStreetMesh, streetMeshOn, type StreetMeshCar } from './street-mesh.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
 //
@@ -171,6 +172,10 @@ setCrashTier(phone)
 // A hero car's per-pixel paint/trim mask (#584): capped at 1024 on a phone, and off for an A/B with `?surfaceMask=0`.
 setHeroSurfaceMaskTier(phone)
 setHeroSurfaceMask(query.get('surfaceMask') !== '0')
+// Sleeping street cars of a mesh model draw their hero mesh (#584, street-mesh.ts): off unless `?streetMesh=1`.
+setStreetMesh(query.get('streetMesh') === '1')
+/** With `streetMesh` on, how many hero cars nearest the eye keep see-through glass (`?heroGlassMax=`). */
+const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? 6) || 0)
 // An unknown `?crashMode=` keeps the default rather than stopping the page.
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 /** The world's pool of cells on the GPU (MiB) and its makers of sectors, by device class (bay.ts `BUDGETS`): a tablet has less than a laptop (#81). */
@@ -932,6 +937,8 @@ async function main() {
   const takenOff = new Set<number>()
   // A realm with street life (#450, street.ts) has its own people, on its own pavements: made below, once there are living things to get into.
   let streetLife: Street | null = null
+  /** Sleeping street cars drawn as their hero mesh this frame (street-mesh.ts, #584). */
+  let streetMeshCars: readonly StreetMeshCar[] = []
   let neighborhood: Neighborhood | null = null
   let social: SocialController | null = null
   /** The people seen in the last frame, by their seed (#166): who a vehicle or a blow can knock down. */
@@ -1572,6 +1579,12 @@ async function main() {
     resolve: (v: ShaderProbeBreakdown[]) => void
     reject: (e: unknown) => void
   } | null = null
+  /** What drew each of `uvs` (0..1 of the target) on the next frame, and its shading terms (shader-probe.ts). */
+  const probePixels = (uvs: readonly (readonly [number, number])[]) => new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
+    if (lost) { rejectProbe(new Error('WebGPU device lost')); return }
+    if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
+    pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
+  })
   const applyKnobsToSubsystems = () => {
     const kv = march.knobs.values
     march.tubeLights.setKnobOverrides(kv.tubeIntensity, kv.floorGloss)
@@ -1746,6 +1759,8 @@ async function main() {
     ownHold(v)
     lap('steer')
     const indoors = Boolean(interiorSys?.active)
+    // (Never last frame's: their skins may have been released since.)
+    streetMeshCars = []
     if (!resetInProgress) {
       fallOn(dt)
       lap('fallOn')
@@ -1759,6 +1774,8 @@ async function main() {
           streetLife?.frame(dt * worldRate, v)
           neighborhood?.frame(v)
         }
+        // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
+        streetMeshCars = streetLife ? streetLife.meshCars(v) : []
       }
       lap('street')
     } else {
@@ -2159,13 +2176,15 @@ async function main() {
       if (!indoors && !off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
       const heroPieces = heroRenderer && !off.has('pieces') && !off.has('hero') && !indoors
         ? falling.list().filter(p => p.hero && p.cell > 0) : []
+      // Awake cars' worn pieces and sleeping street cars' poses, drawn by one path (#584).
+      const heroPosed: HeroPosed[] = heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length ? [...heroPieces, ...streetMeshCars] : heroPieces
       // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
       // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
       // frame, a cut, a weather change, or when the probed car changes (its origin jumps without a camera cut).
       // Resident podium cars keep their skins in offstage bays. Reflections follow the one on the turntable.
       const probeHero = podiumHost && heroPieces.length > 1
         ? heroPieces.reduce((nearest, piece) => Math.abs(piece.pos[0]) < Math.abs(nearest.pos[0]) ? piece : nearest)
-        : heroPieces[0]
+        : heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
       const probeHeroChanged = probeHero !== undefined && probeHero !== lastProbeHero
       if (probeHero !== undefined) lastProbeHero = probeHero
       const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
@@ -2177,13 +2196,13 @@ async function main() {
           })
         : null
       const prepareHero = (target: Offscreen, camera: View, temporal?: OverlayTemporal, reflected = false) => {
-        if (!heroRenderer || !heroPieces.length) return undefined
+        if (!heroRenderer || !heroPosed.length) return undefined
         const origin: [number, number, number] = [Math.floor(camera.eye[0] / 64) * 64, Math.floor(camera.eye[1] / 64) * 64, Math.floor(camera.eye[2] / 64) * 64]
         const rebase = (c: View): View => ({ ...c, eye: [c.eye[0] - origin[0], c.eye[1] - origin[1], c.eye[2] - origin[2]] })
         const local = rebase(camera)
         // The rider's own car shows its cabin assemblies from inside regardless of distance LOD (#584).
         const riddenAt = alive.inside && alive.riding !== null ? alive.where(alive.riding)?.at : undefined
-        const instances = heroPieces.flatMap(p => {
+        const instances = heroPosed.flatMap(p => {
           const radius = Math.hypot(...p.born.size) * p.cell
           const delta = p.pos.map((n, i) => n - camera.eye[i])
           const dot = (axis: readonly number[]) => delta[0] * axis[0] + delta[1] * axis[1] + delta[2] * axis[2]
@@ -2198,9 +2217,19 @@ async function main() {
           const instance = heroInstance(p, origin, { cameraDistCells, insideCabin })
           if (!instance) return []
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
-          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })].map(instance => ({ instance, depth }))
+          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })].map(instance => ({ instance, depth, dist: cameraDistCells }))
         }).sort((a, b) => b.depth - a.depth)
         if (!instances.length) return undefined
+        // Each hero with see-through glass costs two copies of the target and two passes (`recordHeroGlass`): with the
+        // street's cars drawn as meshes, only the nearest `heroGlassMax` keep it and the rest draw dark smoked panes.
+        // The same rule for an awake car and a sleeping one, so waking changes nothing (#584).
+        if (streetMeshOn()) {
+          const glassy = instances.filter(({ instance }) => !instance.opaqueGlass)
+          if (glassy.length > HERO_GLASS_MAX) {
+            const keep = new Set(glassy.slice().sort((a, b) => a.dist - b.dist).slice(0, HERO_GLASS_MAX).map(e => e.instance.skin))
+            for (const e of instances) if (!e.instance.opaqueGlass && !keep.has(e.instance.skin)) e.instance = { ...e.instance, opaqueGlass: true }
+          }
+        }
         const frame = heroRenderer.prepare({
           vp: viewProjection(local, target.size[0] / target.size[1], NEAR, FAR), eye: local.eye, origin,
           sun: [...march.sun.s, reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
@@ -3436,7 +3465,7 @@ async function main() {
     const out: WheelVehicle[] = []
     const drive = alive.wheelDrive
     for (const t of alive.things) {
-      if (!t.alive || !rollsOnCarWheels(t.motor, t.controls)) continue
+      if (!t.alive || t.lookHeld || !rollsOnCarWheels(t.motor, t.controls)) continue
       const piece = moving.get(t.id)
       if (!piece) continue
       const active = drive && drive.id === t.id ? drive : null
@@ -3486,6 +3515,8 @@ async function main() {
         fwdSpeed: 0,
       })
     }
+    // Sleeping street cars drawn as their mesh have their wheels drawn as a living car's are (#584).
+    for (const w of streetMeshCars.length && streetLife ? streetLife.meshWheels() : []) out.push(w)
     return out
   }
   /** The top of what is under a place, looked for down from `y` (cells): a kerb, a roof, a bridge as well as the ground. */
@@ -5015,6 +5046,8 @@ async function main() {
       fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
       facePool,
+      heroRenderer: loadHeroRenderer,
+      ...(query.get('streetModel') ? { onlyModel: query.get('streetModel')! } : {}),
       robotaxis,
       // Street life loads and keeps the squares ahead of a fast eye too (#651), and routes the cars the game steers on
       // the city's junction graph (#669, guide/macro-routing.md), which the build folds from the release's street graphs
@@ -5386,7 +5419,7 @@ async function main() {
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate } }))
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */ get streetMesh() { return streetMeshOn() }, set streetMesh(on: boolean) { setStreetMesh(on) }, /** How many sleeping street cars drew their mesh this frame. */ get streetMeshCount() { return streetMeshCars.length }, /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */ get heroCache() { return heroRenderer ? heroCacheStats(device) : [] }, /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */ probePixels, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })
   const carSummon = createCarSummon({
@@ -6114,11 +6147,7 @@ async function main() {
         tubeLights: march.tubeLights,
         knobs: march.knobs,
         onKnobsChange: () => { applyKnobsToSubsystems(); resetTaa() },
-        probePixels: (uvs) => new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
-          if (lost) { rejectProbe(new Error('WebGPU device lost')); return }
-          if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
-          pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
-        }),
+        probePixels: (uvs) => probePixels(uvs),
         setWorkbenchLights: (fn) => { workbenchLights = fn },
         setEnvironment: setWorkbenchEnvironment,
         getEnvironment: () => (podiumActive ? 'podium' : 'city'),
