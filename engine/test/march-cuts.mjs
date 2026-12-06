@@ -98,6 +98,10 @@ try {
         const swap = (w) => { for (const [name, value] of Object.entries(consts)) w = w.replace(new RegExp(`const ${name}: (\\w+) = [^;]+;`), (_, type) => { met.add(name); return `const ${name}: ${type} = ${value};` }); return w }
         await e.march.reshade(swap, swap)
         for (const name of Object.keys(consts)) if (!met.has(name)) throw new Error(`no \`const ${name}\` line in the march's shaders`)
+        // (Then frames, as the baseline had after its own: at the Embarcadero a shot straight after a reshade differed
+        // from the baseline in the same 0.8% of its pixels every run, whatever was swapped in, even nothing, and with
+        // the world held still; what a reshade makes afresh is settled by a drawn frame.)
+        await new Promise((done) => setTimeout(done, 1500))
       }
       await shaders({})
       // (The sun's tiles are held as they are: one drawn again between two shots moves a shadow's edge.)
