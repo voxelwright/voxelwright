@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { assertPageDrawsLooks, bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
-import { exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
+import { controlsOf, exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-vehicle.ts'
 import { palette } from '../page/march.ts'
@@ -164,6 +164,15 @@ test('a look is limited by what it costs a page: its boxes and its exposed faces
   assert.equal(lookWithin([part([5_000_000, 1, 1], 4), part([5_000_000, 1, 1]), part([5_000_000, 1, 1], 2)], 0), true)
   assert.match(lookOver([part([5_000_000, 1, 1], 4), part([5_000_000, 1, 1]), part([2_000_001, 1, 1], 8)], 0), /12000001 cells \(most 12000000 in all\)/)
   assert.equal(FINE_PART_CELLS, 5_000_000)
+  // A look from the shared world: its parts are kept by the server, and the record's `controls.fine` is dropped
+  // when any part is over (its thing is then drawn as its own cells). A part's box holds for every part, worn or not:
+  // a page fetches and holds each part the record names.
+  const motor = { front: 0, grip: 1, power: 1, top: 1, steer: 1, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 1, feet: [] }
+  const kept = (size, per = 9) => ({ size, per, low: [0, 0, 0], kept: 'a'.repeat(64) })
+  const shared = (...fine) => controlsOf({ scheme: 'drive', motor, fine })?.fine?.length ?? 0
+  assert.equal(shared(kept([200, 125, 200])), 1, 'a 5,000,000 cell part is kept')
+  assert.equal(shared(kept([251, 100, 200])), 0, 'a 5,020,000 cell part is not')
+  assert.equal(shared(kept([251, 100, 200], 2)), 0, 'nor a 5,020,000 cell part that is not worn')
 })
 
 test('a hero whose bake authored no mechanical parts owns none, and loads', async () => {

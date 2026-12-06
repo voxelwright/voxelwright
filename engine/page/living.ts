@@ -124,7 +124,8 @@ export const kindsOf = (f: Fine): Uint16Array | null => {
 /**
  * What a look may be, whoever's record says it: a kept car's bake, a thing made by typing (make/alive.mjs) and a
  * look from the shared world. Each limit is on what a look costs a page, counted over the parts a page wears (a
- * part of `per` 4 or more: hero-limits.mjs `isWornLook`; the coarser levels are small and drawn far):
+ * part of `per` 4 or more: hero-limits.mjs `isWornLook`; the coarser levels are small and drawn far), except the
+ * box of a part, which holds for every part:
  *
  * - `FINE_PARTS`: at most 8 parts.
  * - `FINE_PART_CELLS`, 5 million cells in a part's box. The box, not what is filled, is what grows the page's dense
@@ -151,10 +152,10 @@ export function fineOver(parts: readonly { size: readonly number[]; per: number 
   if (parts.length > FINE_PARTS) return `${parts.length} parts (most ${FINE_PARTS})`
   let all = 0
   for (const f of parts) {
-    if (!isWornLook(f)) continue
+    // Every part, worn or not: a page fetches and holds each part a shared record names.
     const n = cellsOf(f)
     if (n > FINE_PART_CELLS) return `a part of ${f.size.join('x')} is ${n} cells (most ${FINE_PART_CELLS} a part)`
-    all += n
+    if (isWornLook(f)) all += n
   }
   return all > FINE_CELLS ? `its parts are ${all} cells (most ${FINE_CELLS} in all)` : null
 }
@@ -167,8 +168,8 @@ export const lookOver = (parts: readonly { size: readonly number[]; per: number 
 export const lookWithin = (parts: readonly { size: readonly number[]; per: number }[], faces: number) => lookOver(parts, faces) === null
 /**
  * A part's exposed faces: each side of a filled cell on an empty cell or on the box's edge (`kinds[(y * d + z) * w + x]`).
- * Always even (six a cell, less two for each pair that touch). One pass, no allocation: 26 ms on a 5 million cell box
- * on knz-omarchy (Node 26), as long as counting its filled cells took.
+ * Always even (six a cell, less two for each pair that touch). One pass, no allocation: 16 ms over the Polygon's
+ * 6.74 million cell cabin on knz-omarchy (Node 26).
  */
 export function exposedFaces(kinds: ArrayLike<number>, [w, h, d]: readonly number[]): number {
   const row = w, layer = w * d
