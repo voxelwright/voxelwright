@@ -10,7 +10,7 @@ import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { ENGINE_FIRE, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
+import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
@@ -22,7 +22,7 @@ import type { Born, Placed, SkinClip, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { decodeSurface } from './fine.ts'
-import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, stripTyres, type WheelProfile } from './wheels.ts'
 import { outsideAir, sculptCoupe } from './car-sculpt.ts'
 import {
   CUT_CAPSULE,
@@ -985,6 +985,14 @@ export function living(o: {
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
+  /** A mesh car's look without its tyres (`stripTyres`), one per look, so `carveWheelWells`' own cache (keyed by
+   * the array it is given) is hit for every car of one look. */
+  const stripped = new WeakMap<Uint16Array, Uint16Array>()
+  const strippedTyres = (kinds: Uint16Array, size: [number, number, number], per: number, low: [number, number, number], motor: Motor, profile: WheelProfile) => {
+    let out = stripped.get(kinds)
+    if (!out) stripped.set(kinds, out = stripTyres(kinds, size, per, low, motor, profile))
+    return out
+  }
   const filledOf = (kinds: Uint16Array) => {
     let n = filledCache.get(kinds)
     if (n !== undefined) return n
@@ -1325,6 +1333,10 @@ export function living(o: {
   }
   /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
   const repairByHand = () => { if (riding && !race.keep) repairCar(riding) }
+  /** What the core says of how near the driven car is to breaking (#704): its look's health falls to nothing over a
+   * few contacts the chassis shrugs off, and the core's wear is what breaks it. A car the page struck while parked
+   * has no such word, and its look's health stands in (deform.ts `engineLevel`). */
+  const chassisOf = (thing: Thing) => (thing === riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
     const { feet, steer, upright } = thing.motor
@@ -1350,7 +1362,12 @@ export function living(o: {
       const interior = i > 0 && f.per > 4
       const decodedRawSurface = typeof f.surface === 'string'
       const rawSurface = f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
-      let carved = carveWheels && !interior ? carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
+      // A mesh car's looks carry tyres for the street and the garage (sf/bake-mesh.mjs `fillTyres`, #584); awake, its
+      // wheels are drawn by the wheel pass in the same cylinders, so its look is carved from a copy without them.
+      const heroFeet = thing.hero?.wheels
+      const uncarved = carveWheels && !interior && heroFeet && heroFeet.feet.length === thing.motor.feet.length
+        ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
+      let carved = carveWheels && !interior ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       const kinds = carved ? carved.kinds : f.kinds
       const surface = carved ? carved.surface : rawSurface
@@ -1511,8 +1528,8 @@ export function living(o: {
       const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
       if (!state) return
       w.piece.deform = state
-      // A blow chars paint only on a car already burning (#584): a cold crash bends and scrapes, it leaves no soot.
-      if (w.piece.hero && speed > 50 && state.hoodDamage >= ENGINE_FIRE) {
+      // A blow chars paint only on a car already burning (#584, #704): a cold crash bends and scrapes, it leaves no soot.
+      if (w.piece.hero && speed > 50 && engineLevel(state.hoodDamage, chassisOf(thing), state.health) >= ENGINE_FIRE) {
         const at = [local[0] / cell, local[1] / cell, local[2] / cell] as const, heat = Math.min(0.4, speed / 200)
         w.piece.hero.skin.heat.deposit(at, 3 / cell, 0.06, heat)
         // Sub-meshes share the parent's rest grid, so the same deposit lands on the cockpit and bay beneath.
@@ -2521,12 +2538,13 @@ export function living(o: {
         const deform = dents.get(dentId(thing, 0))
         body.lampMask = deform ? computeLampMask(deform, lampClock, thing.id) : undefined
       }
-      // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front.
+      // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front:
+      // how far it goes is deform.ts `engineLevel`'s, by how near the car is to breaking (#704).
       if (o.fx?.engine) {
         for (const [thing, worn] of looks) {
           let level = 0, source: Piece | undefined
           for (const { piece } of worn) {
-            const heat = piece.deform?.hoodDamage ?? 0
+            const heat = piece.deform ? engineLevel(piece.deform.hoodDamage, chassisOf(thing), piece.deform.health) : 0
             if (heat > level) { level = heat; source = piece }
           }
           if (level < 0.25 || !source) continue

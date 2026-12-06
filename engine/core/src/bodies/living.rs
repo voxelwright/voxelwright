@@ -2906,6 +2906,8 @@ impl Bodies {
                 flags |= ((live.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
                 flags |= ((live.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
                 flags |= ((live.detached_wheels & 0x0f) as u32) << 24;
+                // How much of its crumple reserve is spent, in fifteenths (#704): the page lets an engine burn only near the end of it.
+                flags |= ((b.wear.clamp(0.0, 1.0) * 15.0).round() as u32) << 28;
             }
             words.extend([b.id, dot(b.vel, front).to_bits(), live.on, touches, told[0].to_bits(), told[1].to_bits(), told[2].to_bits(), flags, q[0].to_bits(), q[1].to_bits(), q[2].to_bits(), q[3].to_bits()]);
         }
@@ -6134,6 +6136,7 @@ mod greenwich_shatter_tests {
         let b = the(&bodies, id);
         assert!(!b.live.as_ref().unwrap().wrecked && (b.wear - 0.5).abs() < 1e-6, "a repair clears the mark; the wear set after it stays");
         assert_eq!(flags(&mut bodies) & 32, 0, "and LIVE says so");
+        assert_eq!(flags(&mut bodies) >> 28, 8, "LIVE tells the wear left spent, in fifteenths: 0.5 of 15 is 8");
         // Unkept again, the same car breaks as any other would.
         assert!(bodies.keep(id, false));
     }

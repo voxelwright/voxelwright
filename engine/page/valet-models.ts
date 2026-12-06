@@ -2,10 +2,10 @@
 export const fleetModels = {
   "saloon": "Marconi 3",
   "suv": "Richter K3",
-  "hatch": "blue saloon",
   "paymo": "PayMo",
-  "van": "delivery van",
-  "truck": "box truck",
+  "patrol": "Caliber Interceptor",
   "prius": "Pious Hybrid",
   "turbo": "Apex Courier RS"
 } as const
+/** The fleet's mesh cars (#584): summoned from the release's cars folder, where their mesh files are. */
+export const meshFleet: readonly string[] = ["suv","patrol"]
