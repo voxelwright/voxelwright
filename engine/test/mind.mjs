@@ -2,7 +2,7 @@
 // the rule hears the words and the notes it asked for, checked. The real server and the real world process; the
 // model is stood in for by replies real models gave (mind-kept.json) and by ones written here to be wrong.
 //
-//   node test/mind.mjs [--out picture.png]
+//   node --expose-gc test/mind.mjs [--out picture.png]
 //   node test/mind.mjs --real [--keep] [--model haiku] [--only id,id]   asks the real model each case (the owner's subscription: sixteen short replies), and keeps what comes
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -139,6 +139,12 @@ let server = await serve('/dev/null', ['--world', file])
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const send = async (path, init) => { for (;;) { const r = await fetch(`${server.url}/world/${path}`, init); if (r.status === 429) { await wait(400); continue } return r.ok ? r.json() : { refused: r.status, why: await r.text() } } }
 const get = (path) => send(path), post = (path, body) => send(path, { method: 'POST', body: JSON.stringify(body) })
+const streamPage = (world, signal) => {
+  void fetch(`${world}/stream`, { signal }).then((res) => {
+    if (!res.ok || !res.body) throw new Error(`stream returned ${res.status}`)
+    return res.body.pipeTo(new WritableStream())
+  }).catch((e) => { if (!signal.aborted) failures.push(`page stream failed: ${e.message}`) })
+}
 const waitScale = Number(process.env.MIND_WAIT_SCALE ?? 3)
 const until = async (what, ask, ms = 5000) => {
   const timeout = ms * waitScale
@@ -343,7 +349,7 @@ try {
   await fetch(`${quay}/say`, { method: 'POST', body: JSON.stringify({ by: 'wren', text: 'anyone there?' }) })
   await until('nobody answers in a realm with no page', async () => (await quayHeard()).some((x) => x.startsWith('failed: nobody voices')), 4000)
   check(many.worlds === 1, 'a realm with nobody at a page in it is not voiced: asking it would keep it awake')
-  void fetch(`${quay}/stream`, { signal: there.signal }).catch(() => {})
+  streamPage(quay, there.signal)
   await until('the realm is voiced', async () => many.worlds === 2, 6000)
   await wait(300)
   await fetch(`${quay}/say`, { method: 'POST', body: JSON.stringify({ by: 'wren', text: 'What do you sell?' }) })
@@ -373,7 +379,7 @@ try {
   await ask('say', { by: 'wren', text: 'Hello? Anyone?' })
   await wait(1500)
   check(!(await talk()) && (await ask('around?by=wren&within=1200')).people.every((p) => p.what !== 'an actor of a rule'), 'with nobody\'s model to answer, a world runs no rule it did not ask for and nobody is stopped in the street')
-  void fetch(`${street}/stream`, { signal: onStreet.signal }).catch(() => {})
+  streamPage(street, onStreet.signal)
   await until('the street is voiced', async () => many.worlds === 2, 6000)
   await until('the engine\'s rule runs', async () => (await talk())?.running, 5000)
   check((await talk()).by === 'the engine' && (await ask('rules')).length === 0 && (await ask('rules?id=talk')).source.includes("on('said'"), 'once a model answers for it, a world with no rules of its own has the engine\'s rule for talk, and shows its text; it is not listed as one of the world\'s own')
@@ -394,6 +400,17 @@ try {
   await ask('ask', { by: 'tester', rule: { id: 'talk', source: hasty } })
   await until('the hasty rule lets them go', async () => { const t = await talk(); return t?.by === 'tester' && t.running && t.actors === 0 }, 12_000)
   check(true, 'left alone, a resident who was stopped is let go')
+  if (typeof globalThis.gc === 'function') {
+    // Give fetch's finalizers time to run after collecting an abandoned response.
+    for (let i = 0; i < 6; i++) {
+      globalThis.gc()
+      await wait(50)
+    }
+    const { realms } = await fetch(`${server.url}/realms`).then((r) => r.json())
+    const pages = realms.find((r) => r.id === plain.id)?.pages
+    if (pages !== 1) throw new Error(`expected one street page after garbage collection, found ${pages}`)
+    check(true, 'the street page stays connected through garbage collection')
+  }
   const again = await until('someone answers again', async () => { const from = (await ask('around?by=wren&within=1200')).heard_up_to; await ask('say', { by: 'wren', text: 'do you remember me' }); await wait(1500); return (await ask(`around?by=wren&within=1200&since=${from}`)).heard?.find((h) => /^I recall \d/.test(h.text)) }, 60_000)
   check(again.name !== answered.name || Number(/\d+/.exec(again.text)[0]) >= 2, `spoken to after that, someone answers again (${again.name}: ${again.text})${again.name === answered.name ? ', the same one, who still remembers' : ''}`)
 
