@@ -1885,7 +1885,9 @@ async function main() {
       if (!indoors && !podiumDarkroom && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
       const giWanted = giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high')
-      const giActive = Boolean(!podiumActive && giPass && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
+      // Quality steps `giFarLean`, `lightsBudget`, `restirOff`, `giOff` (res-governor.ts): the lighting budget this frame draws with.
+      const lit = lightBudgetFor({ giFarLean: shedding('giFarLean'), lightsBudget: shedding('lightsBudget'), restirOff: shedding('restirOff'), giOff: shedding('giOff') }); setLightBudget(lit)
+      const giActive = Boolean(!podiumActive && giPass && giWanted && lit.gi && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) volCloudsNeedsReset = true
       if (!froxelFogActive) froxelFogNeedsReset = true
       if (!giActive) { giNeedsReset = true; giMs = 0; giCascadeMs = 0; giTraceMs = 0; giSvgfMs = 0 }
@@ -1897,11 +1899,9 @@ async function main() {
 
       // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
       const lampPhases = patrolPulseMask(seconds)
-      // Quality steps `lightsBudget`, `restirLean`, `giFarLean` (res-governor.ts): the lighting budget this frame draws with.
-      setLightBudget(lightBudgetFor({ lightsBudget: shedding('lightsBudget'), restirLean: shedding('restirLean'), giFarLean: shedding('giFarLean') }))
       updateLocalLights(v, lampPhases)
       const restirWanted = restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high')
-      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
+      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && lit.restir && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || clusterHadLights)) {
         march.localLights.dispatchCluster(

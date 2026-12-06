@@ -1,13 +1,14 @@
 // The lighting budget (#704): how much local light and global light a frame may spend, as the governor's lighting
-// quality steps (res-governor.ts `QUALITY_STEPS`: `giHalfRate`, `giFarLean`, `restirLean`, `lightsBudget`) set it.
+// quality steps (res-governor.ts `QUALITY_STEPS`: `giHalfRate`, `giFarLean`, `lightsBudget`, `restirOff`, `giOff`) set it.
 //
 // One owner for these numbers. main.ts sets the budget once a frame (`setLightBudget(lightBudgetFor(...))`) from the
 // steps it sheds, and the passes read it where they dispatch, so march.ts passes them nothing new:
 //   lights.ts         how many lights the clustered backend stages (`clusterLights`), in which order (`orderByBands`),
 //                     and how many the froxel fog takes (`froxelLights`)
 //   lights-cluster.ts how many lights one cluster keeps (`perCluster`; every reader of the lists loops that many)
-//   restir.ts         candidates, spatial neighbours and the temporal history ReSTIR-DI keeps
 //   gi.ts, gi-world.ts the cascades' re-trace stride (`giStride`), gather rays and SVGF's a-trous passes
+//   main.ts           whether ReSTIR-DI runs (`restir`: off, the shading loops the capped cluster lists instead) and
+//                     whether GI runs (`gi`: off, the frame is lit as Graphics quality Medium lights it)
 // With no step shed the budget is `FULL_LIGHT_BUDGET` and every pass draws exactly what it drew before.
 // Strictly erasable TypeScript (Node strips the types): engine/test/light-budget.mjs imports it as it is.
 
@@ -18,12 +19,10 @@ export interface LightBudget {
   readonly perCluster: number
   /** Lights the froxel fog scatters (froxel-fog.ts MAX_FROXEL_LIGHTS: 64); each froxel loops every one. */
   readonly froxelLights: number
-  /** ReSTIR-DI's initial candidates a pixel (at most). */
-  readonly restirCandidates: number
-  /** ReSTIR-DI's spatial neighbours a pixel (at most). */
-  readonly restirSpatial: number
-  /** ReSTIR-DI's temporal history (at least): a longer history carries the fewer fresh candidates. */
-  readonly restirTemporalM: number
+  /** Whether ReSTIR-DI may run. */
+  readonly restir: boolean
+  /** Whether the voxel GI may run. */
+  readonly gi: boolean
   /** The GI cascades' re-trace stride is multiplied by this for the medium and coarse cascades (1 and 2). */
   readonly giFarStride: number
   /** GI gather rays a re-traced voxel (at most). */
@@ -37,9 +36,8 @@ export const FULL_LIGHT_BUDGET: LightBudget = {
   clusterLights: 512,
   perCluster: 64,
   froxelLights: 64,
-  restirCandidates: 64,
-  restirSpatial: 8,
-  restirTemporalM: 0,
+  restir: true,
+  gi: true,
   giFarStride: 1,
   giGatherRays: 16,
   giAtrous: 8,
@@ -51,14 +49,10 @@ export const FULL_LIGHT_BUDGET: LightBudget = {
  * off-axis and the behind, and the noise the fewer samples leave is carried by a longer history.
  */
 export const LEAN = {
-  /** `lightsBudget`: 96 lights by importance (a night race stages 88-152), 12 a cluster, 16 in the fog. */
-  clusterLights: 96,
-  perCluster: 12,
-  froxelLights: 16,
-  /** `restirLean`: 12 candidates and 3 neighbours (march.ts) become 6 and 1; history 20 frames becomes 32. */
-  restirCandidates: 6,
-  restirSpatial: 1,
-  restirTemporalM: 32,
+  /** `lightsBudget`: 48 lights by importance (a night race stages 88-152), 6 a cluster, 8 in the fog. */
+  clusterLights: 48,
+  perCluster: 6,
+  froxelLights: 8,
   /** `giFarLean`: the medium and coarse cascades re-traced 4 times less often, 4 gather rays, 2 a-trous passes. */
   giFarStride: 4,
   giGatherRays: 4,
@@ -67,15 +61,16 @@ export const LEAN = {
 
 /** Which lighting steps are shed (res-governor.ts `QUALITY_STEPS`). */
 export interface LightSteps {
-  readonly lightsBudget: boolean
-  readonly restirLean: boolean
   readonly giFarLean: boolean
+  readonly lightsBudget: boolean
+  readonly restirOff: boolean
+  readonly giOff: boolean
 }
 
 const made = new Map<number, LightBudget>()
 /** The budget the shed steps give (one object for each set of steps, so a frame allocates nothing). */
 export function lightBudgetFor(s: LightSteps): LightBudget {
-  const key = (s.lightsBudget ? 1 : 0) | (s.restirLean ? 2 : 0) | (s.giFarLean ? 4 : 0)
+  const key = (s.lightsBudget ? 1 : 0) | (s.restirOff ? 2 : 0) | (s.giFarLean ? 4 : 0) | (s.giOff ? 8 : 0)
   let b = made.get(key)
   if (!b) made.set(key, b = key === 0 ? FULL_LIGHT_BUDGET : budgetOf(s))
   return b
@@ -87,9 +82,8 @@ function budgetOf(s: LightSteps): LightBudget {
     clusterLights: s.lightsBudget ? LEAN.clusterLights : f.clusterLights,
     perCluster: s.lightsBudget ? LEAN.perCluster : f.perCluster,
     froxelLights: s.lightsBudget ? LEAN.froxelLights : f.froxelLights,
-    restirCandidates: s.restirLean ? LEAN.restirCandidates : f.restirCandidates,
-    restirSpatial: s.restirLean ? LEAN.restirSpatial : f.restirSpatial,
-    restirTemporalM: s.restirLean ? LEAN.restirTemporalM : f.restirTemporalM,
+    restir: !s.restirOff,
+    gi: !s.giOff,
     giFarStride: s.giFarLean ? LEAN.giFarStride : f.giFarStride,
     giGatherRays: s.giFarLean ? LEAN.giGatherRays : f.giGatherRays,
     giAtrous: s.giFarLean ? LEAN.giAtrous : f.giAtrous,

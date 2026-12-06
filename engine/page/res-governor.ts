@@ -42,14 +42,16 @@ export const QUALITY_STEPS = [
   'fogHalfRate',
   /** The GI cascades are re-traced at half the rate (amortised over 16 frames, not 8). */
   'giHalfRate',
-  /** ReSTIR-DI draws 6 candidates and 1 spatial neighbour, not 12 and 3, and keeps 32 frames of history, not 20. */
-  'restirLean',
   /** The medium and coarse GI cascades re-traced 4 times less often, with 4 gather rays and 2 a-trous passes. */
   'giFarLean',
   /** The sun's shadow tiles get half their share of a moving frame. */
   'sunTilesHalfShare',
-  /** 96 local lights by importance to the picture (the road ahead first), 12 a cluster, 16 in the fog. */
+  /** 48 local lights by importance to the picture (the road ahead first), 6 a cluster, 8 in the fog. */
   'lightsBudget',
+  /** ReSTIR-DI off: the shading loops each cluster's (capped) lights itself. */
+  'restirOff',
+  /** The voxel GI off: the frame is lit as Graphics quality Medium lights it. The last step, and the dearest to lose. */
+  'giOff',
 ] as const
 export type QualityStep = (typeof QUALITY_STEPS)[number]
 

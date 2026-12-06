@@ -1,9 +1,9 @@
 // The lighting budget's quality steps (page/light-budget.ts, #704) as the passes take them, in Node with no GPU.
 //
 // Each pass is made on a stub device that keeps what is written to its buffers, so these read the numbers that reach
-// the GPU after every clamp: the GI cascades' stride and gather rays, ReSTIR's candidates, neighbours and history, the
-// clustered lights staged and the per-cluster cap, and the froxel fog's lights. Each case fails on the code before #704:
-// there `giHalfRate`'s stride of 16 was clamped to 8 (the step did nothing) and no step capped lights or samples.
+// the GPU after every clamp: the GI cascades' stride and gather rays, the clustered lights staged and the per-cluster
+// cap, and the froxel fog's lights. Each case fails on the code before #704: there `giHalfRate`'s stride of 16 was
+// clamped to 8 (the step did nothing), and no step capped lights or turned ReSTIR or GI off.
 //
 //   node engine/test/light-budget.mjs
 import assert from 'node:assert/strict'
@@ -39,7 +39,7 @@ const encoder = device.createCommandEncoder()
 const last = (re) => [...writes].reverse().find((w) => re.test(w.buf))
 
 const { FULL_LIGHT_BUDGET, LEAN, lightBudgetFor, setLightBudget, giStride, lightImportance, orderByBands } = await import('../page/light-budget.ts')
-const none = { lightsBudget: false, restirLean: false, giFarLean: false }
+const none = { giFarLean: false, lightsBudget: false, restirOff: false, giOff: false }
 let n = 0
 const failed = []
 const ok = async (what, fn) => {
@@ -77,24 +77,15 @@ await ok('giFarLean: the medium and coarse cascades re-traced 4 times less often
   assert.equal(giStride(1, 2), 1, 'a forced full update stays full')
 })
 
-// ── ReSTIR-DI: candidates, neighbours and history ─────────────────────────────────────────────────────────────────
-const { createRestirDI } = await import('../page/restir.ts')
-const restir = await createRestirDI(device, { maxSize: [64, 64] })
-const restirParams = () => {
-  const view = stub('view')
-  restir.dispatch(encoder, {
-    depth: view, normal: view, albedo: view, material: view, velocity: view, lightsBuffer: stub('lights'), lightCount: 40,
-    camera: { eye: [0, 0, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6, aspect: 1.7, near: 1, far: 4000 },
-    renderSize: [64, 64], anchor: [0, 0, 0], initialCandidates: 12, maxTemporalM: 20, spatialNeighbors: 3, spatialRadius: 10, dt: 1 / 60,
-  })
-  const u = new Uint32Array(last(/restir/i).bytes)
-  return { candidates: u[60], history: u[61], neighbours: u[62] }
-}
-
-await ok('restirLean: 6 candidates and 1 neighbour, not 12 and 3, and 32 frames of history, not 20', () => {
-  assert.deepEqual(restirParams(), { candidates: 12, history: 20, neighbours: 3 }, 'unshed: as march.ts asks')
-  setLightBudget(lightBudgetFor({ ...none, restirLean: true }))
-  assert.deepEqual(restirParams(), { candidates: LEAN.restirCandidates, history: LEAN.restirTemporalM, neighbours: LEAN.restirSpatial })
+// ── ReSTIR-DI and GI off: main.ts asks the budget whether each runs ───────────────────────────────────────────────
+await ok('restirOff and giOff: the budget says ReSTIR and GI do not run, and main.ts asks it', async () => {
+  assert.equal(FULL_LIGHT_BUDGET.restir && FULL_LIGHT_BUDGET.gi, true, 'unshed: both run')
+  const r = lightBudgetFor({ ...none, restirOff: true }), g = lightBudgetFor({ ...none, giOff: true })
+  assert.deepEqual([r.restir, r.gi, g.restir, g.gi], [false, true, true, false])
+  const { readFileSync } = await import('node:fs')
+  const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  assert.match(main, /const giActive = Boolean\([^\n]*giWanted && lit\.gi &&/, 'GI runs only while the budget lets it')
+  assert.match(main, /const restirActive = Boolean\([^\n]*&& lit\.restir &&/, 'ReSTIR runs only while the budget lets it')
 })
 
 // ── Local lights: what the cluster stages, keeps a cluster and gives the fog ──────────────────────────────────────
@@ -123,7 +114,7 @@ const street = () => {
   return { count: lights.clusterCount, perCluster: params[21], at }
 }
 
-await ok('lightsBudget: 96 clustered lights by importance, 12 a cluster; the road ahead and the player\'s beams first', () => {
+await ok('lightsBudget: 48 clustered lights by importance, 6 a cluster; the road ahead and the player\'s beams first', () => {
   const full = street()
   assert.equal(full.count, 123, 'unshed: every lamp and the player\'s lamps staged, as before')
   assert.equal(full.perCluster, 64)
@@ -131,16 +122,16 @@ await ok('lightsBudget: 96 clustered lights by importance, 12 a cluster; the roa
   const lean = street()
   assert.equal(lean.count, LEAN.clusterLights)
   assert.equal(lean.perCluster, LEAN.perCluster)
-  const road = lean.at.filter(([x]) => Math.abs(x) === 90).length
   const side = lean.at.filter(([x]) => x > 1000).length
-  assert.equal(road, 80, `every lamp over the road ahead kept (${road})`)
-  assert.equal(side, LEAN.clusterLights - (full.count - 40), `the lamps off to the side give way (${side} of 40 kept)`)
+  assert.equal(side, 0, `the lamps off to the side give way first (${side} of 40 kept)`)
+  const near = lean.at.filter(([x, z]) => Math.abs(x) === 90 && z < 1500).length
+  assert.equal(near, 30, `every lamp over the first 150 m of road kept (${near} of 30)`)
   // The first staged are the near road and the player's lamps: a cluster's cap keeps them.
   const first = lean.at.slice(0, 8)
   assert.ok(first.every(([x, z]) => Math.abs(x) <= 100 && z < 1200), `first staged: ${JSON.stringify(first)}`)
 })
 
-await ok('lightsBudget: the fog takes the 16 most important lights, the street\'s with the cars\', not the first 16', () => {
+await ok('lightsBudget: the fog takes the 8 most important lights, the street\'s with the cars\', not the first 8', () => {
   const fogged = []
   const froxel = { beginLights() { fogged.length = 0 }, addPoint(...a) { fogged.push(['point', a[0], a[2]]) }, addSpot(...a) { fogged.push(['spot', a[0], a[2]]) } }
   street()
@@ -151,7 +142,7 @@ await ok('lightsBudget: the fog takes the 16 most important lights, the street\'
   lights.feedFroxel(froxel, 64)
   assert.equal(fogged.length, LEAN.froxelLights)
   const lamps = fogged.filter(([, x]) => Math.abs(x) === 90).length
-  assert.ok(lamps >= 6, `street lamps in the fog: ${lamps} of ${fogged.length}`)
+  assert.ok(lamps >= 3, `street lamps in the fog: ${lamps} of ${fogged.length}`)
 })
 
 // ── The ranking and the order on their own ────────────────────────────────────────────────────────────────────────
