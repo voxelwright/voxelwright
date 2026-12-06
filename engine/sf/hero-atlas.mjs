@@ -156,7 +156,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null, paintFairing = null }) {
+export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null, paintFairing = null, trimBands = [] }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -667,7 +667,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
   }
 
   const mask = surfaceMask && maskFaces.length
-    ? rasterSurfaceMask({ maskFaces, source, glb, size, shutLines: heroShutLines({ ...exterior, parts: exteriorParts, visible: faces.map(({ chart }) => chart.surface) }) })
+    ? rasterSurfaceMask({ maskFaces, source, glb, size, trimBands, shutLines: heroShutLines({ ...exterior, parts: exteriorParts, visible: faces.map(({ chart }) => chart.surface) }) })
     : null
 
   const appendExtra = (extra, defaultFlags = 0) => {
@@ -1884,7 +1884,7 @@ export function shutMaskValues({ side, pixels, chart, shut, trim }) {
  * (255 gloss .. 0 satin), A 255 inside a chart (dilated four pixels into its gutter) and 0 outside. Paint colour
  * itself stays flat: only the paint/trim split comes from the texture.
  */
-function rasterSurfaceMask({ maskFaces, source, glb, size, shutLines }) {
+function rasterSurfaceMask({ maskFaces, source, glb, size, shutLines, trimBands = [] }) {
   const side = MASK_SIDE
   const owner = new Int32Array(side * side).fill(-1)
   const depth = new Float32Array(side * side).fill(-Infinity)
@@ -2020,6 +2020,14 @@ function rasterSurfaceMask({ maskFaces, source, glb, size, shutLines }) {
     if (!Number.isNaN(lum[i]) || fill[i] < 0) continue
     out[i*4] = out[fill[i]*4]
   }
+  // A car's `trimBands` (cut spec): a part its reference shows as black trim that its source's texture paints in body
+  // colour, such as the Richter's sill (m10, #584). A pixel inside a band's `x`/`y` box (fine cells) on a face that
+  // looks sideways or down is trim; the paint above it keeps its own edge.
+  if (trimBands.length) pixels.forEach((i, k) => {
+    const [px, py] = [positions[k*3], positions[k*3+1]], normal = maskFaces[owner[i]].normal
+    if (Math.abs(normal[2]) < 0.35 && normal[1] > -0.35) return
+    if (trimBands.some((b) => px >= b.x[0] && px <= b.x[1] && py >= b.y[0] && py <= b.y[1])) out[i*4] = 255
+  })
   const gap = shutMaskValues({ side, pixels, chart, shut, trim: (i) => out[i*4] / 255 })
   for (const i of pixels) out[i*4+1] = Math.round(gap[i] * 255)
   // Grow each chart four pixels into its gutter so bilinear and mip footprints never read an empty texel.
