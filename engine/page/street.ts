@@ -5486,7 +5486,10 @@ export function street(o: {
       const nudged = !!c.honked && nowDrive - c.honked < 2.5
       if (nudged && c.shaken !== undefined) c.shaken = undefined
       if (c.shaken !== undefined && simTime - c.shaken < 5) { v0 = 0.01; gap = Math.min(gap, 1); why = why || 'blast' }
-      if (c.next && left < 200) {
+      // (A racer kept to a line goes on at speed where its next road keeps to that line: a motorway's pieces can meet at
+      // a sharp angle in the graph where the carriageway does not turn, #712.)
+      const onLine = !!c.racerLine && !!c.next && (along(c.next.p, c.next.cum, Math.min(c.next.len, 100), Q), offLine(c.racerLine, Q.x, Q.z) < 60)
+      if (c.next && left < 200 && !onLine) {
         along(r.p, r.cum, r.len, P); along(c.next.p, c.next.cum, 0, Q)
         if (P.tx * Q.tx + P.tz * Q.tz < 0.8) {
           v0 = Math.min(v0, 45 * rf.cornerSpeedScale * Math.max(0.75, 1.12 - 0.14 * profile.caution))

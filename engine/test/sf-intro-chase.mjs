@@ -68,7 +68,14 @@ try {
   const fix = { s: 0, right: 0, d: 0, i: 1 }
   const along = (x, z) => { route.project(x, z, route.nearest(x, z), fix); return { s: fix.s / M, right: fix.right / M } }
   const models = new Set()
-  const shot = async (name) => { if (shots) { await realmShot(page, join(out, `${name}-${width}x${height}.png`)); console.log(`  frame ${name}`) } }
+  const shot = async (name, back = false) => {
+    if (!shots) return
+    // Looking back (X held, as a player does) for the police behind the K3.
+    if (back) { await page.keyboard.down('KeyX'); await page.waitForTimeout(700) }
+    await realmShot(page, join(out, `${name}-${width}x${height}.png`))
+    if (back) await page.keyboard.up('KeyX')
+    console.log(`  frame ${name}`)
+  }
 
   if (legs.has('pack')) {
     console.log(`pack: ${from} m to the handover at ${handover} m`)
@@ -83,7 +90,7 @@ try {
         // Only the pack's cars: the street's own police (also the Interceptor) come and go.
         const ours = s.cars.filter((c) => s.police.includes(c.id)), gaps = ours.map((c) => k.s - along(c.x, c.z).s)
         samples.push({ t: (Date.now() - t0) / 1000, m: s.m, right: k.right, lane: k.right - laneOffset(k3Lane(lanes), lanes) / M, kmh: s.kmh, gaps, kmhs: ours.map((c) => Math.round(c.v * 0.36)), waits: ours.map((c) => c.wait), lanes, state: s.state })
-        if (!shotPack && gaps.length >= 3 && s.m > from + 150) { shotPack = true; await shot('pack') }
+        if (!shotPack && gaps.filter((g) => g > 0 && g < 100).length >= 3) { shotPack = true; await shot('pack', true) }
         if (watched < watch && Date.now() - t0 > watched * 3000) { await realmShot(page, join(out, `watch-${String(watched).padStart(2, '0')}.png`)); console.log(`  watch ${watched}: ${s.m.toFixed(0)} m, ${s.kmh.toFixed(0)} km/h, ${k.right.toFixed(2)} m right`); watched++ }
       }
       if (s.m > moved.m + 20) moved = { m: s.m, at: Date.now() }
@@ -173,14 +180,20 @@ try {
     const city = await page.evaluate(({ x, z, hx, hz }) => {
       const r = globalThis.engine.street.macro.router
       if (!r) return null
+      // The ramp's own edge (it ends at the foot), then a route on from its end to a place 1.5 km on, ahead or to a side
+      // (straight ahead may be a one-way the wrong way).
       const e0 = r.nearest(x, z, 400, 0, hx, hz)
-      const e1 = e0 >= 0 ? r.nearest(x + hx * 15_000, z + hz * 15_000, 3000, 0) : -1
-      if (e1 < 0) return null
-      const out = new Int32Array(4096), k = r.route(-1, r.graph.edgeFrom[e1], 'interceptor', out, e0)
-      if (k <= 0) return null
-      const pts = []
-      for (const e of [e0, ...out.subarray(0, k)]) for (let t = 0; t <= 1.0001; t += 0.1) { r.pointAt(e, t); pts.push(r.nearX, r.nearZ) }
-      return pts
+      if (e0 < 0) return null
+      const out = new Int32Array(4096)
+      for (const turn of [0, -0.5, 0.5, -1, 1]) {
+        const c = Math.cos(turn), sn = Math.sin(turn), e1 = r.nearest(x + (hx * c - hz * sn) * 15_000, z + (hz * c + hx * sn) * 15_000, 3000, 0)
+        const k = e1 >= 0 ? r.route(-1, r.graph.edgeFrom[e1], 'interceptor', out, e0) : -1
+        if (k <= 0) continue
+        const pts = []
+        for (const e of out.subarray(0, k)) for (let t = 0; t <= 1.0001; t += 0.1) { r.pointAt(e, t); pts.push(r.nearX, r.nearZ) }
+        return pts
+      }
+      return null
     }, { x: p[n - 2], z: p[n - 1], hx: (p[n - 2] - p[n - 4]) / Math.hypot(p[n - 2] - p[n - 4], p[n - 1] - p[n - 3]), hz: (p[n - 1] - p[n - 3]) / Math.hypot(p[n - 2] - p[n - 4], p[n - 1] - p[n - 3]) })
     if (!city) throw new Error(`the street's router has no way into the city from the foot of the ${exit.name}`)
     line.push(...city)

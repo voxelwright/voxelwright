@@ -114,7 +114,7 @@ function headingOf(dx: number, dz: number): number { return Math.atan2(dz, dx) }
 /** Puts a pack car on the street `gap` metres behind `sCells`; false while the street cannot. */
 function spawnCop(street: IntroStreet, c: Cop, sCells: number, hidden: boolean): boolean {
   const p = route.spot(sCells - c.gap * M, fix.i), lane = packLane(p.lanes, c.lane), off = laneOffset(lane, p.lanes)
-  const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: o!.police, emergency: 'police', line: route.line, speed: Math.max(k3Speed, k3?.state?.speed ?? 0), ...(hidden ? { hidden: true } : {}) })
+  const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: o!.police, emergency: 'police', line: route.line, speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
   if (!made) return false
   c.id = made.id; c.road = made.road; c.follows = false; c.aimed = -Infinity
   c.fix.i = p.i; c.fix.s = sCells - c.gap * M
@@ -133,6 +133,7 @@ function putK3(sCells: number, speed: number): void {
   const p = route.spot(sCells, fix.i), off = k3Offset(p.lanes), x = p.x - p.dz * off, z = p.z + p.dx * off
   o.alive.place(k3, [x, o.roadTop(Math.round(x), Math.round(z), p.layer) + 8, z], headingOf(p.dx, p.dz))
   o.alive.kick(k3, [p.dx * speed, 0, p.dz * speed])
+  k3Speed = speed
   route.project(x, z, p.i, fix)
   prevAt = null
 }
@@ -308,7 +309,11 @@ export const introFeature: IntroFeature = {
     const w = init.alive.where(k3)
     if (w) {
       route.project(w.at[0], w.at[2], fix.i, fix)
-      if (prevAt && world > 0) k3Speed += (Math.hypot(w.at[0] - prevAt[0], w.at[2] - prevAt[1]) / world - k3Speed) * Math.min(1, world * 8)
+      // Its speed as the solver has it (cells a second of the simulation's time, the street's): a slow frame runs the
+      // simulation slower than the page's clock, so a speed read off places by the page's clock is too low.
+      const solved = k3.state?.speed
+      if (solved !== undefined && Number.isFinite(solved)) k3Speed = Math.abs(solved)
+      else if (prevAt && world > 0) k3Speed += (Math.hypot(w.at[0] - prevAt[0], w.at[2] - prevAt[1]) / world - k3Speed) * Math.min(1, world * 8)
       prevAt = [w.at[0], w.at[2]]
       street.warmAt(w.at[0], w.at[2])
     }
