@@ -4716,10 +4716,45 @@ const BW_EH_BAY: f32 = 176.0 / 13.0;
 const BW_EH_FIN: f32 = 1.6;      // half a fin's width
 const BW_WEST_H: i32 = 87; // 545 + 87 = 632 (1200 Broadway 2nd-floor cornice beltline)
 // World-space bounding box of the full corridor + East/West approach plazas for O(1) rejection across SF.
-const BW_X0: i32 = 512_180;
+const BW_X0: i32 = 511_060; // out to the end of the West cut (BW_CUT_END)
 const BW_X1: i32 = 518_600;
 const BW_Z0: i32 = 664_935;
-const BW_Z1: i32 = 666_435;
+const BW_Z1: i32 = 666_520;
+/// The West Portal's open cut runs this far past the portal (cells), to where Russian Hill's banks come down to the road.
+/// The release's bare earth (sf release 00de7c87, sampled along the axis) stands 6 to 11 m over the road either side
+/// out to about 130 m, then falls to about 1 m by 160 m.
+const BW_CUT_END: f32 = 1400.0;
+/// Where the tunnel's own road stops past the West Portal (cells): beyond it the street owns the carriageway.
+const BW_CUT_OWN_ROAD: f32 = 245.0;
+
+/// The road's height on the cut's axis `dw` cells past the West Portal (cells over the datum), from the bare earth
+/// (54.6 m flat for 30 m, then down to 52.0 m at 140 m). broadway-wgsl.ts `bwCutRoad` is the same line.
+#[inline]
+fn broadway_cut_road(dw: f32) -> f32 {
+    if dw <= 300.0 {
+        546.0
+    } else if dw <= 800.0 {
+        546.0 - (dw - 300.0) * 0.018
+    } else {
+        537.0 - (dw.min(BW_CUT_END) - 800.0) * (17.0 / 600.0)
+    }
+}
+
+/// How high the cut's retaining walls stand over its road `dw` cells past the West Portal (cells): the banks' top
+/// either side (bare earth 15 m off the axis) plus a 30 cm coping. broadway-wgsl.ts `bwCutWallTop` is the same line.
+#[inline]
+fn broadway_cut_wall_top(dw: f32) -> f32 {
+    let dw = dw.clamp(0.0, BW_CUT_END);
+    if dw <= 200.0 {
+        108.0 - dw * (15.0 / 200.0)
+    } else if dw <= 400.0 {
+        93.0 - (dw - 200.0) * (18.0 / 200.0)
+    } else if dw <= 800.0 {
+        75.0 - (dw - 400.0) * (11.0 / 400.0)
+    } else {
+        64.0 - (dw - 800.0) * (34.0 / 600.0)
+    }
+}
 
 #[inline]
 fn broadway_local_f(xf: f32, zf: f32) -> (f32, f32) {
@@ -4778,7 +4813,7 @@ fn near_broadway_tunnel(x: i32, z: i32) -> bool {
         return false;
     }
     let (d, w) = broadway_local(x, z);
-    (-210.0..=BW_LEN + 260.0).contains(&d) && (-122.0..=138.0).contains(&w)
+    (-210.0..=BW_LEN + BW_CUT_END + 10.0).contains(&d) && (-122.0..=138.0).contains(&w)
 }
 
 #[inline]
@@ -4795,7 +4830,7 @@ fn sector_near_broadway_tunnel(x_min: i32, z_min: i32, x_max: i32, z_max: i32) -
         w_lo = w_lo.min(w);
         w_hi = w_hi.max(w);
     }
-    d_hi >= -210.0 && d_lo <= BW_LEN + 260.0 && w_hi >= -122.0 && w_lo <= 138.0
+    d_hi >= -210.0 && d_lo <= BW_LEN + BW_CUT_END + 10.0 && w_hi >= -122.0 && w_lo <= 138.0
 }
 
 /// Half-width of the raised concrete central median island extending 13.5 m outside each Broadway portal.
@@ -4874,7 +4909,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
         return;
     }
     let (d, w) = broadway_local(x, z);
-    if !(-205.0..=BW_LEN + 250.0).contains(&d) || !(-116.0..=132.0).contains(&w) {
+    if !(-205.0..=BW_LEN + BW_CUT_END).contains(&d) || !(-116.0..=132.0).contains(&w) {
         return;
     }
     let y_hi = low_y + SIDE as i32;
@@ -5224,12 +5259,12 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                 emit_ramp(rows, fy + wall_h_f, floor_g + wh, kind(CONCRETE, grey(2)));
             }
         }
-        // Smooth 2.5 cm West Portal concrete retaining walls (skip pilasters so fine runs never carve behind pilasters).
-        if d > BW_LEN + 3.0 && d <= BW_LEN + 245.0 && (w.abs() - 86.0).abs() < 0.8 {
+        // Smooth 2.5 cm West Portal cut retaining walls: smooth vertical faces from the portal to the cut's end.
+        if d > BW_LEN + 3.0 && d <= BW_LEN + BW_CUT_END && (w.abs() - 86.0).abs() < 0.8 {
             let dw = d - BW_LEN;
-            let pilaster = dw <= 210.0 && (dw as i32).rem_euclid(60) < 5;
-            if !pilaster {
-                let wall_top = if dw <= 190.0 { 108 } else { 108 - (((dw - 190.0) / 55.0) * 60.0) as i32 };
+            {
+                let floor_g = if dw > BW_CUT_OWN_ROAD { (broadway_cut_road(dw) + 0.5).floor() as i32 } else { floor_g };
+                let wall_top = broadway_cut_wall_top(dw) as i32;
                 let mut m = [0u8; 4];
                 for sz in 0..4usize {
                     let zf = bz + (sz as f32 + 0.5) * 0.25;
@@ -5241,7 +5276,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                 }
                 emit_xz_mask(rows, m, floor_g + 6, floor_g + wall_top, &|y| {
                     let dy = y - floor_g;
-                    let k_in = if dy >= wall_top - 4 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) };
+                    let k_in = if dy >= wall_top - 3 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) };
                     (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
                 });
             }
@@ -5332,7 +5367,7 @@ fn tunnel_rail_rows(x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
 /// Where the red pipe railing stands along the West Portal cut's raised walkways (cells from the axis), how far
 /// along it runs (cells past the portal), and its kind: as street photos of the cut show it (#704).
 const BW_CUT_RAIL_W: f32 = 80.9;
-const BW_CUT_RAIL_END: f32 = 236.0;
+const BW_CUT_RAIL_END: f32 = BW_CUT_END - 4.0;
 const BW_CUT_RAIL: Kind = kind(STEEL, colour(0, 5));
 
 /// 1.25 cm (8x8x8) red pipe railing on the West Portal cut's walkways: a top rail 1.0 m and a mid rail 0.5 m over
@@ -5347,7 +5382,7 @@ fn cut_rail_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Run>)
         return;
     }
     // The walkway's top is 5 cells over the road (`broadway_tunnel_at`'s cut branch), so the rail stands on dy = 6.
-    let fy = broadway_approach_y(d, w, Some(ground_f));
+    let fy = if dw > BW_CUT_OWN_ROAD { broadway_cut_road(dw) } else { broadway_approach_y(d, w, Some(ground_f)) };
     let base8 = (((fy + 0.5).floor() as i32) + 6) * 8;
     let y8_lo = low_y * 8;
     let y8_hi = (low_y + SIDE as i32) * 8;
@@ -5396,7 +5431,7 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         return None;
     }
     let (d, w) = broadway_local(x, z);
-    if !(-205.0..=BW_LEN + 250.0).contains(&d) {
+    if !(-205.0..=BW_LEN + BW_CUT_END).contains(&d) {
         return None;
     }
     if !(-116.0..=132.0).contains(&w) {
@@ -5464,52 +5499,55 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         return None;
     }
 
-    // Exterior West Portal open cut (d in BW_LEN+3..BW_LEN+250): C1-blended elevation, raised central median island,
-    // clean full-width asphalt roadway, and 1952 poured-concrete cut retaining walls.
+    // Exterior West Portal open cut (d in BW_LEN+3..BW_LEN+BW_CUT_END): C1-blended road and a raised central median
+    // island out to `BW_CUT_OWN_ROAD`, then the street's own carriageway; along its whole length raised walkways and
+    // smooth vertical poured-concrete retaining walls whose coping follows the banks' top (`broadway_cut_wall_top`).
     if d > BW_LEN + 3.0 {
         let dw = d - BW_LEN;
+        let own_road = dw <= BW_CUT_OWN_ROAD;
+        let wall_top = broadway_cut_wall_top(dw) as i32;
+        // Past the tunnel's own road, heights are over the cut's measured road line, not the column's ground.
+        let dy = if own_road { dy } else { mid - (broadway_cut_road(dw) + 0.5).floor() as i32 };
         if dy < -3 || dy > 112 {
             return None;
         }
-        let med_h = broadway_median_half(dw, 8.0);
-        if med_h > 0.0 && w.abs() <= med_h {
-            if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
-            if dy <= 3 {
-                if dy == 3 && w.abs() >= med_h - 1.3 { return Some(kind(CONCRETE, colour(4, 3))); }
-                return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+        if own_road {
+            let med_h = broadway_median_half(dw, 8.0);
+            if med_h > 0.0 && w.abs() <= med_h {
+                if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
+                if dy <= 3 {
+                    if dy == 3 && w.abs() >= med_h - 1.3 { return Some(kind(CONCRETE, colour(4, 3))); }
+                    return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+                }
+                if dw >= 122.0 && dw <= 134.0 && w.abs() <= (med_h - 1.0).max(1.2) && dy <= 8 {
+                    return Some(if dy == 6 { kind(STEEL, grey(12)) } else { kind(CONCRETE, colour(4, 4)) });
+                }
+                if dw >= 117.0 && dw <= 121.0 && w.abs() <= 1.2 && dy <= 14 {
+                    return Some(if dy >= 11 { kind(CONCRETE, colour(4, 4)) } else { kind(STEEL, grey(3)) });
+                }
+                return None;
             }
-            if dw >= 122.0 && dw <= 134.0 && w.abs() <= (med_h - 1.0).max(1.2) && dy <= 8 {
-                return Some(if dy == 6 { kind(STEEL, grey(12)) } else { kind(CONCRETE, colour(4, 4)) });
+            if w.abs() < 79.0 {
+                if (-1..=0).contains(&dy) { return Some(kind(ASPHALT, OWN)); }
+                if (-3..-1).contains(&dy) { return Some(kind(CONCRETE, grey(8))); }
+                if (1..=14).contains(&dy) { return Some(0); }
+                return None;
             }
-            if dw >= 117.0 && dw <= 121.0 && w.abs() <= 1.2 && dy <= 14 {
-                return Some(if dy >= 11 { kind(CONCRETE, colour(4, 4)) } else { kind(STEEL, grey(3)) });
-            }
+        } else if w.abs() < 79.0 {
             return None;
         }
-        if w.abs() < 79.0 {
-            if (-1..=0).contains(&dy) { return Some(kind(ASPHALT, OWN)); }
-            if (-3..-1).contains(&dy) { return Some(kind(CONCRETE, grey(8))); }
-            if (1..=14).contains(&dy) { return Some(0); }
-            return None;
-        }
-        if (79.0..=108.0).contains(&w.abs()) {
-            let wall_top = if dw <= 190.0 { 108 } else { 108 - (((dw - 190.0) / 55.0) * 60.0) as i32 };
-            let pilaster = dw <= 210.0 && (dw as i32).rem_euclid(60) < 5;
-            let wall_inner = if pilaster { 83.5 } else { 86.0 };
-            if w.abs() < wall_inner {
+        if (79.0..=112.0).contains(&w.abs()) {
+            if w.abs() < 86.0 {
+                // The raised walkway (50 cm) at the foot of each wall; the red pipe railing on it is `cut_rail_rows`.
                 if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
                 if dy <= 5 {
-                    if dy == 5 && w.abs() <= 80.4 { return Some(kind(CONCRETE, colour(4, 3))); }
                     return Some(if dy == 5 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
                 }
-                if dy <= wall_top { return Some(0); }
-                return None;
+                return if own_road && dy <= wall_top { Some(0) } else { None };
             }
             if dy <= 0 { return Some(kind(CONCRETE, grey(6))); }
             if dy <= wall_top {
-                if dy >= wall_top - 4 { return Some(kind(CONCRETE, grey(2))); }
-                if pilaster { return Some(kind(CONCRETE, grey(3))); }
-                return Some(kind(CONCRETE, grey(4)));
+                return Some(if dy >= wall_top - 3 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) });
             }
         }
         return None;
@@ -6531,7 +6569,7 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
                 112
             } else if d_hi >= BW_LEN - 14.0 {
                 BW_WEST_H
-            } else if d_lo <= 14.0 {
+            } else if d_lo <= BW_EH_DEPTH {
                 BW_EAST_H
             } else {
                 BW_CROWN + 4
@@ -9345,6 +9383,26 @@ mod tests {
             assert!(rails.iter().any(|r| r.kind == BW_CUT_RAIL), "red pipe railing on the {side} walkway of the West cut");
             let top = rails.iter().map(|r| r.y).max().unwrap_or(0) as f32 / 8.0;
             assert!((top - (545.0 + 6.0 + 10.0)).abs() <= 1.0, "top rail about 1 m over the walkway (top at {top})");
+        }
+        // The cut's smooth vertical retaining walls run on past the tunnel's own approach, as far as the banks stand
+        // over the road (the photo look's I frame sees 25 to 60 m past the portal), with the railing along them.
+        for dw in [300.0f32, 600.0, 1000.0] {
+            let d = BW_LEN + dw;
+            let floor_g = (broadway_cut_road(dw) + 0.5).floor() as i32;
+            for side in [-1.0f32, 1.0] {
+                let cell = |w: f32, dy: i32| {
+                    let x = BW_PX_I + (BW_PX_F + d * BW_UX + side * w * BW_VX).floor() as i32;
+                    let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + side * w * BW_VZ).floor() as i32;
+                    broadway_tunnel_at(x, floor_g + dy, z, 1, Some(floor_g as f32))
+                };
+                let top = broadway_cut_wall_top(dw) as i32;
+                assert!(top >= 40, "dw={dw}: the banks stand 4 m or more over the road here (wall {top})");
+                for dy in (6..=top).step_by(4) {
+                    assert!(cell(88.0, dy).is_some_and(|k| material(k) == CONCRETE), "dw={dw} side={side}: vertical wall face at dy={dy}");
+                }
+                assert!(cell(82.0, 5).is_some_and(|k| material(k) == CONCRETE), "dw={dw} side={side}: raised walkway");
+                assert_eq!(cell(60.0, 20), None, "dw={dw}: the street owns the carriageway past the tunnel's approach");
+            }
         }
     }
 

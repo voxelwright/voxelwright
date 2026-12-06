@@ -56,6 +56,28 @@ fn bwFloorSlope(d: f32) -> f32 {
   return s;
 }
 
+// The West cut's road line and wall height past the portal (cells): bay.rs broadway_cut_road / broadway_cut_wall_top.
+fn bwCutRoad(dw: f32) -> f32 {
+  var y = 546.0;
+  if (dw > 800.0) { y = 537.0 - (min(dw, 1400.0) - 800.0) * (17.0 / 600.0); }
+  else if (dw > 300.0) { y = 546.0 - (dw - 300.0) * 0.018; }
+  return y;
+}
+
+fn bwCutWallTop(dwIn: f32) -> f32 {
+  let dw = clamp(dwIn, 0.0, 1400.0);
+  var h = 64.0 - (dw - 800.0) * (34.0 / 600.0);
+  if (dw <= 200.0) { h = 108.0 - dw * (15.0 / 200.0); }
+  else if (dw <= 400.0) { h = 93.0 - (dw - 200.0) * (18.0 / 200.0); }
+  else if (dw <= 800.0) { h = 75.0 - (dw - 400.0) * (11.0 / 400.0); }
+  return floor(h);
+}
+
+// The floor a West cut surface stands on: the tunnel's own approach out to 24.5 m, then the measured road line.
+fn bwCutFloor(d: f32) -> f32 {
+  return select(floor(bwFloorY(d) + 0.5), floor(bwCutRoad(d - 5838.302) + 0.5), d - 5838.302 > 245.0);
+}
+
 fn bwMedianHalf(distOut: f32, baseHalf: f32) -> f32 {
   var mh = -1.0;
   if (distOut >= 0.0 && distOut <= 135.0) {
@@ -151,12 +173,12 @@ fn bwSurface(
     let lp = (ro - o) + rd * t;
     let atX = wxI + i32(floor(lp.x));
     let atZ = wzI + i32(floor(lp.z));
-    if (atX >= 511900 && atX <= 518800 && atZ >= 664850 && atZ <= 666500) {
+    if (atX >= 511000 && atX <= 518800 && atZ >= 664850 && atZ <= 666580) {
       let rx = f32(wxI - 518304) + lp.x;
       let rz = f32(wzI - 665182) + lp.z - 0.6;
       let d = rx * -0.9859887 + rz * 0.1668122;
       let w = rx * 0.1668122 + rz * 0.9859887;
-      if (d >= -360.0 && d <= 6220.0 && abs(w) <= 125.0) {
+      if (d >= -360.0 && d <= 7250.0 && abs(w) <= 125.0) {
         let fy = bwFloorY(d);
         let dy = wy - fy;
         let tB = clamp(d / 5838.302, 0.0, 1.0);
@@ -471,8 +493,11 @@ fn bwSurface(
             res.albedo = max(baseW + vec3f(micro), vec3f(0.08)) * (1.0 - 0.12 * joint);
             res.rough = 0.84;
             done = true;
-          } else if (d > 5840.0 && d <= 6088.0 && stuff == 7u && abs(w) >= 78.2 && abs(w) <= 109.0 && dy >= 0.2 && dy <= 112.0) {
-            // West Portal monumental 1952 poured-concrete cut retaining walls, pilasters & outer pedestrian walks.
+          } else if (d > 5840.0 && d <= 7238.302 && stuff == 7u && abs(w) >= 78.2 && abs(w) <= 112.6
+              && wy - bwCutFloor(d) >= 0.2 && wy - bwCutFloor(d) <= 112.0) {
+            // West Portal cut: smooth vertical poured-concrete retaining walls with form-tie lines and panel joints, the
+            // raised walkways at their feet, a pale coping following the banks' top (bay.rs broadway_cut_wall_top).
+            let dy = wy - bwCutFloor(d);
             let nRet = vec3f(-wSide * 0.1668122, 0.0, -wSide * 0.9859887);
             if (nIn.y > 0.5) {
               res.n = vec3f(0.0, 1.0, 0.0);
@@ -486,9 +511,10 @@ fn bwSurface(
             let formH = markPeriodic(dy, 8.0, 0.14, aa) * (1.0 - smoothstep(300.0, 900.0, t));
             let joint = markPeriodic(d - 5838.302, 60.0, 0.28, aa);
             let micro = (noise2(vec2f(d * 0.22, dy * 0.22)) - 0.5) * 0.028 + (noise2(vec2f(d * 0.06, dy * 0.06)) - 0.5) * 0.032;
-            let isYellowCurb = dy <= 5.4 && abs(w) < 81.2;
-            let isCoping = dy >= 103.5;
-            let baseC = select(select(vec3f(0.38, 0.375, 0.365), vec3f(0.49, 0.485, 0.472), isCoping), albedoIn, isYellowCurb);
+            let isWalk = dy <= 6.4 && abs(w) < 86.0;
+            let isCoping = dy >= bwCutWallTop(d - 5838.302) - 3.5;
+            let streak = noise2(vec2f(d * 0.8, dy * 0.03)) * 0.05;
+            let baseC = select(select(vec3f(0.40, 0.395, 0.38) - vec3f(streak), vec3f(0.50, 0.495, 0.48), isCoping), vec3f(0.46, 0.455, 0.44), isWalk);
             res.albedo = max(baseC + vec3f(micro), vec3f(0.08)) * (1.0 - 0.10 * formH - 0.16 * joint);
             res.rough = 0.85;
             done = true;
