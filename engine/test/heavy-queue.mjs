@@ -58,6 +58,10 @@ try {
     submit(env, ['gpu', '--label', 'c', ...marker(file, 'c', 200)])
     await sleep(50)
     submit(env, ['bake', '--prio', 'high', '--label', 'd', join(home, 'no-such.glb'), '--id', 'zz'])
+    // While a job runs, heavy.lock is held for it (until 2026-12-05 a bake's lock could go mid-bake): a lane still on
+    // flock cannot take it.
+    const midway = spawnSync('flock', ['-n', join(home, '.village', 'heavy.lock'), 'true']).status
+    check(midway === 1, `heavy.lock is held for the whole of a running job (flock -n exit ${midway})`)
     await logged(home, 4)
     const done = log(home)
     const byLabel = Object.fromEntries(done.map((e) => [e.label, e]))
