@@ -839,12 +839,12 @@ export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, control
 /**
  * Visits each cell of a look that lies in one of a mesh car's tyre cylinders (#584), the cylinders this pass draws its
  * wheels in (`profile`, the record's `heroWheels`, about `motor.feet`' hubs along the car). `share` is the cell's
- * distance from the hub over the tyre's radius. The one owner of which cells a wheel takes: the bake fills them
+ * distance from the hub over the tyre's radius, `angle` its angle round the hub (radians). The one owner of which cells a wheel takes: the bake fills them
  * (`fillTyres`) and a woken car empties them (`stripTyres`) before its arches are carved.
  */
 function eachTyreCell(
   size: readonly [number, number, number], per: number, low: readonly [number, number, number],
-  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, visit: (idx: number, share: number) => void,
+  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, visit: (idx: number, share: number, angle: number) => void,
 ): void {
   const [w, h, d] = size
   const alongX = (motor.front & 3) < 2
@@ -861,9 +861,9 @@ function eachTyreCell(
       for (let l = l0; l <= l1; l++) {
         if (Math.abs((l + 0.5) / per + lowL - p.centerLat) > p.width / 2) continue
         for (let a = a0; a <= a1; a++) {
-          const r = Math.hypot((a + 0.5) / per + lowA - hub, up)
+          const da = (a + 0.5) / per + lowA - hub, r = Math.hypot(da, up)
           if (r > p.radius) continue
-          visit(alongX ? (y * d + l) * w + a : (y * d + a) * w + l, r / p.radius)
+          visit(alongX ? (y * d + l) * w + a : (y * d + a) * w + l, r / p.radius, Math.atan2(up, da))
         }
       }
     }
@@ -871,17 +871,36 @@ function eachTyreCell(
 }
 
 /**
+ * Whether a cell of a wheel's rim disc (`share` of the tyre's radius, at `angle`) is metal: the hub, the lip and the
+ * spokes as `look` draws them (`spokes`, `paired` arms 0.24 rad either side of each), the gaps between them dark. A
+ * disc all of the rim's colour reads as a toy's hubcap (#584).
+ */
+export function rimMetal(share: number, angle: number, rimShare: number, look: Pick<WheelLook, 'spokes' | 'paired'> = {}): boolean {
+  if (share <= rimShare * 0.28 || share >= rimShare * 0.86) return true
+  const spokes = look.spokes ?? 5, step = (2 * Math.PI) / spokes
+  // A spoke about 7 cm wide on a 25 cm rim: its half angle at this radius, never under a cell's worth.
+  const half = Math.max(0.09, 0.075 / share)
+  const off = (x: number) => { const m = ((x % step) + step) % step; return Math.min(m, step - m) }
+  return look.paired ? Math.min(off(angle - 0.12), off(angle + 0.12)) < half * 0.6 : off(angle) < half
+}
+
+/**
  * Fills a mesh car's empty tyre cylinders in a look with `tyre` cells, and the inner `rim` share of each radius with
- * `rim` cells (#584). A mesh car's arches are baked empty, for the wheels this pass draws; but a parked car before it
- * wakes, a traffic car and a garage portrait are drawn from its looks alone, and without these they float. Only empty
- * cells are filled. Returns how many it filled.
+ * `rim` cells where it is metal (`rimMetal`), the rest `tyre`-dark (#584). A mesh car's arches are baked empty, for the
+ * wheels this pass draws; but a parked car before it wakes, a traffic car and a garage portrait are drawn from its
+ * looks alone, and without these they float. Only empty cells are filled. Returns how many it filled.
  */
 export function fillTyres(
   kinds: Uint16Array, size: readonly [number, number, number], per: number, low: readonly [number, number, number],
   motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, tyre: number, rim: number, rimShare: number,
+  look: Pick<WheelLook, 'spokes' | 'paired'> = {},
 ): number {
   let n = 0
-  eachTyreCell(size, per, low, motor, profile, (idx, share) => { if (!kinds[idx]) { kinds[idx] = share <= rimShare ? rim : tyre; n++ } })
+  eachTyreCell(size, per, low, motor, profile, (idx, share, angle) => {
+    if (kinds[idx]) return
+    kinds[idx] = share <= rimShare && rimMetal(share, angle, rimShare, look) ? rim : tyre
+    n++
+  })
   return n
 }
 

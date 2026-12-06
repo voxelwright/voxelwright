@@ -6,7 +6,8 @@
 //
 // For each car with `heroWheels`, each outside look (per <= 4: the cabin look is finer) must fill most of each wheel's
 // tyre cylinder; and its fine look, woken (stripped and carved as page/living.ts `wear` does), must keep no cell in a
-// drawn wheel's cylinder (no doubled tyre) while each foot has a drawn wheel (no gap).
+// drawn wheel's cylinder (no doubled tyre) while each foot has a drawn wheel (no gap); and no rim face may be one
+// colour from hub to lip (spokes and dark gaps, as the drawn wheel has).
 //
 //   node test/mesh-car-wheels.mjs                    the fixture (test/fixtures/mesh-car-wheels), then the pinned
 //                                                    release's cars in dist-sf when there is a build
@@ -21,6 +22,9 @@ import { here } from './kit.mjs'
 
 /** The share of each wheel's tyre cylinder a look must fill. */
 const FILLED = 0.5
+/** The most of a rim's face between hub and lip one kind may take: a disc of one colour is a toy's hubcap, where the
+ * drawn wheel has spokes and dark gaps (the first filled portraits, #584). */
+const ONE_KIND = 0.85
 
 /** A look's cells as kinds (sf/cars.mjs `runsOf`: LEB128 count, palette index). */
 function kindsOf(look) {
@@ -48,6 +52,22 @@ export function wheelFill(car, look, cells = kindsOf(look)) {
   })
 }
 
+/** For each wheel, the share of its rim face between hub and lip (as `tyreKindsOf` sizes it) its commonest kind takes,
+ * over the cells the look has there; null where the look has none (empty arches). */
+export function rimSameness(car, look, cells = kindsOf(look)) {
+  const rimShare = tyreKindsOf(car.motor.wheels, 0).rimShare, out = car.heroWheels.map(() => new Map())
+  const fine = look
+  car.heroWheels.forEach((p, i) => {
+    const one = { feet: car.heroWheels.map((q, j) => (j === i ? q : { ...q, radius: 0 })) }
+    const marked = new Uint16Array(cells.length)
+    fillTyres(marked, fine.size, fine.per, fine.low, car.motor, one, 1, 2, rimShare * 0.8)
+    const hub = new Uint16Array(cells.length)
+    fillTyres(hub, fine.size, fine.per, fine.low, car.motor, { feet: one.feet.map((q) => ({ ...q, radius: q.radius * rimShare * 0.3 })) }, 1, 1, 1)
+    for (let k = 0; k < cells.length; k++) if (marked[k] === 2 && !hub[k] && cells[k]) out[i].set(cells[k], (out[i].get(cells[k]) ?? 0) + 1)
+  })
+  return out.map((m) => { const n = [...m.values()].reduce((a, b) => a + b, 0); return n ? Math.max(...m.values()) / n : null })
+}
+
 /** A woken car's fine look as page/living.ts `wear` makes it: its tyres emptied, then its arches carved. Returns how
  * many cells of it are left in its drawn wheels' cylinders, and how many feet have no drawn wheel. */
 export function woken(car, look, cells = kindsOf(look)) {
@@ -69,8 +89,13 @@ function checkCar(id, car, looks = car.looks.filter((l) => l.per <= 4).map((l) =
     let line = `tyre cylinders filled ${fill.map((f) => `${Math.round(f * 100)}%`).join(' ')}`
     let awake = true
     if (look.per === 4) {
+      const same = rimSameness(car, look, cells)
+      if (same.some((s) => s !== null && s > ONE_KIND)) awake = false
+      line += `; rim face one kind ${same.map((s) => (s === null ? '-' : `${Math.round(s * 100)}%`)).join(' ')}`
+    }
+    if (look.per === 4) {
       const { doubled, gaps } = woken(car, look, cells)
-      awake = doubled === 0 && gaps === 0
+      awake &&= doubled === 0 && gaps === 0
       line += `; woken: ${doubled} cells left in the drawn wheels, ${gaps} feet without one`
     }
     console.log(`  ${good && awake ? 'ok  ' : 'FAIL'} ${id} look per ${look.per}: ${line}`)
@@ -91,11 +116,17 @@ if (!dirs.length) {
   const kinds = tyreKindsOf(car.motor.wheels, 0), profile = { feet: car.heroWheels }
   const tyred = old.map(({ look, cells }) => {
     const out = cells.slice()
-    fillTyres(out, look.size, look.per, look.low, car.motor, profile, kinds.tyre, kinds.rim, kinds.rimShare)
+    fillTyres(out, look.size, look.per, look.low, car.motor, profile, kinds.tyre, kinds.rim, kinds.rimShare, car.motor.wheels)
     const a = stripTyres(out, look.size, look.per, look.low, car.motor, profile), b = stripTyres(cells, look.size, look.per, look.low, car.motor, profile)
     assert.ok(a.every((k, i) => k === b[i]), `per ${look.per}: filling added cells outside the cylinders a woken car empties`)
     return { look, cells: out }
   })
+  // A rim filled in one colour, as the first filled bake did, must fail.
+  const flat = old[0].cells.slice()
+  fillTyres(flat, old[0].look.size, 4, old[0].look.low, car.motor, profile, kinds.rim, kinds.rim, kinds.rimShare)
+  const flatSame = rimSameness(car, old[0].look, flat)
+  assert.ok(flatSame.every((s) => s > ONE_KIND), `a one-colour rim reads as one (${flatSame.join(' ')})`)
+  console.log(`  ok   fixture filled with one-colour rims: rim face one kind ${flatSame.map((s) => `${Math.round(s * 100)}%`).join(' ')}, a hubcap`)
   checkCar('patrol (fixture, filled)', car, tyred) || failures.push('fixture')
   const dist = resolve(here, 'dist-sf', 'sf'), pin = join(dist, 'current.json')
   if (existsSync(pin)) dirs.push(join(dist, JSON.parse(readFileSync(pin, 'utf8')).manifest, '..', 'cars'))

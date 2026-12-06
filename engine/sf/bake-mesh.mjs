@@ -5494,7 +5494,7 @@ export function bakeGlbToCar(opts) {
   const tyred = (kinds, size, lookPer) => {
     if (!tyreProfile) return kinds
     const out = kinds.slice()
-    fillTyres(out, size, lookPer, [0, 0, 0], motor, tyreProfile, tyreKinds.tyre, tyreKinds.rim, tyreKinds.rimShare)
+    fillTyres(out, size, lookPer, [0, 0, 0], motor, tyreProfile, tyreKinds.tyre, tyreKinds.rim, tyreKinds.rimShare, wheels ?? {})
     return out
   }
   const looks = [
