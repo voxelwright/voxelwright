@@ -34,7 +34,8 @@ import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT,
 import { BUDGET as HELD, TIER, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
-import { mark, TILE_SWAP } from './pace-probe.ts'
+import { mark, FAR_UPLOAD } from './pace-probe.ts'
+import { streamFar } from './stream-probe.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { PACKS_ENABLED, isPackCached, readPackedBytes } from './pack.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -995,8 +996,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       }
       const t0 = performance.now()
       const res = work()
-      uploadFrameMs += performance.now() - t0
+      const ms = performance.now() - t0
+      uploadFrameMs += ms
       uploadFrameBytes += bytes
+      streamFar(ms, bytes)
       return res
     })
     uploadGate = run.then(() => {}, () => {})
@@ -1029,7 +1032,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
           device.queue.writeBuffer(buffer, 0, faces)
-          mark(TILE_SWAP)
+          mark(FAR_UPLOAD)
           const sections = head.sections.map((s) => {
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0

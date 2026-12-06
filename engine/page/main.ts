@@ -1,5 +1,6 @@
-import { createHeroRenderer, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
-import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { createHeroRenderer, heroCacheStats, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
+import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type HeroPosed, type VehicleHero } from './hero-vehicle.ts'
+import { nearestPosed, setStreetMesh, streetMeshOn, type StreetMeshCar } from './street-mesh.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
 //
@@ -121,6 +122,8 @@ import { footing } from './arrival.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, stepFrameClock } from './steer.ts'
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
+import { parseSetup, readResolutionPrefs, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
+import { createGraphicsSetup, levelSheds } from './graphics-setup.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
 import { initPwa } from './pwa.ts'
 import { createSocial, type SocialCandidate, type SocialController } from './social.ts'
@@ -129,6 +132,7 @@ import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
 import { paceClockWords, paceOn, paceProbe, paceRan, PACE_CLOCK_PHASE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
+import { streamProbe } from './stream-probe.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -168,6 +172,10 @@ setCrashTier(phone)
 // A hero car's per-pixel paint/trim mask (#584): capped at 1024 on a phone, and off for an A/B with `?surfaceMask=0`.
 setHeroSurfaceMaskTier(phone)
 setHeroSurfaceMask(query.get('surfaceMask') !== '0')
+// Sleeping street cars of a mesh model draw their hero mesh (#584, street-mesh.ts): off unless `?streetMesh=1`.
+setStreetMesh(query.get('streetMesh') === '1')
+/** With `streetMesh` on, how many hero cars nearest the eye keep see-through glass (`?heroGlassMax=`). */
+const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? 6) || 0)
 // An unknown `?crashMode=` keeps the default rather than stopping the page.
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 /** The world's pool of cells on the GPU (MiB) and its makers of sectors, by device class (bay.ts `BUDGETS`): a tablet has less than a laptop (#81). */
@@ -612,6 +620,7 @@ async function main() {
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
     : world.levels
   world.farFrom = nearLevels.length
+  world.leadAsks = query.get('nearlead') === '1'; world.askOnAnswer = query.get('asknow') === '1'
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
@@ -888,8 +897,8 @@ async function main() {
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })
   }
-  /** Whether the governor has shed a quality step (res-governor.ts `QUALITY_STEPS`): the hooks below apply each. */
-  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step)
+  /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the Graphics quality level (graphics-setup.ts `levelSheds`): the hooks below apply each. (`shedAll` in `engine.off` sheds them all, for costing them.) */
+  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step) || levelSheds(preset, step) || off.has('shedAll')
   let target: Offscreen | null = null
   const fit = () => {
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.)
@@ -928,6 +937,8 @@ async function main() {
   const takenOff = new Set<number>()
   // A realm with street life (#450, street.ts) has its own people, on its own pavements: made below, once there are living things to get into.
   let streetLife: Street | null = null
+  /** Sleeping street cars drawn as their hero mesh this frame (street-mesh.ts, #584). */
+  let streetMeshCars: readonly StreetMeshCar[] = []
   let neighborhood: Neighborhood | null = null
   let social: SocialController | null = null
   /** The people seen in the last frame, by their seed (#166): who a vehicle or a blow can knock down. */
@@ -1134,11 +1145,14 @@ async function main() {
   type Preset = keyof typeof PRESETS
   const addressed = flags & (SHADOWS | MIRRORS)
   let preset: Preset = 'high'
-  // The frame rate and dynamic resolution, as the Sky panel's Frame rate bank, switch and manual slider have them: the
-  // frame rate (30 or 60 FPS, or the screen's own rate = 0) is what drawing is locked at (`pacing.rate`) and, with
-  // dynamic resolution on, what the march's scale is steered for (`steer`); with it off, the scale is pinned at the
-  // slider's. Independent of Graphics presets: neither affects the other.
+  // The Graphics preset and dynamic resolution, as the Sky panel's Preset bank, switch and manual slider have them:
+  // Quality and Performance are the two modes (the frame rate is the display's whole fraction pacing.ts picks, never a
+  // number the player chooses); Custom has its own graphics quality (the level above), motion blur, dynamic resolution
+  // and frame-rate limit, and starts from the preset it was chosen on. Changing any of Custom's controls on a preset
+  // is Custom. (The engineer's `target` 30, 60 or 0 and `?fps=max` are the frame rates the checks and --bench ask for.)
   const RATES = [30, 60, 0] as const
+  // (graphics-setup.ts holds the choice; `steered` and `scale` are read by what it keeps, so it is made below.)
+  let choice: ReturnType<typeof createGraphicsSetup>
   const WINDOW_EFFECTS: readonly WindowEffect[] = ['ambilight', 'equalizer', 'off']
   let windowEffect: WindowEffect = 'ambilight'
   const setWindowEffect = (mode: WindowEffect, keep = true) => {
@@ -1149,7 +1163,7 @@ async function main() {
   }
   const steered = () => !fixed && !pacing.governor.pinned
   // (`v: 2` since #704: before it, the landing pinned TSR Quality's 0.67 and any Settings change saved that pin as the player's.)
-  const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ v: 2, auto: steered(), scale, target: pacing.rate })) } catch { /* this visit only */ } }
+  const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
@@ -1189,13 +1203,24 @@ async function main() {
     // (Storage may be refused, a private window: the choice is then this visit's.)
     if (keep) try { save.prefs.setItem('village.graphics', p) } catch { /* this visit only */ }
   }
-  /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.30 to 1.00). An address's `?scale=` wins over it. */
-  const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
-    if (fixed) return
+  choice = createGraphicsSetup({
+    pacing,
+    level: (level, keep) => draws(level, keep),
+    dynamicResolution: () => { if (!fixed) { pacing.governor.unpin(); scale = pacing.governor.scale } },
+    upscaler: (keep) => { if (!upscalePinned) setUpscaleMode(hasCompute && taaAsked ? 'tsr' : 'off', keep) },
+    changed: (setup) => telemetry?.event('graphics_preset', { setup }),
+  }, () => keepResolution())
+  /** The preset and Custom's values: `setup` picks the preset, `limit` is Custom's frame-rate limit, `auto` turns dynamic resolution on or off and `scale` pins a manual scale (0.30 to 1.00); `target` (30, 60 or 0 for every refresh) is the engineer's frame rate. An address's `?scale=` wins over the resolution. */
+  const resolve = (to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; limit?: FpsLimit }, keep = true) => {
     const prevScale = scale, prevAuto = steered(), prevRate = pacing.rate
-    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) pacing.setRate(to.target)
-    if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
-    else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
+    if (to.setup !== undefined && parseSetup(to.setup)) choice.choose(to.setup, keep)
+    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) choice.setEngineerRate(to.target as 0 | 30 | 60)
+    if (to.limit !== undefined) { if (keep) choice.custom(); choice.setLimit(to.limit, keep) }
+    if (!fixed) {
+      if (keep && (to.auto !== undefined || to.scale !== undefined)) choice.custom()
+      if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
+      else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
+    }
     if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
       telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }
@@ -1208,19 +1233,6 @@ async function main() {
       if (kept && kept in PRESETS) draws(kept as Preset, false)
       const keptFx = save.prefs.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
-      const res = JSON.parse(save.prefs.getItem('village.resolution') ?? 'null') as { v?: unknown; auto?: unknown; scale?: unknown; target?: unknown } | null
-      if (res && typeof res === 'object') {
-        const next: { scale?: number; auto?: boolean; target?: number } = {}
-        if (typeof res.target === 'number') next.target = res.target
-        // A pin saved before #704 at the old landing default (TSR Quality, 0.67) was the page's choice, not the player's.
-        const oldDefault = res.v !== 2 && res.auto === false && typeof res.scale === 'number' && Math.abs(res.scale - 0.67) < 0.005
-        if (res.auto === true || oldDefault) next.auto = true
-        else if (res.auto === false || typeof res.scale === 'number') {
-          next.auto = false
-          if (typeof res.scale === 'number') next.scale = res.scale
-        }
-        resolve(next, false)
-      }
       const up = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       if (up && typeof up === 'object') {
         if (!upscalePinned && typeof up.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(up.mode)) {
@@ -1230,24 +1242,35 @@ async function main() {
           setUpscaleSharpness(up.sharpness, false)
         }
       }
+      const prefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
+      if (prefs) {
+        const next: { scale?: number; auto?: boolean } = {}
+        if (prefs.auto !== undefined) next.auto = prefs.auto
+        if (prefs.scale !== undefined) next.scale = prefs.scale
+        resolve(next, false)
+      }
+      // (A preset puts its own values back: a Quality or Performance that was kept is the preset as it was left, and with
+      // nothing kept the page is Performance. Custom is what the kept graphics, upscaler, blur and limit say.)
+      choice.load(prefs)
     } catch { /* storage may be unavailable */ }
   }
   // Apply the landing defaults and saved choices before the first frame is queued.
   if (podiumHost) setUpscalePreset('quality', false)
   if (LOCAL || podiumHost) keptGraphics()
-  // (`?mode=quality` locks at the tier's Quality rate, `?mode=performance` draws every refresh: for this visit, over the kept rate.)
-  if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
+  // (`?mode=quality` or `?mode=performance` is that Graphics preset for this visit, over the kept one. `?fps=max` is the
+  // engineer's way to draw every refresh, for this visit too: Custom, Match display.)
+  choice.address(query)
   const graphics = {
-    presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
-    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed }), set: resolve },
-    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => pacing.setMotionBlur(strength) },
+    presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) { choice.custom(); draws(p as Preset) } },
+    resolution: { get: () => ({ scale, auto: steered(), setup: choice.setup, limit: choice.limit, target: pacing.rate, fixed, lockedFps: pacing.lockedFps, refreshHz: pacing.refreshHz }), set: resolve },
+    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => { choice.custom(); pacing.setMotionBlur(strength) } },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
       get: () => ({ mode: upscaleMode, preset: currentUpscalePreset(), sharpness: taaSharpness, available: !!taaPass }),
-      setMode: (m: UpscaleMode) => setUpscaleMode(m),
-      setPreset: (p: UpscalePreset) => setUpscalePreset(p),
-      setSharpness: (s: number) => setUpscaleSharpness(s),
+      setMode: (m: UpscaleMode) => { choice.custom(); setUpscaleMode(m) },
+      setPreset: (p: UpscalePreset) => { choice.custom(); setUpscalePreset(p) },
+      setSharpness: (s: number) => { choice.custom(); setUpscaleSharpness(s) },
     },
   }
   own.keys.set('KeyH', () => { flags ^= HEAT })
@@ -1263,7 +1286,8 @@ async function main() {
   // With the frame-pace probe on (`?pace=1`, #704) the clock is also the probe's: a fifth phase (pace-probe.ts
   // `PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs time the probe's GPU buckets. The probe
   // stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
-  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, rate: () => pacing.rate, clocked: gpu.canTime })
+  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, targetMs: () => pacing.interval, refreshMs: () => pacing.refreshMs, clocked: gpu.canTime })
+  streamProbe.start({ on: query.get('stream') === '1', frames: Number(query.get('pace-frames')) || undefined })
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
     resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
@@ -1290,6 +1314,7 @@ async function main() {
   /** How many tiles this frame has room for: `budget` is the frame's time (ms), `moving` whether the eye moved. */
   const sunMost = (budget: number, moving: boolean): number => {
     if (sunRoom.fixed !== null) return sunRoom.fixed
+    if (off.has('sun')) return 0
     if (!moving) { sunRoom.owed = 0; return SUN_TILES_A_FRAME }
     // Quality step `sunTilesHalfShare` (res-governor.ts): half the share while the governor sheds it.
     const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
@@ -1339,6 +1364,8 @@ async function main() {
   let paused = false, saying = ''
   /** Parts of a frame left out, by name, for finding what a slow frame is spent on: pieces, crumbs, puffs, flames, spoil. */
   const off = new Set<string>()
+  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.mjs, #704.)
+  march.ablate = off
   const OVERLAY_STAGES = ['under', 'tracks', 'wheels', 'pieces', 'signs', 'people', 'crumbs'] as const
   /** Last frame's merged TBDR overlay render pass stats (#165): `passes` (0 or 1), `merged` sub-passes recorded into it, and active stage names. */
   const overlayPasses = {
@@ -1545,11 +1572,19 @@ async function main() {
   let workbenchLights: ((sink: LocalLightSink, phases: number) => void) | null = null
   let shaderProbeGpu: ShaderProbeGpu | null = null
   let probeSrgbCanvas: OffscreenCanvas | null = null
+  /** The march's first draws with a shade pipeline already told to the recorder (#707). */
+  let coldShadeSeen = 0
   let pendingShaderProbe: {
     uvs: readonly (readonly [number, number])[]
     resolve: (v: ShaderProbeBreakdown[]) => void
     reject: (e: unknown) => void
   } | null = null
+  /** What drew each of `uvs` (0..1 of the target) on the next frame, and its shading terms (shader-probe.ts). */
+  const probePixels = (uvs: readonly (readonly [number, number])[]) => new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
+    if (lost) { rejectProbe(new Error('WebGPU device lost')); return }
+    if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
+    pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
+  })
   const applyKnobsToSubsystems = () => {
     const kv = march.knobs.values
     march.tubeLights.setKnobOverrides(kv.tubeIntensity, kv.floorGloss)
@@ -1625,8 +1660,13 @@ async function main() {
     })
   }
   let rainTime = 0
-  const frame = (now: number) => {
+  /** Whether `burst` is drawing frames back to back: a frame it draws asks for no next one. */
+  let bursting = false
+  const frame = (now: number, inBurst?: boolean) => {
     if (lost) return
+    // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
+    if (bursting && inBurst !== true) { requestAnimationFrame(frame); return }
+    streamProbe.raf(now)
     try {
     // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
     // they are handed is the time since the last frame drawn. (Two milliseconds short still counts, so 60 Hz gives 30.)
@@ -1636,6 +1676,7 @@ async function main() {
     // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
     if (!pacing.due(now)) return
     paceProbe.frameStart(now)
+    streamProbe.frameStart(now, world.stats)
     const began = mark = performance.now()
     const rawGap = Math.max(0, now - frameClock.last)
     // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
@@ -1680,7 +1721,7 @@ async function main() {
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
     shot?.after(dt)
-    const budget = pacing.rate ? Math.max(1000 / pacing.rate, screenMs) : fastestMs
+    const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
     if (!discontinuity) steer(budget, gap, resting)
     // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
     stepSpells(dt)
@@ -1718,6 +1759,8 @@ async function main() {
     ownHold(v)
     lap('steer')
     const indoors = Boolean(interiorSys?.active)
+    // (Never last frame's: their skins may have been released since.)
+    streetMeshCars = []
     if (!resetInProgress) {
       fallOn(dt)
       lap('fallOn')
@@ -1731,6 +1774,8 @@ async function main() {
           streetLife?.frame(dt * worldRate, v)
           neighborhood?.frame(v)
         }
+        // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
+        streetMeshCars = streetLife ? streetLife.meshCars(v) : []
       }
       lap('street')
     } else {
@@ -2097,7 +2142,7 @@ async function main() {
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
       const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
       if (!march.under) {
-        if (!podiumActive && !studioDarkBackdrop) farModel.draw(encoder, to, extView)
+        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, extView)
         // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
         if (!indoors && !studioDarkBackdrop && volCloudsActive && volClouds) {
           volClouds.compositeSky(encoder, {
@@ -2129,18 +2174,20 @@ async function main() {
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!indoors && !off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
-      const heroPieces = heroRenderer && !off.has('pieces') && !indoors
+      const heroPieces = heroRenderer && !off.has('pieces') && !off.has('hero') && !indoors
         ? falling.list().filter(p => p.hero && p.cell > 0) : []
+      // Awake cars' worn pieces and sleeping street cars' poses, drawn by one path (#584).
+      const heroPosed: HeroPosed[] = heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length ? [...heroPieces, ...streetMeshCars] : heroPieces
       // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
       // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
       // frame, a cut, a weather change, or when the probed car changes (its origin jumps without a camera cut).
       // Resident podium cars keep their skins in offstage bays. Reflections follow the one on the turntable.
       const probeHero = podiumHost && heroPieces.length > 1
         ? heroPieces.reduce((nearest, piece) => Math.abs(piece.pos[0]) < Math.abs(nearest.pos[0]) ? piece : nearest)
-        : heroPieces[0]
+        : heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
       const probeHeroChanged = probeHero !== undefined && probeHero !== lastProbeHero
       if (probeHero !== undefined) lastProbeHero = probeHero
-      const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain
+      const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
         ? march.updateEnvProbe(encoder, probeHero.pos, {
             cameraCut: cameraCut || taaReset || probeHeroChanged,
             fog: fogLvl,
@@ -2149,13 +2196,13 @@ async function main() {
           })
         : null
       const prepareHero = (target: Offscreen, camera: View, temporal?: OverlayTemporal, reflected = false) => {
-        if (!heroRenderer || !heroPieces.length) return undefined
+        if (!heroRenderer || !heroPosed.length) return undefined
         const origin: [number, number, number] = [Math.floor(camera.eye[0] / 64) * 64, Math.floor(camera.eye[1] / 64) * 64, Math.floor(camera.eye[2] / 64) * 64]
         const rebase = (c: View): View => ({ ...c, eye: [c.eye[0] - origin[0], c.eye[1] - origin[1], c.eye[2] - origin[2]] })
         const local = rebase(camera)
         // The rider's own car shows its cabin assemblies from inside regardless of distance LOD (#584).
         const riddenAt = alive.inside && alive.riding !== null ? alive.where(alive.riding)?.at : undefined
-        const instances = heroPieces.flatMap(p => {
+        const instances = heroPosed.flatMap(p => {
           const radius = Math.hypot(...p.born.size) * p.cell
           const delta = p.pos.map((n, i) => n - camera.eye[i])
           const dot = (axis: readonly number[]) => delta[0] * axis[0] + delta[1] * axis[1] + delta[2] * axis[2]
@@ -2170,9 +2217,19 @@ async function main() {
           const instance = heroInstance(p, origin, { cameraDistCells, insideCabin })
           if (!instance) return []
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
-          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })].map(instance => ({ instance, depth }))
+          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })].map(instance => ({ instance, depth, dist: cameraDistCells }))
         }).sort((a, b) => b.depth - a.depth)
         if (!instances.length) return undefined
+        // Each hero with see-through glass costs two copies of the target and two passes (`recordHeroGlass`): with the
+        // street's cars drawn as meshes, only the nearest `heroGlassMax` keep it and the rest draw dark smoked panes.
+        // The same rule for an awake car and a sleeping one, so waking changes nothing (#584).
+        if (streetMeshOn()) {
+          const glassy = instances.filter(({ instance }) => !instance.opaqueGlass)
+          if (glassy.length > HERO_GLASS_MAX) {
+            const keep = new Set(glassy.slice().sort((a, b) => a.dist - b.dist).slice(0, HERO_GLASS_MAX).map(e => e.instance.skin))
+            for (const e of instances) if (!e.instance.opaqueGlass && !keep.has(e.instance.skin)) e.instance = { ...e.instance, opaqueGlass: true }
+          }
+        }
         const frame = heroRenderer.prepare({
           vp: viewProjection(local, target.size[0] / target.size[1], NEAR, FAR), eye: local.eye, origin,
           sun: [...march.sun.s, reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
@@ -2558,6 +2615,9 @@ async function main() {
     laps.present = presentMs
     spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
     telemetry?.onPresented(canvas)
+    // A first draw with a `march-shade` pipeline: on WebKit its Metal compiles now, on the GPU's serial queue, and can
+    // hold the page for seconds; the crash box writes it at once so a tab that dies in it says so (#707).
+    if (march.coldShadeDraws !== coldShadeSeen) { coldShadeSeen = march.coldShadeDraws; telemetry?.event('cold_draw', { n: coldShadeSeen }) }
     lap('draw')
     over.frame(project, playedHud?.parts())
     interiorSys?.projectOverlay(project)
@@ -2636,6 +2696,7 @@ async function main() {
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
     drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width); drawnScale.shed = pacing.governor.shed
     paceProbe.frameEnd(laps, engineFrame, drawnScale)
+    streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       telemetry?.error(err, 'frame')
@@ -2648,8 +2709,29 @@ async function main() {
         over.notice(`A frame error occurred: ${msg.slice(0, 140)}`, 6000)
       }
     } finally {
-      if (!lost) requestAnimationFrame(frame)
+      if (!lost && !bursting) requestAnimationFrame(frame)
     }
+  }
+  /**
+   * Debug only (#704, scripts/frame-ledger.mjs): `n` whole frames drawn back to back, with no screen refresh waited for,
+   * and what each took, ms: `ms` until the GPU had done them all (the frame's cost at the device's own pace, the GPU's
+   * where it is the slower), `cpuMs` on this thread. Chrome on a Mac cannot be made to draw past the refresh rate, so
+   * a frame under a refresh long is timed this way or not at all. The screen's own frames wait meanwhile, and what was
+   * handed to the GPU before is done first, so the burst's frames are all it has; each is drawn in a task of its own,
+   * as a frame is, so its commands go to the GPU while the next is encoded. The world's time moves by what they took.
+   */
+  const burst = async (n = 24) => {
+    const turn = new MessageChannel()
+    const nextTask = () => new Promise<void>((done) => { turn.port1.onmessage = () => done(); turn.port2.postMessage(0) })
+    bursting = true
+    try {
+      await device.queue.onSubmittedWorkDone()
+      const t0 = performance.now()
+      let cpu = 0
+      for (let i = 0; i < n; i++) { const t = performance.now(); frame(t, true); cpu += performance.now() - t; await nextTask() }
+      await device.queue.onSubmittedWorkDone()
+      return { frames: n, ms: (performance.now() - t0) / n, cpuMs: cpu / n }
+    } finally { bursting = false; turn.port1.close() }
   }
   /** When the first picture was drawn and when the world round the eye was first whole: ms since the page was asked for. */
   const seen = { first: 0, near: 0, whole: 0 }
@@ -3383,7 +3465,7 @@ async function main() {
     const out: WheelVehicle[] = []
     const drive = alive.wheelDrive
     for (const t of alive.things) {
-      if (!t.alive || !rollsOnCarWheels(t.motor, t.controls)) continue
+      if (!t.alive || t.lookHeld || !rollsOnCarWheels(t.motor, t.controls)) continue
       const piece = moving.get(t.id)
       if (!piece) continue
       const active = drive && drive.id === t.id ? drive : null
@@ -3433,6 +3515,8 @@ async function main() {
         fwdSpeed: 0,
       })
     }
+    // Sleeping street cars drawn as their mesh have their wheels drawn as a living car's are (#584).
+    for (const w of streetMeshCars.length && streetLife ? streetLife.meshWheels() : []) out.push(w)
     return out
   }
   /** The top of what is under a place, looked for down from `y` (cells): a kerb, a roof, a bridge as well as the ground. */
@@ -4564,7 +4648,7 @@ async function main() {
   }
 
   // For the checks, and for looking round from the console.
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     pillars,
@@ -4962,6 +5046,8 @@ async function main() {
       fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
       facePool,
+      heroRenderer: loadHeroRenderer,
+      ...(query.get('streetModel') ? { onlyModel: query.get('streetModel')! } : {}),
       robotaxis,
       // Street life loads and keeps the squares ahead of a fast eye too (#651), and routes the cars the game steers on
       // the city's junction graph (#669, guide/macro-routing.md), which the build folds from the release's street graphs
@@ -5232,7 +5318,7 @@ async function main() {
     // In a lobby it stays folded, as it is on the roof alone (#526).
     first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
     if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
-    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution and preset: { scale, auto, setup, limit, target, fixed }; set with any of scale, auto, setup, limit and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; limit?: FpsLimit }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'engineSound', { get: () => ({ setting: engineSound, playing: soundVoice?.ai ? (soundVoice.ai.simEngines ? 'sim' : 'shared') : null, simEngine: soundVoice?.ai?.simEngine ?? null }), set: (m: EngineSound) => setEngineSound(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
@@ -5333,7 +5419,7 @@ async function main() {
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate } }))
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */ get streetMesh() { return streetMeshOn() }, set streetMesh(on: boolean) { setStreetMesh(on) }, /** How many sleeping street cars drew their mesh this frame. */ get streetMeshCount() { return streetMeshCars.length }, /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */ get heroCache() { return heroRenderer ? heroCacheStats(device) : [] }, /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */ probePixels, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })
   const carSummon = createCarSummon({
@@ -5637,6 +5723,7 @@ async function main() {
     },
     paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
     done: () => telemetry?.event('garage'),
+    phase: (phase) => telemetry?.event('garage_phase', { phase }),
     shot: (by) => { shot = by },
     eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
     tall: () => laid.h > laid.w,
@@ -5973,8 +6060,8 @@ async function main() {
     features,
     raceTuner,
     perf: {
-      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile },
-      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) },
+      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { choice.choose(m, false) }, get profile() { return pacing.profile },
+      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) }, get lockedFps() { return pacing.lockedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
       get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
     },
     rubber: { get stamped() { return tireRubber.stamped } },
@@ -6062,11 +6149,7 @@ async function main() {
         tubeLights: march.tubeLights,
         knobs: march.knobs,
         onKnobsChange: () => { applyKnobsToSubsystems(); resetTaa() },
-        probePixels: (uvs) => new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
-          if (lost) { rejectProbe(new Error('WebGPU device lost')); return }
-          if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
-          pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
-        }),
+        probePixels: (uvs) => probePixels(uvs),
         setWorkbenchLights: (fn) => { workbenchLights = fn },
         setEnvironment: setWorkbenchEnvironment,
         getEnvironment: () => (podiumActive ? 'podium' : 'city'),

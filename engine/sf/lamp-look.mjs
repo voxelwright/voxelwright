@@ -1,4 +1,4 @@
-// Reads a car's drawn lamp signature off its own frames (#584): the gate the workbench runs on every headlamp crop of
+// Reads a car's drawn lamp signature off its own frames (#584): the check the workbench warns on and the scorecard gates on every headlamp crop of
 // a car whose registry `lamps` draw no amber (no brow, white side lenses). Every hero used to draw the Richter's amber
 // brow and amber side lenses, which the steiner's round lamps and intake blades and the patrol's bumper hooks showed.
 import { heroLamps } from './hero-vehicles.mjs'
@@ -25,15 +25,15 @@ export function amberShare({ width, height, data }) {
 }
 
 /**
- * Throws when hero `id`'s lamps draw no amber and the crop `roi` (one of `LAMP_GATE_CROPS`) shows more than
- * `MAX_AMBER_SHARE` of it; returns the share it read, or null when the gate does not apply.
+ * The share of amber `image` (a crop `roi`) shows when hero `id`'s lamps draw none, or null when the gate does not apply.
+ * It never throws: an amber crop must not stop a workbench run before its scorecard is written. The scorecard's
+ * `lamp-amber` gate (sf/gates/lamp-amber.mjs) fails on `amberShare(...) > MAX_AMBER_SHARE`, and `amberOver` is the same test.
  */
 export function amberGate(id, roi, image) {
   const lamps = heroLamps(id)
   if (!lamps || lamps.brow || lamps.aux !== 'white' || !LAMP_GATE_CROPS.includes(roi)) return null
-  const share = amberShare(image)
-  if (share > MAX_AMBER_SHARE) {
-    throw new Error(`Hero "${id}" crop ${roi} draws ${(share * 100).toFixed(2)}% amber; its lamps (sf/hero-vehicles.mjs) have no brow and white side lenses`)
-  }
-  return share
+  return amberShare(image)
 }
+
+/** True when `share` (from `amberGate`) is over the limit. */
+export const amberOver = (share) => share !== null && share > MAX_AMBER_SHARE

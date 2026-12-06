@@ -1404,6 +1404,11 @@ export interface Piece {
   /** A thing not yet made, drawn pale and seen through. */
   ghost?: boolean
   /**
+   * Its hero mesh is drawn in its place (a sleeping street car of a mesh model, street-mesh.ts, #584): left out of
+   * the colour, glass and probe passes, still a shadow caster and still lit by its own lamps.
+   */
+  meshDrawn?: boolean
+  /**
    * Dynamic vehicle lamp state (#26): `[brake, reverse, headlight, frontAxis]`.
    * `brake` 0..1.5 (1 braking, >1 handbrake), `reverse` 0..1, `headlight` 0..2 (1 low beam, >1 high beam),
    * `frontAxis` 1:+x, 2:-x, 3:+z, 4:-z (0 or omitted: inactive static lamp material).
@@ -2231,7 +2236,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let staged = 0
       for (let idx = 0; idx < n && staged < maxSlots; idx++) {
         const piece = liveList[idx]
-        if (!piece.cell || !piece.count) continue
+        if (!piece.cell || !piece.count || piece.meshDrawn) continue
         const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
         const m00 = 1 - 2 * (y * y + z * z), m10 = 2 * (x * y + z * w), m20 = 2 * (x * z - y * w)
         const m01 = 2 * (x * y - z * w), m11 = 1 - 2 * (x * x + z * z), m21 = 2 * (y * z + x * w)
@@ -2340,7 +2345,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
-        if (!piece.cell || !piece.count) {
+        if (!piece.cell || !piece.count || piece.meshDrawn) {
           if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) { release(piece.bent.mesh); piece.bent = undefined }
           continue
         }
@@ -2484,7 +2489,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
 
       if (advanceHistory) for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
-        if (!piece.cell || !piece.count) { piece.hasPrev = false; continue }
+        if (!piece.cell || !piece.count || piece.meshDrawn) { piece.hasPrev = false; continue }
         piece.prevPos[0] = piece.pos[0]; piece.prevPos[1] = piece.pos[1]; piece.prevPos[2] = piece.pos[2]
         piece.prevRot[0] = piece.rot[0]; piece.prevRot[1] = piece.rot[1]; piece.prevRot[2] = piece.rot[2]; piece.prevRot[3] = piece.rot[3]
         piece.hasPrev = true

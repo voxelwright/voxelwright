@@ -210,7 +210,19 @@
   "guide/engine-page.md": {
     "pace-report.json": "Written by scripts/frame-pace.mjs into its --out folder.",
     "out/ring.json": "Written by scripts/frame-pace.mjs into its --out folder.",
+    "ledger.json": "Written by scripts/frame-ledger.mjs into its --out folder.",
+    "ledger.md": "Written by scripts/frame-ledger.mjs into its --out folder.",
+    "out/ledger/ledger.json": "Written by scripts/frame-ledger.mjs into its --out folder.",
     "out/before.json": "Written by scripts/frame-pace.mjs into its --out folder.",
-    "out/after.json": "Written by scripts/frame-pace.mjs into its --out folder."
+    "out/after.json": "Written by scripts/frame-pace.mjs into its --out folder.",
+    "out/before/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/after/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/before/v40/pace-report.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/after/v40/pace-report.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "stream.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "stream-report.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/stream/v20/stream.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/stream/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder."
   }
 }

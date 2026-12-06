@@ -1762,7 +1762,7 @@ pub(crate) fn rasterize_view_ids(
 // Both texture evidence and triangle identity use the same projection, pixel
 // centers and edge test. The caller owns visibility and pixel payload.
 #[inline]
-fn sample_triangle_views(
+pub(crate) fn sample_triangle_views(
     [p0, p1, p2]: [[f32; 3]; 3],
     [wf, hf, df]: [f32; 3],
     sf: f32,
