@@ -158,6 +158,7 @@ override USE_GI: bool = false;
 override USE_RESTIR: bool = false;
 override USE_WATER_CAUSTICS: bool = false;
 override AUTOTILE: bool = true;
+override TERRACE_SUN: bool = true;
 
 const INDOORS = 0.45;
 // Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
@@ -607,6 +608,28 @@ fn sunMapTap(sl: SunLevel, L: u32, uvCenter: vec2f, dBase: f32, slopeU: f32, slo
   let lit = step(r, dTap);
   let bDist = select(0.0, max(r - dTap, 0.0), r > dTap);
   return vec2f(lit, bDist);
+}
+
+// A street on a hill is terraces a cell high (the ground's posts every half metre, rounded to cells), and each
+// riser shades the cell or two of tread below it when the sun comes from up the hill: dark lines across both lanes
+// every metre or two on any grade (#704). The real street is one smooth slope, which the sun lights whole while it
+// stands higher than the grade. So a tread that the sun's maps call shaded asks whether what is towards the sun is
+// only the next terrace: the ground one cell higher, of the same stuff as the tread, with air over it, within the
+// reach of that cell's shadow. A kerb (other stuff), a car, a wall or a stair two cells high is none of those and
+// keeps its shadow. Asked only for treads already found shaded, so a lit road pays nothing for it.
+fn terraceUpSun(c: vec3i, level: u32, stuff: u32) -> bool {
+  let across = length(g.sun.xz);
+  if (g.sun.y <= 0.0 || across < 1e-4) { return false; }
+  let way = g.sun.xz / across;
+  let reach = min(ceil(across / g.sun.y) + 1.0, 6.0);
+  for (var k = 1.0; k <= reach; k += 1.0) {
+    let o = vec2i(round(way * k));
+    let next = c + vec3i(o.x, 1, o.y);
+    let kind = kindAt(next, level);
+    if (kind == 0u) { continue; }
+    return (kind & 15u) == stuff && !solidAt(next + vec3i(0, 1, 0), level);
+  }
+  return false;
 }
 
 fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) -> f32 {
@@ -1225,6 +1248,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var face = n;
   let ground = rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u;
   var slope = false;
+  // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
+  var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
   if (ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvh.cells;
     let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
@@ -1237,6 +1262,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       n = vec3f(0.0, 1.0, 0.0);
       face = n;
       slope = true;
+      tread = hit.level <= 2u;
     }
   }
   ${world.options.surveyedWalls ? `if (ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u) {
@@ -1347,19 +1373,27 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (shadows > 0u && direct > 0.0) {
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
-    if (g.sunMaps != 0u) { sunny = sunlitSoft(at, geomN, hit.level, px, v0Center); }
-    if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
-      let o = at + geomN * (0.05 / lvh.scale);
-      var past = 0.0;
-      var level = hit.level;
-      sunny = 1.0;
-      for (var k = 0; k < 24; k++) {
-        let s = shadeTrace(o, g.sun, past, level, 96u, hit.t * g.pixel * 2.0, 0.04, true, false);
-        if (s.t < 0.0) { break; }
-        if ((((s.kind & 15u) != 11u || s.level > 1u) && ((s.kind & 79u) != 76u || s.level > 2u)) || k == 23) { sunny = 0.0; break; }
-        past = leavingShadow(o, g.sun, s);
-        level = s.level;
+    // The second pass asks from a cell higher, where the next terrace is level with the tread (terraceUpSun). One
+    // call of each in the text: every call is a copy in the compiled shader.
+    var sunAt = at;
+    for (var pass = 0u; pass < 2u; pass++) {
+      sunny = -1.0;
+      if (g.sunMaps != 0u) { sunny = sunlitSoft(sunAt, geomN, hit.level, px, v0Center); }
+      if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
+        let o = sunAt + geomN * (0.05 / lvh.scale);
+        var past = 0.0;
+        var level = hit.level;
+        sunny = 1.0;
+        for (var k = 0; k < 24; k++) {
+          let s = shadeTrace(o, g.sun, past, level, 96u, hit.t * g.pixel * 2.0, 0.04, true, false);
+          if (s.t < 0.0) { break; }
+          if ((((s.kind & 15u) != 11u || s.level > 1u) && ((s.kind & 79u) != 76u || s.level > 2u)) || k == 23) { sunny = 0.0; break; }
+          past = leavingShadow(o, g.sun, s);
+          level = s.level;
+        }
       }
+      if (pass == 1u || !TERRACE_SUN || !tread || sunny >= 0.999 || !terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { break; }
+      sunAt = at + vec3f(0.0, 1.0 / lvh.scale, 0.0);
     }
     var sunVis = max(sunny, 0.0);
     if (sunVis > 0.001 && shadeExtra.atmoInfo.z > 0.5) {

@@ -748,6 +748,8 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
 
 /** `?autotile=0` (#226): faces drawn as their cell alone, without the trims their neighbours give them (for A/B at one camera). */
 export const AUTOTILE_ON = new URLSearchParams(globalThis.location?.search ?? '').get('autotile') !== '0'
+/** `?terraceSun=0` (#704): a hill's cell terraces shade the tread below each step again (march-shade.ts `terraceUpSun`), for A/B at one camera. */
+export const TERRACE_SUN_ON = new URLSearchParams(globalThis.location?.search ?? '').get('terraceSun') !== '0'
 
 /**
  * Architectural auto-tiling (#226): a face of a fine cell takes trim from the cells round it, as building blocks do,
@@ -1826,6 +1828,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
         USE_WATER_CAUSTICS: useCaustics && !isUnder && !readback ? 1 : 0,
         AUTOTILE: AUTOTILE_ON ? 1 : 0,
+        TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
       },
       targets: shadeTargets(mirrors, targetFormat, readback),
     },
@@ -3428,6 +3431,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
               USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
               AUTOTILE: AUTOTILE_ON ? 1 : 0,
+              TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
             },
             targets: [{ format: s.format, writeMask: 0 }],
           },
