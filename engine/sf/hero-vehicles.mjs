@@ -386,6 +386,8 @@ const HEROES = {
     powertrain: 'combustion',
     badges: false,
     colours: ['white', 'silver', 'black', 'red', 'blue', 'green'],
+    // Its references show a thin slit headlamp whose one guide turns at its outer end (strip is the nearest style; its guide runs along the top), no amber, and a full-width tail bar.
+    lamps: { head: 'strip', brow: false, aux: 'white', tail: 'bar' },
     glbs: ['pious-v1-fair.glb'],
     glb: join(BENCH, 'pious-v1', 'out', 'pious-v1-fair.glb'),
     // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id pious` (paint normals only).
@@ -429,6 +431,8 @@ const HEROES = {
     powertrain: 'combustion',
     badges: false,
     colours: ['white', 'silver', 'red', 'blue', 'green', 'beige'],
+    // Its references show angular guides round twin projectors, an amber indicator at the headlamp's outer corner, and two tail blades joined at their outer end.
+    lamps: { head: 'blade', brow: false, aux: 'amber', tail: 'pincer' },
     glbs: ['rove-v1-fair.glb'],
     glb: join(BENCH, 'rove-v1', 'out', 'rove-v1-fair.glb'),
     // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id rove` (paint normals only).
