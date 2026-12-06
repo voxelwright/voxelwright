@@ -2,7 +2,7 @@
 // them, with no GPU and no page.
 //   - choosing a preset sets its mode's lock and puts its values back (Graphics quality High, the full film shutter, dynamic resolution on);
 //   - a control only Custom shows, used on Quality or Performance, makes it Custom with what it had (the lock included), so nothing jumps;
-//   - Custom's frame-rate limit and Max FPS: unlimited draws every refresh; a typed limit is held at or under;
+//   - Custom's frame-rate limit and Max FPS: Match display draws every refresh; a typed limit is held at or under;
 //   - what is kept, and what the old frame rate (30, 60, Max FPS) becomes; `?mode=` over the kept choice; the engineer's frame rate (--bench).
 //
 //   node test/graphics-setup.mjs
@@ -11,6 +11,8 @@ import assert from 'node:assert/strict'
 const { pacingFeature: pacing } = await import('../page/features/pacing.ts')
 const { createGraphicsSetup } = await import('../page/graphics-setup.ts')
 const { readResolutionPrefs } = await import('../page/perf-mode.ts')
+const { LEVEL_SHED, levelSheds } = await import('../page/graphics-setup.ts')
+const { QUALITY_STEPS } = await import('../page/res-governor.ts')
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
@@ -77,12 +79,11 @@ ok('choosing Quality after Custom puts Quality back, including its lock, whateve
   choice.choose('custom'); choice.setLimit({ fps: 120 }); assert.equal(pacing.lockedFps, 82.5)
   choice.choose('quality'); assert.equal(pacing.lockedFps, 33); assert.equal(pacing.mode, 'quality')
 })
-ok('Custom\'s limit: Match display and Unlimited draw every refresh; a rate holds at or under it; the preset\'s lock is the preset\'s until it is set', () => {
+ok('Custom\'s limit: Match display draws every refresh; a rate holds at or under it; the preset\'s lock is the preset\'s until it is set', () => {
   const { choice } = page()
   choice.choose('custom')
   assert.equal(pacing.lockedFps, 55, 'as Performance left it')
   choice.setLimit({ fps: 0 }); assert.equal(pacing.interval, 0); assert.equal(pacing.lockedFps, 165)
-  choice.setLimit({ fps: 0, unlimited: true }); assert.equal(pacing.interval, 0)
   choice.setLimit({ fps: 45 }); assert.ok(Math.abs(pacing.lockedFps - 41.3) < 0.2, `${pacing.lockedFps}`)
   choice.setLimit({ fps: 30 }); assert.ok(Math.abs(pacing.lockedFps - 27.5) < 0.2); assert.equal(pacing.mode, 'quality', 'a limit of 30 or under has the film shutter')
   choice.setLimit({ fps: 60 }); assert.equal(pacing.lockedFps, 55); assert.equal(pacing.mode, 'performance')
@@ -100,12 +101,12 @@ ok('what is kept: the preset, and Custom\'s limit only in Custom; the version is
   choice.choose('quality', false); choice.setLimit({ fps: 50 }, false)
   assert.equal(picture.kept, before, 'a visit\'s own choice (?mode=) is not kept')
 })
-ok('the old frame rate becomes a preset: 30 FPS is Quality, 60 FPS Performance, Max FPS Custom with Unlimited; and it is applied', () => {
+ok('the old frame rate becomes a preset: 30 FPS is Quality, 60 FPS Performance, Max FPS Custom with Match display; and it is applied', () => {
   for (const [old, setup, fps] of [[30, 'quality', 33], [60, 'performance', 55], [0, 'custom', 165]]) {
     const { choice } = page('custom')
     choice.load(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: old }))
     assert.equal(choice.setup, setup); assert.equal(pacing.lockedFps, fps, `${old} FPS`)
-    if (old === 0) assert.deepEqual(choice.limit, { fps: 0, unlimited: true })
+    if (old === 0) assert.deepEqual(choice.limit, { fps: 0 })
   }
 })
 ok('a kept Custom comes back as it was, limit included, and a kept preset as the preset', () => {
@@ -120,13 +121,13 @@ ok('a kept Custom comes back as it was, limit included, and a kept preset as the
   c.choice.load(readResolutionPrefs({ v: 3, setup: 'quality', auto: true }))
   assert.equal(c.choice.setup, 'quality'); assert.equal(pacing.lockedFps, 33)
 })
-ok('the engineer\'s frame rate (--bench: engine.perf.rate) and `?fps=max` still draw every refresh, as Custom unlimited', () => {
+ok('the engineer\'s frame rate (--bench: engine.perf.rate) and `?fps=max` still draw every refresh, as Custom, Match display', () => {
   const { choice } = page()
   choice.setEngineerRate(0)
   assert.equal(choice.setup, 'custom'); assert.equal(pacing.interval, 0); assert.equal(pacing.rate, 0)
   choice.setEngineerRate(30); assert.equal(choice.setup, 'quality'); assert.equal(pacing.lockedFps, 33)
   choice.setEngineerRate(60); assert.equal(choice.setup, 'performance')
-  const m = page(); m.choice.choose('custom', false); m.choice.setLimit({ fps: 0, unlimited: true }, false)
+  const m = page(); m.choice.choose('custom', false); m.choice.setLimit({ fps: 0 }, false)
   assert.equal(pacing.interval, 0); assert.equal(m.picture.kept, 0, '?fps=max is for this visit')
 })
 ok('`?mode=` is the preset for the visit over the kept one, and the telemetry hears each change', () => {
@@ -145,10 +146,19 @@ ok('nothing kept is the Performance preset with its own values (an older build\'
   const q = (o) => ({ get: (k) => o[k] ?? null })
   choice.address(q({ mode: 'quality' })); assert.equal(choice.setup, 'quality'); assert.equal(pacing.lockedFps, 33)
   choice.address(q({ mode: 'turbo' })); assert.equal(choice.setup, 'quality', 'not a mode')
-  choice.address(q({ fps: 'max' })); assert.equal(choice.setup, 'custom'); assert.equal(pacing.lockedFps, 165); assert.deepEqual(choice.limit, { fps: 0, unlimited: true })
+  choice.address(q({ fps: 'max' })); assert.equal(choice.setup, 'custom'); assert.equal(pacing.lockedFps, 165); assert.deepEqual(choice.limit, { fps: 0 })
   assert.equal(picture.kept, 0, 'none of it is kept')
   choice.load(readResolutionPrefs({ v: 3, setup: 'custom', limit: { fps: 100 } })); choice.address(q({ mode: 'performance' }))
   assert.equal(choice.setup, 'performance', '?mode= over a kept Custom')
+})
+
+ok('Graphics quality holds governor quality steps shed: Low all three, Medium the fog\'s, High none', () => {
+  assert.deepEqual([...QUALITY_STEPS], ['fogHalfRate', 'giHalfRate', 'sunTilesHalfShare'], 'the steps, cheapest to lose first')
+  const shed = (level) => QUALITY_STEPS.filter((step) => levelSheds(level, step))
+  assert.deepEqual(shed('low'), ['fogHalfRate', 'giHalfRate', 'sunTilesHalfShare'])
+  assert.deepEqual(shed('medium'), ['fogHalfRate'])
+  assert.deepEqual(shed('high'), [])
+  assert.deepEqual(LEVEL_SHED, { low: 3, medium: 1, high: 0 })
 })
 
 pacing.destroy()

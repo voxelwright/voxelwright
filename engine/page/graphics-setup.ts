@@ -9,7 +9,18 @@
 // again puts that preset's values back.
 // main.ts owns the picture's state (the level, the scale, the governor); this owns the choice, and tells main.ts what
 // to set through `GraphicsSetupWiring`. Strictly erasable TypeScript, so Node tests it as it is (engine/test/graphics-setup.mjs).
+import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
 import { parseMode, parseSetup, RESOLUTION_VERSION, type FpsLimit, type GraphicsSetup, type PerfMode, type ResolutionPrefs } from './perf-mode.ts'
+
+/**
+ * Graphics quality's levels (Custom) are the Graphics presets of main.ts (shadows, mirrors) and a count of the governor's
+ * quality steps (`QUALITY_STEPS`, cheapest to lose first) held shed whatever the governor says: Low sheds all three
+ * (the fog's refresh, the global lighting's, the sun's shadow tiles), Medium the fog's, High none.
+ */
+export const LEVEL_SHED = { low: QUALITY_STEPS.length, medium: 1, high: 0 } as const
+export type GraphicsLevel = keyof typeof LEVEL_SHED
+/** Whether a Graphics quality level holds a quality step shed. */
+export const levelSheds = (level: GraphicsLevel, step: QualityStep): boolean => LEVEL_SHED[level] > QUALITY_STEPS.indexOf(step)
 
 /** What the preset sets in the page: the pacing feature's lock, and the picture's own values. */
 export interface GraphicsSetupWiring {
@@ -44,7 +55,7 @@ export interface GraphicsSetupChoice extends GraphicsSetupState {
   custom(): void
   /** Custom's frame-rate limit. */
   setLimit(limit: FpsLimit, keep?: boolean): void
-  /** The engineer's frame rate (`engine.perf.rate`, frame-pace --fps): 30 is Quality, 60 Performance, 0 (every refresh) Custom, unlimited. */
+  /** The engineer's frame rate (`engine.perf.rate`, frame-pace --fps): 30 is Quality, 60 Performance, 0 (every refresh) Custom, Match display. */
   setEngineerRate(fps: 0 | 30 | 60): void
   /**
    * What a kept choice says (perf-mode.ts `readResolutionPrefs`; null when nothing is kept): Custom as it was left, limit
@@ -52,7 +63,7 @@ export interface GraphicsSetupChoice extends GraphicsSetupState {
    * opened by an older build with a kept Low, a motion blur or a manual scale is the preset it was migrated to.)
    */
   load(prefs: Pick<ResolutionPrefs, 'setup' | 'limit'> | null): void
-  /** The address: `?mode=` is that preset for the visit, over the kept one; `?fps=max` draws every refresh (Custom, unlimited), for the visit. */
+  /** The address: `?mode=` is that preset for the visit, over the kept one; `?fps=max` draws every refresh (Custom, Match display), for the visit. */
   address(query: { get(name: string): string | null }): void
   /** What is kept of it (merged into `village.resolution`). */
   kept(): { v: number; setup: GraphicsSetup; limit?: FpsLimit }
@@ -77,7 +88,7 @@ export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => voi
       if (!parseSetup(next)) return
       if (next === 'custom') {
         if (setup !== 'custom') {
-          limit = pacing.rate === 0 ? { fps: 0, unlimited: true } : { fps: pacing.rate, from: pacing.mode }
+          limit = pacing.rate === 0 ? { fps: 0 } : { fps: pacing.rate, from: pacing.mode }
           setup = 'custom'
         }
       } else preset(next, saving)
@@ -88,13 +99,13 @@ export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => voi
     setLimit(next, saving = true) {
       limit = next
       if (next.from) pacing.setMode(next.from)
-      else pacing.setLimit(next.unlimited ? 0 : next.fps)
+      else pacing.setLimit(next.fps)
       if (saving) keep()
     },
     setEngineerRate(fps) {
       pacing.setRate(fps)
       setup = fps === 30 ? 'quality' : fps === 60 ? 'performance' : 'custom'
-      if (setup === 'custom') limit = { fps: 0, unlimited: true }
+      if (setup === 'custom') limit = { fps: 0 }
     },
     load(prefs) {
       if (prefs?.setup === 'custom') { setup = 'custom'; if (prefs.limit) self.setLimit(prefs.limit, false) }
@@ -103,7 +114,7 @@ export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => voi
     address(query) {
       const mode = parseMode(query.get('mode'))
       if (mode) self.choose(mode, false)
-      if (query.get('fps') === 'max') { self.choose('custom', false); self.setLimit({ fps: 0, unlimited: true }, false) }
+      if (query.get('fps') === 'max') { self.choose('custom', false); self.setLimit({ fps: 0 }, false) }
     },
     kept() { return { v: RESOLUTION_VERSION, setup, ...(setup === 'custom' ? { limit } : {}) } },
   }

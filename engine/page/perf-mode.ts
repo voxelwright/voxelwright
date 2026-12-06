@@ -95,16 +95,17 @@ export const clampLimit = (typed: unknown): number | null => {
   return typeof n === 'number' && Number.isFinite(n) ? Math.max(LIMIT_MIN, Math.min(LIMIT_MAX, Math.round(n))) : null
 }
 /**
- * Custom's frame-rate limit. `fps` is the most frames a second drawn, 0 for every display refresh ("Match display", and
- * "Unlimited": a browser's frames are the display's refreshes, so both draw every one). `from` says it is still the lock
- * of the preset Custom was started on (Quality's or Performance's own rounding, so nothing jumps) until the player edits it.
+ * Custom's frame-rate limit. `fps` is the most frames a second drawn, 0 for every display refresh ("Match display"; a browser's
+ * frames are the display's refreshes, so there is no faster). `from` says it is still the lock of the preset Custom was
+ * started on (Quality's or Performance's own rounding, so nothing jumps) until the player edits it.
  */
-export interface FpsLimit { readonly fps: number; readonly unlimited?: boolean; readonly from?: PerfMode }
+export interface FpsLimit { readonly fps: number; readonly from?: PerfMode }
 export const parseLimit = (said: unknown): FpsLimit | null => {
   if (!said || typeof said !== 'object') return null
   const l = said as { fps?: unknown; unlimited?: unknown; from?: unknown }
   const from = parseMode(l.from) ?? undefined
-  if (l.unlimited === true) return { fps: 0, unlimited: true }
+  // (A `unlimited` kept by the first build of the preset is every refresh, as 0 is.)
+  if (l.unlimited === true) return { fps: 0 }
   if (l.fps === 0) return { fps: 0 }
   const fps = clampLimit(l.fps)
   return fps === null ? null : from ? { fps, from } : { fps }
@@ -118,7 +119,7 @@ export interface ResolutionPrefs { readonly auto?: boolean; readonly scale?: num
 /**
  * What a kept resolution says (a parsed `village.resolution`), whatever version wrote it; null when it says nothing.
  * From before the preset was kept, the old frame rate makes one: 30 was Quality, 60 Performance, 0 (the screen's own
- * rate, Max FPS) Custom with an unlimited limit. A pin saved before v2 at the old landing default (TSR Quality's 0.67)
+ * rate, Max FPS) Custom with Match display. A pin saved before v2 at the old landing default (TSR Quality's 0.67)
  * was the page's choice, not the player's: it is dynamic resolution, not a manual scale.
  */
 export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
@@ -133,7 +134,7 @@ export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
     if (limit && out.setup === 'custom') out.limit = limit
   } else if (r.target === 30) out.setup = 'quality'
   else if (r.target === 60) out.setup = 'performance'
-  else if (r.target === 0) { out.setup = 'custom'; out.limit = { fps: 0, unlimited: true } }
+  else if (r.target === 0) { out.setup = 'custom'; out.limit = { fps: 0 } }
   const scale = typeof r.scale === 'number' && Number.isFinite(r.scale) ? r.scale : undefined
   const oldDefault = !(typeof r.v === 'number' && r.v >= 2) && r.auto === false && scale !== undefined && Math.abs(scale - 0.67) < 0.005
   if (r.auto === true || oldDefault) out.auto = true
@@ -273,27 +274,32 @@ export function createRefreshMeter(): RefreshMeter {
 }
 
 /**
- * How a lock rounds to whole refreshes (`refreshesPerFrame`): Quality's at least its rate, Performance's the nearest,
- * a tie going to the higher rate. 0.48, not 0.5: a tie is exactly half a refresh over (90 Hz asked for 60 is 1.5), and a
- * panel read as 90.1 Hz must not flip from 90 to 45 fps; anything within 4% of the tie takes the higher rate.
+ * How a lock rounds to whole refreshes (`refreshesPerFrame`): Quality's at least its rate (0.1: `floor(refresh / fps +
+ * 0.1)`), Performance's the whole fraction of the refresh nearest its rate in frames a second (`'nearest'`).
  */
-export const LOCK_ROUNDING: Readonly<Record<PerfMode, number>> = { quality: 0.1, performance: 0.48 }
+export const LOCK_ROUNDING: Readonly<Record<PerfMode, number | 'nearest'>> = { quality: 0.1, performance: 'nearest' }
+/** Two whole fractions nearer than this to 60 are one tie, which goes to the higher rate: 144 Hz read as 144.1 still gives 72, not 48. */
+const TIE_FPS = 0.5
 /** A frame-rate limit's rounding (`refreshesPerFrame`): the most frames at or under it, with 6% of a refresh of slack for a measured refresh a hair high (61 Hz read of a 60 Hz panel asked for 30 is still 2 refreshes). */
 export const LIMIT_ROUNDING = 0.94
 /** Performance draws at least this many times as many frames as Quality, or it is not a mode of its own (the same lock when it cannot). */
 export const PERFORMANCE_OVER_QUALITY = 1.5
 /**
- * Refreshes per frame for a rate on a display (#704): `floor(refreshHz / fps + rounding)`, at least 1. Rounding 0.5
- * (Performance) is the nearest whole number of refreshes: 60 on 165 Hz is 2.75 refreshes, so 3 (55 fps); on 144 Hz 2.4,
- * so 2 (72). Rounding 0.1 (Quality) keeps the rate at or just over what was asked: 30 on 165 Hz is 5.5 refreshes, so 5
- * (33 fps, not 27.5); on 144 Hz 4.8, so 4 (36, not 28.8); a 58.6 Hz reading of a 60 Hz panel is still 2 (it allows 5%
- * under at two refreshes). On 120 and 60 Hz both are exactly 30 and 60. `fps` 0, or at or above the refresh, is 1.
- * `quality` is Quality's rate when this is Performance's: it never draws fewer than `PERFORMANCE_OVER_QUALITY` times
- * Quality's frames (a refresh count of at most Quality's over 1.5, and never fewer than one refresh).
+ * Refreshes per frame for a rate on a display (#704). A number `rounding` is `floor(refreshHz / fps + rounding)`, at
+ * least 1: Quality's 0.1 keeps the rate at or just over what was asked (30 on 165 Hz is 5.5 refreshes, so 5: 33 fps, not
+ * 27.5; on 144 Hz 4.8, so 4: 36; a 58.6 Hz reading of a 60 Hz panel is still 2); a limit's 0.94 keeps it at or under.
+ * `'nearest'` (Performance) is the whole fraction of the refresh nearest `fps` in frames a second: 55 on 165 Hz, 72 on
+ * 144 Hz (72 and 48 are equally near, and the higher wins), 45 on 90 Hz, 50 on 100 Hz, 75 on 75 Hz. `fps` 0, or at or
+ * above the refresh, is 1. `quality` is Quality's rate when this is Performance's: it never draws fewer than
+ * `PERFORMANCE_OVER_QUALITY` times Quality's frames (a refresh count of at most Quality's over 1.5, and never fewer than one).
  */
-export function refreshesPerFrame(refreshHz: number, fps: number, rounding = LOCK_ROUNDING.performance, quality = 0): number {
+export function refreshesPerFrame(refreshHz: number, fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, quality = 0): number {
   if (!(fps > 0) || !(refreshHz > 0) || fps >= refreshHz) return 1
-  const n = Math.max(1, Math.floor(refreshHz / fps + rounding))
+  let n: number
+  if (rounding === 'nearest') {
+    const below = Math.max(1, Math.floor(refreshHz / fps))
+    n = Math.abs(refreshHz / (below + 1) - fps) < Math.abs(refreshHz / below - fps) - TIE_FPS ? below + 1 : below
+  } else n = Math.max(1, Math.floor(refreshHz / fps + rounding))
   if (!(quality > 0 && quality < fps)) return n
   const q = refreshesPerFrame(refreshHz, quality, LOCK_ROUNDING.quality)
   return Math.min(n, Math.max(1, Math.floor(q / PERFORMANCE_OVER_QUALITY + 1e-9)))
@@ -337,7 +343,7 @@ export interface FramePacer {
  * When the meter is told the window may have moved (`redetect`) the lock it has stays until a new refresh is agreed on,
  * and the schedule restarts, so a display being measured again never gets a half-measured lock.
  */
-export function createFramePacer(fps: number, rounding = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter(), quality = 0): FramePacer {
+export function createFramePacer(fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter(), quality = 0): FramePacer {
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
   let next = -Infinity

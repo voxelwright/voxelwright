@@ -129,12 +129,12 @@ const ENGINE_SOUND_TITLES: Record<EngineSound, string> = {
 export const SETUP_NAMES: Record<GraphicsSetup, string> = { quality: 'Quality', performance: 'Performance', custom: 'Custom' }
 export const SETUP_TITLES: Record<GraphicsSetup, string> = { quality: 'The most detail, smooth and steady', performance: 'The most responsive', custom: 'Your own graphics quality, settings and frame-rate limit' }
 const LEVEL_TITLES: Record<string, string> = { low: 'The lightest: no shadows or reflections, the finest touches eased', medium: 'Shadows, with the reflections off', high: 'Shadows and reflections, all the detail' }
-/** Custom's frame-rate limit keys: every refresh of the screen, a few common rates, or no limit (a browser draws no faster than the screen shows). */
-const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen', wide: true }, { id: 'unlimited', label: 'Unlimited', title: 'No limit: a frame for every refresh your screen offers', wide: true }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }] as const
+/** Custom's frame-rate limit keys: every refresh of the screen (a browser draws no faster than it shows), or a few common rates. */
+const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen', wide: true }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }] as const
 /** The limit key a limit is, or null when it is a typed number or still the preset's own lock. */
-export const limitKeyOf = (l: FpsLimit): string | null => (l.unlimited ? 'unlimited' : l.from ? null : l.fps === 0 ? 'display' : [30, 60, 120].includes(l.fps) ? String(l.fps) : null)
+export const limitKeyOf = (l: FpsLimit): string | null => (l.from ? null : l.fps === 0 ? 'display' : [30, 60, 120].includes(l.fps) ? String(l.fps) : null)
 /** The limit a key sets. */
-export const limitOfKey = (id: string): FpsLimit => (id === 'unlimited' ? { fps: 0, unlimited: true } : id === 'display' ? { fps: 0 } : { fps: Number(id) })
+export const limitOfKey = (id: string): FpsLimit => (id === 'display' ? { fps: 0 } : { fps: Number(id) })
 /** What the preset bank, the Graphics quality, and Custom's limit read as in the panel: one place for the markup, so a check reads what the panel draws. */
 export function realmGraphicsMarkup(levels: readonly string[]): { setups: string; levels: string; limit: string } {
   return {
@@ -197,8 +197,7 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky { inline-size: calc(var(--vx) * 172); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 7); align-items: start; }
   html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 3); align-content: start; }
   html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1 / span 2; }
-  html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
-  html:not(.first) #realm .sky .part.res { grid-column: 2; grid-row: 2; }
+  html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1 / span 2; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 3; }
   html:not(.first) #realm .sky:has(.part.saved) .part.world { grid-row: 1; }
   html:not(.first) #realm .sky .part.saved { grid-column: 1; grid-row: 2; }
@@ -231,17 +230,19 @@ const STYLE = /* css */ `
 /* The frame rate, a bank of keys under the graphics; Motion blur, a strength fader, and Dynamic resolution, a slide switch on its header row; with dynamic resolution off, a resolution fader. */
 #realm .sky .res-auto { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
 #realm .sky .res-auto .r-title { font: 600 13px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
-#realm .sky :is(.gfx-setup, .gfx-level, .fps-limit, .res-manual, .res-upscale, .blur-amount, .custom) { display: grid; gap: calc(var(--vx) * 2); }
+#realm .sky :is(.gfx-setup, .gfx-level, .fps-limit, .res-dynamic, .res-manual, .res-upscale, .blur-amount, .custom) { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky h3 { margin: 0; font: 600 12px/1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 #realm .sky .sub output { font-size: 16px; }
 #realm .sky .sub output.fps-here { font-size: 12px; white-space: nowrap; opacity: 0.8; }
-/* The Graphics preset: three keys across, Performance given the room for its longer word. Custom's frame-rate limit: Match display and Unlimited the width of two, the rates between. */
-#realm .sky .setups { grid-auto-flow: column; grid-template-columns: 1fr 1.5fr 1fr; }
-#realm .sky .limits { grid-auto-flow: row; grid-template-columns: repeat(6, 1fr); }
-#realm .sky .limits > label { grid-column: span 2; }
-#realm .sky .limits > label.wide { grid-column: span 3; }
-/* Custom is the longest the panel gets: where it is taller than the window it scrolls. */
-#realm .sky:has(.custom:not([hidden])) { max-block-size: calc(100dvh - 96px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
+/* The Graphics preset: three keys of one width, in the smaller key size so each word is inside its key (Performance is the longest); by touch the panel is too narrow for three across, so one under another. Custom's FPS limit: Match display the row wide, the rates three across under it. */
+#realm .sky .setups { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); --vx-key-size: var(--vx-key-small); }
+#realm .sky .setups > label { padding-inline: calc(var(--vx) * 1.5); }
+@media (pointer: coarse) { #realm .sky .setups { grid-auto-flow: row; grid-template-columns: 1fr; } }
+#realm .sky .limits { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); }
+#realm .sky .limits > label.wide { grid-column: 1 / -1; }
+/* Custom's groups stand a section apart, as the panel's other sections do: a group's header is under the wall of the one above it. */
+#realm .sky .custom { gap: calc(var(--vx) * 5); }
+#realm .sky .gfx-setup { margin-block-end: calc(var(--vx) * 2); }
 #realm .sky .limit-typed { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--vx) * 2); font: 400 13px/1.2 var(--vx-font); color: var(--vx-ink-quiet); }
 #realm .sky .limit-typed input { inline-size: 7.5em; min-block-size: 36px; box-sizing: border-box; padding: 0 8px; font: 600 16px/1 var(--vx-mono); font-variant-numeric: tabular-nums; text-align: end; color: var(--vx-ink); background: transparent; border: 1px solid var(--vx-ink-quiet); border-radius: 2px; }
 #realm .sky .limit-hint { margin: 0; font: 400 12px/1.3 var(--vx-font); color: var(--vx-ink-quiet); }
@@ -291,15 +292,12 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .sky .modes { grid-template-columns: repeat(3, 1fr); }
   #realm .sky .modes > label:last-child { grid-column: auto; }
   @media (orientation: portrait) { #realm .sky:has(.modes) .ticks { display: none; } }
-  /* On its side the phone is low: three columns across row 1 (world, graphics, resolution) and action buttons spanning the full foot row 2 so everything fits cleanly above the safe bottom inset. */
+  /* On its side the phone is low: two columns across row 1 (world, graphics) and action buttons spanning the full foot row 2 so everything fits cleanly above the safe bottom inset. */
   @media (orientation: landscape) {
     html:not(.first) #realm .sky { inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 24px), calc(var(--vx) * 150)); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 5); align-items: start; }
-    /* (With the resolution a third column: the panel as wide as the phone allows, clear of the Settings gear.) */
-    html:not(.first) #realm .sky:has(.part.res) { left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right)) - 72px), 636px); grid-template-columns: 1.15fr 1fr 1.1fr; }
     html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
     html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
     html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
-    html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
     html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
     html:not(.first) #realm .sky header > output { font-size: 17px; }
     html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
@@ -308,8 +306,6 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
     html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
     html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
-    /* (Quality and Performance leave the resolution's column empty: the panel is the two columns it needs.) */
-    html:not(.first) #realm .sky:has(.part.res[hidden]) { inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 24px), calc(var(--vx) * 100)); grid-template-columns: 1.15fr 1fr; left: auto; right: max(12px, env(safe-area-inset-right)); }
     html:not(.first) #realm .sky .sep { display: none; }
     /* (The sky's keys are the first view's here, first.ts: in the realm's own panel a row more runs off the screen.) */
     html:not(.first) #realm .sky .modes { display: none; }
@@ -348,17 +344,16 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     top: max(12px, calc(env(safe-area-inset-top, 0px) + 10px));
     left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
     right: auto;
-    inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
+    inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 480px);
     padding: calc(var(--vx) * 2.5) calc(var(--vx) * 4);
     gap: calc(var(--vx) * 2);
     column-gap: calc(var(--vx) * 4);
-    grid-template-columns: 1.15fr 1fr 1.1fr;
+    grid-template-columns: 1.15fr 1fr;
     align-items: start;
   }
   html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
   html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
-  html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
   html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
@@ -367,7 +362,6 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
   html:not(.first) #realm .sky .modes,
   html:not(.first) #realm .sky .sep { display: none; }
-  html:not(.first) #realm .sky:has(.part.res[hidden]) { inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 430px); grid-template-columns: 1.15fr 1fr; }
   html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
   html:not(.first) #realm .sky header > output { font-size: 17px; }
 }
@@ -431,17 +425,11 @@ export function realmControls(page: RealmPage) {
         <header class="sub g"><h3>Graphics quality</h3></header>
         ${gfx.levels}
       </div>
-      ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
-        <header class="sub"><h3>Motion blur</h3><output class="blur" aria-live="off"></output></header>
-        <span class="vx-slider"><input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter"></span>
-      </div>` : ''}
-      </div>
-      </div>` : ''}
-      ${page.graphics?.resolution ? `<div class="part res" role="group" aria-label="Resolution" hidden>
-      <div class="fps-limit">
+      ${page.graphics.resolution ? `<div class="fps-limit">
         <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
         ${gfx.limit}
       </div>
+      <div class="res-dynamic">
       <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">
         <span class="r-title">Dynamic resolution</span>
         <input type="checkbox" role="switch" class="res-auto">
@@ -454,12 +442,18 @@ export function realmControls(page: RealmPage) {
         <header class="sub"><h3>Resolution</h3><output class="res" aria-live="off"></output></header>
         <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen's pixels"></span>
       </div>
+      </div>
       ${page.graphics.upscaler ? `<div class="res-upscale">
         <header class="sub"><h3>Upscaling</h3></header>
         <div class="vx-toggle-group upscale-modes" role="radiogroup" aria-label="Upscaling">
           ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
         </div>
+      </div>` : ''}` : ''}
+      ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
+        <header class="sub"><h3>Motion blur</h3><output class="blur" aria-live="off"></output></header>
+        <span class="vx-slider"><input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter"></span>
       </div>` : ''}
+      </div>
       </div>` : ''}
       ${page.saved ? `<div class="part saved" role="group" aria-label="Saved game">
       <div class="vx-groove sep" role="separator"></div>
@@ -550,7 +544,7 @@ export function realmControls(page: RealmPage) {
   const res = page.graphics?.resolution, up = page.graphics?.upscaler, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
   const setupKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-setup]')]
   const limitKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-limit]')], limitIn = root.querySelector<HTMLInputElement>('input.limit-fps')
-  const customBox = root.querySelector<HTMLElement>('.part.gfx .custom'), resPart = root.querySelector<HTMLElement>('.part.res')
+  const customBox = root.querySelector<HTMLElement>('.part.gfx .custom')
   const upscaleModes = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-upscale]')]
   const upPresets = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-up-preset]')]
   const panel = $<HTMLElement>('.sky'), fold = $<HTMLButtonElement>('.fold')
@@ -641,7 +635,6 @@ export function realmControls(page: RealmPage) {
     if (custom !== shownCustom) {
       shownCustom = custom
       if (customBox) customBox.hidden = !custom
-      if (resPart) resPart.hidden = !custom
       if (custom && !panel.hidden && kit) {
         for (const el of panel.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch')) if (!el.closest('[hidden]')) kit.refresh?.(el)
         kit.refresh?.(panel)

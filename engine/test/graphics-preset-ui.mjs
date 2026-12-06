@@ -108,12 +108,37 @@ try {
     await p.waitForTimeout(150)
     s = await read()
     check(s.setup === 'custom' && s.setupChecked.join() === 'custom', `${size}: Custom is chosen`)
-    check(s.limit.shown && s.limit.keys.join('|') === 'Match display|Unlimited|30|60|120' && s.limit.typed?.shown && s.limit.typed.min === '20' && s.limit.typed.max === '360', `${size}: Custom has the FPS limit: ${s.limit.keys.join(', ')} and a typed field from ${s.limit.typed?.min} to ${s.limit.typed?.max}`)
+    check(s.limit.shown && s.limit.keys.join('|') === 'Match display|30|60|120' && s.limit.typed?.shown && s.limit.typed.min === '20' && s.limit.typed.max === '360', `${size}: Custom has the FPS limit: ${s.limit.keys.join(', ')} and a typed field from ${s.limit.typed?.min} to ${s.limit.typed?.max}`)
     check(/matched to your display/i.test(s.limit.hint), `${size}: the limit says in a line that it is matched to the display ("${s.limit.hint}")`)
     check(/^\d+ fps on this display$/.test(s.limit.here), `${size}: Custom shows the frame rate the limit gives ("${s.limit.here}")`)
     check(s.level.shown && s.level.keys.join() === 'Low,Medium,High' && s.level.checked.join() === 'high' && s.dyn && s.blur, `${size}: Custom has Graphics quality (${s.level.keys.join(', ')}, ${s.level.checked.join()}), dynamic resolution and motion blur`)
     check(s.fits.bottom <= s.fits.h && s.fits.top >= 0, `${size}: Custom's panel ends at ${Math.round(s.fits.bottom)} of ${s.fits.h}`)
     await shoot('custom')
+    // The order of Custom's groups, the gap between them, the Preset's keys, and the keys at the foot reached by scrolling.
+    const lay = await p.evaluate(() => {
+      const sky = document.querySelector('#realm .sky'), shown = (el) => el.checkVisibility({ checkVisibilityCSS: true }) && el.getBoundingClientRect().height > 1
+      const heads = [...sky.querySelectorAll('.gfx-setup h3, .gfx-level h3, .fps-limit h3, .res-dynamic .r-title, .res-upscale h3, .blur-amount h3')].filter(shown).map((el) => el.textContent.trim())
+      const looks = sky.querySelector('.realm-looks'), custom = sky.querySelector('.custom'), part = sky.querySelector('.part.gfx')
+      const groups = [...sky.querySelectorAll('.gfx-setup, .gfx-level, .fps-limit, .res-dynamic, .res-upscale, .blur-amount')].filter(shown).map((el) => el.getBoundingClientRect())
+      const gaps = groups.slice(1).map((r, i) => Math.round(r.top - groups[i].bottom))
+      const keys = [...sky.querySelectorAll('.setups > label')].map((el) => { const r = el.getBoundingClientRect(), t = (el.querySelector('.vx-label') ?? el).getBoundingClientRect(); return { w: Math.round(r.width * 10) / 10, inside: t.left >= r.left - 0.5 && t.right <= r.right + 0.5 } })
+      const blur = sky.querySelector('.blur-amount output'), blurHead = sky.querySelector('.blur-amount header')
+      return { heads, looksLast: !!looks && part.lastElementChild !== null && custom.compareDocumentPosition(looks) === Node.DOCUMENT_POSITION_FOLLOWING, gaps, keys, blurClear: blur && blurHead ? blur.getBoundingClientRect().top >= blurHead.getBoundingClientRect().top - 0.5 : false }
+    })
+    check(lay.heads.join('|') === 'Preset|Graphics quality|FPS limit|Dynamic resolution|Upscaling|Motion blur', `${size}: Custom's groups run Preset, Graphics quality, FPS limit, Dynamic resolution, Upscaling, Motion blur (${lay.heads.join(', ')})`)
+    check(lay.looksLast, `${size}: Look theme and Loading screen are after all of Custom's groups`)
+    check(lay.gaps.every((g) => g >= 8), `${size}: each group stands at least 8 px under the one above it (${lay.gaps.join(', ')})`)
+    check(lay.keys.length === 3 && lay.keys.every((k) => Math.abs(k.w - lay.keys[0].w) < 1) && lay.keys.every((k) => k.inside), `${size}: the three Preset keys are one width with their words inside (${JSON.stringify(lay.keys)})`)
+    // The panel scrolls where it is taller than the window: its last keys are reached at the end of the scroll.
+    const foot = await p.evaluate(() => {
+      const sky = document.querySelector('#realm .sky')
+      sky.scrollTop = sky.scrollHeight
+      const keys = [...sky.querySelectorAll('.foot > .vx-button')].filter((el) => el.checkVisibility()).map((el) => ({ name: el.textContent.trim(), bottom: Math.round(el.getBoundingClientRect().bottom), top: Math.round(el.getBoundingClientRect().top) }))
+      return { scrolls: sky.scrollHeight > sky.clientHeight + 1 || sky.scrollTop === 0, keys, h: innerHeight }
+    })
+    check(foot.keys.length >= 2 && foot.keys.every((k) => k.bottom <= foot.h && k.top >= 0) && foot.keys.some((k) => k.name === 'Credits') && foot.keys.some((k) => /reset world/i.test(k.name)), `${size}: at the end of the scroll Credits and Reset world are in the window (${JSON.stringify(foot.keys)} of ${foot.h})`)
+    await shoot('custom-scrolled')
+    await p.evaluate(() => { document.querySelector('#realm .sky').scrollTop = 0 })
 
     // A typed limit: 500 is kept as 360, 45 as 45; a key sets its own.
     await p.fill('#realm input.limit-fps', '500'); await p.dispatchEvent('#realm input.limit-fps', 'change')
@@ -125,9 +150,11 @@ try {
     await p.fill('#realm input.limit-fps', '3'); await p.dispatchEvent('#realm input.limit-fps', 'change')
     kept = await p.evaluate(() => ({ ...window.__choice.limit }))
     check(kept.fps === 20, `${size}: a typed 3 is kept as 20`)
-    await p.evaluate(() => document.querySelector('#realm input[name=realm-limit][value=unlimited]').click())
+    await p.evaluate(() => document.querySelector('#realm input[name=realm-limit][value=display]').click())
     kept = await p.evaluate(() => ({ ...window.__choice.limit }))
-    check(kept.unlimited === true && kept.fps === 0, `${size}: Unlimited is every refresh`)
+    check(kept.fps === 0 && kept.unlimited === undefined, `${size}: Match display is every refresh, and there is no Unlimited`)
+    await p.evaluate(() => document.querySelector('#realm input[name=realm-limit][value="60"]').click())
+    check(await p.evaluate(() => window.__choice.limit.fps === 60 && document.querySelector('#realm input[name=realm-limit][value="60"]').checked), `${size}: a limit key sets its rate`)
     await p.evaluate(() => document.querySelector('#realm input[name=realm-graphics][value=low]').click())
     check(await p.evaluate(() => window.__level() === 'low' && window.__choice.setup === 'custom'), `${size}: Graphics quality Low is Low, and stays Custom`)
 

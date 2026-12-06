@@ -122,7 +122,7 @@ import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, stepFrameClock } from './steer.ts'
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
 import { parseSetup, readResolutionPrefs, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
-import { createGraphicsSetup } from './graphics-setup.ts'
+import { createGraphicsSetup, levelSheds } from './graphics-setup.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
 import { initPwa } from './pwa.ts'
 import { createSocial, type SocialCandidate, type SocialController } from './social.ts'
@@ -890,13 +890,8 @@ async function main() {
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })
   }
-  /**
-   * Graphics quality's levels (Custom, realm-ui.ts) are the Graphics presets (shadows, mirrors) and a count of the quality
-   * steps held shed whatever the governor says: Low sheds all three, Medium the fog's, High none (the governor's own shed still applies over it).
-   */
-  const LEVEL_SHED = { low: QUALITY_STEPS.length, medium: 1, high: 0 } as const
-  /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the Graphics quality level: the hooks below apply each. */
-  const shedding = (step: QualityStep) => Math.max(pacing.governor.shed, LEVEL_SHED[preset]) > QUALITY_STEPS.indexOf(step)
+  /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the Graphics quality level (graphics-setup.ts `levelSheds`): the hooks below apply each. */
+  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step) || levelSheds(preset, step)
   let target: Offscreen | null = null
   const fit = () => {
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.)
@@ -1254,7 +1249,7 @@ async function main() {
   if (podiumHost) setUpscalePreset('quality', false)
   if (LOCAL || podiumHost) keptGraphics()
   // (`?mode=quality` or `?mode=performance` is that Graphics preset for this visit, over the kept one. `?fps=max` is the
-  // engineer's way to draw every refresh, for this visit too: Custom, unlimited.)
+  // engineer's way to draw every refresh, for this visit too: Custom, Match display.)
   choice.address(query)
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) { choice.custom(); draws(p as Preset) } },

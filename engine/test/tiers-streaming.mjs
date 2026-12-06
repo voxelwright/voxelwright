@@ -478,15 +478,16 @@ const vq = (hz) => refreshesPerFrame(hz, QUALITY_FPS, LOCK_ROUNDING.quality)
 const vp = (hz) => refreshesPerFrame(hz, 60, LOCK_ROUNDING.performance, QUALITY_FPS)
 check('the divisor table: every refresh asked of the whole-fraction rule, Quality and Performance in frames a second', () => {
   // The rule. Quality is the whole fraction of the refresh at or just over 30 (never under 30 by more than the 5% of measuring
-  // noise): 33 on 165 Hz, 36 on 144, 37.5 on 75. Performance is the whole fraction nearest 60, a tie going to the higher
-  // rate (90 Hz: 90, not 45), and at least 1.5 times Quality's: where the screen cannot give that (50 Hz) it is Quality's.
+  // noise): 33 on 165 Hz, 36 on 144, 37.5 on 75. Performance is the whole fraction nearest 60 (45 on 90 Hz, 50 on 100),
+  // a tie going to the higher rate (144 Hz: 72 and 48 are equally near), and at least 1.5 times Quality's: where the
+  // screen cannot give that (50 Hz) it is Quality's.
   // A variable-refresh panel (ProMotion, VRR) is the refresh its rAF cadence arrives at: steady 120 Hz is 30 and 60.
   const table = [
     // [refresh Hz, Quality fps, Performance fps]
     [50, 50, 50],
     [60, 30, 60],
     [75, 37.5, 75],
-    [90, 30, 90],
+    [90, 30, 45],
     [100, 100 / 3, 50],
     [120, 30, 60],
     [144, 36, 72],
@@ -519,7 +520,7 @@ const feed = (p, hz, seconds, t = 0, sd = 0.3, seed = 5) => {
 }
 const modePacer = (mode, meter) => (mode === 'quality' ? createFramePacer(30, LOCK_ROUNDING.quality, meter) : createFramePacer(60, LOCK_ROUNDING.performance, meter, QUALITY_FPS))
 check('the divisor table end to end: a pacer fed each refresh measures it and locks at the table\'s rate, both modes', () => {
-  const rows = [[50, 50, 50], [75, 37.5, 75], [90, 30, 90], [100, 100 / 3, 50], [240, 30, 60], [120, 30, 60]]
+  const rows = [[50, 50, 50], [75, 37.5, 75], [90, 30, 45], [100, 100 / 3, 50], [240, 30, 60], [120, 30, 60]]
   for (const [hz, q, p] of rows) {
     for (const [mode, want] of [['quality', q], ['performance', p]]) {
       const pacer = modePacer(mode)
@@ -630,10 +631,10 @@ check('a frame-rate limit holds to the whole fraction of the refresh at or under
   feed(hundred, 144, 4)
   assert.ok(Math.abs(hundred.lockedFps - 72) < 0.4, `${hundred.lockedFps}`)
 })
-check('kept resolution (village.resolution) is read whatever version wrote it: 30 is Quality, 60 Performance, 0 Custom unlimited; a v3 keeps its preset and limit', () => {
+check('kept resolution (village.resolution) is read whatever version wrote it: 30 is Quality, 60 Performance, 0 Custom with Match display; a v3 keeps its preset and limit', () => {
   assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 30 }), { setup: 'quality', auto: true })
   assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 60 }), { setup: 'performance', auto: true })
-  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, target: 0 }), { setup: 'custom', limit: { fps: 0, unlimited: true }, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, target: 0 }), { setup: 'custom', limit: { fps: 0 }, auto: true })
   assert.deepEqual(readResolutionPrefs({ v: 2, auto: false, scale: 0.5, target: 30 }), { setup: 'quality', auto: false, scale: 0.5 })
   assert.deepEqual(readResolutionPrefs({ auto: true, target: 60 }), { setup: 'performance', auto: true }, 'a v1 with no version')
   assert.deepEqual(readResolutionPrefs({ auto: false, scale: 0.67, target: 30 }), { setup: 'quality', auto: true }, 'a v1 pin at the old landing default is dynamic resolution')
@@ -641,7 +642,7 @@ check('kept resolution (village.resolution) is read whatever version wrote it: 3
   assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'quality', auto: true }), { setup: 'quality', auto: true })
   assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: false, scale: 0.8, limit: { fps: 100 } }), { setup: 'custom', auto: false, scale: 0.8, limit: { fps: 100 } })
   assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 30, from: 'quality' } }), { setup: 'custom', auto: true, limit: { fps: 30, from: 'quality' } })
-  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 0, unlimited: true } }).limit, { fps: 0, unlimited: true })
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 0, unlimited: true } }).limit, { fps: 0 })
   assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 9000 } }).limit, { fps: 360 }, 'a limit kept out of range is clamped')
   assert.equal(readResolutionPrefs({ v: 3, setup: 'custom', limit: { fps: 'x' } }).limit, undefined)
   assert.equal(readResolutionPrefs({ v: 3, setup: 'quality', limit: { fps: 100 } }).limit, undefined, 'a preset has no limit of its own')
