@@ -32,14 +32,24 @@
 
 export type GovernorRole = 'drive' | 'guard' | 'off'
 
-/** The quality steps shed at the minimum scale, cheapest-to-lose first; main.ts applies each (`shed >= i + 1`). */
+/**
+ * The quality steps shed at the minimum scale, in order of what each saves for what it changes on screen, the cheapest
+ * to lose first; main.ts applies each (`shed >= i + 1`). The lighting steps' numbers are light-budget.ts's (`LEAN`);
+ * guide/engine-page.md gives each step's measured saving.
+ */
 export const QUALITY_STEPS = [
   /** The froxel fog's volume is refreshed every other frame (its temporal blend carries the frame between). */
   'fogHalfRate',
   /** The GI cascades are re-traced at half the rate (amortised over 16 frames, not 8). */
   'giHalfRate',
+  /** ReSTIR-DI draws 6 candidates and 1 spatial neighbour, not 12 and 3, and keeps 32 frames of history, not 20. */
+  'restirLean',
+  /** The medium and coarse GI cascades re-traced 4 times less often, with 4 gather rays and 2 a-trous passes. */
+  'giFarLean',
   /** The sun's shadow tiles get half their share of a moving frame. */
   'sunTilesHalfShare',
+  /** 96 local lights by importance to the picture (the road ahead first), 12 a cluster, 16 in the fog. */
+  'lightsBudget',
 ] as const
 export type QualityStep = (typeof QUALITY_STEPS)[number]
 

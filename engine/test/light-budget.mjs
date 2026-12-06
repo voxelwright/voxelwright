@@ -1,0 +1,176 @@
+// The lighting budget's quality steps (page/light-budget.ts, #704) as the passes take them, in Node with no GPU.
+//
+// Each pass is made on a stub device that keeps what is written to its buffers, so these read the numbers that reach
+// the GPU after every clamp: the GI cascades' stride and gather rays, ReSTIR's candidates, neighbours and history, the
+// clustered lights staged and the per-cluster cap, and the froxel fog's lights. Each case fails on the code before #704:
+// there `giHalfRate`'s stride of 16 was clamped to 8 (the step did nothing) and no step capped lights or samples.
+//
+//   node engine/test/light-budget.mjs
+import assert from 'node:assert/strict'
+
+const bits = new Proxy({}, { get: (_, k) => (typeof k === 'string' ? 1 << (k.length % 16) : undefined) })
+for (const n of ['GPUBufferUsage', 'GPUTextureUsage', 'GPUShaderStage', 'GPUMapMode', 'GPUColorWrite']) globalThis[n] = bits
+
+/** A device on which anything can be made and every buffer write is kept, by the buffer's label. */
+const writes = []
+const stub = (label) => new Proxy(function () {}, {
+  get(_, k) {
+    if (k === 'then') return undefined
+    if (k === Symbol.toPrimitive) return () => 0
+    if (k === 'label') return label
+    if (k === 'writeBuffer') {
+      return (buf, _off, data, dOff = 0, size) => {
+        const src = ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data
+        const unit = ArrayBuffer.isView(data) ? data.BYTES_PER_ELEMENT : 1
+        writes.push({ buf: buf.label ?? '', bytes: src.slice(dOff * unit, size !== undefined ? (dOff + size) * unit : undefined) })
+      }
+    }
+    if (k === 'createBuffer' || k === 'createTexture') return (d) => stub(d?.label ?? String(k))
+    if (k === 'createComputePipelineAsync' || k === 'createRenderPipelineAsync') return async () => stub('pipeline')
+    if (k === 'limits') return new Proxy({}, { get: () => 1 << 28 })
+    if (k === 'features') return { has: () => false }
+    if (k === 'getCompilationInfo') return async () => ({ messages: [] })
+    return stub(`${label}.${String(k)}`)
+  },
+  apply() { return stub(`${label}()`) },
+})
+const device = stub('device')
+const encoder = device.createCommandEncoder()
+const last = (re) => [...writes].reverse().find((w) => re.test(w.buf))
+
+const { FULL_LIGHT_BUDGET, LEAN, lightBudgetFor, setLightBudget, giStride, lightImportance, orderByBands } = await import('../page/light-budget.ts')
+const none = { lightsBudget: false, restirLean: false, giFarLean: false }
+let n = 0
+const ok = async (what, fn) => { setLightBudget(FULL_LIGHT_BUDGET); writes.length = 0; await fn(); n++; console.log(`ok ${n} ${what}`) }
+
+// ── GI: the stride and rays the cascades are written with ─────────────────────────────────────────────────────────
+const { createVoxelGI } = await import('../page/gi.ts')
+const gi = await createVoxelGI(device, { maxSize: [64, 64] })
+const src = { originCells: [0, 0, 0], voxelCells: 8, size: [64, 32, 64], albedoOpacity: stub('a'), emissiveSun: stub('e') }
+/** Two injects (the first is a reset) and each cascade's stride and gather rays from the second. */
+const inject = (stride) => {
+  const input = { cameraPosCells: [0, 0, 0], cascadeSources: [src, src, src], sunDir: [0, 1, 0], sunIrradiance: [1, 1, 1], sky: { zenith: [1, 1, 1], horizon: [1, 1, 1] }, amortizeStride: stride, gatherRays: 6 }
+  gi.inject(encoder, input)
+  gi.inject(encoder, input)
+  return [0, 1, 2].map((c) => {
+    const w = last(new RegExp(`gi-inject-ubo-${c}$`))
+    return { stride: (new Int32Array(w.bytes)[11] >> 8) & 0xff, rays: new Float32Array(w.bytes)[39] }
+  })
+}
+
+await ok('giHalfRate: a stride of 16 reaches every cascade (it was clamped to 8, so the step did nothing)', () => {
+  assert.deepEqual(inject(8).map((c) => c.stride), [8, 8, 8], 'unshed: 8 as before')
+  assert.deepEqual(inject(16).map((c) => c.stride), [16, 16, 16])
+})
+
+await ok('giFarLean: the medium and coarse cascades re-traced 4 times less often, with 4 gather rays', () => {
+  assert.deepEqual(inject(8).map((c) => c.rays), [6, 4, 4], 'unshed: 6 rays near, 4 far, as before')
+  setLightBudget(lightBudgetFor({ ...none, giFarLean: true }))
+  const lean = inject(8)
+  assert.deepEqual(lean.map((c) => c.stride), [8, 32, 32])
+  assert.deepEqual(lean.map((c) => c.rays), [4, 4, 4])
+  assert.deepEqual(inject(16).map((c) => c.stride), [16, 64, 64], 'with giHalfRate too')
+  assert.equal(giStride(1, 2), 1, 'a forced full update stays full')
+})
+
+// ── ReSTIR-DI: candidates, neighbours and history ─────────────────────────────────────────────────────────────────
+const { createRestirDI } = await import('../page/restir.ts')
+const restir = await createRestirDI(device, { maxSize: [64, 64] })
+const restirParams = () => {
+  const view = stub('view')
+  restir.dispatch(encoder, {
+    depth: view, normal: view, albedo: view, material: view, velocity: view, lightsBuffer: stub('lights'), lightCount: 40,
+    camera: { eye: [0, 0, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6, aspect: 1.7, near: 1, far: 4000 },
+    renderSize: [64, 64], anchor: [0, 0, 0], initialCandidates: 12, maxTemporalM: 20, spatialNeighbors: 3, spatialRadius: 10, dt: 1 / 60,
+  })
+  const u = new Uint32Array(last(/restir/i).bytes)
+  return { candidates: u[60], history: u[61], neighbours: u[62] }
+}
+
+await ok('restirLean: 6 candidates and 1 neighbour, not 12 and 3, and 32 frames of history, not 20', () => {
+  assert.deepEqual(restirParams(), { candidates: 12, history: 20, neighbours: 3 }, 'unshed: as march.ts asks')
+  setLightBudget(lightBudgetFor({ ...none, restirLean: true }))
+  assert.deepEqual(restirParams(), { candidates: LEAN.restirCandidates, history: LEAN.restirTemporalM, neighbours: LEAN.restirSpatial })
+})
+
+// ── Local lights: what the cluster stages, keeps a cluster and gives the fog ──────────────────────────────────────
+const { createLocalLights, LIGHT_CAR } = await import('../page/lights.ts')
+const lights = createLocalLights(device)
+await lights.initClustered()
+const view = { eye: [0, 50, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+/**
+ * A night street as a race sees it: 80 lamps every 9.5 m along both sides of the 380 m of road ahead, 40 off to the side
+ * behind a block, and the player's car. Returns the clustered lights staged (their positions, in staged order).
+ */
+const street = () => {
+  lights.beginFrame(view, 0, 0, 0, 'high', 1, 0)
+  const lamps = []
+  for (let i = 0; i < 40; i++) for (const x of [-90, 90]) lamps.push(x, 80, 100 + i * 95)
+  for (let i = 0; i < 40; i++) lamps.push(1500 + (i % 4) * 300, 80, 200 + i * 60)
+  lights.addStreetLamps(lamps)
+  lights.addVehicle(0, 0, 20, 0, 0, 1, 1, 0, 0, 0, 1, 0, 20, 9, 14, 1, 0, 0, 0, 0, true)
+  lights.finishFrame()
+  writes.length = 0
+  lights.dispatchCluster(encoder, view, 1.7)
+  const staged = new Float32Array(last(/^lights-cluster-lights$/)?.bytes ?? new ArrayBuffer(0))
+  const at = []
+  for (let i = 0; i < lights.clusterCount; i++) at.push([staged[i * 16], staged[i * 16 + 2]])
+  const params = new Uint32Array(last(/^lights-cluster-params$/).bytes)
+  return { count: lights.clusterCount, perCluster: params[21], at }
+}
+
+await ok('lightsBudget: 96 clustered lights by importance, 12 a cluster; the road ahead and the player\'s beams first', () => {
+  const full = street()
+  assert.equal(full.count, 123, 'unshed: every lamp and the player\'s lamps staged, as before')
+  assert.equal(full.perCluster, 64)
+  setLightBudget(lightBudgetFor({ ...none, lightsBudget: true }))
+  const lean = street()
+  assert.equal(lean.count, LEAN.clusterLights)
+  assert.equal(lean.perCluster, LEAN.perCluster)
+  const road = lean.at.filter(([x]) => Math.abs(x) === 90).length
+  const side = lean.at.filter(([x]) => x > 1000).length
+  assert.equal(road, 80, `every lamp over the road ahead kept (${road})`)
+  assert.equal(side, LEAN.clusterLights - (full.count - 40), `the lamps off to the side give way (${side} of 40 kept)`)
+  // The first staged are the near road and the player's lamps: a cluster's cap keeps them.
+  const first = lean.at.slice(0, 8)
+  assert.ok(first.every(([x, z]) => Math.abs(x) <= 100 && z < 1200), `first staged: ${JSON.stringify(first)}`)
+})
+
+await ok('lightsBudget: the fog takes the 16 most important lights, the street\'s with the cars\', not the first 16', () => {
+  const fogged = []
+  const froxel = { beginLights() { fogged.length = 0 }, addPoint(...a) { fogged.push(['point', a[0], a[2]]) }, addSpot(...a) { fogged.push(['spot', a[0], a[2]]) } }
+  street()
+  lights.feedFroxel(froxel, 64)
+  assert.equal(fogged.length, lights.stats.total, 'unshed: every light of the uniform list, as before')
+  setLightBudget(lightBudgetFor({ ...none, lightsBudget: true }))
+  street()
+  lights.feedFroxel(froxel, 64)
+  assert.equal(fogged.length, LEAN.froxelLights)
+  const lamps = fogged.filter(([, x]) => Math.abs(x) === 90).length
+  assert.ok(lamps >= 6, `street lamps in the fog: ${lamps} of ${fogged.length}`)
+})
+
+// ── The ranking and the order on their own ────────────────────────────────────────────────────────────────────────
+await ok('importance: a lamp over the road ahead outranks an equal one off to the side and one behind', () => {
+  const imp = (x, z) => lightImportance(10, x, 0, z, Math.hypot(x, z), 215, 0, 0, 1)
+  assert.ok(imp(90, 800) > imp(1200, 800), 'ahead over the road beats off to the side')
+  assert.ok(imp(1200, 800) > imp(0, -800), 'off to the side beats behind')
+  assert.equal(lightImportance(0, 1, 0, 1, 1, 1, 0, 0, 1), 0)
+})
+
+await ok('bands: kept lights ordered by band, and within one by the order they were added, whatever small change of score', () => {
+  const count = 6, kept = new Uint8Array([1, 1, 0, 1, 1, 1]), band = new Uint8Array(count), out = new Int32Array(count)
+  const a = new Float32Array([1, 100, 50, 30, 98, 2])
+  assert.equal(orderByBands(kept, a, count, band, out), 5)
+  assert.deepEqual([...out.slice(0, 5)], [1, 3, 4, 5, 0])
+  const b = new Float32Array([1.1, 97, 50, 31, 100, 2.1])
+  orderByBands(kept, b, count, band, out)
+  assert.deepEqual([...out.slice(0, 5)], [1, 3, 4, 5, 0], 'scores that cross within a band keep their order (ReSTIR keeps its history)')
+})
+
+await ok('nothing shed is the full budget, one object a set of steps', () => {
+  assert.equal(lightBudgetFor(none), FULL_LIGHT_BUDGET)
+  assert.equal(lightBudgetFor({ ...none, giFarLean: true }), lightBudgetFor({ ...none, giFarLean: true }))
+})
+
+console.log(`light-budget: ${n} checks passed`)

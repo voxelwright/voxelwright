@@ -35,6 +35,7 @@
 // Screen UV: (0, 0) top-left -> (1, 1) bottom-right.
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { dtBlendAlpha, dtSampleCap } from './taa.ts'
+import { lightBudget } from './light-budget.ts'
 
 export type RestirVec3 = readonly [number, number, number]
 
@@ -2336,15 +2337,17 @@ export async function createRestirDI(
         lastRenderW = renderW; lastRenderH = renderH
       }
 
-      const candidates = Math.max(1, Math.min(64, Math.round(input.initialCandidates ?? defaultCandidates)))
+      // The lighting budget (light-budget.ts, `restirLean`) caps the candidates and neighbours and lengthens the history.
+      const budget = lightBudget()
+      const candidates = Math.max(1, Math.min(64, budget.restirCandidates, Math.round(input.initialCandidates ?? defaultCandidates)))
       // M_max and the denoise EMA are tuned in 60 Hz frames. The EMA is held to the same wall-clock time constant at any
       // rate. M_max grows to the same window above 60 Hz and keeps its 60 Hz count below: moving lights already drop
       // their history by their hash, so a smaller cap at 30 fps would only add noise.
       const dt = input.dt ?? 0
-      const m60 = input.maxTemporalM ?? defaultMaxM
+      const m60 = Math.max(input.maxTemporalM ?? defaultMaxM, budget.restirTemporalM)
       const maxTemporalM = Math.max(1, Math.min(64, Math.round(Math.max(m60, dtSampleCap(m60, dt)))))
       const denoiseAlpha = dtBlendAlpha(DENOISE_ALPHA_60HZ, dt)
-      const spatialNeighbors = Math.max(0, Math.min(8, Math.round(input.spatialNeighbors ?? defaultSpatialK)))
+      const spatialNeighbors = Math.max(0, Math.min(8, budget.restirSpatial, Math.round(input.spatialNeighbors ?? defaultSpatialK)))
       const spatialRadius = Math.max(1, Math.min(64, input.spatialRadius ?? defaultSpatialRadius))
       const shadowBias = Math.max(0.001, input.shadowBias ?? defaultShadowBias)
       const wetness = Math.max(0, Math.min(1, input.wetness ?? 0))

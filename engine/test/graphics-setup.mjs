@@ -152,13 +152,13 @@ ok('nothing kept is the Performance preset with its own values (an older build\'
   assert.equal(choice.setup, 'performance', '?mode= over a kept Custom')
 })
 
-ok('Graphics quality holds governor quality steps shed: Low all three, Medium the fog\'s, High none', () => {
-  assert.deepEqual([...QUALITY_STEPS], ['fogHalfRate', 'giHalfRate', 'sunTilesHalfShare'], 'the steps, cheapest to lose first')
+ok('Graphics quality holds governor quality steps shed: Low all six, Medium the fog\'s, High none', () => {
+  assert.deepEqual([...QUALITY_STEPS], ['fogHalfRate', 'giHalfRate', 'restirLean', 'giFarLean', 'sunTilesHalfShare', 'lightsBudget'], 'the steps, cheapest to lose first')
   const shed = (level) => QUALITY_STEPS.filter((step) => levelSheds(level, step))
-  assert.deepEqual(shed('low'), ['fogHalfRate', 'giHalfRate', 'sunTilesHalfShare'])
+  assert.deepEqual(shed('low'), ['fogHalfRate', 'giHalfRate', 'restirLean', 'giFarLean', 'sunTilesHalfShare', 'lightsBudget'])
   assert.deepEqual(shed('medium'), ['fogHalfRate'])
   assert.deepEqual(shed('high'), [])
-  assert.deepEqual(LEVEL_SHED, { low: 3, medium: 1, high: 0 })
+  assert.deepEqual(LEVEL_SHED, { low: 6, medium: 1, high: 0 })
 })
 
 pacing.destroy()
