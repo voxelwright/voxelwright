@@ -231,7 +231,7 @@ let checks = [
   ['blocks', 'node', ['test/blocks.mjs'], true],
   ['upright', 'node', ['test/upright.mjs'], true],
   ['able', 'node', ['test/able.mjs'], false],
-  ['mind', 'node', ['test/mind.mjs'], true],
+  ['mind', 'node', ['--expose-gc', 'test/mind.mjs'], true],
   ['portal', 'node', ['test/portal.mjs'], true],
   ['wheel', 'node', ['test/wheel.mjs'], true],
   ['make', 'node', ['test/make.mjs'], false],
