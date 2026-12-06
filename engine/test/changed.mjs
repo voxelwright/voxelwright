@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -28,11 +28,14 @@ export const RULES = [
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
   [/^engine\/(sf|page)\/intro\//, "the intro chase's road and what is built on it", ['types', 'intro-route']],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', ...REALM]],
+  // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.
+  [/^engine\/sf\/(hero-vehicles|hero-atlas|hero-bake)\.mjs$|^engine\/sf\/cars\/[^/]+-cuts\.mjs$/, "the mesh cars' registry and bake, which the gates and hero checks read (#584)", ['types', 'hero-mesh', 'hero-modules', 'bake-mesh', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
-  [/^engine\/sf\/gates\//, "the output gates and the car's scorecard (#584)", ['gates-oracle', 'gates-lights', 'workbench-determinism']],
-  [/^engine\/sf\/(asset-masks|bake-mesh|workbench)\.mjs$/, 'asset bake, semantic masks, and warm workbench CLI', ['bake-mesh', 'asset-workbench', 'studio', 'workbench-daemon', 'workbench-tooling', 'workbench-determinism']],
-  [/^engine\/sf\/(workbench-shots|workbench-suites|capture-pins|pose-diff|hero-vehicles)\.mjs$/, "the workbench's shots and suites, and the pins a capture's manifest must carry (#584)", ['workbench-tooling', 'workbench-determinism', 'gates-lights']],
+  [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
+  [/^engine\/sf\/gates\//, "the output gates and the car's scorecard (#584)", ['gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-determinism']],
+  [/^engine\/sf\/(asset-masks|bake-mesh|workbench)\.mjs$/, 'asset bake, semantic masks, and warm workbench CLI', ['bake-mesh', 'mesh-car-wheels', 'asset-workbench', 'studio', 'workbench-daemon', 'workbench-tooling', 'workbench-determinism']],
+  [/^engine\/sf\/(workbench-shots|workbench-suites|capture-pins|pose-diff)\.mjs$/, "the workbench's shots and suites, and the pins a capture's manifest must carry (#584)", ['workbench-tooling', 'workbench-determinism', 'gates-lights']],
   [/^engine\/test\/workbench-determinism\.mjs$/, "the check that a workbench shot depends on the car and its spec alone", ['workbench-determinism']],
   [/^engine\/(heavy\.mjs|test\/heavy-queue\.mjs)$/, "the machine's heavy-job queue", ['heavy-queue']],
   [/^engine\/test\/workbench-daemon\.mjs$/, "the workbench daemon's life (orphans, second daemons, stale code)", ['workbench-daemon']],
@@ -76,6 +79,7 @@ export const OUTSIDE_RUNNERS = {
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
   'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
+  'stream-sim.mjs': { kind: 'helper', reason: 'the stream simulator (#704), imported by stream-at-speed.mjs and run by hand for speed sweeps' },
   'lobby.mjs': { kind: 'helper', reason: 'WebRTC lobby wire client helper imported by lobby checks' },
   'mind-cases.mjs': { kind: 'helper', reason: 'conversation fixtures imported by test/mind.mjs' },
   'young-bytes.mjs': { kind: 'helper', reason: 'young-generation byte counter and positive control imported by allocation probes' },
@@ -91,6 +95,7 @@ export const OUTSIDE_RUNNERS = {
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
   'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
   'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
+  'sf-mesh-cars.mjs': { kind: 'sf-closer', reason: 'a parked mesh car woken on foot in a built SF realm draws its four wheels in the wheel pass (#584; GPU, needs --dist)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
   'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro chase driven from the bridge to the handover in a built SF realm: pack keep-up, lane, burn and HUD samples (#712; GPU, minutes)" },
@@ -161,6 +166,7 @@ export const OUTSIDE_RUNNERS = {
   'listen.mjs': { kind: 'tool', reason: 'audio and video clip recorder' },
   'look.mjs': { kind: 'tool', reason: 'ad-hoc camera screenshot tool' },
   'paired.mjs': { kind: 'tool', reason: 'paired A/B GPU march benchmark' },
+  'terrace-cost.mjs': { kind: 'tool', reason: 'paired GPU cost of the terrace sun probe, one build with ?terraceSun=0 against as shipped' },
   'quickstart.mjs': { kind: 'tool', reason: 'external smoke check against an already-running quickstart server' },
   'quiet.mjs': { kind: 'tool', reason: 'GPU contention measurement tool' },
   'read.mjs': { kind: 'tool', reason: 'report log viewer CLI' },

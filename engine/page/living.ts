@@ -1,5 +1,5 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
-import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
@@ -10,7 +10,7 @@ import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { ENGINE_FIRE, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
+import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
@@ -22,7 +22,7 @@ import type { Born, Placed, SkinClip, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { decodeSurface } from './fine.ts'
-import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, stripTyres, type WheelProfile } from './wheels.ts'
 import { outsideAir, sculptCoupe } from './car-sculpt.ts'
 import {
   CUT_CAPSULE,
@@ -122,20 +122,73 @@ export const kindsOf = (f: Fine): Uint16Array | null => {
   return kinds.length === f.size[0] * f.size[1] * f.size[2] ? kinds : null
 }
 /**
- * What a look may be, whoever's record says it: at most 8 parts, 8 million cells in a part and 12 million in all (a
- * car's outside at 2.5 cm and its cabin at 1.25 cm are 5 million), and at most 1.5 million of them filled (a look is
- * a thing's outside: every filled cell may cost a page six faces to make and to hold, and a record is read by every
- * page that joins its world).
+ * What a look may be, whoever's record says it: a kept car's bake, a thing made by typing (make/alive.mjs) and a
+ * look from the shared world. Each limit is on what a look costs a page, counted over the parts a page wears (a
+ * part of `per` 4 or more: hero-limits.mjs `isWornLook`; the coarser levels are small and drawn far), except the
+ * box of a part, which holds for every part:
+ *
+ * - `FINE_PARTS`: at most 8 parts.
+ * - `FINE_PART_CELLS`, 5 million cells in a part's box. The box, not what is filled, is what grows the page's dense
+ *   copies of a part (2 bytes a cell, held twice for a worn cabin), the smoother's Wasm (22-26 bytes a cell of the box
+ *   padded 7 a side, measured in Node on the Polygon's 6.74 million cell cabin: 194 MB, peaking as the car is worn)
+ *   and the shared world's dense send (door.mjs and serve.mjs `FINE_MOST`, 16 MB a part). 5 million is a ratchet just
+ *   above today's largest worn part (the Polygon's cabin, cropped to its cells with its floor slab cut: 4.29 million,
+ *   #584), not a phone measurement: about 150 MB of smoother and 10 MB a dense copy.
+ * - `FINE_CELLS`, 12 million cells in all the worn parts' boxes.
+ * - `FINE_FACES`, 1 million exposed faces (a filled cell's side on an empty cell or the box's edge) across the worn
+ *   parts. Faces are what a page makes, holds on the GPU and sorts, and what the record's runs and surface words
+ *   follow. Measured on the bakes of 2026-12-05: Polygon 436 thousand, Steiner 290 thousand, Furia 247 thousand.
+ *
+ * Filled cells are not limited: most of a solid look's cells are inside it and cost no face, no run and no GPU byte
+ * (87 % of the Polygon's cabin), and a limit on them rewarded hollowing, which doubles the faces (#584).
  */
-export const FINE_PARTS = 8, FINE_PART_CELLS = 8_000_000, FINE_CELLS = 12_000_000, FINE_FILLED = 1_500_000
+export const FINE_PARTS = 8, FINE_PART_CELLS = 5_000_000, FINE_CELLS = 12_000_000, FINE_FACES = 1_000_000
 const KEPT = /^[0-9a-f]{64}$/
 const cellsOf = (f: { size: readonly number[] }) => f.size[0] * f.size[1] * f.size[2]
-/** Whether parts are within what a look may be, by their sizes alone. */
-export const fineWithin = (parts: readonly { size: readonly number[] }[]) => parts.length <= FINE_PARTS && parts.every((f) => cellsOf(f) <= FINE_PART_CELLS) && parts.reduce((n, f) => n + cellsOf(f), 0) <= FINE_CELLS
 /** Which looks a page wears is hero-limits.mjs's (`wornLooks`); the bake counts those against `lookWithin`. */
 export { FINE_LOOK_PER, isWornLook, wornLooks } from './hero-limits.mjs'
-/** Whether parts holding `filled` filled cells in all are within what a look may be. */
-export const lookWithin = (parts: readonly { size: readonly number[] }[], filled: number) => fineWithin(parts) && filled <= FINE_FILLED
+/** Which of a look's limits its parts break by their sizes alone (null for none), in words for a warning or an error. */
+export function fineOver(parts: readonly { size: readonly number[]; per: number }[]): string | null {
+  if (parts.length > FINE_PARTS) return `${parts.length} parts (most ${FINE_PARTS})`
+  let all = 0
+  for (const f of parts) {
+    // Every part, worn or not: a page fetches and holds each part a shared record names.
+    const n = cellsOf(f)
+    if (n > FINE_PART_CELLS) return `a part of ${f.size.join('x')} is ${n} cells (most ${FINE_PART_CELLS} a part)`
+    if (isWornLook(f)) all += n
+  }
+  return all > FINE_CELLS ? `its parts are ${all} cells (most ${FINE_CELLS} in all)` : null
+}
+/** Whether parts are within what a look may be, by their sizes alone. */
+export const fineWithin = (parts: readonly { size: readonly number[]; per: number }[]) => fineOver(parts) === null
+/** Which of a look's limits parts with `faces` exposed faces across them break (null for none), in words. */
+export const lookOver = (parts: readonly { size: readonly number[]; per: number }[], faces: number) =>
+  fineOver(parts) ?? (faces > FINE_FACES ? `${faces} exposed faces (most ${FINE_FACES})` : null)
+/** Whether parts with `faces` exposed faces across them are within what a look may be. */
+export const lookWithin = (parts: readonly { size: readonly number[]; per: number }[], faces: number) => lookOver(parts, faces) === null
+/**
+ * A part's exposed faces: each side of a filled cell on an empty cell or on the box's edge (`kinds[(y * d + z) * w + x]`).
+ * Always even (six a cell, less two for each pair that touch). One pass, no allocation: 16 ms over the Polygon's
+ * 6.74 million cell cabin on knz-omarchy (Node 26).
+ */
+export function exposedFaces(kinds: ArrayLike<number>, [w, h, d]: readonly number[]): number {
+  const row = w, layer = w * d
+  let n = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+    const base = y * layer + z * row
+    for (let x = 0; x < w; x++) {
+      const i = base + x
+      if (!kinds[i]) continue
+      if (x === 0 || !kinds[i - 1]) n++
+      if (x === w - 1 || !kinds[i + 1]) n++
+      if (z === 0 || !kinds[i - row]) n++
+      if (z === d - 1 || !kinds[i + row]) n++
+      if (y === 0 || !kinds[i - layer]) n++
+      if (y === h - 1 || !kinds[i + layer]) n++
+    }
+  }
+  return n
+}
 /** A part's size and grain are what the piece drawer can draw: at most 1023 cells a side. */
 const fineShape = (f: Partial<Fine>) => finite(f.size, 3) && f.size.every((v) => Number.isInteger(v) && v > 0 && v <= 1023) && typeof f.per === 'number' && Number.isInteger(f.per) && f.per >= 1 && f.per <= 16 && finite(f.low, 3)
 /** A number the core can read: finite as the 32-bit number it becomes there (1e300 is finite here and endless there, and the core then takes none of the motor). */
@@ -983,13 +1036,34 @@ export function living(o: {
   const EMPTY_FINE_CELLS = new Uint16Array(0)
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
+  const facesCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
+  /** A mesh car's look without its tyres (`stripTyres`), one per look, so `carveWheelWells`' own cache (keyed by
+   * the array it is given) is hit for every car of one look. */
+  const stripped = new WeakMap<Uint16Array, Uint16Array>()
+  const strippedTyres = (kinds: Uint16Array, size: [number, number, number], per: number, low: [number, number, number], motor: Motor, profile: WheelProfile) => {
+    let out = stripped.get(kinds)
+    if (!out) stripped.set(kinds, out = stripTyres(kinds, size, per, low, motor, profile))
+    return out
+  }
+  /**
+   * A carved look's surface, by its cells and where its surface came from (the record's text or array, #704): every car
+   * of a model and paint shares both, and each one's `wear` decoded the text and filtered it against the carve again
+   * (42 and 237 ms of a 5-minute race on the page's thread, `mover (living)`). Null: the carve kept no surface.
+   */
+  const carvedSurfaces = new WeakMap<Uint16Array, Map<string | Uint32Array, Uint32Array<ArrayBuffer> | null>>()
   const filledOf = (kinds: Uint16Array) => {
     let n = filledCache.get(kinds)
     if (n !== undefined) return n
     n = 0
     for (let i = 0; i < kinds.length; i++) if (kinds[i]) n++
     filledCache.set(kinds, n)
+    return n
+  }
+  /** A part's exposed faces, counted once per cells array (a car is worn again each time it wakes). */
+  const facesOf = (kinds: Uint16Array, size: readonly number[]) => {
+    let n = facesCache.get(kinds)
+    if (n === undefined) { n = exposedFaces(kinds, size); facesCache.set(kinds, n) }
     return n
   }
   const glassOf = (kinds: Uint16Array, [w, , d]: readonly number[]) => {
@@ -1324,6 +1398,10 @@ export function living(o: {
   }
   /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
   const repairByHand = () => { if (riding && !race.keep) repairCar(riding) }
+  /** What the core says of how near the driven car is to breaking (#704): its look's health falls to nothing over a
+   * few contacts the chassis shrugs off, and the core's wear is what breaks it. A car the page struck while parked
+   * has no such word, and its look's health stands in (deform.ts `engineLevel`). */
+  const chassisOf = (thing: Thing) => (thing === riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
     const { feet, steer, upright } = thing.motor
@@ -1336,10 +1414,11 @@ export function living(o: {
   }
   const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array }[]) => {
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
-    // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
-    let filled = 0
-    for (const f of parts) filled += filledOf(f.kinds)
-    if (!lookWithin(parts, filled)) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
+    // Within what a look may be, counted before any of it is made into faces: its parts' boxes, and their exposed faces.
+    let faces = 0
+    for (const f of parts) if (isWornLook(f)) faces += facesOf(f.kinds, f.size)
+    const over = lookOver(parts, faces)
+    if (over) { console.warn(`a look of ${parts.length} parts is more than a look may be (${over}): the thing is drawn as its own cells`); return }
     const carveWheels = rollsOnCarWheels(thing.motor, thing.controls)
     let primaryOrig: OrigSkin | undefined
     let insideOrig: OrigSkin['inside'] | undefined
@@ -1348,17 +1427,31 @@ export function living(o: {
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
       const decodedRawSurface = typeof f.surface === 'string'
-      const rawSurface = f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
-      let carved = carveWheels && !interior ? carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
+      const carving = carveWheels && !interior
+      // A car of a model and paint already worn: its carve is kept (wheels.ts) and so is its carved surface.
+      const kept = carving && f.surface ? carvedSurfaces.get(f.kinds)?.get(f.surface) : undefined
+      const rawSurface = kept !== undefined ? (decodedRawSurface ? undefined : f.surface as Uint32Array) : f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
+      // A mesh car's looks carry tyres for the street and the garage (sf/bake-mesh.mjs `fillTyres`, #584); awake, its
+      // wheels are drawn by the wheel pass in the same cylinders, so its look is carved from a copy without them.
+      const heroFeet = thing.hero?.wheels
+      const uncarved = carving && heroFeet && heroFeet.feet.length === thing.motor.feet.length
+        ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
+      let carved = carving ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
+      if (carved && f.surface && kept === undefined) {
+        let bySource = carvedSurfaces.get(f.kinds)
+        if (!bySource) carvedSurfaces.set(f.kinds, (bySource = new Map()))
+        bySource.set(f.surface, carved.surface ?? null)
+      }
       const kinds = carved ? carved.kinds : f.kinds
-      const surface = carved ? carved.surface : rawSurface
+      const surface = carved ? (kept !== undefined ? kept ?? undefined : carved.surface) : rawSurface
       let piece: Piece
       try {
         piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
       } finally {
         if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
-        if (carved?.surface) releaseBuffer(carved.surface.buffer)
+        // (A carved surface is kept for the next car of this model and paint: never let go here.)
+        if (carved?.surface && !f.surface) releaseBuffer(carved.surface.buffer)
       }
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
@@ -1510,8 +1603,8 @@ export function living(o: {
       const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
       if (!state) return
       w.piece.deform = state
-      // A blow chars paint only on a car already burning (#584): a cold crash bends and scrapes, it leaves no soot.
-      if (w.piece.hero && speed > 50 && state.hoodDamage >= ENGINE_FIRE) {
+      // A blow chars paint only on a car already burning (#584, #704): a cold crash bends and scrapes, it leaves no soot.
+      if (w.piece.hero && speed > 50 && engineLevel(state.hoodDamage, chassisOf(thing), state.health) >= ENGINE_FIRE) {
         const at = [local[0] / cell, local[1] / cell, local[2] / cell] as const, heat = Math.min(0.4, speed / 200)
         w.piece.hero.skin.heat.deposit(at, 3 / cell, 0.06, heat)
         // Sub-meshes share the parent's rest grid, so the same deposit lands on the cockpit and bay beneath.
@@ -2520,12 +2613,13 @@ export function living(o: {
         const deform = dents.get(dentId(thing, 0))
         body.lampMask = deform ? computeLampMask(deform, lampClock, thing.id) : undefined
       }
-      // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front.
+      // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front:
+      // how far it goes is deform.ts `engineLevel`'s, by how near the car is to breaking (#704).
       if (o.fx?.engine) {
         for (const [thing, worn] of looks) {
           let level = 0, source: Piece | undefined
           for (const { piece } of worn) {
-            const heat = piece.deform?.hoodDamage ?? 0
+            const heat = piece.deform ? engineLevel(piece.deform.hoodDamage, chassisOf(thing), piece.deform.health) : 0
             if (heat > level) { level = heat; source = piece }
           }
           if (level < 0.25 || !source) continue

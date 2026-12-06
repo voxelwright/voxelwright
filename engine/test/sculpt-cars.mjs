@@ -17,7 +17,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { coarser, COUPE_KINDS, GT_COUPE, leaksOf, outsideAir, sculptCoupe } from '../page/car-sculpt.ts'
-import { car as makeCar, FINE_FILLED, fineCar } from '../page/living.ts'
+import { car as makeCar, exposedFaces, fineCar, lookWithin } from '../page/living.ts'
 import { carveWheelWells } from '../page/wheels.ts'
 import { KEPT } from '../rules/kept.mjs'
 import { buildRobotaxiModel, ROBOTAXI_SERVICES } from '../page/robotaxi.ts'
@@ -130,7 +130,8 @@ console.log('fineCar: its look')
   const car = fineCar([0, 0, 0]), look = car.fine[0], [w, h, d] = look.size, kinds = look.cells, per = look.per
   let filled = 0, polished = 0, paint = 0
   for (const k of kinds) if (k) { filled++; if (k & 128) polished++; if ((k & 15) === STEEL && ((k >> 8) & 255) === 20) paint++ }
-  check(filled <= FINE_FILLED && look.size.join() === '168,52,72' && per === 4, `${filled} cells filled of ${look.size.join(' x ')} (at most ${FINE_FILLED})`)
+  const faces = exposedFaces(kinds, look.size)
+  check(lookWithin([look], faces) && look.size.join() === '168,52,72' && per === 4, `${filled} cells filled of ${look.size.join(' x ')}, ${faces} faces: within what a page draws`)
   check(polished > 20000 && polished === paint, `its paint is polished: ${polished} cells, every one of its red steel`)
   const c = cleanShell(kinds, look.size, (k) => (k & 128) !== 0)
   check(c.specks + c.holes + c.leaks + c.pimples === 0, `no specks, holes, leaks or pimples (${c.specks}, ${c.holes}, ${c.leaks}, ${c.pimples})`)
@@ -182,7 +183,7 @@ console.log('fineCar: its look')
   let kartFilled = 0, kartPolished = 0
   for (const k of keptKart.fine?.[0]?.cells ?? []) if (k) { kartFilled++; if (k & 128) kartPolished++ }
   check(keptCar.fine?.length === 1 && keptCar.fine[0].per === 4 && Array.isArray(keptCar.eye), 'KEPT.car wears a 2.5 cm fine look with driver eye')
-  check(keptKart.fine?.length === 1 && keptKart.fine[0].per === 4 && kartFilled > 5000 && kartFilled <= FINE_FILLED && kartPolished > 1000 && Array.isArray(keptKart.eye), `KEPT.kart wears a 2.5 cm sculpted fine look (${kartFilled} cells, ${kartPolished} polished paint)`)
+  check(keptKart.fine?.length === 1 && keptKart.fine[0].per === 4 && kartFilled > 5000 && lookWithin(keptKart.fine, exposedFaces(keptKart.fine[0].cells, keptKart.fine[0].size)) && kartPolished > 1000 && Array.isArray(keptKart.eye), `KEPT.kart wears a 2.5 cm sculpted fine look (${kartFilled} cells, ${kartPolished} polished paint)`)
 }
 
 // ── The library ──

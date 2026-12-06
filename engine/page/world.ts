@@ -4,12 +4,13 @@
 // wrapped round the box, so moving the camera makes and drops sectors at the edges and moves
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
-import { streamForColumn, type Edit } from './edits.ts'
+import { stream, streamForColumn, type Edit } from './edits.ts'
+import { maxMergeWordsOf, planTidy } from './tidy.ts'
 import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
 import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
 import { createVelocityTracker, lookahead, type LookaheadParams } from './perf-mode.ts'
 import { releaseBuffer } from './wasm.ts'
-import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, WorkerAnswer } from './worker.ts'
+import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, TidyAnswer, TidyAsk, WorkerAnswer } from './worker.ts'
 import {
   cableKindToCode,
   type CableChainPartSpec,
@@ -279,6 +280,10 @@ export interface WorldStats {
   wholeLevels: number
   /** For each box: sectors made, the workers' time making them (ms), and the words of trees it now keeps. */
   boxes: { made: number; ms: number; words: number }[]
+  /** Columns' edits sent to a maker to be merged (`tidyOnMakers`, #704), the merges kept, and those let go (the column's edits changed meanwhile, or the maker failed). */
+  tidiesAway: number
+  tidiesKept: number
+  tidiesDropped: number
 }
 
 /** Whether an edit's numbers hold rows of finer cells (tags 3 and 4) anywhere among them: one edit may be balls and rows one after another (edits.ts). */
@@ -358,6 +363,15 @@ export class World {
    */
   leadAsks = false
   /**
+   * Whether a column's edits are merged by a maker (`tidyAway`, #704) rather than in `send` on this thread, where one
+   * merge took 28 to 60 ms at the Broadway tunnel (G3-F2). On in the page (main.ts); off, the merge is the page core's
+   * own `merge`, as the tests that check the plan (#544) want it.
+   */
+  tidyOnMakers = false
+  /** Columns sent to a maker to be merged, by box (`tidyAway`), and each merge on its way by its id. */
+  private tidying: Set<number>[] = []
+  private tidyPending = new Map<number, { level: number; key: number; list: Edit[]; snap: Edit[]; maker: Maker }>()
+  /**
    * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`. Off unless
    * asked for (`?asknow=1`): asks then leave once a drawn frame. On, the makers took twice the columns a second at
    * 80 m/s (591 against 296) and the finest box was whole 42 m ahead of the eye where it had been 8 m; and more
@@ -393,7 +407,7 @@ export class World {
     this.pool = new Pool(poolWords)
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })) }
+    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0 }
     this.podium = !!options.podium
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
   }
@@ -407,6 +421,15 @@ export class World {
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
       const began = streamOn() ? performance.now() : 0
+      if ('kind' in e.data && e.data.kind === 'tidy') {
+        slot.pillarIds.delete(e.data.id)
+        if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
+        this.tidied(e.data)
+        // A merge that failed left a core that may have trapped: the maker is let go, as one that failed a column is.
+        if (e.data.failed) { lose({ cause: 'failed', message: `merge: ${String(e.data.failed).slice(0, 380)}` }); return }
+        if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) this.recycle(slot)
+        return
+      }
       if (isPillarAnswer(e.data)) {
         const reply = e.data
         slot.pillarIds.delete(reply.id)
@@ -503,6 +526,8 @@ export class World {
       }
       this.stats.crashed++
       if (failure) this.stats.lastFailure = failure
+      // Its merges will not come: their columns may be merged again.
+      for (const [id, p] of this.tidyPending) if (p.maker === slot) { this.tidyPending.delete(id); this.tidying[p.level]?.delete(p.key) }
       const lost = slot.asked
       const at = this.workers.indexOf(slot)
       if (wait > 0) { this.workers.splice(at, 1); this.rehires.push(performance.now() + wait) }
@@ -1374,7 +1399,8 @@ export class World {
         }
         if (reach.length > 0 && this.shouldTidy(reach)) {
           const m0 = timed ? performance.now() : 0
-          this.tidy(reach, ask.level, ask.sx, ask.sz)
+          if (this.tidyOnMakers) this.tidyAway(reach, ask.level, ask.sx, ask.sz, w)
+          else this.tidy(reach, ask.level, ask.sx, ask.sz)
           if (timed) this.sentTidyMs += performance.now() - m0
         }
         // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
@@ -1426,161 +1452,74 @@ export class World {
     return rowCount >= 4 || (rowCount >= 2 && rowWords >= 32_000)
   }
 
-  /**
-   * A column's edits made fewer: compacts row edits using size-tiered (LSM-style) merging so arriving small rubble edits
-   * never force re-merging a large head every few edits, while large coarse columns (> 160,000 row words) compact bounded
-   * tail chunks and LSM tiers instead of aborting permanently (#544). Balls/boxes stay before merged rows (the core applies
-   * later compact edits to earlier rows, preserving exact order). With an edit of finer cells among them the order is kept:
-   * each contiguous run of edits of rows becomes one.
-   */
+  /** The column `sx, sz` of box `level` in the world's cells, and the coarseness `merge` takes it at (#397). */
+  private tidyColumn(level: number, sx: number, sz: number) {
+    const size = SIDE << level, f = this.fineScale
+    return { lod: Math.max(0, level - (this.options.fine ?? 0)), x0: Math.floor((sx * size) / f), x1: Math.ceil(((sx + 1) * size) / f), z0: Math.floor((sz * size) / f), z1: Math.ceil(((sz + 1) * size) / f) }
+  }
+
+  /** A column's edits made fewer on this thread (tidy.ts `planTidy`, the page's own core's `merge`): tests, and with `tidyOnMakers` off. */
   private tidy(reach: Edit[], level: number, sx: number, sz: number) {
-    const size = SIDE << level, out: Edit[] = []
-    // `merge` (the core's `merge_rows`) takes the column in the world's cells, at the world's coarseness (#397).
-    const f = this.fineScale, lod = Math.max(0, level - (this.options.fine ?? 0))
-    const x0 = Math.floor((sx * size) / f), x1 = Math.ceil(((sx + 1) * size) / f), z0 = Math.floor((sz * size) / f), z1 = Math.ceil(((sz + 1) * size) / f)
-    const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
-    const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
-    const nonEmpty = (e: Edit) => e.words.length > 0 && !(e.words[0] === 2 && (e.words.length < 2 || e.words[1] <= 0))
-    const created: Edit[] = []
-    const merge = (edits: Edit[]) => { const m = this.options.merge(edits, lod, x0, x1, z0, z1); mergedEdits.add(m); created.push(m); return m }
-    const MAX_MERGE_WORDS = TIER === 'phone' ? 80_000 : 160_000
-    if (!reach.some(fine)) {
-      // Pass 1: Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5).
-      let changed = false
-      for (let i = 0; i < reach.length;) {
-        if (!rows(reach[i])) { out.push(reach[i++]); continue }
-        let j = i
-        while (j < reach.length && rows(reach[j])) j++
-        if (j - i < 2) {
-          out.push(reach[i])
-        } else {
-          // Within a contiguous rows run, keep a large already-merged head untouched until tail reaches 25% of it
-          // and keep each merge call within `MAX_MERGE_WORDS`.
-          let cut = i, tailWords = 0
-          for (let k = j - 1; k >= i; k--) {
-            const w = reach[k].words.length
-            if (k < j - 1 && ((w >= 20_000 && w >= tailWords * 4) || tailWords + w > MAX_MERGE_WORDS)) { cut = k + 1; break }
-            tailWords += w
-          }
-          if (j - cut >= 4 || (j - cut >= 2 && tailWords >= 32_000)) {
-            for (let k = i; k < cut; k++) out.push(reach[k])
-            const m = merge(reach.slice(cut, j))
-            if (nonEmpty(m)) out.push(m)
-            changed = true
-          } else {
-            for (let k = i; k < j; k++) out.push(reach[k])
-          }
-        }
-        i = j
-      }
-      if (!changed) {
-        // Pass 2: Collapse `rows` scattered across interleaved compact edits. Never permanently abort above 160k words
-        // and never bypass the 160k budget / 4x LSM head guard (strictly O(N) linear bounded chunks, #544).
-        let rowCount = 0, rowWords = 0
-        for (let i = 0; i < reach.length; i++) if (rows(reach[i])) { rowCount++; rowWords += reach[i].words.length }
-        if (rowCount < 2) return
-        if (rowWords <= MAX_MERGE_WORDS) {
-          if (rowCount < 8) return
-          out.length = 0
-          for (let i = 0; i < reach.length; i++) if (!rows(reach[i])) out.push(reach[i])
-          const m = merge(reach)
-          if (nonEmpty(m)) out.push(m)
-        } else {
-          const compactSlice = (slice: Edit[], dst: Edit[]) => {
-            for (let k = 0; k < slice.length; k++) if (!rows(slice[k])) dst.push(slice[k])
-            const m = merge(slice)
-            if (nonEmpty(m)) dst.push(m)
-          }
-          // Step A: LSM tail compaction respecting both the 160k cap and the 4x head guard from the first row edit.
-          let cur = reach
-          let anyMerged = false
-          {
-            let cut = cur.length, tailRows = 0, tailWords = 0
-            for (let k = cur.length - 1; k >= 0; k--) {
-              if (!rows(cur[k])) continue
-              const w = cur[k].words.length
-              if (tailRows >= 1 && (tailWords + w > MAX_MERGE_WORDS || (w >= 20_000 && w >= tailWords * 4))) break
-              tailRows++
-              tailWords += w
-              cut = k
-            }
-            if (tailRows >= 4 || (tailRows >= 2 && tailWords >= 32_000)) {
-              const next: Edit[] = cur.slice(0, cut)
-              compactSlice(cur.slice(cut), next)
-              cur = next
-              anyMerged = true
-            }
-          }
-          // Step B: If a backlog still has >= 8 row edits, do one linear disjoint pass packing adjacent spans <= 160k words
-          // (never re-merging an already-large tier into a tiny tail or snowballing > 160k in O(N^2)).
-          let curRows = 0, curWords = 0
-          for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
-          if (curRows >= 8 && curWords > MAX_MERGE_WORDS) {
-            const next: Edit[] = []
-            let gStart = -1, gLastRow = -1, gRows = 0, gWords = 0
-            const flushGroup = (end: number) => {
-              if (gStart < 0) return
-              const split = gLastRow + 1
-              if (gRows >= 2) { compactSlice(cur.slice(gStart, split), next); anyMerged = true }
-              else for (let k = gStart; k < split; k++) next.push(cur[k])
-              // Preserve any non-row edits between this group's last row edit and the next group in their exact place.
-              for (let k = split; k < end; k++) next.push(cur[k])
-              gStart = -1; gLastRow = -1; gRows = 0; gWords = 0
-            }
-            for (let i = 0; i < cur.length; i++) {
-              const e = cur[i]
-              if (!rows(e)) {
-                if (gStart < 0) next.push(e)
-                continue
-              }
-              const w = e.words.length
-              if (gStart < 0) {
-                gStart = i; gLastRow = i; gRows = 1; gWords = w
-              } else if (gWords + w <= MAX_MERGE_WORDS && !(gWords >= 20_000 && gWords >= w * 4 && gRows === 1) && !(w >= 20_000 && w >= gWords * 4)) {
-                gLastRow = i; gRows++; gWords += w
-              } else {
-                flushGroup(i)
-                gStart = i; gLastRow = i; gRows = 1; gWords = w
-              }
-            }
-            flushGroup(cur.length)
-            cur = next
-            curRows = 0; curWords = 0
-            for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
-          }
-          // If overlapping runs collapsed total rowWords under the 160k ceiling, finish with one clean merge
-          // unless a large head still exceeds 4x the remaining tail (respecting the LSM head guard near 160k).
-          let maxW = 0
-          for (let i = 0; i < cur.length; i++) if (rows(cur[i]) && cur[i].words.length > maxW) maxW = cur[i].words.length
-          const headGuarded = maxW >= 20_000 && maxW >= (curWords - maxW) * 4
-          if (curRows >= 2 && curWords <= MAX_MERGE_WORDS && !headGuarded) {
-            const next: Edit[] = []
-            compactSlice(cur, next)
-            cur = next
-            anyMerged = true
-          }
-          if (!anyMerged) return
-          out.length = 0
-          out.push(...cur)
-        }
-      }
-    } else for (let i = 0; i < reach.length;) {
-      let j = i
-      while (j < reach.length && rows(reach[j])) j++
-      if (j - i >= 2) {
-        const m = merge(reach.slice(i, j))
-        if (nonEmpty(m)) out.push(m)
-      } else if (j > i) out.push(reach[i])
-      if (j < reach.length) out.push(reach[j])
-      i = j + 1
+    const { lod, x0, x1, z0, z1 } = this.tidyColumn(level, sx, sz)
+    const plan = planTidy(reach, (edits) => this.options.merge(edits, lod, x0, x1, z0, z1), maxMergeWordsOf(TIER))
+    if (plan) this.adoptTidy(reach, level, column(sx, sz), plan.out, plan.created)
+  }
+
+  /**
+   * A column's edits made fewer by a maker (#704), off the page's thread: the column is asked for unmerged meanwhile
+   * (merging changes no cell), and the merged list replaces `reach`'s when it comes back (`tidied`), if the edits it
+   * was made from are still the list's first. One column is merged at a time. The maker least busy, other than `not`
+   * (the one the column itself is about to be asked of) where there is another, takes it.
+   */
+  private tidyAway(reach: Edit[], level: number, sx: number, sz: number, not: Maker) {
+    const key = column(sx, sz), going = (this.tidying[level] ??= new Set())
+    if (going.has(key) || this.reach[level]?.get(key) !== reach) return
+    let target: Maker | null = null
+    for (const w of this.workers) {
+      if (w.retiring) continue
+      const load = w.busy + w.pillarIds.size + (w === not ? 0.5 : 0)
+      if (!target || load < target.busy + target.pillarIds.size + (target === not ? 0.5 : 0)) target = w
     }
+    if (!target) return
+    const { lod, x0, x1, z0, z1 } = this.tidyColumn(level, sx, sz)
+    const words = stream(reach) as Int32Array<ArrayBuffer>, ends = new Int32Array(reach.length), boxes = new Int32Array(reach.length * 6)
+    let at = 0
+    for (let i = 0; i < reach.length; i++) { at += reach[i].words.length; ends[i] = at; boxes.set(reach[i].box, i * 6) }
+    const id = this.nextPillarId++
+    going.add(key)
+    target.pillarIds.add(id)
+    this.tidyPending.set(id, { level, key, list: reach, snap: reach.slice(), maker: target })
+    this.stats.tidiesAway++
+    target.worker.postMessage({ kind: 'tidy', id, lod, x0, x1, z0, z1, maxWords: maxMergeWordsOf(TIER), words, ends, boxes } satisfies TidyAsk, [words.buffer, ends.buffer, boxes.buffer])
+  }
+
+  /** A maker's merged column (`tidyAway`): kept where the column's list still starts with the edits it was made from. */
+  private tidied(answer: TidyAnswer) {
+    const p = this.tidyPending.get(answer.id)
+    if (!p) return
+    this.tidyPending.delete(answer.id)
+    this.tidying[p.level]?.delete(p.key)
+    const merged = answer.merged ?? []
+    const list = this.reach[p.level]?.get(p.key)
+    let same = !answer.failed && !!answer.order && list === p.list && list.length >= p.snap.length
+    for (let i = 0; same && i < p.snap.length; i++) if (list![i] !== p.snap[i]) same = false
+    if (!same || !answer.order || !list) { for (const m of merged) releaseBuffer(m.buffer); this.stats.tidiesDropped++; return }
+    const created: Edit[] = merged.map((m, k) => ({ words: m, box: [answer.boxes![k * 6], answer.boxes![k * 6 + 1], answer.boxes![k * 6 + 2], answer.boxes![k * 6 + 3], answer.boxes![k * 6 + 4], answer.boxes![k * 6 + 5]] }))
+    const out = Array.from(answer.order, (o) => (o >= 0 ? p.snap[o] : created[-1 - o]))
+    for (let i = p.snap.length; i < list.length; i++) out.push(list[i])
+    this.adoptTidy(list, p.level, p.key, out, created)
+    this.stats.tidiesKept++
+  }
+
+  /** A column's list `reach` becomes `out` (in place: it is the one `reach` holds), `created` being every edit the merge made. */
+  private adoptTidy(reach: Edit[], level: number, key: number, out: Edit[], created: Edit[]) {
+    for (const m of created) mergedEdits.add(m)
     const keepOut = new Set(out)
     releaseMerged(reach, keepOut)
     releaseMerged(created, keepOut)
     reach.length = 0
     reach.push(...out)
     // Sync tracked owned-merged byte size for this cached reach column and enforce `maxReachBytes` (#544).
-    const key = column(sx, sz)
     const columns = this.reach[level]
     if (columns && columns.get(key) === reach) {
       const sizes = this.reachSizes[level] ??= new Map()

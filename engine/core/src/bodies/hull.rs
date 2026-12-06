@@ -152,7 +152,7 @@ impl Hull {
         self.set_bounds(lo, hi);
     }
 
-    fn holds(&self, b: &Body, point: V) -> bool {
+    pub(super) fn holds(&self, b: &Body, point: V) -> bool {
         if self.crushed && (0..3).any(|a| (point[a] - self.mid[a]).abs() > self.half[a] + 1e-4) {
             return false;
         }

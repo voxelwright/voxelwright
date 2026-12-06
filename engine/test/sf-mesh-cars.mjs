@@ -1,0 +1,79 @@
+// Mesh cars on San Francisco's streets (#584), in Chrome with WebGPU from a built page: a parked mesh car seen from
+// the eye in flight (still a street piece) and once it is woken beside someone on foot (a living thing with its hero
+// mesh). Each must stand on four wheels: the wheel pass's own instances for it (`engine.wheels.state`), none
+// detached, and the frame at each arch not the road seen through it.
+//
+//   node test/sf-mesh-cars.mjs --dist <an sf/build.mjs folder> [--out DIR] [--model suv]
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { chromium } from 'playwright'
+import { arg, CHROME, here, quiet } from './kit.mjs'
+import { plain } from '../player/serve.mjs'
+
+const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'mesh-cars')))
+const model = arg('model', 'suv') // rename: suv -> richter-k3
+mkdirSync(out, { recursive: true })
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+const site = await plain(dist, '127.0.0.1', 0)
+const back = await quiet()
+const browser = await chromium.launch({ ...CHROME, headless: true })
+const errors = []
+try {
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) errors.push(m.text()) })
+  await page.goto(`${site.url}/sf/index.html?hour=12.5&sound=0`)
+  await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
+  const spot = [522628, 664243]
+  await page.evaluate(([x, z]) => { const e = globalThis.engine; e.first?.engage(); Object.assign(e.pose, { x: x / 10, z: z / 10, y: e.ground(x / 10, z / 10) + 30 }) }, spot)
+  await page.waitForFunction(() => globalThis.engine.street?.ready, null, { timeout: 180_000 })
+  // The nearest parked car of the model, none other parked within 8 m of it.
+  const find = () => page.evaluate(({ x, z, model }) => {
+    const e = globalThis.engine, all = e.street.snapshot(x, z, 3000).filter((c) => c.kind === 'parked')
+    return all.filter((c) => c.modelId === model && !c.living).sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0] ?? null
+  }, { x: spot[0], z: spot[1], model })
+  let car = null
+  for (let i = 0; i < 60 && !car; i++) { car = await find(); if (!car) await page.waitForTimeout(1000) }
+  check(!!car, `a parked ${model} near Columbus and Broadway`)
+  if (!car) throw new Error('no car')
+  const counts = await page.evaluate(() => { const e = globalThis.engine, v = e.view(); return e.street.snapshot(v.eye[0], v.eye[2], 3000).reduce((n, c) => (n[c.modelId] = (n[c.modelId] ?? 0) + 1, n), {}) })
+  console.log('  vehicles within 300 m by model:', JSON.stringify(counts))
+  /** The eye off one side of the car at a person's height, looking at it: 4.5 m out in the street, 2.6 m on the kerb. */
+  const beside = (side, walk) => page.evaluate(({ c, side, walk }) => {
+    const e = globalThis.engine, a = c.heading + side * Math.PI / 2, r = side < 0 ? 45 : 26, x = (c.x + Math.cos(a) * r) / 10, z = (c.z + Math.sin(a) * r) / 10
+    e.me.walk(false)
+    Object.assign(e.pose, { x, z, y: e.ground(x, z) + 1.6, yaw: Math.atan2(-Math.cos(a), Math.sin(a)), pitch: -0.15 })
+    if (walk) e.me.walk(true)
+  }, { c: car, side, walk })
+  const settle = () => page.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 60_000, polling: 250 }).catch(() => null)
+
+  // In flight beside it: the street's piece, not woken.
+  await beside(-1, false); await settle(); await page.waitForTimeout(1500)
+  await page.screenshot({ path: join(out, 'parked-piece.png') })
+  // On foot beside it: it wakes, and its hero mesh and wheels are drawn.
+  const t0 = Date.now()
+  await beside(-1, true)
+  const woke = await page.waitForFunction((c) => { const e = globalThis.engine; return e.alive.things.some((t) => { const w = t.alive && e.alive.where(t); return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 }) }, car, { timeout: 30_000 }).then(() => true, () => false)
+  check(woke, 'on foot beside it, it is a living thing')
+  console.log(`  woken after ${Date.now() - t0} ms`)
+  await page.waitForTimeout(4000)
+  const state = await page.evaluate((c) => {
+    const e = globalThis.engine
+    const t = e.alive.things.find((t) => { const w = t.alive && e.alive.where(t); return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 })
+    const w = t && e.wheels.state.get(t.id)
+    return { id: t?.id, name: t?.name, hero: !!t?.hero, wheels: w ? w.wheels.length : 0, detached: w ? w.wheels.filter((x) => x.detached).length : 0, drawn: e.wheels.count }
+  }, car)
+  console.log('  living:', JSON.stringify(state))
+  check(state.wheels === 4 && state.detached === 0, `its four wheels are in the wheel pass (${state.wheels}, ${state.detached} detached)`)
+  await page.screenshot({ path: join(out, 'woken-street-side.png') })
+  await beside(1, true); await page.waitForTimeout(2500)
+  await page.screenshot({ path: join(out, 'woken-kerb-side.png') })
+  check(!errors.length, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)
+} finally {
+  await browser.close(); back(); site.close?.()
+}
+writeFileSync(join(out, 'result.json'), JSON.stringify({ failures }, null, 1))
+console.log(failures.length ? `${failures.length} failed` : 'all passed')
+process.exit(failures.length ? 1 : 0)

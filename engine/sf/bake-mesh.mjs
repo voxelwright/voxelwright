@@ -28,14 +28,15 @@ import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
-import { FINE_FILLED, lookWithin, wornLooks } from '../page/living.ts'
-import { bakeReviewedHero, heroModulesHaveCockpit, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
+import { exposedFaces, lookOver, wornLooks } from '../page/living.ts'
+import { fillTyres } from '../page/wheels.ts'
+import { bakeReviewedHero, heroModulesHaveCockpit, heroWheelsOf, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
 
 const bakeHero = (_opts, input) => bakeReviewedHero(input)
 import { packHeroMechanical, validateHeroMesh } from './hero-mesh.mjs'
 import { MASK_ID, readSemanticMasks, writeSemanticMasks } from './asset-masks.mjs'
 import { brandForCar, loadBadge, stampAtlasBadge } from './badges.mjs'
-import { cabinOf, packWord } from './cabin.mjs'
+import { cabinOf, cropToFilled, packWord } from './cabin.mjs'
 import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
@@ -3774,36 +3775,25 @@ function runsOf(cells) {
   return { palette: kinds, runs: Buffer.from(bytes).toString('base64') }
 }
 
-/** How many cells of a `{ palette, runs }` grid are filled, read from the runs without laying the grid out. */
-export function filledOfRuns(r) {
-  const bytes = Buffer.from(r.runs, 'base64')
-  let i = 0, filled = 0
-  const readLeb = () => {
-    let v = 0, shift = 1, b = 0
-    do { b = bytes[i++]; v += (b & 127) * shift; shift *= 128 } while ((b & 128) !== 0 && i < bytes.length)
-    return v
-  }
-  while (i < bytes.length) {
-    const count = readLeb(), kind = r.palette[readLeb()]
-    if (kind === undefined) throw new Error('a look\'s runs name a kind its palette does not hold')
-    if (kind) filled += count
-  }
-  return filled
-}
-
 /**
  * Throw unless the page will draw a record's looks. The page wears only `wornLooks` (the fine outside and the cabin,
- * not the per-2 and per-1 levels) and draws none over `lookWithin` (living.ts `wear`: a console warning, then the hero
- * never loads), so the bake counts exactly those. Called on every finished record: a full bake, a hero-only bake that
- * keeps the old looks, and `cars.mjs --primary-only`, which puts a reused cabin into a fresh record (#584).
+ * not the per-2 and per-1 levels) and draws none over living.ts `lookWithin` (`wear`: a console warning, then the hero
+ * never loads): their boxes and their exposed faces, so the bake counts exactly those. Called on every finished
+ * record: a full bake, a hero-only bake that keeps the old looks, and `cars.mjs --primary-only`, which puts a reused
+ * cabin into a fresh record (#584). Returns what it counted, `{ looks: [{ per, size, box, faces }], faces }`.
  */
 export function assertPageDrawsLooks(record, id) {
   const worn = wornLooks(record?.looks ?? [])
-  const counts = worn.map((l) => filledOfRuns(l))
-  const filled = counts.reduce((a, b) => a + b, 0)
-  if (!lookWithin(worn, filled)) {
-    throw new Error(`"${id}" look is more than the page draws: ${filled} filled cells in the looks it wears (most ${FINE_FILLED}; ${worn.map((l, i) => `per ${l.per} ${l.size.join('x')}: ${counts[i]}`).join(', ')})`)
+  const counts = worn.map((l) => {
+    const box = l.size[0] * l.size[1] * l.size[2]
+    return { per: l.per, size: [...l.size], box, faces: exposedFaces(decodeRuns(l, box), l.size) }
+  })
+  const faces = counts.reduce((a, c) => a + c.faces, 0)
+  const over = lookOver(worn, faces)
+  if (over) {
+    throw new Error(`"${id}" look is more than the page draws: ${over} (the looks it wears: ${counts.map((c) => `per ${c.per} ${c.size.join('x')}: ${c.box} cells, ${c.faces} faces`).join('; ')})`)
   }
+  return { looks: counts, faces }
 }
 
 /** Decodes base64 unsigned-LEB128 palette runs (exact inverse of `runsOf`) into a dense `Uint16Array`. */
@@ -3844,6 +3834,24 @@ export function decodeRuns(r, expectedLen) {
 const matOf = (k) => k & 15
 const colOf = (k) => (k >> 8) & 255
 const darkRubber = (k) => matOf(k) === MAT_ROOFING && colOf(k) >= 13 && colOf(k) <= 15
+/**
+ * The cells a mesh car's looks fill its tyres with (#584): near-black rubber (the drawn tyre's, page/wheels.ts, is
+ * 0.010-0.013 linear; grey 14 is 0.009), and the rim's colour from its drawn wheels (`WheelLook.rim`, sRGB 0-1) as
+ * metal, or as plaster when its finish is painted (`rimFinish[0]` 0), over the inner `size` of the radius. Never the
+ * paint's kind, which every variant repaints, nor steel grey 5 (1292), the bake's uncoloured placeholder (sf/chassis.mjs):
+ * a silver rim that lands on it takes the next grey.
+ */
+export function tyreKindsOf(wheels, paintKind) {
+  const tyre = MAT_ROOFING | (14 << 8)
+  const mat = (wheels?.rimFinish?.[0] ?? 0.78) > 0 ? MAT_STEEL : MAT_PLASTER
+  let col = matchPaletteColour((wheels?.rim ?? [0.76, 0.77, 0.8]).map((c) => c * 255))
+  if ((mat | (col << 8)) === PLACEHOLDER_STEEL) col++
+  let rim = mat | (col << 8)
+  if (rim === paintKind) rim = MAT_PLASTER | (col << 8)
+  return { tyre, rim, rimShare: wheels?.size ?? 0.72 }
+}
+/** Steel grey 5: the bake's uncoloured placeholder, which no look may hold (test/hero-mesh.mjs). */
+const PLACEHOLDER_STEEL = MAT_STEEL | (5 << 8)
 const rolesOf = (pal, isPaint) => pal.map((k) => !k ? '' : matOf(k) === MAT_GLASS ? 'glass' : matOf(k) === MAT_LAMP ? 'lamp' : isPaint(k) ? 'paint' : darkRubber(k) ? 'tyre' : 'trim')
 const repaint = (pal, isPaint, name, shift = 0) => pal.map((k) => (k && isPaint(k) ? matOf(k) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8) : k))
 function shiftOf(cells, isPaint) {
@@ -5368,6 +5376,9 @@ export function bakeGlbToCar(opts) {
   })
   markVoxelDiff(outsideKinds, mech.kinds, 'chassis-fill')
   outsideKinds = mech.kinds
+  // The chassis is laid in what was the cabin's air, so cabin cells lie inside it, unseen (#584: 444 on the Furia,
+  // 14,013 on the Steiner, none on the Polygon once its floor is cut). They are kept: emptying them added 256 and
+  // 2,116 faces, which a page draws and holds, and cut no part's box.
   if (builtProvenance) builtProvenance.voxelRule = voxelRule
 
   // Build 4-foot vehicle motor with detected wheel hubs and archetype handling.
@@ -5471,13 +5482,26 @@ export function bakeGlbToCar(opts) {
   body.roles = rolesOf(body.palette, isPaint)
 
   const surfaceB64 = encodeSurface(outsideSurface)
+  // The cabin's surface words are made on the box it was laid in (`surfaceOf` closes over it); then both are cut to
+  // the box of its filled cells, what a worn look costs (#584).
   const cabSurface = cab.laid > 0 && cab.surfaceOf ? cab.surfaceOf(inside.kinds) : null
-  const cabSurfaceB64 = cabSurface?.length ? encodeSurface(cabSurface) : ''
+  const cabinLook = cab.laid > 0 ? cropToFilled(inside, cabSurface) : null
+  const cabSurfaceB64 = cabinLook?.surface?.length ? encodeSurface(cabinLook.surface) : ''
+  // A mesh car's arches are baked empty, for the wheels page/wheels.ts draws; its outside looks get tyres and rims in
+  // the same cylinders (`fillTyres`, #584), on copies: the physics body, the hero bake and the detail picture keep none.
+  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source) } : null
+  const tyreKinds = tyreProfile ? tyreKindsOf(wheels, paintKind) : null
+  const tyred = (kinds, size, lookPer) => {
+    if (!tyreProfile) return kinds
+    const out = kinds.slice()
+    fillTyres(out, size, lookPer, [0, 0, 0], motor, tyreProfile, tyreKinds.tyre, tyreKinds.rim, tyreKinds.rimShare, wheels ?? {})
+    return out
+  }
   const looks = [
-    { size: baked.size, per: 4, low: [0, 0, 0], ...runsOf(outsideKinds), surface: surfaceB64 },
-    ...(cab.laid > 0 ? [{ size: inside.size, per: inside.per, low: inside.low, ...runsOf(inside.kinds), ...(cabSurfaceB64 ? { surface: cabSurfaceB64 } : {}) }] : []),
-    { size: lod2.size, per: 2, low: [0, 0, 0], ...runsOf(lod2.kinds) },
-    { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(lod1.kinds) },
+    { size: baked.size, per: 4, low: [0, 0, 0], ...runsOf(tyred(outsideKinds, baked.size, 4)), surface: surfaceB64 },
+    ...(cabinLook ? [{ size: cabinLook.size, per: inside.per, low: cabinLook.low, ...runsOf(cabinLook.kinds), ...(cabSurfaceB64 ? { surface: cabSurfaceB64 } : {}) }] : []),
+    { size: lod2.size, per: 2, low: [0, 0, 0], ...runsOf(tyred(lod2.kinds, lod2.size, 2)) },
+    { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(tyred(lod1.kinds, lod1.size, 1)) },
   ]
   for (const l of looks) l.roles = rolesOf(l.palette, isPaint)
 
@@ -5502,7 +5526,7 @@ export function bakeGlbToCar(opts) {
     ...(detailPng ? { detail: { size: DETAIL_SIZE, png: detailPng.toString('base64') } } : {}),
   }
   // Before the hero bake, so a look the page will not draw fails in seconds; nothing below changes the looks.
-  assertPageDrawsLooks(record, id)
+  const worn = assertPageDrawsLooks(record, id)
 
   if (exportMasksDir && builtClassified) {
     writeSemanticMasks(exportMasksDir, builtClassified, { assetId: id, assetType: kind, mode: 'full' })
@@ -5544,6 +5568,9 @@ export function bakeGlbToCar(opts) {
       detailBytes: detailPng?.length ?? 0,
       cabinCells: cab.laid,
       cabinClipped: clipped.clipped,
+      // The cabin's box as laid and as kept, and what the page wears: each worn look's box and exposed faces.
+      ...(cabinLook ? { cabinBox: { laid: inside.size, kept: cabinLook.size } } : {}),
+      worn,
       chassisCells: mech.added,
       ...(hero ? { hero: hero.stats } : {}),
       wells,

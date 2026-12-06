@@ -133,5 +133,23 @@
     "foot": 74.5,
     "step": 4,
     "from": "Herzog & de Meuron (2005): 150 by 74 m oxidized copper-clad museum with cantilevered Music Concourse overhang and 44 m twisting Hamon Observation Tower. The intermediate tower floors follow OSM building parts 1418750068–1418750073 (© OpenStreetMap contributors). The 0.25 m lidar in 546.7_4180.5 fixes the top parallelogram, its 117.65 m roof and the raised rim. Gallery details and perforations are illustrative. Architectural reference: https://www.herzogdemeuron.com/projects/173-de-young-museum/"
+  },
+  {
+    "name": "Pier 1½ bulkhead",
+    "sort": 17,
+    "at": [37.7975305, -122.3957229],
+    "toward": [37.7978953, -122.3960562],
+    "foot": 2.5,
+    "step": 2,
+    "from": "Front, ends and depth from DataSF Building Footprints 201006.0000524 in square 552.7_4183.5; heights from the USGS 3DEP lidar of that square (a 0.25 m grid sampled along the front: wings 10.9 m, pavilion 14.1 m). Portal, pediment after street photographs at the start grid, Mapillary 167390519632939 and 1305366240189603 (CC BY-SA 4.0). The rule is engine/core/src/heroes.rs `bulkhead`."
+  },
+  {
+    "name": "Pier 3 bulkhead",
+    "sort": 18,
+    "at": [37.7982864, -122.3964135],
+    "toward": [37.7986513, -122.3967468],
+    "foot": 2.5,
+    "step": 2,
+    "from": "Front, ends and depth from DataSF Building Footprints 201006.0003757 in square 552.7_4183.5; heights from the USGS 3DEP lidar of that square (a 0.25 m grid sampled along the front: wings 10.9 m, pediment apex 16.6 m). Portal, pediment, “PIER·3” lettering and flagpole after street photographs at the start grid, Mapillary 167390519632939 and 1305366240189603 (CC BY-SA 4.0). The rule is engine/core/src/heroes.rs `bulkhead`."
   }
 ]

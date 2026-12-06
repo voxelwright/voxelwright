@@ -72,7 +72,8 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
     (`i32x4_add`), `engine/core/src/solver.rs` (`FastMix`), `engine/core/src/joints.rs` (`f32x4`),
     `engine/core/src/broadphase.rs` (`SpatialHash`, `DynamicBvh`, `IslandSolver`).
   - Page & workers: `engine/page/main.ts` (`frame`, `sunMost`, `SUN_SHARE = 1 / 12`, `drawAhead`),
-    `engine/page/world.ts` (`World.update`, `replan`, `send`, `tidy`, `take`, `flush`, `Pool`),
+    `engine/page/world.ts` (`World.update`, `replan`, `send`, `take`, `flush`, `Pool`; a column's edits merged on a maker,
+    `tidyAway`), `engine/page/tidy.ts` (`planTidy`, `mergeRows`, shared by the page and `worker.ts`'s `TidyAsk`, #704),
     `engine/page/worker.ts`, `engine/page/mover.ts`, `engine/page/told.ts`, `engine/page/bay.ts` (`share`,
     `open`), `engine/page/fine-core.ts`.
   - GPU & timing: `engine/page/march.ts` (`warmVis`, `requireVisPipeline`, `warmShade`, `requireShadePipeline`,
