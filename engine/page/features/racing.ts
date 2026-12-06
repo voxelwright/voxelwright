@@ -798,6 +798,8 @@ export const racingFeature: RacingFeature = {
     } catch (e) { console.warn('racing: the car could not be put on the grid', e) }
     if (mine !== run) return false // ended, or started again, while the car was on its way
     if (!placed) { say('The car could not be put on the grid here.'); racingFeature.end(); return false }
+    // A race starts with the car whole (#704): one driven in dented and smoking is mended on the grid, as a restart mends it.
+    o.mend()
     if (!beacons && o.beacons) { try { beacons = await o.beacons() } catch (e) { console.warn('racing: no beacons', e) } }
     if (mine !== run) return false
     const routing = await routingAsk

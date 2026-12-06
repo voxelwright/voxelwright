@@ -37,6 +37,11 @@ export const BEACON = {
   /** The light of a taken gate: how long it lasts, and how far its ring spreads (metres). */
   burstMs: 700,
   burstRadiusM: 24,
+  /** The burst's ring and column at their brightest. The racer who took the gate is inside the burst: at 1.5 and 2,
+   * with no fade near the eye, the column filled the screen white through the night's bloom (#704, at the Broadway
+   * Tunnel's portal). Under one, added light stays under the bloom's night threshold. */
+  burstRingStrength: 0.4,
+  burstColumnStrength: 0.8,
   /** How bright the gate after the next one is, against the next. */
   afterStrength: 0.32,
   /** Open races: the other gates a racer may take, against the nearest one. */
@@ -240,9 +245,12 @@ export function buildBeaconMesh(out: Float32Array, looks: readonly BeaconLook[],
     if (base === null || !Number.isFinite(base)) continue
     const fade = (1 - f.t) * (1 - f.t)
     const r = g.radiusM * 0.6 + (BEACON.burstRadiusM - g.radiusM * 0.6) * Math.sqrt(f.t)
-    quad(g.at[0], base + 1, g.at[1], r, 0, 0, 0, 0, r, f.colour, fade * 1.5, KIND_BURST)
+    quad(g.at[0], base + 1, g.at[1], r, 0, 0, 0, 0, r, f.colour, fade * BEACON.burstRingStrength, KIND_BURST)
+    // The column fades near the eye as a standing one does, and thins as it goes rather than widening into a wall.
+    const d = Math.hypot(exM - g.at[0], ezM - g.at[1], ey / CELLS_PER_M - base)
+    const near = smoothstep(BEACON.fadeNearM[0], BEACON.fadeNearM[1], d)
     const height = g.covered ? BEACON.coveredHeightM * 1.4 : BEACON.heightM * (0.7 + 0.5 * f.t)
-    column(g, base, height, BEACON.glowWidthM * (1 + 2 * f.t), f.colour, fade * 2, KIND_COLUMN)
+    column(g, base, height, BEACON.glowWidthM * (1 - 0.4 * f.t), f.colour, fade * BEACON.burstColumnStrength * near, KIND_COLUMN)
   }
   return quads * 6
 }
