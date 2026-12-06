@@ -1373,10 +1373,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (shadows > 0u && direct > 0.0) {
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
-    // The second pass asks from a cell higher, where the next terrace is level with the tread (terraceUpSun). One
+    // The second try asks from a cell higher, where the next terrace is level with the tread (terraceUpSun). One
     // call of each in the text: every call is a copy in the compiled shader.
     var sunAt = at;
-    for (var pass = 0u; pass < 2u; pass++) {
+    for (var sunTry = 0u; sunTry < 2u; sunTry++) {
       sunny = -1.0;
       if (g.sunMaps != 0u) { sunny = sunlitSoft(sunAt, geomN, hit.level, px, v0Center); }
       if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
@@ -1392,7 +1392,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
           level = s.level;
         }
       }
-      if (pass == 1u || !TERRACE_SUN || !tread || sunny >= 0.999 || !terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { break; }
+      if (sunTry == 1u || !TERRACE_SUN || !tread || sunny >= 0.999 || !terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { break; }
       sunAt = at + vec3f(0.0, 1.0 / lvh.scale, 0.0);
     }
     var sunVis = max(sunny, 0.0);
