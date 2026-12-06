@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { buildMechanicalInterior, CHASSIS_KINDS, PANEL_NAMES, PANEL_ZONES, panelBoxesOf } from '../sf/chassis.mjs'
 import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
-import { cabinOf, cropToFilled, dropBuried, FLOOR_DEPTH } from '../sf/cabin.mjs'
+import { cabinOf, cropToFilled, FLOOR_DEPTH } from '../sf/cabin.mjs'
 import { facesWithSmooth } from '../page/fine.ts'
 import { fits, read, SKIN_CLIP_TAG } from '../page/told.ts'
 
@@ -285,22 +285,6 @@ test('the cabin floor is its top FLOOR_DEPTH, not a slab down to the pan', () =>
   assert.equal(FLOOR_DEPTH, 0.03)
   assert.ok(floor > 1000, `a floor is laid under the seats (${floor} cells)`)
   assert.equal(under, 0, `${under} cells laid under the floor's ${FLOOR_DEPTH * 100} cm`)
-})
-
-test('cabin cells buried two outside cells deep in the chassis are dropped, and only those', () => {
-  // A solid outside block 12 cells a side: at 9 a cell to its 4, a cabin cell is buried when its outside cell is two
-  // or more inside every face of the block.
-  const outside = { kinds: new Uint16Array(12 * 12 * 12).fill(1), size: [12, 12, 12], per: 4, low: [0, 0, 0] }
-  const n = 27, inside = { kinds: new Uint16Array(n * n * n).fill(1), size: [n, n, n], per: 9, low: [0, 0, 0] }
-  const dropped = dropBuried(inside, outside)
-  let expect = 0
-  for (let y = 0; y < n; y++) for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) {
-    const o = [x, y, z].map((v) => Math.floor(((v + 0.5) / 9) * 4)), deep = o.every((v) => v >= 2 && v <= 9)
-    if (deep) expect++
-    assert.equal(inside.kinds[(y * n + z) * n + x], deep ? 0 : 1)
-  }
-  assert.equal(dropped, expect)
-  assert.ok(expect > 1000 && expect < n * n * n)
 })
 
 test('panelBoxesOf aligns all 6 breakaway panel zones with Rust panel_local_box', () => {

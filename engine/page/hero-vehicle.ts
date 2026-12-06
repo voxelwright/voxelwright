@@ -218,8 +218,14 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
 
+/**
+ * Which of a hero's rest cells its bake authored as mechanical parts (`record.mechanical`). A record with none owns no
+ * cell: the bake shapes combustion parts only (sf/chassis.mjs `buildMechanicalInterior`), so an electric hero (the
+ * Polygon) has no `mechanical`, and refusing it left the car without its hero mesh (#584).
+ */
 export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x: number, y: number, z: number) => boolean> {
-  if (!data || typeof data !== 'object') throw new Error('Missing hero mechanical ownership')
+  if (data === undefined) return () => false
+  if (!data || typeof data !== 'object') throw new Error('Invalid hero mechanical ownership')
   const { encoding, low, size, bits } = data as { encoding: unknown; low: unknown; size: unknown; bits: unknown }
   if (encoding !== 'deflate-z-bitset' || typeof bits !== 'string'
       || !Array.isArray(low) || low.length !== 3 || !Array.isArray(size) || size.length !== 3

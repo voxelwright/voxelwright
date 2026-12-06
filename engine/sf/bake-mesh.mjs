@@ -35,7 +35,7 @@ const bakeHero = (_opts, input) => bakeReviewedHero(input)
 import { packHeroMechanical, validateHeroMesh } from './hero-mesh.mjs'
 import { MASK_ID, readSemanticMasks, writeSemanticMasks } from './asset-masks.mjs'
 import { brandForCar, loadBadge, stampAtlasBadge } from './badges.mjs'
-import { cabinOf, cropToFilled, dropBuried, packWord } from './cabin.mjs'
+import { cabinOf, cropToFilled, packWord } from './cabin.mjs'
 import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
@@ -5357,8 +5357,9 @@ export function bakeGlbToCar(opts) {
   })
   markVoxelDiff(outsideKinds, mech.kinds, 'chassis-fill')
   outsideKinds = mech.kinds
-  // The chassis is laid in what was the cabin's air: what of the cabin it buried is never seen (#584).
-  const cabinBuried = cab.laid > 0 ? dropBuried(inside, { kinds: outsideKinds, size: baked.size, per, low: [0, 0, 0] }) : 0
+  // The chassis is laid in what was the cabin's air, so cabin cells lie inside it, unseen (#584: 444 on the Furia,
+  // 14,013 on the Steiner, none on the Polygon once its floor is cut). They are kept: emptying them added 256 and
+  // 2,116 faces, which a page draws and holds, and cut no part's box.
   if (builtProvenance) builtProvenance.voxelRule = voxelRule
 
   // Build 4-foot vehicle motor with detected wheel hubs and archetype handling.
@@ -5538,7 +5539,6 @@ export function bakeGlbToCar(opts) {
       detailBytes: detailPng?.length ?? 0,
       cabinCells: cab.laid,
       cabinClipped: clipped.clipped,
-      cabinBuried,
       // The cabin's box as laid and as kept, and what the page wears: each worn look's box and exposed faces.
       ...(cabinLook ? { cabinBox: { laid: inside.size, kept: cabinLook.size } } : {}),
       worn,

@@ -8,7 +8,7 @@ import { inflateRawSync } from 'node:zlib'
 import { assertPageDrawsLooks, bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { heroPaintFinish, vehicleHero } from '../page/hero-vehicle.ts'
+import { heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-vehicle.ts'
 import { palette } from '../page/march.ts'
 import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
@@ -164,6 +164,14 @@ test('a look is limited by what it costs a page: its boxes and its exposed faces
   assert.equal(lookWithin([part([5_000_000, 1, 1], 4), part([5_000_000, 1, 1]), part([5_000_000, 1, 1], 2)], 0), true)
   assert.match(lookOver([part([5_000_000, 1, 1], 4), part([5_000_000, 1, 1]), part([2_000_001, 1, 1], 8)], 0), /12000001 cells \(most 12000000 in all\)/)
   assert.equal(FINE_PART_CELLS, 5_000_000)
+})
+
+test('a hero whose bake authored no mechanical parts owns none, and loads', async () => {
+  // #584: the Polygon is electric, its bake shapes no mechanical parts and writes no `mechanical`; the page refused
+  // its hero ("Missing hero mechanical ownership") and drew it without its mesh.
+  const owns = await mechanicalOwnership(undefined, [4, 4, 4])
+  assert.equal(owns(0, 0, 0) || owns(3, 3, 3), false)
+  await assert.rejects(mechanicalOwnership(null, [4, 4, 4]), /Invalid hero mechanical ownership/)
 })
 
 test('a baked record is written only when the page will draw the looks it wears', () => {
