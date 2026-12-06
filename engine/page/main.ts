@@ -50,7 +50,7 @@ import { link } from './link.ts'
 import { realms, type Pose } from './realms.ts'
 import { portal } from './portal.ts'
 import { wheel } from './wheel.ts'
-import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, type Making, type Thing } from './living.ts'
+import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, wornLooks, type Making, type Thing } from './living.ts'
 import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
@@ -4808,7 +4808,7 @@ async function main() {
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
     const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
-    const keptLooks = m.fine ?? (m.heroMesh ? m.looks?.filter(look => look.per >= 4) : undefined)
+    const keptLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
     const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
       const polished = f.roles ? palette(f) : f.palette
       // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).

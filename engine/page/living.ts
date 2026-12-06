@@ -132,6 +132,17 @@ const KEPT = /^[0-9a-f]{64}$/
 const cellsOf = (f: { size: readonly number[] }) => f.size[0] * f.size[1] * f.size[2]
 /** Whether parts are within what a look may be, by their sizes alone. */
 export const fineWithin = (parts: readonly { size: readonly number[] }[]) => parts.length <= FINE_PARTS && parts.every((f) => cellsOf(f) <= FINE_PART_CELLS) && parts.reduce((n, f) => n + cellsOf(f), 0) <= FINE_CELLS
+/**
+ * The looks of a kept car's record that a page wears: its fine outside (per 4) and its cabin (per 8). The coarser
+ * per-2 and per-1 levels are kept for the shelf and are never worn. The page (main.ts, street.ts, the workbench) picks
+ * with this, and the bake (sf/bake-mesh.mjs `assertPageDrawsLooks`) counts these looks, and only these, against
+ * `lookWithin`, so the two never disagree on which cells count (#584).
+ */
+export const FINE_LOOK_PER = 4
+export const isWornLook = (l: { per: number }) => l.per >= FINE_LOOK_PER
+export const wornLooks = <T extends { per: number }>(looks: readonly T[]): T[] => looks.filter(isWornLook)
+/** Whether parts holding `filled` filled cells in all are within what a look may be. */
+export const lookWithin = (parts: readonly { size: readonly number[] }[], filled: number) => fineWithin(parts) && filled <= FINE_FILLED
 /** A part's size and grain are what the piece drawer can draw: at most 1023 cells a side. */
 const fineShape = (f: Partial<Fine>) => finite(f.size, 3) && f.size.every((v) => Number.isInteger(v) && v > 0 && v <= 1023) && typeof f.per === 'number' && Number.isInteger(f.per) && f.per >= 1 && f.per <= 16 && finite(f.low, 3)
 /** A number the core can read: finite as the 32-bit number it becomes there (1e300 is finite here and endless there, and the core then takes none of the motor). */
@@ -1326,7 +1337,7 @@ export function living(o: {
     // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
     let filled = 0
     for (const f of parts) filled += filledOf(f.kinds)
-    if (!fineWithin(parts) || filled > FINE_FILLED) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
+    if (!lookWithin(parts, filled)) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
     const carveWheels = rollsOnCarWheels(thing.motor, thing.controls)
     let primaryOrig: OrigSkin | undefined
     let insideOrig: OrigSkin['inside'] | undefined

@@ -7,6 +7,7 @@ import { HERO_ALL_PARTS, HERO_SUBROLES } from './hero-limits.mjs'
 import type { HeroInstance } from './hero-mesh.ts'
 import { decodeSurface } from './fine.ts'
 import type { Living, Making, Motor, Thing } from './living.ts'
+import { wornLooks } from './living.ts'
 import type { Ask } from './mover.ts'
 import type { Piece } from './pieces.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -177,8 +178,8 @@ function buildMakingFromDoc(
   const cells = unrunCells(bodyRuns, doc.size[0] * doc.size[1] * doc.size[2], Int32Array)
 
   const srcLooks = (doc.looks?.length ? doc.looks : doc.fine) ?? []
-  // Keep fine exterior (per 4) and interior cabin (per 8), matching street.ts / main.ts
-  const chosenLooks = srcLooks.filter((l) => l.per >= 4)
+  // The looks a page wears (living.ts `wornLooks`): the fine exterior and the cabin.
+  const chosenLooks = wornLooks(srcLooks)
   const effectiveLooks = chosenLooks.length ? chosenLooks : srcLooks.slice(0, 1)
 
   let primarySurface: Uint32Array | undefined

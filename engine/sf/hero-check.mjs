@@ -1,7 +1,7 @@
 import { getFineCore } from '../page/fine-core.ts'
 import { deformPointCpu, VehicleDeformation } from '../page/deform.ts'
 import { heroViewEvidence } from './hero-segment.mjs'
-import { blend, difference, dot, heroSurface, pointAt } from './hero-mesh.mjs'
+import { blend, cross, difference, dot, heroSurface, pointAt } from './hero-mesh.mjs'
 
 /** Bidirectional silhouette coverage distance in fine cells at eight samples per cell. */
 export function heroSilhouette(source, reduced, size) {
@@ -195,41 +195,113 @@ export function refineHeroAttributes(mesh, state, { limit = 0.32, passes = 6, sk
   return { deformedSurface: worst, samples }
 }
 
+/** The point of triangle abc closest to p (Ericson, Real-Time Collision Detection, 5.1.5). abc must have an area. */
+export function closestOnTriangle(p, a, b, c) {
+  const ab = difference(b,a), ac = difference(c,a), ap = difference(p,a)
+  const d1 = dot(ab,ap), d2 = dot(ac,ap)
+  if (d1 <= 0 && d2 <= 0) return a
+  const bp = difference(p,b), d3 = dot(ab,bp), d4 = dot(ac,bp)
+  if (d3 >= 0 && d4 <= d3) return b
+  const vc = d1*d4 - d3*d2
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return blend([a,b],[1-d1/(d1-d3),d1/(d1-d3)])
+  const cp = difference(p,c), d5 = dot(ab,cp), d6 = dot(ac,cp)
+  if (d6 >= 0 && d5 <= d6) return c
+  const vb = d5*d2 - d1*d6
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return blend([a,c],[1-d2/(d2-d6),d2/(d2-d6)])
+  const va = d3*d6 - d5*d4
+  if (va <= 0 && d4-d3 >= 0 && d5-d6 >= 0) {
+    const w = (d4-d3) / ((d4-d3) + (d5-d6))
+    return blend([b,c],[1-w,w])
+  }
+  const denom = 1 / (va+vb+vc), v = vb*denom, w = vc*denom
+  return blend([a,b,c],[1-v-w,v,w])
+}
+
+/** Fine cells past a dent's support that the deform check still samples. A reduced face that spans the rim moves
+ * points the field leaves still, and that error is largest just outside the rim. */
+const DEFORM_NEAR = 2
+/** Most fine cells between two samples along a source face's edge. */
+const DEFORM_SPACING = 1
+/** A source face's lattice is at most this many steps a side (a 128-cell face is still sampled every cell). */
+const DEFORM_MAX_STEPS = 128
+/** Twice the area under which a source face is a sliver with no surface to sample. */
+const DEFORM_MIN_AREA2 = 1e-9
+
 /**
- * Compare the reduced mesh's interpolated displacement to the dent field itself at the labelled high-resolution
- * source's face centres. The reference is the field at the point, not the source face's own linear blend of its
- * warped corners: a large flat source face (the Marconi Polygon's panels, #584) bends under a dent that its corners
- * cannot follow, and its blend missed the field by 0.63 cells whatever the reduced mesh did (42K and 48K triangles
- * failed with the same number at the same point). `sourceLinear` reports that source-side error, for reading only.
+ * Compare the reduced mesh's interpolated displacement to the dent field itself over the labelled high-resolution
+ * source wherever a dent reaches (#584). A source face is taken when it meets a dent's support grown by `DEFORM_NEAR`
+ * (its closest point to the dent's centre, not its centre, so a long or large face that crosses the dent counts);
+ * zero-area faces are skipped and counted. Each taken face is sampled on a barycentric lattice at most
+ * `DEFORM_SPACING` apart, its corners, edge midpoints, interior and centroid, keeping the points within the grown
+ * support. The reference at each point is the field there, not the source face's blend of its warped corners: a large
+ * flat source face (the Marconi Polygon's panels) bends under a dent its corners cannot follow.
+ *
+ * The result says which of three it is, and only `measured` carries `deformedSurface`:
+ * - `unsampled`: no source surface lies near a dent, so nothing was compared (not a pass);
+ * - `unmatched`: a sample found no reduced face of its label;
+ * - `measured`: `deformedSurface` is the worst distance between the field and the reduced mesh's warp, in fine cells.
+ * `centroids` is the same worst over face centroids alone (the check before 2026-12-05's sampling), and
+ * `sourceLinear` the source face's own blend error, both for reading only.
  */
 export function heroDeformError(source, reduced, state) {
-  const lookup = heroSurface(reduced.positions, reduced.indices, reduced.labels)
-  const samples = []
-  const query = []
-  let sourceLinear = 0
+  const dents = state.dents.slice(0, state.dentCount).filter((d) => d.depth > 0 && d.radius > 0.0001)
+  const grown = (p, d) => { const v = difference(p,d.center); return dot(v,v) <= (d.radius+DEFORM_NEAR)**2 }
+  const near = (p) => dents.some((d) => grown(p,d))
+  const samples = [], query = []
+  let faces = 0, degenerate = 0, sourceLinear = 0
+  const lattice = new Map()
+  const weightsOf = (n) => {
+    if (!lattice.has(n)) {
+      const out = [[1/3,1/3,1/3]]
+      for (let i=0; i<=n; i++) for (let j=0; j<=n-i; j++) out.push([i/n, j/n, (n-i-j)/n])
+      lattice.set(n, out)
+    }
+    return lattice.get(n)
+  }
   for (let f=0; f<source.labels.length; f++) {
     const at = f*3
     const points = Array.from(source.indices.subarray(at,at+3), (id) => pointAt(source.positions,id))
-    const p = blend(points, [1/3,1/3,1/3])
-    if (!active(p,state,2)) continue
-    const moved = warp(p,state)
-    sourceLinear = Math.max(sourceLinear, Math.hypot(...difference(blend(points.map((v) => warp(v,state)), [1/3,1/3,1/3]), moved)))
-    samples.push({ p,moved })
-    query.push(...p,0,0,0,source.labels[f])
+    const lengths = points.map((a,i) => Math.hypot(...difference(a,points[(i+1)%3])))
+    const reach = Math.max(...lengths)
+    // Cheap reject: every point of the face is within its longest edge of its first corner.
+    if (!dents.some((d) => Math.hypot(...difference(points[0],d.center)) <= d.radius+DEFORM_NEAR+reach)) continue
+    if (!(Math.hypot(...cross(difference(points[1],points[0]),difference(points[2],points[0]))) > DEFORM_MIN_AREA2)) { degenerate++; continue }
+    if (!dents.some((d) => grown(closestOnTriangle(d.center,...points),d))) continue
+    faces++
+    const corners = points.map((v) => warp(v,state))
+    const n = Math.min(DEFORM_MAX_STEPS, 2*Math.max(1, Math.ceil(reach/(2*DEFORM_SPACING))))
+    for (const [k, weights] of weightsOf(n).entries()) {
+      const p = blend(points, weights)
+      if (!near(p)) continue
+      const moved = warp(p,state)
+      sourceLinear = Math.max(sourceLinear, Math.hypot(...difference(blend(corners,weights), moved)))
+      samples.push({ p, moved, centroid: k === 0 })
+      query.push(...p,0,0,0,source.labels[f])
+    }
   }
-  const matches = lookup(Float32Array.from(query))
-  let displacement = 0, deformedSurface = 0, worst = null
+  if (!samples.length) return { status: 'unsampled', samples: 0, faces, degenerate }
+  const lookup = heroSurface(reduced.positions, reduced.indices, reduced.labels)
+  const chunk = 1_000_000 * 7
+  const matches = new Float32Array(samples.length*5)
+  for (let i=0; i<query.length; i+=chunk) matches.set(lookup(Float32Array.from(query.slice(i,i+chunk))), i/7*5)
+  const warped = new Map()
+  const warpedAt = (id) => {
+    if (!warped.has(id)) warped.set(id, warp(pointAt(reduced.positions,id),state))
+    return warped.get(id)
+  }
+  let displacement = 0, deformedSurface = 0, centroids = 0, worst = null
   for (let i=0; i<samples.length; i++) {
     const [face,a,b,c] = matches.subarray(i*5,i*5+5)
-    if (face < 0) return { displacement: Infinity, deformedSurface: Infinity, samples: samples.length }
-    const points = Array.from(reduced.indices.subarray(face*3,face*3+3), (id) => pointAt(reduced.positions,id))
-    const p = blend(points,[a,b,c]), moved = blend(points.map((v) => warp(v,state)),[a,b,c])
+    if (face < 0) return { status: 'unmatched', samples: samples.length, faces, degenerate, at: samples[i].p.map((x) => +x.toFixed(2)), label: query[i*7+6] }
+    const ids = Array.from(reduced.indices.subarray(face*3,face*3+3))
+    const p = blend(ids.map((id) => pointAt(reduced.positions,id)),[a,b,c]), moved = blend(ids.map(warpedAt),[a,b,c])
     displacement = Math.max(displacement, Math.hypot(...difference(difference(samples[i].moved,samples[i].p),difference(moved,p))))
     const surface = Math.hypot(...difference(samples[i].moved,moved))
+    if (samples[i].centroid) centroids = Math.max(centroids, surface)
     if (surface > deformedSurface) {
       deformedSurface = surface
       worst = { at: samples[i].p.map((x) => +x.toFixed(2)), label: query[i*7+6] }
     }
   }
-  return { displacement, deformedSurface, samples: samples.length, worst, sourceLinear }
+  return { status: 'measured', displacement, deformedSurface, samples: samples.length, faces, degenerate, worst, centroids, sourceLinear }
 }

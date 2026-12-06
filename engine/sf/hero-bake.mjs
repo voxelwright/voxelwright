@@ -264,7 +264,9 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(preFair, exterior, baked.size)
   const deform = heroDeformError(preFair, exterior, state)
-  if (Object.values(silhouette).some((error) => error >= 0.5) || deform.deformedSurface >= 0.5) {
+  // Passes only on a measurement under half a cell: no source near a dent, or a sample with no reduced face, fails.
+  const deformHolds = deform.status === 'measured' && deform.deformedSurface < 0.5
+  if (Object.values(silhouette).some((error) => !(error < 0.5)) || !deformHolds) {
     throw new Error(`Hero "${vehicleId}" geometry exceeds half a fine cell (${JSON.stringify({ silhouette, deform })})`)
   }
   const reducedTopology = inspectHeroTopology(exterior.positions, exterior.indices).components

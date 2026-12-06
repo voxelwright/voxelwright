@@ -28,7 +28,7 @@ import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
-import { FINE_FILLED, fineWithin } from '../page/living.ts'
+import { FINE_FILLED, lookWithin, wornLooks } from '../page/living.ts'
 import { bakeReviewedHero, heroModulesHaveCockpit, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
 
 const bakeHero = (_opts, input) => bakeReviewedHero(input)
@@ -3774,6 +3774,38 @@ function runsOf(cells) {
   return { palette: kinds, runs: Buffer.from(bytes).toString('base64') }
 }
 
+/** How many cells of a `{ palette, runs }` grid are filled, read from the runs without laying the grid out. */
+export function filledOfRuns(r) {
+  const bytes = Buffer.from(r.runs, 'base64')
+  let i = 0, filled = 0
+  const readLeb = () => {
+    let v = 0, shift = 1, b = 0
+    do { b = bytes[i++]; v += (b & 127) * shift; shift *= 128 } while ((b & 128) !== 0 && i < bytes.length)
+    return v
+  }
+  while (i < bytes.length) {
+    const count = readLeb(), kind = r.palette[readLeb()]
+    if (kind === undefined) throw new Error('a look\'s runs name a kind its palette does not hold')
+    if (kind) filled += count
+  }
+  return filled
+}
+
+/**
+ * Throw unless the page will draw a record's looks. The page wears only `wornLooks` (the fine outside and the cabin,
+ * not the per-2 and per-1 levels) and draws none over `lookWithin` (living.ts `wear`: a console warning, then the hero
+ * never loads), so the bake counts exactly those. Called on every finished record: a full bake, a hero-only bake that
+ * keeps the old looks, and `cars.mjs --primary-only`, which puts a reused cabin into a fresh record (#584).
+ */
+export function assertPageDrawsLooks(record, id) {
+  const worn = wornLooks(record?.looks ?? [])
+  const counts = worn.map((l) => filledOfRuns(l))
+  const filled = counts.reduce((a, b) => a + b, 0)
+  if (!lookWithin(worn, filled)) {
+    throw new Error(`"${id}" look is more than the page draws: ${filled} filled cells in the looks it wears (most ${FINE_FILLED}; ${worn.map((l, i) => `per ${l.per} ${l.size.join('x')}: ${counts[i]}`).join(', ')})`)
+  }
+}
+
 /** Decodes base64 unsigned-LEB128 palette runs (exact inverse of `runsOf`) into a dense `Uint16Array`. */
 export function decodeRuns(r, expectedLen) {
   if (!r || typeof r.runs !== 'string' || !Array.isArray(r.palette)) {
@@ -4513,6 +4545,7 @@ export function bakeGlbToCar(opts) {
           heroCharts: hero.heroCharts,
           heroWheels: hero.heroWheels,
         }, hero), hero), hero)
+        assertPageDrawsLooks(record, id)
         const totalMs = +(performance.now() - t0).toFixed(0)
         const stage2Ms = +(performance.now() - s2Start).toFixed(0)
         return {
@@ -5447,13 +5480,6 @@ export function bakeGlbToCar(opts) {
     { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(lod1.kinds) },
   ]
   for (const l of looks) l.roles = rolesOf(l.palette, isPaint)
-  // The page draws no look over its budget (living.ts `wear`: a console warning, then no hero ever loads), so a bake
-  // that makes one fails here: the Marconi Polygon's long cab and bed laid a 1.94M-cell cabin (#584).
-  const lookKinds = [outsideKinds, ...(cab.laid > 0 ? [inside.kinds] : []), lod2.kinds, lod1.kinds]
-  const lookFilled = lookKinds.reduce((n, kinds) => n + kinds.reduce((m, k) => m + (k ? 1 : 0), 0), 0)
-  if (!fineWithin(looks) || lookFilled > FINE_FILLED) {
-    throw new Error(`"${id}" look is more than the page draws: ${lookFilled} filled cells (most ${FINE_FILLED}; cabin ${cab.laid > 0 ? inside.kinds.reduce((m, k) => m + (k ? 1 : 0), 0) : 0} at ${inside.size.join('x')} cells), sizes ${looks.map((l) => l.size.join('x')).join(', ')}`)
-  }
 
   const shift = shiftOf(outsideKinds, isPaint)
   const variants = colours.map((c) => ({
@@ -5475,6 +5501,8 @@ export function bakeGlbToCar(opts) {
     variants,
     ...(detailPng ? { detail: { size: DETAIL_SIZE, png: detailPng.toString('base64') } } : {}),
   }
+  // Before the hero bake, so a look the page will not draw fails in seconds; nothing below changes the looks.
+  assertPageDrawsLooks(record, id)
 
   if (exportMasksDir && builtClassified) {
     writeSemanticMasks(exportMasksDir, builtClassified, { assetId: id, assetType: kind, mode: 'full' })
@@ -5598,6 +5626,7 @@ function writeSurfaceMaskSidecar(outDir, bytes) {
  * Merges/updates `index.json` in `outDir`.
  */
 export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMeshes = null, heroLod1Bytes = null, heroSurfaceMaskBytes = null } = {}) {
+  assertPageDrawsLooks(record, id)
   let published = record
   if (heroSubMeshes) {
     if (!Array.isArray(heroSubMeshes)) throw new Error('heroSubMeshes must be an array')
@@ -5723,7 +5752,7 @@ if (isMain) {
   }
   if (stats.hero) {
     const h = stats.hero
-    console.log(`  hero (${h.source ?? 'legacy'}): ${h.triangles} tris (${h.vertices} verts), ${(h.byteLength / 1024).toFixed(1)} KB hms (${(h.immutableBytes / 1024).toFixed(1)} KB total), deform=${h.deform?.deformedSurface?.toFixed(3) ?? '?'}, cabin=${h.cabin?.clear}/${h.cabin?.rays} (${h.ms} ms)`)
+    console.log(`  hero (${h.source ?? 'legacy'}): ${h.triangles} tris (${h.vertices} verts), ${(h.byteLength / 1024).toFixed(1)} KB hms (${(h.immutableBytes / 1024).toFixed(1)} KB total), deform=${h.deform?.status === 'measured' ? `${h.deform.deformedSurface.toFixed(3)} (centroids ${h.deform.centroids.toFixed(3)}, ${h.deform.samples} samples)` : h.deform?.status ?? '?'}, cabin=${h.cabin?.clear}/${h.cabin?.rays} (${h.ms} ms)`)
     if (h.lod1) console.log(`  hero lod1: ${h.lod1.triangles} tris (${h.lod1.vertices} verts), ${(h.lod1.byteLength / 1024).toFixed(1)} KB hms`)
   }
 }
