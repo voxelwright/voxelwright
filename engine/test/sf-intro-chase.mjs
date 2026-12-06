@@ -243,7 +243,20 @@ try {
     const left = await waitEvent('left the route', 300_000)
     if (!left) fail('the K3 took the exit, but the chase did not see it leave the route')
     else console.log(`  left the route at ${left.s} m (${left.note})`)
-    const escaped = await waitEvent('escaped', 600_000)
+    // Every 5 s until the escape: the K3's speed and how far behind the nearest police car is.
+    let escaped = null
+    for (const t0 = Date.now(); !escaped && Date.now() - t0 < 600_000;) {
+      escaped = await waitEvent('escaped', 5000)
+      if (escaped) break
+      const s = await sample()
+      const near = s.cars.reduce((a, c) => Math.min(a, c.d), Infinity)
+      for (const c of s.cars) models.add(c.model)
+      console.log(`  ${Math.round((Date.now() - t0) / 1000)} s: K3 ${Math.round(s.kmh)} km/h, nearest police ${Number.isFinite(near) ? `${Math.round(near)} m` : 'none'} of ${s.cars.length}, out of range ${s.lost.toFixed(1)} s`)
+    }
+    // The city line never comes back onto the route (it may cross under or over it): a return seen on it is a street
+    // crossing the route taken for the route, and it puts the pack back behind the K3 (the `back` plant).
+    const back = await waitEvent('back on the route', 0)
+    if (back) fail(`the K3 was taken as back on the route at ${back.s} m while it drove on into the city`)
     const s = await sample()
     if (!escaped) fail(`the police did not lose the K3 off the exit (state ${s.state}, out of range for ${s.lost.toFixed(1)} s)`)
     else console.log(`  escaped; the delivery is ${s.delivery}`)

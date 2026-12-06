@@ -82,6 +82,8 @@ const BLOCK_BLOW = 200
 const STUCK_CELLS = 50, STUCK_S = 3
 /** The K3 has left the route when this far off the lanes (metres) for LEFT_S. */
 const LEFT_OFF_M = 8, LEFT_S = 0.6
+/** How square to the route's way the K3 must point to count as back on it (the cosine). */
+const BACK_ALONG = 0.8
 /** A police car left on the route goes on at this (cells a second) once the K3 has gone. */
 const OVERSHOOT = 340
 /** A follower's route to the K3 is aimed again this often (seconds). */
@@ -129,7 +131,7 @@ let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number
 let roadTold = ''
 /** When the hold on the route was last made (`clock`). */
 let heldAt = -Infinity
-let leftFor = 0, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false, jumping = 0, lastSpeed = NaN, headway = { s: 0, at: 0 }
+let leftFor = 0, backFor = 0, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false, jumping = 0, lastSpeed = NaN, headway = { s: 0, at: 0 }
 const pose = new Float64Array(5)
 
 const log = (kind: string, note?: string) => { events.push({ t: +clock.toFixed(2), kind, s: Math.round(fix.s / M), ...(note ? { note } : {}) }) }
@@ -422,7 +424,7 @@ export const introFeature: IntroFeature = {
       fix.i = route.nearest(p.x, p.z)
       putK3(metres * M, 30 * M)
       clearPack(street)
-      left = false; leftFor = 0; lost = 0; wreckAt = -1; lastSpeed = NaN
+      left = false; leftFor = 0; backFor = 0; lost = 0; wreckAt = -1; lastSpeed = NaN
       if (mode === 'pursuit') { state = 'pursuit'; pilot(true) } else { if (state === 'pursuit') init.alive.unpilot(k3); state = 'chase' }
       log('jump', `${metres} m, ${mode}`)
     }, (e) => fail(`the world at ${metres} m did not load: ${String(e)}`))
@@ -475,7 +477,7 @@ export const introFeature: IntroFeature = {
       if (wreckNear) {
         putK3(RETRY_M * M, 25 * M)
         clearPack(street)
-        left = false; leftFor = 0
+        left = false; leftFor = 0; backFor = 0
         log('retry')
       } else if (state === 'pursuit') {
         // Driven for the player: back in its lane where it was, the pilot still on.
@@ -512,11 +514,15 @@ export const introFeature: IntroFeature = {
       // Off the route (an exit, or across the median): the police near enough follow, the rest go on.
       const off = Math.abs(fix.right) / M > half + LEFT_OFF_M || fix.d / M > half + LEFT_OFF_M
       leftFor = off ? leftFor + world : 0
+      // Back on it only when driven along it (in its lanes, its way) for LEFT_S: a street that crosses under or over
+      // the route passes within its lanes for a moment, and that is not a return.
+      const along = w ? w.front[0] * here.dx + w.front[2] * here.dz : 0
+      backFor = left && !off && fix.d / M < half && (along > BACK_ALONG || introPlant('back')) ? backFor + world : 0
       if (!left && leftFor >= LEFT_S && w) {
         left = true
         for (const c of pack) if (c.id >= 0 && street.where(c.id, pose)) c.follows = Math.hypot(pose[0] - w.at[0], pose[2] - w.at[2]) / M < FOLLOW_M
         log('left the route', `${pack.filter((c) => c.follows).length} follow`)
-      } else if (left && !off && fix.d / M < half) {
+      } else if (left && (introPlant('back') ? backFor > 0 : backFor >= LEFT_S)) {
         // Back on the route: the pack takes up its places again.
         left = false
         log('back on the route')
