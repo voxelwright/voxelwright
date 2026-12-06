@@ -65,6 +65,8 @@ const ROAD = 0, PAVEMENT = 1
 const KEPT = [
   { name: 'Market Street at 3rd (#580)', line: [524902, 676109, 524959, 676166] },
   { name: 'The Embarcadero northbound at the Course 1 start (#704)', line: [532130, 665300, 532260, 665300] },
+  // Broadway 25 m out of the tunnel's west portal (#704): 12 m across the cut, paved in strips by the bores' DataSF lines.
+  { name: 'Broadway out of the west portal, Course 1 at 2150 m (#704)', line: [512300, 666241, 512281, 666123] },
 ]
 
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
