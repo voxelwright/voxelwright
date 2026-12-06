@@ -185,6 +185,29 @@ try {
     check(s.c?.end < s.g?.start, 'a cpu job behind it was not held up while every turn was held elsewhere')
   }
 
+  // ── Overlap on: one cpu and one gpu job at once, still never two of a class, and a lane on flock still excluded ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    check(heavy(env, ['config', 'overlap', 'on']).code === 0, 'overlap can be switched on')
+    const lock = join(home, '.village', 'heavy.lock')
+    writeFileSync(lock, '')
+    const legacy = spawn('flock', [lock, 'sleep', '1'], { stdio: 'ignore' })
+    await sleep(200)
+    const t0 = Date.now()
+    const file = join(home, 'overlap.txt')
+    submit(env, ['cpu', '--label', 'c1', ...marker(file, 'c1', 1000)])
+    await sleep(50)
+    submit(env, ['cpu', '--label', 'c2', ...marker(file, 'c2', 200)])
+    await sleep(50)
+    submit(env, ['gpu', '--label', 'g', ...marker(file, 'g', 1000)])
+    await logged(home, 3)
+    const s = spans(file)
+    check(Math.min(s.c1.start, s.g.start) - t0 >= 700, `a lane on flock still holds them all off (${Math.min(s.c1.start, s.g.start) - t0} ms)`)
+    check(s.g.start < s.c1.end && s.c1.start < s.g.end, 'a cpu and a gpu job ran at once')
+    check(s.c2.start >= s.c1.end, 'but never two cpu jobs')
+    legacy.kill()
+  }
+
   // ── A job whose runner ends with no exit record is lost, never done ──
   {
     const { home, env } = fresh(); homes.push(home)
