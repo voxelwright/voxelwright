@@ -1,4 +1,4 @@
-// The lamp output gates (#584): sf/gates/night-lamps.mjs (m21), night-spill.mjs (M9) and their shared reader
+// The lamp output gates (#584): sf/gates/night-lamps.mjs (m21), night-spill.mjs (M9), trim-specks.mjs (m2) and their shared reader
 // sf/gates/lamp-frames.mjs, on small synthetic frames. No GPU. The fixtures are 1280 x 720 night frames with the lamps
 // where the gates look (the on-axis views' lamp rows), built by `frame`; what a real capture of each current car reads
 // is in the vehicle-pipeline skill's gate list.
@@ -12,6 +12,7 @@ import { blobsIn, boxOf, meanIn, readShot } from '../sf/gates/lamp-frames.mjs'
 import { gate as nightLamps, MIN_BLOOM_RATIO } from '../sf/gates/night-lamps.mjs'
 import { gate as nightSpill, MIN_HEAD_SPILL, MIN_LENS_CORE, MIN_STROBE_GLOW, MIN_TAIL_SPILL, lampExtent, roadBands, strobeColours } from '../sf/gates/night-spill.mjs'
 import { lightsSpec } from '../sf/gates/night-shots.mjs'
+import { gate as trimSpecks, MAX_SPECKS_PER_K, trimSpecks as readSpecks } from '../sf/gates/trim-specks.mjs'
 
 const W = 1280, H = 720
 let passed = 0
@@ -148,6 +149,46 @@ await test('night-spill: no frames at all is unmeasured, and a car with no hero 
   assert.equal(u.status, 'unmeasured')
 })
 
+// The patrol's podium front: its `grille` crop box is 440,380 420 x 180. Dark trim bars (luma 30) with a rim highlight.
+const grille = (paint) => frame((set) => {
+  rect(set, 0, 0, W, H, [200, 200, 205]) // white paint round it
+  rect(set, 440, 380, 860, 560, [30, 30, 32])
+  for (const y of [420, 450, 480]) rect(set, 460, y, 840, y + 10, [60, 60, 62]) // bars, brighter than the trim but soft
+  paint(set)
+})
+
+await test('trim-specks: a clean grille passes, a white tick fails with an overlay, a slat highlight is no speck', async () => {
+  const clean = await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(() => {}) }) })
+  assert.equal(clean.status, 'pass')
+  assert.equal(clean.measure, 0)
+  const tick = (set) => rect(set, 500, 424, 501, 429, [210, 210, 210]) // 1 x 5 px, like gt.json m2
+  const bad = await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(tick) }) })
+  assert.equal(bad.status, 'fail')
+  assert.ok(bad.measure > MAX_SPECKS_PER_K)
+  assert.ok(existsSync(bad.where))
+  const edge = (set) => rect(set, 480, 440, 640, 441, [200, 200, 200]) // a long thin highlight along a slat
+  assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(edge) }) })).status, 'pass')
+  const dim = (set) => rect(set, 500, 424, 501, 429, [48, 48, 50]) // 18 over the trim: below the margin
+  assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(dim) }) })).status, 'pass')
+})
+
+await test('trim-specks: ticks that touch a highlight are part of it; the count is per 1000 trim pixels; the livery frame has its own box', async () => {
+  const joined = (set) => { rect(set, 500, 424, 501, 429, [210, 210, 210]); rect(set, 502, 424, 506, 426, [120, 120, 120]) }
+  assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'podium-white-front': grille(joined) }) })).status, 'pass')
+  const two = readSpecks(grille((set) => { rect(set, 500, 424, 501, 429, [210, 210, 210]); rect(set, 600, 454, 601, 459, [210, 210, 210]) }), [440, 380, 860, 560])
+  assert.equal(two.specks.length, 2)
+  assert.ok(Math.abs(two.perK - (2 / two.trim) * 1000) < 1e-9)
+  const livery = await trimSpecks.run({ id: 'patrol', captureDir: capture({ 'patrol-livery-front': grille((set) => rect(set, 500, 424, 501, 429, [210, 210, 210])) }) })
+  assert.equal(livery.status, 'fail')
+  assert.match(livery.note, /patrol-livery-front/)
+})
+
+await test('trim-specks: no front frame, or a car with no hero entry, is unmeasured', async () => {
+  assert.equal((await trimSpecks.run({ id: 'patrol', captureDir: capture({}) })).status, 'unmeasured')
+  assert.equal((await trimSpecks.run({ id: 'steiner', captureDir: capture({ 'podium-black-front': grille(() => {}) }) })).status, 'pass')
+  assert.equal((await trimSpecks.run({ id: 'no-such-car', captureDir: capture({ 'podium-white-front': grille(() => {}) }) })).status, 'unmeasured')
+})
+
 await test('lamp geometry helpers', () => {
   const img = frame(lamps(WHITE, 8, 8))
   const e = lampExtent(img, (d, i) => d[i] > 200)
@@ -167,7 +208,7 @@ await test('the capture spec asks for the four night shots and the two day shots
 })
 
 await test('every gate has the shared shape', () => {
-  assert.deepEqual(GATES.map((g) => g.id), ['night-lamps', 'night-spill'])
+  assert.deepEqual(GATES.map((g) => g.id), ['night-lamps', 'night-spill', 'trim-specks'])
   for (const g of GATES) {
     assert.ok(Array.isArray(g.defects) && g.defects.length && g.reads === 'capture' && typeof g.run === 'function', g.id)
   }
