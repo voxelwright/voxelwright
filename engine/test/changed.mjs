@@ -86,6 +86,7 @@ export const OUTSIDE_RUNNERS = {
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
   'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
   'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
+  'sf-mesh-cars.mjs': { kind: 'sf-closer', reason: 'a parked mesh car woken on foot in a built SF realm draws its four wheels in the wheel pass (#584; GPU, needs --dist)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },

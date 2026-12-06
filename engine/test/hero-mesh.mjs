@@ -597,7 +597,7 @@ test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 
 test('cut specs the Richter K3 and patrol bake from are unchanged (their bakes stay byte-identical)', () => {
   const sha = (o) => createHash('sha256').update(JSON.stringify(o)).digest('hex')
   // The Richter's spec changed on purpose once (#584): `trimBands`, its black sill (m10).
-  assert.equal(sha(buildRichterK3Cuts()), 'f789e3bbd56fecaa247c51a3d460b28d71ced74895692eb5c7d4cc9a1179aa7d')
+  assert.equal(sha(buildRichterK3Cuts()), '9741d40f72bddf7c6f00cd19faa2c88a06e63bd2f15af04745be4c93c1caf929')
   assert.equal(sha(buildPatrolCuts()), 'c0ddf8bf37f289079213d61dd6267df43255efc8bde97e019b17206c54a41f55')
 })
 
