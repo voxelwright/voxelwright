@@ -79,6 +79,15 @@ test('reverses four metres with centred wheels before swinging free', () => {
   assert.ok(held.has('KeyS') && (held.has('KeyA') || held.has('KeyD')))
 })
 
+test('waits behind a stopped car a while, then backs off it as from a wall', () => {
+  // A stopped truck 5.5 m ahead (its tail 1 m off the car's nose) that never moves, the car stopped behind it.
+  const { step, status } = drive([car(5.5, 0, 0)])
+  for (let i = 0; i < 60; i++) step()
+  assert.equal(status().recoveries, 0, 'three seconds behind it is waiting')
+  for (let i = 0; i < 160 && status().recoveries === 0; i++) step()
+  assert.equal(status().recoveries, 1, 'it backs off once it has waited six seconds and been stuck two')
+})
+
 // The corridor (#704, the Broadway Tunnel at 2,044 m): the line is the street graph's, and in the bore it is a chord
 // that starts in the rock beyond one wall and crosses to the walkway's kerb on the other, where the race's pilot
 // clipped it. A kinematic car at 60 km/h steered by the keys the pilot holds (D turns right, A left, at 0.9 radians a

@@ -19,7 +19,7 @@
 //
 // `status().events` lists what happened to the car where (x, z metres, metres along the line, km/h): `wreck`, a race
 // reset of a wreck (features/racing.ts `wrecked`); `strike`, a blow the core told (living.ts `struck`) at `hitKmh`,
-// the speed it closed on what it met; `recovery`, a backing-off. scripts/frame-pace.mjs keeps them in its report.
+// the speed it closed on what it met, and `with`, the thing it met (0: the world); `recovery`, a backing-off. scripts/frame-pace.mjs keeps them in its report.
 //
 // `installRacePilot` is evaluated in the page (no imports, nothing of Node); `courseDistanceM` runs in Node on a report.
 
@@ -62,6 +62,8 @@ export function installRacePilot() {
   const DROP = 6
   /** The most the aim is moved (15 m): past that the line is somewhere else and the gate or the recovery has it. */
   const SHIFT_MOST = 150
+  /** The longest the pilot waits behind a stopped car before it backs off as from a wall (s). */
+  const WAIT_MOST = 6
   const solid = typeof e.kind === 'function' ? (x, y, z) => e.kind(x, y, z) !== 0 : () => false
   /** The first open cell over solid ground in the column (x, z) nearest the height `y`, within `span` of it: the road,
    * not the top of the wall or the rock over a bore. */
@@ -123,7 +125,7 @@ export function installRacePilot() {
   const st = {
     running: true, error: null, idx: 0, s: 0, taken: 0, total: gates.length, standingsAt: 0,
     steerAccum: 0, steering: 0, gas: false, brake: false, boost: false,
-    under1MpsS: 0, passSide: 0, straightBack: null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
+    under1MpsS: 0, waitS: 0, passSide: 0, straightBack: null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
     lastTick: performance.now(), distM: 0, lastPos: null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [],
     shiftedS: 0, maxShiftM: 0, events: [], wasWrecked: false, seenStruck: new WeakSet(),
   }
@@ -213,7 +215,7 @@ export function installRacePilot() {
     for (const hit of e.alive.struck ?? []) {
       if (st.seenStruck.has(hit)) continue
       st.seenStruck.add(hit)
-      if (hit.a === car.id || hit.b === car.id) note('strike', hit.at[0], hit.at[2], kmh, { hitKmh: Math.round(hit.speed * 3.6) / 10 })
+      if (hit.a === car.id || hit.b === car.id) note('strike', hit.at[0], hit.at[2], kmh, { hitKmh: Math.round(hit.speed * 3.6) / 10, with: hit.a === car.id ? hit.b : hit.a })
     }
     st.maxKmh = Math.max(st.maxKmh, kmh); st.kmhSum += kmh; st.kmhN++
     // Ground speed from where the car is, not the telemetry's (which reads the wheels: spinning against a wall it is not 0).
@@ -253,7 +255,10 @@ export function installRacePilot() {
     if (now < st.backUntil) { setGas(false); setBoost(false); setBrake(true); setSteer(st.backDir); return }
     const traffic = trafficAhead(cx, cz, st.groundKmh / 0.36)
     st.passSide = traffic.side
-    if (traffic.waiting) { release(); st.stuckS = 0; return }
+    // Waiting behind a stopped car is not being stuck, for a while: a car that waits for the pilot as the pilot waits
+    // for it (a truck held at a light the pilot's car is wedged beside) held one run at 328 m for 565 s.
+    if (traffic.waiting && st.waitS < WAIT_MOST) { st.waitS += dt; release(); st.stuckS = 0; return }
+    if (!traffic.waiting) st.waitS = 0
     if (st.groundKmh < 6) {
       st.stuckS += dt
       if (st.stuckS > 2) {
