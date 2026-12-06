@@ -74,6 +74,8 @@ const WAIT_S = 90
 const WRECK_HOLD_S = 1.5
 /** A blow on the K3 near the roadblock that slows it faster than this (cells a second, a second: 2 g) is a wreck there. */
 const BLOCK_BLOW = 200
+/** Driven for the player, a K3 that has not gone this far along the route (cells) in STUCK_S seconds is put back in its lane. */
+const STUCK_CELLS = 50, STUCK_S = 3
 /** The K3 has left the route when this far off the lanes (metres) for LEFT_S. */
 const LEFT_OFF_M = 8, LEFT_S = 0.6
 /** A police car left on the route goes on at this (cells a second) once the K3 has gone. */
@@ -95,7 +97,7 @@ interface Cop { id: number; road: string; gap: number; lane: number; fix: { s: n
 let pack: Cop[] = []
 let blockCars: number[] = []
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
-let leftFor = 0, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false, jumping = 0, lastSpeed = NaN
+let leftFor = 0, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false, jumping = 0, lastSpeed = NaN, headway = { s: 0, at: 0 }
 const pose = new Float64Array(5)
 
 const log = (kind: string, note?: string) => { events.push({ t: +clock.toFixed(2), kind, s: Math.round(fix.s / M), ...(note ? { note } : {}) }) }
@@ -349,6 +351,9 @@ export const introFeature: IntroFeature = {
     }
     if (state === 'pursuit') {
       pilot(false)
+      // Stuck (against a barrier after a knock, across the lanes): put back in its lane a little on, still driven.
+      if (fix.s - headway.s > STUCK_CELLS || wreckAt >= 0) headway = { s: fix.s, at: clock }
+      else if (clock - headway.at > STUCK_S) { log('stuck', 'put back in its lane'); putK3(fix.s + 100, 25 * M); headway = { s: fix.s, at: clock } }
       // The street's own cars are kept off the road ahead until the player has the wheel (from the last pack car's road on).
       const last = pack[pack.length - 1]
       if (!held && last.id >= 0 && last.road) {
