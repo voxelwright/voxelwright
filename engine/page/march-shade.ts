@@ -1354,6 +1354,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var bwSmooth = false;
   var bwAo = 1.0;
   var bwEmit = 0.0;
+  var bwSky = 1.0;
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
   ${world.options.surveyedWalls ? `let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
@@ -1361,6 +1362,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 / lvh.scale); bwSmooth = true; bwAo = bw.ao; }
   bwRough = bw.rough;
   bwEmit = bw.emit;
+  bwSky = bw.sky;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
   if (stuff == 6u && !bw.skipMarks) {
@@ -1453,6 +1455,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       // Soften GTAO slightly when combined with 80 cm voxel GI so fine contact creases stay crisp without double-darkening corners.
       ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);
     }
+  }
+  // Under the Broadway Tunnel's cover the open sky's light reaches only a few metres in (bw.sky): without this a bore
+  // 285 m in was lit by skylight and room light as a shaded street is. Where GI gathers the ambient it already knows.
+  if (giOverride.a <= 0.001) {
+    ambientAo *= bwSky;
+    specAo *= bwSky;
   }
   var effDirect = direct;
   var effAmbientAo = ambientAo;

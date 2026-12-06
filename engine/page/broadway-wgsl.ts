@@ -8,6 +8,27 @@
 // - Crisp retroreflective 5x6 Highway Gothic "BROADWAY / TUNNEL" signage and sculpted patinated-bronze relief frieze
 
 export const BROADWAY_WGSL = /* wgsl */ `
+// The bores' glazed tile and crown strip (#704). Kept darker than the photos' white so the bore reads as tiled under the
+// race's fixed exposure (no eye adaptation unless ?adapt=1; races run at night): at 0.8 albedo the first QA pass came
+// out a white void. bay.rs broadway_tunnel_tile_constants_hold_the_tile_dark_enough reads these lines.
+const BW_TILE_VAULT = vec3f(0.50, 0.495, 0.465);
+const BW_TILE_DADO = vec3f(0.42, 0.37, 0.27);
+const BW_TILE_DADO_LOW = vec3f(0.30, 0.265, 0.20);
+const BW_TILE_STRIPE = vec3f(0.30, 0.085, 0.06);
+const BW_TILE_ROUGH = 0.46;
+const BW_STRIP_GAIN = 0.55;
+// The crown strip's lens and steel channel half-widths (cells from the bore's axis): bay.rs BW_STRIP_HALF and its edge.
+// The strip's LAMP cells are only its core (bay.rs BW_STRIP_CORE), so at every level of cells they lie inside the lens
+// painted here, and the lens and channel edges are drawn where the ray meets the strip's underside, not by cell steps.
+const BW_STRIP_LENS = 1.4;
+const BW_STRIP_EDGE = 2.2;
+// How far daylight reaches into the bores from each mouth (cells, e-fold). Past it a bore is lit by its own strip and
+// lamps only: the march's open-sky and room-light ambient lit the tile 285 m in as brightly as a shaded street (#704).
+const BW_DAYLIGHT_REACH = 60.0;
+// The crown strip's light on the bore (its lining, road and kerbs), as a line source down the bore's axis: carried as
+// the surface's glow (albedo x irradiance), so it reaches the whole 584 m evenly. The tunnel's point lamps (main.ts
+// emitTunnelLights) are capped at a handful of extra lights 12 m apart and laid rings of light down the bore (#704).
+const BW_STRIP_LIGHT = 27.0;
 struct BwSurf {
   albedo: vec3f,
   n: vec3f,
@@ -16,6 +37,8 @@ struct BwSurf {
   emit: f32,
   skipMarks: bool,
   smoothed: bool,
+  // The share of the open sky's light (skylight, room light, sky reflections) that reaches the surface: 1 in the open.
+  sky: f32,
 }
 
 fn bwHermite(t: f32, y0: f32, y1: f32, m0: f32, m1: f32, span: f32) -> f32 {
@@ -54,6 +77,28 @@ fn bwFloorSlope(d: f32) -> f32 {
     else { s = bwHermiteDeriv((d - 5250.0) / 588.302, 535.725, 545.0, 0.0315, 0.0, 588.302); }
   }
   return s;
+}
+
+// The West cut's road line and wall height past the portal (cells): bay.rs broadway_cut_road / broadway_cut_wall_top.
+fn bwCutRoad(dw: f32) -> f32 {
+  var y = 546.0;
+  if (dw > 800.0) { y = 537.0 - (min(dw, 1400.0) - 800.0) * (17.0 / 600.0); }
+  else if (dw > 300.0) { y = 546.0 - (dw - 300.0) * 0.018; }
+  return y;
+}
+
+fn bwCutWallTop(dwIn: f32) -> f32 {
+  let dw = clamp(dwIn, 0.0, 1400.0);
+  var h = 64.0 - (dw - 800.0) * (34.0 / 600.0);
+  if (dw <= 200.0) { h = 108.0 - dw * (15.0 / 200.0); }
+  else if (dw <= 400.0) { h = 93.0 - (dw - 200.0) * (18.0 / 200.0); }
+  else if (dw <= 800.0) { h = 75.0 - (dw - 400.0) * (11.0 / 400.0); }
+  return floor(h);
+}
+
+// The floor a West cut surface stands on: the tunnel's own approach out to 24.5 m, then the measured road line.
+fn bwCutFloor(d: f32) -> f32 {
+  return select(floor(bwFloorY(d) + 0.5), floor(bwCutRoad(d - 5838.302) + 0.5), d - 5838.302 > 245.0);
 }
 
 fn bwMedianHalf(distOut: f32, baseHalf: f32) -> f32 {
@@ -131,6 +176,40 @@ fn bwPortalWord(signX: f32, dy: f32, aa: f32) -> f32 {
   return acc * 0.25;
 }
 
+// "BROADWAY TUNNEL" in one line across the East headhouse's lintel (#704): 0.9 m letters on a 0.9 m pitch, centred on
+// the mouth, \`x\` running left to right as the street sees the face (-w) and \`dy\` over the floor (cells).
+fn bwLintelWord(x: f32, dy: f32, aa: f32) -> f32 {
+  let e = clamp(aa * 0.42, 0.0, 0.6);
+  var acc = 0.0;
+  for (var sy = 0; sy < 2; sy++) {
+    let ys = dy + select(-e, e, sy == 1);
+    for (var sx = 0; sx < 2; sx++) {
+      let lx = x + select(-e, e, sx == 1) + 67.5;
+      let slot = i32(floor(lx / 9.0));
+      let u = (lx - f32(slot) * 9.0) / 7.5;
+      let v = (ys - 53.0) / 9.0;
+      // Slots 0..7 BROADWAY (0x63543210u: B,R,O,A,D,W,A,Y), 8 the space, 9..14 TUNNEL (0x00ba9987u: T,U,N,N,E,L).
+      if (slot >= 0 && slot < 15 && slot != 8 && u <= 1.0 && v >= 0.0 && v <= 1.0) {
+        let ch = select((0x00ba9987u >> (u32(max(slot - 9, 0)) * 4u)) & 15u, (0x63543210u >> (u32(slot) * 4u)) & 15u, slot < 8);
+        acc += bwGlyphPx(ch, u, v);
+      }
+    }
+  }
+  return acc * 0.25;
+}
+
+// The crown strip's light at a point of a bore, \`u\` cells out from its axis and \`h\` over its floor, facing \`n\`: an infinite
+// line at the strip's underside (50.5 cells) facing down through a diffusing lens, cosine at both ends over the distance.
+fn bwStripLight(u: f32, h: f32, n: vec3f, wSide: f32) -> f32 {
+  let v = vec2f(-u, 50.5 - h);
+  let r = max(length(v), 6.0);
+  let nSec = vec2f(dot(n, vec3f(wSide * 0.1668122, 0.0, wSide * 0.9859887)), n.y);
+  let cosR = max(dot(nSec, v) / r, 0.0);
+  // The lens is a diffuser: it spills sideways onto the crown beside it, not only down.
+  let cosE = 0.3 + 0.7 * max(v.y / r, 0.0);
+  return BW_STRIP_LIGHT * cosR * cosE / r;
+}
+
 // Single-exit structure avoids 19 early struct-return exits inlined into litPrimary(), which triggered a 30–73 s
 // Metal AGX CFG/register-allocation compile cliff in WebKit (#431).
 fn bwSurface(
@@ -143,7 +222,7 @@ fn bwSurface(
   wy: f32,
   hitLevel: u32,
 ) -> BwSurf {
-  var res = BwSurf(albedoIn, nIn, 0.0, 1.0, 0.0, false, false);
+  var res = BwSurf(albedoIn, nIn, 0.0, 1.0, 0.0, false, false, 1.0);
   if (t <= 3800.0) {
     let o = floor(ro);
     let wxI = i32(g.fog.w) + i32(o.x);
@@ -151,12 +230,12 @@ fn bwSurface(
     let lp = (ro - o) + rd * t;
     let atX = wxI + i32(floor(lp.x));
     let atZ = wzI + i32(floor(lp.z));
-    if (atX >= 511900 && atX <= 518800 && atZ >= 664850 && atZ <= 666500) {
+    if (atX >= 511000 && atX <= 518800 && atZ >= 664850 && atZ <= 666580) {
       let rx = f32(wxI - 518304) + lp.x;
       let rz = f32(wzI - 665182) + lp.z - 0.6;
       let d = rx * -0.9859887 + rz * 0.1668122;
       let w = rx * 0.1668122 + rz * 0.9859887;
-      if (d >= -360.0 && d <= 6220.0 && abs(w) <= 125.0) {
+      if (d >= -360.0 && d <= 7250.0 && abs(w) <= 125.0) {
         let fy = bwFloorY(d);
         let dy = wy - fy;
         let tB = clamp(d / 5838.302, 0.0, 1.0);
@@ -170,6 +249,46 @@ fn bwSurface(
         let white = looks.palette[2].rgb;
         let yellow = looks.palette[59].rgb;
         var done = false;
+        // The ray along the tunnel's axes (cells of d and w per unit t), and the floor's cell (bay.rs floor_g).
+        let rdD = rd.x * -0.9859887 + rd.z * 0.1668122;
+        let rdW = rd.x * 0.1668122 + rd.z * 0.9859887;
+        let fyCell = floor(fy + 0.5);
+
+        // The bore's kerbs (bay.rs broadway_kerb_top): the wall's walkway and the pier's kerb, each a flat top met from
+        // the road by a sloped lip. Their cells stair-step across the 9.6 degree skew, so which of road, lip and top a ray
+        // meets is decided by where it meets that profile (in q, cells from the lip's toe toward the kerb), not by the
+        // cell it hit, or the yellow edge saws against the road.
+        var kerbCls = -1; // -1 away from the kerbs, 0 the road, 1 the lip, 2 the top
+        var kerbQ = 0.0;
+        let outerZone = uBore >= boreHalf - 12.5 && uBore < boreHalf - 0.3;
+        let innerZone = uBore <= -boreHalf + 7.0 && uBore > -boreHalf + 0.3;
+        if (d >= 10.0 && d <= 5828.3 && dy > -0.6 && dy < 7.5 && (outerZone || innerZone) && stuff == 7u) {
+          let lipL = select(2.0, 3.0, outerZone);
+          let lipR = select(3.0, 5.0, outerZone);
+          let kQ = select(-1.0, 1.0, w >= 0.0) * rdW * select(-1.0, 1.0, outerZone);
+          let q0 = select((-boreHalf + 5.0) - uBore, uBore - (boreHalf - 10.0), outerZone);
+          // Over the road's surface, which follows the smooth grade (bay.rs's 2.5 cm ramps), not the floor's stepped cell.
+          let h0 = wy - fy - 1.0;
+          let kH = rd.y - bwFloorSlope(d) * rdD;
+          kerbQ = q0;
+          kerbCls = select(select(2, 1, q0 < lipL), 0, q0 < 0.0);
+          if (kH < -1e-4) {
+            let qf = q0 + kQ * (-h0 / kH);
+            if (qf <= 0.0) {
+              kerbCls = 0;
+              kerbQ = qf;
+            } else {
+              let m = lipR / lipL;
+              let den = kH - m * kQ;
+              if (abs(den) > 1e-5) {
+                kerbQ = q0 + kQ * (-(h0 - m * q0) / den);
+                kerbCls = select(2, 1, kerbQ < lipL);
+                // On the top, where the ray meets the top's own plane.
+                if (kerbCls == 2) { kerbQ = q0 + kQ * ((lipR - h0) / kH); }
+              }
+            }
+          }
+        }
 
         // 1. East & West Approach Plazas: suppress misaligned marks.bin and paint C1-tangent-matched 4-lane striping + gore.
         let onEastPlaza = d >= -310.0 && d <= 2.0 && abs(w) < 90.0;
@@ -231,11 +350,12 @@ fn bwSurface(
         }
 
         // 2. Interior Tunnel Roadbed (d in 0..5838.3): smooth analytical slope normal + soft curb AO + razor-sharp 3.3 m lane lines.
-        if (!done && d >= -1.0 && d <= 5839.3 && stuff == 7u && dy >= -0.4 && dy <= 1.8 && uBore > -boreHalf + 2.6 && uBore < boreHalf - 6.6) {
+        if (!done && d >= -1.0 && d <= 5839.3 && stuff == 7u && dy >= -0.4 && dy <= select(1.8, 3.6, kerbCls == 0)
+            && (kerbCls == 0 || (kerbCls < 0 && uBore > -boreHalf + 4.67 && uBore < boreHalf - 9.7))) {
           let mSlope = bwFloorSlope(d);
           res.n = normalize(vec3f(-mSlope * -0.9859887, 1.0, -mSlope * 0.1668122));
           res.smoothed = true;
-          let distCurb = min(uBore - (-boreHalf + 3.0), (boreHalf - 7.0) - uBore);
+          let distCurb = min(uBore - (-boreHalf + 5.0), (boreHalf - 10.0) - uBore);
           res.ao = mix(0.72, 0.96, smoothstep(0.0, 4.5, distCurb));
           var c = vec3f(0.068, 0.069, 0.073);
           let grain = (noise2(vec2f(d * 1.7, w * 1.7)) - 0.5) * 0.012;
@@ -244,8 +364,8 @@ fn bwSurface(
           c = max(c + vec3f(grain), vec3f(0.02)) * (1.0 - 0.25 * clamp(trackL + trackR, 0.0, 1.0));
           let joint = markPeriodic(d, 60.0, 0.32, aaRoad);
           c *= 1.0 - 0.22 * joint;
-          let yEdge = markBand(uBore, -boreHalf + 4.0, -boreHalf + 5.2, aa);
-          let wEdge = markBand(uBore, boreHalf - 9.2, boreHalf - 8.0, aa);
+          let yEdge = markBand(uBore, -boreHalf + 5.8, -boreHalf + 7.0, aa);
+          let wEdge = markBand(uBore, boreHalf - 12.2, boreHalf - 11.0, aa);
           let cDash = markBand(uBore, -2.55, -1.45, aa) * markPeriodic(d, 120.0, 36.0, aaRoad);
           let stud = markBand(uBore, -2.35, -1.65, aa) * markPeriodic(d + 42.0, 120.0, 1.4, aaRoad);
           c = mix(c, yellow, yEdge);
@@ -253,48 +373,44 @@ fn bwSurface(
           c = mix(c, vec3f(0.95, 0.92, 0.80), stud * 0.75);
           res.albedo = c;
           res.rough = 0.78;
+          res.emit = select(0.0, bwStripLight(uBore, max(dy, 0.0), res.n, select(-1.0, 1.0, w >= 0.0)), d >= 14.0 && d <= 5824.3);
           done = true;
         }
 
-        // 2b. Interior Raised Safety Curbs & Pedestrian Walkways: smooth analytical slope/side normals with zero step stripes.
-        if (!done && d >= 10.0 && d <= 5828.3 && stuff == 7u && dy >= 0.4 && dy <= 6.4 && lw < boreHalf - 0.3) {
-          let onInner = uBore <= -boreHalf + 3.5 && dy <= 4.4;
-          let onOuter = uBore >= boreHalf - 7.5 && dy <= 6.4;
-          if (onInner || onOuter) {
-            let mSlope = bwFloorSlope(d);
-            let wSide = select(-1.0, 1.0, w >= 0.0);
-            let inDir = select(-1.0, 1.0, onInner);
-            let nFace = vec3f(wSide * inDir * 0.1668122, 0.0, wSide * inDir * 0.9859887);
-            if (nIn.y > 0.5) {
-              res.n = normalize(vec3f(-mSlope * -0.9859887, 1.0, -mSlope * 0.1668122));
-              res.smoothed = true;
-              res.ao = 0.88;
-            } else if (dot(nIn, nFace) > 0.05) {
-              res.n = nFace;
-              res.smoothed = true;
-              res.ao = mix(0.74, 0.90, smoothstep(0.5, 4.5, dy));
-            }
-            let joint = markPeriodic(d, 60.0, 0.25, aa);
-            res.albedo = albedoIn * (1.0 - 0.14 * joint);
-            res.rough = 0.82;
-            done = true;
-          }
+        // 2b. The kerbs' lips and tops (kerbCls above): the bore's own axes for their normals, and colours set here rather
+        // than taken from each cell's paint, whose per-cell variation read as white specks on the walkway.
+        if (!done && kerbCls >= 1) {
+          let mSlope = bwFloorSlope(d);
+          let wSide = select(-1.0, 1.0, w >= 0.0);
+          let lat = vec3f(wSide * 0.1668122, 0.0, wSide * 0.9859887); // toward the outer wall
+          let up = normalize(vec3f(-mSlope * -0.9859887, 1.0, -mSlope * 0.1668122));
+          // The lips rise 50 cm over 30 cm (walkway) and 30 cm over 20 cm (kerb), facing the road.
+          res.n = select(up, normalize(up + lat * select(1.5, -5.0 / 3.0, outerZone)), kerbCls == 1);
+          res.ao = select(0.88, mix(0.78, 0.9, clamp(kerbQ / 3.0, 0.0, 1.0)), kerbCls == 1);
+          res.smoothed = true;
+          // The yellow safety edge: the lip and the first 14 cm (walkway) or 12 cm (kerb) of the top.
+          let edge = 1.0 - smoothstep(-aa, aa, kerbQ - select(3.2, 4.4, outerZone));
+          let grain = (noise2(vec2f(d * 0.31, kerbQ * 0.9)) - 0.5) * 0.03;
+          let concrete = select(vec3f(0.40, 0.395, 0.38), vec3f(0.45, 0.445, 0.43), outerZone);
+          let joint = markPeriodic(d, 60.0, 0.25, aa / max(abs(dot(res.n, rd)), 0.05));
+          res.albedo = max(mix(concrete, looks.palette[59].rgb * 0.82, edge) + vec3f(grain), vec3f(0.05)) * (1.0 - 0.14 * joint);
+          res.rough = 0.82;
+          res.emit = select(0.0, bwStripLight(uBore, max(dy, 0.0), res.n, wSide), d >= 14.0 && d <= 5824.3);
+          done = true;
         }
 
-        // 3. Portal Facade Signage, Sculpted Bronze Relief Frieze, Curved Arch Barrel & Portal Masonry (East & West Portals).
-        let onEastFace = d >= -2.6 && d <= 0.9;
+        // 3. West Portal facade: green "BROADWAY / TUNNEL" sign and concrete masonry face.
         let onWestFace = d >= 5837.4 && d <= 5840.9;
-        if (!done && (onEastFace || onWestFace)) {
-          let faceN = select(vec3f(-0.9859887, 0.0, 0.1668122), vec3f(0.9859887, 0.0, -0.1668122), onEastFace);
+        if (!done && onWestFace) {
+          let faceN = vec3f(0.9859887, 0.0, -0.1668122) * -1.0;
           let facingOut = abs(nIn.y) < 0.5 && dot(nIn, faceN) > 0.05;
-          let pH = select(87.0, 69.0, onEastFace);
+          let pH = 87.0;
           if (facingOut) {
-            // Centered Caltrans highway green "BROADWAY / TUNNEL" sign with subtle retroreflective lettering at night.
             if (stuff == 12u && abs(w) <= 26.4 && dy >= 52.8 && dy <= 61.2) {
               res.n = faceN;
               res.smoothed = true;
               res.ao = 0.96;
-              let signX = select(w, -w, onEastFace);
+              let signX = w;
               var c = vec3f(0.018, 0.145, 0.062);
               let bX = markBoth(signX, 24.4, 25.1, aa) * markBand(dy, 53.5, 60.5, aa);
               let bY = (markBand(dy, 53.5, 54.0, aa) + markBand(dy, 60.0, 60.5, aa)) * markBand(abs(signX), 0.0, 25.1, aa);
@@ -305,29 +421,7 @@ fn bwSurface(
               res.rough = 0.38;
               res.emit = ink * 0.42 * clamp(g.weather.z * 1.4, 0.0, 1.0);
               done = true;
-            } else if (onEastFace && stuff == 7u && abs(w) >= 30.8 && abs(w) <= 90.2 && dy >= 54.8 && dy <= 61.2) {
-              // East Portal sculpted patinated-bronze bas-relief dragon/cloud scrollwork frieze flanking the sign.
-              res.n = faceN;
-              res.smoothed = true;
-              res.ao = 0.94;
-              let fx = (abs(w) - 31.0) / 59.0;
-              let fy2 = (dy - 55.0) / 6.0;
-              let scroll1 = sin(fx * 56.55 + sin(fy2 * 9.42) * 1.15);
-              let scroll2 = cos(fx * 28.27 - cos(fy2 * 6.2832) * 1.35);
-              let filigree = sin(fx * 113.1 + fy2 * 12.56) * 0.25;
-              let relief = smoothstep(-0.2, 0.65, scroll1 * 0.45 + scroll2 * 0.40 + filigree);
-              let frame = markBand(fy2, 0.0, 0.14, aa * 0.25) + markBand(fy2, 0.86, 1.0, aa * 0.25)
-                + markBand(fx, 0.0, 0.020, aa * 0.05) + markBand(fx, 0.980, 1.0, aa * 0.05);
-              let patina = vec3f(0.13, 0.098, 0.058);
-              let bronze = vec3f(0.40, 0.285, 0.135);
-              let trim = vec3f(0.22, 0.165, 0.085);
-              var c = mix(patina, bronze, relief * 0.85);
-              c = mix(c, trim, clamp(frame, 0.0, 1.0));
-              res.albedo = c;
-              res.rough = 0.40;
-              done = true;
             } else if (stuff == 7u && abs(w) <= 108.0 && dy >= 0.0 && dy <= pH) {
-              // Smooth analytical concrete portal masonry face (eliminating 60 cm vertical pleats & 10 cm paint squares).
               res.n = faceN;
               res.smoothed = true;
               res.ao = 0.92;
@@ -342,10 +436,112 @@ fn bwSurface(
           }
         }
 
-        // 3b. Smooth Curved Arch Barrel inside East & West Portal Mouths (d_face in -2.2..14.5): eliminates arch stippling.
-        let inEastArch = d >= -2.2 && d <= 14.5;
+        // 3m. Where the East mouth meets the bores (bay.rs: the rectangular mouth to d = 14, each bore's horseshoe past it).
+        // The end plane is skewed 9.6 degrees to the cells, so its cells stair-step both across the skew and round each
+        // vault's curve, and from the street they read as rows of teeth under the lintel. Which surface a ray truly meets
+        // there is decided where it crosses the plane d = 14, not by the cell it hit: outside both horseshoes it is the
+        // end face (the headhouse's concrete, facing the street), above the mouth's top the lintel's soffit, and inside a
+        // horseshoe the vault behind (a cell of the end plane standing into the opening is shaded as that vault).
+        let pier = d >= 8.4 && d < 13.5 && abs(w) <= 8.8 && dy < 51.0;
+        var endFace = false;
+        var endSoffit = false;
+        var endOpen = false;
+        if (d > 10.0 && d < 18.5 && abs(w) < 90.0 && dy > 18.0 && dy < 54.0 && rdD > 0.02 && !pier) {
+          let tc = (14.0 - d) / rdD;
+          if (t + tc > 0.0) {
+            let wc = w + rdW * tc;
+            // The crossing's height over the floor as bay.rs counts it (a cell's centre: 0.5 over its low face).
+            let yc = wy + rd.y * tc - fyCell - 0.5;
+            if (yc >= 50.5) {
+              endSoffit = true;
+            } else if (abs(wc) < 88.0 && yc > 20.5) {
+              let rxc = abs(abs(wc) - 47.998) / 39.998;
+              let ryc = (yc - 20.0) / 32.0;
+              if (rxc * rxc + ryc * ryc < 1.0) { endOpen = d < 14.6; } else { endFace = true; }
+            }
+          }
+        }
+
+        // 3a. East Portal headhouse (bay.rs broadway_east_headhouse): weathered board-formed concrete, a deep lintel over
+        // the mouth carrying the tunnel's name, a relief band, and a tall band of dark glazing between proud vertical fins.
+        // Every face is snapped to the tunnel's own axes so the 9.6 degree skew to the cell grid never shows as pleats.
+        // The pier between the two bores and the bores' end face just inside the mouth are the same concrete.
+        let faceN = vec3f(0.9859887, 0.0, -0.1668122);
+        let sideN = vec3f(0.1668122, 0.0, 0.9859887);
+        let inMouth = abs(w) < 88.0 && dy < 50.6 && d > -4.4;
+        if (!done && !endOpen && d >= -5.0 && d <= 62.0 && abs(w) <= 112.6 && dy >= 0.4 && dy <= 184.6
+            && (endFace || endSoffit || pier || ((stuff == 7u || stuff == 11u || stuff == 12u) && !inMouth && !(d > 13.5 && abs(w) < 98.5 && dy < 56.0)))) {
+          var n = nIn;
+          if (endFace) {
+            n = faceN;
+          } else if (endSoffit) {
+            n = vec3f(0.0, -1.0, 0.0);
+          } else if (pier && abs(nIn.y) < 0.5) {
+            // The pier's nose faces the street at d = 9; its sides face each bore at |w| = 8.
+            n = select(sideN * sign(w), faceN, d - 9.0 < 8.0 - abs(w));
+          } else if (abs(nIn.y) < 0.5) {
+            let a = dot(nIn, faceN);
+            let b = dot(nIn, sideN);
+            n = select(sideN * sign(b), faceN * sign(a), abs(a) >= abs(b));
+          } else {
+            n = vec3f(0.0, sign(nIn.y), 0.0);
+          }
+          res.n = n;
+          res.smoothed = true;
+          let aw = abs(w);
+          let stain = noise2(vec2f(w * 0.9, dy * 0.045)) * 0.7 + noise2(vec2f(w * 0.08, dy * 0.08)) * 0.3;
+          let board = markPeriodic(dy, 6.0, 0.12, aa) * (1.0 - smoothstep(200.0, 700.0, t));
+          var c = vec3f(0.53, 0.51, 0.475) * (0.95 + 0.08 * stain) * (1.0 - 0.08 * board);
+          var ao = 0.92;
+          var rough = 0.86;
+          if (endFace || pier) {
+            ao = select(0.84, 0.80, pier && abs(n.y) < 0.5 && dot(n, faceN) < 0.5);
+          } else if (endSoffit || nIn.y < -0.5) {
+            // Soffits: the mouth's ceiling under the lintel and the fins' undersides.
+            c *= 0.55;
+            ao = 0.70;
+          } else if (stuff == 11u) {
+            c = vec3f(0.035, 0.045, 0.06);
+            rough = 0.12;
+            ao = 0.80;
+          } else if (stuff == 12u) {
+            c = vec3f(0.10, 0.10, 0.11);
+            rough = 0.40;
+            ao = 0.80;
+          } else if (aw <= 92.4 && dy > 62.6 && dy <= 90.4) {
+            // The relief band: one framed, sunk panel under each window bay, its face carved in shallow vertical flutes.
+            let bayW = 176.0 / 13.0;
+            let u = (w + 88.0) - floor((w + 88.0) / bayW) * bayW;
+            let frameU = markBand(u, 0.0, 1.1, aa) + markBand(u, bayW - 1.1, bayW, aa);
+            let frameV = markBand(dy, 62.6, 64.2, aa) + markBand(dy, 88.8, 90.4, aa);
+            let flute = 0.5 + 0.5 * cos((u - 1.1) / (bayW - 2.2) * 6.2832 * 4.0);
+            c = vec3f(0.47, 0.462, 0.44) * (0.93 + 0.07 * flute);
+            c = mix(c, vec3f(0.33, 0.325, 0.31), clamp(frameU + frameV, 0.0, 1.0));
+            ao = 0.88;
+          } else if (aw <= 92.4 && dy > 50.4 && dy <= 63.0) {
+            c *= 1.06;
+            // The name across the lintel's face: dark cast-bronze letters, as the old portal's sign had it.
+            if (dot(n, faceN) > 0.9 && d < -3.0 && aw <= 70.0) {
+              let ink = bwLintelWord(-w, dy, aa);
+              c = mix(c, vec3f(0.085, 0.068, 0.048), ink);
+              rough = mix(rough, 0.38, ink);
+            }
+          } else if (dy >= 182.0) {
+            c = vec3f(0.62, 0.61, 0.58);
+          }
+          if (aw <= 88.4 && dy > 94.6 && dy < 170.4 && stuff == 7u && d > 0.5) {
+            c *= 0.30; // the dark room behind the glass
+            ao = 0.6;
+          }
+          res.albedo = c;
+          res.ao = ao;
+          res.rough = rough;
+          done = true;
+        }
+
+        // 3b. Smooth Curved Arch Barrel inside the West Portal mouth (d_face in -2.2..14.5): eliminates arch stippling.
         let inWestArch = d >= 5823.8 && d <= 5840.5;
-        if (!done && (inEastArch || inWestArch) && stuff == 7u && dy >= 24.0 && dy <= 52.0) {
+        if (!done && inWestArch && stuff == 7u && dy >= 24.0 && dy <= 52.0) {
           let rxA = lw / boreHalf;
           let ryA = max(dy - 28.0, 0.0) / 20.0;
           let r2A = rxA * rxA + ryA * ryA;
@@ -366,86 +562,109 @@ fn bwSurface(
           }
         }
 
-        // 4. Interior Tunnel Walls (d in 14..5824): smooth analytical wall normal + analytical AO + glossy 4"x8" cream ceramic tile.
-        if (!done && d >= 14.0 && d <= 5824.3 && abs(nIn.y) < 0.5 && dy >= 3.2 && dy <= 47.6 && abs(lw - boreHalf) < 1.6) {
-          let cd = floor((d + 450.0) / 900.0) * 900.0;
-          let nearDoor = d >= 600.0 && d <= 5238.0 && uBore < 0.0 && abs(d - cd) <= 13.2 && dy <= 28.5;
-          if (!nearDoor && (stuff == 9u || stuff == 7u)) {
-            let wSide = select(-1.0, 1.0, w >= 0.0);
-            let inDir = select(-1.0, 1.0, uBore < 0.0);
-            let nWall = vec3f(wSide * inDir * 0.1668122, 0.0, wSide * inDir * 0.9859887);
-            if (dot(nIn, nWall) > 0.05) {
-              res.n = nWall;
-              res.smoothed = true;
-              let botAo = mix(0.76, 0.96, smoothstep(4.0, 12.0, dy));
-              let topAo = mix(0.84, 1.0, smoothstep(45.5, 37.5, dy));
-              res.ao = botAo * topAo;
+        // 3c. The crown light strip: a lens in a steel channel hung under each bore's crown, its underside at the cell height
+        // 50.5 over the floor. Lens, channel and the tile beside it are told apart where the ray meets that underside, so
+        // the strip reads as one straight line at any distance instead of the cells' steps across the 9.6 degree skew.
+        // The lens's glow is albedo x glow: its albedo here sets how bright the pipe reads.
+        var besideStrip = false;
+        if (!done && d >= 14.0 && d <= 5824.3 && lw <= 3.4 && dy >= 47.0 && (stuff == 15u || stuff == 12u || stuff == 9u)) {
+          var lwu = lw;
+          if (rd.y > 1e-4) {
+            // The strip's cells step up a cell with the floor's grade every 3.2 m; the smooth floor line keeps it straight.
+            let tu = (fy + 51.0 - wy) / rd.y;
+            lwu = abs(abs(w + rdW * tu) - boreOff);
+          }
+          if (lwu <= BW_STRIP_EDGE) {
+            res.n = vec3f(0.0, -1.0, 0.0);
+            res.smoothed = true;
+            res.ao = 1.0;
+            if (lwu <= BW_STRIP_LENS) {
+              let lens = looks.palette[46].rgb * BW_STRIP_GAIN;
+              res.albedo = select(lens, albedoIn * BW_STRIP_GAIN, stuff == 15u);
+              // A channel or tile cell under the lens glows as the lens's own LAMP cells do (their glow, and the night lift).
+              if (stuff != 15u) { res.emit = looks.material[15].glow + 3.3 * g.weather.z / max(dot(lens, vec3f(0.333)), 0.05); }
+            } else {
+              res.albedo = vec3f(0.28, 0.285, 0.29);
+              res.rough = 0.45;
             }
-            if (dy <= 37.0 && stuff == 9u) {
-              let tileRow = floor(dy);
-              let stagger = (tileRow - 2.0 * floor(tileRow * 0.5)) * 1.0;
-              let tileCol = floor((d + stagger) * 0.5);
-              let kiln = (wallHash(vec2f(tileCol, tileRow), 1952u) - 0.5) * 0.042;
-              let groutH = markPeriodic(dy, 1.0, 0.06, aa);
-              let groutV = markPeriodic(d + stagger, 2.0, 0.06, aa);
-              let grout = clamp(groutH + groutV, 0.0, 1.0) * (1.0 - smoothstep(220.0, 750.0, t));
-              let seam6m = markPeriodic(d, 60.0, 0.28, aa);
-              let splash = mix(0.86, 1.0, smoothstep(4.5, 14.0, dy));
-              var c = (vec3f(0.68, 0.61, 0.48) + vec3f(kiln, kiln * 0.92, kiln * 0.78)) * splash;
-              c = mix(c, vec3f(0.32, 0.29, 0.24), grout * 0.65);
-              c = mix(c, vec3f(0.22, 0.21, 0.19), seam6m * 0.7);
-              let baseBand = select(markBand(dy, 3.8, 5.1, aa), markBand(dy, 5.8, 7.0, aa), uBore > 0.0);
-              let capBand = markBand(dy, 35.0, 37.0, aa);
-              c = mix(c, vec3f(0.14, 0.14, 0.135), baseBand * 0.85);
-              c = mix(c, vec3f(0.20, 0.22, 0.20), capBand * 0.9);
-              res.albedo = c;
-              res.rough = 0.28;
-              done = true;
-            } else if (dy > 37.0 && stuff == 7u) {
-              let panelV = markPeriodic(d, 60.0, 0.25, aa);
-              let formH = markPeriodic(dy, 3.0, 0.08, aa) * (1.0 - smoothstep(200.0, 600.0, t));
-              let micro = (noise2(vec2f(d * 0.4, dy * 0.6)) - 0.5) * 0.032;
-              var c = max(albedoIn + vec3f(micro), vec3f(0.05));
-              c *= 1.0 - 0.18 * panelV - 0.08 * formH;
-              res.albedo = c;
-              res.rough = 0.82;
-              done = true;
-            }
+            done = true;
+          } else if (stuff != 9u) {
+            besideStrip = true;
           }
         }
 
-        // 5. Interior Flat Suspended Concrete Ceiling, Cornice Haunches & 6 m Transverse Beams (dy >= 43.2).
-        if (!done && d >= 14.0 && d <= 5824.3 && stuff == 7u && dy >= 43.2 && dy <= 49.5 && lw < boreHalf + 0.5) {
-          if (nIn.y < -0.5) {
-            res.n = vec3f(0.0, -1.0, 0.0);
-            res.smoothed = true;
-            res.ao = mix(0.82, 0.94, smoothstep(boreHalf - 1.0, boreHalf - 12.0, lw));
-            let seam6m = markPeriodic(d, 60.0, 0.28, aa);
-            let panelW = markPeriodic(uBore + 30.0, 15.0, 0.18, aa) * (1.0 - smoothstep(250.0, 750.0, t));
-            let soot = exp(-pow(uBore / 14.0, 2.0)) * 0.15;
-            let grain = (noise2(vec2f(d * 0.35, uBore * 0.35)) - 0.5) * 0.028;
-            var c = max(albedoIn + vec3f(grain), vec3f(0.05)) * (1.0 - soot);
-            c *= 1.0 - 0.16 * seam6m - 0.07 * panelW;
-            res.albedo = c;
-            res.rough = 0.86;
-            done = true;
-          } else if (abs(nIn.y) < 0.5) {
-            // Smooth cornice inner vertical side & transverse beam front/back faces.
+        // 4. Inside the bores (d in 14..5824): the horseshoe lining (bay.rs broadway_vault_r2: vertical to the springline at
+        // 2.0 m, then a half-ellipse to the crown at 5.2 m) with its analytical normal, so the 10 cm steps of the vault never
+        // show, and glazed tile laid in rows along the arc: a grime band at the kerbs, the buff dado to car height under
+        // a dark red pinstripe, and pale tile over the walls and vault that catches the crown strip as one long highlight.
+        if (!done && (d >= 14.0 || endOpen) && d <= 5824.3 && (stuff == 9u || stuff == 7u || besideStrip) && dy >= 3.2 && dy <= 52.6 && lw < boreHalf + 1.6) {
+          let cd = floor((d + 450.0) / 900.0) * 900.0;
+          let nearDoor = d >= 600.0 && d <= 5238.0 && uBore < 0.0 && abs(d - cd) <= 13.2 && dy <= 28.5;
+          let spring = 20.0;
+          let rise = 32.0;
+          let rx = lw / boreHalf;
+          let ry = max(dy - spring, 0.0) / rise;
+          let r = sqrt(rx * rx + ry * ry);
+          if (!nearDoor && r >= 0.9 && r <= 1.12) {
+            // Shade where the ray meets the analytic lining, not at the cell it hit: the lining's cells step a cell with
+            // the floor's grade every 3.2 m and round the curve, and a pattern or normal read off those steps zigzags on
+            // the vault and stacks into rings round the bore's far end.
+            let kU = select(-1.0, 1.0, w >= 0.0) * rdW;
+            let kH = rd.y - bwFloorSlope(d) * rdD;
+            var dt = 0.0;
+            if (dy > spring) {
+              let ib = 1.0 / (boreHalf * boreHalf);
+              let ir = 1.0 / (rise * rise);
+              let h0 = dy - spring;
+              let kA = kU * kU * ib + kH * kH * ir;
+              let kB = 2.0 * (uBore * kU * ib + h0 * kH * ir);
+              let kC = uBore * uBore * ib + h0 * h0 * ir - 1.0;
+              let disc = kB * kB - 4.0 * kA * kC;
+              if (kA > 1e-8 && disc >= 0.0) { dt = (-kB + sqrt(disc)) / (2.0 * kA); }
+            } else if (abs(kU) > 1e-4) {
+              dt = (sign(uBore) * boreHalf - uBore) / kU;
+            }
+            dt = clamp(dt, -2.5, 2.5);
+            let dP = d + rdD * dt;
+            let uP = uBore + kU * dt;
+            let dyP = dy + kH * dt;
+            let rxP = abs(uP) / boreHalf;
+            let ryP = max(dyP - spring, 0.0) / rise;
             let wSide = select(-1.0, 1.0, w >= 0.0);
             let inDir = select(-1.0, 1.0, uBore < 0.0);
-            let nCorn = vec3f(wSide * inDir * 0.1668122, 0.0, wSide * inDir * 0.9859887);
-            let nBeamA = vec3f(0.9859887, 0.0, -0.1668122);
-            if (abs(lw - (boreHalf - 4.0)) < 1.5 && dot(nIn, nCorn) > 0.05) {
-              res.n = nCorn;
+            let gl = rxP / boreHalf;
+            let gy = ryP / rise;
+            let lat = wSide * inDir * gl;
+            let nV = normalize(vec3f(lat * 0.1668122, -gy, lat * 0.9859887));
+            if (dot(nIn, nV) > -0.2) {
+              res.n = nV;
               res.smoothed = true;
-              res.ao = 0.85;
-              res.rough = 0.84;
-              done = true;
-            } else if (dy >= 45.2 && abs(dot(nIn, nBeamA)) > 0.05) {
-              res.n = select(-nBeamA, nBeamA, dot(nIn, nBeamA) > 0.0);
-              res.smoothed = true;
-              res.ao = 0.84;
-              res.rough = 0.84;
+              // Arc length up the lining from the floor (cells), so tile rows stay even over the vault.
+              let phi = atan2(ryP, max(rxP, 1e-3));
+              let s = select(dyP, spring + phi * 0.5 * (boreHalf + rise), dyP > spring);
+              let tileRow = floor(s);
+              let stagger = (tileRow - 2.0 * floor(tileRow * 0.5)) * 1.0;
+              let tileCol = floor((dP + stagger) * 0.5);
+              let fade = 1.0 - smoothstep(220.0, 750.0, t);
+              let kiln = (wallHash(vec2f(tileCol, tileRow), 1952u) - 0.5) * 0.035 * fade;
+              // Down the bore the lining is seen edge-on: a pixel spans far more of d than of the arc, so everything
+              // that repeats along d takes that footprint, or the 6 m ring joints alias into rings round the far end.
+              let aaD = aa / max(abs(dot(nV, rd)), 0.04);
+              let grout = clamp(markPeriodic(s, 1.0, 0.06, aa) + markPeriodic(dP + stagger, 2.0, 0.05, aaD) * 0.6, 0.0, 1.0) * fade;
+              let ring = markPeriodic(dP, 60.0, 0.22, aaD);
+              var c = BW_TILE_VAULT;
+              if (s < 15.0) {
+                c = mix(BW_TILE_DADO_LOW, BW_TILE_DADO, smoothstep(4.0, 11.0, s));
+              }
+              c = c + vec3f(kiln, kiln * 0.95, kiln * 0.85);
+              c = mix(c, c * 0.55, grout * 0.7);
+              c = mix(c, BW_TILE_STRIPE, markBand(s, 15.0, 15.7, aa));
+              c = mix(c, vec3f(0.16, 0.15, 0.135), markBand(s, 2.0, 4.6, aa));
+              c *= 1.0 - 0.22 * ring;
+              res.albedo = c;
+              res.rough = select(BW_TILE_ROUGH, BW_TILE_ROUGH + 0.1, s < 15.0);
+              res.ao = mix(0.78, 1.0, smoothstep(4.0, 14.0, dyP));
+              res.emit = bwStripLight(uP, dyP, nV, wSide);
               done = true;
             }
           }
@@ -468,12 +687,17 @@ fn bwSurface(
             }
             let joint = markPeriodic(-d, 30.0, 0.22, aa);
             let micro = (noise2(vec2f(d * 0.3, dy * 0.3)) - 0.5) * 0.024;
-            let baseW = select(vec3f(0.41, 0.405, 0.392), albedoIn, dy <= 5.4 && abs(w) < 90.5);
+            // The sidewalk's top and its yellow kerb edge (bay.rs: grey(3) and colour(4, 3)), not each cell's speckled paint.
+            let walkTop = select(vec3f(0.46, 0.455, 0.44), looks.palette[59].rgb * 0.82, abs(w) <= 89.4);
+            let baseW = select(vec3f(0.41, 0.405, 0.392), walkTop, dy <= 5.4 && abs(w) < 90.5);
             res.albedo = max(baseW + vec3f(micro), vec3f(0.08)) * (1.0 - 0.12 * joint);
             res.rough = 0.84;
             done = true;
-          } else if (d > 5840.0 && d <= 6088.0 && stuff == 7u && abs(w) >= 78.2 && abs(w) <= 109.0 && dy >= 0.2 && dy <= 112.0) {
-            // West Portal monumental 1952 poured-concrete cut retaining walls, pilasters & outer pedestrian walks.
+          } else if (d > 5840.0 && d <= 7238.302 && stuff == 7u && abs(w) >= 78.2 && abs(w) <= 112.6
+              && wy - bwCutFloor(d) >= 0.2 && wy - bwCutFloor(d) <= 112.0) {
+            // West Portal cut: smooth vertical poured-concrete retaining walls with form-tie lines and panel joints, the
+            // raised walkways at their feet, a pale coping following the banks' top (bay.rs broadway_cut_wall_top).
+            let dy = wy - bwCutFloor(d);
             let nRet = vec3f(-wSide * 0.1668122, 0.0, -wSide * 0.9859887);
             if (nIn.y > 0.5) {
               res.n = vec3f(0.0, 1.0, 0.0);
@@ -485,12 +709,16 @@ fn bwSurface(
               res.ao = mix(0.78, 0.95, smoothstep(3.0, 20.0, dy));
             }
             let formH = markPeriodic(dy, 8.0, 0.14, aa) * (1.0 - smoothstep(300.0, 900.0, t));
-            let joint = markPeriodic(d - 5838.302, 60.0, 0.28, aa);
+            // Poured in 3 m panels: a recessed joint between each, and each pour a slightly different grey.
+            let panel = floor((d - 5838.302) / 30.0);
+            let pour = (wallHash(vec2f(panel, wSide), 1952u) - 0.5) * 0.10;
+            let joint = markPeriodic(d - 5838.302, 30.0, 0.45, aa);
             let micro = (noise2(vec2f(d * 0.22, dy * 0.22)) - 0.5) * 0.028 + (noise2(vec2f(d * 0.06, dy * 0.06)) - 0.5) * 0.032;
-            let isYellowCurb = dy <= 5.4 && abs(w) < 81.2;
-            let isCoping = dy >= 103.5;
-            let baseC = select(select(vec3f(0.38, 0.375, 0.365), vec3f(0.49, 0.485, 0.472), isCoping), albedoIn, isYellowCurb);
-            res.albedo = max(baseC + vec3f(micro), vec3f(0.08)) * (1.0 - 0.10 * formH - 0.16 * joint);
+            let isWalk = dy <= 6.4 && abs(w) < 86.0;
+            let isCoping = dy >= bwCutWallTop(d - 5838.302) - 3.5;
+            let streak = noise2(vec2f(d * 0.8, dy * 0.03)) * 0.05;
+            let baseC = select(select(vec3f(0.47, 0.465, 0.45) * (1.0 + pour) - vec3f(streak), vec3f(0.56, 0.555, 0.54), isCoping), vec3f(0.46, 0.455, 0.44), isWalk);
+            res.albedo = max(baseC + vec3f(micro), vec3f(0.08)) * (1.0 - 0.10 * formH - 0.38 * joint);
             res.rough = 0.85;
             done = true;
           } else {
@@ -511,6 +739,11 @@ fn bwSurface(
               done = true;
             }
           }
+        }
+
+        // Under cover (the East mouth, the bores, the West mouth), only a few metres of the open sky's light get in.
+        if (d > -4.5 && d < 5838.302 && dy < 56.0 && (lw < boreHalf + 2.0 || (d < 14.0 && abs(w) < 89.0 && dy < 51.5))) {
+          res.sky = exp(-min(d + 4.5, 5838.302 - d) / BW_DAYLIGHT_REACH);
         }
       }
     }
