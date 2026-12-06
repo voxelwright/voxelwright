@@ -1387,3 +1387,12 @@ test('sillEdge reads a stepped, flecked rocker edge as ragged and a straight one
   assert.equal(rough.ragged, true, JSON.stringify(rough))
   assert.ok(rough.travel > 12 && rough.flecks > 0.1, JSON.stringify(rough))
 })
+
+test('lamp spill allowances need a reason and apply to their own view only (#584 pious lens)', async () => {
+  const { lampSpillLimit, LAMP_SPILL_MAX } = await import('../sf/hero-mask-draft.mjs')
+  const trace = { lampSpill: { top: { max: 560, why: 'the lens body is painted white from above' } } }
+  assert.equal(lampSpillLimit(trace, 'top'), 560)
+  assert.equal(lampSpillLimit(trace, 'front'), LAMP_SPILL_MAX)
+  assert.equal(lampSpillLimit({}, 'top'), LAMP_SPILL_MAX)
+  assert.throws(() => lampSpillLimit({ lampSpill: { top: { max: 560 } } }, 'top'), /needs a max and a why/)
+})

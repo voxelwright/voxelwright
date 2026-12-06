@@ -152,6 +152,15 @@ const upright = (W, H, rgba) => {
  * old Rove front 38. `largest` is the biggest component's core.
  */
 export const LAMP_SPILL_MAX = 8
+/** A view's spill limit: `LAMP_SPILL_MAX`, or a reviewed allowance in trace.json (`lampSpill: { <view>: { max, why } }`)
+ * where the texture paints a real lens body in body colour (the pious's top-view blades: traced tighter, the lamp lost
+ * its lens and read as broken paint). An allowance without a reason is refused. */
+export function lampSpillLimit(trace, view) {
+  const allow = trace?.lampSpill?.[view]
+  if (!allow) return LAMP_SPILL_MAX
+  if (!(allow.max >= 0) || !String(allow.why ?? '').trim()) throw new Error(`trace.json lampSpill.${view} needs a max and a why`)
+  return allow.max
+}
 export function lampSpill({ W, H, rgba, mask }) {
   const lumAt = (t) => 0.2126 * rgba[t * 4] + 0.7152 * rgba[t * 4 + 1] + 0.0722 * rgba[t * 4 + 2]
   const lums = []
@@ -200,13 +209,16 @@ const flipRows = (W, H, rgba) => upright(W, H, rgba)
 /** `--check`: read-only. Stage colour from the work dir against the committed (or `--masks`) mask PNGs. */
 function checkLampSpill(id, work, masksDir) {
   const bad = []
+  const tracePath = join(masksDir, 'trace.json')
+  const trace = existsSync(tracePath) ? JSON.parse(readFileSync(tracePath, 'utf8')) : {}
   for (const view of VIEWS) {
     const { W, H, mask } = decodeSemanticMask(readFileSync(join(masksDir, `${view}.png`)))
     const png = readPng(readFileSync(join(work, 'stage', `${view}-colour.png`)))
     if (png.width !== W || png.height !== H) throw new Error(`${id} ${view}: stage colour is ${png.width}x${png.height}, mask is ${W}x${H}`)
     const r = lampSpill({ W, H, rgba: flipRows(W, H, png.data), mask })
-    console.error(`${id} ${view}: lamp spill core ${r.pixels} px in ${r.components} parts, largest ${r.largest} (max ${LAMP_SPILL_MAX})`)
-    if (r.pixels > LAMP_SPILL_MAX) bad.push(view)
+    const max = lampSpillLimit(trace, view)
+    console.error(`${id} ${view}: lamp spill core ${r.pixels} px in ${r.components} parts, largest ${r.largest} (max ${max})`)
+    if (r.pixels > max) bad.push(view)
   }
   if (bad.length) { console.error(`lamp spill over the limit in: ${bad.join(', ')}`); process.exitCode = 1 }
 }
@@ -263,7 +275,7 @@ async function main(argv) {
     }
     classified[view] = { W, H, maskCls: mask }
     spill[view] = lampSpill({ W, H, rgba, mask })
-    console.error(`${view}: lamp spill core ${spill[view].pixels} px in ${spill[view].components} parts, largest ${spill[view].largest} (max ${LAMP_SPILL_MAX})`)
+    console.error(`${view}: lamp spill core ${spill[view].pixels} px in ${spill[view].components} parts, largest ${spill[view].largest} (max ${lampSpillLimit(trace, view)})`)
     writeFileSync(join(reviewDir, `${view}-overlay.png`), writePng(W, H, overlay))
   }
   // The bake symmetrises the car: the right view is the left one's mask.
@@ -289,8 +301,8 @@ async function main(argv) {
   }, null, 2)}\n`)
   console.error(`masks -> ${out} (review overlays in ${reviewDir})`)
   // Thrown after the writes on purpose: the overlays and masks are what a human needs to see the spill.
-  const spilled = Object.keys(spill).filter((v) => spill[v].pixels > LAMP_SPILL_MAX)
-  if (spilled.length) throw new Error(`lamp spill over ${LAMP_SPILL_MAX} px in view(s) ${spilled.join(', ')}: a LAMP trace reaches over paint; tighten it in trace.json`)
+  const spilled = Object.keys(spill).filter((v) => spill[v].pixels > lampSpillLimit(trace, v))
+  if (spilled.length) throw new Error(`lamp spill over the limit in view(s) ${spilled.join(', ')}: a LAMP trace reaches over paint; tighten it in trace.json, or, where the texture paints a real lens in body colour, give the view a reviewed lampSpill allowance`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

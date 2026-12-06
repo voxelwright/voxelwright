@@ -3,6 +3,16 @@
   "seed": {
     "trimLum": 92
   },
+  "lampSpill": {
+    "top": {
+      "max": 560,
+      "why": "The pious headlamp blades: the source texture paints the upper lens body white from above, so its LAMP trace reads as paint-coloured (532 px core). Traced to the DRL strip only (2026-12-06), the lamp lost its lens and drew as broken white paint in podium-white-3q; this trace is the lens."
+    },
+    "front": {
+      "max": 70,
+      "why": "The same lens body seen from the front through the top-view cut (59 px core)."
+    }
+  },
   "shapes": [
     {
       "views": [
@@ -553,32 +563,32 @@
           41
         ],
         [
-          644,
-          45
+          660,
+          43
         ],
         [
-          662,
-          58
+          680,
+          52
         ],
         [
-          679,
-          74
+          700,
+          80
         ],
         [
-          694,
-          88
+          705,
+          95
         ],
         [
           690,
-          91
+          90
         ],
         [
-          672,
-          73
+          670,
+          68
         ],
         [
-          648,
-          55
+          645,
+          52
         ],
         [
           622,
@@ -597,32 +607,32 @@
           295
         ],
         [
-          644,
-          291
+          660,
+          293
         ],
         [
-          662,
-          278
+          680,
+          284
         ],
         [
-          679,
-          262
+          700,
+          256
         ],
         [
-          694,
-          248
+          705,
+          241
         ],
         [
           690,
-          245
+          246
         ],
         [
-          672,
-          263
+          670,
+          268
         ],
         [
-          648,
-          281
+          645,
+          284
         ],
         [
           622,
