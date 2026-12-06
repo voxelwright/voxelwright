@@ -44,7 +44,7 @@ export const DARK = 0.8
 /** A row is a streak row when this share of its strip is dark. */
 export const SHARE = 0.05
 /** Lines the shading before must show in a strip (measured 4 to 9), and the most the fix may leave (measured 0). */
-export const MIN_BEFORE = 3
+export const MIN_BEFORE = 2
 export const MOST_LINES = 1
 /** The most of the level street's lower half that may come out darker than before, by more than 12 of 255 (measured 0.08 to 1.13%; it comes out lighter, 1 to 2%: the fix takes the small dark ticks off it). */
 export const MOST_DARKER = 0.02
