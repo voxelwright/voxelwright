@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { decodeSemanticMask, MASK_VIEWS } from './asset-masks.mjs'
 import { chartHeroMesh, HERO_SURFACE_MASK_SIDE } from './hero-atlas.mjs'
 import { writePng } from './detail.mjs'
-import { crashedFrontLeft, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
+import { crashedFrontLeft, deformHolds, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
 import { buildHeroCabin } from './hero-cabin.mjs'
 import { buildHeroEngineBay, buildHeroExhaustTips, buildHeroWheelArchLiners, mergeHeroExtras } from './hero-engine-bay.mjs'
 import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
@@ -264,7 +264,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(preFair, exterior, baked.size)
   const deform = heroDeformError(preFair, exterior, state)
-  if (Object.values(silhouette).some((error) => error >= 0.5) || deform.deformedSurface >= 0.5) {
+  if (Object.values(silhouette).some((error) => !(error < 0.5)) || !deformHolds(deform)) {
     throw new Error(`Hero "${vehicleId}" geometry exceeds half a fine cell (${JSON.stringify({ silhouette, deform })})`)
   }
   const reducedTopology = inspectHeroTopology(exterior.positions, exterior.indices).components
@@ -279,7 +279,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const cabinSpec = heroVehicle(vehicleId)?.cabin ?? resolvedCutSpec.cabin
   const cabin = buildHeroCabin(exterior, { outside, eye, seats, screenAnchor: moduleBake?.cockpit?.screen, spec: cabinSpec })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
-    throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, eye ${JSON.stringify(eye)})`)
+    throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, display rays blocked by ${JSON.stringify(cabin.blockedBy)}, eye ${JSON.stringify(eye)})`)
   }
   // A modular engine bay sub-mesh replaces the procedural one (its ~1.5K triangles leave the exterior buffer).
   const engineBay = modularBay ? null : buildHeroEngineBay(resolvedCutSpec.engineBay)
@@ -315,7 +315,9 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   })
   const triangles = mesh.indices.length / 3
   if (triangles < 12000 || triangles > MAX_HMS_TRIANGLES || mesh.layers.some((layer) => !layer.triangles)) {
-    throw new Error(`Hero "${vehicleId}" triangle budget or layer coverage failed (${triangles} triangles)`)
+    const empty = Object.entries(HERO_LAYER).filter(([, layer]) => !mesh.layers[layer]?.triangles).map(([name]) => name)
+    // Every layer must be drawn: a car with no plate traced (the Polygon's first bake, #584) fails here.
+    throw new Error(`Hero "${vehicleId}" triangle budget or layer coverage failed (${triangles} triangles of 12000-${MAX_HMS_TRIANGLES}; empty layers: ${empty.join(', ') || 'none'})`)
   }
   for (const part of resolvedCutSpec.requiredParts ?? Array.from({ length: HERO_PART_ID.FENDER_FR + 1 }, (_, p) => p)) {
     if (part === HERO_PART_ID.ENGINE_BAY && modularBay) continue

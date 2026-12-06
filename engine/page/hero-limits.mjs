@@ -81,3 +81,16 @@ export function heroSubrole(layer, role) {
 /** WGSL constants `SUB_<LAYER>_<ROLE>` for every sub-role, so the shader never writes a sub-role's number. */
 export const HERO_SUBROLE_WGSL = Object.entries(HERO_SUBROLES)
   .flatMap(([layer, roles]) => Object.entries(roles).map(([name, n]) => `const SUB_${layer}_${name} = ${n}u;`)).join('\n')
+
+/**
+ * The looks of a kept car's record that a page wears: its fine outside (per 4) and its cabin (per 8 or 9). The coarser
+ * per-2 and per-1 levels are kept for the shelf and are never worn. The page (main.ts, street.ts, the workbench), the
+ * site build and the shots pick with this, and the bake (sf/bake-mesh.mjs `assertPageDrawsLooks`) counts these looks,
+ * and only these, against living.ts `lookWithin`, so the two never disagree on which cells count (#584). Here, with no
+ * imports, so that Node tools can read it without loading the page.
+ */
+export const FINE_LOOK_PER = 4
+/** @param {{ per: number }} l */
+export const isWornLook = (l) => l.per >= FINE_LOOK_PER
+/** @template {{ per: number }} T @param {readonly T[]} looks @returns {T[]} */
+export const wornLooks = (looks) => looks.filter(isWornLook)

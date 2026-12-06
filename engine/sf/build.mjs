@@ -37,6 +37,7 @@ import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
+import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
 import { bundlePage } from './bundle.mjs'
@@ -384,7 +385,7 @@ for (const k of realm.kept ?? []) {
   const releaseCar = !arg('car', null) ? join(out, 'sf', dirname(pointer.manifest), 'cars', basename(k.file)) : ''
   if (releaseCar && existsSync(releaseCar)) {
     const c = JSON.parse(readFileSync(releaseCar, 'utf8'))
-    const fine = (c.looks ?? []).filter((l) => l.per >= 4)
+    const fine = wornLooks(c.looks ?? [])
     if (c.heroMesh) {
       const sidecar = c.heroMesh.url
       if (sidecar !== `${c.heroMesh.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)

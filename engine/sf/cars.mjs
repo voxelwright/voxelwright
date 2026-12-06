@@ -34,7 +34,7 @@ import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClea
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { brandForCar } from './badges.mjs'
 import { cabinOf } from './cabin.mjs'
-import { bakeGlbToCar, WHEEL_PRESETS, writeBakedCar, writeProvenance } from './bake-mesh.mjs'
+import { assertPageDrawsLooks, bakeGlbToCar, WHEEL_PRESETS, writeBakedCar, writeProvenance } from './bake-mesh.mjs'
 import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
 import { paintBase, paintColour } from './paints.mjs'
 
@@ -249,6 +249,7 @@ function runCli(argv = process.argv.slice(2)) {
       library.push(writeBakedCar(out, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes }))
       return
     }
+    assertPageDrawsLooks(record, id)
     const body = JSON.stringify(record)
     mkdirSync(out, { recursive: true })
     writeFileSync(join(out, `${id}.json`), body)

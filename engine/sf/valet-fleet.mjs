@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildDeliveryVehicle, defaultUpgrades, DELIVERY_VEHICLES, getPaintDef } from '../page/delivery-vehicles.ts'
 import { wasmEncodeRuns } from '../page/fine-core.ts'
+import { wornLooks } from '../page/hero-limits.mjs'
 
 const cars = process.argv[2]
 if (!cars) throw new Error('Pass the pinned SF release cars directory')
@@ -16,7 +17,7 @@ function keep(id, data) {
 for (const { id, path } of JSON.parse(readFileSync(join(cars, 'index.json'))).cars) {
   const { name, controls, size, motor, seats, eye, body, looks, detail } = JSON.parse(readFileSync(join(cars, path)))
   if (id === 'coupe' || controls !== 'drive') continue
-  keep(id, { name, controls, size, motor, seats, eye, body, fine: looks.filter(l => l.per >= 4), detail })
+  keep(id, { name, controls, size, motor, seats, eye, body, fine: wornLooks(looks), detail })
 }
 
 const upgrades = defaultUpgrades()

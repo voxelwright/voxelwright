@@ -961,6 +961,12 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
   throw new Error(`Timed out waiting for detached workbench daemon; check ${logPath}\n${tail}`)
 }
 
+/**
+ * Whether daemon `st` started before its own bake code last changed (serve.mjs, sf/*.mjs, sf/cars/*.mjs): it bakes
+ * in-process with the modules it loaded, so it would bake the old code, a cut spec edit included.
+ */
+export const daemonCodeStale = (st, engineDir = ENGINE_ROOT) => latestDaemonSourceMtimeMs(engineDir) > Number(st?.daemonSourceMtime ?? 0)
+
 async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false } = {}) {
   let st = null
   let autoStarted = false
@@ -998,7 +1004,7 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
     autoStarted = true
   }
 
-  if (!autoStarted && !noReload && latestDaemonSourceMtimeMs() > Number(st.daemonSourceMtime ?? 0)) {
+  if (!autoStarted && !noReload && daemonCodeStale(st)) {
     // The daemon's own code (serve.mjs, workbench*.mjs) changed since it started: a page reload cannot
     // refresh its handlers, so restart it cleanly.
     await stopDaemonProcess(st)
@@ -1138,6 +1144,11 @@ async function stopDaemonProcess(st) {
     try { process.kill(st.pid, 0) } catch { break }
     await new Promise((r) => setTimeout(r, 100))
   }
+  // A daemon still up after its SIGTERM wait would be orphaned once its state file goes, holding a GPU turn idle
+  // (#584: a foreground `serve` outlived it): kill it and its server outright.
+  for (const pid of [st.pid, st.serverPid]) {
+    try { process.kill(pid, 0); process.kill(pid, 'SIGKILL') } catch { /* gone */ }
+  }
   rmSync(statePath, { force: true })
 }
 
@@ -1175,6 +1186,12 @@ async function cmdBake(opts = {}) {
 
   let running = null
   try { running = readDaemonState() } catch { /* offline bake fallback */ }
+  // A daemon started before a cut spec or bake module changed would bake the old code: on 2026-12-05 (#584) one
+  // started before `paintFairing` was set rebaked the Furia without it. Stop it and bake here; `run` starts a fresh one.
+  if (running && !opts.offline && daemonCodeStale(running)) {
+    await stopDaemonProcess(running)
+    running = null
+  }
   if (running && !opts.offline) {
     const swap = opts.swap ?? hasFlag('swap')
     if (swap) {
