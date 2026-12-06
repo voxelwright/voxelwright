@@ -134,9 +134,10 @@ display, Quality, every GPU turn held; one run a speed, so read differences of a
 - Two frames of 84 ms at 20 m/s (1,433 m and 4,130 m) followed 57 ms in `World.update` itself, and the stretch through
   the tunnel has an update of 10 to 14 ms every eleven frames. That is the stream's, on the page's thread, in the
   frame. Timed in the later runs, it is `send`'s `tidy`: a column's edits merged on the page's thread (`merge_rows`
-  in the page's own core). It took 47 to 60 ms three to five times a pass, every pass, between 1,000 and 1,260 m
-  (the approach to the tunnel), and its parts add up to the pace ring's `tileUnpackMs` to a tenth of a millisecond.
-  In the two races its most was 7.7 and 9.6 ms.
+  in the page's own core). Over the six later passes it took 28 to 60 ms four or five times a pass between 1,000
+  and 1,300 m (the approach to the tunnel) in three of them, and once near 3,970 m or 3,630 m in the other three.
+  `World.update`'s parts add up to the pace ring's `tileUnpackMs` to a tenth of a millisecond. In the two races its
+  most was 7.7 and 9.6 ms.
 - The makers were half idle while the stream fell behind. From 40 to 80 m/s the columns taken a second stayed at
   285 to 293, with sectors wanted on 95% and 99.9% of frames and 3.0 and 3.7 of 6 makers busy. Asks left once a drawn
   frame (`update`), two a maker: twelve a frame, 360 a second at 30 fps, however fast a maker answers (10 to 13 ms a
