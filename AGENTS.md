@@ -108,8 +108,13 @@ The owner had been first to spot six visible faults in 14 days.
   gate.
 - Judge a baseline independently before it becomes a floor. A gate that only
   forbids getting worse keeps every fault in its first render.
-- Every fault the owner finds becomes an automatic check, and that check must
-  fail on the old output.
+- Every defect anyone finds (the owner, a reviewer, a builder) raises one
+  question: how could a program have caught this? Build or extend that check
+  right away, in the same branch as the fix. It must fail on the old output
+  and pass on the fixed one. If no program can catch it, say why in the
+  report. (Owner, December 5, 2026: "Each time a defect is identified all
+  agents job is to ask a question - how can this be detected automatically -
+  and improve tooling right away.")
 - The lead opens every picture at full size before relaying it, and embeds it in
   the report.
 - A projection longer than a day names what bounds it and gives a source. The
@@ -135,10 +140,16 @@ The owner had been first to spot six visible faults in 14 days.
     to the task) is for the most challenging, complex work. Fable has its own
     limit on top of the weekly one: never spend it on mundane work, but do use
     it where complexity calls for it.
-  - **Sonnet** and **ChatGPT/Codex (`gpt-6.2-astra`, `gpt-6.2-sol`)** may be
-    used **only** for targeted, very well-specified tasks with no room for
-    assumptions; still avoid ChatGPT/Codex unless genuinely needed or
-    Anthropic/Google capacity requires it.
+  - **Claude Sonnet 5.5** (`claudeAgent`, `claude-sonnet-5-5`) is encouraged
+    (owner, December 5, 2026) for well-specified work: a detector built
+    against a known fault, a pre-screen of frames before a cold review,
+    mechanical edits. In the car retro it found more of the known defects than Opus
+    at half the cost, with more false alarms, so it never passes or fails
+    work by itself.
+  - **ChatGPT/Codex (`gpt-6.2-astra`, `gpt-6.2-sol`)** may be used **only**
+    for targeted, very well-specified tasks with no room for assumptions;
+    still avoid it unless genuinely needed or Anthropic/Google capacity
+    requires it.
 - Reach a model only by a route its vendor's terms allow. Delegate to Neon
   through T3 Code's Antigravity provider only (`antigravity`, model
   `gemini-4-neon`, option `thought_level`), and never run or wrap its
