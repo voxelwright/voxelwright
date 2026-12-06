@@ -95,6 +95,7 @@ export const OUTSIDE_RUNNERS = {
   'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the landing or the realm (#708; needs a built folder)' },
   'sf-mesh-cars.mjs': { kind: 'sf-closer', reason: 'a parked mesh car woken on foot in a built SF realm draws its four wheels in the wheel pass (#584; GPU, needs --dist)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
+  'march-cuts.mjs': { kind: 'sf-closer', reason: "the march's per-pixel cuts change what a frame costs and not what it shows: the same picture and fewer steps with each switched off through march.reshade (#704; needs a built SF folder of this checkout, GPU, a minute)" },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
   'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro chase driven from the bridge to the handover in a built SF realm: pack keep-up, lane, burn and HUD samples (#712; GPU, minutes)" },
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },

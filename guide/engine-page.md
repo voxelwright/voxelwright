@@ -180,7 +180,7 @@ The march colours a face of a cell by the cells round it (#226: `autotile` in th
 | Seam on a wall | Walls of asphalt, concrete, brick, plaster and wood | Terrain one cell down in front, or beside | Moss from grass, dirt from earth or sand, feathered by noise |
 | Seam on a top | Tops of asphalt, concrete, brick and plaster | Terrain beside | The same stain, creeping over the edge |
 
-Wood takes the light and shadow of a trim but no stone. A pixel asks only about the neighbours nearest to it, at most five `kindAt` lookups on a wall and two on a top.
+Wood takes the light and shadow of a trim but no stone. A pixel asks only about the neighbours nearest to it, at most five lookups on a wall and two on a top, through `kindNear` (`march-shade.ts`, #704), which keeps the walk down the sector's tree as far as the cell's block of sixteen, so neighbours in one block cost one walk.
 
 The trims go by how many pixels of the render size a cell covers. At 2.5 or fewer there are none and no lookup is made, and they reach full strength at 6.5. The shadow lines, grooves and joints begin above 6 pixels and are full at 12. Band edges are smoothed over about a pixel.
 
@@ -193,6 +193,8 @@ Trims are drawn only on cells of the finest box (10 cm), seen directly or throug
 A wall that runs askew to the cells is steps: long faces that look one way and, where it steps, a riser one cell wide that looks another. To 205 m (cells of 40 cm and finer) `litPrimary` in `march-shade.ts` lights such a wall of concrete, brick or plaster as one plane, from how the solid falls off round the cell. Past that it was lit a face at a time, so a riser took the sun its wall did not, and a tower turned from the grid was striped down its height (#255: the Transamerica Pyramid from Columbus Ave, 430 m off in cells of 1.6 m).
 
 From 205 m out, by day, `stepWall` lights a riser as the wall it is a step in, on concrete, brick, plaster, wood, steel and roofing (a tower that draws in as it rises has a row of roofing at every ledge). A riser is one cell wide or two; it has an open end, and the wall's face goes on behind that end for longer than the riser is wide. A wall's own corner (both faces go on) and a post or a fin (neither does) are lit as they stand. A cell met with no face, because the ray was already inside it where its level's box begins, is first given the face it shows the eye, where before it was lit as if it looked at the eye. No such pixel was found on the Pyramid, so what this changes in a picture is not measured. Most pixels cost one walk down their sector's tree for the cells beside and before them, a riser up to six lookups more. The wall is then lit by its long faces' own direction, so it can be up to 27 degrees off its true plane. Walls nearer 45 degrees, whose two faces are both a cell wide, are as before.
+
+The cells round the one met are asked through `solidNear` (`march-shade.ts`, #704): 16 for a wall off the grid and up to 38 for a hill's step, each of which was a walk from the top of the sector's tree (13 reads). `solidNear` keeps the walk as far as the block of sixteen cells the last one asked was in, and the cells are asked a side at a time so that those in one block follow each other: the same answers for about a third of the reads. `?nearprobes=0` asks each from the top again.
 
 Nearer, a wall's top cell with ground one cell down in front of it is lit as that ground, which smooths a hill's steps. In far cells that needs ground three cells deep (a hill of one in three): a tower's ledges, a cell or two deep every few storeys, were bright lines across its wall.
 
@@ -429,9 +431,19 @@ It writes no GPU timestamp of its own: on Chrome's Metal backend those lose the 
 
 The cameras are stations on a rail: the chase camera of a recorded race (`scripts/frame-ledger-rail.json`), so each station is the view a racer has there. The speed runs fly the same rail at 0, 60, 120 and 240 km/h. The hour and weather are the Quick Race menu's first pick (10 PM, fog 0.1, dry); every race preset has fog, so the froxel fog is in every race frame. The render scale is pinned for each measurement, which turns the dynamic resolution governor off and its shed quality steps back on (`shedAll` sheds them again).
 
-The experiments (`--only`): `sweep` (every station at scales 0.35, 0.5, 0.7 and 1, fitted as fixed + per megapixel), `sizes` (the sweep at other canvas sizes, which separates render pixels from output pixels), `ablate`, `speed`, `cars` (the start grid held in its countdown by `engine.tempo.rate = 0`) and `race` (a minute of the piloted race with a CDP profile of this thread, self time by file).
+The experiments (`--only`): `sweep` (every station at scales 0.35, 0.5, 0.7 and 1, fitted as fixed + per megapixel), `sizes` (the sweep at other canvas sizes, which separates render pixels from output pixels), `ablate`, `speed`, `cars` (the start grid held in its countdown by `engine.tempo.rate = 0`) and `race` (a minute of the piloted race with a CDP profile of this thread, self time by file). Two more are asked for by name and cost the march itself:
+
+- **`march`** takes the march apart at one station (`--march-at`, the Embarcadero) at two scales (`--march-scales 0.5,0.8`), so each part has a fixed cost and a cost a rendered megapixel. A pass is *frozen* by name (`march.ablate`: `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis`, `gtao`, and `glow` for the last pass): it is not run, and what it last wrote stays bound, so every later pass does the work it did. A part of the shading is *compiled out* (`cut:<name>`): `march.reshade` swaps the `SHADE_CUT` line of `march-shade.ts`, whose bits name the groups (`floor`, `normals`, `tiles`, `sunTaps`, `penumbra`, `sunTrace`, `night`, `marks`, `mirrors`, `haze`). A switch of a shipped cut is turned off the same way (`wgsl:NEAR_PROBES=false`), and what the frame then costs more is what the cut buys. After a swap the runner waits until the shading pipeline that draws is the one meant (`march.shadeDrawn`), not a variant standing in while it compiles.
+- **`census`** counts the visibility rays and uses no clock: `engine.stepsBy()` draws the view once counting steps as a frame traces them (the beam's head start, the sparse fill, the look through glass: `march.countAsDrawn`) and once for what each ray met, and sorts the steps by distance. `engine.stepsBy(false)` counts one plain ray a pixel.
 
 The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `--quiet-within` seconds for every turn (`kit.quiet`) and holds them for all but the race. A number measured beside another holder is marked `C` in the tables with who it was.
+
+**On a busy machine, measure a difference, not a time.** Holding every turn stalls the other lanes, and with builds running a quiet GPU is not to be had anyway. `--shared` takes one ordinary turn, holds nobody off, and gives up after two minutes without one (exit 75). `--paired <part>[,<part>...]` then draws one view with a part as shipped (A) and switched (B) in turn, A B A B, `--pairs` times (5), one burst of `--paired-burst` frames (30) each at each of `--march-scales`, and reports each arm's median, the median of the paired differences B - A and their range. Both arms see the same contention, so the difference holds where neither time does. A part is named as in `march`; for a shipped cut's switch turned off (`wgsl:NEAR_PROBES=false`), B - A is what the cut saves.
+
+```sh
+ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --paired wgsl:NEAR_PROBES=false,wgsl:OCTANT_SKIP=false
+ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --only census    # counts, no clock: good beside anything
+```
 
 ### A reading: 5 December 2026, M1 Pro
 
@@ -487,6 +499,66 @@ Three repeats of each cumulative saving ranged over 0.5 to 2.5 ms, and 4.7 for t
 **Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it; which pass or upload it is was not found (streaming is lane G3-F2's). This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
 
 **Cars and the race itself: not measured by the runner in this reading.** The start grid held in its countdown and the piloted race with a CPU profile did not run: the GPU was shared between seven lanes and the runner's turns ran out. So what a race adds to a standing eye (the player's car and its smoke, four rivals, police, speed) has no figure: the race recorded at Gate 2 (`scripts/frame-pace.mjs --race`, Performance, a 1280x720 canvas at scale 0.5, the same night preset) drew a frame every 24.4 to 25.2 ms, which on its 165 Hz screen says only that a frame cost between 18.2 and 24.2 ms, and a standing eye there costs 19 to 20. This thread spent 6.4 to 7.1 ms a frame in that race: the player's tick 1.8, street life 0.9, sectors taken in 0.2, encoding 3.6, the HUD 0.1, with half a millisecond more at 80 km/h than standing.
+
+### The march in parts: 5 December 2026, M1 Pro
+
+`--only march` at the Embarcadero station, the same page and preset as the reading above, every GPU turn held, two repeats. The frame was 32.2 ms at scale 0.5 and 57.6 at 0.8: **15.9 ms + 31.4 a rendered megapixel**. A part's two repeats were up to 1.8 ms apart at 0.5 and 3.8 at 0.8, so read sizes and an order, not tenths.
+
+| Part | Saved at 0.5 (0.52 MP) | at 0.8 (1.33 MP) | A rendered megapixel | How |
+|---|---|---|---|---|
+| The beam: a conservative distance at a quarter of the size each way | 1.0 | 2.1 | 1.4 | frozen |
+| Visibility: one ray in four pixels | 2.6 | 4.8 | 2.8 | frozen |
+| Visibility: the flat fill between them | 0.8 | 1.7 | 1.0 | frozen |
+| Visibility: the rays the fill could not answer for | 3.9 | 8.3 | 5.5 | frozen |
+| Visibility, the three together | 7.3 | 12.8 | 6.8 | frozen |
+| GTAO and its depth pre-pass | 0.35 | 0.6 | 0.3 | frozen |
+| Split reflections | 0.55 | 1.8 | 1.5 | left out |
+| Shading | 10.6 | 22.9 | 15.2 | left out |
+| The last pass: bloom, tone map, grade | 2.0 | 3.5 | 1.8 | left out |
+
+So the 12.5 ms that no switch split at Gate 3's start is the visibility trace above all (two thirds of it, and over half of that the rays the fill gives up on), then the last pass, then the beam, with GTAO a few tenths. The march (beam, visibility, shading) is 23.4 of the frame's 31.4 ms a megapixel.
+
+**Inside the shading**, each group compiled out in turn:
+
+| Shading with this compiled out | Saved at 0.5 | at 0.8 | A rendered megapixel |
+|---|---|---|---|
+| Everything but the loads and the writes (so the pass itself is about 1 ms, whatever the size) | 9.5 | 21.8 | 15.3 |
+| The sun's shadow taps | 1.3 | 5.4 | 5.1 |
+| Normals fitted from neighbour cells (a wall off the grid, a hill's steps, kerbs) | 2.2 | 5.0 | 3.4 |
+| Autotile and bevels | 0.7 | 2.9 | 2.7 |
+| Road marks and the surveyed-surface pass | 1.2 | 2.9 | 2.1 |
+| Mirrors' sky and glints | 0.2 | 1.5 | 1.5 |
+| Haze, aerial perspective, fog | -0.2 | 0.75 | 1.2 |
+| The night's own lights on walls | 0.7 | 0.7 | 0 |
+| All seven at once | 7.3 | 16.6 | 11.5 |
+| What that leaves: the lighting itself, with its GI, ReSTIR, GTAO and cluster lookups | | | 3.8 |
+
+Shading pays for reads, not arithmetic: its dear parts each ask the tree or a map many times a pixel.
+
+**The rays, counted** (`--only census`, 960x540; steps, so no clock and no need of a quiet GPU):
+
+| Station | Steps a pixel, as a frame traces | One plain ray a pixel | Answered by the fill with no ray | Pixels that met something within 30 m | Past 100 m | Sky |
+|---|---|---|---|---|---|---|
+| Start line | 9.1 | 21.2 | 18% | 52% | 5% | 25% |
+| Embarcadero | 7.6 | 22.6 | 22% | 47% | 6% | 32% |
+| Tunnel | 9.2 | 16.6 | 15% | 98% | 0.1% | 0% |
+| Broadway uphill | 7.2 | 13.1 | 24% | 82% | 3% | 4% |
+
+- The beam and the fill already save half to two thirds of the steps, and a ray takes 7 to 9. The trace's time is what a ray costs to set out and to walk down the tree where it lands, not steps through air.
+- From a chase camera there are next to no far pixels: under 6% meet anything past 100 m and 0.3% anything past 300 m (with 14 to 17% of the steps at the two open stations). A coarser world far off, or coarser steps there, has nothing to save on here.
+- The fill answers 34 to 51% of the pixels within 10 m and 1 to 12% of those from 30 to 100 m, where a pole, a tree or a car stands in nearly every beam and the fill may not trust its four corners.
+- The sky is a quarter to a third of the picture at the open stations and takes 28 to 29% of the steps there: a ray the beam could not call sky climbs out through every box.
+
+**The cuts.** Four, each a switch, none changing a pixel. `engine/test/march-cuts.mjs` holds each to the same picture with `engine.marchShot` (the march alone, no jitter, no histories, the page held still) and counts each one's work in the shader with no clock:
+
+| Cut | Switch | What it saves | Counted, a pixel |
+|---|---|---|---|
+| Near probes: a surface's neighbours asked through the block of sixteen already walked to | `?nearprobes=0` | Walks down the tree from its top, for fitted normals, autotile and bevels | 0.97 for 4.1 at the Embarcadero, 1.7 for 7.4 on Broadway |
+| Octant skip: a step over an empty 2 x 2 x 2 of a node's children | `?octskip=0` | Steps of a plain ray | 22.3 for 24.6, and 12.9 for 13.1 |
+| Lazy mirror sky: the sky a mirror shows worked out only where it is shown | `?lazysky=0` | Sky lookups under traced reflections | |
+| Lazy mark crossings: crossings looked for only where lines of a kind run askew | `MARK_CROSSINGS_LAZY` in `marks.ts` | Road-mark segments walked | 1.96 for 2.28, and none on Broadway |
+
+Timed together on a shared GPU turn (A B A B, five pairs), all four off cost 4.7 ms more a frame at scale 0.5, with a spread of 0.3 to 15.5: the expected sign, inside the noise. They take out wasted work, a few per cent of the march, not half of it. A fifth, a second map beside each sun map holding the least and greatest depth of each 8 x 8 texels, kept the picture to the byte but read more texels than it saved (6.3 a pixel for 5.7) and was taken out: a lit surface is its own nearest texel in a sun map.
 
 ## The stream probe
 

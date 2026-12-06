@@ -98,6 +98,13 @@ fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
 }
 `
 
+/**
+ * Whether the primary march and the sun's lines step over an empty 2 x 2 x 2 of a node's children in one step
+ * (#704): a node's mask says in one test that the eight children round the ray hold nothing, and the step is then
+ * as wide as two. The same things are met (test/skips.mjs asks with and without). `?octskip=0` steps a child at a time.
+ */
+export const OCTANT_SKIP = new URLSearchParams(globalThis.location?.search ?? '').get('octskip') !== '0'
+
 const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {
   // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
@@ -686,6 +693,14 @@ fn farExit(ro: vec3f, rd: vec3f, inv: vec3f, p: vec3f, t: f32) -> f32 {
   return next;
 }
 ` : ''}
+// (#704) Whether the 2 x 2 x 2 of a node's children that child \`cc\` (0 to 3 each way) is in holds nothing: its
+// eight bits are one pattern in one word of the mask (a child's bit is x + 4z + 16y), so a ray in an empty child
+// steps over two at once where it would have met the same nothing in two or three steps.
+const OCTANT_SKIP: bool = ${OCTANT_SKIP ? 'true' : 'false'};
+fn emptyOctant(lo: u32, hi: u32, cc: vec3u) -> bool {
+  let at = (cc.x & 2u) + 4u * (cc.z & 2u) + 16u * (cc.y & 2u);
+  return (select(lo, hi, at >= 32u) & (0x00330033u << (at & 31u))) == 0u;
+}
 fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
@@ -795,6 +810,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       } else if (!has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
         size = 64;
         low = kSec * 64;
+        if (OCTANT_SKIP && !plain && emptyOctant(supLo, supHi, w & vec3u(3u))) { size = 128; low = (kSec - vec3i(w & vec3u(1u))) * 64; }
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
         if ((entry & UNIFORM) != 0u) {
@@ -828,6 +844,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (!has(rootLo, rootHi, bit)) {
         size = 16;
         low = kMid * 16;
+        if (OCTANT_SKIP && !plain && emptyOctant(rootLo, rootHi, cc)) { size = 32; low = (kMid & vec3i(-2)) * 16; }
       } else {
         let node = rootChild + 4u * before(rootLo, rootHi, bit);
         let info = pool[node + 3u];
@@ -855,6 +872,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (!has(midLo, midHi, bit)) {
         size = 4;
         low = kLeaf * 4;
+        if (OCTANT_SKIP && !plain && emptyOctant(midLo, midHi, cc)) { size = 8; low = (kLeaf & vec3i(-2)) * 4; }
       } else {
         let node = midChild + 4u * before(midLo, midHi, bit);
         let info = pool[node + 3u];
