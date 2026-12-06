@@ -126,11 +126,32 @@ display, Quality, every GPU turn held; one run a speed, so read differences of a
   frame. That is frame cost, not the stream.
 - Two frames of 84 ms at 20 m/s (1,433 m and 4,130 m) followed 57 ms in `World.update` itself, and the stretch through
   the tunnel has an update of 10 to 14 ms every eleven frames. That is the stream's, on the page's thread, in the
-  frame. SPLIT
+  frame. Its parts were not timed in that run; in the two races below the longest was `send`'s `tidy` (a column's
+  edits merged on the page's thread), 7.7 and 9.6 ms at most.
 - The makers were half idle while the stream fell behind. From 40 to 80 m/s the columns taken a second stayed at
   285 to 293, with sectors wanted on 95% and 99.9% of frames and 3.0 and 3.7 of 6 makers busy. Asks left once a drawn
   frame (`update`), two a maker: twelve a frame, 360 a second at 30 fps, however fast a maker answers (10 to 13 ms a
   column).
+
+**Two races with both probes on (`scripts/stream-bench.mjs --race`; the same machine and display, quiet GPU, one
+race each way, so only the stream's own figures are read as a difference).**
+
+| | Asked as makers answer, led (now) | Asked once a frame, by distance (before) |
+| --- | --- | --- |
+| Frames, late, at 2.5 targets | 10,187, 241 (2.4%), 3 | 9,355, 285 (3.0%), 3 |
+| No refresh offered: the GPU queue / the compositor | 132 / 75 | 185 / 76 |
+| The thread held | 32, three of them `Worker.onmessage` in `main.js` for 73 to 145 ms | 24, three of them the same for up to 136 ms |
+| Late with stream work in the interval / without | 2.3% / 2.4% | 3.1% / 3.0% |
+| Frames with sectors wanted | 28.9% | 50.8% |
+| The finest box whole ahead of the eye, 5th percentile | 46.4 m | 41.6 m |
+
+- A race's late frames are the GPU's: four in five had no refresh offered with the thread free, and the frame before
+  took a median of 108 to 113 ms to be done on the GPU against the races' 42 to 50 ms.
+- The frames of 2.5 targets were the page's thread held 73 to 145 ms in a worker's message handler in `main.js`
+  (the mover's answer, not the world's makers, whose handler is `world.js`), and one stretch at 896 m with the GPU
+  ten frames behind (done after 266 to 358 ms).
+- The late rate by the eye's speed fell as in the Gate rings: before, 16% under 5 m/s and 0.9% over 20 m/s.
+- The stream cost the thread 10.2 ms in its worst interval, and a late frame was no likelier with it.
 
 **What the stream asks for at a speed (the simulator, `engine/test/stream-sim.mjs`; the page's own planner).** A
 box of 16 sectors a side that moves a sector gains a face of 16 columns, so a metre of straight, level travel asks
