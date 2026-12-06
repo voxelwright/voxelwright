@@ -165,6 +165,8 @@ export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: str
 /** The shortest refresh period believed (250 Hz, over the 240 Hz panels sold): a shorter gap is a duplicate callback,
  *  not a refresh, and no shorter period is read into gaps whose jitter splits them into clusters 4 ms apart. */
 export const REFRESH_MIN_MS = 4
+/** The shortest gap read at all: under it is a duplicate callback. A 240 Hz panel's 4.17 ms gaps, with a third of a millisecond of rAF jitter, reach 3.3 ms: cut at `REFRESH_MIN_MS` those were dropped and the rest read 230 Hz. */
+const GAP_MIN_MS = 3
 /** The longest gap a refresh is measured from: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
 const REFRESH_MAX_GAP_MS = 250
 /** Sorted gaps further apart than this are in different clusters (a refresh's rAF jitter spreads a cluster ~2.5 ms wide
@@ -189,7 +191,7 @@ const ON_MULTIPLE_MS = 0.75, ON_MULTIPLE = 0.1
  */
 export function refreshPeriodOf(gaps: ArrayLike<number>): number | null {
   const v: number[] = []
-  for (let i = 0; i < gaps.length; i++) { const g = gaps[i]; if (g >= REFRESH_MIN_MS && g <= REFRESH_MAX_GAP_MS) v.push(g) }
+  for (let i = 0; i < gaps.length; i++) { const g = gaps[i]; if (g >= GAP_MIN_MS && g <= REFRESH_MAX_GAP_MS) v.push(g) }
   if (v.length < 3) return null
   v.sort((a, b) => a - b)
   const need = Math.max(3, Math.ceil(v.length * 0.01))
@@ -262,7 +264,7 @@ export function createRefreshMeter(): RefreshMeter {
     sample(nowMs: number) {
       const g = nowMs - last
       last = nowMs
-      if (!(g >= REFRESH_MIN_MS && g <= REFRESH_MAX_GAP_MS)) return
+      if (!(g >= GAP_MIN_MS && g <= REFRESH_MAX_GAP_MS)) return
       gaps[at] = g; at = (at + 1) % WINDOW; if (filled < WINDOW) filled++
       if (++since >= (known && !moved ? 32 : 16)) { since = 0; estimate() }
     },
