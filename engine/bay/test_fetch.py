@@ -4,9 +4,14 @@
 start of Course 1 were missing under `within_box`). The parcels (`landuse`) must stay `within_box`: a parcel that crosses
 the box is a whole park or island, and bake.py would read its outer ring as no street at all (555.7_4186.5 lost 73% of its road).
 """
+import importlib.util
 import unittest
+from pathlib import Path
 
-import fetch
+# By path: another test stubs `fetch` in sys.modules.
+spec = importlib.util.spec_from_file_location('bay_fetch', Path(__file__).with_name('fetch.py'))
+fetch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fetch)
 
 BOX = (37.7, -122.4, 37.71, -122.39)
 
