@@ -5691,6 +5691,13 @@ async function main() {
     if (!garages) return
     me.walk(false)
     const solid = (x: number, y: number, z: number) => { const k = core.world_kind(x, y, z) & 15; return k !== 0 && k !== 5 }
+    // The world round a place for the page's core and the physics' (the mover's and its shadow's), as a car put there needs.
+    const reach = async (x: number, z: number) => {
+      const gx = Math.round(x), gz = Math.round(z)
+      mover.postMessage({ bay: [gx, gz] } as never)
+      shadow?.postMessage({ bay: [gx, gz] } as never)
+      if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+    }
     const intro = features.start('intro', {
       police: query.get('police') || 'patrol',
       from: Number(query.get('from') ?? START_M),
@@ -5704,11 +5711,10 @@ async function main() {
         return guess
       },
       solid,
+      reach,
       makeK3: async (at) => {
         const gx = Math.round(at.x), gz = Math.round(at.z)
-        mover.postMessage({ bay: [gx, gz] } as never)
-        shadow?.postMessage({ bay: [gx, gz] } as never)
-        if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+        await reach(gx, gz)
         // Black: the darkest grey on its paint (decodeKept takes the colour from the coat's high byte).
         const coat = 15 << 8
         const thing = await carSummon.remake({ model: 'suv', coat }, { x: gx, y: at.y, z: gz, yaw: at.yaw })

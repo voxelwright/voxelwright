@@ -824,8 +824,9 @@ export interface Street {
    * `model`: the kept model it is (the coupe when not said); null while that model is not ready, never another.
    * `emergency`: it runs as one (siren and flashers, traffic yields). `line` (x, z cells): at each junction it takes
    * the road that keeps nearest the line (the intro's pack on its route, #712), unless the macro router steers it.
+   * `speed` (cells a second): it starts at that speed and holds it until `pace` says otherwise (0, standing, when not said).
    */
-  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean; model?: string; emergency?: EmergencyKind; line?: ArrayLike<number> }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
+  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean; model?: string; emergency?: EmergencyKind; line?: ArrayLike<number>; speed?: number }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
   /**
    * A race's grid (features/racing.ts): `n` slots back from `at` (cells) on the street's roads running within 60
    * degrees of `heading` (radians, as `cars` has it), each in a lane whose footprint is all asphalt (`laneGrid`). `against`
@@ -7272,7 +7273,9 @@ export function street(o: {
       if (opts.hidden && taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) return null
       const paint = opts.paint !== undefined && opts.paint >= 0 && opts.paint < m.variants.length ? opts.paint : -1
       const c = putOnRoad(m, { roadKey: r.key, lane, s }, opts.emergency, (car) => {
-        car.racer = 0; car.v = 0; car.paint = paint
+        // Standing (a grid's car), or already going at `speed` (one joining a chase at its pace).
+        const v = Math.max(0, opts.speed ?? 0)
+        car.racer = v; car.v = v; car.paint = paint
         if (opts.emergency) { car.emergency = opts.emergency; car.sirenActive = true }
         if (opts.line && opts.line.length >= 4) car.racerLine = opts.line
       })

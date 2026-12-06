@@ -30,6 +30,8 @@ export interface IntroInit {
   roadTop(x: number, z: number, layer: number): number
   /** Whether a cell is solid (for reading the barriers either side of the road). */
   solid(x: number, y: number, z: number): boolean
+  /** Brings the world round a place (cells) in, for the page and the physics, so that a car put there stands on it. */
+  reach(x: number, z: number): Promise<void>
   /** Makes the K3, black, standing at a place (cells; yaw 0 north, clockwise), the player at its wheel. */
   makeK3(at: { x: number; y: number; z: number; yaw: number }): Promise<Thing | null>
   alive: {
@@ -70,6 +72,8 @@ export interface IntroFeature extends Feature<'intro', IntroInit> {
 const WAIT_S = 90
 /** How long a wreck holds before the K3 is put back (seconds). */
 const WRECK_HOLD_S = 1.5
+/** A blow on the K3 near the roadblock that slows it faster than this (cells a second, a second: 2 g) is a wreck there. */
+const BLOCK_BLOW = 200
 /** The K3 has left the route when this far off the lanes (metres) for LEFT_S. */
 const LEFT_OFF_M = 8, LEFT_S = 0.6
 /** A police car left on the route goes on at this (cells a second) once the K3 has gone. */
@@ -91,7 +95,7 @@ interface Cop { id: number; road: string; gap: number; lane: number; fix: { s: n
 let pack: Cop[] = []
 let blockCars: number[] = []
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
-let leftFor = 0, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false
+let leftFor = 0, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false, jumping = 0, lastSpeed = NaN
 const pose = new Float64Array(5)
 
 const log = (kind: string, note?: string) => { events.push({ t: +clock.toFixed(2), kind, s: Math.round(fix.s / M), ...(note ? { note } : {}) }) }
@@ -110,7 +114,7 @@ function headingOf(dx: number, dz: number): number { return Math.atan2(dz, dx) }
 /** Puts a pack car on the street `gap` metres behind `sCells`; false while the street cannot. */
 function spawnCop(street: IntroStreet, c: Cop, sCells: number, hidden: boolean): boolean {
   const p = route.spot(sCells - c.gap * M, fix.i), lane = packLane(p.lanes, c.lane), off = laneOffset(lane, p.lanes)
-  const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: o!.police, emergency: 'police', line: route.line, ...(hidden ? { hidden: true } : {}) })
+  const made = street.spawnRacer({ at: [p.x - p.dz * off, p.z + p.dx * off], heading: headingOf(p.dx, p.dz), model: o!.police, emergency: 'police', line: route.line, speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
   if (!made) return false
   c.id = made.id; c.road = made.road; c.follows = false; c.aimed = -Infinity
   c.fix.i = p.i; c.fix.s = sCells - c.gap * M
@@ -272,13 +276,18 @@ export const introFeature: IntroFeature = {
   get lost() { return lost },
   jump(metres, mode) {
     if (!o || !k3 || (state !== 'pursuit' && state !== 'chase')) return
-    const street = o.street()
-    fix.i = route.nearest(route.spot(metres * M).x, route.spot(metres * M).z)
-    putK3(metres * M, 30 * M)
-    clearPack(street)
-    left = false; leftFor = 0; lost = 0
-    if (mode === 'pursuit') { state = 'pursuit'; pilot(true) } else { if (state === 'pursuit') o.alive.unpilot(k3); state = 'chase' }
-    log('jump', `${metres} m, ${mode}`)
+    const init = o, p = route.spot(metres * M), asked = ++jumping
+    // The world there first (the page's and the physics'), then the K3 and the pack: put on cells not yet made, it falls.
+    void init.reach(p.x, p.z).then(() => {
+      if (o !== init || !k3 || asked !== jumping || (state !== 'pursuit' && state !== 'chase')) return
+      const street = init.street()
+      fix.i = route.nearest(p.x, p.z)
+      putK3(metres * M, 30 * M)
+      clearPack(street)
+      left = false; leftFor = 0; lost = 0; wreckAt = -1; lastSpeed = NaN
+      if (mode === 'pursuit') { state = 'pursuit'; pilot(true) } else { if (state === 'pursuit') init.alive.unpilot(k3); state = 'chase' }
+      log('jump', `${metres} m, ${mode}`)
+    }, (e) => fail(`the world at ${metres} m did not load: ${String(e)}`))
   },
   onTick(dt: number, frame: EngineFrame) {
     if (!o || state === 'off' || state === 'escaped' || state === 'failed') return
@@ -306,7 +315,11 @@ export const introFeature: IntroFeature = {
     const here = route.spot(fix.s, fix.i), half = (here.lanes * 3.3) / 2
     // A wreck (driven for the player or by them): held a moment, then the K3 is put back (before the last exit when it
     // was the roadblock's, else where it stands).
-    const wrecked = !k3.alive || !!k3.state?.wrecked
+    // At the roadblock a blow need not break the K3 to stop it: one that slows it at more than 2 g is a wreck there.
+    const speedNow = k3.state?.speed ?? NaN, blow = world > 0 && (lastSpeed - speedNow) / world > BLOCK_BLOW
+    lastSpeed = speedNow
+    const atBlock = state === 'chase' && !left && blockEdit !== null && Math.abs(fix.s / M - ROADBLOCK_M) < 40
+    const wrecked = !k3.alive || !!k3.state?.wrecked || (atBlock && blow)
     if (wrecked && wreckAt < 0) {
       wreckAt = clock
       wreckNear = state === 'chase' && Math.abs(fix.s / M - ROADBLOCK_M) < BLOCK_NEAR_M && !left

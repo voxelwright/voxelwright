@@ -61,7 +61,7 @@ try {
   const answer = (p, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`the page did not answer ${what} in 60 s`)), 60_000))])
   const sample = () => answer(page.evaluate(({ M }) => {
     const e = globalThis.engine, i = e.intro, k3 = e.alive.riding, w = k3 && e.alive.where(k3)
-    const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, z: c.z })) : []
+    const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, z: c.z, v: c.v, wait: c.wait })) : []
     return { state: i.state, m: i.metres, lost: i.lost, police: i.police, cars, at: w ? [w.at[0], w.at[1], w.at[2]] : null, kmh: e.alive.telemetry?.kmh ?? 0, events: i.events.length, delivery: e.garages?.delivery ?? null }
   }, { M }), 'a sample')
   const route = await import('../page/intro/chase.ts').then((m) => new m.Route())
@@ -81,8 +81,8 @@ try {
       if (s.at) {
         const k = along(s.at[0], s.at[2]), lanes = route.spot(k.s * M).lanes
         // Only the pack's cars: the street's own police (also the Interceptor) come and go.
-        const gaps = s.cars.filter((c) => s.police.includes(c.id)).map((c) => k.s - along(c.x, c.z).s)
-        samples.push({ t: (Date.now() - t0) / 1000, m: s.m, right: k.right, lane: k.right - laneOffset(k3Lane(lanes), lanes) / M, kmh: s.kmh, gaps, state: s.state })
+        const ours = s.cars.filter((c) => s.police.includes(c.id)), gaps = ours.map((c) => k.s - along(c.x, c.z).s)
+        samples.push({ t: (Date.now() - t0) / 1000, m: s.m, right: k.right, lane: k.right - laneOffset(k3Lane(lanes), lanes) / M, kmh: s.kmh, gaps, kmhs: ours.map((c) => Math.round(c.v * 0.36)), waits: ours.map((c) => c.wait), lanes, state: s.state })
         if (!shotPack && gaps.length >= 3 && s.m > from + 150) { shotPack = true; await shot('pack') }
         if (watched < watch && Date.now() - t0 > watched * 3000) { await realmShot(page, join(out, `watch-${String(watched).padStart(2, '0')}.png`)); console.log(`  watch ${watched}: ${s.m.toFixed(0)} m, ${s.kmh.toFixed(0)} km/h, ${k.right.toFixed(2)} m right`); watched++ }
       }
@@ -97,7 +97,8 @@ try {
     else await shot('handover')
     const formed = samples.filter((x) => x.t >= KEEP_FROM_S && x.state === 'pursuit')
     const keeping = formed.filter((x) => x.gaps.filter((g) => g > 0 && g < Math.max(...PACK.map((p) => p.gap)) + PACK_SLACK_M).length >= 3)
-    const worstLane = Math.max(0, ...formed.map((x) => Math.abs(x.lane)))
+    // Off its lane, where the road has had the same lanes for 200 m (where they change, the K3 moves over to its new lane).
+    const worstLane = Math.max(0, ...formed.filter((x) => route.spot((x.m - 200) * M).lanes === x.lanes).map((x) => Math.abs(x.lane)))
     const kmh = formed.map((x) => x.kmh).sort((a, b) => a - b)
     console.log(`  ${formed.length} samples over ${Math.round(formed.at(-1)?.m ?? from) - from} m: three or more police keeping up in ${keeping.length}; K3 ${Math.round(kmh[Math.floor(kmh.length / 2)] ?? 0)} km/h median, ${worstLane.toFixed(2)} m worst off its lane`)
     notes.push({ leg: 'pack', samples: formed.length, keeping: keeping.length, worstLane, medianKmh: kmh[Math.floor(kmh.length / 2)] ?? 0 })
@@ -123,22 +124,25 @@ try {
     console.log(`roadblock: put on 101 at ${ROADBLOCK_M - 900} m, driven at the block at ${ROADBLOCK_M} m`)
     await mark()
     await page.evaluate((m) => globalThis.engine.intro.jump(m, 'chase'), ROADBLOCK_M - 900)
-    await page.waitForTimeout(1500)
+    if (!(await waitEvent('jump', 180_000))) throw new Error('the K3 was not put on 101 before the roadblock in 3 minutes')
+    await page.waitForTimeout(1000)
     // Straight down the lanes into it.
     await drive(Array.from(route.line), 0, 360)
     let shotBlock = false
     const t0 = Date.now()
-    let wreck = null
+    let wreck = null, said = 0, stood = false, moved = { m: 0, at: Date.now() }
     while (!wreck && Date.now() - t0 < 600_000) {
       await page.waitForTimeout(500)
       const s = await sample()
+      if (Date.now() - said > 10_000) { said = Date.now(); console.log(`  ${Math.round(s.m)} m, ${Math.round(s.kmh)} km/h, ${s.state}`) }
+      if (Math.abs(s.m - moved.m) > 5) moved = { m: s.m, at: Date.now() }
+      if (Date.now() - moved.at > 90_000) { await realmShot(page, join(out, `stuck-${width}x${height}.png`)); fail(`the K3 stood at ${Math.round(s.m)} m short of the roadblock, not wrecked`); stood = true; break }
       for (const c of s.cars) models.add(c.model)
       if (!shotBlock && s.m > ROADBLOCK_M - 160) { shotBlock = true; await shot('roadblock') }
       wreck = await page.evaluate(() => globalThis.engine.intro.events.find((e) => e.kind === 'wrecked' && e.t >= (globalThis.__since ?? 0)) ?? null)
       if (s.m > ROADBLOCK_M + 20) { fail(`the K3 got through the roadblock (at ${Math.round(s.m)} m)`); break }
     }
-    if (!wreck) fail('driven into the roadblock, the K3 was not wrecked')
-    else {
+    if (!wreck) { if (!stood) fail('driven into the roadblock, the K3 was not wrecked') } else {
       console.log(`  wrecked at ${wreck.s} m (${wreck.note ?? ''})`)
       if (wreck.note !== 'at the roadblock') fail(`the wreck was not counted the roadblock's (${JSON.stringify(wreck)})`)
       const retry = await waitEvent('retry', 30_000)
@@ -153,7 +157,10 @@ try {
     console.log(`exit: ${exit.name} at ${exit.at} m into ${exit.street}`)
     await mark()
     const s0 = await sample()
-    if (s0.state !== 'chase' || Math.abs(s0.m - RETRY_M) > 200) await page.evaluate((m) => globalThis.engine.intro.jump(m, 'chase'), RETRY_M)
+    if (s0.state !== 'chase' || Math.abs(s0.m - RETRY_M) > 200) {
+      await page.evaluate((m) => globalThis.engine.intro.jump(m, 'chase'), RETRY_M)
+      if (!(await waitEvent('jump', 180_000))) throw new Error(`the K3 was not put back at ${RETRY_M} m in 3 minutes`)
+    }
     await page.waitForTimeout(1000)
     // The route up to the exit's gore, then the ramp's own line. (The ramp leaves from the outside lane: held on its line.)
     const line = []
