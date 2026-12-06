@@ -17,7 +17,7 @@ import {
 } from './hero-mesh.mjs'
 import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID, heroSubrole } from '../page/hero-limits.mjs'
-import { HERO_VEHICLES, heroVehicle } from './hero-vehicles.mjs'
+import { HERO_VEHICLES, heroLamps, heroVehicle } from './hero-vehicles.mjs'
 import { buildHeroEquipment } from './hero-equipment.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
@@ -349,6 +349,8 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     // The livery (page/hero-livery.ts) with the bolt-on part its equipment rides, which plain paints hide.
     ...(resolvedCutSpec.livery ? { heroLivery: { ...resolvedCutSpec.livery,
       equipmentParts: resolvedCutSpec.equipment ? [resolvedCutSpec.equipment.part ?? HERO_PART_ID.BOLT_ANTENNA] : [] } } : {}),
+    // The drawn lamp signature (page/hero-livery.ts `HeroLamps`): its registry entry's `lamps`, or the default look.
+    ...(heroLamps(vehicleId) ? { heroLamps: heroLamps(vehicleId) } : {}),
     ...(moduleBake ? { heroSubMeshes: moduleBake.heroSubMeshes, rimMesh: moduleBake.rimMesh, heroCockpit: moduleBake.cockpit } : {}),
     stats: {
       modules: moduleBake ? moduleBake.stats : 'procedural',
