@@ -1,0 +1,97 @@
+// The Graphics preset (#704): which of Quality, Performance and Custom is chosen, and Custom's frame-rate limit.
+//
+// Quality and Performance are the two modes (perf-mode.ts): each draws at the whole fraction of the display's refresh its
+// rule picks (features/pacing.ts) and takes its settings from the mode (`perfProfile`): Graphics quality High, dynamic
+// resolution on, the full film shutter. Custom is the player's own Graphics quality, individual settings and frame-rate
+// limit. It starts from the preset it was chosen on, frame-rate lock included, so nothing jumps; and the controls only
+// Custom shows (Graphics quality, motion blur, dynamic resolution and its scale, the upscaler, the limit) switch a
+// preset to Custom when they are used, whatever way they are reached (`custom()`). Choosing Quality or Performance
+// again puts that preset's values back.
+// main.ts owns the picture's state (the level, the scale, the governor); this owns the choice, and tells main.ts what
+// to set through `GraphicsSetupWiring`. Strictly erasable TypeScript, so Node tests it as it is (engine/test/graphics-setup.mjs).
+import { parseSetup, RESOLUTION_VERSION, type FpsLimit, type GraphicsSetup, type PerfMode, type ResolutionPrefs } from './perf-mode.ts'
+
+/** What the preset sets in the page: the pacing feature's lock, and the picture's own values. */
+export interface GraphicsSetupWiring {
+  readonly pacing: {
+    readonly rate: number
+    readonly mode: PerfMode
+    setMode(mode: PerfMode): void
+    setRate(fps: number): void
+    setLimit(fps: number): void
+    setMotionBlur(strength: number, keep?: boolean): void
+  }
+  /** The Graphics quality level (the Graphics presets, main.ts `draws`): the preset's is High. */
+  level(level: 'high', keep: boolean): void
+  /** Dynamic resolution on (the governor steers; a manual scale is let go). */
+  dynamicResolution(): void
+  /** What changed, for a record (telemetry). */
+  changed?(setup: GraphicsSetup): void
+}
+
+export interface GraphicsSetupState {
+  readonly setup: GraphicsSetup
+  /** Custom's frame-rate limit (the last one set, or the preset's lock Custom started from). */
+  readonly limit: FpsLimit
+}
+
+export interface GraphicsSetupChoice extends GraphicsSetupState {
+  /** The preset: Quality and Performance put their values back; Custom keeps what is. */
+  choose(next: GraphicsSetup, keep?: boolean): void
+  /** A control only Custom shows was used: Custom from here, with the values the preset had. */
+  custom(): void
+  /** Custom's frame-rate limit. */
+  setLimit(limit: FpsLimit, keep?: boolean): void
+  /** The engineer's frame rate (`engine.perf.rate`, frame-pace --fps): 30 is Quality, 60 Performance, 0 (every refresh) Custom, unlimited. */
+  setEngineerRate(fps: 0 | 30 | 60): void
+  /** What a kept choice says (perf-mode.ts `readResolutionPrefs`): the preset, and Custom's limit. */
+  load(prefs: Pick<ResolutionPrefs, 'setup' | 'limit'>): void
+  /** What is kept of it (merged into `village.resolution`). */
+  kept(): { v: number; setup: GraphicsSetup; limit?: FpsLimit }
+}
+
+export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => void, first: GraphicsSetup = 'performance'): GraphicsSetupChoice {
+  let setup: GraphicsSetup = first
+  let limit: FpsLimit = first === 'custom' ? { fps: 0 } : { fps: wiring.pacing.rate, from: first }
+  const { pacing } = wiring
+  const preset = (m: PerfMode, saving: boolean) => {
+    setup = m
+    pacing.setMode(m)
+    wiring.level('high', saving)
+    pacing.setMotionBlur(1, saving)
+    wiring.dynamicResolution()
+  }
+  const self: GraphicsSetupChoice = {
+    get setup() { return setup },
+    get limit() { return limit },
+    choose(next, saving = true) {
+      if (!parseSetup(next)) return
+      if (next === 'custom') {
+        if (setup !== 'custom') {
+          limit = pacing.rate === 0 ? { fps: 0, unlimited: true } : { fps: pacing.rate, from: pacing.mode }
+          setup = 'custom'
+        }
+      } else preset(next, saving)
+      wiring.changed?.(setup)
+      if (saving) keep()
+    },
+    custom() { if (setup !== 'custom') self.choose('custom') },
+    setLimit(next, saving = true) {
+      limit = next
+      if (next.from) pacing.setMode(next.from)
+      else pacing.setLimit(next.unlimited ? 0 : next.fps)
+      if (saving) keep()
+    },
+    setEngineerRate(fps) {
+      pacing.setRate(fps)
+      setup = fps === 30 ? 'quality' : fps === 60 ? 'performance' : 'custom'
+      if (setup === 'custom') limit = { fps: 0, unlimited: true }
+    },
+    load(prefs) {
+      if (prefs.setup === 'custom') { setup = 'custom'; if (prefs.limit) self.setLimit(prefs.limit, false) }
+      else if (prefs.setup) preset(prefs.setup, false)
+    },
+    kept() { return { v: RESOLUTION_VERSION, setup, ...(setup === 'custom' ? { limit } : {}) } },
+  }
+  return self
+}

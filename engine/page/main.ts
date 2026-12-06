@@ -121,6 +121,8 @@ import { footing } from './arrival.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, stepFrameClock } from './steer.ts'
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
+import { parseMode, parseSetup, readResolutionPrefs, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
+import { createGraphicsSetup } from './graphics-setup.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
 import { initPwa } from './pwa.ts'
 import { createSocial, type SocialCandidate, type SocialController } from './social.ts'
@@ -888,8 +890,13 @@ async function main() {
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })
   }
-  /** Whether the governor has shed a quality step (res-governor.ts `QUALITY_STEPS`): the hooks below apply each. */
-  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step)
+  /**
+   * Graphics quality's levels (Custom, realm-ui.ts) are the Graphics presets (shadows, mirrors) and a count of the quality
+   * steps held shed whatever the governor says: Low sheds all three, Medium the fog's, High none (the governor's own shed still applies over it).
+   */
+  const LEVEL_SHED = { low: QUALITY_STEPS.length, medium: 1, high: 0 } as const
+  /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the Graphics quality level: the hooks below apply each. */
+  const shedding = (step: QualityStep) => Math.max(pacing.governor.shed, LEVEL_SHED[preset]) > QUALITY_STEPS.indexOf(step)
   let target: Offscreen | null = null
   const fit = () => {
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.)
@@ -1134,11 +1141,14 @@ async function main() {
   type Preset = keyof typeof PRESETS
   const addressed = flags & (SHADOWS | MIRRORS)
   let preset: Preset = 'high'
-  // The frame rate and dynamic resolution, as the Sky panel's Frame rate bank, switch and manual slider have them: the
-  // frame rate (30 or 60 FPS, or the screen's own rate = 0) is what drawing is locked at (`pacing.rate`) and, with
-  // dynamic resolution on, what the march's scale is steered for (`steer`); with it off, the scale is pinned at the
-  // slider's. Independent of Graphics presets: neither affects the other.
+  // The Graphics preset and dynamic resolution, as the Sky panel's Preset bank, switch and manual slider have them:
+  // Quality and Performance are the two modes (the frame rate is the display's whole fraction pacing.ts picks, never a
+  // number the player chooses); Custom has its own graphics quality (the level above), motion blur, dynamic resolution
+  // and frame-rate limit, and starts from the preset it was chosen on. Changing any of Custom's controls on a preset
+  // is Custom. (The engineer's `target` 30, 60 or 0 and `?fps=max` are the frame rates the checks and --bench ask for.)
   const RATES = [30, 60, 0] as const
+  // (graphics-setup.ts holds the choice; `steered` and `scale` are read by what it keeps, so it is made below.)
+  let choice: ReturnType<typeof createGraphicsSetup>
   const WINDOW_EFFECTS: readonly WindowEffect[] = ['ambilight', 'equalizer', 'off']
   let windowEffect: WindowEffect = 'ambilight'
   const setWindowEffect = (mode: WindowEffect, keep = true) => {
@@ -1149,7 +1159,7 @@ async function main() {
   }
   const steered = () => !fixed && !pacing.governor.pinned
   // (`v: 2` since #704: before it, the landing pinned TSR Quality's 0.67 and any Settings change saved that pin as the player's.)
-  const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ v: 2, auto: steered(), scale, target: pacing.rate })) } catch { /* this visit only */ } }
+  const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
@@ -1189,13 +1199,23 @@ async function main() {
     // (Storage may be refused, a private window: the choice is then this visit's.)
     if (keep) try { save.prefs.setItem('village.graphics', p) } catch { /* this visit only */ }
   }
-  /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.30 to 1.00). An address's `?scale=` wins over it. */
-  const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
-    if (fixed) return
+  choice = createGraphicsSetup({
+    pacing,
+    level: (level, keep) => draws(level, keep),
+    dynamicResolution: () => { if (!fixed) { pacing.governor.unpin(); scale = pacing.governor.scale } },
+    changed: (setup) => telemetry?.event('graphics_preset', { setup }),
+  }, () => keepResolution())
+  /** The preset and Custom's values: `setup` picks the preset, `limit` is Custom's frame-rate limit, `auto` turns dynamic resolution on or off and `scale` pins a manual scale (0.30 to 1.00); `target` (30, 60 or 0 for every refresh) is the engineer's frame rate. An address's `?scale=` wins over the resolution. */
+  const resolve = (to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; limit?: FpsLimit }, keep = true) => {
     const prevScale = scale, prevAuto = steered(), prevRate = pacing.rate
-    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) pacing.setRate(to.target)
-    if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
-    else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
+    if (to.setup !== undefined && parseSetup(to.setup)) choice.choose(to.setup, keep)
+    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) choice.setEngineerRate(to.target as 0 | 30 | 60)
+    if (to.limit !== undefined) { if (keep) choice.custom(); choice.setLimit(to.limit, keep) }
+    if (!fixed) {
+      if (keep && (to.auto !== undefined || to.scale !== undefined)) choice.custom()
+      if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
+      else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
+    }
     if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
       telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }
@@ -1208,18 +1228,14 @@ async function main() {
       if (kept && kept in PRESETS) draws(kept as Preset, false)
       const keptFx = save.prefs.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
-      const res = JSON.parse(save.prefs.getItem('village.resolution') ?? 'null') as { v?: unknown; auto?: unknown; scale?: unknown; target?: unknown } | null
-      if (res && typeof res === 'object') {
-        const next: { scale?: number; auto?: boolean; target?: number } = {}
-        if (typeof res.target === 'number') next.target = res.target
-        // A pin saved before #704 at the old landing default (TSR Quality, 0.67) was the page's choice, not the player's.
-        const oldDefault = res.v !== 2 && res.auto === false && typeof res.scale === 'number' && Math.abs(res.scale - 0.67) < 0.005
-        if (res.auto === true || oldDefault) next.auto = true
-        else if (res.auto === false || typeof res.scale === 'number') {
-          next.auto = false
-          if (typeof res.scale === 'number') next.scale = res.scale
-        }
+      const prefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
+      if (prefs) {
+        const next: { scale?: number; auto?: boolean } = {}
+        if (prefs.auto !== undefined) next.auto = prefs.auto
+        if (prefs.scale !== undefined) next.scale = prefs.scale
         resolve(next, false)
+        // (A preset puts its own values back: a Quality or Performance that was kept is the preset as it was left.)
+        choice.load(prefs)
       }
       const up = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       if (up && typeof up === 'object') {
@@ -1235,19 +1251,22 @@ async function main() {
   // Apply the landing defaults and saved choices before the first frame is queued.
   if (podiumHost) setUpscalePreset('quality', false)
   if (LOCAL || podiumHost) keptGraphics()
-  // (`?mode=quality` locks at the tier's Quality rate, `?mode=performance` draws every refresh: for this visit, over the kept rate.)
-  if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
+  // (`?mode=quality` or `?mode=performance` is that Graphics preset for this visit, over the kept one. `?fps=max` is the
+  // engineer's way to draw every refresh, for this visit too: Custom, unlimited.)
+  const addressedMode = parseMode(query.get('mode'))
+  if (addressedMode) choice.choose(addressedMode, false)
+  if (query.get('fps') === 'max') { choice.choose('custom', false); choice.setLimit({ fps: 0, unlimited: true }, false) }
   const graphics = {
-    presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
-    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed, lockedFps: pacing.lockedFps, refreshHz: pacing.refreshHz }), set: resolve },
-    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => pacing.setMotionBlur(strength) },
+    presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) { choice.custom(); draws(p as Preset) } },
+    resolution: { get: () => ({ scale, auto: steered(), setup: choice.setup, limit: choice.limit, target: pacing.rate, fixed, lockedFps: pacing.lockedFps, refreshHz: pacing.refreshHz }), set: resolve },
+    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => { choice.custom(); pacing.setMotionBlur(strength) } },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
       get: () => ({ mode: upscaleMode, preset: currentUpscalePreset(), sharpness: taaSharpness, available: !!taaPass }),
-      setMode: (m: UpscaleMode) => setUpscaleMode(m),
-      setPreset: (p: UpscalePreset) => setUpscalePreset(p),
-      setSharpness: (s: number) => setUpscaleSharpness(s),
+      setMode: (m: UpscaleMode) => { choice.custom(); setUpscaleMode(m) },
+      setPreset: (p: UpscalePreset) => { choice.custom(); setUpscalePreset(p) },
+      setSharpness: (s: number) => { choice.custom(); setUpscaleSharpness(s) },
     },
   }
   own.keys.set('KeyH', () => { flags ^= HEAT })
@@ -5232,7 +5251,7 @@ async function main() {
     // In a lobby it stays folded, as it is on the roof alone (#526).
     first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
     if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
-    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution and preset: { scale, auto, setup, limit, target, fixed }; set with any of scale, auto, setup, limit and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; limit?: FpsLimit }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'engineSound', { get: () => ({ setting: engineSound, playing: soundVoice?.ai ? (soundVoice.ai.simEngines ? 'sim' : 'shared') : null, simEngine: soundVoice?.ai?.simEngine ?? null }), set: (m: EngineSound) => setEngineSound(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
@@ -5971,7 +5990,7 @@ async function main() {
     features,
     raceTuner,
     perf: {
-      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile },
+      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { choice.choose(m, false) }, get profile() { return pacing.profile },
       get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) }, get lockedFps() { return pacing.lockedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
       get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
     },
