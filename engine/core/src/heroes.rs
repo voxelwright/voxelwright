@@ -475,6 +475,13 @@ struct Bulkhead {
     lettered: bool,
 }
 
+/// Whether a member `half` either side of a line, thinner than a cell, holds a cell in a grid turned any way against
+/// it: a cell's middle lies within `s` times the half-diagonal of any point, so a band `0.75 s` wide always holds one.
+/// (`member` suits a grid in line with the landmark; Pier 3's front runs 54 degrees off the world's.)
+fn held(off: f32, half: f32, s: f32) -> bool {
+    off.abs() < half.max(s * 0.75)
+}
+
 /// How far the pavilion stands out of the wings' front.
 const BK_PROUD: f32 = 0.8;
 const BK_WING: f32 = 10.9;
@@ -498,8 +505,9 @@ const BK_LETTERS: [([u8; 7], u8); 6] = [
     ([0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E], 5),
 ];
 
-/// Whether (a, y) is on a letter of the pediment's lettering, `a` from its middle and `y` from its foot, in letters
-/// whose dots are `dot` metres with two dots between letters.
+/// Whether a point is on a letter of the pediment's lettering: `a` metres from its middle towards the right of
+/// someone reading it from the street (so towards -u: the street is on the -w side), and `y` from its foot, in
+/// letters whose dots are `dot` metres with two dots between letters.
 fn bk_lettered(a: f32, y: f32, dot: f32) -> bool {
     let wide: i32 = BK_LETTERS.iter().map(|l| l.1 as i32 + 2).sum::<i32>() - 2;
     let col = ((a / dot) + wide as f32 / 2.0).floor() as i32;
@@ -527,12 +535,17 @@ fn bulkhead(b: &Bulkhead, u: f32, y: f32, w: f32, s: f32) -> Kind {
     let dark = kind(GLASS, colour(14, 9));
     let a = u - b.mid;
     let pav = a.abs() <= b.half;
-    // The flagpole stands from the pediment's apex, a little behind the front, with its flag out to the north-west.
-    if b.pole > 0.0 && y >= b.apex - 1.0 && y < b.apex + b.pole && member(a, 0.1, s) && member(w - 1.5, 0.1, s) {
-        return kind(STEEL, grey(3));
-    }
-    if b.pole > 0.0 && (b.apex + b.pole - 2.0..b.apex + b.pole - 0.4).contains(&y) && (0.1..2.4).contains(&a) && member(w - 1.5, 0.05, s) {
-        return kind(PLASTER, WHITE);
+    // The flagpole stands from the pediment's apex, a little behind the front, and the flag hangs from its top, out
+    // to the north-west. Both are thinner than a cell and the landmark is turned against the world's grid, so each
+    // holds a cell wherever a middle falls within a cell's diagonal of its line (`held`), not only on an aligned grid.
+    if b.pole > 0.0 {
+        let top = b.apex + b.pole;
+        if y >= b.apex - 1.0 && y < top && held(a, 0.1, s) && held(w - 1.5, 0.1, s) {
+            return kind(STEEL, grey(3));
+        }
+        if (top - 1.6..top).contains(&y) && a > 0.0 && a < 2.4 && held(w - 1.5, 0.05, s) {
+            return kind(PLASTER, WHITE);
+        }
     }
     let front = if pav { -BK_PROUD } else { 0.0 };
     if w < front - 0.4f32.max(s * 0.5) || w > b.deep {
@@ -550,7 +563,7 @@ fn bulkhead(b: &Bulkhead, u: f32, y: f32, w: f32, s: f32) -> Kind {
             if face < 0.0 {
                 return if over > rise - 0.6 { trim } else { 0 };
             }
-            if b.lettered && s <= 0.2 && face < 0.3 && bk_lettered(a, over - 0.9, 0.2) {
+            if b.lettered && s <= 0.2 && face < 0.3 && bk_lettered(-a, over - 0.9, 0.2) {
                 return kind(STEEL, grey(11));
             }
             return if over > rise - 0.6 { trim } else { wall };
@@ -3730,7 +3743,100 @@ mod tests {
         // It owns only its front strip: the shed behind is the map's.
         assert!(owns(PIER_3, 0.0, 5.0, 3.0));
         assert!(!owns(PIER_3, 0.0, 5.0, b.deep + 2.0));
-        assert!(bk_lettered(0.0 - 0.1 * 18.0 + 0.05, 1.35, 0.2));
+    }
+
+    /// "PIER·3" as a person standing in the street reads it: left to right is towards -u, since (u, y, w) is
+    /// right-handed with w into the pier. Each glyph is written out here on its own, not read back from BK_LETTERS.
+    #[test]
+    fn pier_3_lettering_reads_left_to_right_from_the_street() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let glyphs: [[&str; 7]; 6] = [
+            ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+            [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
+            ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+            ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+            [".", ".", ".", "#", ".", ".", "."],
+            ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
+        ];
+        for row in 0..7 {
+            let want: String = glyphs.iter().map(|g| g[row]).collect::<Vec<_>>().join("..");
+            assert_eq!(want.len(), 36);
+            // The street side of the tympanum, 0.7 m in front of the wall's own front, in cells of 10 cm.
+            let seen: String = (0..36)
+                .map(|col| {
+                    let right = (col as f32 + 0.5) * 0.2 - 3.6;
+                    let y = b.cornice + 2.2 - 0.2 * row as f32;
+                    if material(kind_at(PIER_3, b.mid - right, y, -0.7, 0.1)) == STEEL { '#' } else { '.' }
+                })
+                .collect();
+            assert_eq!(seen, want, "row {row} of the lettering, read from the street");
+        }
+    }
+
+    /// The flag hangs from the top of its pole: the cloth's top row is the pole's top row, with the cloth in the
+    /// cell beside the pole there, and never above it.
+    #[test]
+    fn pier_3_flag_cloth_hangs_from_the_top_of_the_pole() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let s = 0.1;
+        let mut pole_top = f32::MIN;
+        let mut cloth_top = f32::MIN;
+        let mut beside_top = false;
+        let mut y = b.apex;
+        while y < b.apex + b.pole + 1.0 {
+            if material(kind_at(PIER_3, b.mid, y, 1.5, s)) == STEEL {
+                pole_top = y;
+            }
+            let mut a = 0.15;
+            while a < 2.5 {
+                if material(kind_at(PIER_3, b.mid + a, y, 1.5, s)) == PLASTER {
+                    cloth_top = cloth_top.max(y);
+                }
+                a += 0.1;
+            }
+            y += s;
+        }
+        let mut a = 0.15;
+        while a < 0.5 {
+            beside_top |= material(kind_at(PIER_3, b.mid + a, pole_top, 1.5, s)) == PLASTER;
+            a += 0.1;
+        }
+        assert!(cloth_top <= pole_top + s * 0.5, "cloth {cloth_top} floats over the pole's top {pole_top}");
+        assert!(cloth_top >= pole_top - s * 0.5, "sky between the pole's top {pole_top} and the cloth's {cloth_top}");
+        assert!(beside_top, "no cloth beside the pole's top cell");
+    }
+
+    /// The landmark is turned against the world's grid (the front runs 54 degrees off it) and cells coarsen above
+    /// the first sector: a pole a tenth wide must still hold a cell's middle in every row, whichever way the
+    /// grid falls on it, or its top goes missing and the flag hangs in the sky.
+    #[test]
+    fn pier_3_flagpole_holds_a_cell_in_every_row_on_a_turned_grid() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let turn = (-126.3f32).to_radians();
+        let (ca, sa) = (turn.cos(), turn.sin());
+        let (px, pz) = (b.mid * ca - 1.5 * sa, b.mid * sa + 1.5 * ca);
+        for s in [0.2f32, 0.4, 0.8] {
+            for oi in 0..5 {
+                for oj in 0..5 {
+                    let (ox, oz) = (oi as f32 * s / 5.0, oj as f32 * s / 5.0);
+                    let reach = (1.5 / s) as i32 + 1;
+                    let (i0, j0) = ((px / s).floor() as i32 - reach, (pz / s).floor() as i32 - reach);
+                    let mut y = b.apex + s / 2.0;
+                    while y < b.apex + b.pole - s {
+                        let mut found = false;
+                        for i in i0..i0 + 2 * reach {
+                            for j in j0..j0 + 2 * reach {
+                                let (x, z) = ((i as f32 + 0.5) * s + ox, (j as f32 + 0.5) * s + oz);
+                                let (u, w) = (x * ca + z * sa, z * ca - x * sa);
+                                found |= material(bulkhead(&b, u, y, w, s)) == STEEL;
+                            }
+                        }
+                        assert!(found, "no pole cell at {y:.1} m in cells of {s} (grid offset {ox:.2}, {oz:.2})");
+                        y += s;
+                    }
+                }
+            }
+        }
     }
 
     #[test]
