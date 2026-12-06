@@ -74,6 +74,14 @@ try {
     const code = await within(second.ended, 10_000)
     check(code !== 'timeout' && code !== 0 && /starting/.test(second.out()), `the second run says the first is starting and ends at once (exit ${code})`)
     if (code === 'timeout') second.child.kill('SIGKILL')
+    // A dead daemon's state file left beside the one starting: cleared, and still no second daemon.
+    writeFileSync(state, JSON.stringify({ version: 2, pid: 2 ** 22 + 1, serverPid: 2 ** 22 + 1, worktreeRoot: resolve(ENGINE, '..') }))
+    const third = run(args, { VW_WORKBENCH_START_MS: '4000' })
+    await sleep(3000)
+    const counted = daemons(state).length
+    const code3 = await within(third.ended, 10_000)
+    check(counted === 1 && code3 !== 'timeout' && /starting/.test(third.out()), `nor beside a dead daemon's state file (${counted} daemon(s), exit ${code3})`)
+    if (code3 === 'timeout') third.child.kill('SIGKILL')
     // A run stopped while its daemon starts (a lane's shell timing out) stops that daemon too.
     first.child.kill('SIGTERM')
     await within(first.ended, 10_000)

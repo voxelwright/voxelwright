@@ -1044,12 +1044,14 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
   let autoStarted = false
   let autoReloaded = false
 
-  const starting = existsSync(statePath) ? null : startingDaemon(statePath)
-  if (starting) {
+  const refuseIfStarting = () => {
+    const starting = startingDaemon(statePath)
+    if (!starting) return
     throw new Error(`A workbench daemon (pid ${starting.pid}) for ${statePath} has been starting for ${Math.round((Date.now() - starting.startedMs) / 1000)} s ` +
       '(it waits for a GPU turn, then its page); a second one would only wait behind it. Wait for its state file, stop it ' +
       `(node engine/sf/workbench.mjs stop${statePath === DEFAULT_STATE ? '' : ` --state ${statePath}`}), or capture through the heavy queue (node engine/heavy.mjs capture ...).`)
   }
+  if (!existsSync(statePath)) refuseIfStarting()
 
   if (existsSync(statePath)) {
     try {
@@ -1073,6 +1075,8 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
   }
 
   if (!st) {
+    // Again here: a dead daemon's state file, just cleared, can sit beside a new daemon still starting.
+    refuseIfStarting()
     st = await startDetachedDaemon({
       workbenchDir: resolve(flag('workbench-dir', DEFAULT_ASSETS_DIR)),
       viewport: flag('viewport', '1280,720'),

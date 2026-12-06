@@ -144,15 +144,20 @@ try {
     const holder = spawn(process.execPath, ['--input-type=module', '-e', `import { quiet } from ${JSON.stringify(kit)}; await quiet(); console.log('ready'); setTimeout(() => process.exit(0), 4000)`], { env, stdio: ['ignore', 'pipe', 'inherit'] })
     await new Promise((done) => { let s = ''; holder.stdout.on('data', (d) => { s += d; if (s.includes('ready')) done() }) })
     const file = join(home, 'retry.txt')
-    submit({ ...env, ENGINE_TURN_WAIT: '1' }, ['gpu', ...marker(file, 'g', 100)])
+    submit({ ...env, ENGINE_TURN_WAIT: '1' }, ['gpu', '--label', 'g', ...marker(file, 'g', 100)])
+    await sleep(100)
+    submit(env, ['cpu', '--label', 'c', ...marker(file, 'c', 100)])
     // While the turns are held elsewhere, a lane on flock still gets the lock between tries.
     const lock = join(home, '.village', 'heavy.lock')
     await sleep(500)
     const t0 = Date.now()
     const got = spawnSync('flock', ['-w', '12', lock, 'true'])
     check(got.status === 0, `a lane on flock got heavy.lock while the queued GPU job waited for a turn (${Date.now() - t0} ms)`)
-    const [e] = await logged(home, 1, 30_000)
-    check(e?.code === 0 && e.attempts >= 2, `the GPU job ran once a turn was free, after ${e?.attempts} tries`)
+    const done = await logged(home, 2, 30_000)
+    const g = done.find((x) => x.label === 'g'), c = done.find((x) => x.label === 'c')
+    check(g?.code === 0 && Number.isFinite(g.turnAt), `the GPU job ran once a turn was free (${g?.attempts} tries)`)
+    const s = spans(file)
+    check(s.c?.end < s.g?.start, 'a cpu job behind it was not held up while every turn was held elsewhere')
   }
 
   // ── Freshness: a job runs the submitting worktree's own code ──

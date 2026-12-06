@@ -9,8 +9,8 @@
 // by when it came; its runner (a detached process, so a lane's shell timing out never stops the job) waits until it is
 // first in line, then runs the job under `flock ~/.village/heavy.lock` itself, so lanes not yet on the queue still
 // exclude against it. A GPU job takes a GPU turn first and lends it to what it runs (ENGINE_TURN), so its workbench
-// daemon never waits on one; it waits at most ENGINE_TURN_WAIT (90 s) and then gives the lock back and tries again,
-// rather than sit on the lock while the turns are held elsewhere. Every job:
+// daemon never waits on one. While every turn is held elsewhere a GPU job keeps its place and lets the jobs behind it
+// run; one that finds its turn taken after all waits ENGINE_TURN_WAIT (10 s) and gives the lock back. Every job:
 //   - runs this worktree's own code in a fresh process (a bake never goes to a daemon; a capture's daemon is its own,
 //     with a state file of the job's, started and stopped by the job);
 //   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), removed when it ends: /tmp is a 16 GB tmpfs;
@@ -133,11 +133,15 @@ export function liveTickets() {
   return live.sort(order)
 }
 
-/** Whether ticket `t` may start now: nothing in its line is running and it is first of those waiting. */
-export function mayStart(t, live, overlap) {
+/**
+ * Whether ticket `t` may start now: nothing in its line is running and it is first of those waiting that can run. A
+ * GPU job is passed over while every GPU turn is held (`gpuFree` false), so a bake or a cut behind it is not held up
+ * by turns another lane's daemon keeps idle; it keeps its place for when one comes free.
+ */
+export function mayStart(t, live, overlap, gpuFree = true) {
   const line = live.filter((o) => sameLine(o, t, overlap))
   if (line.some((o) => o.id !== t.id && o.state === 'running')) return false
-  return line.find((o) => o.state !== 'running')?.id === t.id
+  return line.find((o) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
 }
 
 /** Legacy (`flock`) holders and waiters of heavy.lock other than the queue's own, from /proc/locks. */
@@ -209,7 +213,7 @@ async function runner(id) {
     const live = liveTickets()
     // With overlap on, queue jobs share the lock: one that would join them stands aside for a lane still on flock.
     const legacyWaits = overlap && live.some((o) => o.state === 'running') && legacyLock().waiting.some((w) => !w.queue)
-    if (mayStart(t, live, overlap) && !legacyWaits) {
+    if (mayStart(t, live, overlap, gpuTurnFree()) && !legacyWaits) {
       updateTicket(id, { state: 'running', attempts: (t.attempts ?? 0) + 1 })
       console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}${t.cls === 'gpu' ? ' and a GPU turn' : ''}`)
       child = spawn('flock', [overlap ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], { cwd: t.cwd, detached: true, stdio: 'inherit' })
@@ -288,7 +292,8 @@ async function exec(id) {
   for (const k of ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF', 'ENGINE_QUIET', 'ENGINE_QUIET_REF']) { delete env[k]; delete process.env[k] }
   let back = null
   if (t.cls === 'gpu') {
-    process.env.ENGINE_TURN_WAIT ??= '90'
+    // Briefly: the runner saw a turn free; if another took it meanwhile, the lock goes to the next job.
+    process.env.ENGINE_TURN_WAIT ??= '10'
     const { turn } = await import(pathToFileURL(join(t.worktree, 'engine', 'test', 'kit.mjs')).href)
     try { back = await turn({ mine: false }) } catch (e) {
       console.log(`heavy: ${id} no GPU turn yet, giving the lock back: ${e instanceof Error ? e.message.split('\n')[0] : e}`)
@@ -366,6 +371,17 @@ function gpuTurns() {
     try { pid = Number(readFileSync(join(TURNS_DIR, n, 'pid'), 'utf8')) } catch { /* not said yet */ }
     return { turn: n, pid, since: lease?.since ?? null, what: commandOf(pid) || lease?.what || '?' }
   })
+}
+
+/** Whether a GPU turn is free, or held by a process gone or no longer renewing its lease (kit.mjs takes those back). */
+export function gpuTurnFree() {
+  const turns = Number(process.env.ENGINE_TURNS ?? 2)
+  const held = gpuTurns().filter((h) => {
+    if (!pidAlive(h.pid)) return false
+    const lease = readJson(join(TURNS_DIR, h.turn, 'lease'))
+    return !lease || !(lease.leaseMs > 0) || Date.now() - (lease.renewed ?? lease.since) <= lease.leaseMs
+  })
+  return held.length < turns
 }
 
 function status({ last = 10, json = false } = {}) {
