@@ -3271,34 +3271,49 @@ three quarters.
   from a chase camera. The sky is 25 to 32% of the picture at the two open stations and takes 28 to 29% of the
   steps there (7 to 11 a pixel: a ray the beam could not call sky climbs out through every box).
 
-Five cuts came of it, each a switch, each held by `engine/test/march-cuts.mjs` to the same picture with no clock in
+Four cuts came of it, each a switch, each held by `engine/test/march-cuts.mjs` to the same picture with no clock in
 the check (`engine.marchShot`: the march alone, no jitter, no histories, compared to the byte):
 
 1. **Near probes** (`solidNear`, `kindNear` in `march-shade.ts`; `?nearprobes=0`). A wall off the grid asked 16
    cells round it and a hill's step up to 38, each a walk from the top of the sector's tree: 13 reads in six hops.
    All of them lie in one or two blocks of sixteen. The walk is kept as far as the block (the sector's entry and
    the block's node) and made again only for a cell in another; the cells are asked a side at a time so those of
-   one block follow each other. Autotile's and the bevels' neighbours go the same way. @@NEAR@@
-2. **The sun maps' spans** (`sun-spans.ts`; `?sunspans=0`). A soft shadow read 8 texels to learn that a point was
-   nowhere near a shadow's edge, and 20 at one. A second map an eighth of the side holds, for each 8 x 8 texels,
-   the least and greatest depth there and four texels round it: one read answers for every texel the 8 could
-   have read, exactly (lit past the greatest by six texels' slope, dark short of the least by as much). A compute
-   pass after each batch of tiles writes the spans under and round them. @@SPANS@@
-3. **The octant skip** (`emptyOctant` in `march-trace.ts`; `?octskip=0`). In an empty child of a node the ray
+   one block follow each other. Autotile's and the bevels' neighbours go the same way. Walks from the top, counted a pixel: 0.97 for 4.1 at the Embarcadero, 1.7 for 7.4 on
+   Broadway (76 to 77% fewer), and the audit finds every one of 1,089 cells round each pixel answered alike. The
+   group it serves (fitted normals, autotile, bevels) costs 6.1 ms a megapixel; it was expected to save a third of
+   that, about 2 ms. Not resolved by the clock on a shared GPU (below).
+2. **The octant skip** (`emptyOctant` in `march-trace.ts`; `?octskip=0`). In an empty child of a node the ray
    stepped a child at a time. One test of the node's mask against a pattern says the 2 x 2 x 2 round it is empty,
    and the step is as wide as two: at sectors, blocks of sixteen and blocks of four. Off under `PLAIN`, so
    `test/skips.mjs` asks with it and without. A plain ray takes 22.3 steps for 24.6 at the Embarcadero (9% fewer)
    and 12.9 for 13.1 on Broadway uphill (1.6%), and Broadway's picture is the same to the byte. It was expected
    to take 10 to 20% off the trace (its source measured 21% on a tree with no tight boxes and no roofs); with the
    beam's head start a ray is 7 to 9 steps and the saving is less than that again. Honest work, not a lever.
-4. **The sky a mirror shows** was worked out for every mirror pixel and thrown away where a traced reflection
+3. **The sky a mirror shows** was worked out for every mirror pixel and thrown away where a traced reflection
    took its place (`?lazysky=0`). Expected under 0.5 ms a megapixel; too small to time beside other work.
-5. **A road mark's crossings** were looked for by walking a square's segments a second time, on most asphalt.
+4. **A road mark's crossings** were looked for by walking a square's segments a second time, on most asphalt.
    Where every line of a kind runs within 14 degrees of the first, none can cross another (a crossing is over 30
-   degrees off), and the second walk is skipped (`MARK_CROSSINGS_LAZY` in `marks.ts`). @@MARKS@@
+   degrees off), and the second walk is skipped (`MARK_CROSSINGS_LAZY` in `marks.ts`). Segments walked a pixel: 1.96 for 2.28 at the
+   Embarcadero (14% fewer); none fewer on Broadway, whose marks cross. Expected a tenth of the marks' 2.1 ms a
+   megapixel.
 
-@@TOTAL@@
+Timed together, interleaved A B A B on one ordinary GPU turn (`frame-ledger.mjs --shared --paired`, five pairs,
+load average over 100, frames of 80 to 150 ms), all of them off cost 4.7 ms more at scale 0.5 (spread 0.3 to
+15.5) and 2.8 more at 0.8 (-5.3 to 16.9): the sign expected, the size inside the noise. No single cut came out
+of the noise alone. The quiet figure is the gate's. **The march is not halved by these**: they take out work that
+was wasted, a few per cent; what is left is reads of the tree and the sun maps that depend on where a surface is,
+not on the eye, done again for every pixel every frame.
 
+- **A cut that was built, counted and taken out: spans beside the sun's maps.** The sun's shadow taps are the
+  dearest part of shading (5.1 ms a megapixel), and a soft shadow reads 8 texels to learn that a point is nowhere
+  near an edge. A second map an eighth of the side held the least and greatest depth of each 8 x 8 texels and four
+  round them, so that one read could answer for the 8, exactly: lit past the greatest by the six texels a tap's
+  slope can take off, dark short of the least by as much. The picture was the same to the byte, and it read more
+  texels, not fewer: 6.3 a pixel for 5.7 at the Embarcadero, 8.3 for 8.0 on Broadway. A lit point is itself the last
+  solid thing on its sun line: its own texel holds its own depth, so it is never six texels past the greatest of its
+  neighbourhood, and only deep shade answered early (about one lookup in fifty). It had been expected to save 3 ms a
+  megapixel. An early answer for lit ground has to know the ground's own plane; a span of raw depths cannot.
+  Count the work before timing it: the count took a minute and needed no quiet GPU.
 - **`from` is a reserved word in WGSL**, and a shader that does not compile fails the whole page. The queue for the
   GPU was twenty minutes that evening; the error came after it. `node test/march-cuts.mjs --soft` opens the page on
   Chrome's software adapter (`--use-webgpu-adapter=swiftshader`), which takes no GPU turn, and swaps every switch

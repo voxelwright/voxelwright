@@ -113,11 +113,8 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   tiles a frame can redraw. `march-shade.ts` `sunlitSoft` uses a coarse-to-edge 4-tap diamond early-exit, estimates
   blocker distance (`r - d`) from `sunMap` depths with receiver-plane slope bias, and scales an 8-tap golden-angle
   Vogel PCF kernel clamped along `visSurfTag` plane boundaries so penumbras soften cleanly without leaking across
-  distinct voxel planes or thin walls. Before any of those taps it reads one texel of the maps' spans (`sun-spans.ts`,
-  #704: least and greatest depth for each 8 x 8 texels and four round them, written by a compute pass after each batch
-  of tiles) and answers at once where the point is past the greatest or short of the least by more than a tap's slope
-  can take off: the taps' own answer. The spans are read only while `Globals.sunMaps` bit 1 says they are live (every
-  tile drawn by the compute pass); `?sunspans=0` reads the map for every point.
+  distinct voxel planes or thin walls. That is 8 texels of the map for a lit pixel away from any edge and 20 inside a
+  penumbra: 5.7 to 8.0 a pixel of the whole picture at the Embarcadero and on Broadway at night (#704, counted).
 - Dynamic shadows (`dynamic-shadows.ts`): casters are only `falling.castShadows` and `folk.castShadows`; the only
   receiver is the march (`sampleDynamicSunShadow` in `march-shade.ts`). Wheels, crumbs, rubble, smoke, grass, water
   and the far model cast nothing; pieces, people, grass and water receive nothing.
