@@ -1,57 +1,67 @@
 // M4, tail-lamp lenses that look like crumpled foil (#584): the scatter of the baked vertex normals over each rear lamp
 // lens. Unit tests (`fairLensNormals`, test/hero-mesh.mjs) show the fairing smooths a synthetic crumpled lens; this
 // reads the normals the bake wrote. Per vertex of a rear lamp (LAMP layer, sub-roles RL and RR) the angle to the mean
-// normal of the same lens's vertices within `RADIUS` cells; the gate is the median of those angles, which ribs and
-// creases (a few vertices) do not move and crumple (most of them) does.
+// normal of the vertices it reaches over the lens's own triangles within `RADIUS` cells (the way `fairLensNormals`
+// reaches them); the gate is the median of those angles, which ribs and creases (a few vertices) do not move and
+// crumple (most of them) does.
+//
+// Neighbours are reached over triangles, not by distance: the first version took every vertex of the sub-role within
+// 3 cells, and a lens with stacked or moulded layers (the patrol's twin rings and inner slats, 2,100 vertices against
+// the others' 300-750) counted the far side of a wall, an inner sheet a cell behind the outer one, as scatter. That read
+// 17 degrees on the patrol's faired lens and did not fall below 16 under any fairing strength (radius 8 to 12, facing 50
+// to 89 degrees, 3 to 6 passes: 16.5-21.6), while the lens fairing took the crumpled lens from 49 to 17. Reached over
+// triangles, a crease-split wall is its own neighbourhood and the walls do not mix.
 import { readBake } from './hms-read.mjs'
 import { HERO_SUBROLES } from '../../page/hero-limits.mjs'
 import { gateOutPath, plotSamples } from './shell.mjs'
 
 const RADIUS = 3
 /**
- * The median angle at most 12 degrees. Baked rear lenses on 2026-12-05/06: smooth ones read the Richter 5.1, Pious 2.8,
- * Adler 3.3 and the Polygon's earlier bake 0.9; crumpled ones the patrol before the lens fairing 49 and the Steiner
- * before it 32. Half way between smooth (at most 5.1) and crumpled (at least 32), with the unit test's 2 degrees
- * for a faired lens inside its outline as the floor.
+ * The median angle at most 6 degrees. Baked rear lenses on 2026-12-05/06, reached over triangles: every current car
+ * reads at most 0.6 (patrol 0.1, Richter 0.5, Steiner 0.6, Pious 0.4, Rove 0.3, Furia 0.0, Adler 0.5, Polygon 0.1) and
+ * the crumpled ones before the lens fairing 12.3-15.5 (patrol 15.5, Steiner 12.7, Richter 12.3). Half way between
+ * 0.6 and 12.3, with the unit test's crumpled dome (15.5 on an indexed grid) above it.
  */
-export const MAX_MEDIAN_DEG = 12
+export const MAX_MEDIAN_DEG = 6
 
-/** `{ vertices, medianDeg, p90Deg, worst: [vertex ids] }` over the rear lamp vertices of a decoded mesh. */
+/** `{ vertices, medianDeg, p90Deg, scattered: [vertex ids over the limit] }` over the rear lamp vertices of a decoded mesh. */
 export function measureLenses(mesh) {
-  const subs = [HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RR], idx = []
-  for (let v = 0; v < mesh.layer.length; v++) if (mesh.layer[v] === 4 && subs.includes(mesh.sub[v])) idx.push(v)
-  const cell = RADIUS, grid = new Map(), key = (i, j, k) => `${i},${j},${k}`
-  for (const v of idx) {
-    const k = key(Math.floor(mesh.positions[v * 3] / cell), Math.floor(mesh.positions[v * 3 + 1] / cell), Math.floor(mesh.positions[v * 3 + 2] / cell))
-    let l = grid.get(k)
-    if (!l) grid.set(k, l = [])
-    l.push(v)
+  const subs = [HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RR]
+  const adj = new Map()
+  for (let t = 0; t < mesh.triangles; t++) {
+    const ids = [mesh.indices[t * 3], mesh.indices[t * 3 + 1], mesh.indices[t * 3 + 2]]
+    if (mesh.layer[ids[0]] !== 4 || !subs.includes(mesh.sub[ids[0]])) continue
+    for (const a of ids) {
+      let set = adj.get(a)
+      if (!set) adj.set(a, set = new Set())
+      for (const b of ids) if (b !== a) set.add(b)
+    }
   }
-  const dev = []
-  for (const v of idx) {
-    const x = mesh.positions[v * 3], y = mesh.positions[v * 3 + 1], z = mesh.positions[v * 3 + 2]
-    let sx = 0, sy = 0, sz = 0
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
-      const l = grid.get(key(Math.floor(x / cell) + i, Math.floor(y / cell) + j, Math.floor(z / cell) + k))
-      if (!l) continue
-      for (const u of l) {
-        if (mesh.sub[u] !== mesh.sub[v] || Math.hypot(mesh.positions[u * 3] - x, mesh.positions[u * 3 + 1] - y, mesh.positions[u * 3 + 2] - z) > RADIUS) continue
-        sx += mesh.normals[u * 3]; sy += mesh.normals[u * 3 + 1]; sz += mesh.normals[u * 3 + 2]
+  const P = mesh.positions, N = mesh.normals, dev = []
+  for (const v of adj.keys()) {
+    const near = [v], seen = new Set(near)
+    for (let k = 0; k < near.length; k++) {
+      for (const j of adj.get(near[k])) {
+        if (seen.has(j)) continue
+        seen.add(j)
+        if (Math.hypot(P[j * 3] - P[v * 3], P[j * 3 + 1] - P[v * 3 + 1], P[j * 3 + 2] - P[v * 3 + 2]) <= RADIUS) near.push(j)
       }
     }
+    let sx = 0, sy = 0, sz = 0
+    for (const u of near) { sx += N[u * 3]; sy += N[u * 3 + 1]; sz += N[u * 3 + 2] }
     const l = Math.hypot(sx, sy, sz) || 1
-    dev.push({ v, deg: (Math.acos(Math.min(1, (sx * mesh.normals[v * 3] + sy * mesh.normals[v * 3 + 1] + sz * mesh.normals[v * 3 + 2]) / l)) * 180) / Math.PI })
+    dev.push({ v, deg: (Math.acos(Math.min(1, (sx * N[v * 3] + sy * N[v * 3 + 1] + sz * N[v * 3 + 2]) / l)) * 180) / Math.PI })
   }
   const sorted = [...dev].sort((a, b) => a.deg - b.deg), q = (p) => sorted[Math.floor(p * (sorted.length - 1))]?.deg ?? 0
-  return { vertices: idx.length, medianDeg: +q(0.5).toFixed(2), p90Deg: +q(0.9).toFixed(2), scattered: dev.filter((d) => d.deg > MAX_MEDIAN_DEG).map((d) => d.v) }
+  return { vertices: dev.length, medianDeg: +q(0.5).toFixed(2), p90Deg: +q(0.9).toFixed(2), scattered: dev.filter((d) => d.deg > MAX_MEDIAN_DEG).map((d) => d.v) }
 }
 
 export const gate = {
   id: 'lens-crumple',
   defects: ['M4'],
   reads: 'bake',
-  // Report-only: the limit is the lane's own midpoint and its fails on the current cars were not viewed.
-  blocking: false,
+  // Blocking: reached over triangles it fails the old crumpled patrol, Steiner and Richter bakes (12.3-15.5) and every current car reads 0.6 or less, so there is no unviewed fail left.
+  blocking: true,
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: MAX_MEDIAN_DEG, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }
