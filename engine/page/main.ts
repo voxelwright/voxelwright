@@ -1731,6 +1731,8 @@ async function main() {
     ownHold(v)
     lap('steer')
     const indoors = Boolean(interiorSys?.active)
+    // (Never last frame's: their skins may have been released since.)
+    streetMeshCars = []
     if (!resetInProgress) {
       fallOn(dt)
       lap('fallOn')

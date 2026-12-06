@@ -4113,7 +4113,8 @@ export function street(o: {
     if (o2.asked !== undefined) { wakeLags.push(Math.min(0.15, Math.max(0.02, performance.now() / 1000 - o2.asked))); if (wakeLags.length > 4) wakeLags.shift(); wakeLag = Math.min(...wakeLags) }
     c.thing = thing
     // Drawn as its mesh while asleep: its own look waits for its own hero, so waking changes nothing on screen.
-    if (c.piece?.meshDrawn) thing.lookHeld = true
+    // (Not one struck away: it leaves where it stood at once, and the street's mesh would stay behind.)
+    if (c.piece?.meshDrawn && !o2.push) thing.lookHeld = true
     carByThing.set(thing, c)
     pending.delete(c)
     // (Still drawn where it stood until its body is seen on the road, `landed`: the page sees it in the sky for an
@@ -4192,11 +4193,11 @@ export function street(o: {
       if (!c.landing) continue
       const w = c.thing?.alive ? o.alive.where(c.thing) : null
       if (w && w.at[1] - c.y > SKY / 2) { show(c, view); continue }
-      // Held while its own hero loads (the GPU asset is the street's, already resident), for at most 3 s.
+      // Held while its own hero loads (the GPU asset is the street's, already resident), for at most 1.5 s.
       if (c.thing?.lookHeld) {
         const status = o.alive.heroStatus(c.thing).status
         c.heldSince ??= simTime
-        if (status !== 'ready' && status !== 'failed' && status !== 'legacy' && simTime - c.heldSince < 3) { show(c, view); continue }
+        if (status !== 'ready' && status !== 'failed' && status !== 'legacy' && simTime - c.heldSince < 1.5) { show(c, view); continue }
         // Its own look shows from the next frame (living.ts places it before this runs): this one is still the street's.
         c.thing.lookHeld = false
         show(c, view)
