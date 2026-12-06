@@ -9,7 +9,7 @@
 // again puts that preset's values back.
 // main.ts owns the picture's state (the level, the scale, the governor); this owns the choice, and tells main.ts what
 // to set through `GraphicsSetupWiring`. Strictly erasable TypeScript, so Node tests it as it is (engine/test/graphics-setup.mjs).
-import { parseSetup, RESOLUTION_VERSION, type FpsLimit, type GraphicsSetup, type PerfMode, type ResolutionPrefs } from './perf-mode.ts'
+import { parseMode, parseSetup, RESOLUTION_VERSION, type FpsLimit, type GraphicsSetup, type PerfMode, type ResolutionPrefs } from './perf-mode.ts'
 
 /** What the preset sets in the page: the pacing feature's lock, and the picture's own values. */
 export interface GraphicsSetupWiring {
@@ -25,6 +25,8 @@ export interface GraphicsSetupWiring {
   level(level: 'high', keep: boolean): void
   /** Dynamic resolution on (the governor steers; a manual scale is let go). */
   dynamicResolution(): void
+  /** The upscaler as the page opens it (TSR where it can, and the address's `?taa=` over it): a preset puts it back. */
+  upscaler(keep: boolean): void
   /** What changed, for a record (telemetry). */
   changed?(setup: GraphicsSetup): void
 }
@@ -44,8 +46,14 @@ export interface GraphicsSetupChoice extends GraphicsSetupState {
   setLimit(limit: FpsLimit, keep?: boolean): void
   /** The engineer's frame rate (`engine.perf.rate`, frame-pace --fps): 30 is Quality, 60 Performance, 0 (every refresh) Custom, unlimited. */
   setEngineerRate(fps: 0 | 30 | 60): void
-  /** What a kept choice says (perf-mode.ts `readResolutionPrefs`): the preset, and Custom's limit. */
-  load(prefs: Pick<ResolutionPrefs, 'setup' | 'limit'>): void
+  /**
+   * What a kept choice says (perf-mode.ts `readResolutionPrefs`; null when nothing is kept): Custom as it was left, limit
+   * included, or else a preset with its own values, the default Performance when none is kept. (So a page that was
+   * opened by an older build with a kept Low, a motion blur or a manual scale is the preset it was migrated to.)
+   */
+  load(prefs: Pick<ResolutionPrefs, 'setup' | 'limit'> | null): void
+  /** The address: `?mode=` is that preset for the visit, over the kept one; `?fps=max` draws every refresh (Custom, unlimited), for the visit. */
+  address(query: { get(name: string): string | null }): void
   /** What is kept of it (merged into `village.resolution`). */
   kept(): { v: number; setup: GraphicsSetup; limit?: FpsLimit }
 }
@@ -60,6 +68,7 @@ export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => voi
     wiring.level('high', saving)
     pacing.setMotionBlur(1, saving)
     wiring.dynamicResolution()
+    wiring.upscaler(saving)
   }
   const self: GraphicsSetupChoice = {
     get setup() { return setup },
@@ -88,8 +97,13 @@ export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => voi
       if (setup === 'custom') limit = { fps: 0, unlimited: true }
     },
     load(prefs) {
-      if (prefs.setup === 'custom') { setup = 'custom'; if (prefs.limit) self.setLimit(prefs.limit, false) }
-      else if (prefs.setup) preset(prefs.setup, false)
+      if (prefs?.setup === 'custom') { setup = 'custom'; if (prefs.limit) self.setLimit(prefs.limit, false) }
+      else preset(prefs?.setup ?? 'performance', false)
+    },
+    address(query) {
+      const mode = parseMode(query.get('mode'))
+      if (mode) self.choose(mode, false)
+      if (query.get('fps') === 'max') { self.choose('custom', false); self.setLimit({ fps: 0, unlimited: true }, false) }
     },
     kept() { return { v: RESOLUTION_VERSION, setup, ...(setup === 'custom' ? { limit } : {}) } },
   }

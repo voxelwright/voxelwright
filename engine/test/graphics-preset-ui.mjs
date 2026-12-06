@@ -2,15 +2,15 @@
 // over the real pacing feature and graphics-setup.ts, at a desk's size and a phone's.
 //   - Preset is exactly three keys, Quality, Performance and Custom;
 //   - with Quality or Performance no frame-rate number is in the panel (labels, titles, outputs), and Custom's controls
-//     (Graphics quality, Frame rate limit and its typed field, dynamic resolution) are not shown;
+//     (Graphics quality, FPS limit and its typed field, dynamic resolution) are not shown;
 //   - with Custom they are, with the frame rate the limit gives; a typed 500 is kept as 360, a typed 45 as 45;
 //   - a preset put back after Custom has Quality's values, and Custom's controls go away again.
 //
 //   node test/graphics-preset-ui.mjs [--shots dir [--chrome]]   (--shots: a screenshot of each preset at each size)
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { arg, has, serve } from './kit.mjs'
+import { arg, has, here, serve } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -28,7 +28,7 @@ const HARNESS = `<!doctype html>
   import { pacingFeature as pacing } from '/page/features/pacing.ts'
   pacing.init({ tier: 'desktop', blur: () => {}, storage: null })
   let level = 'high', scale = 0.75, auto = true
-  const choice = createGraphicsSetup({ pacing, level: (l) => { level = l }, dynamicResolution: () => { auto = true } }, () => {})
+  const choice = createGraphicsSetup({ pacing, level: (l) => { level = l }, dynamicResolution: () => { auto = true }, upscaler: () => {} }, () => {})
   const presets = [{ id: 'auto', label: 'Dynamic', shortLabel: 'Auto', auto: true, scale: null }, { id: 'native', label: 'Native AA', shortLabel: 'Native', auto: false, scale: 1 }, { id: 'quality', label: 'Quality (67%)', shortLabel: 'Quality', auto: false, scale: 0.67 }, { id: 'balanced', label: 'Balanced (59%)', shortLabel: 'Balanced', auto: false, scale: 0.59 }, { id: 'performance', label: 'Performance (50%)', shortLabel: 'Perf', auto: false, scale: 0.5 }, { id: 'ultra', label: 'Ultra Perf (35%)', shortLabel: 'Ultra', auto: false, scale: 0.35 }]
   const graphics = {
     presets: ['low', 'medium', 'high'], get: () => level, set: (p) => { choice.custom(); level = p },
@@ -62,6 +62,8 @@ try {
     const ctx = await browser.newContext(options)
     const p = await ctx.newPage()
     p.on('pageerror', (e) => errors.push(String(e)))
+    // (The page server does not serve stylesheets: the kit's is handed to the harness as the page has it.)
+    await p.route('**/kit/voxelmorphism.css', (route) => route.fulfill({ status: 200, contentType: 'text/css', body: readFileSync(join(here, 'kit', 'voxelmorphism.css')) }))
     await p.route('**/__preset-harness__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HARNESS }))
     await p.goto(`${server.url}/__preset-harness__`)
     await p.waitForFunction(() => window.__ready === true)
@@ -106,7 +108,7 @@ try {
     await p.waitForTimeout(150)
     s = await read()
     check(s.setup === 'custom' && s.setupChecked.join() === 'custom', `${size}: Custom is chosen`)
-    check(s.limit.shown && s.limit.keys.join('|') === 'Match display|30|60|120|Unlimited' && s.limit.typed?.shown && s.limit.typed.min === '20' && s.limit.typed.max === '360', `${size}: Custom has the frame rate limit: ${s.limit.keys.join(', ')} and a typed field from ${s.limit.typed?.min} to ${s.limit.typed?.max}`)
+    check(s.limit.shown && s.limit.keys.join('|') === 'Match display|Unlimited|30|60|120' && s.limit.typed?.shown && s.limit.typed.min === '20' && s.limit.typed.max === '360', `${size}: Custom has the FPS limit: ${s.limit.keys.join(', ')} and a typed field from ${s.limit.typed?.min} to ${s.limit.typed?.max}`)
     check(/matched to your display/i.test(s.limit.hint), `${size}: the limit says in a line that it is matched to the display ("${s.limit.hint}")`)
     check(/^\d+ fps on this display$/.test(s.limit.here), `${size}: Custom shows the frame rate the limit gives ("${s.limit.here}")`)
     check(s.level.shown && s.level.keys.join() === 'Low,Medium,High' && s.level.checked.join() === 'high' && s.dyn && s.blur, `${size}: Custom has Graphics quality (${s.level.keys.join(', ')}, ${s.level.checked.join()}), dynamic resolution and motion blur`)

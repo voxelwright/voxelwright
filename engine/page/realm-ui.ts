@@ -130,7 +130,7 @@ export const SETUP_NAMES: Record<GraphicsSetup, string> = { quality: 'Quality', 
 export const SETUP_TITLES: Record<GraphicsSetup, string> = { quality: 'The most detail, smooth and steady', performance: 'The most responsive', custom: 'Your own graphics quality, settings and frame-rate limit' }
 const LEVEL_TITLES: Record<string, string> = { low: 'The lightest: no shadows or reflections, the finest touches eased', medium: 'Shadows, with the reflections off', high: 'Shadows and reflections, all the detail' }
 /** Custom's frame-rate limit keys: every refresh of the screen, a few common rates, or no limit (a browser draws no faster than the screen shows). */
-const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen' }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }, { id: 'unlimited', label: 'Unlimited', title: 'No limit: a frame for every refresh your screen offers' }] as const
+const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen', wide: true }, { id: 'unlimited', label: 'Unlimited', title: 'No limit: a frame for every refresh your screen offers', wide: true }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }] as const
 /** The limit key a limit is, or null when it is a typed number or still the preset's own lock. */
 export const limitKeyOf = (l: FpsLimit): string | null => (l.unlimited ? 'unlimited' : l.from ? null : l.fps === 0 ? 'display' : [30, 60, 120].includes(l.fps) ? String(l.fps) : null)
 /** The limit a key sets. */
@@ -144,10 +144,10 @@ export function realmGraphicsMarkup(levels: readonly string[]): { setups: string
     levels: `<div class="vx-toggle-group graphics" role="radiogroup" aria-label="Graphics quality">
           ${levels.map((g) => `<label title="${LEVEL_TITLES[g] ?? GRAPHICS[g] ?? g}"><input type="radio" name="realm-graphics" value="${g}">${GRAPHICS[g] ?? g}</label>`).join('')}
         </div>`,
-    limit: `<div class="vx-toggle-group limits" role="radiogroup" aria-label="Frame rate limit">
-          ${LIMIT_KEYS.map((k) => `<label title="${k.title}"><input type="radio" name="realm-limit" value="${k.id}">${k.label}</label>`).join('')}
+    limit: `<div class="vx-toggle-group limits" role="radiogroup" aria-label="FPS limit">
+          ${LIMIT_KEYS.map((k) => `<label${'wide' in k ? ' class="wide"' : ''} title="${k.title}"><input type="radio" name="realm-limit" value="${k.id}">${k.label}</label>`).join('')}
         </div>
-        <label class="limit-typed"><span>Or type a limit</span><input class="limit-fps" type="number" inputmode="numeric" min="${LIMIT_MIN}" max="${LIMIT_MAX}" step="1" placeholder="${LIMIT_MIN} to ${LIMIT_MAX}" aria-label="Frame rate limit, ${LIMIT_MIN} to ${LIMIT_MAX}"></label>
+        <label class="limit-typed"><span>Or type a limit</span><input class="limit-fps" type="number" inputmode="numeric" min="${LIMIT_MIN}" max="${LIMIT_MAX}" step="1" placeholder="${LIMIT_MIN} to ${LIMIT_MAX}" aria-label="FPS limit, ${LIMIT_MIN} to ${LIMIT_MAX}"></label>
         <p class="limit-hint">Matched to your display: drawing holds to a whole fraction of its refresh, at or under your limit.</p>`,
   }
 }
@@ -237,8 +237,11 @@ const STYLE = /* css */ `
 #realm .sky .sub output.fps-here { font-size: 12px; white-space: nowrap; opacity: 0.8; }
 /* The Graphics preset: three keys across, Performance given the room for its longer word. Custom's frame-rate limit: Match display and Unlimited the width of two, the rates between. */
 #realm .sky .setups { grid-auto-flow: column; grid-template-columns: 1fr 1.5fr 1fr; }
-#realm .sky .limits { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); }
-#realm .sky .limits > label:is(:first-child, :last-child) { grid-column: span 3; }
+#realm .sky .limits { grid-auto-flow: row; grid-template-columns: repeat(6, 1fr); }
+#realm .sky .limits > label { grid-column: span 2; }
+#realm .sky .limits > label.wide { grid-column: span 3; }
+/* Custom is the longest the panel gets: where it is taller than the window it scrolls. */
+#realm .sky:has(.custom:not([hidden])) { max-block-size: calc(100dvh - 96px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
 #realm .sky .limit-typed { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--vx) * 2); font: 400 13px/1.2 var(--vx-font); color: var(--vx-ink-quiet); }
 #realm .sky .limit-typed input { inline-size: 7.5em; min-block-size: 36px; box-sizing: border-box; padding: 0 8px; font: 600 16px/1 var(--vx-mono); font-variant-numeric: tabular-nums; text-align: end; color: var(--vx-ink); background: transparent; border: 1px solid var(--vx-ink-quiet); border-radius: 2px; }
 #realm .sky .limit-hint { margin: 0; font: 400 12px/1.3 var(--vx-font); color: var(--vx-ink-quiet); }
@@ -436,7 +439,7 @@ export function realmControls(page: RealmPage) {
       </div>` : ''}
       ${page.graphics?.resolution ? `<div class="part res" role="group" aria-label="Resolution" hidden>
       <div class="fps-limit">
-        <header class="sub g"><h3>Frame rate limit</h3><output class="fps-here" aria-live="off"></output></header>
+        <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
         ${gfx.limit}
       </div>
       <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">

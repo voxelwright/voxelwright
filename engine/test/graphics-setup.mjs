@@ -22,11 +22,12 @@ const page = (first) => {
   pacing.destroy()
   pacing.init({ tier: 'desktop', blur: (s) => blur.push(s), storage: null, display: {} })
   frames(165, 3)
-  const picture = { level: 'high', dynamic: true, kept: 0, saved: [], told: [] }
+  const picture = { level: 'high', dynamic: true, upscaler: 'tsr', kept: 0, saved: [], told: [] }
   const choice = createGraphicsSetup({
     pacing,
     level: (l, keep) => { picture.level = l; picture.keep = keep },
     dynamicResolution: () => { picture.dynamic = true },
+    upscaler: () => { picture.upscaler = 'tsr' },
     changed: (s) => picture.told.push(s),
   }, () => { picture.kept++; picture.saved.push(choice.kept()) }, first)
   return { choice, picture, blur }
@@ -39,12 +40,12 @@ ok('the page opens on Performance, and each preset locks its mode\'s rate on the
   choice.choose('performance'); assert.equal(pacing.mode, 'performance'); assert.equal(pacing.lockedFps, 55)
   assert.equal(choice.choose('nope'), undefined); assert.equal(choice.setup, 'performance', 'not a preset')
 })
-ok('a preset puts its values back: Graphics quality High, dynamic resolution on, the full film shutter', () => {
+ok('a preset puts its values back: Graphics quality High, dynamic resolution on, the upscaler, the full film shutter', () => {
   const { choice, picture } = page()
   choice.choose('custom')
-  picture.level = 'low'; picture.dynamic = false; pacing.setMotionBlur(0.2, false)
+  picture.level = 'low'; picture.dynamic = false; picture.upscaler = 'off'; pacing.setMotionBlur(0.2, false)
   choice.choose('quality')
-  assert.equal(picture.level, 'high'); assert.equal(picture.dynamic, true); assert.equal(pacing.motionBlur, 1)
+  assert.equal(picture.level, 'high'); assert.equal(picture.dynamic, true); assert.equal(pacing.motionBlur, 1); assert.equal(picture.upscaler, 'tsr', 'the upscaler Custom switched off is not left off behind a preset')
   choice.choose('custom'); picture.level = 'medium'; pacing.setMotionBlur(0.5, false)
   choice.choose('performance')
   assert.equal(picture.level, 'high'); assert.equal(pacing.motionBlur, 1)
@@ -134,6 +135,20 @@ ok('`?mode=` is the preset for the visit over the kept one, and the telemetry he
   choice.choose('quality', false)
   assert.equal(choice.setup, 'quality'); assert.equal(pacing.lockedFps, 33)
   assert.deepEqual(picture.told, ['quality'])
+})
+
+ok('nothing kept is the Performance preset with its own values (an older build\'s kept Low or blur is not left under that label); the address is for the visit', () => {
+  const { choice, picture } = page('custom')
+  picture.level = 'low'; pacing.setMotionBlur(0.3, false)
+  choice.load(null)
+  assert.equal(choice.setup, 'performance'); assert.equal(picture.level, 'high'); assert.equal(pacing.motionBlur, 1); assert.equal(pacing.lockedFps, 55)
+  const q = (o) => ({ get: (k) => o[k] ?? null })
+  choice.address(q({ mode: 'quality' })); assert.equal(choice.setup, 'quality'); assert.equal(pacing.lockedFps, 33)
+  choice.address(q({ mode: 'turbo' })); assert.equal(choice.setup, 'quality', 'not a mode')
+  choice.address(q({ fps: 'max' })); assert.equal(choice.setup, 'custom'); assert.equal(pacing.lockedFps, 165); assert.deepEqual(choice.limit, { fps: 0, unlimited: true })
+  assert.equal(picture.kept, 0, 'none of it is kept')
+  choice.load(readResolutionPrefs({ v: 3, setup: 'custom', limit: { fps: 100 } })); choice.address(q({ mode: 'performance' }))
+  assert.equal(choice.setup, 'performance', '?mode= over a kept Custom')
 })
 
 pacing.destroy()

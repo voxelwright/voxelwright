@@ -121,7 +121,7 @@ import { footing } from './arrival.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, stepFrameClock } from './steer.ts'
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
-import { parseMode, parseSetup, readResolutionPrefs, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
+import { parseSetup, readResolutionPrefs, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
 import { createGraphicsSetup } from './graphics-setup.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
 import { initPwa } from './pwa.ts'
@@ -1203,6 +1203,7 @@ async function main() {
     pacing,
     level: (level, keep) => draws(level, keep),
     dynamicResolution: () => { if (!fixed) { pacing.governor.unpin(); scale = pacing.governor.scale } },
+    upscaler: (keep) => { if (!upscalePinned) setUpscaleMode(hasCompute && taaAsked ? 'tsr' : 'off', keep) },
     changed: (setup) => telemetry?.event('graphics_preset', { setup }),
   }, () => keepResolution())
   /** The preset and Custom's values: `setup` picks the preset, `limit` is Custom's frame-rate limit, `auto` turns dynamic resolution on or off and `scale` pins a manual scale (0.30 to 1.00); `target` (30, 60 or 0 for every refresh) is the engineer's frame rate. An address's `?scale=` wins over the resolution. */
@@ -1228,15 +1229,6 @@ async function main() {
       if (kept && kept in PRESETS) draws(kept as Preset, false)
       const keptFx = save.prefs.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
-      const prefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
-      if (prefs) {
-        const next: { scale?: number; auto?: boolean } = {}
-        if (prefs.auto !== undefined) next.auto = prefs.auto
-        if (prefs.scale !== undefined) next.scale = prefs.scale
-        resolve(next, false)
-        // (A preset puts its own values back: a Quality or Performance that was kept is the preset as it was left.)
-        choice.load(prefs)
-      }
       const up = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       if (up && typeof up === 'object') {
         if (!upscalePinned && typeof up.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(up.mode)) {
@@ -1246,6 +1238,16 @@ async function main() {
           setUpscaleSharpness(up.sharpness, false)
         }
       }
+      const prefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
+      if (prefs) {
+        const next: { scale?: number; auto?: boolean } = {}
+        if (prefs.auto !== undefined) next.auto = prefs.auto
+        if (prefs.scale !== undefined) next.scale = prefs.scale
+        resolve(next, false)
+      }
+      // (A preset puts its own values back: a Quality or Performance that was kept is the preset as it was left, and with
+      // nothing kept the page is Performance. Custom is what the kept graphics, upscaler, blur and limit say.)
+      choice.load(prefs)
     } catch { /* storage may be unavailable */ }
   }
   // Apply the landing defaults and saved choices before the first frame is queued.
@@ -1253,9 +1255,7 @@ async function main() {
   if (LOCAL || podiumHost) keptGraphics()
   // (`?mode=quality` or `?mode=performance` is that Graphics preset for this visit, over the kept one. `?fps=max` is the
   // engineer's way to draw every refresh, for this visit too: Custom, unlimited.)
-  const addressedMode = parseMode(query.get('mode'))
-  if (addressedMode) choice.choose(addressedMode, false)
-  if (query.get('fps') === 'max') { choice.choose('custom', false); choice.setLimit({ fps: 0, unlimited: true }, false) }
+  choice.address(query)
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) { choice.custom(); draws(p as Preset) } },
     resolution: { get: () => ({ scale, auto: steered(), setup: choice.setup, limit: choice.limit, target: pacing.rate, fixed, lockedFps: pacing.lockedFps, refreshHz: pacing.refreshHz }), set: resolve },
