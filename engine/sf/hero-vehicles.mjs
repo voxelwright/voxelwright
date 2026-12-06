@@ -10,7 +10,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { cabinKind as k, grey, hue } from './cabin-kinds.mjs'
 import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
+import { buildPiousCuts } from './cars/pious-cuts.mjs'
 import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
+import { buildRoveCuts } from './cars/rove-cuts.mjs'
 import { buildSteinerCuts } from './cars/steiner-cuts.mjs'
 import { CITY_SHOTS, PODIUM_SHOTS, TRACKB_SHOTS } from './workbench-shots.mjs'
 
@@ -120,6 +122,38 @@ const STEINER_CROPS = {
   'podium-wheel': [{ roi: 'wheel-corner', x: 420, y: 190, w: 260, h: 240, scale: 4 }],
 }
 
+/** The Pious's 4x crops (1280 x 720), read off its first pious-all frames: the blade headlamps, the low intake, the lower doors' crease. */
+const PIOUS_CROPS = {
+  'podium-white-front': [
+    { roi: 'front-bumper', x: 360, y: 440, w: 570, h: 160, scale: 4 },
+    { roi: 'headlight-l', x: 360, y: 330, w: 200, h: 100, scale: 4 },
+    { roi: 'grille', x: 430, y: 500, w: 440, h: 90, scale: 4 },
+  ],
+  'podium-white-side': [{ roi: 'side-paint', x: 300, y: 300, w: 560, h: 190, scale: 4 }],
+  'podium-white-rear': [
+    { roi: 'rear-paint', x: 330, y: 220, w: 620, h: 340, scale: 4 },
+    { roi: 'taillight-l', x: 350, y: 250, w: 280, h: 60, scale: 4 },
+  ],
+  'podium-headlight': [{ roi: 'headlight-l-3q', x: 490, y: 270, w: 160, h: 100, scale: 4 }],
+  'podium-wheel': [{ roi: 'wheel-corner', x: 450, y: 190, w: 280, h: 260, scale: 4 }],
+}
+
+/** The Rove's 4x crops (1280 x 720), read off its first rove-all frames: both headlamps' corner, the grille and skid plate, the doors and sill. */
+const ROVE_CROPS = {
+  'podium-white-front': [
+    { roi: 'front-bumper', x: 350, y: 380, w: 580, h: 230, scale: 4 },
+    { roi: 'headlight-l', x: 360, y: 310, w: 200, h: 100, scale: 4 },
+    { roi: 'grille', x: 440, y: 385, w: 400, h: 95, scale: 4 },
+  ],
+  'podium-white-side': [{ roi: 'side-paint', x: 280, y: 250, w: 560, h: 220, scale: 4 }],
+  'podium-white-rear': [
+    { roi: 'rear-paint', x: 290, y: 220, w: 700, h: 340, scale: 4 },
+    { roi: 'taillight-l', x: 290, y: 225, w: 200, h: 85, scale: 4 },
+  ],
+  'podium-headlight': [{ roi: 'headlight-l-3q', x: 440, y: 250, w: 160, h: 100, scale: 4 }],
+  'podium-wheel': [{ roi: 'wheel-corner', x: 430, y: 230, w: 240, h: 240, scale: 4 }],
+}
+
 /** A car's civilian frames: the podium shots (less the badge close-ups on a car with no badges) and the noon city shot, in `paint`. */
 const civilian = (paint, { badges = true } = {}) => [
   ...PODIUM_SHOTS.filter((s) => badges || !s.name.startsWith('podium-badge')),
@@ -130,7 +164,8 @@ const civilian = (paint, { badges = true } = {}) => [
  * One hero. Required (`REQUIRED`): `id`, `name`; `pose` (what `bakeGlbToCar` poses the source with and the reviewed
  * mask's `projection.pose` is bound to); `cuts` (its cut spec, `(landmarks) => spec`); `cabin` (`look`, the colours
  * cabin.mjs lays its voxel cabin in; `panes`, the glass sockets the hero cabin returns; `dPillarBaffles`; `seals`, see
- * `RICHTER_SEALS`); `wheels` (its drawn wheels, page/wheels.ts); `handling` (its motor, sf/fleet.mjs's form);
+ * `RICHTER_SEALS`; optional `windscreenApron`, false to keep a raked windscreen's side returns out of the side
+ * view); `wheels` (its drawn wheels, page/wheels.ts); `handling` (its motor, sf/fleet.mjs's form);
  * `colours` (its variants); `glbs` (file names `sf/cars.mjs --baked <dir>` looks for); `glb` (the workbench's default
  * source); `refs` (the reference pack whose `manifest.json` `--refs` compares against); `workbench` (`suites`, built-in
  * suite name to shots, and `crops`, shot name to 4x crop boxes at `ROI_REF_SIZE`).
@@ -314,6 +349,101 @@ const HEROES = {
         'steiner-all': [...civilian('white', { badges: false }), ...blackShots()],
       },
       crops: STEINER_CROPS,
+    },
+  },
+  // Car #4: the Kensho Pious (working name), a low five-door hybrid hatchback. Off by default like the patrol and the
+  // steiner: no shelf record, so it joins the fleet only when `--baked` holds its GLB.
+  pious: {
+    id: 'pious',
+    name: 'Kensho Pious',
+    pose: { long: 184, pad: 2, fitTall: 0.311, fitWide: 0.387, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
+    cuts: buildPiousCuts,
+    // A dark-grey cloth cabin with a pale-grey dash strip, a two-spoke wheel and split headrests.
+    cabin: {
+      look: {
+        seat: k(grey(11)), bolster: k(grey(12)), seam: k(grey(9)), base: k(grey(12)),
+        dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(5)), slot: k(grey(14)), lower: k(grey(13)),
+        card: k(grey(12)), cap: k(grey(13)), insert: k(grey(11)), armrest: k(grey(12)), floor: k(grey(13)),
+        rim: k(grey(14)), spoke: k(grey(11)), hub: k(grey(13)), accent: k(grey(7)),
+        screen: 'richter', spokes: 'three', headrest: 'apart',
+      },
+      // Six panes (the small rear quarter lights share the rear door glass's socket). Its windscreen is long and
+      // raked, its side edges beside the driver's head: the Richter-tuned apron on their returns dropped into the
+      // view out of the driver's door glass (cabin clearance 5/6 panes), so it is off.
+      panes: 6,
+      dPillarBaffles: false,
+      windscreenApron: false,
+      seals: {
+        columns: [[125.0, 36.5, 24.5], [120.0, 36.5, 24.5], [111.0, 36.2, 24.5], [100.0, 36.0, 24.5], [90.0, 35.8, 24.5]],
+        inset: 2.8,
+      },
+    },
+    // Ten machined spokes in five pairs, dark pockets, grey calipers.
+    wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], rimFinish: [0.78, 0.36], caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // A light front-drive hybrid hatch: gentle power, sure-footed (137 km/h).
+    handling: { power: 72, top: 380, grip: 1.30, steer: 0.56, tough: 380, sport: 0.10, heavy: 0.0 },
+    panoramicRoof: false,
+    powertrain: 'combustion',
+    badges: false,
+    colours: ['white', 'silver', 'black', 'red', 'blue', 'green'],
+    // Its references show a thin slit headlamp whose one guide turns at its outer end (strip is the nearest style; its guide runs along the top), no amber, and a full-width tail bar.
+    lamps: { head: 'strip', brow: false, aux: 'white', tail: 'bar' },
+    glbs: ['pious-v1-fair.glb'],
+    glb: join(BENCH, 'pious-v1', 'out', 'pious-v1-fair.glb'),
+    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id pious` (paint normals only).
+    sourceFix: { from: join(BENCH, 'pious-v1', 'out', 'pious-v1-split.glb'), erase: [] },
+    refs: join(BENCH, 'pious-refs'),
+    workbench: {
+      suites: {
+        'pious-all': [...civilian('white', { badges: false }), ...blackShots()],
+      },
+      crops: PIOUS_CROPS,
+    },
+  },
+  // Car #5: the Kensho Rove (working name), a compact five-door SUV with a black roof. Off by default: no shelf
+  // record, so it joins the fleet only when `--baked` holds its GLB.
+  rove: {
+    id: 'rove',
+    name: 'Kensho Rove',
+    pose: { long: 184, pad: 2, fitTall: 0.366, fitWide: 0.403, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
+    cuts: buildRoveCuts,
+    // A black cloth cabin with a dark-grey dash strip, a three-spoke wheel and split headrests.
+    cabin: {
+      look: {
+        seat: k(grey(12)), bolster: k(grey(13)), seam: k(grey(9)), base: k(grey(12)),
+        dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(8)), slot: k(grey(14)), lower: k(grey(13)),
+        card: k(grey(12)), cap: k(grey(13)), insert: k(grey(11)), armrest: k(grey(12)), floor: k(grey(13)),
+        rim: k(grey(14)), spoke: k(grey(11)), hub: k(grey(13)), accent: k(grey(8)),
+        screen: 'richter', spokes: 'three', headrest: 'apart',
+      },
+      panes: 6,
+      dPillarBaffles: true,
+      seals: {
+        columns: [[130.0, 44.0, 32.0], [125.0, 44.0, 32.0], [115.0, 43.6, 32.0], [100.0, 43.2, 32.0], [88.0, 43.0, 32.0]],
+        inset: 2.8,
+      },
+    },
+    // Five split spokes in gloss black over black calipers.
+    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.30], caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // A tall all-wheel-drive hybrid: steady, tough, a little heavy (144 km/h).
+    handling: { power: 80, top: 400, grip: 1.32, steer: 0.52, tough: 440, sport: 0.05, heavy: 0.20 },
+    panoramicRoof: false,
+    powertrain: 'combustion',
+    badges: false,
+    colours: ['white', 'silver', 'red', 'blue', 'green', 'beige'],
+    // Its references show angular guides round twin projectors, an amber indicator at the headlamp's outer corner, and two tail blades joined at their outer end.
+    lamps: { head: 'blade', brow: false, aux: 'amber', tail: 'pincer' },
+    glbs: ['rove-v1-fair.glb'],
+    glb: join(BENCH, 'rove-v1', 'out', 'rove-v1-fair.glb'),
+    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id rove` (paint normals only).
+    sourceFix: { from: join(BENCH, 'rove-v1', 'out', 'rove-v1-split.glb'), erase: [] },
+    refs: join(BENCH, 'rove-refs'),
+    workbench: {
+      suites: {
+        // No black shots: a black body would hide the black roof, so black is not one of its colours.
+        'rove-all': civilian('white', { badges: false }),
+      },
+      crops: ROVE_CROPS,
     },
   },
 }

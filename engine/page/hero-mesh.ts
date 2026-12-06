@@ -2303,9 +2303,10 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.anisotropy *= 1.0-mark.disc;
         m.flopPower *= 1.0-mark.disc;
       } else if (sub == SUB_BADGE_PLATE_PLATE_FRONT || sub == SUB_BADGE_PLATE_PLATE_REAR) {
-        // An exempt car's blank white plates (the livery's blankPlates) carry no characters.
+        // An exempt car's blank white plates (the livery's blankPlates) carry no characters. Both plates' charts run u
+        // against the reading direction seen from outside (the front plate, first drawn on the pious, read mirrored).
         let blankPlate = (obj.parts.y & ${LIVERY_BLANK_PLATES}u) != 0u;
-        m.albedo = select(plateColour(vec2f(select(uv.x,1.0-uv.x,sub == SUB_BADGE_PLATE_PLATE_REAR),uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75)),vec3f(.80,.81,.80),blankPlate);
+        m.albedo = select(plateColour(vec2f(1.0-uv.x,uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75)),vec3f(.80,.81,.80),blankPlate);
         m.flopColor = m.albedo;
         m.metal = 0;
         m.rough = .38;

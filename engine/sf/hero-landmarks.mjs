@@ -441,6 +441,27 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
         poly: fenderPoly,
       })
     }
+    if (shut.rearDoor) {
+      // A four-door car's rear door from its traced lines: the C-pillar line down (round the arch, where the door's
+      // lower rear edge follows it), along the bottom, the B-pillar line up; its top holds the generic door tops.
+      if ((overrides.doors ?? 4) !== 4) throw new Error('shutLines.rearDoor is for a four-door car')
+      const { rear, front, bottom = [] } = shut.rearDoor
+      if (!(rear?.length >= 2 && front?.length >= 2)) throw new Error('shutLines.rearDoor needs rear and front lines, top to bottom')
+      const top = (pts, y) => [[pts[0][0], y], ...pts.slice(1)]
+      const poly = [...top(rear, doorTopRearY), ...bottom, ...[...top(front, doorTopMidY)].reverse()].map(([x, y]) => [round2(x), round2(y)])
+      const xs = poly.map(([x]) => x), ys = poly.map(([, y]) => y)
+      swap('rear-doors', {
+        name: 'rear-doors',
+        plane: 'XY',
+        bounds: [round2(Math.min(...xs) - 1.5), round2(Math.max(...xs) + 1.0), round2(Math.min(...ys) - 0.5), round2(doorTopRearY + 1.1), sideZ0, D],
+        labelMask: BODY_PANELS,
+        targetType: 'part',
+        target: HERO_PART_ID.DOOR_RR,
+        mirrorZ: midZ,
+        mirrorTarget: HERO_PART_ID.DOOR_RL,
+        poly,
+      })
+    }
     if (shut.frontBumperTop) {
       // The bumper: everything ahead of the top seam's front end, and below the seam back to the front arch's lip.
       const seam = shut.frontBumperTop.map(([x, y]) => [round2(x), round2(y)]).sort((a, b) => a[0] - b[0])

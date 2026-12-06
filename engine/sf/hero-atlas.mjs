@@ -97,11 +97,17 @@ function tangentFrame(points, uv, n) {
   return [a, dot(b,bitangent) < 0 ? b.map((x) => -x) : b, n]
 }
 
-function roleOf(layer, point, size, intake = null) {
+/**
+ * A face's sub-role from its layer and place. Plates (layer 6): on a car with badges, the rear plate sits below the
+ * hatch roundel and every other plate face is a roundel; a car with `badges: false` has no roundels, so its plate
+ * faces are the front or rear plate by half (the pious's front plate pocket drew the Richter's roundel).
+ */
+export function roleOf(layer, point, size, intake = null, badges = null) {
   if (layer === 4) return (point[0] >= size[0] / 2 ? HERO_SUBROLES.LAMP.FL : HERO_SUBROLES.LAMP.RL) + Number(point[2] >= size[2] / 2)
   // Front grille and intakes use procedural louver/honeycomb shading without detailAtlas smear (the cut spec's
   // `intake` box; the Richter's lower intakes by default).
   if (layer === 2 && point[0] > (intake?.minX ?? size[0] - 20) && point[1] < (intake?.maxY ?? 26.5)) return HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE
+  if (layer === 6 && badges === false) return point[0] < size[0] / 2 ? HERO_SUBROLES.BADGE_PLATE.PLATE_REAR : HERO_SUBROLES.BADGE_PLATE.PLATE_FRONT
   // The rear plate sits below the hatch roundel in the reviewed rest pose.
   if (layer === 6) return point[0] < size[0] / 2 && point[1] < size[1] * .57 ? HERO_SUBROLES.BADGE_PLATE.PLATE_REAR : HERO_SUBROLES.BADGE_PLATE.ROUNDEL
   return 0
@@ -238,7 +244,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     const layer = exterior.labels[face]
     const part = exteriorParts[face]
     const centroid = blend(points, [1/3,1/3,1/3])
-    const marked = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size, intake)
+    const marked = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size, intake, badges)
     // The mask draws the source's own shut lines per pixel, so the traced seam strip becomes plain paint.
     const role = surfaceMask && layer === 0 && marked === HERO_SUBROLES.BODY_PAINT.SHUTLINE ? 0 : marked
     const region = role || layer === 4
