@@ -1190,6 +1190,9 @@ export interface Marcher {
   under: boolean
   /** How far the eye is in a room, 0 to 1. */
   roofed: number
+  /** Debug only (#704, scripts/frame-ledger.mjs): parts of the march left out by name, for costing them by ablation.
+   *  `shade`: Pass 2 draws nothing (its targets are still cleared); `refl`: no split reflection passes. Null: all drawn. */
+  ablate: ReadonlySet<string> | null
   /** How far windows, lamps and signs are lit, 0 to 1. */
   readonly lights: number
   /** The lettering boards' own light (letterlight.ts). */
@@ -3314,6 +3317,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     set front(v: number) { front = v },
     get under() { return under },
     set under(v: boolean) { under = v },
+    ablate: null,
     get roofed() { return roofed },
     set roofed(v: number) { if (v !== roofed) { roofed = v; colours() } },
     get detail() { return detail },
@@ -4266,7 +4270,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const aoH = runGtao ? Math.max(1, (h + 1) >> 1) : 1
       const halfW = Math.max(1, (w + 1) >> 1)
       const halfH = Math.max(1, (h + 1) >> 1)
-      const runSplitRefl = Boolean(wantSplitRefl && mirrors && useSplitRefl)
+      const runSplitRefl = Boolean(wantSplitRefl && mirrors && useSplitRefl && !self.ablate?.has('refl'))
 
       if (extra?.resetHistory) { hasPrevView = false; reflNeedsReset = true }
       if (!isReadback) {
@@ -4831,7 +4835,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (activeShadeBind1) pass.setBindGroup(1, activeShadeBind1)
       pass.setBindGroup(2, resolveShadeBind2())
       pass.setBindGroup(3, shadeBind3)
-      pass.draw(3)
+      if (!self.ablate?.has('shade')) pass.draw(3)
       pass.end()
 
       // Pass 2a: Deferred world decals projected over vis0/vis1 (blast scorches, laser scars, graffiti, posters).

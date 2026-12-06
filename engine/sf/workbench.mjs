@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng, writePng } from './detail.mjs'
@@ -56,11 +56,14 @@ export const DEFAULT_RENDERS_DIR = join(WORKBENCH_ROOT, 'renders')
 /** The Richter K3 (`suv`) bake pose (#696); every hero's own is its sf/hero-vehicles.mjs entry's `pose`. */
 /** The pose a source that is no hero is baked and oracled in: the Richter K3's. */
 export const DEFAULT_HERO_POSE = HERO_VEHICLES.suv.pose
-export const DIFF_ORACLE_ROOT = join(tmpdir(), 'vw-workbench', 'diff-oracle')
+/** Under ~/.cache, not /tmp: /tmp is a 16 GB tmpfs that heavy jobs filled (#584). */
+export const DIFF_ORACLE_ROOT = join(homedir(), '.cache', 'vw-workbench', 'diff-oracle')
 export const DIFF_ORACLE_SHOTS = Object.freeze(['podium-white-3q', 'podium-white-front', 'podium-white-rear'])
 
 const BOOL_FLAGS = new Set([
   'detached',
+  'offline',
+  'keep',
   'swap',
   'no-cache',
   'no-provenance',
@@ -90,7 +93,9 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
     return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--') ? args[i + 1] : fallback
   }
   const hasFlag = (name) => args.includes(`--${name}`)
-  const statePath = resolve(flag('state', DEFAULT_STATE))
+  // VW_WORKBENCH_STATE: the heavy queue (engine/heavy.mjs) gives every job a state file of its own, so a job never
+  // reuses a daemon another job or lane started, from other code.
+  const statePath = resolve(flag('state', process.env.VW_WORKBENCH_STATE || DEFAULT_STATE))
   const positionals = []
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
@@ -106,11 +111,11 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
 export function formatUsage() {
   return [
     'Usage: node engine/sf/workbench.mjs <command> [args]',
-    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates] [--strict]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard; it fails the run only on a blocking gate, `--strict` on any)',
+    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates] [--strict] [--keep]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard; it fails the run only on a blocking gate, `--strict` on any)',
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
-    '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap]',
+    '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap] [--offline] [--out-dir <dir>]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
     '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode legacy|field] [--no-surface-mask] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
@@ -776,6 +781,48 @@ function writeDaemonState(st, path = statePath) {
   writeFileSync(path, JSON.stringify(st, null, 2), { mode: 0o600 })
 }
 
+/** A daemon's log: the worktree's default beside the default state file, else beside its own state file (a heavy-queue job's). */
+const logBeside = (path) => (path === DEFAULT_STATE ? DEFAULT_LOG : path.replace(/(\.json)?$/, '.log'))
+const pidAlive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
+}
+/**
+ * The marker beside a daemon's state file while it starts: `{ pid, startedMs }`, written as it is spawned and removed
+ * once its state file is written (or it ends). A daemon waits for a GPU turn before it writes its state, sometimes for
+ * many minutes, and until #584 a `run` started meanwhile saw no daemon and started a second one, which waited behind
+ * the first and timed out.
+ */
+export const startingPath = (path = statePath) => `${path}.starting`
+/** The daemon still starting for state file `path`, or null; a marker its process outlived is removed. */
+export function startingDaemon(path = statePath) {
+  let marker = null
+  try { marker = JSON.parse(readFileSync(startingPath(path), 'utf8')) } catch { return null }
+  if (pidAlive(marker?.pid)) return marker
+  rmSync(startingPath(path), { force: true })
+  return null
+}
+const writeStarting = (pid, path = statePath) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(startingPath(path), JSON.stringify({ pid, startedMs: Date.now() }))
+}
+/** Removes the starting marker only while it is `pid`'s, so a later daemon's marker is never taken away. */
+const clearStarting = (pid, path = statePath) => {
+  try { if (JSON.parse(readFileSync(startingPath(path), 'utf8'))?.pid === pid) rmSync(startingPath(path), { force: true }) } catch { /* none */ }
+}
+/**
+ * Stops a daemon that `startDetachedDaemon` spawned and that never came up: its whole process group (it was spawned
+ * detached, so it leads one, and its serve.mjs is in it), by that process number, TERM then KILL.
+ */
+export async function stopStartedDaemon(pid, path = statePath, { graceMs = 3000 } = {}) {
+  const signal = (sig) => { try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch { /* gone */ } } }
+  signal('SIGTERM')
+  const until = Date.now() + graceMs
+  while (Date.now() < until && pidAlive(pid)) await new Promise((r) => setTimeout(r, 100))
+  signal('SIGKILL')
+  clearStarting(pid, path)
+}
+
 async function callJson(url, secret, body) {
   const res = await fetch(url, {
     method: 'POST',
@@ -947,19 +994,44 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
     },
   )
   child.unref()
-  const deadline = Date.now() + 90_000
-  while (Date.now() < deadline) {
-    if (existsSync(targetStatePath)) {
-      try {
-        const st = readDaemonState(targetStatePath)
-        if (st.sessionId) return { ...st, logPath }
-      } catch { /* still starting */ }
+  writeStarting(child.pid, targetStatePath)
+  // VW_WORKBENCH_START_MS: how long to wait for it (the heavy queue holds a GPU turn for it, so 90 s is plenty there).
+  const waitMs = Number(process.env.VW_WORKBENCH_START_MS ?? 90_000)
+  const deadline = Date.now() + waitMs
+  // Stopped while it waits (a lane's shell timing out), it stops the daemon it spawned too.
+  const onSignal = (sig) => { void stopStartedDaemon(child.pid, targetStatePath).finally(() => process.exit(sig === 'SIGINT' ? 130 : 143)) }
+  process.once('SIGTERM', onSignal)
+  process.once('SIGINT', onSignal)
+  try {
+    while (Date.now() < deadline && pidAlive(child.pid)) {
+      if (existsSync(targetStatePath)) {
+        try {
+          const st = readDaemonState(targetStatePath)
+          if (st.sessionId) return { ...st, logPath }
+        } catch { /* still starting */ }
+      }
+      await new Promise((r) => setTimeout(r, 250))
     }
-    await new Promise((r) => setTimeout(r, 250))
+  } finally {
+    process.off('SIGTERM', onSignal)
+    process.off('SIGINT', onSignal)
   }
+  // Never leave it behind (#584): one given up on here went on waiting for a GPU turn, took it, and held it idle.
+  const ended = !pidAlive(child.pid)
+  await stopStartedDaemon(child.pid, targetStatePath)
   const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-800) : ''
-  throw new Error(`Timed out waiting for detached workbench daemon; check ${logPath}\n${tail}`)
+  throw new Error(`${ended ? 'The detached workbench daemon ended before it came up' : `Timed out after ${Math.round(waitMs / 1000)} s waiting for the detached workbench daemon (pid ${child.pid}, stopped)`}; check ${logPath}. ` +
+    `A daemon waits for one of the machine's GPU turns: capture through the heavy queue (node engine/heavy.mjs capture ...), which takes the turn first.\n${tail}`)
 }
+
+/**
+ * Whether daemon `st` would bake with code older than this checkout's: its own modules (`daemonCodeStale`), or the page
+ * modules and core Wasm the bake imports (sf/bake-mesh.mjs loads page/fine-core.ts, car-sculpt.ts and the rest), which
+ * a page reload does not refresh in the daemon's process. `startedMs` is when the daemon began loading; a daemon from
+ * before it was recorded counts as stale.
+ */
+export const daemonBakeStale = (st, engineDir = ENGINE_ROOT) =>
+  daemonCodeStale(st, engineDir) || latestPageSourceMtimeMs(join(engineDir, 'page')) > Number(st?.startedMs ?? 0)
 
 /**
  * Whether daemon `st` started before its own bake code last changed (serve.mjs, sf/*.mjs, sf/cars/*.mjs): it bakes
@@ -971,6 +1043,15 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
   let st = null
   let autoStarted = false
   let autoReloaded = false
+
+  const refuseIfStarting = () => {
+    const starting = startingDaemon(statePath)
+    if (!starting) return
+    throw new Error(`A workbench daemon (pid ${starting.pid}) for ${statePath} has been starting for ${Math.round((Date.now() - starting.startedMs) / 1000)} s ` +
+      '(it waits for a GPU turn, then its page); a second one would only wait behind it. Wait for its state file, stop it ' +
+      `(node engine/sf/workbench.mjs stop${statePath === DEFAULT_STATE ? '' : ` --state ${statePath}`}), or capture through the heavy queue (node engine/heavy.mjs capture ...).`)
+  }
+  if (!existsSync(statePath)) refuseIfStarting()
 
   if (existsSync(statePath)) {
     try {
@@ -994,11 +1075,13 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
   }
 
   if (!st) {
+    // Again here: a dead daemon's state file, just cleared, can sit beside a new daemon still starting.
+    refuseIfStarting()
     st = await startDetachedDaemon({
       workbenchDir: resolve(flag('workbench-dir', DEFAULT_ASSETS_DIR)),
       viewport: flag('viewport', '1280,720'),
       idle: flag('idle', '3600'),
-      logPath: resolve(flag('log', DEFAULT_LOG)),
+      logPath: resolve(flag('log', logBeside(statePath))),
       targetStatePath: statePath,
     })
     autoStarted = true
@@ -1012,7 +1095,7 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
       workbenchDir: resolve(st.workbenchDir ?? flag('workbench-dir', DEFAULT_ASSETS_DIR)),
       viewport: st.viewport ?? flag('viewport', '1280,720'),
       idle: flag('idle', '3600'),
-      logPath: resolve(flag('log', DEFAULT_LOG)),
+      logPath: resolve(flag('log', logBeside(statePath))),
       targetStatePath: statePath,
     })
     autoStarted = true
@@ -1033,7 +1116,7 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
 
 async function cmdServe() {
   if (hasFlag('detached')) {
-    const logPath = resolve(flag('log', DEFAULT_LOG))
+    const logPath = resolve(flag('log', logBeside(statePath)))
     const workbenchDir = resolve(flag('workbench-dir', DEFAULT_ASSETS_DIR))
     const st = await startDetachedDaemon({
       workbenchDir,
@@ -1047,8 +1130,12 @@ async function cmdServe() {
   }
 
   const port = Number(flag('port', '0'))
-  // Snapshot the daemon's own source mtime as it loads, so ensureDaemonHealthy can tell a stale daemon.
+  // Snapshot the daemon's own source mtime as it loads, so ensureDaemonHealthy can tell a stale daemon, and when it
+  // began loading, so a bake can tell page modules changed since (daemonBakeStale).
+  const startedMs = Date.now()
   const daemonSourceMtime = latestDaemonSourceMtimeMs()
+  writeStarting(process.pid, statePath)
+  process.once('exit', () => clearStarting(process.pid, statePath))
   const workbenchDir = resolve(flag('workbench-dir', DEFAULT_ASSETS_DIR))
   const idleSec = Math.max(30, Number(flag('idle', '1800')))
   const vpRaw = flag('viewport', '1280,720').split(',').map(Number)
@@ -1095,6 +1182,7 @@ async function cmdServe() {
     if (closing) return
     closing = true
     try { if (existsSync(statePath)) rmSync(statePath, { force: true }) } catch { /* ignore */ }
+    clearStarting(process.pid, statePath)
     await bridge.close().catch(() => {})
     if (srv.process.exitCode === null) srv.process.kill('SIGTERM')
     setTimeout(() => process.exit(0), 250).unref?.()
@@ -1126,8 +1214,10 @@ async function cmdServe() {
     startedAt: new Date(nowMs).toISOString(),
     lastReloadAt: nowMs,
     daemonSourceMtime,
+    startedMs,
   }
   writeDaemonState(state, statePath)
+  clearStarting(process.pid, statePath)
   console.log(JSON.stringify({ ok: true, ...state }, null, 2))
 
   const idleTimer = setTimeout(() => {
@@ -1154,7 +1244,11 @@ async function stopDaemonProcess(st) {
 
 async function cmdStop() {
   if (!existsSync(statePath)) {
-    console.log('workbench daemon not running')
+    const starting = startingDaemon(statePath)
+    if (!starting) { console.log('workbench daemon not running'); return }
+    // Still waiting for its GPU turn or page: stopped by its own process number (and its group, if it leads one).
+    await stopStartedDaemon(starting.pid, statePath)
+    console.log(JSON.stringify({ ok: true, stoppedPid: starting.pid, starting: true }))
     return
   }
   const st = JSON.parse(readFileSync(statePath, 'utf8'))
@@ -1197,15 +1291,18 @@ async function cmdBake(opts = {}) {
     ...(opts.outDir ? { outDir: resolve(opts.outDir) } : {}),
   }
 
+  // --offline: bake in this process whatever daemon runs (the heavy queue's bakes all do: a fresh process has this
+  // checkout's code, and a daemon once failed a QEM reduction on its third bake that baked fine on its own).
+  const offline = Boolean(opts.offline ?? hasFlag('offline'))
   let running = null
-  try { running = readDaemonState() } catch { /* offline bake fallback */ }
-  // A daemon started before a cut spec or bake module changed would bake the old code: on 2026-12-05 (#584) one
-  // started before `paintFairing` was set rebaked the Furia without it. Stop it and bake here; `run` starts a fresh one.
-  if (running && !opts.offline && daemonCodeStale(running)) {
+  if (!offline) try { running = readDaemonState() } catch { /* offline bake fallback */ }
+  // A daemon started before a cut spec, bake module, page module or the core Wasm changed would bake the old code: on
+  // 2026-12-05 (#584) one started before `paintFairing` was set rebaked the Furia without it. Stop it and bake here.
+  if (running && daemonBakeStale(running)) {
     await stopDaemonProcess(running)
     running = null
   }
-  if (running && !opts.offline) {
+  if (running) {
     const swap = opts.swap ?? hasFlag('swap')
     if (swap) {
       const res = await invokeTool(running, 'game_ext_workbench_bake', body)
@@ -1801,6 +1898,21 @@ async function cmdRun() {
   const noReload = hasFlag('no-reload')
 
   const { st, autoStarted, autoReloaded } = await ensureDaemonHealthy({ noReload, restoreOnReload: false })
+  // A daemon this run started is stopped when it ends, however it ends (#584: idle daemons held both GPU turns and
+  // starved other lanes' captures); `--keep` leaves it warm for the next run.
+  try {
+    return await runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded })
+  } finally {
+    if (autoStarted && !hasFlag('keep')) {
+      let live = st
+      try { live = JSON.parse(readFileSync(statePath, 'utf8')) } catch { /* gone already */ }
+      await stopDaemonProcess(live)
+      console.error(`workbench: stopped the daemon this run started (pid ${live.pid}); --keep leaves it running`)
+    }
+  }
+}
+
+async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded }) {
   const assetDir = resolve(st.workbenchDir ?? DEFAULT_ASSETS_DIR)
   const assetPath = join(assetDir, `${resolved.assetId}.json`)
   const provJsonPath = join(assetDir, `${resolved.assetId}.prov.json`)
@@ -1817,6 +1929,8 @@ async function cmdRun() {
       provenance: true,
       cache: !hasFlag('no-cache'),
       swap: false,
+      // In this process, with this checkout's code: never in a daemon that may predate it.
+      offline: true,
       quiet: true,
     })
   }

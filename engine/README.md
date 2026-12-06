@@ -118,6 +118,10 @@ npm run typecheck
 npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
 node ../scripts/worktree-link.mjs    # link the main checkout's built engine/dist-sf, engine/node_modules and home/node_modules into this worktree (a real folder is never replaced): network-opt, the SF checks, tsc and --profile=fast then run with no build or npm ci
 node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
+# Heavy vehicle jobs, one machine-wide queue (#584): one at a time, each in a fresh process of this worktree
+node heavy.mjs submit bake <bake arguments>     # as workbench.mjs bake takes them; prints {id, runnerPid} at once; also capture, cut, fair, split, cpu, gpu
+node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
+node heavy.mjs status                           # running, waiting, lanes still on flock, GPU turn holders, last jobs
 node test/bench.mjs               # how fast the march is against test/baseline.json
 node test/drive-smooth.mjs --curve    # what going at 0, 60, 120 and 180 km/h costs a frame (--sf <folder> for San Francisco)
 node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded simulated-time downtown drive soak; files full anomalies to inbox (--guard for budget)
