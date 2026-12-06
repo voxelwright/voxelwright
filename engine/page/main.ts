@@ -2965,7 +2965,9 @@ async function main() {
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
     if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
     const told = readInto(answer.words, moverTold)
+    const lapLiving = streamOn() ? performance.now() : 0
     alive.heard(answer, told)
+    if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
     if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
     if (!far) me.heard(answer, told)

@@ -52,10 +52,11 @@ const NU = UPDATE_PARTS.length
 /**
  * The page's own handlers of other threads' answers, timed by themselves (`streamHeld`, #704): `mover` is the mover's
  * whole answer (main.ts `mover.onmessage`), `mover edits` and `mover born` the edits it carried (put in the world and
- * the page's core) and the bodies born in it (drawn); `smoother` a look's smooth faces, `shadow` the shadow mover's
+ * the page's core) and the bodies born in it (drawn), `mover living` its living things (living.ts `heard`: a car
+ * spawned and its look worn, crash damage clipped from a look); `smoother` a look's smooth faces, `shadow` the shadow mover's
  * answer, `bay take` the page's core taking a tile in (bay.ts `take`).
  */
-export const HELD_BY = ['mover', 'mover edits', 'mover born', 'smoother', 'shadow', 'bay take'] as const
+export const HELD_BY = ['mover', 'mover edits', 'mover born', 'mover living', 'smoother', 'shadow', 'bay take'] as const
 const NH = HELD_BY.length
 export const HELD = Object.fromEntries(HELD_BY.map((n, i) => [n, i])) as { readonly [K in (typeof HELD_BY)[number]]: number }
 /** Long tasks and long animation frames kept (the newest). */
@@ -536,8 +537,12 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
     const gpuBefore = d.gpuDoneMs[i - 1]
     // The page's own handler that held the thread longest in the interval (its mover's edits or births inside the mover's).
     let heldName = '', heldMs = 0
-    for (const name of HELD_BY) { const v = d.held?.[name]?.[i] ?? 0; if (v > heldMs && name !== 'mover edits' && name !== 'mover born') { heldMs = v; heldName = name } }
-    if (heldName === 'mover') { const ed = d.held?.['mover edits']?.[i] ?? 0, bo = d.held?.['mover born']?.[i] ?? 0; if (Math.max(ed, bo) >= heldMs / 2) heldName = ed >= bo ? 'mover (edits)' : 'mover (born)' }
+    for (const name of HELD_BY) { const v = d.held?.[name]?.[i] ?? 0; if (v > heldMs && !name.startsWith('mover ')) { heldMs = v; heldName = name } }
+    if (heldName === 'mover') {
+      let part = '', partMs = 0
+      for (const name of HELD_BY) { const v = d.held?.[name]?.[i] ?? 0; if (name.startsWith('mover ') && v > partMs) { partMs = v; part = name.slice(6) } }
+      if (partMs >= heldMs / 2) heldName = `mover (${part})`
+    }
     let cls: LateClass, who: string
     if (lateMs >= 0.4 * over && lateMs >= 0.7 * missing) {
       cls = 'main-thread'

@@ -69,6 +69,7 @@ const { values: opt, positionals } = parseArgs({
     race: { type: 'boolean', description: 'instead of the rail: drive the course\'s race with the race pilot, both probes on, countdown to finish' },
     timeout: { type: 'string', default: '600', description: 'with --race: seconds before an unfinished race is given up' },
     judge: { type: 'string', description: 'judge again the rings a run left in this folder (v<speed>/), with no browser' },
+    profile: { type: 'boolean', description: 'a CPU profile of the page\'s thread over each rail run (CDP): main.cpuprofile and profile.json (ms a second by function, self and with callees). It costs the thread a little: name work with it, never time frames with it' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
 })
@@ -119,6 +120,24 @@ const tell = (run) => {
   say(`  late by eye speed (m/s): ${run.lateBySpeed.map((b) => `${b.mps}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}`)
   say(`  late with stream work ${run.lateWithStream.pct}% of ${run.lateWithStream.intervals}, without ${run.lateWithoutStream.pct}% of ${run.lateWithoutStream.intervals}; late by makers busy: ${run.lateByMakers.map((b) => `${b.makers}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}${run.rail ? `; street cars near ${run.rail.carsMean} (most ${run.rail.carsMax})` : ''}`)
   for (const h of run.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM ?? '?'} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}${h.update ? ` (world.update ${h.update})` : ''}${h.held ? `; held by ${h.held}` : ''}; heap ${h.heapDropMB > 0 ? 'fell' : 'grew'} ${Math.abs(h.heapDropMB)} MB`)
+}
+
+/** A CDP CPU profile as ms a second by function (`name file:line`), self and with its callees, the 60 heaviest of each. */
+function profileByFunction(p) {
+  const byId = new Map(p.nodes.map((n) => [n.id, n])), up = new Map()
+  for (const n of p.nodes) for (const c of n.children ?? []) up.set(c, n.id)
+  const name = (n) => `${n.callFrame.functionName || '(anonymous)'} ${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`
+  const self = new Map(), total = new Map()
+  let ms = 0
+  for (let i = 0; i < p.samples.length; i++) {
+    const dt = (p.timeDeltas[i] ?? 0) / 1000, leaf = byId.get(p.samples[i])
+    ms += dt
+    self.set(name(leaf), (self.get(name(leaf)) ?? 0) + dt)
+    const seen = new Set()
+    for (let id = leaf.id; id !== undefined; id = up.get(id)) { const k = name(byId.get(id)); if (!seen.has(k)) { seen.add(k); total.set(k, (total.get(k) ?? 0) + dt) } }
+  }
+  const s = ms / 1000, top = (m) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => [k, Math.round((v / s) * 100) / 100])
+  return { seconds: Math.round(s * 10) / 10, self: top(self), total: top(total) }
 }
 
 // ── --judge ──
@@ -348,6 +367,8 @@ try {
     const makers = await page.evaluate(() => globalThis.engine.world.options.workers)
     const boxes0 = await boxesNow()
     await resetRings()
+    const cdp = opt.profile ? await context.newCDPSession(page) : null
+    if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 250 }); await cdp.send('Profiler.start') }
     await page.evaluate(([v, a, b]) => globalThis.__streamRail.start(v, a, b), [speed, fromM, toM])
     const seconds = speed > 0 ? (toM - fromM) / speed : Number(opt.dwell)
     say(`${speed} m/s${repeats > 1 ? ` #${k + 1}` : ''}: ${Math.round(seconds)} s${settled ? '' : ' (the world had not settled at the start)'}, load ${before.join(' ')}`)
@@ -357,6 +378,8 @@ try {
       if (speed > 0 ? (await page.evaluate(() => globalThis.__streamRail.status())).done : Date.now() - began >= seconds * 1000) break
     }
     const rail = await page.evaluate(() => globalThis.__streamRail.status())
+    const profile = cdp ? (await cdp.send('Profiler.stop')).profile : null
+    if (cdp) await cdp.detach().catch(() => {})
     // Per box: sectors made in the run and the makers' ms a sector (what scripts and the stream simulator take as given).
     const boxes = (await boxesNow()).map((b, i) => { const made = b.made - boxes0[i].made, ms = b.ms - boxes0[i].ms; return { made, msEach: made ? Math.round((ms / made) * 100) / 100 : null } })
     const { pace, stream, sinceFrameMs } = await dumpRings()
@@ -367,6 +390,7 @@ try {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace))
     writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
+    if (profile) { writeFileSync(join(dir, 'main.cpuprofile'), JSON.stringify(profile)); writeFileSync(join(dir, 'profile.json'), `${JSON.stringify(profileByFunction(profile), null, 1)}\n`) }
     const { paceReport, report, aligned } = judge(pace, stream, got.line)
     writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, bench: { speed, fromM, toM }, probe: pace.meta } }, null, 1)}\n`)
     // The two rings are reset together and take one row a drawn frame: they must line up, or the join below lies.
