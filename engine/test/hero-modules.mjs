@@ -17,7 +17,7 @@ import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
 import { HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
 import { decodeMesh, HERO_GPU_FLAG_BASELINE_SUPPORTED, HERO_SHADER, heroSurfaceMaskOn, heroSurfaceOccupancy, loadSurfaceMask, markBaselineSupported, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
-import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, hiddenSurfaceFaces, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
+import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, hiddenSurfaceFaces, MASK_EDGE_COARSE, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
 function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
@@ -871,6 +871,39 @@ test('mask trim follows the 4K texture inside a band along the label border, nev
   }
 })
 
+test('mask trim along a chart edge follows the coarse faces, not a ragged texture line on the fold (#584 rocker)', () => {
+  // A side chart whose lower edge is the sill turning under (rows under 4 are another chart). The coarse trim faces
+  // make a straight 2 px line along the edge; the texture draws the turn as a dark line 0-4 px thick that changes
+  // every 6 px and, every 18 px, a dark chip 4 px tall over the paint (the 0-4 px sliver the steiner's rocker drew);
+  // the labels follow the coarse faces. A chip taller than MASK_EDGE_COARSE is still drawn from the texture.
+  const side = 96, edge = 4
+  const grid = maskGrid(side, (x, y) => y < edge)
+  const lum = new Float32Array(side * side).fill(NaN)
+  const trimLabel = new Uint8Array(side * side), coarseTrim = new Uint8Array(side * side)
+  for (const i of grid.pixels) {
+    const x = i % side, y = (i - x) / side, depth = y - edge
+    const line = [0, 4, 1, 3][Math.floor(x / 6) % 4], chip = x % 18 < 4 ? MASK_EDGE_COARSE : 0
+    lum[i] = depth < Math.max(line, chip) ? 25 : 232
+    trimLabel[i] = coarseTrim[i] = depth < 2 ? 1 : 0
+  }
+  const trim = maskTrim({ ...grid, lum, trimLabel, coarseTrim })
+  const heights = new Set()
+  for (let x = 0; x < side; x++) {
+    let h = 0
+    for (let y = edge; y < side; y++) if (trim[y * side + x] > 0.5) h++
+    heights.add(h)
+  }
+  assert.deepEqual([...heights], [2], `the trim along the edge is the coarse 2 px line in every column, not ${[...heights]} px`)
+  // Away from the edge the texture still draws the border: a dark band ending 12 px in, over coarse paint.
+  const deep = new Float32Array(side * side).fill(NaN)
+  for (const i of grid.pixels) { const y = Math.floor(i / side); deep[i] = y - edge < 12 ? 30 : 232 }
+  const labels = new Uint8Array(side * side)
+  for (const i of grid.pixels) labels[i] = Math.floor(i / side) - edge < 10 ? 1 : 0
+  const inner = maskTrim({ ...grid, lum: deep, trimLabel: labels, coarseTrim: new Uint8Array(side * side) })
+  assert.equal(inner[(edge + MASK_EDGE_COARSE + 4) * side + 40], 1, 'texture trim past the edge band')
+  assert.equal(inner[(edge + 1) * side + 40], 0, 'the edge band takes the coarse paint')
+})
+
 test('mask speck pruning keeps whole panel gaps and drops badge letters, dots and edge outlines (#584)', () => {
   const side = 200
   const grid = maskGrid(side)
@@ -1249,4 +1282,38 @@ test('hiddenSurfaceFaces drops overhanging trim above 2.5 cells while preserving
     tri(2, [[1, 1, 0], [4, 1, 0], [1, 4, 0]]),
   ]
   assert.deepEqual(hiddenSurfaceFaces(recessed), [1])
+})
+
+test('source thickening turns a thin mirror blade into a housing about its own mid-plane, its mount kept (#584)', async () => {
+  const { thickenBoxes } = await import('../sf/source-fair.mjs')
+  // A blade 1.2 cells thick about y = 38 (tilted 0.05 a cell along x), out from a door at z = 8 to z = 1 on the near
+  // side, mirrored on the far side of mid z = 40; and a door vertex below it that must not move.
+  const points = []
+  for (const side of [0, 1]) for (let x = 112; x <= 121; x++) for (let z = 1; z <= 8; z++) for (const dy of [-0.6, 0.6]) {
+    points.push([x, 38 + 0.05 * (x - 116) + dy, side ? 80 - z : z])
+  }
+  points.push([116, 33, 8], [116, 33, 72])
+  const posed = Float32Array.from(points.flat())
+  const normals = new Float32Array(posed.length)
+  points.forEach((p, i) => { normals[i * 3 + 1] = p[1] > 38 + 0.05 * (p[0] - 116) ? 1 : -1 })
+  const before = posed.slice()
+  const tip = points.findIndex((p) => p[0] === 117 && p[2] === 2 && p[1] > 38.05)
+  normals.set([0.6, 0.8, 0], tip * 3)
+  const { moved, reports } = thickenBoxes({ posed, normals, midZ: 40, specs: [{ box: [111, 122.5, 36.4, 39.6, 0.5, 8.5], mirror: true, axis: 'y', factor: 3.6, fade: { axis: 'z', full: 6.5, none: 8 } }] })
+  assert.equal(reports.length, 2, 'the box and its mirror')
+  const at = (x, z, top) => points.findIndex((p) => p[0] === x && p[2] === z && (p[1] > 38 + 0.05 * (x - 116)) === top)
+  for (const z of [1, 72 + 7]) {
+    const lo = at(116, z, false), hi = at(116, z, true)
+    assert.ok(Math.abs(posed[hi * 3 + 1] - posed[lo * 3 + 1] - 1.2 * 3.6) < 1e-4, `the tip is 3.6x as thick at z = ${z}`)
+    assert.ok(Math.abs((posed[hi * 3 + 1] + posed[lo * 3 + 1]) / 2 - 38) < 1e-4, 'about its own mid-plane')
+  }
+  const lo8 = at(116, 8, false), hi8 = at(116, 8, true)
+  assert.ok(Math.abs(posed[hi8 * 3 + 1] - posed[lo8 * 3 + 1] - 1.2) < 1e-4, 'the mount on the door keeps its thickness')
+  const door = points.length - 2
+  for (const i of [door, door + 1]) assert.equal(posed[i * 3 + 1], before[i * 3 + 1], 'the door below the box stays')
+  assert.equal(moved[door], 0)
+  // A tilted normal takes the scale's inverse transpose: flatter along y, still unit length.
+  const l = Math.hypot(0.6, 0.8 / 3.6)
+  assert.ok(Math.abs(normals[tip * 3] - 0.6 / l) < 1e-5 && Math.abs(normals[tip * 3 + 1] - 0.8 / 3.6 / l) < 1e-5, 'normal')
+  assert.throws(() => thickenBoxes({ posed, normals, midZ: 40, specs: [{ box: [0, 1, 0, 1, 0, 1], factor: 2 }] }), /has 0 vertices/)
 })
