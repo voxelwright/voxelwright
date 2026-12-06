@@ -106,6 +106,17 @@ export class Route {
       if (d < best) { best = d; out.s = this.at[i - 1] + t; out.right = (x - px) * -dz + (z - pz) * dx; out.d = d; out.i = i }
     }
   }
+  /** The route from `from` to `to` cells along it, a point every 20 m with the street-graph layer there (street.ts `holdLine`). */
+  stretch(from: number, to: number): { line: Float32Array; layers: Int32Array } {
+    const a = Math.max(0, from), b = Math.min(this.length, to), n = Math.max(2, Math.ceil((b - a) / 200) + 1)
+    const line = new Float32Array(2 * n), layers = new Int32Array(n)
+    let near = 1
+    for (let k = 0; k < n; k++) {
+      const p = this.spot(a + ((b - a) * k) / (n - 1), near)
+      near = p.i; line[2 * k] = p.x; line[2 * k + 1] = p.z; layers[k] = p.layer
+    }
+    return { line, layers }
+  }
   /** The segment nearest a place, searching the whole route (a first fix). */
   nearest(x: number, z: number): number {
     let best = Infinity, at = 1

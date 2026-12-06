@@ -37,6 +37,8 @@ const legs = new Set(arg('only', 'pack,roadblock,exit').split(','))
 const shots = has('shots'), watch = Number(arg('watch', '0'))
 /** `--plant a,b`: old behaviours the page puts back (page/intro/plant.ts), each to show this check fails on it. */
 const plant = arg('plant', '')
+/** `--look 5750,5900`: look-back frames of the pack at these metres too (pack leg). */
+const looks = arg('look', '').split(',').filter(Boolean).map(Number)
 /** The I-80 to 101 ramp, metres along the route, where a racer kept to the line by x and z alone went down to the street beneath. */
 const RAMP = [5930, 6045], DECK_SLACK = 25
 mkdirSync(out, { recursive: true })
@@ -68,7 +70,7 @@ try {
   const sample = () => answer(page.evaluate(({ M }) => {
     const e = globalThis.engine, i = e.intro, k3 = e.alive.riding, w = k3 && e.alive.where(k3)
     const cars = w ? e.street.snapshot(w.at[0], w.at[2], 3000).filter((c) => c.emergency === 'police').map((c) => ({ id: c.id, model: c.modelId, d: Math.hypot(c.x - w.at[0], c.z - w.at[2]) / M, x: c.x, y: c.y, z: c.z, v: c.v, wait: c.wait })) : []
-    return { state: i.state, m: i.metres, lost: i.lost, police: i.police, cars, at: w ? [w.at[0], w.at[1], w.at[2]] : null, ground: w ? w.at[1] - k3.size[1] * 0.5 : NaN, kmh: e.alive.telemetry?.kmh ?? 0, gear: e.alive.telemetry?.gear ?? 0, heat: k3 ? (e.alive.damage(k3)?.hoodDamage ?? 0) : 0, events: i.events.length, delivery: e.garages?.delivery ?? null }
+    return { state: i.state, m: i.metres, lost: i.lost, police: i.police, cars, at: w ? [w.at[0], w.at[1], w.at[2]] : null, ground: w ? w.at[1] - k3.size[1] * 0.5 : NaN, roads: w ? e.street.roads(w.at[0], w.at[2], 300).length : 0, kmh: e.alive.telemetry?.kmh ?? 0, gear: e.alive.telemetry?.gear ?? 0, heat: k3 ? (e.alive.damage(k3)?.hoodDamage ?? 0) : 0, events: i.events.length, delivery: e.garages?.delivery ?? null }
   }, { M }), 'a sample')
   const route = await import('../page/intro/chase.ts').then((m) => new m.Route())
   const fix = { s: 0, right: 0, d: 0, i: 1 }
@@ -111,13 +113,14 @@ try {
         const ours = s.cars.filter((c) => s.police.includes(c.id)), gaps = ours.map((c) => k.s - along(c.x, c.z).s)
         deck.push([k.s, s.ground])
         if ((Date.now() - t0) / 1000 > 3) await lookHud(s, k)
+        if (looks.length && s.m >= looks[0]) { await shot(`look-${looks.shift()}`, true) }
         for (const c of ours) {
           const cs = along(c.x, c.z).s
           if (cs < RAMP[0] || cs > RAMP[1]) continue
           const near = deck.reduce((b, d) => (Math.abs(d[0] - cs) < Math.abs(b[0] - cs) ? d : b), [Infinity, NaN])
           if (Math.abs(near[0] - cs) < 20 && Math.abs(c.y - near[1]) > DECK_SLACK) offDeck.push({ m: Math.round(cs), y: Math.round(c.y), deck: Math.round(near[1]) })
         }
-        samples.push({ t: (Date.now() - t0) / 1000, m: s.m, right: k.right, lane: k.right - laneOffset(k3Lane(lanes), lanes) / M, kmh: s.kmh, gaps, kmhs: ours.map((c) => Math.round(c.v * 0.36)), waits: ours.map((c) => c.wait), lanes, state: s.state })
+        samples.push({ t: (Date.now() - t0) / 1000, m: s.m, roads: s.roads, right: k.right, lane: k.right - laneOffset(k3Lane(lanes), lanes) / M, kmh: s.kmh, gaps, kmhs: ours.map((c) => Math.round(c.v * 0.36)), waits: ours.map((c) => c.wait), lanes, state: s.state })
         const ps = packShots.find((p) => !p.done && s.m < p.to && (p.name !== 'pack-i80' || s.m > CHASE_ROUTE.marks.anchorage + 600))
         if (ps && gaps.filter((g) => g > 0 && g < 100).length >= 3) { ps.done = true; await shot(ps.name, true) }
         if (watched < watch && Date.now() - t0 > watched * 3000) { await realmShot(page, join(out, `watch-${String(watched).padStart(2, '0')}.png`)); console.log(`  watch ${watched}: ${s.m.toFixed(0)} m, ${s.kmh.toFixed(0)} km/h, ${k.right.toFixed(2)} m right`); watched++ }
