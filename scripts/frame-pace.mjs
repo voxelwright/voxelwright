@@ -156,7 +156,7 @@ const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), pa
 const INK = { back: hex('#0d1017'), panel: hex('#151a24'), text: hex('#e8ecff'), dim: hex('#8b93ad'), band: hex('#1f4d35'), warn: hex('#e0a030'), bad: hex('#ff5a4a'), dot: hex('#ffffff') }
 const CPU_INK = ['#5b8def', '#9b6bea', '#47c1a8', '#e8b04a', '#e8735a', '#c04a6a', '#7f8aa3'].map(hex)
 const GPU_INK = ['#4aa3ff', '#6ee7b7', '#f6c453', '#f78c6b', '#c084fc', '#64748b', '#f472b6', '#a3e635'].map(hex)
-const EVENT_INK = ['#4aa3ff', '#a3e635', '#ff5a4a', '#f6c453', '#c084fc', '#6ee7b7', '#f472b6'].map(hex)
+const EVENT_INK = ['#4aa3ff', '#a3e635', '#ff5a4a', '#f6c453', '#c084fc', '#6ee7b7', '#f472b6', '#38bdf8', '#fb923c', '#e879f9'].map(hex)
 /** Events drawn as a dotted line through the frame panel as well as a tick in their row. */
 const SPARSE_EVENTS = new Set(['BREAKER_SMASH', 'CHECKPOINT_BURST'])
 

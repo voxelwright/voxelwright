@@ -46,6 +46,9 @@ export const RICHTER_K3_OVERRIDES = Object.freeze({
   // Its Tripo 3.0 source's doors and quarters wobble on black gloss in lumps 40-60 cm across, larger than the
   // patrol's, so its paint normals are faired over a wider reach (#584).
   paintFairing: Object.freeze({ radius: 20 }),
+  // Its reference's black sill between the arches (richter-refs side-profile-studio, about 2.5 cells of near-black over the
+  // shell's lowest side wall at y 9.5), which the source's texture paints in body colour (m10, sf/gates/parts.mjs).
+  trimBands: Object.freeze([Object.freeze({ x: [58, 134], y: [0, 12] })]),
   minIslandTris: 16,
   semanticPasses: 6,
   panelRecessCells: 0.0,

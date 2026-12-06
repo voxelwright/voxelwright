@@ -596,7 +596,8 @@ test('detectVehicleLandmarks and deriveGenericVehicleCuts generate parts 0..=15 
 
 test('cut specs the Richter K3 and patrol bake from are unchanged (their bakes stay byte-identical)', () => {
   const sha = (o) => createHash('sha256').update(JSON.stringify(o)).digest('hex')
-  assert.equal(sha(buildRichterK3Cuts()), '4fb6c4d6e32799a9aa61e536282caa7cda21caa9d746464cdebd27ef0e82edc1')
+  // The Richter's spec changed on purpose once (#584): `trimBands`, its black sill (m10).
+  assert.equal(sha(buildRichterK3Cuts()), '9741d40f72bddf7c6f00cd19faa2c88a06e63bd2f15af04745be4c93c1caf929')
   assert.equal(sha(buildPatrolCuts()), 'c0ddf8bf37f289079213d61dd6267df43255efc8bde97e019b17206c54a41f55')
 })
 
@@ -1361,7 +1362,7 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   const deposit = living.indexOf('w.piece.hero.skin.heat.deposit(at')
   const gate = living.lastIndexOf('if (w.piece.hero && speed > 50', deposit)
   assert.ok(gate > 0 && deposit - gate < 400, 'the blow deposit sits under its gate')
-  assert.match(living.slice(gate, deposit), /state\.hoodDamage >= ENGINE_FIRE/)
+  assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
   assert.match(main, /if \(!indoors && !off\.has\('puffs'\) && falling\.debugView === 'beauty'\) smoke\.draw\(/)
   const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')

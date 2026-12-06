@@ -50,7 +50,9 @@ export const PACE_FRAMES_MAX = 36_000
 
 /**
  * Event bits (`mark`), each raised at its one source:
- *   TILE_SWAP         world.ts `take` (a worker's sector taken in) and far.ts (a far tile's faces uploaded)
+ *   TILE_SWAP         world.ts `take`: a worker's sector answer taken in. On a drive it is raised on about half of all
+ *                     frames and a late frame is no likelier with it than without (the Gate 1 and 2 races, #704), so
+ *                     it places nothing; the three bits at the end, and stream-probe.ts, say what the stream did
  *   ENV_PROBE_WARMUP  march.ts, a warm-up frame of the hero's environment probe
  *   BREAKER_SMASH     racing/pursuit-breakers.ts `Breaker.trigger`: a breaker knocked down (its fall begins)
  *   BODY_SPAWN        street.ts, a race's cars: a rival or police car put on the road (`putOnRoad`) or its drawn
@@ -59,6 +61,9 @@ export const PACE_FRAMES_MAX = 36_000
  *   SHADER_COMPILE    march.ts, a pipeline the frame needed and had to wait for
  *   CHECKPOINT_BURST  racing/race-core.ts: the player took a gate (race-core's `checkpoint`, the beacon's burst)
  *   HUD_REFLOW        racing/race-hud.ts: a plate shown or hidden, or the HUD built or taken down (not a number's text)
+ *   FAR_UPLOAD        far.ts: a far tile's faces uploaded (a buffer made and written); it was TILE_SWAP's until #704
+ *   BOX_SHIFT         world.ts `update`: a box's origin moved, so a face of it is asked for and its sun maps aged
+ *   POOL_EVICT        world.ts `evictFor`: the pool was full and a sector was put out to make room for another
  */
 export const TILE_SWAP = 1 << 0
 export const ENV_PROBE_WARMUP = 1 << 1
@@ -67,7 +72,10 @@ export const BODY_SPAWN = 1 << 3
 export const SHADER_COMPILE = 1 << 4
 export const CHECKPOINT_BURST = 1 << 5
 export const HUD_REFLOW = 1 << 6
-export const EVENT_NAMES = ['TILE_SWAP', 'ENV_PROBE_WARMUP', 'BREAKER_SMASH', 'BODY_SPAWN', 'SHADER_COMPILE', 'CHECKPOINT_BURST', 'HUD_REFLOW'] as const
+export const FAR_UPLOAD = 1 << 7
+export const BOX_SHIFT = 1 << 8
+export const POOL_EVICT = 1 << 9
+export const EVENT_NAMES = ['TILE_SWAP', 'ENV_PROBE_WARMUP', 'BREAKER_SMASH', 'BODY_SPAWN', 'SHADER_COMPILE', 'CHECKPOINT_BURST', 'HUD_REFLOW', 'FAR_UPLOAD', 'BOX_SHIFT', 'POOL_EVICT'] as const
 
 /**
  * Main-thread buckets, from main.ts `laps` (the frame's own laps, not smoothed):
@@ -246,7 +254,7 @@ function measureDisplay(): void {
 }
 
 /** Registers the Studio extension once the Studio is up (it may boot after the page, or be booted into it by the game hub). */
-function registerWhenStudio(ext: StudioExtension): void {
+export function registerWhenStudio(ext: StudioExtension): void {
   const find = () => (globalThis as unknown as { engine?: { studio?: { registerExtension?(e: StudioExtension): unknown } } }).engine?.studio
   const tryNow = () => { const s = find(); if (s?.registerExtension) { s.registerExtension(ext); return true } return false }
   if (tryNow() || typeof setInterval !== 'function') return

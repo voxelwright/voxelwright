@@ -11,7 +11,8 @@ import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
 
-const MAX_WHEELS = 64
+/** Wheels drawn at once: 64 cars, so sleeping street cars drawn as their mesh (street-mesh.ts, within 80 m) keep theirs. */
+const MAX_WHEELS = 256
 const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight, metallic, rough), finish(2: kind, along)
 const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
 
@@ -835,6 +836,88 @@ export function filterCarvedSurface(
  */
 export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, controls: string = 'drive') =>
   controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
+
+/**
+ * Visits each cell of a look that lies in one of a mesh car's tyre cylinders (#584), the cylinders this pass draws its
+ * wheels in (`profile`, the record's `heroWheels`, about `motor.feet`' hubs along the car). `share` is the cell's
+ * distance from the hub over the tyre's radius, `angle` its angle round the hub (radians). The one owner of which cells a wheel takes: the bake fills them
+ * (`fillTyres`) and a woken car empties them (`stripTyres`) before its arches are carved.
+ */
+function eachTyreCell(
+  size: readonly [number, number, number], per: number, low: readonly [number, number, number],
+  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, visit: (idx: number, share: number, angle: number) => void,
+): void {
+  const [w, h, d] = size
+  const alongX = (motor.front & 3) < 2
+  profile.feet.forEach((p, i) => {
+    const foot = motor.feet[i]
+    if (!foot) return
+    const hub = alongX ? foot.at[0] : foot.at[2]
+    const lowA = alongX ? low[0] : low[2], lowL = alongX ? low[2] : low[0]
+    const a0 = Math.max(0, Math.floor((hub - p.radius - lowA) * per)), a1 = Math.min((alongX ? w : d) - 1, Math.ceil((hub + p.radius - lowA) * per))
+    const l0 = Math.max(0, Math.floor((p.centerLat - p.width / 2 - lowL) * per)), l1 = Math.min((alongX ? d : w) - 1, Math.ceil((p.centerLat + p.width / 2 - lowL) * per))
+    const y0 = Math.max(0, Math.floor((p.restHubY - p.radius - low[1]) * per)), y1 = Math.min(h - 1, Math.ceil((p.restHubY + p.radius - low[1]) * per))
+    for (let y = y0; y <= y1; y++) {
+      const up = (y + 0.5) / per + low[1] - p.restHubY
+      for (let l = l0; l <= l1; l++) {
+        if (Math.abs((l + 0.5) / per + lowL - p.centerLat) > p.width / 2) continue
+        for (let a = a0; a <= a1; a++) {
+          const da = (a + 0.5) / per + lowA - hub, r = Math.hypot(da, up)
+          if (r > p.radius) continue
+          visit(alongX ? (y * d + l) * w + a : (y * d + a) * w + l, r / p.radius, Math.atan2(up, da))
+        }
+      }
+    }
+  })
+}
+
+/**
+ * Whether a cell of a wheel's rim disc (`share` of the tyre's radius, at `angle`) is metal: the hub, the lip and the
+ * spokes as `look` draws them (`spokes`, `paired` arms 0.24 rad either side of each), the gaps between them dark. A
+ * disc all of the rim's colour reads as a toy's hubcap (#584).
+ */
+export function rimMetal(share: number, angle: number, rimShare: number, look: Pick<WheelLook, 'spokes' | 'paired'> = {}): boolean {
+  if (share <= rimShare * 0.28 || share >= rimShare * 0.86) return true
+  const spokes = look.spokes ?? 5, step = (2 * Math.PI) / spokes
+  // A spoke about 7 cm wide on a 25 cm rim: its half angle at this radius, never under a cell's worth.
+  const half = Math.max(0.09, 0.075 / share)
+  const off = (x: number) => { const m = ((x % step) + step) % step; return Math.min(m, step - m) }
+  return look.paired ? Math.min(off(angle - 0.12), off(angle + 0.12)) < half * 0.6 : off(angle) < half
+}
+
+/**
+ * Fills a mesh car's empty tyre cylinders in a look with `tyre` cells, and the inner `rim` share of each radius with
+ * `rim` cells where it is metal (`rimMetal`), the rest `tyre`-dark (#584). A mesh car's arches are baked empty, for the
+ * wheels this pass draws; but a parked car before it wakes, a traffic car and a garage portrait are drawn from its
+ * looks alone, and without these they float. Only empty cells are filled. Returns how many it filled.
+ */
+export function fillTyres(
+  kinds: Uint16Array, size: readonly [number, number, number], per: number, low: readonly [number, number, number],
+  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, tyre: number, rim: number, rimShare: number,
+  look: Pick<WheelLook, 'spokes' | 'paired'> = {},
+): number {
+  let n = 0
+  eachTyreCell(size, per, low, motor, profile, (idx, share, angle) => {
+    if (kinds[idx]) return
+    kinds[idx] = share <= rimShare && rimMetal(share, angle, rimShare, look) ? rim : tyre
+    n++
+  })
+  return n
+}
+
+/**
+ * A copy of a mesh car's look with every cell in its drawn wheels' cylinders emptied (#584): what a woken car is
+ * carved from, so its tyres are drawn once, by this pass, and its arches are carved as they were before the bake
+ * filled them (`fillTyres`). The look itself (shared with the parked car and the street) is never changed.
+ */
+export function stripTyres(
+  kinds: Uint16Array, size: readonly [number, number, number], per: number, low: readonly [number, number, number],
+  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile,
+): Uint16Array {
+  const out = kinds.slice()
+  eachTyreCell(size, per, low, motor, profile, (idx) => { out[idx] = 0 })
+  return out
+}
 
 /**
  * Carves static baked wheel voxels out of a drivable vehicle's outer `fine` look so animated 3D wheels

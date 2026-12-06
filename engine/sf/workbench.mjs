@@ -31,7 +31,7 @@ import {
   resolveWorkbenchSuite,
 } from './workbench-suites.mjs'
 import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
-import { amberGate } from './lamp-look.mjs'
+import { amberGate, amberOver } from './lamp-look.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -111,7 +111,7 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
 export function formatUsage() {
   return [
     'Usage: node engine/sf/workbench.mjs <command> [args]',
-    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--keep]',
+    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates] [--strict] [--keep]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard; it fails the run only on a blocking gate, `--strict` on any)',
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
@@ -1634,8 +1634,12 @@ async function cmdShot(opts = {}) {
     const assetId = opts.assetId ?? flag('id')
     if (!assetId) throw new Error(`--crops for "${shotName}" needs the hero it was taken of (--id <id>): crops are per car`)
     roiTiles = extractAndWriteShotRoiCrops(fullDecoded, assetId, shotName, cropsDir)
-    // A car whose lamps draw no amber fails on an amber headlamp crop (#584), after the crop is on disk to look at.
-    for (const tile of roiTiles) amberGate(assetId, tile.roi, tile.img)
+    // A car whose lamps draw no amber is warned about an amber headlamp crop (#584); the scorecard's lamp-amber gate
+    // is the result, so the run goes on and writes it.
+    for (const tile of roiTiles) {
+      const share = amberGate(assetId, tile.roi, tile.img)
+      if (amberOver(share)) console.error(`warning: hero "${assetId}" crop ${tile.roi} draws ${(share * 100).toFixed(2)}% amber; its lamps (sf/hero-vehicles.mjs) have no brow and white side lenses (the lamp-amber gate reports it)`)
+    }
     if (roiTiles.length) {
       cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
       if (!opts.deferContactSheet) {
@@ -1954,6 +1958,7 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
   const allCropsMap = {}
   let contactSheetPath = null
   let refCompareInfo = null
+  let scorecardInfo = null
   const rendered = []
   const saveRun = () => {
     const manifest = {
@@ -1972,6 +1977,7 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
       shotCount: rendered.length,
       ...(wantAutoCrops ? { crops: allCropsMap, contactSheet: contactSheetPath } : {}),
       ...(refCompareInfo?.path ? { refCompare: refCompareInfo.path, refComparePairs: refCompareInfo.pairs.length } : {}),
+      ...(scorecardInfo ? { scorecard: scorecardInfo } : {}),
       totalMs: Math.round(performance.now() - t0),
       shots: rendered,
     }
@@ -2045,6 +2051,26 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
 
   if (refsArg) {
     refCompareInfo = generateRefCompareFromDir(refsArg, outDir, cropsDir)
+  }
+
+  // Every `<id>-all` run ends with the diff oracle (into <out>/oracle) and the output gates' scorecard (#584).
+  // `--no-oracle` skips the oracle (its gates then read `--oracle <dir>` or stay unmeasured), `--no-gates` both.
+  if (/-all$/.test(resolved.suite) && !hasFlag('no-gates')) {
+    let oracleDir = flag('oracle') ? resolve(flag('oracle')) : null
+    if (!oracleDir && !hasFlag('no-oracle') && expectedHero) {
+      oracleDir = join(outDir, 'oracle')
+      try {
+        await cmdDiffOracle({ st, id: resolved.assetId, shots: DIFF_ORACLE_SHOTS.join(','), out: oracleDir, asset: assetPath, glb: glbPath, quiet: true })
+      } catch (err) {
+        console.error(`diff-oracle failed, its gates stay unmeasured: ${err?.message ?? err}`)
+        oracleDir = null
+      }
+    }
+    const { runGates, writeScorecard, scorecardText } = await import('./gates/run.mjs')
+    const card = await runGates({ id: resolved.assetId, bakeDir: assetDir, captureDir: outDir, oracleDir, strict: hasFlag('strict') })
+    scorecardInfo = { ...writeScorecard(outDir, card), counts: card.counts, exit: card.exit }
+    console.error(scorecardText(card))
+    process.exitCode = card.exit
   }
 
   const manifest = saveRun()
@@ -2203,21 +2229,22 @@ async function evalPage(st, expression, timeoutMs = 180_000) {
  * (engine/page/oracle-glb.ts), and ranks where they disagree (engine/sf/oracle-diff.mjs). Writes defects.json, the
  * beauty shot, per-channel overlays, and the raw capture planes for offline re-analysis.
  */
-async function cmdDiffOracle() {
+async function cmdDiffOracle(opts = {}) {
   const t0 = performance.now()
   const oracle = await import('./oracle-diff.mjs')
-  const shots = String(flag('shots', DIFF_ORACLE_SHOTS.join(','))).split(',').map((s) => s.trim()).filter(Boolean).map(resolveWorkbenchShot)
-  const outDir = resolve(flag('out', join(DIFF_ORACLE_ROOT, `run-${Date.now()}`)))
-  const id = String(flag('id', 'suv'))
-  const glbPath = resolve(flag('glb', heroVehicle(id)?.glb ?? DEFAULT_HERO_GLB))
+  const shots = String(opts.shots ?? flag('shots', DIFF_ORACLE_SHOTS.join(','))).split(',').map((s) => s.trim()).filter(Boolean).map(resolveWorkbenchShot)
+  const outDir = resolve(opts.out ?? flag('out', join(DIFF_ORACLE_ROOT, `run-${Date.now()}`)))
+  const id = String(opts.id ?? flag('id', 'suv'))
+  const glbPath = resolve(opts.glb ?? flag('glb', heroVehicle(id)?.glb ?? DEFAULT_HERO_GLB))
   const ss = Math.max(1, Math.min(4, Math.round(Number(flag('ss', '2')))))
   const top = Math.max(1, Math.round(Number(flag('top', '8'))))
-  const baselinePath = flag('baseline') ? resolve(flag('baseline')) : null
+  const baselinePath = !opts.st && flag('baseline') ? resolve(flag('baseline')) : null
   const baseline = baselinePath ? JSON.parse(readFileSync(baselinePath, 'utf8')) : null
-  const { st } = await ensureDaemonHealthy({ noReload: hasFlag('no-reload') })
+  const st = opts.st ?? (await ensureDaemonHealthy({ noReload: hasFlag('no-reload') })).st
   const assetDir = resolve(st.workbenchDir ?? DEFAULT_ASSETS_DIR)
-  const assetPath = flag('asset') ? resolve(flag('asset')) : join(assetDir, `${id}.json`)
-  if (!flag('asset') && (hasFlag('bake') || !existsSync(assetPath))) {
+  const assetArg = opts.asset ?? (opts.st ? null : flag('asset'))
+  const assetPath = assetArg ? resolve(assetArg) : join(assetDir, `${id}.json`)
+  if (!assetArg && !opts.st && (hasFlag('bake') || !existsSync(assetPath))) {
     await cmdBake({ glb: glbPath, id, outDir: assetDir, provenance: false, cache: !hasFlag('no-cache'), swap: false, quiet: true })
   }
   const record = JSON.parse(readFileSync(assetPath, 'utf8'))
@@ -2275,7 +2302,7 @@ async function cmdDiffOracle() {
   }
   if (baseline) report.baseline = { path: baselinePath, ...oracle.compareWithBaseline(baseline, report) }
   writeFileSync(join(outDir, 'defects.json'), JSON.stringify(report, null, 2))
-  console.log(JSON.stringify(oracle.summarizeReport(report), null, 2))
+  if (!opts.quiet) console.log(JSON.stringify(oracle.summarizeReport(report), null, 2))
   return report
 }
 
