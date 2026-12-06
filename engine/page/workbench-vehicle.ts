@@ -224,15 +224,18 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
 
   const requireHero = async (thing: Thing) => {
     if (!thing.hero) return
-    const deadline = performance.now() + 10_000
+    // The Marconi Polygon (#584), the longest hero, took over 10 s to load on a shared iGPU.
+    const deadline = performance.now() + 30_000
+    let status = alive.heroStatus(thing)
     while (performance.now() < deadline) {
-      const status = alive.heroStatus(thing)
+      status = alive.heroStatus(thing)
       if (status.status === 'ready') return
       if (status.status === 'failed') throw new Error(status.error)
       if (!thing.alive) break
       await sleep(30)
     }
-    throw new Error(`Hero mesh unavailable for ${thing.name} (${thing.hero.descriptor.sha256})`)
+    const why = thing.alive ? `still ${status.status} after 30 s` : `the car left the world while ${status.status}`
+    throw new Error(`Hero mesh unavailable for ${thing.name} (${thing.hero.descriptor.sha256}): ${why}`)
   }
 
   const spawnDoc = async (

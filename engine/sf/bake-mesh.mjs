@@ -28,6 +28,7 @@ import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
+import { FINE_FILLED, fineWithin } from '../page/living.ts'
 import { bakeReviewedHero, heroModulesHaveCockpit, resolveHeroModules, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
 
 const bakeHero = (_opts, input) => bakeReviewedHero(input)
@@ -5443,6 +5444,13 @@ export function bakeGlbToCar(opts) {
     { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(lod1.kinds) },
   ]
   for (const l of looks) l.roles = rolesOf(l.palette, isPaint)
+  // The page draws no look over its budget (living.ts `wear`: a console warning, then no hero ever loads), so a bake
+  // that makes one fails here: the Marconi Polygon's long cab and bed laid a 1.94M-cell cabin (#584).
+  const lookKinds = [outsideKinds, ...(cab.laid > 0 ? [inside.kinds] : []), lod2.kinds, lod1.kinds]
+  const lookFilled = lookKinds.reduce((n, kinds) => n + kinds.reduce((m, k) => m + (k ? 1 : 0), 0), 0)
+  if (!fineWithin(looks) || lookFilled > FINE_FILLED) {
+    throw new Error(`"${id}" look is more than the page draws: ${lookFilled} filled cells (most ${FINE_FILLED}; cabin ${cab.laid > 0 ? inside.kinds.reduce((m, k) => m + (k ? 1 : 0), 0) : 0} at ${inside.size.join('x')} cells), sizes ${looks.map((l) => l.size.join('x')).join(', ')}`)
+  }
 
   const shift = shiftOf(outsideKinds, isPaint)
   const variants = colours.map((c) => ({
