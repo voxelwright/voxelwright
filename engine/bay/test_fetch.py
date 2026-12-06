@@ -1,6 +1,6 @@
 """#704: which spatial predicate each DataSF layer is asked with. Run: `~/.village/engine/bay/venv/bin/python -m unittest test_fetch` from engine/bay.
 
-`intersects` keeps a long centreline, kerb or building that runs past a square's box (The Embarcadero and Broadway at the
+`intersects` keeps a long centreline or building that runs past a square's box (The Embarcadero and Broadway at the
 start of Course 1 were missing under `within_box`). The parcels (`landuse`) and the curbs must stay `within_box`: a parcel that
 crosses the box is a whole park or island, and bake.py would read its outer ring as no street at all (555.7_4186.5 lost 73% of
 its road); a curb polyline that crosses it is 1-3 km of park path or lake edge, a wall the carriageway cannot cross (35 squares
