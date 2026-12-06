@@ -1305,7 +1305,7 @@ try {
 
   {
     // The lamp gate (#584) reads amber off a headlamp crop for a car whose lamps draw none.
-    const { amberShare, amberGate, MAX_AMBER_SHARE } = await import('../sf/lamp-look.mjs')
+    const { amberShare, amberGate, amberOver, MAX_AMBER_SHARE } = await import('../sf/lamp-look.mjs')
     const image = (colour, share) => {
       const width = 100, height = 100, data = new Uint8Array(width * height * 4)
       for (let i = 0; i < width * height; i++) data.set(i < share * width * height ? colour : [12, 13, 16, 255], i * 4)
@@ -1315,12 +1315,12 @@ try {
     assert.equal(amberShare(image([255, 140, 40, 255], 0.01)), 0.01)
     assert.equal(amberShare(image([230, 30, 20, 255], 0.2)), 0)
     assert.equal(amberShare(image([245, 248, 255, 255], 0.2)), 0)
-    assert.throws(() => amberGate('steiner', 'headlight-l', image([255, 140, 40, 255], 0.013)), /draws 1\.30% amber/)
-    assert.ok(amberGate('steiner', 'headlight-l', image([245, 248, 255, 255], 0.2)) <= MAX_AMBER_SHARE)
+    assert.ok(amberOver(amberGate('steiner', 'headlight-l', image([255, 140, 40, 255], 0.013))), 'an amber crop is a result over the limit, not a throw')
+    assert.ok(!amberOver(amberGate('steiner', 'headlight-l', image([245, 248, 255, 255], 0.2))) && amberGate('steiner', 'headlight-l', image([245, 248, 255, 255], 0.2)) <= MAX_AMBER_SHARE)
     // The Richter's brow is its own; other crops are not read.
     assert.equal(amberGate('suv', 'headlight-l', image([255, 140, 40, 255], 0.05)), null)
     assert.equal(amberGate('steiner', 'wheel-corner', image([255, 140, 40, 255], 0.05)), null)
-    console.log('  ok   the lamp gate fails an amber headlamp crop on a car whose lamps draw none')
+    console.log('  ok   the lamp gate reports an amber headlamp crop (without throwing) on a car whose lamps draw none')
   }
 
   {

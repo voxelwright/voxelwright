@@ -122,6 +122,8 @@ export const gate = {
   id: 'trim-specks',
   defects: ['m2'],
   reads: 'capture',
+  // Blocking: old real frames fail and the current patrol's 1 speck is real.
+  blocking: true,
   async run({ id, captureDir }) {
     const reads = []
     for (const f of TRIM_FRAMES) {

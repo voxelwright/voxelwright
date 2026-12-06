@@ -57,6 +57,8 @@ export const gate = {
   id: 'mask-edge',
   defects: ['M3', 'M1'],
   reads: 'bake',
+  // Blocking: the Steiner rocker is real, and the Rove and Polygon fail crops were viewed.
+  blocking: true,
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: MAX_TEETH, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }

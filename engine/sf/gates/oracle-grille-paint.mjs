@@ -31,6 +31,8 @@ export const gate = {
   id: 'oracle-grille-paint',
   defects: ['M2', 'm3'],
   reads: 'oracle',
+  // Blocking: fails the old and the faired patrol at the retro's M2 box (525,548); the faired frame was viewed beside its albedo overlay and shows the white tabs; Richter passes.
+  blocking: true,
   async run({ oracleDir }) {
     const names = oracleShotNames(oracleDir)
     if (!names.length) return { status: 'unmeasured', limit: MAX_GRILLE_PAINT_PX, note: `no oracle shots in ${oracleDir}` }

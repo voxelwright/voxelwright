@@ -65,6 +65,8 @@ export const gate = {
   id: 'parts',
   defects: ['m9', 'm10'],
   reads: 'bake',
+  // Blocking: the Richter sill (mask view seen) and the patrol side marker (per reference) are real; cars without a `parts` field stay unmeasured.
+  blocking: true,
   async run({ id, bakeDir }) {
     const hero = heroVehicle(id)
     const bake = readBake(bakeDir, id)

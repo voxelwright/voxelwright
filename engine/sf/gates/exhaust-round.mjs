@@ -81,6 +81,8 @@ export const gate = {
   id: 'exhaust-round',
   defects: ['A-exh'],
   reads: 'bake',
+  // Report-only: a 1% facet sag on a 4 cm tip is under 1 mm, not visible.
+  blocking: false,
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: EXHAUST_LIMITS, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }

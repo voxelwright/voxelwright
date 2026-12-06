@@ -30,8 +30,10 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
     assert.ok(['bake', 'capture', 'oracle'].includes(g.reads), `${g.id} reads ${g.reads}`)
     assert.ok(Array.isArray(g.defects) && g.defects.length, `${g.id} names its defects`)
     assert.equal(typeof g.run, 'function')
+    assert.equal(typeof g.blocking, 'boolean', `${g.id} says whether it is blocking`)
   }
-  ok(`index lists ${GATES.length} gates, each with an id, defects, reads and run`)
+  assert.equal(GATES.length, 13, 'one import line per gate module')
+  ok(`index lists ${GATES.length} gates, each with an id, defects, reads, blocking and run`)
 }
 
 // ── The runner ──
@@ -51,18 +53,48 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
   assert.deepEqual([passed.status, passed.measure, passed.limit, passed.defects], ['pass', 0.1, 0.2, ['Z1']])
   const r = (status) => ({ status })
   assert.equal(scorecardExit([r('pass'), r('n/a')]), 0)
-  assert.equal(scorecardExit([r('pass'), r('unmeasured')]), 2)
-  assert.equal(scorecardExit([r('unmeasured'), r('fail')]), 1, 'a fail outranks an unmeasured')
+  assert.equal(scorecardExit([r('pass'), r('unmeasured')]), 0, 'unmeasured never fails a run')
+  assert.equal(scorecardExit([{ status: 'unmeasured', blocking: true }, { status: 'n/a', blocking: true }]), 0, 'nor does n/a, even on a blocking gate')
+  assert.equal(scorecardExit([{ status: 'unmeasured', blocking: true }, { status: 'fail', blocking: true }]), 1, 'a blocking fail fails beside an unmeasured')
   assert.equal(scorecardExit([]), 0)
-  const card = await runGates({ id: 'x', captureDir: tmp, gates: [fake('capture', () => ({ status: 'fail', measure: 3, limit: 1, where: '/a.png' })), fake('oracle', () => ({ status: 'pass' }))] })
+  const card = await runGates({ id: 'x', captureDir: tmp, gates: [{ ...fake('capture', () => ({ status: 'fail', measure: 3, limit: 1, where: '/a.png' })), blocking: true }, fake('oracle', () => ({ status: 'pass' }))] })
   assert.equal(card.exit, 1)
   assert.deepEqual(card.counts, { pass: 0, fail: 1, unmeasured: 1, 'n/a': 0 })
   const paths = writeScorecard(join(tmp, 'card'), card)
   assert.equal(JSON.parse(readFileSync(paths.json, 'utf8')).exit, 1)
   const text = readFileSync(paths.text, 'utf8')
-  assert.match(text, /FAIL\s+fake-capture\s+Z1\s+3\s+1/); assert.match(text, /-> \/a\.png/); assert.match(text, /0 pass, 1 fail, 1 unmeasured, 0 n\/a; exit 1/)
+  assert.match(text, /FAIL\s+fake-capture\s+Z1\s+3\s+1/); assert.match(text, /-> \/a\.png/); assert.match(text, /0 pass, 1 fail \(1 blocking\), 1 unmeasured, 0 n\/a; exit 1/)
   assert.equal(scorecardText(card), text)
-  ok('runner: missing input, a throw, a bad or bare status are unmeasured; exit 1 on fail, 2 on unmeasured; scorecard files')
+  ok('runner: missing input, a throw, a bad or bare status are unmeasured; exit 1 on a blocking fail, 0 on unmeasured; scorecard files')
+}
+
+// ── Blocking and report-only (the exit code a `-all` run takes from the scorecard) ──
+{
+  const fail = (blocking) => ({ id: `fail-${blocking}`, defects: ['Z1'], reads: 'capture', ...(blocking === undefined ? {} : { blocking }), run: () => ({ status: 'fail', measure: 3, limit: 1, where: '/a.png' }) })
+  const pass = { id: 'ok', defects: ['Z1'], reads: 'capture', blocking: true, run: () => ({ status: 'pass' }) }
+  const unmeasured = { id: 'none', defects: ['Z1'], reads: 'bake', blocking: true, run: () => ({ status: 'pass' }) }
+  const run = (gates, opts = {}) => runGates({ id: 'x', captureDir: tmp, gates, ...opts })
+  const reportOnly = await run([pass, fail(false), unmeasured])
+  assert.equal(reportOnly.exit, 0, 'a failing report-only gate exits 0')
+  assert.equal(reportOnly.counts.fail, 1, 'it is still printed and counted as a fail')
+  assert.match(scorecardText(reportOnly), /fail \(report\)\s+fail-false/); assert.match(scorecardText(reportOnly), /1 fail \(0 blocking\)/)
+  assert.equal((await run([pass, fail(true)])).exit, 1, 'a failing blocking gate exits 1')
+  assert.equal((await run([pass, fail(undefined)])).exit, 0, 'a gate that does not say is report-only')
+  assert.equal((await run([pass, fail(false)], { strict: true })).exit, 1, '--strict makes every fail count')
+  assert.equal((await run([pass, unmeasured], { strict: true })).exit, 0, 'unmeasured still never fails')
+  assert.equal(reportOnly.gates.find((g) => g.id === 'fail-false').blocking, false)
+  // The real command: an amber headlamp crop fails the blocking lamp-amber gate (exit 1); with no crop it is unmeasured (exit 0).
+  const { spawnSync } = await import('node:child_process')
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const { writePng } = await import('../sf/detail.mjs')
+  const dir = join(tmp, 'cli'); mkdirSync(join(dir, 'crops'), { recursive: true })
+  const cli = (...a) => spawnSync(process.execPath, [new URL('../sf/gates/run.mjs', import.meta.url).pathname, 'patrol', '--only', 'lamp-amber', '--capture', dir, '--out', join(tmp, 'cli-out'), ...a], { encoding: 'utf8' })
+  assert.equal(cli().status, 0, `no crop: unmeasured, exit 0 (${cli().stderr})`)
+  const amber = new Uint8Array(40 * 40 * 4); for (let i = 0; i < 1600; i++) amber.set(i < 40 ? [240, 150, 20, 255] : [30, 30, 34, 255], i * 4)
+  writeFileSync(join(dir, 'crops', 'headlight-l.png'), writePng(40, 40, amber))
+  const failing = cli()
+  assert.equal(failing.status, 1, failing.stdout + failing.stderr); assert.match(failing.stdout, /FAIL\s+lamp-amber/)
+  ok('blocking: a failing report-only gate exits 0, a failing blocking gate exits 1, --strict counts every fail, unmeasured never fails; the CLI agrees')
 }
 
 // ── Lamp amber (folded in from sf/lamp-look.mjs) ──

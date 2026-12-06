@@ -31,7 +31,7 @@ import {
   resolveWorkbenchSuite,
 } from './workbench-suites.mjs'
 import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
-import { amberGate } from './lamp-look.mjs'
+import { amberGate, amberOver } from './lamp-look.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -106,7 +106,7 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
 export function formatUsage() {
   return [
     'Usage: node engine/sf/workbench.mjs <command> [args]',
-    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard)',
+    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates] [--strict]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard; it fails the run only on a blocking gate, `--strict` on any)',
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
@@ -1537,8 +1537,12 @@ async function cmdShot(opts = {}) {
     const assetId = opts.assetId ?? flag('id')
     if (!assetId) throw new Error(`--crops for "${shotName}" needs the hero it was taken of (--id <id>): crops are per car`)
     roiTiles = extractAndWriteShotRoiCrops(fullDecoded, assetId, shotName, cropsDir)
-    // A car whose lamps draw no amber fails on an amber headlamp crop (#584), after the crop is on disk to look at.
-    for (const tile of roiTiles) amberGate(assetId, tile.roi, tile.img)
+    // A car whose lamps draw no amber is warned about an amber headlamp crop (#584); the scorecard's lamp-amber gate
+    // is the result, so the run goes on and writes it.
+    for (const tile of roiTiles) {
+      const share = amberGate(assetId, tile.roi, tile.img)
+      if (amberOver(share)) console.error(`warning: hero "${assetId}" crop ${tile.roi} draws ${(share * 100).toFixed(2)}% amber; its lamps (sf/hero-vehicles.mjs) have no brow and white side lenses (the lamp-amber gate reports it)`)
+    }
     if (roiTiles.length) {
       cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
       if (!opts.deferContactSheet) {
@@ -1949,7 +1953,7 @@ async function cmdRun() {
       }
     }
     const { runGates, writeScorecard, scorecardText } = await import('./gates/run.mjs')
-    const card = await runGates({ id: resolved.assetId, bakeDir: assetDir, captureDir: outDir, oracleDir })
+    const card = await runGates({ id: resolved.assetId, bakeDir: assetDir, captureDir: outDir, oracleDir, strict: hasFlag('strict') })
     scorecardInfo = { ...writeScorecard(outDir, card), counts: card.counts, exit: card.exit }
     console.error(scorecardText(card))
     process.exitCode = card.exit

@@ -1,5 +1,5 @@
 // The lamp signature gate (#584, `sf/lamp-look.mjs`) in the scorecard: on a car whose lamps draw no amber, the share of
-// lit amber pixels in its headlamp crops. The workbench also throws on it while it writes the crops.
+// lit amber pixels in its headlamp crops. The workbench only warns while it writes the crops; this gate is the result.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readPng } from '../detail.mjs'
@@ -10,6 +10,8 @@ export const gate = {
   id: 'lamp-amber',
   defects: ['m1'],
   reads: 'capture',
+  // Blocking: fails the old patrol (0.98%); proven before the scorecard existed.
+  blocking: true,
   async run({ id, captureDir }) {
     const lamps = heroLamps(id)
     if (!lamps) return { status: 'unmeasured', note: `no hero "${id}" in sf/hero-vehicles.mjs` }

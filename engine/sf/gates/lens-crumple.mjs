@@ -50,6 +50,8 @@ export const gate = {
   id: 'lens-crumple',
   defects: ['M4'],
   reads: 'bake',
+  // Report-only: the limit is the lane's own midpoint and its fails on the current cars were not viewed.
+  blocking: false,
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: MAX_MEDIAN_DEG, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }

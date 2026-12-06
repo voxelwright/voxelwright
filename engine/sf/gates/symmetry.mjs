@@ -81,6 +81,8 @@ export const gate = {
   id: 'symmetry',
   defects: ['m4'],
   reads: 'bake',
+  // Report-only: its fails on Pious, Adler and Furia (lamp imbalance, Furia paint p95) were not viewed at full size; promote when a crop confirms them.
+  blocking: false,
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: SYMMETRY_LIMITS, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }

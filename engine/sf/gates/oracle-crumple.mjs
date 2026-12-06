@@ -8,6 +8,8 @@ export const gate = {
   id: 'oracle-crumple',
   defects: ['B2'],
   reads: 'oracle',
+  // Blocking: fails the old patrol source (0.41); proven before the scorecard existed.
+  blocking: true,
   async run({ oracleDir }) {
     const report = oracleReport(oracleDir)
     if (!report?.shots?.length) return { status: 'unmeasured', limit: SMOOTHNESS_DEFAULTS.maxCrumple, note: `no defects.json in ${oracleDir}` }

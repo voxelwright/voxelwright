@@ -70,6 +70,8 @@ export const gate = {
   id: 'night-lamps',
   defects: ['m21'],
   reads: 'capture',
+  // Blocking: fails Pious 0.49 and Furia 0.20 (overlays viewed, both real) and an old patrol with no bloom.
+  blocking: true,
   async run({ captureDir }) {
     const parts = []
     for (const [kind, shot] of [['head', 'night-head-on'], ['tail', 'night-tail-on']]) {

@@ -102,6 +102,8 @@ export const gate = {
   id: 'door-handles',
   defects: ['B4'],
   reads: 'bake',
+  // Blocking: fails the old patrol and the old Steiner bakes, both real; the current cars pass.
+  blocking: true,
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     const limit = { handlesPerDoor: 1, handle: BAKED_LIMITS.handle, minFill: MIN_FILL, band: BAKED_LIMITS.band }

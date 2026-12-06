@@ -148,6 +148,8 @@ export const gate = {
   id: 'night-spill',
   defects: ['M9'],
   reads: 'capture',
+  // Blocking: the old patrol fails for real; strobes stay unmeasured until the workbench clock is pinned.
+  blocking: true,
   async run({ id, captureDir }) {
     const parts = []
     if (heroLamps(id)) parts.push(measureLamp('tail', captureDir), measureLamp('head', captureDir))

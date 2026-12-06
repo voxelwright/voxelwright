@@ -92,6 +92,8 @@ export const gate = {
   id: 'tyres',
   defects: ['m13', 'M6'],
   reads: 'bake',
+  // Report-only: the fixed .25-.34 sidewall band is wrong for SUVs and trucks; the wheel-system branch will give it per-car limits from each car's tyre spec.
+  blocking: false,
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: TYRE_LIMITS, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }
