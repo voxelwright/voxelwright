@@ -1,5 +1,5 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
-import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
@@ -122,20 +122,72 @@ export const kindsOf = (f: Fine): Uint16Array | null => {
   return kinds.length === f.size[0] * f.size[1] * f.size[2] ? kinds : null
 }
 /**
- * What a look may be, whoever's record says it: at most 8 parts, 8 million cells in a part and 12 million in all (a
- * car's outside at 2.5 cm and its cabin at 1.25 cm are 5 million), and at most 1.5 million of them filled (a look is
- * a thing's outside: every filled cell may cost a page six faces to make and to hold, and a record is read by every
- * page that joins its world).
+ * What a look may be, whoever's record says it: a kept car's bake, a thing made by typing (make/alive.mjs) and a
+ * look from the shared world. Each limit is on what a look costs a page, counted over the parts a page wears (a
+ * part of `per` 4 or more: hero-limits.mjs `isWornLook`; the coarser levels are small and drawn far):
+ *
+ * - `FINE_PARTS`: at most 8 parts.
+ * - `FINE_PART_CELLS`, 5 million cells in a part's box. The box, not what is filled, is what grows the page's dense
+ *   copies of a part (2 bytes a cell, held twice for a worn cabin), the smoother's Wasm (22-26 bytes a cell of the box
+ *   padded 7 a side, measured in Node on the Polygon's 6.74 million cell cabin: 194 MB, peaking as the car is worn)
+ *   and the shared world's dense send (door.mjs and serve.mjs `FINE_MOST`, 16 MB a part). 5 million is a ratchet just
+ *   above today's largest worn part (the Polygon's cabin, cropped to its cells with its floor slab cut: 4.29 million,
+ *   #584), not a phone measurement: about 150 MB of smoother and 10 MB a dense copy.
+ * - `FINE_CELLS`, 12 million cells in all the worn parts' boxes.
+ * - `FINE_FACES`, 1 million exposed faces (a filled cell's side on an empty cell or the box's edge) across the worn
+ *   parts. Faces are what a page makes, holds on the GPU and sorts, and what the record's runs and surface words
+ *   follow. Measured on the bakes of 2026-12-05: Polygon 436 thousand, Steiner 290 thousand, Furia 247 thousand.
+ *
+ * Filled cells are not limited: most of a solid look's cells are inside it and cost no face, no run and no GPU byte
+ * (87 % of the Polygon's cabin), and a limit on them rewarded hollowing, which doubles the faces (#584).
  */
-export const FINE_PARTS = 8, FINE_PART_CELLS = 8_000_000, FINE_CELLS = 12_000_000, FINE_FILLED = 1_500_000
+export const FINE_PARTS = 8, FINE_PART_CELLS = 5_000_000, FINE_CELLS = 12_000_000, FINE_FACES = 1_000_000
 const KEPT = /^[0-9a-f]{64}$/
 const cellsOf = (f: { size: readonly number[] }) => f.size[0] * f.size[1] * f.size[2]
-/** Whether parts are within what a look may be, by their sizes alone. */
-export const fineWithin = (parts: readonly { size: readonly number[] }[]) => parts.length <= FINE_PARTS && parts.every((f) => cellsOf(f) <= FINE_PART_CELLS) && parts.reduce((n, f) => n + cellsOf(f), 0) <= FINE_CELLS
 /** Which looks a page wears is hero-limits.mjs's (`wornLooks`); the bake counts those against `lookWithin`. */
 export { FINE_LOOK_PER, isWornLook, wornLooks } from './hero-limits.mjs'
-/** Whether parts holding `filled` filled cells in all are within what a look may be. */
-export const lookWithin = (parts: readonly { size: readonly number[] }[], filled: number) => fineWithin(parts) && filled <= FINE_FILLED
+/** Which of a look's limits its parts break by their sizes alone (null for none), in words for a warning or an error. */
+export function fineOver(parts: readonly { size: readonly number[]; per: number }[]): string | null {
+  if (parts.length > FINE_PARTS) return `${parts.length} parts (most ${FINE_PARTS})`
+  let all = 0
+  for (const f of parts) {
+    if (!isWornLook(f)) continue
+    const n = cellsOf(f)
+    if (n > FINE_PART_CELLS) return `a part of ${f.size.join('x')} is ${n} cells (most ${FINE_PART_CELLS} a part)`
+    all += n
+  }
+  return all > FINE_CELLS ? `its parts are ${all} cells (most ${FINE_CELLS} in all)` : null
+}
+/** Whether parts are within what a look may be, by their sizes alone. */
+export const fineWithin = (parts: readonly { size: readonly number[]; per: number }[]) => fineOver(parts) === null
+/** Which of a look's limits parts with `faces` exposed faces across them break (null for none), in words. */
+export const lookOver = (parts: readonly { size: readonly number[]; per: number }[], faces: number) =>
+  fineOver(parts) ?? (faces > FINE_FACES ? `${faces} exposed faces (most ${FINE_FACES})` : null)
+/** Whether parts with `faces` exposed faces across them are within what a look may be. */
+export const lookWithin = (parts: readonly { size: readonly number[]; per: number }[], faces: number) => lookOver(parts, faces) === null
+/**
+ * A part's exposed faces: each side of a filled cell on an empty cell or on the box's edge (`kinds[(y * d + z) * w + x]`).
+ * Always even (six a cell, less two for each pair that touch). One pass, no allocation: 26 ms on a 5 million cell box
+ * on knz-omarchy (Node 26), as long as counting its filled cells took.
+ */
+export function exposedFaces(kinds: ArrayLike<number>, [w, h, d]: readonly number[]): number {
+  const row = w, layer = w * d
+  let n = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+    const base = y * layer + z * row
+    for (let x = 0; x < w; x++) {
+      const i = base + x
+      if (!kinds[i]) continue
+      if (x === 0 || !kinds[i - 1]) n++
+      if (x === w - 1 || !kinds[i + 1]) n++
+      if (z === 0 || !kinds[i - row]) n++
+      if (z === d - 1 || !kinds[i + row]) n++
+      if (y === 0 || !kinds[i - layer]) n++
+      if (y === h - 1 || !kinds[i + layer]) n++
+    }
+  }
+  return n
+}
 /** A part's size and grain are what the piece drawer can draw: at most 1023 cells a side. */
 const fineShape = (f: Partial<Fine>) => finite(f.size, 3) && f.size.every((v) => Number.isInteger(v) && v > 0 && v <= 1023) && typeof f.per === 'number' && Number.isInteger(f.per) && f.per >= 1 && f.per <= 16 && finite(f.low, 3)
 /** A number the core can read: finite as the 32-bit number it becomes there (1e300 is finite here and endless there, and the core then takes none of the motor). */
@@ -974,6 +1026,7 @@ export function living(o: {
   const EMPTY_FINE_CELLS = new Uint16Array(0)
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
+  const facesCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
   const filledOf = (kinds: Uint16Array) => {
     let n = filledCache.get(kinds)
@@ -981,6 +1034,12 @@ export function living(o: {
     n = 0
     for (let i = 0; i < kinds.length; i++) if (kinds[i]) n++
     filledCache.set(kinds, n)
+    return n
+  }
+  /** A part's exposed faces, counted once per cells array (a car is worn again each time it wakes). */
+  const facesOf = (kinds: Uint16Array, size: readonly number[]) => {
+    let n = facesCache.get(kinds)
+    if (n === undefined) { n = exposedFaces(kinds, size); facesCache.set(kinds, n) }
     return n
   }
   const glassOf = (kinds: Uint16Array, [w, , d]: readonly number[]) => {
@@ -1327,10 +1386,11 @@ export function living(o: {
   }
   const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array }[]) => {
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
-    // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
-    let filled = 0
-    for (const f of parts) filled += filledOf(f.kinds)
-    if (!lookWithin(parts, filled)) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
+    // Within what a look may be, counted before any of it is made into faces: its parts' boxes, and their exposed faces.
+    let faces = 0
+    for (const f of parts) if (isWornLook(f)) faces += facesOf(f.kinds, f.size)
+    const over = lookOver(parts, faces)
+    if (over) { console.warn(`a look of ${parts.length} parts is more than a look may be (${over}): the thing is drawn as its own cells`); return }
     const carveWheels = rollsOnCarWheels(thing.motor, thing.controls)
     let primaryOrig: OrigSkin | undefined
     let insideOrig: OrigSkin['inside'] | undefined

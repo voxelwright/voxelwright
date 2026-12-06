@@ -27,6 +27,8 @@ import { GLASS, cabinKind as k, grey, hue } from './cabin-kinds.mjs'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
+/** How deep the cabin's floor is under its top (metres): what the driver sees of it, and a little more. */
+export const FLOOR_DEPTH = 0.03
 
 /** Each car's own: its colours, its screens, its wheel's spokes. The heroes' are their entries'. */
 export const CABINS = {
@@ -131,6 +133,9 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false, modular
   }
   const beltLow = beltOf(glassLow, faceLow), beltHigh = beltOf(glassHigh, faceHigh)
   const floorY = Math.max(sy - 0.17, (lo[1] + 2 / per) / 10)
+  // Nothing is laid more than `FLOOR_DEPTH` under the floor's top: where the seats stand high over the box's foot (the
+  // Polygon's 30 cm), the floor was a solid slab down to the outside's pan that no window shows (#584).
+  const under = floorY - FLOOR_DEPTH
 
   // (Its pillars are the outside look's own: their inner faces, lined dark (sf/sculpt-cars.mjs `hollowShell`). A bar
   // of trim laid over them here stood a hand wide in the driver's eye once what lies near the glass was cut.)
@@ -380,6 +385,7 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false, modular
   let laid = 0
   for (let y = 0; y < h; y++) {
     const Y = (lo[1] + (y + 0.5) / per) / 10, sy_ = oy(Y)
+    if (Y < under) continue
     for (let z = 0; z < d; z++) {
       const Z = (lo[2] + (z + 0.5) / per) / 10
       for (let x = 0; x < w; x++) {
@@ -505,4 +511,102 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false, modular
     return pairs
   }
   return { kinds: out, laid, foot: [+footX.toFixed(3), +footY.toFixed(3)], surfaceOf }
+}
+
+/**
+ * A look cut to the box of its filled cells (#584): `{ kinds, size, per, low }` and its surface words (`[corner, word]`
+ * pairs keyed `(cy * (d + 1) + cz) * (w + 1) + cx`, as `surfaceOf` writes them). The box, not what is filled, is what a
+ * worn look costs a page (living.ts `FINE_PART_CELLS`), and a cabin laid in fixed fractions of the outside's box is
+ * mostly air at its edges. The cells and their places are unchanged: `low` moves by the cells cut, so every cell is
+ * where it was in the body, and each surface word keeps its corner. A surface word on a corner of no filled cell
+ * cannot be kept and throws (`surfaceOf` writes none). Returns `{ kinds, size, low, surface, cut }`, `cut` the cells
+ * taken off the low side, or the look as it was when it holds no filled cell.
+ */
+export function cropToFilled({ kinds, size, per, low }, surface = null) {
+  const [w, h, d] = size, lo = [w, h, d], hi = [-1, -1, -1]
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+    const row = (y * d + z) * w
+    for (let x = 0; x < w; x++) {
+      if (!kinds[row + x]) continue
+      if (x < lo[0]) lo[0] = x; if (x > hi[0]) hi[0] = x
+      if (y < lo[1]) lo[1] = y; if (y > hi[1]) hi[1] = y
+      if (z < lo[2]) lo[2] = z; if (z > hi[2]) hi[2] = z
+    }
+  }
+  if (hi[0] < 0) return { kinds, size: [...size], low: [...low], surface, cut: [0, 0, 0] }
+  const [cw, ch, cd] = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1]
+  const out = new Uint16Array(cw * ch * cd)
+  for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) {
+    const from = ((y + lo[1]) * d + z + lo[2]) * w + lo[0]
+    out.set(kinds.subarray(from, from + cw), (y * cd + z) * cw)
+  }
+  let moved = surface
+  if (surface?.length) {
+    moved = new Uint32Array(surface.length)
+    const W = w + 1, D = d + 1, CW = cw + 1, CD = cd + 1
+    for (let i = 0; i < surface.length; i += 2) {
+      const key = surface[i], cx = key % W - lo[0], cz = Math.floor(key / W) % D - lo[2], cy = Math.floor(key / (W * D)) - lo[1]
+      if (cx < 0 || cy < 0 || cz < 0 || cx > cw || cy > ch || cz > cd) throw new Error(`a surface word at corner ${key} is on no filled cell of the look`)
+      moved[i] = (cy * CD + cz) * CW + cx
+      moved[i + 1] = surface[i + 1]
+    }
+  }
+  return { kinds: out, size: [cw, ch, cd], low: low.map((v, a) => v + lo[a] / per), surface: moved, cut: lo }
+}
+
+/**
+ * A cabin's cells buried in its outside look (#584): the bake lays the cabin, then the outside's chassis
+ * (bake-mesh.mjs `buildMechanicalInterior`) into what was the cabin's air, so cabin cells came to lie inside the
+ * chassis' solid, drawn under its skin (284 thousand on the Polygon). Each cabin cell whose outside cell is `deep`
+ * cells or more inside the outside's solid along every axis (every outside cell within `deep` of it filled, the box's
+ * edge counting as air) is emptied; a smoothed skin moves its corners at most 1.5 cells, so none of them can show.
+ * `inside` and `outside` are `{ kinds, size, per, low }` in the body's cells. Empties in place; returns how many.
+ */
+export function dropBuried(inside, outside, deep = 2) {
+  const [W, H, D] = outside.size, n = W * H * D
+  // The outside's solid shrunk by `deep` along x, then z, then y: one pass a axis over a running count of the filled.
+  let solid = new Uint8Array(n)
+  for (let i = 0; i < n; i++) solid[i] = outside.kinds[i] ? 1 : 0
+  const shrink = (src, len, stride, lines) => {
+    const out = new Uint8Array(n)
+    for (const base of lines) {
+      let run = 0
+      for (let t = -deep; t < len; t++) {
+        const ahead = t + deep
+        if (ahead < len) run = src[base + ahead * stride] ? run + 1 : 0
+        else run = 0
+        // `run` counts the filled up to `ahead`; t is buried along this line when the 2 * deep + 1 cells about it are.
+        if (t >= 0 && run >= 2 * deep + 1) out[base + t * stride] = 1
+      }
+    }
+    return out
+  }
+  const linesOf = (axis) => {
+    const out = []
+    for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) {
+      if ((axis === 0 && x) || (axis === 1 && z) || (axis === 2 && y)) continue
+      out.push((y * D + z) * W + x)
+    }
+    return out
+  }
+  solid = shrink(solid, W, 1, linesOf(0))
+  solid = shrink(solid, D, W, linesOf(1))
+  solid = shrink(solid, H, W * D, linesOf(2))
+  const [w, h, d] = inside.size, per = inside.per, P = outside.per
+  let dropped = 0
+  for (let y = 0; y < h; y++) {
+    const Y = Math.floor(((y + 0.5) / per + inside.low[1] - outside.low[1]) * P)
+    if (Y < 0 || Y >= H) continue
+    for (let z = 0; z < d; z++) {
+      const Z = Math.floor(((z + 0.5) / per + inside.low[2] - outside.low[2]) * P)
+      if (Z < 0 || Z >= D) continue
+      for (let x = 0; x < w; x++) {
+        const i = (y * d + z) * w + x
+        if (!inside.kinds[i]) continue
+        const X = Math.floor(((x + 0.5) / per + inside.low[0] - outside.low[0]) * P)
+        if (X >= 0 && X < W && solid[(Y * D + Z) * W + X]) { inside.kinds[i] = 0; dropped++ }
+      }
+    }
+  }
+  return dropped
 }
