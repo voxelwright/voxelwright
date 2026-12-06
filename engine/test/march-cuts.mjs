@@ -15,7 +15,12 @@
 // No timing: a shared GPU makes a millisecond bound flake. scripts/frame-ledger.mjs --only march measures the time.
 //
 //   node sf/build.mjs --fast --reuse dist-sf --out /tmp/sf-cuts && node test/march-cuts.mjs --dist /tmp/sf-cuts
-//   node test/march-cuts.mjs [--dist dist-sf] [--headed]
+//   node test/march-cuts.mjs [--dist dist-sf] [--headed] [--soft]
+//
+// --soft only compiles: the page is opened on Chrome's software WebGPU adapter (SwiftShader, on the CPU), which takes
+// no GPU turn, and every switch and every SHADE_CUT group is swapped in once. A shader that does not compile says so
+// in a minute, where the queue for the GPU can be twenty. The place is never whole there in any time worth waiting,
+// so nothing is compared.
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
@@ -37,13 +42,36 @@ const railAt = (s) => {
 }
 
 const site = await plain(dist, '127.0.0.1', 0)
-const back = await turn()
+const soft = has('soft')
+// (Two minutes is as long as a lane waits for the GPU: without a turn by then, do something else and come back.)
+const back = soft ? () => {} : await Promise.race([turn(), new Promise((done) => setTimeout(() => done(null), 120_000))])
+if (!back) { console.error('march-cuts: no GPU turn within two minutes: nothing checked'); site.stop(); process.exit(75) }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await chromium.launch({ ...CHROME, ...(soft ? { args: [...(CHROME.args ?? []), '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader'] } : {}), headless: !has('headed') })
 try {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })).newPage()
   page.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
+  page.on('console', (m) => { if (/Error while parsing WGSL|GPUPipelineError|is invalid due to/.test(m.text())) console.log(`  page ${m.type()}: ${m.text().slice(0, 1200)}`) })
   await page.goto(`${site.url}/sf/index.html?hour=22&rain=0&fog=0.1&rest=0&headless=1`, { waitUntil: 'domcontentloaded', timeout: 120_000 })
+  if (soft) {
+    await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || globalThis.engine?.march, null, { timeout: 300_000 })
+    const variants = [{}, { NEAR_PROBES: 'false' }, { SUN_SPANS: 'false' }, { OCTANT_SKIP: 'false' }, { LAZY_MIRROR_SKY: 'false' }, { MARK_CROSSINGS_LAZY: 'false' }, ...[1, 2, 4, 8, 16, 32, 64, 128, 254, 256, 512].map((bits) => ({ SHADE_CUT: `${bits}u` })), {}]
+    const got = await page.evaluate(async (variants) => {
+      const e = globalThis.engine
+      if (!e?.march) return [`the page did not open: ${document.body?.innerText?.slice(0, 300)}`]
+      const wrong = []
+      for (const consts of variants) {
+        const met = new Set()
+        const swap = (w) => { for (const [name, value] of Object.entries(consts)) w = w.replace(new RegExp(`const ${name}: (\\w+) = [^;]+;`), (_, type) => { met.add(name); return `const ${name}: ${type} = ${value};` }); return w }
+        try { await e.march.reshade(swap, swap) } catch (error) { wrong.push(`${JSON.stringify(consts)}: ${String(error?.message ?? error).slice(0, 600)}`); continue }
+        for (const name of Object.keys(consts)) if (!met.has(name)) wrong.push(`no \`const ${name}\` line in the march's shaders`)
+        await new Promise((done) => setTimeout(done, 300))
+      }
+      return wrong
+    }, variants)
+    check(got.length === 0, `on the software adapter the march compiles as shipped and with each of ${variants.length - 2} switches and groups swapped in${got.length ? `:\n       ${got.join('\n       ')}` : ''}`)
+    throw new Error('soft: compiled only')
+  }
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
   if (await page.evaluate(() => globalThis.engine.explore.state !== 'in')) await page.evaluate(() => globalThis.engine.explore.go())
   await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 })
@@ -101,7 +129,7 @@ try {
     check(got.noSkip.differ <= MAY_DIFFER, `${name}: the octant skip changes ${(100 * got.noSkip.differ).toFixed(3)}% of the picture (at most ${100 * MAY_DIFFER}%)`)
     check(got.faults === 0, `${name}: no WebGPU fault (${got.faults})`)
   }
-} catch (error) { failures.push(String(error?.stack ?? error)) } finally { await browser.close().catch(() => {}); site.stop(); back() }
+} catch (error) { if (error?.message !== 'soft: compiled only') failures.push(String(error?.stack ?? error)) } finally { await browser.close().catch(() => {}); site.stop(); back() }
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('march-cuts: ok')
 process.exit(0)

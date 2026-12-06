@@ -113,7 +113,11 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   tiles a frame can redraw. `march-shade.ts` `sunlitSoft` uses a coarse-to-edge 4-tap diamond early-exit, estimates
   blocker distance (`r - d`) from `sunMap` depths with receiver-plane slope bias, and scales an 8-tap golden-angle
   Vogel PCF kernel clamped along `visSurfTag` plane boundaries so penumbras soften cleanly without leaking across
-  distinct voxel planes or thin walls.
+  distinct voxel planes or thin walls. Before any of those taps it reads one texel of the maps' spans (`sun-spans.ts`,
+  #704: least and greatest depth for each 8 x 8 texels and four round them, written by a compute pass after each batch
+  of tiles) and answers at once where the point is past the greatest or short of the least by more than a tap's slope
+  can take off: the taps' own answer. The spans are read only while `Globals.sunMaps` bit 1 says they are live (every
+  tile drawn by the compute pass); `?sunspans=0` reads the map for every point.
 - Dynamic shadows (`dynamic-shadows.ts`): casters are only `falling.castShadows` and `folk.castShadows`; the only
   receiver is the march (`sampleDynamicSunShadow` in `march-shade.ts`). Wheels, crumbs, rubble, smoke, grass, water
   and the far model cast nothing; pieces, people, grass and water receive nothing.
@@ -135,5 +139,10 @@ timer read "0.01 to 10 ms for the same work". Measured in headless Chrome WebGPU
 1280×720, 19.9% reflective coverage): compacted split reflections `45.99 ms` vs inline `58.76 ms` (`1.28×` faster),
 matte-only scene `0` tiles / `0` indirect workgroups, parity `mirrorRmse = 0.0033`, `matteRmse = 0.0000`, 2×2 Bayer
 temporal rough GGX `f0→1 RMSE 0.0390 → f10→11 0.0084` (`0.22×`), `0` reallocs across dynamic resolution changes.
+Measured 2026-12-05 by `scripts/frame-ledger.mjs --only march` (#704, Embarcadero chase view, 10 PM, M1 Pro): the
+march costs about 23 ms a rendered megapixel of the frame's 31: shading 15.2 (sun shadow taps 5.1, normals fitted from
+neighbour cells 3.4, autotile and bevels 2.7, road marks 2.1, mirrors 1.5, haze 1.2, the lighting itself 3.8), the
+visibility trace 6.8 (the rays the sparse fill could not answer for are 5.5 of it), the beam 1.4, split reflections
+1.5, GTAO 0.3. `cell-engine` has the table and the cuts made from it.
 Claimed with no measurement: `volumetric-clouds.ts` "< 0.5 ms",
 `sky-lut.ts` "near 0 ms", `gpu-particles.ts` "< 0.5 ms on Apple Silicon".

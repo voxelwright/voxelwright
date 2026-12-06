@@ -31,12 +31,12 @@ fn cs_sun_spans(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id)
   if (wid.z >= spanTiles.count) { return; }
   let tile = spanTiles.tile[wid.z];
   let at = (vec2i(tile.xy) * ${TILE_SPANS} - 1 + vec2i(lid.xy) + ${SUN_SPAN_SIDE}) & vec2i(${SUN_SPAN_SIDE - 1});
-  let from = at * ${SUN_SPAN} - ${SUN_SPAN_REACH} + ${SUN_SIDE};
+  let first = at * ${SUN_SPAN} - ${SUN_SPAN_REACH} + ${SUN_SIDE};
   var least = 3.0e38;
   var most = -3.0e38;
   for (var y = 0; y < ${SUN_SPAN + 2 * SUN_SPAN_REACH}; y++) {
     for (var x = 0; x < ${SUN_SPAN + 2 * SUN_SPAN_REACH}; x++) {
-      let r = textureLoad(sunMap, (from + vec2i(x, y)) & vec2i(${SUN_SIDE - 1}), i32(tile.z), 0).r;
+      let r = textureLoad(sunMap, (first + vec2i(x, y)) & vec2i(${SUN_SIDE - 1}), i32(tile.z), 0).r;
       least = min(least, r);
       most = max(most, r);
     }

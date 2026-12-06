@@ -12,7 +12,25 @@ parts") has the reading in full. Embarcadero chase camera, 10 PM, M1 Pro, Chrome
 The whole frame cost 15.9 ms + 31.4 ms a rendered megapixel there, and the march is three quarters of the second
 figure.
 
-MEASURED_TABLE
+| Part of the march | ms a rendered megapixel |
+|---|---|
+| Shading, all of it | 15.2 (and about 1 ms that does not grow) |
+| in it: the sun's shadow taps | 5.1 |
+| in it: normals fitted from neighbour cells | 3.4 |
+| in it: autotile and bevels | 2.7 |
+| in it: road marks | 2.1 |
+| in it: mirrors' sky and glints | 1.5 |
+| in it: haze and aerial perspective | 1.2 |
+| in it: the lighting itself with its GI, ReSTIR and GTAO lookups | 3.8 |
+| Visibility trace, all of it | 6.8 |
+| in it: one ray in four pixels | 2.8 |
+| in it: the flat fill between them | 1.0 |
+| in it: the rays the fill could not answer for | 5.5 |
+| The beam, a quarter of the size each way | 1.4 |
+| Split reflections, half size | 1.5 |
+| GTAO, half size | 0.3 |
+
+@@CENSUS_TABLE@@
 
 How to read it: a part's cost was got by leaving it out and timing the frame, so parts that overlap on the GPU are
 each credited with a little of the other, and repeats of one part ranged over about 1 ms. Trust an order of size
@@ -35,8 +53,10 @@ and a ranking, not a tenth of a millisecond.
 | **Draw half the pixels and rebuild the rest from the last frame** (checkerboard) | Rainbow Six Siege: "up to 50% faster rendering times without great quality loss" (the talk's abstract; hardware and resolution not given) [R6-CB]. | Trace and shading together, 23.4 ms a megapixel. | Not built. It is the same decision as the render scale: the temporal upscaler already rebuilds a frame from fewer pixels. One or the other, and P1 owns it. |
 | **Shade a surface once, not once a pixel a frame** | Texel or object-space shading: the costs that depend only on where a surface is (its colour, its fitted normal, its shadow) are kept in the surface's own space and reused *(recall: Hillesland and Yang 2016, Oxide's Nitrous; not opened)*. | Colour, normals, trims, marks and shadow taps together: about 13 of shading's 15.2 ms a megapixel depend on the surface and not on the eye. | Not built. It is the only item here that could halve the shading at an equal picture; it needs a cache keyed by cell and face that survives edits. A project, not a cut. |
 
-No primary source on an open-world racer's own per-pixel budget was found in the time (Forza Horizon and Criterion's
-talks that turned up were about skies, paint and buildings). GTA V stands in for RAGE.
+Open-world racers and their frames (level of detail at speed, async compute, budgets, vehicle LODs) are in
+[open-world-racing.md](open-world-racing.md), written the same day against the whole frame; this file is the
+march's own pixels. No primary source on a racer's per-pixel budget was found for either (the Forza Horizon and
+Criterion talks that turned up were about skies, paint and buildings). GTA V stands in for RAGE.
 
 ## What follows for us
 

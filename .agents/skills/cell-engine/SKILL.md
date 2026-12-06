@@ -3221,3 +3221,78 @@ street's frame 0.02 to 0.06 ms for what strikes what and at most 0.24 ms for the
   set down on a vehicle (`taken`).
 - **Not done**: a car sent away to make room is gone, not drawn again where it lay; cable cars run to their
   clock and stop for nothing; a streetcar and a car that meet nose to nose on one lane both wait.
+
+## What a pixel of the march costs, and cuts that change no pixel (#704, December 5)
+
+The frame-cost ledger said the march was the frame and gave it one figure. `scripts/frame-ledger.mjs --only march`
+takes it apart at the Embarcadero chase view (10 PM, M1 Pro, every turn held, two repeats up to 1.3 ms apart at
+scale 0.5 and 2.5 at 0.8): the frame was 15.9 ms + 31.4 a rendered megapixel, and of the second figure the march is
+three quarters.
+
+| Part | ms a rendered megapixel | How it was costed |
+|---|---|---|
+| The beam (a quarter of the size each way) | 1.4 | its pass frozen (`march.ablate`) |
+| Visibility: one ray in four pixels | 2.8 | frozen |
+| Visibility: the flat fill between them | 1.0 | frozen |
+| Visibility: the rays the fill could not answer for | 5.5 | frozen |
+| GTAO and its depth pre-pass | 0.3 | frozen |
+| Split reflections | 1.5 | left out |
+| Shading | 15.2, and about 1 ms fixed | left out |
+| of which: the sun's shadow taps | 5.1 | compiled out (`SHADE_CUT`) |
+| normals fitted from neighbour cells | 3.4 | compiled out |
+| autotile and bevels | 2.7 | compiled out |
+| road marks | 2.1 | compiled out |
+| mirrors' sky and glints | 1.5 | compiled out |
+| haze and aerial perspective | 1.2 | compiled out |
+| the night's own lights on walls | 0 (0.7 ms fixed) | compiled out |
+| all of those at once | 11.5 | compiled out |
+| what is left: the lighting itself, the lookups of GI, ReSTIR and GTAO | 3.8 | by difference |
+| The last pass (bloom, tone map) | 1.8, and 1.1 fixed | left out |
+
+- **Shading pays for reads, not arithmetic.** With everything compiled out of it but the loads and the writes, the
+  pass costs about a millisecond at any size. Its dear parts each ask the tree or a map many times a pixel.
+- **Freeze a pass to cost it.** Leaving a pass out changes what every later pass does (no visibility, nothing to
+  shade). Not running it and leaving what it last wrote bound costs it alone, on a still view. A frozen pass must
+  be frozen only after one whole frame at the scale being measured, or its outputs are another size's.
+- **Compile a part out, do not branch round it** (as for mirrors, above): the ledger swaps a `const` line through
+  `march.reshade` and waits until the pipeline that draws is the one asked for (`march.shadeDrawn`). A variant
+  still compiling is stood in for by another, and a timing taken then is of the wrong shader.
+- **Count steps as a frame takes them.** `engine.steps()` counts one plain ray a pixel, which no frame traces.
+  `engine.stepsBy()` counts with the beam's head start and the sparse fill at work (`march.countAsDrawn`) and
+  sorts the steps by how far off what the ray met is. @@CENSUS@@
+
+Five cuts came of it, each a switch, each held by `engine/test/march-cuts.mjs` to the same picture with no clock in
+the check (`engine.marchShot`: the march alone, no jitter, no histories, compared to the byte):
+
+1. **Near probes** (`solidNear`, `kindNear` in `march-shade.ts`; `?nearprobes=0`). A wall off the grid asked 16
+   cells round it and a hill's step up to 38, each a walk from the top of the sector's tree: 13 reads in six hops.
+   All of them lie in one or two blocks of sixteen. The walk is kept as far as the block (the sector's entry and
+   the block's node) and made again only for a cell in another; the cells are asked a side at a time so those of
+   one block follow each other. Autotile's and the bevels' neighbours go the same way. @@NEAR@@
+2. **The sun maps' spans** (`sun-spans.ts`; `?sunspans=0`). A soft shadow read 8 texels to learn that a point was
+   nowhere near a shadow's edge, and 20 at one. A second map an eighth of the side holds, for each 8 x 8 texels,
+   the least and greatest depth there and four texels round it: one read answers for every texel the 8 could
+   have read, exactly (lit past the greatest by six texels' slope, dark short of the least by as much). A compute
+   pass after each batch of tiles writes the spans under and round them. @@SPANS@@
+3. **The octant skip** (`emptyOctant` in `march-trace.ts`; `?octskip=0`). In an empty child of a node the ray
+   stepped a child at a time. One test of the node's mask against a pattern says the 2 x 2 x 2 round it is empty,
+   and the step is as wide as two: at sectors, blocks of sixteen and blocks of four. Off under `PLAIN`, so
+   `test/skips.mjs` asks with it and without. @@OCTANT@@
+4. **The sky a mirror shows** was worked out for every mirror pixel and thrown away where a traced reflection
+   took its place (`?lazysky=0`). @@LAZY@@
+5. **A road mark's crossings** were looked for by walking a square's segments a second time, on most asphalt.
+   Where every line of a kind runs within 14 degrees of the first, none can cross another (a crossing is over 30
+   degrees off), and the second walk is skipped (`MARK_CROSSINGS_LAZY` in `marks.ts`). @@MARKS@@
+
+@@TOTAL@@
+
+- **`from` is a reserved word in WGSL**, and a shader that does not compile fails the whole page. The queue for the
+  GPU was twenty minutes that evening; the error came after it. `node test/march-cuts.mjs --soft` opens the page on
+  Chrome's software adapter (`--use-webgpu-adapter=swiftshader`), which takes no GPU turn, and swaps every switch
+  in once: a compile error in a minute. The place never becomes whole there in any time worth waiting, so it
+  compares nothing.
+- **Not done, and why the march is not halved.** Everything above changes no pixel. What is left of the shading
+  is mostly work that depends on where a surface is and not on the eye (its colour, trims, marks, fitted normal,
+  shadow), done again for every pixel every frame; shading it once in the surface's own space is a project
+  (`performance/references/per-pixel-cost.md`). Fewer pixels is the upscaler's question. The edge rays (5.5 ms a
+  megapixel) are the largest part untouched.
