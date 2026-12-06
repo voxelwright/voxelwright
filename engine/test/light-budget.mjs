@@ -41,7 +41,11 @@ const last = (re) => [...writes].reverse().find((w) => re.test(w.buf))
 const { FULL_LIGHT_BUDGET, LEAN, lightBudgetFor, setLightBudget, giStride, lightImportance, orderByBands } = await import('../page/light-budget.ts')
 const none = { lightsBudget: false, restirLean: false, giFarLean: false }
 let n = 0
-const ok = async (what, fn) => { setLightBudget(FULL_LIGHT_BUDGET); writes.length = 0; await fn(); n++; console.log(`ok ${n} ${what}`) }
+const failed = []
+const ok = async (what, fn) => {
+  setLightBudget(FULL_LIGHT_BUDGET); writes.length = 0; n++
+  try { await fn(); console.log(`ok ${n} ${what}`) } catch (e) { failed.push(what); console.log(`FAIL ${n} ${what}\n  ${e.message.split('\n').join('\n  ')}`) }
+}
 
 // ── GI: the stride and rays the cascades are written with ─────────────────────────────────────────────────────────
 const { createVoxelGI } = await import('../page/gi.ts')
@@ -173,4 +177,5 @@ await ok('nothing shed is the full budget, one object a set of steps', () => {
   assert.equal(lightBudgetFor({ ...none, giFarLean: true }), lightBudgetFor({ ...none, giFarLean: true }))
 })
 
+if (failed.length) { console.log(`light-budget: ${failed.length} of ${n} checks failed`); process.exit(1) }
 console.log(`light-budget: ${n} checks passed`)
