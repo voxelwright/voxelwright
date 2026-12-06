@@ -1362,7 +1362,7 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   const deposit = living.indexOf('w.piece.hero.skin.heat.deposit(at')
   const gate = living.lastIndexOf('if (w.piece.hero && speed > 50', deposit)
   assert.ok(gate > 0 && deposit - gate < 400, 'the blow deposit sits under its gate')
-  assert.match(living.slice(gate, deposit), /state\.hoodDamage >= ENGINE_FIRE/)
+  assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
   assert.match(main, /if \(!indoors && !off\.has\('puffs'\) && falling\.debugView === 'beauty'\) smoke\.draw\(/)
   const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')
