@@ -61,7 +61,7 @@ check(parseSince('30m') === 1_800_000 && parseSince('24h') === 86_400_000 && par
     input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
     pose: { x: 0, y: 10, z: 0, yaw: 0, pitch: 0 }, fov: () => 70,
     view: () => ({ eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
-    march: { pick: async () => null }, me: { on: false, feet: null, aloft: false, canopy: false },
+    march: { pickDrawn: async () => null }, me: { on: false, feet: null, aloft: false, canopy: false },
     alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
     street: () => null, worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 100, full: 0, crashed: 0 }),
     mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
@@ -287,7 +287,7 @@ try {
       pose: { x: 10, y: 12, z: 10, yaw: 0, pitch: 0 },
       fov: () => 70,
       view: () => ({ eye: [100, 120, 100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
-      march: { pick: async () => null },
+      march: { pickDrawn: async () => null },
       me: { on: false, feet: null, aloft: false, canopy: false },
       alive: {
         things: [sword, saloon],
