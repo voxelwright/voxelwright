@@ -58,8 +58,7 @@ const perf = async (page, ms = 3000) => page.evaluate(async (ms) => {
   const end = performance.now() + ms
   while (performance.now() < end) {
     await new Promise((r) => requestAnimationFrame(r))
-    const p = e.perf()
-    frames.push(p.frameMs); if (p.gpuMs) gpu.push(p.gpuMs); counts.push(e.streetMeshCount ?? 0)
+    frames.push(e.frameMs); if (e.gpuMs) gpu.push(e.gpuMs); counts.push(e.streetMeshCount ?? 0)
   }
   const med = (a) => a.length ? a.slice().sort((x, y) => x - y)[a.length >> 1] : null
   const p90 = (a) => a.length ? a.slice().sort((x, y) => x - y)[Math.floor(a.length * 0.9)] : null
