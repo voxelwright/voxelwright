@@ -31,13 +31,14 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { marksBytes, marksIn, said, squaresBytes } from './marks.mjs'
+import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
 import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
 import { seated } from './boards.mjs'
+import { loaderPage } from './loading-page.mjs'
 import { bundlePage } from './bundle.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
@@ -248,7 +249,9 @@ writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 // 50 cm blocks of paint, so a build without them fails.
 const GRAPHS = arg('graphs', join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph'))
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
-const marksMade = marksIn(GRAPHS), marks = marksBytes(marksMade)
+const bridges = bridgesBin()
+// Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
+const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: readFileSync(join(root, 'page/core.wasm')), bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
 writeFileSync(join(out, 'bay/marks.bin'), marks)
 // The squares they cover alone, embedded in the page record (page/bay.ts) and written beside tiles; marks come later.
 const squaresBin = squaresBytes(marksMade)
@@ -258,7 +261,6 @@ console.log(`  road marks: ${said(marks)}`)
 const kerbs = kerbsBytes(kerbsIn(GRAPHS))
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
-const bridges = bridgesBin()
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
 // The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
@@ -358,22 +360,12 @@ console.log(`  neighborhoods: ${placesMade.summary}`)
 const mapMade = buildMap({ releaseDir: join(out, 'sf', dirname(pointer.manifest)), graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces })
 writeFileSync(join(out, 'bay/map.bin'), mapMade.bytes)
 console.log(`  3D map & GPS: ${mapMade.summary}`)
-// The loader (page/loading.html): the realm's name and its first view under fog, there from the first byte (just after
-// the engine's canvas, which main.ts takes as the page's first). Its pictures are sf/loading.json (sf/loading.mjs),
-// each written beside the page under a name of its bytes; the loader asks for the one its window frames, and lays its
-// fog from what the page carries of them (their size, sky and skyline) before it comes. Without them its fog lies over
-// the sky's colours alone. The page's script is asked for from the head (modulepreload), so that the loader's bytes
-// before its tag do not hold its request back on a slow link.
-const loadingAt = join(root, 'sf/loading.json'), shots = existsSync(loadingAt) ? JSON.parse(readFileSync(loadingAt, 'utf8')) : null
-if (!shots) console.log('  no sf/loading.json: the loader shows no picture (node sf/loading.mjs)')
-else if (shots.release !== pointer.release) console.log(`  sf/loading.json was taken from release ${shots.release.slice(0, 12)}, not this build's ${pointer.release.slice(0, 12)}: take it again if the first view changed (node sf/loading.mjs)`)
-const escaped = realm.name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-const pictures = shots && Object.fromEntries(['wide', 'upright'].map((k) => {
-  const bytes = Buffer.from(shots[k].picture.slice(shots[k].picture.indexOf(',') + 1), 'base64'), file = `loading-${k}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}.webp`
-  put(`sf/${file}`, bytes)
-  return [k, { file, size: shots[k].size, sky: shots[k].sky, skyline: shots[k].skyline }]
-}))
-const loader = readFileSync(join(root, 'page/loading.html'), 'utf8').replaceAll('{{name}}', () => escaped).replace('/*pictures*/null', () => JSON.stringify(pictures))
+// The loader (page/loading.html, sf/loading-page.mjs): the realm's name and what each way of loading shows (the first
+// view under fog, the podium's film, the postcards), there from the first byte (just after the engine's canvas, which
+// main.ts takes as the page's first), each of its files written beside the page under a name of its bytes. The page's
+// script is asked for from the head (modulepreload), so that the loader's bytes before its tag do not hold its
+// request back on a slow link.
+const loader = loaderPage({ root, name: realm.name, release: pointer.release, put })
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
 put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}">`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))

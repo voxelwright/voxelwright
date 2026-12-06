@@ -156,12 +156,11 @@ console.log('the garages of the city')
   check(GARAGES.length >= 60 && GARAGES.every((g) => isMechanic({ n: g.name, c: 'boutique' })), `the garages opened are the city's repair and body shops (${GARAGES.length}), each found by test/sf-garage-doors.mjs`)
 }
 {
-  // The world with a bay cut: the land's cells, under the edit's (the last box or row over a cell sets it).
+  // The world with a bay cut: the land's cells, under the edit's (the last box over a cell sets it).
   const cut = (world, edit) => {
     const w = edit.words, at = new Map()
     const put = (x0, x1, y, z, kind) => { const key = y * 1e6 + z, row = at.get(key) ?? []; row.push([x0, x1, kind]); at.set(key, row) }
-    if (w[0] === 5) for (let i = 0; i < w[1]; i++) { const [x0, x1, y0, y1, z0, z1, kind] = w.slice(2 + i * 7, 9 + i * 7); for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) put(x0, x1, y, z, kind) }
-    else for (let i = 0; i < w[1]; i++) { const [x0, x1, y, z, kind] = w.slice(2 + i * 5, 7 + i * 5); put(x0, x1, y, z, kind) }
+    for (let i = 0; i < w[1]; i++) { const [x0, x1, y0, y1, z0, z1, kind] = w.slice(2 + i * 7, 9 + i * 7); for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) put(x0, x1, y, z, kind) }
     return (x, y, z) => { let k = null; for (const [x0, x1, kind] of at.get(y * 1e6 + z) ?? []) if (x >= x0 && x < x1) k = kind; return (k ?? world(x, y, z)) !== 0 }
   }
   // Ground (concrete to 40 m) and a building 20 m deep and 20 wide behind a front at (px, pz) metres facing (nx, nz).
@@ -178,7 +177,7 @@ console.log('the garages of the city')
   check(!!bay && Math.abs(bay.fit.nx + r) < 1e-9, `a shop whose front is at an angle to the grid (Mission Street, SoMa) holds a bay square to its front (${bay && `${bay.fit.widthM} by ${bay.fit.depthM} m`})`)
   if (bay) {
     const edit = bayEdit(bay), solid = cut(world, edit)
-    check(edit.words[0] === 1, `cut as rows of cells, not boxes (${edit.words[1]} rows)`)
+    check(edit.words[0] === 5, `the angled bay is cut as boxes (${edit.words[1]} of them)`)
     const way = wayIn(bay, solid)
     check(way === null, `its way in is drivable, from ${WAY_OUT / 10} m out in the street to the stop line (${way && `${way.why} at ${toRoom(bay.fit, way.at[0], way.at[2]).map(Math.round)}`})`)
     const [fx, fz] = toWorld(bay.fit, bay.lane, 40), [bx, bz] = toWorld(bay.fit, bay.lane, Math.round(bay.fit.depthM * 10) + 6)

@@ -1,0 +1,145 @@
+{
+  "release": "00de7c8760d3db0c2e9b19201703bda1bb940081eee6b4e906297b59b5283c7e",
+  "cards": [
+    {
+      "id": "ladies",
+      "title": "Alamo Square with the skyline behind, at sunset",
+      "file": "card-ladies.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": {
+        "wide": [
+          [
+            0.58,
+            0.5,
+            1.02
+          ],
+          [
+            0.44,
+            0.5,
+            1.1
+          ]
+        ],
+        "upright": [
+          [
+            0.62,
+            0.5,
+            1
+          ],
+          [
+            0.4,
+            0.5,
+            1.04
+          ]
+        ]
+      }
+    },
+    {
+      "id": "dusk",
+      "title": "Downtown at dusk, its windows lit under a red sky",
+      "file": "card-dusk.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": {
+        "wide": [
+          [
+            0.5,
+            0.52,
+            1.02
+          ],
+          [
+            0.5,
+            0.5,
+            1.12
+          ]
+        ],
+        "upright": [
+          [
+            0.46,
+            0.5,
+            1
+          ],
+          [
+            0.54,
+            0.5,
+            1.06
+          ]
+        ]
+      }
+    },
+    {
+      "id": "bridge",
+      "title": "The Golden Gate from Crissy Field before sunset",
+      "file": "card-bridge.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": {
+        "wide": [
+          [
+            0.46,
+            0.52,
+            1.02
+          ],
+          [
+            0.56,
+            0.5,
+            1.12
+          ]
+        ],
+        "upright": [
+          [
+            0.5,
+            0.5,
+            1
+          ],
+          [
+            0.6,
+            0.5,
+            1.04
+          ]
+        ]
+      }
+    },
+    {
+      "id": "neon",
+      "title": "Downtown by night in the Retrowave look",
+      "file": "card-neon.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": {
+        "wide": [
+          [
+            0.5,
+            0.5,
+            1.12
+          ],
+          [
+            0.5,
+            0.48,
+            1.02
+          ]
+        ],
+        "upright": [
+          [
+            0.54,
+            0.5,
+            1.02
+          ],
+          [
+            0.46,
+            0.5,
+            1.02
+          ]
+        ]
+      }
+    }
+  ]
+}

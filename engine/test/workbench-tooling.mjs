@@ -779,6 +779,14 @@ try {
       /GPU validation\/device fault/,
       'WebGPU faults fail loudly',
     )
+    {
+      // The dev server's kit 404 (a page module's optional, caught kit import) alone passes; with any other error it fails.
+      const kit = 'http://127.0.0.1:4000/kit/src/index.js'
+      const res = (extra = []) => ({ passed: false, failures: ['Expected 0 console errors, found 1: Failed to load resource', `Expected 0 failed requests, found 1: 404 ${kit}`, ...extra.map(e => `Expected 0 failed requests: 404 ${e.url}`)],
+        diagnostics: { consoleErrors: 1, pageErrors: 0, httpErrors: 1 + extra.length, recent: { consoleErrors: [{ text: 'Failed to load resource', url: kit }], pageErrors: [], httpErrors: [{ status: 404, url: kit }, ...extra] } } })
+      assert.equal(assertZeroSessionErrors(res(), 'kit').ok, true)
+      assert.throws(() => assertZeroSessionErrors(res([{ status: 404, url: 'http://127.0.0.1:4000/page/core.wasm' }]), 'kit+core'), /core\.wasm/)
+    }
     console.log('  ok   assertZeroSessionErrors passes clean sessions and fails loudly on HTTP/console/page/WebGPU errors')
   }
 
@@ -1291,6 +1299,26 @@ try {
       assert.ok(!/new Error\(['`]wasmBakeMesh failed/.test(src), `${file} throws describeCoreFailure, not a bare wasmBakeMesh failed`)
     }
     console.log('  ok   bake CLI waits out a slow bake, recovers a dropped one, and a missing core.wasm says what to run')
+  }
+
+  {
+    // The lamp gate (#584) reads amber off a headlamp crop for a car whose lamps draw none.
+    const { amberShare, amberGate, MAX_AMBER_SHARE } = await import('../sf/lamp-look.mjs')
+    const image = (colour, share) => {
+      const width = 100, height = 100, data = new Uint8Array(width * height * 4)
+      for (let i = 0; i < width * height; i++) data.set(i < share * width * height ? colour : [12, 13, 16, 255], i * 4)
+      return { width, height, data }
+    }
+    // The brow the steiner drew (sRGB about 255, 140, 40), then tail red and white running light, which are not amber.
+    assert.equal(amberShare(image([255, 140, 40, 255], 0.01)), 0.01)
+    assert.equal(amberShare(image([230, 30, 20, 255], 0.2)), 0)
+    assert.equal(amberShare(image([245, 248, 255, 255], 0.2)), 0)
+    assert.throws(() => amberGate('steiner', 'headlight-l', image([255, 140, 40, 255], 0.013)), /draws 1\.30% amber/)
+    assert.ok(amberGate('steiner', 'headlight-l', image([245, 248, 255, 255], 0.2)) <= MAX_AMBER_SHARE)
+    // The Richter's brow is its own; other crops are not read.
+    assert.equal(amberGate('suv', 'headlight-l', image([255, 140, 40, 255], 0.05)), null)
+    assert.equal(amberGate('steiner', 'wheel-corner', image([255, 140, 40, 255], 0.05)), null)
+    console.log('  ok   the lamp gate fails an amber headlamp crop on a car whose lamps draw none')
   }
 
   console.log('workbench-tooling: ok')

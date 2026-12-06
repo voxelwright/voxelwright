@@ -8,8 +8,16 @@
 // footprint is a pixel wide across the look and longer along it by how glancing the look is, as a texture's mip
 // level filters it. Near, the edge is a pixel's blur; far, a line fades into the road as its share of it.
 
-/** A style's low four bits (sf/marks.mjs STYLE), and its colour in the next two (0 white, 1 yellow, 2 rainbow). */
+/**
+ * A style's low four bits (sf/marks.mjs STYLE), its colour in the next two (0 white, 1 yellow, 2 rainbow), and from bit
+ * 8 its ceiling: the top of the lowest deck over it, plus one (0: none). A surface at that height less CEILING_CLEAR
+ * or over it is a deck's, and the street's mark is not drawn on it (#712: the streets under the Bay Bridge's approach
+ * painted its deck).
+ */
 export const STYLES = { whiteLine: 1, whiteDash: 2, yellowDouble: 3, crossBars: 4, crossLines: 5, railsCable: 6, rails: 7 } as const
+
+/** Where a style's ceiling begins (bit), and how far under it a surface must be for the mark to be drawn on it (cells). */
+export const CEILING_SHIFT = 8, CEILING_CLEAR = 5
 
 /** The squares the segments are filed by: 256 cells (25.6 m). */
 const SHIFT = 8
@@ -102,6 +110,8 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
   let oi = vec2i(i32(g.fog.w), i32(g.fogTint.a)) + vec2i(i32(o.x), i32(o.z));
   let lp = (ro - o) + rd * t;
   let p = vec2f(lp.x, lp.z);
+  // The surface's height in the world's cells (the march's corner is at -g.sea), against each mark's ceiling.
+  let wy = lp.y + o.y - g.sea;
   let at = oi + vec2i(floor(p));
   let gx = (at.x >> ${SHIFT}u) - i32(marks[0]);
   let gz = (at.y >> ${SHIFT}u) - i32(marks[1]);
@@ -133,6 +143,8 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
     let a = vec2f(vec2i(i32(marks[s]), i32(marks[s + 1u])) - oi);
     let b = vec2f(vec2i(i32(marks[s + 2u]), i32(marks[s + 3u])) - oi);
     let style = marks[s + 4u];
+    let ceiling = (style >> ${CEILING_SHIFT}u) & 0xffffu;
+    if (ceiling != 0u && wy >= f32(ceiling) - ${1 + CEILING_CLEAR}.0) { continue; }
     let d = b - a;
     let l = length(d);
     if (l < 0.5) { continue; }
@@ -177,6 +189,8 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
     for (var i = first; i < last; i++) {
       let s = segs + marks[marks[5] + i] * 5u;
       let kind = marks[s + 4u] & 15u;
+      let ceiling = (marks[s + 4u] >> ${CEILING_SHIFT}u) & 0xffffu;
+      if (ceiling != 0u && wy >= f32(ceiling) - ${1 + CEILING_CLEAR}.0) { continue; }
       var slot = -1;
       if (kind == 1u) { slot = 0; } else if (kind == 3u) { slot = 1; } else if (kind == 6u) { slot = 2; } else if (kind == 7u) { slot = 3; }
       if (slot < 0 || near[slot] > 12.0) { continue; }

@@ -105,7 +105,7 @@ class Marks:
             dist = math.hypot(rx - ux * tc, rz - uz * tc)
             s = int(style)
             if dist <= REACH[s & 15] + 3:
-                out.append((s & 15, s >> 4, side, t, l, dist))
+                out.append((s & 15, (s >> 4) & 3, side, t, l, dist))
         return out
 
     def paint_at(self, x, z):

@@ -15,8 +15,11 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
+import { buildDeliveryVehicle, defaultUpgrades } from '../page/delivery-vehicles.ts'
+import { numbers } from '../page/living.ts'
+import { read } from '../page/told.ts'
 import { GARAGES, DELIVERY_GARAGE, bayEdit, fitBay, garageSites, toRoom, toWorld, wayIn } from '../page/garages.ts'
-import { boxes } from '../page/edits.ts'
+import { boxes, rows } from '../page/edits.ts'
 import { writeCoreEdits } from '../page/wasm.ts'
 import { arg, has, here } from './kit.mjs'
 
@@ -49,6 +52,62 @@ function overlap(a, b) {
   const [x0, , z0, x1, , z1] = a.box
   for (let x = x0; x < x1; x += 4) for (let z = z0; z < z1; z += 4) if (inRoom(a, x, z) && inRoom(b, x, z)) return true
   return false
+}
+
+// #763: the page cuts Pacific Auto Repair before the driver gets there. The phone mover must keep
+// the opening even if its shorter edit budget retires distant rubble that the renderer still has.
+function checkPacificPhoneDoor() {
+  const site = GARAGES.find((s) => s.id === 'pacific-auto-repair')
+  const core = cityAt(site.x, site.z)
+  const bay = fitBay(site, core, walkIns.filter((w) => Math.hypot(w.x - site.x, w.z - site.z) < 52))
+  check(!!bay, 'Pacific Auto Repair holds a bay')
+  if (!bay) return
+  const { fit, door, lane } = bay
+  const solid = (x, y, z) => core.world_solid(x, y, z) !== 0
+  const x = Math.round(site.x * 10), z = Math.round(site.z * 10)
+  const [doorX, doorZ] = toWorld(fit, lane, 2)
+  const [jambX, jambZ] = toWorld(fit, door.left - 1, 0)
+  const y = fit.floorYCells + 10
+  check(solid(doorX, y, doorZ), 'the original facade is solid where the door is cut')
+  core.world_budget(2, 32, 64, 64)
+  core.world_set_focus(x + 2000, z)
+  writeCoreEdits(core, bayEdit(bay).words)
+  check(!solid(doorX, y, doorZ), 'the approach opens the Pacific garage door before edit pressure')
+  // Just over 1 MiB of recent row edits near the driver, enough to trigger solver pruning.
+  const debris = []
+  for (let py = 0; py < 210; py++) for (let pz = z; pz < z + 250; pz++) debris.push(x + 2000, x + 2001, py, pz, 7)
+  writeCoreEdits(core, rows(debris, [x + 2000, 0, z, x + 2001, 210, z + 250]).words)
+  core.world_set_focus(x, z)
+  const way = wayIn(bay, solid)
+  check(!way, `the phone mover keeps Pacific Auto Repair's drive through open after edit pressure (${way ? `${way.why} at ${way.at}` : 'clear'})`)
+  check(solid(jambX, y, jambZ), 'the jamb beside the door still collides')
+
+  const car = buildDeliveryVehicle('prius', defaultUpgrades())
+  const [startX, startZ] = toWorld(fit, lane, -45)
+  const startY = core.feet_at(startX, startZ)
+  const write = (data) => {
+    const ptr = core.edits_room(data.length)
+    new data.constructor(core.memory.buffer, ptr, data.length).set(data)
+  }
+  write(car.cells)
+  core.living_spawn(...car.size, startX, startY + 1, startZ, 0)
+  const id = core.living_last()
+  const motor = numbers(car.motor)
+  write(motor)
+  const yaw = Math.atan2(fit.nz, -fit.nx)
+  if (!id || !core.living_motor(id, motor.length) || !core.living_place(id, startX, startY + 7, startZ, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2))) {
+    throw new Error('could not spawn the car for the Pacific Auto Repair drive')
+  }
+  let depth = -45, speed = 0
+  for (let i = 0; i < 480 && depth < 30; i++) {
+    core.living_drive(id, i < 45 ? 0 : speed < 20 ? 0.45 : 0, 0, 0, 0, 0)
+    const count = core.bodies_advance(1 / 60)
+    const state = read(new Uint32Array(core.memory.buffer, core.bodies_words(), count))
+    const move = state.moves.find((m) => m.id === id)
+    if (move) depth = toRoom(fit, move.pos[0], move.pos[2])[1]
+    speed = state.live.find((l) => l.id === id)?.speed ?? speed
+  }
+  check(depth >= 30, `a car drives 3 m into Pacific Auto Repair after edit pressure (reached ${(depth / 10).toFixed(1)} m)`)
 }
 
 console.log(`${sites.length} repair and body shops in the places data`)
@@ -103,5 +162,6 @@ ${kept.map((k) => line(k.site)).join('\n')}
   check(!moved.length, `each where the places data has it (${moved.map((g) => g.id).join(', ') || 'all'})`)
 }
 check(kept.some((k) => k.site.id === DELIVERY_GARAGE), `the K3 is delivered to one of them (${DELIVERY_GARAGE})`)
+checkPacificPhoneDoor()
 if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nsf-garage-doors: all passed')

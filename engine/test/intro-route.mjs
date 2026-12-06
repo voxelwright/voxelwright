@@ -14,13 +14,14 @@
 // (Part 4 fails on the core and bridges before #712: lips of 0.4 to 0.8 m at 3,914, 4,957 and 5,262 to 5,321 m, the
 // lower roadway's height given for the upper one at 2,856 m, and no deck for a street car before Paul Avenue.)
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, openSteps, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
-import { bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../sf/bridges.mjs'
+import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, KINK_GRADE, KINK_M, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, openSteps, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
+import { AGAINST_TRAFFIC, bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../sf/bridges.mjs'
+import { STYLE, ceilingOf, coreDecks, marksIn, underDecks } from '../sf/marks.mjs'
 
 const here = new URL('..', import.meta.url).pathname
 const failures = []
@@ -142,6 +143,26 @@ test('deckHumps: a dip and a hump no step shows, and a grade or a gentle crest i
   assert.deepEqual(runs.map((f) => f.kind), ['DIP', 'CREST'], JSON.stringify(runs))
   assert.ok(runs[0].from >= 290 && runs[0].to <= 312 && runs[1].from >= 308 && runs[1].to <= 335 && Math.abs(runs[1].value) >= HUMP_GRADE, JSON.stringify(runs))
 })
+test('underDecks: a mark under a deck carries its height, cut where the deck begins and ends on whole dashes', () => {
+  // (A dashed line 100 m along x, a deck at 40 m over it from 40 to 61 m; a crossing under its west end; one in the open.)
+  const deckTop = (x, z) => (x >= 400 && x <= 610 && Math.abs(z) <= 100 ? 400 : null)
+  const { segs } = underDecks({ covers: [], segs: [[0, 0, 1000, 0, STYLE.whiteDash], [380, -60, 380, 60, STYLE.crossBars], [800, -60, 800, 60, STYLE.crossBars]] }, deckTop)
+  const said = segs.map((s) => `${s[4] & 15} ${s[0]}-${s[2]} ${ceilingOf(s[4])}`)
+  assert.deepEqual(said, ['2 0-360 null', '2 360-630 400', '2 630-1000 null', '4 380-380 null', '4 800-800 null'])
+  assert.equal(ceilingOf(STYLE.whiteDash | (1 << 4)), null, 'a colour is not a ceiling')
+})
+test('deckHumps over KINK_M: two grades meeting at a joint, which the 16 m reading passes', () => {
+  const flat = { x: [0, 0], z: [0, 600], at: [0, 600], spans: [{ from: 0, lanes: 4, layer: 1 }], metres: 600 }
+  // (Level to 300 m, then down 4%: the Bay Bridge's west span met its tower so.)
+  const joint = (x, z) => 800 - Math.round(Math.max(0, z / 10 - 300) * 0.4)
+  assert.deepEqual(deckHumps(flat, joint), [], 'under HUMP_GRADE over HUMP_M')
+  const runs = stretches(deckHumps(flat, joint, 0, flat.metres, { m: KINK_M, grade: KINK_GRADE }).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
+  assert.deepEqual(runs.map((f) => f.kind), ['CREST'], JSON.stringify(runs))
+  assert.ok(runs[0].from >= 296 && runs[0].to <= 304, JSON.stringify(runs))
+  // (The same two grades joined by a curve 100 m long: 0.04% a metre.)
+  const curved = (x, z) => { const m = z / 10 - 250; return 800 - Math.round(m <= 0 ? 0 : m < 100 ? m * m * 0.002 : (m - 50) * 0.4) }
+  assert.deepEqual(deckHumps(flat, curved, 0, flat.metres, { m: KINK_M, grade: KINK_GRADE }), [], 'a vertical curve')
+})
 test('fairedSpans: a waved run comes out even between its two ends, with the joint a ramp shares and the pier under it', () => {
   // Two ways of 100 m each along z, the second stored against the drive; down 4% with a 1.2 m shelf at their joint.
   const y = (m) => 2000 - Math.round(m * 1.6) + (m >= 80 && m <= 120 ? 48 : 0)
@@ -233,6 +254,19 @@ if (existsSync(wasm)) {
     const runs = stretches(deckHumps(route, deckAt).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
     assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% in the lane ${f.lat} m right of the line`), [])
   })
+  test('the decks the road rides have no kink a car at chase speed goes light or bottoms out over, but those listed', () => {
+    // Read over KINK_M at KINK_GRADE. Before the fixes (sf/bridges.mjs PROFILE_FIXES, core heroes.rs bb_road) eleven
+    // stood here, in every lane: on the Bay Bridge a crest of 4% at the Rincon tower (2,499 to 2,503 m) and a dip of
+    // 3.8% at its west joint (2,855 m); a dip of 3% on the upper deck's approach (3,253 m); on I-80 dips of 3.5%,
+    // 3.5% and 3.2% and a crest of 3.8% (4,119 to 4,209 m) and a crest of 3% (4,866 m); on 101 a crest of 3.7% and
+    // a dip of 3% (9,444 to 9,469 m) and a crest of 3.3% before Paul Avenue (11,052 m).
+    // Any left is listed by kind and the nearest 50 m, so a fix takes its line out and a new one fails here.
+    const KINKS_LEFT = []
+    const runs = stretches(deckHumps(route, deckAt, 0, route.metres, { m: KINK_M, grade: KINK_GRADE }).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
+    const found = runs.map((f) => `${f.kind} near ${Math.round(f.from / 50) * 50} m`)
+    assert.deepEqual(found.filter((k) => !KINKS_LEFT.includes(k)), [], `a kink not listed: ${runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% at ${f.lat} m`).join('; ')}`)
+    assert.deepEqual(KINKS_LEFT.filter((k) => !found.includes(k)), [], 'listed as a kink and smooth now: take it off the list')
+  })
   test('no deck beside the road is open onto a step, but those listed as not fixed yet', () => {
     // Every side the survey leaves open, of every span within 12 m of the line, against the deck beside it (openSteps).
     // Before the fixes (sf/bridges.mjs JOIN_FIXES, SHUT_FIXES) fourteen more sides of twelve ways stood here: the left
@@ -267,6 +301,63 @@ if (existsSync(wasm)) {
     assert.deepEqual(said([...by.keys()]), said(STILL_OPEN).filter((k) => !k.endsWith('level now')), 'a side open onto a step that is not listed')
     assert.deepEqual(STILL_OPEN.filter((k) => !by.has(k)), [], 'listed as open and level now: take it off the list')
   })
+  // The street graphs are the city run's, on this machine only (sf/build.mjs --graphs).
+  const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
+  if (existsSync(graphs)) {
+    test('the spans flagged as stored against their traffic are those the street graph drives the other way', () => {
+      // Every one-way span (no twoWay flag) against the graph's roads of its way, each driven from its first node to
+      // its last: a road whose direction meets the span's nearest piece at more than 90 degrees runs against it.
+      const byWay = new Map()
+      for (const f of readdirSync(graphs).filter((f) => f.endsWith('.json'))) for (const r of JSON.parse(readFileSync(join(graphs, f), 'utf8')).roads) {
+        const w = r.id.split('/')[0]
+        if (!byWay.has(w)) byWay.set(w, new Map())
+        byWay.get(w).set(r.id, r)
+      }
+      const against = [], mixed = []
+      for (const sp of bridgesSurvey().spans) {
+        if (sp.flags & (1 << 12)) continue
+        let along = 0, back = 0
+        for (const r of byWay.get(String(sp.wid))?.values() ?? []) {
+          const [a, b] = r.line, mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2
+          let best = null
+          for (let i = 1; i < sp.v.length; i++) {
+            const p = sp.v[i - 1], q = sp.v[i], dx = q[0] - p[0], dz = q[1] - p[1], t = Math.max(0, Math.min(1, ((mx - p[0]) * dx + (mz - p[1]) * dz) / (dx * dx + dz * dz || 1)))
+            const d = Math.hypot(mx - p[0] - dx * t, mz - p[1] - dz * t)
+            if (!best || d < best.d) best = { d, dx, dz }
+          }
+          if ((b[0] - a[0]) * best.dx + (b[1] - a[1]) * best.dz > 0) along++
+          else back++
+        }
+        if (along && back) mixed.push(String(sp.wid))
+        else if (back && !against.includes(String(sp.wid))) against.push(String(sp.wid))
+      }
+      assert.deepEqual(mixed, [], 'a span the graph drives both ways')
+      assert.deepEqual(against.sort(), [...AGAINST_TRAFFIC].sort())
+    })
+  } else console.log('  skip the spans against their traffic: no street graphs here (VILLAGE_BAY_GRAPHS)')
+  // (The street graphs, as above; INTRO_ROUTE_MARKS reads a built realm's bay/marks.bin instead of making them here.)
+  if (process.env.INTRO_ROUTE_MARKS || existsSync(graphs)) {
+    const deckTop = await coreDecks({ wasm: readFileSync(process.env.INTRO_ROUTE_CORE ?? wasm), bridges: bytes, heroes: JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8')) })
+    let segs
+    if (process.env.INTRO_ROUTE_MARKS) {
+      const w = new Int32Array(new Uint8Array(readFileSync(process.env.INTRO_ROUTE_MARKS)).buffer), nc = w[1], ns = w[2]
+      segs = Array.from({ length: ns }, (_, i) => Array.from(w.subarray(3 + nc * 4 + i * 5, 3 + nc * 4 + i * 5 + 5)))
+    } else segs = underDecks(marksIn(graphs), deckTop).segs
+    test('no street\'s mark is drawn on a deck over it, anywhere in the city', () => {
+      // Every 2 m of every mark: where a deck stands over it, the mark's ceiling is that deck's top or under it (0.2 m
+      // over at most, where a sloped deck meets the sample between whole cells). Before the fix (sf/marks.mjs
+      // underDecks) no mark had one, and the streets under the Bay Bridge's approach painted its deck across the lanes.
+      const bad = []
+      for (const s of segs) {
+        const l = Math.hypot(s[2] - s[0], s[3] - s[1]), c = ceilingOf(s[4])
+        for (let d = 0; d <= l; d += 20) {
+          const x = Math.round(s[0] + ((s[2] - s[0]) * d) / (l || 1)), z = Math.round(s[1] + ((s[3] - s[1]) * d) / (l || 1)), y = deckTop(x, z)
+          if (y !== null && (c === null || c > y + 2)) bad.push(`${x},${z}: deck ${y}, ceiling ${c}`)
+        }
+      }
+      assert.deepEqual(bad.slice(0, 8), [], `${bad.length} points of marks under a deck with no ceiling at it`)
+    })
+  } else console.log('  skip the marks under the decks: no street graphs here (VILLAGE_BAY_GRAPHS)')
   test('101 South reaches its bridge over Paul Avenue on a deck, for a road of either layer', () => {
     // Before the fix (sf/bridges.mjs SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.
     for (let s = 11_008; s <= 11_028; s += 2) { const p = along(route, s); assert.notEqual(deckAt(Math.round(p.x * 10), Math.round(p.z * 10), 0), null, `no deck for a street car at ${s} m`) }
@@ -289,6 +380,11 @@ test('IMPACT: speed lost at once, and braking is not one', () => {
 test('AIRBORNE: off the grade it was riding, and a hill is not', () => {
   assert.deepEqual(kinds(driveFaults(drive((r, i) => { if (i === 50) r.y += AIR_M + 0.1 }))), ['AIRBORNE'])
   assert.deepEqual(driveFaults(drive((r, i) => { r.y += i * 0.15; r.road += i * 0.15 })), [], 'a 6.7% climb')
+  // Two rows logged 0.1 m apart and a centimetre out, then the next one 7.7 m on: the drive at 11,057 m. The grade read
+  // off those two alone put the car 0.98 m off it.
+  const close = drive(), at = close[50]
+  close.splice(51, 3, { ...at, t: at.t + 0.002, s: at.s + 0.1, y: at.y - 0.01 })
+  assert.deepEqual(driveFaults(close), [], 'rows too close to read a grade from')
 })
 test('FELL: the car under the road', () => assert.ok(kinds(driveFaults(drive((r, i) => { if (i >= 50) r.y = r.road - FELL_M - 1 }))).includes('FELL')))
 test('STALL: stopped after being at speed, once', () => {

@@ -5758,7 +5758,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
             let up = (y - h.at[1]) as f32 * 0.1 + size as f32 * 0.05;
-            let made = heroes::kind_at_world(h.sort, u, up, over_g, w, s_m);
+            let made = heroes::kind_at_world_on(h.sort, u, up, over_g, w, s_m, h.along[0].abs().max(h.along[1].abs()));
             if made != 0 {
                 return made;
             }
@@ -6599,6 +6599,14 @@ fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], x: i32, z: i32, lo
     emitted
 }
 
+/// A coarse column's ground under the sea (whose top is the world's zero, drawn by the page as a level plane) stays a
+/// coarse cell under the sea's top, however shallow the water, as the lake's does (city.rs): a coarse cell is what
+/// its middle is, so the Bay's bed (`BED`, 3 m down) filled the cell under zero up to the sea's own level from 6.4 m
+/// cells on, met before the sea, and the far Bay was drawn as a flat band of sand (#710).
+fn under_the_sea(g: i32, size: i32) -> i32 {
+    if size > 1 && g < 0 { g.min(-(size / 2) - 1) } else { g }
+}
+
 /// Makes one sector of the Bay in `s`, at the coarseness `s` was started with.
 /// Caches the 4,096 column evaluations for the current `(low_x, low_z, lod)` across vertical sectors `sy`,
 /// hoists sector-invariant pack/hero/mark filters outside the loop, and early-exits above open/roof tops (#73).
@@ -6651,7 +6659,9 @@ pub fn make(s: &mut Scratch) {
                     let z = ((s.low[2] + cz) << k) + size / 2;
                     for cx in 0..side {
                         let x = ((s.low[0] + cx) << k) + size / 2;
-                        cache.cols.push(owned_column(packs, &sector_packs, &sector_heroes, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least));
+                        let mut oc = owned_column(packs, &sector_packs, &sector_heroes, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least);
+                        oc.g = under_the_sea(oc.g, size);
+                        cache.cols.push(oc);
                     }
                 }
                 cache.low_x = s.low[0];
@@ -7654,6 +7664,25 @@ mod tests {
         let s6 = masts.iter().find(|r| r[6] == 14).expect("sensed pole #6 snapped");
         assert!(s6[0] >= 220);
         assert!(pack.fixtures.iter().any(|r| r[6] == 3 && r[0] == s6[0] && r[1] == s6[4] - 4 && r[2] == s6[2]));
+    }
+
+    #[test]
+    fn the_far_bay_is_sea_not_its_bed() {
+        // Open water (no tile: the Bay's bed, 3 m down) at every coarseness: the cell just under the sea's top is
+        // empty, so the page's sea plane is met first, and the bed is a cell under it. (From 6.4 m cells on, the cell
+        // under zero was the bed's sand up to the sea's level: a flat beige band over the far Bay, #710.)
+        clear();
+        for k in 1..=8u32 {
+            let mut s = Scratch::new();
+            s.start(0, -1, 0, k);
+            make(&mut s);
+            for (cx, cz) in [(0usize, 0usize), (17, 40), (63, 63)] {
+                assert_eq!(s.cells[at(cx, 63, cz)], 0, "the cell under the sea's top at lod {k} is the sea's");
+                if k >= 5 { assert_ne!(s.cells[at(cx, 62, cz)], 0, "the bed is a cell under it at lod {k}"); }
+            }
+        }
+        assert_eq!(under_the_sea(BED, 1), BED, "the finest cells keep the bed where it is");
+        assert_eq!(under_the_sea(40, 64), 40, "land keeps its ground");
     }
 
     #[test]

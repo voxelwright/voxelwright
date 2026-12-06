@@ -31,6 +31,7 @@ import {
   resolveWorkbenchSuite,
 } from './workbench-suites.mjs'
 import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
+import { amberGate } from './lamp-look.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -711,7 +712,20 @@ export function assertNonBlankFrame(imgOrPng, { shotName = 'shot', allowBlank = 
 /** Validates a `game-hub` `assert` response and throws loudly with full JSON diagnostics on any browser/HTTP/WebGPU error. */
 export function assertZeroSessionErrors(assertRes, context = 'workbench') {
   const diag = assertRes?.diagnostics ?? null
-  const failures = Array.isArray(assertRes?.failures) ? [...assertRes.failures] : []
+  let failures = Array.isArray(assertRes?.failures) ? [...assertRes.failures] : []
+  // The dev server does not serve the kit (production does): a page module's optional kit import (podium-ui.ts,
+  // garage-ui.ts, realm-ui.ts, ...; each catches it) 404s there. When every console and HTTP error is one of those
+  // and nothing else went wrong, it is not a fault of the capture (#584). Any other error still fails it.
+  const recentConsole = diag?.recent?.consoleErrors ?? [], recentHttp = diag?.recent?.httpErrors ?? []
+  const kitMiss = (e) => { try { return new URL(e.url).pathname.startsWith('/kit/') } catch { return false } }
+  const kitOnly = Boolean(diag && !(diag.pageErrors > 0) && recentConsole.length + recentHttp.length > 0
+    && (diag.consoleErrors ?? 0) === recentConsole.length && (diag.httpErrors ?? 0) === recentHttp.length
+    && recentConsole.every(kitMiss) && recentHttp.every(kitMiss))
+  if (kitOnly) {
+    failures = failures.filter((f) => !/console error|failed request/i.test(f))
+    diag.consoleErrors = 0
+    diag.httpErrors = 0
+  }
   if (diag) {
     if ((diag.pageErrors ?? 0) > 0 && !failures.some((f) => /page error/i.test(f))) {
       failures.push(`pageErrors=${diag.pageErrors}: ${(diag.recent?.pageErrors ?? []).map((e) => e.message).join(' | ')}`)
@@ -723,7 +737,7 @@ export function assertZeroSessionErrors(assertRes, context = 'workbench') {
       failures.push(`httpErrors=${diag.httpErrors}: ${(diag.recent?.httpErrors ?? []).map((e) => `${e.status} ${e.url}`).join(' | ')}`)
     }
   }
-  const passed = assertRes?.passed !== false && failures.length === 0
+  const passed = (assertRes?.passed !== false || kitOnly) && failures.length === 0
   if (!passed) {
     const payload = {
       ok: false,
@@ -1505,6 +1519,8 @@ async function cmdShot(opts = {}) {
     const assetId = opts.assetId ?? flag('id')
     if (!assetId) throw new Error(`--crops for "${shotName}" needs the hero it was taken of (--id <id>): crops are per car`)
     roiTiles = extractAndWriteShotRoiCrops(fullDecoded, assetId, shotName, cropsDir)
+    // A car whose lamps draw no amber fails on an amber headlamp crop (#584), after the crop is on disk to look at.
+    for (const tile of roiTiles) amberGate(assetId, tile.roi, tile.img)
     if (roiTiles.length) {
       cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
       if (!opts.deferContactSheet) {

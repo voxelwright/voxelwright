@@ -3,7 +3,7 @@
 // The owner fixed the route, so what is wrong on it is fixed in the city: this lists what is wrong.
 //
 //   node test/sf-intro-route.mjs --dist <an sf/build.mjs folder> [--out DIR] [--survey] [--drive] [--shots [--shots-every 2]]
-//                                [--kmh 160] [--from 0] [--to <metres>] [--lane-offset 0] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
+//                                [--kmh 160] [--from 0] [--to <metres>] [--lane-offset 0] [--hold] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
 //
 // Two passes, both by default:
 //   survey  the eye is flown down the road station by station (every STATION_M); once the world round it is whole, the
@@ -14,6 +14,7 @@
 //   drive   a real car (the page's own, real physics) is driven down the middle at `--kmh` by a pad's analog axes
 //           (the page reads `navigator.getGamepads`, which the run stands in for), following the line by pure pursuit,
 //           or a line `--lane-offset` metres to its right (negative: left), no farther out than the outer lane's middle.
+//           `--hold` steers that line without the pad's dead zone (see `HOLD` below). A car that breaks is logged `GONE`.
 //           `driveFaults` reads its log: OFF_LINE, IMPACT (speed lost at once), AIRBORNE, FELL, STALL. A car that
 //           stops, falls or leaves the road is set down again RESPAWN_AHEAD_M on, so one run lists every fault.
 //           Traffic is off unless `--traffic` (street cars are their own fault class: the drive names what it hit).
@@ -55,8 +56,12 @@ export const BARRIER_CELLS = 5, RAIL_EVERY = 4
 export const OFF_LINE_M = 1
 /** IMPACT: speed lost in IMPACT_WINDOW_S (m/s): 6 m/s in a quarter second is 2.4 g, more than tyres brake at (about 1 g). */
 export const IMPACT_DROP = 6, IMPACT_WINDOW_S = 0.25
-/** AIRBORNE: the car's height above where it rode a moment before, beyond what the road's own grade explains (m). */
-export const AIR_M = 0.6
+/**
+ * AIRBORNE: the car's height above where it rode a moment before, beyond what the road's own grade explains (m). The
+ * grade is read off two rows before it at least AIR_BASE_M apart: the page logs on its frames, so two rows can land
+ * 0.1 m apart, and their slope is noise (a centimetre between them is 10%).
+ */
+export const AIR_M = 0.6, AIR_BASE_M = 4
 /** FELL: this far (m) under the surveyed road. STALL: under STALL_MS (m/s) for STALL_S after having been at speed. */
 export const FELL_M = 3, STALL_MS = 5, STALL_S = 1.5
 /** The drive's car is the page's own with the fleet's coupe's motor (sf/fleet.mjs `coupe`: top 590 cells a second, 212 km/h), so that 160 km/h is under its top. The Richter K3 is an SUV there (top 420, 151 km/h; 187 on boost). */
@@ -164,15 +169,21 @@ export function deckSteps(r, deckAt, from = 0, to = r.metres) {
  * A dip that sharp presses it down at 2 g and throws it up the far side.
  */
 export const HUMP_M = 16, HUMP_GRADE = 5
+/**
+ * KINK: the same reading over KINK_M metres either side, at KINK_GRADE. A joint where two grades meet within a few
+ * metres turns the road faster than HUMP_M shows: 3% in 8 m is 0.375% a metre, 0.75 g off a car's wheels at 160 km/h
+ * (v² times the turn). Over one, a car at chase speed rode 0.2 m light for 15 m (#712, 11,052 m).
+ */
+export const KINK_M = 8, KINK_GRADE = 3
 
 /**
  * Crests and dips in the decks the road rides, from the core's own answer (`deckAt` as deckSteps takes it): down the
  * middle of every lane, at every metre, the least-squares grade of the HUMP_M metres before against that of the HUMP_M
- * after. Returns { s, lat, value } where they differ by HUMP_GRADE or more: `lat` is the lane's middle (m right of the
+ * after (or `m` either side at `grade`, as KINK_M and KINK_GRADE). Returns { s, lat, value } where they differ by HUMP_GRADE or more: `lat` is the lane's middle (m right of the
  * line), `value` the change in percent, negative over a crest. No single step shows these: the upper deck's approach
  * at 3,166 m fell 1.1 m and rose 1.4 m at no more than 0.8 cells a metre.
  */
-export function deckHumps(r, deckAt, from = 0, to = r.metres) {
+export function deckHumps(r, deckAt, from = 0, to = r.metres, { m: M = HUMP_M, grade: GRADE = HUMP_GRADE } = {}) {
   const first = Math.ceil(from), last = Math.floor(to), rows = new Map(), humps = []
   for (let s = first; s <= last; s++) {
     const p = along(r, s)
@@ -182,17 +193,17 @@ export function deckHumps(r, deckAt, from = 0, to = r.metres) {
       rows.get(lat)[s - first] = deckAt(Math.round(p.x * 10 - p.dz * lat * 10), Math.round(p.z * 10 + p.dx * lat * 10), p.layer)
     }
   }
-  const n = HUMP_M + 1, sx = (HUMP_M * n) / 2, sxx = (HUMP_M * n * (2 * HUMP_M + 1)) / 6
+  const n = M + 1, sx = (M * n) / 2, sxx = (M * n * (2 * M + 1)) / 6
   for (const [lat, y] of rows) {
-    // (The grade over y[a] to y[a + HUMP_M] in percent: cells a metre times ten; null where the lane has no deck there.)
+    // (The grade over y[a] to y[a + M] in percent: cells a metre times ten; null where the lane has no deck there.)
     const grade = (a) => {
       let sy = 0, sxy = 0
-      for (let k = 0; k <= HUMP_M; k++) { if (y[a + k] === null) return null; sy += y[a + k]; sxy += k * y[a + k] }
+      for (let k = 0; k <= M; k++) { if (y[a + k] === null) return null; sy += y[a + k]; sxy += k * y[a + k] }
       return ((n * sxy - sx * sy) / (n * sxx - sx * sx)) * 10
     }
-    for (let i = HUMP_M; i + HUMP_M < y.length; i++) {
-      const before = grade(i - HUMP_M), after = grade(i)
-      if (before !== null && after !== null && Math.abs(after - before) >= HUMP_GRADE) humps.push({ s: first + i, lat: Math.round(lat * 10) / 10, value: Math.round((after - before) * 10) / 10 })
+    for (let i = M; i + M < y.length; i++) {
+      const before = grade(i - M), after = grade(i)
+      if (before !== null && after !== null && Math.abs(after - before) >= GRADE) humps.push({ s: first + i, lat: Math.round(lat * 10) / 10, value: Math.round((after - before) * 10) / 10 })
     }
   }
   return humps
@@ -240,9 +251,11 @@ export function driveFaults(log, events = []) {
     let j = i
     while (j > 0 && r.t - log[j - 1].t <= IMPACT_WINDOW_S && log[j - 1].s <= r.s) j--
     if (j < i && log[j].v - r.v >= IMPACT_DROP) flags.push({ kind: 'IMPACT', s: r.s, lat: r.lat, value: log[j].v - r.v, note: `speed lost in ${IMPACT_WINDOW_S} s (m/s)` })
-    // Height against a line through the two rows before: a road's grade changes slowly, a launch does not.
-    if (i >= 2 && log[i - 2].s < log[i - 1].s && log[i - 1].s < r.s && r.s - log[i - 2].s < 30) {
-      const a = log[i - 2], b = log[i - 1], expect = b.y + ((b.y - a.y) / (b.s - a.s)) * (r.s - b.s)
+    // Height against a line through two rows before: a road's grade changes slowly, a launch does not.
+    let k = i - 2
+    while (k >= 0 && log[i - 1].s - log[k].s < AIR_BASE_M) k--
+    if (k >= 0 && log[i - 1].s < r.s && r.s - log[k].s < 30 + AIR_BASE_M) {
+      const a = log[k], b = log[i - 1], expect = b.y + ((b.y - a.y) / (b.s - a.s)) * (r.s - b.s)
       if (Math.abs(r.y - expect) >= AIR_M) flags.push({ kind: 'AIRBORNE', s: r.s, lat: r.lat, value: r.y - expect, note: 'height off the grade it was riding (m)' })
     }
     if (r.v > 20) { fast = true; slowSince = null }
@@ -285,7 +298,7 @@ if (isMain) {
   const both = !has('survey') && !has('drive'), doSurvey = both || has('survey'), doDrive = both || has('drive')
   const kmh = Number(arg('kmh', '160')), scale = arg('scale', '0.5'), route = routeOf(), shotsEvery = Math.max(1, Number(arg('shots-every', '1'))), settleMs = Number(arg('settle-ms', '20000'))
   const [width, height] = arg('size', '1280x720').split('x').map(Number)
-  const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres)))), laneOffset = Number(arg('lane-offset', '0'))
+  const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres)))), laneOffset = Number(arg('lane-offset', '0')), hold = process.argv.includes('--hold')
   if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist`); process.exit(1) }
   mkdirSync(out, { recursive: true })
   const { launchChrome, turn, realmShot } = await import('./kit.mjs')
@@ -412,7 +425,7 @@ if (isMain) {
       const roadAt = new Map(sections.map((c) => [Math.round(c.s / SAMPLE_M), c.surf[HALF_SPAN_M] === NONE ? null : c.surf[HALF_SPAN_M] / 10]))
       const first = along(route, from)
       await settle(first, (roadAt.get(Math.round(from / SAMPLE_M)) ?? 60) + 14)
-      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF, MOTOR, OFFSET }) => {
+      await page.evaluate(({ r, from, to, target, LANE, AHEAD, STALL_MS, STALL_S, OFF, MOTOR, OFFSET, HOLD }) => {
         const e = globalThis.engine, pad = globalThis.__pad
         const state = globalThis.__introDrive = { done: false, error: null, s: from, log: [], events: [], respawns: 0, maxV: 0, wall: 0, clock: 0 }
         const spot = (s) => {
@@ -466,7 +479,7 @@ if (isMain) {
           requestAnimationFrame(step)
           if (busy || !car) return
           const w = e.alive.where(car), wall = performance.now() / 1000
-          if (!w) { busy = true; void setDown(state.s + AHEAD, 'the car is gone').then(() => { busy = false; prevAt = null }).catch((err) => { state.error = String(err); state.done = true }); return }
+          if (!w) { state.events.push({ kind: 'GONE', s: Math.round(state.s), broken: !car.alive }); busy = true; void setDown(state.s + AHEAD, 'the car is gone').then(() => { busy = false; prevAt = null }).catch((err) => { state.error = String(err); state.done = true }); return }
           const x = w.at[0] / 10, y = w.at[1] / 10, z = w.at[2] / 10
           const told = Number.isFinite(car.state?.speed) ? Math.abs(car.state.speed) / 10 : null
           if (prevAt && wall > prevT) {
@@ -485,7 +498,20 @@ if (isMain) {
           let turn = want - facing
           while (turn > Math.PI) turn -= 2 * Math.PI
           while (turn < -Math.PI) turn += 2 * Math.PI
-          pad.axes[0] = Math.max(-1, Math.min(1, turn * 2.4))
+          // `turn * 2.4` through the pad settles 1-2 m wide of the line on a bend: a bend wants a raw stick of about
+          // 0.16 (the pad's 0.12 dead zone, then its cubic, gamepad.ts `steerCurve`), which this asks only with metres
+          // of error; in an outer lane that is the barrier (#712: 4,565, 4,665 and 5,390 m). `--hold` steers pure
+          // pursuit's own wheel angle, atan(2 wheelbase sin(bearing) / lookahead), through the car's fade with speed
+          // (living.rs `curve`) and the inverse of the pad's curve: it holds the outer lanes there within 0.1 m, but cuts
+          // the R 300 m bend at 5,100-5,260 m by about 2 m. (A Stanley steer on the lane's line rang at ~0.1 s a frame.)
+          if (HOLD) {
+            const look = Math.hypot(aim.x - x, aim.z - z), wheel = Math.atan2(2 * 2.6 * Math.sin(turn), Math.max(look, 1))
+            const r = Math.min(1.5, (v * 10) / MOTOR.top), fade = 1 / (1 + r * 1.15 + r * r * 0.55)
+            const u = Math.max(-1, Math.min(1, wheel / (MOTOR.steer * fade)))
+            let n = Math.abs(u)
+            for (let k = 0; k < 6; k++) n -= (0.3 * n + 0.7 * n * n * n - Math.abs(u)) / (0.3 + 2.1 * n * n)
+            pad.axes[0] = u === 0 ? 0 : Math.sign(u) * (0.12 + 0.88 * Math.max(0, Math.min(1, n)))
+          } else pad.axes[0] = Math.max(-1, Math.min(1, turn * 2.4))
           const gas = v < target ? Math.min(1, (target - v) / 4 + 0.35) : 0, brake = v > target + 4 ? 0.5 : 0
           pad.buttons[7].value = gas; pad.buttons[7].pressed = gas > 0.5
           pad.buttons[6].value = brake; pad.buttons[6].pressed = brake > 0.5
@@ -505,7 +531,7 @@ if (isMain) {
           }
         }
         void setDown(from, null).then(() => { busy = false; requestAnimationFrame(step) }).catch((err) => { state.error = String(err); state.done = true })
-      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M, MOTOR: DRIVE_MOTOR, OFFSET: laneOffset })
+      }, { r: route, from, to, target: kmh / 3.6, LANE: LANE_M, AHEAD: RESPAWN_AHEAD_M, STALL_MS, STALL_S, OFF: OFF_LINE_M, MOTOR: DRIVE_MOTOR, OFFSET: laneOffset, HOLD: hold })
       // (Twelve times the drive's own time: this host's integrated GPU runs the world at about an eighth of real time at 1280x720.)
       const t0 = Date.now(), budget = ((to - from) / (kmh / 3.6)) * 12 * 1000 + 240_000
       let said = -1

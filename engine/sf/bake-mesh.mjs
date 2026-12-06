@@ -4132,10 +4132,13 @@ function withHeroModules(record, hero) {
  * The coarse far exterior (`heroLod1`, #584) beside a fresh LOD0: its charts ride the record and `writeBakedCar`
  * publishes its sidecar descriptor. Any earlier `heroLod1` is dropped, so a stale one never sits beside a new LOD0.
  */
-/** The cut spec's livery (`heroLivery`) on a fresh hero bake; a car without one drops any older one. */
+/**
+ * The cut spec's livery (`heroLivery`) and the registry's lamp signature (`heroLamps`) on a fresh hero bake; a car
+ * without one drops any older one.
+ */
 function withHeroLivery(record, hero) {
-  const { heroLivery: _old, ...rest } = record
-  return hero.heroLivery ? { ...rest, heroLivery: hero.heroLivery } : rest
+  const { heroLivery: _old, heroLamps: _oldLamps, ...rest } = record
+  return { ...rest, ...(hero.heroLivery ? { heroLivery: hero.heroLivery } : {}), ...(hero.heroLamps ? { heroLamps: hero.heroLamps } : {}) }
 }
 
 function withHeroLod1(record, hero) {
@@ -5485,6 +5488,7 @@ export function bakeGlbToCar(opts) {
     Object.assign(record, withHeroModules(record, hero))
     if (hero.heroLod1Bytes) record.heroLod1Charts = hero.heroLod1Charts
     if (hero.heroLivery) record.heroLivery = hero.heroLivery
+    if (hero.heroLamps) record.heroLamps = hero.heroLamps
   }
   if (mechanical) record.mechanical = mechanical
   const totalMs = +(performance.now() - t0).toFixed(0)

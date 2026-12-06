@@ -12,7 +12,7 @@
 //     [3] nVerts  = total vertices across all spans
 //     [4] nPiers  = number of concrete viaduct piers
 //   Then `nSpans` span records, each:
-//     uint16  flags    (0:motorway, 1:barL, 2:barR, 3:piers, 4:capS, 5:capE, 6..8:lanes, 9..11:layer+2, 12:twoWay)
+//     uint16  flags    (0:motorway, 1:barL, 2:barR, 3:piers, 4:capS, 5:capE, 6..8:lanes, 9..11:layer+2, 12:twoWay, 13:against)
 //     uint8   thick    (structural box-girder slab thickness in 10 cm cells)
 //     uint8   reserved (0)
 //     uint16  m        (vertex count >= 2)
@@ -77,6 +77,25 @@ export const PROFILE_FIXES = [
     // falling 9%, a crest a car at 160 km/h leaves the road over.
     wids: ['617730080', '510583844'], from: [531447, 681674, 885], to: [530115, 682952, 605], window: 100,
   },
+  // Five short kinks (#712), each where two surveyed grades meet within a few metres: 3 to 3.8% of turn in 8 m, 0.6
+  // to 0.75 g off a car's wheels at 160 km/h. None is a 5% hump over 16 m; the check reads them over 8 m (KINK_M).
+  {
+    // The upper deck's approach at 3,253 m (heights as the first fix leaves them): its window narrows to nothing at
+    // the way's end, 39 m on, so a 6.2% grade still met 3.5% there.
+    wids: ['1343738800'], from: [536318, 677458, 1775], to: [535511, 678126, 1600], window: 60,
+  },
+  {
+    // I-80 West from 4,053 to 4,264 m, stored against the drive: the grade changes by 2 to 3.6% at vertices 13 to
+    // 35 m apart, read as dips at 4,120, 4,187 and 4,208 m and a crest at 4,151 m.
+    wids: ['510583844'], from: [529866, 683187, 565], to: [528354, 684666, 374], window: 80,
+  },
+  // I-80 West at 4,866 m: 2.2% up turns to 0.8% down in 25 m.
+  { wids: ['845978827'], from: [524408, 688174, 446], to: [523258, 689165, 477], window: 60 },
+  // 101 South at 9,446 to 9,469 m: a 0.5 m hump on the surveyed line, 1.9% up then 3% down within 22 m.
+  { wids: ['48037053'], from: [521585, 731131, 515], to: [521984, 732541, 499], window: 60 },
+  // 101 South before Paul Avenue at 11,052 m: SPAN_FIXES' approach climbs 3.5%, the surveyed span 5.6% for 22 m, then
+  // 2.9%. A car at 160 km/h rode 0.2 m light for 15 m over it. (Its start is SPAN_FIXES' joint and stays put.)
+  { wids: ['48191417'], from: [527488, 746499, 990], to: [527669, 747032, 1080], window: 40 },
 ]
 /** A pier moves with a faired deck when it stood within this of the run's line (cells) and its top this far or less under the deck's (cells). */
 const PIER_REACH = 160, PIER_UNDER = 25
@@ -249,6 +268,22 @@ export function shutSpans(survey, fixes = SHUT_FIXES) {
   return { ...survey, spans }
 }
 
+/**
+ * One-way spans whose vertices the survey lists against their traffic (OSM way ids), from the city run's street graphs
+ * (each one-way road is the graph's in the direction it is driven): the survey joins its chains either way round. A
+ * deck is painted by its traffic's left and right (core bridges.rs `deck_marking`: the yellow edge on the left), so
+ * each carries the flag AGAINST (#712). `engine/test/intro-route.mjs` derives the list again where the graphs are.
+ */
+export const AGAINST_TRAFFIC = ['27652088', '27660104', '31487923', '31487927', '31609103', '48582250', '59766616', '119237653', '154966358', '510583844', '617730086', '778988054', '778988068', '876616474', '8915263', '930251366', '983283669']
+const AGAINST = 1 << 13
+
+/** `survey` with AGAINST_TRAFFIC's spans flagged (a new object; the survey itself is left alone). */
+export function againstSpans(survey, ways = AGAINST_TRAFFIC) {
+  const spans = [...(survey?.spans ?? [])]
+  for (const wid of ways) if (!spans.some((x) => String(x.wid) === wid)) throw new Error(`bridges: the survey has no span for way ${wid}: drop it from AGAINST_TRAFFIC`)
+  return { ...survey, spans: spans.map((x) => (ways.includes(String(x.wid)) ? { ...x, flags: (x.flags ?? 0) | AGAINST } : x)) }
+}
+
 /** `survey` with SPAN_FIXES' spans added (a new object; the survey itself is left alone). */
 export function fixedSpans(survey, fixes = SPAN_FIXES) {
   const spans = [...(survey?.spans ?? [])]
@@ -269,7 +304,7 @@ export function bridgesSurvey(path = DEFAULT_SURVEY) {
   const raw = readFileSync(path)
   const text = path.endsWith('.br') ? brotliDecompressSync(raw).toString('utf8') : raw.toString('utf8')
   const survey = JSON.parse(text)
-  return path === DEFAULT_SURVEY ? fixedSpans(shutSpans(joinedSpans(fairedSpans(survey)))) : survey
+  return path === DEFAULT_SURVEY ? fixedSpans(againstSpans(shutSpans(joinedSpans(fairedSpans(survey))))) : survey
 }
 
 /** Subdivide any span segment whose delta exceeds int16 range. */
