@@ -5,7 +5,7 @@
 import type { Target } from '../probe/gpu.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Living, Thing } from './living.ts'
-import { powertrainOf } from './living.ts'
+import { kindsOf, powertrainOf } from './living.ts'
 import type { CockpitQuadAnchor } from './hero-vehicle.ts'
 import type { MapSystem } from './minimap.ts'
 import { formatDistance } from './gps.ts'
@@ -153,6 +153,72 @@ export function detectCarPlayProfile(
   return 'saloon'
 }
 
+/** Metres the dash face stands before the eye when the windscreen leaves it room (the Richter K3's and Marconi 3's). */
+export const DASH_REACH = 0.62
+/**
+ * Metres the dash face stays behind the windscreen's foot at the car's middle (#584): a hero's windscreen socket turns
+ * in and down about 13 cm behind its glass, and the display leans back from the face. Every hero that baked clear
+ * before has its middle foot at least 0.72 m before the eye (the patrol's, 2 cm to spare), so it keeps `DASH_REACH`;
+ * the Adler's, 0.42 m, brings its face to 0.34 m, 2.5 cm nearer than where its display rays stop clearing.
+ */
+export const DASH_SETBACK = 0.08
+
+type OutsideCells = { low: readonly [number, number, number]; size: readonly [number, number, number]; per: number; cells?: Uint16Array | string }
+
+/**
+ * The windscreen's foot before the eye at depth `zM` (metres): the foremost glass cell from the eye to 1.6 m before
+ * it, between 45 cm under the eye and 40 cm over it, and the lowest glass in that column, in metres. Null when the
+ * outside look's cells are not in hand or no glass stands there.
+ */
+export function windscreenFoot(out: OutsideCells, eye: readonly [number, number, number], zM: number): readonly [number, number] | null {
+  if (!(out.cells instanceof Uint16Array) || out.cells.length !== out.size[0] * out.size[1] * out.size[2]) return null
+  const [ex, ey] = [eye[0] / M, eye[1] / M]
+  const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
+  const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
+  const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
+  const zc = Math.floor((zM * M - LO[2]) * P)
+  if (zc < 0 || zc >= D) return null
+  let fx = -1, fy = 1e9
+  const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + 1.6))
+  const y0 = Math.max(0, oy(ey - 0.45)), y1 = Math.min(H, oy(ey + 0.4))
+  for (let x = x0; x < x1; x++) {
+    for (let y = y0; y < y1; y++) {
+      const k = OK[x + W * (zc + D * y)]
+      if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
+        if (x > fx) fy = 1e9
+        fx = x
+        fy = Math.min(fy, y)
+      }
+    }
+  }
+  return fx < 0 ? null : [(LO[0] + (fx + 0.5) / P) / M, (LO[1] + fy / P) / M]
+}
+
+/**
+ * Where a car's dash stands (#584), the one rule the live screens, the voxel cabin (`sf/cabin.mjs`) and the hero bake's
+ * clearance check (`sf/hero-cabin.mjs`) all read: its face `DASH_REACH` before the eye, or `DASH_SETBACK` behind the
+ * windscreen's foot at the car's middle (where the display stands) when that is nearer, so a long-hooded GT's display
+ * stays under its own glass instead of sinking into its cowl. A foot over the eye is no windscreen foot before the
+ * driver and is not read. `x` is the face in metres; `shift` how far it moved back (0 or less), which the wheel, the
+ * cluster and the hub move with; `foot` the middle foot read, if any.
+ */
+export function dashStation(eye: readonly [number, number, number], out: OutsideCells): { readonly x: number; readonly shift: number; readonly foot: readonly [number, number] | null } {
+  const ex = eye[0] / M, ey = eye[1] / M
+  const foot = windscreenFoot(out, eye, (out.low[2] + out.size[2] / out.per / 2) / M)
+  const reach = ex + DASH_REACH
+  const x = foot && foot[1] < ey ? Math.min(reach, foot[0] - DASH_SETBACK) : reach
+  return { x, shift: x - reach, foot }
+}
+
+/** The dash top before the eye at the dash face `xf` (metres), under the sight line over the windscreen's foot at the driver's depth. */
+function dashTopAt(eye: readonly [number, number, number], out: OutsideCells, xf: number): number {
+  const [ex, ey, ez] = [eye[0] / M, eye[1] / M, eye[2] / M]
+  let top0 = ey - 0.215
+  const foot = windscreenFoot(out, eye, ez)
+  if (foot && Math.abs(foot[0] - ex) > 1e-4) top0 = Math.min(top0, ey + (xf - ex) * ((foot[1] - ey) / (foot[0] - ex)) - 0.03)
+  return top0
+}
+
 /**
  * Computes the exact local-space dashboard screen placement (in 10 cm body cells) matching `engine/sf/cabin.mjs`
  * lines 195–242, positioned 2.5 mm proud of the dark voxel screen face so it sits flush inside the bezel with zero z-fighting.
@@ -171,44 +237,11 @@ export function computeCarPlayScreenLocal(
     const base = profile === 'saloon' ? SALOON_PIXELS : SUV_PIXELS
     return cockpitQuadSpec(profile, opts.anchor, opts.front, anchoredPixels(anchorAspect(opts.anchor), base[1], 768, 1600))
   }
-  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const out = opts.outside
   const middle = (out.low[2] + out.size[2] / out.per / 2) / M
-  const xf = ex + 0.62
-
-  // Match cabin.mjs `dashTop(xf) = Math.min(ey - 0.215, sight(xf) - 0.03)` when outside shell cells are available.
-  let top0 = ey - 0.215
-  if (out.cells instanceof Uint16Array && out.cells.length === out.size[0] * out.size[1] * out.size[2]) {
-    const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
-    const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
-    const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
-    const oz = (Z: number) => Math.floor((Z * M - LO[2]) * P)
-    const zc = oz(ez)
-    if (zc >= 0 && zc < D) {
-      let fx = -1, fy = 1e9
-      const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + 1.6))
-      const y0 = Math.max(0, oy(ey - 0.45)), y1 = Math.min(H, oy(ey + 0.4))
-      for (let x = x0; x < x1; x++) {
-        for (let y = y0; y < y1; y++) {
-          const k = OK[x + W * (zc + D * y)]
-          if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
-            if (x > fx) fy = 1e9
-            fx = x
-            fy = Math.min(fy, y)
-          }
-        }
-      }
-      if (fx >= 0) {
-        const footX = (LO[0] + (fx + 0.5) / P) / M
-        const footY = (LO[1] + fy / P) / M
-        const denom = footX - ex
-        if (Math.abs(denom) > 1e-4) {
-          const sightXf = ey + (xf - ex) * ((footY - ey) / denom)
-          top0 = Math.min(top0, sightXf - 0.03)
-        }
-      }
-    }
-  }
+  // The dash face (`dashStation`) and its top under the driver's sight line, as `cabin.mjs` lays them.
+  const xf = dashStation(opts.eye, out).x
+  const top0 = dashTopAt(opts.eye, out, xf)
 
   let leanRad: number
   let cxM: number, cyM: number, czM: number
@@ -277,35 +310,9 @@ function computeClusterLocal(
     front?: number
   },
 ): CarPlayScreenSpec {
-  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
-  const out = opts.outside
-  const xf = ex + 0.62
-  let top0 = ey - 0.215
-  if (out.cells instanceof Uint16Array && out.cells.length === out.size[0] * out.size[1] * out.size[2]) {
-    const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
-    const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
-    const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
-    const oz = (Z: number) => Math.floor((Z * M - LO[2]) * P)
-    const zc = oz(ez)
-    if (zc >= 0 && zc < D) {
-      let fx = -1, fy = 1e9
-      for (let x = Math.max(0, ox(ex)); x < Math.min(W, ox(ex + 1.6)); x++) {
-        for (let y = Math.max(0, oy(ey - 0.45)); y < Math.min(H, oy(ey + 0.4)); y++) {
-          const k = OK[x + W * (zc + D * y)]
-          if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
-            if (x > fx) fy = 1e9
-            fx = x
-            fy = Math.min(fy, y)
-          }
-        }
-      }
-      if (fx >= 0) {
-        const footX = (LO[0] + (fx + 0.5) / P) / M
-        const footY = (LO[1] + fy / P) / M
-        if (Math.abs(footX - ex) > 1e-4) top0 = Math.min(top0, ey + (xf - ex) * ((footY - ey) / (footX - ex)) - 0.03)
-      }
-    }
-  }
+  const ez = opts.eye[2] / M
+  const xf = dashStation(opts.eye, opts.outside).x
+  const top0 = dashTopAt(opts.eye, opts.outside, xf)
   const leanRad = (10 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
   const cxM = profile === 'saloon' ? xf - 0.008 : xf - 0.006
@@ -330,13 +337,13 @@ function computeClusterLocal(
 /** Computes the circular steering-wheel hub roundel quad flush on the Richter K3 airbag pad (`cabin.mjs`). */
 function computeHubBadgeLocal(
   profile: CarPlayProfile,
-  opts: { eye: readonly [number, number, number]; front?: number },
+  opts: { eye: readonly [number, number, number]; front?: number; /** `dashStation`'s shift: the wheel moves with the dash. */ shift?: number },
 ): CarPlayScreenSpec | undefined {
   if (profile !== 'suv') return undefined
   const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const leanRad = (22 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
-  const wx = ex + 0.46, wy = ey - 0.272
+  const wx = ex + 0.46 + (opts.shift ?? 0), wy = ey - 0.272
   const offA = 0.029 // 3 mm proud of cabin.mjs hub front face (`a = 0.026 m`)
   const cxM = wx - cosL * offA
   const cyM = wy + sinL * offA
@@ -1315,8 +1322,10 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const cached = specCache.get(thing)
     if (cached && cached.eyeKey === eyeKey) return cached
     const p0 = parts[0]
-    const rawCells = thing.fine?.[0]?.cells
-    const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells instanceof Uint16Array ? { cells: rawCells } : {}) }
+    // Its outside cells as kinds even while still base64: the dash's place (`dashStation`) is read from its glass, and
+    // the spec is cached by the eye alone.
+    const rawCells = thing.fine?.[0] ? kindsOf(thing.fine[0]) : null
+    const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells ? { cells: rawCells } : {}) }
     // A modular cockpit's bake publishes where its display, cluster recess and hub are (`record.heroCockpit`).
     const cockpit = thing.hero?.cockpit
     const front = thing.motor.front
@@ -1325,7 +1334,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       ? cockpitQuadSpec(profile, cockpit.cluster, front, anchoredPixels(anchorAspect(cockpit.cluster), CLUSTER_PIXELS[1], 384, 800))
       : computeClusterLocal(profile, { eye, outside, front })
     const hubBadgeSpec = cockpit?.hub === null ? undefined
-      : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front })
+      : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front, shift: dashStation(eye, outside).shift })
     const next = { eyeKey, spec, clusterSpec, hubBadgeSpec }
     specCache.set(thing, next)
     return next

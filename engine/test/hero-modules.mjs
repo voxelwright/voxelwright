@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
 import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_LOD1_DIST, heroEyeDist, heroFaceCovered, heroInstance, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
-import { anchoredPixels, computeCarPlayScreenLocal } from '../page/carplay.ts'
+import { anchoredPixels, computeCarPlayScreenLocal, DASH_REACH, DASH_SETBACK, dashStation } from '../page/carplay.ts'
 import { writeBakedCar } from '../sf/bake-mesh.mjs'
 import { writePng } from '../sf/detail.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
@@ -701,6 +701,37 @@ test('an anchored modular-cockpit display paints square pixels at its own aspect
   const quadAspect = spec.widthM / spec.heightM, pixelAspect = spec.pixels[0] / spec.pixels[1]
   assert.ok(Math.abs(pixelAspect / quadAspect - 1) < 0.02, `pixels ${spec.pixels.join('x')} on a ${quadAspect.toFixed(2)}:1 quad`)
   assert.deepEqual(computeCarPlayScreenLocal('suv', { eye: [25.025, 10.994, 6.461], outside: { low: [0, -2, 0], size: [188, 71, 87], per: 4 } }).pixels, [1024, 480])
+})
+
+test('a long-hooded GT keeps its display behind its own windscreen foot; a car with room keeps the old place (#584)', () => {
+  // The Adler as baked: a 2.5 cm outside look, the eye 0.98 m up, a raked windscreen across the cabin whose foot at the
+  // middle stands 0.44 m before the eye (the Adler's 0.42 m). The old layout stood the display 0.65 m before the eye,
+  // in the cowl, where its hero windscreen socket blocked 30 of 234 rays.
+  const eye = [24.71, 9.8, 7.83]
+  const look = (footX, footY = 34) => {
+    const size = [186, 56, 86], cells = new Uint16Array(size[0] * size[1] * size[2])
+    for (let x = footX - 16; x <= footX; x++) for (let z = 20; z < 66; z++) {
+      const y = Math.round(footY + (footX - x) * 0.5)
+      cells[x + size[0] * (z + size[2] * y)] = 11
+    }
+    return { low: [0, 0, 0], size, per: 4, cells }
+  }
+  const corners = (s) => [-1, 1].flatMap((u) => [-1, 1].map((v) => s.center.map((c, i) => c + s.hu[i] * u + s.hv[i] * v)))
+  const gt = look(116), footX = 116.5 / 4 / 10
+  const station = dashStation(eye, gt)
+  assert.ok(Math.abs(station.foot[0] - footX) < 1e-9, `foot read at ${station.foot[0]} m`)
+  assert.ok(Math.abs(station.x - (footX - DASH_SETBACK)) < 1e-9 && station.shift < -0.2, `dash face at ${station.x} m (shift ${station.shift})`)
+  const screen = computeCarPlayScreenLocal('suv', { eye, outside: gt })
+  for (const p of corners(screen)) assert.ok(p[0] / 10 < footX - 0.02, `display corner ${p.map((c) => c.toFixed(2))} stands behind the windscreen foot at ${footX} m`)
+  // It stands on the dash top as the Richter's does, its top under the eye: the driver looks over it.
+  const top = Math.max(...corners(screen).map((p) => p[1] / 10))
+  assert.ok(top < 0.98 - 0.04, `display top ${top.toFixed(3)} m under the eye at 0.98 m`)
+  // A windscreen with room (the patrol's middle foot, 0.72 m before the eye): the place every hero baked clear with.
+  const roomy = computeCarPlayScreenLocal('suv', { eye, outside: look(128) })
+  assert.equal(dashStation(eye, look(128)).shift, 0)
+  assert.ok(Math.abs(roomy.center[0] / 10 - (2.471 + DASH_REACH + 0.05 - 0.018 * Math.cos((14 * Math.PI) / 180))) < 1e-9)
+  // Glass over the eye is no windscreen foot before the driver (the Polygon's tall cab reads one 0.3 m over its eye).
+  assert.equal(dashStation(eye, look(110, 44)).shift, 0)
 })
 
 test('a hero surface mask that fails to load warns once and leaves the skin to its coarse layers (#584)', async () => {

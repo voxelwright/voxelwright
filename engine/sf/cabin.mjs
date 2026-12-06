@@ -25,6 +25,7 @@
 
 import { GLASS, cabinKind as k, grey, hue } from './cabin-kinds.mjs'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
+import { dashStation } from '../page/carplay.ts'
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 
@@ -136,7 +137,10 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false, modular
   // of trim laid over them here stood a hand wide in the driver's eye once what lies near the glass was cut.)
 
   // ── The shapes, each a kind or 0 at a point ──
-  const xf = ex + 0.62
+  // The dash face: 62 cm before the eye, or behind the windscreen's own foot when that is nearer (`dashStation`, the
+  // live screens' and the hero bake's rule too); the wheel moves back with it.
+  const station = dashStation(eye, { ...outside, cells: OK })
+  const xf = station.x
   const smooth01 = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t) }
   const dashTop = (X) => {
     // Smoothly ramp the upper cowl deck forward to the windscreen foot with zero step discontinuity or sightline intrusion.
@@ -190,7 +194,7 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false, modular
   // thumb controls, center brand emblem, and column stalks read crisply in first-person seat view (#262).
   const lean = (22 * Math.PI) / 180, nrm = [-Math.cos(lean), Math.sin(lean)], up = [Math.sin(lean), Math.cos(lean)]
   const isMarconi = C.screen === 'marconi'
-  const wx = ex + (isMarconi ? 0.43 : 0.46), wy = ey - (isMarconi ? 0.295 : 0.272), R = isMarconi ? 0.148 : 0.156, tube = isMarconi ? 0.020 : 0.018
+  const wx = ex + (isMarconi ? 0.43 : 0.46) + station.shift, wy = ey - (isMarconi ? 0.295 : 0.272), R = isMarconi ? 0.148 : 0.156, tube = isMarconi ? 0.020 : 0.018
   const EMBLEM_RED = k(hue(0, 4)), EMBLEM_BLUE = k(hue(16, 4))
   function wheel(X, Y, Z) {
     const vx = X - wx, vy = Y - wy, vz = Z - ez
