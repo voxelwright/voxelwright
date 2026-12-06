@@ -45,6 +45,8 @@ export interface GaragesInit {
   paint(car: Thing): Respray | null
   /** The work on a car is done: it leaves in this paint. */
   done(car: Thing, paint: Respray | null): void
+  /** A phase of the work has begun (the flight recorder's crash box keeps them, #707). */
+  phase?(phase: Phase): void
   /** Takes the eye (main.ts `shot`), or gives it back (null); where the eye is now (cells), and where it is put. */
   shot(by: { after(dt: number): void } | null): void
   eye(): { at: readonly number[]; yaw: number; pitch: number }
@@ -229,6 +231,7 @@ function takeEye(o: GaragesInit, on: boolean) {
 function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
   const opening = through === 0
   if (opening) {
+    o.phase?.(phase)
     const car = o.riding(), at = car ? o.where(car)?.at ?? null : null
     if (phase === 'arriving') {
       if (delivery === 'going' && bay?.site.id === DELIVERY_GARAGE) { delivery = 'done'; deliveredNow = true; ui?.goal(null); if (routed) o.unroute(); routed = false }

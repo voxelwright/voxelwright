@@ -38,6 +38,7 @@ pub mod podium;
 pub mod ragdoll;
 pub mod scratch;
 pub mod solver;
+mod source_gate;
 pub mod sports;
 pub mod support;
 pub mod tree;

@@ -853,7 +853,8 @@ export interface RecorderDeps {
   pose: { x: number; y: number; z: number; yaw: number; pitch: number }
   fov: () => number
   view: () => View
-  march: Marcher
+  /** Only what the last frame drew: the recorder never draws (a draw can compile a pipeline, #707). */
+  march: Pick<Marcher, 'pickDrawn'>
   me: Me
   alive: Living
   street: () => Street | null
@@ -998,13 +999,25 @@ export const CRASH_HEARTBEAT_MS = 2000 // 0.5 Hz crash black-box heartbeat (#255
 export const CRASH_EVENTS_MAX = 20
 export const CRASH_MAX_AGE_MS = 24 * 3600_000
 const CRASH_MAX_BYTES = 8192
-const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'error', 'unhandledrejection'])
-const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset'])
+const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'error', 'unhandledrejection', 'cold_draw'])
+const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset', 'garage_phase'])
 const NOTABLE_CRASH_EVENTS = new Set([
   'blast', 'crash', 'settings_opened', 'settings_closed', 'graphics_changed', 'scale_changed',
   'device_lost', 'gpu_fault', 'worker_lost', 'error', 'unhandledrejection', 'mount', 'dismount',
   'reset', 'feedback', 'summon', 'visibility', 'memory_pressure', 'map_opened',
+  // The garage's work (features/garages.ts): an iPhone tab died at Avenue Body Shop's door and its breadcrumb could not
+  // say whether the bay's work had begun (#707).
+  'garage_phase', 'garage',
+  // A first draw with a `march-shade` pipeline (march.ts `coldShadeDraws`): WebKit compiles its Metal then (#431, #707).
+  'cold_draw',
 ])
+/**
+ * How much the memory the crash box can see (Wasm memories and the GPU ledger) may grow past the last breadcrumb before
+ * one is written at once. Jetsam kills a phone's tab with no event, and a 2 s heartbeat can miss the climb that did
+ * it (#707: the tab at Avenue Body Shop's door died within about 3 s of its last breadcrumb).
+ */
+export const CRASH_MEMORY_JUMP_BYTES = 64 << 20
+const CRASH_MEMORY_WATCH_MS = 250
 const KEYFRAMES_MAX = 150 // 30 seconds at 5 Hz
 const EVENTS_MAX = 300
 const EDITS_MAX = 100
@@ -1100,6 +1113,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let heartbeatSeq = 0
   let lastHeartbeatMs = -Infinity
   let lastHeartbeatWriteMs = -Infinity
+  /** What the last breadcrumb counted (Wasm + GPU bytes), and when the count was last looked at. */
+  let crumbMemoryBytes = 0
+  let lastMemoryWatchMs = -Infinity
   let pageClosed = false
   let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
   let deviceLostInfo: { reason: string; message?: string } | null = null
@@ -1388,6 +1404,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       crashStorage.setItem(CRASH_STORAGE_KEY, raw)
       lastCrashBreadcrumb = crumb
       lastHeartbeatWriteMs = performance.now()
+      crumbMemoryBytes = crumb.memory.totalWasm + (crumb.memory.gpu?.totalBytes ?? 0)
     } catch {
       /* storage unavailable, private mode, or quota exceeded */
     }
@@ -2692,6 +2709,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (crashStorage && !pageClosed && !pageHidden && now - lastHeartbeatMs >= heartbeatIntervalMs) {
         lastHeartbeatMs = now
         writeBreadcrumb(false)
+      } else if (crashStorage && deps.crashState && !pageClosed && !pageHidden && now - lastMemoryWatchMs >= CRASH_MEMORY_WATCH_MS) {
+        // Between heartbeats, a climb in what the crash box can see is written at once (#707).
+        lastMemoryWatchMs = now
+        const cs = deps.crashState()
+        let bytes = cs.pageWasm + cs.moverWasm + (cs.gpu?.totalBytes ?? 0)
+        for (let i = 0; i < cs.makerWasm.length; i++) bytes += cs.makerWasm[i]
+        if (bytes - crumbMemoryBytes >= CRASH_MEMORY_JUMP_BYTES) {
+          lastHeartbeatMs = now
+          writeBreadcrumb(false)
+        }
       }
     },
 
@@ -2876,7 +2903,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     async pickAt(pin = null) {
       const base = deps.view()
       let v = base
-      if (pin && Number.isFinite(pin[0]) && Number.isFinite(pin[1])) {
+      const pinned = Boolean(pin && Number.isFinite(pin[0]) && Number.isFinite(pin[1]))
+      if (pin && pinned) {
         const aspect = innerWidth / Math.max(1, innerHeight)
         const nx = (pin[0] * 2 - 1) * base.tanHalf * aspect
         const ny = (1 - pin[1] * 2) * base.tanHalf
@@ -2886,7 +2914,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         const len = Math.hypot(fx, fy, fz) || 1
         v = { ...base, forward: [fx / len, fy / len, fz / len] }
       }
-      const hit = await deps.march.pick(v).catch(() => null)
+      // Read what the last frame drew there, never a fresh draw: a pick draw compiles a pipeline on WebKit's GPU queue,
+      // seconds on a phone, and the report froze the page it was reporting on (#707).
+      const hit = await deps.march.pickDrawn(pin && pinned ? pin[0] : 0.5, pin && pinned ? pin[1] : 0.5).catch(() => null)
       if (!hit) return null
       const cell: [number, number, number] = [
         Math.floor(v.eye[0] + v.forward[0] * (hit.t + 0.3)),

@@ -458,9 +458,12 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .up { --y: 94px; }
   #realm[data-hud] .act .walks { --y: 154px; }
   #realm[data-hud] .act .down { --y: 214px; }
-  html.flying #realm[data-hud] .act .down { --y: 94px; }
-  html.flying #realm[data-hud] .act .up { --y: 154px; }
-  html.flying #realm[data-hud] .act .walks { --y: 214px; }
+  /* Down is shown only while the body is off its feet, and the column makes room for it by that same fact: its slot
+     comes from the key being there, not from a class set by another state (#707: with the two apart, Down and the
+     tool's key were drawn on one spot). */
+  #realm[data-hud] .act:has(.down:not([hidden])) .down { --y: 94px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .up { --y: 154px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .walks { --y: 214px; }
   #realm[data-hud] .act .down[hidden] { display: none; }
 
   /* Contextual icon swapping on mobile action keys. */
@@ -479,7 +482,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     --y: 214px;
     padding: 0 4px;
   }
-  html.flying #realm[data-hud] .act .toolkey { --y: 274px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --y: 274px; }
   #realm[data-hud] .act .toolkey .tool-ic { inline-size: 24px; block-size: 12px; }
   #realm[data-hud] .act .toolkey .name { font: 600 9px/1 var(--hud-font); max-inline-size: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
 
@@ -490,9 +493,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
     #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
-    html.flying #realm[data-hud] .act .up { --x: 94px; --y: 96px; }
-    html.flying #realm[data-hud] .act .down { --x: 94px; --y: 28px; }
-    html.flying #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 94px; --y: 96px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 94px; --y: 28px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .toolkey {
       --w: 112px;
       --h: 44px;
@@ -502,7 +505,6 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       padding: 0 10px;
     }
     #realm[data-hud] .act .toolkey .vx-label { flex-direction: row; gap: 7px; }
-    html.flying #realm[data-hud] .act .toolkey { bottom: auto; }
     #realm[data-hud] .act .toolkey .name { font-size: 11.5px; max-inline-size: 72px; }
   }
 

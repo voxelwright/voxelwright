@@ -298,16 +298,17 @@ html.racing :is(#ask:not(.open), #realm .held, #realm .act :is(.walks, .toolkey)
   /* Darker where the card stands, lighter at the edges: a notice at the top ("A new best time.") and the corner map stay readable. */
   background: radial-gradient(ellipse 70% 80% at 50% 52%, rgba(8, 10, 16, 0.62), rgba(8, 10, 16, 0.3)); }
 .race-hud .finish[hidden] { display: none; }
-.race-hud .finish .card { inline-size: min(440px, calc(100vw - 32px)); padding: 22px 24px 6px; display: grid; gap: 14px; position: relative; translate: 0 -10px; } /* (relative, not static: the kit's solid is laid out against its card, and against the HUD's corner when the card is static) */
+.race-hud .finish .card { inline-size: min(500px, calc(100vw - 32px)); padding: 22px 24px 6px; display: grid; gap: 14px; position: relative; translate: 0 -10px; } /* (relative, not static: the kit's solid is laid out against its card, and against the HUD's corner when the card is static) */
 .race-hud .finish .place { font-size: 56px; font-weight: 900; line-height: 1; }
 .race-hud .finish[data-podium="true"] .place { color: var(--race-gold); }
 .race-hud .finish dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 18px; margin: 0; }
 .race-hud .finish dt { color: var(--vx-ink-quiet, #9eb0ca); font-weight: 600; }
 .race-hud .finish dd { margin: 0; font-weight: 800; text-align: right; }
-.race-hud .finish .hint, .race-menu .hint { margin: 0; color: var(--vx-ink-quiet, #9eb0ca); font-size: 12px; font-weight: 500; display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; }
-.race-hud .finish .hint { justify-content: space-between; }
-.race-hud .finish .actions { display: flex; flex-wrap: wrap; gap: 10px; }
-.race-hud .finish .actions .vx-button { flex: 1 1 auto; min-block-size: 44px; }
+.race-menu .hint { margin: 0; color: var(--vx-ink-quiet, #9eb0ca); font-size: 12px; font-weight: 500; display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; }
+.race-hud .finish .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; }
+.race-hud .finish .actions .vx-button { min-inline-size: 0; min-block-size: 44px; padding-inline: 10px; }
+.race-hud .finish .actions .vx-label { display: inline-flex; align-items: center; gap: 8px; }
+.race-hud .finish .actions .vx-kbd { --vx: 2px; min-inline-size: 20px; min-block-size: 20px; padding: 0 5px; font: 600 11px/1 var(--vx-mono); color: #f4f7fc; }
 @keyframes race-flash { 50% { opacity: 0.45; } }
 @keyframes race-pop { from { scale: 1.5; opacity: 0; } 20% { opacity: 1; } to { scale: 1; } }
 @media (prefers-reduced-motion: reduce) { .race-hud * { animation: none !important; transition: none !important; } }
@@ -448,7 +449,14 @@ export function raceHud(options: RaceHudOptions): RaceHud {
   const stat = (name: string) => { const term = el('dt', '', name, stats); return { term, value: el('dd', '', '', stats) } }
   const total = stat('Total time').value, bestRow = stat('Best lap'), best = bestRow.value, cops = stat('Cops wrecked').value
   const actions = el('div', 'actions', '', card)
-  const buttons: Record<FinishAction, HTMLElement> = { retry: el('button', 'vx-button', 'Retry', actions), next: el('button', 'vx-button', 'Next Race', actions), free: el('button', 'vx-button', 'Free Roam', actions) }
+  // Each key is named once, by the cap inside its button: "R Retry". Nothing is written under the buttons.
+  const finishButton = (action: FinishAction, words: string) => {
+    const b = el('button', 'vx-button', '', actions)
+    const k = doc.createElement('kbd'); k.className = 'vx-kbd'; k.textContent = FINISH_KEYS[action].replace('Key', '')
+    b.append(k, el('span', 'name', words))
+    return b
+  }
+  const buttons: Record<FinishAction, HTMLElement> = { retry: finishButton('retry', 'Retry'), next: finishButton('next', 'Next Race'), free: finishButton('free', 'Free Roam') }
   const fire = (action: FinishAction) => options.onAction?.(action)
   for (const action of Object.keys(buttons) as FinishAction[]) {
     const b = buttons[action]
@@ -458,7 +466,6 @@ export function raceHud(options: RaceHudOptions): RaceHud {
     b.addEventListener('click', () => fire(action))
   }
   buttons.retry.setAttribute('data-vx-kind', 'main')
-  keyHint(doc, card, [['R', 'Retry'], ['N', 'Next Race'], ['F', 'Free Roam']])
 
   options.mount.append(root)
   mark(HUD_REFLOW)

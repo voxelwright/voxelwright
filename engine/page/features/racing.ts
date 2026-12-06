@@ -49,7 +49,7 @@ import { Breaker, BreakerField, Q_ACROSS, Q_ALONG, Q_X, Q_Z, stampBoxes, type Br
 import { createNitro, type Nitro, type RacingBody } from '../racing/nitro.ts'
 import { PURSUIT_BUSTED, PURSUIT_CHASE, PURSUIT_COOLDOWN, PURSUIT_EVADE, PursuitDirector, SUSPECT_EDGE, SUSPECT_SPEED, SUSPECT_T, SUSPECT_X, SUSPECT_Y, SUSPECT_Z, UNIT_EMPTY, UNIT_WRECKED, CRASH_TRAFFIC } from '../racing/pursuit.ts'
 import { createRace, gridSlots, restartKey, type Race, type RacePhase, type RaceStorage } from '../racing/race-core.ts'
-import { J_ONEWAY, J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
+import { J_ALLEY, J_ONEWAY, J_PASSAGE, J_PLAZA, J_SHORTCUT, J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
 import { LANE_WIDTH_CELLS } from '../traffic-ai.ts'
 import type { GridSlot } from '../street.ts'
 import { routeGuide, type RouteGuide } from '../racing/race-route.ts'
@@ -248,6 +248,8 @@ let finishedShown = false
 let courseLine: Float64Array | null = null
 let lineCum = new Float64Array(0)
 let lineGates = new Float64Array(0)
+/** Whether that line is the routed one, already in the race's lane (`keepRightCells`), not the straight one. */
+let lineRouted = false
 /** When (`seconds`) a wreck's hold ends and the car is put back; -1 while none is. */
 let wreckUntil = -1
 /** A reset under way (the page is putting the car back); its run, so one overtaken by `end` or a restart stops. */
@@ -408,10 +410,22 @@ export function gateNodes(router: JunctionRouter, c: Course, from: number): numb
   return nodes
 }
 
+/** Edges a racer may take down the middle: shortcuts, alleys, plazas and passages (no centre line to keep to). */
+const LINE_FREE = J_SHORTCUT | J_ALLEY | J_PLAZA | J_PASSAGE
+/**
+ * How far right of an edge's drawn line (cells) the racing line runs: on a two-way road (its drawn line is the centre
+ * line, the double yellow) the middle of the race's own half, `lanes` (a way's lanes, junction_graph.py) wide; on a
+ * one-way road, a shortcut or an alley, the drawn line itself. Gate 2's line ran on the double yellow and the pilot
+ * drove left of it near the Broadway Tunnel's east portal (#704).
+ */
+export function keepRightCells(flags: number, lanes: number): number {
+  return flags & (J_ONEWAY | LINE_FREE) ? 0 : (Math.max(1, lanes) * LANE_WIDTH_CELLS) / 2
+}
+
 /**
  * The racer's route from the course's start through every gate, as the rivals are sent (`gateNodes`, the router's
- * 'racer' routes leg by leg), flattened to the junction graph's road points: x, z cells, in order. What a check's
- * autopilot drives (scripts/frame-pace.mjs --race). Null when the start or a gate is off the graph. Allocates.
+ * 'racer' routes leg by leg), flattened to the junction graph's road points and kept right of a two-way road's centre
+ * line (`keepRightCells`): x, z cells, in order. What a check's autopilot drives (scripts/frame-pace.mjs --race). Null when the start or a gate is off the graph. Allocates.
  */
 export function racingLine(router: JunctionRouter, c: Course): Float64Array | null {
   const g = router.graph, hc = (c.start.headingDeg * Math.PI) / 180
@@ -420,8 +434,31 @@ export function racingLine(router: JunctionRouter, c: Course): Float64Array | nu
   const nodes = gateNodes(router, c, g.edgeFrom[startEdge])
   if (!nodes) return null
   const route = new Int32Array(4096), xz: number[] = []
+  // Each edge's points moved right of travel by `keepRightCells` (a two-way road's drawn line is its centre line: the
+  // double yellow), by the edge's own direction there. Where two edges meet with the same offset the joint is mitred
+  // (both lanes' lines meet there); with different offsets each edge keeps its own point; with none it is given once.
+  let lastX = NaN, lastZ = NaN, lastOff = 0, lastNx = 0, lastNz = 0
   const add = (e: number) => {
-    for (let k = g.pointStart[e]; k < g.pointStart[e + 1]; k++) if (xz.length < 2 || xz[xz.length - 2] !== g.pointX[k] || xz[xz.length - 1] !== g.pointZ[k]) xz.push(g.pointX[k], g.pointZ[k])
+    const k0 = g.pointStart[e], k1 = g.pointStart[e + 1], off = keepRightCells(g.edgeFlags[e], g.edgeLanes[e])
+    for (let k = k0; k < k1; k++) {
+      const x = g.pointX[k], z = g.pointZ[k]
+      const a = k + 1 < k1 ? (k > k0 ? k - 1 : k) : k - 1, b = k + 1 < k1 ? k + 1 : k
+      const tx = g.pointX[b] - g.pointX[a], tz = g.pointZ[b] - g.pointZ[a], tl = Math.hypot(tx, tz) || 1, nx = -tz / tl, nz = tx / tl
+      const joint = x === lastX && z === lastZ
+      lastX = x; lastZ = z
+      if (joint) {
+        const dot = lastNx * nx + lastNz * nz
+        if (!off && !lastOff) continue
+        if (off === lastOff && dot > -0.5) {
+          const m = off / (1 + dot)
+          xz[xz.length - 2] = x + (lastNx + nx) * m; xz[xz.length - 1] = z + (lastNz + nz) * m
+          lastNx = nx; lastNz = nz
+          continue
+        }
+      }
+      xz.push(x + nx * off, z + nz * off)
+      lastOff = off; lastNx = nx; lastNz = nz
+    }
   }
   let at = g.edgeFrom[startEdge], after = -1
   for (const node of nodes) {
@@ -1049,6 +1086,7 @@ export function resetLine(router: JunctionRouter | null, c: Course, routed: Floa
   const order: Gate[] = []
   for (let lap = 0; lap < c.laps; lap++) order.push(...lapGates(c))
   let xz = routed
+  lineRouted = !!routed
   if (!xz) {
     const pts = [c.start.at, ...order.map((g) => g.at)]
     xz = new Float64Array(pts.length * 2)
@@ -1130,7 +1168,7 @@ export function resetPlace(xz: Float64Array, taken: number, x: number, z: number
     // The lane: the street's grid slot under the point, facing the race's way (`racerGrid` heading is from +x).
     const slot = street?.racerGrid([px, pz], Math.atan2(-Math.cos(heading), Math.sin(heading)), 1)?.slots[0]
     if (slot && Math.hypot(slot.x - px, slot.z - pz) < 80) { px = slot.x; pz = slot.z; heading = fromNorth(slot.heading) }
-    else if (router) {
+    else if (router && !lineRouted) {
       const e = router.nearest(px, pz, CAR_SNAP, 0, Math.sin(heading), -Math.cos(heading)), g = router.graph
       const half = e >= 0 && !(g.edgeFlags[e] & J_ONEWAY) ? Math.floor(g.edgeLanes[e] / 2) : 0
       if (half >= 1) { const off = LANE_WIDTH_CELLS * (Math.floor(half / 2) + 0.5); px += Math.cos(heading) * off; pz += Math.sin(heading) * off }

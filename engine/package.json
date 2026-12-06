@@ -2,6 +2,9 @@
   "name": "village-engine",
   "license": "Apache-2.0",
   "private": true,
+  "engines": {
+    "node": ">=24"
+  },
   "version": "0.0.0",
   "type": "module",
   "description": "Issue #140: Voxelwright's own engine. A world of cells drawn with raw WebGPU. Synthetic data. Its servers listen on this machine; strangers reach a world only through a dedicated server's door (#526).",

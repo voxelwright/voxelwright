@@ -405,7 +405,6 @@ export function createEntry(o: EntryNeeds): EntryController {
           walks.classList.toggle('flying', !afoot)
           ui.kit?.refresh?.(walks)
         }
-        document.documentElement.classList.toggle('flying', o.first.engaged && !afoot)
         if (down) down.hidden = afoot
       })
     }
