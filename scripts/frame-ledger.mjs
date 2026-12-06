@@ -71,7 +71,7 @@
 // --march-scales, and reports each arm's median, the median of the paired differences B - A and their range. Both
 // arms see the same contention. A part is named as in `march`: a pass to freeze, `cut:<group>`, or a shipped cut's
 // switch turned off (`wgsl:NEAR_PROBES=false`), for which B - A is what the cut saves.
-//   ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --paired wgsl:SUN_SPANS=false,wgsl:OCTANT_SKIP=false
+//   ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --paired wgsl:NEAR_PROBES=false,wgsl:OCTANT_SKIP=false
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'

@@ -48,12 +48,6 @@ export class SunMaps {
   /** How many tiles round the eye are not drawn yet, as of the last plan; and how many are drawn but wrong since an edit. */
   undrawn = 0
   spoiled = 0
-  /**
-   * The maps' spans (sun-spans.ts, #704), if the march keeps them, and whether they are of the texels as they stand:
-   * only while every tile has been drawn by the pass that writes its spans after it.
-   */
-  spans: { trade(other: never): void } | null = null
-  spansLive = false
 
   constructor(device: GPUDevice, levels: number, sun: V3) {
     this.levels = levels
@@ -96,8 +90,6 @@ export class SunMaps {
     spare.destroy()
     const a = this as unknown as Record<string, unknown>, b = other as unknown as Record<string, unknown>
     for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'when', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
-    // The spans go with the texels they are of; maps without them on either side leave both sides' spans stale.
-    if (this.spans && other.spans) { this.spans.trade(other.spans as never); const live = this.spansLive; this.spansLive = other.spansLive; other.spansLive = live } else { this.spansLive = false; other.spansLive = false }
   }
 
   private clear(level: number, slot: number) { this.drawn[level][slot >> 5] &= ~(1 << (slot & 31)); this.wrong[level][slot >> 5] &= ~(1 << (slot & 31)) }

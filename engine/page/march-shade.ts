@@ -21,7 +21,6 @@ import { HOVER_HIGHLIGHT_WGSL } from './wand.ts'
 import { GTAO_WGSL } from './gtao.ts'
 import { NIGHT_SURFACE_WGSL } from './restir.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
-import { SUN_SPAN } from './sun-spans.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
@@ -118,7 +117,6 @@ struct ShadeExtra {
 @group(0) @binding(2) var<storage, read> top: array<u32>;
 @group(0) @binding(3) var<uniform> looks: Looks;
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
-@group(0) @binding(10) var sunSpans: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
@@ -180,8 +178,8 @@ override AUTOTILE: bool = true;
 // rays traced where the sun's maps have no tile drawn. 1024 is not a part left out but the near probes' audit: red
 // where \`solidNear\` or \`kindNear\` answers other than \`solidAt\` or \`kindAt\` for any cell round the one met.
 // 4096, 8192 and 16384 are tallies, shown by a step-count picture (\`COUNT\`) in place of the rays' steps, for costing
-// a cut with no clock: walks down the tree from the top made for the near probes, texels of the sun's maps and
-// spans read, and road-mark segments walked, each a pixel.
+// a cut with no clock: walks down the tree from the top made for the near probes, texels of the sun's maps read,
+// and road-mark segments walked, each a pixel.
 const SHADE_CUT: u32 = 0u;
 
 const INDOORS = 0.45;
@@ -209,9 +207,6 @@ ${treeCommonWgsl(world)}
 // answer, read for read from the block down. (A box is whole sectors, so a block is all inside it or all outside.)
 const NEAR_PROBES: bool = ${NEAR_PROBES ? 'true' : 'false'};
 const LAZY_MIRROR_SKY: bool = ${LAZY_MIRROR_SKY ? 'true' : 'false'};
-// (#704, sun-spans.ts) Whether a soft shadow asks the sun maps' spans first. The march says when they are live
-// (Globals.sunMaps bit 1); the ledger swaps this line to cost them.
-const SUN_SPANS: bool = true;
 var<private> tally: u32 = 0u;
 var<private> nearHeld: bool = false;
 var<private> nearLevel: u32;
@@ -703,17 +698,6 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let d = dot(q, g.sun) + g.sunFar + 0.35 * texel;
-    // (#704) The spans first: the least and greatest depth of every texel the taps below could read (the four round
-    // the point, the four of the diamond three texels off, and the point's own). Past the greatest by more than a
-    // tap's slope can take off (six texels), every tap is lit; nearer than the least by as much, none is: the
-    // answer the taps would give, for one read where they are eight.
-    if (SUN_SPANS && (g.sunMaps & 2u) != 0u) {
-      if ((SHADE_CUT & 8192u) != 0u) { tally += 1u; }
-      let span = textureLoad(sunSpans, at >> vec2u(${Math.log2(SUN_SPAN)}u), L, 0).rg;
-      let slack = select(0.0, 6.0 * texel, L <= 2u);
-      if (d - slack >= span.g) { return 1.0; }
-      if (d + slack < span.r) { return 0.0; }
-    }
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);

@@ -7,7 +7,6 @@ import { BUDGET, DEVICE } from './bay.ts'
 import { mark, paceRan, ENV_PROBE_WARMUP, PACE_GPU_ENV_PROBE, PACE_GPU_FROXEL, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_SHADE, PACE_GPU_VIS_TRACE, SHADER_COMPILE } from './pace-probe.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
 import { createComputeSunUpdater, MAX_SUN_TILES, prepareSunTiles, type ComputeSunUpdater, type SunComputeStats } from './sun-compute.ts'
-import { createSunSpans } from './sun-spans.ts'
 import { createGtao, type GtaoPass, type GtaoStats, type GtaoTimestampWrites } from './gtao.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { SkyLut } from './sky-lut.ts'
@@ -57,8 +56,6 @@ export const MAX_LEVELS = 10 + Math.max(0, FINE_ASKED - 1)
 const BEAM_ON = new URLSearchParams(globalThis.location?.search ?? '').get('beam') !== '0'
 /** Diagnostic override: `?sun_compute=0` falls back to legacy per-tile `fs_sun` render passes. */
 const SUN_COMPUTE_ON = new URLSearchParams(globalThis.location?.search ?? '').get('sun_compute') !== '0'
-/** Whether the sun maps' spans are kept and read (#704, sun-spans.ts): `?sunspans=0` reads the map's own texels for every point, as before. */
-const SUN_SPANS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('sunspans') !== '0'
 /** Diagnostic override: `?gtao=0` falls back to legacy 4-tree-walk `openness()` AO. */
 const GTAO_ON = new URLSearchParams(globalThis.location?.search ?? '').get('gtao') !== '0'
 /** Diagnostic override: `?gi=0` disables voxel-native 3D clipmap GI + SVGF allocation and warmup; `?gi=1` forces it on phones. */
@@ -1428,10 +1425,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   const initMods = await buildModules()
   const sunMaps = new SunMaps(device, world.levels.length, [0.52, 0.62, 0.59])
-  // (#704) The spans of the sun's maps: live while every tile is drawn by the compute pass, whose batch they follow.
-  const sunSpans = await createSunSpans(device, world.levels.length, hasCompute && SUN_COMPUTE_ON && SUN_SPANS_ON && !world.options.fineSun)
-  sunMaps.spans = sunSpans as unknown as typeof sunMaps.spans
-  sunMaps.spansLive = sunSpans.writes
   let maps = true
   const globals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const looks = device.createBuffer({ size: EDITS_AT + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -1555,7 +1548,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 7, visibility: F, buffer: {} },
       { binding: 8, visibility: F, buffer: {} },
       { binding: 9, visibility: F, buffer: {} },
-      { binding: 10, visibility: F, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
     ],
   })
   const shadeLayout1 = device.createBindGroupLayout({
@@ -2771,7 +2763,6 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 7, resource: { buffer: localLights.buffer } },
       { binding: 8, resource: { buffer: tubeLights.buffer } },
       { binding: 9, resource: { buffer: knobs.buffer } },
-      { binding: 10, resource: sunSpans.all },
     ],
   })
   const makeSunBind0 = () => device.createBindGroup({
@@ -3027,7 +3018,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     f.set(sunMaps.u, 28)
     f[31] = sunMaps.s[0] * anchor[0] + sunMaps.s[1] * anchor[1] + sunMaps.s[2] * anchor[2]
     f.set(sunMaps.v, 32)
-    u[35] = maps ? (sunMaps.spansLive ? 3 : 1) : 0
+    u[35] = maps ? 1 : 0
     world.levels.forEach((level, k) => {
       const told = sunMaps.tell(k, anchor as [number, number, number]), sunAt = 36 + MAX_LEVELS * 20 + k * 12
       f.set(told.base, sunAt)
@@ -3965,13 +3956,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const anchor = tell(view, [1, 1], 0, 0), tiles = sunMaps.plan(view.eye, Math.min(useCompute ? MAX_SUN_TILES : SUN_TILES_A_FRAME, most), ready)
       if (!tiles.length) return 0
       if (useCompute) {
-        const drew = sunUpdater!.dispatch(encoder, prepareSunTiles(tiles, sunMaps, anchor), sunMaps.all, beamBind0, timing)
-        if (sunSpans.writes) sunSpans.update(encoder, tiles, sunMaps.all)
-        else sunMaps.spansLive = false
-        return drew
+        return sunUpdater!.dispatch(encoder, prepareSunTiles(tiles, sunMaps, anchor), sunMaps.all, beamBind0, timing)
       }
-      // (Tiles drawn by these passes have no spans written after them: the shading reads the maps' own texels from here on.)
-      sunMaps.spansLive = false
       tiles.forEach((tile, i) => {
         const { buffer, bind: tileBind } = sunTiles[i], corner = sunMaps.corner(tile, anchor), tileBlock = new ArrayBuffer(32)
         new Float32Array(tileBlock).set([corner[0], corner[1], 1 << tile.level, 0, tile.slotX * SUN_TILE, tile.slotY * SUN_TILE])
