@@ -361,14 +361,13 @@ export function checkWheels(posed, limits = GATE_LIMITS.wheels) {
   return { status: faults.length ? 'fail' : 'pass', faults, radiusSpread, wheels: wheels.map(({ zMin: _a, zMax: _b, ...w }) => w), axles }
 }
 
-/** The body's own height band and the span between the wheels, in cells: where door handles sit. */
-function doorBand(posed) {
+/** The body's own height band and the span between the wheels, in cells: where door handles sit (`lim.band`, a share of the body's height). */
+export function doorBand(posed, lim = GATE_LIMITS.features) {
   const p = posed.body.positions
   let y0 = Infinity, y1 = -Infinity
   for (let i = 1; i < p.length; i += 3) { if (p[i] < y0) y0 = p[i]; if (p[i] > y1) y1 = p[i] }
   const ws = posed.wheels.map((w) => measureWheel(w.positions)).sort((a, b) => a.centre[0] - b.centre[0])
   const [x0, x1] = ws.length === 4 ? [ws[1].centre[0] + ws[1].radius * 1.1, ws[2].centre[0] - ws[2].radius * 1.1] : [posed.size[0] * 0.25, posed.size[0] * 0.75]
-  const lim = GATE_LIMITS.features
   return { x0, x1, y0: y0 + lim.band[0] * (y1 - y0), y1: y0 + lim.band[1] * (y1 - y0) }
 }
 
@@ -389,34 +388,51 @@ export function detailField(v, { scale = GATE.scale } = {}) {
 }
 
 /**
+ * The door-handle-sized bumps in each side's normal field inside a band: `{ right: [{ x, y, w, h, area }], left: [...] }` in
+ * cells, left to right. `band` is `{ x0, x1, y0, y1 }` in cells, or `(side) => band` for one per side. A blob cut by the
+ * band's edge is a line running through it, not a handle. The baked-car gate (`gates/door-handles.mjs`) calls this with
+ * the doors' own boxes; `checkFeatures` with the band between the wheels.
+ */
+export async function findHandles(views, band, { debug = null, scale = GATE.scale } = {}, limits = GATE_LIMITS.features) {
+  const { extractBlobs } = await import('./oracle-diff.mjs')
+  const sides = {}
+  for (const name of ['right', 'left']) {
+    const b = typeof band === 'function' ? band(name) : band
+    const v = views[name], detail = detailField(v, { scale })
+    const masked = new Float32Array(v.W * v.H)
+    for (let y = Math.max(0, Math.floor(b.y0 * scale)); y < Math.min(v.H, Math.ceil(b.y1 * scale)); y++) {
+      for (let x = Math.max(0, Math.floor(b.x0 * scale)); x < Math.min(v.W, Math.ceil(b.x1 * scale)); x++) masked[y * v.W + x] = detail[y * v.W + x]
+    }
+    const { blobs } = extractBlobs(masked, v.W, v.H, { threshold: limits.detailDeg, join: Math.round(limits.joinCells * scale) })
+    const bx0 = Math.floor(b.x0 * scale) + 1, bx1 = Math.ceil(b.x1 * scale) - 2, by0 = Math.floor(b.y0 * scale) + 1, by1 = Math.ceil(b.y1 * scale) - 2
+    const inside = blobs.filter((q) => q.bbox[0] > bx0 && q.bbox[0] + q.bbox[2] - 1 < bx1 && q.bbox[1] > by0 && q.bbox[1] + q.bbox[3] - 1 < by1)
+    const handles = inside.map((q) => ({ x: cells(q.centroid[0], scale), y: cells(q.centroid[1], scale), w: cells(q.bbox[2], scale), h: cells(q.bbox[3], scale), area: +(q.area / scale / scale).toFixed(1) }))
+      .filter((q) => q.w >= limits.handle.minW && q.w <= limits.handle.maxW && q.h >= limits.handle.minH && q.h <= limits.handle.maxH && q.w / q.h >= limits.handle.minAspect && q.area >= limits.handle.minArea)
+      .sort((a, c) => a.x - c.x)
+    sides[name] = handles
+    if (debug) await writeDetailPng(join(debug, `features-${name}.png`), v, detail, b, handles, scale)
+  }
+  return sides
+}
+
+/** Handles with no mirror image (within `limits.mirrorCells` in x and y) on the other side, as sentences. */
+export function unmatchedHandles(sides, limits = GATE_LIMITS.features) {
+  const unmatched = []
+  for (const [a, b] of [['right', 'left'], ['left', 'right']]) for (const h of sides[a]) {
+    if (!sides[b].some((o) => Math.abs(o.x - h.x) <= limits.mirrorCells && Math.abs(o.y - h.y) <= limits.mirrorCells)) unmatched.push(`${a} at x ${h.x}, y ${h.y}`)
+  }
+  return unmatched
+}
+
+/**
  * Door-handle-sized bumps in each side's normal field, between the wheels at handle height: per side at most one per
  * door (`doors` / 2), and each matched by one at the mirrored place on the other side. Without `doors` the count rule
  * is not measured.
  */
 export async function checkFeatures(views, posed, { doors = null, debug = null, scale = GATE.scale } = {}, limits = GATE_LIMITS.features) {
-  const { extractBlobs } = await import('./oracle-diff.mjs')
-  const band = doorBand(posed)
-  const sides = {}
-  for (const name of ['right', 'left']) {
-    const v = views[name], detail = detailField(v, { scale })
-    const masked = new Float32Array(v.W * v.H)
-    for (let y = Math.max(0, Math.floor(band.y0 * scale)); y < Math.min(v.H, Math.ceil(band.y1 * scale)); y++) {
-      for (let x = Math.max(0, Math.floor(band.x0 * scale)); x < Math.min(v.W, Math.ceil(band.x1 * scale)); x++) masked[y * v.W + x] = detail[y * v.W + x]
-    }
-    const { blobs } = extractBlobs(masked, v.W, v.H, { threshold: limits.detailDeg, join: Math.round(limits.joinCells * scale) })
-    const bx0 = Math.floor(band.x0 * scale) + 1, bx1 = Math.ceil(band.x1 * scale) - 2, by0 = Math.floor(band.y0 * scale) + 1, by1 = Math.ceil(band.y1 * scale) - 2
-    // A blob cut by the band's edge is a line running through it, not a handle.
-    const inside = blobs.filter((b) => b.bbox[0] > bx0 && b.bbox[0] + b.bbox[2] - 1 < bx1 && b.bbox[1] > by0 && b.bbox[1] + b.bbox[3] - 1 < by1)
-    const handles = inside.map((b) => ({ x: cells(b.centroid[0], scale), y: cells(b.centroid[1], scale), w: cells(b.bbox[2], scale), h: cells(b.bbox[3], scale), area: +(b.area / scale / scale).toFixed(1) }))
-      .filter((b) => b.w >= limits.handle.minW && b.w <= limits.handle.maxW && b.h >= limits.handle.minH && b.h <= limits.handle.maxH && b.w / b.h >= limits.handle.minAspect && b.area >= limits.handle.minArea)
-      .sort((a, b) => a.x - b.x)
-    sides[name] = handles
-    if (debug) await writeDetailPng(join(debug, `features-${name}.png`), v, detail, band, handles, scale)
-  }
-  const unmatched = []
-  for (const [a, b] of [['right', 'left'], ['left', 'right']]) for (const h of sides[a]) {
-    if (!sides[b].some((o) => Math.abs(o.x - h.x) <= limits.mirrorCells && Math.abs(o.y - h.y) <= limits.mirrorCells)) unmatched.push(`${a} at x ${h.x}, y ${h.y}`)
-  }
+  const band = doorBand(posed, limits)
+  const sides = await findHandles(views, band, { debug, scale }, limits)
+  const unmatched = unmatchedHandles(sides, limits)
   const faults = []
   const perSide = doors ? doors / 2 : null
   for (const name of ['right', 'left']) if (perSide !== null && sides[name].length > perSide) faults.push(`${sides[name].length} handle-sized bumps on the ${name} side for ${doors} doors (one per door): ${sides[name].map((h) => `x ${h.x}`).join(', ')}`)

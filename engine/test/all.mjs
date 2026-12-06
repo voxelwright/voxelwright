@@ -164,6 +164,8 @@ let checks = [
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
   ['source-gate', 'node', ['test/source-gate.mjs'], false],
   ['gates-oracle', 'node', ['test/gates-oracle.mjs'], false],
+  ['gates-geometry', 'node', ['test/gates-geometry.mjs'], false],
+  ['gates-geometry-2', 'node', ['test/gates-geometry-2.mjs'], false],
   ['seated-rider', 'node', ['test/seated-rider.mjs'], false],
   ['drives', 'node', ['test/drives.mjs'], true],
   ['person', 'node', ['test/person.mjs'], true],
