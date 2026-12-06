@@ -25,7 +25,7 @@ const recorder = ({ kmh = 1.7, mover } = {}) => {
     pose: { x: 52932, y: 7.5, z: 67634, yaw: 0, pitch: 0 },
     fov: () => 70,
     view: () => ({ eye: [529320, 75, 676340], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
-    march: { pick: async () => null },
+    march: { pickDrawn: async () => null },
     me: { on: false, feet: null, aloft: false, canopy: false },
     alive: { riding: car, rider: null, things: [car], where: () => ({ at: [529323, 71.5, 676339], rot: [0, -0.93, 0, 0.36], front: [-0.74, 0, 0.67] }), telemetry: { kmh, gear: 1, rpm: 0.3, slip: 0, burnout: 0 }, damage: () => null, struck: [] },
     street: () => null,

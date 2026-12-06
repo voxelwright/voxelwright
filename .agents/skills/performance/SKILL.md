@@ -23,9 +23,14 @@ as constants. Depth lives in `references/`; read only the file the task needs:
   memory detachment, worker transfers and `SharedArrayBuffer`/COEP, CPU-side GPU uploads and pipeline stalls.
 - [references/city-scale-algorithms.md](references/city-scale-algorithms.md): complexity cliffs, spatial
   structures, incremental compaction, time-slicing, memory high-water reclamation.
+- [references/streaming-at-speed.md](references/streaming-at-speed.md): how shipped engines stream round a fast
+  eye, what our streamer asks for at a speed, what the Gate 2 hitches were, and the stream probe's classes.
 - [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes
   govern dynamic resolution (signal, headroom, hysteresis, range, upscaling, quality steps), and what
   `res-governor.ts` takes from each.
+- [references/open-world-racing.md](references/open-world-racing.md): what GTA V, Forza, Frostbite, UE5 and others
+  do for a city at speed (pass resolutions, LOD and impostors, occlusion, async compute, per-system budgets, vehicle
+  LODs), each judged against the frame-cost ledger's measured rows (`scripts/frame-ledger.mjs`).
 
 ## Not a rulebook
 

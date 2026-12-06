@@ -71,6 +71,8 @@ import {
   upscaleNearestRgba,
   WORKBENCH_ROOT,
   WORKTREE_ROOT,
+  bakeNodeProblem,
+  BAKE_NODE_MAJOR,
 } from '../sf/workbench.mjs'
 import {
   DEFAULT_HERO_GLB,
@@ -1319,6 +1321,18 @@ try {
     assert.equal(amberGate('suv', 'headlight-l', image([255, 140, 40, 255], 0.05)), null)
     assert.equal(amberGate('steiner', 'wheel-corner', image([255, 140, 40, 255], 0.05)), null)
     console.log('  ok   the lamp gate fails an amber headlamp crop on a car whose lamps draw none')
+  }
+
+  {
+    // #584: Colab's Node 22 has no Math.f16round and crashed the bake minutes in; the bake refuses first instead.
+    assert.equal(BAKE_NODE_MAJOR, 24)
+    assert.match(bakeNodeProblem('22.23.4', null), /needs Node 24 or newer.*Node 22\.23\.4/)
+    assert.match(bakeNodeProblem('24.0.0', null), /needs Node 24/)
+    assert.equal(bakeNodeProblem('26.12.0', Math.fround), null)
+    const old = spawnSync(process.execPath, ['--import', 'data:text/javascript,delete Math.f16round', join(engineRoot, 'sf', 'workbench.mjs'), 'bake', join(tmp, 'missing.glb'), '--id', 'rove'], { cwd: engineRoot, encoding: 'utf8' })
+    assert.notEqual(old.status, 0)
+    assert.match(old.stderr, /workbench bake needs Node 24 or newer/)
+    console.log('  ok   bake refuses a Node without Math.f16round before it reads anything')
   }
 
   console.log('workbench-tooling: ok')

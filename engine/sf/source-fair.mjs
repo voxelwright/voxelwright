@@ -199,7 +199,7 @@ export function ballFilterNormals(positions, normals, active, { cell, radius, si
 }
 
 /** Otsu split of byte luminances. */
-function otsu(hist) {
+export function otsu(hist) {
   let total = 0, sum = 0
   for (let b = 0; b < 256; b++) { total += hist[b]; sum += b * hist[b] }
   let wB = 0, sumB = 0, best = -1, split = 128
@@ -215,7 +215,7 @@ function otsu(hist) {
   return split
 }
 
-const texel = (tex, u, v) => {
+export const texel = (tex, u, v) => {
   const x = Math.min(tex.width - 1, Math.max(0, Math.floor((u - Math.floor(u)) * tex.width)))
   const y = Math.min(tex.height - 1, Math.max(0, Math.floor((v - Math.floor(v)) * tex.height)))
   return (y * tex.width + x) * 4

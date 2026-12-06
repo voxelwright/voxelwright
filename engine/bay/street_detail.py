@@ -401,7 +401,7 @@ def carriageway(sq, src, network, stats):
     still run on (#580). The bake grows asphalt out from every DataSF centreline,
     and paper streets and stair streets have one with no road under it: over raw ground they were lumpy ramps up to
     300%. Here each road sample belongs to whichever centreline reaches it first through the road, kerbs being walls:
-    an OSM drivable road's, or a DataSF centreline's where it runs more than half a road's width from any OSM road.
+    an OSM drivable road's, or a DataSF centreline's where it runs beyond `furthest` of every OSM road (#704).
     Nothing grows past the end of an OSM road that no road carries straight on from (a dead end, the stem of a T, the
     foot of Kearny Street's steps), nor `furthest` from its centreline. Within half a road's width of an OSM road stays
     road whatever reaches it, so a road keeps its edge where a stair street meets it. What else was road becomes pavement, or grass where the aerial
@@ -462,7 +462,9 @@ def carriageway(sq, src, network, stats):
     past = np.asarray(past) & ~near
     free = road & ~np.asarray(walls) & np.asarray(reach)
     mine = np.asarray(axis) & road
-    theirs = np.asarray(paper) & ~near & road & ~mine
+    # A DataSF centreline is a paper street's only beyond every OSM road's reach. Seeded nearer, its front won the race to
+    # the lanes beside OSM's axis and paved them over in strips (out of the Broadway Tunnel's portals, #704).
+    theirs = np.asarray(paper) & ~np.asarray(reach) & road & ~mine
     for _ in range(36):  # as far as the bake grows a carriageway (18 m)
         mine = grow(mine) & free & ~theirs & ~past
         theirs = grow(theirs) & free & ~mine
