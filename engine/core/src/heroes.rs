@@ -32,6 +32,8 @@ pub const BOTANICAL_GARDEN: u32 = 13;
 pub const CONSERVATORY: u32 = 14;
 pub const PAINTED_LADIES: u32 = 15;
 pub const DE_YOUNG: u32 = 16;
+pub const PIER_1_HALF: u32 = 17;
+pub const PIER_3: u32 = 18;
 
 /// The coarsest cells of the world a landmark is made in, in cells of 10 cm: 0.8 m, which are the far model's
 /// finest, so that where the two meet they are cells of one size. (At 1.6 m the pyramid from 880 m was half the
@@ -60,6 +62,7 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
         CONSERVATORY => Some([-50.0, -10.0, -22.0, 61.0, 24.0, 96.0]),
         PAINTED_LADIES => Some([-28.5, -5.0, -11.5, 27.0, 21.0, 13.0]),
         DE_YOUNG => Some([-80.0, -8.0, -40.0, 78.0, 47.0, 44.0]),
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).map(|b| [b.lo - 1.0, -1.0, -BK_PROUD - 1.0, b.hi + 1.0, b.apex + b.pole + 2.5, b.deep + 1.0]),
         _ => None,
     }
 }
@@ -70,6 +73,8 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
     match sort {
         SALESFORCE | TRANSAMERICA | SUTRO_TOWER | FORT_POINT
         | PAINTED_LADIES | DE_YOUNG => true,
+        // The bulkhead's front strip only: the pier shed behind it stays the map's.
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).is_some_and(|b| (b.lo..=b.hi).contains(&u) && (-BK_PROUD - 0.5..=b.deep).contains(&w)),
         // Include the 1.5 m of trim that a generic tile facade may project outside its outline.
         FERRY_BUILDING => ferry_depth(u, w) >= -1.5,
         CITY_HALL => city_hall_footprint(u, w),
@@ -156,6 +161,7 @@ pub fn kind_at(sort: u32, u: f32, y: f32, w: f32, s: f32) -> Kind {
         CONSERVATORY => conservatory(u, y, w, s),
         PAINTED_LADIES => painted_ladies(u, y, w, s),
         DE_YOUNG => de_young(u, y, w, s),
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).map_or(0, |b| bulkhead(&b, u, y, w, s)),
         _ => 0,
     }
 }
@@ -195,7 +201,8 @@ pub fn night(sort: u32) -> Option<[f32; 12]> {
         TRANSAMERICA => Some([TA_SPIRE, TA_TOP, 23.1 * (TA_TOP - TA_SPIRE) / (TA_TOP - TA_SKIRT), 0.0, 1.0, 0.95, 0.86, 0.9, 0.0, 4.0, 0.0, 0.0]),
         // No light of their own, and what glass they have is their windows already: lit a room at a time, as any.
         GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS | FORT_POINT
-        | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG => Some([0.0; 12]),
+        | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG
+        | PIER_1_HALF | PIER_3 => Some([0.0; 12]),
         _ => None,
     }
 }
@@ -440,6 +447,178 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
         return trim;
     }
     stone
+}
+
+// ── The Embarcadero bulkheads (Piers 1½ and 3, 1918): white Beaux-Arts fronts on the pier sheds, two storeys under a
+// cornice, and on each a taller pavilion with a great round-arched portal under a gable pediment; Pier 3's is
+// lettered "PIER·3" and carries a flagpole. u runs north-west along the Embarcadero, w into the pier from the street
+// front (w = 0), y up from the pavement. Fronts and lengths: DataSF Building Footprints 201006.0000524 (Pier 1½,
+// the front beside the start of Bay to Broadway) and 201006.0003757 (Pier 3), in square 552.7_4183.5. Heights: the
+// 3DEP lidar of the same square, a 0.25 m grid sampled along the fronts: wings 10.9 m over the 3.0 m pavement,
+// Pier 3's pediment 16.6 m at its apex, Pier 1½'s pavilion 14.1 m. The portal, pediment, letters and flag after street photographs at the start
+// grid (Mapillary 167390519632939 and 1305366240189603, CC BY-SA 4.0).
+struct Bulkhead {
+    /// Its ends along the front, and how deep the bulkhead is before the shed (the map's) begins.
+    lo: f32,
+    hi: f32,
+    deep: f32,
+    /// The pavilion's middle, half its width, its cornice and its pediment's apex.
+    mid: f32,
+    half: f32,
+    cornice: f32,
+    apex: f32,
+    /// The portal's arch: half its opening and its crown.
+    arch: f32,
+    crown: f32,
+    /// The flagpole over the apex (0: none), and whether the pediment is lettered.
+    pole: f32,
+    lettered: bool,
+}
+
+/// How far the pavilion stands out of the wings' front.
+const BK_PROUD: f32 = 0.8;
+const BK_WING: f32 = 10.9;
+const BK_BAY: f32 = 6.0;
+
+fn bulkhead_of(sort: u32) -> Option<Bulkhead> {
+    match sort {
+        PIER_1_HALF => Some(Bulkhead { lo: -60.0, hi: 60.0, deep: 16.0, mid: 9.0, half: 11.0, cornice: 12.4, apex: 14.1, arch: 4.2, crown: 10.2, pole: 0.0, lettered: false }),
+        PIER_3 => Some(Bulkhead { lo: -33.4, hi: 33.4, deep: 15.0, mid: -2.5, half: 11.0, cornice: 12.4, apex: 16.6, arch: 6.4, crown: 11.0, pole: 10.5, lettered: true }),
+        _ => None,
+    }
+}
+
+/// "PIER·3" in a 5 by 7 face, a row a byte from the top, the highest bit leftmost; the dot is one column wide.
+const BK_LETTERS: [([u8; 7], u8); 6] = [
+    ([0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10], 5),
+    ([0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E], 5),
+    ([0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F], 5),
+    ([0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11], 5),
+    ([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00], 1),
+    ([0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E], 5),
+];
+
+/// Whether (a, y) is on a letter of the pediment's lettering, `a` from its middle and `y` from its foot, in letters
+/// whose dots are `dot` metres with two dots between letters.
+fn bk_lettered(a: f32, y: f32, dot: f32) -> bool {
+    let wide: i32 = BK_LETTERS.iter().map(|l| l.1 as i32 + 2).sum::<i32>() - 2;
+    let col = ((a / dot) + wide as f32 / 2.0).floor() as i32;
+    let row = 6 - (y / dot).floor() as i32;
+    if !(0..7).contains(&row) || col < 0 {
+        return false;
+    }
+    let mut at = 0;
+    for (rows, w) in BK_LETTERS {
+        let w = w as i32;
+        if col < at + w {
+            return rows[row as usize] >> (w - 1 - (col - at)) & 1 == 1;
+        }
+        at += w + 2;
+    }
+    false
+}
+
+fn bulkhead(b: &Bulkhead, u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if y < 0.0 || u < b.lo || u > b.hi {
+        return 0;
+    }
+    let wall = kind(PLASTER, colour(3, 0));
+    let trim = kind(PLASTER, WHITE);
+    let dark = kind(GLASS, colour(14, 9));
+    let a = u - b.mid;
+    let pav = a.abs() <= b.half;
+    // The flagpole stands from the pediment's apex, a little behind the front, with its flag out to the north-west.
+    if b.pole > 0.0 && y >= b.apex - 1.0 && y < b.apex + b.pole && member(a, 0.1, s) && member(w - 1.5, 0.1, s) {
+        return kind(STEEL, grey(3));
+    }
+    if b.pole > 0.0 && (b.apex + b.pole - 2.0..b.apex + b.pole - 0.4).contains(&y) && (0.1..2.4).contains(&a) && member(w - 1.5, 0.05, s) {
+        return kind(PLASTER, WHITE);
+    }
+    let front = if pav { -BK_PROUD } else { 0.0 };
+    if w < front - 0.4f32.max(s * 0.5) || w > b.deep {
+        return 0;
+    }
+    let face = w - front;
+    if pav {
+        // The pediment: a gable from the cornice to the apex, its raking cornice proud of the tympanum.
+        if y >= b.cornice {
+            let rise = (b.apex - b.cornice) * (1.0 - a.abs() / b.half);
+            let over = y - b.cornice;
+            if over >= rise.max(0.0) + 0.3 {
+                return 0;
+            }
+            if face < 0.0 {
+                return if over > rise - 0.6 { trim } else { 0 };
+            }
+            if b.lettered && s <= 0.2 && face < 0.3 && bk_lettered(a, over - 0.9, 0.2) {
+                return kind(STEEL, grey(11));
+            }
+            return if over > rise - 0.6 { trim } else { wall };
+        }
+        // The cornice under it, the corner pilasters, and the plinth.
+        if y >= b.cornice - 0.9 {
+            return if face < 0.0 && y < b.cornice - 0.6 { 0 } else { trim };
+        }
+        if face < 0.0 {
+            return 0;
+        }
+        let pilaster = a.abs() > b.half - 1.6;
+        if pilaster || y < 0.8 {
+            return trim;
+        }
+        // The portal: a round arch on its springing, the voussoirs a band round it, the glazed lunette over a
+        // transom and the passage under it open.
+        let spring = b.crown - b.arch;
+        let r = (a * a + (y - spring).max(0.0).powi(2)).sqrt();
+        if r < b.arch + 1.0 && r >= b.arch && y > spring - 0.3 {
+            return trim;
+        }
+        if r < b.arch && y > 0.0 {
+            if face < 1.2 {
+                return 0;
+            }
+            if y > spring + 0.3 {
+                // Mullions fanning from the arch's middle, and its ring of glass.
+                let fan = (a.atan2(y - spring) / 0.3).rem_euclid(1.0);
+                return if s <= 0.4 && (fan < 0.12 || r > b.arch - 0.25) { kind(STEEL, grey(9)) } else { dark };
+            }
+            if y > spring - 0.3 {
+                return trim;
+            }
+            return if face < 3.0 { 0 } else { dark };
+        }
+        return wall;
+    }
+    // The wings: a plinth, two storeys of windows in bays, the cornice proud of the wall and a flat roof behind it.
+    if y >= BK_WING {
+        return 0;
+    }
+    if y >= BK_WING - 0.9 {
+        return if face < 0.0 && y < BK_WING - 0.6 { 0 } else { trim };
+    }
+    if face < 0.0 {
+        return 0;
+    }
+    if y < 0.8 || (5.0..5.5).contains(&y) {
+        return trim;
+    }
+    if s <= 0.8 && face < 0.6 {
+        let bay = (a + BK_BAY * 0.5).rem_euclid(BK_BAY) - BK_BAY * 0.5;
+        let door = (((a / BK_BAY).round() as i32).rem_euclid(3)) == 0;
+        let low = if door {
+            bay.abs() < 1.3 && y < 3.4 + (1.3f32.powi(2) - bay * bay).max(0.0).sqrt()
+        } else {
+            bay.abs() < 0.9 && (1.4..4.2).contains(&y)
+        };
+        let high = (bay.abs() - 1.1).abs() < 0.55 && (6.0..9.0).contains(&y);
+        if low || high {
+            return if face < 0.3 { 0 } else { dark };
+        }
+    }
+    if face > 1.0f32.max(s) && y < BK_WING - 1.0 {
+        return kind(CONCRETE, grey(9));
+    }
+    wall
 }
 
 // ── Sutro Tower (1973). Its frame: u towards the east, w towards the south, y up from the hilltop. Overture Maps
@@ -3222,6 +3401,8 @@ mod tests {
         save("pyramid-end-0.4", picture(TRANSAMERICA, 0.4, 0, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-1.6", picture(TRANSAMERICA, 1.6, 2, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-foot-0.1", picture(TRANSAMERICA, 0.1, 2, [-30.0, 0.0, 30.0, 40.0]));
+        save("pier3-front-0.1", picture(PIER_3, 0.1, 2, [-35.0, 0.0, 35.0, 28.0]));
+        save("pier1h-front-0.2", picture(PIER_1_HALF, 0.2, 2, [-62.0, 0.0, 62.0, 16.0]));
         save("ferry-front-0.2", picture(FERRY_BUILDING, 0.2, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
         save("ferry-tower-0.1", picture(FERRY_BUILDING, 0.1, 2, [-10.0, 30.0, 10.0, 71.0]));
         save("ferry-front-1.6", picture(FERRY_BUILDING, 1.6, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
@@ -3530,10 +3711,34 @@ mod tests {
     }
 
     #[test]
+    fn pier_3_bulkhead_has_its_portal_pediment_letters_and_flagpole() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let k = |u: f32, y: f32, w: f32, s: f32| kind_at(PIER_3, u, y, w, s);
+        // The portal is open to the pier at street level and glazed in its lunette; the pavilion's wall stands beside it.
+        assert_eq!(k(b.mid, 2.0, 1.0, 0.1), 0);
+        assert_eq!(material(k(b.mid + 2.0, b.crown - 2.0, 2.0, 0.1)), GLASS);
+        assert_eq!(material(k(b.mid + b.half - 3.0, 3.0, 0.0, 0.1)), PLASTER);
+        // The pediment rises over the wings' cornice to its apex, and is lettered.
+        assert_ne!(k(b.mid, b.apex - 0.2, 0.5, 0.1), 0);
+        assert_eq!(k(b.mid + b.half + 3.0, b.cornice, 0.5, 0.1), 0);
+        let lettered = (0..80).filter(|i| material(k(b.mid - 4.0 + *i as f32 * 0.1, b.cornice + 1.5, -0.7, 0.1)) == STEEL).count();
+        assert!(lettered >= 8, "letters across the tympanum: {lettered}");
+        // The flagpole is there in cells coarser than itself, and the wings stay under their cornice.
+        assert_eq!(material(k(b.mid, b.apex + 5.0, 1.5, 0.4)), STEEL);
+        assert_eq!(k(b.lo + 4.0, BK_WING + 0.5, 1.0, 0.1), 0);
+        assert_ne!(k(b.lo + 4.0, BK_WING - 0.5, 1.0, 0.1), 0);
+        // It owns only its front strip: the shed behind is the map's.
+        assert!(owns(PIER_3, 0.0, 5.0, 3.0));
+        assert!(!owns(PIER_3, 0.0, 5.0, b.deep + 2.0));
+        assert!(bk_lettered(0.0 - 0.1 * 18.0 + 0.05, 1.35, 0.2));
+    }
+
+    #[test]
     fn every_sf_landmark_has_reach_night_and_distinct_geometry() {
         let all = [
             SALESFORCE, GOLDEN_GATE, TRANSAMERICA, BAY_BRIDGE, FERRY_BUILDING, SUTRO_TOWER, CITY_HALL, FINE_ARTS,
             FORT_POINT, ACADEMY_SCIENCES, JAPANESE_TEA_GARDEN, BOTANICAL_GARDEN, CONSERVATORY, PAINTED_LADIES, DE_YOUNG,
+            PIER_1_HALF, PIER_3,
         ];
         for sort in all {
             assert!(reach(sort).is_some(), "missing reach for sort {sort}");
