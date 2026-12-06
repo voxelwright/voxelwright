@@ -1,0 +1,800 @@
+{
+  "review": "Pearl-white studio source with a black roof (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, backlight and side glass with the black B-pillar and mirrors as trim (the mirrors also in the top and front views, which own most of their faces); headlamps, tail lamps, high stop lamp and rear reflectors; the black roof, rails and D-pillars traced as trim in every view (the top view's texture paints the roof white with pale blobs where the side views paint it black), with the chrome window-line strip under the roof edge as trim; black arch cladding, grille, lower bumpers and exhaust tips as trim (the tips' pale rings traced). A rear plate pocket traced on the tailgate's lower middle (the references show none; the bake needs every layer). Both headlamps traced in the top view too (it owns their up-facing faces: with only the seed's one-sided lamp there, the cut voted the other headlamp paint). Mask written back from the semantic cut.",
+  "seed": {
+    "trimLum": 92
+  },
+  "shapes": [
+    {
+      "views": [
+        "front"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          100,
+          22
+        ],
+        [
+          250,
+          22
+        ],
+        [
+          258,
+          38
+        ],
+        [
+          95,
+          38
+        ]
+      ]
+    },
+    {
+      "views": [
+        "front"
+      ],
+      "cls": "GLASS",
+      "poly": [
+        [
+          95,
+          38
+        ],
+        [
+          257,
+          38
+        ],
+        [
+          272,
+          60
+        ],
+        [
+          290,
+          100
+        ],
+        [
+          62,
+          100
+        ],
+        [
+          78,
+          60
+        ]
+      ]
+    },
+    {
+      "views": [
+        "front"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          48,
+          123
+        ],
+        [
+          60,
+          124
+        ],
+        [
+          105,
+          135
+        ],
+        [
+          107,
+          140
+        ],
+        [
+          90,
+          152
+        ],
+        [
+          60,
+          145
+        ],
+        [
+          48,
+          140
+        ]
+      ],
+      "mirror": true
+    },
+    {
+      "views": [
+        "rear"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          83,
+          30
+        ],
+        [
+          270,
+          30
+        ],
+        [
+          268,
+          50
+        ],
+        [
+          86,
+          50
+        ]
+      ]
+    },
+    {
+      "views": [
+        "rear"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          153,
+          41
+        ],
+        [
+          200,
+          41
+        ],
+        [
+          200,
+          46
+        ],
+        [
+          153,
+          46
+        ]
+      ]
+    },
+    {
+      "views": [
+        "rear"
+      ],
+      "cls": "GLASS",
+      "poly": [
+        [
+          88,
+          50
+        ],
+        [
+          265,
+          50
+        ],
+        [
+          275,
+          97
+        ],
+        [
+          78,
+          97
+        ]
+      ]
+    },
+    {
+      "views": [
+        "rear"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          42,
+          100
+        ],
+        [
+          118,
+          100
+        ],
+        [
+          110,
+          112
+        ],
+        [
+          100,
+          120
+        ],
+        [
+          45,
+          124
+        ]
+      ],
+      "mirror": true
+    },
+    {
+      "views": [
+        "rear"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          80,
+          192
+        ],
+        [
+          115,
+          192
+        ],
+        [
+          115,
+          197
+        ],
+        [
+          80,
+          197
+        ]
+      ],
+      "mirror": true
+    },
+    {
+      "views": [
+        "left"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          68,
+          40
+        ],
+        [
+          100,
+          32
+        ],
+        [
+          150,
+          25
+        ],
+        [
+          250,
+          21
+        ],
+        [
+          377,
+          20
+        ],
+        [
+          420,
+          27
+        ],
+        [
+          470,
+          45
+        ],
+        [
+          522,
+          98
+        ],
+        [
+          505,
+          103
+        ],
+        [
+          442,
+          60
+        ],
+        [
+          375,
+          38
+        ],
+        [
+          300,
+          34
+        ],
+        [
+          200,
+          36
+        ],
+        [
+          150,
+          47
+        ],
+        [
+          100,
+          60
+        ],
+        [
+          75,
+          70
+        ]
+      ]
+    },
+    {
+      "views": [
+        "left"
+      ],
+      "cls": "GLASS",
+      "poly": [
+        [
+          133,
+          75
+        ],
+        [
+          150,
+          47
+        ],
+        [
+          200,
+          37
+        ],
+        [
+          300,
+          35
+        ],
+        [
+          377,
+          36
+        ],
+        [
+          442,
+          59
+        ],
+        [
+          502,
+          100
+        ],
+        [
+          440,
+          100
+        ],
+        [
+          375,
+          100
+        ],
+        [
+          300,
+          98
+        ],
+        [
+          200,
+          93
+        ],
+        [
+          140,
+          83
+        ]
+      ]
+    },
+    {
+      "views": [
+        "left"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          318,
+          35
+        ],
+        [
+          350,
+          35
+        ],
+        [
+          352,
+          100
+        ],
+        [
+          320,
+          98
+        ]
+      ]
+    },
+    {
+      "views": [
+        "left"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          436,
+          80
+        ],
+        [
+          480,
+          82
+        ],
+        [
+          492,
+          100
+        ],
+        [
+          490,
+          122
+        ],
+        [
+          470,
+          122
+        ],
+        [
+          440,
+          105
+        ]
+      ]
+    },
+    {
+      "views": [
+        "left"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          20,
+          100
+        ],
+        [
+          60,
+          100
+        ],
+        [
+          85,
+          108
+        ],
+        [
+          100,
+          125
+        ],
+        [
+          60,
+          123
+        ],
+        [
+          22,
+          122
+        ]
+      ]
+    },
+    {
+      "views": [
+        "left"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          640,
+          122
+        ],
+        [
+          680,
+          126
+        ],
+        [
+          720,
+          135
+        ],
+        [
+          727,
+          145
+        ],
+        [
+          720,
+          155
+        ],
+        [
+          690,
+          148
+        ],
+        [
+          660,
+          135
+        ]
+      ]
+    },
+    {
+      "views": [
+        "top"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          38,
+          98
+        ],
+        [
+          200,
+          96
+        ],
+        [
+          300,
+          92
+        ],
+        [
+          425,
+          84
+        ],
+        [
+          430,
+          176
+        ],
+        [
+          425,
+          268
+        ],
+        [
+          300,
+          260
+        ],
+        [
+          200,
+          256
+        ],
+        [
+          38,
+          254
+        ],
+        [
+          34,
+          176
+        ]
+      ]
+    },
+    {
+      "views": [
+        "top"
+      ],
+      "cls": "GLASS",
+      "poly": [
+        [
+          425,
+          72
+        ],
+        [
+          520,
+          64
+        ],
+        [
+          555,
+          70
+        ],
+        [
+          572,
+          120
+        ],
+        [
+          574,
+          176
+        ],
+        [
+          572,
+          232
+        ],
+        [
+          555,
+          282
+        ],
+        [
+          520,
+          288
+        ],
+        [
+          425,
+          280
+        ],
+        [
+          430,
+          176
+        ]
+      ]
+    },
+    {
+      "views": [
+        "top"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          447,
+          10
+        ],
+        [
+          470,
+          12
+        ],
+        [
+          490,
+          40
+        ],
+        [
+          488,
+          48
+        ],
+        [
+          470,
+          47
+        ],
+        [
+          450,
+          25
+        ]
+      ]
+    },
+    {
+      "views": [
+        "top"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          447,
+          342
+        ],
+        [
+          470,
+          340
+        ],
+        [
+          490,
+          312
+        ],
+        [
+          488,
+          304
+        ],
+        [
+          470,
+          305
+        ],
+        [
+          450,
+          327
+        ]
+      ]
+    },
+    {
+      "views": [
+        "front"
+      ],
+      "cls": "TRIM",
+      "poly": [
+        [
+          8,
+          82
+        ],
+        [
+          45,
+          84
+        ],
+        [
+          48,
+          110
+        ],
+        [
+          30,
+          112
+        ],
+        [
+          10,
+          104
+        ]
+      ],
+      "mirror": true
+    },
+    {
+      "views": [
+        "rear"
+      ],
+      "cls": "TRIM",
+      "ring": [
+        87,
+        241,
+        8
+      ],
+      "mirror": true
+    },
+    {
+      "views": [
+        "rear"
+      ],
+      "cls": "PLATE",
+      "poly": [
+        [
+          150,
+          148
+        ],
+        [
+          202,
+          148
+        ],
+        [
+          202,
+          172
+        ],
+        [
+          150,
+          172
+        ]
+      ]
+    },
+    {
+      "views": [
+        "top"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          638,
+          294
+        ],
+        [
+          662,
+          307
+        ],
+        [
+          695,
+          295
+        ],
+        [
+          718,
+          270
+        ],
+        [
+          731,
+          243
+        ],
+        [
+          719,
+          242
+        ],
+        [
+          699,
+          258
+        ],
+        [
+          676,
+          278
+        ],
+        [
+          656,
+          289
+        ],
+        [
+          638,
+          291
+        ]
+      ]
+    },
+    {
+      "views": [
+        "top"
+      ],
+      "cls": "LAMP",
+      "poly": [
+        [
+          638,
+          58
+        ],
+        [
+          662,
+          45
+        ],
+        [
+          695,
+          57
+        ],
+        [
+          718,
+          82
+        ],
+        [
+          731,
+          109
+        ],
+        [
+          719,
+          110
+        ],
+        [
+          699,
+          94
+        ],
+        [
+          676,
+          74
+        ],
+        [
+          656,
+          63
+        ],
+        [
+          638,
+          61
+        ]
+      ]
+    }
+  ]
+}
