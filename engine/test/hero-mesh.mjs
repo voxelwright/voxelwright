@@ -31,7 +31,7 @@ import { HANDLING } from '../sf/fleet.mjs'
 import { CUT_SPECS } from '../sf/hero-bake.mjs'
 import { WORKBENCH_SUITE_ASSETS } from '../sf/workbench-suites.mjs'
 import { packLivery, parseHeroLivery } from '../page/hero-livery.ts'
-import { heroDeformError, heroSilhouette } from '../sf/hero-check.mjs'
+import { deformHolds, heroDeformError, heroSilhouette } from '../sf/hero-check.mjs'
 import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
@@ -103,6 +103,12 @@ test('the deform gate reports no samples as its own state, and skips zero-area f
   const zero = deformMesh([-5, 0, 0, 0, 0, 0, 5, 0, 0], [0, 1, 2])
   const skipped = heroDeformError(zero, bigFace, deformDent())
   assert.deepEqual([skipped.status, skipped.samples, skipped.degenerate], ['unsampled', 0, 1], JSON.stringify(skipped))
+  // The bake's gate passes a measurement under half a cell and nothing else.
+  assert.equal(deformHolds(none), false)
+  assert.equal(deformHolds({ status: 'unmatched', samples: 3 }), false)
+  assert.equal(deformHolds({ status: 'measured', deformedSurface: Number.NaN }), false)
+  assert.equal(deformHolds({ status: 'measured', deformedSurface: 0.5 }), false)
+  assert.equal(deformHolds({ status: 'measured', deformedSurface: 0.4999 }), true)
 })
 
 // A look of `filled` cells of one kind, then empty ones, as a baked record holds it.

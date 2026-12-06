@@ -195,6 +195,12 @@ export function refineHeroAttributes(mesh, state, { limit = 0.32, passes = 6, sk
   return { deformedSurface: worst, samples }
 }
 
+/** Fine cells the reduced mesh may stray from the dent field (exclusive). */
+export const DEFORM_LIMIT = 0.5
+/** Whether a deform check passes: only a measurement under `DEFORM_LIMIT`. No sample, a sample with no reduced face
+ * and NaN all fail. */
+export const deformHolds = (deform) => deform?.status === 'measured' && deform.deformedSurface < DEFORM_LIMIT
+
 /** The point of triangle abc closest to p (Ericson, Real-Time Collision Detection, 5.1.5). abc must have an area. */
 export function closestOnTriangle(p, a, b, c) {
   const ab = difference(b,a), ac = difference(c,a), ap = difference(p,a)

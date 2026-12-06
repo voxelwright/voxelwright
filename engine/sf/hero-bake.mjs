@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { decodeSemanticMask, MASK_VIEWS } from './asset-masks.mjs'
 import { chartHeroMesh, HERO_SURFACE_MASK_SIDE } from './hero-atlas.mjs'
 import { writePng } from './detail.mjs'
-import { crashedFrontLeft, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
+import { crashedFrontLeft, deformHolds, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
 import { buildHeroCabin } from './hero-cabin.mjs'
 import { buildHeroEngineBay, buildHeroExhaustTips, buildHeroWheelArchLiners, mergeHeroExtras } from './hero-engine-bay.mjs'
 import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
@@ -264,9 +264,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(preFair, exterior, baked.size)
   const deform = heroDeformError(preFair, exterior, state)
-  // Passes only on a measurement under half a cell: no source near a dent, or a sample with no reduced face, fails.
-  const deformHolds = deform.status === 'measured' && deform.deformedSurface < 0.5
-  if (Object.values(silhouette).some((error) => !(error < 0.5)) || !deformHolds) {
+  if (Object.values(silhouette).some((error) => !(error < 0.5)) || !deformHolds(deform)) {
     throw new Error(`Hero "${vehicleId}" geometry exceeds half a fine cell (${JSON.stringify({ silhouette, deform })})`)
   }
   const reducedTopology = inspectHeroTopology(exterior.positions, exterior.indices).components
