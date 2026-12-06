@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BUDGETS, budgetTierFor, lookaheadOf, profileOf, streamCentre } from '../page/bay.ts'
 import { boxAway, prefetchAway } from '../page/far.ts'
-import { PACE, blend, createFixedStep, createFramePacer, createRefreshMeter, LOCK_ROUNDING, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
+import { PACE, blend, clampLimit, createFixedStep, createFramePacer, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, PERFORMANCE_OVER_QUALITY, limitRefreshes, parseLimit, readResolutionPrefs, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
 
 let n = 0
 const check = (what, fn) => { fn(); n++; console.log(`  ok   ${what}`) }
@@ -468,6 +468,188 @@ check('render interpolation: blend(prev, cur, alpha) is exact at 0, 1 and betwee
   blend(prev, cur, r.alpha, pic)
   const step = 1000 / 120
   assert.ok(Math.abs(pic[0] - (simT - step + step * r.alpha)) < 1e-9 && Math.abs(r.alpha - 0.4) < 1e-6)
+})
+
+
+// --- Refresh handling across displays and the divisor table (#704) --------------------------------------------------
+/** Quality's and Performance's refresh counts on a display, the way the pacing feature asks (Performance is held to 1.5 times Quality's rate). */
+const QUALITY_FPS = 30
+const vq = (hz) => refreshesPerFrame(hz, QUALITY_FPS, LOCK_ROUNDING.quality)
+const vp = (hz) => refreshesPerFrame(hz, 60, LOCK_ROUNDING.performance, QUALITY_FPS)
+check('the divisor table: every refresh asked of the whole-fraction rule, Quality and Performance in frames a second', () => {
+  // The rule. Quality is the whole fraction of the refresh at or just over 30 (never under 30 by more than the 5% of measuring
+  // noise): 33 on 165 Hz, 36 on 144, 37.5 on 75. Performance is the whole fraction nearest 60 (45 on 90 Hz, 50 on 100),
+  // a tie going to the higher rate (144 Hz: 72 and 48 are equally near), and at least 1.5 times Quality's: where the
+  // screen cannot give that (50 Hz) it is Quality's.
+  // A variable-refresh panel (ProMotion, VRR) is the refresh its rAF cadence arrives at: steady 120 Hz is 30 and 60.
+  const table = [
+    // [refresh Hz, Quality fps, Performance fps]
+    [50, 50, 50],
+    [60, 30, 60],
+    [75, 37.5, 75],
+    [90, 30, 45],
+    [100, 100 / 3, 50],
+    [120, 30, 60],
+    [144, 36, 72],
+    [165, 33, 55],
+    [240, 30, 60],
+  ]
+  for (const [hz, q, p] of table) {
+    assert.ok(Math.abs(hz / vq(hz) - q) < 1e-9, `${hz} Hz Quality ${hz / vq(hz)} not ${q}`)
+    assert.ok(Math.abs(hz / vp(hz) - p) < 1e-9, `${hz} Hz Performance ${hz / vp(hz)} not ${p}`)
+  }
+})
+check('the divisor rule holds on every refresh from 30 to 480 Hz: Quality at least 30, Performance never under Quality and 1.5 times it where it is more', () => {
+  for (let hz = 30; hz <= 480; hz += 0.5) {
+    const q = hz / vq(hz), p = hz / vp(hz)
+    assert.ok(q >= 30 * 0.95 || hz < 30, `${hz} Hz Quality ${q}`)
+    assert.ok(p >= q - 1e-9, `${hz} Hz Performance ${p} under Quality ${q}`)
+    assert.ok(Math.abs(p - q) < 1e-9 || p >= q * PERFORMANCE_OVER_QUALITY - 1e-9, `${hz} Hz Performance ${p} is under 1.5 times Quality ${q}`)
+  }
+})
+/** A pacer fed `hz` for `seconds` from `t`, jittered; returns the time after, and the (lockedFps, refreshHz) it showed after each refresh. */
+const feed = (p, hz, seconds, t = 0, sd = 0.3, seed = 5) => {
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+  const seen = []
+  for (let i = 0; i < hz * seconds; i++) {
+    t += 1000 / hz
+    p.due(t + sd * Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd()))
+    seen.push([p.lockedFps, p.refreshHz])
+  }
+  return { t, seen }
+}
+const modePacer = (mode, meter) => (mode === 'quality' ? createFramePacer(30, LOCK_ROUNDING.quality, meter) : createFramePacer(60, LOCK_ROUNDING.performance, meter, QUALITY_FPS))
+check('the divisor table end to end: a pacer fed each refresh measures it and locks at the table\'s rate, both modes', () => {
+  const rows = [[50, 50, 50], [75, 37.5, 75], [90, 30, 45], [100, 100 / 3, 50], [240, 30, 60], [120, 30, 60]]
+  for (const [hz, q, p] of rows) {
+    for (const [mode, want] of [['quality', q], ['performance', p]]) {
+      const pacer = modePacer(mode)
+      feed(pacer, hz, 4)
+      assert.ok(Math.abs(pacer.refreshHz - hz) < hz * 0.01, `${hz} Hz ${mode}: measured ${pacer.refreshHz}`)
+      assert.ok(Math.abs(pacer.lockedFps - want) < want * 0.01, `${hz} Hz ${mode}: locked ${pacer.lockedFps}, the table says ${want}`)
+    }
+  }
+})
+check('moving the window to a display with another refresh: 60 to 165 and 144 to 120 are followed, from the timestamps alone and after redetect', () => {
+  for (const [a, b, qa, qb, pa, pb] of [[60, 165, 30, 33, 60, 55], [144, 120, 36, 30, 72, 60], [165, 60, 33, 30, 55, 60]]) {
+    for (const mode of ['quality', 'performance']) {
+      for (const redetect of [false, true]) {
+        const p = modePacer(mode)
+        let { t } = feed(p, a, 4)
+        assert.ok(Math.abs(p.lockedFps - (mode === 'quality' ? qa : pa)) < 0.4, `${a} Hz first ${p.lockedFps}`)
+        if (redetect) p.redetect()
+        ;({ t } = feed(p, b, 4, t))
+        assert.ok(Math.abs(p.refreshHz - b) < 0.6, `${a} to ${b} Hz ${mode}${redetect ? ' (redetect)' : ''}: ${p.refreshHz} Hz`)
+        assert.ok(Math.abs(p.lockedFps - (mode === 'quality' ? qb : pb)) < 0.4, `${a} to ${b} Hz ${mode}${redetect ? ' (redetect)' : ''}: locked ${p.lockedFps}`)
+      }
+    }
+  }
+})
+check('120 to 60 Hz is a whole multiple, so only the window\'s move (redetect) says it is another display; the timestamps alone read a page that is behind', () => {
+  const alone = modePacer('quality')
+  let { t } = feed(alone, 120, 4)
+  feed(alone, 60, 4, t)
+  assert.ok(Math.abs(alone.refreshHz - 120) < 0.6, 'no event: still 120 Hz, as a page 2 refreshes late would read')
+  const told = modePacer('quality')
+  ;({ t } = feed(told, 120, 4))
+  told.redetect()
+  feed(told, 60, 4, t)
+  assert.ok(Math.abs(told.refreshHz - 60) < 0.6, `after redetect ${told.refreshHz} Hz`)
+  assert.ok(Math.abs(told.lockedFps - 30) < 0.4, `${told.lockedFps}`)
+})
+check('while the refresh is measured again the old lock is kept; it changes once, only when the new refresh is agreed on, never to a rate in between', () => {
+  for (const [a, b] of [[165, 60], [60, 165], [144, 120], [120, 60]]) {
+    const p = modePacer('quality')
+    let { t } = feed(p, a, 4)
+    const before = p.lockedFps, interval = p.interval
+    p.redetect()
+    const { seen } = feed(p, b, 3, t)
+    const after = seen[seen.length - 1][0]
+    const values = [...new Set(seen.map(([fps]) => fps))]
+    // (A refresh refined a hair, 33 then 32.9, is the same lock.)
+    assert.deepEqual(values.filter((fps) => Math.abs(fps - before) > 0.5 && Math.abs(fps - after) > 0.5), [], `${a} to ${b} Hz: locks ${values.join(', ')} (before ${before}, after ${after})`)
+    // Not at once: a first estimate is only a candidate (two agree), so at least 16 + 16 refreshes go by on the old lock.
+    const firstNew = seen.findIndex(([fps]) => Math.abs(fps - before) > 0.5)
+    assert.ok(firstNew === -1 || firstNew >= 28, `${a} to ${b} Hz: the lock changed after ${firstNew} refreshes`)
+    assert.ok(interval > 0)
+  }
+})
+check('a half-measured display is never locked to: refreshes from two displays mixed (a window half over each) leave the old lock until one cadence is steady', () => {
+  const p = modePacer('quality')
+  let { t } = feed(p, 165, 4)
+  const before = p.lockedFps
+  p.redetect()
+  const seen = []
+  // 20 refreshes of a 60 Hz display, then back to 165, then 60 again, in short runs: no estimate agrees.
+  for (let r = 0; r < 6; r++) {
+    const a = feed(p, r % 2 ? 165 : 60, 0.2, t); t = a.t; seen.push(...a.seen)
+  }
+  assert.ok(seen.every(([fps]) => Math.abs(fps - before) < 0.5), `lock moved to ${[...new Set(seen.map(([f]) => f))].join(', ')} on a mixed cadence`)
+  const settled = feed(p, 165, 3, t)
+  assert.ok(Math.abs(settled.seen[settled.seen.length - 1][0] - before) < 0.4, 'and 165 Hz steady is the lock it had')
+})
+check('a window spanning two displays: the rAF cadence that arrives is the one locked to, screen metadata or not', () => {
+  // The screen says it moved (redetect) but the browser still drives rAF from the first display: the lock stays what it was.
+  const same = modePacer('performance')
+  let { t } = feed(same, 165, 4)
+  same.redetect()
+  feed(same, 165, 3, t)
+  assert.ok(Math.abs(same.refreshHz - 165) < 0.6 && Math.abs(same.lockedFps - 55) < 0.4, `${same.refreshHz} Hz, ${same.lockedFps} fps`)
+  // The screen says nothing but the browser switches the display driving rAF (the window is mostly on the other): it is followed.
+  const driven = modePacer('performance')
+  ;({ t } = feed(driven, 144, 4))
+  feed(driven, 60, 4, t)
+  assert.ok(Math.abs(driven.refreshHz - 60) < 0.6 && Math.abs(driven.lockedFps - 60) < 0.4, `${driven.refreshHz} Hz, ${driven.lockedFps} fps`)
+})
+check('a variable-refresh display (ProMotion, VRR) whose rAF arrives at a steady 120 Hz is a 120 Hz display, whatever the panel can drop to', () => {
+  for (const [mode, want] of [['quality', 30], ['performance', 60]]) {
+    const p = modePacer(mode)
+    // (Frames the page skipped are rAF callbacks that did not come: a few missing timestamps do not move the refresh.)
+    let t = 0
+    for (let i = 0; i < 120 * 6; i++) { t += 1000 / 120; if (i % 37 !== 5) p.due(t) }
+    assert.ok(Math.abs(p.refreshHz - 120) < 1.2 && Math.abs(p.lockedFps - want) < 0.4, `${mode}: ${p.refreshHz} Hz locked ${p.lockedFps}`)
+  }
+})
+check('a frame-rate limit holds to the whole fraction of the refresh at or under it: 45 on 165 Hz, 100 on 144 Hz, 500 clamps to 360', () => {
+  assert.equal(clampLimit(500), 360); assert.equal(clampLimit('500'), 360); assert.equal(clampLimit(5), 20); assert.equal(clampLimit('45.4'), 45)
+  assert.equal(clampLimit(''), null); assert.equal(clampLimit('abc'), null); assert.equal(clampLimit(NaN), null); assert.equal(clampLimit(null), null)
+  const fpsAt = (hz, typed) => hz / limitRefreshes(hz, typed)
+  assert.ok(Math.abs(fpsAt(165, 45) - 41.25) < 1e-9, `45 on 165 Hz is ${fpsAt(165, 45)}`)
+  assert.ok(Math.abs(fpsAt(144, 100) - 72) < 1e-9, `100 on 144 Hz is ${fpsAt(144, 100)}`)
+  assert.equal(fpsAt(144, clampLimit(500)), 144, '360 on a 144 Hz display is every refresh')
+  assert.equal(fpsAt(60, 120), 60, 'more than the display gives is every refresh')
+  assert.equal(fpsAt(60, 30), 30); assert.equal(fpsAt(120, 60), 60); assert.equal(fpsAt(165, 60), 55); assert.equal(fpsAt(144, 60), 48)
+  for (const hz of [59.94, 60.2, 119.88, 143.9, 144.1, 165]) for (const typed of [20, 30, 45, 60, 100, 120, 240, 360]) {
+    const fps = hz / limitRefreshes(hz, typed)
+    assert.ok(fps <= typed * 1.06 || typed >= hz, `${typed} on ${hz} Hz is ${fps}: over the limit`)
+  }
+  // End to end, through a pacer on a measured display.
+  const pacer = createFramePacer(45, LIMIT_ROUNDING)
+  feed(pacer, 165, 4)
+  assert.ok(Math.abs(pacer.lockedFps - 41.25) < 0.4, `${pacer.lockedFps}`)
+  const hundred = createFramePacer(100, LIMIT_ROUNDING)
+  feed(hundred, 144, 4)
+  assert.ok(Math.abs(hundred.lockedFps - 72) < 0.4, `${hundred.lockedFps}`)
+})
+check('kept resolution (village.resolution) is read whatever version wrote it: 30 is Quality, 60 Performance, 0 Custom with Match display; a v3 keeps its preset and limit', () => {
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 30 }), { setup: 'quality', auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 60 }), { setup: 'performance', auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, target: 0 }), { setup: 'custom', limit: { fps: 0 }, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: false, scale: 0.5, target: 30 }), { setup: 'quality', auto: false, scale: 0.5 })
+  assert.deepEqual(readResolutionPrefs({ auto: true, target: 60 }), { setup: 'performance', auto: true }, 'a v1 with no version')
+  assert.deepEqual(readResolutionPrefs({ auto: false, scale: 0.67, target: 30 }), { setup: 'quality', auto: true }, 'a v1 pin at the old landing default is dynamic resolution')
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: false, scale: 0.67, target: 30 }), { setup: 'quality', auto: false, scale: 0.67 }, 'a v2 pin is the player\'s')
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'quality', auto: true }), { setup: 'quality', auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: false, scale: 0.8, limit: { fps: 100 } }), { setup: 'custom', auto: false, scale: 0.8, limit: { fps: 100 } })
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 30, from: 'quality' } }), { setup: 'custom', auto: true, limit: { fps: 30, from: 'quality' } })
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 0, unlimited: true } }).limit, { fps: 0 })
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 9000 } }).limit, { fps: 360 }, 'a limit kept out of range is clamped')
+  assert.equal(readResolutionPrefs({ v: 3, setup: 'custom', limit: { fps: 'x' } }).limit, undefined)
+  assert.equal(readResolutionPrefs({ v: 3, setup: 'quality', limit: { fps: 100 } }).limit, undefined, 'a preset has no limit of its own')
+  assert.equal(readResolutionPrefs({ v: 3, setup: 'fast' }).setup, undefined)
+  assert.equal(readResolutionPrefs({ v: 2, target: 45 }).setup, undefined, 'a frame rate that was never offered is no preset')
+  assert.equal(readResolutionPrefs(null), null); assert.equal(readResolutionPrefs('x'), null)
+  assert.deepEqual(parseLimit({ fps: 0 }), { fps: 0 }); assert.equal(parseLimit({ fps: Infinity }), null)
 })
 
 console.log(`tiers-streaming: ${n} checks passed`)

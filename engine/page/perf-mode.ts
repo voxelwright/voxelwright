@@ -78,6 +78,70 @@ export function writeMode(mode: PerfMode, storage: { setItem(k: string, v: strin
   try { if (!storage) return false; storage.setItem(KEY, mode); return true } catch { return false }
 }
 
+/**
+ * The Graphics preset (#704): Quality and Performance are the two modes, each picking its frame rate from the display
+ * (`refreshesPerFrame`) and its settings from `perfProfile`; Custom is the player's own graphics quality, individual
+ * settings and frame-rate limit, started from the preset it was chosen on.
+ */
+export type GraphicsSetup = PerfMode | 'custom'
+export const SETUPS: readonly GraphicsSetup[] = ['quality', 'performance', 'custom']
+export const parseSetup = (said: unknown): GraphicsSetup | null => (said === 'quality' || said === 'performance' || said === 'custom' ? said : null)
+
+/** The frame-rate limits a player may type (Custom). */
+export const LIMIT_MIN = 20, LIMIT_MAX = 360
+/** A typed limit as a whole number of frames a second in `LIMIT_MIN..LIMIT_MAX`; null when it is not a number. */
+export const clampLimit = (typed: unknown): number | null => {
+  const n = typeof typed === 'string' && typed.trim() !== '' ? Number(typed) : typed
+  return typeof n === 'number' && Number.isFinite(n) ? Math.max(LIMIT_MIN, Math.min(LIMIT_MAX, Math.round(n))) : null
+}
+/**
+ * Custom's frame-rate limit. `fps` is the most frames a second drawn, 0 for every display refresh ("Match display"; a browser's
+ * frames are the display's refreshes, so there is no faster). `from` says it is still the lock of the preset Custom was
+ * started on (Quality's or Performance's own rounding, so nothing jumps) until the player edits it.
+ */
+export interface FpsLimit { readonly fps: number; readonly from?: PerfMode }
+export const parseLimit = (said: unknown): FpsLimit | null => {
+  if (!said || typeof said !== 'object') return null
+  const l = said as { fps?: unknown; unlimited?: unknown; from?: unknown }
+  const from = parseMode(l.from) ?? undefined
+  // (A `unlimited` kept by the first build of the preset is every refresh, as 0 is.)
+  if (l.unlimited === true) return { fps: 0 }
+  if (l.fps === 0) return { fps: 0 }
+  const fps = clampLimit(l.fps)
+  return fps === null ? null : from ? { fps, from } : { fps }
+}
+/** The refreshes a limit rounds to: the most frames, never over what was typed (`LIMIT_ROUNDING` in `refreshesPerFrame`). */
+export const limitRefreshes = (refreshHz: number, fps: number): number => refreshesPerFrame(refreshHz, fps, LIMIT_ROUNDING)
+
+/** The kept resolution choice (`village.resolution`, main.ts): `v` 3 since #704 keeps the Graphics preset and Custom's limit; v2 kept the frame rate (`target`). */
+export const RESOLUTION_VERSION = 3
+export interface ResolutionPrefs { readonly auto?: boolean; readonly scale?: number; readonly setup?: GraphicsSetup; readonly limit?: FpsLimit }
+/**
+ * What a kept resolution says (a parsed `village.resolution`), whatever version wrote it; null when it says nothing.
+ * From before the preset was kept, the old frame rate makes one: 30 was Quality, 60 Performance, 0 (the screen's own
+ * rate, Max FPS) Custom with Match display. A pin saved before v2 at the old landing default (TSR Quality's 0.67)
+ * was the page's choice, not the player's: it is dynamic resolution, not a manual scale.
+ */
+export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
+  if (!kept || typeof kept !== 'object') return null
+  const r = kept as { v?: unknown; auto?: unknown; scale?: unknown; target?: unknown; setup?: unknown; limit?: unknown }
+  const out: { auto?: boolean; scale?: number; setup?: GraphicsSetup; limit?: FpsLimit } = {}
+  const current = typeof r.v === 'number' && r.v >= 3
+  if (current) {
+    const setup = parseSetup(r.setup)
+    if (setup) out.setup = setup
+    const limit = parseLimit(r.limit)
+    if (limit && out.setup === 'custom') out.limit = limit
+  } else if (r.target === 30) out.setup = 'quality'
+  else if (r.target === 60) out.setup = 'performance'
+  else if (r.target === 0) { out.setup = 'custom'; out.limit = { fps: 0 } }
+  const scale = typeof r.scale === 'number' && Number.isFinite(r.scale) ? r.scale : undefined
+  const oldDefault = !(typeof r.v === 'number' && r.v >= 2) && r.auto === false && scale !== undefined && Math.abs(scale - 0.67) < 0.005
+  if (r.auto === true || oldDefault) out.auto = true
+  else if (r.auto === false || scale !== undefined) { out.auto = false; if (scale !== undefined) out.scale = scale }
+  return out
+}
+
 /** A tier the player (or QA) picked, or `auto`: the hardware decides (bay.ts `budgetTierFor`). */
 export type TierChoice = BudgetTier | 'auto'
 export const TIER_NAMES: readonly BudgetTier[] = ['phone', 'tablet', 'desktop', 'ultra', 'xr']
@@ -102,6 +166,8 @@ export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: str
 /** The shortest refresh period believed (250 Hz, over the 240 Hz panels sold): a shorter gap is a duplicate callback,
  *  not a refresh, and no shorter period is read into gaps whose jitter splits them into clusters 4 ms apart. */
 export const REFRESH_MIN_MS = 4
+/** The shortest gap read at all: under it is a duplicate callback. A 240 Hz panel's 4.17 ms gaps, with a third of a millisecond of rAF jitter, reach 3.3 ms: cut at `REFRESH_MIN_MS` those were dropped and the rest read 230 Hz. */
+const GAP_MIN_MS = 3
 /** The longest gap a refresh is measured from: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
 const REFRESH_MAX_GAP_MS = 250
 /** Sorted gaps further apart than this are in different clusters (a refresh's rAF jitter spreads a cluster ~2.5 ms wide
@@ -126,7 +192,7 @@ const ON_MULTIPLE_MS = 0.75, ON_MULTIPLE = 0.1
  */
 export function refreshPeriodOf(gaps: ArrayLike<number>): number | null {
   const v: number[] = []
-  for (let i = 0; i < gaps.length; i++) { const g = gaps[i]; if (g >= REFRESH_MIN_MS && g <= REFRESH_MAX_GAP_MS) v.push(g) }
+  for (let i = 0; i < gaps.length; i++) { const g = gaps[i]; if (g >= GAP_MIN_MS && g <= REFRESH_MAX_GAP_MS) v.push(g) }
   if (v.length < 3) return null
   v.sort((a, b) => a - b)
   const need = Math.max(3, Math.ceil(v.length * 0.01))
@@ -159,29 +225,37 @@ export interface RefreshMeter {
   readonly known: boolean
   /** Feeds a requestAnimationFrame timestamp (every one, drawn or let go by). */
   sample(nowMs: number): void
-  /** Forgets the display (the window moved to another one): the next estimate is taken whatever it is. */
-  reset(): void
+  /**
+   * Forgets the display: the next estimate is taken as it comes. With `moved` (the window may be on another display
+   * now) the period stays as it was, so the pacer keeps its lock, and the next estimate is a candidate only, taken
+   * once a second estimate agrees with it (a half-measured rate never locks).
+   */
+  reset(moved?: boolean): void
 }
 /**
  * Measures the refresh from every requestAnimationFrame timestamp (#704): `refreshPeriodOf` over the last 64 gaps,
- * every 16 gaps until known, then every 32. An estimate is a whole multiple of the known period when the page is behind
+ * every 16 gaps until known (or while a moved window is measured again), then every 32. An estimate is a whole multiple of the known period when the page is behind
  * (it drew no single refresh in the window) and is ignored; one within 3% refines it; anything else is a new display,
- * taken once two estimates in a row agree on it (or at once after `reset`).
+ * taken once two estimates in a row agree on it. After `reset` (the window may have moved) the period is kept, and the
+ * first estimate is no different: a multiple of the old period is a new display too (120 Hz to 60 reads as 2x), and
+ * only an estimate that two in a row agree on replaces it.
  */
 export function createRefreshMeter(): RefreshMeter {
   const WINDOW = 64
   const gaps = new Float64Array(WINDOW)
   let filled = 0, at = 0, since = 0, last = -Infinity
   let period = 1000 / 60, known = false, pending = 0
+  /** Set by `reset`: the window may be on another display, so a multiple of the period is not "a page that is behind". */
+  let moved = false
   const estimate = () => {
     const p = refreshPeriodOf(filled < WINDOW ? gaps.subarray(0, filled) : gaps)
     if (p === null) return
     if (!known) { period = p; known = true; pending = 0; return }
     const r = p / period
-    if (Math.abs(r - 1) < 0.03) { period += (p - period) * 0.25; pending = 0; return }
+    if (Math.abs(r - 1) < 0.03) { period += (p - period) * 0.25; pending = 0; moved = false; return }
     const k = Math.round(r)
-    if (k >= 2 && Math.abs(r - k) < 0.08 * k) { pending = 0; return }
-    if (pending > 0 && Math.abs(p / pending - 1) < 0.03) { period = p; pending = 0; return }
+    if (!moved && k >= 2 && Math.abs(r - k) < 0.08 * k) { pending = 0; return }
+    if (pending > 0 && Math.abs(p / pending - 1) < 0.03) { period = p; pending = 0; moved = false; return }
     pending = p
   }
   return {
@@ -191,26 +265,44 @@ export function createRefreshMeter(): RefreshMeter {
     sample(nowMs: number) {
       const g = nowMs - last
       last = nowMs
-      if (!(g >= REFRESH_MIN_MS && g <= REFRESH_MAX_GAP_MS)) return
+      if (!(g >= GAP_MIN_MS && g <= REFRESH_MAX_GAP_MS)) return
       gaps[at] = g; at = (at + 1) % WINDOW; if (filled < WINDOW) filled++
-      if (++since >= (known ? 32 : 16)) { since = 0; estimate() }
+      if (++since >= (known && !moved ? 32 : 16)) { since = 0; estimate() }
     },
-    reset() { filled = 0; at = 0; since = 0; last = -Infinity; known = false; pending = 0 },
+    reset(onAnother = false) { filled = 0; at = 0; since = 0; last = -Infinity; pending = 0; moved = onAnother && known; known = moved },
   }
 }
 
-/** How a lock rounds to whole refreshes (`refreshesPerFrame`): Quality's at least its rate, Performance's the nearest. */
-export const LOCK_ROUNDING: Readonly<Record<PerfMode, number>> = { quality: 0.1, performance: 0.5 }
 /**
- * Refreshes per frame for a rate on a display (#704): `floor(refreshHz / fps + rounding)`, at least 1. Rounding 0.5
- * (Performance) is the nearest whole number of refreshes: 60 on 165 Hz is 2.75 refreshes, so 3 (55 fps); on 144 Hz 2.4,
- * so 2 (72). Rounding 0.1 (Quality) keeps the rate at or just over what was asked: 30 on 165 Hz is 5.5 refreshes, so 5
- * (33 fps, not 27.5); on 144 Hz 4.8, so 4 (36, not 28.8); a 58.6 Hz reading of a 60 Hz panel is still 2 (it allows 5%
- * under at two refreshes). On 120 and 60 Hz both are exactly 30 and 60. `fps` 0, or at or above the refresh, is 1.
+ * How a lock rounds to whole refreshes (`refreshesPerFrame`): Quality's at least its rate (0.1: `floor(refresh / fps +
+ * 0.1)`), Performance's the whole fraction of the refresh nearest its rate in frames a second (`'nearest'`).
  */
-export function refreshesPerFrame(refreshHz: number, fps: number, rounding = LOCK_ROUNDING.performance): number {
+export const LOCK_ROUNDING: Readonly<Record<PerfMode, number | 'nearest'>> = { quality: 0.1, performance: 'nearest' }
+/** Two whole fractions nearer than this to 60 are one tie, which goes to the higher rate: 144 Hz read as 144.1 still gives 72, not 48. */
+const TIE_FPS = 0.5
+/** A frame-rate limit's rounding (`refreshesPerFrame`): the most frames at or under it, with 6% of a refresh of slack for a measured refresh a hair high (61 Hz read of a 60 Hz panel asked for 30 is still 2 refreshes). */
+export const LIMIT_ROUNDING = 0.94
+/** Performance draws at least this many times as many frames as Quality, or it is not a mode of its own (the same lock when it cannot). */
+export const PERFORMANCE_OVER_QUALITY = 1.5
+/**
+ * Refreshes per frame for a rate on a display (#704). A number `rounding` is `floor(refreshHz / fps + rounding)`, at
+ * least 1: Quality's 0.1 keeps the rate at or just over what was asked (30 on 165 Hz is 5.5 refreshes, so 5: 33 fps, not
+ * 27.5; on 144 Hz 4.8, so 4: 36; a 58.6 Hz reading of a 60 Hz panel is still 2); a limit's 0.94 keeps it at or under.
+ * `'nearest'` (Performance) is the whole fraction of the refresh nearest `fps` in frames a second: 55 on 165 Hz, 72 on
+ * 144 Hz (72 and 48 are equally near, and the higher wins), 45 on 90 Hz, 50 on 100 Hz, 75 on 75 Hz. `fps` 0, or at or
+ * above the refresh, is 1. `quality` is Quality's rate when this is Performance's: it never draws fewer than
+ * `PERFORMANCE_OVER_QUALITY` times Quality's frames (a refresh count of at most Quality's over 1.5, and never fewer than one).
+ */
+export function refreshesPerFrame(refreshHz: number, fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, quality = 0): number {
   if (!(fps > 0) || !(refreshHz > 0) || fps >= refreshHz) return 1
-  return Math.max(1, Math.floor(refreshHz / fps + rounding))
+  let n: number
+  if (rounding === 'nearest') {
+    const below = Math.max(1, Math.floor(refreshHz / fps))
+    n = Math.abs(refreshHz / (below + 1) - fps) < Math.abs(refreshHz / below - fps) - TIE_FPS ? below + 1 : below
+  } else n = Math.max(1, Math.floor(refreshHz / fps + rounding))
+  if (!(quality > 0 && quality < fps)) return n
+  const q = refreshesPerFrame(refreshHz, quality, LOCK_ROUNDING.quality)
+  return Math.min(n, Math.max(1, Math.floor(q / PERFORMANCE_OVER_QUALITY + 1e-9)))
 }
 
 export interface FramePacer {
@@ -247,9 +339,11 @@ export interface FramePacer {
  *     restarts from it. A late frame is never followed by a short catch-up frame (50 ms then 17 ms at 30 on 60 Hz),
  *     which gave the GPU half a budget and made the next frame late too;
  *   - early (more than half a period before the due time): let go by.
- * `fps` at or above the display's rate (or `0`) draws every refresh.
+ * `fps` at or above the display's rate (or `0`) draws every refresh. `quality` is Quality's rate when `fps` is Performance's.
+ * When the meter is told the window may have moved (`redetect`) the lock it has stays until a new refresh is agreed on,
+ * and the schedule restarts, so a display being measured again never gets a half-measured lock.
  */
-export function createFramePacer(fps: number, rounding = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter()): FramePacer {
+export function createFramePacer(fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter(), quality = 0): FramePacer {
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
   let next = -Infinity
@@ -257,7 +351,7 @@ export function createFramePacer(fps: number, rounding = LOCK_ROUNDING.performan
     const period = meter.periodMs
     if (period === seen) return
     seen = period
-    vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding) : 1
+    vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
     interval = want > 0 ? vsyncs * period : 0
   }
   fit()
@@ -280,7 +374,7 @@ export function createFramePacer(fps: number, rounding = LOCK_ROUNDING.performan
       return true
     },
     reset() { next = -Infinity },
-    redetect() { meter.reset(); next = -Infinity },
+    redetect() { meter.reset(true); next = -Infinity },
   }
 }
 

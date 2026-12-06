@@ -13,6 +13,7 @@ import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
+import { LIMIT_MAX, LIMIT_MIN, SETUPS, clampLimit, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
 import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } from './looks.ts'
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
@@ -67,8 +68,8 @@ export interface RealmPage extends RealmLookOptions {
   /** How the picture is drawn (main.ts `graphics`): the presets, and the one chosen. Without it the panel has no such row. */
   graphics?: {
     presets: readonly string[]; get(): string; set(preset: string): void
-    /** The resolution (main.ts `resolve`) and the frame rate: `target` is the frames a second drawing is held to (features/pacing.ts) and dynamic resolution steers for (0: the screen's own). */
-    resolution?: { rates: readonly number[]; get(): { scale: number; auto: boolean; target: number; fixed: boolean; lockedFps?: number; refreshHz?: number }; set(to: { scale?: number; auto?: boolean; target?: number }): void }
+    /** The Graphics preset (Quality, Performance or Custom), dynamic resolution and Custom's frame-rate limit (main.ts `resolve`, features/pacing.ts). `lockedFps` is what the limit gives on this display. */
+    resolution?: { get(): { scale: number; auto: boolean; setup: GraphicsSetup; limit: FpsLimit; fixed: boolean; lockedFps?: number; refreshHz?: number }; set(to: { scale?: number; auto?: boolean; setup?: GraphicsSetup; limit?: FpsLimit }): void }
     /** The look's motion blur strength (features/pacing.ts), 0 (off) to 1 (the frame rate's film shutter). Zero under reduced motion whatever it says. */
     motionBlur?: { get(): number; set(strength: number): void }
     /** Image upscaling engine (taa.ts + main.ts): TSR/FSR temporal, FSR 1 EASU spatial, or Off, plus quality presets & RCAS sharpness. */
@@ -124,7 +125,32 @@ const ENGINE_SOUND_TITLES: Record<EngineSound, string> = {
   shared: 'Shared: one engine sound for every car',
   sim: "Simulated: each car's own engine, simulated from its design (still being made to sound real)",
 }
-const RATE_TITLES: Record<number, string> = { 30: 'A steady 30 FPS or just over, a whole fraction of your screen\'s refresh: the most detail, film-like with motion blur', 60: 'A steady rate near 60 FPS, a whole fraction of your screen\'s refresh', 0: 'Every refresh the screen offers' }
+/** The Graphics presets, in the words a player reads: no frame-rate numbers (the mode picks the rate from the display, features/pacing.ts); Custom's own controls are where numbers are shown. */
+export const SETUP_NAMES: Record<GraphicsSetup, string> = { quality: 'Quality', performance: 'Performance', custom: 'Custom' }
+export const SETUP_TITLES: Record<GraphicsSetup, string> = { quality: 'The most detail, smooth and steady', performance: 'The most responsive', custom: 'Your own graphics quality, settings and frame-rate limit' }
+const LEVEL_TITLES: Record<string, string> = { low: 'The lightest: no shadows or reflections, the finest touches eased', medium: 'Shadows, with the reflections off', high: 'Shadows and reflections, all the detail' }
+/** Custom's frame-rate limit keys: every refresh of the screen (a browser draws no faster than it shows), or a few common rates. */
+const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen', wide: true }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }] as const
+/** The limit key a limit is, or null when it is a typed number or still the preset's own lock. */
+export const limitKeyOf = (l: FpsLimit): string | null => (l.from ? null : l.fps === 0 ? 'display' : [30, 60, 120].includes(l.fps) ? String(l.fps) : null)
+/** The limit a key sets. */
+export const limitOfKey = (id: string): FpsLimit => (id === 'display' ? { fps: 0 } : { fps: Number(id) })
+/** What the preset bank, the Graphics quality, and Custom's limit read as in the panel: one place for the markup, so a check reads what the panel draws. */
+export function realmGraphicsMarkup(levels: readonly string[]): { setups: string; levels: string; limit: string } {
+  return {
+    setups: `<div class="vx-toggle-group setups" role="radiogroup" aria-label="Graphics preset">
+          ${SETUPS.map((m) => `<label title="${SETUP_TITLES[m]}"><input type="radio" name="realm-setup" value="${m}">${SETUP_NAMES[m]}</label>`).join('')}
+        </div>`,
+    levels: `<div class="vx-toggle-group graphics" role="radiogroup" aria-label="Graphics quality">
+          ${levels.map((g) => `<label title="${LEVEL_TITLES[g] ?? GRAPHICS[g] ?? g}"><input type="radio" name="realm-graphics" value="${g}">${GRAPHICS[g] ?? g}</label>`).join('')}
+        </div>`,
+    limit: `<div class="vx-toggle-group limits" role="radiogroup" aria-label="FPS limit">
+          ${LIMIT_KEYS.map((k) => `<label${'wide' in k ? ' class="wide"' : ''} title="${k.title}"><input type="radio" name="realm-limit" value="${k.id}">${k.label}</label>`).join('')}
+        </div>
+        <label class="limit-typed"><span>Or type a limit</span><input class="limit-fps" type="number" inputmode="numeric" min="${LIMIT_MIN}" max="${LIMIT_MAX}" step="1" placeholder="${LIMIT_MIN} to ${LIMIT_MAX}" aria-label="FPS limit, ${LIMIT_MIN} to ${LIMIT_MAX}"></label>
+        <p class="limit-hint">Matched to your display: drawing holds to a whole fraction of its refresh, at or under your limit.</p>`,
+  }
+}
 const UPSCALE_NAMES: Record<UpscaleMode, string> = { tsr: 'TSR', easu: 'Spatial', off: 'Off' }
 const UPSCALE_TITLES: Record<UpscaleMode, string> = {
   tsr: 'Temporal Super-Resolution + FSR EASU & RCAS (best image quality)',
@@ -171,8 +197,7 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky { inline-size: calc(var(--vx) * 172); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 7); align-items: start; }
   html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 3); align-content: start; }
   html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1 / span 2; }
-  html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
-  html:not(.first) #realm .sky .part.res { grid-column: 2; grid-row: 2; }
+  html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1 / span 2; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 3; }
   html:not(.first) #realm .sky:has(.part.saved) .part.world { grid-row: 1; }
   html:not(.first) #realm .sky .part.saved { grid-column: 1; grid-row: 2; }
@@ -205,12 +230,22 @@ const STYLE = /* css */ `
 /* The frame rate, a bank of keys under the graphics; Motion blur, a strength fader, and Dynamic resolution, a slide switch on its header row; with dynamic resolution off, a resolution fader. */
 #realm .sky .res-auto { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
 #realm .sky .res-auto .r-title { font: 600 13px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
-#realm .sky :is(.res-fps, .res-manual, .res-upscale, .blur-amount) { display: grid; gap: calc(var(--vx) * 2); }
+#realm .sky :is(.gfx-setup, .gfx-level, .fps-limit, .res-dynamic, .res-manual, .res-upscale, .blur-amount, .custom) { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky h3 { margin: 0; font: 600 12px/1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 #realm .sky .sub output { font-size: 16px; }
 #realm .sky .sub output.fps-here { font-size: 12px; white-space: nowrap; opacity: 0.8; }
-#realm .sky .rates { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
-#realm .sky .rates > label:last-child { grid-column: 1 / -1; }
+/* The Graphics preset: three keys of one width, in the smaller key size so each word is inside its key (Performance is the longest); by touch the panel is too narrow for three across, so one under another. Custom's FPS limit: Match display the row wide, the rates three across under it. */
+#realm .sky .setups { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); --vx-key-size: var(--vx-key-small); }
+#realm .sky .setups > label { padding-inline: calc(var(--vx) * 1.5); }
+@media (pointer: coarse) { #realm .sky .setups { grid-auto-flow: row; grid-template-columns: 1fr; } }
+#realm .sky .limits { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); }
+#realm .sky .limits > label.wide { grid-column: 1 / -1; }
+/* Custom's groups stand a section apart, as the panel's other sections do: a group's header is under the wall of the one above it. */
+#realm .sky .custom { gap: calc(var(--vx) * 5); }
+#realm .sky .gfx-setup { margin-block-end: calc(var(--vx) * 2); }
+#realm .sky .limit-typed { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--vx) * 2); font: 400 13px/1.2 var(--vx-font); color: var(--vx-ink-quiet); }
+#realm .sky .limit-typed input { inline-size: 7.5em; min-block-size: 36px; box-sizing: border-box; padding: 0 8px; font: 600 16px/1 var(--vx-mono); font-variant-numeric: tabular-nums; text-align: end; color: var(--vx-ink); background: transparent; border: 1px solid var(--vx-ink-quiet); border-radius: 2px; }
+#realm .sky .limit-hint { margin: 0; font: 400 12px/1.3 var(--vx-font); color: var(--vx-ink-quiet); }
 #realm .sky .upscale-modes { grid-auto-flow: column; grid-template-columns: 0.95fr 1.3fr 0.85fr; }
 #realm .sky .res-presets { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 /* The tools: a bank along the bottom, in the smaller size of the key font (typeface.ts), so that the bank stands clear of
@@ -248,8 +283,6 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .sky { top: calc(max(12px, env(safe-area-inset-top)) + 56px); right: max(12px, env(safe-area-inset-right)); inline-size: min(calc(100vw - 24px), calc(var(--vx) * 76)); --vx-key-size: var(--vx-key-small); }
   /* (In play, upright, a little wider than the first view's: the rates three across, the keys two to a row.) */
   html:not(.first) #realm .sky { inline-size: min(calc(100vw - 24px), 312px); }
-  html:not(.first) #realm .sky .rates { grid-template-columns: repeat(3, 1fr); }
-  html:not(.first) #realm .sky .rates > label:last-child { grid-column: auto; }
   #realm .sky .res-auto { min-block-size: calc(var(--vx) * 11); }
   /* The line to say something on (eggs.ts) stands at the top by touch: the phone's keyboard comes up over the bottom. Its
      words are 16 px, under which Safari zooms the page to the field. */
@@ -259,15 +292,12 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .sky .modes { grid-template-columns: repeat(3, 1fr); }
   #realm .sky .modes > label:last-child { grid-column: auto; }
   @media (orientation: portrait) { #realm .sky:has(.modes) .ticks { display: none; } }
-  /* On its side the phone is low: three columns across row 1 (world, graphics, resolution) and action buttons spanning the full foot row 2 so everything fits cleanly above the safe bottom inset. */
+  /* On its side the phone is low: two columns across row 1 (world, graphics) and action buttons spanning the full foot row 2 so everything fits cleanly above the safe bottom inset. */
   @media (orientation: landscape) {
     html:not(.first) #realm .sky { inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 24px), calc(var(--vx) * 150)); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 5); align-items: start; }
-    /* (With the resolution a third column: the panel as wide as the phone allows, clear of the Settings gear.) */
-    html:not(.first) #realm .sky:has(.part.res) { left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right)) - 72px), 636px); grid-template-columns: 1.15fr 1fr 1.1fr; }
     html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
     html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
     html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
-    html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
     html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
     html:not(.first) #realm .sky header > output { font-size: 17px; }
     html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
@@ -276,8 +306,6 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
     html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
     html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
-    html:not(.first) #realm .sky .rates { grid-template-columns: 1fr 1fr; }
-    html:not(.first) #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
     html:not(.first) #realm .sky .sep { display: none; }
     /* (The sky's keys are the first view's here, first.ts: in the realm's own panel a row more runs off the screen.) */
     html:not(.first) #realm .sky .modes { display: none; }
@@ -309,24 +337,23 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     #realm .fly { grid-auto-flow: column; order: 2; }
   }
 }
-/* Short landscape viewports (including fine-pointer windows & mobile emulation <= 520px tall): compact 3-column gameplay Settings panel so Frame rate, Dynamic Resolution and actions never clip off-screen. */
+/* Short landscape viewports (including fine-pointer windows & mobile emulation <= 520px tall): compact 3-column gameplay Settings panel so Graphics, Dynamic Resolution and actions never clip off-screen. */
 @media (orientation: landscape) and (max-height: 520px) {
   html:not(.first) #realm .sky,
   html:not(.first) #realm.folds .sky {
     top: max(12px, calc(env(safe-area-inset-top, 0px) + 10px));
     left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
     right: auto;
-    inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
+    inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 480px);
     padding: calc(var(--vx) * 2.5) calc(var(--vx) * 4);
     gap: calc(var(--vx) * 2);
     column-gap: calc(var(--vx) * 4);
-    grid-template-columns: 1.15fr 1fr 1.1fr;
+    grid-template-columns: 1.15fr 1fr;
     align-items: start;
   }
   html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
   html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
   html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
-  html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
   html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
   html:not(.first) #realm .sky .part.saved { grid-column: 1 / -1; grid-row: 3; }
   html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
@@ -335,8 +362,6 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
   html:not(.first) #realm .sky .modes,
   html:not(.first) #realm .sky .sep { display: none; }
-  html:not(.first) #realm .sky .rates { grid-template-columns: 1fr 1fr; }
-  html:not(.first) #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
   html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
   html:not(.first) #realm .sky header > output { font-size: 17px; }
 }
@@ -360,6 +385,7 @@ export function realmControls(page: RealmPage) {
 
   const root = document.createElement('div')
   root.id = 'realm'
+  const gfx = realmGraphicsMarkup(page.graphics?.presets ?? [])
   root.innerHTML = /* html */ `
     ${page.servers ? '<button class="vx-button lobbies" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers</button>' : ''}
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
@@ -384,28 +410,27 @@ export function realmControls(page: RealmPage) {
       ${page.graphics ? `<div class="part gfx" role="group" aria-label="Graphics">
       <div class="vx-groove sep" role="separator"></div>
       <header class="g"><h2>Graphics</h2></header>
-      <div class="vx-toggle-group graphics" role="radiogroup" aria-label="Graphics">
-        ${page.graphics.presets.map((g) => `<label><input type="radio" name="realm-graphics" value="${g}">${GRAPHICS[g] ?? g}</label>`).join('')}
-      </div>
+      ${page.graphics.resolution ? `<div class="gfx-setup">
+        <header class="sub g"><h3>Preset</h3></header>
+        ${gfx.setups}
+      </div>` : ''}
       ${page.windowEffect ? `<div class="win-fx">
         <header class="sub g"><h3>Window glow</h3></header>
         <div class="vx-toggle-group window-fx" role="radiogroup" aria-label="Window glow">
           ${page.windowEffect.modes.map((m) => `<label title="${WINDOW_FX_TITLES[m]}"><input type="radio" name="realm-window-fx" value="${m}">${WINDOW_FX_NAMES[m]}</label>`).join('')}
         </div>
       </div>` : ''}
-      ${page.graphics.resolution ? `<div class="res-fps">
-        <header class="sub g"><h3>Frame rate</h3><output class="fps-here" aria-live="off"></output></header>
-        <div class="vx-toggle-group rates" role="radiogroup" aria-label="Frame rate">
-          ${page.graphics.resolution.rates.map((r) => `<label title="${RATE_TITLES[r] ?? `A steady ${r} FPS`}"><input type="radio" name="realm-rate" value="${r}">${r ? `${r} FPS` : 'Max FPS'}</label>`).join('')}
-        </div>
-      </div>` : ''}
-      ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
-        <header class="sub"><h3>Motion blur</h3><output class="blur" aria-live="off"></output></header>
-        <span class="vx-slider"><input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter"></span>
-      </div>` : ''}
-      </div>` : ''}
-      ${page.graphics?.resolution ? `<div class="part res" role="group" aria-label="Resolution">
-      <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so your frame rate holds. At 30 FPS it steps in only if the frame rate slips.">
+      <div class="custom" ${page.graphics.resolution ? 'hidden' : ''}>
+      <div class="gfx-level">
+        <header class="sub g"><h3>Graphics quality</h3></header>
+        ${gfx.levels}
+      </div>
+      ${page.graphics.resolution ? `<div class="fps-limit">
+        <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
+        ${gfx.limit}
+      </div>
+      <div class="res-dynamic">
+      <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">
         <span class="r-title">Dynamic resolution</span>
         <input type="checkbox" role="switch" class="res-auto">
         <span class="vx-switch"></span>
@@ -417,12 +442,18 @@ export function realmControls(page: RealmPage) {
         <header class="sub"><h3>Resolution</h3><output class="res" aria-live="off"></output></header>
         <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen's pixels"></span>
       </div>
+      </div>
       ${page.graphics.upscaler ? `<div class="res-upscale">
         <header class="sub"><h3>Upscaling</h3></header>
         <div class="vx-toggle-group upscale-modes" role="radiogroup" aria-label="Upscaling">
           ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
         </div>
+      </div>` : ''}` : ''}
+      ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
+        <header class="sub"><h3>Motion blur</h3><output class="blur" aria-live="off"></output></header>
+        <span class="vx-slider"><input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter"></span>
       </div>` : ''}
+      </div>
       </div>` : ''}
       ${page.saved ? `<div class="part saved" role="group" aria-label="Saved game">
       <div class="vx-groove sep" role="separator"></div>
@@ -511,7 +542,9 @@ export function realmControls(page: RealmPage) {
   const engineSounds = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-engine-sound]')]
   const blurIn = root.querySelector<HTMLInputElement>('input.blur'), blurOut = root.querySelector<HTMLOutputElement>('output.blur')
   const res = page.graphics?.resolution, up = page.graphics?.upscaler, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
-  const rates = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-rate]')]
+  const setupKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-setup]')]
+  const limitKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-limit]')], limitIn = root.querySelector<HTMLInputElement>('input.limit-fps')
+  const customBox = root.querySelector<HTMLElement>('.part.gfx .custom')
   const upscaleModes = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-upscale]')]
   const upPresets = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-up-preset]')]
   const panel = $<HTMLElement>('.sky'), fold = $<HTMLButtonElement>('.fold')
@@ -569,28 +602,41 @@ export function realmControls(page: RealmPage) {
   const showBlur = (strength: number) => { const at = String(Math.round(strength * 100)); if (blurIn && !blurIn.matches(':active') && blurIn.value !== at) blurIn.value = at; if (blurOut) blurOut.value = at === '0' ? 'Off' : `${at}%` }
   blurIn?.addEventListener('input', () => { page.graphics?.motionBlur?.set(Number(blurIn.value) / 100); showBlur(Number(blurIn.value) / 100) })
   // Dynamic resolution On/Off: On steers resolution to hold the frame rate; Off pins it where the slider/preset stands.
-  let sizing = false, shownRes = '', shownUp = '', shownFps = ''
+  let sizing = false, shownRes = '', shownUp = '', shownFps = '', shownCustom: boolean | null = null
   const fpsOut = root.querySelector<HTMLOutputElement>('output.fps-here')
   const syncRes = () => {
     if (!res || !resAuto || !resManual || !resIn || !resOut) return
     const r = res.get(), at = String(Math.round(r.scale * 100)), u = up?.get()
-    // What the chosen rate gives on this screen (features/pacing.ts, #704): a whole fraction of its measured refresh.
-    const here = r.lockedFps ? (r.target ? `${Math.round(r.lockedFps)} fps on this display` : `Up to ${Math.round(r.lockedFps)} fps here`) : ''
+    const custom = r.setup === 'custom'
+    // Custom is where the numbers are: what the limit gives on this screen (features/pacing.ts, #704), a whole fraction of its measured refresh.
+    const here = custom && r.lockedFps ? `${Math.round(r.lockedFps)} fps on this display` : ''
     if (fpsOut && here !== shownFps) { shownFps = here; fpsOut.value = here }
-    const key = `${at},${r.auto},${r.target},${r.fixed},${u?.preset ?? ''}`
+    const limitKey = limitKeyOf(r.limit)
+    const key = `${at},${r.auto},${r.setup},${limitKey},${r.limit.fps},${r.fixed},${u?.preset ?? ''}`
     if (key !== shownRes) {
       const toggled = resManual.hidden !== r.auto
       shownRes = key
+      for (const el of setupKeys) el.checked = el.value === r.setup
+      for (const el of limitKeys) el.checked = custom && el.value === limitKey
+      if (limitIn && document.activeElement !== limitIn) limitIn.value = custom && !limitKey && !r.limit.from && r.limit.fps ? String(r.limit.fps) : ''
       resAuto.checked = r.auto
       resManual.hidden = r.auto
       if (!sizing) resIn.value = at
       resOut.value = `${at}%`
-      for (const el of rates) el.checked = el.value === String(r.target)
       for (const el of upPresets) el.checked = u?.preset === el.value
       // (A scale fixed by the address pins the resolution; the frame rate is still the player's.)
       for (const el of [resAuto, resIn, ...upPresets]) el.disabled = r.fixed
       if (toggled && !panel.hidden && kit) {
         for (const el of resManual.querySelectorAll('.res-presets, .vx-slider')) kit.refresh?.(el)
+        kit.refresh?.(panel)
+      }
+    }
+    // Quality and Performance show no more than the preset; Custom opens its own controls.
+    if (custom !== shownCustom) {
+      shownCustom = custom
+      if (customBox) customBox.hidden = !custom
+      if (custom && !panel.hidden && kit) {
+        for (const el of panel.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch')) if (!el.closest('[hidden]')) kit.refresh?.(el)
         kit.refresh?.(panel)
       }
     }
@@ -609,7 +655,16 @@ export function realmControls(page: RealmPage) {
   addEventListener('pointerup', () => { sizing = false })
   resAuto?.addEventListener('change', () => { res?.set({ auto: resAuto.checked }); syncRes() })
   resIn?.addEventListener('input', () => { res?.set({ scale: Number(resIn.value) / 100 }); syncRes() })
-  for (const r of rates) r.addEventListener('change', () => { if (r.checked) { res?.set({ target: Number(r.value), auto: true }); syncRes() } })
+  for (const el of setupKeys) el.addEventListener('change', () => { if (el.checked) { res?.set({ setup: el.value as GraphicsSetup }); syncRes() } })
+  for (const el of limitKeys) el.addEventListener('change', () => { if (el.checked) { res?.set({ limit: limitOfKey(el.value) }); syncRes() } })
+  // A typed limit is taken when it is settled (Enter or leaving the field), kept within what is allowed, and shown as it was kept.
+  limitIn?.addEventListener('change', () => {
+    const fps = clampLimit(limitIn.value)
+    if (fps !== null) res?.set({ limit: { fps } })
+    limitIn.value = ''
+    shownRes = ''
+    syncRes()
+  })
   for (const el of upscaleModes) el.addEventListener('change', () => { if (el.checked) { up?.setMode(el.value as UpscaleMode); syncRes() } })
   for (const el of upPresets) el.addEventListener('change', () => { if (el.checked) { up?.setPreset(el.value as UpscalePreset); syncRes() } })
   // The line opens in the same press, so that a phone brings its keyboard up (Safari does only for a focus the hand made).
