@@ -301,14 +301,16 @@ const HEROES = {
       },
     },
     // Split five-spoke Y wheels in satin black paint over red calipers.
-    // Real car: the photographs' Ford Mustang GT Performance Pack (the generated orthos' Camaro 1LE is not it): 255/40R19
-    // front and rear 275/40R19 are the real sizes: both clear the arches by 28 mm or more, so the split's wheel (3.1% and 5.5% small) does not
-    // decide them (wheel-fit.mjs). Offsets nominal.
+    // Real car: a Chevrolet Camaro SS 1LE (2019-, facelift), read off the source's own views: the large black front
+    // splitter, the black rear spoiler with end flags, black split-spoke 20 in wheels over red Brembo calipers. Its
+    // factory tyres are 285/30R20 front and 305/30R20 rear (Goodyear Eagle F1 Supercar 3R); the fit below says whether
+    // the arches clear them (wheel-fit.mjs patrol). Offsets nominal. (The photos/ were Mustang GTs, the wrong car; an
+    // earlier pass took their 255/40R19 and 275/40R19, which are not this car's.)
     wheels: {
-      front: { tyre: '255/40R19', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 23 },
-      rear: { tyre: '275/40R19', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 43 },
+      front: { tyre: '285/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 23 },
+      rear: { tyre: '305/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 43 },
       caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
-      oem: { car: 'Ford Mustang GT Performance Pack (S550 facelift, 2018-)', front: '255/40R19', rear: '275/40R19', source: 'https://www.goodyear.com/en-us/vehicles/Ford/Mustang/2018/GT (Performance Pack staggered 19 in; tiresize.com 2018 Fastback GT Performance Pkg agrees); photos/ are 2018-2020 facelift GTs on 19 in wheels; the Camaro 1LE of the generated orthos is not the real car' },
+      oem: { car: 'Chevrolet Camaro SS 1LE (2019-, facelift)', front: '285/30R20', rear: '305/30R20', source: 'https://www.goodyear.com/en-us/vehicles/Chevrolet/Camaro/2019/SS-with-1LE-Package (SS with 1LE Package: front 285/30R20, rear 305/30R20; tiresize.com 2019 SS 1LE Track Package agrees)' },
     },
     // A slim lamp with its guide along the lower edge; white running hooks in the bumper; twin-ring tail lamps.
     lamps: { head: 'strip', brow: false, aux: 'white', tail: 'rings' },

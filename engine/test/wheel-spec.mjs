@@ -59,7 +59,7 @@ test('every hero draws its own tyre (m13: one .72 rim drew .338 on every car)', 
   }
   // The gate's limits for the two measured cars (sf/gates/tyres.mjs `limitsFor`: the reference within 15%).
   const patrol = drawnSidewall(buildWheelMesh(wheelLook(HERO_VEHICLES.patrol.wheels)))
-  // The patrol's reference is the real Mustang GT's 255/40R19 (.319), not the generated Camaro's old .24.
+  // The patrol's reference is the real Camaro SS 1LE's 285/30R20 (.244), the generated Camaro's .24 (the photos' Mustang GT wore 255/40R19, .319: the wrong car).
   const patrolRef = tyreDims(HERO_VEHICLES.patrol.wheels.oem.front).sidewallRatio
   assert.ok(patrol >= patrolRef / 1.15 && patrol <= patrolRef * 1.15, `patrol ${patrol}`)
   const suv = drawnSidewall(buildWheelMesh(wheelLook(HERO_VEHICLES.suv.wheels)))
@@ -72,7 +72,7 @@ test('a staggered car draws its rear tyres on the feet that do not steer', () =>
   const look = wheelLook(HERO_VEHICLES.patrol.wheels)
   assert.ok(look.rear, 'the patrol is staggered')
   assert.equal(axleLook(look, { steers: true }), look)
-  assert.equal(axleLook(look, { steers: false }).size, rimShare('275/40R19'))
+  assert.equal(axleLook(look, { steers: false }).size, rimShare('305/30R20'))
   assert.equal(axleLook(look, { steers: false }), axleLook(look, { steers: false }), 'one rear look object, so one mesh')
   assert.equal(wheelLook(HERO_VEHICLES.pious.wheels).rear, undefined, 'square cars carry no rear look')
 })
@@ -80,8 +80,8 @@ test('a staggered car draws its rear tyres on the feet that do not steer', () =>
 test('the wheel profile, the foot reach and the spec agree', () => {
   const spec = HERO_VEHICLES.patrol.wheels
   const feet = sizeProfile([2.03, 17.98, 2.03, 17.98].map((centerLat) => ({ radius: 3.37, width: 2.83, centerLat })), spec)
-  assert.deepEqual(feet.map((f) => f.radius), [3.433, 3.433, 3.513, 3.513])
-  assert.deepEqual(feet.map((f) => f.width), [2.55, 2.55, 2.75, 2.75])
+  assert.deepEqual(feet.map((f) => f.radius), [3.395, 3.395, 3.455, 3.455])
+  assert.deepEqual(feet.map((f) => f.width), [2.85, 2.85, 3.05, 3.05])
   // Each wheel's outer face stays flush where the split had it (2.03 - 1.415 = 0.615 cells in from the left edge).
   assert.deepEqual(feet.map((f, i) => +(f.centerLat + (i % 2 ? 1 : -1) * f.width / 2).toFixed(3)), [0.615, 19.395, 0.615, 19.395])
   // A narrower tyre (the steiner's 255 mm front in a 343 mm split wheel) gives up its inner side, not its outer.
@@ -141,7 +141,7 @@ test('swaps keep the diameter and the arch, or say why not', () => {
   // Down a rim size, same diameter (-0.6%), narrower: fits.
   const minus = swapWheel(stock, stock, 'front', { tyre: '275/35R19' })
   assert.ok(minus.ok, minus.reason)
-  assert.equal(minus.spec.rear.tyre, '275/40R19')
+  assert.equal(minus.spec.rear.tyre, '305/30R20')
   // Chained from the swapped car, still judged against stock.
   assert.ok(swapWheel(minus.spec, stock, 'front', { kind: 'all-season' }).ok)
   const refuse = (change, axle, re) => {
@@ -149,9 +149,9 @@ test('swaps keep the diameter and the arch, or say why not', () => {
     assert.equal(r.ok, false, JSON.stringify(change))
     assert.match(r.reason, re)
   }
-  refuse({ tyre: '305/40R19' }, 'front', /\d\.\d% taller than the stock 255\/40R19 on the front \(at most 3%\)/)
+  refuse({ tyre: '305/40R19' }, 'front', /\d\.\d% taller than the stock 285\/30R20 on the front \(at most 3%\)/)
   refuse({ tyre: '255/30R19' }, 'front', /shorter/)
-  refuse({ tyre: '335/25R20' }, 'front', /stand 40 mm out of their arches \(at most 10\)/)
+  refuse({ tyre: '335/25R20' }, 'front', /stand 25 mm out of their arches \(at most 10\)/)
   refuse({ offset: 0 }, 'rear', /out of their arches/)
   refuse({ offset: 70 }, 'rear', /further in, into the suspension/)
   refuse({ rim: 'wire-spoke' }, 'both', /no rim design "wire-spoke"/)
@@ -179,12 +179,13 @@ const realWorn = (id, measured, oem) => {
   return fit
 }
 
-test('the patrol wears its real 255/40R19 and 275/40R19', () => {
-  // wheel-fit.mjs patrol: split wheel 333 mm radius, arches 377.5 front, 379.7 rear; the rear is 5.5% over the split's wheel.
+test('the patrol wears its real Camaro SS 1LE 285/30R20 and 305/30R20', () => {
+  // wheel-fit.mjs patrol: split wheel 333 mm radius, arches 377.5 front, 379.7 rear; the rear is 3.8% over the split's wheel.
   const measured = { front: { radiusMm: 333, widthMm: 279.4, archRadiusMm: 377.5 }, rear: { radiusMm: 333, widthMm: 279.4, archRadiusMm: 379.7 } }
-  const fit = realWorn('patrol', measured, { front: '255/40R19', rear: '275/40R19' })
-  assert.equal(fit.rear.oem.archClearanceMm, 28.4)
-  assert.equal(rimOf(fit.rear.pick.tyre), 19)
+  const fit = realWorn('patrol', measured, { front: '285/30R20', rear: '305/30R20' })
+  assert.equal(fit.front.oem.archClearanceMm, 38)
+  assert.equal(fit.rear.oem.archClearanceMm, 34.2)
+  assert.equal(rimOf(fit.rear.pick.tyre), 20)
 })
 
 test('the Furia wears its real 245/40R17 and 335/35R17', () => {
