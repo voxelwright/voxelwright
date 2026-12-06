@@ -67,7 +67,7 @@ shrink them (it has three: `giHalfRate`, `fogHalfRate`, `sunTilesHalfShare`).
 cell is under `march.detail` pixels, and the far model past the boxes. It needs no LOD chain for the city. What it
 does not have is any use of speed: `detail`, the GI's amortisation and the reflection passes are the same at 0 and at
 240 km/h. Moving costs 5 ms a frame at 120 km/h and 8 ms at 240 on a free camera, none of it in the
-march's span, which stays 24 to 25 ms: it is what streams in, not what is drawn.
+march's span, which stays 24 to 25 ms; what it is in was not found.
 
 **Verdict.** Worth a time-boxed experiment, not a build: raise `march.detail` and shed the split reflections with
 speed, behind a switch, and measure the march's span on the speed runs. The ledger says how much the march has to
@@ -112,9 +112,9 @@ entire car in a single draw call" (Opened). GTA V's study counts a frame as "415
 and 88 render targets", about 1,900 of the draw calls for the G-buffer, about 1,000 for four shadow cascades in one
 1024x4096 texture and 650 for the water's planar reflection (Opened).
 
-**Ours.** We had one number, the march's span, and a governor steering the render scale by it. The ledger shows the march's span is 72 to 77% of the frame at the floor, and that a
-third of the frame (TAA, the far model, cars, fog) was outside anything the governor's cost model counted as growing
-with pixels.
+**Ours.** We had one number, the march's span, and a governor steering the render scale by it. The ledger shows the march's span is 72 to 77% of the frame at the floor. The governor's
+samples (`fixedGpuMs`) count that span, TAA, the froxel fog, dynamic shadows and clouds; the far model (2.4 ms), the
+cars (1.7) and the last pass are in none of them.
 
 **Verdict.** Adopt it. The ledger is the first budget table; `scripts/frame-ledger.mjs` re-measures it by one
 command, and a pass that grows shows in the PR that grew it.
@@ -136,8 +136,8 @@ command, and a pass that grows shows in the PR that grew it.
 **Ours.** Race cars are voxel bodies drawn in the shared overlay pass with a glass pass after them; none is a
 hero mesh yet, so the reflection probe is idle in a race. Leaving every car and loose piece out saved 1.7 ms at the
 Embarcadero and 1.1 ms in the tunnel with street traffic in view. The start grid's five cars were not measured on
-their own; a recorded race costs about 5 ms a frame more than a standing eye at the same canvas and scale, and that
-is not split between the cars, their smoke and the speed.
+their own, and what a race adds to a standing eye has no figure yet: Gate 2's race intervals, on a 165 Hz screen,
+bracket a frame at 18.2 to 24.2 ms where a standing eye at that canvas and scale costs 19 to 20.
 
 **Verdict.** Not the first cut: cars are under 2 ms of a 33 ms frame today. The two ideas to keep for a field of
 twenty are Forza's (one draw call and one baked material for the far ones) and GTA V's (a far car is its lamps).
@@ -159,7 +159,8 @@ Figures are the Embarcadero and the tunnel at scale 0.5 of a 1920x1080 canvas (3
    this needs a deeper step.
 5. **The far model (2.4), the froxel fog at a race's fog of 0.1 (1.6 and 1.1 over plain fog), cars (1.7 and 1.1).**
 
-Already measured as a pair: a 1280x720 canvas at scale 0.35 costs 15.0 ms a frame, a refresh at 60 Hz with no margin.
+Measured together, for a standing eye at the Embarcadero: a 1280x720 canvas at scale 0.35 costs 15.0 ms a frame. No
+combination has yet been shown to hold a refresh in a race.
 
 ## What not to copy
 

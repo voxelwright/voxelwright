@@ -422,7 +422,7 @@ The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `
 
 Chrome 158 on Metal, desktop tier, preset High, DPR 1, at the Quick Race's first pick (10 PM, fog 0.1, dry), every GPU turn held while measuring. The machine's load average was 80 and over from other lanes' builds, so the page's own thread figures are an upper bound. All figures are ms a frame. This is one reading on one machine; run the command for today's.
 
-**The frame is the GPU's, and half of it does not shrink with the render scale.** On a 1920x1080 canvas, three repeats of each within 3 ms:
+**The frame is the GPU's, and half of it does not shrink with the render scale.** On a 1920x1080 canvas, three repeats of each within 3 ms, but for the tunnel at 0.7 and 1.0, whose repeats ranged over 5.1 and 9.4 ms (its least bursts fit 17.6 + 39.1):
 
 | Station (metres along the rail) | Scale 0.35 | 0.5 | 0.7 | 1.0 | Fitted |
 |---|---|---|---|---|---|
@@ -431,7 +431,7 @@ Chrome 158 on Metal, desktop tier, preset High, DPR 1, at the Quick Race's first
 | Tunnel (1,900) | 27.5 | 40.1 | 61.5 | 105.3 | 17.5 + 42.6 |
 | Broadway uphill (4,440) | 26.2 | 38.8 | 59.7 | 102.3 | 16.7 + 41.6 |
 
-The page as it runs drew a frame every 25 to 29 ms at 0.35 and every 34 to 42 ms at 0.5, within 2 ms of the bursts. This thread's work was 3 to 6 ms of it. With the same sweep on a 1280x720 canvas (11.8 + 33.1 a megapixel), the Embarcadero fits **7.8 + 33.5 a render megapixel + 4.1 an output megapixel**: the canvas's own pixels cost, whatever the render scale. That predicts 19.3 ms for a 1280x720 canvas at scale 0.5, and the burst there was 19.7. A 3440x1440 canvas was not measured: the page drew nothing once the canvas was that size in a window on a 1920x1080 screen, and why was not found.
+The page as it runs drew a frame every 25 to 29 ms at 0.35 and every 34 to 42 ms at 0.5, within 2 ms of the bursts. This thread's work was 3 to 6 ms of it. With the same sweep on a 1280x720 canvas (11.8 + 33.1 a megapixel), the Embarcadero fits **7.8 + 33.5 a render megapixel + 4.1 an output megapixel**: the canvas's own pixels cost, whatever the render scale. For Gate 2's canvas and scale (1280x720 at 0.5) that is 19 to 20 ms standing, inside the 18.2 to 24.2 ms that run's 165 Hz intervals could not tell apart. A 3440x1440 canvas was not measured: the page drew nothing once the canvas was that size in a window on a 1920x1080 screen, and why was not found.
 
 **What each part saves when it alone is left out**, at scale 0.5 of 1920x1080 (960x540), three repeats, with the range of the three:
 
@@ -453,9 +453,9 @@ These savings overlap and do not add up: the light loop and the GI lookup run in
 
 **Not measured in this reading:** the chain (parts left out one after another, whose steps add up and whose remainder is the visibility trace, GTAO and the last pass), and the same parts at a second scale, which would split each into what follows the render's pixels and what does not. Until then the visibility trace has no figure of its own, and the last column above is by each pass's sizing in the code, not by measurement.
 
-**Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it. This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
+**Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it; which pass or upload it is was not found (streaming is lane G3-F2's). This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
 
-**Cars and the race itself: not measured by the runner in this reading.** The start grid held in its countdown and the piloted race with a CPU profile did not run: the GPU was shared between seven lanes and the runner's turns ran out. What stands in for them is the race recorded at Gate 2 (`scripts/frame-pace.mjs --race`, Performance, a 1280x720 canvas at scale 0.5, the same night preset): a frame every 24.4 to 25.2 ms where a standing eye at the same canvas and scale costs 19.7, so the race itself (the player's car and its smoke, four rivals, police, speed, and a busier machine that day) adds about 5 ms that this reading does not split. This thread spent 6.4 to 7.1 ms a frame in that race: the player's tick 1.8, street life 0.9, sectors taken in 0.2, encoding 3.6, the HUD 0.1, with half a millisecond more at 80 km/h than standing.
+**Cars and the race itself: not measured by the runner in this reading.** The start grid held in its countdown and the piloted race with a CPU profile did not run: the GPU was shared between seven lanes and the runner's turns ran out. So what a race adds to a standing eye (the player's car and its smoke, four rivals, police, speed) has no figure: the race recorded at Gate 2 (`scripts/frame-pace.mjs --race`, Performance, a 1280x720 canvas at scale 0.5, the same night preset) drew a frame every 24.4 to 25.2 ms, which on its 165 Hz screen says only that a frame cost between 18.2 and 24.2 ms, and a standing eye there costs 19 to 20. This thread spent 6.4 to 7.1 ms a frame in that race: the player's tick 1.8, street life 0.9, sectors taken in 0.2, encoding 3.6, the HUD 0.1, with half a millisecond more at 80 km/h than standing.
 
 ## Invariants
 
