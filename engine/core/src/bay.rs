@@ -874,6 +874,7 @@ struct Skybridge {
 }
 
 const SKYBRIDGE_CLEAR: i32 = 48; // 4.8 m clearance over road/plaza
+const SKYBRIDGE_MAX_ROAD_GRADE: f32 = 0.4; // generous for a continuous crossing, below a cut between switchback legs
 
 impl Skybridge {
     #[inline]
@@ -1332,8 +1333,9 @@ fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i32, i32)) {
 /// over Howard St, Pier 39 over The Embarcadero, and Japan Center over Webster St).
 /// Consecutive collinear outer-ring edges are merged first so split footprint walls match their full span.
 /// A span is a pair of antiparallel edges >= 8 m long separated by 1.5..15.0 m with open street/plaza/grass on
-/// both sides; spans that cross ROAD on both sides (with an elevated deck above `SKYBRIDGE_CLEAR`) become
-/// elevated skybridges, and narrow connected spans (<= 5.5 m, e.g. Pier 39's L-shaped legs) propagate at elbows.
+/// both sides. A pair of ROAD samples gives crossing evidence only if the ground between them has a
+/// plausible road grade. Spans with that evidence and a deck above `SKYBRIDGE_CLEAR` become skybridges,
+/// and narrow connected spans (<= 5.5 m, e.g. Pier 39's L-shaped legs) propagate at elbows.
 /// A span that joins no building at either end while the road beside it runs on past an end is a house standing
 /// between two roads, not a bridge (the Presidio's houses on Sherman Road and Simonds Loop, #425).
 fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
@@ -1363,6 +1365,13 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
             }
         }
         255
+    };
+    let ground_at = |x: f32, z: f32| -> Option<f32> {
+        let (xi, zi) = (x.floor() as i32, z.floor() as i32);
+        // The class grid extends past the tile's DEM. Use the tile holding the ground at the probe.
+        std::iter::once(p).chain(others)
+            .find(|q| (1..=10).contains(&q.tstep) && q.holds(xi, zi))
+            .map(|q| q.ground_height(xi, zi))
     };
     let sample_pack_h = |q: &Pack, x: f32, z: f32| -> Option<i32> {
         let xi = x.floor() as i32;
@@ -1491,8 +1500,9 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                 let (snx, snz) = (sign * nx, sign * nz);
                 let samples = ((ov / 20.0) as i32).max(4);
                 let mut inb = 0i32;
-                let mut both_road = 0i32;
-                let mut both_road_street = 0i32;
+                let mut road_pairs = 0i32;
+                let mut crossings = 0i32;
+                let mut street_crossings = 0i32;
                 let mut both_open = 0i32;
                 let mut max_clear_h = i32::MIN;
                 let out_d = perp * 0.5 + 25.0;
@@ -1500,24 +1510,31 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                     let t = lo + ov * (s as f32 / samples as f32);
                     let mx = ax + uax * t + snx * (perp * 0.5);
                     let mz = az + uaz * t + snz * (perp * 0.5);
-                    let c1 = cls_at(mx - snx * out_d, mz - snz * out_d);
-                    let c2 = cls_at(mx + snx * out_d, mz + snz * out_d);
+                    let (x1, z1) = (mx - snx * out_d, mz - snz * out_d);
+                    let (x2, z2) = (mx + snx * out_d, mz + snz * out_d);
+                    let (c1, c2) = (cls_at(x1, z1), cls_at(x2, z2));
                     if c1 == 255 || c2 == 255 {
                         continue;
                     }
                     inb += 1;
-                    if c1 == ROAD && c2 == ROAD {
-                        both_road += 1;
-                        let cm = cls_at(mx, mz);
-                        if matches!(cm, ROAD | PAVEMENT) {
-                            both_road_street += 1;
-                        }
-                        if let Some(h) = height_at(mx, mz) {
-                            max_clear_h = max_clear_h.max(h);
-                        }
-                    }
                     if matches!(c1, ROAD | PAVEMENT | GRASS_HERE) && matches!(c2, ROAD | PAVEMENT | GRASS_HERE) {
                         both_open += 1;
+                    }
+                    if c1 != ROAD || c2 != ROAD {
+                        continue;
+                    }
+                    road_pairs += 1;
+                    // A switchback can put road on both sides of a building, several metres apart in height.
+                    let (Some(y1), Some(y2)) = (ground_at(x1, z1), ground_at(x2, z2)) else { continue };
+                    if (y2 - y1).abs() > 2.0 * out_d * SKYBRIDGE_MAX_ROAD_GRADE {
+                        continue;
+                    }
+                    crossings += 1;
+                    if matches!(cls_at(mx, mz), ROAD | PAVEMENT) {
+                        street_crossings += 1;
+                    }
+                    if let Some(h) = height_at(mx, mz) {
+                        max_clear_h = max_clear_h.max(h);
                     }
                 }
                 if inb >= 3 && both_open * 10 >= inb * 6 {
@@ -1526,11 +1543,11 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                     // street right-of-way (PAVEMENT/ROAD) or span a wide arterial (>= 5 road samples).
                     let has_deck = max_clear_h >= SKYBRIDGE_CLEAR + 8;
                     let wide_ok = if perp <= 55.0 {
-                        both_road >= 2
+                        crossings >= 2
                     } else if perp <= 100.0 {
-                        both_road >= 2 && (both_road_street >= 2 || both_road >= 5)
+                        crossings >= 2 && (street_crossings >= 2 || crossings >= 5)
                     } else {
-                        ring.len() > 4 && both_road < inb && (both_road_street >= 2 || both_road >= 5)
+                        ring.len() > 4 && road_pairs < inb && (street_crossings >= 2 || crossings >= 5)
                     };
                     // A skybridge joins something: at least one end of the span runs into a building (the rest of its own
                     // footprint, or the next one). A house standing on its own between two roads (the Presidio's, whose
@@ -8559,8 +8576,7 @@ mod tests {
         clear();
     }
 
-    #[test]
-    fn wide_skybridge_with_split_edge_stays_open_and_paints_asphalt_across_full_width() {
+    fn wide_skybridge_tile(rise_per_metre: i16) -> Vec<u8> {
         // Reproduces Two Embarcadero Center's 9.5 m wide landscaped pedestrian skybridge over Davis St:
         // - Road runs N-S across x in 120..280 (16 m wide), ground at y = 25.
         // - Skybridge spans E-W across x in 60..355 (29.5 m long), z in 150..245 (9.5 m wide),
@@ -8579,11 +8595,15 @@ mod tests {
         for w in [0x3159_4142i32, 0, 0, 400, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, verts.len() as i32, 0, 0] {
             bytes.extend(w.to_le_bytes());
         }
-        for _ in 0..(gw * gw) { bytes.extend(25i16.to_le_bytes()); }
+        for r in 0..gw {
+            for _ in 0..gw {
+                bytes.extend((25 + r as i16 * rise_per_metre).to_le_bytes());
+            }
+        }
         for r in 0..tw {
             let z = r * tstep;
             let roof_y: i16 = if (185..215).contains(&z) { 81 } else { 105 };
-            for _ in 0..tw { bytes.extend(roof_y.to_le_bytes()); }
+            for _ in 0..tw { bytes.extend((roof_y + (z as i16 + 5) * rise_per_metre / 10).to_le_bytes()); }
         }
         for r in 0..tw {
             let z = r * tstep;
@@ -8607,6 +8627,26 @@ mod tests {
         for w in [0i32, verts.len() as i32, wall as i32, trim as i32, style as i32, 25] { bytes.extend(w.to_le_bytes()); }
         for v in verts { for c in v { bytes.extend(c.to_le_bytes()); } }
 
+        bytes
+    }
+
+    #[test]
+    fn a_building_between_two_legs_of_a_steep_switchback_stays_solid() {
+        // The opposing road samples differ by 8.7 m over 14.5 m. The high roof of the
+        // building between them gives clearance, so the old detector accepted the road pair.
+        let bytes = wide_skybridge_tile(6);
+        clear();
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_ne!(material(top(200, 195)), ASPHALT, "the slope between the roads keeps its own surface");
+        assert_ne!(kind_single(200, 155, 195), 0, "the building stays solid at ground level");
+        clear();
+    }
+
+    #[test]
+    fn wide_skybridge_with_split_edge_stays_open_and_paints_asphalt_across_full_width() {
+        let bytes = wide_skybridge_tile(0);
         clear();
         let at = room(bytes.len());
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
