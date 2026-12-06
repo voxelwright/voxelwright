@@ -1,4 +1,4 @@
-import { createHeroRenderer, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
+import { createHeroRenderer, heroCacheStats, patrolPulseMask, HERO_SOOT, setHeroSurfaceMask, setHeroSurfaceMaskTier, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
 import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type HeroPosed, type VehicleHero } from './hero-vehicle.ts'
 import { nearestPosed, setStreetMesh, streetMeshOn, type StreetMeshCar } from './street-mesh.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
@@ -1557,6 +1557,12 @@ async function main() {
     resolve: (v: ShaderProbeBreakdown[]) => void
     reject: (e: unknown) => void
   } | null = null
+  /** What drew each of `uvs` (0..1 of the target) on the next frame, and its shading terms (shader-probe.ts). */
+  const probePixels = (uvs: readonly (readonly [number, number])[]) => new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
+    if (lost) { rejectProbe(new Error('WebGPU device lost')); return }
+    if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
+    pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
+  })
   const applyKnobsToSubsystems = () => {
     const kv = march.knobs.values
     march.tubeLights.setKnobOverrides(kv.tubeIntensity, kv.floorGloss)
@@ -5358,7 +5364,7 @@ async function main() {
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate } }))
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */ get streetMesh() { return streetMeshOn() }, set streetMesh(on: boolean) { setStreetMesh(on) }, /** How many sleeping street cars drew their mesh this frame. */ get streetMeshCount() { return streetMeshCars.length }, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */ get streetMesh() { return streetMeshOn() }, set streetMesh(on: boolean) { setStreetMesh(on) }, /** How many sleeping street cars drew their mesh this frame. */ get streetMeshCount() { return streetMeshCars.length }, /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */ get heroCache() { return heroRenderer ? heroCacheStats(device) : [] }, /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */ probePixels, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })
   const carSummon = createCarSummon({
@@ -6085,11 +6091,7 @@ async function main() {
         tubeLights: march.tubeLights,
         knobs: march.knobs,
         onKnobsChange: () => { applyKnobsToSubsystems(); resetTaa() },
-        probePixels: (uvs) => new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
-          if (lost) { rejectProbe(new Error('WebGPU device lost')); return }
-          if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
-          pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
-        }),
+        probePixels: (uvs) => probePixels(uvs),
         setWorkbenchLights: (fn) => { workbenchLights = fn },
         setEnvironment: setWorkbenchEnvironment,
         getEnvironment: () => (podiumActive ? 'podium' : 'city'),
