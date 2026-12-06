@@ -14,7 +14,7 @@
 //       street's traffic and people are the AI on the road, spawned and let go round the eye as it moves (the report
 //       counts the moving cars within 150 m). A race's rivals are not here: they top out near 25 m/s (the Gate 2
 //       pilot's best was 91 km/h), so a rail at 40 to 80 m/s leaves them behind in seconds; a race at the same settings
-//       is `scripts/frame-pace.mjs --race`. `--query nearlead=0` adds to the page's address; given more than once, each
+//       is `scripts/frame-pace.mjs --race`. `--query asknow=1` adds to the page's address; given more than once, each
 //       is a session of its own in the same browser and GPU turn, written to its own folder under --out.
 //   node scripts/stream-bench.mjs --race [--course bay-to-broadway] [--mode quality|performance] [--dist DIR] [--out DIR]
 //       A race instead of the rail: F6 and Enter as a player presses them, the race pilot driving (scripts/race-pilot.mjs,
@@ -63,7 +63,7 @@ const { values: opt, positionals } = parseArgs({
     size: { type: 'string', default: '1280x720', description: 'the page\'s viewport, CSS pixels' },
     settle: { type: 'string', default: '90', description: 'seconds to wait for the world round the start before each run' },
     label: { type: 'string', description: 'a word for the report' },
-    query: { type: 'string', multiple: true, description: 'more of the page\'s address (e.g. nearlead=0); given more than once, each is a session of its own in the same GPU turn, written to its own folder: a switch measured both ways on one build' },
+    query: { type: 'string', multiple: true, description: 'more of the page\'s address (e.g. asknow=1); given more than once, each is a session of its own in the same GPU turn, written to its own folder: a switch measured both ways on one build' },
     'quiet-wait': { type: 'string', default: '300', description: 'seconds to wait for every GPU turn before measuring beside others (CONTENDED)' },
     compare: { type: 'boolean', description: 'print two stream-bench.json tables side by side (two paths)' },
     race: { type: 'boolean', description: 'instead of the rail: drive the course\'s race with the race pilot, both probes on, countdown to finish' },

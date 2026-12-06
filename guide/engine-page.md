@@ -64,7 +64,10 @@ sequenceDiagram
   M->>G: march.draw reads trees and boxes
 ```
 
-A box whose origin moves gains a face of columns, and the world asks its makers for them two at a time each. A maker is asked for its next column as it answers (`askOnAnswer`), not at the next frame's `update`: asked once a frame, six makers that take 13 ms a column were sent at most 360 columns a second at 30 fps and stood half idle while the stream fell behind from about 32 m/s. Columns are asked in order of distance, taking the nearer of the eye and where the eye is heading (`askAway`, with the far model's own lead, `perf-mode.ts` `lookahead`), so when the makers are past their reach the road ahead is made before the corners of the face. `?asknow=0` and `?nearlead=0` turn each off, for measuring.
+A box whose origin moves gains a face of columns, and the world asks its makers for them two at a time each, once a frame in `update`. Six makers that take 13 ms a column are so sent at most 360 columns a second at 30 fps, and stand half idle while the stream falls behind from about 32 m/s (Course 1 asks 9 columns a metre). No race reaches that speed yet. Two switches change it, both off unless asked for:
+
+- `?asknow=1` (`World.askOnAnswer`) asks a maker for its next column as it answers. On the streaming bench the makers then took 591 columns a second at 80 m/s against 293, and 368 at 40 m/s against 285. It is a switch because the makers' message handlers then held the page's thread for up to 46 ms in an interval, where they had held it 2.5 ms, and that is not yet split or bounded.
+- `?nearlead=1` (`World.leadAsks`) orders the asks by the nearer of the eye and where the eye is heading (`askAway`, with the far model's own lead, `perf-mode.ts` `lookahead`), so when the makers are past their reach the road ahead is made before the corners of the face. It changes the order, never what is asked.
 
 Each sector request carries every edit that reaches its column, so any maker can rebuild the column. When a worker fails, the world replaces it and can request the column again (`hire` in `world.ts`). An answer to an older ask for the same slot is dropped.
 
@@ -515,7 +518,7 @@ The report also counts late frames with and without stream work in the interval,
 ```sh
 node engine/sf/build.mjs --fast --out /tmp/sf-qa            # the build it serves (both probes are in the page)
 node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 0,20,40,80 --mode quality --out out/stream
-node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 40,80 --query "" --query "nearlead=0&asknow=0" --out out/ab   # a switch both ways, one GPU turn
+node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 40,80 --query "" --query "nearlead=1&asknow=1" --out out/ab   # a switch both ways, one GPU turn
 node scripts/stream-bench.mjs --dist /tmp/sf-qa --race --out out/race-stream       # a race with both probes on
 node scripts/stream-bench.mjs --compare out/before/stream-bench.json out/after/stream-bench.json
 node scripts/stream-bench.mjs --judge out/stream/v40        # judge a run's rings again, with no browser
@@ -528,7 +531,7 @@ The bench waits `--quiet-wait` seconds for every GPU turn (`engine/test/kit.mjs`
 
 ### The stream simulator
 
-`node engine/test/stream-sim.mjs` runs the page's own streamer (`world.ts` `World`: its boxes, plan, asks and pool) along a line with no browser and no GPU, under makers that take a given time a column and a clock that is the simulation's. It says how many columns a second a speed asks for, how many makers that keeps busy, what share of what they make arrives too late to be used, and how far ahead of the eye each box is whole. `--track out/stream/v20/stream.json` replays the eye's own way from a bench run, hills and all (a box that moves up or down gains a whole layer of sectors), `--line out/stream/stream-bench.json` takes the course's line at one height, and `--make-ms` is the makers' ms a column, which the bench measures. `--ask-a-frame` and `--no-lead` run the streamer as it was before #704. `engine/test/stream-at-speed.mjs` holds what a speed asks for, the ask order and the asking as makers answer on it, and fails on the old order and the old once-a-frame asking. The makers' answers are made up, so its bytes are a model and it says nothing of frame time.
+`node engine/test/stream-sim.mjs` runs the page's own streamer (`world.ts` `World`: its boxes, plan, asks and pool) along a line with no browser and no GPU, under makers that take a given time a column and a clock that is the simulation's. It says how many columns a second a speed asks for, how many makers that keeps busy, what share of what they make arrives too late to be used, and how far ahead of the eye each box is whole. `--track out/stream/v20/stream.json` replays the eye's own way from a bench run, hills and all (a box that moves up or down gains a whole layer of sectors), `--line out/stream/stream-bench.json` takes the course's line at one height, and `--make-ms` is the makers' ms a column, which the bench measures. `--ask-a-frame` and `--no-lead` run the streamer as the page does by default (`askOnAnswer` and `leadAsks` off). `engine/test/stream-at-speed.mjs` holds what a speed asks for, the ask order and the asking as makers answer on it, and fails on the old order and the old once-a-frame asking. The makers' answers are made up, so its bytes are a model and it says nothing of frame time.
 
 ## Invariants
 

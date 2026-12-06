@@ -339,7 +339,8 @@ export function streamDump(): StreamDump {
  * What kept a late frame waiting, from the interval's own rows:
  *   main-thread  a rAF callback ran `rafLateMs` after its timestamp, by most of the time no refresh was offered for:
  *                something held the thread when the frame was due.
- *                `by` names it: `sectors` or `far` (the stream's handlers, by their measured ms), a script the browser
+ *                `by` names it: `sectors` or `far` (the stream's handlers, by their measured ms; `sectors (tidy)` when
+ *                most of it was merging a column's edits as a maker was asked again), a script the browser
  *                named (a long animation frame overlapping the interval), `gc?` (the heap fell by 8 MB or more and
  *                nothing else was measured), or `unknown`.
  *   no-refresh   the thread was free but the browser offered no refresh for `rafHoleMs`: the GPU process or the
@@ -507,7 +508,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
       const loaf = d.long.filter((e) => e.kind === 'loaf' && e.startMs < t1 && e.startMs + e.ms > t0).sort((a, b) => b.ms - a.ms)[0]
       const script = loaf?.scripts?.[0]
       if (workOver >= 0.5 * lateMs) { cls = 'frame-work'; who = 'the frame before' }
-      else if (d.takeMs[i] >= 0.5 * lateMs && d.takeMs[i] >= d.farMs[i]) who = 'sectors'
+      else if (d.takeMs[i] >= 0.5 * lateMs && d.takeMs[i] >= d.farMs[i]) who = (d.update?.tidy?.[i] ?? 0) >= 0.5 * d.takeMs[i] && (d.update?.send?.[i] ?? 0) < (d.update?.tidy?.[i] ?? 0) ? 'sectors (tidy)' : 'sectors'
       else if (d.farMs[i] >= 0.5 * lateMs) who = 'far'
       else if (script && script.ms >= 0.3 * lateMs) who = `${script.invoker} ${script.source}`.trim()
       else if (heapDrop >= 8) who = 'gc?'

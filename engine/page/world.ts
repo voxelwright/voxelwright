@@ -353,14 +353,18 @@ export class World {
   private plan = true
   /**
    * Whether asks lead the eye along its velocity (`askAway`, #704), by the far model's own rule (perf-mode.ts
-   * `lookahead`, #651). `?nearlead=0` turns it off: the order is then by distance from the eye alone.
+   * `lookahead`, #651). Off unless asked for (`?nearlead=1`): the order is then by distance from the eye alone. It
+   * changes nothing until the makers are past their reach, which no race reaches yet.
    */
-  leadAsks = true
+  leadAsks = false
   /**
-   * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`.
-   * `?asknow=0` turns it off: asks then leave once a drawn frame, as they did.
+   * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`. Off unless
+   * asked for (`?asknow=1`): asks then leave once a drawn frame. On, the makers took twice the columns a second at
+   * 80 m/s (591 against 293), and the makers' message handlers held the page's thread up to 46 ms in an interval
+   * where they had held it 2.5 ms; until that is split and bounded it stays a switch. It also goes on handing out
+   * the planned columns while the frame loop is paused or the tab hidden (the plan is finite: it ends).
    */
-  askOnAnswer = true
+  askOnAnswer = false
   /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */
   leadParams: LookaheadParams = lookaheadOf(TIER)
   private readonly eyeTracker = createVelocityTracker()
@@ -446,10 +450,14 @@ export class World {
         releaseBuffer(msg.words?.buffer)
         releaseBuffer(msg.sizes?.buffer)
       }
-      // The maker that answered is asked for its next column now, not at the next frame's `update` (#704): asked once a
-      // frame, a maker that makes a column in 13 ms stood idle for the rest of a 33 ms frame, and at 40 m/s the stream
-      // fell behind with half its makers idle.
-      if (this.askOnAnswer && this.asks.length && !this.resting) this.send()
+      // With `askOnAnswer`, the maker that answered is asked for its next column now, not at the next frame's `update`
+      // (#704): asked once a frame, a maker that makes a column in 13 ms stands idle for the rest of a 33 ms frame, and
+      // at 40 m/s the stream falls behind with half its makers idle.
+      if (this.askOnAnswer && this.asks.length && !this.resting) {
+        this.send()
+        // What this send spent on columns' edits is this interval's, said now (said at the next `update` it landed a row late).
+        if (began && (this.sentReachMs > 0 || this.sentTidyMs > 0)) { streamUpdate(0, 0, 0, 0, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0 }
+      }
       if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
@@ -1201,7 +1209,6 @@ export class World {
     this.send()
     const t3 = timed ? performance.now() : 0
     this.flush()
-    // (`reach` and `tidy` are of every `send` since the last update: this one's and those made as makers answered.)
     if (timed) {
       streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0
       // Moving (over 1 m/s): how far ahead of the eye the two finest boxes are whole, metres.

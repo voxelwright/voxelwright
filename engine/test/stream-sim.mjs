@@ -11,7 +11,7 @@
 //       line from a bench report (its `line`, x, z cells, at one height); without either the eye goes due north. `--make-ms` is the makers' ms a column, per box from
 //       the finest (the last repeats); a bench report's `boxes` gives measured ones. `--no-lead` asks in order of
 //       distance from the eye alone (world.ts `leadAsks` off), and `--ask-a-frame` asks the makers once a frame
-//       (`askOnAnswer` off), both as before #704.
+//       (`askOnAnswer` off): both are how the page runs unless `?nearlead=1` and `?asknow=1` ask otherwise.
 //
 // What it is not: the makers' answers are made up (a column's sectors near the ground hold `wordsEach` words, the
 // rest are air), so the pool's bytes are a model; nothing is drawn, so it says nothing of frame time. The plan, the

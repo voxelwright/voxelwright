@@ -615,7 +615,7 @@ async function main() {
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
     : world.levels
   world.farFrom = nearLevels.length
-  world.leadAsks = query.get('nearlead') !== '0'; world.askOnAnswer = query.get('asknow') !== '0'
+  world.leadAsks = query.get('nearlead') === '1'; world.askOnAnswer = query.get('asknow') === '1'
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined

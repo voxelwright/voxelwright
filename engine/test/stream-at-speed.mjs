@@ -6,6 +6,7 @@
 //      with a lead a column where the eye is heading counts as near as one under it, and none counts further.
 //   2. What a speed asks for: nothing standing still, and the same columns a metre at 20, 40 and 80 m/s (4.7 with
 //      four near boxes of 16 sectors), so the makers kept busy grow with speed and nothing else.
+//   (3 to 5 run the two switches the page has off by default, `leadAsks` and `askOnAnswer`, both ways.)
 //   3. Within the makers' reach (40 m/s, 8 ms a column) the finest box is whole to within a sector and a half of its
 //      edge ahead of the eye, under 2% of what is made is wasted, and the lead changes nothing asked.
 //   4. Past the makers' reach (80 m/s, 40 ms a column: twice what eight makers can make) the road ahead is still whole:
