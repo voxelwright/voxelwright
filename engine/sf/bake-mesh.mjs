@@ -5397,7 +5397,8 @@ export function bakeGlbToCar(opts) {
   // A hero's feet start so that standing still each hub rests its tyre's radius over the road (its wheel spec,
   // page/wheel-spec.ts `footStart`); any other car's at its measured hub.
   const spec = HERO_VEHICLES[cabin]?.wheels
-  const startOf = (axle) => (spec ? footStart(spec, axle, footY, footReach) : footY)
+  const rearHubY = +(rearW.y / per).toFixed(2)
+  const startOf = (axle) => (spec ? footStart(spec, axle, axle === 'rear' ? rearHubY : footY, footReach) : footY)
   const frontX = +(frontW.x / per).toFixed(2)
   const rearX = +(rearW.x / per).toFixed(2)
 

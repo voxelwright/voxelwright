@@ -266,7 +266,16 @@ export function swapWheel(current: WheelSpec, stock: WheelSpec, axle: 'front' | 
   return { ok: true, spec: next }
 }
 
-/** A drawn wheel profile's feet (page/wheels.ts `FootProfile`) sized to `spec`: front feet first, then rear, as the motor lists them. */
-export function sizeProfile<F extends { radius: number; width: number }>(feet: readonly F[], spec: WheelSpec | null | undefined): F[] {
-  return spec ? feet.map((f, i) => ({ ...f, ...axleCells(spec, i < feet.length / 2 ? 'front' : 'rear') })) : [...feet]
+/**
+ * A drawn wheel profile's feet (page/wheels.ts `FootProfile`) sized to `spec`: front pair first, then rear, as the
+ * motor lists them. Each wheel's outer face stays where the split had it, flush with its arch: a narrower tyre than
+ * the split's gives up width on its inner side, not by sinking into the arch.
+ */
+export function sizeProfile<F extends { radius: number; width: number; centerLat: number }>(feet: readonly F[], spec: WheelSpec | null | undefined): F[] {
+  if (!spec) return [...feet]
+  return feet.map((f, i) => {
+    const sized = axleCells(spec, i < feet.length / 2 ? 'front' : 'rear')
+    const mate = feet[i ^ 1], out = mate && mate.centerLat > f.centerLat ? -1 : 1
+    return { ...f, ...sized, centerLat: +(f.centerLat + out * (f.width - sized.width) / 2).toFixed(3) }
+  })
 }

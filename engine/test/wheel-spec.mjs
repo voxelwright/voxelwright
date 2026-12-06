@@ -76,9 +76,15 @@ test('a staggered car draws its rear tyres on the feet that do not steer', () =>
 
 test('the wheel profile, the foot reach and the spec agree', () => {
   const spec = HERO_VEHICLES.patrol.wheels
-  const feet = sizeProfile([0, 1, 2, 3].map(() => ({ radius: 3.37, width: 2.83, centerLat: 2 })), spec)
+  const feet = sizeProfile([2.03, 17.98, 2.03, 17.98].map((centerLat) => ({ radius: 3.37, width: 2.83, centerLat })), spec)
   assert.deepEqual(feet.map((f) => f.radius), [3.395, 3.395, 3.455, 3.455])
   assert.deepEqual(feet.map((f) => f.width), [2.85, 2.85, 3.05, 3.05])
+  // Each wheel's outer face stays flush where the split had it (2.03 - 1.415 = 0.615 cells in from the left edge).
+  assert.deepEqual(feet.map((f, i) => +(f.centerLat + (i % 2 ? 1 : -1) * f.width / 2).toFixed(3)), [0.615, 19.395, 0.615, 19.395])
+  // A narrower tyre (the steiner's 255 mm front in a 343 mm split wheel) gives up its inner side, not its outer.
+  const narrow = sizeProfile([{ radius: 3.34, width: 3.43, centerLat: 2.49 }, { radius: 3.34, width: 3.43, centerLat: 18.02 }], { ...HERO_VEHICLES.steiner.wheels, rear: undefined })
+  assert.equal(+(narrow[0].centerLat - narrow[0].width / 2).toFixed(3), +(2.49 - 3.43 / 2).toFixed(3))
+  assert.equal(+(narrow[1].centerLat + narrow[1].width / 2).toFixed(3), +(18.02 + 3.43 / 2).toFixed(3))
   // Standing still a foot settles (1 - SAG) of its reach under its start: the hub, at 3.38, rests the tyre's radius
   // over the road. (Every hero's feet used to start at the hub with reach 5.5: its hub rested 3.30 over the road
   // whatever its wheel, the polygon's 0.61 cells under its drawn radius.)

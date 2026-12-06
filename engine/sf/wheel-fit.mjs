@@ -3,7 +3,8 @@
 //   node engine/sf/wheel-fit.mjs <id>                     a hero: its source (`glb`) at its own length (`pose.long`)
 //   node engine/sf/wheel-fit.mjs <split.glb> --long 191 --fit-tall .282 --fit-wide .397
 //                                                         any split, posed as its bake will be (fine cells, 2.5 cm)
-//   options: --sidewall .24 (the reference's sidewall over rim radius, sf/gates/tyres.mjs), --rim 20 (inches),
+//   options: --oem 255/35R20,315/30R21 (the real car's sizes, front,rear; a hero's come from its entry's `oem`),
+//            --sidewall .24 (the reference's sidewall over rim radius, sf/gates/tyres.mjs), --rim 20 (inches),
 //            --json out.json
 //
 // Per axle it measures the wheel components' radius and width and the arch opening's radius (sf/source-gate.mjs's
@@ -14,7 +15,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { axleOf, parseTyreSize, proposeTyres, tyreDims } from '../page/wheel-spec.ts'
+import { axleOf, formatTyreSize, parseTyreSize, proposeTyres, tyreDims } from '../page/wheel-spec.ts'
 import { heroVehicle } from './hero-vehicles.mjs'
 import { checkArches, checkWheels, loadSplitGlb, poseSource, rasterSource } from './source-gate.mjs'
 
@@ -56,25 +57,38 @@ export async function measureSplit(bytes, { long, fitTall = 0, fitWide = 0, pad 
   return { front: axle(byX.slice(0, 2)), rear: axle(byX.slice(2)), stretch: { tall: +sy.toFixed(3), wide: +sz.toFixed(3) }, archStatus: arches.status }
 }
 
-/** Fitment for each axle of `measured`, and how `spec` (a hero's) sits in it. */
-export function fitment(measured, { sidewall, rim, spec } = {}) {
+/** How far the real car's size may stand from the split's wheel and still be drawn as it is. */
+export const OEM_RADIUS_TOLERANCE = 0.04
+/** How much room the real car's tyre must leave under the arch opening, mm. */
+export const OEM_ARCH_ROOM_MM = 8
+
+/**
+ * Fitment for each axle of `measured`. `oem` (a size per axle, the real car's) sets the width and sidewall ratio the
+ * proposals aim at (a measured reference's `sidewall` wins), and is the pick itself when it is within
+ * `OEM_RADIUS_TOLERANCE` of the split's wheel and clears the arch by `OEM_ARCH_ROOM_MM`; else the first proposal is.
+ * `spec` (a hero's) is set beside the pick.
+ */
+export function fitment(measured, { sidewall, rim, oem, spec } = {}) {
   const out = {}
+  const sized = (tyre, m) => {
+    const d = tyreDims(tyre)
+    return {
+      tyre, outerRadiusMm: +d.outerRadius.toFixed(1), sidewallRatio: +d.sidewallRatio.toFixed(3),
+      radiusVsSplit: +((d.outerRadius / m.radiusMm - 1) * 100).toFixed(1),
+      // The hub stays where the split put it and the car rides a tyre's radius up: the top moves up by the difference.
+      archClearanceMm: m.archRadiusMm ? +(m.archRadiusMm - d.outerRadius).toFixed(1) : null,
+    }
+  }
   for (const axle of ['front', 'rear']) {
     const m = measured[axle]
-    const a = spec ? axleOf(spec, axle) : null
-    const rimIn = rim ?? (a ? parseTyreSize(a.tyre).rim : undefined)
-    const proposals = proposeTyres({ ...m, ...(sidewall ? { sidewall } : {}), ...(rimIn ? { rim: rimIn } : {}) }, 3)
-    let current = null
-    if (a) {
-      const d = tyreDims(a.tyre)
-      current = {
-        tyre: a.tyre, outerRadiusMm: +d.outerRadius.toFixed(1), sidewallRatio: +d.sidewallRatio.toFixed(3),
-        radiusVsSplit: +((d.outerRadius / m.radiusMm - 1) * 100).toFixed(1),
-        // The hub stays where the split put it and the car rides a tyre's radius up: the top moves up by the difference.
-        archClearanceMm: m.archRadiusMm ? +(m.archRadiusMm - d.outerRadius).toFixed(1) : null,
-      }
-    }
-    out[axle] = { measured: m, proposals, current }
+    const real = oem?.[axle] ?? (axle === 'rear' ? oem?.front : undefined)
+    const rd = real ? tyreDims(real) : null
+    const target = { ...m, ...(rd ? { widthMm: rd.width, sidewall: rd.sidewallRatio } : {}), ...(sidewall ? { sidewall } : {}), ...(rim ? { rim } : {}) }
+    const proposals = proposeTyres(target, 3)
+    const oemFit = real ? sized(formatTyreSize(parseTyreSize(real)), m) : null
+    const oemFits = !!oemFit && Math.abs(oemFit.radiusVsSplit) <= OEM_RADIUS_TOLERANCE * 100 && (oemFit.archClearanceMm ?? Infinity) >= OEM_ARCH_ROOM_MM
+    const pick = oemFits ? { tyre: oemFit.tyre, why: 'the real car\'s size fits' } : proposals[0] ? { tyre: proposals[0].size, why: real ? `the real ${real} is ${oemFit.radiusVsSplit}% off the split's wheel or within ${OEM_ARCH_ROOM_MM} mm of the arch` : 'nearest standard size' } : null
+    out[axle] = { measured: m, oem: oemFit, proposals, pick, current: spec ? sized(axleOf(spec, axle).tyre, m) : null }
   }
   return out
 }
@@ -85,7 +99,9 @@ function print(label, fit) {
     const m = f.measured
     console.log(`  ${axle}: split radius ${m.radiusMm} mm, width ${m.widthMm} mm, arch ${m.archRadiusMm ?? '-'} mm`)
     for (const p of f.proposals) console.log(`    propose ${p.size.padEnd(10)} outer ${p.outerRadiusMm} mm (${p.radiusErr >= 0 ? '+' : ''}${(p.radiusErr * 100).toFixed(1)}%), sidewall ${p.sidewallRatio}`)
-    if (f.current) console.log(`    spec    ${f.current.tyre.padEnd(10)} outer ${f.current.outerRadiusMm} mm (${f.current.radiusVsSplit >= 0 ? '+' : ''}${f.current.radiusVsSplit}%), sidewall ${f.current.sidewallRatio}, clears the arch by ${f.current.archClearanceMm ?? '-'} mm`)
+    if (f.oem) console.log(`    real    ${f.oem.tyre.padEnd(10)} outer ${f.oem.outerRadiusMm} mm (${f.oem.radiusVsSplit >= 0 ? '+' : ''}${f.oem.radiusVsSplit}%), sidewall ${f.oem.sidewallRatio}, clears the arch by ${f.oem.archClearanceMm ?? '-'} mm`)
+    if (f.pick) console.log(`    pick    ${f.pick.tyre.padEnd(10)} (${f.pick.why})`)
+    if (f.current) console.log(`    entry      ${f.current.tyre.padEnd(10)} outer ${f.current.outerRadiusMm} mm (${f.current.radiusVsSplit >= 0 ? '+' : ''}${f.current.radiusVsSplit}%), sidewall ${f.current.sidewallRatio}, clears the arch by ${f.current.archClearanceMm ?? '-'} mm`)
   }
 }
 
@@ -99,7 +115,8 @@ async function main(argv) {
   const long = hero ? hero.pose.long : Number(flag('long'))
   if (!Number.isFinite(long)) throw new Error('--long <fine cells> is needed for a split that is not a hero')
   const measured = await measureSplit(readFileSync(file), { long, fitTall: hero?.pose.fitTall ?? Number(flag('fit-tall') ?? 0), fitWide: hero?.pose.fitWide ?? Number(flag('fit-wide') ?? 0), pad: hero?.pose.pad ?? 3 })
-  const fit = fitment(measured, { sidewall: flag('sidewall') ? Number(flag('sidewall')) : undefined, rim: flag('rim') ? Number(flag('rim')) : undefined, spec: hero?.wheels })
+  const oem = hero?.wheels.oem ?? (flag('oem') ? { front: flag('oem').split(',')[0], rear: flag('oem').split(',')[1] } : undefined)
+  const fit = fitment(measured, { sidewall: flag('sidewall') ? Number(flag('sidewall')) : undefined, rim: flag('rim') ? Number(flag('rim')) : undefined, oem, spec: hero?.wheels })
   print(`${hero ? hero.id : file} (${file}, ${long} fine cells long)`, fit)
   if (flag('json')) writeFileSync(flag('json'), `${JSON.stringify({ file: resolve(file), long, ...fit }, null, 2)}\n`)
   return 0
