@@ -37,7 +37,17 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 | `fine` | Its look in finer cells (below) |
 | `rest`, `driven` | Written by the world: where it last slept, and whether anyone has got on or driven it |
 
-**A look in finer cells.** The body that moves is 10 cm cells. Every drivable car and kart wears a fine look (2.5 cm or finer, riding on the body in up to eight parts of 4 or 8 cells to one of the body's), and the body's own cells are not drawn; generated streets hold no plain stand-in cars made of world cells. In a shared world the record holds no cells: each part's cells go first to `POST /world/fine`, which keeps them by their sha256, and the record names them under `controls.fine[].kept`. Every page fetches `GET /world/fine/<kept>` once. A thing cut by a saber or the Cleave lives on without its look (#332): the core tells it as carved on each of its births, and every page, one that joins later too, draws its own cut cells, wears no look, keeps no dents and offers no Repair for it.
+**A look in finer cells.** The body that moves is 10 cm cells. Every drivable car and kart wears a fine look (2.5 cm or finer, riding on the body in up to eight parts of 4 or 8 cells to one of the body's), and the body's own cells are not drawn; generated streets hold no plain stand-in cars made of world cells. In a shared world the record holds no cells: each part's cells go first to `POST /world/fine`, which keeps them by their sha256, and the record names them under `controls.fine[].kept`. Every page fetches `GET /world/fine/<kept>` once.
+
+What a look may be is one rule, `lookWithin` in `engine/page/living.ts`, for a kept car's bake, a thing made by typing and a look from the shared world. It counts the parts a page wears (4 or more cells to the body's), and limits what they cost a page, not how many of their cells are filled (#584):
+
+| Limit | Most | What it protects |
+| --- | --- | --- |
+| Cells in a part's box | 5,000,000 | The smoother's memory (22 to 26 bytes a cell of the box, as a car is worn), the page's dense copies of a part (2 bytes a cell) and the shared world's 16 MB a part. A ratchet just over the largest worn part today, the Polygon's cabin at 4.29 million, not a phone measurement |
+| Cells in all the parts' boxes | 12,000,000 | The same, for a whole look |
+| Exposed faces across the parts | 1,000,000 | What a page makes, holds on the GPU and sorts, and what the record's bytes follow. The Polygon wears about 420,000 |
+
+Filled cells are not counted: most of a solid look's cells are inside it and cost nothing (87 % of the Polygon's cabin was), and counting them rewarded hollowing, which doubles the faces. A kept car's cabin is cut to the box of its own cells and its floor is 3 cm deep (`cropToFilled` and `FLOOR_DEPTH` in `engine/sf/cabin.mjs`). A thing cut by a saber or the Cleave lives on without its look (#332): the core tells it as carved on each of its births, and every page, one that joins later too, draws its own cut cells, wears no look, keeps no dents and offers no Repair for it.
 
 There are five ways a thing comes alive:
 

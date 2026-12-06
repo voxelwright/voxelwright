@@ -82,7 +82,7 @@ shape comes from (#262).
   others will build on, or anything that handles real people's data.
 - GitHub's check workflows run on pull requests and pushes to main (`check.yml`:
   root gate, `site` and `deploy` tests, `engine/core` `cargo test`, and
-  `engine` `tsc --noEmit`; no GPU drawing checks). Put the local check commands
+  `engine` `tsc --noEmit` plus the check that every `engine/test` script has a runner; no GPU drawing checks). Put the local check commands
   and result lines (the active package's checks plus the root gate) in the PR.
 - Prefer shipping to main and fixing forward over long-lived branches. Keep
   main's checks green and a change easy to undo.

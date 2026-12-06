@@ -142,3 +142,5 @@ jobs:
           cache-dependency-path: engine/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npx tsc --noEmit
+      # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
+      - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs

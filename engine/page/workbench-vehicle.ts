@@ -575,7 +575,12 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const local = eye.map((v, i) => v - st.doc.size[i] / 2)
       const seat = off(local[0] * baseFwd[0] + local[2] * baseFwd[2], local[1], -local[0] * baseFwd[2] + local[2] * baseFwd[0])
       const behind = off(-10, 0.8, 0)
+      // Through the driver's door glass from over it, down across the seats to the far footwell (#584).
+      const eyeAlong = local[0] * baseFwd[0] + local[2] * baseFwd[2], eyeSide = -local[0] * baseFwd[2] + local[2] * baseFwd[0]
+      const door = eyeSide < 0 ? -1 : 1
       return [
+        // The camera stands 4 cells outside the door, 70 cm over the eye, looking down to the far footwell's floor.
+        { name: 'side-glass', offset: off(-1, 16, door * (wide * 0.5 + 5)), lookOffset: off(eyeAlong + 1, local[1] - 9, -door), fov: 62 },
         { name: 'three-quarter', offset: off(d * 0.80, tall * 0.18 + 2.4, d * 0.66), lookOffset: [0, -0.5, 0], fov: 41 },
         { name: 'three-quarter-high', offset: off(d * 1.15, tall * 0.9 + 5, d * 0.95), lookOffset: [0, 0, 0], fov: 56 },
         { name: 'front', offset: off(len * 0.5 + 22, tall * 0.18 + 1.4, 0), lookOffset: [0, -0.3, 0], fov: 40 },
