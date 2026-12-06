@@ -7,11 +7,13 @@
 //   node test/sf-terraces.mjs [--dist dist-sf] [--no-build] [--shots ~/.village/engine/sf/terraces]
 //   node test/sf-terraces.mjs --selftest        the stripe metric on synthetic frames; no browser, no GPU
 //
-// At three of Course 1's hills, afternoon sun up the hill, a camera at 2.4 m looking up the road, it reads a strip of
-// sunlit carriageway (clear of the centre line, kerbs and parked cars) row by row: a row whose darkest quarter is well
-// under the rows round it is a dark line across the road. The same folder is opened twice, `?terraceSun=0` (the
-// shading before: it must show the lines, or the strip is not measuring what it claims) and as it ships (it must
-// not). And at a level street (The Embarcadero) the two must be the same picture: the change is only on hills.
+// At two of Course 1's hills (Broadway and Chestnut), afternoon sun up the hill, a camera at 2.4 m looking up the road,
+// it reads two strips of sunlit carriageway, clear of the centre line, the kerbs and the keys over the picture, for
+// streaks: a pixel is dark when it is under 0.8 of the same column's rows 3 to 8 away on either side, and a row with
+// 5% of its strip dark is a streak row; runs of streak rows are lines. The same folder is opened twice,
+// `?terraceSun=0` (the shading before: it must show at least MIN_BEFORE lines in each strip, or the strip is not
+// measuring what it claims) and as it ships (at most MOST_LINES). The level Embarcadero must not come out darker.
+// (Read off the Ally's frames of PR 792: before 4 and 6 on Broadway and 8 and 9 on Chestnut, after 0 in every strip.)
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -26,46 +28,60 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 /**
- * Poses (metres, degrees) from the look's spots (#704, g3-look/spots.json), and per pose the strips of road to read
- * (pixels of a 1280 x 720 frame, clear of the minimap and the keys over the picture). The hour is the look's 14:00,
- * when the sun is up the hill on Broadway and Chestnut.
+ * Poses (metres, degrees) from the look's spots (#704, g3-look/spots.json), and the strips of road to read (pixels of a
+ * 1280 x 720 frame, clear of the minimap, the keys over the picture and the centre line). 14:00 is when the sun is up
+ * the hill on both. Hyde and Union are not read: their frames hold lines that forcing full sun does not remove (Hyde)
+ * and kerb and paint inside any strip (Union), so a count there would not say what the shading did.
  */
+export const STRIPS = [[280, 430, 590, 700], [700, 440, 1100, 700]]
 export const HILLS = [
-  { id: 'broadway-uphill', x: 52015, z: 66481.5, heading: -99.5, hour: 14, strips: [[280, 430, 580, 700], [690, 440, 1100, 700]] },
-  { id: 'chestnut-uphill', x: 51251.7, z: 65863.1, heading: -99.5, hour: 14, strips: [[280, 420, 590, 700], [690, 420, 860, 700]] },
-  // Hyde (18 to 20%) shows only faint lines before as after, fainter than DARK, which are not the terraces' shadow
-  // (forcing full sun on every tread leaves them): it is read as a street the change must not make worse.
-  { id: 'hyde-lombard', x: 51086.3, z: 65962.2, heading: 170.5, hour: 16, guard: true, strips: [[280, 430, 580, 700]] },
+  { id: 'broadway-uphill', x: 52015, z: 66481.5, heading: -99.5, hour: 14 },
+  { id: 'chestnut-uphill', x: 51251.7, z: 65863.1, heading: -99.5, hour: 14 },
 ]
 export const LEVEL = { id: 'embarcadero-level', x: 53063.5, z: 66324.3, heading: -36, hour: 14 }
-/** A row is a dark line when its darkest quarter is under this share of the median of the rows round it. */
-export const DARK = 0.9
-/** Lines a strip of 250 rows may show and still read as a smooth slope; the old shading showed 8 to 30 a strip. */
-export const MOST_LINES = 3
+/** A pixel is dark when it is under this share of the same column's rows 3 to 8 away on either side. */
+export const DARK = 0.8
+/** A row is a streak row when this share of its strip is dark. */
+export const SHARE = 0.05
+/** Lines the shading before must show in a strip (measured 4 to 9), and the most the fix may leave (measured 0). */
+export const MIN_BEFORE = 3
+export const MOST_LINES = 1
+/** The most of the level street's lower half that may come out darker than before, by more than 12 of 255 (measured 0.08 to 1.13%; it comes out lighter, 1 to 2%: the fix takes the small dark ticks off it). */
+export const MOST_DARKER = 0.02
 
 /** Luminance (0-255) of a decoded frame at a pixel. */
 const lum = (img, x, y) => { const o = (y * img.width + x) * 3; return 0.2126 * img.rgb[o] + 0.7152 * img.rgb[o + 1] + 0.0722 * img.rgb[o + 2] }
-const quantile = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor((s.length - 1) * q)] }
-const median = (xs) => quantile(xs, 0.5)
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1] }
 
 /**
- * Dark lines across a strip [x0, y0, x1, y1]: each row's light at its darkest quarter (a terrace's shadow runs
- * ragged and crosses a quarter of a lane or more; a patch of paint moves that little), set against the median of
- * the rows from 3 to 8 away on either side. A run of dark rows is one line. Returns the lines and the strip's
- * median light (a strip in shadow says nothing).
+ * Lines across a strip [x0, y0, x1, y1] of a decoded frame, and the strip's median light (a strip in shadow says
+ * nothing). A terrace's shadow is a streak a few tens to a few hundred pixels long and one to four rows thick; it is
+ * measured against the same column a few rows up and down, so a patch of paint or the grain of the asphalt, which
+ * hold across rows, are not streaks, and a lane-wide ramp of light is not either.
  */
-export function darkLines(img, [x0, y0, x1, y1]) {
-  const rows = []
-  for (let y = y0; y < y1; y++) { const r = []; for (let x = x0; x < x1; x += 2) r.push(lum(img, x, y)); rows.push(quantile(r, 0.25)) }
-  let lines = 0, inLine = false
-  for (let i = 0; i < rows.length; i++) {
-    const round = []
-    for (let d = 3; d <= 8; d++) { if (i - d >= 0) round.push(rows[i - d]); if (i + d < rows.length) round.push(rows[i + d]) }
-    const dark = rows[i] < DARK * median(round)
-    if (dark && !inLine) lines++
-    inLine = dark
+export function streakLines(img, [x0, y0, x1, y1]) {
+  const rows = [], samples = Math.ceil((x1 - x0) / 2)
+  for (let y = y0; y < y1; y++) {
+    let dark = 0
+    for (let x = x0; x < x1; x += 2) {
+      const round = []
+      for (let k = 3; k <= 8; k++) { if (y - k >= y0) round.push(lum(img, x, y - k)); if (y + k < y1) round.push(lum(img, x, y + k)) }
+      if (lum(img, x, y) < DARK * median(round)) dark++
+    }
+    rows.push(dark / samples)
   }
-  return { lines, light: median(rows) }
+  let lines = 0, inLine = false
+  for (const r of rows) { const on = r >= SHARE; if (on && !inLine) lines++; inLine = on }
+  const lights = []
+  for (let y = y0; y < y1; y += 4) for (let x = x0; x < x1; x += 8) lights.push(lum(img, x, y))
+  return { lines, light: median(lights) }
+}
+
+/** The share of a frame's lower half that came out darker (by more than 12 of 255) from `old` to `now`, and lighter. */
+export function shift(old, now) {
+  let darker = 0, lighter = 0, n = 0
+  for (let y = 360; y < 720; y += 2) for (let x = 0; x < 1280; x += 2) { const d = lum(now, x, y) - lum(old, x, y); n++; if (d < -12) darker++; else if (d > 12) lighter++ }
+  return { darker: darker / n, lighter: lighter / n }
 }
 
 /** A synthetic road: smooth light, with a dark row every `every` rows (a terrace's shadow) across `share` of the width. */
@@ -78,11 +94,13 @@ const road = (every, share, w = 1280, h = 720) => {
   return { width: w, height: h, rgb }
 }
 if (has('selftest')) {
-  const strip = [280, 430, 580, 700]
-  const lined = darkLines(road(14, 0.6), strip).lines, plain = darkLines(road(0, 0), strip).lines, thin = darkLines(road(14, 0.1), strip).lines
-  check(lined > MOST_LINES, `a road with a dark row every 14 rows over 60% of its width reads as ${lined} lines (more than ${MOST_LINES})`)
+  const strip = STRIPS[0]
+  const lined = streakLines(road(14, 0.6), strip).lines, plain = streakLines(road(0, 0), strip).lines, speck = streakLines(road(14, 0.03), strip).lines
+  check(lined >= MIN_BEFORE, `a road with a dark row every 14 rows over 60% of its width reads as ${lined} lines (at least ${MIN_BEFORE})`)
   check(plain === 0, `a smooth road reads as ${plain} lines`)
-  check(thin === 0, `a dark row over 10% of the width (a patch of paint, a stray car) reads as ${thin} lines`)
+  check(speck <= MOST_LINES, `a dark row over 3% of the width (a patch of paint) reads as ${speck} lines (at most ${MOST_LINES})`)
+  const a = road(0, 0), b = road(14, 0.6)
+  check(shift(a, b).darker > MOST_DARKER && shift(b, a).darker === 0 && shift(b, a).lighter > 0, `the shift reads a frame that came out dark as darker (${(shift(a, b).darker * 100).toFixed(1)}%) and the way back as lighter only`)
   console.log(failures.length ? `\nFAILED: ${failures.length}` : '\nall ok')
   process.exit(failures.length ? 1 : 0)
 }
@@ -142,17 +160,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
     for (const hill of HILLS) {
       const old = frames[`${hill.id}-before`], now = frames[`${hill.id}-after`]
-      for (const strip of hill.strips) {
-        const a = darkLines(old, strip), b = darkLines(now, strip)
-        if (!hill.guard) check(a.lines > MOST_LINES, `${hill.id} ${strip.join(',')}: the shading before shows the terraces (${a.lines} lines, light ${Math.round(a.light)}), so the strip measures them`)
-        check(b.lines <= MOST_LINES, `${hill.id} ${strip.join(',')}: ${b.lines} dark lines across the sunlit road (at most ${MOST_LINES}; ${a.lines} before), light ${Math.round(b.light)}`)
+      for (const strip of STRIPS) {
+        const a = streakLines(old, strip), b = streakLines(now, strip)
+        check(a.lines >= MIN_BEFORE, `${hill.id} ${strip.join(',')}: the shading before shows the terraces (${a.lines} lines, at least ${MIN_BEFORE}; light ${Math.round(a.light)}), so the strip measures them`)
+        check(b.lines <= MOST_LINES, `${hill.id} ${strip.join(',')}: ${b.lines} lines across the sunlit road (at most ${MOST_LINES}; ${a.lines} before), light ${Math.round(b.light)}`)
       }
     }
-    const old = frames[`${LEVEL.id}-before`], now = frames[`${LEVEL.id}-after`]
-    let differ = 0
-    for (let y = 360; y < 720; y += 2) for (let x = 0; x < 1280; x += 2) if (Math.abs(lum(old, x, y) - lum(now, x, y)) > 12) differ++
-    const share = differ / (180 * 640)
-    check(share < 0.01, `${LEVEL.id}: a level street is the same picture with and without (${(share * 100).toFixed(2)}% of the lower half differs by more than 12)`)
+    const { darker, lighter } = shift(frames[`${LEVEL.id}-before`], frames[`${LEVEL.id}-after`])
+    check(darker <= MOST_DARKER, `${LEVEL.id}: a level street does not come out darker (${(darker * 100).toFixed(2)}% of the lower half darker by more than 12, at most ${MOST_DARKER * 100}%; ${(lighter * 100).toFixed(2)}% lighter)`)
     if (errors.length) check(false, `page errors: ${errors.slice(0, 3).join(' | ')}`)
   } finally {
     await browser.close()

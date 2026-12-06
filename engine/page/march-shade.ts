@@ -616,7 +616,8 @@ fn sunMapTap(sl: SunLevel, L: u32, uvCenter: vec2f, dBase: f32, slopeU: f32, slo
 // stands higher than the grade. So a tread that the sun's maps call shaded asks whether what is towards the sun is
 // only the next terrace: the ground one cell higher, of the same stuff as the tread, with air over it, within the
 // reach of that cell's shadow. A kerb (other stuff), a car, a wall or a stair two cells high is none of those and
-// keeps its shadow. Asked only for treads already found shaded, so a lit road pays nothing for it.
+// keeps its shadow. Asked only for treads already found shaded whose sunward-most blocker is within a metre
+// (sunBlock): a lit road, and a road in the shade of a building, a pole or a car, pay nothing for it.
 fn terraceUpSun(c: vec3i, level: u32, stuff: u32) -> bool {
   let across = length(g.sun.xz);
   if (g.sun.y <= 0.0 || across < 1e-4) { return false; }
@@ -631,6 +632,10 @@ fn terraceUpSun(c: vec3i, level: u32, stuff: u32) -> bool {
   }
   return false;
 }
+
+// How far (metres) the sunward-most solid thing on the last sun line sunlitSoft read is from the point it was asked
+// about: a terrace's shadow ends within a metre of its tread, a building's or a car's does not (terraceUpSun's gate).
+var<private> sunBlock: f32 = 0.0;
 
 fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) -> f32 {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
@@ -654,6 +659,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let r10 = textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r;
     let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
     let r11 = textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r;
+    sunBlock = max(max(r00, r10), max(r01, r11)) - d;
 ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitcast<u32>(r10) & u32(d < r10)) | (bitcast<u32>(r01) & u32(d < r01)) | (bitcast<u32>(r11) & u32(d < r11)))) & 1u) != 0u) { return -2.0; }\n` : ''}    let s00 = step(r00, d);
     let s10 = step(r10, d);
     let s01 = step(r01, d);
@@ -1374,10 +1380,14 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     // The second try asks from a cell higher, where the next terrace is level with the tread (terraceUpSun). One
-    // call of each in the text: every call is a copy in the compiled shader.
+    // call of each in the text: every call is a copy in the compiled shader. The count of tries is a runtime value
+    // (a constant 2 can be unrolled into a second copy of the sun query and of the traced shadow below, which every
+    // pixel would then carry whether or not it ever asks twice).
     var sunAt = at;
-    for (var sunTry = 0u; sunTry < 2u; sunTry++) {
+    let tries = select(1u, 2u, TERRACE_SUN && tread);
+    for (var sunTry = 0u; sunTry < tries; sunTry++) {
       sunny = -1.0;
+      sunBlock = 0.0;
       if (g.sunMaps != 0u) { sunny = sunlitSoft(sunAt, geomN, hit.level, px, v0Center); }
       if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
         let o = sunAt + geomN * (0.05 / lvh.scale);
@@ -1392,7 +1402,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
           level = s.level;
         }
       }
-      if (sunTry == 1u || !TERRACE_SUN || !tread || sunny >= 0.999 || !terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { break; }
+      if (sunTry + 1u == tries || sunny >= 0.999 || sunBlock > 1.0 || !terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { break; }
       sunAt = at + vec3f(0.0, 1.0 / lvh.scale, 0.0);
     }
     var sunVis = max(sunny, 0.0);
