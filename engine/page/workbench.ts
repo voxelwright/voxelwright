@@ -1206,6 +1206,8 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   let lastScenario: string | null = null
   let lighting: StudioLightingState = buildPresetState('sunlight')
   let customSeq = 1
+  /** The page's own field of view, before any shot set one: what the seat sees with. */
+  const pageFov = host.getFov?.()
 
   const stageFloorCenter = (): [number, number, number] => {
     if (showroom.size) {
@@ -1380,6 +1382,9 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       if (preset.hour !== undefined) host.setHour?.(preset.hour)
       const enterSeat = adapters.get(active.type)?.actions?.enterSeat
       if (preset.seat && enterSeat) {
+        // The seat sees with the page's own lens, not the one the last shot left: a side-glass shot's 62
+        // degrees once made the next car's seat frame look a closer eye (#584).
+        if (pageFov !== undefined) host.setFov?.(pageFov)
         await enterSeat(active, { inside: true }, host)
         lastScenario = null
       } else {
