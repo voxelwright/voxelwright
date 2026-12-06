@@ -384,6 +384,50 @@ export function thickenBoxes({ posed, normals, specs, midZ }) {
 }
 
 /**
+ * What sticks out of each side of a posed body above its belt (door mirrors), and how thick it is against how far it
+ * reaches. The body's side is the outermost z of its vertices between 15% and 45% of its height (below the mirrors,
+ * above the wheel arches' lips); a vertex above 45% of the height and more than `margin` cells outside that side is a
+ * protrusion. Per side: `reach` (cells out from the side), `thickness` (the median, over 1-cell columns in x and z,
+ * of the protrusion's height in y), `ratio` = thickness / reach, and `vertices`. A real mirror housing stands about
+ * half as tall as it reaches; the pious's generated blades stood 0.2 of it and read as snapped off at traffic
+ * distance (#584): `MIN_PROTRUSION_RATIO` fails one under it (source-fair throws). Measured: pious blades 0.19, its
+ * housings 0.67, rove 1.13, polygon 0.76, furia 0.68-0.91, adler 1.47; the patrol and steiner mirrors stay inside the
+ * lower body's width, so they read null. Null for a side with nothing sticking out.
+ */
+export const MIN_PROTRUSION_RATIO = 0.35
+
+export function sideProtrusions(posed, size, { margin = 1 } = {}) {
+  const n = posed.length / 3, H = size[1]
+  let lo = Infinity, hi = -Infinity
+  for (let i = 0; i < n; i++) {
+    const y = posed[i * 3 + 1], z = posed[i * 3 + 2]
+    if (y < 0.15 * H || y > 0.45 * H) continue
+    lo = Math.min(lo, z); hi = Math.max(hi, z)
+  }
+  const sides = { near: null, far: null }
+  if (!Number.isFinite(lo)) return sides
+  for (const [name, out] of [['near', (z) => lo - margin - z], ['far', (z) => z - hi - margin]]) {
+    const cols = new Map()
+    let reach = 0, vertices = 0
+    for (let i = 0; i < n; i++) {
+      const y = posed[i * 3 + 1], d = out(posed[i * 3 + 2])
+      if (y <= 0.45 * H || d <= 0) continue
+      vertices++
+      reach = Math.max(reach, d + margin)
+      const k = `${Math.floor(posed[i * 3])},${Math.floor(posed[i * 3 + 2])}`
+      const c = cols.get(k) ?? [Infinity, -Infinity]
+      c[0] = Math.min(c[0], y); c[1] = Math.max(c[1], y)
+      cols.set(k, c)
+    }
+    if (!vertices) continue
+    const heights = [...cols.values()].map(([a, b]) => b - a).sort((a, b) => a - b)
+    const thickness = heights[heights.length >> 1]
+    sides[name] = { reach: +reach.toFixed(2), thickness: +thickness.toFixed(2), ratio: +(thickness / reach).toFixed(3), vertices }
+  }
+  return sides
+}
+
+/**
  * Paints the UV footprint of `faces` in an RGBA texture with the median colour of the texels under `ring` vertices
  * (the paint around the erased detail). Returns the number of texels written.
  */
@@ -497,6 +541,10 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
     report.thicken = thickened.reports
     log(`thicken: ${JSON.stringify(report.thicken)}`)
   }
+  // A blade where a housing should be: what sticks out of each side above the belt must stand thick enough.
+  report.protrusions = sideProtrusions(posed, baked.size)
+  const blades = Object.entries(report.protrusions).filter(([, p]) => p && p.ratio < MIN_PROTRUSION_RATIO)
+  if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
   let faired = normals
   if (fair) {
     const t1 = performance.now()

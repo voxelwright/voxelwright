@@ -1317,3 +1317,49 @@ test('source thickening turns a thin mirror blade into a housing about its own m
   assert.ok(Math.abs(normals[tip * 3] - 0.6 / l) < 1e-5 && Math.abs(normals[tip * 3 + 1] - 0.8 / 3.6 / l) < 1e-5, 'normal')
   assert.throws(() => thickenBoxes({ posed, normals, midZ: 40, specs: [{ box: [0, 1, 0, 1, 0, 1], factor: 2 }] }), /has 0 vertices/)
 })
+
+test('lampSpill counts a LAMP label over bright paint and ignores a highlight inside the lens rim', async () => {
+  const { lampSpill, LAMP_SPILL_MAX } = await import('../sf/hero-mask-draft.mjs')
+  const { MASK_ID } = await import('../sf/asset-masks.mjs')
+  const W = 60, H = 40
+  const build = (wedge) => {
+    const rgba = new Uint8Array(W * H * 4), mask = new Uint8Array(W * H)
+    const put = (x, y, v, cls) => { const t = y * W + x; rgba.set([v, v, v, 255], t * 4); mask[t] = cls }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) put(x, y, 235, MASK_ID.PAINT)
+    // A lens on the left: a dark LAMP disc with a bright highlight, ringed by a dark rim two pixels wide.
+    for (let y = 8; y < 28; y++) for (let x = 4; x < 24; x++) put(x, y, 40, MASK_ID.LAMP)
+    for (let y = 14; y < 22; y++) for (let x = 10; x < 18; x++) put(x, y, 240, MASK_ID.LAMP)
+    // A LAMP-labelled white wedge that touches the paint, as a trace polygon reaching over the hood does.
+    if (wedge) for (let y = 8; y < 28; y++) for (let x = 34; x < 34 + (y - 8) + 1 && x < 58; x++) put(x, y, 238, MASK_ID.LAMP)
+    return { W, H, rgba, mask }
+  }
+  const clean = lampSpill(build(false))
+  assert.equal(clean.pixels, 0, 'a highlight enclosed by the lens rim is not a spill')
+  assert.equal(clean.components, 0)
+  const spilled = lampSpill(build(true))
+  assert.ok(spilled.components === 1 && spilled.pixels > 0 && spilled.largest === spilled.pixels, 'the wedge counts as one spill')
+  assert.ok(spilled.pixels > LAMP_SPILL_MAX && clean.pixels <= LAMP_SPILL_MAX, 'the limit separates them')
+  // A thin white fringe where a lens meets paint (the light bar and anti-aliased edges) stays under the limit.
+  const fringe = build(false)
+  for (let x = 30; x < 50; x++) for (let y = 10; y < 13; y++) { const t = y * W + x; fringe.mask[t] = MASK_ID.LAMP }
+  assert.ok(lampSpill(fringe).pixels <= LAMP_SPILL_MAX, 'a 3 px bar is not a spill')
+})
+
+test('side protrusions read a blade mirror as too thin and a housing as a housing (#584 pious)', async () => {
+  const { MIN_PROTRUSION_RATIO, sideProtrusions } = await import('../sf/source-fair.mjs')
+  // A body 40 long, 20 tall, 20 wide (z 0..20), and a mirror out of each side above the belt (y 12): 4 cells out,
+  // 3 along x, `thick` cells tall.
+  const car = (thick) => {
+    const p = []
+    for (let x = 0; x <= 40; x += 1) for (let y = 0; y <= 20; y += 1) p.push([x, y, 0], [x, y, 20])
+    for (const [z0, dir] of [[0, -1], [20, 1]]) for (let x = 20; x <= 23; x += 0.5) for (let d = 0.5; d <= 4; d += 0.5) for (const dy of [0, thick]) p.push([x, 13 + dy, z0 + dir * d])
+    return Float32Array.from(p.flat())
+  }
+  const blade = sideProtrusions(car(0.8), [41, 21, 20]), housing = sideProtrusions(car(2.8), [41, 21, 20])
+  for (const side of ['near', 'far']) {
+    assert.ok(blade[side].ratio < MIN_PROTRUSION_RATIO, `a 0.8-cell blade 4 out: ${blade[side].ratio}`)
+    assert.ok(housing[side].ratio > MIN_PROTRUSION_RATIO, `a 2.8-cell housing 4 out: ${housing[side].ratio}`)
+  }
+  const bare = sideProtrusions(Float32Array.from([0, 5, 0, 10, 5, 20, 5, 18, 10]), [11, 21, 21])
+  assert.deepEqual(bare, { near: null, far: null }, 'nothing sticking out')
+})
