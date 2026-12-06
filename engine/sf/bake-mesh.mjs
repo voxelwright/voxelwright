@@ -25,6 +25,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
+import { eyeToWindscreenFoot } from '../page/carplay.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
@@ -3760,7 +3761,7 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind, prepared = false
 // ── Runs & roles encoding (matching sf/cars.mjs) ──
 
 const leb = (bytes, v) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
-function runsOf(cells) {
+export function runsOf(cells) {
   const kinds = [0], index = new Map([[0, 0]]), bytes = []
   for (let i = 0; i < cells.length;) {
     const k = cells[i]
@@ -3795,7 +3796,8 @@ export function filledOfRuns(r) {
  * Throw unless the page will draw a record's looks. The page wears only `wornLooks` (the fine outside and the cabin,
  * not the per-2 and per-1 levels) and draws none over `lookWithin` (living.ts `wear`: a console warning, then the hero
  * never loads), so the bake counts exactly those. Called on every finished record: a full bake, a hero-only bake that
- * keeps the old looks, and `cars.mjs --primary-only`, which puts a reused cabin into a fresh record (#584).
+ * keeps the old looks, and `cars.mjs --primary-only`, which puts a reused cabin into a fresh record (#584). It also
+ * holds the seat to `assertEyeBehindWindscreen`, so every record written passes through that check too.
  */
 export function assertPageDrawsLooks(record, id) {
   const worn = wornLooks(record?.looks ?? [])
@@ -3804,6 +3806,7 @@ export function assertPageDrawsLooks(record, id) {
   if (!lookWithin(worn, filled)) {
     throw new Error(`"${id}" look is more than the page draws: ${filled} filled cells in the looks it wears (most ${FINE_FILLED}; ${worn.map((l, i) => `per ${l.per} ${l.size.join('x')}: ${counts[i]}`).join(', ')})`)
   }
+  assertEyeBehindWindscreen(record, id)
 }
 
 /** Decodes base64 unsigned-LEB128 palette runs (exact inverse of `runsOf`) into a dense `Uint16Array`. */
@@ -4044,7 +4047,30 @@ function applyAtlasMaterials(kinds, [w, h, d], rgba) {
 
 // ── Automatic cabin seats & eye placement from baked shell ──
 
-function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
+/**
+ * The driver's eye keeps at least this far (metres) behind the windscreen's foot at the car's middle, or is moved
+ * back to `EYE_FOOT_TARGET` (#584). 0.70 sits just under the least roomy car that was kept and looks right (the
+ * patrol's 0.72 m; the Richter's 0.86 and the Steiner's 0.83 stand further), so only a car seated nearer than any of
+ * them moves: the Adler V8 GT's 54%-of-length seat put its eye 0.42 m from its foot, the wheel 0.17 m from the eye and
+ * the dash 0.34 m (`dashStation`). 0.80 m is the median of those three, rounded.
+ */
+export const EYE_FOOT_MIN = 0.70
+export const EYE_FOOT_TARGET = 0.80
+/** The least a seat check (`assertEyeBehindWindscreen`) allows, in metres: the dash and wheel fit before the eye with room. */
+export const EYE_FOOT_FLOOR = 0.60
+/** Head room (m) the roof keeps over the eye, and the margin (m) the eye keeps ahead of where it ends going back. */
+const ROOF_HEADROOM = 0.20, ROOF_REAR_MARGIN = 0.15
+
+/**
+ * Where the driver and passenger sit and where the driver's eye is, in 10 cm body cells, read from the shell (the
+ * `{ palette: kinds }` outside look, `w x h x d` cells at `per` to a body cell). The seat stands at 54% of the car's
+ * length (the eye 4 cm behind it) unless that puts the eye nearer than `EYE_FOOT_MIN` to the windscreen's foot at the
+ * middle (`eyeToWindscreenFoot`): then the eye is put `EYE_FOOT_TARGET` behind the foot, no further back than 15 cm
+ * ahead of where the roof falls to less than 20 cm over it (`limitedBy: 'roof'`). The seats and the dash, wheel and
+ * pedals that follow them move with the eye. `windscreen.before` and `.distance` are the eye's distance to the foot
+ * (metres, null where no foot is read) with the 54% seat and as placed.
+ */
+export function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
   // Find highest roof cell along the cabin middle, and measure actual cabin body width at beltline/window height
   // (excluding protruding wing mirrors so the driver's eye sits centered behind the steering wheel, NEVER jammed
   // against the left A-pillar!).
@@ -4076,13 +4102,61 @@ function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
   const seatY = +(Math.max(2.6, eyeY - 7.3)).toFixed(2)
   const leftZ = +(midBodyZ - latOff).toFixed(2)
   const rightZ = +(midBodyZ + latOff).toFixed(2)
-  const eyeX = +(seatX - 0.40).toFixed(3)
+  const eye54 = +(seatX - 0.40).toFixed(3)
   const eyeZ = +(leftZ + 0.10).toFixed(3)
+  const outside = { low: [0, 0, 0], size: [w, h, d], per, cells: kinds }
+  const before = eyeToWindscreenFoot([eye54, eyeY, eyeZ], outside)
+  let eyeX = eye54, limitedBy = null
+  if (before !== null && before < EYE_FOOT_MIN) {
+    const footX = eye54 + before * 10
+    const want = footX - EYE_FOOT_TARGET * 10
+    // The roof over the eye: the run of columns (at the car's middle) whose top stands at least `ROOF_HEADROOM` over
+    // the eye, the one holding the wanted place, or the nearest one within half a metre. The eye stays in it and
+    // `ROOF_REAR_MARGIN` ahead of its rear end (where the rear window or boot drops under the head).
+    const roofTop = (x) => { for (let y = h - 1; y >= 0; y--) if (kinds[(y * d + midZ) * w + x]) return y; return -1 }
+    const needY = (eyeY + ROOF_HEADROOM * 10) * per
+    const ok = (x) => x >= 0 && x < w && roofTop(x) >= needY
+    let at = Math.max(0, Math.min(w - 1, Math.round(want * per)))
+    for (let step = 1; !ok(at) && step <= 5 * per; step++) {
+      if (ok(at - step)) at -= step
+      else if (ok(at + step)) at += step
+    }
+    let placed = want
+    if (ok(at)) {
+      let lo = at, hi = at
+      while (ok(lo - 1)) lo--
+      while (ok(hi + 1)) hi++
+      placed = Math.min(Math.max(want, lo / per + ROOF_REAR_MARGIN * 10), (hi + 1) / per)
+    }
+    eyeX = +Math.min(eye54, placed).toFixed(3)
+    limitedBy = Math.abs(placed - want) > 1e-6 ? 'roof' : 'foot'
+  }
+  const seatXPlaced = +(eyeX + 0.40).toFixed(2)
+  const eye = [eyeX, eyeY, eyeZ]
   return {
-    seats: [[seatX, seatY, leftZ], [seatX, seatY, rightZ]],
-    eye: [eyeX, eyeY, eyeZ],
+    seats: [[seatXPlaced, seatY, leftZ], [seatXPlaced, seatY, rightZ]],
+    eye,
+    windscreen: { before, distance: eyeToWindscreenFoot(eye, outside), moved: +(eye54 - eyeX).toFixed(3), limitedBy },
   }
 }
+
+/**
+ * Throws when a finished record's driver eye stands nearer than `EYE_FOOT_FLOOR` to the windscreen's foot at the car's
+ * middle (the Adler's 0.42 m at the 54% seat). Reads the record's own finest outside look and eye, the same way the
+ * page (`dashStation`) and the cabin do, so it covers a full bake, a hero-only bake that reuses an older cabin and a
+ * car remade by `cars.mjs`. A car with no foot to read (`eyeToWindscreenFoot` null: the Polygon's glass roof, a hood
+ * pane at the end of the search) passes.
+ */
+export function assertEyeBehindWindscreen(record, id) {
+  const look = (record?.looks ?? []).find((l) => l?.per === 4 && Array.isArray(l.low) && Math.abs(l.low[0]) < 0.5)
+  if (!look || !Array.isArray(record.eye)) return null
+  const distance = eyeToWindscreenFoot(record.eye, { low: look.low, size: look.size, per: look.per, cells: decodeRuns(look, look.size[0] * look.size[1] * look.size[2]) })
+  if (distance !== null && distance < EYE_FOOT_FLOOR) {
+    throw new Error(`"${id}" seats its driver ${distance.toFixed(2)} m behind its windscreen's foot (at least ${EYE_FOOT_FLOOR} m): the wheel and dash have no room before the eye. Rebake it in full (the seat is placed from the windscreen, computeCabinSeatsAndEye), not hero-only.`)
+  }
+  return distance
+}
+
 
 // ── Stage-1 geometry + 5-view raster disk cache & per-texel provenance (#630) ──
 
@@ -5340,7 +5414,8 @@ export function bakeGlbToCar(opts) {
   const isPaint = (k) => k === paintKind
 
   // Compute cabin seats & driver eye from the baked shell.
-  const { seats, eye } = computeCabinSeatsAndEye(outsideKinds, baked.size, per)
+  const { seats, eye, windscreen } = computeCabinSeatsAndEye(outsideKinds, baked.size, per)
+  if (windscreen.moved) console.log(`seat: eye moved ${windscreen.moved.toFixed(2)} cells back for the windscreen (${windscreen.before.toFixed(2)} -> ${windscreen.distance?.toFixed(2)} m from its foot, limited by ${windscreen.limitedBy})`)
 
   // Clip the cabin to the shell. Use 11 mm cells on the hero for the driver’s close view of the rim.
   const cabX0 = Math.floor(w * 0.22), cabX1 = Math.ceil(w * 0.78)

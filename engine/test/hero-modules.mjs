@@ -9,7 +9,7 @@ import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PA
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
 import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_LOD1_DIST, heroEyeDist, heroFaceCovered, heroInstance, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
 import { anchoredPixels, computeCarPlayScreenLocal, DASH_REACH, DASH_SETBACK, dashStation } from '../page/carplay.ts'
-import { writeBakedCar } from '../sf/bake-mesh.mjs'
+import { assertEyeBehindWindscreen, computeCabinSeatsAndEye, EYE_FOOT_FLOOR, EYE_FOOT_MIN, EYE_FOOT_TARGET, runsOf, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { writePng } from '../sf/detail.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
 import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
@@ -737,6 +737,65 @@ test('a long-hooded GT keeps its display behind its own windscreen foot; a car w
   assert.deepEqual([roomy.widthM, roomy.heightM, ...roomy.pixels].map((v) => +v.toFixed(6)), [0.276, 0.136, 1024, 480])
   // Glass over the eye is no windscreen foot before the driver (the Polygon's tall cab reads one 0.3 m over its eye).
   assert.equal(dashStation(eye, look(110, 44)).shift, 0)
+})
+
+test('the driver sits behind the windscreen\'s foot, not at 54% of the car\'s length (#584)', () => {
+  // A synthetic shell the Adler's size (4.7 m long, 4 cells to each 10 cm): a hood and body to 0.85 m, a
+  // roof at 1.25 m from the tail to `glassBack`, then a raked windscreen from there down to its foot at (`footX`, `footY`).
+  const w = 188, h = 56, d = 88, per = 4
+  const shell = ({ footX = 116, footY = 34, glassBack = 80, roofEnd = 40 } = {}) => {
+    const cells = new Uint16Array(w * h * d)
+    const put = (x, y, z, k) => { cells[x + w * (z + d * y)] = k }
+    for (let x = 0; x < w; x++) for (let z = 8; z < 80; z++) for (let y = 0; y < Math.min(34, h); y++) put(x, y, z, 2)
+    for (let x = roofEnd; x < glassBack; x++) for (let z = 20; z < 68; z++) for (let y = 49; y <= 50; y++) put(x, y, z, 2)
+    for (let x = glassBack; x <= footX; x++) {
+      const y = Math.round(50 - (x - glassBack) * (50 - footY) / (footX - glassBack))
+      for (let z = 20; z < 68; z++) put(x, y, z, 11)
+    }
+    return cells
+  }
+  const place = (opts) => computeCabinSeatsAndEye(shell(opts), [w, h, d], per)
+  const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} against ${b}`)
+
+  // The Adler's: 0.41 m from its foot at the 54% seat (wheel 0.17 m from the eye). It is put 0.80 m behind its foot.
+  const gt = place()
+  assert.ok(gt.windscreen.before > 0.40 && gt.windscreen.before < 0.43, `the 54% seat leaves ${gt.windscreen.before} m`)
+  near(gt.windscreen.distance, EYE_FOOT_TARGET, 0.005, 'a GT\'s eye behind its foot')
+  assert.equal(gt.windscreen.limitedBy, 'foot')
+  const roomy = place({ footX: 136 })
+  assert.equal(roomy.windscreen.moved, 0, 'a car with room keeps its seat')
+  assert.deepEqual(roomy.eye, [24.98, gt.eye[1], gt.eye[2]], 'the 54% eye: 54% of 4.7 m less 4 cm, and the same height and side everywhere')
+  assert.equal(roomy.seats[0][0], 25.38)
+  near(gt.eye[0], 24.98 - (gt.windscreen.distance - gt.windscreen.before) * 10, 0.005, 'the eye moved back by the shortfall')
+  assert.deepEqual([gt.eye[1], gt.eye[2]], [roomy.eye[1], roomy.eye[2]], 'only the depth moves')
+  near(gt.seats[0][0] - gt.eye[0], 0.4, 0.006, 'the seat stands where it did before the eye')
+  assert.deepEqual(gt.seats.map((s) => s.slice(1)), roomy.seats.map((s) => s.slice(1)), 'seat height and sides do not move')
+  // A car 0.715 m from its foot (the patrol's 0.72) is inside the band: it does not move. Nor does one whose glass ends the search window.
+  assert.equal(place({ footX: 128 }).windscreen.moved, 0, `a foot over ${EYE_FOOT_MIN} m stays`)
+  assert.equal(place({ footX: 159 }).windscreen.before, null, 'glass at the end of the search window is no windscreen foot (the Pious\'s hood)')
+  assert.equal(place({ footX: 159 }).windscreen.moved, 0)
+  assert.equal(place({ footY: 44 }).windscreen.before, null, 'a foot over the eye is not read (the Polygon\'s glass roof)')
+  // The roof's rear end holds the eye: with the roof's run behind the glass starting at x 86 the eye stands 15 cm in front of that, 0.61 m from the foot.
+  const short = place({ roofEnd: 86, glassBack: 92 })
+  assert.equal(short.windscreen.limitedBy, 'roof')
+  near(short.eye[0], 86 / per + 1.5, 0.005, 'the eye 15 cm ahead of the roof\'s end')
+  assert.ok(short.windscreen.distance >= EYE_FOOT_FLOOR, `${short.windscreen.distance} m from the foot`)
+
+  // The bake's check: eye to foot is at least EYE_FOOT_FLOOR for every record. It fails the old 54% seat of the GT.
+  const record = (eye, opts) => ({ eye, looks: [{ size: [w, h, d], per, low: [0, 0, 0], ...runsOf(shell(opts)) }] })
+  assert.throws(() => assertEyeBehindWindscreen(record([24.98, gt.eye[1], gt.eye[2]]), 'gt'), /"gt" seats its driver 0\.41 m behind its windscreen's foot/)
+  near(assertEyeBehindWindscreen(record(gt.eye), 'gt'), EYE_FOOT_TARGET, 0.005, 'the placed eye passes')
+  assert.ok(assertEyeBehindWindscreen(record(roomy.eye, { footX: 136 }), 'roomy') >= EYE_FOOT_FLOOR)
+  assert.equal(assertEyeBehindWindscreen(record(roomy.eye, { footX: 159 }), 'hood-glass'), null)
+  // Whatever the foot, a placed eye is at least the floor from it (or no foot is read), and the old seat fails it where it was near.
+  let oldFails = 0
+  for (let footX = 90; footX <= 160; footX += 2) {
+    const opts = { footX, glassBack: Math.min(80, footX - 8) }
+    const placed = place(opts), old = computeCabinSeatsAndEye(shell(opts), [w, h, d], per).windscreen.before
+    assert.ok(placed.windscreen.distance === null || placed.windscreen.distance >= EYE_FOOT_FLOOR, `foot ${footX}: ${placed.windscreen.distance}`)
+    if (old !== null && old < EYE_FOOT_FLOOR) oldFails++
+  }
+  assert.ok(oldFails > 5, `the 54% seat leaves under ${EYE_FOOT_FLOOR} m for ${oldFails} of the feet tried`)
 })
 
 test('a hero surface mask that fails to load warns once and leaves the skin to its coarse layers (#584)', async () => {

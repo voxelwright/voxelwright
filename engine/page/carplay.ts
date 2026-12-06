@@ -165,6 +165,8 @@ export const DASH_SETBACK = 0.08
 
 type OutsideCells = { low: readonly [number, number, number]; size: readonly [number, number, number]; per: number; cells?: Uint16Array | string }
 
+/** How far before the eye `windscreenFoot` looks for glass (metres). */
+const FOOT_REACH = 1.6
 /**
  * The windscreen's foot before the eye at depth `zM` (metres): the foremost glass cell from the eye to 1.6 m before
  * it, between 45 cm under the eye and 40 cm over it, and the lowest glass in that column, in metres. Null when the
@@ -179,7 +181,7 @@ export function windscreenFoot(out: OutsideCells, eye: readonly [number, number,
   const zc = Math.floor((zM * M - LO[2]) * P)
   if (zc < 0 || zc >= D) return null
   let fx = -1, fy = 1e9
-  const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + 1.6))
+  const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + FOOT_REACH))
   const y0 = Math.max(0, oy(ey - 0.45)), y1 = Math.min(H, oy(ey + 0.4))
   for (let x = x0; x < x1; x++) {
     for (let y = y0; y < y1; y++) {
@@ -208,6 +210,20 @@ export function dashStation(eye: readonly [number, number, number], out: Outside
   const reach = ex + DASH_REACH
   const x = foot && foot[1] < ey ? Math.min(reach, foot[0] - DASH_SETBACK) : reach
   return { x, shift: x - reach, foot }
+}
+
+/**
+ * How far the eye stands behind the windscreen's foot at the car's middle, in metres (#584), or null when the look has
+ * no windscreen foot to read: no glass there, a foot over the eye (the Polygon's glass roof), or one at the end of the
+ * search window (`FOOT_REACH`), which is the hood's glass or a roof pane running on, not a windscreen (the Pious's,
+ * Rove's and Furia's windows end at 1.56 m, with no glass on the middle between). The seat rule
+ * (`bake-mesh.mjs` `computeCabinSeatsAndEye`) and its bake check read the foot only here.
+ */
+export function eyeToWindscreenFoot(eye: readonly [number, number, number], out: OutsideCells): number | null {
+  const ex = eye[0] / M
+  const foot = windscreenFoot(out, eye, (out.low[2] + out.size[2] / out.per / 2) / M)
+  if (!foot || foot[1] >= eye[1] / M || foot[0] - ex <= 0 || foot[0] - ex >= FOOT_REACH - 0.15) return null
+  return foot[0] - ex
 }
 
 /** The dash top before the eye at the dash face `xf` (metres), under the sight line over the windscreen's foot at the driver's depth. */
