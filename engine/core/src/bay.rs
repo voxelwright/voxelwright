@@ -4696,7 +4696,11 @@ const BW_LEN: f32 = 5_838.302;
 const BW_CROWN: i32 = 52;  // 5.2 m: the crown of each bore's vault over its floor (keeps the shell under Mason St)
 const BW_SPRING: i32 = 20; // 2.0 m: the bore's walls stand vertical to here, then curve into the vault
 const BW_DADO: i32 = 15;   // 1.5 m: top of the buff tile dado (car height)
-const BW_STRIP_HALF: f32 = 1.4; // the crown light strip's lens half-width
+const BW_STRIP_HALF: f32 = 1.4; // the crown light strip's lens half-width (broadway-wgsl.ts BW_STRIP_LENS)
+/// The strip's LAMP cells: only its core, so that at every level of cells they stand inside the lens the bore shader
+/// paints (a coarse cell is what its middle is, and the strip is skewed 9.6 degrees to the cells). The rest of the lens
+/// and the channel are steel cells the shader paints by where the ray meets the strip's underside (#704).
+const BW_STRIP_CORE: f32 = 0.7;
 const BW_EAST_H: i32 = BW_EH_TOP; // the East Portal's headhouse is the tallest thing the tunnel owns there
 // East Portal (#704, from Mapillary street photos at 37.7974, -122.4108): one rectangular mouth over both bores under a
 // concrete headhouse: lintel, relief band, cornice, a tall band of windows between vertical fins, parapet, two pylons.
@@ -4806,6 +4810,24 @@ fn broadway_bore_dims(d: f32) -> (f32, f32) {
     // yielding 7.0 m / 6.8 m curb-to-curb roadways (~3.4-3.5 m / 11+ ft per lane) cleanly inside both portal buildings.
     (48.0 - 1.0 * t, 40.0 - 1.0 * t)
 }
+
+/// How high the bore's kerbs stand over its floor at `u_bore` (cells from the bore's axis, outward positive): the
+/// 50 cm walkway along the outer wall and the 30 cm kerb along the pier, each met from the road by a sloped lip (#704).
+/// A vertical face along the bore's edge is a staircase on the cell grid (the bore runs 9.6 degrees off it), with a
+/// 10 cm x 50 cm face pointing at the traffic every 5.9 cells, and cars grazing the walkway at 10 degrees struck those
+/// faces and wrecked. Up the lip a traffic-facing step is at most one cell, so a graze slides along.
+#[inline]
+fn broadway_kerb_top(u_bore: f32, bore_half: f32) -> f32 {
+    let walk = ((u_bore - (bore_half - BW_WALK_EDGE - BW_WALK_LIP)) / BW_WALK_LIP).clamp(0.0, 1.0) * 5.0;
+    let kerb = (((-bore_half + BW_KERB_EDGE + BW_KERB_LIP) - u_bore) / BW_KERB_LIP).clamp(0.0, 1.0) * 3.0;
+    walk.max(kerb)
+}
+/// The walkway's flat top begins this far in from the outer wall, and its lip runs this far out over the road (cells).
+const BW_WALK_EDGE: f32 = 7.0;
+const BW_WALK_LIP: f32 = 3.0;
+/// The pier's kerb: its flat top out to here from the pier, and its lip beyond (cells).
+const BW_KERB_EDGE: f32 = 3.0;
+const BW_KERB_LIP: f32 = 2.0;
 
 #[inline]
 fn near_broadway_tunnel(x: i32, z: i32) -> bool {
@@ -4940,7 +4962,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
     };
 
     // 1. Quarter-cell vertical roadbed & curb/walkway ramps (2.5 cm continuous grade inside bores & on blended approaches).
-    let in_bore_road = (0.0..=BW_LEN).contains(&d) && u_bore > -bore_half + 3.0 && u_bore < bore_half - 7.0;
+    let in_bore_road = (0.0..=BW_LEN).contains(&d) && broadway_kerb_top(u_bore, bore_half) < 0.5;
     let in_east_road = (-205.0..-3.0).contains(&d) && w.abs() < 88.0 && w.abs() > broadway_median_half(-d, 8.0) + 0.5;
     let in_west_road = (BW_LEN + 3.0..=BW_LEN + 250.0).contains(&d) && w.abs() < 79.0 && w.abs() > broadway_median_half(d - BW_LEN, 8.0) + 0.5;
     if in_bore_road {
@@ -4998,15 +5020,12 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
 
     // 2. Interior diagonal boundaries at 2.5 cm precision (inner curb, outer walkway, walls, the crown light strip).
     if (14.5..=BW_LEN - 14.5).contains(&d) {
-        let on_inner_curb = (u_bore - (-bore_half + 3.0)).abs() < 0.78;
-        let on_outer_walk = (u_bore - (bore_half - 7.0)).abs() < 0.78;
+        // (The kerb and walkway meet the road by a sloped lip of whole cells, `broadway_kerb_top`: no 2.5 cm faces there.)
         let on_wall = (lw - bore_half).abs() < 0.78;
         let strip_edge = BW_STRIP_HALF + 0.8;
-        let on_lamp = (lw - BW_STRIP_HALF).abs() < 0.78 || (lw - strip_edge).abs() < 0.78;
+        let on_lamp = (lw - BW_STRIP_CORE).abs() < 0.78 || (lw - strip_edge).abs() < 0.78;
 
-        if on_inner_curb || on_outer_walk || on_wall {
-            let mut m_ic = [0u8; 4];
-            let mut m_ow = [0u8; 4];
+        if on_wall {
             let mut m_wl = [0u8; 4];
             for sz in 0..4usize {
                 let zf = bz + (sz as f32 + 0.5) * 0.25;
@@ -5014,78 +5033,10 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                     let xf = bx + (sx as f32 + 0.5) * 0.25;
                     let (ds, ws) = broadway_local_f(xf, zf);
                     let (bo, bh) = broadway_bore_dims(ds);
-                    let ub = ws.abs() - bo;
-                    if ub <= -bh + 3.0 { m_ic[sz] |= 1 << sx; }
-                    if ub >= bh - 7.0 { m_ow[sz] |= 1 << sx; }
-                    if ub.abs() >= bh { m_wl[sz] |= 1 << sx; }
+                    if (ws.abs() - bo).abs() >= bh { m_wl[sz] |= 1 << sx; }
                 }
             }
-            if on_inner_curb {
-                // Continuous 2.5 cm vertical curb top + crisp 2.5 cm diagonal curb face.
-                let top4 = ((fy + 4.0) * 4.0).round() as i32;
-                let y_top = (top4 - 1).div_euclid(4);
-                let ya = (floor_g + 1).max(low_y);
-                let yb = y_top.max(floor_g + 3).min(y_hi - 1);
-                for y in ya..=yb {
-                    let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
-                    let top_sub = (top4 - y * 4).clamp(0, 4);
-                    for sy in 0..4i32 {
-                        let k_in = if sy >= top_sub {
-                            0
-                        } else if y * 4 + sy >= top4 - 4 {
-                            kind(CONCRETE, colour(4, 3))
-                        } else {
-                            kind(CONCRETE, grey(6))
-                        };
-                        for sz in 0..4usize {
-                            let bits = m_ic[sz];
-                            let mut sx = 0usize;
-                            while sx < 4 {
-                                let inside = (bits >> sx) & 1 != 0;
-                                let want = if inside { k_in } else { 0 };
-                                let start = sx;
-                                sx += 1;
-                                while sx < 4 && (((bits >> sx) & 1 != 0) == inside) { sx += 1; }
-                                if want == coarse { continue; }
-                                rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: want });
-                            }
-                        }
-                    }
-                }
-            }
-            if on_outer_walk {
-                let top4 = ((fy + 6.0) * 4.0).round() as i32;
-                let y_top = (top4 - 1).div_euclid(4);
-                let ya = (floor_g + 1).max(low_y);
-                let yb = y_top.max(floor_g + 5).min(y_hi - 1);
-                for y in ya..=yb {
-                    let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
-                    let top_sub = (top4 - y * 4).clamp(0, 4);
-                    for sy in 0..4i32 {
-                        let k_in = if sy >= top_sub {
-                            0
-                        } else if y * 4 + sy >= top4 - 4 {
-                            kind(CONCRETE, colour(4, 3))
-                        } else {
-                            kind(CONCRETE, grey(6))
-                        };
-                        for sz in 0..4usize {
-                            let bits = m_ow[sz];
-                            let mut sx = 0usize;
-                            while sx < 4 {
-                                let inside = (bits >> sx) & 1 != 0;
-                                let want = if inside { k_in } else { 0 };
-                                let start = sx;
-                                sx += 1;
-                                while sx < 4 && (((bits >> sx) & 1 != 0) == inside) { sx += 1; }
-                                if want == coarse { continue; }
-                                rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: want });
-                            }
-                        }
-                    }
-                }
-            }
-            if on_wall {
+            {
                 // The bore's walls are vertical only up to the springline; the vault above is shaded smooth (broadway-wgsl.ts).
                 let cd = ((d + 450.0) / 900.0).floor() * 900.0;
                 let near_door = (600.0..=BW_LEN - 600.0).contains(&d) && u_bore < 0.0 && (d - cd).abs() <= 13.5;
@@ -5111,7 +5062,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                     let (ds, ws) = broadway_local_f(xf, zf);
                     let (bo, _) = broadway_bore_dims(ds);
                     let lws = (ws.abs() - bo).abs();
-                    let k = if lws <= BW_STRIP_HALF {
+                    let k = if lws <= BW_STRIP_CORE {
                         kind(LAMP, 46)
                     } else if lws <= strip_edge {
                         kind(STEEL, grey(11))
@@ -5728,32 +5679,24 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
     // Open tunnel bores with pedestrian walkways and the continuous crown light strip.
     // (Galvanized steel tubular handrails are carved at 1.25 cm via `tunnel_rail_rows` at L0 so they stay sleek and straight.)
     if in_bore {
-        // Raised outer pedestrian service walkway (70 cm wide, 50 cm high) with yellow safety curb lip.
-        if u_bore >= bore_half - 7.0 && dy <= 5 {
-            if dy == 5 {
-                return Some(if u_bore <= bore_half - 5.6 {
-                    kind(CONCRETE, colour(4, 3))
-                } else {
-                    kind(CONCRETE, grey(3))
-                });
-            }
-            return Some(kind(CONCRETE, grey(6)));
-        }
-        // Raised inner safety curb along the central dividing pier (30 cm wide, 30 cm high).
-        if u_bore <= -bore_half + 3.0 && dy <= 3 {
-            if dy == 3 {
-                return Some(if u_bore >= -bore_half + 1.8 {
-                    kind(CONCRETE, colour(4, 3))
-                } else {
-                    kind(CONCRETE, grey(4))
-                });
-            }
-            return Some(kind(CONCRETE, grey(6)));
+        // Raised outer pedestrian service walkway (70 cm wide, 50 cm high) and the inner safety kerb along the central
+        // dividing pier (30 cm wide, 30 cm high), each met from the road by a sloped lip (`broadway_kerb_top`); the
+        // bore shader paints the yellow safety edge and the lip's slope.
+        let top = broadway_kerb_top(u_bore, bore_half).round() as i32;
+        if top > 0 && dy <= top {
+            let outer = u_bore > 0.0;
+            return Some(if dy < top {
+                kind(CONCRETE, grey(6))
+            } else if (outer && u_bore <= bore_half - 5.6) || (!outer && u_bore >= -bore_half + 1.8) {
+                kind(CONCRETE, colour(4, 3))
+            } else {
+                kind(CONCRETE, grey(if outer { 3 } else { 4 }))
+            });
         }
         // One continuous linear luminaire along the crown of each bore (28 cm lens in a steel channel), so the bore
         // reads at speed as one long bright pipe rather than a row of separate fittings.
         if d_face > 14.0 && dy == BW_CROWN - 1 && lw <= BW_STRIP_HALF + 0.8 {
-            return Some(if lw <= BW_STRIP_HALF { kind(LAMP, 46) } else { kind(STEEL, grey(11)) });
+            return Some(if lw <= BW_STRIP_CORE { kind(LAMP, 46) } else { kind(STEEL, grey(11)) });
         }
         return Some(0);
     }
@@ -9406,6 +9349,37 @@ mod tests {
         assert!(num("BW_TILE_ROUGH")[0] >= 0.4, "glossy tile mirrors the strip into a white sheet: roughness at least 0.4");
         let gain = num("BW_STRIP_GAIN")[0];
         assert!((0.3..=0.7).contains(&gain), "the crown strip's gain {gain} must dim it (0.3..0.7)");
+    }
+
+    /// Cars grazing the bore's walkway at 10 degrees wrecked on its edge (#704, Ally QA at x 51452..51458): the edge
+    /// runs 9.6 degrees off the cell grid, so a vertical face there is a staircase with a 50 cm face pointing at the
+    /// traffic every 5.9 cells. Along the bore's axis (the cells' x, the way the traffic runs) no two neighbouring
+    /// columns at the kerbs may differ by more than one cell in height.
+    #[test]
+    fn broadway_tunnel_kerbs_have_no_step_faces_toward_traffic() {
+        let height = |x: i32, z: i32| -> i32 {
+            let (d, _) = broadway_local(x, z);
+            let floor_g = (broadway_floor_y(d) + 0.5).floor() as i32;
+            (1..=8).take_while(|&dy| broadway_tunnel_at(x, floor_g + dy, z, 1, None).is_some_and(|k| k != 0 && material(k) == CONCRETE)).count() as i32
+        };
+        let mut worst = 0;
+        let mut kerbs = 0;
+        for d in (600..5200).step_by(97) {
+            let (off, half) = broadway_bore_dims(d as f32);
+            // Across each bore's two kerbs: the pier's (u from -half) and the walkway's (u to +half), both bores.
+            for side in [-1.0f32, 1.0] {
+                for u10 in ((-half as i32 * 10)..=(-half as i32 * 10 + 70)).chain((half as i32 * 10 - 110)..=(half as i32 * 10 - 10)) {
+                    let w = side * (off + u10 as f32 / 10.0);
+                    let x = BW_PX_I + (BW_PX_F + d as f32 * BW_UX + w * BW_VX).floor() as i32;
+                    let z = BW_PZ_I + (BW_PZ_F + d as f32 * BW_UZ + w * BW_VZ).floor() as i32;
+                    let (h0, h1) = (height(x, z), height(x + 1, z));
+                    if h0 > 0 { kerbs += 1; }
+                    worst = worst.max((h0 - h1).abs());
+                }
+            }
+        }
+        assert!(kerbs > 1000, "found the kerbs ({kerbs} kerb columns)");
+        assert!(worst <= 1, "a {worst}-cell step faces the traffic along a kerb");
     }
 
     /// The Broadway Tunnel as street photos show it (#704): each bore a horseshoe tube with one unbroken light strip
