@@ -2,7 +2,7 @@
   "schema": "voxelwright.sf-courses/1",
   "about": "San Francisco race courses (page/racing/courses.ts reads and checks them). at, segment and line are [x, z] in world metres in the SF realm's frame (x east of UTM zone 10's middle meridian less 500 km, z counted south from northing 4250 km: the frame of sf/corridor-views.json); the renderer's 10 cm cells are these times ten. headingDeg is clockwise from north. Each gate's road is the drivable road it stands on, as the pinned release's street graph has it (name, highway, tunnel, and the graph segment nearest the gate), so the check needs no release. A gate with floorM counts only within bandM of that height (the tunnel bore under surface Broadway: its floor and axis from page/broadway-wgsl.ts, its radius wide enough for both bores); covered gates are under a roof and get a short beacon. Downtown Market Street is car-free in the graph, so the Market gates stand on its drivable east end.",
   "frame": "10n4250",
-  "release": "20493e9e5b1c7acd4a92f74d9a2df71d99d73c6dc6d6179edd3f06c58c91012c",
+  "release": "b64dcc1a7758023ea3135e1ff471ef55d5304c4a46836de01262e93adf977db5",
   "courses": [
     {
       "id": "bay-to-broadway",

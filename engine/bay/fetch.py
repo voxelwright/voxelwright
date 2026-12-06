@@ -18,6 +18,10 @@ SF = 'https://data.sfgov.org/resource/{id}.geojson'
 # DataSF layers: name, id, the column a box is asked of (None: by latitude and longitude columns).
 LAYERS = [('footprints', 'ynuv-fyni', 'shape'), ('streets', '3psu-pn9h', 'line'), ('addresses', '3mea-di5p', 'point'),
           ('curbs', 'emxt-b6yg', 'the_geom'), ('trees', 'tkzw-k3nq', None), ('landuse', 'c5ge-t6pj', 'the_geom')]
+# Layers asked with `within_box`, not `intersects`: whole parcels that cross a square's box would cover its roads, because
+# bake.py treats "not a parcel" as street and draws only each parcel's outer ring (Treasure Island's 2.9 km parcel, Golden Gate Park's);
+# and whole curb polylines that cross a square are walls the carriageway cannot cross (park paths and lake edges of 1-3 km).
+WITHIN_BOX = {'landuse', 'curbs'}
 
 
 def get(url, tries=5):
@@ -51,11 +55,13 @@ def keep(path, url):
     return path
 
 
-def box_clause(column, s, w, no, ea):
+def box_clause(column, s, w, no, ea, whole=False):
     """The SoQL filter for a DataSF layer over a box (degrees). A geometry column is asked with `intersects`: Socrata's
     `within_box` keeps only what lies wholly inside the box, so a long centreline or kerb that runs on past the square's
     margin was dropped from the square (The Embarcadero and Broadway at the start of Course 1, #704) and its carriageway
-    baked as pavement. Point columns kept as text are filtered by number."""
+    baked as pavement. Point columns kept as text are filtered by number. `whole` asks `within_box` (WITHIN_BOX)."""
+    if column is not None and whole:
+        return f'within_box({column},{s},{w},{no},{ea})'
     if column is None:
         return f'latitude::number>{s} AND latitude::number<{no} AND longitude::number>{w} AND longitude::number<{ea}'
     return f"intersects({column},'POLYGON(({w} {s},{ea} {s},{ea} {no},{w} {no},{w} {s}))')"
@@ -79,7 +85,7 @@ def main():
 
     if only in (None, 'sf'):
         for layer, id, column in LAYERS:
-            where = box_clause(column, s, w, no, ea)
+            where = box_clause(column, s, w, no, ea, layer in WITHIN_BOX)
             path = keep(f'{out}/{layer}.geojson', SF.format(id=id) + '?' + urllib.parse.urlencode({'$where': where, '$limit': 200000}))
             print(layer, len(json.load(open(path))['features']))
 
