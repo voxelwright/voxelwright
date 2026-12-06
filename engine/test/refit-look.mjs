@@ -1,6 +1,6 @@
-// A damaged look's faces are made off the page's thread (#704, page/refit-look.ts). G3 lane P4 named the race's worst
-// page-thread holds: `mover (living)`, up to 103 ms, at 1 to 8 m/s, where crashes clip cars' fine skins and each clipped
-// look's square faces (fine.ts `thing`, 19 ms for the kept saloon's million cells) were made on the page's thread.
+// A damaged look's faces are made off the page's thread (#704, page/refit-look.ts). A crash clips a car's fine skin in the
+// mover's answer, and each clipped look's square faces (fine.ts `thing`, 17 to 22 ms for the kept saloon's million cells)
+// were made on the page's thread: one part of the race's `mover (living)` holds that G3 lane P4 named.
 //
 //   node engine/test/refit-look.mjs
 //
@@ -8,6 +8,7 @@
 //    cells, and is refitted when the smoother answers.
 // 2. The saloon's own fine look, clipped as a crash clips it: the old way's square faces cost this thread what the
 //    check says, and the new way's call costs it next to nothing.
+// 4. A smoother that never answers (timed out, answered nothing, let go) leaves square faces made here.
 // 3. Faces already made for those cells are used at once; with no smoother, a size that changed, or `?refitnow=1`, the
 //    square faces are made here as before.
 import { strict as assert } from 'node:assert'
@@ -26,7 +27,7 @@ const deps = (o = {}) => {
     cached: () => undefined,
     refit: (p, faces, smooth) => log.refits.push({ p, faces, smooth }),
     thing: (k, s) => { log.thing++; return thing(k, s) },
-    smoothen: (k, s, b) => { const waiting = []; log.asked.push({ k, s, b, waiting }); return o.noSmoother ? null : { waiting } },
+    smoothen: (k, s, b, surf, onDrop) => { const waiting = []; log.asked.push({ k, s, b, waiting, onDrop }); return o.noSmoother ? null : { waiting } },
     now: o.now,
   } }
 }
@@ -60,6 +61,21 @@ await ok('cached faces are used at once; no smoother, a new size, or refitnow ma
   { const { log, d } = deps({ noSmoother: true }); assert.equal(refitLook({ born: born(size) }, kinds, size, undefined, d), true); assert.equal(log.thing, 1); assert.equal(log.refits.length, 1) }
   { const { log, d } = deps(); assert.equal(refitLook({ born: born([4, 4, 3]) }, kinds, size, undefined, d), true); assert.equal(log.thing, 1) }
   { const { log, d } = deps({ now: true }); assert.equal(refitLook({ born: born(size) }, kinds, size, undefined, d), true); assert.equal(log.thing, 1); assert.equal(log.asked[0].waiting.length, 1) }
+})
+
+await ok('a smoother that never answers leaves the piece square faces, not its undamaged ones', () => {
+  const size = [4, 4, 4], kinds = new Uint16Array(64).fill(3), piece = { born: born(size) }
+  const { log, d } = deps()
+  refitLook(piece, kinds, size, undefined, d)
+  assert.equal(log.thing, 0)
+  log.asked[0].onDrop()
+  assert.equal(log.thing, 1); assert.equal(log.refits.length, 1); assert.equal(log.refits[0].p, piece)
+  // A later clip has given it other cells meanwhile: the dropped ask's square faces are not put on it.
+  const piece2 = { born: born(size) }, other = deps()
+  refitLook(piece2, kinds, size, undefined, other.d)
+  piece2.skin = new Uint16Array(64)
+  other.log.asked[0].onDrop()
+  assert.equal(other.log.thing, 0)
 })
 
 console.log(`refit-look: ok (${n} checks)`)

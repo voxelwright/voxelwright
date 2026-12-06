@@ -14,6 +14,7 @@
 // 3. An edit that lands while the merge is away is kept after it; a list changed under it (the column left the box and
 //    came back) lets the merge go.
 // 4. A maker lost with a merge on its way lets the column be merged again.
+// 5. A merge that failed lets its maker go, as a failed column does.
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 
@@ -166,6 +167,20 @@ await check('4 a maker lost with a merge on its way lets the column be merged ag
   assert.ok(tidyAsks(workers).length >= 1, 'the column was sent to be merged again')
 }))
 
+await check('5 a merge that failed lets its maker go (its core may have trapped)', () => withWorld(async ({ world, workers, answer, settle }) => {
+  const eye = [32, 32, 32]
+  await settle(eye)
+  for (let i = 0; i < 10; i++) world.edit(runs(8, 8, 8, 60, 8))
+  world.update(eye)
+  await answer({ tidies: false })
+  const holder = workers.find((w) => w.inbox.some((m) => m.kind === 'tidy'))
+  const ask = holder.inbox.find((m) => m.kind === 'tidy')
+  const crashed = world.stats.crashed
+  holder.onmessage({ data: { kind: 'tidy', id: ask.id, ms: 1, failed: 'RuntimeError: unreachable' } })
+  assert.equal(holder.terminated, true, 'the maker was let go')
+  assert.equal(world.stats.crashed, crashed + 1)
+}))
+
 if (failed) { console.log(`tidy-off-thread: ${failed} failed`); process.exit(1) }
-console.log('tidy-off-thread: ok (4 checks)')
+console.log('tidy-off-thread: ok (5 checks)')
 process.exit(0)

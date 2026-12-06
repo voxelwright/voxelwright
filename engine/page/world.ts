@@ -425,6 +425,8 @@ export class World {
         slot.pillarIds.delete(e.data.id)
         if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
         this.tidied(e.data)
+        // A merge that failed left a core that may have trapped: the maker is let go, as one that failed a column is.
+        if (e.data.failed) { lose({ cause: 'failed', message: `merge: ${String(e.data.failed).slice(0, 380)}` }); return }
         if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) this.recycle(slot)
         return
       }

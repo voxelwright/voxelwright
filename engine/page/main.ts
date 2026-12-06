@@ -612,7 +612,8 @@ async function main() {
   world.farFrom = nearLevels.length
   world.leadAsks = query.get('nearlead') === '1'; world.askOnAnswer = query.get('asknow') === '1'
   // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
-  world.tidyOnMakers = query.get('tidyhere') !== '1'
+  // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
+  world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
@@ -3156,9 +3157,11 @@ async function main() {
       smoothPending.delete(k)
       p.reject(err)
     }
-    for (const entry of smoothKeys.values()) clearTimeout(entry.timer)
+    const dropped = [...smoothKeys.values()]
+    for (const entry of dropped) clearTimeout(entry.timer)
     smoothKeys.clear()
     smoothing.clear()
+    for (const entry of dropped) entry.onDrop?.()
   }
   // Had only while something is owed (lent.ts): the sculpt of the player's car left its core holding 168 MB.
   // On phones, share one `streetfaces.ts` worker with `street.ts` so two Wasm instances never coexist (#255).
@@ -3183,6 +3186,7 @@ async function main() {
     const born = entry?.born
     if (!born || !e.data.faces || !e.data.smooth) {
       if (born) smoothing.delete(born)
+      entry?.onDrop?.()
       return
     }
     const expectedKinds = entry?.kinds
@@ -3265,11 +3269,11 @@ async function main() {
     by.set(key, born)
     return born
   }
-  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array) => {
+  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array, onDrop?: () => void) => {
     smoothing.set(born, [])
     const key = ++smoothAsked
-    const entry = { born, kinds, timer: undefined as unknown as ReturnType<typeof setTimeout> }
-    entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born) }, (t) => { entry.timer = t })
+    const entry = { born, kinds, onDrop, timer: undefined as unknown as ReturnType<typeof setTimeout> }
+    entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born); onDrop?.() }, (t) => { entry.timer = t })
     smoothKeys.set(key, entry)
     const raw = kinds.slice()
     const surf = surface?.length ? surface.slice() : undefined
@@ -3281,12 +3285,13 @@ async function main() {
       smoothKeys.delete(key)
       smoothing.delete(born)
       smootherLent.rest()
+      onDrop?.()
     }
   }
   let smoothAsked = 0
   /** `?refitnow=1`: a damaged look's square faces made on this thread at once, as before #704 (refit-look.ts). */
   const refitNow = query.get('refitnow') === '1'
-  const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; timer: ReturnType<typeof setTimeout> }>()
+  const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; onDrop?: () => void; timer: ReturnType<typeof setTimeout> }>()
   let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
   /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
   const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }, 10_000).then((ans) => {
@@ -3348,7 +3353,7 @@ async function main() {
         cached: (k, sz) => lookFaces.get(k)?.get(sz.join()),
         refit: (p, faces, smooth) => falling.refit(p as Piece, faces, smooth),
         thing,
-        smoothen: (k, sz, born, surf) => { smoothen(k, sz, born, 15_000, surf); const waiting = smoothing.get(born); return waiting ? { waiting: waiting as RefitPiece[] } : null },
+        smoothen: (k, sz, born, surf, onDrop) => { smoothen(k, sz, born, 15_000, surf, onDrop); const waiting = smoothing.get(born); return waiting ? { waiting: waiting as RefitPiece[] } : null },
         now: refitNow,
       })
     },
