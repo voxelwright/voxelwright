@@ -60,6 +60,26 @@ await test('DEAD_END flags a planted dead end beside the course, and not a throu
   assert.equal(detectDeadEnds({ roads: [seg('far', 7, 8, [[500, 200], [500, 260]])] }, course).flags.length, 0)
 })
 
+await test('DEAD_END sets aside an end on another level than the course (a street over a tunnel the course is in) and an end a building closes, and still flags one into open ground (#704)', () => {
+  const roads = [
+    seg('c1', 1, 2, [[0, 0], [500, 0]], { tunnel: true }), seg('c2', 2, 3, [[500, 0], [1000, 0]]),
+    // Over the bore (the course is in the tunnel up to 500 m): a surface street ending above it.
+    seg('over', 10, 11, [[200, 30], [200, 5]]), seg('over-on', 10, 12, [[200, 30], [180, 60]]), seg('over-on2', 12, 13, [[180, 60], [100, 200]]),
+    // On the surface stretch: an alley ending at a back wall, and one ending in open ground.
+    seg('alley', 3, 20, [[1000, 0], [700, 0], [700, 25]]), seg('open', 2, 21, [[500, 0], [600, 0], [600, 25]]),
+  ]
+  const tunnelAt = (s) => s < 500
+  const wall = [[[695, 26], [705, 26], [705, 36], [695, 36]]]
+  const builtAt = ([x, z]) => x >= 695 && x <= 705 && z >= 26 && z <= 36 && wall.length > 0
+  const exempt = new Set([1, 13])
+  const before = detectDeadEnds({ roads }, course, { exempt })
+  assert.deepEqual(before.flags.map((f) => f.detail.node).sort((a, b) => a - b), [11, 20, 21], 'without the level and the buildings, all three are flagged')
+  const r = detectDeadEnds({ roads }, course, { exempt, tunnelAt, builtAt })
+  assert.deepEqual(r.flags.map((f) => f.detail.node), [21], `flagged ${JSON.stringify(r.flags.map((f) => f.detail.node))}`)
+  assert.equal(r.otherLevel, 1, 'the street over the bore was set aside, and counted')
+  assert.equal(r.closed, 1, 'the alley at the back wall was set aside, and counted')
+})
+
 await test('DISCONNECTED flags a road piece beside the course that joins nothing, and not a joined piece or one out of reach', () => {
   const roads = [
     seg('c1', 1, 2, [[0, 0], [500, 0]]), seg('c2', 2, 3, [[500, 0], [1000, 0]]),
@@ -306,6 +326,15 @@ await test('the paint rule: a centre line on a two-way street of the grid or one
   assert.deepEqual([1, 2, 3, 4, 5].map((w) => paint.get([...paint.keys()].find((k) => k.startsWith(`${w}/`))).why), [null, 'unmarked', null, 'divided', 'one-way'])
   const yellow = marksOf(graphs, { tags }).segs.filter((g) => (g[4] & 15) === STYLE.yellowDouble).map((g) => g[0])
   assert.deepEqual(yellow.sort((a, b) => a - b), [0, 1000], 'yellow down the grid street and the counted residential one only')
+})
+
+await test('a portal-in station looks down the bore, so no street paint is expected of it, while the station before it on the same street still is (#704: station 34)', () => {
+  const P = (n, x, z) => ({ n, at: [x, z] })
+  const graphs = [{ square: '551.0_4183.0', roads: [...street(1, P(1, 0, 0), P(2, 0, -2000))] }]
+  const expect = paintExpected(graphs, TAGS, new Poly([[0, 0], [0, -200]]))
+  const at = { x: 0, z: -100, headingDeg: 0, tunnel: false }
+  assert.equal(expect({ ...at, kind: 'tick' }).paint, 'yellow')
+  assert.deepEqual([expect({ ...at, kind: 'portal-in' }).paint, expect({ ...at, kind: 'portal-in' }).why], [null, 'bore'])
 })
 
 await test('an auditor fed only the marks the page draws has no reading where the page drew none; held to the street graph it flags each station MISSING, and says why where no paint belongs', async () => {

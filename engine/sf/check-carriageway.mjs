@@ -25,8 +25,16 @@
 //     over from kerb to kerb in b029a3e5 (pre-#417 2881451 had 19 m of asphalt across it). Each probe in `KEPT` is a
 //     line across the street's middle; every metre of it must be asphalt. Skipped where the release has no tile there.
 //
+// (d) OSM's drivable roads on the ground are asphalt across their lanes, not pavement (#704): the start of Course 1 had
+//     the east half of the northbound Embarcadero baked as a raised pavement slab, because the square's DataSF
+//     centrelines had been fetched with `within_box`, which drops a line that runs on past the fetch box. Along every
+//     ground segment, every 2 m (its ends left out by half the road's width, so junction corners do not count), samples
+//     at the axis and `LANE_SHARE` of the lanes' half width either side must not be concrete (the pavement's material).
+//     Only through streets (`THROUGH`) are read. A 40 m square with `CLUSTER` or more such samples fails. Grass, rails
+//     and paint are not counted: they are not this fault.
+//
 // It reads the tiles through this checkout's core (`npm run core`), so a release and a core can be judged apart.
-// Every failing place is printed with where it is, so the count is visible. Exit 1 if (a) or (c) fails.
+// Every failing place is printed with where it is, so the count is visible. Exit 1 if (a), (c) or (d) fails.
 // `--line` prints what the surface is every metre along a line and checks nothing.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -38,6 +46,13 @@ const dist = resolve(here, arg('dist', 'dist-sf'))
 const box = arg('box', null)?.split(',').map(Number) ?? null
 const STEP = 20 // cells between samples for (a)
 const ASPHALT = 6
+const CONCRETE = 7 // what the page lays a pavement sample in
+// (d): how far either side of an OSM road's axis must be asphalt, as a share of its lanes' half width (1.75 m a lane,
+// the lanes of both ways): far enough in to see a carriageway half paved over, short of where parking or a kerb begins.
+const LANE_SHARE = 0.6
+// (d) reads the streets a car is routed along. A service way (a car park's aisle, a driveway, a loading lane) is often
+// paved in concrete for real, and an alley's mapped lane count is a guess.
+const THROUGH = /^(motorway|trunk|primary|secondary|tertiary)(_link)?$|^(residential|unclassified)$/
 const CLUSTER = 3 // steep off-road samples in one 40 m square: 12 m² of asphalt
 const STEEP = 0.25
 const GRADE = 0.35
@@ -277,8 +292,38 @@ for (const k of KEPT) {
   console.log(`(c) ${k.name}: ${seen ? `${seen - paved} of ${seen} m asphalt` : 'no tile, skipped'}`)
   if (paved) failingC.push({ ...k, paved, seen })
 }
+// ── (d) Pavement across an OSM road's lanes.
+const paved = new Map() // 40 m square -> { n, x, z, name, way }
+let laneSamples = 0, lanePaved = 0
+for (const r of roads) {
+  if (!r.ground || !THROUGH.test(r.highway ?? '')) continue
+  const [ax, az] = r.a, dx = r.b[0] - ax, dz = r.b[1] - az, len = Math.hypot(dx, dz)
+  const end = Math.max(70, 17.5 * r.lanes + 35), side = LANE_SHARE * 17.5 * r.lanes
+  if (len <= 2 * end) continue
+  const [ux, uz] = [dx / len, dz / len]
+  for (let s = end; s <= len - end; s += STEP) {
+    for (const o of [-side, 0, side]) {
+      const x = Math.round(ax + ux * s - uz * o), z = Math.round(az + uz * s + ux * o)
+      if (box && (x < box[0] || x >= box[2] || z < box[1] || z >= box[3])) continue
+      if (!box && !keys.has(`${Math.floor(x / size)}_${Math.floor(z / size)}`)) continue
+      if (!tile(x, z)) continue
+      laneSamples++
+      if ((api.top_at(x, z) & 15) !== CONCRETE) continue
+      lanePaved++
+      const k = `${Math.floor(x / 400)}_${Math.floor(z / 400)}`
+      const cell = paved.get(k) ?? { n: 0, x, z, name: r.name || '(no name)', way: r.way }
+      cell.n++
+      paved.set(k, cell)
+    }
+  }
+}
+const failingD = [...paved.values()].filter((c) => c.n >= CLUSTER).sort((a, b) => b.n - a.n)
+console.log(`(d) ${laneSamples} samples across the lanes of OSM roads on the ground, ${lanePaved} of them pavement; ${failingD.length} squares of 40 m with ${CLUSTER} or more:`)
+for (const c of failingD.slice(0, 40)) console.log(`    ${c.n} at [${c.x}, ${c.z}] (cells x, z), ${c.name} (way ${c.way})`)
+if (failingD.length > 40) console.log(`    and ${failingD.length - 40} more`)
+
 const report = arg('json', null)
-if (report) writeFileSync(report, JSON.stringify({ release: pointer.release, a: failingA, b: failingB, c: failingC }, null, 1))
-const failed = failingA.length + failingC.length + (strict ? failingB.length : 0)
-console.log(`${failed ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${failingA.length} squares of steep off-road asphalt, ${failingC.length} known carriageways not asphalt, ${failingB.length} ways too steep or bumpy${strict ? '' : ' (listed, not failed)'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`)
+if (report) writeFileSync(report, JSON.stringify({ release: pointer.release, a: failingA, b: failingB, c: failingC, d: failingD }, null, 1))
+const failed = failingA.length + failingC.length + failingD.length + (strict ? failingB.length : 0)
+console.log(`${failed ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${failingA.length} squares of steep off-road asphalt, ${failingC.length} known carriageways not asphalt, ${failingD.length} squares of road lanes paved over, ${failingB.length} ways too steep or bumpy${strict ? '' : ' (listed, not failed)'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`)
 process.exit(failed ? 1 : 0)

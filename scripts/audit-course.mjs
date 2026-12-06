@@ -49,6 +49,8 @@ export const CORRIDOR_M = 40
 export const BREAKER_ON_COURSE_M = 25
 /** FLOATING_BUILDING: a base this far (m) above the lowest ground under its footprint: the issue's 0.5 m. */
 export const FLOAT_M = 0.5
+/** DEAD_END: a road end with a building footprint this far (m) straight on from it is closed by it, not leading nowhere: a garage door or a back wall stands at the kerb, and a footprint is drawn up to about a metre off the mapped end. */
+export const CLOSED_M = 3
 /** A dead end whose line carried on this far (m) would leave the loaded squares ran off the data, not off the road. */
 export const OFF_DATA_REACH_M = 30
 /** BREAKER_CLIP: a box may sink this far (m) into a building footprint: one cell, the world's resolution (10 cm). */
@@ -226,9 +228,13 @@ export function netOf(graphs) {
  * DEAD_END: a drivable road end within `nearM` of the course with no onward road (one neighbour only, either way), that
  * is not exempt (a mapped cul-de-sac: `exempt`, a set of node ids; the street graph carries none, so it is empty unless a
  * caller knows better) and does not run off the loaded data (the line carried on `OFF_DATA_REACH_M` leaves `covers`).
- * Returns { flags, examined, exempted, offData }: examined is the road ends within reach of the course.
+ * Two more are set aside, each counted, when the caller can tell: an end on another level than the course where it
+ * passes (`tunnelAt(s)`, the course's tunnel flag at distance s: a street over the Broadway Tunnel cannot be seen from the
+ * bore), and an end a building closes (`builtAt([x, z])`: something stands within `CLOSED_M` straight on from it, as an
+ * alley ends at a garage or a back wall; a road that runs out into open ground is still flagged).
+ * Returns { flags, examined, exempted, offData, otherLevel, closed }: examined is the road ends within reach of the course.
  */
-export function detectDeadEnds(net, course, { nearM = CORRIDOR_M, covers = () => true, exempt = new Set() } = {}) {
+export function detectDeadEnds(net, course, { nearM = CORRIDOR_M, covers = () => true, exempt = new Set(), tunnelAt = null, builtAt = null } = {}) {
   const neighbours = new Map(), at = new Map()
   const add = (n, m, p, q) => {
     if (!neighbours.has(n)) neighbours.set(n, new Set())
@@ -242,7 +248,7 @@ export function detectDeadEnds(net, course, { nearM = CORRIDOR_M, covers = () =>
     add(r.b, r.a, r.line[r.line.length - 1], r.line[r.line.length - 2] ?? r.line[r.line.length - 1])
   }
   const flags = []
-  let examined = 0, exempted = 0, offData = 0
+  let examined = 0, exempted = 0, offData = 0, otherLevel = 0, closed = 0
   for (const [node, set] of neighbours) {
     const { p, q } = at.get(node)[0]
     const near = course.project(p)
@@ -253,9 +259,15 @@ export function detectDeadEnds(net, course, { nearM = CORRIDOR_M, covers = () =>
     const dx = p[0] - q[0], dz = p[1] - q[1], l = Math.hypot(dx, dz) || 1
     if (!covers([p[0] + (dx / l) * OFF_DATA_REACH_M, p[1] + (dz / l) * OFF_DATA_REACH_M])) { offData++; continue }
     const road = net.roads.find((r) => r.a === node || r.b === node)
+    if (tunnelAt && tunnelAt(near.s) !== Boolean(road?.tunnel)) { otherLevel++; continue }
+    if (builtAt) {
+      let built = false
+      for (let k = 0.5; k <= CLOSED_M && !built; k += 0.5) built = builtAt([p[0] + (dx / l) * k, p[1] + (dz / l) * k])
+      if (built) { closed++; continue }
+    }
     flags.push({ type: 'DEAD_END', x: p[0], z: p[1], s: near.s, value: near.d, detail: { node, road: road?.name || '(unnamed)', highway: road?.highway } })
   }
-  return { flags, examined, exempted, offData }
+  return { flags, examined, exempted, offData, otherLevel, closed }
 }
 
 /** The ids of the nodes of the road under each gate, so that the course's road component is known by where the gates stand. */
@@ -788,7 +800,8 @@ export function paintExpected(graphs, tags, poly) {
     }
   }
   return (s) => {
-    if (s.tunnel) return { paint: null, why: 'bore', lines: [], road: null }
+    // A portal-in station stands at the mouth looking down the bore: what it sees is the bore's paint, not the street's.
+    if (s.tunnel || s.kind === 'portal-in') return { paint: null, why: 'bore', lines: [], road: null }
     const h = (s.headingDeg * Math.PI) / 180, v = [Math.sin(h), -Math.cos(h)]
     let under = null, best = ROAD_UNDER_M
     for (const e of list) {
@@ -1019,7 +1032,13 @@ export function geometricPass({ course, route, stations, data, tiles, breakers }
   } else {
     const net = netOf(graphs)
     const notes = missing.length ? { notLoaded: missing } : {}
-    run('DEAD_END', () => { const r = detectDeadEnds(net, poly, { covers }); return { flags: r.flags, examined: r.examined, extra: { exempted: r.exempted, runOffData: r.offData, culDeSacs: 'the street graph carries no cul-de-sac or turning-circle mapping, so none is exempt', ...notes } } })
+    run('DEAD_END', () => {
+      // A building closing an end is read from the tiles' footprints; without tiles none is set aside for it.
+      const near = tiles ? tiles.buildingsNear(poly, CORRIDOR_M + 20).buildings : null
+      const builtAt = near ? ([x, z]) => near.some((b) => inRings(b.rings, x, z)) : null
+      const r = detectDeadEnds(net, poly, { covers, tunnelAt: route.tunnelAt, builtAt })
+      return { flags: r.flags, examined: r.examined, extra: { exempted: r.exempted, runOffData: r.offData, otherLevel: r.otherLevel, closedByBuilding: near ? r.closed : 'not read: no tiles', culDeSacs: 'the street graph carries no cul-de-sac or turning-circle mapping, so none is exempt', ...notes } }
+    })
     run('DISCONNECTED', () => {
       const gates = [{ at: course.start.at, tunnel: course.start.road.tunnel, name: course.start.road.name }, ...lapGates(course).map((g) => ({ at: g.at, tunnel: g.road.tunnel, name: g.road.name }))]
       const nodes = courseNodes(net, gates)
