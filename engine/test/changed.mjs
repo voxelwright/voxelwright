@@ -30,6 +30,7 @@ export const RULES = [
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'workbench-tooling']],
+  [/^engine\/sf\/hero-atlas\.mjs$/, "the hero's chart atlas and its surface mask", ['hero-mesh', 'hero-modules', 'sill-edge-rule', 'bake-mesh', 'workbench-tooling']],
   [/^engine\/sf\/(asset-masks|bake-mesh|workbench)\.mjs$/, 'asset bake, semantic masks, and warm workbench CLI', ['bake-mesh', 'asset-workbench', 'studio', 'workbench-daemon']],
   [/^engine\/(heavy\.mjs|test\/heavy-queue\.mjs)$/, "the machine's heavy-job queue", ['heavy-queue']],
   [/^engine\/test\/workbench-daemon\.mjs$/, "the workbench daemon's life (orphans, second daemons, stale code)", ['workbench-daemon']],

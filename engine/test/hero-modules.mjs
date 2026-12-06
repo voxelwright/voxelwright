@@ -886,7 +886,7 @@ test('mask trim along a chart edge follows the coarse faces, not a ragged textur
     lum[i] = depth < Math.max(line, chip) ? 25 : 232
     trimLabel[i] = coarseTrim[i] = depth < 2 ? 1 : 0
   }
-  const trim = maskTrim({ ...grid, lum, trimLabel, coarseTrim })
+  const trim = maskTrim({ ...grid, lum, trimLabel, coarseTrim, coarseEdge: () => true })
   const heights = new Set()
   for (let x = 0; x < side; x++) {
     let h = 0
@@ -899,7 +899,7 @@ test('mask trim along a chart edge follows the coarse faces, not a ragged textur
   for (const i of grid.pixels) { const y = Math.floor(i / side); deep[i] = y - edge < 12 ? 30 : 232 }
   const labels = new Uint8Array(side * side)
   for (const i of grid.pixels) labels[i] = Math.floor(i / side) - edge < 10 ? 1 : 0
-  const inner = maskTrim({ ...grid, lum: deep, trimLabel: labels, coarseTrim: new Uint8Array(side * side) })
+  const inner = maskTrim({ ...grid, lum: deep, trimLabel: labels, coarseTrim: new Uint8Array(side * side), coarseEdge: () => true })
   assert.equal(inner[(edge + MASK_EDGE_COARSE + 4) * side + 40], 1, 'texture trim past the edge band')
   assert.equal(inner[(edge + 1) * side + 40], 0, 'the edge band takes the coarse paint')
 })

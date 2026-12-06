@@ -160,6 +160,7 @@ let checks = [
   ['bake-mesh', 'node', ['test/bake-mesh.mjs'], false],
   ['hero-mesh', 'node', ['test/hero-mesh.mjs'], false],
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
+  ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['generate-car-glb', 'node', ['test/generate-car-glb.mjs'], false],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],
