@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BUDGETS, budgetTierFor, lookaheadOf, profileOf, streamCentre } from '../page/bay.ts'
 import { boxAway, prefetchAway } from '../page/far.ts'
-import { PACE, blend, createFixedStep, createFramePacer, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
+import { PACE, blend, createFixedStep, createFramePacer, createRefreshMeter, LOCK_ROUNDING, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
 
 let n = 0
 const check = (what, fn) => { fn(); n++; console.log(`  ok   ${what}`) }
@@ -282,43 +282,6 @@ check('mode selector: parse, default performance, stored choice, a blocked store
   assert.equal(readMode(blocked), 'performance'); assert.equal(writeMode('quality', blocked), false)
   assert.equal(readMode(null), 'performance'); assert.equal(writeMode('quality', null), false)
 })
-/** A display refreshing at `hz` with a little deterministic jitter; counts what a pacer lets through over `seconds`. */
-const run = (fps, hz, seconds, jitter = 0.8) => {
-  const pacer = createFramePacer(fps)
-  const times = []
-  let seed = 7
-  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
-  for (let i = 0; i < hz * seconds; i++) {
-    const now = i * (1000 / hz) + (rnd() - 0.5) * 2 * jitter
-    if (pacer.due(now)) times.push(now)
-  }
-  return times
-}
-check('frame time math: 30 fps = 33.33 ms, 60 fps = 16.67 ms, 120 fps = 8.33 ms', () => {
-  assert.ok(Math.abs(createFramePacer(30).interval - 33.3333) < 1e-3)
-  assert.ok(Math.abs(createFramePacer(60).interval - 16.6667) < 1e-3)
-  assert.ok(Math.abs(createFramePacer(120).interval - 8.3333) < 1e-3)
-  assert.equal(createFramePacer(0).interval, 0)
-})
-check('30 fps lock on a 60 Hz display (jittered): exactly 30 frames a second, 33.3 ms apart', () => {
-  const t = run(30, 60, 10)
-  assert.ok(Math.abs(t.length - 300) <= 1, `${t.length} frames in 10 s`)
-  for (let i = 1; i < t.length; i++) assert.ok(Math.abs(t[i] - t[i - 1] - 33.333) < 2.5, `gap ${t[i] - t[i - 1]}`)
-})
-check('30 fps lock on 120 and 144 Hz displays, 60 on 60 and 144, still 30 and 60 a second (no drift)', () => {
-  assert.ok(Math.abs(run(30, 120, 10).length - 300) <= 1)
-  assert.ok(Math.abs(run(30, 144, 10).length - 300) <= 1)
-  assert.equal(run(60, 60, 10, 0).length, 600)
-  assert.ok(Math.abs(run(60, 144, 10).length - 600) <= 1)
-})
-check('a stall restarts the schedule: no burst of catch-up frames afterwards', () => {
-  const p = createFramePacer(30)
-  assert.equal(p.due(0), true); assert.equal(p.due(33.4), true); assert.equal(p.due(66.7), true)
-  assert.equal(p.due(1500), true, 'the first frame after a 1.4 s stall')
-  assert.equal(p.due(1516.7), false, 'the next refresh waits')
-  assert.equal(p.due(1533.4), true)
-  p.reset(); assert.equal(p.due(2000), true); assert.equal(p.due(2001), false)
-})
 /** Refreshes of a display at `hz` with Gaussian rAF jitter (`sd` ms, Box-Muller, seeded): Gate 1 measured sd 1.07 ms (#704). */
 const refreshes = (hz, seconds, sd, seed = 11) => {
   const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
@@ -328,6 +291,107 @@ const refreshes = (hz, seconds, sd, seed = 11) => {
 }
 /** Each admitted interval in whole refreshes. */
 const vsyncsOf = (times, hz) => times.slice(1).map((t, i) => Math.round((t - times[i]) / (1000 / hz)))
+/** A display refreshing at `hz` with a little deterministic jitter; counts what a pacer lets through over `seconds`. */
+const run = (fps, hz, seconds, jitter = 0.8, rounding = fps === 30 ? LOCK_ROUNDING.quality : LOCK_ROUNDING.performance) => {
+  const pacer = createFramePacer(fps, rounding)
+  const times = []
+  let seed = 7
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+  for (let i = 0; i < hz * seconds; i++) {
+    const now = i * (1000 / hz) + (rnd() - 0.5) * 2 * jitter
+    if (pacer.due(now)) times.push(now)
+  }
+  return times
+}
+check('frame time math before any refresh is seen (60 Hz assumed): 30 fps = 2 refreshes, 33.33 ms; 60 and over = every refresh', () => {
+  assert.ok(Math.abs(createFramePacer(30).interval - 33.3333) < 1e-3)
+  assert.equal(createFramePacer(30).vsyncs, 2)
+  assert.ok(Math.abs(createFramePacer(60).interval - 16.6667) < 1e-3)
+  assert.equal(createFramePacer(120).vsyncs, 1, '120 asked of a 60 Hz screen is every refresh')
+  assert.equal(createFramePacer(0).interval, 0)
+})
+check('the divisor table the owner approved (#704): Quality at least 30, Performance the nearest 60, a whole fraction of the refresh', () => {
+  const q = (hz) => hz / refreshesPerFrame(hz, 30, LOCK_ROUNDING.quality), p = (hz) => hz / refreshesPerFrame(hz, 60, LOCK_ROUNDING.performance)
+  assert.deepEqual([165, 144, 120, 60].map(q), [33, 36, 30, 30])
+  assert.deepEqual([165, 144, 120, 60].map(p), [55, 72, 60, 60])
+  // A reading a little off the panel's rate does not flip the lock (a 60 Hz panel read at 58.6 or 61.4 Hz, 144 at 143.9 or 144.1).
+  for (const hz of [58.6, 59.94, 61.4]) assert.equal(refreshesPerFrame(hz, 30, LOCK_ROUNDING.quality), 2, `${hz} Hz`)
+  for (const hz of [143.9, 144.1]) { assert.equal(refreshesPerFrame(hz, 60, LOCK_ROUNDING.performance), 2); assert.equal(refreshesPerFrame(hz, 30, LOCK_ROUNDING.quality), 4) }
+  for (const hz of [164.5, 165.5]) { assert.equal(refreshesPerFrame(hz, 60, LOCK_ROUNDING.performance), 3); assert.equal(refreshesPerFrame(hz, 30, LOCK_ROUNDING.quality), 5) }
+  assert.equal(refreshesPerFrame(165, 0), 1, 'Max is every refresh')
+})
+/** A pacer at `fps` fed a display at `hz` (Gaussian jitter `sd`), from the first refresh: its drawn frames' refresh counts, after the first second. */
+const lockOn = (hz, fps, rounding, seconds = 20, sd = 0.3) => {
+  const p = createFramePacer(fps, rounding)
+  const t = refreshes(hz, seconds, sd).filter((now) => p.due(now))
+  return { p, v: vsyncsOf(t.filter((x) => x > 1000), hz), drawn: t.length }
+}
+check('the divisor pacer on 60, 120, 144 and 165 Hz: it measures the refresh and draws every n-th one, n from the table (#704)', () => {
+  for (const [hz, nq, np] of [[60, 2, 1], [120, 4, 2], [144, 4, 2], [165, 5, 3]]) {
+    for (const [mode, fps, n] of [['quality', 30, nq], ['performance', 60, np]]) {
+      const { p, v } = lockOn(hz, fps, LOCK_ROUNDING[mode])
+      assert.ok(Math.abs(p.period - 1000 / hz) < 0.05, `${hz} Hz ${mode}: measured ${p.period} ms`)
+      assert.equal(p.vsyncs, n, `${hz} Hz ${mode}`)
+      assert.ok(Math.abs(p.lockedFps - hz / n) < 0.3, `${hz} Hz ${mode}: lockedFps ${p.lockedFps}`)
+      assert.equal(v.filter((k) => k !== n).length, 0, `${hz} Hz ${mode}: refresh counts ${[...new Set(v)].join(', ')} (want only ${n})`)
+    }
+  }
+})
+check('a page always behind (every drawn frame 4 refreshes at 165 Hz) keeps the refresh it measured, and the lock with it', () => {
+  const p = createFramePacer(60, LOCK_ROUNDING.performance), ms = 1000 / 165
+  let i = 0
+  for (; i < 165; i++) p.due(i * ms) // a light page: every refresh offered, 165 Hz learned
+  assert.ok(Math.abs(p.period - ms) < 0.02)
+  // Heavy: the browser offers only every fourth refresh (each one drawn, all late).
+  // (The first may fall a refresh after the light page's last frame, early, and be let go by.)
+  let drawn = 0
+  for (let k = 0; k < 400; k++, i += 4) if (p.due(i * ms)) drawn++
+  assert.ok(drawn >= 399, `${drawn} of 400 drawn`)
+  assert.ok(Math.abs(p.period - ms) < 0.02, `still ${ms.toFixed(3)} ms, not ${p.period}`)
+  assert.equal(p.vsyncs, 3, '55 fps is still the lock')
+})
+check('moved to another display: 165 Hz to 60 Hz is measured again (the meter alone, and after redetect at once)', () => {
+  const p = createFramePacer(30, LOCK_ROUNDING.quality)
+  let t = 0
+  for (let i = 0; i < 330; i++) p.due((t += 1000 / 165))
+  assert.equal(p.lockedFps, 33)
+  // On its own: a 60 Hz run is no whole multiple of 6.06 ms, and two estimates in a row agree on it.
+  for (let i = 0; i < 120; i++) p.due((t += 1000 / 60))
+  assert.ok(Math.abs(p.period - 1000 / 60) < 0.05, `re-measured ${p.period}`)
+  assert.equal(p.lockedFps, 30)
+  // And 60 to 120 Hz after redetect (the window's screen changed, features/pacing.ts): the first estimate is taken.
+  p.redetect()
+  for (let i = 0; i < 40; i++) p.due((t += 1000 / 120))
+  assert.ok(Math.abs(p.period - 1000 / 120) < 0.05, `after redetect ${p.period}`)
+  assert.equal(p.vsyncs, 4)
+})
+check('the refresh meter shared by a new rate keeps what it measured (features/pacing.ts makes a pacer per rate)', () => {
+  const meter = createRefreshMeter()
+  const a = createFramePacer(30, LOCK_ROUNDING.quality, meter)
+  for (let i = 0; i < 100; i++) a.due(i * (1000 / 144))
+  const b = createFramePacer(60, LOCK_ROUNDING.performance, meter)
+  assert.ok(Math.abs(b.period - 1000 / 144) < 0.05)
+  assert.equal(b.lockedFps, 72)
+})
+check('30 fps lock on a 60 Hz display (jittered): exactly 30 frames a second, 33.3 ms apart', () => {
+  const t = run(30, 60, 10)
+  assert.ok(Math.abs(t.length - 300) <= 1, `${t.length} frames in 10 s`)
+  for (let i = 1; i < t.length; i++) assert.ok(Math.abs(t[i] - t[i - 1] - 33.333) < 2.5, `gap ${t[i] - t[i - 1]}`)
+})
+check('30 fps lock on 120 Hz, 60 on 60 Hz: exactly 30 and 60 a second; on 144 Hz the whole fractions, 36 and 72 (no drift)', () => {
+  assert.ok(Math.abs(run(30, 120, 10).length - 300) <= 1)
+  assert.ok(Math.abs(run(30, 144, 10).length - 360) <= 2, `${run(30, 144, 10).length}`)
+  assert.equal(run(60, 60, 10, 0).length, 600)
+  assert.ok(Math.abs(run(60, 144, 10).length - 720) <= 2, `${run(60, 144, 10).length}`)
+})
+check('a stall restarts the schedule: no burst of catch-up frames afterwards', () => {
+  const p = createFramePacer(30)
+  assert.equal(p.due(0), true); assert.equal(p.due(33.4), true); assert.equal(p.due(66.7), true)
+  assert.equal(p.due(1500), true, 'the first frame after a 1.4 s stall')
+  assert.equal(p.due(1516.7), false, 'the next refresh waits')
+  assert.equal(p.due(1533.4), true)
+  p.reset(); assert.equal(p.due(2000), true); assert.equal(p.due(2001), false)
+})
 check('30 on 60 Hz with Gaussian rAF jitter (sd 1.2 ms): every frame two refreshes apart for a minute (#704)', () => {
   const p = createFramePacer(30)
   const t = refreshes(60, 60, 1.2).filter((now) => p.due(now))
@@ -357,7 +421,8 @@ check('30 on 120 Hz: the pacer learns the refresh and draws every fourth one, ji
   const p = createFramePacer(30)
   const t = refreshes(120, 20, 0.6).filter((now) => p.due(now))
   assert.ok(Math.abs(p.period - 1000 / 120) < 0.3, `learned ${p.period}`)
-  const v = vsyncsOf(t, 120).slice(4)
+  // (Its first estimate comes after 16 refreshes, the fifth frame: the frames before it are on the 60 Hz it assumed.)
+  const v = vsyncsOf(t, 120).slice(6)
   assert.equal(v.filter((n) => n !== 4).length, 0, `${[...new Set(v)].join(', ')}`)
 })
 check('fixed step: 120 Hz at 60 fps is 2 steps a frame, 240 Hz at 30 fps is 8, alpha stays in [0, 1)', () => {

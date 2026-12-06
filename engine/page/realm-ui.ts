@@ -68,7 +68,7 @@ export interface RealmPage extends RealmLookOptions {
   graphics?: {
     presets: readonly string[]; get(): string; set(preset: string): void
     /** The resolution (main.ts `resolve`) and the frame rate: `target` is the frames a second drawing is held to (features/pacing.ts) and dynamic resolution steers for (0: the screen's own). */
-    resolution?: { rates: readonly number[]; get(): { scale: number; auto: boolean; target: number; fixed: boolean }; set(to: { scale?: number; auto?: boolean; target?: number }): void }
+    resolution?: { rates: readonly number[]; get(): { scale: number; auto: boolean; target: number; fixed: boolean; lockedFps?: number; refreshHz?: number }; set(to: { scale?: number; auto?: boolean; target?: number }): void }
     /** The look's motion blur strength (features/pacing.ts), 0 (off) to 1 (the frame rate's film shutter). Zero under reduced motion whatever it says. */
     motionBlur?: { get(): number; set(strength: number): void }
     /** Image upscaling engine (taa.ts + main.ts): TSR/FSR temporal, FSR 1 EASU spatial, or Off, plus quality presets & RCAS sharpness. */
@@ -124,7 +124,7 @@ const ENGINE_SOUND_TITLES: Record<EngineSound, string> = {
   shared: 'Shared: one engine sound for every car',
   sim: "Simulated: each car's own engine, simulated from its design (still being made to sound real)",
 }
-const RATE_TITLES: Record<number, string> = { 30: 'A steady 30 FPS: the most detail, film-like with motion blur', 60: 'A steady 60 FPS', 0: 'Every refresh the screen offers' }
+const RATE_TITLES: Record<number, string> = { 30: 'A steady 30 FPS or just over, a whole fraction of your screen\'s refresh: the most detail, film-like with motion blur', 60: 'A steady rate near 60 FPS, a whole fraction of your screen\'s refresh', 0: 'Every refresh the screen offers' }
 const UPSCALE_NAMES: Record<UpscaleMode, string> = { tsr: 'TSR', easu: 'Spatial', off: 'Off' }
 const UPSCALE_TITLES: Record<UpscaleMode, string> = {
   tsr: 'Temporal Super-Resolution + FSR EASU & RCAS (best image quality)',
@@ -208,6 +208,7 @@ const STYLE = /* css */ `
 #realm .sky :is(.res-fps, .res-manual, .res-upscale, .blur-amount) { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky h3 { margin: 0; font: 600 12px/1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 #realm .sky .sub output { font-size: 16px; }
+#realm .sky .sub output.fps-here { font-size: 12px; white-space: nowrap; opacity: 0.8; }
 #realm .sky .rates { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
 #realm .sky .upscale-modes { grid-auto-flow: column; grid-template-columns: 0.95fr 1.3fr 0.85fr; }
@@ -393,7 +394,7 @@ export function realmControls(page: RealmPage) {
         </div>
       </div>` : ''}
       ${page.graphics.resolution ? `<div class="res-fps">
-        <header class="sub g"><h3>Frame rate</h3></header>
+        <header class="sub g"><h3>Frame rate</h3><output class="fps-here" aria-live="off"></output></header>
         <div class="vx-toggle-group rates" role="radiogroup" aria-label="Frame rate">
           ${page.graphics.resolution.rates.map((r) => `<label title="${RATE_TITLES[r] ?? `A steady ${r} FPS`}"><input type="radio" name="realm-rate" value="${r}">${r ? `${r} FPS` : 'Max FPS'}</label>`).join('')}
         </div>
@@ -568,10 +569,14 @@ export function realmControls(page: RealmPage) {
   const showBlur = (strength: number) => { const at = String(Math.round(strength * 100)); if (blurIn && !blurIn.matches(':active') && blurIn.value !== at) blurIn.value = at; if (blurOut) blurOut.value = at === '0' ? 'Off' : `${at}%` }
   blurIn?.addEventListener('input', () => { page.graphics?.motionBlur?.set(Number(blurIn.value) / 100); showBlur(Number(blurIn.value) / 100) })
   // Dynamic resolution On/Off: On steers resolution to hold the frame rate; Off pins it where the slider/preset stands.
-  let sizing = false, shownRes = '', shownUp = ''
+  let sizing = false, shownRes = '', shownUp = '', shownFps = ''
+  const fpsOut = root.querySelector<HTMLOutputElement>('output.fps-here')
   const syncRes = () => {
     if (!res || !resAuto || !resManual || !resIn || !resOut) return
     const r = res.get(), at = String(Math.round(r.scale * 100)), u = up?.get()
+    // What the chosen rate gives on this screen (features/pacing.ts, #704): a whole fraction of its measured refresh.
+    const here = r.lockedFps ? (r.target ? `${Math.round(r.lockedFps)} fps on this display` : `Up to ${Math.round(r.lockedFps)} fps here`) : ''
+    if (fpsOut && here !== shownFps) { shownFps = here; fpsOut.value = here }
     const key = `${at},${r.auto},${r.target},${r.fixed},${u?.preset ?? ''}`
     if (key !== shownRes) {
       const toggled = resManual.hidden !== r.auto

@@ -1239,7 +1239,7 @@ async function main() {
   if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
-    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed }), set: resolve },
+    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed, lockedFps: pacing.lockedFps, refreshHz: pacing.refreshHz }), set: resolve },
     motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => pacing.setMotionBlur(strength) },
     upscaler: {
       modes: UPSCALE_MODES,
@@ -1263,7 +1263,7 @@ async function main() {
   // With the frame-pace probe on (`?pace=1`, #704) the clock is also the probe's: a fifth phase (pace-probe.ts
   // `PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs time the probe's GPU buckets. The probe
   // stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
-  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, rate: () => pacing.rate, clocked: gpu.canTime })
+  paceProbe.start({ on: query.get('pace') === '1', frames: Number(query.get('pace-frames')) || undefined, targetMs: () => pacing.interval, refreshMs: () => pacing.refreshMs, clocked: gpu.canTime })
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
     resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
@@ -1680,7 +1680,7 @@ async function main() {
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
     shot?.after(dt)
-    const budget = pacing.rate ? Math.max(1000 / pacing.rate, screenMs) : fastestMs
+    const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
     if (!discontinuity) steer(budget, gap, resting)
     // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
     stepSpells(dt)
@@ -5972,7 +5972,7 @@ async function main() {
     raceTuner,
     perf: {
       get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile },
-      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) },
+      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) }, get lockedFps() { return pacing.lockedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
       get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
     },
     rubber: { get stamped() { return tireRubber.stamped } },
