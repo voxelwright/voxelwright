@@ -175,11 +175,11 @@
     "component": 0
   },
   "maskSha256": {
-    "front": "5cdbb296bcf80c85c893e840ceaeae3790ba48176db12a257b78f97f2ffe8fc7",
-    "rear": "fc624cbc91b6f188c0245fa5b4dca33a853d9ad6d8448ab5602c615d6c4c973d",
+    "front": "ece38286fcb8af586dd9acc1b07438fa00df4c8116dbd5f3801cd701d204848f",
+    "rear": "f5310038b1674efe79645ffc9e2723d189626c383343acdca8cac79d3a937473",
     "left": "84548fa2b5968e7b60e02818dba1e7856196437d0e526e4f6bcd0fc4e3224561",
     "right": "84548fa2b5968e7b60e02818dba1e7856196437d0e526e4f6bcd0fc4e3224561",
-    "top": "42e2c7463c179e6995fbe1b9dec4aabb624011d13675d172aaca59ffdf61b1e3"
+    "top": "2d379329621fede2ca8dd6b394ee7e57b8b7ee75ee2e91ed6a7e4af5cb1c8e0f"
   },
   "seeds": [],
   "marks": []

@@ -142,7 +142,7 @@
     }
   },
   "review": "Pearl-white studio source (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, backlight and side glass with the black B-pillar as trim; thin headlamp blades (traced in the top view too, which owns their up-facing faces) and the full-width tail lamp bar; front and rear plate pockets; the black roof (a dark glass-look panel in the references, mid-grey in the texture) traced as trim in the top, front and rear views so every paint keeps a black roof; lower grille, arch mouldings, mirrors and diffuser as trim from the seed. Mask written back from the semantic cut.",
-  "sourceSha256": "5883d3ef8ef6088b82c378df2a8b54410edfeab43972cd0d7d058a0e0ea4cc88",
+  "sourceSha256": "60981f9f508c80506494c8a2df340ad6b9b3a49be9037af6bbdce5f78788b305",
   "components": [
     3356984,
     140,
@@ -175,11 +175,11 @@
     "component": 0
   },
   "maskSha256": {
-    "front": "14a1a3d171b388e934b55f3fac48a8e56edb7d1fadbaf4d8760abf8e4ca11676",
-    "rear": "f76d182b8d4ffcd10f8df73e8781895a514abc906c509bb8e479813a8f7294a5",
-    "left": "a0f317a2d8e6906463f3a19a7bb39fa51533614c7e9774e08affbcaaa06f4d26",
-    "right": "a0f317a2d8e6906463f3a19a7bb39fa51533614c7e9774e08affbcaaa06f4d26",
-    "top": "4f1e6b44c0731997a888a8507682a9eebbcc9a546225523597f08e9f057fc39b"
+    "front": "5ea4e129c60939a5b4a6616a2fb2a12e297ea1d67d592910c9f433223279487b",
+    "rear": "f664aa4b1c523ff22d4bae90a4d203ac02d3b67480f8c1c0c61e0dd7abb20732",
+    "left": "10616c4b861b007196cb0fd61de71ad710d53439bfb2d72e05710bbe1404c9e3",
+    "right": "10616c4b861b007196cb0fd61de71ad710d53439bfb2d72e05710bbe1404c9e3",
+    "top": "cbc459a31f24c027cb1ea8fcab31ec9bd3716c2b18b886af3dd42b9c66fa5bd4"
   },
   "seeds": [],
   "marks": []

@@ -19,6 +19,7 @@ import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mj
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID, heroSubrole } from '../page/hero-limits.mjs'
 import { HERO_VEHICLES, heroLamps, heroVehicle } from './hero-vehicles.mjs'
 import { buildHeroEquipment } from './hero-equipment.mjs'
+import { lampMirrorFault } from './lamp-mirror.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
 const DEFAULT_MASKS_ROOT = new URL('./masks/', import.meta.url)
@@ -54,6 +55,9 @@ export function reviewedHeroRecipe(id, glbBytes, pose, { masksRoot = DEFAULT_MAS
     views[name] = decodeReviewedHeroMask(name, png, recipe.maskSha256[name])
     hash.update(png)
   }
+  // A lamp pair is two of the same lamp: a lopsided mask is refused here, before the cut and the bake draw it (m21, #584).
+  const lopsided = lampMirrorFault(views, recipe.lampMirror, id)
+  if (lopsided) throw new Error(lopsided)
   return { ...recipe, id, masks: views, cacheKey: hash.digest('hex') }
 }
 
