@@ -4,7 +4,7 @@
 //
 //   node test/mind.mjs [--out picture.png]
 //   node test/mind.mjs --real [--keep] [--model haiku] [--only id,id]   asks the real model each case (the owner's subscription: sixteen short replies), and keeps what comes
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { key } from '../mind/door.mjs'
@@ -37,6 +37,11 @@ if (has('real')) {
   reader.close()
   if (has('keep')) writeFileSync(KEPT, JSON.stringify(kept, null, 1) + '\n')
   process.exit(failures.length ? 1 : 0)
+}
+
+if (!existsSync(new URL('../page/core.wasm', import.meta.url))) {
+  console.error('Missing engine/page/core.wasm. Build it with npm --prefix engine run core.')
+  process.exit(1)
 }
 
 // What a model answered, read: each kept reply holds what its case asks of any reply.
@@ -134,7 +139,16 @@ let server = await serve('/dev/null', ['--world', file])
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const send = async (path, init) => { for (;;) { const r = await fetch(`${server.url}/world/${path}`, init); if (r.status === 429) { await wait(400); continue } return r.ok ? r.json() : { refused: r.status, why: await r.text() } } }
 const get = (path) => send(path), post = (path, body) => send(path, { method: 'POST', body: JSON.stringify(body) })
-const until = async (what, ask, ms = 5000) => { for (const began = Date.now(); Date.now() - began < ms; await wait(50)) { const v = await ask(); if (v) return v } throw new Error(`never: ${what}`) }
+const waitScale = Number(process.env.MIND_WAIT_SCALE ?? 3)
+const until = async (what, ask, ms = 5000) => {
+  const timeout = ms * waitScale
+  if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('MIND_WAIT_SCALE must give a finite, positive wait')
+  for (const began = performance.now(); performance.now() - began < timeout; await wait(50)) {
+    const v = await ask()
+    if (v) return v
+  }
+  throw new Error(`never: ${what}`)
+}
 const rule = (id, source) => post('ask', { by: 'tester', rule: { id, name: id, source } })
 const how = async (id) => (await get('rules')).find((r) => r.id === id)
 const around = () => get('around?by=wren&within=1200')
