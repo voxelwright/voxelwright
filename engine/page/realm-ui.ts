@@ -446,7 +446,7 @@ export function realmControls(page: RealmPage) {
       <div class="act" data-play-key>
         <div class="fly">
           <button class="vx-button up" type="button" aria-label="Fly up">Up</button>
-          <button class="vx-button down" type="button" aria-label="Fly down">Down</button>
+          <button class="vx-button down" type="button" aria-label="Fly down" hidden>Down</button>
         </div>
         <button class="vx-button use" type="button" data-vx-kind="main" aria-label="Use the tool">Use</button>
       </div>
