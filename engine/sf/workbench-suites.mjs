@@ -3,6 +3,7 @@
 // scenarios and lights in `engine/page/workbench-vehicle.ts` and `engine/page/workbench-lights.ts`.
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { strobePhase } from '../page/workbench-camera.ts'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
 import { CITY_SHOTS, NIGHT_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS } from './workbench-shots.mjs'
 
@@ -106,5 +107,8 @@ export function resolveWorkbenchSuite(suiteOrPath, shotFilter = null) {
   if (!shots.length) {
     throw new Error(`Suite "${suiteName}" resolved to 0 shots`)
   }
+  // Every shot carries the strobe phase it is taken in (#584), the default's name when its spec says none, and a name
+  // that is no phase fails here, before any GPU time is spent.
+  shots = shots.map((s) => ({ ...s, strobe: strobePhase(s.strobe) }))
   return { suite: suiteName, assetId, glb, shots }
 }

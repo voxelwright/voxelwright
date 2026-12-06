@@ -4,15 +4,18 @@
 //    lamps off (`night-tail-off`), or, with no off frame, against the road beside it in the same frame.
 //  - head: the light a lit headlamp (`night-head-on`) adds to the road ahead, against `night-head-off`; with no off
 //    frame it is unmeasured (street lamps light the road beside the car too, so one frame cannot say).
-//  - strobes (livery cars only): a lit strobe lens must come with a coloured glow round it. The workbench clock is not
-//    pinned (`patrolPulseMask(seconds)`: each colour is lit about 24% of the time), so a frame that caught a colour
-//    dark says nothing about it: that colour is unmeasured in the frame, and in the capture when no frame caught it lit.
-import { mkdirSync, writeFileSync } from 'node:fs'
+//  - strobes (livery cars only): a lit strobe lens must come with a coloured glow round it. Every capture pins its
+//    strobes (`strobe` in the run manifest, sf/workbench.mjs: the mask the page draws, never the clock's), and the
+//    gate reads only the frames the manifest says had that colour pinned lit, in the livery. A pinned-lit frame with
+//    no glow is a failure; no such frame (an old capture with no manifest, or no strobe shot) leaves it unmeasured.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PATROL_OVERRIDES } from '../cars/patrol-cuts.mjs'
 import { heroLamps } from '../hero-vehicles.mjs'
 import { writePng } from '../detail.mjs'
+import { strobeLights } from '../../page/workbench-camera.ts'
 import { blobsIn, blueLead, boxOf, lumaAt, meanIn, readShot, redLead } from './lamp-frames.mjs'
+import { NIGHT_VARIANT } from './night-shots.mjs'
 
 /** The least red lead (0..255) a lit tail lamp adds to the road band behind it. Source: the on-axis captures of 2026-12-05 read 9.3 (pious) to 19.7 (adler) over the lamps-off frame, and 0.0 with `lampGlowGain` 0. */
 export const MIN_TAIL_SPILL = 4
@@ -33,7 +36,7 @@ export const CONTROL_BAND = Object.freeze([0.1, 0.9])
 const SHOTS = Object.freeze({
   tail: { on: ['night-tail-on', 'city-night-braking'], off: ['night-tail-off'] },
   head: { on: ['night-head-on'], off: ['night-head-off'] },
-  strobe: { on: ['night-head-on', 'night-tail-on', 'patrol-night-front', 'city-night-front', 'city-night-braking'] },
+  strobe: { on: ['night-strobe-red', 'night-strobe-blue', 'patrol-night-front', 'patrol-night-front-blue'] },
 })
 
 /** The strobe colours a car's livery declares, by hero id (`equipment` in its cuts): none for a car with no livery. */
@@ -118,17 +121,31 @@ export function strobeGlow(img, colour) {
   return { glow, core }
 }
 
+/** The run manifest's shots by name (`{ strobe: { phase, mask }, variant }` each), or an empty map where it is missing or unreadable. */
+function manifestShots(captureDir) {
+  const file = join(captureDir, 'manifest.json')
+  if (!existsSync(file)) return new Map()
+  try { return new Map((JSON.parse(readFileSync(file, 'utf8')).shots ?? []).map((s) => [s.name, s])) } catch { return new Map() }
+}
+
 function measureStrobes(id, captureDir) {
   const colours = strobeColours(id)
   if (!colours.length) return []
-  const frames = SHOTS.strobe.on.map((name) => ({ name, img: readShot(captureDir, name) })).filter((f) => f.img)
+  const shots = manifestShots(captureDir)
   return colours.map((colour) => {
+    const kind = `strobe-${colour}`
+    // The frames this colour was pinned lit in, in the car's livery: nothing else says anything about a strobe.
+    const frames = SHOTS.strobe.on
+      .filter((name) => { const m = shots.get(name); return m && Number.isInteger(m.strobe?.mask) && strobeLights(m.strobe.mask, colour) && m.variant === NIGHT_VARIANT[id] })
+      .map((name) => ({ name, img: readShot(captureDir, name) })).filter((f) => f.img)
+    if (!frames.length) return { kind, status: 'unmeasured', note: `strobe ${colour}: no frame with it pinned lit${shots.size ? '' : ' (no run manifest: the phase was not pinned)'}` }
     const reads = frames.map((f) => ({ name: f.name, ...strobeGlow(f.img, colour) }))
     const lit = reads.filter((r) => r.glow >= MIN_STROBE_GLOW)
     const hardEdged = reads.filter((r) => r.core >= MIN_LENS_CORE && r.glow < MIN_STROBE_GLOW)
-    if (hardEdged.length) return { kind: `strobe-${colour}`, status: 'fail', measure: hardEdged[0].glow, limit: MIN_STROBE_GLOW, note: `strobe ${colour}: lit lens with no glow round it in ${hardEdged[0].name}` }
-    if (lit.length) return { kind: `strobe-${colour}`, status: 'pass', measure: Math.max(...lit.map((r) => r.glow)), limit: MIN_STROBE_GLOW, note: `strobe ${colour}: glow ${Math.max(...lit.map((r) => r.glow))} px in ${lit[0].name}` }
-    return { kind: `strobe-${colour}`, status: 'unmeasured', note: `strobe ${colour}: ${frames.length ? `dark in all ${frames.length} frames (the phase is not pinned)` : 'no night frame'}` }
+    if (hardEdged.length) return { kind, status: 'fail', measure: hardEdged[0].glow, limit: MIN_STROBE_GLOW, note: `strobe ${colour}: lit lens with no glow round it in ${hardEdged[0].name}` }
+    if (lit.length) return { kind, status: 'pass', measure: Math.max(...lit.map((r) => r.glow)), limit: MIN_STROBE_GLOW, note: `strobe ${colour}: glow ${Math.max(...lit.map((r) => r.glow))} px in ${lit[0].name}` }
+    const best = Math.max(...reads.map((r) => r.glow))
+    return { kind, status: 'fail', measure: best, limit: MIN_STROBE_GLOW, note: `strobe ${colour}: pinned lit but only ${best} px of glow in ${reads.map((r) => r.name).join(', ')}` }
   })
 }
 
@@ -148,7 +165,7 @@ export const gate = {
   id: 'night-spill',
   defects: ['M9'],
   reads: 'capture',
-  // Blocking: the old patrol fails for real; strobes stay unmeasured until the workbench clock is pinned.
+  // Blocking: the old patrol fails for real, and so does a strobe pinned lit that glows nowhere.
   blocking: true,
   async run({ id, captureDir }) {
     const parts = []
