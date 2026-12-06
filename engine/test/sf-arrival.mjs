@@ -1,4 +1,4 @@
-// The arrival in San Francisco (#711, page/homecoming.ts, entry.ts `arrive`, `?arrival=1`): once the realm is ready
+// The arrival in San Francisco (#711, page/homecoming.ts, entry.ts `arrive`, on by default, `?arrival=0` turns it off): once the realm is ready
 // the map opens over downtown and comes down in a few swift drops onto the player.
 //
 //   - A returning player (a saved place at Washington Square, their last car, the garage's blue coupe) lands within
@@ -52,11 +52,23 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
     const tick = () => { const e = globalThis.engine; if (e?.pose && e.explore?.state === 'going') { eyes.push(e.pose.y); at.push([e.pose.x, e.pose.y, e.pose.z]) } requestAnimationFrame(tick) }
     requestAnimationFrame(tick)
   })
+  // The street not in yet, as on the owner's phone (see `trip`): while `__unloaded` says so, the page's core holds
+  // nothing in a square round a place, whatever has really come in there. (Only the page's own core: no worker's.)
+  await ctx.addInitScript(() => {
+    const real = WebAssembly.instantiateStreaming
+    WebAssembly.instantiateStreaming = async (...a) => {
+      const got = await real.apply(WebAssembly, a), ex = got.instance.exports
+      if (typeof ex.world_kind !== 'function') return got
+      const exports = Object.assign(Object.create(null), ex), kind = ex.world_kind
+      exports.world_kind = (x, y, z) => { const h = globalThis.__unloaded; return h && performance.now() < h.until && Math.abs(x - h.x) < h.r && Math.abs(z - h.z) < h.r ? 0 : kind(x, y, z) }
+      return { module: got.module, instance: { exports } }
+    }
+  })
   if (records) await ctx.addInitScript((blob) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('voxelwright.save', blob); sessionStorage.setItem('seeded', '1') } }, saved(records))
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.goto(`${site.url}/sf/index.html?arrival=1`)
+  await page.goto(`${site.url}/sf/index.html`)
   await page.waitForFunction(() => globalThis.engine?.homecoming, null, { timeout: 120_000 })
   const began = Date.now()
   const frames = [], held = new Set(), states = new Set()
@@ -101,6 +113,33 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   return { page, ctx, got, ms, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title }
 }
 
+/**
+ * A trip from the map comes down as the arrival does, to the player on foot (owner's report, 2026-12-05: on an iPhone
+ * a map trip left them 26 m over Folsom Street, with 3,288 tiles still to come, and nothing ever set them down). From
+ * Washington Square to a café on the Great Highway, the street there not in for its first 9 s (`__unloaded`, longer
+ * than the trip used to wait), with a tap to hurry it along a second in: the trip waits for ground to stand on however
+ * long it takes, and never sets them down flying.
+ */
+async function trip(r, where) {
+  const going = r.page.evaluate(async () => {
+    const e = globalThis.engine, to = { x: 43_100, z: 69_267 }, ys = []
+    globalThis.__unloaded = { x: to.x * 10, z: to.z * 10, r: 1500, until: performance.now() + 9000 }
+    const watch = setInterval(() => ys.push(e.pose.y), 100)
+    const t0 = performance.now()
+    await e.entry.visit(to.x, to.z, 'Andytown Coffee', { cx: e.pose.x, cz: e.pose.z, yaw: 0.3, tilt: 0.95, span: 1800, extrude: 1 })
+    const took = (performance.now() - t0) / 1000
+    clearInterval(watch)
+    await new Promise((r) => setTimeout(r, 1500))
+    const f = e.me.feet
+    return { took, on: !!e.me.on, state: e.explore.state, d: f ? Math.hypot(f.at[0] / 10 - to.x, f.at[2] / 10 - to.z) : null, eyeOver: f ? e.pose.y - f.at[1] / 10 : null, highest: Math.max(...ys) }
+  })
+  await r.page.waitForTimeout(1200)
+  await r.page.mouse.click(200, 300)
+  const t = await going
+  check(t.on && t.state === 'in' && t.d !== null && t.d < 120 && t.eyeOver < 4, `${where}: a map trip to a street not in yet lands the player on foot near the place once it is, not flying over it (${t.on ? 'on foot' : 'flying'}, ${t.state}, ${t.d?.toFixed(0)} m from it, eye ${t.eyeOver?.toFixed(1)} m over the feet, after ${t.took.toFixed(1)} s)`)
+  check(t.highest > 60, `${where}: and comes down from the map's height (highest ${t.highest.toFixed(0)} m)`)
+}
+
 try {
   console.log('\nreturning, desk (1280x720): Washington Square with the blue coupe')
   if (runs('desk')) {
@@ -128,6 +167,7 @@ try {
     await r.page.keyboard.down('KeyW'); await r.page.waitForTimeout(1200); await r.page.keyboard.up('KeyW')
     const up = await r.page.evaluate(() => ({ sit: globalThis.engine.me.limbs?.move?.name ?? null }))
     check(up.sit === null, `walking off, they stand up (${up.sit})`)
+    await trip(r, 'desk')
     await r.ctx.close()
   }
 
@@ -158,6 +198,7 @@ try {
     check(r.through.frames > 30 && r.through.hit === 0, `on the phone too the eye never passes through or grazes something solid on its way down (${r.through.hit} of ${r.through.frames} frames did${r.through.first ? `, first at ${r.through.first}` : ''})`)
     check(r.title.contrast >= 4.5, `the phone's title keeps 4.5:1 over a white wall (${r.title.contrast.toFixed(1)}:1 on ${r.title.plate})`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
+    await trip(r, 'phone')
     await r.ctx.close()
   }
 } finally {

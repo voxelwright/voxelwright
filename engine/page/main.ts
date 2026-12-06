@@ -705,7 +705,7 @@ async function main() {
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
   // The loader's pictures are of the arrival as the realm frames it (sf/loading.mjs): which one this eye is, or none.
   // The arrival (#711) opens on the map, not the first view: the loader is told it has no picture of where the page opens.
-  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') === '1' && query.get('first') !== '1'
+  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') !== '0' && query.get('first') !== '1'
   const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k)) && !arrivalWanted
   loading.view(pictured ? (upright ? 'upright' : 'wide') : null)
   const pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] } = { x: at[0], y: at[1], z: at[2], yaw: (look[0] * Math.PI) / 180, pitch: (Math.max(-90, Math.min(90, look[1])) * Math.PI) / 180 }
@@ -772,9 +772,10 @@ async function main() {
   explores = () => enter(true)
   // voxelwright.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
   // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
-  // The arrival (#711, homecoming.ts; `?arrival=1` until it is the default): once the realm is ready the map opens over
-  // downtown and comes down onto the player where they last were, their last car beside them, instead of the picker.
-  const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored
+  // The arrival (#711, homecoming.ts; on unless `?arrival=0`): once the realm is ready the map opens over downtown and
+  // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the
+  // K3's delivery, a scenario, a place given by the address or a world joined.
+  const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored && !deliveryAsked && !scenarioAsked && !directLL && !joined
   const unveil = arrivalAsked ? veil() : null
   if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright

@@ -432,8 +432,11 @@ export function createEntry(o: EntryNeeds): EntryController {
     ]).then(([a, b]) => Boolean(a || b), () => false)
   }
 
-  /** Finds a verified dry, level, clear-sightline street spot around `(xM, zM)` metres via `arrival.ts`. */
-  const findStreetSpot = (xM: number, zM: number, preferredYaw: number) => {
+  type Spot = { at: V3; yaw: number; pitch: number }
+  /** Finds a verified dry, level, clear-sightline street spot around `(xM, zM)` metres via `arrival.ts`; null while
+   * nothing there has footing (its tiles are not in yet). A trip waits for one: never left flying over the place
+   * (owner's report, 2026-12-05: "abruptly placed in noclip above the location"). */
+  const findStreetSpot = (xM: number, zM: number, preferredYaw: number): Spot | null => {
     const gx = Math.round(xM * M), gz = Math.round(zM * M)
     const stood = findStand({
       host: null,
@@ -442,31 +445,37 @@ export function createEntry(o: EntryNeeds): EntryController {
       ground: o.ground,
       others: [],
     })
-    if (stood) return { at: stood.at, yaw: stood.yaw, pitch: Math.max(-0.18, stood.pitch), onFoot: true }
+    if (stood) return { at: stood.at, yaw: stood.yaw, pitch: Math.max(-0.18, stood.pitch) }
     for (let r = 60; r <= 600; r += 60) {
       for (let k = 0; k < 12; k++) {
         const ang = (k / 12) * Math.PI * 2
         const cx = Math.round(gx + Math.cos(ang) * r), cz = Math.round(gz + Math.sin(ang) * r)
         const f = footing(o.ground, cx, cz)
-        if (f !== null) return { at: [cx, f, cz] as V3, yaw: preferredYaw, pitch: DOWN, onFoot: true }
+        if (f !== null) return { at: [cx, f, cz] as V3, yaw: preferredYaw, pitch: DOWN }
       }
     }
-    const floor = Math.max(0, o.terrainAt(gx, gz), o.feet(gx, gz))
-    return { at: [gx, floor + 260, gz] as V3, yaw: preferredYaw, pitch: -0.22, onFoot: false }
+    return null
+  }
+  /** Looks for footing at a place, at most five times a second; while there is none, asks for its tiles again every 3 s. */
+  const footSeeker = (xM: number, zM: number, yaw: number) => {
+    let tried = -Infinity, asked = performance.now()
+    return (): Spot | null => {
+      const now = performance.now()
+      if (now - tried < 200) return null
+      tried = now
+      const s = findStreetSpot(xM, zM, yaw)
+      if (!s && now - asked > 3000) { asked = now; void streamTarget(xM, zM) }
+      return s
+    }
   }
 
-  const spawnAtSpot = (spot: { at: V3; yaw: number; pitch: number; onFoot: boolean }) => {
+  const spawnAtSpot = (spot: Spot) => {
     resolvedStand = { x: spot.at[0], z: spot.at[2], yaw: spot.yaw }
-    if (spot.onFoot) {
-      if (o.me.on) o.me.walk(false)
-      setPose([spot.at[0], spot.at[1] + EYES + 2, spot.at[2]], spot.yaw, spot.pitch)
-      o.me.view = 'behind'
-      o.me.standOff = 0
-      o.me.walk(true)
-    } else {
-      if (o.me.on) o.me.walk(false)
-      setPose(spot.at, spot.yaw, spot.pitch)
-    }
+    if (o.me.on) o.me.walk(false)
+    setPose([spot.at[0], spot.at[1] + EYES + 2, spot.at[2]], spot.yaw, spot.pitch)
+    o.me.view = 'behind'
+    o.me.standOff = 0
+    o.me.walk(true)
   }
 
   const captureStill = async () => {
@@ -559,7 +568,14 @@ export function createEntry(o: EntryNeeds): EntryController {
       await Promise.race([streamP, timedOut])
       clearTimeout(waitTimer)
       if (cancelled) return
-      const spot = findStreetSpot(target.x, target.z, destYaw)
+      const seek = footSeeker(target.x, target.z, destYaw)
+      let spot = seek()
+      if (!spot) stage.textContent = `Bringing ${destName} in…`
+      while (!spot) {
+        await new Promise((r) => setTimeout(r, 250))
+        if (cancelled) return
+        spot = seek()
+      }
       o.focus(null)
       o.setFov(openFov())
       spawnAtSpot(spot)
@@ -644,7 +660,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
       /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
       let bend: V3 | null = null, swoopEnd: V3 | null = null
-      let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
+      let spot: Spot | null = null
+      const seek = footSeeker(target.x, target.z, destYaw)
       let titleShown = false
 
       const finish = () => {
@@ -655,8 +672,8 @@ export function createEntry(o: EntryNeeds): EntryController {
         o.map?.setDive(null)
         setGoing(false)
         for (const s of stops.splice(0)) s()
-        spot ??= findStreetSpot(target.x, target.z, destYaw)
-        spawnAtSpot(spot)
+        // (Only ever called once there is footing: the skip and the swing wait for it.)
+        spawnAtSpot(spot!)
         o.setFov(openFov())
         if (!titleShown) { titleShown = true; showTitle(destName, entering ? 'San Francisco' : '') }
         times.settled = performance.now()
@@ -669,7 +686,7 @@ export function createEntry(o: EntryNeeds): EntryController {
 
       stops.push(skipping(times.went, !entering, () => {
         cutRequested = true
-        if (streamDone) finish()
+        if (streamDone && (spot ??= seek())) finish()
       }))
 
       // Lift endpoint = exact world pose of `cam0` so Lift → Map Dive has zero jump.
@@ -718,7 +735,9 @@ export function createEntry(o: EntryNeeds): EntryController {
             syncWorldToMap(cam)
 
             if (o.map?.ready) {
-              const mapOpacity = span > dissolveHi ? 1 : span < dissolveLo ? 0 : smooth((span - dissolveLo) / (dissolveHi - dissolveLo))
+              // Down and still no street to stand on: the map comes back over it while it comes in.
+              const waiting = rawU >= 1 && !spot ? smooth((elapsed - DIVE_DUR - 0.3) / 0.6) : 0
+              const mapOpacity = Math.max(waiting, span > dissolveHi ? 1 : span < dissolveLo ? 0 : smooth((span - dissolveLo) / (dissolveHi - dissolveLo)))
               if (mapOpacity > 0.005) {
                 o.map.setDive({ cam, opacity: mapOpacity, target: { x: target.x, z: target.z, name: destName } })
               } else {
@@ -726,9 +745,8 @@ export function createEntry(o: EntryNeeds): EntryController {
               }
             }
 
-            if ((rawU >= 1 || cutRequested) && (streamDone || elapsed > DIVE_DUR + 2.4)) {
+            if ((rawU >= 1 || cutRequested) && (streamDone || elapsed > DIVE_DUR + 2.4) && (spot ??= seek())) {
               o.map?.setDive(null)
-              spot = findStreetSpot(target.x, target.z, destYaw)
               spawnAtSpot(spot)
               swingFrom = { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
               phase = 'swing'
@@ -741,7 +759,7 @@ export function createEntry(o: EntryNeeds): EntryController {
 
           const u = clamp(elapsed / SWING_DUR, 0, 1)
           const e = easeOutCubic(u)
-          const targetEye = spot!.onFoot ? behindAt(spot!.at, spot!.yaw, spot!.pitch, 0) : spot!.at
+          const targetEye = behindAt(spot!.at, spot!.yaw, spot!.pitch, 0)
           setPose(
             mix3(swingFrom!.at, targetEye, e),
             swingFrom!.yaw + turnTo(swingFrom!.yaw, spot!.yaw) * e,
@@ -799,19 +817,22 @@ export function createEntry(o: EntryNeeds): EntryController {
     // Where they will be: the goal itself where a saved place has footing, else the nearest clear street place; and
     // what they are doing near there (a seat, a shop's front), found as soon as the tiles are in, so that the last
     // car is parked beside that.
-    let stood: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null, spotted = false, placeName: string | null = null
+    let stood: Spot | null = null, spotted = false, placeName: string | null = null
     // The street where they will be is drawn up close before the map gives way to it (streamed with the eye's own
     // focus, on the ground there): what is not, comes in all at once as they arrive.
     let nearDone = false
-    const standing = () => {
+    const seek = footSeeker(g.x, g.z, g.yaw)
+    /** Where they will stand, once there is footing there; null until then (the drops wait for it). */
+    const standing = (): Spot | null => {
       if (stood) return stood
       const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
-      const st = f !== null ? { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN, onFoot: true } : findStreetSpot(g.x, g.z, g.yaw)
-      const sp = st.onFoot ? a.spot?.({ at: st.at, yaw: st.yaw }) ?? null : null
+      const st = f !== null ? { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN } : seek()
+      if (!st) return null
+      const sp = a.spot?.({ at: st.at, yaw: st.yaw }) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null
-      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN, onFoot: true } : st
-      if (stood.onFoot) a.ready?.({ at: stood.at, yaw: stood.yaw })
+      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN } : st
+      a.ready?.({ at: stood.at, yaw: stood.yaw })
       void streamTarget(stood.at[0] / M, stood.at[2] / M, stood.at[1] / M + 2).then(() => { nearDone = true })
       return stood
     }
@@ -858,9 +879,10 @@ export function createEntry(o: EntryNeeds): EntryController {
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
       /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
       let bend: V3 | null = null, swoopEnd: V3 | null = null
-      let spot: { at: V3; yaw: number; pitch: number; onFoot: boolean } | null = null
+      let spot: Spot | null = null
       const camAt = (i: number) => (i < 0 ? a.from : plan[i].to)
-      const settle = () => (spot ??= standing())
+      // (Only called once there is footing: the last drop, the skip and the reduced path all wait for `standing()`.)
+      const settle = () => (spot ??= standing()!)
       const finish = () => {
         if (cancelled) { resolve(); return }
         resolvePending = null
@@ -871,7 +893,9 @@ export function createEntry(o: EntryNeeds): EntryController {
         arriving(false)
         for (const s of stops.splice(0)) s()
         const sp = settle()
-        if (!swingFrom) { spawnAtSpot(sp); if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted) }
+        if (!swingFrom) { spawnAtSpot(sp); a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted) }
+        // (Hurried along, the swoop's end at once: behind them, not left up where the map's camera was.)
+        else if (swoopEnd) setPose(swoopEnd, sp.yaw, sp.pitch)
         o.setFov(openFov())
         showTitle(g.name, g.sub ?? placeName ?? '', 3200)
         times.settled = performance.now()
@@ -890,16 +914,16 @@ export function createEntry(o: EntryNeeds): EntryController {
         swingFrom = { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
         spawnAtSpot(sp)
         // (Already sitting, or at the shop, as the camera comes to them.)
-        if (sp.onFoot) a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted)
+        a.landed?.({ at: sp.at, yaw: sp.yaw }, spotted)
         const solid = (x: number, y: number, z: number) => !!o.ground.kind(Math.floor(x), Math.floor(y), Math.floor(z))
-        swoopEnd = sp.onFoot ? clearEye([sp.at[0], sp.at[1] + 16.5, sp.at[2]], behindAt(sp.at, sp.yaw, sp.pitch, 0), solid) : sp.at
+        swoopEnd = clearEye([sp.at[0], sp.at[1] + 16.5, sp.at[2]], behindAt(sp.at, sp.yaw, sp.pitch, 0), solid)
         bend = swoopBend(swingFrom.at, swoopEnd, [sp.at[0], sp.at[1] + 14, sp.at[2]], sp.yaw, solid).ctrl
         // This frame too is drawn from where the map's camera was, not from the body's eyes.
         setPose(swingFrom.at, swingFrom.yaw, swingFrom.pitch)
         seg = plan.length
         began = performance.now()
       }
-      stops.push(skipping(times.went, false, () => { cutRequested = true; if (streamDone) { if (!swingFrom) down(); finish() } }))
+      stops.push(skipping(times.went, false, () => { cutRequested = true; if (streamDone && standing()) { if (!swingFrom) down(); finish() } }))
       o.shot({
         after() {
           if (cancelled) return
@@ -926,11 +950,13 @@ export function createEntry(o: EntryNeeds): EntryController {
               show(d.to, last ? 1 - smooth(t / 0.45) : 1)
             } else show(t < d.s ? between(from, d.to, t / d.s) : d.to)
             const done = t >= d.s + d.hold || (cutRequested && streamDone)
-            // The last drop turns the map into the street: not before the street is there (at most WAIT_MOST more).
+            // The last drop turns the map into the street: not before there is ground there to stand on (however long
+            // that takes, the map held over it), nor before the street round it is drawn (at most WAIT_MOST more).
             const next = seg + 1
-            if (done && next === plan.length - 1 && !(streamDone && nearDone && (a.settled?.() ?? true)) && waited < WAIT_MOST) { waited = Math.max(waited, t - d.s - d.hold); return }
+            const footed = streamDone && !!standing()
+            if (done && next === plan.length - 1 && (!footed || (!(nearDone && (a.settled?.() ?? true)) && waited < WAIT_MOST))) { if (footed) waited = Math.max(waited, t - d.s - d.hold); return }
             if (done && next < plan.length) { seg = next; began = now; a.drop?.(next); return }
-            if (done && (streamDone || t > d.s + d.hold + WAIT_MOST)) {
+            if (done && footed) {
               down()
               if (cutRequested || reduced) finish()
             }
@@ -974,7 +1000,12 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   const visit = (x: number, z: number, name: string, cam?: MapCameraSnapshot): Promise<void> => {
     if (activeRun) return activeRun
-    const run = runMapDive({ x, z, name }, cam).finally(() => { activeRun = null })
+    // A trip from the map comes down as the arrival does (#711): from the map's own camera, in swift drops, to the
+    // player on foot at the nearest clear street place once its tiles are in, never left flying over it (owner's
+    // report, 2026-12-05: "abruptly placed in noclip above the location"). Without the map's camera it dives.
+    const run = (cam && o.map?.ready
+      ? runArrival({ goal: { x, z, yaw: cam.yaw, name, pin: name }, from: { cx: cam.cx, cz: cam.cz, yaw: cam.yaw, tilt: cam.tilt, span: cam.span } })
+      : runMapDive({ x, z, name }, cam)).finally(() => { activeRun = null })
     activeRun = run
     return run
   }
