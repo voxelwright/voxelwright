@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { sculptCoupe } from '../page/car-sculpt.ts'
-import { VehicleDeformation, MAX_DENTS, DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, deformPointCpu, recordImpact, repairVehicle, clearVehicle, getVehicleDamage } from '../page/deform.ts'
+import { VehicleDeformation, ENGINE_FIRE, NEAR_WRECK_WEAR, engineLevel, MAX_DENTS, DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, deformPointCpu, recordImpact, repairVehicle, clearVehicle, getVehicleDamage } from '../page/deform.ts'
 
 const near = (a, b, tolerance = 1e-5) => assert.ok(Math.abs(a - b) <= tolerance, `${a} != ${b} (+/- ${tolerance})`)
 const vector = (a, b, tolerance) => a.forEach((v, i) => near(v, b[i], tolerance))
@@ -24,6 +24,27 @@ const beforeDepth = state.dents[0].depth, beforeRadius = state.dents[0].radius
 assert.equal(tracker.recordImpact(1, body, [69, 15, 20], normal, 65, 8000, cabin), state)
 assert.equal(state.dentCount, 1)
 assert.ok(state.dents[0].depth > beforeDepth && state.dents[0].radius >= beforeRadius)
+
+// #704: a racer burned for most of every race. Three nose contacts at racing speed (14 m/s closing) saturate the look's
+// bonnet damage, which alone used to set the engine alight; the core had spent a fifth of the chassis' crumple reserve.
+// Fire is a near-wreck state only: below it the engine steams, then smokes as the wear grows, and a repair puts it out.
+{
+  const race = new VehicleDeformation()
+  let s
+  for (let k = 0; k < 3; k++) s = race.recordImpact(9, body, [79, 12, 18 + 2 * k], [-1, 0, 0], 140, 16000, cabin)
+  assert.ok(s.hoodDamage >= ENGINE_FIRE, `the old rule burned here: hood ${s.hoodDamage}`)
+  const whole = engineLevel(s.hoodDamage, { wear: 0, wrecked: false }, s.health)
+  const worn = engineLevel(s.hoodDamage, { wear: 0.4, wrecked: false }, s.health)
+  assert.ok(whole >= 0.25 && whole < 0.52, `a whole chassis steams: ${whole}`)
+  assert.ok(worn >= 0.52 && worn < ENGINE_FIRE, `a worn one smokes, not burns: ${worn}`)
+  assert.ok(engineLevel(s.hoodDamage, { wear: NEAR_WRECK_WEAR, wrecked: false }, s.health) >= ENGINE_FIRE, 'near a wreck it burns')
+  assert.ok(engineLevel(s.hoodDamage, { wear: 0.2, wrecked: true }, s.health) >= ENGINE_FIRE, 'a wrecked car (kept whole by a race) burns')
+  for (const wear of [0, 0.25, 0.5, 0.7]) assert.ok(engineLevel(1, { wear, wrecked: false }, 0) < ENGINE_FIRE, `wear ${wear} never burns`)
+  assert.ok(engineLevel(s.hoodDamage, undefined, s.health) >= ENGINE_FIRE, 'a parked car struck to nothing (no word from the core) still burns by its look')
+  assert.ok(engineLevel(s.hoodDamage, undefined, 0.8) < ENGINE_FIRE, 'and does not while its look is mostly whole')
+  race.repairVehicle(9)
+  assert.equal(engineLevel(s.hoodDamage, { wear: 0.5, wrecked: false }, s.health), 0, 'a repair (a race reset) puts it out')
+}
 
 // Independent quaternion forward rotation, nonzero COM/translation, fine cell scale,
 // all rotation components and non-unit input quaternion (normalization is deliberate).

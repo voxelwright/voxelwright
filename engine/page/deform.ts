@@ -38,6 +38,27 @@ export interface CabinBox { min: DeformVec3; max: DeformVec3 }
 export interface Dent { center: Float64Array; radius: number; dir: Float64Array; depth: number }
 /** `hoodDamage` at which a struck engine burns (#37, #584): below it the bonnet steams or smokes and nothing chars. */
 export const ENGINE_FIRE = 0.78
+/** Chassis wear (the core's crumple reserve spent, LIVE's top bits) from which a struck engine may burn (#704): a
+ * substantial blow or two from breaking. Below it a struck engine steams or smokes, however often its front was hit. */
+export const NEAR_WRECK_WEAR = 0.75
+/** The heaviest a struck engine steams with its chassis whole: the front's damage alone never brings smoke (#704). */
+const STEAM_MOST = 0.5
+/**
+ * How a struck engine shows (#37, #584, #704), as the level `puffs.ts` `engine` reads: steam from 0.25, smoke from
+ * 0.52, fire from ENGINE_FIRE. `hoodDamage` (the look's) says how hard the front was struck; it climbs to 1 after a
+ * few contacts, so it alone set a racer alight for most of a race. How near the car is to breaking decides how far
+ * it may go: `chassis` is what the core says (`told.ts` LIVE `wear`, and `wrecked` for a raced car kept whole);
+ * without a word from the core (a parked car the page struck), the look's own `health` stands in for the wear. Fire
+ * is a near-wreck state only; below it the steam turns to smoke as the wear grows.
+ */
+export function engineLevel(hoodDamage: number, chassis: { readonly wear?: number; readonly wrecked?: boolean } | undefined, health: number): number {
+  if (!(hoodDamage > 0)) return 0
+  const told = chassis && Number.isFinite(chassis.wear)
+  const wear = Math.max(0, Math.min(1, told ? chassis.wear! : 1 - (Number.isFinite(health) ? health : 1)))
+  if (chassis?.wrecked || wear >= NEAR_WRECK_WEAR) return Math.min(1, hoodDamage)
+  const most = STEAM_MOST + (ENGINE_FIRE - 0.001 - STEAM_MOST) * (wear / NEAR_WRECK_WEAR)
+  return Math.min(hoodDamage, most)
+}
 export interface DeformState {
   readonly dents: readonly Dent[]
   dentCount: number

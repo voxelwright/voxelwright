@@ -590,7 +590,9 @@ fn a_scene_goes_the_same_wherever_places_are_counted_from() {
         bodies.list.push(Body::new(3, block([3, 3, 3], kind(crate::kinds::STEEL, OWN)), [3, 3, 3], [X - 30, ground + 1, Z + 8]).seat(origin));
         let hook = [(X + 43) as f32, (ground + 80) as f32, Z as f32 + 1.0];
         assert_ne!(bodies.add_rope(0, 2, hook, [(X + 43) as f32, (ground + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
-        let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 40) as f32], 0.0);
+        // Clear of the car's way (z 30 to 48): cars are solid to ragdolls (#704), and a car running someone down goes
+        // one way or another with the last bit of a place, which is not what this scene measures.
+        let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 70) as f32], 0.0);
         let (mut put, mut struck, mut ball) = (Vec::new(), 0, [0.0f64; 3]);
         for frame in 0..150 {
             if hops {
@@ -682,4 +684,50 @@ fn a_scene_goes_the_same_wherever_places_are_counted_from() {
         let from_hook = (0..3).map(|k| (plank[k] - run.4[k] as f64).powi(2)).sum::<f64>().sqrt();
         assert!(from_hook < 26.0 && plank[1] > run.5 as f64 + 30.0, "the plank hangs from its hook: {plank:?}, {from_hook} from it");
     }
+}
+
+/// Someone a car strikes is not left lying inside it (#704: a pedestrian lay across a wrecked racer's boot, half in
+/// it). A ragdoll made where a car's boot is, as the page makes one at the feet of a person the car has just reached,
+/// is put out of the hull and lies on the car or beside it, not in or under it.
+#[test]
+fn a_ragdoll_is_never_left_inside_a_car() {
+    use crate::ragdoll::BoneId;
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let car = living::tests::car(&mut bodies, low);
+    for _ in 0..60 { bodies.advance(1.0 / 60.0); }
+    // The middle of the boot, inside its shell: local x 5 of 42 (the cabin is 10..30), y 3 of 10, z 9 of 18.
+    let at = { let b = living::tests::the(&bodies, car); bodies.origin.told(add(b.pos, turn(b.rot, sub([5.0, 3.0, 9.0], b.com)))) };
+    let id = bodies.ragdoll_spawn(at, 0.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [0.0, -40.0, 30.0], 0.0));
+    for _ in 0..4 * 60 { bodies.advance(1.0 / 60.0); }
+    let b = living::tests::the(&bodies, car);
+    let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(r.ragdoll.bones.iter().filter(|bone| b.holds_place(bone.pos)).count(), 0, "4 s on, no bone of the ragdoll is inside the car");
+    let lying = r.ragdoll.bones[BoneId::Pelvis.index()].pos;
+    assert!(lying[1] >= b.pos[1] - 6.0, "it lies on the street or the car, not under it: pelvis {lying:?}, car {:?}", b.pos);
+}
+
+/// One at rest on a car's roof wakes when the car drives off under it, and is not held up where the car was (#704).
+#[test]
+fn a_ragdoll_on_a_car_that_drives_off_wakes() {
+    use crate::ragdoll::BoneId;
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let car = living::tests::car(&mut bodies, low);
+    for _ in 0..60 { bodies.advance(1.0 / 60.0); }
+    let at = { let b = living::tests::the(&bodies, car); bodies.origin.told(add(b.pos, turn(b.rot, sub([20.0, 10.5, 9.0], b.com)))) };
+    let id = bodies.ragdoll_spawn(at, 0.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [0.0, -3000.0, 0.0], 0.0));
+    let pelvis = |bodies: &Bodies| bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll.bones[BoneId::Pelvis.index()].pos;
+    let mut rested = false;
+    for _ in 0..30 * 60 {
+        bodies.advance(1.0 / 60.0);
+        if bodies.ragdolls.iter().find(|r| r.id == id).unwrap().resting() { rested = true; break }
+    }
+    let middle = living::tests::the(&bodies, car).pos[1];
+    assert!(rested && pelvis(&bodies)[1] > middle, "it came to rest on the car: rested {rested}, pelvis {:?}, car middle at {middle}", pelvis(&bodies));
+    bodies.kick(car, [250.0, 0.0, 0.0]);
+    for _ in 0..2 * 60 { bodies.advance(1.0 / 60.0); }
+    assert!(pelvis(&bodies)[1] < middle - 2.0, "the car went from under it and it fell: pelvis {:?}, car middle was at {middle}", pelvis(&bodies));
 }
