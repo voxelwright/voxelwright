@@ -161,6 +161,8 @@ let checks = [
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['generate-car-glb', 'node', ['test/generate-car-glb.mjs'], false],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],
+  ['workbench-daemon', 'node', ['test/workbench-daemon.mjs'], false],
+  ['heavy-queue', 'node', ['test/heavy-queue.mjs'], false],
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
   ['source-gate', 'node', ['test/source-gate.mjs'], false],
   ['seated-rider', 'node', ['test/seated-rider.mjs'], false],
