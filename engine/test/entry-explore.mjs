@@ -133,7 +133,8 @@ test('entry.ts reduced-motion dive shows #entry-stage over #entry-still and clea
       map: null,
       ensureMap: async () => true,
       leaveFar() {},
-      ground: { within: () => false, feet: () => 100, kind: () => 0 },
+      // Flat ground at 100 cells (a trip waits for footing, never sets anyone down flying).
+      ground: { within: () => true, feet: () => 100, kind: (_x, y) => (y < 100 ? 1 : 0) },
       terrainAt: () => 100,
       day: () => 1,
     })
@@ -204,7 +205,8 @@ test('entry.ts back() during reduced-motion 180 ms post-engage fade still leaves
       map: null,
       ensureMap: async () => true,
       leaveFar() {},
-      ground: { within: () => false, feet: () => 100, kind: () => 0 },
+      // Flat ground at 100 cells (a trip waits for footing, never sets anyone down flying).
+      ground: { within: () => true, feet: () => 100, kind: (_x, y) => (y < 100 ? 1 : 0) },
       terrainAt: () => 100,
       day: () => 1,
     })
