@@ -57,15 +57,14 @@ export async function measureSplit(bytes, { long, fitTall = 0, fitWide = 0, pad 
   return { front: axle(byX.slice(0, 2)), rear: axle(byX.slice(2)), stretch: { tall: +sy.toFixed(3), wide: +sz.toFixed(3) }, archStatus: arches.status }
 }
 
-/** How far the real car's size may stand from the split's wheel and still be drawn as it is. */
-export const OEM_RADIUS_TOLERANCE = 0.04
 /** How much room the real car's tyre must leave under the arch opening, mm. */
 export const OEM_ARCH_ROOM_MM = 8
 
 /**
  * Fitment for each axle of `measured`. `oem` (a size per axle, the real car's) sets the width and sidewall ratio the
- * proposals aim at (a measured reference's `sidewall` wins), and is the pick itself when it is within
- * `OEM_RADIUS_TOLERANCE` of the split's wheel and clears the arch by `OEM_ARCH_ROOM_MM`; else the first proposal is.
+ * proposals aim at (a measured reference's `sidewall` wins), and is the pick itself whenever it clears the arch by
+ * `OEM_ARCH_ROOM_MM` (the split's wheel radius is ignored: the generated wheels run 4-11% small); else `fitKeepingRim`'s
+ * same-rim size, else one inch down (`pick.branch`: real, keep-rim, drop-rim).
  * `spec` (a hero's) is set beside the pick.
  */
 export function fitment(measured, { sidewall, rim, oem, spec } = {}) {
@@ -82,8 +81,15 @@ export function fitment(measured, { sidewall, rim, oem, spec } = {}) {
   const reals = {}
   for (const axle of ['front', 'rear']) reals[axle] = oem?.[axle] ?? (axle === 'rear' ? oem?.front : undefined)
   // The real car's rim diameter is kept on each axle (and the same front and rear when the real car has that): see fitKeepingRim.
+  // The real size is the pick whenever it clears the arch (the split's wheel is the generator's guess, 4-11% small, so its radius decides nothing); only an axle whose real size does not clear needs a fit.
+  const realFit = {}
+  for (const axle of ['front', 'rear']) {
+    const m = measured[axle], real = reals[axle]
+    const o = real ? sized(formatTyreSize(parseTyreSize(real)), m) : null
+    realFit[axle] = { oem: o, fits: !!o && (o.archClearanceMm ?? Infinity) >= OEM_ARCH_ROOM_MM }
+  }
   const keeps = {}
-  for (const axle of ['front', 'rear']) if (reals[axle] && !rim) keeps[axle] = fitKeepingRim(measured[axle], reals[axle])
+  for (const axle of ['front', 'rear']) if (reals[axle] && !rim && !realFit[axle].fits) keeps[axle] = fitKeepingRim(measured[axle], reals[axle])
   const mates = reals.front && reals.rear && parseTyreSize(reals.front).rim === parseTyreSize(reals.rear).rim
   if (mates && keeps.front && keeps.rear && keeps.front.rim !== keeps.rear.rim) {
     // One axle had to give up an inch: the other follows when it can, so the wheels stay the same size front and rear.
@@ -97,13 +103,13 @@ export function fitment(measured, { sidewall, rim, oem, spec } = {}) {
     const rd = real ? tyreDims(real) : null
     const target = { ...m, ...(rd ? { widthMm: rd.width, sidewall: rd.sidewallRatio } : {}), ...(sidewall ? { sidewall } : {}), ...(rim ? { rim } : {}) }
     const proposals = proposeTyres(target, 3)
-    const oemFit = real ? sized(formatTyreSize(parseTyreSize(real)), m) : null
-    const oemFits = !!oemFit && Math.abs(oemFit.radiusVsSplit) <= OEM_RADIUS_TOLERANCE * 100 && (oemFit.archClearanceMm ?? Infinity) >= OEM_ARCH_ROOM_MM
+    const oemFit = realFit[axle].oem
+    const oemFits = realFit[axle].fits && !rim
     const kept = keeps[axle]
-    const off = real ? `the real ${real} is ${oemFit.radiusVsSplit}% off the split's wheel or within ${OEM_ARCH_ROOM_MM} mm of the arch` : 'nearest standard size'
-    const pick = oemFits ? { tyre: oemFit.tyre, why: 'the real car\'s size fits' }
-      : kept ? { tyre: kept.size, droppedRim: kept.droppedRim, why: `${off}; ${kept.why}` }
-      : proposals[0] ? { tyre: proposals[0].size, droppedRim: !!real, why: `${off}${real ? '; no size on the real rim fits, nearest standard size' : ''}` } : null
+    const off = real ? `the real ${real} clears the arch by only ${oemFit.archClearanceMm} mm (needs ${OEM_ARCH_ROOM_MM})` : 'nearest standard size'
+    const pick = oemFits ? { tyre: oemFit.tyre, branch: 'real', why: `the real ${oemFit.tyre} clears the arch by ${oemFit.archClearanceMm ?? 'n/a'} mm (at least ${OEM_ARCH_ROOM_MM}); the split's wheel radius (${oemFit.radiusVsSplit >= 0 ? '+' : ''}${oemFit.radiusVsSplit}%) is the generator's error and decides nothing` }
+      : kept ? { tyre: kept.size, branch: kept.droppedRim ? 'drop-rim' : 'keep-rim', droppedRim: kept.droppedRim, why: `${off}; ${kept.why}` }
+      : proposals[0] ? { tyre: proposals[0].size, branch: real ? 'drop-rim' : 'nearest', droppedRim: !!real, why: `${off}${real ? '; no size on the real rim fits, nearest standard size' : ''}` } : null
     out[axle] = { measured: m, oem: oemFit, proposals, pick, current: spec ? sized(axleOf(spec, axle).tyre, m) : null }
   }
   return out
@@ -116,7 +122,7 @@ function print(label, fit) {
     console.log(`  ${axle}: split radius ${m.radiusMm} mm, width ${m.widthMm} mm, arch ${m.archRadiusMm ?? '-'} mm`)
     for (const p of f.proposals) console.log(`    propose ${p.size.padEnd(10)} outer ${p.outerRadiusMm} mm (${p.radiusErr >= 0 ? '+' : ''}${(p.radiusErr * 100).toFixed(1)}%), sidewall ${p.sidewallRatio}`)
     if (f.oem) console.log(`    real    ${f.oem.tyre.padEnd(10)} outer ${f.oem.outerRadiusMm} mm (${f.oem.radiusVsSplit >= 0 ? '+' : ''}${f.oem.radiusVsSplit}%), sidewall ${f.oem.sidewallRatio}, clears the arch by ${f.oem.archClearanceMm ?? '-'} mm`)
-    if (f.pick) console.log(`    pick    ${f.pick.tyre.padEnd(10)} (${f.pick.why})${f.pick.droppedRim ? ' [RIM DROPPED]' : ''}`)
+    if (f.pick) console.log(`    pick    ${f.pick.tyre.padEnd(10)} [${f.pick.branch}] (${f.pick.why})${f.pick.droppedRim ? ' [RIM DROPPED]' : ''}`)
     if (f.current) console.log(`    entry      ${f.current.tyre.padEnd(10)} outer ${f.current.outerRadiusMm} mm (${f.current.radiusVsSplit >= 0 ? '+' : ''}${f.current.radiusVsSplit}%), sidewall ${f.current.sidewallRatio}, clears the arch by ${f.current.archClearanceMm ?? '-'} mm`)
   }
 }
