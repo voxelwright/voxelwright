@@ -158,6 +158,7 @@ let checks = [
   ['generate-car-glb', 'node', ['test/generate-car-glb.mjs'], false],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
+  ['gates-oracle', 'node', ['test/gates-oracle.mjs'], false],
   ['seated-rider', 'node', ['test/seated-rider.mjs'], false],
   ['drives', 'node', ['test/drives.mjs'], true],
   ['person', 'node', ['test/person.mjs'], true],
