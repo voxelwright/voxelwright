@@ -70,7 +70,7 @@ const { values: opt, positionals } = parseArgs({
     timeout: { type: 'string', default: '600', description: 'with --race: seconds before an unfinished race is given up' },
     judge: { type: 'string', description: 'judge again the rings a run left in this folder (v<speed>/), with no browser' },
     'stall-budget': { type: 'string', description: 'ms: name every hold of the page\'s thread over it in each run (stream-probe.ts `stallsOver`) and exit 1 if any (#704: 8)' },
-    profile: { type: 'boolean', description: 'a CPU profile of the page\'s thread over each rail run (CDP): main.cpuprofile and profile.json (ms a second by function, self and with callees). It costs the thread a little: name work with it, never time frames with it' },
+    profile: { type: 'boolean', description: 'a CPU profile of the page\'s thread over each rail run or the race (CDP): main.cpuprofile and profile.json (ms a second by function, self and with callees). It costs the thread a little: name work with it, never time frames with it' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
 })
@@ -309,6 +309,8 @@ try {
     const counting = await page.waitForFunction(() => { const s = globalThis.engine.features.get('racing').state; return s === 'countdown' || s === 'racing' }, null, { timeout: 180_000, polling: 16 }).then(() => true, () => false)
     if (!counting) throw new Error('the race never reached its countdown')
     await resetRings()
+    const cdp = opt.profile ? await context.newCDPSession(page) : null
+    if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 1000 }); await cdp.send('Profiler.start') }
     const began = Date.now(), before = load()
     const pilotError = await page.evaluate(installRacePilot)
     if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
@@ -322,12 +324,15 @@ try {
       if (Date.now() - last > 20_000) { last = Date.now(); say(`  ${Math.round((Date.now() - began) / 1000)} s: ${state}, ${pilot?.alongM}/${pilot?.lineM} m, ${pilot?.recoveries} recoveries`) }
     }
     pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
+    const profile = cdp ? (await cdp.send('Profiler.stop')).profile : null
+    if (cdp) await cdp.detach().catch(() => {})
     const { pace, stream, sinceFrameMs } = await dumpRings()
     const wallS = (Date.now() - began) / 1000
     const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
     const dir = join(outV, 'race')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace)); writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
+    if (profile) { writeFileSync(join(dir, 'main.cpuprofile'), JSON.stringify(profile)); writeFileSync(join(dir, 'profile.json'), `${JSON.stringify(profileByFunction(profile), null, 1)}\n`) }
     const { paceReport, report, aligned } = judge(pace, stream, line)
     writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, race: opt.course, probe: pace.meta } }, null, 1)}\n`)
     const run = { speed: 'race', repeat: 0, finished: state === 'finished', aligned, contended: !alone, beside: others, load: [before, load()], wallS: Math.round(wallS * 10) / 10, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), pilot, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }

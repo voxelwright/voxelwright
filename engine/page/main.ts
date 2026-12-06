@@ -134,6 +134,7 @@ import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-regist
 import { paceClockWords, paceOn, paceProbe, paceRan, PACE_CLOCK_PHASE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
 import { HELD, streamHeld, streamOn, streamProbe } from './stream-probe.ts'
 import { mergeRows } from './tidy.ts'
+import { refitLook, type RefitPiece } from './refit-look.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -3283,6 +3284,8 @@ async function main() {
     }
   }
   let smoothAsked = 0
+  /** `?refitnow=1`: a damaged look's square faces made on this thread at once, as before #704 (refit-look.ts). */
+  const refitNow = query.get('refitnow') === '1'
   const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; timer: ReturnType<typeof setTimeout> }>()
   let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
   /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
@@ -3339,28 +3342,15 @@ async function main() {
       smoothing.get(born)?.push(piece)
       return piece
     },
+    // A damaged look's faces come from the smoother; the piece keeps its own until then (refit-look.ts, #704).
     refitLook: (piece, kinds, size, surface) => {
-      const sizeTuple: [number, number, number] = [size[0], size[1], size[2]]
-      const cached = lookFaces.get(kinds)?.get(sizeTuple.join())
-      piece.born.size = sizeTuple
-      piece.skin = kinds
-      if (cached?.smooth) {
-        piece.born.cells = cached.cells
-        falling.refit(piece, cached.faces, cached.smooth)
-        return
-      }
-      const quick = thing(kinds, sizeTuple)
-      piece.born.cells = quick.cells
-      falling.refit(piece, quick.faces, undefined)
-      const freshBorn: Born = {
-        ...piece.born,
-        size: sizeTuple,
-        com: [...piece.born.com],
-        low: [...piece.born.low],
-        faces: quick.faces,
-      }
-      smoothen(kinds, sizeTuple, freshBorn, 15_000, surface)
-      smoothing.get(freshBorn)?.push(piece)
+      refitLook(piece, kinds, size, surface, {
+        cached: (k, sz) => lookFaces.get(k)?.get(sz.join()),
+        refit: (p, faces, smooth) => falling.refit(p as Piece, faces, smooth),
+        thing,
+        smoothen: (k, sz, born, surf) => { smoothen(k, sz, born, 15_000, surf); const waiting = smoothing.get(born); return waiting ? { waiting: waiting as RefitPiece[] } : null },
+        now: refitNow,
+      })
     },
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
