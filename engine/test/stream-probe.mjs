@@ -22,7 +22,7 @@ const tick = () => new Promise((r) => setImmediate(r))
 
 await ok('off, every hook records nothing', () => {
   assert.equal(streamOn(), false)
-  streamProbe.raf(10); streamTake(5, 100, 1, 1); streamFar(2, 4000); streamAsk(); streamMoved(2)
+  streamProbe.raf(10); streamTake(5, 100, 1, 1, 30); streamFar(2, 4000); streamAsk(); streamMoved(2)
   streamProbe.frameStart(10, { wanted: 3, flying: 2 }); streamProbe.frameEnd(null, [0, 0, 0], 0)
   assert.deepEqual(streamStatus().frames, 0)
   assert.equal(streamDump().frames, 0)
@@ -37,7 +37,7 @@ await ok('an interval\'s work lands on the row of the frame that closes it', () 
   streamProbe.raf(t); streamProbe.frameStart(t, { wanted: 0, flying: 0 }); streamProbe.frameEnd(null, [5000, 20, 6000], 2)
   // The interval before frame B: sectors and a far tile taken, three refreshes let go by, one of them 30 ms after the
   // last and another answered 12 ms or more late.
-  streamTake(4.5, 1000, 1, 2); streamTake(1.5, 500, 0, 0); streamFar(2.25, 40_000); streamAsk(); streamAsk(); streamMoved(0); streamMoved(3)
+  streamTake(4.5, 1000, 1, 2, 20); streamTake(1.5, 500, 0, 0, 12.5); streamFar(2.25, 40_000); streamAsk(); streamAsk(); streamMoved(0); streamMoved(3)
   streamProbe.raf(t + 6); streamProbe.raf(t + 36)
   streamProbe.raf(performance.now() - 12)
   const b = performance.now()
@@ -48,7 +48,7 @@ await ok('an interval\'s work lands on the row of the frame that closes it', () 
   assert.equal(d.schema, STREAM_SCHEMA)
   assert.equal(d.frames, 3)
   assert.deepEqual([d.takes[1], d.takeWords[1], d.evicts[1], d.takeFlushes[1], d.farTiles[1], d.farBytes[1], d.asks[1], d.moved[1], d.wanted[1], d.flying[1]], [2, 1500, 1, 2, 1, 40_000, 2, 0b1001, 7, 4])
-  assert.equal(d.takeMs[1], 6); assert.equal(d.farMs[1], 2.25)
+  assert.equal(d.takeMs[1], 6); assert.equal(d.farMs[1], 2.25); assert.equal(d.makeMs[1], 32.5)
   assert.equal(d.rafTicks[1], 4, 'three refreshes let go by and the one drawn')
   assert.ok(d.rafHoleMs[1] >= 30, `the longest hole is the 30 ms one or the late one (${d.rafHoleMs[1]})`)
   assert.ok(d.rafLateMs[1] >= 12 && d.rafLateMs[1] < 40, `the latest callback ran 12 ms after its timestamp (${d.rafLateMs[1]})`)
@@ -83,10 +83,10 @@ await ok('the ring keeps the newest frames and dumps them oldest first', () => {
 
 /** A synthetic dump: `rows` are partial rows over a quiet 33.3 ms frame on a 60 Hz screen. */
 const dumpOf = (rows, long = []) => {
-  const d = { schema: STREAM_SCHEMA, meta: {}, frames: rows.length, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], wanted: [], flying: [], heapMB: [], eye: [], long }
+  const d = { schema: STREAM_SCHEMA, meta: {}, frames: rows.length, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], makeMs: [], farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], wanted: [], flying: [], heapMB: [], eye: [], long }
   let t = 0
   for (const row of rows) {
-    const q = { rafDtMs: 33.3, rafTicks: 2, rafHoleMs: 16.7, rafLateMs: 0.3, gpuDoneMs: 9, takeMs: 0, takes: 0, takeWords: 0, evicts: 0, takeFlushes: 0, farMs: 0, farTiles: 0, farBytes: 0, asks: 0, moved: 0, sunTiles: 0, wanted: 0, flying: 0, heapMB: 300, eye: [0, 0, 0], ...row }
+    const q = { rafDtMs: 33.3, rafTicks: 2, rafHoleMs: 16.7, rafLateMs: 0.3, gpuDoneMs: 9, takeMs: 0, takes: 0, takeWords: 0, evicts: 0, takeFlushes: 0, makeMs: 0, farMs: 0, farTiles: 0, farBytes: 0, asks: 0, moved: 0, sunTiles: 0, wanted: 0, flying: 0, heapMB: 300, eye: [0, 0, 0], ...row }
     t += q.rafDtMs
     d.startMs.push(t)
     for (const k of Object.keys(q)) d[k].push(q[k])
@@ -98,7 +98,7 @@ const quiet = (k) => Array.from({ length: k }, () => ({}))
 await ok('the judge puts each late frame in one class by what its interval shows', () => {
   const rows = [
     ...quiet(20),
-    { rafDtMs: 100, rafHoleMs: 83, rafLateMs: 62, takeMs: 55, takes: 9, takeWords: 600_000 }, // 20: sectors held the thread
+    { rafDtMs: 100, rafHoleMs: 83, rafLateMs: 62, takeMs: 55, takes: 9, takeWords: 600_000, makeMs: 450 }, // 20: sectors held the thread
     ...quiet(3),
     { rafDtMs: 83.3, rafHoleMs: 66, rafLateMs: 45, farMs: 40, farTiles: 3, farBytes: 2_000_000, takeMs: 2, takes: 1 }, // 24: far uploads did
     ...quiet(3),
@@ -134,8 +134,12 @@ await ok('the judge puts each late frame in one class by what its interval shows
   // Two late intervals had stream work in them, seven had none: the rates are counted apart.
   assert.deepEqual([r.lateWithStream.intervals, r.lateWithStream.late, r.lateWithoutStream.late], [2, 2, 7])
   assert.equal(r.stream.takes, 10); assert.equal(r.stream.farTiles, 3)
+  // 450 ms of making over the run's 2.3 s: a fifth of one maker kept busy.
+  assert.equal(r.stream.makeMs, 450); assert.equal(r.stream.makersBusy, Math.round((450 / (r.seconds * 1000)) * 100) / 100)
   assert.equal(r.stream.uploadKBMax, Math.round((600_000 * 4) / 1024))
   assert.equal(r.heapMB.drops8MB, 1)
+  // The interval at row 20 kept 4.5 makers busy (450 ms made in 100 ms) and was late; the rest kept none.
+  assert.deepEqual(r.lateByMakers.map((b) => [b.makers, b.intervals, b.late]), [['0', rows.length - 2, 8], ['under 1', 0, 0], ['1 to 3', 0, 0], ['3 or more', 1, 1]])
   assert.equal(r.lates[0].dtMs, 100)
 })
 

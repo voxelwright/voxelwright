@@ -416,7 +416,7 @@ export class World {
         releaseBuffer(msg.words?.buffer)
         releaseBuffer(msg.sizes?.buffer)
       }
-      if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes)
+      if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
       const recycleNow = performance.now()

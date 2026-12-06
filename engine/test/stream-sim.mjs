@@ -1,0 +1,176 @@
+// The stream simulator (#704): the world's own streamer (page/world.ts `World`: its boxes, its plan, its asks, its
+// pool) carried along a line at a fixed speed with no browser and no GPU, under makers that take a given time to make
+// a column and a clock that is the simulation's. It answers what a browser on a shared GPU cannot say twice the same:
+// how much the stream is asked for at a speed, how much of what the makers make arrives too late to be used, and how
+// far ahead of the eye each box is whole.
+//
+//   node engine/test/stream-sim.mjs [--speeds 0,20,40,80] [--fps 30] [--seconds 30] [--workers 8] [--make-ms 8,10,12,14]
+//                                   [--line stream-bench.json] [--levels 9] [--far-from 4]
+//       Prints one line a speed. `--line` takes the course's racing line from a scripts/stream-bench.mjs report (its
+//       `line`, x, z cells); without it the eye goes due north. `--make-ms` is the makers' ms a column, per box from
+//       the finest (the last repeats); a bench report's `boxes` gives measured ones.
+//
+// What it is not: the makers' answers are made up (a column's sectors near the ground hold `wordsEach` words, the
+// rest are air), so the pool's bytes are a model; nothing is drawn, so it says nothing of frame time. The plan, the
+// asks, their order, what is dropped when a box moves and what is taken in are the page's own code.
+//
+// `simulateStream` is what engine/test/stream-at-speed.mjs asserts on.
+import { parseArgs } from 'node:util'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+const READY = 3
+const CELLS_PER_M = 10
+
+/**
+ * Runs the world's streamer along `line` (x, z cells; a straight line north when not given) at `speed` m/s.
+ * Returns the run's totals and, per box, how far ahead of the eye it was whole.
+ */
+export async function simulateStream({ line = null, speed = 40, fps = 30, seconds = 30, workers = 8, makeMs = [8], grid = [16, 8, 16], levels = 9, farFrom = 4, wordsEach = 3000, eyeY = 13, startM = 0, lead = null } = {}) {
+  const realNow = performance.now, prevWorker = globalThis.Worker, prevUsage = globalThis.GPUBufferUsage
+  let clock = 0
+  const pending = []
+  let asked = 0, askedThisFrame = 0, answeredWords = 0, makeTotal = 0
+  const msFor = (level) => makeMs[Math.min(level, makeMs.length - 1)]
+  class SimWorker {
+    constructor() { this.onmessage = null; this.onerror = null; this.freeAt = 0 }
+    postMessage(msg) {
+      if (!msg || typeof msg.id !== 'number' || typeof msg.level !== 'number') return
+      asked++; askedThisFrame++
+      // A maker makes one column at a time: this one starts when the last is done.
+      const ms = msFor(msg.level), start = Math.max(clock, this.freeAt)
+      this.freeAt = start + ms
+      const size = 64 << msg.level, ny = msg.y1 - msg.y0 + 1
+      const sizes = new Uint32Array(ny)
+      // Sectors that meet the ground and what stands on it (to 25 m up) hold a tree; the rest are air.
+      for (let i = 0; i < ny; i++) { const lo = (msg.y0 + i) * size; if (lo < 256 && lo + size > -64) sizes[i] = wordsEach }
+      let total = 0
+      for (const n of sizes) total += n
+      pending.push({ at: this.freeAt, worker: this, answer: { id: msg.id, level: msg.level, sx: msg.sx, sz: msg.sz, y0: msg.y0, sizes, words: new Uint32Array(total), ms, refused: 0, wasmBytes: 0 } })
+      makeTotal += ms; answeredWords += total
+    }
+    terminate() {}
+  }
+  let world = null
+  try {
+    globalThis.Worker = SimWorker
+    globalThis.GPUBufferUsage = { STORAGE: 1, COPY_DST: 2, COPY_SRC: 4 }
+    performance.now = () => clock
+    const { World, SIDE } = await import('../page/world.ts')
+    let poolWords = 0
+    const device = {
+      createBuffer: (d) => ({ label: d.label, size: d.size, usage: d.usage, destroy() {} }),
+      createCommandEncoder: () => ({ copyBufferToBuffer() {}, finish: () => ({}) }),
+      queue: { submit() {}, writeBuffer(buffer, _at, _data, _from, n) { if (buffer.label === 'trees') poolWords += n ?? 0 } },
+    }
+    world = new World(device, { grid, levels, poolWords: (160 << 20) / 4, workers, merge: () => ({ kind: 'rows', words: new Int32Array(0), minY: 0, maxY: 0 }) })
+    world.farFrom = farFrom
+    world.farCovered = () => true
+    if (lead && typeof world.setLead === 'function') world.setLead(lead)
+    // The line: cumulative cells, and the point and heading at a distance.
+    const pts = line ? Float64Array.from(line) : Float64Array.of(0, 0, 0, -1e7)
+    const n = pts.length / 2, cum = new Float64Array(n)
+    for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(pts[2 * i] - pts[2 * i - 2], pts[2 * i + 1] - pts[2 * i - 1])
+    const at = (s) => {
+      let i = 0, j = n - 1
+      if (s >= cum[n - 1]) i = n - 2
+      else if (s > 0) { while (j - i > 1) { const m = (i + j) >> 1; if (cum[m] <= s) i = m; else j = m } }
+      const seg = cum[i + 1] - cum[i] || 1, u = Math.max(0, Math.min(1, (s - cum[i]) / seg))
+      const dx = pts[2 * i + 2] - pts[2 * i], dz = pts[2 * i + 3] - pts[2 * i + 1], l = Math.hypot(dx, dz) || 1
+      return [pts[2 * i] + dx * u, pts[2 * i + 1] + dz * u, dx / l, dz / l]
+    }
+    const deliver = () => {
+      pending.sort((a, b) => a.at - b.at)
+      let k = 0
+      while (k < pending.length && pending[k].at <= clock) { const p = pending[k++]; p.worker.onmessage?.({ data: p.answer }) }
+      pending.splice(0, k)
+      return k
+    }
+    /** How far ahead of the eye, along its heading, box `level` is whole at the eye's height (cells), and where the box ends. */
+    const ahead = (level, x, y, z, hx, hz) => {
+      const L = world.levels[level], size = SIDE << level, sy = Math.floor(y / size)
+      let whole = 0
+      for (let d = 0; ; d += size / 4) {
+        const sx = Math.floor((x + hx * d) / size), sz = Math.floor((z + hz * d) / size)
+        if (!L.holds(sx, sy, sz)) return { whole, edge: d }
+        if (L.state[L.slot(sx, sy, sz)] < READY) { // not here yet: the box goes on to its edge
+          let e = d
+          while (L.holds(Math.floor((x + hx * e) / size), sy, Math.floor((z + hz * e) / size))) e += size / 4
+          return { whole, edge: e }
+        }
+        whole = d + size / 4
+      }
+    }
+    // The world round the start, whole, before the run (as the bench settles before it records).
+    const s0 = startM * CELLS_PER_M
+    {
+      const [x, z] = at(s0)
+      for (let guard = 0; guard < 20_000; guard++) {
+        deliver()
+        world.update([x, eyeY, z])
+        if (world.stats.wanted === 0 && world.stats.stale === 0 && pending.length === 0 && guard > 2) break
+        clock += 1000 / fps
+      }
+    }
+    const t0 = clock, frames = Math.round(seconds * fps)
+    const settledWords = poolWords, settledAnswered = answeredWords, settledAsked = asked, settledMake = makeTotal
+    const near = Math.min(farFrom, levels)
+    const aheadM = Array.from({ length: near }, () => []), edgeM = Array.from({ length: near }, () => [])
+    const perFrame = { asks: [], takes: [], uploadKB: [], wanted: [], flying: [] }
+    let boxMoves = 0
+    for (let f = 0; f < frames; f++) {
+      clock = t0 + (f * 1000) / fps
+      const before = poolWords
+      const takes = deliver()
+      const [x, z, hx, hz] = at(s0 + speed * CELLS_PER_M * ((clock - t0) / 1000))
+      askedThisFrame = 0
+      world.update([x, eyeY, z], speed > 0 ? [hx * speed * CELLS_PER_M, hz * speed * CELLS_PER_M] : undefined)
+      boxMoves += world.moved.length
+      perFrame.asks.push(askedThisFrame); perFrame.takes.push(takes); perFrame.uploadKB.push(((poolWords - before) * 4) / 1024)
+      perFrame.wanted.push(world.stats.wanted); perFrame.flying.push(world.stats.flying)
+      for (let l = 0; l < near; l++) { const a = ahead(l, x, eyeY, z, hx, hz); aheadM[l].push(a.whole / CELLS_PER_M); edgeM[l].push(a.edge / CELLS_PER_M) }
+    }
+    const pct = (v, p) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))] : null }
+    const sum = (v) => v.reduce((a, b) => a + b, 0)
+    const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10)
+    const answered = answeredWords - settledAnswered, uploaded = poolWords - settledWords
+    return {
+      speed, fps, seconds, workers, makeMs, lead: lead ?? null,
+      asks: asked - settledAsked, asksPerS: r1((asked - settledAsked) / seconds), boxMoves,
+      /** The makers' ms asked for a second of the run, as makers kept busy; over `workers` the stream cannot keep up. */
+      makersBusy: Math.round(((makeTotal - settledMake) / (seconds * 1000)) * 100) / 100,
+      uploadMBPerS: Math.round(((uploaded * 4) / 1048576 / seconds) * 100) / 100,
+      uploadKBFrame: { p50: r1(pct(perFrame.uploadKB, 50)), p99: r1(pct(perFrame.uploadKB, 99)), max: r1(pct(perFrame.uploadKB, 100)) },
+      takesFrame: { p50: pct(perFrame.takes, 50), p99: pct(perFrame.takes, 99), max: pct(perFrame.takes, 100) },
+      /** Words the makers made that were never written to the pool: their sectors had left the box, or were asked again. */
+      wastedPct: answered > 0 ? r1((100 * Math.max(0, answered - uploaded)) / answered) : 0,
+      backlogMax: Math.max(0, ...perFrame.wanted), stillWanted: perFrame.wanted[perFrame.wanted.length - 1],
+      /** Per box from the finest: metres ahead of the eye it was whole (the 5th percentile and the median), where it ends, and the worst as seconds of travel. */
+      ahead: aheadM.map((v, l) => ({ level: l, p5M: r1(pct(v, 5)), p50M: r1(pct(v, 50)), edgeM: r1(pct(edgeM[l], 50)), p5S: speed > 0 ? Math.round((pct(v, 5) / speed) * 100) / 100 : null })),
+    }
+  } finally {
+    // Makers a world keeps pinged (bay.ts `share`) would hold the process open.
+    try { for (const w of world?.workers ?? []) w.worker.terminate?.() } catch { /* a world that never opened */ }
+    performance.now = realNow
+    if (prevWorker === undefined) delete globalThis.Worker; else globalThis.Worker = prevWorker
+    if (prevUsage === undefined) delete globalThis.GPUBufferUsage; else globalThis.GPUBufferUsage = prevUsage
+  }
+}
+
+/** One line a run. */
+export const simRow = (r) => `${String(`${r.speed} m/s`).padStart(8)}${String(r.asksPerS).padStart(9)}${String(r.makersBusy).padStart(8)}${String(r.uploadMBPerS).padStart(8)}${String(r.uploadKBFrame.max).padStart(9)}${String(r.wastedPct).padStart(8)}${String(r.backlogMax).padStart(9)}  ${r.ahead.map((a) => `${a.level}: ${a.p5M}/${a.p50M} of ${a.edgeM} m${a.p5S === null ? '' : ` (${a.p5S} s)`}`).join('; ')}`
+export const SIM_HEAD = `${'speed'.padStart(8)}${'asks/s'.padStart(9)}${'makers'.padStart(8)}${'MB/s'.padStart(8)}${'KB/frame^'.padStart(9)}${'wasted%'.padStart(8)}${'backlog^'.padStart(9)}  whole ahead of the eye by box: p5/median of the box's reach (p5 as seconds of travel)`
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { values: opt } = parseArgs({ options: {
+    speeds: { type: 'string', default: '0,20,40,80' }, fps: { type: 'string', default: '30' }, seconds: { type: 'string', default: '30' }, workers: { type: 'string', default: '8' },
+    'make-ms': { type: 'string', default: '8' }, line: { type: 'string' }, levels: { type: 'string', default: '9' }, 'far-from': { type: 'string', default: '4' }, 'words-each': { type: 'string', default: '3000' }, lead: { type: 'string' },
+  } })
+  const line = opt.line ? JSON.parse(readFileSync(opt.line, 'utf8')).line : null
+  console.log(SIM_HEAD)
+  for (const speed of opt.speeds.split(',').map(Number)) {
+    const r = await simulateStream({ line, speed, fps: Number(opt.fps), seconds: Number(opt.seconds), workers: Number(opt.workers), makeMs: opt['make-ms'].split(',').map(Number), levels: Number(opt.levels), farFrom: Number(opt['far-from']), wordsEach: Number(opt['words-each']), lead: opt.lead ? Number(opt.lead) : null })
+    console.log(simRow(r))
+  }
+  process.exit(0)
+}

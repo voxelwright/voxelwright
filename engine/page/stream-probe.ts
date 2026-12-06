@@ -19,6 +19,7 @@
 //   gpuDoneMs     from this frame's last submit to `queue.onSubmittedWorkDone`: how far behind the GPU process and
 //                 the GPU were (it resolves on this thread, so a busy thread lengthens it too)
 //   takeMs ...    sectors taken in (world.ts): handler ms, answers, words written to the pool, evictions, flushes
+//   makeMs        what the makers spent making those answers, on their own threads (worker.ts `ms`): the stream's CPU
 //   farMs ...     far tiles uploaded (far.ts): ms, tiles, bytes
 //   asks          columns asked of the makers
 //   moved         which boxes' origins moved (bit per level): each re-ages that level's sun maps (sun.ts `age`)
@@ -55,6 +56,7 @@ export interface StreamRing {
   readonly takeWords: Uint32Array
   readonly evicts: Uint16Array
   readonly takeFlushes: Uint16Array
+  readonly makeMs: Float32Array
   readonly farMs: Float32Array
   readonly farTiles: Uint16Array
   readonly farBytes: Uint32Array
@@ -74,7 +76,7 @@ export function createStreamRing(size = STREAM_FRAMES): StreamRing {
     size, count: 0,
     startMs: new Float64Array(size), rafDtMs: new Float32Array(size), rafTicks: new Uint16Array(size), rafHoleMs: new Float32Array(size), rafLateMs: new Float32Array(size),
     gpuDoneMs: new Float32Array(size).fill(NaN),
-    takeMs: new Float32Array(size), takes: new Uint16Array(size), takeWords: new Uint32Array(size), evicts: new Uint16Array(size), takeFlushes: new Uint16Array(size),
+    takeMs: new Float32Array(size), takes: new Uint16Array(size), takeWords: new Uint32Array(size), evicts: new Uint16Array(size), takeFlushes: new Uint16Array(size), makeMs: new Float32Array(size),
     farMs: new Float32Array(size), farTiles: new Uint16Array(size), farBytes: new Uint32Array(size),
     asks: new Uint16Array(size), moved: new Uint8Array(size), sunTiles: new Uint8Array(size), wanted: new Uint16Array(size), flying: new Uint16Array(size),
     heapMB: new Float32Array(size).fill(NaN), eye: new Float32Array(size * 3), serial: new Uint32Array(size),
@@ -101,8 +103,8 @@ let startedAt = ''
 /** The last rAF timestamp seen [0] and the last drawn frame's [1]: typed, so a store boxes nothing (pace-probe.ts). */
 const clocks = new Float64Array([NaN, NaN])
 /** What the interval has gathered so far: written to the row its drawn frame opens. Typed for the same reason. */
-const acc = new Float64Array(12)
-const A_TICKS = 0, A_HOLE = 1, A_LATE = 2, A_TAKE_MS = 3, A_TAKES = 4, A_WORDS = 5, A_EVICTS = 6, A_FLUSHES = 7, A_FAR_MS = 8, A_FAR_TILES = 9, A_FAR_BYTES = 10, A_ASKS = 11
+const acc = new Float64Array(13)
+const A_TICKS = 0, A_HOLE = 1, A_LATE = 2, A_TAKE_MS = 3, A_TAKES = 4, A_WORDS = 5, A_EVICTS = 6, A_FLUSHES = 7, A_FAR_MS = 8, A_FAR_TILES = 9, A_FAR_BYTES = 10, A_ASKS = 11, A_MAKE_MS = 12
 let movedBits = 0
 const long: LongEntry[] = []
 let observers: PerformanceObserver[] = []
@@ -110,10 +112,10 @@ let observers: PerformanceObserver[] = []
 /** Whether the probe is recording (world.ts and far.ts read the clock only then). */
 export const streamOn = (): boolean => on
 
-/** A sector answer taken in (world.ts): the handler's ms, the words it wrote to the pool, what it evicted and flushed. */
-export function streamTake(ms: number, words: number, evicts: number, flushes: number): void {
+/** A sector answer taken in (world.ts): the handler's ms, the words it wrote to the pool, what it evicted and flushed, and the ms its maker spent on it. */
+export function streamTake(ms: number, words: number, evicts: number, flushes: number, makeMs: number): void {
   if (!on) return
-  acc[A_TAKE_MS] += ms; acc[A_TAKES]++; acc[A_WORDS] += words; acc[A_EVICTS] += evicts; acc[A_FLUSHES] += flushes
+  acc[A_TAKE_MS] += ms; acc[A_TAKES]++; acc[A_WORDS] += words; acc[A_EVICTS] += evicts; acc[A_FLUSHES] += flushes; acc[A_MAKE_MS] += makeMs
 }
 
 /** A far tile uploaded (far.ts): the upload's ms and bytes. */
@@ -206,7 +208,7 @@ export const streamProbe = {
     r.rafDtMs[row] = now - clocks[1]
     clocks[1] = now
     r.rafTicks[row] = sat16(acc[A_TICKS]); r.rafHoleMs[row] = acc[A_HOLE]; r.rafLateMs[row] = acc[A_LATE]
-    r.takeMs[row] = acc[A_TAKE_MS]; r.takes[row] = sat16(acc[A_TAKES]); r.takeWords[row] = acc[A_WORDS]; r.evicts[row] = sat16(acc[A_EVICTS]); r.takeFlushes[row] = sat16(acc[A_FLUSHES])
+    r.takeMs[row] = acc[A_TAKE_MS]; r.takes[row] = sat16(acc[A_TAKES]); r.takeWords[row] = acc[A_WORDS]; r.evicts[row] = sat16(acc[A_EVICTS]); r.takeFlushes[row] = sat16(acc[A_FLUSHES]); r.makeMs[row] = acc[A_MAKE_MS]
     r.farMs[row] = acc[A_FAR_MS]; r.farTiles[row] = sat16(acc[A_FAR_TILES]); r.farBytes[row] = acc[A_FAR_BYTES]
     r.asks[row] = sat16(acc[A_ASKS])
     r.moved[row] = movedBits
@@ -258,6 +260,8 @@ export interface StreamDump {
   takeWords: number[]
   evicts: number[]
   takeFlushes: number[]
+  /** Absent in dumps made before the makers' time was recorded. */
+  makeMs?: number[]
   farMs: number[]
   farTiles: number[]
   farBytes: number[]
@@ -276,13 +280,13 @@ const num = (v: number): number | null => (Number.isFinite(v) ? Math.round(v * 1
 /** The ring as columns, oldest first (allocates: for tools, never per frame). */
 export function dumpStreamRing(r: StreamRing, meta: Record<string, unknown> = {}, longs: readonly LongEntry[] = []): StreamDump {
   const n = Math.min(r.count, r.size), first = r.count - n
-  const out: StreamDump = { schema: STREAM_SCHEMA, meta, frames: n, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], wanted: [], flying: [], heapMB: [], eye: [], long: longs.map((e) => ({ ...e, startMs: Math.round(e.startMs * 10) / 10, ms: Math.round(e.ms * 10) / 10 })) }
+  const out: StreamDump = { schema: STREAM_SCHEMA, meta, frames: n, startMs: [], rafDtMs: [], rafTicks: [], rafHoleMs: [], rafLateMs: [], gpuDoneMs: [], takeMs: [], takes: [], takeWords: [], evicts: [], takeFlushes: [], makeMs: [], farMs: [], farTiles: [], farBytes: [], asks: [], moved: [], sunTiles: [], wanted: [], flying: [], heapMB: [], eye: [], long: longs.map((e) => ({ ...e, startMs: Math.round(e.startMs * 10) / 10, ms: Math.round(e.ms * 10) / 10 })) }
   for (let j = 0; j < n; j++) {
     const i = (first + j) % r.size
     out.startMs.push(Math.round(r.startMs[i] * 10) / 10)
     out.rafDtMs.push(num(r.rafDtMs[i])); out.rafTicks.push(r.rafTicks[i]); out.rafHoleMs.push(num(r.rafHoleMs[i])); out.rafLateMs.push(num(r.rafLateMs[i]) ?? 0)
     out.gpuDoneMs.push(num(r.gpuDoneMs[i]))
-    out.takeMs.push(num(r.takeMs[i]) ?? 0); out.takes.push(r.takes[i]); out.takeWords.push(r.takeWords[i]); out.evicts.push(r.evicts[i]); out.takeFlushes.push(r.takeFlushes[i])
+    out.takeMs.push(num(r.takeMs[i]) ?? 0); out.takes.push(r.takes[i]); out.takeWords.push(r.takeWords[i]); out.evicts.push(r.evicts[i]); out.takeFlushes.push(r.takeFlushes[i]); out.makeMs!.push(num(r.makeMs[i]) ?? 0)
     out.farMs.push(num(r.farMs[i]) ?? 0); out.farTiles.push(r.farTiles[i]); out.farBytes.push(r.farBytes[i])
     out.asks.push(r.asks[i]); out.moved.push(r.moved[i]); out.sunTiles.push(r.sunTiles[i]); out.wanted.push(r.wanted[i]); out.flying.push(r.flying[i])
     out.heapMB.push(num(r.heapMB[i]))
@@ -349,6 +353,8 @@ export interface StreamReport {
   by: Record<string, number>
   /** The stream's work over the run: per second, and per interval. */
   stream: {
+    /** The makers' threads: ms spent making what was taken, and how many of them that kept busy on average (ms made a ms of the run). */
+    makeMs: number; makersBusy: number
     takes: number; takesPerS: number; takeMB: number; takeMs: { p50: number | null; p99: number | null; max: number | null; total: number }
     farTiles: number; farMB: number; farMs: { p99: number | null; max: number | null; total: number }
     asks: number; evicts: number; boxMoves: number; sunTiles: number
@@ -367,6 +373,12 @@ export interface StreamReport {
   /** Late-frame rates with and without stream work in the interval: equal rates say the stream is not the cause. */
   lateWithStream: { intervals: number; late: number; pct: number | null }
   lateWithoutStream: { intervals: number; late: number; pct: number | null }
+  /**
+   * Late-frame rates by how many makers the interval kept busy (the makers' ms for what was taken in it, over the
+   * interval): none, under one, one to three, three or more. Makers run on their own threads, so a rate that climbs
+   * with them says their CPU is taken from the frame (the GPU process and the compositor want cores too).
+   */
+  lateByMakers: { makers: string; intervals: number; late: number; pct: number | null }[]
   longTasks: number
   heapMB: { min: number | null; max: number | null; drops8MB: number }
   lates: LateFrame[]
@@ -402,12 +414,15 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
   const lates: LateFrame[] = []
   const classes: Record<string, number> = {}, by: Record<string, number> = {}
   let late25 = 0, withN = 0, withLate = 0, withoutN = 0, withoutLate = 0, drops = 0
+  const makerBins = [{ makers: '0', under: 1e-9, intervals: 0, late: 0 }, { makers: 'under 1', under: 1, intervals: 0, late: 0 }, { makers: '1 to 3', under: 3, intervals: 0, late: 0 }, { makers: '3 or more', under: Infinity, intervals: 0, late: 0 }]
   for (let i = 1; i < n; i++) {
     const dt = dts[i]
     if (!Number.isFinite(dt)) continue
     const streamed = d.takes[i] > 0 || d.farTiles[i] > 0
     const isLate = targetMs > 0 && dt >= 1.5 * targetMs
     if (streamed) { withN++; if (isLate) withLate++ } else { withoutN++; if (isLate) withoutLate++ }
+    const busy = (d.makeMs?.[i] ?? 0) / dt, bin = makerBins.find((b) => busy < b.under)!
+    bin.intervals++; if (isLate) bin.late++
     const heapDrop = d.heapMB[i - 1] !== null && d.heapMB[i] !== null ? (d.heapMB[i - 1] as number) - (d.heapMB[i] as number) : 0
     if (heapDrop >= 8) drops++
     if (!isLate) continue
@@ -462,6 +477,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
     dtMs: { p50: r1(pct(valid, 50)), p95: r1(pct(valid, 95)), p99: r1(pct(valid, 99)), max: r1(pct(valid, 100)) },
     classes, by,
     stream: {
+      makeMs: Math.round(sum(d.makeMs ?? [])), makersBusy: seconds > 0 ? Math.round((sum(d.makeMs ?? []) / (seconds * 1000)) * 100) / 100 : 0,
       takes: sum(d.takes), takesPerS: seconds > 0 ? r1(sum(d.takes) / seconds)! : 0, takeMB: r1((sum(d.takeWords) * 4) / 1048576)!,
       takeMs: { p50: r1(pct(d.takeMs, 50)), p99: r1(pct(d.takeMs, 99)), max: r1(pct(d.takeMs, 100)), total: r1(sum(d.takeMs))! },
       farTiles: sum(d.farTiles), farMB: r1(sum(d.farBytes) / 1048576)!, farMs: { p99: r1(pct(d.farMs, 99)), max: r1(pct(d.farMs, 100)), total: r1(sum(d.farMs))! },
@@ -478,6 +494,7 @@ export function analyseStream(d: StreamDump, opts: AnalyseStreamOptions = {}): S
     rafLateMs: { p99: r1(pct(d.rafLateMs, 99)), max: r1(pct(d.rafLateMs, 100)) },
     lateWithStream: { intervals: withN, late: withLate, pct: withN ? Math.round((1000 * withLate) / withN) / 10 : null },
     lateWithoutStream: { intervals: withoutN, late: withoutLate, pct: withoutN ? Math.round((1000 * withoutLate) / withoutN) / 10 : null },
+    lateByMakers: makerBins.map((b) => ({ makers: b.makers, intervals: b.intervals, late: b.late, pct: b.intervals ? Math.round((1000 * b.late) / b.intervals) / 10 : null })),
     longTasks: d.long.length,
     heapMB: { min: r1(heaps.length ? Math.min(...heaps) : null), max: r1(heaps.length ? Math.max(...heaps) : null), drops8MB: drops },
     lates: lates.slice(0, opts.top ?? 40),

@@ -17,6 +17,8 @@
 //       is `scripts/frame-pace.mjs --race`.
 //   node scripts/stream-bench.mjs --compare before/stream-bench.json after/stream-bench.json
 //       Prints each speed's figures side by side.
+//   node scripts/stream-bench.mjs --judge DIR/v40
+//       Judges again the rings a run left (ring.json and stream.json), with no browser: for a new figure or class.
 //
 // Writes into --out (default ./stream-bench-out): per run `v<speed>[-r<k>]/` with ring.json and pace-report.json (the
 // pace probe's, so `scripts/frame-pace.mjs --compare` reads them), stream.json and stream-report.json; and
@@ -57,6 +59,7 @@ const { values: opt, positionals } = parseArgs({
     label: { type: 'string', description: 'a word for the report' },
     'quiet-wait': { type: 'string', default: '300', description: 'seconds to wait for every GPU turn before measuring beside others (CONTENDED)' },
     compare: { type: 'boolean', description: 'print two stream-bench.json tables side by side (two paths)' },
+    judge: { type: 'string', description: 'judge again the rings a run left in this folder (v<speed>/), with no browser' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
 })
@@ -68,8 +71,8 @@ if (opt.help) {
 
 const f = (v, w = 8) => String(v === null || v === undefined ? '-' : v).padStart(w)
 /** One line a run: what the table and --compare print. */
-const row = (r) => `${f(`${r.speed} m/s${r.repeat ? ` #${r.repeat + 1}` : ''}`, 11)}${f(r.frames, 7)}${f(r.seconds, 7)}${f(r.dtMs.p50, 7)}${f(r.dtMs.p99, 7)}${f(r.dtMs.max, 7)}${f(r.late, 6)}${f(r.late25, 6)}${f(r.latePerMin, 8)}${f(r.stream.takesPerS, 8)}${f(r.stream.takeMB, 8)}${f(r.stream.farTiles, 6)}${f(r.stream.takeMs.max, 8)}${f(r.stream.farMs.max, 7)}${f(r.stream.wantedPct, 8)}${f(r.gpuDoneMs.p50, 7)}${f(r.gpuDoneMs.p99, 7)}${f(r.rafLateMs.max, 8)}  ${Object.entries(r.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join('; ') || 'none late'}`
-const HEAD = `${f('speed', 11)}${f('frames', 7)}${f('s', 7)}${f('dt p50', 7)}${f('p99', 7)}${f('max', 7)}${f('late', 6)}${f('2.5x', 6)}${f('late/min', 8)}${f('takes/s', 8)}${f('take MB', 8)}${f('far', 6)}${f('take ms^', 8)}${f('far ms^', 7)}${f('wanted%', 8)}${f('gpu p50', 7)}${f('p99', 7)}${f('rafLate^', 8)}  late frames by cause`
+const row = (r) => `${f(`${r.speed} m/s${r.repeat ? ` #${r.repeat + 1}` : ''}`, 11)}${f(r.frames, 7)}${f(r.seconds, 7)}${f(r.dtMs.p50, 7)}${f(r.dtMs.p99, 7)}${f(r.dtMs.max, 7)}${f(r.late, 6)}${f(r.late25, 6)}${f(r.latePerMin, 8)}${f(r.stream.takesPerS, 8)}${f(r.stream.makersBusy, 7)}${f(r.stream.takeMB, 8)}${f(r.stream.farTiles, 6)}${f(r.stream.takeMs.max, 8)}${f(r.stream.farMs.max, 7)}${f(r.stream.wantedPct, 8)}${f(r.gpuDoneMs.p50, 7)}${f(r.gpuDoneMs.p99, 7)}${f(r.rafLateMs.max, 8)}  ${Object.entries(r.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join('; ') || 'none late'}`
+const HEAD = `${f('speed', 11)}${f('frames', 7)}${f('s', 7)}${f('dt p50', 7)}${f('p99', 7)}${f('max', 7)}${f('late', 6)}${f('2.5x', 6)}${f('late/min', 8)}${f('takes/s', 8)}${f('makers', 7)}${f('take MB', 8)}${f('far', 6)}${f('take ms^', 8)}${f('far ms^', 7)}${f('wanted%', 8)}${f('gpu p50', 7)}${f('p99', 7)}${f('rafLate^', 8)}  late frames by cause`
 
 // ── --compare ──
 if (opt.compare) {
@@ -80,6 +83,41 @@ if (opt.compare) {
     console.log(`${name}: ${doc.label ?? ''} ${doc.mode}${doc.contended ? ' CONTENDED' : ''}, load ${doc.load?.join(' ')}, ${doc.chrome}`)
     for (const r of doc.runs) console.log(row(r))
   }
+  process.exit(0)
+}
+
+/**
+ * Judges a run's two rings (read in one task, so their rows line up): the pace report, and the stream report with
+ * each late frame placed on the line. One copy for a run and for --judge.
+ */
+const judge = (pace, stream, line) => {
+  const paceReport = analysePace(pace)
+  const aligned = pace.frames === stream.frames
+  const work = pace.presentDtMs.map((_, i) => CPU_BUCKETS.reduce((a, b) => (b === 'gapMs' ? a : a + (pace.cpu[b][i] ?? 0)), 0))
+  const report = analyseStream(stream, { targetMs: paceReport.targetMs, periodMs: paceReport.periodMs, workMs: aligned ? work : undefined, top: 60 })
+  if (line) { const l = Float64Array.from(line); for (const h of report.lates) h.courseM = courseDistanceM(l, h.at[0], h.at[2]).alongM }
+  return { paceReport, report, aligned }
+}
+/** What a run says beside its row. */
+const tell = (run) => {
+  console.log(HEAD); console.log(row(run))
+  if (run.boxes) say(`  sectors made by box (makers' ms each): ${run.boxes.map((b, i) => `${i}: ${b.made} (${b.msEach ?? '-'})`).join(', ')}`)
+  say(`  GPU done p50/p95 ms by what the interval sent: quiet ${run.gpuDoneBy.quiet.p50}/${run.gpuDoneBy.quiet.p95} (${run.gpuDoneBy.quiet.frames} frames), uploads ${run.gpuDoneBy.uploads.p50}/${run.gpuDoneBy.uploads.p95} (${run.gpuDoneBy.uploads.frames}), sun tiles ${run.gpuDoneBy.sun.p50}/${run.gpuDoneBy.sun.p95} (${run.gpuDoneBy.sun.frames})`)
+  say(`  late with stream work ${run.lateWithStream.pct}% of ${run.lateWithStream.intervals}, without ${run.lateWithoutStream.pct}% of ${run.lateWithoutStream.intervals}; late by makers busy: ${run.lateByMakers.map((b) => `${b.makers}: ${b.pct ?? '-'}% of ${b.intervals}`).join(', ')}${run.rail ? `; street cars near ${run.rail.carsMean} (most ${run.rail.carsMax})` : ''}`)
+  for (const h of run.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM ?? '?'} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}; heap ${h.heapDropMB > 0 ? 'fell' : 'grew'} ${Math.abs(h.heapDropMB)} MB`)
+}
+
+// ── --judge ──
+if (opt.judge) {
+  const dir = resolve(opt.judge)
+  const pace = JSON.parse(readFileSync(join(dir, 'ring.json'), 'utf8')), stream = JSON.parse(readFileSync(join(dir, 'stream.json'), 'utf8'))
+  let was = {}, bench = {}
+  try { was = JSON.parse(readFileSync(join(dir, 'stream-report.json'), 'utf8')) } catch { /* rings alone */ }
+  try { bench = JSON.parse(readFileSync(join(dir, '..', 'stream-bench.json'), 'utf8')) } catch { /* no table beside it */ }
+  const { report } = judge(pace, stream, bench.line ?? null)
+  const run = { speed: was.speed ?? '?', repeat: was.repeat ?? 0, rail: was.rail, boxes: was.boxes, ...report }
+  tell(run)
+  if (opt.out !== 'stream-bench-out') { mkdirSync(resolve(opt.out), { recursive: true }); writeFileSync(join(resolve(opt.out), 'stream-report.json'), `${JSON.stringify({ ...was, ...report }, null, 1)}\n`) }
   process.exit(0)
 }
 
@@ -237,6 +275,9 @@ try {
   for (let k = 0; k < repeats; k++) for (const speed of speeds) {
     const settled = await settle()
     const before = load()
+    /** What each box's makers have made so far (world.ts `stats.boxes`): the run's share is the difference. */
+    const boxesNow = () => page.evaluate(() => globalThis.engine.world.stats.boxes.map((b) => ({ made: b.made, ms: b.ms })))
+    const boxes0 = await boxesNow()
     await page.evaluate(() => { const st = globalThis.engine.studio, t = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'reset').run(st.ctx, {}); t('pace'); t('stream') })
     await page.evaluate(([v, a, b]) => globalThis.__streamRail.start(v, a, b), [speed, fromM, toM])
     const seconds = speed > 0 ? (toM - fromM) / speed : Number(opt.dwell)
@@ -247,6 +288,8 @@ try {
       if (speed > 0 ? (await page.evaluate(() => globalThis.__streamRail.status())).done : Date.now() - began >= seconds * 1000) break
     }
     const rail = await page.evaluate(() => globalThis.__streamRail.status())
+    // Per box: sectors made in the run and the makers' ms a sector (what scripts and the stream simulator take as given).
+    const boxes = (await boxesNow()).map((b, i) => { const made = b.made - boxes0[i].made, ms = b.ms - boxes0[i].ms; return { made, msEach: made ? Math.round((ms / made) * 100) / 100 : null } })
     // Both rings read in one task, so no frame is drawn between the two dumps and their rows line up.
     const { pace, stream, sinceFrameMs } = await page.evaluate(() => {
       const st = globalThis.engine.studio, dump = (ext) => st.registry.list().find((x) => x.id === ext).gameTools.find((g) => g.name === 'dump').run(st.ctx, {})
@@ -260,27 +303,21 @@ try {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'ring.json'), JSON.stringify(pace))
     writeFileSync(join(dir, 'stream.json'), JSON.stringify(stream))
-    const paceReport = analysePace(pace)
+    const { paceReport, report, aligned } = judge(pace, stream, got.line)
     writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, bench: { speed, fromM, toM }, probe: pace.meta } }, null, 1)}\n`)
     // The two rings are reset together and take one row a drawn frame: they must line up, or the join below lies.
-    const aligned = pace.frames === stream.frames
-    const work = pace.presentDtMs.map((_, i) => CPU_BUCKETS.reduce((a, b) => (b === 'gapMs' ? a : a + (pace.cpu[b][i] ?? 0)), 0))
-    const report = analyseStream(stream, { targetMs: paceReport.targetMs, periodMs: paceReport.periodMs, workMs: aligned ? work : undefined, top: 60 })
-    for (const h of report.lates) { const c = courseDistanceM(Float64Array.from(got.line), h.at[0], h.at[2]); h.courseM = c.alongM }
     // A page that stopped drawing leaves no row to say so: the wall clock against the ring's own seconds does.
     const stalledS = Math.max(0, Math.round((wallS - report.seconds) * 10) / 10)
-    const run = { speed, repeat: repeats > 1 ? k : 0, settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
+    const run = { speed, repeat: repeats > 1 ? k : 0, settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, boxes, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
     writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
     runs.push(run)
     if (!aligned) say(`  the rings do not line up (${pace.frames} pace rows, ${stream.frames} stream rows): frame work was left out of the classes`)
     if (rail.buried) say(`  the eye was inside something at ${rail.buried} of ${rail.samples} samples`)
     if (stalledS > 2) say(`  the page drew for ${report.seconds} s of ${run.wallS} s: ${stalledS} s are in no row (the last frame began ${run.sinceFrameMs} ms before the dump)`)
     if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
-    console.log(HEAD); console.log(row(run))
-    say(`  GPU done p50/p95 ms by what the interval sent: quiet ${report.gpuDoneBy.quiet.p50}/${report.gpuDoneBy.quiet.p95} (${report.gpuDoneBy.quiet.frames} frames), uploads ${report.gpuDoneBy.uploads.p50}/${report.gpuDoneBy.uploads.p95} (${report.gpuDoneBy.uploads.frames}), sun tiles ${report.gpuDoneBy.sun.p50}/${report.gpuDoneBy.sun.p95} (${report.gpuDoneBy.sun.frames}); late with stream work ${report.lateWithStream.pct}% of ${report.lateWithStream.intervals}, without ${report.lateWithoutStream.pct}% of ${report.lateWithoutStream.intervals}; street cars near ${rail.carsMean} (most ${rail.carsMax})`)
-    for (const h of report.lates.slice(0, 8)) say(`  late ${h.dtMs} ms at ${h.courseM} m: ${h.class} (${h.by}); rAF late ${h.rafLateMs}, hole ${h.rafHoleMs}, ${h.rafTicks} ticks; GPU done before ${h.gpuDoneBeforeMs}; sectors ${h.takes} in ${h.takeMs} ms, far ${h.farTiles} in ${h.farMs} ms, ${h.uploadKB} KB; frame work before ${h.workBeforeMs}; heap -${h.heapDropMB} MB`)
+    tell(run)
   }
-  const doc = { schema: 'voxelwright.stream-bench/1', course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
+  const doc = { schema: 'voxelwright.stream-bench/1', line: got.line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
   writeFileSync(join(out, 'stream-bench.json'), `${JSON.stringify(doc, null, 1)}\n`)
   console.log(`\n${HEAD}`)
   for (const r of runs) console.log(row(r))
