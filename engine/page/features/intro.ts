@@ -94,6 +94,8 @@ const COP_STUCK_CELLS = 60, COP_STUCK_S = 4
 const AXLE = 15
 /** The street's own traffic is held off the roadblock's approach for this far before it (metres). */
 const APPROACH_M = 1000
+/** The roadblock's police cars are made bodies when the K3 is this near the block (metres). */
+const BLOCK_WAKE_M = 500
 /**
  * While the K3 is driven for the player the street's own traffic is held off the route from the pack to this far past
  * the handover (metres): the pilot does not see the street's drawn cars, and the K3 ran into the back of them.
@@ -119,7 +121,7 @@ interface Cop { id: number; thing: Thing | null; asked: number; offset: number; 
 let pack: Cop[] = []
 let blockCars: number[] = []
 /** The roadblock's police cars made bodies (by street id), standing. */
-const blockThings = new Map<number, Thing>()
+const blockThings = new Map<number, Thing | null>()
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
 /** The road the location label was last told (`IntroInit.road`), '' for none. */
 let roadTold = ''
@@ -271,8 +273,14 @@ function stageBlock(street: IntroStreet): void {
       if (!made) break
       street.pace(made.id, 0)
       blockCars.push(made.id)
-      // Standing bodies (its look's hero, with the livery and strobes): what the K3 strikes there is solid.
-      const id = made.id
+    }
+  }
+  // Standing bodies once the K3 is near (its look's hero, with the livery and strobes; what it strikes there is solid).
+  // (Not sooner: a body is put on the physics' world, which holds the cells only round the K3.)
+  if (fix.s > (ROADBLOCK_M - BLOCK_WAKE_M) * M) {
+    for (const id of blockCars) {
+      if (blockThings.has(id)) continue
+      blockThings.set(id, null)
       void street.drive(id).then((thing) => { if (thing && blockCars.includes(id)) blockThings.set(id, thing); else if (thing) street.remove(id) })
     }
   }
