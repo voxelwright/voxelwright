@@ -304,6 +304,31 @@ export const introFeature: IntroFeature = {
       street.warmAt(w.at[0], w.at[2])
     }
     const here = route.spot(fix.s, fix.i), half = (here.lanes * 3.3) / 2
+    // A wreck (driven for the player or by them): held a moment, then the K3 is put back (before the last exit when it
+    // was the roadblock's, else where it stands).
+    const wrecked = !k3.alive || !!k3.state?.wrecked
+    if (wrecked && wreckAt < 0) {
+      wreckAt = clock
+      wreckNear = state === 'chase' && Math.abs(fix.s / M - ROADBLOCK_M) < BLOCK_NEAR_M && !left
+      log('wrecked', wreckNear ? 'at the roadblock' : undefined)
+      init.notice(wreckNear ? 'Wrecked at the roadblock. Take an exit.' : 'Wrecked.', 2500)
+    }
+    if (wreckAt >= 0 && clock - wreckAt >= WRECK_HOLD_S) {
+      wreckAt = -1
+      if (!k3.alive) { fail('the K3 was destroyed'); return }
+      init.alive.refit(k3, 0.3)
+      if (wreckNear) {
+        putK3(RETRY_M * M, 25 * M)
+        clearPack(street)
+        left = false; leftFor = 0
+        log('retry')
+      } else if (state === 'pursuit') {
+        // Driven for the player: back in its lane where it was, the pilot still on.
+        putK3(fix.s, 25 * M)
+      } else if (w) {
+        init.alive.place(k3, [w.at[0], w.at[1] + 6, w.at[2]], Math.atan2(w.front[2], w.front[0]))
+      }
+    }
     if (state === 'pursuit') {
       pilot(false)
       // The street's own cars are kept off the road ahead until the player has the wheel (from the last pack car's road on).
@@ -330,27 +355,6 @@ export const introFeature: IntroFeature = {
         // Back on the route: the pack takes up its places again.
         left = false
         log('back on the route')
-      }
-      // A wreck: held a moment, then the K3 is put back (before the last exit when it was the roadblock's).
-      const wrecked = !k3.alive || !!k3.state?.wrecked
-      if (wrecked && wreckAt < 0) {
-        wreckAt = clock
-        wreckNear = Math.abs(fix.s / M - ROADBLOCK_M) < BLOCK_NEAR_M && !left
-        log('wrecked', wreckNear ? 'at the roadblock' : undefined)
-        init.notice(wreckNear ? 'Wrecked at the roadblock. Take an exit.' : 'Wrecked.', 2500)
-      }
-      if (wreckAt >= 0 && clock - wreckAt >= WRECK_HOLD_S) {
-        wreckAt = -1
-        if (!k3.alive) { fail('the K3 was destroyed'); return }
-        init.alive.refit(k3, 0.3)
-        if (wreckNear) {
-          putK3(RETRY_M * M, 25 * M)
-          clearPack(street)
-          left = false; leftFor = 0
-          log('retry')
-        } else if (w) {
-          init.alive.place(k3, [w.at[0], w.at[1] + 6, w.at[2]], Math.atan2(w.front[2], w.front[0]))
-        }
       }
       if (fix.s >= (ROADBLOCK_M - BLOCK_STAGE_M) * M && !left) stageBlock(street)
       lost = lostFor(lost, nearestCop(street), world)

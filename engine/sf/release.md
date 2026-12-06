@@ -82,7 +82,7 @@ $PY engine/sf/release.py --restock --landing LANDING_DIR --base DIGEST - OUT
 
 Restock `--far` first, then cut the first view (`landing.mjs`) from that release and restock `--landing` with `--base` set to it, because a cut holds faces of the tiles it was made from.
 
-A restock checks the base manifest against its digest and stages the changed library in its own directory. macOS clones files on APFS and Linux copies them. A successful restock prints the new digest. It keeps the base tiles and can reuse their panel.
+A `--cars` restock carries each hero car's sidecars (the `<sha256>.hms` and `.png` its record names) as objects of the release. A restock checks the base manifest against its digest and stages the changed library in its own directory. macOS clones files on APFS and Linux copies them. A successful restock prints the new digest. It keeps the base tiles and can reuse their panel.
 
 ## 4. Pin, build and bundle
 

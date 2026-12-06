@@ -787,7 +787,7 @@ export interface Street {
   carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number } | null
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   /** Full vehicle state snapshot within `r` cells for black-box telemetry, overlap detection, and replay. */
-  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
+  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; modelId: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
   /** Traffic AI telemetry counters (#164 Phase 3A). */
   trafficAiStats(): TrafficAiStats
   /**
@@ -4479,7 +4479,6 @@ export function street(o: {
     for (const [n, like] of options) { pick -= like; if (pick <= 0) return n }
     return options[options.length - 1][0]
   }
-  /** The road a vehicle takes next: a bus its route's next road (detouring if blocked/congested), anything else as `choose` likes. */
   /** Of the roads on from `r`, the open one whose first 30 m keeps nearest a line (x, z cells): null where none is within 15 m of it. */
   const alongLine = (r: Road, line: ArrayLike<number>): Road | null => {
     let best: Road | null = null, bestD = 150
@@ -4492,6 +4491,7 @@ export function street(o: {
     }
     return best
   }
+  /** The road a vehicle takes next: a bus its route's next road (detouring if blocked/congested), anything else as `choose` likes. */
   const nextOf = (c: Car, r: Road): Road | null => {
     if (c.macro && streetMacro) {
       // A routed car is one of a few: it may look at the clearance of its route's road even when this frame's probes are spent.
@@ -7174,7 +7174,7 @@ export function street(o: {
       const push = (c: Car) => {
         if (Math.hypot(c.x - x, c.z - z) >= r) return
         out.push({
-          id: c.id, kind: c.kind, model: c.model.kind, name: carName(c.model, c.paint),
+          id: c.id, kind: c.kind, model: c.model.kind, modelId: c.model.id, name: carName(c.model, c.paint),
           x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10, z: Math.round(c.z * 10) / 10,
           heading: Math.round(c.heading * 1000) / 1000, v: Math.round(c.v * 10) / 10,
           long: c.model.long, wide: c.model.wide,
