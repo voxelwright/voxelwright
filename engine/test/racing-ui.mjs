@@ -8,12 +8,20 @@ import {
   ON_COURSE, checkpointGuide, countdownLabel, deriveFinish, deriveHud, finishActionForKey, formatDelta, formatDistance, formatLap, formatPosition,
   formatSpeed, formatTime, raceHud,
 } from '../page/racing/race-hud.ts'
+import { routeGuide, LOOK_MAX, LOOK_MIN } from '../page/racing/race-route.ts'
 import { RACE_MAP_COLORS, copFlash, drawRaceMapLayer } from '../page/racing/race-minimap.ts'
-import { COURSES, DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
+import { readFileSync } from 'node:fs'
+import { DEFAULT_SELECTION, TIMES_OF_DAY, buildRaceConfig, menuCourses, normalizeSelection, raceMenu } from '../page/racing/race-menu.ts'
+import { parseCourses } from '../page/racing/courses.ts'
+import { HUD_REFLOW, paceDump, paceProbe } from '../page/pace-probe.ts'
+
+// The menu offers the courses file's own courses (seam #704 a): their ids are the ones courses.ts `courseById` finds.
+const COURSES = menuCourses(parseCourses(JSON.parse(readFileSync(new URL('../sf/races/sf-courses.json', import.meta.url), 'utf8'))))
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps
+const near_ = (a, b) => Math.abs(a - b) < 1e-6
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 // ── A stand-in DOM: just what the three files touch ────────────────────────────────────────────────────────────────
@@ -55,6 +63,8 @@ const makeDoc = () => {
   return doc
 }
 const byClass = (root, cls) => root.find((n) => n.hasClass?.(cls))
+/** What a person reads in `node`: the text of every part not put away (`hidden`), its own and its children's. */
+const seenText = (node) => (node.hidden ? '' : node._text + node.children.map(seenText).join(' ')).replace(/\s+/g, ' ').trim()
 const byAttr = (root, k, v) => root.find((n) => n.getAttribute?.(k) === v)
 
 // ── 1. Formatting ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -66,6 +76,55 @@ check(formatLap(2, 2) === '2/2' && formatLap(3, 2) === '2/2' && formatLap(0, 3) 
 check(formatTime(42.349) === '42.34' && formatTime(62.35) === '1:02.35' && formatTime(0) === '0.00' && formatTime(NaN) === '0.00', 'time: truncated hundredths, minutes past 60 s')
 check(formatDistance(42, 'kmh') === '42 m' && formatDistance(480, 'kmh') === '480 m' && formatDistance(1250, 'kmh') === '1.3 km', 'distance in metres and kilometres')
 check(formatDistance(100, 'mph') === '330 ft' && formatDistance(2000, 'mph') === '1.2 mi', 'distance in feet and miles for mph')
+
+// ── 1b. The arrow along the road (#704: the lead's look at 2110 m) ───────────────────────────────────────────────────
+console.log('route arrow')
+{
+  // Bay to Broadway's tunnel, in metres: from the east portal west through the bore, a turn at its far end and back east on the
+  // road beside it (25 m off) to Washington Square, so from the bore the next gate lies behind the car.
+  const line = [53023.6, 66290.2, 51868.9, 66507.9, 51542.6, 66566.9, 51100, 66640, 51100, 66600, 51600, 66535, 51921.6, 66176]
+  const gates = [{ x: 51868.9, z: 66507.9, radius: 16 }, { x: 51542.6, z: 66566.9, radius: 16 }, { x: 51921.6, z: 66175.7, radius: 16 }]
+  const g = routeGuide(line, gates)
+  check(g && g.gateAt.length === 3 && g.gateAt.every((s, i) => i === 0 || s > g.gateAt[i - 1]) && g.gateAt[2] > g.gateAt[1] + 800, `the gates stand in order along the line (at ${g?.gateAt.map(Math.round).join(', ')} of ${Math.round(g?.length ?? 0)} m)`)
+  const out = { bearing: 0, distance: 0, onRoute: false }
+  // The car driven along the line, a point every 10 m, facing the way each stretch runs.
+  const pts = []
+  for (let i = 0; i + 3 < line.length; i += 2) {
+    const dx = line[i + 2] - line[i], dz = line[i + 3] - line[i + 1], len = Math.hypot(dx, dz), yaw = Math.atan2(dx, -dz)
+    for (let d = 0; d < len; d += 10) pts.push({ x: line[i] + (dx * d) / len, z: line[i + 1] + (dz * d) / len, yaw, bore: i === 4 })
+  }
+  // Driven along the whole line: the car's place only moves forward, the distance only falls, the road beside the bore (25 m
+  // off) is not taken for it on the way back, and on the straight through the bore the arrow stays near the nose.
+  let prev = Infinity, worst = 0, off = 0, maxBearing = 0, atBore = null
+  for (const p of pts) {
+    const o = g.update(p, 20, 2, out)
+    if (!o.onRoute) { off++; continue }
+    if (o.distance > prev + 1e-6) worst = Math.max(worst, o.distance - prev)
+    prev = o.distance
+    if (p.bore && p.x > 51100 + 150) maxBearing = Math.max(maxBearing, Math.abs(o.bearing))
+    if (p.bore && !atBore && p.x <= 51172) atBore = { ...o, p }
+  }
+  check(off === 0 && worst === 0, `driving the line end to end the distance only falls and the car is never lost (${pts.length} points, ${off} off the route, worst rise ${worst.toFixed(1)} m)`)
+  // Heading west in the bore, 750 m (east-west) from the gate, as the frame at 2110 m shows: the straight line points behind, the road ahead.
+  const carAt = atBore.p, straight = checkpointGuide(carAt, gates[2])
+  check(Math.abs(straight.bearing) > 2.4, `(the straight line to the gate points behind the car there: ${straight.bearing.toFixed(2)} rad, ${Math.round(straight.distance)} m)`)
+  check(atBore.onRoute && Math.abs(atBore.bearing) < 0.12 && maxBearing < 0.12, `heading west in the bore, the arrow points ahead along it (${atBore.bearing.toFixed(3)} rad here, at most ${maxBearing.toFixed(3)} rad along the straight)`)
+  check(atBore.distance > straight.distance + 150 && Math.abs(atBore.distance - (g.gateAt[2] - (g.gateAt[1] + Math.hypot(carAt.x - 51542.6, carAt.z - 66566.9)))) < 1, `and the distance is the road's, ${Math.round(atBore.distance)} m, not the straight line's ${Math.round(straight.distance)} m`)
+  // The look-ahead: 40 m standing, 80 m from 30 m/s, and never past the gate.
+  g.reset()
+  const on = { x: 53023.6 + (51868.9 - 53023.6) * 0.1, z: 66290.2 + (66507.9 - 66290.2) * 0.1 }, yawE = Math.atan2(51868.9 - 53023.6, -(66507.9 - 66290.2))
+  const slow = g.update({ ...on, yaw: yawE + 0.5 }, 0, 0, { ...out }), fast = (g.reset(), g.update({ ...on, yaw: yawE + 0.5 }, 40, 0, { ...out }))
+  check(LOOK_MIN === 40 && LOOK_MAX === 80 && Math.abs(slow.bearing + 0.5) < 0.02 && Math.abs(fast.bearing + 0.5) < 0.02, 'on a straight stretch the arrow is the car\'s yaw off the line whatever the look-ahead')
+  const near = routeGuide([0, 0, 0, -200, 100, -300], [{ x: 0, z: -20, radius: 5 }]).update({ x: 0, z: 0, yaw: 0 }, 30, 0, { ...out })
+  check(near.onRoute && Math.abs(near.bearing) < 1e-6 && near.distance > 15 && near.distance < 25, `a gate nearer than the look-ahead is aimed at itself (${near.distance.toFixed(1)} m)`)
+  const bend = routeGuide([0, 0, 0, -20, 100, -20], [{ x: 100, z: -20, radius: 5 }]).update({ x: 0, z: 0, yaw: 0 }, 0, 0, { ...out })
+  check(bend.onRoute && bend.bearing > 0.3 && bend.bearing < 1.2, `40 m ahead of the car on a turn to the right, the arrow leans right (${bend.bearing.toFixed(2)} rad)`)
+  // Off the line (a shortcut, a break) or past a gate not taken: the straight line.
+  const lost = g.update({ x: 51000, z: 67500, yaw: 0 }, 20, 2, { ...out }), back = (g.reset(), g.update({ x: 51921.6, z: 66176 - 60 + 1, yaw: 0 }, 20, 0, { ...out }))
+  check(lost.onRoute === false && near_(lost.distance, Math.hypot(51921.6 - 51000, 66175.7 - 67500)), `off the line the arrow falls back to the straight line (${Math.round(lost.distance)} m)`)
+  check(g.update({ x: 0, z: 0, yaw: 0 }, 0, 9) === null && routeGuide([1, 1], []) === null, 'no such gate, or a line with no length, gives no guide')
+  void back
+}
 
 console.log('split delta')
 {
@@ -86,6 +145,15 @@ console.log('guide')
   check(near(left.bearing, -Math.PI / 2), 'facing east, one to the north is to the left (-90°)')
   check(near(Math.abs(behind.bearing), Math.PI) && Math.abs(behind.bearing) <= Math.PI, 'behind is ±180° and stays in range')
   check(Math.abs(checkpointGuide({ x: 0, z: 0, yaw: 6 * Math.PI }, { x: 0, z: -1 }).bearing) < 1e-9, 'a yaw of many turns is wrapped')
+  // #704 (the lead's look at 2110 m): in a straight tunnel the arrow pointed down-right at "750 m". The bearing is the
+  // straight line to the gate off the car's nose; Bay to Broadway's tunnel runs west and its next gate, Washington Square,
+  // lies east of the bore, so from the tunnel's far end the gate really is behind the car.
+  {
+    const west = (3 * Math.PI) / 2, car = { x: 51170, z: 66567, yaw: west }, gate = { x: 51921.6, z: 66175.7 }
+    const g = checkpointGuide(car, gate), expected = Math.atan2(gate.x - car.x, -(gate.z - car.z)) - west
+    check(near(Math.cos(g.bearing), Math.cos(expected)) && near(Math.sin(g.bearing), Math.sin(expected)) && Math.abs(g.bearing) > 2.5 && near(g.distance, Math.hypot(gate.x - car.x, gate.z - car.z)), `heading west with the gate to the east, the arrow points behind (bearing ${g.bearing.toFixed(2)} rad, ${Math.round(g.distance)} m)`)
+    check(Math.abs(checkpointGuide({ ...car, yaw: Math.PI / 2 }, gate).bearing) < 0.7, 'and turned to face the gate, it points ahead')
+  }
 }
 
 console.log('countdown labels')
@@ -98,7 +166,7 @@ console.log('countdown labels')
 
 // ── 2. The view ────────────────────────────────────────────────────────────────────────────────────────────────────
 const racing = () => ({
-  phase: 'racing', countdown: 0, raceTime: 42.5, position: 1, racers: 6, lap: 2, laps: 2, speed: 30, rpm: 0.5, nitro: 2.4, nitroActive: false,
+  phase: 'racing', countdown: 0, raceTime: 42.5, position: 1, racers: 6, lap: 2, laps: 2, circuit: true, speed: 30, rpm: 0.5, nitro: 2.4, nitroActive: false,
   ability: { kind: 'roar', charge: 1, active: false }, splitDelta: -0.42, heat: { status: 'evading', level: 0.6 }, checkpoint: { bearing: 0.1, distance: 480 }, unit: 'mph',
 })
 console.log('view')
@@ -132,6 +200,15 @@ console.log('HUD')
   check(root.hidden, 'hidden until a state arrives')
   check(root.all((n) => n.hasClass?.('plate')).length === 6 && root.all((n) => n.hasClass?.('plate')).every((n) => n.hasClass('vx-card')), 'every plate is a kit card')
   check(root.all((n) => n.hasClass?.('vx-kbd')).map((n) => n.textContent).join() === 'R,N,F', 'the finish keys are named by kit key caps')
+  {
+    // Each key is named once, inside its own button, and nothing is written under the buttons (the old card repeated a hint line).
+    const fin = byClass(root, 'finish'), caps = fin.all((n) => n.hasClass?.('vx-kbd'))
+    check(caps.length === 3 && caps.every((k) => k.parent.hasClass('vx-button')), 'finish card: one key cap per button, set inside the button')
+    check(fin.all((n) => n.hasClass?.('hint')).length === 0, 'finish card: no hint line under the buttons')
+    check(['Retry', 'Next Race', 'Free Roam'].every((w) => fin.textContent.split(w).length === 2), 'finish card: each action is named once')
+    const row = byClass(fin, 'actions')
+    check(row.parent.children.at(-1) === row, 'finish card: the buttons are the last thing on the card')
+  }
 
   hud.update({ ...racing(), phase: 'grid', countdown: 2.4, raceTime: 0 })
   check(!root.hidden && byClass(root, 'countdown').textContent === '3' && !byClass(root, 'countdown').hidden, 'grid, 2.4 s: the countdown says 3')
@@ -145,7 +222,30 @@ console.log('HUD')
 
   hud.update(racing())
   const plate = (cls) => byClass(root, cls)
+  {
+    // The frame-pace probe's HUD_REFLOW: raised where a plate is shown or put away, not where a number changes.
+    paceProbe.start({ on: true })
+    const frame = (t, fn) => { paceProbe.frameStart(t); fn(); paceProbe.frameEnd({}, { steps: 1, eye: [0, 0, 0] }); return paceDump(1).events[0] }
+    check(frame(1, () => hud.update({ ...racing(), speed: 31, rpm: 0.7 })) === 0, 'a new speed and RPM raise no HUD_REFLOW (text and a bar, not layout)')
+    check(frame(2, () => hud.update({ ...racing(), phase: 'grid', countdown: 2 })) === HUD_REFLOW, 'the plates put away for the grid raise HUD_REFLOW')
+    check(frame(3, () => hud.update(racing())) === HUD_REFLOW && frame(4, () => hud.update(racing())) === 0, 'and coming back raises it once, then not again')
+  }
   check(text('where').includes('1/6') && text('where').includes('2/2'), 'position and lap are shown')
+  check(seenText(root).includes('POSITION 1/6') && seenText(root).includes('LAP 2/2'), 'a circuit against five others reads POSITION 1/6 and LAP 2/2')
+
+  // #704 (the lead's look at Bay to Broadway): a sprint said LAP 1/1, and a race alone said POSITION 1/1. The place
+  // is shown only against others, the lap only on a circuit, and the plate goes when it has neither.
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 1, circuit: false })
+  check(plate('where').hidden && !/POSITION|LAP|1\/1/.test(seenText(root)), `a sprint alone shows neither POSITION nor LAP (reads "${seenText(root).slice(0, 60)}")`)
+  hud.update({ ...racing(), racers: 5, lap: 1, laps: 1, circuit: false })
+  check(!plate('where').hidden && seenText(plate('where')) === 'POSITION 1/5', `a sprint against four rivals shows the place and no lap (reads "${seenText(plate('where'))}")`)
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 2, circuit: true })
+  check(!plate('where').hidden && seenText(plate('where')) === 'LAP 1/2', `a circuit alone shows the lap and no place (reads "${seenText(plate('where'))}")`)
+  hud.update({ ...racing(), racers: 1, lap: 1, laps: 1, circuit: false, phase: 'grid', countdown: 2 })
+  check(plate('where').hidden, 'and on the grid the plate is away whatever it would hold')
+  const hiddenRule = doc.head.find((n) => n.id === 'race-ui-style').textContent.match(/\.race-hud \[hidden\]\s*\{[^}]*display:\s*none\s*!important/)
+  check(!!hiddenRule, 'a part put away stays away in the page: "[hidden]" beats the display its class gives it (.cap, .big)')
+  hud.update(racing())
   check(byClass(byClass(root, 'speedo'), 'big').textContent === '67' && text('speedo').includes('MPH'), 'the speed and its unit')
   check(plate('rpm').style.getPropertyValue('--rpm') === '0.500' && plate('rpm').getAttribute('data-redline') === 'false', 'the RPM bar at half')
   const pipFills = root.all((n) => n.tagName === 'I').map((n) => n.style.getPropertyValue('--fill'))
@@ -156,6 +256,12 @@ console.log('HUD')
   check(plate('split').getAttribute('data-tone') === 'ahead' && byClass(plate('split'), 'big').textContent === '-0.42', 'split ahead: green tone, -0.42')
   hud.update({ ...racing(), splitDelta: 1.07 })
   check(plate('split').getAttribute('data-tone') === 'behind' && byClass(plate('split'), 'big').textContent === '+1.07', 'split behind: red tone, +1.07')
+  // #704 (the lead's look at 2110 m): with no best run to compare against the plate said "--" for the whole race.
+  hud.update({ ...racing(), splitDelta: null })
+  check(plate('split').hidden && !/SPLIT|--/.test(seenText(root)) && !deriveHud({ ...racing(), splitDelta: null }).showSplit && !deriveHud({ ...racing(), splitDelta: NaN }).showSplit, `no delta, no split plate (reads "${seenText(root).slice(0, 50)}")`)
+  hud.update({ ...racing(), splitDelta: 0 })
+  check(!plate('split').hidden && deriveHud({ ...racing(), splitDelta: 0 }).showSplit && byClass(plate('split'), 'big').textContent === '0.00', 'a delta of exactly 0 is a delta: the plate shows, level')
+  hud.update({ ...racing(), splitDelta: 1.07 })
   check(byClass(plate('heat'), 'vx-lamp').getAttribute('data-vx-light') === 'accent' && byClass(plate('heat'), 'vx-badge'), 'the heat status is a kit badge with a lamp')
   check(!plate('heat').hidden && plate('heat').getAttribute('data-status') === 'evading' && byClass(plate('heat'), 'name').textContent === 'EVADING', 'heat plate: EVADING')
   hud.update({ ...racing(), heat: { status: 'busted', level: 0.8 } })
@@ -186,13 +292,38 @@ console.log('HUD')
   for (const [action, label] of [['retry', 'Retry'], ['next', 'Next Race'], ['free', 'Free Roam']]) {
     const b = byAttr(card, 'data-action', action)
     b.click()
-    check(b.textContent === label && b.hasClass('vx-button') && actions.at(-1) === action, `the ${label} key makes "${action}"`)
+    check(byClass(b, 'name').textContent === label && b.textContent === `${{ retry: 'R', next: 'N', free: 'F' }[action]}${label}` && b.hasClass('vx-button') && actions.at(-1) === action, `the ${label} key makes "${action}"`)
   }
   actions.length = 0
   check(hud.handleKey('KeyR') && hud.handleKey('KeyN') && hud.handleKey('KeyF') && same(actions, ['retry', 'next', 'free']), 'R, N and F do the same from the keyboard')
   check(!hud.handleKey('KeyQ') && actions.length === 3, 'other keys are not taken')
   hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   check(plate('finish').hidden && !hud.handleKey('KeyR') && actions.length === 3, 'a retry (racing again) takes the card away and its keys with it')
+  // Alone, the card says the race is done, not "1st of 1" (#704).
+  hud.finish({ position: 1, racers: 1, totalTime: 83.4, bestLap: null, copsWrecked: 0 })
+  check(seenText(byClass(plate('finish'), 'card')).startsWith('Finished Total time') && !/1st|of 1/.test(seenText(plate('finish'))) && plate('finish').getAttribute('data-podium') === 'false', `alone, the finish card says Finished, with no place (reads "${seenText(plate('finish')).slice(0, 40)}")`)
+  hud.finish({ position: 2, racers: 6, totalTime: 83.4, bestLap: 40.1, copsWrecked: 2 })
+  check(seenText(plate('finish')).startsWith('2nd of 6'), 'and against others it says the place again')
+
+  // #704 (the lead's look at the finish): the race stops calling `update` at the line, so the plates of its last frame
+  // (the "12 m" arrow, the speed, the split) stayed up behind the card; a sprint showed "Best lap --".
+  const plateNames = ['where', 'split', 'drive', 'heat', 'guide', 'countdown']
+  hud.update({ ...racing(), racers: 5, circuit: false, unit: 'kmh', checkpoint: { bearing: 0.1, distance: 12 } })
+  check(plateNames.every((c) => !plate(c).hidden || c === 'countdown') && text('dist') === '12 m', 'racing, 12 m from the last gate: its plates and arrow are up')
+  hud.finish({ position: 1, racers: 5, totalTime: 292.03, bestLap: null, copsWrecked: 0 })
+  check(plateNames.every((c) => plate(c).hidden), `at the line every race plate is put away, the stale arrow too (${plateNames.filter((c) => !plate(c).hidden).join(', ') || 'all away'})`)
+  check(!/12 m/.test(seenText(root)) && !/POSITION|SPLIT|KM\/H|MPH|ZONE/.test(seenText(root)), `and the finish card is all that reads (reads "${seenText(root).slice(0, 80)}")`)
+  check(!/Best lap/.test(seenText(plate('finish'))) && /Total time/.test(seenText(plate('finish'))), `a sprint's card has no best lap row (reads "${seenText(plate('finish')).slice(0, 70)}")`)
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
+  hud.finish({ position: 1, racers: 5, totalTime: 292.03, bestLap: 71.5, copsWrecked: 0 })
+  check(/Best lap 1:11.50/.test(seenText(plate('finish'))), `and a circuit's card has it (reads "${seenText(plate('finish')).slice(0, 70)}")`)
+  hud.update({ ...racing(), racers: 5, circuit: false, raceTime: 0.1 })
+  hud.update({ ...racing(), racers: 5, circuit: true, laps: 2, raceTime: 0.1 })
+  hud.finish({ position: 1, racers: 5, totalTime: 292.03, bestLap: null, copsWrecked: 0 })
+  check(/Best lap --/.test(seenText(plate('finish'))), 'a circuit with no lap timed says "--" there, the row kept')
+  check(deriveFinish({ position: 1, racers: 2, totalTime: 9, bestLap: 4, copsWrecked: 0 }).showBestLap && !deriveFinish({ position: 1, racers: 2, totalTime: 9, bestLap: 4, copsWrecked: 0 }, false).showBestLap, 'a finish with no word of the course shows a best lap only if there is one; the course says otherwise')
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
+  hud.update({ ...racing(), raceTime: 0.1, lap: 1 })
   hud.destroy()
   check(!mount.children.includes(root), 'destroy takes it out')
 
@@ -290,24 +421,25 @@ const base = () => ({
 
 // ── 5. The Quick Race Selector ─────────────────────────────────────────────────────────────────────────────────────
 console.log('race menu')
-check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset,10 PM Neon,Foggy Dawn', 'three courses, three times of day')
+check(same(COURSES.map((c) => c.id), ['bay-to-broadway', 'neon-alley-circuit', 'hillcrest-free-for-all']) && COURSES[0].name === 'Bay to Broadway' && COURSES[1].laps === 2 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset,10 PM Neon,Foggy Dawn', 'the courses file\'s three courses by its ids and names, three times of day')
 {
-  const c = buildRaceConfig(DEFAULT_SELECTION)
-  check(c.course.id === 'embarcadero-sprint' && c.timeOfDay.hour === 22 && !c.weather.wet && c.ability === 'zone' && c.traffic.density === 0.66 && c.police.level === 'medium', 'the default config')
-  const n = normalizeSelection({ course: 'nope', time: 7, weather: 'snow', ability: 'roar', traffic: 'high', extra: 1 })
-  check(n.course === DEFAULT_SELECTION.course && n.time === DEFAULT_SELECTION.time && n.weather === 'dry' && n.ability === 'roar' && n.traffic === 'high' && !('extra' in n), 'a value that is not a choice falls back to its default')
-  check(same(normalizeSelection(null), DEFAULT_SELECTION) && same(normalizeSelection('x'), DEFAULT_SELECTION), 'anything but an object gives the defaults')
+  const c = buildRaceConfig({}, COURSES)
+  check(c.course.id === 'bay-to-broadway' && c.timeOfDay.hour === 22 && !c.weather.wet && c.ability === 'zone' && c.traffic.density === 0.66 && c.police.level === 'medium', 'the default config, on the first course')
+  const n = normalizeSelection({ course: 'nope', time: 7, weather: 'snow', ability: 'roar', traffic: 'high', extra: 1 }, COURSES)
+  check(n.course === 'bay-to-broadway' && n.time === DEFAULT_SELECTION.time && n.weather === 'dry' && n.ability === 'roar' && n.traffic === 'high' && !('extra' in n), 'a value that is not a choice falls back to its default')
+  check(same(normalizeSelection(null, COURSES), { course: 'bay-to-broadway', ...DEFAULT_SELECTION }) && same(normalizeSelection('x', COURSES), normalizeSelection(null, COURSES)), 'anything but an object gives the defaults')
+  check(buildRaceConfig({}, []) === null, 'with no courses there is no config to start')
 }
 {
   const doc = makeDoc(), mount = new Node('div', doc), started = [], opens = []
-  const menu = raceMenu({ mount, document: doc, onStart: (c) => started.push(c), onOpenChange: (o) => opens.push(o) })
+  const menu = raceMenu({ mount, document: doc, courses: COURSES, onStart: (c) => started.push(c), onOpenChange: (o) => opens.push(o) })
   const dialog = menu.root
   const radios = (name) => dialog.all((n) => n.tagName === 'INPUT' && n.name === `race-${name}`)
   check(dialog.tagName === 'DIALOG' && dialog.hasClass('vx-dialog') && mount.children.includes(dialog) && !menu.isOpen, 'a closed kit dialog in the mount')
   check(dialog.all((n) => n.hasClass?.('vx-toggle-group')).length === 6 && dialog.all((n) => n.getAttribute?.('role') === 'radiogroup').length === 6, 'six kit toggle groups of real radios')
   check(radios('course').length === 3 && radios('time').length === 3 && radios('weather').length === 2 && radios('ability').length === 3 && radios('traffic').length === 4 && radios('police').length === 4, 'with every choice in its group')
   check(dialog.all((n) => n.hasClass?.('vx-kbd')).map((n) => n.textContent).join() === 'F6,Enter,Esc', 'its keys are named by kit key caps')
-  check(radios('time').find((r) => r.checked).value === 'neon-10pm' && byClass(dialog, 'note').textContent.includes('Waterfront'), 'the defaults are checked and the course note is shown')
+  check(radios('time').find((r) => r.checked).value === 'neon-10pm' && byClass(dialog, 'note').textContent.includes('Embarcadero'), 'the defaults are checked and the course note is shown')
 
   let prevented = 0
   const f6 = { code: 'F6', preventDefault: () => prevented++ }
@@ -318,13 +450,13 @@ check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset
 
   menu.open()
   const choose = (name, value) => { const r = radios(name).find((x) => x.value === value); radios(name).forEach((x) => { x.checked = x === r }); r.dispatch('change') }
-  choose('course', 'twin-peaks-downhill'); choose('time', 'foggy-dawn'); choose('weather', 'wet'); choose('ability', 'agro'); choose('traffic', 'high'); choose('police', 'off')
-  check(same(menu.selection, { course: 'twin-peaks-downhill', time: 'foggy-dawn', weather: 'wet', ability: 'agro', traffic: 'high', police: 'off' }), 'picking in each group changes the selection')
-  check(byClass(dialog, 'note').textContent.includes('summit'), 'the course note follows the pick')
+  choose('course', 'hillcrest-free-for-all'); choose('time', 'foggy-dawn'); choose('weather', 'wet'); choose('ability', 'agro'); choose('traffic', 'high'); choose('police', 'off')
+  check(same(menu.selection, { course: 'hillcrest-free-for-all', time: 'foggy-dawn', weather: 'wet', ability: 'agro', traffic: 'high', police: 'off' }), 'picking in each group changes the selection')
+  check(byClass(dialog, 'note').textContent.includes('any order'), 'the course note follows the pick')
   const go = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Start Race')
   go.click()
   const cfg = started[0]
-  check(started.length === 1 && cfg.course.id === 'twin-peaks-downhill' && cfg.course.laps === 1 && cfg.timeOfDay.hour === 6 && cfg.timeOfDay.fog === 0.75 && cfg.weather.wet && cfg.weather.rain === 0.8 && cfg.ability === 'agro' && cfg.traffic.density === 1 && cfg.police.density === 0 && cfg.police.level === 'off', 'Start Race hands over the resolved config')
+  check(started.length === 1 && cfg.course.id === 'hillcrest-free-for-all' && cfg.course.laps === 1 && cfg.timeOfDay.hour === 6 && cfg.timeOfDay.fog === 0.75 && cfg.weather.wet && cfg.weather.rain === 0.8 && cfg.ability === 'agro' && cfg.traffic.density === 1 && cfg.police.density === 0 && cfg.police.level === 'off', 'Start Race hands over the resolved config')
   check(!menu.isOpen && !dialog.open && opens.at(-1) === false, 'and closes the menu')
   go.click()
   check(started.length === 1, 'a Start press with the menu shut starts nothing')
@@ -333,8 +465,20 @@ check(COURSES.length === 3 && TIMES_OF_DAY.map((t) => t.name).join() === 'Sunset
   check(!menu.isOpen && started.length === 1, 'Escape closes without starting')
   menu.open(); check(menu.handleKey({ code: 'Enter', target: { tagName: 'DIALOG' } }) && started.length === 2 && !menu.isOpen, 'Enter starts it')
   menu.open(); check(!menu.handleKey({ code: 'Enter', target: { tagName: 'BUTTON' } }) && menu.isOpen && started.length === 2, 'Enter on a key presses that key, not the race')
+  // #704: F6 then Enter did not start a race in the page. The focus is in the menu's dialog, and the page's input gives
+  // no key to a focused dialog, so the menu takes its keys on the dialog itself, and a key it took goes no further.
+  {
+    const course = radios('course')[0], stopped = []
+    const key = (code, target) => dialog.dispatch('keydown', { code, target, preventDefault() {}, stopPropagation() { stopped.push(code) } })
+    menu.close(); menu.open(); key('Enter', course)
+    check(started.length === 3 && !menu.isOpen && stopped.includes('Enter'), 'Enter pressed with the focus on a course in the dialog starts the race, and goes no further')
+    menu.open(); key('F6', course)
+    check(!menu.isOpen && stopped.includes('F6'), 'F6 pressed in the dialog closes it, and goes no further (the page\'s F6 would open it again)')
+    menu.open(); key('KeyW', course)
+    check(menu.isOpen && !stopped.includes('KeyW'), 'other keys in the dialog are left to it')
+  }
   const cancel = dialog.all((n) => n.tagName === 'BUTTON').find((b) => b.textContent === 'Cancel'); cancel.click()
-  check(!menu.isOpen && started.length === 2, 'Cancel closes it')
+  check(!menu.isOpen && started.length === 3, 'Cancel closes it')
   menu.open(); dialog.open = false; dialog.dispatch('close') // the browser closed it (Escape in a native dialog)
   check(!menu.isOpen && opens.at(-1) === false, 'a close by the browser itself is followed')
   menu.select({ weather: 'dry', ability: 'nope' })

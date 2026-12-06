@@ -29,7 +29,7 @@ The shipped city includes public street lamp positions and trolley wire paths fr
 |---|---|---|---|
 | USGS 3DEP lidar, project `CA_SanFrancisco_1_B23` | Point cloud of the city, 13.1 billion points; class codes; published 2024 | Entwine EPT, `https://usgs-lidar-public.s3.amazonaws.com/CA_SanFrancisco_1_B23/ept.json` and `ept-data/D-X-Y-Z.laz`. Bounds are Web Mercator (EPSG:3857); heights NAVD88 metres. **fetched** | "USGS-authored or produced data and information are considered to be in the U.S. public domain and can be freely used without permission. All we ask is that you acknowledge the USGS as the source." usgs.gov/faqs/are-usgs-reportspublications-copyrighted. **read** |
 | USGS 3DEP 1 m DEM | Bare ground, 1 m, same project | `https://tnmaccess.nationalmap.gov/api/v1/products?bbox=W,S,E,N&datasets=Digital%20Elevation%20Model%20(DEM)%201%20meter` lists GeoTIFFs on `prd-tnm.s3.amazonaws.com`. **fetched** (the list) | As above. **read** |
-| DataSF Building Footprints `ynuv-fyni` | Every building's outline, with height statistics from lidar (`hgt_mediancm`, `hgt_maxcm`, `gnd_min_m`) | `https://data.sfgov.org/resource/ynuv-fyni.geojson?$where=within_box(shape,S,W,N,E)&$limit=N`. **fetched** | PDDL (public domain dedication), stated on the dataset. **read** |
+| DataSF Building Footprints `ynuv-fyni` | Every building's outline, with height statistics from lidar (`hgt_mediancm`, `hgt_maxcm`, `gnd_min_m`) | `https://data.sfgov.org/resource/ynuv-fyni.geojson?$where=intersects(shape,'POLYGON((W S,E S,E N,W N,W S))')&$limit=N`. **fetched** | PDDL (public domain dedication), stated on the dataset. **read** |
 | DataSF Streets `3psu-pn9h` | Centrelines with street names | Same pattern, column `line` | PDDL. **read** |
 | DataSF Addresses (EAS) `3mea-di5p` | Address points: number, street, position | Same pattern | PDDL. **read** (catalog entry) |
 | DataSF Curbs and Islands `emxt-b6yg` | Kerb lines: where carriageway ends and pavement begins | Same pattern | PDDL. **read** (catalog entry) |
@@ -169,7 +169,11 @@ Photographs used to judge the slice, from Wikimedia Commons, kept outside the re
 - DataSF's Land Use has units and uses, not year built or storeys. Curbs' and Land Use's geometry column is
   `the_geom`; the tree list's latitude and longitude are text (`latitude::number`). `data.sfgov.org` answers
   `/resource/` asks; `/api/views/` now redirects to `data.sf.gov`.
-- Socrata `within_box` wants a geometry column; a text point column fails.
+- Socrata `within_box` wants a geometry column; a text point column fails. It also keeps only what lies wholly inside the
+  box: a centreline or kerb that runs on past a square's 120 m margin is dropped from that square. Asked of square
+  `552.7_4182.5` on December 5, 2026 it returned 258 street centrelines where `intersects` returned 316; the 58 missing
+  included both carriageways of The Embarcadero and Broadway, and the start of Course 1 was baked as pavement (#704).
+  `fetch.py` asks with `intersects(column, 'POLYGON(...)')`. **fetched**
 
 ### Street imagery when a Mapillary square is sparse (#450)
 

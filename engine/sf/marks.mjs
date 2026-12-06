@@ -7,7 +7,9 @@
 //
 // What is drawn, by the graph alone:
 //   - a double yellow line down the middle of a two-way street of the city's grid (primary, secondary, tertiary and
-//     their links), unless a track runs down its middle (Powell has its cable car, no line);
+//     their links) or of a residential street whose lanes OSM counts (street-tags.json `marked`: Chestnut Street has
+//     its line, Larkin Street north of Broadway, which nobody counted, has none), unless a track runs down its middle
+//     (Powell has its cable car, no line) or the way is one carriageway of a divided street (`dividedWays`);
 //   - dashed white lines between lanes going one way, where the graph says how many lanes (not where it guessed one);
 //   - each mapped crossing that is marked: continental bars (zebra, ladder, marked, yes) or two lines (lines), white,
 //     or yellow or in a rainbow where OSM says so of its way or of a node it ends at (crossing-colours.json);
@@ -18,10 +20,11 @@
 //
 // The file: little-endian int32 words, 'MARK', the count of squares covered and of segments, each square's x0, z0, x1,
 // z1, then each segment's x0, z0, x1, z1 and style (cells of 10 cm, x east and z south of the frame's origin). A
-// style's low four bits are STYLE, the next two its colour (COLOUR).
+// style's low four bits are STYLE, the next two its colour (COLOUR), and bits 8 to 23 its ceiling (CEILING_SHIFT).
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CEILING_SHIFT } from '../page/marks.ts'
 
 export const STYLE = { whiteLine: 1, whiteDash: 2, yellowDouble: 3, crossBars: 4, crossLines: 5, railsCable: 6, rails: 7 }
 export const COLOUR = { white: 0, yellow: 1, rainbow: 2 }
@@ -31,20 +34,77 @@ const GRID = new Set(['primary', 'secondary', 'tertiary', 'primary_link', 'secon
 // A square's name is its south-west corner in UTM 10N kilometres; the frame's origin is 500000 E, 4250000 N, z south.
 const squareOf = (name) => { const [e, n] = name.split('_').map(Number); const x0 = Math.round((e * 1000 - 500000) * 10), z1 = Math.round((4250000 - n * 1000) * 10); return [x0, z1 - 10000, x0 + 10000, z1] }
 
+/** A one-way carriageway of the grid this near (cells) and this square with a two-way way of its name makes it one half of a divided street. */
+const DIVIDED_NEAR = 120
+const DIVIDED_ALIGN = 0.94
+
 /**
- * The marks of some squares' graphs: the squares they cover and the segments. `tags` is street-tags.json (tracks with
- * their gauge, the grid's ways and those apart from the street), `colours` crossing-colours.json.
+ * The ways (OSM ids) that are one carriageway of a divided street: a two-way way of the grid at least half of whose
+ * length runs beside a one-way way of the grid with the same name, square to it (DIVIDED_ALIGN) and within
+ * DIVIDED_NEAR of it. OSM maps the Broadway Tunnel's east approach so: way 26938247 (two-way) is its north carriageway,
+ * and the eastbound carriageway (way 1553078910, one-way) lies beyond a kerbed median 11 m south. A centre line down
+ * the two-way way ran down the middle of one carriageway, 4 to 5 m north of the median that parts the directions;
+ * in Mapillary's pictures there is no line there, the median does it (#704).
  */
-export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} } } = {}) {
-  const wayOf = (r) => Number(r.id.split('/')[0]), grid = new Set(tags?.grid ?? []), apart = new Set(tags?.apart ?? [])
+export function dividedWays(roads, { isGrid, oneWay }) {
+  const key = (x, z) => `${Math.floor(x / 200)}_${Math.floor(z / 200)}`, near = new Map()
+  for (const r of roads) {
+    if (!oneWay(r) || !isGrid(r) || !r.name) continue
+    const [a, b] = r.line
+    for (let gx = Math.floor(Math.min(a[0], b[0]) / 200); gx <= Math.floor(Math.max(a[0], b[0]) / 200); gx++) for (let gz = Math.floor(Math.min(a[1], b[1]) / 200); gz <= Math.floor(Math.max(a[1], b[1]) / 200); gz++) {
+      const k = `${gx}_${gz}`
+      if (!near.has(k)) near.set(k, [])
+      near.get(k).push(r)
+    }
+  }
+  const length = new Map(), beside = new Map()
+  for (const r of roads) {
+    if (oneWay(r) || !isGrid(r) || !r.name || r.nodes[0] > r.nodes[1]) continue
+    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), way = Number(r.id.split('/')[0])
+    if (l < 1) continue
+    length.set(way, (length.get(way) ?? 0) + l)
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+    let found = false
+    for (let i = -1; i <= 1 && !found; i++) for (let j = -1; j <= 1 && !found; j++) for (const o of near.get(key(mid[0] + i * 200, mid[1] + j * 200)) ?? []) {
+      if (o.name !== r.name) continue
+      const [c, d] = o.line, ex = d[0] - c[0], ez = d[1] - c[1], m = Math.hypot(ex, ez)
+      if (m < 1 || Math.abs((dx * ex + dz * ez) / (l * m)) < DIVIDED_ALIGN) continue
+      const u = Math.max(0, Math.min(1, ((mid[0] - c[0]) * ex + (mid[1] - c[1]) * ez) / (m * m)))
+      if (Math.hypot(mid[0] - c[0] - ex * u, mid[1] - c[1] - ez * u) <= DIVIDED_NEAR) { found = true; break }
+    }
+    if (found) beside.set(way, (beside.get(way) ?? 0) + l)
+  }
+  return new Set([...beside].filter(([way, l]) => l >= 0.5 * length.get(way)).map(([way]) => way))
+}
+
+/**
+ * What paint each road of some graphs should have, by the rules marksOf draws by and the course auditor holds the
+ * page to (scripts/audit-course.mjs): `roads` (each directed road once, by id) and `paint`, by road id, of
+ * { both (two-way), centre (a double yellow down its middle, before rails are cleared from it), lanes (lanes each
+ * way the dashes divide: 1 where the graph guessed), why (a word for why there is no centre line: 'apart', 'one-way',
+ * 'divided', 'unmarked', or null) }; `tracks` (street-tags.json's, or the graphs' own cable cars) and `trackNear`
+ * (how far a point is from the nearest, in cells, to 40: a centre line is not drawn within 25 of rails).
+ */
+export function paintPlan(graphs, { tags = null } = {}) {
+  const wayOf = (r) => Number(r.id.split('/')[0]), grid = new Set(tags?.grid ?? []), apart = new Set(tags?.apart ?? []), marked = new Set(tags?.marked ?? [])
   const isGrid = (r) => GRID.has(r.highway) || grid.has(wayOf(r)), isApart = (r) => r.tunnel === 'yes' || r.bridge === 'yes' || apart.has(wayOf(r))
-  const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
-  const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style])
   const roads = new Map()
   for (const g of graphs) for (const r of g.roads) if (!roads.has(r.id)) roads.set(r.id, r)
+  const pair = (r) => `${Math.min(...r.nodes)}/${Math.max(...r.nodes)}`
+  const directions = new Map()
+  for (const r of roads.values()) { const k = pair(r); directions.set(k, (directions.get(k) ?? 0) + 1) }
+  const oneWay = (r) => directions.get(pair(r)) === 1
+  const divided = dividedWays([...roads.values()], { isGrid, oneWay })
+  const paint = new Map()
+  for (const r of roads.values()) {
+    const both = !oneWay(r), lanes = r.lanesInferred ? 1 : r.lanes
+    const why = isApart(r) ? 'apart' : !both ? 'one-way' : !(isGrid(r) || marked.has(wayOf(r))) ? 'unmarked' : divided.has(wayOf(r)) ? 'divided' : null
+    paint.set(r.id, { both, centre: why === null, lanes, why })
+  }
+  const seen = new Set()
   const tracks = []
   if (tags) for (const t of tags.tracks) tracks.push(t)
-  else for (const g of graphs) for (const t of g.tracks ?? []) if (!seen.has(`t${t.id}`)) { seen.add(`t${t.id}`); tracks.push({ ...t, gauge: 1067 }) }
+  else for (const g of graphs) for (const t of g.tracks ?? []) if (!seen.has(t.id)) { seen.add(t.id); tracks.push({ ...t, gauge: 1067 }) }
   // Each piece of track by every square of 20 m its box covers (a piece between two of OSM's nodes runs to 287 m: filed
   // by where it starts alone, a centre line beside its far part found no track and was drawn over the rails).
   const near = new Map(), key = (x, z) => `${Math.floor(x / 200)}_${Math.floor(z / 200)}`
@@ -66,17 +126,25 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     }
     return best
   }
-  const pair = (r) => `${Math.min(...r.nodes)}/${Math.max(...r.nodes)}`
-  const directions = new Map()
-  for (const r of roads.values()) { const k = pair(r); directions.set(k, (directions.get(k) ?? 0) + 1) }
+  return { roads, paint, tracks, trackNear }
+}
+
+/**
+ * The marks of some squares' graphs: the squares they cover and the segments. `tags` is street-tags.json (tracks with
+ * their gauge, the grid's ways and those apart from the street), `colours` crossing-colours.json.
+ */
+export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} } } = {}) {
+  const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
+  const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style])
+  const { roads, paint, tracks, trackNear } = paintPlan(graphs, { tags })
   for (const r of roads.values()) {
-    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz)
-    if (l < 5 || isApart(r)) continue
-    const right = [-dz / l, dx / l], both = directions.get(pair(r)) > 1, mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
+    if (l < 5 || plan.why === 'apart') continue
+    const right = [-dz / l, dx / l], both = plan.both
     const shift = (p, by) => [p[0] + right[0] * by, p[1] + right[1] * by]
     // The middle once a street: from the direction whose first node is the lesser, every 5 m of it clear of rails (a
     // way 123 m long had rails along 37 m of it, and its middle was clear of them).
-    if (both && isGrid(r) && r.nodes[0] < r.nodes[1]) {
+    if (plan.centre && r.nodes[0] < r.nodes[1]) {
       const n = Math.max(1, Math.ceil(l / 50)), at = (k) => [a[0] + (dx * k) / n, a[1] + (dz * k) / n]
       let from = null
       for (let k = 0; k <= n; k++) {
@@ -85,8 +153,7 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
         if ((!clear || k === n) && from !== null) { const to = clear ? k : k - 1; if (to > from) add(at(from), at(to), STYLE.yellowDouble); from = null }
       }
     }
-    const n = r.lanesInferred ? 1 : r.lanes
-    for (let k = 1; k < n; k++) { const off = both ? k * LANE : (k - n / 2) * LANE; add(shift(a, off), shift(b, off), STYLE.whiteDash) }
+    for (let k = 1; k < plan.lanes; k++) { const off = both ? k * LANE : (k - plan.lanes / 2) * LANE; add(shift(a, off), shift(b, off), STYLE.whiteDash) }
   }
   const crossings = []
   for (const g of graphs) for (const c of g.crossings ?? []) {
@@ -140,6 +207,79 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
   return { covers, segs }
 }
 
+/**
+ * A style's ceiling, from bit CEILING_SHIFT (page/marks.ts) for 16 bits: the top (cells) of the lowest deck over the
+ * segment, plus one; 0 where no deck is over it. A mark is drawn on the ground alone, and the ground under a deck is
+ * lower than it: the march draws no mark on a surface within CEILING_CLEAR of its ceiling or over it. A mark is flat,
+ * a line in x and z: drawn by those alone, the streets under the Bay Bridge's approach painted its deck 50 m over
+ * them, across its lanes (#712).
+ */
+/** The ceiling a style carries (cells), or null. */
+export const ceilingOf = (style) => { const c = (style >>> CEILING_SHIFT) & 0xffff; return c ? c - 1 : null }
+/** How far apart a segment's decks are read, and where a segment is cut when they change (cells): a dash's period (page/marks.ts, 3 m in 9 m), so a dashed line keeps its phase across the cut. */
+const DECK_STEP = 90
+/** And how far apart along each piece the deck is read (cells). */
+const DECK_READ = 20
+
+/**
+ * The marks with a ceiling on every segment a deck stands over (`deckTop(x, z)`: the top, in cells, of the lowest deck
+ * over that column, or null; `coreDecks` reads the core's). A line is cut into pieces of DECK_STEP where a deck begins
+ * or ends over it, so the street beyond keeps its paint, and each piece under a deck takes the lowest top along it.
+ * A crossing is never cut (its bars are spaced from its ends) and takes the lowest over its whole length.
+ */
+export function underDecks({ covers, segs }, deckTop) {
+  const out = []
+  const lowest = (x0, z0, dx, dz, from, to) => {
+    let low = null
+    for (let t = from; ; t = Math.min(to, t + DECK_READ)) {
+      const y = deckTop(Math.round(x0 + dx * t), Math.round(z0 + dz * t))
+      if (y !== null && (low === null || y < low)) low = y
+      if (t >= to) return low
+    }
+  }
+  const put = (a, b, style, low) => out.push([a[0], a[1], b[0], b[1], low === null ? style : (style & ((1 << CEILING_SHIFT) - 1)) | (Math.min(0xfffe, Math.max(0, low)) + 1) << CEILING_SHIFT])
+  for (const s of segs) {
+    const [x0, z0, x1, z1, style] = s, l = Math.hypot(x1 - x0, z1 - z0), kind = style & 15
+    if (!l) { out.push(s); continue }
+    const dx = (x1 - x0) / l, dz = (z1 - z0) / l, at = (t) => [Math.round(x0 + dx * t), Math.round(z0 + dz * t)]
+    if (kind === STYLE.crossBars || kind === STYLE.crossLines || l <= DECK_STEP) { put([x0, z0], [x1, z1], style, lowest(x0, z0, dx, dz, 0, l)); continue }
+    // Pieces of DECK_STEP from the segment's start, the last shorter; neighbours both under a deck, or both not, are one.
+    let from = 0, low = lowest(x0, z0, dx, dz, 0, Math.min(DECK_STEP, l))
+    for (let t = DECK_STEP; t < l; t += DECK_STEP) {
+      const next = lowest(x0, z0, dx, dz, t, Math.min(t + DECK_STEP, l))
+      if ((next === null) === (low === null)) { if (next !== null && next < low) low = next; continue }
+      put(from ? at(from) : [x0, z0], at(t), style, low)
+      from = t; low = next
+    }
+    put(from ? at(from) : [x0, z0], [x1, z1], style, low)
+  }
+  return { covers, segs: out }
+}
+
+/**
+ * The lowest deck over a column, as the core has it (`deckTop` for underDecks): the surveyed decks (`bridges`, sf/bridges.mjs
+ * bridgesBin) and the landmarks' (`heroes`, sf/heroes.json), read from a core (`wasm`, page/core.wasm's bytes) for
+ * each layer a road can have.
+ */
+export async function coreDecks({ wasm, bridges, heroes }) {
+  const { place } = await import('../page/bay.ts')
+  const api = (await WebAssembly.instantiate(await WebAssembly.compile(wasm))).exports
+  api.bay_begin()
+  for (const h of heroes) {
+    if (h.only === 'night') continue
+    const p = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])
+    api.bay_hero(h.sort, Math.round(p.x), Math.round(p.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - p.z, toward.x - p.x) * 1e6))
+  }
+  const room = api.bay_room(bridges.length)
+  new Uint8Array(api.memory.buffer, room, bridges.length).set(bridges)
+  if (api.bay_bridges() < 0) throw new Error('the core did not take the bridges\' bytes')
+  return (x, z) => {
+    let low = null
+    for (let layer = 0; layer <= 4; layer++) { const y = api.bay_bridge_y(x, z, layer); if (y > -1_000_000 && (low === null || y < low)) low = y }
+    return low
+  }
+}
+
 /** The marks of every graph in a folder, with the rails and crossing colours the repo keeps (sf/street-tags.json, sf/crossing-colours.json). */
 export function marksIn(dir, tags = join(HERE, 'street-tags.json'), colours = join(HERE, 'crossing-colours.json')) {
   const graphs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
@@ -149,8 +289,9 @@ export function marksIn(dir, tags = join(HERE, 'street-tags.json'), colours = jo
 /** What some marks hold, in words: squares, segments and each style's count. */
 export function said(bytes) {
   const w = new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4), nc = w[1], ns = w[2], by = {}
-  for (let i = 0; i < ns; i++) { const s = w[3 + nc * 4 + i * 5 + 4], name = `${Object.keys(STYLE).find((k) => STYLE[k] === (s & 15))}${s >> 4 ? '/' + Object.keys(COLOUR)[s >> 4] : ''}`; by[name] = (by[name] ?? 0) + 1 }
-  return `${nc} squares, ${ns} segments, ${bytes.length} bytes ${JSON.stringify(by)}`
+  let under = 0
+  for (let i = 0; i < ns; i++) { const s = w[3 + nc * 4 + i * 5 + 4], c = (s >> 4) & 3, name = `${Object.keys(STYLE).find((k) => STYLE[k] === (s & 15))}${c ? '/' + Object.keys(COLOUR)[c] : ''}`; by[name] = (by[name] ?? 0) + 1; if (ceilingOf(s) !== null) under++ }
+  return `${nc} squares, ${ns} segments (${under} under a deck), ${bytes.length} bytes ${JSON.stringify(by)}`
 }
 
 /** The squares some marks cover, with no segments (marks-squares.bin): all the core reads (bay.rs `marks`). */

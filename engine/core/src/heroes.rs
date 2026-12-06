@@ -32,6 +32,8 @@ pub const BOTANICAL_GARDEN: u32 = 13;
 pub const CONSERVATORY: u32 = 14;
 pub const PAINTED_LADIES: u32 = 15;
 pub const DE_YOUNG: u32 = 16;
+pub const PIER_1_HALF: u32 = 17;
+pub const PIER_3: u32 = 18;
 
 /// The coarsest cells of the world a landmark is made in, in cells of 10 cm: 0.8 m, which are the far model's
 /// finest, so that where the two meet they are cells of one size. (At 1.6 m the pyramid from 880 m was half the
@@ -60,6 +62,7 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
         CONSERVATORY => Some([-50.0, -10.0, -22.0, 61.0, 24.0, 96.0]),
         PAINTED_LADIES => Some([-28.5, -5.0, -11.5, 27.0, 21.0, 13.0]),
         DE_YOUNG => Some([-80.0, -8.0, -40.0, 78.0, 47.0, 44.0]),
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).map(|b| [b.lo - 1.0, -1.0, -BK_PROUD - 1.0, b.hi + 1.0, b.apex + b.pole + 2.5, b.deep + 1.0]),
         _ => None,
     }
 }
@@ -70,6 +73,8 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
     match sort {
         SALESFORCE | TRANSAMERICA | SUTRO_TOWER | FORT_POINT
         | PAINTED_LADIES | DE_YOUNG => true,
+        // The bulkhead's front strip only: the pier shed behind it stays the map's.
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).is_some_and(|b| (b.lo..=b.hi).contains(&u) && (-BK_PROUD - 0.5..=b.deep).contains(&w)),
         // Include the 1.5 m of trim that a generic tile facade may project outside its outline.
         FERRY_BUILDING => ferry_depth(u, w) >= -1.5,
         CITY_HALL => city_hall_footprint(u, w),
@@ -110,7 +115,15 @@ pub fn surface_at(sort: u32, u: f32, w: f32, _ground_m: f32, s: f32) -> Option<K
 /// World-aware landmark cell query receiving both `up` (metres above `h.foot`) and `over_g` (metres above local
 /// ground `c.g`), allowing gardens and sloped valley parterres to hug hills while buildings stay level (#60).
 pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) -> Kind {
+    kind_at_world_on(sort, u, up, over_g, w, s, 1.0)
+}
+
+/// `kind_at_world` on a grid the landmark's frame is turned against: `slant` is the larger of its `u` axis's x and z
+/// parts (1 where its frame runs with the grid, 0.71 at 45 degrees). A painted line takes as many cells in every row
+/// of the grid it crosses by it (#712).
+pub fn kind_at_world_on(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32, slant: f32) -> Kind {
     match sort {
+        BAY_BRIDGE => bay_bridge_on(u, up, w, s, slant),
         GOLDEN_GATE if (u > GG_ANCHOR_N || u < GG_ANCHOR_S) && up - over_g >= gg_road(u) => 0,
         JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
         BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
@@ -148,6 +161,7 @@ pub fn kind_at(sort: u32, u: f32, y: f32, w: f32, s: f32) -> Kind {
         CONSERVATORY => conservatory(u, y, w, s),
         PAINTED_LADIES => painted_ladies(u, y, w, s),
         DE_YOUNG => de_young(u, y, w, s),
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).map_or(0, |b| bulkhead(&b, u, y, w, s)),
         _ => 0,
     }
 }
@@ -187,7 +201,8 @@ pub fn night(sort: u32) -> Option<[f32; 12]> {
         TRANSAMERICA => Some([TA_SPIRE, TA_TOP, 23.1 * (TA_TOP - TA_SPIRE) / (TA_TOP - TA_SKIRT), 0.0, 1.0, 0.95, 0.86, 0.9, 0.0, 4.0, 0.0, 0.0]),
         // No light of their own, and what glass they have is their windows already: lit a room at a time, as any.
         GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS | FORT_POINT
-        | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG => Some([0.0; 12]),
+        | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG
+        | PIER_1_HALF | PIER_3 => Some([0.0; 12]),
         _ => None,
     }
 }
@@ -432,6 +447,191 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
         return trim;
     }
     stone
+}
+
+// ── The Embarcadero bulkheads (Piers 1½ and 3, 1918): white Beaux-Arts fronts on the pier sheds, two storeys under a
+// cornice, and on each a taller pavilion with a great round-arched portal under a gable pediment; Pier 3's is
+// lettered "PIER·3" and carries a flagpole. u runs north-west along the Embarcadero, w into the pier from the street
+// front (w = 0), y up from the pavement. Fronts and lengths: DataSF Building Footprints 201006.0000524 (Pier 1½,
+// the front beside the start of Bay to Broadway) and 201006.0003757 (Pier 3), in square 552.7_4183.5. Heights: the
+// 3DEP lidar of the same square, a 0.25 m grid sampled along the fronts: wings 10.9 m over the 3.0 m pavement,
+// Pier 3's pediment 16.6 m at its apex, Pier 1½'s pavilion 14.1 m. The portal, pediment, letters and flag after street photographs at the start
+// grid (Mapillary 167390519632939 and 1305366240189603, CC BY-SA 4.0).
+struct Bulkhead {
+    /// Its ends along the front, and how deep the bulkhead is before the shed (the map's) begins.
+    lo: f32,
+    hi: f32,
+    deep: f32,
+    /// The pavilion's middle, half its width, its cornice and its pediment's apex.
+    mid: f32,
+    half: f32,
+    cornice: f32,
+    apex: f32,
+    /// The portal's arch: half its opening and its crown.
+    arch: f32,
+    crown: f32,
+    /// The flagpole over the apex (0: none), and whether the pediment is lettered.
+    pole: f32,
+    lettered: bool,
+}
+
+/// Whether a member `half` either side of a line, thinner than a cell, holds a cell in a grid turned any way against
+/// it: a cell's middle lies within `s` times the half-diagonal of any point, so a band `0.75 s` wide always holds one.
+/// (`member` suits a grid in line with the landmark; Pier 3's front runs 54 degrees off the world's.)
+fn held(off: f32, half: f32, s: f32) -> bool {
+    off.abs() < half.max(s * 0.75)
+}
+
+/// How far the pavilion stands out of the wings' front.
+const BK_PROUD: f32 = 0.8;
+const BK_WING: f32 = 10.9;
+const BK_BAY: f32 = 6.0;
+
+fn bulkhead_of(sort: u32) -> Option<Bulkhead> {
+    match sort {
+        PIER_1_HALF => Some(Bulkhead { lo: -60.0, hi: 60.0, deep: 16.0, mid: 9.0, half: 11.0, cornice: 12.4, apex: 14.1, arch: 4.2, crown: 10.2, pole: 0.0, lettered: false }),
+        PIER_3 => Some(Bulkhead { lo: -33.4, hi: 33.4, deep: 15.0, mid: -2.5, half: 11.0, cornice: 12.4, apex: 16.6, arch: 6.4, crown: 11.0, pole: 10.5, lettered: true }),
+        _ => None,
+    }
+}
+
+/// "PIER·3" in a 5 by 7 face, a row a byte from the top, the highest bit leftmost; the dot is one column wide.
+const BK_LETTERS: [([u8; 7], u8); 6] = [
+    ([0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10], 5),
+    ([0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E], 5),
+    ([0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F], 5),
+    ([0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11], 5),
+    ([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00], 1),
+    ([0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E], 5),
+];
+
+/// Whether a point is on a letter of the pediment's lettering: `a` metres from its middle towards the right of
+/// someone reading it from the street (so towards -u: the street is on the -w side), and `y` from its foot, in
+/// letters whose dots are `dot` metres with two dots between letters.
+fn bk_lettered(a: f32, y: f32, dot: f32) -> bool {
+    let wide: i32 = BK_LETTERS.iter().map(|l| l.1 as i32 + 2).sum::<i32>() - 2;
+    let col = ((a / dot) + wide as f32 / 2.0).floor() as i32;
+    let row = 6 - (y / dot).floor() as i32;
+    if !(0..7).contains(&row) || col < 0 {
+        return false;
+    }
+    let mut at = 0;
+    for (rows, w) in BK_LETTERS {
+        let w = w as i32;
+        if col < at + w {
+            return rows[row as usize] >> (w - 1 - (col - at)) & 1 == 1;
+        }
+        at += w + 2;
+    }
+    false
+}
+
+fn bulkhead(b: &Bulkhead, u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if y < 0.0 || u < b.lo || u > b.hi {
+        return 0;
+    }
+    let wall = kind(PLASTER, colour(3, 0));
+    let trim = kind(PLASTER, WHITE);
+    let dark = kind(GLASS, colour(14, 9));
+    let a = u - b.mid;
+    let pav = a.abs() <= b.half;
+    // The flagpole stands from the pediment's apex, a little behind the front, and the flag hangs from its top, out
+    // to the north-west. Both are thinner than a cell and the landmark is turned against the world's grid, so each
+    // holds a cell wherever a middle falls within a cell's diagonal of its line (`held`), not only on an aligned grid.
+    if b.pole > 0.0 {
+        let top = b.apex + b.pole;
+        if y >= b.apex - 1.0 && y < top && held(a, 0.1, s) && held(w - 1.5, 0.1, s) {
+            return kind(STEEL, grey(3));
+        }
+        if (top - 1.6..top).contains(&y) && a > 0.0 && a < 2.4 && held(w - 1.5, 0.05, s) {
+            return kind(PLASTER, WHITE);
+        }
+    }
+    let front = if pav { -BK_PROUD } else { 0.0 };
+    if w < front - 0.4f32.max(s * 0.5) || w > b.deep {
+        return 0;
+    }
+    let face = w - front;
+    if pav {
+        // The pediment: a gable from the cornice to the apex, its raking cornice proud of the tympanum.
+        if y >= b.cornice {
+            let rise = (b.apex - b.cornice) * (1.0 - a.abs() / b.half);
+            let over = y - b.cornice;
+            if over >= rise.max(0.0) + 0.3 {
+                return 0;
+            }
+            if face < 0.0 {
+                return if over > rise - 0.6 { trim } else { 0 };
+            }
+            if b.lettered && s <= 0.2 && face < 0.3 && bk_lettered(-a, over - 0.9, 0.2) {
+                return kind(STEEL, grey(11));
+            }
+            return if over > rise - 0.6 { trim } else { wall };
+        }
+        // The cornice under it, the corner pilasters, and the plinth.
+        if y >= b.cornice - 0.9 {
+            return if face < 0.0 && y < b.cornice - 0.6 { 0 } else { trim };
+        }
+        if face < 0.0 {
+            return 0;
+        }
+        let pilaster = a.abs() > b.half - 1.6;
+        if pilaster || y < 0.8 {
+            return trim;
+        }
+        // The portal: a round arch on its springing, the voussoirs a band round it, the glazed lunette over a
+        // transom and the passage under it open.
+        let spring = b.crown - b.arch;
+        let r = (a * a + (y - spring).max(0.0).powi(2)).sqrt();
+        if r < b.arch + 1.0 && r >= b.arch && y > spring - 0.3 {
+            return trim;
+        }
+        if r < b.arch && y > 0.0 {
+            if face < 1.2 {
+                return 0;
+            }
+            if y > spring + 0.3 {
+                // Mullions fanning from the arch's middle, and its ring of glass.
+                let fan = (a.atan2(y - spring) / 0.3).rem_euclid(1.0);
+                return if s <= 0.4 && (fan < 0.12 || r > b.arch - 0.25) { kind(STEEL, grey(9)) } else { dark };
+            }
+            if y > spring - 0.3 {
+                return trim;
+            }
+            return if face < 3.0 { 0 } else { dark };
+        }
+        return wall;
+    }
+    // The wings: a plinth, two storeys of windows in bays, the cornice proud of the wall and a flat roof behind it.
+    if y >= BK_WING {
+        return 0;
+    }
+    if y >= BK_WING - 0.9 {
+        return if face < 0.0 && y < BK_WING - 0.6 { 0 } else { trim };
+    }
+    if face < 0.0 {
+        return 0;
+    }
+    if y < 0.8 || (5.0..5.5).contains(&y) {
+        return trim;
+    }
+    if s <= 0.8 && face < 0.6 {
+        let bay = (a + BK_BAY * 0.5).rem_euclid(BK_BAY) - BK_BAY * 0.5;
+        let door = (((a / BK_BAY).round() as i32).rem_euclid(3)) == 0;
+        let low = if door {
+            bay.abs() < 1.3 && y < 3.4 + (1.3f32.powi(2) - bay * bay).max(0.0).sqrt()
+        } else {
+            bay.abs() < 0.9 && (1.4..4.2).contains(&y)
+        };
+        let high = (bay.abs() - 1.1).abs() < 0.55 && (6.0..9.0).contains(&y);
+        if low || high {
+            return if face < 0.3 { 0 } else { dark };
+        }
+    }
+    if face > 1.0f32.max(s) && y < BK_WING - 1.0 {
+        return kind(CONCRETE, grey(9));
+    }
+    wall
 }
 
 // ── Sutro Tower (1973). Its frame: u towards the east, w towards the south, y up from the hilltop. Overture Maps
@@ -1032,7 +1232,7 @@ pub fn bridge_deck_m(sort: u32, u: f32, w: f32, layer_hint: i32) -> Option<f32> 
         GOLDEN_GATE if (GG_SOUTH..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 15.0 => {
             Some(gg_road(u))
         }
-        BAY_BRIDGE if (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
+        BAY_BRIDGE if (BB_WEST - BB_WEST_REACH..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
             let upper = bb_road(u);
             Some(if layer_hint <= 1 { upper - 7.6 } else { upper })
         }
@@ -1307,19 +1507,45 @@ const BB_EAST: f32 = 1436.4;
 const BB_PLANE: f32 = 10.1;
 const BB_PANEL: f32 = 9.14;
 const BB_ROAD: f32 = 66.0;
-/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249).
-const BB_WEST_ROAD: f32 = 53.2;
+/// A lane's width, and where a roadway's edge lines are: five lanes of 3.3 m, the street's own lane (street.ts
+/// `LANE`), with the edge lines 0.35 m outside the outer two. The map draws each roadway's way 1.4 to 1.8 m right of
+/// the deck's middle and traffic rides four lanes about it, so it fills the four right-hand lanes to within 5 cm and
+/// the left one stays clear (#712).
+const BB_LANE: f32 = 3.3;
+const BB_EDGE: f32 = 8.6;
+/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249): the first vertex
+/// of the surveyed span that carries the road on (sf/bridges-survey.json.br, way 8921938, 52.8 m to its top cell).
+/// At 53.2 the roadway met that span as a 0.3 m lip across all five lanes (#712).
+const BB_WEST_ROAD: f32 = 52.9;
+/// How far past its west end the upper roadway runs on, in its cells and in the height it answers with (m): the
+/// surveyed span begins 1.1 m on.
+const BB_WEST_REACH: f32 = 2.0;
+/// Half a tower leg's width across the bridge (m), about the cable's plane: its inner face stands 0.3 m outside the
+/// roadway's edge line. At 2.2 the legs stood 0.35 m into each outer lane, over the edge line (#712).
+const BB_LEG: f32 = 1.2;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
 
-/// Upper-deck height along the Bay Bridge western span: descends evenly west of the Rincon tower to meet I-80 at 53.2 m (#249).
+/// Where the upper roadway comes level with BB_ROAD: this far into the main span past the Rincon tower (m).
+const BB_CREST_PAST: f32 = 100.0;
+/// The upper roadway's grade where it meets the surveyed span at the west end (rise per metre eastward): the surveyed
+/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.mjs PROFILE_FIXES).
+const BB_WEST_GRADE: f32 = 0.012;
+
+/// Upper-deck height along the Bay Bridge western span: from the surveyed span's height and grade at the west end up
+/// to BB_ROAD, level from BB_CREST_PAST metres past the Rincon tower, on one cubic (#249). The straight 3.75% it was
+/// broke 3.75% at the tower and 2.7% at the west joint, each within a metre: a crest and a dip a car at 160 km/h goes
+/// light or bottoms out over (#712).
 fn bb_road(u: f32) -> f32 {
-    if u < BB_TOWERS[0].0 {
-        let t = ((BB_TOWERS[0].0 - u) / (BB_TOWERS[0].0 - BB_WEST)).clamp(0.0, 1.0);
-        BB_ROAD + (BB_WEST_ROAD - BB_ROAD) * t
-    } else {
-        BB_ROAD
+    let end = BB_TOWERS[0].0 + BB_CREST_PAST;
+    if u >= end {
+        return BB_ROAD;
     }
+    let span = end - BB_WEST;
+    let t = ((u - BB_WEST) / span).clamp(0.0, 1.0);
+    // Hermite: height BB_WEST_ROAD and grade BB_WEST_GRADE at t = 0, BB_ROAD and level at t = 1.
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * BB_WEST_ROAD + (t3 - 2.0 * t2 + t) * span * BB_WEST_GRADE + (3.0 * t2 - 2.0 * t3) * BB_ROAD
 }
 
 /// How high a cable's middle is: hung between the towers' tops, and from each end tower and each inner tower down
@@ -1349,6 +1575,11 @@ fn bb_cable(u: f32) -> Option<(f32, f32)> {
 }
 
 fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    bay_bridge_on(u, y, w, s, 1.0)
+}
+
+/// The Bay Bridge's cell `s` wide at (u, y, w), on a grid its frame is turned against by `slant` (kind_at_world_on).
+fn bay_bridge_on(u: f32, y: f32, w: f32, s: f32, slant: f32) -> Kind {
     let steel = kind(STEEL, grey(6));
     let concrete = kind(CONCRETE, grey(5));
     let aw = w.abs();
@@ -1379,17 +1610,17 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return 0;
         }
         let lw = aw - BB_PLANE;
-        if lw.abs() <= 2.2f32.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
+        if lw.abs() <= BB_LEG.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
             return steel;
         }
-        let between = BB_PLANE - 2.2 - aw;
+        let between = BB_PLANE - BB_LEG - aw;
         if between > 0.0 && du.abs() <= 1.6f32.max(s * 0.5) {
             // Over the upper roadway a portal, then panels of crossed braces to a strut at the top; under the lower
             // roadway one tall panel.
             let (foot, head) = (BB_ROAD + 9.0, high - 4.0);
             let panels = ((head - foot) / 24.0).round().max(1.0);
             let tall = (head - foot) / panels;
-            let wide = 2.0 * (BB_PLANE - 2.2);
+            let wide = 2.0 * (BB_PLANE - BB_LEG);
             let square = |tall: f32| 1.0 / (1.0 + (tall / wide) * (tall / wide)).sqrt();
             let t = (w + wide / 2.0) / wide;
             if y >= foot && y < head {
@@ -1419,6 +1650,15 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return steel;
         }
     }
+    // The upper roadway runs on BB_WEST_REACH past the west end, onto the surveyed span that carries the road on (#712:
+    // that span's cells begin 1.1 m past the end, and the metre between was a slot across all five lanes).
+    if (BB_WEST - BB_WEST_REACH..BB_WEST).contains(&u) {
+        if dy <= 0.0 && dy > -(0.8f32.max(s)) && aw <= BB_PLANE {
+            return if dy <= -(0.3f32.max(s)) { steel } else { kind(ASPHALT, OWN) };
+        }
+        // (Its rail too, as line `rail` below draws it.)
+        return if dy > 0.0 && dy <= 1.1f32.max(s) && s <= 1.0 && (aw - BB_PLANE).abs() <= 0.15f32.max(s * 0.5) { steel } else { 0 };
+    }
     if dy > 1.4 || dy < -9.2 - s * 0.5 || !(BB_WEST..BB_EAST).contains(&u) {
         return 0;
     }
@@ -1426,7 +1666,27 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
     for road in [0.0, -7.6] {
         let d = dy - road;
         if d <= 0.0 && d > -(0.8f32.max(s)) && aw <= BB_PLANE {
-            return if d > -(0.3f32.max(s)) { kind(ASPHALT, OWN) } else { steel };
+            if d <= -(0.3f32.max(s)) {
+                return steel;
+            }
+            // Five lanes one way on each roadway (#712): the upper runs west (to -u), the lower east. Dashed white
+            // between lanes (Caltrans' freeway dash: 12 ft of paint in every 48), a solid white line at the right
+            // edge and a yellow one at the left, as a one-way carriageway is painted.
+            if s <= 0.4 {
+                let left = if road == 0.0 { w } else { -w };
+                // Each line takes two cells in every row of the grid at the finest cells, one coarser: judged by a
+                // band of fixed width across the bridge, which is turned against the grid, a line took one cell in
+                // some rows and two in others and its dashes were zig-zags (#712).
+                let half = 0.5 * slant * if s < 0.15 { 0.2 } else { s };
+                let on = |off: f32| off >= -half && off < half;
+                if on(aw - BB_EDGE) {
+                    return if left > 0.0 { kind(PLASTER, colour(3, 4)) } else { kind(PLASTER, WHITE) };
+                }
+                if (on(aw - BB_LANE * 0.5) || on(aw - BB_LANE * 1.5)) && u.rem_euclid(14.6) < 3.7 {
+                    return kind(PLASTER, WHITE);
+                }
+            }
+            return kind(ASPHALT, OWN);
         }
     }
     if dy > 0.0 {
@@ -3154,6 +3414,8 @@ mod tests {
         save("pyramid-end-0.4", picture(TRANSAMERICA, 0.4, 0, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-1.6", picture(TRANSAMERICA, 1.6, 2, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-foot-0.1", picture(TRANSAMERICA, 0.1, 2, [-30.0, 0.0, 30.0, 40.0]));
+        save("pier3-front-0.1", picture(PIER_3, 0.1, 2, [-35.0, 0.0, 35.0, 28.0]));
+        save("pier1h-front-0.2", picture(PIER_1_HALF, 0.2, 2, [-62.0, 0.0, 62.0, 16.0]));
         save("ferry-front-0.2", picture(FERRY_BUILDING, 0.2, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
         save("ferry-tower-0.1", picture(FERRY_BUILDING, 0.1, 2, [-10.0, 30.0, 10.0, 71.0]));
         save("ferry-front-1.6", picture(FERRY_BUILDING, 1.6, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
@@ -3286,11 +3548,35 @@ mod tests {
             assert_ne!(bay_bridge(at, high - 0.05, BB_PLANE, 0.1), 0);
             assert_eq!(bay_bridge(at, high + 0.05, BB_PLANE, 0.1), 0);
         }
+        // A tower's legs stand clear of both roadways' lanes, edge lines included (#712: they stood on the lines).
+        for (at, _) in BB_TOWERS {
+            for deck in [bb_road(at) + 1.0, bb_road(at) - 6.6] {
+                for w in [BB_EDGE + 0.2, -BB_EDGE - 0.2] {
+                    assert_eq!(bay_bridge(at, deck, w, 0.1), 0, "a leg in the roadway at {at} m, {w} m across, {deck} m up");
+                }
+                assert_ne!(bay_bridge(at, deck, BB_PLANE, 0.1), 0, "the leg itself at {at} m");
+            }
+        }
         let middle = (BB_TOWERS[2].0 + BB_TOWERS[3].0) / 2.0;
         let cable = bb_cable(middle).unwrap().0;
         assert!(cable > BB_ROAD + 3.0 && cable < BB_ROAD + 14.0, "the cable is {cable} m up at the middle of a span");
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 7.65, 0.05, 0.1)), ASPHALT);
+        // Each roadway is painted as five lanes one way (#712): dashes between lanes, an edge line each side (yellow
+        // on the left of the way it is driven: the upper deck runs west, to -u; the lower east), and plain asphalt
+        // in a lane's middle and between dashes. Far cells are not painted.
+        let (dash, gap) = (middle - middle.rem_euclid(14.6) + 1.0, middle - middle.rem_euclid(14.6) + 8.0);
+        for deck in [BB_ROAD - 0.05, BB_ROAD - 7.65] {
+            for lane in [-1.5, -0.5, 0.5, 1.5] {
+                assert_eq!(material(bay_bridge(dash, deck, lane * BB_LANE + 0.02, 0.1)), PLASTER, "a dash at {lane} lanes");
+                assert_eq!(material(bay_bridge(gap, deck, lane * BB_LANE + 0.02, 0.1)), ASPHALT, "a gap at {lane} lanes");
+            }
+            assert_eq!(material(bay_bridge(dash, deck, BB_LANE, 0.1)), ASPHALT, "a lane's middle");
+            assert_eq!(material(bay_bridge(dash, deck, 0.05, 0.8)), ASPHALT, "no paint in far cells");
+        }
+        let (white, yellow) = (kind(PLASTER, WHITE), kind(PLASTER, colour(3, 4)));
+        assert_eq!([bay_bridge(gap, BB_ROAD - 0.05, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 0.05, -BB_EDGE, 0.1)], [yellow, white], "upper deck, westbound");
+        assert_eq!([bay_bridge(gap, BB_ROAD - 7.65, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 7.65, -BB_EDGE, 0.1)], [white, yellow], "lower deck, eastbound");
         assert_eq!(bay_bridge(middle, BB_ROAD - 4.0, 0.05, 0.1), 0);
         assert_eq!(bay_bridge(middle, 30.0, 0.05, 0.1), 0);
     }
@@ -3365,8 +3651,47 @@ mod tests {
         let bb_up = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 2).expect("Bay Bridge west upper deck");
         let bb_lo = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 1).expect("Bay Bridge west lower deck");
         assert!((bb_up - BB_WEST_ROAD).abs() < 0.1 && (bb_up - bb_lo - 7.6).abs() < 0.1);
+        // The upper roadway's first lane line, the bridge turned against the world's grid: as many cells in every row
+        // (#712: one in some rows and two in others, and its dashes were zig-zags).
+        for degrees in [0.0f32, 21.0, 39.0, 58.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let slant = cos.abs().max(sin.abs());
+            let mut counts = std::collections::BTreeSet::new();
+            for row in 0..80 {
+                let mut count = 0;
+                for col in -200..200 {
+                    // World x along the grid's rows, z down them; the bridge's u along (cos, sin), w across it.
+                    let (x, z) = (col as f32 * 0.1 + 0.05, row as f32 * 0.1 + 0.05);
+                    let (x, z) = if cos.abs() >= sin.abs() { (z, x) } else { (x, z) };
+                    let (u, w) = (x * cos + z * sin, z * cos - x * sin);
+                    // (Within a dash of the upper roadway, 307 m west of the middle anchorage.)
+                    if w.abs() < 1.5 && bay_bridge_on(-14.6 * 21.0 + 0.3 + u.rem_euclid(3.0), BB_ROAD - 0.05, BB_LANE * 0.5 + w, 0.1, slant) == kind(PLASTER, WHITE) {
+                        count += 1;
+                    }
+                }
+                counts.insert(count);
+            }
+            assert_eq!(counts.into_iter().collect::<Vec<_>>(), vec![2], "the bridge turned {degrees} degrees");
+        }
+        // The roadway turns no faster than 1% in 8 m anywhere, and leaves the west end at the surveyed span's grade
+        // (#712: a straight 3.75% broke at the Rincon tower and at the west joint, each a crest or a dip at 160 km/h).
+        let mut u = BB_WEST + 8.0;
+        while u <= BB_EAST - 8.0 {
+            let turn = (bb_road(u + 8.0) - bb_road(u)) / 8.0 - (bb_road(u) - bb_road(u - 8.0)) / 8.0;
+            assert!(turn.abs() < 0.01, "the roadway turns {:.2}% in 8 m at {u} m", turn * 100.0);
+            u += 1.0;
+        }
+        assert!(((bb_road(BB_WEST + 4.0) - bb_road(BB_WEST)) / 4.0 - BB_WEST_GRADE).abs() < 0.002);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_up - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_lo - 0.05, 0.05, 0.1)), ASPHALT);
+        // The upper roadway's cells run on past the west end to the surveyed span's (#712: a metre had none).
+        for past in [0.05f32, 1.0, 1.9] {
+            assert_eq!(material(bay_bridge(BB_WEST - past, bb_up - 0.05, 0.05, 0.1)), ASPHALT, "no road {past} m past the west end");
+            assert_eq!(material(bay_bridge(BB_WEST - past, bb_up - 0.05, BB_PLANE - 0.1, 0.1)), ASPHALT, "no road at its edge {past} m past the west end");
+        }
+        assert_eq!(bay_bridge(BB_WEST - BB_WEST_REACH - 0.1, bb_up - 0.05, 0.05, 0.1), 0);
+        assert_eq!(bay_bridge(BB_WEST - 1.0, bb_up + 0.5, 0.05, 0.1), 0, "nothing stands on it");
+        assert_ne!(bay_bridge(BB_WEST - 1.0, bb_up + 0.5, BB_PLANE, 0.1), 0, "its rail runs on with it");
     }
 
     #[test]
@@ -3399,10 +3724,127 @@ mod tests {
     }
 
     #[test]
+    fn pier_3_bulkhead_has_its_portal_pediment_letters_and_flagpole() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let k = |u: f32, y: f32, w: f32, s: f32| kind_at(PIER_3, u, y, w, s);
+        // The portal is open to the pier at street level and glazed in its lunette; the pavilion's wall stands beside it.
+        assert_eq!(k(b.mid, 2.0, 1.0, 0.1), 0);
+        assert_eq!(material(k(b.mid + 2.0, b.crown - 2.0, 2.0, 0.1)), GLASS);
+        assert_eq!(material(k(b.mid + b.half - 3.0, 3.0, 0.0, 0.1)), PLASTER);
+        // The pediment rises over the wings' cornice to its apex, and is lettered.
+        assert_ne!(k(b.mid, b.apex - 0.2, 0.5, 0.1), 0);
+        assert_eq!(k(b.mid + b.half + 3.0, b.cornice, 0.5, 0.1), 0);
+        let lettered = (0..80).filter(|i| material(k(b.mid - 4.0 + *i as f32 * 0.1, b.cornice + 1.5, -0.7, 0.1)) == STEEL).count();
+        assert!(lettered >= 8, "letters across the tympanum: {lettered}");
+        // The flagpole is there in cells coarser than itself, and the wings stay under their cornice.
+        assert_eq!(material(k(b.mid, b.apex + 5.0, 1.5, 0.4)), STEEL);
+        assert_eq!(k(b.lo + 4.0, BK_WING + 0.5, 1.0, 0.1), 0);
+        assert_ne!(k(b.lo + 4.0, BK_WING - 0.5, 1.0, 0.1), 0);
+        // It owns only its front strip: the shed behind is the map's.
+        assert!(owns(PIER_3, 0.0, 5.0, 3.0));
+        assert!(!owns(PIER_3, 0.0, 5.0, b.deep + 2.0));
+    }
+
+    /// "PIER·3" as a person standing in the street reads it: left to right is towards -u, since (u, y, w) is
+    /// right-handed with w into the pier. Each glyph is written out here on its own, not read back from BK_LETTERS.
+    #[test]
+    fn pier_3_lettering_reads_left_to_right_from_the_street() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let glyphs: [[&str; 7]; 6] = [
+            ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+            [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
+            ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+            ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+            [".", ".", ".", "#", ".", ".", "."],
+            ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
+        ];
+        for row in 0..7 {
+            let want: String = glyphs.iter().map(|g| g[row]).collect::<Vec<_>>().join("..");
+            assert_eq!(want.len(), 36);
+            // The street side of the tympanum, 0.7 m in front of the wall's own front, in cells of 10 cm.
+            let seen: String = (0..36)
+                .map(|col| {
+                    let right = (col as f32 + 0.5) * 0.2 - 3.6;
+                    let y = b.cornice + 2.2 - 0.2 * row as f32;
+                    if material(kind_at(PIER_3, b.mid - right, y, -0.7, 0.1)) == STEEL { '#' } else { '.' }
+                })
+                .collect();
+            assert_eq!(seen, want, "row {row} of the lettering, read from the street");
+        }
+    }
+
+    /// The flag hangs from the top of its pole: the cloth's top row is the pole's top row, with the cloth in the
+    /// cell beside the pole there, and never above it.
+    #[test]
+    fn pier_3_flag_cloth_hangs_from_the_top_of_the_pole() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let s = 0.1;
+        let mut pole_top = f32::MIN;
+        let mut cloth_top = f32::MIN;
+        let mut beside_top = false;
+        let mut y = b.apex;
+        while y < b.apex + b.pole + 1.0 {
+            if material(kind_at(PIER_3, b.mid, y, 1.5, s)) == STEEL {
+                pole_top = y;
+            }
+            let mut a = 0.15;
+            while a < 2.5 {
+                if material(kind_at(PIER_3, b.mid + a, y, 1.5, s)) == PLASTER {
+                    cloth_top = cloth_top.max(y);
+                }
+                a += 0.1;
+            }
+            y += s;
+        }
+        let mut a = 0.15;
+        while a < 0.5 {
+            beside_top |= material(kind_at(PIER_3, b.mid + a, pole_top, 1.5, s)) == PLASTER;
+            a += 0.1;
+        }
+        assert!(cloth_top <= pole_top + s * 0.5, "cloth {cloth_top} floats over the pole's top {pole_top}");
+        assert!(cloth_top >= pole_top - s * 0.5, "sky between the pole's top {pole_top} and the cloth's {cloth_top}");
+        assert!(beside_top, "no cloth beside the pole's top cell");
+    }
+
+    /// The landmark is turned against the world's grid (the front runs 54 degrees off it) and cells coarsen above
+    /// the first sector: a pole a tenth wide must still hold a cell's middle in every row, whichever way the
+    /// grid falls on it, or its top goes missing and the flag hangs in the sky.
+    #[test]
+    fn pier_3_flagpole_holds_a_cell_in_every_row_on_a_turned_grid() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let turn = (-126.3f32).to_radians();
+        let (ca, sa) = (turn.cos(), turn.sin());
+        let (px, pz) = (b.mid * ca - 1.5 * sa, b.mid * sa + 1.5 * ca);
+        for s in [0.2f32, 0.4, 0.8] {
+            for oi in 0..5 {
+                for oj in 0..5 {
+                    let (ox, oz) = (oi as f32 * s / 5.0, oj as f32 * s / 5.0);
+                    let reach = (1.5 / s) as i32 + 1;
+                    let (i0, j0) = ((px / s).floor() as i32 - reach, (pz / s).floor() as i32 - reach);
+                    let mut y = b.apex + s / 2.0;
+                    while y < b.apex + b.pole - s {
+                        let mut found = false;
+                        for i in i0..i0 + 2 * reach {
+                            for j in j0..j0 + 2 * reach {
+                                let (x, z) = ((i as f32 + 0.5) * s + ox, (j as f32 + 0.5) * s + oz);
+                                let (u, w) = (x * ca + z * sa, z * ca - x * sa);
+                                found |= material(bulkhead(&b, u, y, w, s)) == STEEL;
+                            }
+                        }
+                        assert!(found, "no pole cell at {y:.1} m in cells of {s} (grid offset {ox:.2}, {oz:.2})");
+                        y += s;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_sf_landmark_has_reach_night_and_distinct_geometry() {
         let all = [
             SALESFORCE, GOLDEN_GATE, TRANSAMERICA, BAY_BRIDGE, FERRY_BUILDING, SUTRO_TOWER, CITY_HALL, FINE_ARTS,
             FORT_POINT, ACADEMY_SCIENCES, JAPANESE_TEA_GARDEN, BOTANICAL_GARDEN, CONSERVATORY, PAINTED_LADIES, DE_YOUNG,
+            PIER_1_HALF, PIER_3,
         ];
         for sort in all {
             assert!(reach(sort).is_some(), "missing reach for sort {sort}");

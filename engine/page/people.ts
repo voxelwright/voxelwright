@@ -1182,10 +1182,17 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
     }),
   ])
-  const sheet = device.createTexture({ label: 'people signs', size: [SLOT[0] * SLOTS[0], SLOT[1] * SLOTS[1]], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+  // The sheet (8 MB on a desk) is made when the first name or word is shown (#708: a view with nobody in it, as the
+  // landing's, never needs it); `signSheet` binds it, and a sign is drawn only after `write` has made it.
+  let sheet: GPUTexture | null = null, signSheet: GPUBindGroup | null = null
+  const sheetOf = (): GPUTexture => {
+    if (sheet) return sheet
+    sheet = device.createTexture({ label: 'people signs', size: [SLOT[0] * SLOTS[0], SLOT[1] * SLOTS[1]], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+    signSheet = device.createBindGroup({ layout: signBgl1, entries: [{ binding: 0, resource: sheet.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] })
+    return sheet
+  }
   const paper = new OffscreenCanvas(SLOT[0], SLOT[1]), pen = paper.getContext('2d')!
   const signView = device.createBindGroup({ layout: signBgl0, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
-  const signSheet = device.createBindGroup({ layout: signBgl1, entries: [{ binding: 0, resource: sheet.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] })
   const boards = device.createBuffer({ size: SLOTS[0] * SLOTS[1] * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const board = new Float32Array(SLOTS[0] * SLOTS[1] * 12)
   const written = new Map<string, { slot: number; wide: number; tall: number; used: number }>()
@@ -1237,7 +1244,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         pen.font = sayFont
         lines.forEach((l, i) => pen.fillText(l, SLOT[0] / 2, top + 27 + i * 36))
       }
-      device.queue.copyExternalImageToTexture({ source: paper }, { texture: sheet, origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT)
+      device.queue.copyExternalImageToTexture({ source: paper }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT)
       w = { slot, wide, tall, used: frames }
       written.set(key, w)
     }
@@ -1395,7 +1402,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       pass.setVertexBuffer(0, boxes)
       pass.setVertexBuffer(1, boxPersonBuf)
       pass.draw(36, preparedBoxes)
-      if (preparedNamed) {
+      if (preparedNamed && signSheet) {
         pass.setPipeline(preparedWriteVel ? signedVel : signed)
         pass.setBindGroup(0, signView)
         pass.setBindGroup(1, signSheet)

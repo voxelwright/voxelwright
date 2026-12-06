@@ -20,6 +20,13 @@
 //   draftCloser     sits in the slipstream, then pulls out and burns nitrous to pass
 //   brawler         leans into the player when side by side and burns nitrous to catch them
 //
+// A rival lives from the grid to the finish (or a restart) whether or not the street carries it (#704). The street's
+// traffic lives only near the eye, and lets a car go out of sight or out of its reach; a rival it is not carrying
+// (`street[i]` 0) the pack drives itself along its route on the junction graph at the speed it wants (`targetSpeed`,
+// never past its car's limit), and says where it is (`x`, `z`, `heading`) for the race's standings and for the street
+// to take it back once it is in reach and out of sight. That is the same route cursor, pacing and nitrous either way;
+// what the pack cannot see off the street is the street's traffic, its lights and its kerbs.
+//
 // A newly blocked road (a crater, a collapsed pursuit breaker, a wreck) is handled by `hazard`: every rival whose
 // remaining route crosses it replans on the same call, and one about to drive into it steers away and brakes.
 //
@@ -161,6 +168,11 @@ export class RivalPack {
   readonly lane: Float64Array
   /** The player's place: slots P_X .. P_CHECKPOINT. */
   readonly player = new Float64Array(P_FIELDS)
+  /** 1 while a street car carries the rival (the game writes its edge, t, speed and lane); 0 while the pack drives it
+   * along its route itself (`step` writes them, and `x`, `z`, `heading`). */
+  readonly street: Uint8Array
+  /** True while the race holds everyone on the grid: a rival the pack drives stays where it is. */
+  held = true
 
   // ── Outputs. ──
   /** Speed it wants now, m/s, always <= cap. */
@@ -185,6 +197,10 @@ export class RivalPack {
   readonly lead: Float64Array
   /** Seconds left of a swerve away from a hazard. */
   readonly evade: Float64Array
+  /** Where a rival the pack drives is, cells, and which way it faces (radians from +x, as the street's cars have it). */
+  readonly x: Float64Array
+  readonly z: Float64Array
+  readonly heading: Float64Array
   /** Total seconds of nitrous burnt, and burnt while behind / ahead of the player by more than PACE_DEAD_ZONE. */
   readonly nitroSeconds: Float64Array
   readonly nitroBehindSeconds: Float64Array
@@ -226,6 +242,10 @@ export class RivalPack {
     this.archetypes = specs.map((s) => s.archetype)
     for (const s of this.styles) if (s.pace + s.push > 1 + 1e-9) throw new RangeError('rival style: pace + push exceeds the car')
     this.edge = new Int32Array(n).fill(-1)
+    this.street = new Uint8Array(n).fill(1)
+    this.x = new Float64Array(n)
+    this.z = new Float64Array(n)
+    this.heading = new Float64Array(n)
     this.t = new Float64Array(n)
     this.speed = new Float64Array(n)
     this.lane = new Float64Array(n)
@@ -431,6 +451,7 @@ export class RivalPack {
     this.lastMs = nowMs
     const dt = f[0]
     if (!this.checkpoints.length) return
+    for (let i = 0; i < this.count; i++) if (!this.street[i]) this.drive(i, nowMs)
     this.playerProgress()
     const playerAt = f[3]
     const pe = this.player[P_EDGE] | 0
@@ -566,6 +587,60 @@ export class RivalPack {
       }
       this.steer[i] = s > half ? half : s < -half ? -half : s
     }
+  }
+
+  /** Whether rival i has raced to its last checkpoint. */
+  finished(i: number): boolean { return this.checkpoint[i] >= this.checkpoints.length }
+
+  /**
+   * The street let rival i go (its car was on edge `e`, fraction `t`): from now the pack drives it, from a route
+   * planned afresh from there (the street's routing may have taken it off the pack's own line).
+   */
+  leaveStreet(i: number, e: number, t: number, nowMs: number): void {
+    this.street[i] = 0
+    if (e < 0) return
+    this.edge[i] = e
+    this.t[i] = t
+    const rival = this.rivals[i]
+    if (this.checkpoint[i] >= this.checkpoints.length) return
+    rival.replan = true
+    rival.readyAt = 0
+    updateRival(this.router, rival, e, nowMs)
+  }
+
+  /**
+   * Drives rival i, which no street car carries, along its route for this frame (f[0] seconds) at the speed it wanted
+   * last frame, edge to edge through the route cursor (race-ai.ts `updateRival`), and writes where it is. It waits at
+   * a junction its route does not go on from (the next leg is planned by `step` when it reaches its checkpoint).
+   */
+  private drive(i: number, nowMs: number): void {
+    const r = this.router, g = r.graph, rival = this.rivals[i]
+    let e = this.edge[i]
+    if (e < 0) return
+    const v = this.held || this.checkpoint[i] >= this.checkpoints.length ? 0 : this.targetSpeed[i]
+    this.speed[i] = v
+    this.lane[i] = 0
+    let t = this.t[i] + (v * 10 * this.f[0]) / Math.max(1, g.edgeLen[e])
+    for (let hop = 0; t >= 1 && hop < 8; hop++) {
+      updateRival(r, rival, e, nowMs)
+      if (rival.index >= rival.length) {
+        // The route ends here: at its checkpoint `step` plans the next leg; anywhere else it plans the way on.
+        if (g.edgeTo[e] !== rival.goal) { rival.replan = true; updateRival(r, rival, e, nowMs) }
+        if (rival.index >= rival.length) { t = 1; break }
+      }
+      const next = rival.route[rival.index]
+      t = ((t - 1) * g.edgeLen[e]) / Math.max(1, g.edgeLen[next])
+      e = next
+      updateRival(r, rival, e, nowMs)
+    }
+    this.edge[i] = e
+    this.t[i] = t > 1 ? 1 : t
+    r.pointAt(e, this.t[i] < 0.995 ? this.t[i] + 0.005 : this.t[i])
+    const ax = r.nearX, az = r.nearZ
+    r.pointAt(e, this.t[i] < 0.995 ? this.t[i] : this.t[i] - 0.005)
+    this.x[i] = r.nearX; this.z[i] = r.nearZ
+    const dx = ax - r.nearX, dz = az - r.nearZ
+    this.heading[i] = dx * dx + dz * dz > 1e-6 ? Math.atan2(dz, dx) : Math.atan2(g.endDirZ[e], g.endDirX[e])
   }
 
   /** Whether rival i's archetype wants nitrous now, from this frame's gap, draft and lead (its straight and tank are

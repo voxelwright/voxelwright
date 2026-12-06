@@ -13,6 +13,7 @@
 import { BUDGET, DEVICE } from '../bay.ts'
 import { BUS, CEILING, SET } from './dsp.ts'
 import type { Patch } from './patch.ts'
+import { createSimEngine, engineFor, type SimEngine, type SimEngineEntry } from './sim-engine.ts'
 
 export interface AiRadioTrack {
   id: string
@@ -61,6 +62,10 @@ export interface AiManifest {
   stations?: AiRadioStation[]
   beds: Record<string, AiTrackEntry>
   sfx: Record<string, AiSfxEntry>
+  /** Each combustion car's simulated engine (engine-sim loops, `engine/sound/engine-loops.mjs`). */
+  engines?: Record<string, SimEngineEntry>
+  /** The engine a car plays when no engine's `match` fits its name. */
+  engineFallback?: string
 }
 
 export interface AiSfxPlay {
@@ -128,6 +133,12 @@ export interface AiAudio {
   lowpass(tier: 'radio' | 'ambience', hz: number): void
   /** Preloads core SFX and beds in the background without blocking startup. */
   warmup(cues?: string[]): void
+  /** The driven car by name (null when nobody drives): picks its simulated engine, which then replaces the shared engine beds. */
+  engineCar(name: string | null): void
+  /** The simulated engine chosen and whether it sounds yet. */
+  readonly simEngine: { id: string | null; live: boolean }
+  /** Each combustion car's own simulated engine (true) or the shared engine beds (false); the Settings panel's Engine sound. */
+  simEngines: boolean
 }
 
 /** Non-mutating Patch -> AI SFX cue registry (keeps Patch objects strict-schema valid for patch.ts). */
@@ -317,6 +328,8 @@ export function createAiAudio(
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
     sfxCacheCapBytes?: number
+    /** Play each combustion car's own simulated engine (`?engines=sim`) instead of the shared beds. Off until it sounds real (#715). */
+    simEngines?: boolean
   } = {},
 ): AiAudio {
   const queryMode = (() => {
@@ -420,7 +433,9 @@ export function createAiAudio(
   let trackToken = 0
   let sfxPlayed = 0
 
+  let simEngine: SimEngine | null = null
   const isBufferInUse = (buf: AudioBuffer): boolean => {
+    if (simEngine?.buffer === buf) return true
     for (const b of activeBeds.values()) if (b.source.buffer === buf) return true
     for (const t of activeTracks.values()) if (t.source.buffer === buf) return true
     return false
@@ -476,6 +491,23 @@ export function createAiAudio(
       })
     loading.set(relFile, p)
     return p
+  }
+
+  // The driven car's simulated engine; the car is told by name before or after the manifest arrives.
+  simEngine = createSimEngine(context, opts.vehicleInput ?? worldInput, () => manifest?.engines, loadBuffer)
+  let engineCarName: string | null = null
+  let simEngines = !!opts.simEngines
+  const chooseEngine = () => {
+    const id = simEngines && mode === 'ai' && manifest && engineCarName !== null ? engineFor(manifest.engines, engineCarName, manifest.engineFallback) : null
+    simEngine?.choose(id)
+    updateSimEngine()
+  }
+  /** Loops are levelled by rpm and load when built; this sets them against the other beds. */
+  const SIM_ENGINE_LEVEL = 0.5
+  const updateSimEngine = () => {
+    if (!simEngine) return
+    const combustion = Math.round(clamp(setVals[SET.engineKind], 0, 2)) === 0
+    simEngine.update(clamp(setVals[SET.engineRpm], 0, 1), clamp(setVals[SET.engineLoad], 0, 1), combustion && mode === 'ai' ? SIM_ENGINE_LEVEL : 0)
   }
 
   const hasAnyAssets = (m: AiManifest | null): boolean =>
@@ -534,6 +566,8 @@ export function createAiAudio(
           stations: Array.isArray(json.stations) ? json.stations : undefined,
           beds: json.beds ?? {},
           sfx: json.sfx ?? {},
+          engines: json.engines && typeof json.engines === 'object' ? json.engines : undefined,
+          engineFallback: typeof json.engineFallback === 'string' ? json.engineFallback : undefined,
         }
         manifestBaseUrl = manifestUrl
         sfxFiles.clear()
@@ -541,6 +575,7 @@ export function createAiAudio(
           for (const f of entry.files) sfxFiles.add(f)
         }
         manifestLoaded = hasAnyAssets(manifest)
+        chooseEngine()
         // Defer MP3 warmup until audio is actually unlocked (`running`) so cold page load stays under the wire budget.
         maybeWarmup()
       }
@@ -871,7 +906,7 @@ export function createAiAudio(
       case 'under': return clamp(setVals[SET.under], 0, 1) * 0.32
       case 'rumble': return clamp(setVals[SET.rumble], 0, 1) * 0.42
       case 'engine': {
-        if (engineKind !== 0) return 0
+        if (engineKind !== 0 || simEngine?.live) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         if (rpm <= 0.005) return 0
@@ -881,7 +916,7 @@ export function createAiAudio(
         return (0.16 + 0.26 * rpm + 0.14 * load) * 0.72 * Math.max(0.18, cross)
       }
       case 'engine_high': {
-        if (engineKind !== 0) return 0
+        if (engineKind !== 0 || simEngine?.live) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
@@ -1025,6 +1060,14 @@ export function createAiAudio(
   const set = (which: number, value: number): boolean => {
     if (which >= 0 && which < setVals.length) setVals[which] = value
     const now = context.currentTime
+    if (which === SET.engineRpm || which === SET.engineLoad || which === SET.engineKind) {
+      updateSimEngine()
+      // A sounding simulated engine owns the combustion engine: the synthesiser's own stays silent.
+      if (which === SET.engineRpm && simEngine?.live && Math.round(clamp(setVals[SET.engineKind], 0, 2)) === 0) {
+        refreshBeds()
+        return true
+      }
+    }
 
     if (which === SET.muffle) {
       const f = clamp(value, 40, 20000)
@@ -1218,6 +1261,7 @@ export function createAiAudio(
       } else if (manifestLoaded) {
         refreshBeds()
       }
+      chooseEngine()
     },
     lowpass(tier, hz) {
       const f = clamp(hz, 40, 20000), now = context.currentTime
@@ -1257,5 +1301,19 @@ export function createAiAudio(
     playSfx,
     set,
     warmup,
+    engineCar(name) {
+      if (name === engineCarName) return
+      engineCarName = name
+      chooseEngine()
+    },
+    get simEngine() { return { id: simEngine?.id ?? null, live: !!simEngine?.live } },
+    get simEngines() { return simEngines },
+    set simEngines(on: boolean) {
+      if (on === simEngines) return
+      simEngines = on
+      chooseEngine()
+      // The shared beds come back (or step aside) now, not at the next change of rpm.
+      if (manifestLoaded) refreshBeds()
+    },
   }
 }

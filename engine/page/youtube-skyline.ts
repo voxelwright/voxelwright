@@ -10,6 +10,7 @@
 // skyscraper video textures so `gi-world.ts` voxel cascades and `lights-cluster.ts` clustered cinema-wash lights
 // bathe downtown streets and neighboring facades in live video illumination (#601).
 import { shader } from '../probe/gpu.ts'
+import { save } from './save.ts'
 
 export interface ParsedYouTubeLink {
   readonly kind: 'video' | 'playlist'
@@ -141,10 +142,10 @@ export function parseYouTubeLink(input: string, opts?: { allowBareId?: boolean }
   return null
 }
 
-/** Reads recently watched skyscraper YouTube items from localStorage (best-effort). */
+/** Reads recently watched skyscraper YouTube items from the save (`save.prefs`). */
 export function loadRecentYouTube(): RecentYouTubeItem[] {
   try {
-    const raw = localStorage.getItem(RECENT_KEY)
+    const raw = save.prefs.getItem(RECENT_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -161,12 +162,12 @@ export function loadRecentYouTube(): RecentYouTubeItem[] {
 export function saveRecentYouTube(item: RecentYouTubeItem): RecentYouTubeItem[] {
   const prev = loadRecentYouTube().filter((x) => !(x.kind === item.kind && x.id === item.id))
   const next = [item, ...prev].slice(0, MAX_RECENT)
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)) } catch { /* ignore private mode */ }
+  try { save.prefs.setItem(RECENT_KEY, JSON.stringify(next)) } catch { /* ignore private mode */ }
   return next
 }
 
 export function clearRecentYouTube(): void {
-  try { localStorage.removeItem(RECENT_KEY) } catch { /* ignore */ }
+  try { save.prefs.removeItem(RECENT_KEY) } catch { /* ignore */ }
 }
 
 /** Default on-demand YouTube -> egg MP4 transcoder (H.264/AAC faststart, CORS-clean for Ambilight + Equalizer + native drones). */

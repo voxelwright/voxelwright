@@ -64,7 +64,31 @@ def library(kind, source, inventory, record):
         if rec["sha256"] != row["sha256"] or rec["bytes"] != row["bytes"]:
             raise ValueError(f"{kind}/{key} differs from its index")
         objects[key] = rec
+        if kind == "cars":
+            for name in hero_sidecars(json.loads((source / row["path"]).read_text())):
+                side = record(source / name, "cars/" + name)
+                if side["sha256"] != name.split(".")[0]:
+                    raise ValueError(f"cars/{name} differs from its name")
+                objects[name] = side
     return {"index": index_record, "objects": objects}
+
+
+def hero_sidecars(car):
+    """The files a baked hero car's record names beside it (sf/cars.mjs `writeBakedCar`): its mesh and far mesh
+    (`.hms`), its sub-meshes and its surface mask (`.png`), each named by its own SHA-256 (#712: the Caliber
+    Interceptor is the first hero car in a release, and the street draws it from them)."""
+    refs = [car.get("heroMesh"), car.get("heroLod1"), car.get("heroSurfaceMask")]
+    refs += [(sub or {}).get("descriptor") for sub in car.get("heroSubMeshes") or []]
+    names = []
+    for ref in refs:
+        if ref is None:
+            continue
+        url = ref.get("url") if isinstance(ref, dict) else None
+        if not isinstance(url, str) or not re.fullmatch(r"[0-9a-f]{64}\.(hms|png)", url) or url.split(".")[0] != ref.get("sha256"):
+            raise ValueError(f"invalid hero sidecar: {url!r}")
+        if url not in names:
+            names.append(url)
+    return names
 
 
 def cut(source, far, record):

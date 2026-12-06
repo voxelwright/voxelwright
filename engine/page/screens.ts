@@ -64,6 +64,11 @@ const FAR = 100000.0;
   return out;
 }
 fn evalFs(in: Out) -> vec4f {
+  // Compute derivatives in uniform control flow before any discard (#262 CarPlay crisp mipmapping).
+  let across = select(1.0 - in.uv.x, in.uv.x, in.front > 0.5);
+  let at = vec2f(across, 1.0 - in.uv.y);
+  let dAtX = dpdx(at);
+  let dAtY = dpdy(at);
   if (in.front < 0.5 && u.both == 0u) { discard; }
   let size = textureDimensions(faced);
   if (size.x > 1u) {
@@ -73,9 +78,6 @@ fn evalFs(in: Out) -> vec4f {
   }
   let tile = min(vec2u(in.uv * vec2f(f32(u.cols), f32(u.rows))), vec2u(u.cols - 1u, u.rows - 1u));
   if (((u.mask >> (tile.y * u.cols + tile.x)) & 1u) == 0u) { discard; }
-  // From behind, a banner reads the right way round all the same.
-  let across = select(1.0 - in.uv.x, in.uv.x, in.front > 0.5);
-  let at = vec2f(across, 1.0 - in.uv.y);
   if (u.feedMode != 0u) {
     var uv = at;
     if (u.feedMode == 2u) { uv = in.pos.xy / u.sceneSize + u.ndcJitter * vec2f(0.5, -0.5); }
@@ -85,7 +87,7 @@ fn evalFs(in: Out) -> vec4f {
     return vec4f(textureSampleLevel(picture, smooth_, clamp(uv * extent, halfTexel, extent - halfTexel), 0.0).rgb, 1.0);
   }
   if (u.leds.x < 1.0) {
-    let c = textureSampleLevel(picture, smooth_, at, 0.0);
+    let c = textureSampleGrad(picture, smooth_, at, dAtX, dAtY);
     if (c.a < 0.5) { discard; }
     let lin = pow(max(c.rgb, vec3f(0.0)), vec3f(2.2));
     // Linear HDR radiance: cloth matches sunlit walls by day and dims naturally at night; glowing logos/faces lift into bloom.
@@ -93,7 +95,7 @@ fn evalFs(in: Out) -> vec4f {
   }
   // LEDs: the one this pixel is on, its colour from its middle, and how far from its middle the pixel is.
   let grid = at * u.leds;
-  let small = max(length(dpdx(grid)), length(dpdy(grid)));
+  let small = max(length(dAtX * u.leds), length(dAtY * u.leds));
   let led = pow(max(textureSampleLevel(picture, smooth_, (floor(grid) + 0.5) / u.leds, 0.0).rgb, vec3f(0.0)), vec3f(2.2));
   let lamp = 1.0 - smoothstep(0.26, 0.47, length(fract(grid) - 0.5));
   // From far the picture itself, as bright as its lamps and the dark between them come to together.
@@ -280,7 +282,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
   ])
-  const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+  const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
   const nearest = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
   // Where there is no far model: a depth that says nothing was drawn.
   const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
@@ -291,7 +293,8 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
   return {
     get count() { return live.size },
     add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
-      const texture = device.createTexture({ size: pixels, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+      const mipCount = leds ? 1 : Math.min(5, Math.floor(Math.log2(Math.max(pixels[0], pixels[1]))) + 1)
+      const texture = device.createTexture({ size: pixels, mipLevelCount: mipCount, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
       const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
       let bound: { faced: GPUTextureView; source: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
@@ -303,7 +306,26 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         return group
       }
       const paper = new OffscreenCanvas(pixels[0], pixels[1]), pen = paper.getContext('2d')!
-      const sent = () => device.queue.copyExternalImageToTexture({ source: paper }, { texture }, pixels)
+      const mipCanvases: { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D; w: number; h: number }[] = []
+      for (let lvl = 1; lvl < mipCount; lvl++) {
+        const mw = Math.max(1, pixels[0] >> lvl), mh = Math.max(1, pixels[1] >> lvl)
+        const mc = new OffscreenCanvas(mw, mh), mctx = mc.getContext('2d')!
+        mctx.imageSmoothingEnabled = true
+        mctx.imageSmoothingQuality = 'high'
+        mipCanvases.push({ canvas: mc, ctx: mctx, w: mw, h: mh })
+      }
+      const sent = () => {
+        device.queue.copyExternalImageToTexture({ source: paper }, { texture, mipLevel: 0 }, pixels)
+        let prevCanvas: OffscreenCanvas = paper
+        let pw = pixels[0], ph = pixels[1]
+        for (let i = 0; i < mipCanvases.length; i++) {
+          const m = mipCanvases[i]
+          m.ctx.clearRect(0, 0, m.w, m.h)
+          m.ctx.drawImage(prevCanvas, 0, 0, pw, ph, 0, 0, m.w, m.h)
+          device.queue.copyExternalImageToTexture({ source: m.canvas }, { texture, mipLevel: i + 1 }, [m.w, m.h])
+          prevCanvas = m.canvas; pw = m.w; ph = m.h
+        }
+      }
       /** A picture laid over the whole of it, cut to fit and not squeezed. */
       const cover = (source: CanvasImageSource, w: number, h: number) => {
         const scale = Math.max(pixels[0] / w, pixels[1] / h)

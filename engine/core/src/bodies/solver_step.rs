@@ -388,6 +388,27 @@ impl Bodies {
         const H: f32 = crate::ragdoll::RAGDOLL_STEP;
         const MAX_SUBSTEPS: usize = 24;
         let step_dt = dt.min(STEP * FEW_STEPS);
+        // Vehicles are solid to a ragdoll's bones (#704): someone a car strikes is thrown off it or lies on it, never
+        // across its boot inside it. Each ragdoll reads only the cars near its box, as they stand after this step's
+        // bodies moved, and one lying on a car that moves off wakes, as it would if the ground under it went.
+        let cars: Vec<usize> = (0..self.list.len()).filter(|&i| { let b = &self.list[i]; b.count > 0 && b.live.as_ref().is_some_and(|l| l.rides() && !l.ghost) }).collect();
+        let near_cars = |list: &[Body], r: &ActiveRagdoll, out: &mut Vec<usize>| {
+            out.clear();
+            let (lo, hi) = r.bounds();
+            for &i in &cars {
+                let a = list[i].aabb();
+                if (0..3).all(|k| a.min[k] <= hi[k] + RAGDOLL_CAR_REACH && a.max[k] >= lo[k] - RAGDOLL_CAR_REACH) { out.push(i) }
+            }
+        };
+        let mut near: Vec<usize> = Vec::new();
+        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
+            near_cars(&self.list, r, &mut near);
+            let pelvis = r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+            let now: Vec<(u32, V)> = near.iter().map(|&i| (self.list[i].id, sub(self.list[i].pos, pelvis))).collect();
+            let moving = near.iter().any(|&i| { let b = &self.list[i]; dot(b.vel, b.vel) > RAGDOLL_CAR_STIRS * RAGDOLL_CAR_STIRS || dot(b.spin, b.spin) > 0.0025 });
+            let changed = r.under.as_ref().is_some_and(|was| was.len() != now.len() || was.iter().zip(&now).any(|(a, b)| a.0 != b.0 || dot(sub(a.1, b.1), sub(a.1, b.1)) > 0.25));
+            if moving || changed { r.stir() } else if r.under.is_none() { r.under = Some(now) }
+        }
         // When every ragdoll is asleep, clear any leftover substep debt (no stale debt carried into a later strike)
         // while advancing retirement clocks so resting ragdolls still retire after `RAGDOLL_RETIRE`.
         if !self.ragdolls.iter().any(|r| !r.asleep) {
@@ -412,7 +433,7 @@ impl Bodies {
         while self.ragdoll_owed > 1e-6 && substeps < MAX_SUBSTEPS {
             self.ragdoll_owed -= H;
             substeps += 1;
-            let (ragdolls, ground, o) = (&mut self.ragdolls, &mut self.ground, self.origin);
+            let (ragdolls, ground, o, list) = (&mut self.ragdolls, &mut self.ground, self.origin, &self.list);
             for active in ragdolls.iter_mut() {
                 active.quiet += H;
                 active.since_struck += H;
@@ -422,9 +443,14 @@ impl Bodies {
                     continue;
                 }
                 active.snapshot_prev();
-                active.ragdoll.step_substep(H, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
+                near_cars(list, active, &mut near);
+                let mut solid = |c: [i32; 3]| {
+                    let [x, y, z] = o.out(c);
+                    ground.solid(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
+                };
+                active.ragdoll.step_substep(H, &mut solid);
                 for limb in &mut active.detached {
-                    limb.step_substep(H, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
+                    limb.step_substep(H, &mut solid);
                 }
                 active.watch(H);
             }
@@ -898,6 +924,13 @@ impl Bodies {
             }
             tried_pair[at] = true;
             let (a, b) = (&self.list[i], &self.list[j]);
+            // A detached panel/lump copied from a vehicle's own skin must not self-collide with its parent
+            // or sibling hulk/chunks sharing the same root `skin_parent` (#584).
+            if (b.lump && b.skin_parent != 0 && (b.skin_parent == a.id || b.skin_parent == a.skin_parent))
+                || (a.lump && a.skin_parent != 0 && (a.skin_parent == b.id || a.skin_parent == b.skin_parent))
+            {
+                continue;
+            }
             let apart = sub(b.pos, a.pos);
             let reach = a.radius + b.radius;
             if dot(apart, apart) > reach * reach {
@@ -1388,6 +1421,11 @@ impl Bodies {
             if let Some(live) = &mut b.live {
                 live.jolt = live.jolt.max(knock);
             }
+            // A kept vehicle (a racer's car, #704) is spared and marked wrecked: the page puts it back on the course.
+            let fails = match &mut b.live {
+                Some(live) if fails && live.keep => { live.wrecked = true; false }
+                _ => fails,
+            };
             let b = &self.list[i];
             if b.count >= WHOLE && !b.asleep && fails && !b.live.as_ref().is_some_and(|live| live.figure) {
                 let whole = self.take_out(i, false);

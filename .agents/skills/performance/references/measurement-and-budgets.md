@@ -9,8 +9,8 @@ All constants below come from opened sources in [../sources.md](../sources.md) o
 | 60 Hz display | 16.67 ms/frame | Standard refresh; `engine/page/main.ts` default `frameMs` |
 | 120 Hz display (ProMotion Mac/iPhone) | 8.33 ms/frame | Standard refresh; `main.ts` adapts `fastestMs` every 120 frames |
 | Idle landing view | 33.33 ms (30 Hz) | `REST_MS = 1000 / 30` in `engine/page/main.ts` |
-| Desktop GPU march target | 60% of frame budget minus `fixedGpuMs` | `steerScale` in `engine/page/steer.ts` |
-| Phone CPU-bound threshold | `workCpuMs > budget * 0.72` | `steerScale` in `engine/page/steer.ts` (excludes swapchain wait) |
+| Clocked GPU aim | 85% of the frame for the timed march plus output-size passes | `GOVERNOR_DEFAULTS.aimShare` in `engine/page/res-governor.ts` ([dynamic-resolution.md](dynamic-resolution.md)) |
+| Phone CPU-bound threshold | `workCpuMs > budget * 0.72` | `GOVERNOR_DEFAULTS.cpuBoundShare` in `engine/page/res-governor.ts` (excludes swapchain wait) |
 | iOS `WebContent` hard kill (jetsam) | 2048 MiB (`LIMIT_MB`) | Owner's iPhone JetsamEvent; `engine/test/webkit-footprint.mjs` |
 | macOS WebKit footprint guard | 1640 MiB (`BUDGET_MB`) | `engine/test/webkit-footprint.mjs` (leaves 408 MiB margin for run variance + iOS delta) |
 

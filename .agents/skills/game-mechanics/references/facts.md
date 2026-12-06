@@ -104,8 +104,8 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 
 | Mechanic | Where | Seen by others | Stepped while paused | Undone by Reset world |
 |---|---|---|---|---|
-| Stunts | `stunts.ts` (`createStuntEngine`, `stunts`); `localStorage` `voxelwright.stunts.v1` | no | no | `resetting` calls `stuntHud.reset()` before `alive.forget()`, discarding live runs |
-| Delivery | `delivery*.ts`; `localStorage` `vw.doorsmash.v1`; phone on `KeyP` only when `!far` | no | no (`frame` advances `playMs` from `dt`; wall timestamps sync on resume) | no hook |
+| Stunts | `stunts.ts` (`createStuntEngine`, `stunts`); save `voxelwright.stunts.v1` (`save.prefs`) | no | no | `resetting` calls `stuntHud.reset()` before `alive.forget()`, discarding live runs |
+| Delivery | `delivery*.ts`; save `vw.doorsmash.v1` (`save.prefs`); phone on `KeyP` only when `!far` | no | no (`frame` advances `playMs` from `dt`; wall timestamps sync on resume) | no hook |
 | Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell` and `knock` in `main.ts` return when `far` (a warm one-time notice explains local-only weapons when picked/used in a shared world) | the rocket's crater only (see Authority) | no | `combat?.clear()` + `combat?.select(null)` |
 | Tennis | `sports-court.ts`, `core/src/sports.rs`; off unless `FINE === 1`; the court ignores world cells (`useWorld` false) | no | no; `stepFight` passes `dt * worldRate` | `combat?.clear()` clears trails/racket |
 | Wand and spells | `wand.ts`, `spells.ts`; `KeyQ`, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | `magic.clear()` empties in-flight fireballs |
@@ -129,7 +129,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
   `ball` or `edit` (with `radius`, `spark`, `release`); every other ask is dropped there.
 - **What the world does with them:** `bodies_blast`, `bodies_ignite`, `bodies_throw`, or `edit` then
   `bodies_release` at the ask's `release` point; then it echoes to every page.
-- **Street life** (traffic, pedestrians, near misses, crashes) is made only when `LOCAL?.street && lively && !far`
+- **Street life** (traffic, pedestrians, near misses, crashes) is made only when `LOCAL?.street && lively && !far` (and never on zahynailo.dev's landing, `VW_LANDING`)
   (`main.ts`): a shared world has none.
 - **The rocket.** `shockwaveBlast` in `main.ts` calls `fight` (returns under `far`) and then `strike`, which posts
   `{ blast }`: in a shared world the crater is made for everyone, without the shockwave and shrapnel.

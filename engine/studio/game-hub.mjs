@@ -881,7 +881,7 @@ export class GameSessionHub {
       } else {
         if (worktreePath) {
           const absWt = resolve(worktreePath)
-          const wt = await this.ensureWorktreeServer(absWt)
+          const wt = await this.ensureWorktreeServer(absWt, { extraArgs: realm === 'workbench' ? ['--workbench'] : [] })
           baseUrl = wt.url
           servedFrom = absWt
         } else {
@@ -895,7 +895,7 @@ export class GameSessionHub {
             baseUrl = this.#defaultGameUrl
             servedFrom = `defaultGameUrl:${this.#defaultGameUrl}`
           } else {
-            ownedServer = await startEngineServer({ engineDir: ENGINE_ROOT, port: 0 })
+            ownedServer = await startEngineServer({ engineDir: ENGINE_ROOT, port: 0, extraArgs: realm === 'workbench' ? ['--workbench'] : [] })
             baseUrl = ownedServer.url
             servedFrom = REPO_ROOT
           }
@@ -909,7 +909,14 @@ export class GameSessionHub {
       if (!staticSf) target.searchParams.set('studio', '1')
       target.searchParams.set('headless', '1')
       if (!target.searchParams.has('fly')) target.searchParams.set('fly', '0')
-      if (realm && realm !== 'sf' && realm !== 'city') target.searchParams.set('realm', realm)
+      if (realm === 'workbench') {
+        target.searchParams.set('stage', 'workbench')
+        if (!target.searchParams.has('people')) target.searchParams.set('people', '0')
+        if (!target.searchParams.has('fire')) target.searchParams.set('fire', '0')
+        if (!target.searchParams.has('hour') && hour === undefined) target.searchParams.set('hour', '12.5')
+      } else if (realm && realm !== 'sf' && realm !== 'city') {
+        target.searchParams.set('realm', realm)
+      }
       if (Array.isArray(at) && at.length === 3) target.searchParams.set('at', at.join(','))
       if (Array.isArray(look) && look.length === 2) target.searchParams.set('look', look.join(','))
       if (hour !== undefined) target.searchParams.set('hour', String(hour))
@@ -931,7 +938,7 @@ export class GameSessionHub {
           worktreePath: worktreePath ? resolve(worktreePath) : null,
           servedFrom,
           viewport: size,
-          realm: staticSf || realm === 'sf' ? 'sf' : realm ?? 'city',
+          realm: staticSf || realm === 'sf' ? 'sf' : realm === 'workbench' ? 'workbench' : realm ?? 'city',
           device,
           dpr: preset.dpr,
           safeArea: preset.safeArea,
@@ -1138,7 +1145,7 @@ export class GameSessionHub {
   }
 
   /** Ensures a worktree has a running `serve.mjs` preview server on an ephemeral loopback port. */
-  async ensureWorktreeServer(worktreePath, { rebuildCore = false } = {}) {
+  async ensureWorktreeServer(worktreePath, { rebuildCore = false, extraArgs = [] } = {}) {
     const abs = resolve(worktreePath)
     const engineDir = join(abs, 'engine')
     if (!existsSync(join(engineDir, 'serve.mjs'))) {
@@ -1151,7 +1158,7 @@ export class GameSessionHub {
     }
     const existing = this.#worktreeServers.get(abs)
     if (existing && existing.process.exitCode === null) return { ...existing, coreBuilt }
-    const srv = await startEngineServer({ engineDir, port: 0 })
+    const srv = await startEngineServer({ engineDir, port: 0, extraArgs })
     const entry = { ...srv, worktreePath: abs, engineDir, startedAt: Date.now() }
     this.#worktreeServers.set(abs, entry)
     return { ...entry, coreBuilt }

@@ -15,6 +15,33 @@ from release import encode, generate, restock
 
 
 class PanelPromotion(unittest.TestCase):
+    def test_cars_restock_carries_a_hero_cars_sidecars(self):
+        # #712: a baked hero car (the Caliber Interceptor) is drawn from files named beside its record.
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            manifest = encode({"cars": {"index": {}, "objects": {}}})
+            base = hashlib.sha256(manifest).hexdigest()
+            (root / "releases" / base).mkdir(parents=True)
+            (root / "releases" / base / "manifest.json").write_bytes(manifest)
+            cars = root / "cars"
+            cars.mkdir()
+            mesh = b"hero mesh"
+            name = hashlib.sha256(mesh).hexdigest() + ".hms"
+            (cars / name).write_bytes(mesh)
+            car = encode({"name": "Caliber Interceptor", "heroMesh": {"url": name, "sha256": name[:64], "byteLength": len(mesh)}})
+            (cars / "patrol.json").write_bytes(car)
+            row = dict(id="patrol", path="patrol.json", sha256=hashlib.sha256(car).hexdigest(), bytes=len(car))
+            (cars / "index.json").write_bytes(encode(dict(version=1, cars=[row])))
+            digest = restock(root, cars=cars, base=base)
+            staged = root / "releases" / digest
+            objects = json.loads((staged / "manifest.json").read_text())["cars"]["objects"]
+            self.assertEqual(objects[name]["path"], "cars/" + name)
+            self.assertEqual((staged / "cars" / name).read_bytes(), mesh)
+            # A sidecar whose bytes are not its name is refused.
+            (cars / name).write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                restock(root, cars=cars, base=base)
+
     def test_landing_restock_leaves_shared_far_library_intact(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

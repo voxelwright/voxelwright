@@ -68,7 +68,7 @@ export const CORE_GAME_TOOLS = [
         url: { type: 'string', description: 'Optional explicit game page or server URL (e.g. http://127.0.0.1:5760/city?fly=0); its path and query are kept unless path is given. With realm "sf", an SF page served by serve.mjs --release.' },
         worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test (its serve.mjs, or with realm "sf" its engine/dist-sf and Studio modules).' },
         path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
-        realm: { type: 'string', description: '"city" (default), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
+        realm: { type: 'string', description: '"city" (default), "workbench" (bare Asset Workbench stage without traffic/HUD), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
         distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.mjs --fast --out folder.' },
         device: { type: 'string', enum: ['desktop', 'iphone-portrait', 'iphone-landscape'], description: 'Screen preset: desktop 1280x720 @1x; iphone-portrait 390x844 @3x touch with 59/34 px top/bottom safe area; iphone-landscape 844x390 @3x touch with 59 px side and 21 px bottom safe area. Default desktop.' },
         at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Starting position [x, y, z] in metres.' },
@@ -118,12 +118,12 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_frame',
-    description: 'Render and capture a game frame PNG: normal canvas, raymarch step heatmap (mode="heat"), or building/surface segmentation (mode="farIds"). Supports save=true and includeImage=true.',
+    description: 'Render and capture a game frame PNG: normal canvas, raymarch step heatmap (mode="heat"), building/surface segmentation (mode="farIds"), or false-color fine-piece debug views (`beauty`, `role`, `material`, `atlas`, `normal`, `deform`). Supports save=true and includeImage=true.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        mode: { type: 'string', enum: ['color', 'heat', 'farIds'], description: 'Capture mode (default "color").' },
+        mode: { type: 'string', enum: ['color', 'heat', 'farIds', 'beauty', 'role', 'material', 'atlas', 'normal', 'deform'], description: 'Capture mode (default "color").' },
         includeImage: { type: 'boolean' },
         save: { type: 'boolean' },
       },
@@ -132,7 +132,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_pick',
-    description: '3D ray-pick into the voxel world at normalized screen coordinates (u, v in 0..1; default center crosshair 0.5, 0.5). Returns exact voxel cell [x,y,z], distance, material kind, color, geo (tile, street, latLon), building id, and nearest vehicle/entity.',
+    description: '3D ray-pick into the voxel world at normalized screen coordinates (u, v in 0..1; default center crosshair 0.5, 0.5). Returns exact voxel cell [x,y,z], distance, material kind, color, geo (tile, street, latLon), building id, nearest vehicle/entity, and `assetPick` (fine-voxel cell, smooth normal, detail atlas texel, and bake provenance) when picking a workbench asset.',
     inputSchema: {
       type: 'object',
       properties: {

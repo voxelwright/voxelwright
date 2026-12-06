@@ -10,8 +10,9 @@ Two Cloudflare Workers serve everything public. **`voxelwright`** serves the San
 | `voxelwright` | voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*` and `/weather` only |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
+| `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
 
-One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all three. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode audio` picks `voxelwright-audio`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
+One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all four. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode audio` picks `voxelwright-audio`, `cf deploy --mode studio` picks `voxelwright-studio`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
 
 ## How a request is answered
 
@@ -36,10 +37,10 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
 
 [assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html`, `site/dist/index.html` and `site/dist/blog/index.html` exist.
 
-- **`deploy/dist`** is `site/dist` as it is: the front page at `/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`. See [the site](/site).
+- **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, gzipped as `<file>.gz` because this Worker runs no code), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A realm built without a `landing/` folder leaves `/` as the plain front page. See [the site](/site#the-realms-first-view-at-).
 - **`deploy/dist-world`** is `engine/dist-sf` with its `sf/` folder lifted to the root, beside the engine's own folders. Assembly then:
   - adds the early-alpha notice (`alpha.js`) to every HTML page through [notice.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/notice.mjs), and publishes the sign it shows, `deploy/alpha-sign.webp`, at `/alpha-sign.webp`;
-  - gives `index.html` the title `Voxelwright — San Francisco`, a description, the site's favicon (`/favicon.svg`, from the site build), its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
+  - marks `index.html` `data-opens="map"`, so the realm opens straight on the map (the first view is zahynailo.dev's now; `?first=1` keeps it), gives it the title `Voxelwright — San Francisco`, a description, the site's favicon (`/favicon.svg`, from the site build), its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
   - publishes the world's own share card, `deploy/og-world.png` (1200 × 630, the voxel skyline under the Voxelwright plate), at `/og.png`;
   - adds the PWA manifest (`/manifest.webmanifest`, `display: "fullscreen"` with `standalone` fallback, `focus-existing` launch handler, and Explore / Night Drive / Golden Hour shortcuts), Voxelmorphism PNG icons under `/icons/` (`192`, `512`, `maskable` and `apple-touch-icon`), iOS/mobile web-app meta tags and a build-stamped `/sw.js` service worker (precaching the engine shell, caching visited `/releases/*` tiles in a bounded LRU bucket with a 12 s fetch timeout and single-pass buffering that prunes superseded releases when `/current.json` advances, serving `/bay/*` stale-while-revalidate and keeping `/weather` cached for offline fallback);
   - writes `/robots.txt`, a dark `/404.html` in the realm's `#10141a`, and `_headers` (below);
@@ -62,6 +63,8 @@ The early-alpha notice (`alpha.js`) says the realm is in active development, bes
 | `/assets/*` | `public, max-age=31536000, immutable`: content-hashed ES module bundles, shared chunks, workers and `core-<hash>.wasm` |
 | `/kit/voxelmorphism-*.css` | `public, max-age=31536000, immutable`: content-hashed Voxelmorphism stylesheet |
 | `/kit/fonts/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
+
+The podium's films and stills and the postcards (`/loader-*`, #710) are named by their content too, but have no header of their own yet: they are revalidated on each visit and answered `304` while unchanged.
 
 [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
 
@@ -201,7 +204,19 @@ Four rules are kept as JSON in `deploy/` and were installed with the `cf` CLI. T
 | `world-www-rule.json` | voxelwright.world | www.voxelwright.world to the apex |
 | `zahynailo-realm-rule-a.json`, `zahynailo-realm-rule-b.json` | zahynailo.dev | `/` with any of the realm's old query keys to `https://voxelwright.world/` |
 
-All four are `301` and keep the query string. The realm keys are split over two rules because the pinned `cf` CLI dies without a message when one `--body` carries the whole list. zahynailo.dev also has a www-to-apex rule that is not kept in the repository.
+All four are `301` and keep the query string. The realm's first view at zahynailo.dev's `/` left them as they were: a link with the realm's keys still goes to voxelwright.world. The realm keys are split over two rules because the pinned `cf` CLI dies without a message when one `--body` carries the whole list. zahynailo.dev also has a www-to-apex rule that is not kept in the repository.
+
+## Studio
+
+studio.voxelwright.world is static: a landing page with two doors (Car Podium and Audio Studio) and the latest showroom at `/podium/`, with the engine and car bakes from the same release ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
+
+Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.
+
+```sh
+node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
+```
+
+It refuses a dirty checkout or a commit not yet on GitHub, builds `engine/podium/build.mjs` for `HEAD`, uploads the folder as the prerelease `studio-<12 hex>` (never marked Latest; `--replace` publishes a commit again), and starts the `studio` workflow. That workflow (`.github/workflows/studio.yml`) runs `node deploy/studio.mjs assemble`, which unpacks the most recent studio release, checks its files and commit, installs it at `/podium/`, redirects old build bookmarks there, and deploys `voxelwright-studio` with a live check and rollback. It does nothing until the repository variable `STUDIO_SITE` is `on`. `node deploy/studio.mjs assemble --local <folder of builds>` builds the site from folders on disk instead.
 
 ## Related
 

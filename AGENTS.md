@@ -82,7 +82,7 @@ shape comes from (#262).
   others will build on, or anything that handles real people's data.
 - GitHub's check workflows run on pull requests and pushes to main (`check.yml`:
   root gate, `site` and `deploy` tests, `engine/core` `cargo test`, and
-  `engine` `tsc --noEmit`; no GPU drawing checks). Put the local check commands
+  `engine` `tsc --noEmit` plus the check that every `engine/test` script has a runner; no GPU drawing checks). Put the local check commands
   and result lines (the active package's checks plus the root gate) in the PR.
 - Prefer shipping to main and fixing forward over long-lived branches. Keep
   main's checks green and a change easy to undo.
@@ -108,8 +108,13 @@ The owner had been first to spot six visible faults in 14 days.
   gate.
 - Judge a baseline independently before it becomes a floor. A gate that only
   forbids getting worse keeps every fault in its first render.
-- Every fault the owner finds becomes an automatic check, and that check must
-  fail on the old output.
+- Every defect anyone finds (the owner, a reviewer, a builder) raises one
+  question: how could a program have caught this? Build or extend that check
+  right away, in the same branch as the fix. It must fail on the old output
+  and pass on the fixed one. If no program can catch it, say why in the
+  report. (Owner, December 5, 2026: "Each time a defect is identified all
+  agents job is to ask a question - how can this be detected automatically -
+  and improve tooling right away.")
 - The lead opens every picture at full size before relaying it, and embeds it in
   the report.
 - A projection longer than a day names what bounds it and gives a source. The
@@ -131,14 +136,28 @@ The owner had been first to spot six visible faults in 14 days.
   - **Google Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `thought_level`
     tuned to the task) is a first-class default on par with Opus — often
     stronger on **server, backend, systems logic, QA tooling, and bugfixing**.
+    Paused for Voxelwright from December 5, 2026 until the owner says
+    otherwise: his Gemini usage is needed elsewhere.
   - **Claude Fable 5.2** (`claudeAgent`, `claude-fable-5-2`, `effort` tuned
     to the task) is for the most challenging, complex work. Fable has its own
     limit on top of the weekly one: never spend it on mundane work, but do use
     it where complexity calls for it.
-  - **Sonnet** and **ChatGPT/Codex (`gpt-6.2-astra`, `gpt-6.2-sol`)** may be
-    used **only** for targeted, very well-specified tasks with no room for
-    assumptions; still avoid ChatGPT/Codex unless genuinely needed or
-    Anthropic/Google capacity requires it.
+  - **Claude Sonnet 5.5** (`claudeAgent`, `claude-sonnet-5-5`) is the first
+    choice for any well-specified work (owner, December 5, 2026): a fault
+    with a known place, a HUD or layout fix, a detector built against a known
+    fault, wiring, docs, mechanical edits, a pre-screen of frames before a
+    cold review, and most sub-builders inside a lane. Before giving work to
+    Opus, ask whether Sonnet would do it as well; if so, use Sonnet. In the
+    car retro it found more of the known defects than Opus at half the cost,
+    with more false alarms, so it never passes or fails work by itself.
+  - **ChatGPT/Codex** (`codex2`): `gpt-6.2-sol` and `gpt-6.2-astra` take
+    clearly defined coding tasks with a crisp stop condition, and Codex makes
+    new image assets: stand-in references where no photograph exists, and
+    concept art to turn into gameplay (owner, December 5, 2026).
+  - Say the model and why in each brief. Opus and Fable are for ambiguity,
+    look work and faults whose cause is unknown, not for volume.
+- GPU-heavy jobs that do not need the owner's machines can run on his Google
+  Colab GPUs (about 200 hours a month, reachable from a command line).
 - Reach a model only by a route its vendor's terms allow. Delegate to Neon
   through T3 Code's Antigravity provider only (`antigravity`, model
   `gemini-4-neon`, option `thought_level`), and never run or wrap its

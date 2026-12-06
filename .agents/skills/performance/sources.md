@@ -38,3 +38,10 @@ Read 2026-12-01 for #304. **Opened** means the page or PDF text was fetched and 
 | Brandon Jones (Toji), [WebGPU Buffer Uploads](https://toji.dev/webgpu-best-practices/buffer-uploads.html) & [Dynamic Shader Construction](https://toji.dev/webgpu-best-practices/dynamic-shader-construction.html) | `queue.writeBuffer()` preferred default and preferred from Wasm (avoids extra copy); `mappedAtCreation` for one-time generated static buffers (browser zero-inits); 2–3 buffer staging ring only when profiled; compute shaders for algorithmic data; WGSL `override` constants | Opened |
 | Agner Fog, *The microarchitecture of Intel, AMD and VIA CPUs* (2025), [PDF](https://www.agner.org/optimize/microarchitecture.pdf) | Downloaded for reference on CPU microarchitecture; specific pipeline details beyond `optimizing_cpp.pdf` were not quoted | Opened (reference only) |
 | Standard algorithmic complexity (O(N²) pairwise collision, spatial hashing, BVH, LSM-style compaction) | General algorithmic patterns grounded in Voxelwright's own measured numbers (`cell-engine`, `broadphase.rs`, `world.ts`) | Recall |
+
+## Open-world racing at speed (#704)
+
+Read 2026-12-05. The table with each source's verdict is in
+[references/open-world-racing.md](references/open-world-racing.md#sources): two were Opened (Courrèges' GTA V frame
+study; the Simplygon and Turn 10 pages on Forza's vehicle LODs, through a summarising fetch), the rest are Listing or
+Recall and give no numbers.

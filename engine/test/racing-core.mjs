@@ -16,7 +16,7 @@ import {
   COUNTDOWN_MS, LAUNCH, TELEPORT_M, bestKey, createRace, gridSlots, readBest, restartKey, sweepHit,
 } from '../page/racing/race-core.ts'
 import {
-  BEACON, BEACON_AMBER, BEACON_CYAN, KIND_CHEVRON, KIND_COLUMN, MAX_QUADS, VERTEX_FLOATS, beaconLooks, bindFlares,
+  BEACON, BEACON_AMBER, BEACON_CYAN, KIND_BURST, KIND_CHEVRON, KIND_COLUMN, MAX_QUADS, VERTEX_FLOATS, beaconLooks, bindFlares,
   buildBeaconMesh, createFlares,
 } from '../page/racing/checkpoints.ts'
 import { worldBounds } from '../sf/corridor-shots.mjs'
@@ -596,6 +596,28 @@ await test('a taken gate bursts and is gone after burstMs; at most a few at once
   assert.ok(n > 0 && n <= MAX_QUADS * 6)
 })
 
+const smoothstepTest = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+
+await test('a taken gate bursts without blowing the picture out: the racer inside it sees a ring on the road, no wall of light (#704)', () => {
+  // At the Broadway Tunnel's east portal by night the burst column (added light at 2, no fade near the eye) and its
+  // ring (1.5) filled the screen white through the bloom. The racer who takes a gate is within its radius.
+  const out = new Float32Array(MAX_QUADS * 6 * VERTEX_FLOATS)
+  const g = sprint.checkpoints[0]
+  const flares = createFlares()
+  flares.burst(g, 0)
+  for (const [back, ms] of [[0, 0], [6, 0], [12, 50], [g.radiusM, 100], [30, 0]]) {
+    const eye = [(g.at[0] - back) * 10, (10 + 2) * 10, g.at[1] * 10]
+    const n = buildBeaconMesh(out, [], flares.active(ms), { eye, pixelAngle: 0.001 }, flat)
+    const ring = verts(out, n, KIND_BURST), col = verts(out, n, KIND_COLUMN)
+    assert.ok(ring.length > 0, 'the ring is there to see')
+    assert.ok(ring.every((v) => v.a <= 0.5), `the ring stays well under the bloom's threshold, a racer inside it still reading the road, ${back} m off: ${Math.max(...ring.map((v) => v.a))}`)
+    const fade = smoothstepTest(BEACON.fadeNearM[0], BEACON.fadeNearM[1], Math.hypot(back, 2))
+    assert.ok(col.every((v) => v.a <= fade + 1e-6), `the column fades near the eye ${back} m off: ${Math.max(0, ...col.map((v) => v.a))} against ${fade}`)
+  }
+  const n = buildBeaconMesh(out, [], flares.active(600), { eye: [(g.at[0] - 6) * 10, 120, g.at[1] * 10], pixelAngle: 0.001 }, flat)
+  assert.ok(verts(out, n, KIND_BURST).every((v) => v.a < 0.02), 'and it is all but gone within 0.6 s')
+})
+
 await test("the player's taken gates burst on the page's clock (the finish amber), a rival's do not, and a restart puts them out", () => {
   const race = createRace(line('sprint'), { racers: [{ id: 'p', player: true }, { id: 'ai' }], storage: null })
   const flares = createFlares()
@@ -624,6 +646,21 @@ await test('distanceToSegmentM measures to the segment, not the line through it'
   assert.equal(distanceToSegmentM([5, 3], [0, 0], [10, 0]), 3)
   assert.equal(distanceToSegmentM([13, 4], [0, 0], [10, 0]), 5)
   assert.equal(distanceToSegmentM([2, 2], [1, 1], [1, 1]), Math.SQRT2)
+})
+
+// ── The frame-pace probe's mark (page/pace-probe.ts) ──
+await test('the player taking a gate raises CHECKPOINT_BURST in the frame it is taken; a rival taking one does not', async () => {
+  const { paceProbe, paceDump, CHECKPOINT_BURST } = await import('../page/pace-probe.ts')
+  paceProbe.start({ on: true })
+  const frame = (t, fn) => { paceProbe.frameStart(t); fn(); paceProbe.frameEnd({}, { steps: 1, eye: [0, 0, 0] }); return paceDump(1).events[0] }
+  const race = createRace(line('sprint'), { racers: [{ id: 'p', player: true }, { id: 'r' }], storage: null })
+  const log = record(race)
+  go(race)
+  let t = COUNTDOWN_MS
+  assert.equal(frame(1, () => { t = drive(race, 'r', 0, 420, { t0: t }) }), 0, 'a rival\'s gates raise nothing')
+  assert.ok(log.some(([k, e]) => k === 'checkpoint' && e.racerId === 'r'), 'the rival took its gates')
+  assert.equal(frame(2, () => { t = drive(race, 'p', 0, 140, { t0: t }) }) & CHECKPOINT_BURST, CHECKPOINT_BURST)
+  assert.equal(frame(3, () => {}), 0, 'the next frame starts with no events')
 })
 
 console.log(`\n${passed} passed, ${failures.length} failed`)

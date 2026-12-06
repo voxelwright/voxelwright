@@ -2,23 +2,23 @@
   "schema": "voxelwright.sf-courses/1",
   "about": "San Francisco race courses (page/racing/courses.ts reads and checks them). at, segment and line are [x, z] in world metres in the SF realm's frame (x east of UTM zone 10's middle meridian less 500 km, z counted south from northing 4250 km: the frame of sf/corridor-views.json); the renderer's 10 cm cells are these times ten. headingDeg is clockwise from north. Each gate's road is the drivable road it stands on, as the pinned release's street graph has it (name, highway, tunnel, and the graph segment nearest the gate), so the check needs no release. A gate with floorM counts only within bandM of that height (the tunnel bore under surface Broadway: its floor and axis from page/broadway-wgsl.ts, its radius wide enough for both bores); covered gates are under a roof and get a short beacon. Downtown Market Street is car-free in the graph, so the Market gates stand on its drivable east end.",
   "frame": "10n4250",
-  "release": "00de7c8760d3db0c2e9b19201703bda1bb940081eee6b4e906297b59b5283c7e",
+  "release": "20493e9e5b1c7acd4a92f74d9a2df71d99d73c6dc6d6179edd3f06c58c91012c",
   "courses": [
     {
       "id": "bay-to-broadway",
-      "rev": 1,
+      "rev": 2,
       "name": "Bay to Broadway",
       "mode": "sprint",
       "laps": 1,
       "blurb": "Off the Embarcadero, up Broadway and through the tunnel under Russian Hill, back across North Beach and up to the crest at Hyde and Lombard.",
       "start": {
-        "at": [53198.4, 66538.7],
-        "headingDeg": -35.1,
+        "at": [53213.5, 66524.4],
+        "headingDeg": -36.3,
         "road": {
           "name": "The Embarcadero",
           "highway": "primary",
           "tunnel": false,
-          "segment": [[53180.1, 66524.1], [53202.9, 66558.5]]
+          "segment": [[53214.3, 66531.4], [53190.5, 66499.0]]
         }
       },
       "checkpoints": [

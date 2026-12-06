@@ -494,6 +494,12 @@ fn traceLightVisibility(
   sampleId: u32,
   isScene: bool,
 ) -> f32 {
+  if (isScene && light.extra.y < -0.5) {
+    // Honor explicitly unshadowed scene lights (shadow = 0.0 -> shadowId = -1: car headlights & taillights)
+    // so low-mounted beams glide smoothly across SF's 10 cm sloped street voxel steps, while preserving default
+    // shadowId = 0 shadow casting for street lamps and standalone ReSTIR tests (#262).
+    return 1.0;
+  }
   let origin = worldPos + N * shadowBias;
   let toCenter = light.posRange.xyz - origin;
   let centerDist = length(toCenter);

@@ -1653,6 +1653,277 @@ fn phone_tier_trims_support_scratch_and_serializes_far() {
     );
 }
 
+/// Helper to parse all `SKIN_CLIP = 16` records from `bodies.out`.
+fn collect_skin_clips(out: &[u32]) -> Vec<(u32, u32, [i32; 3], [u32; 3], u32, [f32; 8], Vec<u32>)> {
+    let mut res = Vec::new();
+    let mut i = 0;
+    while i + 2 <= out.len() {
+        let tag = out[i];
+        let n = out[i + 1] as usize;
+        let at = i + 2;
+        if at + n > out.len() {
+            break;
+        }
+        if tag == SKIN_CLIP {
+            assert!(n >= 17, "SKIN_CLIP header must be >= 17 words");
+            let child_id = out[at];
+            let parent_id = out[at + 1];
+            let off = [out[at + 2] as i32, out[at + 3] as i32, out[at + 4] as i32];
+            let size = [out[at + 5], out[at + 6], out[at + 7]];
+            let cut_kind = out[at + 8];
+            let mut params = [0.0f32; 8];
+            for p in 0..8 {
+                params[p] = f32::from_bits(out[at + 9 + p]);
+            }
+            let expected_mask = (size[0] as usize * size[1] as usize * size[2] as usize).div_ceil(32);
+            assert_eq!(n, 17 + expected_mask, "SKIN_CLIP length must equal 17 + ceil(sx*sy*sz/32)");
+            res.push((child_id, parent_id, off, size, cut_kind, params, out[at + 17..at + n].to_vec()));
+        }
+        i = at + n;
+    }
+    res
+}
+
+/// Helper to parse all `DUST = 4` records `(kind, amount)` from `bodies.out`.
+fn collect_dust(out: &[u32]) -> Vec<(Kind, u32)> {
+    let mut res = Vec::new();
+    let mut i = 0;
+    while i + 2 <= out.len() {
+        let tag = out[i];
+        let n = out[i + 1] as usize;
+        let at = i + 2;
+        if at + n > out.len() {
+            break;
+        }
+        if tag == DUST && n == 5 {
+            res.push((out[at + 3] as Kind, out[at + 4]));
+        }
+        i = at + n;
+    }
+    res
+}
+
+#[test]
+fn skin_clip_emitted_on_vehicle_carve_split_and_repeat_carve() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let orig_born = bodies.list.iter().find(|b| b.id == id).unwrap().orig_born;
+    assert_eq!(orig_born, low);
+
+    // 1. Slice the car cleanly across X = 20 (cuts through both steel body and glass cabin).
+    let cut_world = {
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        bodies.origin.told(carve::local_to_world(b, [20.0, 5.0, 9.0]))
+    };
+    bodies.out.clear();
+    let removed = bodies.carve_plane(id, cut_world, [1.0, 0.0, 0.0], 2.2);
+    assert!(removed > 0, "plane cut must remove cells");
+
+    let clips = collect_skin_clips(&bodies.out);
+    assert!(clips.len() >= 2, "plane split must emit SKIN_CLIP for surviving car and split island: got {}", clips.len());
+    let dust = collect_dust(&bodies.out);
+    assert!(
+        dust.iter().any(|&(k, _)| material(k) == GLASS),
+        "carving vehicle glass must emit explicit MAT_GLASS DUST: {dust:?}"
+    );
+    assert!(
+        dust.iter().any(|&(k, _)| material(k) != GLASS),
+        "carving vehicle steel must keep non-glass DUST separate: {dust:?}"
+    );
+
+    let mut island_id = 0u32;
+    for &(cid, pid, off, sz, ck, params, ref mask) in &clips {
+        assert_eq!(pid, id, "all split SKIN_CLIPs must reference original vehicle id");
+        assert_eq!(ck, SKIN_CUT_PLANE);
+        assert!((params[0] - 20.0).abs() < 0.2, "plane point X must be in orig_born coords: {}", params[0]);
+        let b = bodies.list.iter().find(|b| b.id == cid).expect("child body exists");
+        assert_eq!(b.orig_born, orig_born, "orig_born must be preserved across split");
+        assert_eq!(b.skin_parent, id, "skin_parent must track root vehicle id");
+        assert_eq!(off, [b.born[0] - orig_born[0], b.born[1] - orig_born[1], b.born[2] - orig_born[2]]);
+        assert_eq!(sz, [b.size[0] as u32, b.size[1] as u32, b.size[2] as u32]);
+        // Verify occupancy bitmask matches body.cells bit-for-bit.
+        for (ci, &cell_k) in b.cells.iter().enumerate() {
+            let bit = (mask[ci >> 5] >> (ci & 31)) & 1;
+            assert_eq!(bit != 0, cell_k != 0, "bitmask mismatch at cell {ci}");
+        }
+        if cid != id {
+            island_id = cid;
+        }
+    }
+    assert_ne!(island_id, 0, "split must spawn at least one skinned island");
+
+    // 2. Repeated carve on the already-skinned island (off != [0,0,0] or shifted) must emit SKIN_CLIP
+    //    with `parent_id == id` and capsule endpoints in `orig_born` 10 cm cell coordinates.
+    let (cap_a_w, cap_b_w, expected_a_orig, expected_b_orig) = {
+        let isl = bodies.list.iter().find(|b| b.id == island_id).unwrap();
+        let off = [
+            (isl.born[0] - orig_born[0]) as f32,
+            (isl.born[1] - orig_born[1]) as f32,
+            (isl.born[2] - orig_born[2]) as f32,
+        ];
+        let la = [isl.size[0] as f32 * 0.5, 2.0, 2.0];
+        let lb = [isl.size[0] as f32 * 0.5, 5.0, (isl.size[2].saturating_sub(2)) as f32];
+        (
+            bodies.origin.told(carve::local_to_world(isl, la)),
+            bodies.origin.told(carve::local_to_world(isl, lb)),
+            [la[0] + off[0], la[1] + off[1], la[2] + off[2]],
+            [lb[0] + off[0], lb[1] + off[1], lb[2] + off[2]],
+        )
+    };
+    bodies.out.clear();
+    let rem2 = bodies.carve_capsule(island_id, cap_a_w, cap_b_w, 1.8);
+    assert!(rem2 > 0, "capsule carve on skinned island must remove cells");
+    let clips2 = collect_skin_clips(&bodies.out);
+    assert!(!clips2.is_empty(), "carving an already-skinned vehicle chunk must emit SKIN_CLIP");
+    for &(_, pid, _, _, ck, params, _) in &clips2 {
+        assert_eq!(pid, id, "repeat carve on island must keep root vehicle parent_id");
+        assert_eq!(ck, SKIN_CUT_CAPSULE);
+        for a in 0..3 {
+            assert!(
+                (params[a] - expected_a_orig[a]).abs() < 0.25,
+                "capsule A[{a}] must be in orig_born space: got {} vs {}",
+                params[a],
+                expected_a_orig[a]
+            );
+            assert!(
+                (params[3 + a] - expected_b_orig[a]).abs() < 0.25,
+                "capsule B[{a}] must be in orig_born space: got {} vs {}",
+                params[3 + a],
+                expected_b_orig[a]
+            );
+        }
+    }
+}
+
+#[test]
+fn fatal_vehicle_shatter_spawns_intact_hulk_and_breakaway_panels_not_voronoi() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+    // Pre-mark frontBumper (panel 0) as already detached so shatter skips it.
+    bodies.list[idx].live.as_mut().unwrap().detached_panels = 1 << 0;
+    let total_non_glass = bodies.list[idx]
+        .cells
+        .iter()
+        .filter(|&&c| c != 0 && material(c) != GLASS)
+        .count();
+    let total_glass = bodies.list[idx]
+        .cells
+        .iter()
+        .filter(|&&c| c != 0 && material(c) == GLASS)
+        .count();
+    assert!(total_glass > 0, "test car must contain glass cells");
+
+    let whole = bodies.list.remove(idx);
+    bodies.out.clear();
+    bodies.shatter(whole);
+
+    assert!(has_record(&bodies.out, BROKE, id), "fatal shatter must emit BROKE for vehicle");
+    let dust = collect_dust(&bodies.out);
+    assert!(
+        dust.iter().any(|&(k, _)| material(k) == GLASS),
+        "fatal vehicle shatter must emit MAT_GLASS DUST bursts for stripped glass"
+    );
+
+    let clips = collect_skin_clips(&bodies.out);
+    let hulks: Vec<_> = clips.iter().filter(|c| c.4 == SKIN_CUT_WRECK_HULK).collect();
+    let panels: Vec<_> = clips.iter().filter(|c| c.4 == SKIN_CUT_BREAKAWAY_PANEL).collect();
+
+    assert_eq!(hulks.len(), 1, "fatal vehicle shatter must spawn exactly 1 intact wreck hulk, not Voronoi chunks");
+    assert!(
+        (2..=4).contains(&panels.len()),
+        "fatal vehicle shatter must eject 2-4 breakaway panels (got {})",
+        panels.len()
+    );
+
+    let hulk_clip = hulks[0];
+    assert_eq!(hulk_clip.1, id, "hulk parent_id must be vehicle id");
+    let hulk = bodies.list.iter().find(|b| b.id == hulk_clip.0).expect("hulk body exists");
+    assert!(hulk.persist_sleep && !hulk.passing, "wreck hulk must persist_sleep in place without passing/vanishing");
+    assert_eq!(hulk.count, total_non_glass, "wreck hulk must preserve all non-glass chassis cells intact");
+    assert!(!hulk.cells.iter().any(|&c| material(c) == GLASS), "wreck hulk must strip all GLASS cells");
+    assert!(!hulk.cells.iter().any(|&c| material(c) == crate::kinds::LAMP), "wreck hulk must extinguish all LAMP cells");
+    assert!(hulk.vel[1] > 15.0, "wreck hulk must receive upward blast kick (vy={})", hulk.vel[1]);
+    for (ci, &cell_k) in hulk.cells.iter().enumerate() {
+        let bit = (hulk_clip.6[ci >> 5] >> (ci & 31)) & 1;
+        assert_eq!(bit != 0, cell_k != 0, "hulk SKIN_CLIP mask mismatch at {ci}");
+    }
+
+    let hulk_id = hulk_clip.0;
+    let mut seen_panels = 0u8;
+    let mut panel_ids: Vec<u32> = Vec::with_capacity(panels.len());
+    for p_clip in panels {
+        assert_eq!(p_clip.1, id, "ejected panel parent_id must be vehicle id");
+        let p_idx = p_clip.5[0].round() as u8;
+        assert_ne!(p_idx, 0, "already-detached panel 0 (frontBumper) must be skipped");
+        assert_eq!(seen_panels & (1 << p_idx), 0, "ejected panels must be distinct");
+        seen_panels |= 1 << p_idx;
+        panel_ids.push(p_clip.0);
+        let p_body = bodies.list.iter().find(|b| b.id == p_clip.0).expect("panel body exists");
+        assert!(p_body.persist_sleep && !p_body.passing, "ejected panel must persist_sleep in place without passing/vanishing");
+        assert!(p_body.vel[1] > 15.0, "ejected panel must have upward blast impulse (vy={})", p_body.vel[1]);
+    }
+    // Ejected panels must not self-collide/trap inside the sibling hulk; after settling they scatter >= 15 cells clear.
+    for _ in 0..90 {
+        bodies.advance(1.0 / 60.0);
+    }
+    let hulk_end = bodies.list.iter().find(|b| b.id == hulk_id).expect("hulk persists after settle").pos;
+    let max_sep = panel_ids
+        .iter()
+        .filter_map(|&pid| bodies.list.iter().find(|b| b.id == pid))
+        .map(|pb| ((pb.pos[0] - hulk_end[0]).powi(2) + (pb.pos[2] - hulk_end[2]).powi(2)).sqrt())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_sep >= 15.0,
+        "at least one ejected breakaway panel must scatter >= 15 cells clear of hulk (max_sep={max_sep:.2})"
+    );
+}
+
+#[test]
+fn cleave_wedge_cuts_living_vehicle_and_emits_skin_clips() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    bodies.advance(0.2);
+
+    let car_world = {
+        let b = bodies.list.iter().find(|b| b.id == id).expect("car alive");
+        bodies.origin.told(b.pos)
+    };
+    // Cast a vertical Cleave wedge across the car mid-body from beside the vehicle.
+    let eye = [car_world[0], car_world[1] + 5.0, car_world[2] - 40.0];
+    let dir1 = [0.0, 0.25, 1.0];
+    let dir2 = [0.0, -0.25, 1.0];
+    let theta = 0.5;
+    let normal = [1.0, 0.0, 0.0];
+    bodies.out.clear();
+    let _ = bodies.cleave_wedge(eye, normal, dir1, dir2, theta, 100.0, [0.0; 3]);
+
+    let clips = collect_skin_clips(&bodies.out);
+    assert!(
+        clips.iter().any(|c| c.4 == SKIN_CUT_PLANE && c.0 == id),
+        "cleave_wedge must emit SKIN_CUT_PLANE for surviving living vehicle (got clips={:?})",
+        clips.iter().map(|c| (c.0, c.1, c.4)).collect::<Vec<_>>()
+    );
+    let split_id = clips
+        .iter()
+        .find(|c| c.4 == SKIN_CUT_PLANE && c.0 != id && c.1 == id)
+        .map(|c| c.0)
+        .expect("cleave_wedge must emit SKIN_CUT_PLANE for split vehicle chunk");
+
+    // Advance past hang + rest settle timeout (3 s): split skinned chunk must sleep in place, never pour/GONE!
+    for _ in 0..180 {
+        bodies.advance(1.0 / 60.0);
+    }
+    let persisted = bodies.list.iter().find(|b| b.id == split_id);
+    assert!(
+        persisted.is_some_and(|b| b.persist_sleep && b.skin_parent == id),
+        "split vehicle chunk must persist_sleep in place after settling instead of pouring into world blocks"
+    );
+}
+
 #[test]
 fn snapped_trolley_cable_electrifies_floodwater_and_stalls_vehicle() {
     use crate::kinds::STEEL;

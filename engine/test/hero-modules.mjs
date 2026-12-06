@@ -1,0 +1,1252 @@
+// Independent hero sub-mesh buffers, LOD rules, the hero rim centre and bake-time panel rim flanges (#584).
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
+import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
+import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_LOD1_DIST, heroEyeDist, heroFaceCovered, heroInstance, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
+import { anchoredPixels, computeCarPlayScreenLocal } from '../page/carplay.ts'
+import { writeBakedCar } from '../sf/bake-mesh.mjs'
+import { writePng } from '../sf/detail.mjs'
+import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
+import { heroModulesHaveCockpit, resolveHeroModules } from '../sf/hero-bake.mjs'
+import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
+import { HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
+import { decodeMesh, HERO_GPU_FLAG_BASELINE_SUPPORTED, HERO_SHADER, heroSurfaceMaskOn, heroSurfaceOccupancy, loadSurfaceMask, markBaselineSupported, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
+import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, hiddenSurfaceFaces, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
+
+/** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
+function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
+  const chunks = [], views = [], accessors = []
+  const add = (bytes, accessor) => {
+    const offset = chunks.reduce((n, b) => n + b.length, 0)
+    const padded = Buffer.concat([bytes, Buffer.alloc((4 - bytes.length % 4) % 4)])
+    chunks.push(padded)
+    views.push({ buffer: 0, byteOffset: offset, byteLength: bytes.length })
+    if (accessor) accessors.push({ bufferView: views.length - 1, ...accessor })
+    return accessors.length - 1
+  }
+  const pos = add(Buffer.from(Float32Array.from(positions).buffer), { type: 'VEC3', componentType: 5126, count: positions.length / 3 })
+  const uv = uvs ? add(Buffer.from(Float32Array.from(uvs).buffer), { type: 'VEC2', componentType: 5126, count: uvs.length / 2 }) : undefined
+  const spans = ranges ?? [[0, indices.length / 3, 0]]
+  const primitives = spans.map(([first, count, material]) => ({
+    attributes: { POSITION: pos, ...(uv !== undefined ? { TEXCOORD_0: uv } : {}) },
+    indices: add(Buffer.from(Uint32Array.from(indices.slice(first * 3, (first + count) * 3)).buffer), { type: 'SCALAR', componentType: 5125, count: count * 3 }),
+    material,
+  }))
+  const images = [], textures = []
+  for (const png of [base, mr]) {
+    if (!png) continue
+    add(png)
+    images.push({ bufferView: views.length - 1, mimeType: 'image/png' })
+    textures.push({ source: images.length - 1 })
+  }
+  const pbr = {}
+  if (base) pbr.baseColorTexture = { index: 0 }
+  if (mr) pbr.metallicRoughnessTexture = { index: base ? 1 : 0 }
+  const bin = Buffer.concat(chunks)
+  const doc = {
+    asset: { version: '2.0' }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], meshes: [{ primitives }],
+    materials: materials.map((m, i) => ({ ...m, ...(i === 0 ? { pbrMetallicRoughness: pbr } : {}) })),
+    buffers: [{ byteLength: bin.length }], bufferViews: views, accessors, images, textures,
+  }
+  const json = Buffer.from(JSON.stringify(doc).padEnd(Math.ceil(Buffer.byteLength(JSON.stringify(doc)) / 4) * 4))
+  const head = Buffer.alloc(20)
+  head.write('glTF'); head.writeUInt32LE(2, 4); head.writeUInt32LE(28 + json.length + bin.length, 8)
+  head.writeUInt32LE(json.length, 12); head.write('JSON', 16)
+  const binHead = Buffer.alloc(8)
+  binHead.writeUInt32LE(bin.length); binHead.write('BIN\0', 4)
+  return Buffer.concat([head, json, binHead, bin])
+}
+
+/** Closed, welded, outward-wound subdivided box of side `size` centred on the origin. */
+function closedBox(n, size = 2) {
+  const positions = [], indices = [], ids = new Map()
+  const vid = (x, y, z) => {
+    const key = `${x},${y},${z}`
+    if (!ids.has(key)) { ids.set(key, positions.length / 3); positions.push((x / n - 0.5) * size, (y / n - 0.5) * size, (z / n - 0.5) * size) }
+    return ids.get(key)
+  }
+  const quad = (a, b, c, d) => indices.push(a, b, c, a, c, d)
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    quad(vid(i, j, n), vid(i + 1, j, n), vid(i + 1, j + 1, n), vid(i, j + 1, n))
+    quad(vid(i, j, 0), vid(i, j + 1, 0), vid(i + 1, j + 1, 0), vid(i + 1, j, 0))
+    quad(vid(i, n, j), vid(i, n, j + 1), vid(i + 1, n, j + 1), vid(i + 1, n, j))
+    quad(vid(i, 0, j), vid(i + 1, 0, j), vid(i + 1, 0, j + 1), vid(i, 0, j + 1))
+    quad(vid(n, i, j), vid(n, i + 1, j), vid(n, i + 1, j + 1), vid(n, i, j + 1))
+    quad(vid(0, i, j), vid(0, i, j + 1), vid(0, i + 1, j + 1), vid(0, i + 1, j))
+  }
+  return { positions, indices }
+}
+
+/** Decode the parts of an HMS1 payload the tests check: per-vertex positions and tags, and its triangles. */
+function readHms(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const vertices = view.getUint32(8, true), indexCount = view.getUint32(12, true), ranges = view.getUint32(16, true)
+  const first = 32 + ranges * 16, indexAt = first + vertices * 20
+  const verts = Array.from({ length: vertices }, (_, i) => ({
+    p: [0, 2, 4].map((k) => view.getFloat16(first + i * 20 + k, true)),
+    tags: [16, 17, 18, 19].map((k) => view.getUint8(first + i * 20 + k)),
+  }))
+  const tris = Array.from({ length: indexCount / 3 }, (_, t) => [0, 1, 2].map((k) => view.getUint16(indexAt + (t * 3 + k) * 2, true)))
+  return { verts, tris }
+}
+
+const triNormal = (verts, [a, b, c]) => {
+  const [pa, pb, pc] = [a, b, c].map((i) => verts[i].p)
+  const e = pb.map((x, i) => x - pa[i]), g = pc.map((x, i) => x - pa[i])
+  return [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]]
+}
+
+test('buildHeroPanelRims emits double-sided TRIM_MATTE flanges on masked panel borders only', () => {
+  const { positions, indices } = closedBox(4, 8)
+  const exterior = { positions: Float32Array.from(positions), indices: Uint32Array.from(indices) }
+  // The left half (x < 0) is the hood; the rest is body.
+  exterior.parts = Uint8Array.from({ length: indices.length / 3 }, (_, f) => {
+    const cx = [0, 1, 2].reduce((s, k) => s + positions[indices[f * 3 + k] * 3], 0) / 3
+    return cx < 0 ? HERO_PART_ID.HOOD : HERO_PART_ID.BODY
+  })
+  const before = Buffer.from(exterior.positions.buffer).toString('hex')
+  const rims = buildHeroPanelRims(exterior)
+  assert.equal(Buffer.from(exterior.positions.buffer).toString('hex'), before, 'the exterior is only read')
+  assert.equal(inspectHeroTopology(exterior.positions, exterior.indices).components[0].euler, 2)
+  assert.equal(rims.triangles.length, 32, '16 seam edges, two triangles each')
+  assert.equal(rims.vertices.length, 32, 'ring vertices shared per (vertex, part)')
+  assert.ok(rims.vertices.every((v) => v.layer === 2 && v.flags === 4 && v.part === HERO_PART_ID.HOOD))
+  for (const { ids } of rims.triangles) {
+    const n = triNormal(rims.vertices, ids)
+    assert.ok(n[0] > 0, 'each flange faces away from the hood, toward the body')
+  }
+  assert.ok(rims.vertices.every((v) => v.p.every((c) => Math.abs(c) < 4)), 'flanges tuck under the surface')
+  assert.deepEqual(buildHeroPanelRims(exterior), rims, 'deterministic')
+  assert.equal(buildHeroPanelRims(exterior, { partMask: 1 << HERO_PART_ID.DOOR_FL }), null)
+  assert.throws(() => buildHeroPanelRims(exterior, { depth: 0.01, inset: 0.08 }), /rejected/)
+  assert.throws(() => buildHeroPanelRims({ ...exterior, parts: undefined }), /per-face parts/)
+  assert.ok((HERO_RIM_PART_MASK & (1 << HERO_PART_ID.BODY)) === 0 && (HERO_RIM_PART_MASK & (1 << HERO_PART_ID.FENDER_FR)) !== 0)
+})
+
+const SEAT_BOX = [100, 120, 10, 30, 10, 26]
+
+test('bakeHeroSubMesh packs an independent HMS1 buffer, reduces by QEM and mirrors across z', () => {
+  const box = closedBox(24, 2)
+  // Translate so the model is off-centre in z, which a mirror must reflect.
+  const bytes = glb({ ...box, materials: [{ name: 'Leather' }] })
+  const left = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 1200, visibility: 'cabin', maxDistCells: 80 })
+  const right = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fr', box: SEAT_BOX, targetTris: 1200, mirrorZ: 45, visibility: 'cabin' })
+  assert.equal(box.indices.length / 3, 6912)
+  assert.equal(left.stats.method, 'qem')
+  assert.ok(left.stats.triangles <= 1200 && left.stats.triangles > 100, JSON.stringify(left.stats))
+  validateHeroMesh(left.bytes)
+  validateHeroMesh(right.bytes)
+  assert.deepEqual([left.slot, left.id, left.visibility, left.maxDistCells], ['cockpit', 'seat-fl', 'cabin', 80])
+  const l = readHms(left.bytes), r = readHms(right.bytes)
+  assert.ok(l.verts.every(({ tags }) => tags[0] === 2 && tags[1] === 4 && tags[2] === 0 && tags[3] === MODULAR_PART_START))
+  const zs = (h) => h.verts.map((v) => v.p[2])
+  const ys = (h) => h.verts.map((v) => v.p[1])
+  assert.ok(Math.min(...zs(l)) >= SEAT_BOX[4] - 0.05 && Math.max(...zs(l)) <= SEAT_BOX[5] + 0.05, 'fits the box in z')
+  assert.ok(Math.abs(Math.min(...ys(l)) - SEAT_BOX[2]) < 0.05, 'rests on y0')
+  assert.ok(Math.abs(Math.min(...zs(r)) - (90 - SEAT_BOX[5])) < 0.06 && Math.abs(Math.max(...zs(r)) - (90 - SEAT_BOX[4])) < 0.06, 'reflected across z = 45')
+  // Winding stays outward after the reflection: every face normal points away from the box centre.
+  for (const h of [l, r]) {
+    const centre = [0, 1, 2].map((k) => h.verts.reduce((s, v) => s + v.p[k], 0) / h.verts.length)
+    const outward = h.tris.filter((t) => {
+      const n = triNormal(h.verts, t)
+      const c = [0, 1, 2].map((k) => t.reduce((s, i) => s + h.verts[i].p[k], 0) / 3 - centre[k])
+      return n[0] * c[0] + n[1] * c[1] + n[2] * c[2] > 0
+    }).length
+    assert.ok(outward / h.tris.length > 0.98, `outward winding ${outward}/${h.tris.length}`)
+  }
+  assert.deepEqual(bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 1200 }).bytes, left.bytes, 'deterministic')
+  assert.throws(() => bakeHeroSubMesh(bytes, { slot: 'wing', id: 'x', box: SEAT_BOX }), /slot/)
+  assert.throws(() => bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'x', box: [1, 0, 0, 1, 0, 1] }), /box/)
+})
+
+test('bakeHeroSubMesh falls back to cluster decimation on a non-manifold soup and classifies layers by material', () => {
+  // A fan of 3000 intersecting, duplicated and open strips: no QEM can take it.
+  const positions = [], indices = []
+  for (let i = 0; i < 1500; i++) {
+    const a = i * 0.004, base = positions.length / 3
+    positions.push(Math.cos(a), 0, Math.sin(a), Math.cos(a), 1, Math.sin(a), Math.cos(a + 0.5) * 0.5, 0.5, Math.sin(a + 0.5) * 0.5, 0, 0.5, 0)
+    indices.push(base, base + 1, base + 2, base, base + 3, base + 1)
+  }
+  const bytes = glb({ positions, indices, materials: [{ name: 'Dash plastic' }, { name: 'Chrome trim' }], ranges: [[0, 2000, 0], [2000, 1000, 1]] })
+  const dash = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'dash', box: [140, 160, 20, 40, 20, 70], targetTris: 600 })
+  assert.equal(dash.stats.method, 'cluster')
+  assert.ok(dash.stats.triangles <= 600 && dash.stats.triangles > 50, JSON.stringify(dash.stats))
+  validateHeroMesh(dash.bytes)
+  const layers = new Set(readHms(dash.bytes).verts.map((v) => v.tags[0]))
+  assert.deepEqual([...layers].sort(), [2, 3], 'matte dash and chrome trim survive as their own layers')
+  const cluster = clusterDecimate(Float32Array.from(positions), Uint32Array.from(indices), new Uint8Array(indices.length / 3), 200)
+  assert.ok(cluster.indices.length / 3 <= 200)
+  assert.deepEqual(clusterDecimate(Float32Array.from(positions), Uint32Array.from(indices), new Uint8Array(indices.length / 3), 200), cluster)
+})
+
+test('writeBakedCar publishes heroSubMeshes sidecars, omits an empty list and checks existing ones', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-sub-'))
+  try {
+    const box = closedBox(4, 2)
+    const sub = bakeHeroSubMesh(glb(box), { slot: 'engineBay', id: 'engine-i6', box: [150, 175, 14, 30, 30, 60], visibility: 'engineBay' })
+    const mesh = { vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1),
+      ranges: Uint32Array.of(0, 3, 6, 5), tags: Uint8Array.of(6, 0, 5, 0, 6, 0, 5, 0, 6, 0, 5, 0), indices: Uint16Array.of(0, 1, 2), atlas: new Uint8Array(128 * 128 * 4) }
+    const heroBytes = packHeroMesh(mesh)
+    const transform = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1]
+    writeBakedCar(dir, 'car', { name: 'Fixture', variants: [] }, { heroBytes, heroSubMeshes: [{ ...sub, transform }] })
+    const record = JSON.parse(readFileSync(join(dir, 'car.json')))
+    assert.equal(record.heroSubMeshes.length, 1)
+    const [entry] = record.heroSubMeshes
+    assert.deepEqual([entry.slot, entry.id, entry.visibility, entry.transform], ['engineBay', 'engine-i6', 'engineBay', transform])
+    const sha = createHash('sha256').update(sub.bytes).digest('hex')
+    assert.deepEqual(entry.descriptor, { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: sub.bytes.length })
+    assert.deepEqual(readFileSync(join(dir, entry.descriptor.url)), Buffer.from(sub.bytes))
+    assert.notEqual(entry.descriptor.sha256, record.heroMesh.sha256, 'independent of the exterior buffer')
+    writeBakedCar(dir, 'car', record)
+    assert.throws(() => writeBakedCar(dir, 'car', { ...record, heroSubMeshes: [{ ...entry, descriptor: { ...entry.descriptor, byteLength: 3 } }] }), /does not match/)
+    assert.throws(() => writeBakedCar(dir, 'car2', { name: 'x', variants: [] }, { heroBytes, heroSubMeshes: [sub, sub] }), /duplicate/)
+    writeBakedCar(dir, 'car3', { name: 'x', variants: [], heroSubMeshes: [entry] }, { heroBytes, heroSubMeshes: [] })
+    assert.equal(JSON.parse(readFileSync(join(dir, 'car3.json'))).heroSubMeshes, undefined, 'an empty list is omitted')
+
+    // The page resolves each sidecar beside the record and refuses malformed entries.
+    globalThis.location ??= { href: 'http://localhost/' }
+    const hero = vehicleHero(record, 'http://localhost/cars/car.json')
+    assert.equal(hero.subMeshes[0].descriptor.url, `http://localhost/cars/${sha}.hms`)
+    assert.deepEqual(hero.subMeshes[0].transform, transform)
+    assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/car.json').subMeshes, undefined)
+    const base = new URL('http://localhost/cars/car.json')
+    for (const bad of [{}, [{ ...entry, slot: 'roof' }], [{ ...entry, transform: [1, 2] }], [{ ...entry, descriptor: { ...entry.descriptor, url: 'x.hms' } }], [entry, entry], [{ ...entry, maxDistCells: -1 }]]) {
+      assert.throws(() => parseHeroSubMeshes(bad, base, 'car.json'), /Invalid heroSubMeshes/)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('computeHeroSubMeshVisible and heroSubMeshInstances follow the LOD rules and the parent pose', () => {
+  const lod = { cameraDistCells: 200, insideCabin: false, hoodOpen: false, doorsOpen: false, slicedOrWreck: false }
+  const bay = { visibility: 'engineBay' }, cabin = { visibility: 'cabin' }, always = {}, far = { maxDistCells: 150 }
+  assert.equal(computeHeroSubMeshVisible(bay, lod), false)
+  assert.equal(computeHeroSubMeshVisible(bay, { ...lod, cameraDistCells: 1 }), false, 'distance never opens the bay')
+  assert.equal(computeHeroSubMeshVisible(bay, { ...lod, hoodOpen: true }), true)
+  assert.equal(computeHeroSubMeshVisible(bay, { ...lod, slicedOrWreck: true }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, lod), false)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: 90 }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: 91 }), false)
+  assert.equal(computeHeroSubMeshVisible({ ...cabin, maxDistCells: 120 }, { ...lod, cameraDistCells: 110 }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, insideCabin: true }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, doorsOpen: true }), true)
+  assert.equal(computeHeroSubMeshVisible(always, { ...lod, cameraDistCells: 1e6 }), true)
+  assert.equal(computeHeroSubMeshVisible(far, lod), false)
+  assert.equal(computeHeroSubMeshVisible(far, { ...lod, cameraDistCells: 150 }), true)
+
+  const released = []
+  const skin = (id) => ({ id, release: () => released.push(id) })
+  const subs = [
+    { sub: { slot: 'cockpit', id: 'dash', visibility: 'cabin' }, skin: skin('dash') },
+    { sub: { slot: 'engineBay', id: 'engine', visibility: 'engineBay', transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1] }, skin: skin('engine') },
+  ]
+  const planes = []
+  const piece = {
+    cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] },
+    deform: { dentCount: 0 },
+    hero: { skin: skin('body'), subs, original: {}, front: 0, planes, tint: [1, 0, 0, 1], partMask: HERO_ALL_PARTS },
+  }
+  const at = (eye, more = {}) => heroSubMeshInstances(piece, [0, 0, 0], { eye, ...more })
+  assert.deepEqual(at([100, 10, 300]).map((i) => i.skin.id), [], 'far away, closed: nothing')
+  const near = at([100, 10, 120])
+  assert.deepEqual(near.map((i) => i.skin.id), ['dash'])
+  assert.equal(near[0].planes, planes)
+  assert.equal(near[0].partMask, HERO_ALL_PARTS)
+  assert.deepEqual(near[0].paintTint, [1, 0, 0, 1])
+  assert.equal(near[0].worldMat[12], 100)
+  planes.push([1, 0, 0, -3])
+  assert.deepEqual(at([100, 10, 300]).map((i) => i.skin.id), ['engine'], 'a cleave opens the bay')
+  assert.deepEqual(at([100, 10, 300])[0].planes, [[1, 0, 0, -3]], 'cleave planes follow the parent')
+  planes.length = 0
+  piece.hero.partMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.HOOD)) >>> 0
+  const open = at([100, 10, 300])
+  assert.deepEqual(open.map((i) => i.skin.id), ['engine'], 'a detached hood opens the bay')
+  assert.equal(open[0].worldMat[12], 100 + 5 * 0.25, 'parentWorld · transform')
+  piece.hero.ejected = true
+  assert.deepEqual(at([100, 10, 101]), [], 'a blasted-off chunk with no cleave plane carries no sub-meshes')
+  planes.push([1, 0, 0, -3])
+  piece.hero.partMask = HERO_ALL_PARTS
+  assert.deepEqual(at([100, 10, 101]).map((i) => i.skin.id), ['dash', 'engine'], 'a cleaved half keeps its clipped sub-meshes')
+  piece.hero.partMask = 1 << HERO_PART_ID.DOOR_FL
+  assert.deepEqual(at([100, 10, 101]), [], 'a flying door never draws the cockpit')
+  releaseWornHero(piece.hero)
+  assert.deepEqual(released, ['body', 'dash', 'engine'])
+})
+
+test('selectHeroSkin draws the coarse far exterior only for an intact car seen from outside at HERO_LOD1_DIST', () => {
+  assert.equal(HERO_LOD1_DIST, 260)
+  const skin = (id) => ({ id, release() {} })
+  const full = skin('full'), far = skin('far')
+  const hero = (more = {}) => ({ skin: full, lod1: far, planes: [], partMask: HERO_ALL_PARTS, ...more })
+  const pick = (h, opts) => selectHeroSkin(h, opts).id
+  assert.equal(pick(hero(), {}), 'full', 'no distance: full')
+  assert.equal(pick(hero(), { cameraDistCells: 259.9 }), 'full', 'close: full')
+  assert.equal(pick(hero(), { cameraDistCells: 260 }), 'far', 'far and intact: coarse')
+  assert.equal(pick(hero({ partMask: undefined }), { cameraDistCells: 400 }), 'far', 'an unset mask is intact')
+  assert.equal(pick(hero({ partMask: -1 }), { cameraDistCells: 400 }), 'far', 'a signed all-parts mask is intact')
+  assert.equal(pick(hero(), { cameraDistCells: 400, insideCabin: true }), 'full', 'inside the cabin: full')
+  assert.equal(pick(hero({ planes: [[1, 0, 0, -3]] }), { cameraDistCells: 400 }), 'full', 'sliced: full')
+  assert.equal(pick(hero({ hulk: true }), { cameraDistCells: 400 }), 'full', 'a wreck hulk: full')
+  assert.equal(pick(hero({ ejected: true }), { cameraDistCells: 400 }), 'full', 'an ejected chunk: full')
+  assert.equal(pick(hero({ partMask: (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.DOOR_FL)) >>> 0 }), { cameraDistCells: 400 }), 'full', 'a detached panel: full')
+  assert.equal(pick(hero(), { cameraDistCells: 10, forceLod: 1 }), 'far', 'forceLod 1 draws the coarse skin up close')
+  assert.equal(pick(hero({ hulk: true }), { forceLod: 1 }), 'far', 'forceLod 1 overrides damage too')
+  assert.equal(pick(hero(), { cameraDistCells: 400, forceLod: 0 }), 'full', 'forceLod 0 keeps the full skin')
+  assert.equal(pick(hero({ lod1: undefined }), { cameraDistCells: 400, forceLod: 1 }), 'full', 'no coarse skin: full')
+
+  // The LOD distance runs to the centre of the piece's box, whose `pos` is the min corner, at any heading.
+  const boxed = (rot) => ({ cell: 0.25, rot, pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] } })
+  assert.ok(heroEyeDist(boxed([0, 0, 0, 1]), [101.25, 11.25, 101.25]) < 1e-9)
+  assert.ok(heroEyeDist(boxed([0, Math.SQRT1_2, 0, Math.SQRT1_2]), [101.25, 11.25, 98.75]) < 1e-9, 'a quarter turn about y swings +x to -z')
+  assert.ok(Math.abs(heroEyeDist({ ...boxed([0, 0, 0, 1]), born: { com: [5, 5, 5], size: [10, 10, 10] } }, [100, 10, 400]) - 300) < 1e-9, 'a centred com')
+
+  // heroInstance picks the same skin; without options it keeps the full one. Sub-meshes go with the coarse skin.
+  const piece = {
+    cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] }, deform: { dentCount: 0 },
+    hero: { ...hero(), subs: [{ sub: { slot: 'cockpit', id: 'dash' }, skin: skin('dash') }], original: {}, front: 0 },
+  }
+  assert.equal(heroInstance(piece, [0, 0, 0]).skin.id, 'full', 'no options: full')
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 300 }).skin.id, 'far')
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 100 }).skin.id, 'full')
+  // The coarse skin has no cabin behind its panes, so it draws them as opaque smoked glass (no see-through pop).
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 275 }).opaqueGlass, true, 'coarse skin: opaque glass')
+  assert.ok(!heroInstance(piece, [0, 0, 0], { cameraDistCells: 245 }).opaqueGlass, 'full skin: real glass')
+  assert.ok(!heroInstance(piece, [0, 0, 0]).opaqueGlass, 'no options: real glass')
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 10, forceLod: 1 }).opaqueGlass, true, 'forced coarse skin: opaque glass')
+  // A burned hulk or a charred car is a wreck: its patrol strobes go dark with its running lamps.
+  assert.equal(heroInstance(piece, [0, 0, 0]).wrecked, false, 'an intact car is no wreck')
+  assert.equal(heroInstance({ ...piece, hero: { ...piece.hero, hulk: true } }, [0, 0, 0]).wrecked, true, 'a hulk is a wreck')
+  assert.equal(heroInstance({ ...piece, charred: 0.4 }, [0, 0, 0]).wrecked, true, 'a charred car is a wreck')
+  const subs = (lod) => heroSubMeshInstances(piece, [0, 0, 0], lod).map((i) => i.skin.id)
+  assert.deepEqual(subs({ cameraDistCells: 100 }), ['dash'])
+  assert.deepEqual(subs({ cameraDistCells: 300 }), [], 'the coarse skin carries no sub-meshes')
+  assert.deepEqual(subs({ eye: [100, 10, 400] }), [], 'from the eye distance as well')
+  assert.deepEqual(subs({ cameraDistCells: 300, insideCabin: true }), ['dash'], 'inside, the full skin and its cabin stay')
+  assert.deepEqual(subs({ cameraDistCells: 10, forceLod: 1 }), [], 'forceLod 1 drops them up close')
+  assert.deepEqual(subs({ cameraDistCells: 300, forceLod: 0 }), ['dash'], 'forceLod 0 keeps them')
+  const released = []
+  releaseWornHero({ skin: { release: () => released.push('full') }, lod1: { release: () => released.push('far') }, subs: [{ skin: { release: () => released.push('dash') } }] })
+  assert.deepEqual(released, ['full', 'far', 'dash'], 'releasing a worn hero releases its coarse skin with the rest')
+})
+
+test('writeBakedCar publishes heroLod1 beside heroMesh, drops a stale one and vehicleHero resolves it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-lod1-'))
+  try {
+    const tri = (part) => ({ vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1),
+      ranges: Uint32Array.of(0, 3, 0, 0), tags: Uint8Array.of(0, 0, 0, part, 0, 0, 0, part, 0, 0, 0, part), indices: Uint16Array.of(0, 1, 2), atlas: new Uint8Array(128 * 128 * 4) })
+    const heroBytes = packHeroMesh(tri(HERO_PART_ID.HOOD)), heroLod1Bytes = packHeroMesh(tri(HERO_PART_ID.BODY))
+    const charts = [[4, 1, 0.1, 0.1, 0.2, 0.2]]
+    assert.throws(() => writeBakedCar(dir, 'car', { name: 'Fixture', variants: [] }, { heroBytes, heroLod1Bytes }), /heroLod1Charts/)
+    writeBakedCar(dir, 'car', { name: 'Fixture', variants: [], heroLod1Charts: charts }, { heroBytes, heroLod1Bytes })
+    const record = JSON.parse(readFileSync(join(dir, 'car.json')))
+    const sha = createHash('sha256').update(heroLod1Bytes).digest('hex')
+    assert.deepEqual(record.heroLod1, { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: heroLod1Bytes.length })
+    assert.notEqual(record.heroLod1.sha256, record.heroMesh.sha256)
+    validateHeroMesh(readFileSync(join(dir, record.heroLod1.url)))
+    writeBakedCar(dir, 'car', record)
+    assert.throws(() => writeBakedCar(dir, 'car', { ...record, heroLod1: { ...record.heroLod1, byteLength: 3 } }), /does not match/)
+    assert.throws(() => writeBakedCar(dir, 'car', { ...record, heroLod1Charts: undefined }), /heroLod1Charts/)
+    // A new LOD0 without a coarse skin drops the old one: a far skin never outlives the mesh it was baked with.
+    writeBakedCar(dir, 'car2', record, { heroBytes })
+    const fresh = JSON.parse(readFileSync(join(dir, 'car2.json')))
+    assert.equal(fresh.heroLod1, undefined)
+    assert.equal(fresh.heroLod1Charts, undefined)
+
+    globalThis.location ??= { href: 'http://localhost/' }
+    const hero = vehicleHero(record, 'http://localhost/cars/car.json')
+    assert.equal(hero.lod1.url, `http://localhost/cars/${sha}.hms`)
+    assert.deepEqual(hero.lod1Charts, charts)
+    assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/car.json').lod1, undefined)
+    for (const bad of [{ heroLod1: { ...record.heroLod1, url: 'x.hms' } }, { heroLod1: record.heroLod1, heroLod1Charts: undefined },
+      { heroLod1: record.heroLod1, heroLod1Charts: [[1, 2]] }, { heroLod1: null }]) {
+      assert.throws(() => vehicleHero({ ...record, heroLod1Charts: charts, ...bad }, 'car.json'), /Invalid heroLod1/)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('bakeHeroRimCenter packs a wheel rim centre that replaces only the procedural spokes', () => {
+  // A 64-segment disc 0.2 thick along x (the thinnest axis becomes the axle).
+  const positions = [], indices = [], uvs = []
+  const seg = 64
+  for (const x of [0, 0.2]) {
+    positions.push(x, 0, 0); uvs.push(0.25, 0.25)
+    for (let i = 0; i < seg; i++) { positions.push(x, 2 * Math.cos(i / seg * 2 * Math.PI), 2 * Math.sin(i / seg * 2 * Math.PI)); uvs.push(0.25, 0.25) }
+  }
+  for (let i = 0; i < seg; i++) {
+    const j = (i + 1) % seg
+    indices.push(0, 1 + j, 1 + i)
+    indices.push(seg + 1, seg + 2 + i, seg + 2 + j)
+    indices.push(1 + i, 1 + j, seg + 2 + j, 1 + i, seg + 2 + j, seg + 2 + i)
+  }
+  const solid = (r, g, b) => writePng(4, 4, Uint8Array.from({ length: 64 }, (_, i) => [r, g, b, 255][i % 4]))
+  const bytes = glb({ positions, indices, uvs, base: solid(200, 200, 210), mr: solid(0, 60, 255) })
+  const rim = bakeHeroRimCenter(bytes, { targetTris: 120 })
+  assert.equal(rim.stats.axle, 'x')
+  assert.ok(rim.count % 3 === 0 && rim.count / 3 <= 120 && rim.count > 0, JSON.stringify(rim.stats))
+  const data = decodeRimMesh(rim)
+  for (let v = 0; v < rim.count; v++) {
+    const o = v * 15
+    assert.ok(Math.hypot(data[o], data[o + 1]) <= 0.72 + 1e-4, 'radial extent within rimRadius')
+    assert.ok(data[o + 2] >= -0.18 - 1e-4 && data[o + 2] <= 0.44 + 1e-4, 'axial depth within the face span')
+    assert.equal(data[o + 9], 1, 'spins with the wheel')
+    assert.ok(Math.abs(data[o + 11] - 1) < 0.01 && data[o + 12] < 0.4, 'metal-rough sampled')
+    assert.equal(data[o + 13], 3, 'machined finish')
+    assert.equal(data[o + 14], 0)
+  }
+  const stock = buildWheelMesh({})
+  const withRim = buildWheelMesh({ rimMesh: { count: rim.count, dataB64: rim.dataB64 } })
+  const base = withRim.length - rim.count * 15
+  assert.ok(base < stock.length, 'procedural spokes are gone')
+  assert.deepEqual(withRim.subarray(base), data, 'the rim centre is appended verbatim')
+  assert.deepEqual(withRim.subarray(0, 100), stock.subarray(0, 100), 'tyre and barrel unchanged')
+  assert.throws(() => decodeRimMesh({ count: 3, dataB64: rim.dataB64 }), /Invalid wheel rimMesh/)
+})
+
+test("every hero's drawn tyres are rough near-black rubber that gives back less light than its rims (#584)", () => {
+  // The patrol's gloss-black and the steiner's graphite spokes were tinted metal whose near-black albedo was also its
+  // reflectance: they reflected nothing and drew as holes darker than tyres whose rubber (rough 0.62) wore a grey
+  // sheen. A rim gives back its diffuse share plus a reflected image (the shader's f0, never below 4%); a tyre's sheen
+  // is spread thin by its roughness, so it gives back its diffuse colour.
+  const give = (c, metal) => c * (1 - metal) + Math.max(0.04, 0.04 + (c - 0.04) * metal)
+  for (const hero of Object.values(HERO_VEHICLES)) {
+    const look = hero.wheels, mesh = buildWheelMesh(look)
+    const alloy = look.rim.map((c) => c ** 2.2)
+    let tyre = 0, tyres = 0, rim = 0, rims = 0, roughest = 1
+    for (let o = 0; o < mesh.length; o += 15) {
+      const [r, g, b] = mesh.subarray(o + 6, o + 9), metal = mesh[o + 11], kind = mesh[o + 13]
+      if (kind === 1 || kind === 2) { tyre += 0.2126 * r + 0.7152 * g + 0.0722 * b; tyres++; roughest = Math.min(roughest, mesh[o + 12]) }
+      else if (r === Math.fround(alloy[0]) && g === Math.fround(alloy[1]) && b === Math.fround(alloy[2])) {
+        rim += 0.2126 * give(r, metal) + 0.7152 * give(g, metal) + 0.0722 * give(b, metal); rims++
+      }
+    }
+    assert.ok(tyres > 0 && rims > 0, `${hero.id}: found tyre and spokes`)
+    assert.ok(roughest >= 0.85, `${hero.id}: tyre roughness ${roughest}`)
+    assert.ok(rim / rims > 1.2 * tyre / tyres, `${hero.id}: rims give back ${(rim / rims).toFixed(4)}, tyres ${(tyre / tyres).toFixed(4)}`)
+  }
+})
+
+/** The vertex UVs and the 128x128 RGBA atlas of an HMS1 payload. */
+function readHmsAtlas(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const vertices = view.getUint32(8, true), indexCount = view.getUint32(12, true), ranges = view.getUint32(16, true)
+  const first = 32 + ranges * 16
+  const atlasAt = Math.ceil((first + vertices * 20 + indexCount * 2) / 4) * 4
+  const uv = Array.from({ length: vertices }, (_, i) => [12, 14].map((k) => view.getUint16(first + i * 20 + k, true) / 65535))
+  const side = view.getUint32(20, true)
+  const texel = ([u, v]) => {
+    const at = atlasAt + (Math.floor(v * side) * side + Math.floor(u * side)) * 4
+    return [0, 1, 2, 3].map((k) => bytes[at + k])
+  }
+  return { uv, texel, side, atlasAt }
+}
+
+test('bakeHeroSubMesh bakes a textured GLB into a true-colour albedo + roughness block atlas', () => {
+  // A box whose x < 0 half maps to the red half of a 64x64 base texture and x > 0 to the blue half.
+  const box = closedBox(8, 2)
+  const uvs = []
+  for (let i = 0; i < box.positions.length; i += 3) uvs.push(box.positions[i] < 0 ? 0.25 : 0.75, 0.5)
+  const base = writePng(64, 64, Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => {
+    const x = (i >> 2) % 64
+    return (x < 32 ? [220, 30, 30, 255] : [30, 30, 220, 255])[i % 4]
+  }))
+  const mr = writePng(64, 64, Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => [0, 60, 0, 255][i % 4]))
+  const bytes = glb({ positions: box.positions, indices: box.indices, uvs, base, mr })
+  const sub = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 300 })
+  validateHeroMesh(sub.bytes)
+  assert.equal(sub.stats.flags, HERO_FLAG_ALBEDO_ATLAS | HERO_FLAG_DOUBLE_SIDED, 'a base texture turns the atlas on by default')
+  assert.ok(sub.stats.atlas.blocks > 0 && sub.stats.atlas.blocks <= 4096 && sub.stats.atlas.pairs > 0, JSON.stringify(sub.stats.atlas))
+  const h = readHms(sub.bytes), { uv, texel } = readHmsAtlas(sub.bytes)
+  assert.ok(h.verts.every(({ tags }) => tags[1] === 5))
+  // The box fits SEAT_BOX: source x maps to fine x around the box's centre, 110.
+  let red = 0, blue = 0
+  for (let i = 0; i < h.verts.length; i++) {
+    const [r, g, b, a] = texel(uv[i])
+    assert.equal(a, 60, 'roughness rides in alpha from the metal-rough green channel')
+    assert.ok(g < 60)
+    if (h.verts[i].p[0] < 106) { assert.ok(r > 180 && b < 80, `red side ${[r, g, b]}`); red++ }
+    if (h.verts[i].p[0] > 114) { assert.ok(b > 180 && r < 80, `blue side ${[r, g, b]}`); blue++ }
+  }
+  assert.ok(red > 8 && blue > 8, `${red} red / ${blue} blue vertices checked`)
+  // Without a base texture the default stays the legacy double-sided detail atlas; asking for albedo then fails.
+  const plain = glb({ positions: box.positions, indices: box.indices })
+  assert.equal(bakeHeroSubMesh(plain, { slot: 'cockpit', id: 'x', box: SEAT_BOX, targetTris: 300 }).stats.flags, HERO_FLAG_DOUBLE_SIDED)
+  assert.throws(() => bakeHeroSubMesh(plain, { slot: 'cockpit', id: 'x', box: SEAT_BOX, flags: 5 }), /no base colour texture/)
+})
+
+test('anchor placement turns about y, tilts about z toward +x, scales per axis and warps in car cells', () => {
+  // A 0.2 x 2 x 0.2 post standing on the origin.
+  const box = closedBox(2, 2)
+  const positions = box.positions.map((x, i) => (i % 3 === 1 ? x + 1 : x * 0.1))
+  const bytes = glb({ positions, indices: box.indices })
+  const place = (extra) => readHms(bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'post', anchor: { from: [0, 0, 0], to: [100, 20, 45] }, scale: 10, targetTris: 100, ...extra }).bytes)
+  const span = (h, k) => [Math.min(...h.verts.map((v) => v.p[k])), Math.max(...h.verts.map((v) => v.p[k]))]
+  const upright = place({})
+  assert.deepEqual(span(upright, 1), [20, 40], 'anchor lands at the target, scale 10 cells per unit')
+  const tilted = place({ rotateZ: 30 })
+  const top = tilted.verts.filter((v) => v.p[1] > 36), bottom = tilted.verts.filter((v) => v.p[1] < 22)
+  const meanX = (vs) => vs.reduce((s, v) => s + v.p[0], 0) / vs.length
+  assert.ok(top.length && bottom.length && meanX(top) - meanX(bottom) > 8, `positive tilt tips +y toward +x (${meanX(top)} vs ${meanX(bottom)})`)
+  const squat = place({ scale: [10, 5, 10] })
+  assert.deepEqual(span(squat, 1), [20, 30], 'per-axis scale')
+  const warped = place({ warp: [{ axis: 'y', points: [[30, 30], [40, 34]] }] })
+  assert.deepEqual(span(warped, 1), [20, 34], 'a warp compresses past its first breakpoint and leaves the rest')
+  assert.throws(() => place({ warp: [{ axis: 'w', points: [[0, 0], [1, 1]] }] }), /warp/)
+})
+
+test('module bakes from a path are cached by GLB digest and options', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hero-modules-cache-'))
+  try {
+    const path = join(dir, 'seat.glb')
+    writeFileSync(path, glb(closedBox(12, 2)))
+    const opts = { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 400, cacheDir: join(dir, 'cache') }
+    const cold = bakeHeroSubMesh(path, opts)
+    const warm = bakeHeroSubMesh(path, opts)
+    assert.equal(cold.stats.cache, 'miss')
+    assert.equal(warm.stats.cache, 'hit')
+    assert.deepEqual(warm.bytes, cold.bytes)
+    assert.equal(bakeHeroSubMesh(path, { ...opts, targetTris: 300 }).stats.cache, 'miss', 'options are part of the key')
+    assert.equal(bakeHeroSubMesh(path, { ...opts, cacheDir: null }).stats.cache, undefined, 'cacheDir: null bakes fresh')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('modular packs fall back to procedural geometry when their GLBs are absent', () => {
+  const empty = mkdtempSync(join(tmpdir(), 'hero-modules-none-'))
+  try {
+    assert.equal(richterK3Modules(empty), null)
+    assert.equal(resolveHeroModules('suv', empty), null)
+    assert.equal(resolveHeroModules('suv', null), null, 'null forces the procedural cockpit')
+    assert.equal(resolveHeroModules('saloon'), null, 'cars without a pack stay procedural')
+    assert.equal(heroModulesHaveCockpit(null), false)
+    assert.equal(heroModulesHaveCockpit({ subs: [{ file: 'e.glb', opts: { slot: 'engineBay' } }] }), false)
+    assert.equal(heroModulesHaveCockpit({ subs: [{ file: 'd.glb', opts: { slot: 'cockpit' } }] }), true)
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
+  }
+})
+
+test('hasHeroEngineBay sees a bay in the exterior or in any sub-mesh', () => {
+  const sub = (slot, hasEngineBay = false) => ({ sub: { slot }, skin: { hasEngineBay } })
+  assert.equal(hasHeroEngineBay(undefined), false)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [] }), false)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: true }, subs: [] }), true)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [sub('cockpit')] }), false)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [sub('cockpit'), sub('engineBay')] }), true)
+  assert.equal(hasHeroEngineBay({ skin: { hasEngineBay: false }, subs: [sub('cockpit', true)] }), true)
+})
+
+test('cockpitScreenClearance tells flush, buried and floating screens apart', () => {
+  // A wall at fine x = 100 facing an eye at x = 60; screen quads are in body cells (fine / 4).
+  const wall = Float32Array.from([100, 0, 0, 100, 80, 0, 100, 0, 80, 100, 80, 0, 100, 80, 80, 100, 0, 80])
+  const eye = [60, 40, 40]
+  const quad = (x) => ({ center: [x / 4, 10, 10], halfW: 2, halfH: 2, leanDeg: 0 })
+  const flush = cockpitScreenClearance(wall, eye, { screen: quad(99.7) }).screen
+  assert.deepEqual(flush, { rays: 117, clear: 117, buried: 0, occluded: 0, backed: 117 })
+  const buried = cockpitScreenClearance(wall, eye, { screen: quad(101) }).screen
+  assert.equal(buried.buried, 117)
+  const floating = cockpitScreenClearance(wall, eye, { screen: quad(96) }).screen
+  assert.deepEqual([floating.clear, floating.backed], [117, 0])
+  assert.equal(cockpitScreenClearance(wall, eye, { hub: { ...quad(99.7), halfW: 0.2, halfH: 0.2 } }).hub.rays, 1)
+  // The decoder reads back what the baker packed.
+  const sub = bakeHeroSubMesh(glb(closedBox(4, 2)), { slot: 'cockpit', id: 'x', box: SEAT_BOX, targetTris: 200 })
+  const tris = heroMeshTriangles(sub.bytes)
+  assert.equal(tris.length / 9, readHms(sub.bytes).tris.length)
+  assert.ok(tris.every(Number.isFinite))
+})
+
+test('the albedo atlas is a whole-mesh mode, never read from one vertex: the exterior reuses bit 1 for creases', () => {
+  const box = closedBox(8, 2)
+  const uvs = []
+  for (let i = 0; i < box.positions.length; i += 3) uvs.push(0.5, 0.5)
+  const base = writePng(4, 4, Uint8Array.from({ length: 64 }, (_, i) => [200, 40, 40, 255][i % 4]))
+  const textured = bakeHeroSubMesh(glb({ ...box, uvs, base }), { slot: 'cockpit', id: 'a', box: SEAT_BOX, targetTris: 200 })
+  const copy = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  assert.equal(decodeMesh(copy(textured.bytes)).hasAlbedoAtlas, true)
+  // Clear the bit on one vertex, as an exterior with a few crease vertices would look: no longer an albedo mesh.
+  const mixed = Uint8Array.from(textured.bytes)
+  const view = new DataView(mixed.buffer), first = 32 + view.getUint32(16, true) * 16
+  mixed[first + 17] &= ~HERO_FLAG_ALBEDO_ATLAS
+  assert.equal(decodeMesh(copy(mixed)).hasAlbedoAtlas, false)
+  assert.equal(decodeMesh(copy(bakeHeroSubMesh(glb(box), { slot: 'cockpit', id: 'b', box: SEAT_BOX, targetTris: 200 }).bytes)).hasAlbedoAtlas, false)
+  assert.ok(!/tags\.y & 1u|tags\.y & \(?1\)?u\)/.test(HERO_SHADER), 'the shader never tests vertex flag bit 1')
+  assert.ok(HERO_SHADER.includes('obj.sizeMode.w & 64u'), 'the shader reads the per-instance albedo bit')
+})
+
+test('QEM runs in a 100-unit frame: a watertight steering-wheel-sized mesh with sub-millimetre bevels reduces by QEM', () => {
+  // A 2-unit box placed at 7 cells per unit (14 cells, a steering wheel's size) with one corner of each face split
+  // 7e-5 units (5e-4 cells) from the corner: Rust's 0.001-unit weld merged those corners in fine cells, called the
+  // sound mesh open and sent it to blotchy cluster decimation.
+  const box = closedBox(12, 2)
+  const positions = [...box.positions], indices = []
+  for (let f = 0; f < box.indices.length; f += 3) {
+    const [a, b, c] = box.indices.slice(f, f + 3)
+    if (f % 48 !== 0) { indices.push(a, b, c); continue }
+    const at = (i) => positions.slice(i * 3, i * 3 + 3)
+    const [pa, pb, pc] = [a, b, c].map(at)
+    const p = pa.map((x, k) => x + 7e-5 * ((pb[k] - x) + (pc[k] - x)) / Math.hypot(...pb.map((y, j) => y - pa[j] + pc[j] - pa[j])))
+    const id = positions.length / 3
+    positions.push(...p)
+    indices.push(a, b, id, b, c, id, c, a, id)
+  }
+  const wheel = bakeHeroSubMesh(glb({ positions, indices }), {
+    slot: 'cockpit', id: 'steering-wheel', anchor: { from: [0, 0, 0], to: [150, 40, 30] }, scale: 7, targetTris: 600,
+  })
+  assert.equal(wheel.stats.method, 'qem', JSON.stringify(wheel.stats))
+  assert.equal(wheel.stats.fallback, undefined)
+  assert.ok(wheel.stats.triangles <= 600 && wheel.stats.triangles > 200, JSON.stringify(wheel.stats))
+  const { verts } = readHms(wheel.bytes)
+  for (let k = 0; k < 3; k++) {
+    const values = verts.map((v) => v.p[k]), centre = [150, 40, 30][k]
+    assert.ok(Math.abs(Math.min(...values) - (centre - 7)) < 0.05 && Math.abs(Math.max(...values) - (centre + 7)) < 0.05, `unscaled back to 14 cells on axis ${k}`)
+  }
+  // The rim's unit-wheel space (radius 0.72) gets the same frame.
+  const rim = bakeHeroRimCenter(glb({ positions: positions.map((x, i) => i % 3 === 2 ? x * 0.2 : x), indices }), { targetTris: 600 })
+  assert.equal(rim.stats.method, 'qem', JSON.stringify(rim.stats))
+})
+
+test('a large albedo sub-mesh packs a 256 x 256 HMS1 atlas; small ones and exteriors keep 128 x 128', () => {
+  const box = closedBox(40, 2)
+  const uvs = []
+  for (let i = 0; i < box.positions.length; i += 3) uvs.push(box.positions[i] < 0 ? 0.25 : 0.75, 0.5)
+  const base = writePng(64, 64, Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => ((i >> 2) % 64 < 32 ? [220, 30, 30, 255] : [30, 30, 220, 255])[i % 4]))
+  const bytes = glb({ positions: box.positions, indices: box.indices, uvs, base })
+  const big = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'cockpit-dash', box: SEAT_BOX, targetTris: 12_000, cacheDir: null })
+  assert.equal(big.stats.method, 'qem')
+  assert.equal(big.stats.atlas.side, 256, JSON.stringify(big.stats))
+  assert.ok(big.stats.atlas.blocks > 4096 && big.stats.triangles > 11_000, 'no 0.88x retreat to fit 4,096 blocks')
+  validateHeroMesh(big.bytes)
+  const view = new DataView(big.bytes.buffer, big.bytes.byteOffset, big.bytes.byteLength)
+  assert.deepEqual([view.getUint32(20, true), view.getUint32(24, true)], [256, 256])
+  const copy = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)
+  const decoded = decodeMesh(copy(big.bytes))
+  assert.equal(decoded.atlasSide, 256)
+  assert.equal(decoded.atlas.length, 256 * 256 * 4)
+  assert.equal(decoded.hasAlbedoAtlas, true)
+  const { uv, texel, side } = readHmsAtlas(big.bytes)
+  assert.equal(side, 256)
+  const h = readHms(big.bytes)
+  const reds = h.verts.filter((v, i) => v.p[0] < 106 && texel(uv[i])[0] > 180).length
+  assert.ok(reds > 100, `${reds} red vertices read back from the 256 atlas`)
+  // A small textured bake and the untextured detail look-up stay at 128.
+  const small = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 1000, cacheDir: null })
+  assert.equal(small.stats.atlas.side, 128)
+  assert.equal(new DataView(small.bytes.buffer, small.bytes.byteOffset).getUint32(20, true), 128)
+  assert.equal(decodeMesh(copy(small.bytes)).atlasSide, 128)
+  const plain = bakeHeroSubMesh(glb(box), { slot: 'cockpit', id: 'x', box: SEAT_BOX, targetTris: 12_000, cacheDir: null })
+  assert.equal(new DataView(plain.bytes.buffer, plain.bytes.byteOffset).getUint32(20, true), 128)
+  // The packer takes exactly the allowed sides; a decoder rejects a non-square header.
+  const one = { vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 1, 1),
+    tags: new Uint8Array(12), ranges: Uint32Array.of(0, 3, 0, 0), indices: Uint16Array.of(0, 1, 2) }
+  for (const n of [128, 256]) validateHeroMesh(packHeroMesh({ ...one, atlas: new Uint8Array(n * n * 4) }))
+  assert.throws(() => packHeroMesh({ ...one, atlas: new Uint8Array(64 * 64 * 4) }), /inconsistent/)
+  const skewed = Uint8Array.from(big.bytes)
+  new DataView(skewed.buffer).setUint32(24, 128, true)
+  assert.throws(() => decodeMesh(copy(skewed)), /Invalid HMS1/)
+  assert.throws(() => validateHeroMesh(skewed), /invalid HMS1/)
+})
+
+test('a modular cockpit hides the firewall faces across both footwells at knee height; door and floor lining stay', () => {
+  const [w, h, d] = [188, 70, 90]
+  const kinds = new Uint16Array(w * h * d), exteriorAir = new Uint8Array(w * h * d)
+  const at = (x, y, z) => (y * d + z) * w + x
+  const piece = (subs) => ({
+    hero: {
+      skin: { hasEngineBay: false }, subs, planes: [], front: 0,
+      original: { size: [w, h, d], kinds, exteriorAir, cabinSill: 36, mechanical: () => false },
+    },
+  })
+  const cockpit = piece([{ sub: { slot: 'cockpit', id: 'cockpit-dash' }, skin: {} }])
+  const procedural = piece(undefined)
+  const bayOnly = piece([{ sub: { slot: 'engineBay', id: 'engine-i6' }, skin: {} }])
+  assert.equal(hasHeroCockpit(cockpit.hero), true)
+  assert.equal(hasHeroCockpit(bayOnly.hero), false)
+  assert.equal(hasHeroCockpit(undefined), false)
+  // A firewall cell whose rear (-x) face looks into interior cabin air, below the sill, at each knee zone.
+  const firewall = (z, y = 20) => {
+    kinds[at(130, y, z)] = 3
+    return [130, y, z]
+  }
+  const left = firewall(Math.round(0.22 * d)), right = firewall(Math.round(0.78 * d)), middle = firewall(Math.round(0.42 * d))
+  const rear = (p, hero) => heroFaceCovered(hero, ...p, 0, 0, 3)
+  assert.equal(rear(left, cockpit), true, 'left knee slab hidden behind the modular dash')
+  assert.equal(rear(right, cockpit), true, 'right knee slab hidden behind the modular dash')
+  assert.equal(rear(middle, cockpit), true)
+  assert.equal(rear(left, procedural), false, 'the procedural dash keeps its own footwell firewall')
+  assert.equal(rear(right, bayOnly), false)
+  // Door (z) and floor (y) lining at the same cell, and the firewall below knee height, stay drawn.
+  assert.equal(heroFaceCovered(cockpit, ...left, 2, 0, 3), false, 'door lining')
+  assert.equal(heroFaceCovered(cockpit, ...left, 1, 1, 3), false, 'floor carpet')
+  assert.equal(rear(firewall(Math.round(0.22 * d), 8), cockpit), false, 'below knee height')
+  assert.equal(rear(firewall(Math.round(0.05 * d)), cockpit), false, 'outside the cabin width')
+})
+
+test('an anchored modular-cockpit display paints square pixels at its own aspect', () => {
+  assert.deepEqual(anchoredPixels(0.0935 / 0.028, 480, 768, 1600), [1600, 480])
+  assert.deepEqual(anchoredPixels(2.5, 480, 768, 1600), [1200, 480])
+  assert.deepEqual(anchoredPixels(0.07 / 0.024, 220, 384, 800), [640, 220])
+  assert.deepEqual(anchoredPixels(Number.NaN, 480, 768, 1600), [768, 480])
+  const anchor = { center: [30, 9, 9], halfW: 0.0935 * 22 / 4, halfH: 0.028 * 22 / 4, leanDeg: 12.7 }
+  const outside = { low: [0, 0, 0], size: [188, 70, 90], per: 4 }
+  const spec = computeCarPlayScreenLocal('suv', { eye: [25, 11, 6.4], outside, anchor })
+  const quadAspect = spec.widthM / spec.heightM, pixelAspect = spec.pixels[0] / spec.pixels[1]
+  assert.ok(Math.abs(pixelAspect / quadAspect - 1) < 0.02, `pixels ${spec.pixels.join('x')} on a ${quadAspect.toFixed(2)}:1 quad`)
+  assert.deepEqual(computeCarPlayScreenLocal('suv', { eye: [25.025, 10.994, 6.461], outside: { low: [0, -2, 0], size: [188, 71, 87], per: 4 } }).pixels, [1024, 480])
+})
+
+test('a hero surface mask that fails to load warns once and leaves the skin to its coarse layers (#584)', async () => {
+  const payload = Buffer.from('not really a png, but its bytes are verified')
+  const mask = { url: 'http://localhost/mask.png', byteLength: payload.length, side: 4,
+    sha256: createHash('sha256').update(payload).digest('hex') }
+  const decoded = new Uint8Array(4 * 4 * 4).fill(7)
+  const ok = async () => ({ ok: true, status: 200, arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.length) })
+  const decode = async (bytes, side) => {
+    assert.equal(side, 4)
+    assert.equal(bytes.byteLength, payload.length)
+    return decoded
+  }
+  const warnings = []
+  const warn = console.warn
+  console.warn = (message) => warnings.push(String(message))
+  try {
+    assert.equal(await loadSurfaceMask(ok, mask, new AbortController().signal, decode), decoded, 'a verified mask decodes')
+    assert.equal(warnings.length, 0)
+    const cases = [
+      { what: 'a 404', get: async () => ({ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }), pattern: /fetch failed \(404\)/ },
+      { what: 'a network error', get: async () => { throw new TypeError('network down') }, pattern: /network down/ },
+      { what: 'a wrong digest', descriptor: { ...mask, sha256: '0'.repeat(64) }, pattern: /SHA-256 mismatch/ },
+      { what: 'a decode failure', decoder: async () => { throw new Error('Hero surface mask size mismatch') }, pattern: /size mismatch/ },
+    ]
+    for (const { what, get = ok, decoder = decode, descriptor = mask, pattern } of cases) {
+      warnings.length = 0
+      assert.equal(await loadSurfaceMask(get, descriptor, new AbortController().signal, decoder), null, `${what} is not fatal`)
+      assert.equal(warnings.length, 1, `${what} warns once`)
+      assert.match(warnings[0], pattern, `${what} says why`)
+    }
+    // An abandoned load (superseded skin) is not a fault worth a warning.
+    warnings.length = 0
+    const abort = new AbortController()
+    abort.abort()
+    const aborted = async (_url, { signal }) => { signal.throwIfAborted(); return ok() }
+    assert.equal(await loadSurfaceMask(aborted, mask, abort.signal, decode), null)
+    assert.equal(warnings.length, 0, 'an abort stays quiet')
+  } finally {
+    console.warn = warn
+  }
+  // `?surfaceMask=0` and the workbench's --no-surface-mask switch the mask off; the default draws it.
+  assert.equal(heroSurfaceMaskOn(), true)
+  assert.equal(setHeroSurfaceMask(false), false)
+  assert.equal(heroSurfaceMaskOn(), false)
+  assert.equal(setHeroSurfaceMask(true), true)
+})
+
+test('a phone uploads the 2048 surface mask from its 1024 mip; other tiers keep 2048 (#584)', () => {
+  const side = 2048
+  const mask = new Uint8Array(side * side * 4)
+  // A one-pixel checker in R: every 2 x 2 box averages to 128 on the 1024 level.
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) mask[(y * side + x) * 4] = (x + y) & 1 ? 255 : 0
+  const bytes = ({ levels }) => levels.reduce((sum, level) => sum + level.byteLength, 0)
+  assert.equal(setHeroSurfaceMaskTier(true), PHONE_SURFACE_MASK_SIDE)
+  const phone = surfaceMaskLevels(mask, side, PHONE_SURFACE_MASK_SIDE)
+  assert.equal(phone.side, 1024)
+  assert.equal(phone.levels[0].byteLength, 1024 * 1024 * 4)
+  assert.equal(phone.levels.length, 11, '1024 down to 1')
+  assert.equal(phone.levels[0][0], 128, 'level 0 is the box-filtered 1024 mip, not a crop')
+  assert.ok(bytes(phone) < 5.6e6, `phone mask ${bytes(phone)} bytes`)
+  assert.equal(setHeroSurfaceMaskTier(false), 4096)
+  const desk = surfaceMaskLevels(mask, side, 4096)
+  assert.equal(desk.side, 2048)
+  assert.equal(desk.levels[0], mask, 'desktop uploads the mask itself')
+  assert.ok(bytes(desk) > 22e6, `desktop mask ${bytes(desk)} bytes`)
+  // A mask already within the cap is never upscaled or dropped.
+  assert.equal(surfaceMaskLevels(new Uint8Array(512 * 512 * 4), 512, PHONE_SURFACE_MASK_SIDE).side, 512)
+})
+
+test('masked trim takes no paint crash wrinkle or scrape, and piano-black trim is satin-gloss (#584)', () => {
+  assert.ok(HERO_SHADER.includes('let paintShare = 1.0 - trimAmt;'), 'shader defines paintShare from trimAmt')
+  for (const name of ['foldAmt', 'scrapeCore', 'steelStreak']) {
+    assert.match(HERO_SHADER, new RegExp(`let ${name} = [^\\n]*\\* paintShare;`), `shader keeps masked trim out of ${name}`)
+  }
+  for (const part of ['mix(trimPreset.coatRoughness, .14, gloss)', 'mix(trimPreset.roughness, .28, gloss)', 'mix(trimPreset.coatWeight, .35, gloss)']) {
+    assert.ok(HERO_SHADER.includes(part), `Shadowline trim: ${part}`)
+  }
+})
+
+/** A side x side mask grid: one chart (0) everywhere, or -1 where `outside(x, y)`. */
+function maskGrid(side, outside = () => false) {
+  const chart = new Int32Array(side * side)
+  const pixels = []
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+    const i = y * side + x
+    chart[i] = outside(x, y) ? -1 : 0
+    if (chart[i] === 0) pixels.push(i)
+  }
+  return { side, chart, pixels }
+}
+
+test('mask trim follows the 4K texture inside a band along the label border, never the label staircase (#584)', () => {
+  const band = MASK_TRIM_BAND
+  // A 3 px trim-labelled strip (the facet staircase the A-pillar slash came from) over plain white paint stays paint.
+  {
+    const grid = maskGrid(64)
+    const lum = new Float32Array(64 * 64).fill(230)
+    const trimLabel = new Uint8Array(64 * 64)
+    for (let y = 0; y < 64; y++) for (let x = 30; x < 33; x++) trimLabel[y * 64 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    assert.equal(Math.max(...grid.pixels.map((i) => trim[i])), 0, 'a mislabelled trim strip over white paint')
+  }
+  // Paint labels left of x = 32, trim right of it. The texture's own border (lum 230 -> 60 over x 26..34) is drawn,
+  // a dark shadow deep in paint stays paint and a bright highlight deep in trim stays trim.
+  {
+    const grid = maskGrid(80)
+    const lum = new Float32Array(80 * 80)
+    const trimLabel = new Uint8Array(80 * 80)
+    for (let y = 0; y < 80; y++) for (let x = 0; x < 80; x++) {
+      const i = y * 80 + x
+      lum[i] = x <= 26 ? 230 : x >= 34 ? 60 : 230 - (x - 26) * 170 / 8
+      trimLabel[i] = x >= 32 ? 1 : 0
+    }
+    lum[40 * 80 + 10] = 40 // shadow, 22 px from any trim label
+    lum[40 * 80 + 60] = 245 // highlight, 28 px from any paint label
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    const row = Array.from({ length: 80 }, (_, x) => trim[20 * 80 + x])
+    assert.equal(row[24], 0)
+    assert.equal(row[36], 1)
+    for (let x = 25; x < 36; x++) assert.ok(row[x + 1] >= row[x], `trim rises with the texture across the border at x = ${x}`)
+    assert.ok(row[30] > 0.2 && row[30] < 0.8, `the border itself is anti-aliased from luminance: ${row[30]}`)
+    assert.equal(trim[40 * 80 + 10], 0, 'a dark shadow on paint far from trim labels stays paint')
+    assert.equal(trim[40 * 80 + 60], 1, 'a bright highlight deep inside trim stays trim')
+    assert.ok(32 - band < 24 && 32 + band > 36, 'the band covers the border ramp')
+  }
+  // Paint the texture shades grey toward a sill (lum 128, as on the patrol's rocker and the steiner's wing underside)
+  // with a few dark trim-labelled spots along its lower edge: the spots are trim, the shaded paint round them is not.
+  // A fixed 185..115 ramp grew a trim tooth round every spot (#584 sawtooth).
+  {
+    const grid = maskGrid(96)
+    const lum = new Float32Array(96 * 96).fill(128)
+    const trimLabel = new Uint8Array(96 * 96)
+    for (const x0 of [10, 40, 70]) for (let y = 92; y < 96; y++) for (let x = x0; x < x0 + 6; x++) {
+      lum[y * 96 + x] = 30
+      trimLabel[y * 96 + x] = 1
+    }
+    // Shaded paint the labels call trim (the facet staircase) beside one spot: it looks like the paint, so it is paint.
+    for (let y = 88; y < 92; y++) for (let x = 40; x < 46; x++) trimLabel[y * 96 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    let teeth = 0
+    for (const i of grid.pixels) if (lum[i] > 100 && trim[i] > 0.5) teeth++
+    assert.equal(teeth, 0, `shaded paint beside dark trim spots reads as trim at ${teeth} px`)
+    assert.equal(trim[94 * 96 + 12], 1, 'the dark spot itself is trim')
+  }
+  // White paint (247) shaded toward an arch lip whose facets the labels call trim but whose texels are shaded paint
+  // (203, as on the steiner's front arch): 44 apart is shading on bright paint, not trim. The old rule drew a black
+  // blob on the wing above the arch (#584).
+  {
+    const grid = maskGrid(96)
+    const lum = new Float32Array(96 * 96).fill(247)
+    const trimLabel = new Uint8Array(96 * 96)
+    for (let y = 70; y < 96; y++) for (let x = 0; x < 96; x++) lum[y * 96 + x] = y < 80 ? 210 : 203
+    for (let y = 80; y < 96; y++) for (let x = 0; x < 96; x++) trimLabel[y * 96 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    let dark = 0
+    for (const i of grid.pixels) if (!trimLabel[i] && trim[i] > 0.1) dark++
+    assert.equal(dark, 0, `shaded white paint beside paint-coloured trim labels reads as trim at ${dark} px`)
+  }
+  // The chart's edge is a wall, not paint: a trim strip against glass reads deep however bright the texel.
+  {
+    const grid = maskGrid(64, (x) => x < 4)
+    const lum = new Float32Array(64 * 64).fill(240)
+    const trimLabel = new Uint8Array(64 * 64)
+    for (let y = 0; y < 64; y++) for (let x = 4; x < 4 + band + 2; x++) trimLabel[y * 64 + x] = 1
+    const trim = maskTrim({ ...grid, lum, trimLabel })
+    assert.equal(trim[30 * 64 + 4], 1, 'the trim pixel against the chart edge')
+  }
+})
+
+test('mask speck pruning keeps whole panel gaps and drops badge letters, dots and edge outlines (#584)', () => {
+  const side = 200
+  const grid = maskGrid(side)
+  const at = (x, y) => y * side + x
+  const shut = new Float32Array(side * side)
+  const edgeDistance = new Uint8Array(side * side).fill(8)
+  // A door gap whose strength flickers above and below what reads as a line, 120 px long.
+  for (let y = 20; y < 140; y++) shut[at(20, y)] = y % 9 < 4 ? 0.04 : 0.6
+  // Two rows of badge letters 41 x 2, a row apart.
+  for (const y0 of [40, 43]) for (let y = y0; y < y0 + 2; y++) for (let x = 60; x < 101; x++) shut[at(x, y)] = 1
+  // A dot with a soft rim.
+  for (let y = 80; y < 84; y++) for (let x = 60; x < 64; x++) shut[at(x, y)] = 1
+  shut[at(59, 81)] = 0.01
+  // An outline 150 px along a chart edge whose bumps reach past the edge ramp.
+  for (let x = 30; x < 180; x++) { shut[at(x, 180)] = 0.3; edgeDistance[at(x, 180)] = 3 }
+  for (const x of [60, 100, 140]) for (let y = 174; y < 180; y++) shut[at(x, y)] = 1
+  const before = shut.slice()
+  const pruned = pruneMaskSpecks({ ...grid, values: shut, edgeDistance })
+  assert.equal(pruned, 4, 'two badge rows, the dot and the edge outline')
+  for (let y = 20; y < 140; y++) assert.equal(shut[at(20, y)], before[at(20, y)], `the door gap stays whole at y = ${y}`)
+  assert.equal(shut[at(80, 41)] + shut[at(80, 44)], 0, 'badge letters')
+  assert.equal(shut[at(61, 81)] + shut[at(59, 81)], 0, 'the dot and its rim')
+  assert.equal(shut[at(100, 180)] + shut[at(100, 176)], 0, 'the edge outline and its bumps')
+  // A small trim island touching a coarse pixel (`keep`) stays.
+  const trim = new Float32Array(side * side)
+  for (let y = 10; y < 14; y++) for (let x = 150; x < 154; x++) trim[at(x, y)] = 1
+  pruneMaskSpecks({ ...grid, values: trim, keep: (i) => i === at(150, 10), threshold: 0.1, minSpan: 16, edgeShare: Infinity })
+  assert.equal(trim[at(152, 12)], 1, 'kept beside a coarse pixel')
+  pruneMaskSpecks({ ...grid, values: trim, threshold: 0.1, minSpan: 16, edgeShare: Infinity })
+  assert.equal(trim[at(152, 12)], 0, 'cleared alone')
+})
+
+/**
+ * A flat sheet in z = 0 of unit cells, `w` x `h`, two triangles a cell, with each cell's part and label from
+ * `cell(x, y)` ([part, label]) and its height from `lift(x, y)` (z of each vertex).
+ */
+function sheet(w, h, cell, lift = () => 0) {
+  const positions = [], indices = [], parts = [], labels = []
+  for (let y = 0; y <= h; y++) for (let x = 0; x <= w; x++) positions.push(...(Array.isArray(lift(x, y)) ? lift(x, y) : [x, y, lift(x, y)]))
+  const v = (x, y) => y * (w + 1) + x
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const [part, label] = cell(x, y)
+    indices.push(v(x, y), v(x + 1, y), v(x + 1, y + 1), v(x, y), v(x + 1, y + 1), v(x, y + 1))
+    parts.push(part, part)
+    labels.push(label, label)
+  }
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), parts: Uint8Array.from(parts), labels: Uint8Array.from(labels) }
+}
+
+test('shut lines run whole and straight along flush panel-part borders, never on glass, creases or a bolt-on foot (#584)', () => {
+  const { DOOR_FL, FENDER_FL, GLASS_FIXED, BODY } = HERO_PART_ID
+  // A door and a fender meeting along a one-cell zigzag (the reduction's staircase), glass along the top, and a small
+  // body-shell island (a mirror foot) on the door.
+  const mesh = sheet(40, 24, (x, y) => y >= 20 ? [GLASS_FIXED, 1]
+    : x >= 6 && x < 9 && y >= 12 && y < 15 ? [BODY, 0]
+    : [x < 20 + (y % 2) ? DOOR_FL : FENDER_FL, 0])
+  const lines = heroShutLines(mesh)
+  assert.equal(lines.length, 1, `one gap: ${JSON.stringify(lines.map((l) => l.parts))}`)
+  const [line] = lines
+  assert.deepEqual(line.parts, [DOOR_FL, FENDER_FL])
+  const ys = line.points.map((p) => p[1])
+  assert.ok(Math.min(...ys) < 0.5 && Math.max(...ys) > 19.5, `the gap runs the door's whole height: ${Math.min(...ys)}..${Math.max(...ys)}`)
+  const inner = line.points.filter((p) => p[1] > 3 && p[1] < 17)
+  assert.ok(inner.every((p) => Math.abs(p[0] - 20.5) < 0.2), `smoothed straight through the zigzag: ${inner.map((p) => p[0].toFixed(2))}`)
+  // Coverage: full along the whole gap, none a cell off it, none inside the door.
+  // Every point between the line's own samples, end to end, and a straight run beside the smoothed middle.
+  const along = [], off = []
+  for (let k = 1; k < line.points.length; k++) for (const t of [0, 0.5]) along.push(...line.points[k-1].map((x, i) => x + (line.points[k][i] - x) * t))
+  for (let y = 3; y < 17; y += 0.1) { along.push(20.5, y, 0); off.push(21.5, y, 0, 12, y, 0) }
+  const up = (n) => Float32Array.from({ length: n * 3 }, (_, i) => i % 3 === 2 ? 1 : 0)
+  const onGap = shutLineCoverage(lines, Float32Array.from(along), up(along.length / 3), new Float32Array(along.length / 3).fill(0.13))
+  assert.ok(Math.min(...onGap) > 0.99, `continuous: min coverage ${Math.min(...onGap)}`)
+  const offGap = shutLineCoverage(lines, Float32Array.from(off), up(off.length / 3), new Float32Array(off.length / 3).fill(0.13))
+  assert.equal(Math.max(...offGap), 0, 'nothing a cell away or on a panel interior')
+  const edge = shutLineCoverage(lines, Float32Array.from([20.5 + SHUT_HALF_WIDTH, 10, 0]), up(1), Float32Array.of(0.13))
+  assert.ok(edge[0] > 0.4 && edge[0] < 0.6, `anti-aliased at the half width: ${edge[0]}`)
+  // A door folding 90 degrees onto its neighbour is a crease, not a gap.
+  const fold = sheet(40, 10, (x) => [x < 20 ? DOOR_FL : FENDER_FL, 0], (x, y) => x <= 20 ? [x, y, 0] : [20, y, x - 20])
+  assert.equal(heroShutLines(fold).length, 0, 'a 90-degree border draws no line')
+  // A part border on trim draws (the mask hides it under black trim); a border with a lamp or glass never does.
+  const glassOnly = sheet(40, 10, (x) => [x < 20 ? DOOR_FL : GLASS_FIXED, x < 20 ? 0 : 1])
+  assert.equal(heroShutLines(glassOnly).length, 0, 'a panel against glass')
+})
+
+test('bolt-on islands are small single-host parts; panels and seam crumbs are not (#584)', () => {
+  const { DOOR_FL, FENDER_FL, BODY } = HERO_PART_ID
+  const mesh = sheet(40, 20, (x, y) => x >= 6 && x < 12 && y >= 8 && y < 14 ? [BODY, 0] : x === 30 && y === 3 ? [BODY, 0] : [x < 20 ? DOOR_FL : FENDER_FL, 0])
+  const islands = boltOnIslands(mesh)
+  assert.equal(islands.length, 1, 'the 36-cell foot; the 1-cell crumb is under BOLT_ON_MIN_AREA')
+  assert.equal(islands[0].length, 72)
+  assert.ok(islands[0].every((f) => mesh.parts[f] === BODY))
+})
+
+test('glass fairing (GLASS_FAIRING) smooths ripples inside a pane and keeps a 60-degree crease sharp (#584)', () => {
+  const w = 30, h = 20
+  const points = [], truth = [], links = []
+  const id = (x, y) => y * w + x
+  const fold = [Math.sin(Math.PI / 3), 0, Math.cos(Math.PI / 3)]
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    points.push(x, y, 0)
+    truth.push(...(x < 15 ? [0, 0, 1] : fold))
+    const near = []
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx, yy = y + dy
+      if ((dx || dy) && xx >= 0 && yy >= 0 && xx < w && yy < h) near.push(id(xx, yy))
+    }
+    links.push(Int32Array.from(near))
+  }
+  // Ripples of about 6 degrees, three cells across: the source's crumpled foil.
+  const noisy = new Float32Array(w * h * 3)
+  for (let k = 0; k < w * h; k++) {
+    const x = k % w, y = Math.floor(k / w)
+    const n = truth.slice(k * 3, k * 3 + 3).map((c, i) => c + (i === 0 ? 0.1 * Math.sin(x * 2.1 + y) : i === 1 ? 0.1 * Math.cos(y * 1.9 - x) : 0))
+    const len = Math.hypot(...n)
+    noisy.set(n.map((c) => c / len), k * 3)
+  }
+  const faired = fairNormals({ normals: noisy, points: Float32Array.from(points), links, ...GLASS_FAIRING })
+  const error = (normals) => {
+    let sum = 0, count = 0
+    for (let k = 0; k < w * h; k++) {
+      const x = k % w
+      if (x === 14 || x === 15) continue
+      const c = normals[k*3] * truth[k*3] + normals[k*3+1] * truth[k*3+1] + normals[k*3+2] * truth[k*3+2]
+      sum += Math.acos(Math.min(1, c)) ** 2
+      count++
+    }
+    return Math.sqrt(sum / count) * 180 / Math.PI
+  }
+  assert.ok(error(faired) < error(noisy) / 3, `ripples smoothed: ${error(noisy).toFixed(2)} to ${error(faired).toFixed(2)} degrees`)
+  // Across the crease the two sides stay 60 degrees apart.
+  for (let y = 2; y < h - 2; y++) {
+    const a = faired.subarray(id(14, y) * 3, id(14, y) * 3 + 3), b = faired.subarray(id(15, y) * 3, id(15, y) * 3 + 3)
+    const angle = Math.acos(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * 180 / Math.PI
+    assert.ok(angle > 55, `the crease holds at y = ${y}: ${angle.toFixed(1)} degrees`)
+  }
+})
+
+test('cabin vertices that reach the exterior skin are set back CABIN_TUCK inside it (#584)', () => {
+  // A flat roof in z = 0 facing +z; cabin points above it, on it and well below it.
+  const roof = sheet(10, 10, () => [HERO_PART_ID.BODY, 0])
+  const cabin = [{ p: [5, 5, 0.4], n: [0, 0, -1] }, { p: [3, 3, 0], n: [0, 0, -1] }, { p: [6, 6, -2], n: [0, 0, -1] }]
+  const tucked = tuckHeroCabin(cabin, roof)
+  assert.ok(Math.abs(tucked[0].p[2] + CABIN_TUCK) < 0.02, `poking through: ${tucked[0].p[2]}`)
+  assert.ok(Math.abs(tucked[1].p[2] + CABIN_TUCK) < 0.02, `coplanar: ${tucked[1].p[2]}`)
+  assert.deepEqual(tucked[2].p, [6, 6, -2], 'one well inside stays')
+  // float16 steps are 0.125 at 128 and up: a tuck at x 150 must not round back onto the skin.
+  const far = sheet(4, 4, () => [HERO_PART_ID.BODY, 0], (x, y) => [150 + x, y, 0])
+  const [deep] = tuckHeroCabin([{ p: [152, 2, 0.05], n: [0, 0, -1] }], far)
+  assert.ok(deep.p[2] <= -CABIN_TUCK + 0.07, `after float16 rounding at x 150: ${deep.p[2]}`)
+})
+
+test('cabin triangles spanning a concave skin are tucked between their corners, and a move never crosses a thin wall (#584)', () => {
+  // A valley: two planes falling 2 cells to a fold along y = 5 (the cowl under a hood's rear edge, a tailgate's dish),
+  // skin facing +z. A flat cabin triangle at z = -0.8 has its corners well inside but its middle out through the fold.
+  const valley = sheet(10, 10, () => [HERO_PART_ID.BODY, 0], (x, y) => [x, y, -2 + Math.abs(y - 5) * 0.4])
+  const skinZ = (y) => -2 + Math.abs(y - 5) * 0.4
+  const corners = [{ p: [1, 0.5, -1.6], n: [0, 0, -1] }, { p: [9, 0.5, -1.6], n: [0, 0, -1] }, { p: [5, 9.5, -1.6], n: [0, 0, -1] }]
+  for (const { p } of corners) assert.ok(p[2] < skinZ(p[1]) - CABIN_TUCK, 'every corner starts inside the skin')
+  // Depth inside the skin (negative: out through it) at every point of a 10-step grid over the triangle.
+  const depths = (vs) => {
+    const out = []
+    for (let a = 0; a <= 10; a++) for (let b = 0; a + b <= 10; b++) {
+      const w = [1 - (a + b) / 10, a / 10, b / 10]
+      const p = [0, 1, 2].map((i) => vs.reduce((sum, v, k) => sum + v.p[i] * w[k], 0))
+      out.push(skinZ(p[1]) - p[2])
+    }
+    return out
+  }
+  assert.ok(Math.min(...depths(corners)) < 0, 'the middle starts out through the fold')
+  assert.ok(Math.min(...depths(tuckHeroCabin(corners, valley))) < 0, 'testing corners alone leaves it poking out')
+  const tucked = tuckHeroCabin(corners, valley, [[0, 1, 2]])
+  assert.ok(Math.min(...depths(tucked)) > CABIN_TUCK * 0.45, `every sample sits inside: ${Math.min(...depths(tucked)).toFixed(3)}`)
+  assert.equal(tucked.stats.poking, 0)
+  assert.ok(tucked.every((v, k) => Math.hypot(...v.p.map((x, i) => x - corners[k].p[i])) <= CABIN_TUCK_MAX + 1e-6), 'no move past CABIN_TUCK_MAX')
+  // A thin wall: a slab 0.6 cells thick (a pillar). A vertex through its outer face must not be pushed through the
+  // inner one, and one far outside moves no more than CABIN_TUCK_MAX.
+  const top = sheet(8, 8, () => [HERO_PART_ID.BODY, 0])
+  const under = sheet(8, 8, () => [HERO_PART_ID.BODY, 0], (x, y) => [8 - x, y, -0.6])
+  const slab = {
+    positions: Float32Array.from([...top.positions, ...under.positions]),
+    indices: Uint32Array.from([...top.indices, ...Array.from(under.indices, (i) => i + top.positions.length / 3)]),
+    labels: Uint8Array.from([...top.labels, ...under.labels]),
+  }
+  const [inWall, far] = tuckHeroCabin([{ p: [4, 4, 0.1], n: [0, 0, -1] }, { p: [2, 2, 5], n: [0, 0, -1] }], slab)
+  assert.ok(inWall.p[2] < 0 && inWall.p[2] > -0.6, `kept inside the wall: ${inWall.p[2]}`)
+  assert.ok(5 - far.p[2] <= CABIN_TUCK_MAX + 1e-6, `capped: moved ${5 - far.p[2]}`)
+})
+
+/** Eight-connected components of `values > threshold` on a `side` grid, with their bounding-box spans. */
+function gapComponents(side, values, threshold) {
+  const seen = new Uint8Array(side * side), spans = []
+  for (let start = 0; start < side * side; start++) {
+    if (seen[start] || !(values[start] > threshold)) continue
+    const stack = [start]
+    seen[start] = 1
+    let x0 = side, x1 = 0, y0 = side, y1 = 0
+    while (stack.length) {
+      const i = stack.pop(), x = i % side, y = (i - x) / side
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy, j = yy * side + xx
+        if (xx < 0 || yy < 0 || xx >= side || yy >= side || seen[j] || !(values[j] > threshold)) continue
+        seen[j] = 1
+        stack.push(j)
+      }
+    }
+    spans.push(Math.max(x1 - x0, y1 - y0) + 1)
+  }
+  return spans
+}
+
+test('the stored shut-line mask keeps whole gaps and no component under MASK_SHUT_MIN_SPAN pixels (#584)', () => {
+  // A 200-pixel gap, a 40-pixel gap cut by black trim into a 30 and a 6 pixel piece, and a row of 3-pixel dots (a gap
+  // drawn on a squeezed chart rim with an isotropic footprint).
+  const side = 220
+  const at = (x, y) => y * side + x
+  const pixels = Array.from({ length: side * side }, (_, i) => i)
+  const chart = new Int32Array(side * side)
+  const shut = new Float32Array(side * side), trim = new Float32Array(side * side)
+  for (let x = 10; x < 210; x++) shut[at(x, 20)] = shut[at(x, 21)] = 1
+  for (let x = 10; x < 50; x++) shut[at(x, 60)] = 1
+  for (let x = 40; x < 44; x++) trim[at(x, 60)] = 1
+  for (let x = 10; x < 200; x += 6) for (let k = 0; k < 3; k++) shut[at(x + k, 100)] = 0.9
+  const gap = shutMaskValues({ side, pixels, chart, shut, trim: (i) => trim[i] })
+  const spans = gapComponents(side, gap, 0.08)
+  assert.deepEqual(spans.sort((a, b) => a - b), [30, 200], `components at the 8% check: ${spans}`)
+  assert.equal(gap[at(100, 20)], 1, 'a whole gap is stored at full darkness (MASK_SHUT_GAIN 1)')
+  assert.ok(spans.every((span) => span >= MASK_SHUT_MIN_SPAN))
+})
+
+test('a squeezed chart rim draws a gap as one fainter continuous line, not a row of dots (#584)', () => {
+  // A gap along x at y = 0 on a plane facing +z. Mask pixels step 0.05 cells along the gap and 1.2 cells across it.
+  const lines = [{ points: [[0, 0, 0], [20, 0, 0]], closed: false, parts: [0, 5], panels: [0, 5] }]
+  const points = [], normals = [], pixel = [], axes = []
+  for (let k = 0; k < 200; k++) for (const across of [-1.2, 0, 1.2]) {
+    points.push(5 + k * 0.05, across + 0.37 * Math.sin(k * 1.7), 0)
+    normals.push(0, 0, 1)
+    pixel.push(Math.sqrt(0.05 * 1.2))
+    axes.push(0.05, 0, 0, 0, 1.2, 0)
+  }
+  const middle = (cover) => Array.from({ length: 200 }, (_, k) => Math.max(cover[k * 3], cover[k * 3 + 1], cover[k * 3 + 2]))
+  const iso = middle(shutLineCoverage(lines, Float32Array.from(points), Float32Array.from(normals), Float32Array.from(pixel)))
+  assert.ok(iso.some((c) => c < 0.08) && iso.some((c) => c > 0.5), 'an isotropic footprint drops in and out (the old stipple)')
+  const across = middle(shutLineCoverage(lines, Float32Array.from(points), Float32Array.from(normals), Float32Array.from(pixel), Float32Array.from(axes)))
+  const expected = 2 * SHUT_HALF_WIDTH / 1.2
+  assert.ok(across.every((c) => Math.abs(c - expected) < 0.02 || c === 0 && false), `steady ${expected.toFixed(3)}: ${Math.min(...across).toFixed(3)}..${Math.max(...across).toFixed(3)}`)
+  // A pixel of another part than the line's panels never draws it.
+  const off = shutLineCoverage(lines, Float32Array.of(10, 0, 0), Float32Array.of(0, 0, 1), Float32Array.of(0.1), null, Uint8Array.of(3))
+  assert.equal(off[0], 0)
+})
+
+test('shut lines meet cleanly at junctions, keep short connectors, clip only the twinned stretch and skip hidden borders (#584)', () => {
+  const { DOOR_FL, DOOR_RL, FENDER_FL, BODY, HOOD } = HERO_PART_ID
+  const P = (line, k) => line.points[k]
+  const distanceTo = (line, p) => Math.min(...line.points.slice(1).map((q, k) => {
+    const a = line.points[k], ab = q.map((x, i) => x - a[i]), ap = p.map((x, i) => x - a[i])
+    const t = Math.max(0, Math.min(1, (ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2]) / Math.max(ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2, 1e-12)))
+    return Math.hypot(...ap.map((x, i) => x - ab[i] * t))
+  }))
+  // A T: front and rear doors side by side over a sill (BODY). Their shared border (x = 20, zigzagging) ends on the
+  // sill line (y = 6) and must touch it, with the sill running straight through the junction.
+  const tee = sheet(40, 20, (x, y) => y < 6 ? [BODY, 0] : [x < 20 + (y % 2) ? DOOR_FL : DOOR_RL, 0])
+  const lines = heroShutLines(tee)
+  const sill = lines.find((l) => l.panels.includes(BODY))
+  const door = lines.find((l) => !l.panels.includes(BODY))
+  assert.ok(sill && door, JSON.stringify(lines.map((l) => l.panels)))
+  assert.ok(Math.min(...sill.points.map((p) => p[0])) < 0.5 && Math.max(...sill.points.map((p) => p[0])) > 39.5, 'the sill line runs through the junction')
+  assert.ok(sill.points.every((p) => Math.abs(p[1] - 6) < 0.05), 'and stays straight across it')
+  const end = [P(door, 0), P(door, door.points.length - 1)].sort((a, b) => a[1] - b[1])[0]
+  assert.ok(distanceTo(sill, end) < 0.01, `the door gap ends on the sill line: ${distanceTo(sill, end)}`)
+  // A one-cell sliver of BODY between a hood and a fender along half their border: the hood/body line along it stays,
+  // the fender/body line keeps its own stretch past the sliver and loses only the twinned one.
+  const sliver = sheet(40, 20, (x, y) => x < 20 ? [HOOD, 0] : x === 20 && y < 10 ? [BODY, 0] : [FENDER_FL, 0])
+  const sl = heroShutLines(sliver)
+  const fender = sl.filter((l) => l.panels.includes(FENDER_FL))
+  const reach = (l) => [Math.min(...l.points.map((p) => p[1])), Math.max(...l.points.map((p) => p[1]))]
+  assert.ok(fender.some((l) => reach(l)[1] > 19.5 && reach(l)[0] < 10.5), `the fender's own stretch survives: ${JSON.stringify(sl.map((l) => [l.panels, reach(l)]))}`)
+  for (const l of sl) for (const other of sl) {
+    if (l === other) continue
+    const twinned = l.points.filter((p) => p[1] > 1 && p[1] < 9 && distanceTo(other, p) < 0.5).length
+    assert.ok(twinned < 3, 'no two lines run doubled along the sliver')
+  }
+  // A short connector between two junctions stays: two door seams 3 cells apart joined along the sill.
+  const step = sheet(30, 12, (x, y) => y < 4 ? [BODY, 0] : [x < 12 ? DOOR_FL : x < 15 ? DOOR_RL : HOOD, 0])
+  const sillPieces = heroShutLines(step).filter((l) => l.panels.includes(BODY))
+  const covered = (x) => sillPieces.some((l) => distanceTo(l, [x, 4, 0]) < 0.05)
+  assert.ok([0.5, 12.5, 13.5, 14.5, 29.5].every(covered), 'the sill gap is whole, through the 3-cell connector')
+  // A border whose two faces the mask leaves out (inside a wheel well) draws nothing.
+  const visible = Uint8Array.from(tee.labels, (_, f) => Math.floor(f / 2) % 40 < 30 ? 1 : 0)
+  const hiddenSide = heroShutLines({ ...tee, visible })
+  assert.ok(hiddenSide.every((l) => l.points.every((p) => p[0] < 30.5)), 'no line over hidden faces')
+})
+
+test('triangleDistance measures to the face, not its box (#584)', () => {
+  const a = [0, 0, 0], b = [10, 0, 0], c = [0, 10, 0]
+  assert.equal(triangleDistance([2, 2, 3], a, b, c), 3)
+  assert.ok(Math.abs(triangleDistance([8, 8, 0], a, b, c) - Math.hypot(3, 3)) < 1e-9, 'beyond the hypotenuse, inside the box')
+  assert.equal(triangleDistance([-4, 0, 3], a, b, c), 5)
+})
+
+test('surfaceMask drops quad-seam UV jumps to mip 0 and caps smooth footprints at 1.5 texels (#584)', () => {
+  assert.match(HERO_SHADER, /let texelSize = 1\.0 \/ f32\(textureDimensions\(surfaceMask\)\.x\);/)
+  assert.match(HERO_SHADER, /let gradMax = max\(length\(atlasDx\), length\(atlasDy\)\);/)
+  assert.match(HERO_SHADER, /let footprint = select\(min\(1\.0, \(1\.5 \* texelSize\) \/ max\(gradMax, 1e-7\)\), 0\.0, gradMax > 6\.0 \* texelSize\);/)
+  assert.doesNotMatch(HERO_SHADER, /\(4\.0\/f32\(textureDimensions\(surfaceMask\)\.x\)\)/)
+})
+
+test('covered() uses HERO_GPU_FLAG_BASELINE_SUPPORTED for intact pieces before material() in fragment entrypoints and markBaselineSupported tags only full triangles (#584)', () => {
+  assert.match(HERO_SHADER, /if \(\(obj\.sizeMode\.w & 1u\) == 0u && \(in\.tags\.y & 8u\) != 0u\) \{ return true; \}/)
+  assert.doesNotMatch(HERO_SHADER, /fn hasBaselineSupport\(/)
+  for (const fn of ['colour', 'colourVel', 'aux', 'probe']) {
+    const idx = HERO_SHADER.indexOf(`@fragment fn ${fn}(`)
+    assert.ok(idx >= 0, `missing fragment entrypoint ${fn}`)
+    const body = HERO_SHADER.slice(idx, idx + 320)
+    const keepPos = body.indexOf('let keep = covered(in,front);')
+    const matPos = body.indexOf('let m = material(in,front);')
+    assert.ok(keepPos >= 0 && matPos > keepPos, `${fn} must evaluate covered() before material()`)
+  }
+  const size = [12, 12, 12]
+  const kinds = new Uint8Array(12 * 12 * 12)
+  // Solid backing strip along x = 2..=4, y = 2..=4, z = 2 (floating quad at z=10 stays unsupported, straddling tri clears all 3 verts).
+  for (let y = 2; y <= 4; y++) for (let x = 2; x <= 4; x++) kinds[(y * 12 + 2) * 12 + x] = 1
+  const backing = heroSurfaceOccupancy({ size, kinds })
+  const atlas = new Uint8Array(128 * 128 * 4)
+  const packed = packHeroMesh({
+    vertices: Float32Array.of(
+      // Supported tri corners (0,1,2)
+      2.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      3.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      3.0, 3.5, 2.5, 0, 0, 1, 0, 0,
+      // Floating unsupported tri corners (3,4,5)
+      2.5, 2.5, 10.5, 0, 0, 1, 0, 0,
+      3.5, 2.5, 10.5, 0, 0, 1, 0, 0,
+      3.0, 3.5, 10.5, 0, 0, 1, 0, 0,
+      // Straddling tri corners (6,7,8): v6 & v7 sit inside backing x=2..3,y=2..4, v8 sits far outside at x=10
+      2.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      3.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+      10.5, 2.5, 2.5, 0, 0, 1, 0, 0,
+    ),
+    tags: Uint8Array.from({ length: 9 * 4 }, () => 0),
+    ranges: Uint32Array.of(0, 9, 0, 0),
+    indices: Uint16Array.of(0, 1, 2, 3, 4, 5, 6, 7, 8),
+    atlas,
+  })
+  const mesh = decodeMesh(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength))
+  const marked = markBaselineSupported(mesh.vertices.slice(), mesh.indices, backing, size)
+  const flagAt = (i) => marked[i * 20 + 17]
+  assert.ok([0, 1, 2].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) !== 0), 'fully backed tri receives support bit')
+  assert.ok([3, 4, 5].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) === 0), 'floating tri keeps support bit clear')
+  assert.ok([6, 7, 8].every((i) => (flagAt(i) & HERO_GPU_FLAG_BASELINE_SUPPORTED) === 0), 'straddling tri clears support bit on all 3 corners')
+  const dirty = mesh.vertices.slice()
+  dirty[17] |= HERO_GPU_FLAG_BASELINE_SUPPORTED
+  assert.throws(() => markBaselineSupported(dirty, mesh.indices, backing, size), /reserved GPU flag bit 3/)
+})
+
+test('hiddenSurfaceFaces drops overhanging trim above 2.5 cells while preserving flush window trim and roof rails (#584)', () => {
+  const chart = { surface: true, projected: (p) => [p[0], p[1]], depth: (p) => p[2] }
+  const tri = (layer, pts) => ({ chart, layer, points: pts })
+  // a) Proud overhanging L=2 trim (z=5, >2.5 cells ahead of L=0 paint at z=0) is hidden; L=0 paint behind it stays.
+  const proud = [
+    tri(0, [[0, 0, 0], [10, 0, 0], [0, 10, 0]]),
+    tri(2, [[1, 1, 5], [4, 1, 5], [1, 4, 5]]),
+  ]
+  assert.deepEqual(hiddenSurfaceFaces(proud), [1])
+
+  // b) Low-profile raised L=2 trim (z=1.5, <OVERHANG_GAP=2.5) overlapping ~3% of L=0 keeps both faces.
+  const lowProfileOverlap = [
+    tri(0, [[0, 0, 0], [10, 0, 0], [0, 10, 0]]),
+    tri(2, [[1, 1, 1.5], [2.2, 1, 1.5], [1, 2.2, 1.5]]),
+  ]
+  assert.deepEqual(hiddenSurfaceFaces(lowProfileOverlap), [])
+
+  // c) Recessed L=2 trim behind L=0 paint (>8% beaten) is hidden while front L=0 paint stays.
+  const recessed = [
+    tri(0, [[0, 0, 1], [10, 0, 1], [0, 10, 1]]),
+    tri(2, [[1, 1, 0], [4, 1, 0], [1, 4, 0]]),
+  ]
+  assert.deepEqual(hiddenSurfaceFaces(recessed), [1])
+})

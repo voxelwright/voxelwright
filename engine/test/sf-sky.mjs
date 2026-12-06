@@ -11,7 +11,7 @@
 //     credits key, and the banner never under it;
 //   - the key opens the panel: the weather and the graphics, no Say and no Reset world; open, it leaves the EXPLORE
 //     board, its tower (projected from its record) and BLOG clear;
-//   - a press on Fog brings fog, and a press on Low draws at Low and keeps it (localStorage), and neither asks for
+//   - a press on Fog brings fog, and a press on Low draws at Low and keeps it (the save, page/save.ts), and neither asks for
 //     the way in nor leaves the focus on the control: Enter after it opens the eggs' line, as in the first view;
 //   - the key folds the panel again, and Low is still chosen after a reload;
 //   - (desk and upright phone) two presses on the EXPLORE board still go in, the panel folded behind the key there,
@@ -77,11 +77,11 @@ const look = (page) => page.evaluate(() => {
     key: vis(key), words: key.textContent.trim(), name: key.getAttribute('aria-label'), glyph: key.dataset.vxIcon, covers, cramped, panelAt: [s.left, s.top, s.width, s.height].map(Math.round), keep: keep.map((b) => `${b.id} ${[b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')}`), at: [Math.round(k.x0), Math.round(k.y0), Math.round(k.x1 - k.x0), Math.round(k.y1 - k.y0)], vw: innerWidth, vh: innerHeight,
     over: boards.filter((b) => meets(grown, b)).map((b) => b.id), credits: !!document.querySelector('#first .credits') && meets(grown, box(document.querySelector('#first .credits'))),
     panel: vis(document.querySelector('#realm .sky')), others,
-    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
-    weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return localStorage.getItem('village.graphics') } catch { return null } })(),
+    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .setups', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
+    weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return globalThis.engine.save.prefs.getItem('village.graphics') } catch { return null } })(),
     checked: document.querySelector('#realm input[name=realm-graphics]:checked')?.value ?? null,
     resAutoShown: vis(document.querySelector('#realm .sky .res-auto')),
-    resFpsShown: vis(document.querySelector('#realm .sky .res-fps')),
+    limitShown: vis(document.querySelector('#realm .sky .fps-limit')),
     resManualShown: vis(document.querySelector('#realm .sky .res-manual')),
     focus: !!document.activeElement && document.querySelector('#realm').contains(document.activeElement),
     engaged: e.first.engaged, first: document.documentElement.classList.contains('first'), state: e.explore.state,
@@ -124,6 +124,8 @@ try {
     check(open.panel && open.parts.weather && open.parts.graphics && open.parts.credits && open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
 
     await press(page, phone, ...(await middle(page, `#realm .weather label:has(${label('realm-weather', 'fog')})`)))
+    // (Graphics quality is Custom's: the preset is chosen first.)
+    await press(page, phone, ...(await middle(page, `#realm .setups label:has(${label('realm-setup', 'custom')})`)))
     await press(page, phone, ...(await middle(page, `#realm .graphics label:has(${label('realm-graphics', 'low')})`)))
     await page.waitForTimeout(600)
     const used = await look(page)
@@ -142,9 +144,11 @@ try {
     await page.locator('#realm input[name=realm-look]').nth(1).check()
     check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked').value && !engine.first.engaged), 'look themes apply before entering play')
     await page.locator('#realm .realm-looks summary').click()
+    // (Dynamic resolution, the limit and the fader are Custom's.)
+    await page.locator('#realm label:has(input[name=realm-setup][value=custom])').click()
     await page.locator('#realm label.res-auto').click()
     const dynamic = await look(page)
-    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown, 'Dynamic resolution on: the Frame rate shows, the fader does not')
+    check(dynamic.resolution.auto && dynamic.limitShown && !dynamic.resManualShown, 'Dynamic resolution on: the FPS limit shows, the fader does not')
     if (!phone) {
       // The hour's fader dragged and let go over the picture gives the keys back too.
       const [fx, fy] = await middle(page, '#realm .sky .vx-slider')
@@ -186,7 +190,7 @@ try {
     const kept = await look(page)
     check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'auto'), 'saved landing settings survive reload')
     check(kept.preset === 'low' && kept.checked === 'low' && !kept.panel && kept.key, `after a reload Low is still chosen (${kept.preset}, checked ${kept.checked}), the key there and its panel folded`)
-    await page.evaluate(() => { try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch { /* nothing kept */ } })
+    await page.evaluate(() => { try { globalThis.engine.save.prefs.removeItem('village.graphics'); globalThis.engine.save.prefs.removeItem('village.resolution') } catch { /* nothing kept */ } })
 
     if (size !== 'side') {
       // Open the panel, then go in: the panel is folded once in play. On a desk by pressing EXPLORE (opening the 3D
@@ -212,7 +216,7 @@ try {
     }
     if (size === 'desk') {
       // With no board that leads in, a key ends the first view: on a desk the panel is then open in its corner, as before #506.
-      await page.evaluate(() => localStorage.setItem('village.upscaler', JSON.stringify({ mode: 'off' })))
+      await page.evaluate(() => { globalThis.engine.save.prefs.setItem('village.upscaler', JSON.stringify({ mode: 'off' })); globalThis.engine.save.flush() })
       await page.goto(`${site.url}/sf/index.html?boards=0`)
       await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.first, null, { timeout: 300_000 })
       await page.waitForTimeout(1000)

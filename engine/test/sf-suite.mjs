@@ -1,7 +1,8 @@
 // `npm run sf` (#450): the SF realm from static files (test/sf.mjs, which builds it), then its look
-// (test/sf-look.mjs), its memory on a phone (test/stress-memory.mjs --guard), its footprint in WebKit as an iPhone
+// (test/sf-look.mjs), its hills in the sun (test/sf-terraces.mjs), its memory on a phone (test/stress-memory.mjs --guard), its footprint in WebKit as an iPhone
 // counts it (test/webkit-footprint.mjs --guard, skipped off macOS), downtown driving/pile-up soak
-// (test/drive-soak.mjs --guard), seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
+// (test/drive-soak.mjs --guard), the junction graph races use (test/junction-release.mjs), every course's grid on the
+// carriageway (test/racing-grid.mjs), seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
 // downtown preset scenarios (test/scenarios.mjs --all), and its loader (test/sf-loader.mjs).
 // Arguments go to test/sf.mjs; test/sf-look.mjs is given `--headed` alone (run it by itself for its own flags).
 // `--only a,b` selects specific steps. `--changed` runs only what covers the branch's change against origin/main,
@@ -22,7 +23,10 @@ const passed = process.argv.slice(2).filter((a, i, all) =>
 /** [step name, test/<script>.mjs basename] pairs so `--changed` matches edits to soak/scenario scripts too. */
 const STEPS = [
   ['sf', 'sf'],
+  ['sf-junctions', 'junction-release'],
+  ['sf-grid', 'racing-grid'],
   ['sf-look', 'sf-look'],
+  ['sf-terraces', 'sf-terraces'],
   ['sf-storefronts', 'sf-storefronts'],
   ['sf-memory', 'stress-memory'],
   ['sf-webkit', 'webkit-footprint'],
@@ -54,10 +58,16 @@ const distVal = arg('dist', null)
 const distArgs = distVal ? ['--dist', distVal] : []
 const headedArgs = has('headed') ? ['--headed'] : []
 if (run.includes('sf') && node('test/sf.mjs', passed) !== 0) process.exit(1)
+// The junction graph races route rivals and police on (#704): in the build, and reaching every course's gates.
+if (run.includes('sf-junctions') && node('test/junction-release.mjs', distArgs) !== 0) process.exit(1)
+// Every course's grid on the carriageway (#704): the street's grid judged by the city's own kerbs and parking.
+if (run.includes('sf-grid') && node('test/racing-grid.mjs', distArgs) !== 0) process.exit(1)
 // The look, on the folder test/sf.mjs has just built (or `--dist`), rebuilding only when test/sf.mjs did not run.
 const built = run.includes('sf') || has('no-build')
 if (run.includes('sf-storefronts') && node('test/sf-storefronts.mjs', distArgs) !== 0) process.exit(1)
 if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), ...distArgs, '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
+// A street on a hill in the afternoon sun is one slope, not a stair of dark lines (#704), on the same folder.
+if (run.includes('sf-terraces') && node('test/sf-terraces.mjs', ['--no-build', ...distArgs]) !== 0) process.exit(1)
 // What it holds in memory while it is played hard on a phone (#255, test/stress-memory.mjs `--guard`), on the same folder.
 if (run.includes('sf-memory') && node('test/stress-memory.mjs', ['--guard', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // What the phone's tab holds as jetsam counts it (#255, test/webkit-footprint.mjs `--guard`), in this Mac's WebKit, on the same folder.

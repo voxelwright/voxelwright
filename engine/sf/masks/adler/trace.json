@@ -1,0 +1,20 @@
+{
+  "review": "Pearl-white studio source (Tripo H3.5, re-split with the tyre-radius fix, faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, backlight and side glass (the B-pillar stays trim; the black mirrors are trim, not glass); teardrop headlamps front and side, slim tail lamps rear and side; the oval mesh grille as trim, its bright bar included; trapezoid exhaust tips darkened as trim; the rear plate. Hood vents, strake vents, lower intakes, ducktail and diffuser are dark trim from the seed. Mask written back from the semantic cut.",
+  "seed": { "trimLum": 92 },
+  "shapes": [
+    { "views": ["front"], "cls": "GLASS", "poly": [[92, 24], [252, 24], [296, 80], [52, 80]] },
+    { "views": ["front"], "cls": "LAMP", "poly": [[32, 110], [43, 106], [60, 111], [80, 127], [80, 139], [63, 142], [45, 136], [35, 126]], "mirror": true },
+    { "views": ["front"], "cls": "TRIM", "poly": [[92, 132], [120, 127], [225, 127], [254, 135], [256, 150], [240, 163], [130, 166], [95, 160], [90, 145]] },
+    { "views": ["rear"], "cls": "GLASS", "poly": [[90, 24], [257, 24], [258, 62], [250, 69], [97, 69], [89, 62]] },
+    { "views": ["rear"], "cls": "LAMP", "poly": [[36, 97], [128, 98], [120, 105], [110, 111], [45, 111], [36, 106]], "mirror": true },
+    { "views": ["rear"], "cls": "PLATE", "poly": [[146, 133], [197, 133], [197, 158], [146, 158]] },
+    { "views": ["rear"], "cls": "TRIM", "poly": [[62, 171], [101, 171], [97, 186], [65, 186]], "mirror": true },
+    { "views": ["left"], "cls": "GLASS", "poly": [[171, 64], [245, 42], [290, 35], [350, 45], [385, 80], [250, 77], [172, 67]] },
+    { "views": ["left"], "cls": "TRIM", "poly": [[243, 39], [253, 38], [253, 79], [243, 79]], "when": "dark" },
+    { "views": ["left"], "cls": "TRIM", "poly": [[350, 57], [372, 57], [383, 72], [381, 83], [352, 83]], "when": "dark" },
+    { "views": ["left"], "cls": "LAMP", "poly": [[636, 106], [660, 106], [690, 118], [700, 135], [698, 144], [690, 145], [660, 128], [640, 115]] },
+    { "views": ["left"], "cls": "LAMP", "poly": [[25, 97], [100, 97], [98, 105], [90, 110], [40, 110], [25, 104]] },
+    { "views": ["top"], "cls": "GLASS", "poly": [[353, 70], [400, 45], [440, 75], [462, 110], [470, 165], [462, 225], [440, 258], [400, 290], [353, 262]] },
+    { "views": ["top"], "cls": "GLASS", "poly": [[95, 90], [205, 88], [212, 170], [205, 252], [95, 250], [92, 170]] }
+  ]
+}

@@ -26,6 +26,7 @@ import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
+import { save } from './save.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
 export const TOOL_WHEEL = 'ToolWheel'
@@ -457,9 +458,12 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .up { --y: 94px; }
   #realm[data-hud] .act .walks { --y: 154px; }
   #realm[data-hud] .act .down { --y: 214px; }
-  html.flying #realm[data-hud] .act .down { --y: 94px; }
-  html.flying #realm[data-hud] .act .up { --y: 154px; }
-  html.flying #realm[data-hud] .act .walks { --y: 214px; }
+  /* Down is shown only while the body is off its feet, and the column makes room for it by that same fact: its slot
+     comes from the key being there, not from a class set by another state (#707: with the two apart, Down and the
+     tool's key were drawn on one spot). */
+  #realm[data-hud] .act:has(.down:not([hidden])) .down { --y: 94px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .up { --y: 154px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .walks { --y: 214px; }
   #realm[data-hud] .act .down[hidden] { display: none; }
 
   /* Contextual icon swapping on mobile action keys. */
@@ -478,7 +482,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     --y: 214px;
     padding: 0 4px;
   }
-  html.flying #realm[data-hud] .act .toolkey { --y: 274px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --y: 274px; }
   #realm[data-hud] .act .toolkey .tool-ic { inline-size: 24px; block-size: 12px; }
   #realm[data-hud] .act .toolkey .name { font: 600 9px/1 var(--hud-font); max-inline-size: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
 
@@ -489,9 +493,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
     #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
-    html.flying #realm[data-hud] .act .up { --x: 94px; --y: 96px; }
-    html.flying #realm[data-hud] .act .down { --x: 94px; --y: 28px; }
-    html.flying #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 94px; --y: 96px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 94px; --y: 28px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .toolkey {
       --w: 112px;
       --h: 44px;
@@ -501,7 +505,6 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       padding: 0 10px;
     }
     #realm[data-hud] .act .toolkey .vx-label { flex-direction: row; gap: 7px; }
-    html.flying #realm[data-hud] .act .toolkey { bottom: auto; }
     #realm[data-hud] .act .toolkey .name { font-size: 11.5px; max-inline-size: 72px; }
   }
 
@@ -999,7 +1002,7 @@ export function playHud(o: {
   // The quick swap's tools (a right click on a wedge pins what it shows), kept by name in this browser.
   const PINS = 'vw.toolPins.v1'
   const pins = new Set<number>()
-  try { for (const nm of JSON.parse(localStorage.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
+  try { for (const nm of JSON.parse(save.prefs.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
   const paint = (l: typeof L, e: number) => {
     const g = l.groups[e], k = g.indexOf(l.pickIn[e])
     l.pie.set(e, name(l.pickIn[e]), g.length > 1 ? `${k + 1}/${g.length}` : undefined)
@@ -1009,7 +1012,7 @@ export function playHud(o: {
   const pin = (e: number) => {
     const t = L.pickIn[e]
     if (!pins.delete(t)) pins.add(t)
-    try { localStorage.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
+    try { save.prefs.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
     for (const l of new Set([flat, slotted])) l.groups.forEach((_, i) => paint(l, i))
   }
   /** Goes through the tools of the wedge marked, in place: what letting go then takes. */

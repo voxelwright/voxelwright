@@ -69,6 +69,15 @@
     "examples/jsm/tsl/display/": "Directories in the installed three package.",
     "src/nodes/": "Directories in the installed three package."
   },
+  ".agents/skills/vehicle-pipeline/SKILL.md": {
+    "web/credits.json": "Local reference pack file under ~/.village/engine/asset-bench/<vehicle>-refs/.",
+    "generated/": "Local reference pack directory under ~/.village/engine/asset-bench/<vehicle>-refs/.",
+    ".user_uploaded/": "Private attachment folder named in the privacy invariant.",
+    "attachments/": "Private attachment folder named in the privacy invariant.",
+    "crops/ref-compare.png": "Generated output under .voxelwright/workbench/renders/<tag>/.",
+    "--crops": "Boolean flag parsed by hasFlag('crops') in engine/sf/workbench.mjs.",
+    "defects.json": "Generated diff-oracle report under the run's --out directory."
+  },
   ".agents/skills/village-home-stack/SKILL.md": {
     "FilmNode.js": "Installed Three.js addon.",
     "three/addons/tsl/display/BloomNode.js": "Installed Three.js addon."
@@ -182,5 +191,38 @@
   "AGENTS.md": {
     "feature/": "Branch-name prefix, not a path.",
     ".agents/dispatch-log.jsonl": "Local untracked dispatch log."
+  },
+  "tools/engine-sim/README.md": {
+    "tools/engine-sim/build/engine-sim-render": "Build output of the cmake commands above it.",
+    "--out": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
+    "--points": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
+    "--seconds": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
+    "--warmup": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
+    "--load": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
+    "tools/engine-sim/build": "CMake's build folder, made by the commands above it; not in the repository."
+  },
+  "guide/sound.md": {
+    "tools/engine-sim/build": "CMake's build folder, made by tools/engine-sim's build commands; not in the repository."
+  },
+  ".agents/skills/engine-sim/SKILL.md": {
+    "tools/engine-sim/build": "CMake's build folder, made by the build commands in this skill; not in the repository."
+  },
+  "guide/engine-page.md": {
+    "pace-report.json": "Written by scripts/frame-pace.mjs into its --out folder.",
+    "out/ring.json": "Written by scripts/frame-pace.mjs into its --out folder.",
+    "ledger.json": "Written by scripts/frame-ledger.mjs into its --out folder.",
+    "ledger.md": "Written by scripts/frame-ledger.mjs into its --out folder.",
+    "out/ledger/ledger.json": "Written by scripts/frame-ledger.mjs into its --out folder.",
+    "out/before.json": "Written by scripts/frame-pace.mjs into its --out folder.",
+    "out/after.json": "Written by scripts/frame-pace.mjs into its --out folder.",
+    "out/before/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/after/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/before/v40/pace-report.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/after/v40/pace-report.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "stream.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "stream-report.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/stream/v20/stream.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "out/stream/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder."
   }
 }

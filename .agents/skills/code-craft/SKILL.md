@@ -38,14 +38,15 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   inherits it with `opt-level 2`, no LTO and 16 units); it leaves `overflow-checks` and
   `debug-assertions` at their release defaults (off). There is no `[lints]` table, no Clippy config file and no
   crate-level `#![deny]`/`#![allow]`. About 64,500 lines outside `#[cfg(test)] mod tests` in 37 files;
-  `bodies/living.rs` alone is 7,402 lines (the bodies module was one 20,019-line file before #661 split it into `bodies/`). About 720 `#[test]`s (December 2026, after #679 pruned them), all unit tests inside the files, plus one integration test, `tests/probe_shift.rs`, that reruns them with every origin shifted; no property-test crate.
+  `bodies/living.rs` alone is 7,797 lines (the bodies module was one 20,019-line file before #661 split it into `bodies/`). About 740 `#[test]`s (December 2026, after #679 pruned them), all unit tests inside the files, plus one integration test, `tests/probe_shift.rs`, that reruns them with every origin shifted; no property-test crate.
 - **How it is checked.** CI's `engine-core` job runs the lib tests as is and under `PROBE_SHIFT`, split over ten shards
   by `scripts/core-tests.mjs` (the test profile, `opt-level = 2`, overflow checks on; no debug info, incremental
   compilation or ThinLTO), and skips both when `engine/core` matches a run that passed. `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
   **Clippy never runs on `engine/core`**; it runs with `-D warnings` only on `master/`. CI's `engine-types` job
   runs `npx tsc --noEmit` on `engine/`.
-- **The wasm edge.** 317 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
-  280 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs`, 2 in `abi_check.rs` (the layout table `test/ffi-abi.mjs` reads) and
+- **The wasm edge.** 390 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
+  286 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs`, 10 in `source_gate.rs`, 7 in `crash_field.rs`, 50 in the hero mesh modules (`hero_topology.rs` 36,
+  `hero_format.rs` 8, `hero_preqem.rs` 6), 2 in `abi_check.rs` (the layout table `test/ffi-abi.mjs` reads) and
   1 in `bodies/living.rs` (`crush_depth_for_impact_export`, for `test/wasm-parity.mjs`) (one, `melee_pose`, is `pub unsafe extern "C"`
   with a `# Safety` contract). Most state is one `thread_local!` `RefCell<Instance>` reached by
   `INSTANCE.with_borrow_mut`; about ten more `thread_local!` blocks hold their own state (`bay.rs`'s packs and

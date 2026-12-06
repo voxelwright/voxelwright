@@ -47,12 +47,23 @@ export interface FineCore {
   bake_mr_room(bytes: number): number
   bake_mesh(long: number, pad: number, upAxis: number, flags: number, fitTall: number, fitWide: number, bilateralIters: number, creaseCos: number, paintKind: number): number
   bake_posed_verts_ptr(): number
+  bake_normal_axes_ptr(): number
   bake_metrics_ptr(): number
   bake_raster_views(texW: number, texH: number, mrW: number, mrH: number, scale: number): number
   bake_views_rgba_ptr(): number
   bake_views_mr_ptr(): number
   bake_views_norm_ptr(): number
   bake_view_dims_ptr(): number
+  gate_positions_room(floats: number): number
+  gate_normals_ptr(): number
+  gate_uvs_room(floats: number): number
+  gate_indices_room(count: number): number
+  gate_raster(w: number, h: number, d: number, scale: number): number
+  gate_depth_ptr(): number
+  gate_normal_ptr(): number
+  gate_uv_ptr(): number
+  gate_dims_ptr(): number
+  gate_release(): void
 }
 
 export interface FineCoupeParams {
@@ -403,6 +414,8 @@ export interface BakeMeshOptions {
   long?: number
   pad?: number
   upAxis?: number
+  /** Select the verified largest closed component after posing the full source. */
+  largestComponentOnly?: boolean
   flipFront?: boolean
   symmetrize?: boolean
   fitTall?: number
@@ -416,6 +429,7 @@ export interface BakedMeshResult {
   size: [number, number, number]
   cells: Uint16Array<ArrayBuffer>
   surface: Uint32Array<ArrayBuffer>
+  normalAxes?: Float32Array
   posedVerts: Float32Array<ArrayBuffer>
   metrics: {
     rawTallRatio: number
@@ -433,6 +447,17 @@ export interface BakedMeshResult {
   }
 }
 
+/**
+ * Why a bake step that needs `core.wasm` got nothing back, saying what to run (the one owner of these words): a fresh
+ * worktree has no `engine/page/core.wasm`, and a bare "failed" sent people hunting.
+ */
+export function describeCoreFailure(step: string, status: { mode: 'wasm' | 'ts'; error: string | null } = fineCoreStatus()): string {
+  if (status.mode !== 'wasm') {
+    return `${step} failed: engine/page/core.wasm is not loaded (${status.error ?? 'not found'}); build it with \`npm --prefix engine run core\``
+  }
+  return `${step} failed: core.wasm rejected the mesh (no triangles, or none left after the pose)`
+}
+
 /** Runs the Rust/Wasm true-surface mesh baker (`core/src/bake.rs`, #262) on triangle geometry. */
 export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: BakeMeshOptions = {}): BakedMeshResult | null {
   const c = getFineCore()
@@ -441,7 +466,7 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
   wasmView(Float32Array, c.memory, vPtr, verts.length).set(verts)
   const iPtr = c.bake_indices_room(indices.length)
   wasmView(Uint32Array, c.memory, iPtr, indices.length).set(indices)
-  const flags = (opts.flipFront ? 1 : 0) | (opts.symmetrize === false ? 0 : 2)
+  const flags = (opts.flipFront ? 1 : 0) | (opts.symmetrize === false ? 0 : 2) | (opts.largestComponentOnly ? 4 : 0)
   const ok = c.bake_mesh(
     opts.long ?? 188,
     opts.pad ?? 3,
@@ -465,6 +490,9 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
     cells,
     surface,
     posedVerts,
+    ...(opts.largestComponentOnly
+      ? { normalAxes: wasmView(Float32Array, c.memory, c.bake_normal_axes_ptr(), 9).slice() }
+      : {}),
     metrics: {
       rawTallRatio: m[3],
       rawWideRatio: m[4],
@@ -524,5 +552,48 @@ export function wasmBakeRasterViews(
     rgba: wasmView(Uint8Array, c.memory, c.bake_views_rgba_ptr(), totalPx * 4).slice(),
     mr: wasmView(Uint8Array, c.memory, c.bake_views_mr_ptr(), totalPx * 4).slice(),
     norm: wasmView(Uint8Array, c.memory, c.bake_views_norm_ptr(), totalPx * 4).slice(),
+  }
+}
+
+export interface GateViewsResult {
+  /** Width and height of `right, left, top, front, rear`, in pixels. */
+  dims: [[number, number], [number, number], [number, number], [number, number], [number, number]]
+  /** Per pixel distance from the view's near face, in pixels; Infinity where nothing is drawn. */
+  depth: Float32Array<ArrayBuffer>
+  /** Per pixel unit interpolated vertex normal (xyz; zeros where nothing is drawn). */
+  normal: Float32Array<ArrayBuffer>
+  /** Per pixel interpolated uv. */
+  uv: Float32Array<ArrayBuffer>
+}
+
+const GATE_REFUSALS: Record<number, string> = { 2: 'bad sizes, scale or array lengths', 3: 'an index past the vertex count', 4: 'a position that is not finite' }
+
+/**
+ * Draws a mesh (positions in cells inside `size`) into the bake's five orthographic views with f32 depth,
+ * interpolated vertex normals and uv (`core/src/source_gate.rs`, #584). Returns null without `core.wasm`; throws on
+ * input the core refuses.
+ */
+export function wasmGateRaster(positions: Float32Array, normals: Float32Array, uvs: Float32Array | null, indices: Uint32Array, size: readonly [number, number, number], scale: number): GateViewsResult | null {
+  const c = getFineCore()
+  if (!c || typeof c.gate_raster !== 'function') return null
+  try {
+    wasmView(Float32Array, c.memory, c.gate_positions_room(positions.length), positions.length).set(positions)
+    wasmView(Float32Array, c.memory, c.gate_normals_ptr(), normals.length).set(normals)
+    const uvPtr = c.gate_uvs_room(uvs?.length ?? 0)
+    if (uvs?.length) wasmView(Float32Array, c.memory, uvPtr, uvs.length).set(uvs)
+    wasmView(Uint32Array, c.memory, c.gate_indices_room(indices.length), indices.length).set(indices)
+    const code = c.gate_raster(size[0], size[1], size[2], scale)
+    if (code !== 1) throw new Error(`gate_raster refused the mesh: ${GATE_REFUSALS[code] ?? `code ${code}`}`)
+    const d = wasmView(Uint32Array, c.memory, c.gate_dims_ptr(), 10).slice()
+    const dims = [0, 1, 2, 3, 4].map((k) => [d[k * 2], d[k * 2 + 1]]) as GateViewsResult['dims']
+    const px = dims.reduce((s, [w, h]) => s + w * h, 0)
+    return {
+      dims,
+      depth: wasmView(Float32Array, c.memory, c.gate_depth_ptr(), px).slice(),
+      normal: wasmView(Float32Array, c.memory, c.gate_normal_ptr(), px * 3).slice(),
+      uv: wasmView(Float32Array, c.memory, c.gate_uv_ptr(), px * 2).slice(),
+    }
+  } finally {
+    c.gate_release()
   }
 }

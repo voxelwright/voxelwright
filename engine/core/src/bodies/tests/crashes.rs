@@ -105,20 +105,23 @@ fn shattered_vehicle_shards_pass_to_dust_and_extinguish_lamps() {
     bodies.shatter(whole);
     assert!(!bodies.list.is_empty(), "shattered vehicle should spawn tumbling shards");
     for shard in &bodies.list {
-        assert!(shard.passing, "vehicle wreck shards must be marked passing so they never bake into roads");
+        assert!(shard.persist_sleep && !shard.passing, "vehicle wreck pieces must persist_sleep without baking into roads");
         assert!(
             !shard.cells.iter().any(|&c| material(c) == crate::kinds::LAMP),
             "vehicle wreck shards must extinguish LAMP voxels"
         );
     }
-    // Advance until all shards come to rest and verify zero permanent road edits were baked.
+    // Advance until all shards come to rest sleeping in place and verify zero permanent road edits were baked.
     for _ in 0..400 {
         bodies.advance(0.05);
-        if bodies.list.is_empty() {
+        if !bodies.list.is_empty() && bodies.list.iter().all(|b| b.asleep) {
             break;
         }
     }
-    assert!(bodies.list.is_empty(), "passing vehicle shards should settle into dust and clear");
+    assert!(
+        !bodies.list.is_empty() && bodies.list.iter().all(|b| b.asleep),
+        "persistent vehicle wreck pieces should settle asleep intact in place"
+    );
     assert_eq!(
         bodies.ground.edits.len(),
         edits_before,
@@ -587,7 +590,9 @@ fn a_scene_goes_the_same_wherever_places_are_counted_from() {
         bodies.list.push(Body::new(3, block([3, 3, 3], kind(crate::kinds::STEEL, OWN)), [3, 3, 3], [X - 30, ground + 1, Z + 8]).seat(origin));
         let hook = [(X + 43) as f32, (ground + 80) as f32, Z as f32 + 1.0];
         assert_ne!(bodies.add_rope(0, 2, hook, [(X + 43) as f32, (ground + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
-        let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 40) as f32], 0.0);
+        // Clear of the car's way (z 30 to 48): cars are solid to ragdolls (#704), and a car running someone down goes
+        // one way or another with the last bit of a place, which is not what this scene measures.
+        let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 70) as f32], 0.0);
         let (mut put, mut struck, mut ball) = (Vec::new(), 0, [0.0f64; 3]);
         for frame in 0..150 {
             if hops {
@@ -679,4 +684,85 @@ fn a_scene_goes_the_same_wherever_places_are_counted_from() {
         let from_hook = (0..3).map(|k| (plank[k] - run.4[k] as f64).powi(2)).sum::<f64>().sqrt();
         assert!(from_hook < 26.0 && plank[1] > run.5 as f64 + 30.0, "the plank hangs from its hook: {plank:?}, {from_hook} from it");
     }
+}
+
+/// Someone a car strikes is not left lying inside it (#704: a pedestrian lay across a wrecked racer's boot, half in
+/// it). A ragdoll made where a car's boot is, as the page makes one at the feet of a person the car has just reached,
+/// is put out of the hull and lies on the car or beside it, not in or under it.
+#[test]
+fn a_ragdoll_is_never_left_inside_a_car() {
+    use crate::ragdoll::BoneId;
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let car = living::tests::car(&mut bodies, low);
+    for _ in 0..60 { bodies.advance(1.0 / 60.0); }
+    // The middle of the boot, inside its shell: local x 5 of 42 (the cabin is 10..30), y 3 of 10, z 9 of 18.
+    let at = { let b = living::tests::the(&bodies, car); bodies.origin.told(add(b.pos, turn(b.rot, sub([5.0, 3.0, 9.0], b.com)))) };
+    let id = bodies.ragdoll_spawn(at, 0.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [0.0, -40.0, 30.0], 0.0));
+    for _ in 0..4 * 60 { bodies.advance(1.0 / 60.0); }
+    let b = living::tests::the(&bodies, car);
+    let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(r.ragdoll.bones.iter().filter(|bone| b.holds_place(bone.pos)).count(), 0, "4 s on, no bone of the ragdoll is inside the car");
+    let lying = r.ragdoll.bones[BoneId::Pelvis.index()].pos;
+    assert!(lying[1] >= b.pos[1] - 6.0, "it lies on the street or the car, not under it: pelvis {lying:?}, car {:?}", b.pos);
+}
+
+/// One at rest on a car's roof wakes when what is under it changes, and is not held up where the car was (#704): the
+/// car drives off, a race puts it back on the course (a place at rest, no speed to see), or it is taken away.
+#[test]
+fn a_ragdoll_on_a_car_that_goes_wakes() {
+    use crate::ragdoll::BoneId;
+    for how in ["drives off", "is put elsewhere", "is taken away"] {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let car = living::tests::car(&mut bodies, low);
+        for _ in 0..60 { bodies.advance(1.0 / 60.0); }
+        let at = { let b = living::tests::the(&bodies, car); bodies.origin.told(add(b.pos, turn(b.rot, sub([20.0, 10.5, 9.0], b.com)))) };
+        let id = bodies.ragdoll_spawn(at, 0.0);
+        assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [0.0, -3000.0, 0.0], 0.0));
+        let pelvis = |bodies: &Bodies| bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll.bones[BoneId::Pelvis.index()].pos;
+        let mut rested = false;
+        for _ in 0..30 * 60 {
+            bodies.advance(1.0 / 60.0);
+            if bodies.ragdolls.iter().find(|r| r.id == id).unwrap().resting() { rested = true; break }
+        }
+        let middle = living::tests::the(&bodies, car).pos[1];
+        assert!(rested && pelvis(&bodies)[1] > middle, "{how}: it came to rest on the car: rested {rested}, pelvis {:?}, car middle at {middle}", pelvis(&bodies));
+        for _ in 0..10 { bodies.advance(1.0 / 60.0); }
+        match how {
+            "drives off" => { assert!(bodies.kick(car, [250.0, 0.0, 0.0])) }
+            "is put elsewhere" => { let b = living::tests::the(&bodies, car); let (p, r) = (bodies.origin.told(add(b.pos, [300.0, 0.0, 0.0])), b.rot); assert!(bodies.place(car, p, r)) }
+            _ => { let i = bodies.list.iter().position(|b| b.id == car).unwrap(); bodies.take_out(i, true); }
+        }
+        for _ in 0..2 * 60 { bodies.advance(1.0 / 60.0); }
+        assert!(pelvis(&bodies)[1] < middle - 2.0, "{how}: the car went from under it and it fell: pelvis {:?}, car middle was at {middle}", pelvis(&bodies));
+    }
+}
+
+/// A car that runs someone down at speed throws them, and leaves none of them inside it and none flying off at a
+/// speed no blow gave (#704): the person is made inside the hull of a car at 200 cells a second (72 km/h).
+#[test]
+fn a_car_at_speed_through_a_ragdoll_throws_it_sanely() {
+    use crate::ragdoll::BoneId;
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let car = living::tests::car(&mut bodies, low);
+    for _ in 0..30 { bodies.advance(1.0 / 60.0); }
+    bodies.kick(car, [200.0, 0.0, 0.0]);
+    bodies.advance(1.0 / 60.0);
+    let at = { let b = living::tests::the(&bodies, car); bodies.origin.told(add(b.pos, turn(b.rot, sub([38.0, 1.0, 9.0], b.com)))) };
+    let id = bodies.ragdoll_spawn(at, 0.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Pelvis.index() as u32, [14000.0, 4000.0, 0.0], 0.0));
+    let mut fastest = 0.0f32;
+    for frame in 0..3 * 60 {
+        bodies.advance(1.0 / 60.0);
+        let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+        assert!(r.ragdoll.is_finite(), "frame {frame}: the ragdoll stays finite");
+        for bone in &r.ragdoll.bones { fastest = fastest.max(dot(bone.vel, bone.vel).sqrt()) }
+    }
+    let b = living::tests::the(&bodies, car);
+    let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(r.ragdoll.bones.iter().filter(|bone| b.holds_place(bone.pos)).count(), 0, "no bone is left inside the car");
+    assert!(fastest < 900.0, "no bone is flung faster than 90 m/s by being put out of the hull: {fastest}");
 }

@@ -20,6 +20,7 @@
 // `takedowns`) does not. A smash (`hit` or `roar` bringing one down) may: it happens once a breaker.
 import type { JunctionRouter } from '../junction-graph.ts'
 import { MATRIX, type Mixer, type RacingFlag } from '../sound/mixer.ts'
+import { BREAKER_SMASH, mark } from '../pace-probe.ts'
 
 // ── Units and rules ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -558,6 +559,7 @@ export class Breaker {
   private trigger(nowMs: number, kmh: number, dirX: number, dirZ: number, by: number): void {
     const bp = this.blueprint, v = kmh / 3.6, len = Math.hypot(dirX, dirZ) || 1, hx = dirX / len, hz = dirZ / len
     this.state = 'collapsing'; this.by = by; this.triggeredAt = nowMs; this.smashes++
+    mark(BREAKER_SMASH)
     this.releaseAt = nowMs + Math.round(bp.releaseSec * 1000)
     this.takenCount = 0
     // Where it falls: a topple over the fall side, a little the way it was hit; a burst the way it was hit.
@@ -617,6 +619,56 @@ export class Breaker {
     this.mass(this.landAt, q)
     return inBox(q, radius) ? HAZARD_WARN : HAZARD_NONE
   }
+}
+
+/**
+ * A breaker's blueprint as the world's own cells (#704): every voxel of the 20 cm grid becomes one box of 10 cm cells
+ * at its place beside the road, turned to the road's bearing, ready for edits.ts `boxes` (x0, x1, y0, y1, z0, z1, kind
+ * each). `groundY` is the street's height under the origin, cells.
+ *
+ * Why a walk of boxes and not a 10 cm grid: the grids are 736 to 44,460 voxels at 20 cm, under AGENTS.md's 50K line
+ * for a dense kernel in TypeScript, but 5,888 to 355,680 cells at 10 cm (a two-lane gantry), past it. The world takes
+ * boxes with a kind (the core's `Edit::Boxes`), so the stamp never makes the 10 cm grid: it walks the filled voxels
+ * (97 to 3,305) and writes one box each. A box holds every cell within a voxel's half-width (1 cell) of its centre on
+ * each axis: 2 x 2 cells across on a quarter turn, where centres fall on cell corners, and 3 x 3 at any other bearing.
+ * Neighbouring centres are `STEP` (2) cells apart, so every point between them is within a cell of one of them on both
+ * axes, and the boxes leave no hole at any bearing.
+ *
+ * `kind` replaces every voxel's own (0 takes the breaker back out of the world); `only` keeps the voxels inside a box of
+ * the blueprint's (a pillar's weak band: the cut that brings it down).
+ */
+/** How near a cell's edge (cells) a turned centre may land and still be on it: a quarter turn's arithmetic error. */
+const EDGE = 1e-6
+export function stampBoxes(b: Breaker, groundY: number, kind?: number, only?: Box): { data: Int32Array; box: [number, number, number, number, number, number] } {
+  const g = b.blueprint.grid, [w, h, d] = g.size, [ox, , oz] = g.origin
+  let n = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    if (!g.cells[x + w * (z + d * y)]) continue
+    if (only && (x < only[0] || y < only[1] || z < only[2] || x >= only[3] || y >= only[4] || z >= only[5])) continue
+    n++
+  }
+  const data = new Int32Array(n * 7)
+  const box: [number, number, number, number, number, number] = [1 << 30, 1 << 30, 1 << 30, -(1 << 30), -(1 << 30), -(1 << 30)]
+  let i = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    const k = g.cells[x + w * (z + d * y)]
+    if (!k) continue
+    if (only && (x < only[0] || y < only[1] || z < only[2] || x >= only[3] || y >= only[4] || z >= only[5])) continue
+    // The voxel's centre in the breaker's frame (cells): along the road, up, and toward its fall side.
+    const lx = (x + 0.5 - ox) * STEP, lz = (z + 0.5 - oz) * STEP
+    const cx = b.ox + b.ax * lx + b.fx * lz, cz = b.oz + b.az * lx + b.fz * lz, half = STEP / 2
+    const x0 = Math.floor(cx - half + EDGE), x1 = Math.ceil(cx + half - EDGE), z0 = Math.floor(cz - half + EDGE), z1 = Math.ceil(cz + half - EDGE), y0 = groundY + y * STEP
+    data[i] = x0; data[i + 1] = x1; data[i + 2] = y0; data[i + 3] = y0 + STEP; data[i + 4] = z0; data[i + 5] = z1
+    data[i + 6] = kind ?? k
+    if (x0 < box[0]) box[0] = x0
+    if (y0 < box[1]) box[1] = y0
+    if (z0 < box[2]) box[2] = z0
+    if (x1 > box[3]) box[3] = x1
+    if (y0 + STEP > box[4]) box[4] = y0 + STEP
+    if (z1 > box[5]) box[5] = z1
+    i += 7
+  }
+  return { data, box }
 }
 
 // A box on the ground and a point, in one Float64Array: what `mass` writes, then the point asked about. Hot paths pass

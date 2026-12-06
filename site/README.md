@@ -2,7 +2,7 @@
 
 The owner's personal site: the front page at zahynailo.dev and the blog under `/blog/`. A small custom static generator in Node, with no framework. Every page is published twice, as HTML for people and as Markdown for agents, and every page is drawn with the Voxelmorphism kit from `../engine/kit`.
 
-[The site guide](../guide/site.md) explains what the build writes, the embeds, the `ai-session/1` format, feature flags, the kit and the landing. [The deploy guide](../guide/deploy.md) explains how `dist/` reaches zahynailo.dev.
+[The site guide](../guide/site.md) explains what the build writes (the front page at `/` and `/lite/`), the realm's first view that [deploy](../deploy/landing.mjs) lays over `/`, the embeds, the `ai-session/1` format, feature flags, the kit and the older landing. [The deploy guide](../guide/deploy.md) explains how `dist/` reaches zahynailo.dev.
 
 ## Commands
 

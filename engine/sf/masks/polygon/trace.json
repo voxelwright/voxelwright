@@ -1,0 +1,360 @@
+{
+ "review": "Bare stainless studio source (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen and roof glass as one sheet, front and rear door glass each side (the B-pillar stays trim, the mirrors are not glass); the full-width front light bar and the two lamp strips at the bumper's top corners; the full-width tail lamp bar; the bed's roll cover as trim; the plate in the rear bumper's recess; the source's mark on the windscreen sits under the glass. Arches, rockers and bumpers are dark trim from the seed. Mask written back from the semantic cut.",
+ "seed": {
+  "trimLum": 92
+ },
+ "shapes": [
+  {
+   "views": [
+    "front"
+   ],
+   "cls": "GLASS",
+   "poly": [
+    [
+     84,
+     20
+    ],
+    [
+     300,
+     20
+    ],
+    [
+     329,
+     98
+    ],
+    [
+     55,
+     98
+    ]
+   ]
+  },
+  {
+   "views": [
+    "front"
+   ],
+   "cls": "LAMP",
+   "poly": [
+    [
+     48,
+     128
+    ],
+    [
+     100,
+     133.5
+    ],
+    [
+     150,
+     136
+    ],
+    [
+     192,
+     137
+    ],
+    [
+     192,
+     141.5
+    ],
+    [
+     100,
+     141.5
+    ],
+    [
+     48,
+     137.5
+    ]
+   ],
+   "mirror": true
+  },
+  {
+   "views": [
+    "front"
+   ],
+   "cls": "LAMP",
+   "poly": [
+    [
+     48,
+     190.5
+    ],
+    [
+     129,
+     190.5
+    ],
+    [
+     129,
+     195.5
+    ],
+    [
+     48,
+     195.5
+    ]
+   ],
+   "mirror": true
+  },
+  {
+   "views": [
+    "rear"
+   ],
+   "cls": "LAMP",
+   "poly": [
+    [
+     51,
+     98.5
+    ],
+    [
+     333,
+     98.5
+    ],
+    [
+     333,
+     117.5
+    ],
+    [
+     51,
+     117.5
+    ]
+   ]
+  },
+  {
+   "views": [
+    "rear"
+   ],
+   "cls": "TRIM",
+   "poly": [
+    [
+     84,
+     44
+    ],
+    [
+     306,
+     44
+    ],
+    [
+     306,
+     96
+    ],
+    [
+     84,
+     96
+    ]
+   ]
+  },
+  {
+   "views": [
+    "top"
+   ],
+   "cls": "TRIM",
+   "poly": [
+    [
+     36,
+     78
+    ],
+    [
+     311,
+     78
+    ],
+    [
+     311,
+     302
+    ],
+    [
+     36,
+     302
+    ]
+   ]
+  },
+  {
+   "views": [
+    "top"
+   ],
+   "cls": "GLASS",
+   "poly": [
+    [
+     522,
+     84
+    ],
+    [
+     752,
+     55
+    ],
+    [
+     772,
+     100
+    ],
+    [
+     784,
+     192
+    ],
+    [
+     772,
+     284
+    ],
+    [
+     752,
+     329
+    ],
+    [
+     522,
+     301
+    ]
+   ]
+  },
+  {
+   "views": [
+    "left"
+   ],
+   "cls": "GLASS",
+   "poly": [
+    [
+     327,
+     52
+    ],
+    [
+     447,
+     38.5
+    ],
+    [
+     441,
+     93
+    ],
+    [
+     325,
+     93
+    ]
+   ]
+  },
+  {
+   "views": [
+    "left"
+   ],
+   "cls": "GLASS",
+   "poly": [
+    [
+     492,
+     34.5
+    ],
+    [
+     520,
+     31.5
+    ],
+    [
+     762,
+     111
+    ],
+    [
+     640,
+     100
+    ],
+    [
+     497,
+     97
+    ]
+   ]
+  },
+  {
+   "views": [
+    "left"
+   ],
+   "cls": "PAINT",
+   "poly": [
+    [
+     593,
+     74
+    ],
+    [
+     612,
+     70
+    ],
+    [
+     628,
+     73
+    ],
+    [
+     642,
+     88
+    ],
+    [
+     644,
+     106
+    ],
+    [
+     632,
+     112
+    ],
+    [
+     600,
+     112
+    ],
+    [
+     592,
+     100
+    ]
+   ],
+   "when": "light"
+  },
+  {
+   "views": [
+    "left"
+   ],
+   "cls": "TRIM",
+   "poly": [
+    [
+     593,
+     74
+    ],
+    [
+     612,
+     70
+    ],
+    [
+     628,
+     73
+    ],
+    [
+     642,
+     88
+    ],
+    [
+     644,
+     106
+    ],
+    [
+     632,
+     112
+    ],
+    [
+     600,
+     112
+    ],
+    [
+     592,
+     100
+    ]
+   ],
+   "when": "dark"
+  },
+  {
+   "views": [
+    "rear"
+   ],
+   "cls": "PLATE",
+   "poly": [
+    [
+     147,
+     197
+    ],
+    [
+     243,
+     197
+    ],
+    [
+     243,
+     213
+    ],
+    [
+     147,
+     213
+    ]
+   ]
+  }
+ ]
+}

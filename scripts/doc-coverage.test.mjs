@@ -350,7 +350,7 @@ test('docs.mjs inventory includes guide/*.mdx pages', () => {
   try {
     git(scratch, 'init', '-b', 'main')
     mkdirSync(join(scratch, 'scripts'), { recursive: true })
-    for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs']) {
+    for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs', 'json-merge.mjs']) {
       copyFileSync(join(REPO_ROOT, 'scripts', file), join(scratch, 'scripts', file))
     }
     writeFile(scratch, 'home/package.json', '{}\n')

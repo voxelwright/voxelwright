@@ -1,0 +1,119 @@
+// The hosted Car Podium as a static folder (studio.voxelwright.world): the engine's page bundled from this checkout
+// (sf/bundle.mjs) with page/podium.ts in front of it, and the published cars beside it. Any host of plain files serves it.
+//
+//   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>]
+//
+// The car is what the workbench bake wrote (`<workbench dir>/suv.json`): its JSON and every content-named sidecar it
+// names (`<sha256>.hms`, `<sha256>.png`), each checked against its name, copied to `car/`. Provenance and the bake's
+// other files stay behind: they are the workshop's. deploy/studio.mjs publishes the folder for one commit.
+import { createHash } from 'node:crypto'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { bundlePage } from '../sf/bundle.mjs'
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const fail = (why) => { console.error(`podium/build: ${why}`); process.exit(1) }
+const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim()
+
+/** Reads every value of a required, repeatable CLI option in the supplied order. */
+export function all(option, argv = process.argv.slice(2)) {
+  const values = []
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== option) continue
+    const file = argv[++i]
+    if (!file || file.startsWith('--')) throw new Error(`${option} needs a value`)
+    values.push(file)
+  }
+  if (!values.length) throw new Error(`pass ${option} with at least one value`)
+  return values
+}
+
+/** The radio uses these site-root URLs for its lock-screen artwork (page/pwa.ts). */
+export function copyRadioIcons(out) {
+  const dir = join(out, 'icons')
+  mkdirSync(dir, { recursive: true })
+  for (const icon of ['icon-192.png', 'icon-512.png']) {
+    copyFileSync(join(root, '..', 'deploy', 'icons', icon), join(dir, icon))
+  }
+}
+
+/** Every content-named sidecar a baked car's JSON names, wherever in it (heroMesh, heroLod1, subMeshes, the mask). */
+export function carSidecars(doc) {
+  const found = new Set()
+  const walk = (v) => {
+    if (typeof v === 'string') { if (/^[0-9a-f]{64}\.(hms|png)$/.test(v)) found.add(v) }
+    else if (Array.isArray(v)) v.forEach(walk)
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk)
+  }
+  walk(doc)
+  return [...found].sort()
+}
+
+/** Copies a baked car's JSON and its sidecars into `dir`, each sidecar checked against the hash it is named by. */
+export function copyCar(carJson, dir) {
+  const doc = JSON.parse(readFileSync(carJson, 'utf8'))
+  if (!doc.body || !doc.size || !doc.motor) throw new Error(`${carJson} is not a baked car (no body, size or motor)`)
+  mkdirSync(dir, { recursive: true })
+  const name = basename(carJson)
+  copyFileSync(carJson, join(dir, name))
+  const files = carSidecars(doc)
+  for (const file of files) {
+    const from = join(dirname(carJson), file)
+    if (!existsSync(from)) throw new Error(`${name} names ${file}, which is not beside it`)
+    const bytes = readFileSync(from)
+    if (createHash('sha256').update(bytes).digest('hex') !== file.slice(0, 64)) throw new Error(`${file} does not hash to its name`)
+    writeFileSync(join(dir, file), bytes)
+  }
+  return { file: name, name: doc.name ?? name.replace(/\.json$/, ''), sidecars: files.length }
+}
+
+async function main() {
+  const out = resolve(root, arg('out', 'dist-podium'))
+  const carFiles = all('--car')
+  if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core -- --release')
+  const esbuild = (() => {
+    for (const dir of [root, join(dirname(root), 'site'), join(dirname(root), 'deploy')]) {
+      const pkg = join(dir, 'node_modules/esbuild/package.json')
+      if (existsSync(pkg)) return createRequire(join(dir, 'package.json'))('esbuild')
+    }
+    return fail('esbuild not found: the engine bundles with the esbuild in site/ or deploy/, so run npm ci --prefix site')
+  })()
+  const commit = arg('commit', null) ?? git('rev-parse', 'HEAD')
+  const branch = arg('branch', null) ?? git('rev-parse', '--abbrev-ref', 'HEAD')
+  const subject = git('log', '-1', '--format=%s', commit)
+  const date = git('log', '-1', '--format=%cI', commit)
+
+  rmSync(out, { recursive: true, force: true })
+  mkdirSync(out, { recursive: true })
+  copyRadioIcons(out)
+  const { bundleCount, entryFiles } = await bundlePage({ root, out, esbuild, extra: { podium: 'page/podium.ts' }, fail })
+  const cars = carFiles.map((source, i) => {
+    const dir = i === 0 ? 'car' : `car/${i + 1}`
+    const made = copyCar(source, join(out, dir))
+    return { car: `${dir}/${encodeURIComponent(made.file)}`, carName: made.name }
+  })
+
+  const page = readFileSync(join(root, 'page/index.html'), 'utf8')
+  const script = '<script type="module" src="/page/main.ts"></script>'
+  if (!page.includes(script)) fail('page/index.html no longer loads /page/main.ts as its one script: change the build')
+  const record = { commit, branch, subject, date, ...cars[0], cars }
+  cpSync(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'), { recursive: true })
+  const loader = readFileSync(join(root, 'podium/loading.html'), 'utf8')
+  const html = page
+    .replace('<body>', () => `<body>
+${loader}`)
+    .replace('<title>Village engine</title>', `<title>Car Podium · ${cars[0].carName.replace(/[&<>"]/g, '')}</title><link rel="icon" href="data:,"><meta name="robots" content="noindex"><link rel="modulepreload" href="./assets/${entryFiles.main}">`)
+    .replace(script, () => `<script type="application/json" id="podium">${JSON.stringify(record).replace(/</g, '\\u003c')}</script>\n<script type="module" src="./assets/${entryFiles.podium}"></script>\n<script type="module" src="./assets/${entryFiles.main}"></script>`)
+  writeFileSync(join(out, 'index.html'), html)
+  writeFileSync(join(out, 'build.json'), `${JSON.stringify({ ...record, builtAt: new Date().toISOString() }, null, 1)}\n`)
+
+  const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+  const outputFiles = files(out), bytes = outputFiles.reduce((n, f) => n + statSync(f).size, 0)
+  console.log(`${relative(process.cwd(), out).split(sep).join('/') || '.'}: ${commit.slice(0, 12)} (${branch}), ${bundleCount} chunks, ${cars.map((c) => c.carName).join(', ')}, ${outputFiles.length} files, ${(bytes / 1048576).toFixed(1)} MB`)
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) await main()

@@ -1,6 +1,6 @@
 // Verifies the lower-window effects below the sky-gap drone video screen (#133, page/eggs-pictures.ts,
 // page/realm-ui.ts, page/eggs.ts):
-//   - Settings toggle (`Window glow`: Ambient [default], EQ, Off), persistence in `localStorage` (`village.windowEffect`),
+//   - Settings toggle (`Window glow`: Ambient [default], EQ, Off), persistence in the save (`save.prefs` `village.windowEffect`),
 //     and clean layout across desk (1440x900), upright phone (390x844), and landscape phone (844x390).
 //   - Live switching while a video egg plays:
 //       * `off`       flat dim outside framing below `march.screen.rect[3]`
@@ -176,7 +176,7 @@ try {
   const eqLabel = await phone.locator('#realm .window-fx label:has(input[value="equalizer"])').boundingBox()
   await phone.touchscreen.tap(eqLabel.x + eqLabel.width / 2, eqLabel.y + eqLabel.height / 2)
   await phone.waitForTimeout(300)
-  const persisted = await phone.evaluate(() => ({ mode: globalThis.engine.windowEffect, stored: localStorage.getItem('village.windowEffect') }))
+  const persisted = await phone.evaluate(() => ({ mode: globalThis.engine.windowEffect, stored: globalThis.engine.save.prefs.getItem('village.windowEffect') }))
   check(persisted.mode === 'equalizer' && persisted.stored === 'equalizer', `tapping EQ in Settings switches live and persists (${JSON.stringify(persisted)})`)
   await phone.touchscreen.tap(gearBox.x + gearBox.width / 2, gearBox.y + gearBox.height / 2)
   await phone.waitForTimeout(900)
@@ -202,7 +202,7 @@ try {
   await phone.screenshot({ path: join(shots, 'phone-doom-off.png') })
 
   // Restore default 'ambilight' and test clean stop
-  await phone.evaluate(() => { globalThis.engine.windowEffect = 'ambilight'; globalThis.engine.eggs.undo(true); localStorage.removeItem('village.windowEffect') })
+  await phone.evaluate(() => { globalThis.engine.windowEffect = 'ambilight'; globalThis.engine.eggs.undo(true); globalThis.engine.save.prefs.removeItem('village.windowEffect') })
   check(phoneErrors.length === 0, `no errors on portrait phone (${phoneErrors.slice(0, 2).join(' | ') || 'clean'})`)
   results.phone = { panelPhone, ambilightRick, offRick, eqRick1, eqRick2, eqDelta }
 

@@ -10,6 +10,7 @@ import type { Link, Someone } from './link.ts'
 import type { Doing, People, Person } from './people.ts'
 import { runningAt, strideAt } from './people.ts'
 import { NAMED, type Move } from './moves.ts'
+import { save } from './save.ts'
 
 interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; shown: [number, number, number]; yaw: number; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
 
@@ -22,9 +23,9 @@ const REST: Move = { keys: [{ t: 0 }], hold: true }
 export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number] }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null } {
   const asked = new URLSearchParams(location.search).get('name')
   let kept = ''
-  try { kept = localStorage.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }
+  try { kept = save.prefs.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }
   const name = (asked || kept || `guest ${far.me.slice(0, 3)}`).slice(0, 24)
-  try { if (asked) localStorage.setItem('village.name', name) } catch { /* the same */ }
+  try { if (asked) save.prefs.setItem('village.name', name) } catch { /* the same */ }
   const others = new Map<string, Other>()
   let spoke: { by: string; at: readonly [number, number, number]; until: number } | null = null
   far.onhere = (who) => {
