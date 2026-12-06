@@ -418,7 +418,44 @@ The experiments (`--only`): `sweep` (every station at scales 0.35, 0.5, 0.7 and 
 
 The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `--quiet-within` seconds for every turn (`kit.quiet`) and holds them for all but the race. A number measured beside another holder is marked `C` in the tables with who it was.
 
-LEDGER_READING
+### A reading: 5 December 2026, M1 Pro
+
+Chrome 158 on Metal, desktop tier, preset High, DPR 1, at the Quick Race's first pick (10 PM, fog 0.1, dry), every GPU turn held while measuring. The machine's load average was 80 and over from other lanes' builds, so the page's own thread figures are an upper bound. All figures are ms a frame. This is one reading on one machine; run the command for today's.
+
+**The frame is the GPU's, and half of it does not shrink with the render scale.** On a 1920x1080 canvas, three repeats of each within 3 ms:
+
+| Station (metres along the rail) | Scale 0.35 | 0.5 | 0.7 | 1.0 | Fitted |
+|---|---|---|---|---|---|
+| Start line (0) | 25.2 | 35.5 | 53.7 | 92.2 | 16.2 + 36.7 a render megapixel |
+| Embarcadero (240) | 24.7 | 33.8 | 50.2 | 85.9 | 16.2 + 33.6 |
+| Tunnel (1,900) | 27.5 | 40.1 | 61.5 | 105.3 | 17.5 + 42.6 |
+| Broadway uphill (4,440) | 26.2 | 38.8 | 59.7 | 102.3 | 16.7 + 41.6 |
+
+The page as it runs drew a frame every 25 to 29 ms at 0.35 and every 34 to 42 ms at 0.5, within 2 ms of the bursts. This thread's work was 3 to 6 ms of it. With the same sweep on a 1280x720 canvas (11.8 + 33.1 a megapixel), the Embarcadero fits **7.8 + 33.5 a render megapixel + 4.1 an output megapixel**: the canvas's own pixels cost, whatever the render scale. That predicts 19.3 ms for a 1280x720 canvas at scale 0.5, and the burst there was 19.7. A 3440x1440 canvas was not measured: the page drew nothing once the canvas was that size in a window on a 1920x1080 screen, and why was not found.
+
+**What each part saves when it alone is left out**, at scale 0.5 of 1920x1080 (960x540), three repeats, with the range of the three:
+
+| Part (`engine.off`) | Embarcadero, of 32.4 | Tunnel, of 39.6 | It grows with |
+|---|---|---|---|
+| `shade`: the march's shading pass | 9.9 (0.4) | 10.7 (2.2) | render pixels; lights and GI are looked up inside it |
+| `taa`: the resolve, and the bloom shrinks to the render's size | 7.2 (1.4) | 7.3 (2.6) | output pixels: 2.9 an output megapixel on its own clock |
+| `lights`: local lights, which also stops ReSTIR and the cluster cull | 5.0 (0.4) | 6.2 (2.5) | lamps in reach (88 and 133 here) and render pixels |
+| `gi` | 5.0 (1.2) | 6.4 (0.7) | fixed cascades (1.5 to 3.8 on the clock), then half-size pixels |
+| `gi+restir` | 5.9 (1.1) | 7.7 (0.7) | |
+| `far`: the far model | 2.4 (0.5) | not measured | |
+| `pieces`: cars and loose pieces | 1.7 (1.0) | 1.1 (2.4) | cars in view |
+| `froxelFog`: the froxel volume, less the plain fog drawn in its place | 1.6 (1.3) | 1.1 (1.1) | fixed grid; in every race frame, since every race preset has fog |
+| `restir` | 1.4 (1.9) | 1.8 (0.7) | half-size pixels |
+| `refl`, `wheels`, `under`, `people`, `signs`, `water`, `grass`, `puffs`, `skyLut` | each under 0.6 | `refl` 0.4 | |
+| `shedAll`: the governor's three quality steps | 0.2 (1.2) | not measured | at most about 1 ms standing; the sun tiles' half is untested moving |
+
+These savings overlap and do not add up: the light loop and the GI lookup run inside the shading, so the shading's 9.9 holds part of the lights' 5.0. The frame clock's own spans there: the march 23.6 (72% of the frame), TAA 6.2, GI 3.0, the froxel fog 4.0, GTAO 0.3, the cluster cull 0.2. A span is from a pass's start to its end, and the fog's 4.0 against the 1.6 it saves says passes overlap on this GPU. Clouds and dynamic shadows are off at night; `hero` and `envProbe` are idle in a race until hero cars race.
+
+LEDGER_CHAIN
+
+**Speed** (the rail from 100 m, scale 0.5, as the page runs, three repeats within 1.5 ms): a frame every 34.9 ms standing, 35.4 at 60 km/h, 39.7 at 120 and 43.0 at 240. The march's span stays 24 to 25 ms at every speed, so what moving adds is outside it. This thread's work goes from 3.6 ms to 5.1, 6.1 and 7.8 (95th percentile 5, 9, 10 and 12): encoding from 1.7 to 3.8, street life from 0.8 to 1.7, `world.update` from 0.01 to 0.75. The sun's maps drew one or two tiles a frame at 0.06 to 0.66 ms each at night.
+
+LEDGER_CARS_RACE
 
 ## Invariants
 

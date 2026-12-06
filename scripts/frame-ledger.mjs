@@ -260,6 +260,8 @@ const save = () => { writeFileSync(join(out, 'ledger.json'), `${JSON.stringify(l
 
 let back = () => {}, stopServer = () => {}, browser = null, quietBack = null, heldSince = 0
 const HOLD_MS = Number(opt['hold-min']) * 60_000, REST_MS = Number(opt['rest-min']) * 60_000
+// (A runner that has gone on for an hour and a half has gone wrong: it ends, and its turns with it.)
+setTimeout(() => { console.error('frame-ledger: still running after 90 minutes: ending'); process.exit(3) }, 90 * 60_000).unref()
 const within = Number(opt['quiet-within']) * 1000
 try {
   // Every GPU turn, if they can be had, asked for before the page is opened: one that waits for every turn is let
@@ -267,7 +269,7 @@ try {
   // can go twenty minutes unanswered. Failing that, one turn, and the numbers are marked CONTENDED.
   if (within > 0) {
     say(`waiting up to ${opt['quiet-within']} s for every GPU turn (held now by: ${others().join('; ') || 'nobody'})`)
-    quietBack = await kit.quiet({ within, maxMs: 3600 * 1000 })
+    quietBack = await kit.quiet({ within, maxMs: HOLD_MS + 5 * 60_000 })
   }
   if (!quietBack) back = await kit.turn({ maxMs: 3 * 3600 * 1000 })
   heldSince = Date.now()
@@ -372,7 +374,7 @@ try {
       else if (!idleSince) idleSince = Date.now()
       if (Date.now() - began > 60_000 && idleSince && Date.now() - idleSince > 20_000) break
     }
-    quietBack = await kit.quiet({ within, maxMs: 3600 * 1000 })
+    quietBack = await kit.quiet({ within, maxMs: HOLD_MS + 5 * 60_000 })
     if (!quietBack) { back = await kit.turn({ maxMs: 3 * 3600 * 1000 }); ledger.quiet += '; then not had again, and what followed was measured beside others' }
     heldSince = Date.now()
     say(quietBack ? 'every GPU turn taken again' : 'every GPU turn could not be had again: one turn, CONTENDED')
@@ -593,9 +595,11 @@ try {
   say(`FAILED: ${error?.message ?? error}`)
   process.exitCode = 1
 } finally {
-  await browser?.close().catch(() => {})
-  stopServer()
+  // The turns first: a browser that died can leave `close` waiting for good, and a runner that waits there with
+  // every turn held stops every other lane (it did, for 25 minutes, on 2026-12-05).
   quietBack?.()
   back()
+  await Promise.race([browser?.close().catch(() => {}), sleep(5000)])
+  stopServer()
 }
 process.exit(process.exitCode ?? 0)
