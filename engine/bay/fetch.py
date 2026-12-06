@@ -19,8 +19,9 @@ SF = 'https://data.sfgov.org/resource/{id}.geojson'
 LAYERS = [('footprints', 'ynuv-fyni', 'shape'), ('streets', '3psu-pn9h', 'line'), ('addresses', '3mea-di5p', 'point'),
           ('curbs', 'emxt-b6yg', 'the_geom'), ('trees', 'tkzw-k3nq', None), ('landuse', 'c5ge-t6pj', 'the_geom')]
 # Layers asked with `within_box`, not `intersects`: whole parcels that cross a square's box would cover its roads, because
-# bake.py treats "not a parcel" as street and draws only each parcel's outer ring (Treasure Island's 2.9 km parcel, Golden Gate Park's).
-WITHIN_BOX = {'landuse'}
+# bake.py treats "not a parcel" as street and draws only each parcel's outer ring (Treasure Island's 2.9 km parcel, Golden Gate Park's);
+# and whole curb polylines that cross a square are walls the carriageway cannot cross (park paths and lake edges of 1-3 km).
+WITHIN_BOX = {'landuse', 'curbs'}
 
 
 def get(url, tries=5):
