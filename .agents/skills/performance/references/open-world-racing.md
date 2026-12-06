@@ -12,13 +12,13 @@ these are quoted or give numbers), **Listing** (only the talk's abstract, slide 
 ## Our frame, in one paragraph
 
 Measured 2026-12-05 on the M1 Pro, at the Quick Race's first pick (10 PM, fog 0.1, dry), on a 1920x1080 canvas, with
-every GPU turn held. A frame costs **16 to 17.5 ms fixed plus 34 to 43 ms a render megapixel**, the same within 1.5 ms
-at the start line, the Embarcadero, the tunnel and Broadway uphill. At the governor's floor (scale 0.5, 0.52 MP) that
+every GPU turn held. A frame costs **16 to 17.5 ms fixed plus 34 to 43 ms a render megapixel** at
+the start line, the Embarcadero, the tunnel and Broadway uphill. At the governor's floor (scale 0.5, 0.52 MP) that
 is 34 to 40 ms; the fixed part alone is the 16.7 ms of a 60 fps frame. The page's own thread spends 3 to 6 ms of work
 a frame standing and 6.4 to 7.1 ms in a race, so the frame is the GPU's. Left out one at a time at the Embarcadero at
 scale 0.5 (32.4 ms): shading 9.9 ms, the TAA resolve 7.2, local lights 5.0 (ReSTIR 1.4 of it), GI 5.0, the far model
 2.4, cars and pieces 1.7, the froxel fog 1.6 more than the plain fog that replaces it. These overlap (the light loop
-and the GI lookup are inside the shading) and do not add up; the ledger's chain gives steps that do.
+and the GI lookup are inside the shading) and do not add up; the runner's `chain` gives steps that do, and has not been run yet.
 
 ## 1. Costs that do not shrink with the render scale
 
@@ -30,7 +30,7 @@ state the resolution of each pass.
   "1/16th of the original size". Its planar water reflection is "a tiny 240x120 texture" and its reflection cubemap is
   128x128 a face.
 - Guerrilla's Decima reached 2160p on PS4 Pro by checkerboard: half the pixels a frame, resolved with the
-  anti-aliasing pass (Listing).
+  anti-aliasing pass (Listing; how it works is Recall).
 - Call of Duty: Modern Warfare shades parts of the frame at a rate "matched to how much detail the image needs" in
   software, in compute, because hardware VRS covered too few devices (Listing: Activision's abstract).
 - idTech 6 lists "Dynamic Resolution Scaling" and "Async Post Processing" in its frame-cost section (Listing: slide
@@ -66,7 +66,8 @@ shrink them (it has three: `giHalfRate`, `fogHalfRate`, `sunTilesHalfShare`).
 **Ours.** The march already draws the world at a level of detail picked per ray: a coarser level of cells where a
 cell is under `march.detail` pixels, and the far model past the boxes. It needs no LOD chain for the city. What it
 does not have is any use of speed: `detail`, the GI's amortisation and the reflection passes are the same at 0 and at
-240 km/h. The ledger's speed runs say what moving costs today; see its table.
+240 km/h. Moving costs 5 ms a frame at 120 km/h and 8 ms at 240 on a free camera, none of it in the
+march's span, which stays 24 to 25 ms: it is what streams in, not what is drawn.
 
 **Verdict.** Worth a time-boxed experiment, not a build: raise `march.detail` and shed the split reflections with
 speed, behind a switch, and measure the march's span on the speed runs. The ledger says how much the march has to
