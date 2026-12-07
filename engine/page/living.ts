@@ -12,6 +12,7 @@ import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
 import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
+import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -2581,14 +2582,29 @@ export function living(o: {
       if (riding && riding.alive && (riding.controls ?? 'drive') === 'drive') {
         emitFor(riding, lampState[2], lampState[0], lampState[1], telemetryNow?.boosting ? 1 : 0, true)
       }
-      // Also project real headlight cones & brake-light road glow for unmounted vehicles whose piece lamps are explicitly lit (e.g. workbench night scenarios).
+      // Also project real headlight cones, brake-light road glow, and police emergency strobes for all living vehicles.
       for (const car of things) {
-        if (car === riding || !car.alive || (car.controls ?? 'drive') !== 'drive') continue
+        if (!car.alive || (car.controls ?? 'drive') !== 'drive') continue
         const p = looks.get(car)?.[0]?.piece ?? o.piece(car.id)
-        const lamps = p?.lamps
-        if (!lamps) continue
-        if (lamps[2] > 0.05 || lamps[0] > 0.05 || lamps[1] > 0.05) {
-          emitFor(car, lamps[2], lamps[0], lamps[1], 0, true)
+        if (car !== riding) {
+          const lamps = p?.lamps
+          if (lamps && (lamps[2] > 0.05 || lamps[0] > 0.05 || lamps[1] > 0.05)) {
+            emitFor(car, lamps[2], lamps[0], lamps[1], 0, true)
+          }
+        }
+        // Living Caliber Interceptor patrol cars emit full red/blue roof & self-reflecting near-body strobes (#584).
+        if (car.name === 'Caliber Interceptor' || Boolean(p?.hero?.livery)) {
+          const at = where(car)
+          if (at) {
+            const fwd = turned(at.rot, FRONTS[car.motor.front])
+            const hdg = Math.atan2(fwd[2], fwd[0])
+            const up = turned(at.rot, [0, 1, 0])
+            const by = at.at[1] - up[1] * car.size[1] * 0.5
+            emitEmergencyFlashers(sink, {
+              x: at.at[0], y: by, z: at.at[2], heading: hdg, height: car.size[1],
+              emergency: 'police', sirenActive: true, seed: car.id,
+            }, lampClock)
+          }
         }
       }
     },
