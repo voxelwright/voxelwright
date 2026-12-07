@@ -195,8 +195,10 @@ const STYLE = /* css */ `
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(0, 0, 0, 0.35);
   color: #fff;
-  font: 500 11.5px/1.2 -apple-system, system-ui, sans-serif;
+  font: 500 16px/1.2 -apple-system, system-ui, sans-serif;
   outline: none;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* Paint Swatches */

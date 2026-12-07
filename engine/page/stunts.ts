@@ -817,12 +817,13 @@ export function stunts(o: {
   let bannerFadeLeft = 0
   const impactsBuf: number[] = []
 
+  let popTimer: ReturnType<typeof setTimeout> | undefined
   const triggerPop = () => {
     if (!popPending) return
     popPending = false
-    panel.classList.remove('pop')
-    void panel.offsetWidth
+    clearTimeout(popTimer)
     panel.classList.add('pop')
+    popTimer = setTimeout(() => { panel.classList.remove('pop'); popTimer = undefined }, 65)
   }
 
   const render = () => {

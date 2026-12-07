@@ -26,7 +26,7 @@ const STYLE = /* css */ `
 [data-panel="feedback"] { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgba(8, 11, 16, 0.56); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); pointer-events: auto; font: 400 14px/1.4 -apple-system, system-ui, sans-serif; color: #eef2f7; }
 [data-panel="feedback"][hidden] { display: none !important; }
 [data-panel="feedback"] * { box-sizing: border-box; }
-[data-panel="feedback"] .fb-card { width: min(520px, calc(100vw - 28px)); max-height: calc(100vh - 32px); overflow: auto; padding: 16px 18px 18px; border-radius: 6px; background: rgba(18, 24, 34, 0.96); border: 1.5px solid rgba(110, 138, 180, 0.48); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55); display: grid; gap: 10px; }
+[data-panel="feedback"] .fb-card { width: min(520px, calc(100vw - 28px)); max-height: calc(100vh - 32px); overflow: auto; overscroll-behavior: contain; padding: 16px 18px 18px; border-radius: 6px; background: rgba(18, 24, 34, 0.96); border: 1.5px solid rgba(110, 138, 180, 0.48); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55); display: grid; gap: 10px; }
 [data-panel="feedback"] .fb-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 [data-panel="feedback"] h2 { margin: 0; font: 700 15px/1.2 -apple-system, system-ui, sans-serif; letter-spacing: 0.02em; }
 [data-panel="feedback"] .fb-hint { margin: 0; font-size: 12px; color: #9eb0c7; }
@@ -37,7 +37,11 @@ const STYLE = /* css */ `
 [data-panel="feedback"] .fb-cats { display: flex; flex-wrap: wrap; gap: 6px; }
 [data-panel="feedback"] .fb-cats button { border: 1px solid rgba(130, 158, 198, 0.35); border-radius: 4px; padding: 5px 9px; background: rgba(255, 255, 255, 0.06); color: #dce4ee; font: 500 12px/1.2 -apple-system, system-ui, sans-serif; cursor: pointer; }
 [data-panel="feedback"] .fb-cats button.on { background: #2154e4; border-color: #6ea2ff; color: #fff; }
-[data-panel="feedback"] input.fb-text { width: 100%; padding: 10px 12px; border-radius: 4px; border: 1.5px solid rgba(120, 152, 198, 0.5); background: #0e131c; color: #f4f7fb; font: 500 15px/1.3 -apple-system, system-ui, sans-serif; outline: none; user-select: text; -webkit-user-select: text; }
+[data-panel="feedback"] input.fb-text { width: 100%; padding: 10px 12px; border-radius: 4px; border: 1.5px solid rgba(120, 152, 198, 0.5); background: #0e131c; color: #f4f7fb; font: 500 16px/1.3 -apple-system, system-ui, sans-serif; outline: none; user-select: text; -webkit-user-select: text; }
+@media (prefers-reduced-transparency: reduce) {
+  [data-panel="feedback"] { background: rgba(10, 13, 18, 0.92); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  [data-panel="feedback"] .fb-card { background: #141922; }
+}
 [data-panel="feedback"] input.fb-text:focus { border-color: #4e9aff; }
 [data-panel="feedback"] .fb-meta { font: 400 11.5px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; color: #9ab0ca; overflow-wrap: anywhere; }
 [data-panel="feedback"] .fb-row { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; }

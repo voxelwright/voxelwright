@@ -1265,7 +1265,18 @@ export function playHud(o: {
   // ── Every frame ──
   let shownTool = -1, b: Box | null = null, inside = false, stickOver = false, panelWas = false
   let looked = false, floatShown = false, askWasOpen = false, lastTouch = coarse.matches
+  const CUES_PREF = 'vw.cuesRetired.v1'
   const did = { chute: 0, flew: false, landed: 0 }
+  try {
+    const raw = save.prefs.getItem(CUES_PREF)
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<typeof did>
+      if (typeof p.chute === 'number' && Number.isFinite(p.chute)) did.chute = Math.max(0, Math.min(99, p.chute | 0))
+      if (typeof p.flew === 'boolean') did.flew = p.flew
+      if (typeof p.landed === 'number' && Number.isFinite(p.landed)) did.landed = Math.max(0, Math.min(99, p.landed | 0))
+    }
+  } catch { /* unreadable pref starts fresh */ }
+  const saveDid = () => { try { save.prefs.setItem(CUES_PREF, JSON.stringify(did)) } catch { /* not kept */ } }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
   let aimMetAt = -Infinity
   let cuePos: [number, number] | null = null
@@ -1366,15 +1377,17 @@ export function playHud(o: {
     }
     // What has been done, for the cues.
     const inInterior = html.classList.contains('in-interior')
-    if (o.me.canopy && !wasCanopy) did.chute++
+    let didChanged = false
+    if (o.me.canopy && !wasCanopy) { did.chute++; didChanged = true }
     wasCanopy = o.me.canopy
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
     if (o.vehicle?.() || inInterior) wasOn = true
     else {
-      if (!o.me.on && wasOn) { did.flew = true; flyingSince = now }
-      if (o.me.on && !wasOn) did.landed++
+      if (!o.me.on && wasOn) { if (!did.flew) didChanged = true; did.flew = true; flyingSince = now }
+      if (o.me.on && !wasOn) { did.landed++; didChanged = true }
       wasOn = o.me.on
     }
+    if (didChanged) saveDid()
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
     const off = !inInterior && o.me.on && o.me.aloft && !o.me.canopy
     if (!off) offSince = 0
