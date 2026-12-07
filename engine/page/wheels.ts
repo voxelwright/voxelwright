@@ -141,6 +141,7 @@ fn evalFs(in: Out) -> vec4f {
   var albedo = in.colour;
   var metal = in.fx.z;
   var rough = in.fx.w;
+  var rotorGlow = 1.0;
   if (kind == ${TREAD}u) {
     // Tread: four ribs parted by three grooves round the tyre, cut across by sipes; it fades to its mean far off.
     let z = abs(p.z);
@@ -198,6 +199,8 @@ fn evalFs(in: Out) -> vec4f {
     let drillMask = (1.0 - smoothstep(0.14, 0.24, holeD)) * holeRing * fine;
     let vent = max(slotMask * 0.82, drillMask * 0.86);
     let brushAniso = 0.86 + 0.24 * abs(sin(ang * 2.0 + 0.4));
+    let faceMask = mix(0.28, 1.0, smoothstep(0.06, 0.102, abs(p.z - 0.085)));
+    rotorGlow = clamp(in.finish.y, 0.2, 1.0) * faceMask * (1.0 - vent * 0.55);
     albedo *= mix(groove * brushAniso, 0.14, vent);
     metal = mix(0.88, 0.15, vent);
     rough = mix(0.30, 0.90, vent);
@@ -280,13 +283,13 @@ fn evalFs(in: Out) -> vec4f {
   let env = wheelEnv(blurred) * mix(1.0, 0.55, rough) * mix(0.3, 1.0, in.arch) * envKeep;
   var col = (albedo * (1.0 - metal) * (ndl * sunCol + skyAmb) + fres * (spec * sunCol)) * envKeep + fres * env;
 
-  // Thermal blackbody glow on brake rotors (and faint bounce inside the rim barrel) under hard braking.
+  // Thermal blackbody glow on brake rotors alone after sustained heavy braking.
   let heat = clamp(in.fx.x, 0.0, 1.0);
   let glowW = in.fx.y;
-  if (heat > 0.02 && glowW > 0.01) {
-    let h2 = heat * heat;
-    let glowCol = mix(vec3f(1.45, 0.14, 0.015), vec3f(5.8, 1.55, 0.22), h2);
-    col += glowCol * heat * glowW;
+  if (heat > 0.22 && glowW > 0.01) {
+    let t = smoothstep(0.22, 1.0, heat);
+    let glowCol = mix(vec3f(0.45, 0.022, 0.003), vec3f(2.05, 0.36, 0.028), t * t);
+    col += glowCol * pow(t, 0.85) * glowW * rotorGlow;
   }
 
   if (localLights.info.x > 0u) {
@@ -595,10 +598,10 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   // The spokes' and lip's finish, the look's own when it has one (a painted wheel: [0, 0.5]).
   const M_ALLOY: Meta = look.rimFinish ? [1, 0, look.rimFinish[0], look.rimFinish[1]] : [1, 0, 0.78, 0.36]
   const M_LIP: Meta = look.rimFinish ? M_ALLOY : [1, 0, 0.92, 0.26]
-  const M_BARREL: Meta = [1, 0.28, 0.6, 0.5]
+  const M_BARREL: Meta = [1, 0, 0.6, 0.5]
   const M_DUST: Meta = [0, 0, 0.25, 0.78]
   const M_ROTOR: Meta = [1, 1, 0.85, 0.42]
-  const M_HAT: Meta = [1, 0.6, 0.4, 0.6]
+  const M_HAT: Meta = [1, 0, 0.4, 0.6]
   // Anodised calipers never glow: heat glow belongs to the rotor alone.
   const M_CALIPER: Meta = [0, 0, 0.28, 0.36]
   const M_CAP: Meta = [1, 0, 0.62, 0.22]
@@ -650,13 +653,17 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   // 3. Brake disc behind the spokes, inner rotor face, central spindle/CV axle stub & hub hat.
   const disc = 0.8 * R
   lathe(m, [
-    { r: disc, z: -0.02, col: scale(DISC, 0.75) },
-    { r: disc, z: 0.19, col: DISC },
-    { r: 0.42 * R, z: 0.19, col: DISC },
+    { r: disc, z: -0.02, col: scale(DISC, 0.75), along: 0.25 },
+    { r: disc, z: 0.19, col: DISC, along: 0.25 },
+    { r: 0.73 * R, z: 0.19, col: DISC, along: 1.0 },
+    { r: 0.50 * R, z: 0.19, col: DISC, along: 1.0 },
+    { r: 0.42 * R, z: 0.19, col: DISC, along: 0.2 },
   ], 40, M_ROTOR, ROTOR)
   lathe(m, [
-    { r: 0.42 * R, z: -0.02, col: DISC },
-    { r: disc, z: -0.02, col: DISC },
+    { r: 0.42 * R, z: -0.02, col: DISC, along: 0.2 },
+    { r: 0.50 * R, z: -0.02, col: DISC, along: 1.0 },
+    { r: 0.73 * R, z: -0.02, col: DISC, along: 1.0 },
+    { r: disc, z: -0.02, col: DISC, along: 0.25 },
   ], 40, M_ROTOR, ROTOR)
   lathe(m, [{ r: 0.42 * R, z: 0.19, col: HAT }, { r: 0.38 * R, z: 0.25, col: HAT }, { r: 0.2 * R, z: 0.25, col: HAT }], 24, M_HAT, PLAIN)
   lathe(m, [
@@ -1030,7 +1037,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const slip = v.slip ?? 0
         const burnout = v.burnout ?? 0
         const pinned = v.pinned ?? false
-        const decel = v.decel ?? 0
 
         // Use the physics core's reported steering angle (radians) directly; fall back to steerInput * steerLimit
         // only when a standalone caller did not supply core telemetry (#333).
@@ -1215,18 +1221,18 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           if (calm) omega *= 0.45
           ws.roll = (ws.roll + omega * clampedDt) % (Math.PI * 2)
 
-          // Brake rotor thermal heating under sustained hard braking (front biased; rear also heats on handbrake).
+          // Brake rotor thermal heating under sustained heavy braking (front biased; cooling airflow scales with speed).
           const absSpd = Math.abs(fwdSpeed)
-          const spdFactor = Math.max(0, Math.min(1, (absSpd - 8) / 55))
-          const hardDecel = decel > 22 ? Math.min(1, (decel - 18) / 80) : 0
-          const serviceBrake = Math.max(brake, hardDecel) * spdFactor * (foot.steers ? 1.0 : 0.8)
-          const rearDrag = !foot.steers && handbrake ? spdFactor * 0.95 : 0
+          const spdFactor = Math.max(0, Math.min(1, (absSpd - 36) / 260))
+          const brakeForce = brake > 0.15 ? brake * brake : 0
+          const serviceBrake = (pinned && foot.steers ? 0 : brakeForce) * spdFactor * (foot.steers ? 1.0 : 0.6)
+          const rearDrag = !foot.steers && handbrake && throttle <= 0.25 ? spdFactor * 0.45 : 0
           const heatInput = Math.max(serviceBrake, rearDrag)
+          const coolRate = 0.075 + Math.min(0.14, absSpd * 0.0005)
           if (heatInput > 0.06) {
-            const heatRate = (calm ? 0.75 : 1.55) * heatInput
-            ws.heat = Math.min(1, ws.heat + heatRate * clampedDt)
+            const heatRate = (calm ? 0.26 : 0.44) * heatInput
+            ws.heat = Math.min(1, ws.heat + Math.max(0, heatRate - coolRate * 0.35) * clampedDt)
           } else {
-            const coolRate = 0.14 + Math.min(0.18, absSpd * 0.001)
             ws.heat = Math.max(0, ws.heat - coolRate * clampedDt)
           }
 
