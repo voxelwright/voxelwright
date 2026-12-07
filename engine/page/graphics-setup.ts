@@ -14,8 +14,11 @@ import { parseMode, parseSetup, RESOLUTION_VERSION, type FpsLimit, type Graphics
 
 /**
  * Graphics quality's levels (Custom) are the Graphics presets of main.ts (shadows, mirrors) and a count of the governor's
- * quality steps (`QUALITY_STEPS`, cheapest to lose first) held shed whatever the governor says: Low sheds all three
- * (the fog's refresh, the global lighting's, the sun's shadow tiles), Medium the fog's, High none.
+ * quality steps (`QUALITY_STEPS`, cheapest to lose first) held shed whatever the governor says: Low sheds all seven (the
+ * fog's refresh, the global lighting's rate, the far cascades, the sun's shadow tiles, the local lights' budget, ReSTIR
+ * and the global lighting), Medium the fog's, High none. The count is a prefix of `QUALITY_STEPS`, so reordering the steps
+ * changes what Medium sheds: engine/test/graphics-setup.mjs pins each level's set. GI and ReSTIR run only at High, so
+ * at Low their four steps change nothing; Low's lighting saving is `lightsBudget`.
  */
 export const LEVEL_SHED = { low: QUALITY_STEPS.length, medium: 1, high: 0 } as const
 export type GraphicsLevel = keyof typeof LEVEL_SHED

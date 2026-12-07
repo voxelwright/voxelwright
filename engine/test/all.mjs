@@ -60,6 +60,7 @@ let checks = [
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['res-governor', 'node', ['test/res-governor.mjs'], false, here, { noCore: true }],
   ['graphics-setup', 'node', ['test/graphics-setup.mjs'], false, here, { noCore: true }],
+  ['light-budget', 'node', ['test/light-budget.mjs'], false, here, { noCore: true }],
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],
   ['stream-probe', 'node', ['test/stream-probe.mjs'], false, here, { noCore: true }],
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],

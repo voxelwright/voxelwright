@@ -11,6 +11,7 @@ import { shader } from '../probe/gpu.ts'
 import { GI_CASCADE_COUNT, GI_DEFAULT_CASCADE_SIZE, GI_DEFAULT_VOXEL_CELLS, type Vec3, type VoxelGridSource } from './gi.ts'
 import { treeCommonWgsl } from './march-trace.ts'
 import type { World } from './world.ts'
+import { giStride } from './light-budget.ts'
 import {
   projectSkylineQuadrantLights,
   type SkylineAreaLight,
@@ -915,7 +916,6 @@ export async function createWorldVoxelizer(
       if (destroyed) throw new Error('WorldVoxelizer was destroyed')
       const [cx, cy, cz] = input.cameraPosCells
       const [ax, ay, az] = input.anchor
-      const stride = Math.max(1, Math.min(8, Math.round(input.amortizeStride ?? 1)))
 
       // Append any declarative input emitters + live skyline video radiance for this frame.
       const savedBase = stagedEmitters
@@ -1012,7 +1012,8 @@ export async function createWorldVoxelizer(
 
         paramsF32[12] = input.dark
         paramsF32[13] = input.day
-        paramsF32[14] = stride
+        // The same stride gi.ts re-traces this cascade over (light-budget.ts), so the slices match.
+        paramsF32[14] = giStride(input.amortizeStride, c)
         paramsF32[15] = frameCount
 
         paramsI32[16] = prevOrigins[c][0]

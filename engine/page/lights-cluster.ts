@@ -17,6 +17,7 @@
 // Units: 1 cell = 0.1 m (10 cells = 1 m), matching engine/page/lights.ts, march.ts, and probe/gpu.ts.
 // Screen UV: (0, 0) top-left -> (1, 1) bottom-right, matching march.ts, fog.ts, and sky-lut.ts.
 import { shader } from '../probe/gpu.ts'
+import { lightBudget } from './light-budget.ts'
 import {
   projectSkylineQuadrantLights,
   type SkylineAreaLight,
@@ -1505,7 +1506,8 @@ export async function createClusteredLights(
       paramsF32[18] = 1 / CLUSTER_Y
       paramsF32[19] = CLUSTER_Z
       paramsU32[20] = stagedCount
-      paramsU32[21] = MAX_LIGHTS_PER_CLUSTER
+      // Lights a cluster keeps (light-budget.ts, `lightsBudget`): the cull and every reader of the lists stop there.
+      paramsU32[21] = Math.max(1, Math.min(MAX_LIGHTS_PER_CLUSTER, lightBudget().perCluster))
       paramsU32[22] = indexPoolCapacity
       paramsU32[23] = CLUSTER_COUNT
       paramsU32[24] = CLUSTER_X
