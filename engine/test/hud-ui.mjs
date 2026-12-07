@@ -215,12 +215,12 @@ try {
     createPhone({ hud: window.__over, input: window.__controls, hour: () => 12, engaged: () => true, driving: () => false, blocked: () => false })
     const key = (code) => dispatchEvent(new KeyboardEvent('keydown', { code, key: code, bubbles: true }))
     key('ArrowUp'); const opened = document.documentElement.classList.contains('phone-open') && !locked
-    key('ArrowDown'); const byDown = { closed: !document.documentElement.classList.contains('phone-open'), asked }
-    key('ArrowUp'); key('Escape'); const byEscape = asked - byDown.asked
-    return { credits, opened, byDown, byEscape }
+    key('Backspace'); const byBack = { closed: !document.documentElement.classList.contains('phone-open'), asked }
+    key('ArrowUp'); key('Escape'); const byEscape = asked - byBack.asked
+    return { credits, opened, byBack, byEscape }
   })
   check(overlays.credits.close && !overlays.credits.open, `Credits has a ${overlays.credits.label || 'missing'} key, and it puts them away (open ${overlays.credits.open})`)
-  check(overlays.opened && overlays.byDown.closed && overlays.byDown.asked === 1 && overlays.byEscape === 0, `the phone opened lets the pointer go; put away by ↓ the picture asks for it back (${overlays.byDown.asked}), by Escape it does not (${overlays.byEscape}: a browser refuses it then)`)
+  check(overlays.opened && overlays.byBack.closed && overlays.byBack.asked === 1 && overlays.byEscape === 0, `the phone opened lets the pointer go; put away by Backspace the picture asks for it back (${overlays.byBack.asked}), by Escape it does not (${overlays.byEscape}: a browser refuses it then)`)
   await op.close()
 
   // On a phone the stalled loader's card keeps its margin on the right too.

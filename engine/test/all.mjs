@@ -219,6 +219,7 @@ let checks = [
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
+  ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false],
   ['tiers-streaming', 'node', ['test/tiers-streaming.mjs'], false],
   ['canvas-readback', 'node', ['test/canvas-readback.mjs'], false],
   ['night-racing-shade', 'node', ['test/night-racing-shade.mjs'], true],

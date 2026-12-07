@@ -793,7 +793,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
         <div class="ph-foot">
           <button type="button" class="ph-foot-btn ph-btn-home" aria-label="Back to apps">Apps</button>
           <button type="button" class="ph-homebar" aria-label="Home" title="Drag down to stow"></button>
-          <button type="button" class="ph-foot-btn ph-btn-close" aria-label="Stow phone">Stow ↓</button>
+          <button type="button" class="ph-foot-btn ph-btn-close" aria-label="Stow phone" title="Stow phone (Esc)">Stow</button>
         </div>
       </div>
     </div>
@@ -914,6 +914,87 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     return entry
   }
 
+  const FOCUSABLE_SEL = 'button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'
+  const isVisibleFocusable = (el: HTMLElement) => {
+    if (el.matches(':disabled') || el.closest('[hidden], [inert]')) return false
+    if (el instanceof HTMLInputElement && el.type === 'hidden') return false
+    if (el.checkVisibility) {
+      if (!el.checkVisibility({ visibilityProperty: true })) return false
+    } else if (getComputedStyle(el).visibility === 'hidden') {
+      return false
+    }
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+  }
+  const phoneFocusables = (scope: Element = panel): HTMLElement[] =>
+    [...scope.querySelectorAll<HTMLElement>(FOCUSABLE_SEL)].filter(isVisibleFocusable)
+
+  const focusControl = (el: HTMLElement) => {
+    el.focus({ preventScroll: true })
+    el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+
+  const moveFocus = (dir: 'up' | 'down' | 'left' | 'right') => {
+    const list = phoneFocusables(panel)
+    if (!list.length) return
+    const cur = document.activeElement instanceof HTMLElement && panel.contains(document.activeElement) ? document.activeElement : null
+    if (!cur || cur === panel || cur.classList.contains('ph-app-root')) {
+      focusControl(dir === 'up' || dir === 'left' ? list[list.length - 1] : list[0])
+      return
+    }
+    const cr = cur.getBoundingClientRect()
+    const cx = (cr.left + cr.right) * 0.5
+    const cy = (cr.top + cr.bottom) * 0.5
+    let best: HTMLElement | null = null
+    let bestScore = Infinity
+    for (const el of list) {
+      if (el === cur) continue
+      const r = el.getBoundingClientRect()
+      const x = (r.left + r.right) * 0.5
+      const y = (r.top + r.bottom) * 0.5
+      let score = Infinity
+      if (dir === 'up' && y < cy - 2) {
+        const xGap = Math.min(r.right, cr.right) > Math.max(r.left, cr.left) ? 0 : Math.abs(x - cx)
+        score = (cy - y) + xGap * 2.5
+      } else if (dir === 'down' && y > cy + 2) {
+        const xGap = Math.min(r.right, cr.right) > Math.max(r.left, cr.left) ? 0 : Math.abs(x - cx)
+        score = (y - cy) + xGap * 2.5
+      } else if (dir === 'left' && x < cx - 2) {
+        const vOverlap = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top)
+        if (vOverlap > 0 || Math.abs(y - cy) < Math.max(cr.height, r.height) * 0.6) {
+          score = (cx - x) + Math.abs(y - cy) * 2.5
+        }
+      } else if (dir === 'right' && x > cx + 2) {
+        const vOverlap = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top)
+        if (vOverlap > 0 || Math.abs(y - cy) < Math.max(cr.height, r.height) * 0.6) {
+          score = (x - cx) + Math.abs(y - cy) * 2.5
+        }
+      }
+      if (score < bestScore) {
+        bestScore = score
+        best = el
+      }
+    }
+    if (!best) {
+      if (dir === 'left' || dir === 'right') {
+        const idx = list.indexOf(cur)
+        best = list[(idx + (dir === 'right' ? 1 : -1) + list.length) % list.length]
+      } else {
+        // Wrap vertically to the opposite edge, preferring horizontal alignment.
+        let edgeScore = Infinity
+        for (const el of list) {
+          if (el === cur) continue
+          const r = el.getBoundingClientRect()
+          const x = (r.left + r.right) * 0.5
+          const y = (r.top + r.bottom) * 0.5
+          const s = (dir === 'down' ? y : -y) + Math.abs(x - cx) * 0.25
+          if (s < edgeScore) { edgeScore = s; best = el }
+        }
+      }
+    }
+    if (best) focusControl(best)
+  }
+
   const openApp = (appId: string) => {
     const app = apps.get(appId)
     if (!app) return
@@ -928,8 +1009,11 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     homeEl.inert = true
     stageEl.inert = false
     body.classList.add('app-view')
-    if (!entry.root.contains(document.activeElement)) entry.root.focus({ preventScroll: true })
     entry.inst.onShow?.()
+    if (!entry.root.contains(document.activeElement) || document.activeElement === entry.root) {
+      const first = phoneFocusables(entry.root)[0]
+      ;(first ?? entry.root).focus({ preventScroll: true })
+    }
   }
 
   const goHome = () => {
@@ -940,7 +1024,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     homeEl.inert = false
     body.classList.remove('app-view')
     syncBadges()
-    if (previous) gridEl.querySelector<HTMLElement>(`[data-app-id="${CSS.escape(previous)}"]`)?.focus({ preventScroll: true })
+    const target = previous ? gridEl.querySelector<HTMLElement>(`[data-app-id="${CSS.escape(previous)}"]`) : null
+    ;(target ?? phoneFocusables(homeEl)[0] ?? btnClose).focus({ preventScroll: true })
   }
 
   const setStatusChip = (text: string | null) => {
@@ -1081,7 +1166,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     else if (activeAppId && apps.has(activeAppId)) openApp(activeAppId)
     else {
       goHome()
-      if (!wasOpen) (gridEl.querySelector('button') ?? btnClose).focus({ preventScroll: true })
+      if (!wasOpen) (phoneFocusables(homeEl)[0] ?? gridEl.querySelector('button') ?? btnClose).focus({ preventScroll: true })
     }
     if (!wasOpen) {
       play('tap')
@@ -1179,37 +1264,87 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   })
   btnClose.addEventListener('click', () => closePhone())
 
-  // Keyboard shortcuts: GTA classic ArrowUp toggles phone; Escape/ArrowDown stows it.
+  // Keyboard shortcuts: ArrowUp opens phone; when open, arrows/Tab/Enter/Backspace/Escape navigate all phone menus.
   // Non-blocking while driving so WASD / Space / Shift still drive smoothly in first-person!
   const onKeyDown = (e: KeyboardEvent) => {
     if (!opts.engaged() || opts.blocked()) return
     const target = e.target as HTMLElement | null
-    const inText = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
-    if (inText) {
+    const isRadioOrRange = target instanceof HTMLInputElement && (target.type === 'radio' || target.type === 'range')
+    const isNativeTextOrSelect = target && (
+      (target.tagName === 'INPUT' && !isRadioOrRange && !['button', 'submit', 'reset', 'checkbox'].includes((target as HTMLInputElement).type)) ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable
+    )
+    if (isNativeTextOrSelect) {
       if (isOpen && e.code === 'Escape') {
-        ;(target as HTMLElement).blur()
+        target.blur()
         e.preventDefault()
+        e.stopImmediatePropagation()
       }
       return
     }
-    if (e.code === 'ArrowUp' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault()
-      toggle()
+    if (!isOpen) {
+      if (e.code === 'ArrowUp' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        openPhone()
+      }
       return
     }
-    if (isOpen && (e.code === 'Escape' || (e.code === 'ArrowDown' && !e.repeat))) {
+    if (e.code === 'Escape') {
       e.preventDefault()
       e.stopImmediatePropagation()
-      const relock = heldPointer && e.code === 'ArrowDown'
       closePhone()
-      // (Put away by ↓, the mouse looks round again, as it did before. Not by Escape: a browser refuses the pointer to a
-      // page right after the Escape that let it go, game-ux rule 5. A click on the picture takes it then.)
-      if (relock) void Promise.resolve(document.querySelector<HTMLCanvasElement>('canvas')?.requestPointerLock()).catch(() => {})
       return
     }
-    if (isOpen && activeAppId) {
+    if (e.code === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const list = phoneFocusables(panel)
+      if (list.length) {
+        const cur = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        const idx = cur ? list.indexOf(cur) : -1
+        if (idx < 0 || (e.shiftKey && idx === 0) || (!e.shiftKey && idx === list.length - 1)) {
+          e.preventDefault()
+          focusControl(e.shiftKey ? list[list.length - 1] : list[0])
+        }
+      }
+      return
+    }
+    if (activeAppId) {
       const handled = mounted.get(activeAppId)?.inst.onKey?.(e.code)
-      if (handled) e.preventDefault()
+      if (handled) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
+    }
+    if (e.code === 'Backspace' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      if (activeAppId) {
+        play('tap')
+        goHome()
+      } else {
+        const relock = heldPointer
+        closePhone()
+        if (relock) void Promise.resolve(document.querySelector<HTMLCanvasElement>('canvas')?.requestPointerLock()).catch(() => {})
+      }
+      return
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.code === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('up'); return }
+      if (e.code === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('down'); return }
+      if (e.code === 'ArrowLeft' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('left'); return }
+      if (e.code === 'ArrowRight' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('right'); return }
+    }
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') && !isRadioOrRange) {
+      const list = phoneFocusables(panel)
+      const cur = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      if (!cur || !list.includes(cur)) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (list[0]) focusControl(list[0])
+      }
     }
   }
   addEventListener('keydown', onKeyDown, true)
