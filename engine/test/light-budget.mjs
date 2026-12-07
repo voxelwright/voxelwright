@@ -114,7 +114,7 @@ const street = () => {
   return { count: lights.clusterCount, perCluster: params[21], at }
 }
 
-await ok('lightsBudget: 48 clustered lights by importance, 6 a cluster; the road ahead and the player\'s beams first', () => {
+await ok('lightsBudget: 48 clustered lights by importance, no per-cluster truncation below staged count; the road ahead and the player\'s beams first', () => {
   const full = street()
   assert.equal(full.count, 123, 'unshed: every lamp and the player\'s lamps staged, as before')
   assert.equal(full.perCluster, 64)
@@ -122,6 +122,7 @@ await ok('lightsBudget: 48 clustered lights by importance, 6 a cluster; the road
   const lean = street()
   assert.equal(lean.count, LEAN.clusterLights)
   assert.equal(lean.perCluster, LEAN.perCluster)
+  assert.ok(lean.perCluster >= lean.count, `perCluster (${lean.perCluster}) must cover staged clusterLights (${lean.count})`)
   const side = lean.at.filter(([x]) => x > 1000).length
   assert.equal(side, 0, `the lamps off to the side give way first (${side} of 40 kept)`)
   const near = lean.at.filter(([x, z]) => Math.abs(x) === 90 && z < 1500).length
