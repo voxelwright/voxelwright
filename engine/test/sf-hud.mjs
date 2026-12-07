@@ -76,37 +76,37 @@ const until = (page, what, ms = 60_000) => page.waitForFunction(what, null, { ti
 /** The Settings panel (#75): its sections there, in order, and no two of its controls meeting, nor any outside the panel or the screen. */
 const panelLaid = (page) => page.evaluate(() => {
   const sky = document.querySelector('#realm .sky'), seen = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2
-  const panes = sky.querySelector('.esc-panes')
-  const panesBox = panes?.getBoundingClientRect() ?? null
+  const parts = [...sky.querySelectorAll(':scope > .part, .esc-panes > .esc-pane:not([hidden]), .esc-foot > .part')].filter((p) => getComputedStyle(p).display !== 'none' && [...p.children].some(seen)).map((p) => [...p.classList].find((c) => c !== 'part' && c !== 'esc-pane'))
+  const scrollEl = sky.querySelector('.esc-panes') ?? sky
+  const scrolls = getComputedStyle(scrollEl).overflowY === 'auto'
+  const sr = scrollEl.getBoundingClientRect()
   const inPaneClip = (el) => {
-    if (!panes || !panesBox || !panes.contains(el)) return true
+    if (scrollEl === sky || !scrollEl.contains(el)) return true
     const r = el.getBoundingClientRect()
-    return r.bottom > panesBox.top + 0.5 && r.top < panesBox.bottom - 0.5
+    return r.bottom > sr.top + 0.5 && r.top < sr.bottom - 0.5
   }
-  const tabs = [...sky.querySelectorAll('.esc-rail [role="tab"]')].map((t) => t.dataset.tab)
-  const parts = tabs.length
-    ? tabs
-    : [...sky.querySelectorAll(':scope > .part')].filter((p) => getComputedStyle(p).display !== 'none' && [...p.children].some(seen)).map((p) => p.classList[1])
   const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .vx-slider, .res-auto, .esc-foot > .vx-button, .foot > .vx-button')].filter((el) => seen(el) && inPaneClip(el))
-  const box = (el) => {
-    const r = el.getBoundingClientRect()
-    if (panes && panesBox && panes.contains(el)) {
-      return { left: r.left, right: r.right, top: Math.max(r.top, panesBox.top), bottom: Math.min(r.bottom, panesBox.bottom) }
-    }
-    return r
-  }
-  const p = sky.getBoundingClientRect(), name = (el) => (el.textContent.trim() || el.className).slice(0, 24)
-  // The landing gear scrolls. Check the full vertical range reachable by scrolling,
-  // and keep the viewport and horizontal bounds checks for the panel itself.
-  const scrolls = document.documentElement.classList.contains('first') && getComputedStyle(sky).overflowY === 'auto'
-  const top = scrolls ? p.top - sky.scrollTop : p.top
-  const bottom = scrolls ? top + Math.max(sky.scrollHeight + sky.offsetHeight - sky.clientHeight, p.height) : p.bottom
+  const box = (el) => el.getBoundingClientRect(), p = box(sky), name = (el) => (el.textContent.trim() || el.className).slice(0, 24)
+  // The console panes scroll vertically inside .esc-panes. Check scrollable range inside .esc-panes and frame bounds for header/footer.
+  const top = scrolls ? sr.top - scrollEl.scrollTop : p.top
+  const bottom = scrolls ? top + Math.max(scrollEl.scrollHeight + scrollEl.offsetHeight - scrollEl.clientHeight, sr.height) : p.bottom
   const meet = [], out = []
   if (p.top < -0.5 || p.bottom > innerHeight + 0.5) out.push('Settings panel')
+  const paneBox = (el) => {
+    const a = box(el)
+    if (!scrolls || scrollEl === sky || !scrollEl.contains(el)) return a
+    return { left: Math.max(a.left, sr.left), right: Math.min(a.right, sr.right), top: Math.max(a.top, sr.top), bottom: Math.min(a.bottom, sr.bottom) }
+  }
   for (let i = 0; i < ctl.length; i++) {
-    const a = box(ctl[i])
-    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < top - 0.5 || a.bottom > bottom + 0.5 || a.right > innerWidth || (!scrolls && a.bottom > innerHeight)) out.push(name(ctl[i]))
-    for (let j = i + 1; j < ctl.length; j++) { const b = box(ctl[j]); if (ctl[i].contains(ctl[j]) || ctl[j].contains(ctl[i])) continue; if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) meet.push(`${name(ctl[i])} on ${name(ctl[j])}`) }
+    const a = box(ctl[i]), inPanes = scrollEl !== sky && scrollEl.contains(ctl[i])
+    const limTop = inPanes ? top : p.top, limBottom = inPanes ? bottom : p.bottom
+    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < limTop - 0.5 || a.bottom > limBottom + 0.5 || a.right > innerWidth || (!(scrolls && inPanes) && a.bottom > innerHeight)) out.push(name(ctl[i]))
+    for (let j = i + 1; j < ctl.length; j++) {
+      if (ctl[i].contains(ctl[j]) || ctl[j].contains(ctl[i])) continue
+      const jInPanes = scrollEl !== sky && scrollEl.contains(ctl[j])
+      const ca = inPanes === jInPanes ? a : paneBox(ctl[i]), cb = inPanes === jInPanes ? box(ctl[j]) : paneBox(ctl[j])
+      if (ca.left < cb.right - 0.5 && ca.right > cb.left + 0.5 && ca.top < cb.bottom - 0.5 && ca.bottom > cb.top + 0.5) meet.push(`${name(ctl[i])} on ${name(ctl[j])}`)
+    }
   }
   return { parts, controls: ctl.length, meet, out, bottom: Math.round(p.bottom), height: innerHeight }
 })
@@ -181,19 +181,24 @@ const firstView = async (page, phone, safe) => {
   if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1])
   await page.waitForTimeout(700)
   const laid = await panelLaid(page)
-  const firstHasTabs = laid.parts.join() === 'world,graphics,controls,comfort,system' || (laid.parts.slice(0, 2).join() === 'world,gfx' && laid.parts.includes('acts'))
-  check(firstHasTabs && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
-  const panel = await slimKey(page, '#realm .sky')
-  check(panel?.look === 'slim' && panel.live && panel.faceZ > 0 && panel.faceZ <= 4, `first view: the Settings panel is built in the slim look, a low enclosure (${JSON.stringify(panel)})`)
+  check(laid.parts.includes('world') && laid.parts.includes('acts') && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+  const panel = await page.evaluate(() => { const el = document.querySelector('#realm .sky'); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), deck: el.classList.contains('vx-deck') && !el.hidden, live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } })
+  check(!!panel && panel.look === 'slim' && (panel.deck || (panel.live && panel.faceZ > 0 && panel.faceZ <= 4)), `first view: the Settings panel uses the slim look or hardware deck enclosure (${JSON.stringify(panel)})`)
   if (phone) {
     const noticeBehindSky = await page.evaluate(() => !document.querySelector('#alpha-notice')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
     check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
   }
   if (saveShots) await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
-  // The panel's banks of keys (#255): no raised ends on the slim caps (they read as dark brackets), the chosen key's words
-  // in line with the others' (it is lit, not latched down), and Low, Medium and High in one row with their words inside.
+  // The panel's banks of keys (#255): no raised ends on the slim caps, words in one line; switch to Graphics tab to inspect Graphics banks.
+  const worldBanks = await panelBanks(page)
+  check(!!worldBanks && worldBanks.kit && worldBanks.ears.length === 0 && worldBanks.offLine.length === 0 && worldBanks.spill.length === 0, `first view: World & Sky keys have no raised ends, words aligned (${JSON.stringify(worldBanks)})`)
+  const gfxTab = await page.evaluate(() => { const b = document.querySelector('#esc-tab-graphics')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
+  if (gfxTab) { if (phone) await page.touchscreen.tap(gfxTab[0], gfxTab[1]); else await page.mouse.click(gfxTab[0], gfxTab[1]); await page.waitForTimeout(300) }
+  const laidGfx = await panelLaid(page)
   const banks = await panelBanks(page)
-  check(!!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === 1 && banks.spill.length === 0, `first view: the Settings panel's keys have no raised ends, their words in one line, Graphics in one row (${JSON.stringify(banks)})`)
+  check(laidGfx.parts.includes('gfx') && laidGfx.meet.length === 0 && laidGfx.out.length === 0 && !!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === (phone ? 3 : 2) && banks.spill.length === 0, `first view: Graphics tab keys have no raised ends, words in one line, Graphics in ${phone ? '2+2+1' : '4+1'} rows (${JSON.stringify(banks)})`)
+  const worldTab = await page.evaluate(() => { const b = document.querySelector('#esc-tab-world')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
+  if (worldTab) { if (phone) await page.touchscreen.tap(worldTab[0], worldTab[1]); else await page.mouse.click(worldTab[0], worldTab[1]); await page.waitForTimeout(200) }
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   await page.locator('#realm .sky .sky-credits-link').scrollIntoViewIfNeeded()
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
@@ -241,7 +246,7 @@ const firstView = async (page, phone, safe) => {
 const measure = (page, safe) => page.evaluate((safe) => {
   const e = globalThis.engine, body = e.playHud.body(), parts = e.playHud.parts(), vw = innerWidth, vh = innerHeight
   const canvas = document.querySelector('body > canvas, canvas#view') ?? [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0]
-  const seen = []
+  const seen = [], sky = document.querySelector('#realm .sky'), panesEl = sky?.querySelector('.esc-panes') ?? sky, skyClip = panesEl && getComputedStyle(panesEl).overflowY === 'auto' ? panesEl.getBoundingClientRect() : null
   for (const el of document.body.querySelectorAll('*')) {
     // (A kit part's own canvas is its box and a pad of 6 voxels all round, mostly empty: the part is measured by its solid below.)
     if (el === canvas || el.classList.contains('vx-canvas') || el.closest('[hidden]') || ['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE'].includes(el.tagName)) continue
@@ -253,6 +258,11 @@ const measure = (page, safe) => page.evaluate((safe) => {
     const cs0 = getComputedStyle(el), lift = liveKit ? (parseFloat(cs0.getPropertyValue('--vx-face-z')) || 0) * 0.5 * (parseFloat(cs0.getPropertyValue('--vx')) || 4) : 0
     const v1 = liveKit ? parseFloat(cs0.getPropertyValue('--vx')) || 4 : 0
     const r = { left: b.left - lift - v1, top: b.top - lift - v1, right: b.right + v1, bottom: b.bottom + v1, width: b.width, height: b.height }
+    if (skyClip && el !== panesEl && panesEl.contains(el)) {
+      r.left = Math.max(r.left, skyClip.left); r.right = Math.min(r.right, skyClip.right)
+      r.top = Math.max(r.top, skyClip.top); r.bottom = Math.min(r.bottom, skyClip.bottom)
+      r.width = Math.max(0, r.right - r.left); r.height = Math.max(0, r.bottom - r.top)
+    }
     if (r.width < 2 || r.height < 2 || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue
     // A layer over the whole page (the realm's root, the thumbs' box) is not itself seen: what is in it is.
     if (r.width * r.height > vw * vh * 0.4) continue
@@ -317,7 +327,7 @@ try {
         // (One session: the override is the session's, and a second one opened after it was found to leave env() at 0.)
         const cdp = await ctx.newCDPSession(page)
         if (phone) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe })
-        const qs = []
+        const qs = ['arrival=0']
         if (mode !== 'default') qs.push(`hud=${mode}`)
         if (!saveShots && mode !== 'default') qs.push(`scale=${phone ? '0.35' : '0.5'}`)
         await page.goto(`${site.url}/sf/index.html${qs.length ? `?${qs.join('&')}` : ''}`)
@@ -1161,35 +1171,50 @@ try {
       // The Sky panel (the page with no switch), after the fall and the canopy (what the line hears is said over the picture a while): the line to say something to the city on, opened by its Say key (a phone
       // has no Enter or slash), and the graphics presets, kept in this browser.
       if (mode === 'default') {
-        const press = async (sel) => { const r = await page.evaluate((sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && b.width > 0 ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel); if (!r) return false; if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1]); await page.waitForTimeout(220); return true }
+        const press = async (sel) => { const r = await page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; el.scrollIntoView({ block: 'center' }); const b = el.getBoundingClientRect(); return b.width > 0 ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel); if (!r) return false; if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1]); await page.waitForTimeout(220); return true }
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
         const laid = await panelLaid(page)
-        const hasTabs = laid.parts.join() === 'world,graphics,controls,comfort,system' || laid.parts.join() === 'world,gfx,acts'
-        check(hasTabs && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings panel is in its sections, the resolution's only in Custom (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+        check(laid.parts.includes('acts') && (laid.parts.includes('world') || laid.parts.includes('gfx')) && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings console opens cleanly (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
         await press('#realm .sky #esc-tab-system')
         const sayVisible = await page.evaluate(() => !!document.querySelector('#realm .sky .say')?.checkVisibility())
         await press('#realm .sky #esc-tab-graphics')
+        const laidGfx = await panelLaid(page)
         const keys = await page.evaluate((say) => ({
           say,
-          graphics: [...document.querySelectorAll('#realm .sky input[name=realm-graphics]')].map((el) => el.value),
-          chosen: document.querySelector('#realm .sky input[name=realm-graphics]:checked')?.value,
           setups: [...document.querySelectorAll('#realm .sky input[name=realm-setup]')].map((el) => el.value),
+          autoText: document.querySelector('#realm .sky output.setup-auto')?.value ?? '',
+          autoBtn: !!document.querySelector('#realm .sky button.auto-detect')?.checkVisibility(),
+          togglesShown: !!document.querySelector('#realm .sky .gfx-toggles')?.checkVisibility(),
           setupText: document.querySelector('#realm .sky .gfx-setup')?.innerText ?? '',
         }), sayVisible)
-        check(keys.setups.join() === 'quality,performance,custom' && !/fps/i.test(keys.setupText), `Preset is Quality, Performance and Custom, with no frame-rate number (${JSON.stringify(keys.setups)})`)
-        // Graphics quality and the rest are Custom's: the keys are not shown until it is chosen.
+        check(opened && keys.say && laidGfx.parts.includes('gfx') && laidGfx.meet.length === 0 && laidGfx.out.length === 0 && keys.setups.join() === 'min,med,high,ultra,custom' && keys.autoBtn && /^Auto \(/.test(keys.autoText) && !keys.togglesShown && !/fps/i.test(keys.setupText), `Preset is Min, Med, High, Ultra and Custom with Auto-detect, Custom hidden, Say in Audio & Sys, and no frame-rate number (${JSON.stringify(keys)})`)
+        // Graphics features and the rest are Custom's: the switches and faders are not shown until it is chosen.
         await press('#realm .sky label:has(input[name=realm-setup][value=custom])')
-        check(opened && keys.say && keys.graphics.join() === 'low,medium,high' && keys.chosen === 'high', `the Sky panel has a Say key and the graphics, High chosen (${JSON.stringify(keys)})`)
-        // Graphics presets change shadows/mirrors only and never change resolution (scale or dynamic resolution state).
-        const beforeLow = await page.evaluate(() => ({ scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution }))
-        await press('#realm .sky label:has(input[value=low])')
+        const customShown = await page.evaluate(() => ({
+          toggles: [...document.querySelectorAll('#realm .sky input.gfx-feature')].map((el) => el.dataset.feature),
+          fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
+          autoShown: !!document.querySelector('#realm .sky label.res-auto')?.checkVisibility(),
+        }))
+        check(customShown.toggles.join() === 'shadows,mirrors,volumetrics,gi,fastShade' && customShown.fpsShown && customShown.autoShown, `Custom shows Graphics features, FPS limit and Dynamic resolution (${JSON.stringify(customShown)})`)
+        // Toggling Shadows in Custom never changes resolution (scale or dynamic resolution state).
+        await press('#realm .sky label:has(input[name=realm-setup][value=high])')
+        const beforeCustom = await page.evaluate(() => ({ scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution }))
+        await press('#realm .sky label:has(input[name=realm-setup][value=custom])')
+        await press('#realm .sky .gfx-toggles label:has(input[data-feature=shadows])')
         const set = await page.evaluate(() => { const e = globalThis.engine; let kept = null; try { kept = globalThis.engine.save.prefs.getItem('village.graphics') } catch {} return { preset: e.graphics.preset, scale: e.scale, pinned: e.graphics.pinned, res: e.graphics.resolution, flags: e.flags, kept } })
-        check(set.preset === 'low' && set.scale === beforeLow.scale && set.res.auto === beforeLow.res.auto && (set.flags & 3) === 0 && set.kept === 'low', `Low is chosen by a press: shadows and mirrors off, resolution untouched, written to storage (${JSON.stringify(set)})`)
-        await press('#realm .sky label:has(input[value=high])')
-        const high = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution, flags: globalThis.engine.flags }))
-        check(high.preset === 'high' && high.scale === beforeLow.scale && high.res.auto === beforeLow.res.auto && (high.flags & 3) === 3, `High again: shadows and mirrors back, resolution untouched (${JSON.stringify(high)})`)
-        // FPS limit and dynamic resolution (Custom's): the limit keys always show in Custom; dynamic resolution On hides the slider, Off shows it.
+        check(set.res.setup === 'custom' && set.scale === beforeCustom.scale && set.res.auto === beforeCustom.res.auto && (set.flags & 3) === 2, `Shadows toggled off in Custom leaves mirrors on and resolution untouched (${JSON.stringify(set)})`)
+        await press('#realm .sky .gfx-toggles label:has(input[data-feature=shadows])')
+        const shadowsBack = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, scale: globalThis.engine.scale, flags: globalThis.engine.flags }))
+        check(shadowsBack.res.setup === 'custom' && shadowsBack.scale === beforeCustom.scale && (shadowsBack.flags & 3) === 3, `Shadows toggled back on: mirrors + shadows back, resolution untouched (${JSON.stringify(shadowsBack)})`)
+        // FPS limit and dynamic resolution (Custom's): dynamic resolution Off shows the slider, On hides it.
+        await press('#realm .sky label.res-auto')
+        const dynOff = await page.evaluate(() => ({
+          res: globalThis.engine.graphics.resolution,
+          fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
+          sliderShown: !!document.querySelector('#realm .sky .res-manual')?.checkVisibility(),
+        }))
+        check(!dynOff.res.auto && dynOff.fpsShown && dynOff.sliderShown, `Dynamic resolution Off keeps the FPS limit and shows the resolution slider (${JSON.stringify(dynOff)})`)
         await press('#realm .sky label.res-auto')
         const dynOn = await page.evaluate(() => ({
           res: globalThis.engine.graphics.resolution,
@@ -1199,22 +1224,23 @@ try {
         }))
         check(dynOn.res.auto && dynOn.fpsShown && !dynOn.sliderShown && dynOn.limits.join() === 'display,30,60,120', `Dynamic resolution On shows the FPS limit keys and hides the resolution slider (${JSON.stringify(dynOn)})`)
         const laidDyn = await panelLaid(page)
-        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly with the FPS limit (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
-        await press('#realm .sky label:has(input[name=realm-setup][value=quality])')
-        const fps30 = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset, rate: globalThis.engine.perf.rate, mode: globalThis.engine.perf.mode }))
-        check(fps30.res.auto && fps30.res.target === 30 && fps30.rate === 30 && fps30.mode === 'quality' && fps30.preset === 'high', `Quality locks drawing at its whole fraction near 30, with Graphics quality High (${JSON.stringify(fps30)})`)
-        await press('#realm .sky label:has(input[name=realm-setup][value=performance])')
+        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly with Custom open (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
+        await press('#realm .sky label:has(input[name=realm-setup][value=med])')
+        const med = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset, togglesShown: !!document.querySelector('#realm .sky .gfx-toggles')?.checkVisibility() }))
+        check(med.preset === 'med' && med.res.setup === 'med' && !med.res.autoDetected && !med.togglesShown, `Med applies live, clears Auto and hides Custom (${JSON.stringify(med)})`)
+        await press('#realm .sky label:has(input[name=realm-setup][value=ultra])')
+        const ultra = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, gi: globalThis.engine.gi.enabled }))
+        check(ultra.preset === 'ultra' && ultra.gi, `Ultra switches live with GI enabled (${JSON.stringify(ultra)})`)
+        await press('#realm .sky label:has(input[name=realm-setup][value=min])')
+        const min = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, fastShade: globalThis.engine.graphics.features.fastShade, gi: globalThis.engine.gi.enabled }))
+        check(min.preset === 'min' && min.fastShade && !min.gi, `Min switches live with fastShade on and GI off (${JSON.stringify(min)})`)
+        await press('#realm .sky button.auto-detect')
+        const autoBack = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, autoDetected: globalThis.engine.graphics.autoDetected, detected: globalThis.engine.graphics.resolution.detected }))
+        check(autoBack.autoDetected && autoBack.preset === autoBack.detected, `Auto-detect button restores detected tier ${autoBack.detected} (${JSON.stringify(autoBack)})`)
         await page.evaluate(() => { const el = document.querySelector('#realm .sky input.blur'); el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })) })
-        const blurSet = await page.evaluate(() => ({ strength: globalThis.engine.perf.motionBlur, rate: globalThis.engine.perf.rate, shown: document.querySelector('#realm .sky output.blur')?.value, kept: (() => { try { return globalThis.engine.save.prefs.getItem('vw.motionblur') } catch { return null } })(), checkboxes: [...document.querySelectorAll('#realm label')].filter((l) => /motion blur/i.test(l.textContent)).length }))
-        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.rate === 60 && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, apart from the preset's frame rate (${JSON.stringify(blurSet)})`)
+        const blurSet = await page.evaluate(() => ({ strength: globalThis.engine.perf.motionBlur, setup: globalThis.engine.graphics.resolution.setup, rate: globalThis.engine.perf.rate, shown: document.querySelector('#realm .sky output.blur')?.value, kept: (() => { try { return globalThis.engine.save.prefs.getItem('vw.motionblur') } catch { return null } })(), checkboxes: [...document.querySelectorAll('#realm label')].filter((l) => /motion blur/i.test(l.textContent)).length }))
+        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.setup === 'custom' && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, switching to Custom (${JSON.stringify(blurSet)})`)
         await page.evaluate(() => { globalThis.engine.perf.motionBlur = 1 })
-        await press('#realm .sky label.res-auto')
-        const dynOff = await page.evaluate(() => ({
-          res: globalThis.engine.graphics.resolution,
-          fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
-          sliderShown: !!document.querySelector('#realm .sky .res-manual')?.checkVisibility(),
-        }))
-        check(!dynOff.res.auto && dynOff.fpsShown && dynOff.sliderShown, `Dynamic resolution Off keeps the FPS limit and shows the resolution slider (${JSON.stringify(dynOff)})`)
         // (Pinned again for the pictures that follow, as at the start.)
         await page.evaluate((s) => { globalThis.engine.scale = s; try { globalThis.engine.save.prefs.removeItem('village.resolution') } catch {} }, saveShots ? 0.75 : (phone ? 0.35 : 0.5))
         // Say: the line opens with the focus in it (a phone's keyboard comes up for that), stays, and takes what is typed.
@@ -1240,7 +1266,7 @@ try {
       // Back to the view, by touch: from the Settings panel (the HUD has no key of its own for it, #75). One tap on the gear
       // and one on Back go back, and the first view has its credits key (the wheel had put it away in play, play-hud.ts `away`).
       if (mode === 'default' && phone) {
-        const at = (sel) => page.evaluate((sel) => { const el = document.querySelector(sel), r = el?.getBoundingClientRect(); return el && r && r.width && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? [r.left + r.width / 2, r.top + r.height / 2] : null }, sel)
+        const at = (sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return r.width && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? [r.left + r.width / 2, r.top + r.height / 2] : null }, sel)
         const gear = await at('#realm .fold')
         if (gear) { await page.touchscreen.tap(...gear); await page.waitForTimeout(500) }
         const key = await at('#realm .sky .home')

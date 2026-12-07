@@ -11,7 +11,7 @@ import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
-import { LIMIT_MAX, LIMIT_MIN, SETUPS, clampLimit, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
+import { LIMIT_MAX, LIMIT_MIN, SETUPS, clampLimit, type FpsLimit, type GraphicsSetup, type QualityFeatures, type QualityTier } from './perf-mode.ts'
 import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } from './looks.ts'
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
@@ -69,8 +69,31 @@ export interface RealmPage extends RealmLookOptions {
   /** How the picture is drawn (main.ts `graphics`): the presets, and the one chosen. Without it the panel has no such row. */
   graphics?: {
     presets: readonly string[]; get(): string; set(preset: string): void
-    /** The Graphics preset (Quality, Performance or Custom), dynamic resolution and Custom's frame-rate limit (main.ts `resolve`, features/pacing.ts). `lockedFps` is what the limit gives on this display. */
-    resolution?: { get(): { scale: number; auto: boolean; setup: GraphicsSetup; limit: FpsLimit; fixed: boolean; lockedFps?: number; refreshHz?: number }; set(to: { scale?: number; auto?: boolean; setup?: GraphicsSetup; limit?: FpsLimit }): void }
+    autoDetect?(): QualityTier
+    /** The Graphics preset (`Min`, `Med`, `High`, `Ultra` or `Custom`), auto-detect status, Custom feature toggles, dynamic resolution and Custom's frame-rate limit. */
+    resolution?: {
+      get(): {
+        scale: number
+        auto: boolean
+        setup: GraphicsSetup
+        autoDetected?: boolean
+        detected?: QualityTier
+        base?: QualityTier
+        features?: QualityFeatures
+        limit: FpsLimit
+        fixed: boolean
+        lockedFps?: number
+        refreshHz?: number
+      }
+      set(to: {
+        scale?: number
+        auto?: boolean
+        setup?: GraphicsSetup
+        autoDetect?: boolean
+        features?: Partial<QualityFeatures>
+        limit?: FpsLimit
+      }): void
+    }
     /** The look's motion blur strength (features/pacing.ts), 0 (off) to 1 (the frame rate's film shutter). Zero under reduced motion whatever it says. */
     motionBlur?: { get(): number; set(strength: number): void }
     /** Image upscaling engine (taa.ts + main.ts): TSR/FSR temporal, FSR 1 EASU spatial, or Off, plus quality presets & RCAS sharpness. */
@@ -133,7 +156,7 @@ const loadSavedFinish = (): UiFinish => {
 const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
 const MODE_TITLES: Record<Mode, string> = { light: 'The city at a quarter past five, the sun low and the towers warm', dark: 'The city at half past nine at night, every window lit', sf: "San Francisco's own time, sun and moon, and its weather as the National Weather Service last saw it at SFO" }
 
-const GRAPHICS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High' }
+const GRAPHICS: Record<string, string> = { min: 'Min', med: 'Med', high: 'High', ultra: 'Ultra', low: 'Min', medium: 'Med' }
 const WINDOW_FX_NAMES: Record<WindowEffect, string> = { ambilight: 'Ambient', equalizer: 'EQ', off: 'Off' }
 const WINDOW_FX_TITLES: Record<WindowEffect, string> = {
   ambilight: 'Ambilight: soft skylight spill from video eggs onto the windows below',
@@ -147,24 +170,43 @@ const ENGINE_SOUND_TITLES: Record<EngineSound, string> = {
   shared: 'Shared: one engine sound for every car',
   sim: "Simulated: each car's own engine, simulated from its design (still being made to sound real)",
 }
-/** The Graphics presets, in the words a player reads: no frame-rate numbers (the mode picks the rate from the display, features/pacing.ts); Custom's own controls are where numbers are shown. */
-export const SETUP_NAMES: Record<GraphicsSetup, string> = { quality: 'Quality', performance: 'Performance', custom: 'Custom' }
-export const SETUP_TITLES: Record<GraphicsSetup, string> = { quality: 'The most detail, smooth and steady', performance: 'The most responsive', custom: 'Your own graphics quality, settings and frame-rate limit' }
-const LEVEL_TITLES: Record<string, string> = { low: 'The lightest: no shadows or reflections, the finest touches eased', medium: 'Shadows, with the reflections off', high: 'Shadows and reflections, all the detail' }
+/** The Graphics presets: four quality tiers plus Custom; Auto-detect runs before boot and can be re-triggered anytime. */
+export const SETUP_NAMES: Record<GraphicsSetup, string> = { min: 'Min', med: 'Med', high: 'High', ultra: 'Ultra', custom: 'Custom' }
+export const SETUP_TITLES: Record<GraphicsSetup, string> = {
+  min: 'Minimal: 720p cap and lightweight shading for integrated or low-power GPUs',
+  med: 'Medium: full shader, shadows, clouds and TSR without global illumination',
+  high: 'High: shadows, reflections, volumetrics and voxel global illumination',
+  ultra: 'Ultra: maximum shadow, fog and global illumination detail',
+  custom: 'Your own graphics toggles, upscaling, motion blur and frame-rate limit',
+}
+const CUSTOM_TOGGLES: readonly { key: keyof QualityFeatures; label: string; title: string }[] = [
+  { key: 'shadows', label: 'Shadows', title: 'Sun shadow maps and dynamic entity shadows' },
+  { key: 'mirrors', label: 'Reflections', title: 'Water and glass reflections' },
+  { key: 'volumetrics', label: 'Clouds, fog & AO', title: 'Volumetric clouds, fog and ambient occlusion' },
+  { key: 'gi', label: 'Global illumination', title: 'Voxel global illumination and local bounce lighting' },
+  { key: 'fastShade', label: 'Fast mode (720p)', title: 'Cap resolution to 720p and use lightweight shading for integrated GPUs' },
+]
 /** Custom's frame-rate limit keys: every refresh of the screen (a browser draws no faster than it shows), or a few common rates. */
 const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen', wide: true }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }] as const
 /** The limit key a limit is, or null when it is a typed number or still the preset's own lock. */
 export const limitKeyOf = (l: FpsLimit): string | null => (l.from ? null : l.fps === 0 ? 'display' : [30, 60, 120].includes(l.fps) ? String(l.fps) : null)
 /** The limit a key sets. */
 export const limitOfKey = (id: string): FpsLimit => (id === 'display' ? { fps: 0 } : { fps: Number(id) })
-/** What the preset bank, the Graphics quality, and Custom's limit read as in the panel: one place for the markup, so a check reads what the panel draws. */
-export function realmGraphicsMarkup(levels: readonly string[]): { setups: string; levels: string; limit: string } {
+/** What the preset bank, Custom toggles, and FPS limit read as in the panel: one place for the markup, so checks read what the panel draws. */
+export function realmGraphicsMarkup(levels: readonly string[]): { setups: string; levels: string; toggles: string; limit: string } {
   return {
     setups: `<div class="vx-toggle-group setups" role="radiogroup" aria-label="Graphics preset">
-          ${SETUPS.map((m) => `<label title="${SETUP_TITLES[m]}"><input type="radio" name="realm-setup" value="${m}">${SETUP_NAMES[m]}</label>`).join('')}
+          ${SETUPS.map((m) => `<label${m === 'custom' ? ' class="wide"' : ''} title="${SETUP_TITLES[m]}"><input type="radio" name="realm-setup" value="${m}">${SETUP_NAMES[m]}</label>`).join('')}
         </div>`,
     levels: `<div class="vx-toggle-group graphics" role="radiogroup" aria-label="Graphics quality">
-          ${levels.map((g) => `<label title="${LEVEL_TITLES[g] ?? GRAPHICS[g] ?? g}"><input type="radio" name="realm-graphics" value="${g}">${GRAPHICS[g] ?? g}</label>`).join('')}
+          ${levels.map((g) => `<label title="${SETUP_TITLES[g as GraphicsSetup] ?? GRAPHICS[g] ?? g}"><input type="radio" name="realm-graphics" value="${g}">${GRAPHICS[g] ?? g}</label>`).join('')}
+        </div>`,
+    toggles: `<div class="gfx-toggles">
+          ${CUSTOM_TOGGLES.map((t) => `<label class="vx-toggle" title="${t.title}">
+            <span class="r-title">${t.label}</span>
+            <input type="checkbox" role="switch" class="gfx-feature" data-feature="${t.key}">
+            <span class="vx-switch"></span>
+          </label>`).join('')}
         </div>`,
     limit: `<div class="vx-toggle-group limits" role="radiogroup" aria-label="FPS limit">
           ${LIMIT_KEYS.map((k) => `<label${'wide' in k ? ' class="wide"' : ''} title="${k.title}"><input type="radio" name="realm-limit" value="${k.id}">${k.label}</label>`).join('')}
@@ -234,7 +276,8 @@ html:not(.first) #realm.open > .fold {
   visibility: hidden !important;
   pointer-events: none !important;
 }
-#realm > #realm-sky.sky {
+#realm-sky.sky,
+html:not(.first) #realm > #realm-sky.sky {
   position: fixed;
   z-index: 2;
   left: calc(50% + (env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / 2);
@@ -256,23 +299,25 @@ html:not(.first) #realm.open > .fold {
     opacity var(--vx-panel-time, 300ms) var(--vx-panel-ease, cubic-bezier(0.23, 1, 0.32, 1)),
     transform var(--vx-panel-time, 300ms) var(--vx-panel-ease, cubic-bezier(0.23, 1, 0.32, 1));
 }
-#realm > #realm-sky.sky.esc-entering {
+#realm-sky.sky.esc-entering {
   opacity: 0;
   transform: translate(-50%, -50%) scale(0.975);
 }
-/* Landing view (html.first): dock cleanly top-right so PLAY tower and BLOG stay clear. */
-html.first #realm > #realm-sky.sky {
+/* Landing view (html.first): dock compactly top-right on desktop so PLAY tower and BLOG stay clear;
+   single-ID selector lets first.ts (html.first #realm.folds .sky) govern phone portrait/landscape placement. */
+html.first #realm-sky.sky {
   left: auto;
   top: calc(max(16px, env(safe-area-inset-top)) + 56px);
   right: max(16px, env(safe-area-inset-right));
   transform: translate(0, 0) scale(1);
-  inline-size: min(520px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  inline-size: min(312px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
   max-block-size: min(460px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
 }
-html.first #realm > #realm-sky.sky.esc-entering {
+html.first #realm-sky.sky.esc-entering {
   opacity: 0;
   transform: translateY(-6px) scale(0.985);
 }
+html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { display: none !important; }
 
 #realm-sky .esc-plate {
   display: flex;
@@ -551,20 +596,24 @@ html.first #realm > #realm-sky.sky.esc-entering {
   padding: 5px 8px;
   flex: none;
 }
-#realm-sky output.fps-here {
+#realm-sky output.fps-here,
+#realm-sky output.setup-auto {
   font: 600 10.5px/1 var(--vx-mono);
   font-variant-numeric: tabular-nums;
   color: var(--esc-accent, var(--vx-hw-cyan));
   white-space: nowrap;
 }
-#realm-sky output.fps-here:empty { display: none; }
+#realm-sky output.fps-here:empty,
+#realm-sky output.setup-auto:empty { display: none; }
 
 /* ── Latching hardware radio banks (.vx-toggle-group inside #realm-sky) ── */
 #realm-sky .vx-toggle-group {
   inline-size: 100%;
   display: grid;
   gap: 2.5px;
+  --vx-key-size: var(--vx-key-small);
 }
+#realm-sky .vx-toggle-group > label { white-space: nowrap; }
 #realm-sky .vx-toggle-group:not([data-vx-live]) {
   background: var(--vx-hw-well);
   padding: 2.5px;
@@ -634,9 +683,22 @@ html.first #realm > #realm-sky.sky.esc-entering {
 #realm-sky .modes { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #realm-sky .weather { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #realm-sky .themes { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-#realm-sky .window-fx { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-#realm-sky .setups { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-#realm-sky .graphics { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#realm-sky .window-fx { grid-auto-flow: column; grid-template-columns: 1.45fr 0.8fr 0.85fr; }
+#realm-sky .setups { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); --vx-key-size: var(--vx-key-small); }
+#realm-sky .setups > label { padding-inline: calc(var(--vx) * 1.5); }
+#realm-sky .setups > label.wide { grid-column: 1 / -1; }
+@media (pointer: coarse) { #realm-sky .setups { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+#realm-sky .auto-detect { inline-size: 100%; justify-content: center; }
+#realm-sky .graphics { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#realm-sky .gfx-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#realm-sky .gfx-toggles .r-title {
+  font: 600 11.5px/1.2 var(--vx-font);
+  color: var(--vx-hw-ink);
+}
 #realm-sky .limits { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #realm-sky .limits > label.wide { grid-column: 1 / -1; }
 #realm-sky .res-presets { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -1050,9 +1112,9 @@ html.first #realm > #realm-sky.sky.esc-entering {
 /* Controls… (touch driving, #140) is for touch pointers. */
 @media (pointer: fine) { #realm-sky .controls-row { display: none; } }
 
-/* ── Responsive mobile layout (<= 640px) — slim, zero overflow ── */
+/* ── Compact landing & mobile layout (<= 640px or html.first) — horizontal tab bar, zero overflow ── */
 @media (max-width: 640px) {
-  #realm > #realm-sky.sky {
+  #realm-sky.sky {
     inline-size: min(420px, calc(100vw - 20px));
     max-block-size: min(560px, calc(100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 20px)));
   }
@@ -1093,16 +1155,54 @@ html.first #realm > #realm-sky.sky.esc-entering {
   #realm-sky .esc-legend { display: none; }
   #realm-sky .part.acts .foot { inline-size: 100%; justify-content: flex-end; }
 }
+html.first #realm-sky .esc-plate { padding: 8px 10px 8px; gap: 7px; }
+html.first #realm-sky .esc-body {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+}
+html.first #realm-sky .esc-rail {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+}
+html.first #realm-sky .esc-tab {
+  min-block-size: 30px;
+  padding: 6px 3px 5px;
+  justify-content: center;
+  text-align: center;
+  font-size: 9.5px;
+  gap: 0;
+}
+html.first #realm-sky .esc-tab .esc-led {
+  position: absolute;
+  top: 2.5px;
+  left: 50%;
+  inline-size: 10px;
+  block-size: 1.8px;
+  margin-left: -5px;
+}
+html.first #realm-sky .esc-tab .tab-long { display: none; }
+html.first #realm-sky .esc-tab .tab-short { display: inline; }
+html.first #realm-sky .weather { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.first #realm-sky .vx-toggle-group:not(.setups) { --vx-key-size: 10px; }
+html.first #realm-sky .themes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.first #realm-sky .res-presets { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.first #realm-sky .vision-bank { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.first #realm-sky .sys-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.first #realm-sky .esc-legend { display: none; }
+html.first #realm-sky .part.acts .foot { inline-size: 100%; justify-content: flex-end; }
 
-/* Short landscape viewports (<= 520px tall) */
+/* Short landscape viewports in play (<= 520px tall) */
 @media (orientation: landscape) and (max-height: 520px) {
-  #realm > #realm-sky.sky {
-    inline-size: min(640px, calc(100vw - max(24px, env(safe-area-inset-left) + env(safe-area-inset-right) + 20px)));
-    max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 18px);
+  html:not(.first) #realm > #realm-sky.sky {
+    top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
+    inline-size: min(560px, calc(100vw - 2 * max(76px, env(safe-area-inset-left, 0px) + 12px, env(safe-area-inset-right, 0px) + 72px)));
+    max-block-size: calc(100dvh - max(24px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 20px));
   }
-  #realm-sky .esc-plate { padding: 7px 10px 7px; gap: 6px; }
-  #realm-sky .esc-body { grid-template-columns: 108px minmax(0, 1fr); gap: 10px; }
-  #realm-sky .esc-tab { min-block-size: 26px; padding: 4px 7px; font-size: 9.5px; }
+  html:not(.first) #realm-sky .esc-plate { padding: 7px 10px 7px; gap: 6px; }
+  html:not(.first) #realm-sky .esc-body { grid-template-columns: 108px minmax(0, 1fr); gap: 10px; }
+  html:not(.first) #realm-sky .esc-tab { min-block-size: 26px; padding: 4px 7px; font-size: 9.5px; }
 }
 
 /* ── Color vision assist semantic accents ── */
@@ -1121,7 +1221,7 @@ html[data-vx-vision="tritanopia"] {
 /* ── Reduced transparency (OS media query + independent Comfort toggle) ── */
 @media (prefers-reduced-transparency: reduce) {
   #realm .esc-backdrop { background: rgb(8 12 16 / 0.72); }
-  #realm > #realm-sky.sky { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  #realm-sky.sky { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 }
 html[data-vx-solid="1"] {
   --vx-hw-blur: none;
@@ -1136,11 +1236,11 @@ html[data-vx-solid="1"][data-vx-finish="opal"] {
   --vx-hw-face: linear-gradient(180deg, #e1eaf0 0%, #c8d5de 100%);
 }
 html[data-vx-solid="1"] #realm .esc-backdrop { background: rgb(8 12 16 / 0.72); }
-html[data-vx-solid="1"] #realm > #realm-sky.sky { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 
 /* ── Higher contrast ── */
 @media (prefers-contrast: more) {
-  #realm > #realm-sky.sky {
+  #realm-sky.sky {
     box-shadow: 0 0 0 2px rgb(255 255 255 / 0.65) inset, 0 12px 28px rgb(0 0 0 / 0.8);
   }
   #realm-sky .esc-plate {
@@ -1157,7 +1257,7 @@ html[data-vx-solid="1"] #realm > #realm-sky.sky { backdrop-filter: none !importa
 /* ── Reduced motion (OS media query + independent Comfort toggle) ── */
 @media (prefers-reduced-motion: reduce) {
   #realm .esc-backdrop,
-  #realm > #realm-sky.sky,
+  #realm-sky.sky,
   #realm-sky .vx-hw-key,
   #realm-sky .vx-button,
   #realm-sky .vx-toggle-group > label,
@@ -1170,7 +1270,7 @@ html[data-vx-solid="1"] #realm > #realm-sky.sky { backdrop-filter: none !importa
   }
 }
 html[data-vx-motion="reduce"] #realm .esc-backdrop,
-html[data-vx-motion="reduce"] #realm > #realm-sky.sky,
+html[data-vx-motion="reduce"] #realm-sky.sky,
 html[data-vx-motion="reduce"] #realm-sky .vx-hw-key,
 html[data-vx-motion="reduce"] #realm-sky .vx-button,
 html[data-vx-motion="reduce"] #realm-sky .vx-toggle-group > label,
@@ -1354,14 +1454,18 @@ export function realmControls(page: RealmPage) {
             <div class="esc-pane part gfx" id="esc-pane-graphics" role="tabpanel" aria-labelledby="esc-tab-graphics" hidden>
               ${page.graphics ? `
                 ${page.graphics.resolution ? `<div class="gfx-setup">
-                  <header class="sub g"><h3>Preset</h3></header>
+                  <header class="sub g"><h3>Preset</h3><output class="setup-auto" aria-live="polite"></output></header>
                   ${gfx.setups}
+                  <button class="vx-button auto-detect" type="button" title="Detect the best graphics tier for this GPU and display">Auto-detect</button>
                 </div>` : ''}
                 <div class="custom" ${page.graphics.resolution ? 'hidden' : ''}>
-                  <div class="gfx-level">
+                  ${page.graphics.resolution ? `<div class="gfx-level">
+                    <header class="sub g"><h3>Graphics features</h3></header>
+                    ${gfx.toggles}
+                  </div>` : `<div class="gfx-level">
                     <header class="sub g"><h3>Graphics quality</h3></header>
                     ${gfx.levels}
-                  </div>
+                  </div>`}
                   ${page.graphics.resolution ? `<div class="fps-limit">
                     <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
                     ${gfx.limit}
@@ -1604,6 +1708,9 @@ export function realmControls(page: RealmPage) {
   const resManual = root.querySelector<HTMLElement>('.res-manual')
   const resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
   const setupKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-setup]')]
+  const autoDetectBtn = root.querySelector<HTMLButtonElement>('button.auto-detect')
+  const setupAutoOut = root.querySelector<HTMLOutputElement>('output.setup-auto')
+  const featureToggles = [...root.querySelectorAll<HTMLInputElement>('input.gfx-feature')]
   const limitKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-limit]')]
   const limitIn = root.querySelector<HTMLInputElement>('input.limit-fps')
   const customBox = root.querySelector<HTMLElement>('.part.gfx .custom')
@@ -1986,6 +2093,7 @@ export function realmControls(page: RealmPage) {
     const v = Number(blurIn.value) / 100
     page.graphics?.motionBlur?.set(v)
     showBlur(v)
+    syncRes()
   })
 
   const showSharp = (sharpness: number) => {
@@ -1998,6 +2106,7 @@ export function realmControls(page: RealmPage) {
     const v = Number(sharpIn.value) / 100
     up?.setSharpness(v)
     showSharp(v)
+    syncRes()
   })
 
   // Dynamic resolution On/Off & Custom graphics sync
@@ -2010,11 +2119,19 @@ export function realmControls(page: RealmPage) {
     const here = custom && r.lockedFps ? `${Math.round(r.lockedFps)} fps on this display` : ''
     if (fpsOut && here !== shownFps) { shownFps = here; fpsOut.value = here }
     const limitKey = limitKeyOf(r.limit)
-    const key = `${at},${r.auto},${r.setup},${limitKey},${r.limit.fps},${r.fixed},${u?.preset ?? ''}`
+    const featKey = r.features ? `${Number(r.features.shadows)}${Number(r.features.mirrors)}${Number(r.features.volumetrics)}${Number(r.features.gi)}${Number(r.features.fastShade)}` : ''
+    const key = `${at},${r.auto},${r.setup},${r.autoDetected ?? ''},${featKey},${limitKey},${r.limit.fps},${r.fixed},${u?.preset ?? ''}`
     if (key !== shownRes) {
       const toggled = resManual.hidden !== r.auto
       shownRes = key
       for (const el of setupKeys) el.checked = el.value === r.setup
+      if (setupAutoOut) setupAutoOut.value = r.autoDetected && r.setup !== 'custom' ? `Auto (${SETUP_NAMES[r.setup]})` : ''
+      if (r.features) {
+        for (const el of featureToggles) {
+          const k = el.dataset.feature as keyof QualityFeatures | undefined
+          if (k) el.checked = r.features[k]
+        }
+      }
       for (const el of limitKeys) el.checked = custom && el.value === limitKey
       if (limitIn && document.activeElement !== limitIn) limitIn.value = custom && !limitKey && !r.limit.from && r.limit.fps ? String(r.limit.fps) : ''
       resAuto.checked = r.auto
@@ -2024,11 +2141,13 @@ export function realmControls(page: RealmPage) {
       syncSliderVisual(resIn)
       for (const el of upPresets) el.checked = u?.preset === el.value
       for (const el of [resAuto, resIn, ...upPresets]) el.disabled = r.fixed
-      if (toggled && !panel.hidden && kit) {
-        for (const el of resManual.querySelectorAll('.res-presets, .vx-slider')) kit.refresh?.(el)
+      if (!panel.hidden && kit) {
+        if (toggled) for (const el of resManual.querySelectorAll('.res-presets, .vx-slider')) kit.refresh?.(el)
+        if (custom) for (const el of featureToggles) { const sw = el.parentElement?.querySelector('.vx-switch'); if (sw) kit.refresh?.(sw) }
         kit.refresh?.(panel)
       }
     }
+    // Quality tiers show no more than the preset; Custom opens its own controls.
     if (custom !== shownCustom) {
       shownCustom = custom
       if (customBox) customBox.hidden = !custom
@@ -2059,6 +2178,22 @@ export function realmControls(page: RealmPage) {
       if (activeTab !== 'graphics') selectTab('graphics')
       res?.set({ setup: el.value as GraphicsSetup })
       syncRes()
+    })
+    // Clicking the already-checked tier when Auto is active locks that tier manually (`change` only fires on radio change).
+    el.addEventListener('click', () => {
+      const cur = res?.get()
+      if (el.checked && cur?.autoDetected && cur.setup === el.value) {
+        if (activeTab !== 'graphics') selectTab('graphics')
+        res?.set({ setup: el.value as GraphicsSetup })
+        syncRes()
+      }
+    })
+  }
+  autoDetectBtn?.addEventListener('click', () => { res?.set({ autoDetect: true }); syncRes() })
+  for (const el of featureToggles) {
+    el.addEventListener('change', () => {
+      const k = el.dataset.feature as keyof QualityFeatures | undefined
+      if (k) { res?.set({ features: { [k]: el.checked } }); syncRes() }
     })
   }
   for (const el of limitKeys) el.addEventListener('change', () => { if (el.checked) { res?.set({ limit: limitOfKey(el.value) }); syncRes() } })
@@ -2093,6 +2228,8 @@ export function realmControls(page: RealmPage) {
       if (active instanceof HTMLElement && !panel.contains(active)) previousFocus = active
     }
     panel.hidden = on
+    panel.scrollTop = 0
+    panesScroll.scrollTop = 0
     backdrop.hidden = on
     fold.setAttribute('aria-expanded', String(!on))
     root.classList.toggle('open', !on)
