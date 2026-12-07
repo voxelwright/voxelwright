@@ -12,6 +12,58 @@ from mapped_water import areas as water_areas
 from street_sources import UTM, osm
 from street_graph import cells
 
+PALM_FAN_GENERA = frozenset({
+    "washingtonia", "trachycarpus", "chamaerops", "brahea", "livistona",
+    "sabal", "bismarckia", "coccothrinax", "thrinax", "latania",
+    "pritchardia", "rhapis", "corypha", "borassus", "licuala",
+})
+PALM_FEATHER_GENERA = frozenset({
+    "phoenix", "syagrus", "arecastrum", "archontophoenix", "howea",
+    "dypsis", "rhopalostylis", "jubaea", "butia", "caryota", "wodyetia",
+    "ravenea", "chamaedorea", "areca", "cocos", "roystonea",
+    "chrysalidocarpus", "parajubaea", "beccariophoenix", "dictyosperma",
+    "hyophorbe", "veitchia",
+})
+NON_PALM_GENERA = frozenset({
+    "acer", "cordyline", "dracaena", "dracena", "cycas", "beaucarnea",
+    "yucca", "auranticarpa",
+})
+_NON_PALM_PHRASES = (
+    "acer palmatum", "japanese maple", "cordyline", "dracena", "dracaena",
+    "cycas", "sago palm", "ponytail palm", "yucca", "queensland pittosporum",
+)
+_FAN_PHRASES = (
+    "fan palm", "windmill palm", "guadalupe palm", "hesper palm",
+)
+_FEATHER_PHRASES = (
+    "date palm", "queen palm", "king palm", "kentia palm", "pindo palm",
+    "fishtail palm", "foxtail palm", "sentry palm", "nikau palm",
+    "triangle palm", "cabada palm", "wine palm", "palm (unknown",
+    "palm spp", "arecaceae",
+)
+
+
+def palm_kind(species_text):
+    """Classify a DataSF or OSM species/taxon string as 'fan', 'feather', or None (broadleaf)."""
+    low = (species_text or "").strip().lower()
+    if not low:
+        return None
+    if any(p in low for p in _NON_PALM_PHRASES):
+        return None
+    sci = low.split("::")[0].strip()
+    words = [w.strip(".,;()[]'\"") for w in sci.split()]
+    if words and words[0] in NON_PALM_GENERA:
+        return None
+    if any(w in PALM_FAN_GENERA for w in words):
+        return "fan"
+    if any(w in PALM_FEATHER_GENERA for w in words):
+        return "feather"
+    if any(p in low for p in _FAN_PHRASES):
+        return "fan"
+    if any(p in low for p in _FEATHER_PHRASES):
+        return "feather"
+    return None
+
 
 def records(dataset, select, where):
     query = urlencode({"$select": select, "$where": where, "$limit": 50000})
@@ -72,7 +124,7 @@ def acquire(archive, dest):
         if kind == "node"
     }
     buildings, fixtures, wires = [], [], []
-    osm_bldg_tags, osm_gardens = {}, []
+    osm_bldg_tags, osm_gardens, osm_trees = {}, [], []
     KEEP_BLDG = (
         "name", "building", "building:colour", "building:material",
         "roof:shape", "roof:colour", "roof:material", "height", "building:levels", "historic", "tourism",
@@ -100,6 +152,17 @@ def acquire(archive, dest):
                 fixture = "hydrant"
             if fixture:
                 fixtures.append([i, fixture, *nodes[i]])
+            if tags.get("natural") == "tree":
+                leaf_type = (tags.get("leaf_type") or "").strip().lower()
+                tree_type = (tags.get("tree:type") or "").strip().lower()
+                species_text = " ".join(
+                    str(tags.get(k) or "")
+                    for k in ("species", "genus", "taxon", "species:en", "name")
+                )
+                pk = palm_kind(species_text)
+                if pk is None and (leaf_type == "palm" or tree_type == "palm"):
+                    pk = "feather"
+                osm_trees.append([i, *nodes[i], pk or "broadleaf"])
         if kind != "way":
             continue
         line = [nodes[node] for node in e["nodes"]]
@@ -136,6 +199,7 @@ def acquire(archive, dest):
         osmBuildingTags=osm_bldg_tags,
         osmWater=water_areas(elements, nodes),
         osmGardens=osm_gardens,
+        osmTrees=osm_trees,
         assessor2025=assessor,
         fixtures=fixtures,
         wires=wires,
