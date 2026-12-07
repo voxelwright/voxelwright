@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadShooterPrefs, loadUiAccess, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { here } from './kit.mjs'
@@ -180,7 +180,7 @@ check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-tran
 })
 
 check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue retirement', () => {
-  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1']) {
+  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
   const playHudTs = read('page/play-hud.ts')
@@ -294,6 +294,13 @@ check('Mouse m_yaw sensitivity, zoom ratio, crosshair gap, and opt-in hitmarker 
   assert.equal(loadShooterPrefs(ss).combatHitmarkers, true)
   ss.setItem(SHOOTER_PREFS_KEY, 'bad')
   assert.equal(loadShooterPrefs(ss).combatHitmarkers, false)
+  const es = memStorage()
+  assert.equal(loadExperimentalTools(es), false)
+  saveExperimentalTools(true, es)
+  assert.equal(loadExperimentalTools(es), true)
+  assert.equal(es.getItem(EXPERIMENTAL_TOOLS_KEY), 'true')
+  saveExperimentalTools(false, es)
+  assert.equal(loadExperimentalTools(es), false)
 })
 
 check('createEventQueue preserves higher-priority alerts when full', () => {

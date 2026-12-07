@@ -16,7 +16,7 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { applyUiAccess, loadShooterPrefs, loadUiAccess, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { applyUiAccess, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 
 export interface RealmLookOptions {
@@ -130,6 +130,8 @@ export interface RealmPage extends RealmLookOptions {
   onSettings?(open: boolean): void
   /** Called when shooter combat preferences (such as opt-in hitmarkers) change in Settings. */
   onShooterPrefs?(prefs: ShooterPrefs): void
+  /** Called when the opt-in Experimental weapon wheel slot preference changes in Settings. */
+  onExperimentalTools?(enabled: boolean): void
   /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
   saved?: { forget(): void; playIntro(): void }
 }
@@ -1418,6 +1420,7 @@ export function realmControls(page: RealmPage) {
   let uiAccess: UiAccessPrefs = loadUiAccess()
   applyUiAccess(uiAccess, html)
   let shooterPrefs: ShooterPrefs = loadShooterPrefs()
+  let experimentalTools = loadExperimentalTools()
   const initSens = clampMouseSensitivity(page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY)
   const initZoomSens = clampZoomSensitivity(page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
   const initSensSlider = Math.max(0.1, Math.min(8, initSens))
@@ -1575,6 +1578,11 @@ export function realmControls(page: RealmPage) {
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Hitmarkers (opt-in)</strong><small>Flash brief tick on confirmed hits (off by default)</small></span>
                   <input type="checkbox" role="switch" class="acc-hitmarkers"${shooterPrefs.combatHitmarkers ? ' checked' : ''}>
+                  <span class="vx-switch"></span>
+                </label>
+                <label class="vx-toggle">
+                  <span class="esc-toggle-copy"><strong>Experimental tools (opt-in)</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
+                  <input type="checkbox" role="switch" class="acc-experimental-tools"${experimentalTools ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
               </div>
@@ -1849,6 +1857,7 @@ export function realmControls(page: RealmPage) {
   const zoomSensRange = $<HTMLInputElement>('input.zoom-sens-range')
   const zoomSensNum = $<HTMLInputElement>('input.zoom-sens-num')
   const accHitmarkers = $<HTMLInputElement>('input.acc-hitmarkers')
+  const accExperimentalTools = $<HTMLInputElement>('input.acc-experimental-tools')
   syncSliderVisual(sensRange)
   syncSliderVisual(zoomSensRange)
 
@@ -1890,6 +1899,11 @@ export function realmControls(page: RealmPage) {
     shooterPrefs = { combatHitmarkers: accHitmarkers.checked }
     saveShooterPrefs(shooterPrefs)
     page.onShooterPrefs?.(shooterPrefs)
+  })
+  accExperimentalTools.addEventListener('change', () => {
+    experimentalTools = accExperimentalTools.checked
+    saveExperimentalTools(experimentalTools)
+    page.onExperimentalTools?.(experimentalTools)
   })
 
   // ── Key Rebinding table (CONTROLS tab, wired to actions.ts) ──
@@ -2574,6 +2588,13 @@ export function realmControls(page: RealmPage) {
     syncShooterPrefs(next: ShooterPrefs) {
       shooterPrefs = { combatHitmarkers: Boolean(next.combatHitmarkers) }
       accHitmarkers.checked = shooterPrefs.combatHitmarkers
+    },
+    /** Whether the opt-in Experimental weapon wheel slot is enabled. */
+    get experimentalTools() { return experimentalTools },
+    /** Syncs the Experimental tools preference in the Settings UI when toggled externally. */
+    syncExperimentalTools(enabled: boolean) {
+      experimentalTools = Boolean(enabled)
+      accExperimentalTools.checked = experimentalTools
     },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */
     modes: mode,

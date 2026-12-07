@@ -16,7 +16,7 @@ import type { Cleave, CleaveCut } from './cleave.ts'
 import type { Rewind } from './rewind.ts'
 import type { Grass } from './grass.ts'
 import type { AvbdRubble } from './avbd-rubble.ts'
-import { activeHudMode, isShooterWeaponName, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, isShooterWeaponName, loadExperimentalTools, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from './combat-tools.ts'
 import type { SportsWasm } from './sports-court.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks, HitOrBlast, HitOptions, ShotWeapon } from './ragdoll-live.ts'
@@ -5864,21 +5864,27 @@ async function main() {
   }
 
   // ── Tools ───────────────────────────────────────────────────────────────
-  // What a click, a tap on the red button, or the space of a touch does: one of these, picked by key or from the bar.
-  // The first seven keep their keys (1 to 7); the weapons (#166, #863) come after them (indices 7..12 preserve
-  // Lightsaber, primary rifle AK47, Rocket, Laser, Grapple, Tennis; indices 13..16 add the rest of the firearm roster).
+  // Reorganized weapon wheel slots:
+  // 1. Pistols (Six-Seven Pistol, Deagle .50)
+  // 2. SMGs (Mac-10)
+  // 3. Assault Rifles (AK47, AWP)
+  // 4. Melee (Lightsaber)
+  // 5. Explosives (Rocket, Charge, Big charge)
+  // 6. Spells (Fireball, Cleave)
+  // 7. Experimental (Tennis, Grapple, Wand, Torch) — opt-in in Settings
+  let experimentalTools = loadExperimentalTools()
   const FIGHTS: Readonly<Record<string, ToolName>> = {
-    Lightsaber: 'saber',
-    AK47: 'ak47',
-    Rocket: 'rocket',
-    Laser: 'laser',
-    Grapple: 'grapple',
-    Tennis: 'tennis',
     'Six-Seven Pistol': 'sixSeven',
     'Deagle .50': 'deagle',
     'Mac-10': 'mac10',
+    AK47: 'ak47',
     AWP: 'awp',
+    Lightsaber: 'saber',
+    Rocket: 'rocket',
+    Tennis: 'tennis',
+    Grapple: 'grapple',
   }
+  const EXPERIMENTAL_NAMES = new Set(['Tennis', 'Grapple', 'Torch'])
   const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
   const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser', 'grapple'])
   let toldLocalWeapon = false
@@ -5889,15 +5895,38 @@ async function main() {
   }
   /** A weapon used once (a tap, a check): pressed and let go. */
   const fire = () => { noteLocalWeapon(combat?.tool ?? null); const v = view(), aim = baseAimForward(); combat?.primary(v.eye, aim, true); combat?.primary(v.eye, aim, false); return null }
+  const castFireball = () => {
+    const v = view()
+    void march.pick(v).then(async (hit) => {
+      if (!hit) { over.notice('Aim at something first'); return }
+      const { mod } = await ensureSpellsMod()
+      const to: [number, number, number] = [v.eye[0] + v.forward[0] * hit.t, v.eye[1] + v.forward[1] * hit.t, v.eye[2] + v.forward[2] * hit.t]
+      spell(mod.LIBRARY[0], { how: 'point', at: to, cell: null, normal: [0, 1, 0] })
+    })
+    return null
+  }
   const tools: { name: string; use: () => unknown }[] = [
-    { name: 'Hammer', use: () => blast(5, false) },
+    // 1. Pistols
+    { name: 'Six-Seven Pistol', use: fire },
+    { name: 'Deagle .50', use: fire },
+    // 2. SMGs
+    { name: 'Mac-10', use: fire },
+    // 3. Assault Rifles
+    { name: 'AK47', use: fire },
+    { name: 'AWP', use: fire },
+    // 4. Melee
+    { name: 'Lightsaber', use: fire },
+    // 5. Explosives
+    { name: 'Rocket', use: fire },
     { name: 'Charge', use: () => blast(12) },
     { name: 'Big charge', use: () => blast(32) },
-    { name: 'Cannon', use: shoot },
-    { name: 'Torch', use: () => ignite(4) },
+    // 6. Spells
+    { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { cleave?.tap(); return null } },
-    { name: 'Brick', use: place },
-    ...Object.keys(FIGHTS).map((name) => ({ name, use: fire })),
+    // 7. Experimental (opt-in)
+    { name: 'Tennis', use: fire },
+    { name: 'Grapple', use: fire },
+    { name: 'Torch', use: () => ignite(4) },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
   const fighting: Mode = {
@@ -5923,7 +5952,7 @@ async function main() {
     wheel: (deltaY) => { if (combat?.tool !== 'grapple') return false; combat.reel(deltaY < 0 ? 1 : -1); return true },
     use: () => { fire(); return true },
   }
-  let tool = 1, putCleaveAway: (() => void) | null = null, putWeaponAway: (() => void) | null = null
+  let tool = 0, putCleaveAway: (() => void) | null = null, putWeaponAway: (() => void) | null = null
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
@@ -5939,7 +5968,7 @@ async function main() {
   }
   pickTool(tool)
   const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
-  tools.forEach((_, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => pickTool(i)) })
+  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_NAMES.has(t.name)) return; pickTool(i) }) })
   own.keys.set('KeyF', () => void ignite())
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.keys.set('KeyT', () => { timeKey = true })
@@ -6987,7 +7016,7 @@ async function main() {
       import('./realm-ui.ts'),
       import('./play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
-      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, onExperimentalTools: (enabled) => { experimentalTools = enabled; playedHud?.setExperimental(enabled); if (!enabled) { if (staff.held) staff.held = false; if (EXPERIMENTAL_NAMES.has(tools[tool]?.name ?? '')) pickTool(0) } }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
         ...((pillars as PillarsLoop | null)?.realmLookOptions ?? {}),
         // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
         modes: localCfg.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || localCfg.look?.hour !== undefined || localCfg.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
@@ -6997,7 +7026,7 @@ async function main() {
       realmUiRef = realmUi
       first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
       if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
-      const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
+      const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null, experimental: experimentalTools })
       playedHud = played
       played.setHitmarkers(combatHitmarkers)
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.

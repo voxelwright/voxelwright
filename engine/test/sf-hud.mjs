@@ -939,7 +939,7 @@ try {
         // (Read while Tab is still held: letting it go is a choice, below.)
         const after = await page.evaluate(() => { const all = [...document.querySelectorAll('#realm .wheel.had .slot')]; return { tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: all.filter((s) => s.checkVisibility()).length, expected: all.length } })
         if (!phone) await page.keyboard.up('Tab')
-        if (wheel) check(after.choosing && after.expected >= 8 && after.slots === after.expected, `the wheel is open with all its ${phone ? 'tools and the wand' : 'slots'} (${after.slots}/${after.expected} seen)`)
+        if (wheel) check(after.choosing && after.expected >= (phone ? 11 : 6) && after.slots === after.expected, `the wheel is open with all its ${phone ? 'tools' : 'slots'} (${after.slots}/${after.expected} seen)`)
         else check(after.tool !== before, `the next tool is taken (${before} to ${after.tool})`)
         await page.waitForTimeout(200)
         // The ways to choose on a desk, each read back: let go of Tab after holding it, a tap (the quick swap), the arrows
@@ -957,20 +957,20 @@ try {
           await page.evaluate(() => globalThis.engine.pickTool(3)); await frames()
           await page.keyboard.press('Tab'); await page.waitForTimeout(300)
           const tapped = await now()
-          check(!tapped.choosing && tapped.tool === 'Hammer', `a tap of Tab swaps back to the tool held before, the wheel not opened (Cannon to ${tapped.tool})`)
+          check(!tapped.choosing && tapped.tool === 'Six-Seven Pistol', `a tap of Tab swaps back to the tool held before, the wheel not opened (AK47 to ${tapped.tool})`)
           await hold(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Enter'); await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           const arrowed = await now()
           check(!arrowed.choosing && arrowed.tool !== tapped.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${tapped.tool} to ${arrowed.tool})`)
           const slot = (i) => page.evaluate((i) => { const el = document.querySelectorAll('#realm .wheel.had .slot')[i], r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, name: el.querySelector('.name').textContent.trim() } }, i)
           const n = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot').length)
-          // Q / E go through a slot's tools in place: the blasts' wedge (Hammer, Charge, Big charge, Brick), E twice and Q once.
+          // Q / E go through a slot's tools in place: the pistols' wedge (Six-Seven Pistol, Deagle .50), E once.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
-          const blasts = await slot(0); await page.mouse.move(blasts.x + 40, blasts.y + 40); await page.mouse.move(blasts.x, blasts.y, { steps: 4 }); await page.waitForTimeout(150)
-          await page.keyboard.press('KeyE'); await page.keyboard.press('KeyE'); await page.keyboard.press('KeyQ'); await page.waitForTimeout(100)
+          const pistols = await slot(0); await page.mouse.move(pistols.x + 40, pistols.y + 40); await page.mouse.move(pistols.x, pistols.y, { steps: 4 }); await page.waitForTimeout(150)
+          await page.keyboard.press('KeyE'); await page.waitForTimeout(100)
           const cycled = await slot(0)
           await page.keyboard.up('Tab'); await page.waitForTimeout(150)
-          check(blasts.name === 'Hammer' && cycled.name === 'Charge' && (await now()).tool === 'Charge', `Q and E go through a slot in place, and letting go takes what it shows (${blasts.name} to ${cycled.name}, ${(await now()).tool} taken)`)
+          check(pistols.name === 'Six-Seven Pistol' && cycled.name === 'Deagle .50' && (await now()).tool === 'Deagle .50', `Q and E go through a slot in place, and letting go takes what it shows (${pistols.name} to ${cycled.name}, ${(await now()).tool} taken)`)
           // Held, the mouse over a wedge (the pointer free), let go: what it shows, three round from the one held.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
@@ -1050,10 +1050,10 @@ try {
           await page.touchscreen.tap(safe.left + 30, vh - safe.bottom - 30); await page.waitForTimeout(200)
           check(away && !(await now()).choosing && (await now()).tool === six.name, `a tap away from the disc puts it away as it was (${(await now()).tool})`)
         }
-        // The wand is the wheel's last choice: chosen, it is in hand, the tool's key says so, and its bar is not over the
-        // body; another choice puts it away.
+        // The wand is in the opt-in Experimental slot: enable Experimental, pick Wand, and verify choosing another tool puts it away.
         if (wheel) {
           await page.evaluate(() => globalThis.engine.playHud.choose(false))
+          await page.evaluate(() => globalThis.engine.playHud.setExperimental(true))
           const pickAt = async (i) => {
             if (phone) {
               const k = await page.evaluate(() => { const r = document.querySelector('#realm .toolkey').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
@@ -1069,14 +1069,28 @@ try {
             }
             await page.waitForTimeout(300)
           }
-          const wandIdx = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .slot')].findIndex((el) => el.querySelector('.name')?.textContent?.trim() === 'Wand'))
-          await pickAt(wandIdx >= 0 ? wandIdx : 7)
+          let wandIdx = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .slot')].findIndex((el) => el.querySelector('.name')?.textContent?.trim() === 'Wand'))
+          if (wandIdx < 0 && !phone) {
+            // Desktop: Wand is inside the Experimental slot (index 6); cycle to it with E.
+            await page.keyboard.down('Tab'); await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {})
+            const expAt = await page.evaluate(() => { const r = document.querySelectorAll('#realm .wheel.had .slot')[6].getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
+            await page.mouse.move(expAt[0], expAt[1], { steps: 4 }); await page.waitForTimeout(100)
+            for (let k = 0; k < 4; k++) {
+              const curName = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[6].querySelector('.name')?.textContent?.trim())
+              if (curName === 'Wand') break
+              await page.keyboard.press('KeyE'); await page.waitForTimeout(60)
+            }
+            await page.keyboard.up('Tab'); await page.waitForTimeout(300)
+          } else {
+            await pickAt(wandIdx >= 0 ? wandIdx : 6)
+          }
           const inHand = await page.evaluate(() => ({ held: globalThis.engine.wand.held, says: document.querySelector(matchMedia('(pointer: coarse)').matches ? '#realm .toolkey' : '#realm .held')?.textContent.trim() }))
           await look('wand', 'the wand in hand')
           const firstShown = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[0].querySelector('.name').textContent.trim())
           await pickAt(0)
           const away = await page.evaluate(() => ({ held: globalThis.engine.wand.held, tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool }))
           check(inHand.held && /Wand/.test(inHand.says) && !away.held && away.tool === firstShown, `the wand is chosen from the wheel (${inHand.says}), and choosing a tool puts it away (${away.tool})`)
+          await page.evaluate(() => globalThis.engine.playHud.setExperimental(false))
         }
         await page.evaluate(() => globalThis.engine.playHud.choose(false))
       }

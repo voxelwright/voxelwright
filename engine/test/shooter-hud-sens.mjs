@@ -143,6 +143,9 @@ const HARNESS = `<!doctype html>
       shooterPrefs = p
       hud.setHitmarkers(p.combatHitmarkers)
     },
+    onExperimentalTools: (enabled) => {
+      hud.setExperimental(enabled)
+    },
   })
   const hud = playHud({
     ui,
@@ -475,6 +478,30 @@ try {
   await page.keyboard.press('Digit5') // selects wedge 5 (Guns -> Rifle at index 8)
   const wheelPicked = await page.evaluate(() => ({ choosing: window.__hud.choosing, tool: window.__tool() }))
   check(!wheelPicked.choosing && wheelPicked.tool >= 0, `radial wheel digit hotkey picks cleanly (${JSON.stringify(wheelPicked)})`)
+
+  // Verify Experimental tools (opt-in in Settings, saved for the user) adds/removes Experimental slot cleanly
+  const expDefault = await page.evaluate(() => ({
+    enabled: window.__hud.experimentalEnabled,
+    ui: window.__ui.experimentalTools,
+    slots: [...document.querySelectorAll('#realm .wheel.had .slot .name')].map((el) => el.textContent.trim()),
+  }))
+  check(
+    !expDefault.enabled && !expDefault.ui && !expDefault.slots.includes('Tennis') && !expDefault.slots.includes('Torch'),
+    `Experimental tools are off by default (${JSON.stringify(expDefault)})`,
+  )
+  await page.evaluate(() => window.__ui.fold(false))
+  await page.click('#esc-tab-controls')
+  await page.click('label:has(input.acc-experimental-tools)')
+  await page.evaluate(() => window.__ui.fold(true))
+  const expEnabled = await page.evaluate(() => ({
+    enabled: window.__hud.experimentalEnabled,
+    ui: window.__ui.experimentalTools,
+    slots: [...document.querySelectorAll('#realm .wheel.had .slot .name')].map((el) => el.textContent.trim()),
+  }))
+  check(
+    expEnabled.enabled && expEnabled.ui && expEnabled.slots.includes('Torch'),
+    `Enabling Experimental tools in Settings adds Experimental slot to wheel (${JSON.stringify(expEnabled)})`,
+  )
 
   check(errors.length === 0, `zero page errors (${errors.join('; ')})`)
   await ctx.close()
