@@ -188,7 +188,7 @@ const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
 /** Keys, pointer and touch (input.ts), and what is shown over the picture (hud.ts): the one owner of each. */
 const controls = input(canvas, { phone, useButton: document.querySelector('#boom') })
 const over = hud(controls)
-const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms) })
+const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })
 
 /** Cells in a metre. */
 const M = 10
@@ -544,7 +544,7 @@ async function main() {
   if (query.has('far') && farAsked === null) console.warn('?far= names no path of this site: the realm\'s own far model is drawn')
   const [falling, farModel, marine, skyEggs, folk, staff, carWheels, initRestir] = await Promise.all([
     pieces(device, gpu.sceneFormat, march),
-    farOf(device, gpu.sceneFormat, march, farAsked ?? (released?.far ? released.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null)),
+    farOf(device, gpu.sceneFormat, march, farAsked ?? (released?.far ? released.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null), farAsked === null && released?.far ? released.farListing : undefined),
     fog(device, gpu.sceneFormat, march),
     eggSky(device, gpu.sceneFormat, march),
     people(device, gpu.sceneFormat, march),
@@ -696,8 +696,9 @@ async function main() {
     if (ears) run(ears)
     else void startSound().then(run)
   }
-  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.)
-  if (soundEnabled && !globalThis.VW_LANDING) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
+  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
+  // In a static realm, wait until `nearPicture` so the 40+ AI audio MP3 prefetches never compete with initial world tiles.)
+  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? nearPicture : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
   march.detail = Number(query.get('detail') ?? BUDGET.marchDetail)
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
@@ -5248,6 +5249,7 @@ async function main() {
   if (LOCAL) void nearPicture.then(() => {
     for (const p of signboards?.planes ?? []) p.begin()
     loading.done()
+    pwa.registerSw()
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
     if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING) {
       const bootGen = setDownGen

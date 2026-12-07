@@ -104,10 +104,16 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 
 `released` in [bay.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/bay.ts) reads a release this way:
 
-1. Fetch the pointer once per page load with `cache: 'no-cache'`. Refuse a `version` other than 1 or a `release` that is not 64 hex digits.
-2. Fetch the manifest and compare its SHA-256 with `release`. Refuse a mismatch, a manifest `version` other than 1, or another `frame`.
+1. Use the build-inlined `pinned` pointer in `#realm` when present (`engine/sf/build.mjs` embeds `{ version, release, manifest }` alongside low-priority `<head>` preloads for the Wasm core and `manifest.json`), and revalidate `current.json` in the background so the service worker prunes superseded release caches. Otherwise fetch the pointer once per page load with `cache: 'no-cache'`. Refuse a `version` other than 1 or a `release` that is not 64 hex digits.
+2. Fetch the manifest once, compare its SHA-256 with `release`, and hand its parsed `far` listing (`Source.farListing`) to [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts) so the manifest is never fetched or parsed twice. Refuse a mismatch, a manifest `version` other than 1, or another `frame`.
 3. From then on, ask only for what that manifest lists. A key in `sea`, or a key no level lists, is water and costs no request.
 4. For a listed tile, check the length and the SHA-256 against its record. Retry, then fail. A listed tile that does not arrive is a load error, never water.
+
+## Loading metrics and caching
+
+`deploy/assemble.mjs` marks `/assets/*`, `/loading-*.webp`, `/loader-*`, and `/kit/voxelmorphism-*.css` immutable for a year, keeps the PWA precache shell lean (core UI fonts only; optional fonts cache lazily), and `deploy/sw.js` serves content-hashed `/loader-*.webp` posters and postcards cache-first with Navigation Preload enabled. On cold visits, `engine/page/pwa.ts` defers `/sw.js` registration until the first near view is ready so install precaching never competes with initial boot bandwidth.
+
+Measure cold desktop, cold mobile, and warm repeat loading metrics (TTFB, FCP, LCP, TBT, CLS, boot stages, Brotli wire bytes, and duplicate fetches) against any built SF folder with `node engine/test/load-metrics.mjs --dir <dist-sf>`.
 
 The page hashes with `crypto.subtle`, which exists only in a secure context (HTTPS or localhost). Elsewhere it checks tile lengths only, and `Source.checked` is false. Names and far objects are fetched by the paths their records give, and street life and vehicles by the paths their indexes give, all without a length or hash check.
 

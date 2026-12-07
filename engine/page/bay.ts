@@ -204,6 +204,8 @@ export interface Source {
   manifest: string | null
   /** Whether the release holds a far model (its manifest's `far`). */
   far: boolean
+  /** Parsed `manifest.far` listing from the release manifest so `far.ts` skips a duplicate 800 KB fetch/parse. */
+  farListing: unknown | null
   /** Whether the manifest's hash was checked (crypto.subtle is only in secure contexts: https and localhost). */
   checked: boolean
   /** Whether the release lists a tile (its level, `tx_tz`): land it holds, not sea and not past its edge. Under the page server, never. */
@@ -265,10 +267,20 @@ async function readReleasedBytes(url: URL, init?: RequestInit): Promise<ArrayBuf
   }
 }
 
-async function released(pointer: URL): Promise<Source> {
-  // Asked once a page load, past any cache: the pointer is the one file that changes between releases.
-  const pBytes = await readReleasedBytes(pointer, { cache: 'no-cache' })
-  const at = JSON.parse(new TextDecoder().decode(pBytes)) as { version: number; release: string; manifest: string }
+async function released(pointer: URL, inlined?: { version: number; release: string; manifest: string } | null): Promise<Source> {
+  // Use build-inlined release pointer when present to save a full RTT before fetching manifest.json;
+  // still revalidate current.json lazily in the background so the service worker prunes old releases.
+  let at: { version: number; release: string; manifest: string }
+  if (inlined && inlined.version === 1 && /^[0-9a-f]{64}$/.test(inlined.release) && typeof inlined.manifest === 'string') {
+    at = inlined
+    if (typeof document !== 'undefined') {
+      setTimeout(() => { void get(pointer, { cache: 'no-cache' }).catch(() => {}) }, 2500)
+    }
+  } else {
+    // Asked once a page load, past any cache: the pointer is the one file that changes between releases.
+    const pBytes = await readReleasedBytes(pointer, { cache: 'no-cache' })
+    at = JSON.parse(new TextDecoder().decode(pBytes)) as { version: number; release: string; manifest: string }
+  }
   if (at.version !== 1 || !/^[0-9a-f]{64}$/.test(at.release)) throw new Error(`${pointer.pathname} is not a release pointer this page reads`)
   const where = new URL(at.manifest, pointer), bytes = await readReleasedBytes(where), sum = await digest(bytes)
   if (sum !== null && sum !== at.release) throw new Error(`the manifest is not release ${at.release.slice(0, 12)}`)
@@ -287,6 +299,7 @@ async function released(pointer: URL): Promise<Source> {
     release: at.release,
     manifest: where.href,
     far: !!manifest.far,
+    farListing: manifest.far ?? null,
     checked: sum !== null,
     record: (path) => { const r = listed.get(path); return r ? { url: new URL(r.path, where).href, bytes: r.bytes, sha256: r.sha256, listed: true } : null },
   }
@@ -313,6 +326,7 @@ async function served(): Promise<Source> {
     release: null,
     manifest: null,
     far: false,
+    farListing: null,
     checked: false,
     record: () => null,
   }
@@ -324,7 +338,7 @@ export const water = () => ({ sea: seaKeys, unlisted })
 /** Where the tiles come from, read once: in the page only (a worker is told what it needs by the page). Clears on failure so callers can retry (#330). */
 export const where = (): Promise<Source> => {
   if (!source) {
-    const p = WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href)) : served()
+    const p = WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href), LOCAL.pinned ?? null) : served()
     source = p
     p.catch(() => { if (source === p) source = null })
   }
@@ -1303,11 +1317,11 @@ export const heroes = () => (landmarks ??= (
  * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
  * the roads look like for it is said, not left to be noticed.
  */
-const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
+const markFile = (name: string, without: string, timeoutMs = fetchTimeout) => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
   if (r.ok) return r.arrayBuffer()
   console.error(`no road marks (${BASE}${name}: ${r.status}): ${without}`)
   return null
-}).catch((e: Error) => { console.error(`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
+}, timeoutMs).catch((e: Error) => { console.error(`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
 /** The squares the marks cover, and no segments (marks-squares.bin, 2.5 KB): what every core needs before it makes a sector. */
 let squaring: Promise<ArrayBuffer | null> | null = null
 // Asked three times, a second apart, before a core goes on without them: a core that missed them keeps the bake's paint
@@ -1358,7 +1372,7 @@ const surveyedBridges = () => (bridging ??= (
 export const marks = () => markFile('marks.bin', 'the roads are bare asphalt until they come')
 /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
 // Use a fresh cache key so an older map without featured markers cannot shadow the updated map.
-export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded')
+export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(fetchTimeout, 30_000))
 /** Neighborhood storefronts, GTA-style parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
 let placesCache: Promise<ArrayBuffer | null> | null = null
 export const placesData = () => (placesCache ??= markFile('places.json', 'neighborhood storefronts and plazas are unavailable until loaded').then((buf) => {

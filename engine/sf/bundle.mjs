@@ -11,7 +11,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 /**
  * @param {{ root: string, out: string, esbuild: any, extra?: Record<string, string>, landing?: boolean, fail: (why: string) => never }} o
- * @returns {Promise<{ mainScriptHref: string, bundleCount: number, entryFiles: Record<string, string>, landingScript: string | null }>} hrefs relative to `<out>/<any one folder>/`; `landingScript` is the landing's entry under assets/
+ * @returns {Promise<{ mainScriptHref: string, coreAsset: string, mainChunks: string[], bundleCount: number, entryFiles: Record<string, string>, landingScript: string | null }>} hrefs relative to `<out>/<any one folder>/`; `landingScript` is the landing's entry under assets/
  */
 export async function bundlePage({ root, out, esbuild, extra = {}, landing = false, fail }) {
   const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
@@ -165,8 +165,29 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     const file = target.replace(/^\.\//, '')
     entryFiles[token.slice('__VW_ASSET_'.length, -2)] = renames.get(file) ?? file
   }
+  // Collect static ES module chunks imported synchronously by `main` so sf/build.mjs can emit
+  // <link rel="modulepreload"> in <head> and eliminate the serial main.js -> chunk waterfall.
+  const mainChunks = []
+  const byFile = new Map(Object.entries(built.metafile.outputs).map(([outPath, info]) => [basename(outPath), info]))
+  const mainOld = resolvedTargets.__VW_ASSET_main__?.replace(/^\.\//, '')
+  if (mainOld) {
+    const seen = new Set([mainOld]), todo = [mainOld]
+    while (todo.length) {
+      const cur = todo.pop()
+      const info = byFile.get(cur)
+      for (const imp of info?.imports ?? []) {
+        if (imp.kind !== 'import-statement' || imp.external) continue
+        const dep = basename(imp.path)
+        if (seen.has(dep) || !dep.endsWith('.js')) continue
+        seen.add(dep)
+        todo.push(dep)
+        mainChunks.push(renames.get(dep) ?? dep)
+      }
+    }
+    mainChunks.sort()
+  }
   const landingScript = landing ? await bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fail }) : null
-  return { mainScriptHref: `../assets/${entryFiles.main}`, bundleCount: jsFiles().length, entryFiles, landingScript }
+  return { mainScriptHref: `../assets/${entryFiles.main}`, coreAsset, mainChunks, bundleCount: jsFiles().length, entryFiles, landingScript }
 }
 
 /**
