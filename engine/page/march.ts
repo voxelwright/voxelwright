@@ -717,7 +717,7 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
       let lower = (up & 1) == 0;
       let course = select(0.0, 1.0, !lower && fu > 0.78);
       let fine_band = clamp((sharp - 2.0) / 2.0, 0.0, 1.0);
-      v -= mix(mix(0.025, select(0.0, 0.055, lower), fine_band) * fine, course * 0.13 + ((f32(up & 1) + fu) * 0.5 - 0.5) * 0.03, lines);
+      v -= mix(mix(0.025, select(0.0, 0.06, lower), fine_band) * fine, course * 0.16 + ((f32(up & 1) + fu) * 0.5 - 0.5) * 0.035, lines);
     }
     v += worn * 0.11 + speck * 0.055 * grain;
   } else if (stuff == 10u) {
@@ -737,8 +737,13 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
     }
     v += worn * 0.14 + speck * 0.08 * grain;
   } else if (stuff == 14u) {
-    let shingle = vec3i((cell.x + (cell.z & 1)) >> 1u, cell.y, cell.z);
-    v = 1.0 + (hash3i(shingle, 7u) - 0.5) * 0.3 * fine + worn * 0.1 + speck * 0.1 * grain;
+    let row = select(cell.z, cell.y, wall);
+    let shingle = vec3i((along + (row & 1)) >> 1u, cell.y, cell.z);
+    let shade = hash3i(shingle, 7u);
+    let course_lip = step(0.82, fu);
+    let tab_seam = select(0.0, step(fa, 0.12), ((along + (row & 1)) & 1) == 0);
+    v = 1.0 + (shade - 0.5) * 0.34 * fine + worn * 0.12 + speck * 0.1 * grain;
+    v -= max(course_lip * 0.24, tab_seam * 0.18) * lines;
   } else if (stuff == 6u || stuff == 1u || stuff == 3u) {
     if (stuff == 6u) {
       v += worn * 0.18 + speck * 0.09 * grain + select(0.0, 0.12, speck > 0.46) * grain;
@@ -818,7 +823,7 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
   let px = 1.0 / max(sharp, 1.0);
   let w = max(px * 0.7, 0.015);
   let crisp = clamp((sharp - 6.0) / 6.0, 0.0, 1.0) * fade;
-  let masonry = stuff != 10u;
+  let masonry = stuff == 7u || stuff == 8u;
   let up = vec3i(0, 1, 0);
   var v = 1.0;
   var stone = 0.0;

@@ -8,6 +8,7 @@
 //! The frame: a cell is 10 cm; x is east and z is south from 500,000 m east, 4,250,000 m north of UTM zone 10N;
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
+use crate::arch;
 use crate::bridges::{self, BridgePier, BridgeSegEval, Bridges, ColumnBridges};
 use crate::hash::{hash, hash3};
 use crate::heroes;
@@ -3428,6 +3429,45 @@ impl Pack {
                 }
             }
         }
+        // Suppress broadleaf crowns whose trunk base is erased by an owning landmark so no landmark
+        // boundary ever leaves an orphaned floating half-bush overhanging its edge.
+        if let Some((_, tr)) = best_broad {
+            let (th, th_n) = heroes_at(tr[0], tr[1], size);
+            if th_n > 0 {
+                let tg = self.ground(tr[0], tr[1]);
+                let check_y = tg + 15;
+                let trunk_erased = th[..th_n as usize].iter().flatten().any(|&(h, u, w)| {
+                    let up = (check_y - h.at[1]) as f32 * 0.1;
+                    heroes::owns_world(h.sort, u, up, 1.5, w)
+                });
+                if trunk_erased {
+                    best_broad = None;
+                }
+            }
+        }
+        // Always emit grounded broadleaf trunks within their LOD-safe stem radius even if the exact
+        // trunk cell lacks a `CANOPY` return (shifted lidar crown on a hillside or narrow street tree).
+        if let Some((bd2, trunk)) = best_broad {
+            let stem_r = ((trunk[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
+            if !on_road && (bd2 as f32) <= stem_r * stem_r && class & CANOPY == 0 {
+                let t_base = self.ground(trunk[0], trunk[1]);
+                let t_tall = trunk[2] - t_base;
+                if t_tall >= 28 {
+                    let measured = (trunk[3] >> 8) & 255;
+                    let rim = if measured > 0 { measured.min(REACH) as f32 } else { (t_tall as f32 * 0.4).clamp(14.0, REACH as f32) };
+                    let deep = (t_tall as f32 * 0.55).clamp(16.0, 95.0).min((rim * 2.4).max(24.0));
+                    let crown = ((g as f32 + t_tall as f32 - deep) as i32).max(g + 18);
+                    let stem_top = crown + (trunk[2] - crown).max(0) / 3;
+                    return Some(TreeWhat::Crown {
+                        foot: trunk[2] + 1,
+                        top: trunk[2],
+                        trunk: Some(stem_top),
+                        tint,
+                        edge: 0.0,
+                    });
+                }
+            }
+        }
         if class & CANOPY == 0 {
             return None;
         }
@@ -3439,7 +3479,7 @@ impl Pack {
             let (bd2, trunk) = best_broad?;
             let far = (bd2 as f32).sqrt();
             let ragged = (hash(x >> 2, z >> 2, 7) % 7) as i32;
-            crown_shape(g, t, tall, ragged, on_road, far, trunk).map(|(foot, top, stem, edge)| TreeWhat::Crown {
+            crown_shape(g, t, tall, ragged, on_road, far, trunk, size).map(|(foot, top, stem, edge)| TreeWhat::Crown {
                 foot,
                 top,
                 trunk: stem,
@@ -3956,9 +3996,11 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
 
 /// Multi-step roofline cornice and eave trim in `What::By` (#834), preserving all #60 guards against
 /// floating mid-wall slabs on pitched gables, stepped garages, unsurveyed eaves, and uneven parapet jogs.
+/// Residential corniced fronts use `arch::ornate_cornice` for 10 cm dentil teeth, paired corbel brackets,
+/// and contrasting heritage frieze bands across San Francisco.
 #[inline]
-fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bool, _size: i32) -> Option<Kind> {
-    if stepped || up < top - 2 || up > top + 1 {
+fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bool, size: i32) -> Option<Kind> {
+    if stepped || up < top - 3 || up > top + 1 {
         return None;
     }
     let detail = p.looks >> 24;
@@ -3966,6 +4008,10 @@ fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bool, _size: 
     let eave_level = flat_eave && ((p.looks >> 8) as i16 as i32 - b.eave_med).abs() <= 2;
     let min_len = if b.has_surveyed_bays && eave_level { 7.0 } else { 18.0 };
     if detail & 2 != 0 && flat_eave && p.long >= min_len && top >= 44 {
+        if b.home && b.special == 0 {
+            let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+            return arch::ornate_cornice(up - top, p.along, p.far, pal, b.seed, size);
+        }
         let dy = up - top;
         let reach = match dy {
             1 => 3.6,
@@ -3996,7 +4042,8 @@ fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bool, _size: 
 
 /// Synthetic 3D Victorian bay-window projection in `What::By` for flat-fronted residential street walls
 /// (`!b.has_surveyed_bays`, #834): 3.6-4.0 cell (36-40 cm) canted or square bay with stepped corbel base,
-/// projecting sill/header trim, crown cap, recessed dark glazing, and crisp sash mullions.
+/// projecting sill/header trim, dentil crown cap, framed spandrel aprons, stained transoms, slim sash mullions,
+/// and 3D interior curtains/shutters behind glass.
 fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
     let detail = p.looks >> 24;
     if b.has_surveyed_bays
@@ -4042,6 +4089,7 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     if base_out <= 0.1 {
         return None;
     }
+    let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
     let fy = up.rem_euclid(b.storey);
     let floor = up.div_euclid(b.storey);
     // Stepped corbel support at the foot of the lowest bay storey so the bay never floats flat off the wall.
@@ -4050,9 +4098,9 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     let max_fy = top - 5 - floor * b.storey;
     let eff_head = (b.storey - 5).min(max_fy);
     let has_win = eff_head - eff_foot >= 8;
-    // Stepped bay crown cap at top of bay and crisp projecting window sill/header mouldings.
+    // Stepped bay crown cap with dentils/frieze at top of bay and projecting window sill/header mouldings.
     let (out, trim_band) = if up >= top - 4 {
-        let add = if up == top - 3 { 0.7 } else { 0.3 };
+        let add = if up == top - 3 { 0.8 } else { 0.3 };
         (base_out + add, true)
     } else if up == b.storey + 2 {
         (base_out + 0.3, true)
@@ -4066,10 +4114,20 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     if out <= 0.1 || p.far >= out {
         return None;
     }
-    if trim_band || up < b.storey + 2 {
-        return Some(if up < b.storey + 2 { b.wall } else { b.trim });
+    if up == top - 4 {
+        let dentil = (p.along.floor() as i32).rem_euclid(2) == 0;
+        return Some(if dentil && p.far >= base_out - 0.5 { pal.trim } else { pal.accent });
     }
-    // Window opening with 1-cell recessed dark glazing behind clean L0 sash mullions and body-colored corner posts.
+    if trim_band || up < b.storey + 2 {
+        return Some(if up == b.storey { b.wall } else if up == b.storey + 1 { pal.accent } else { pal.trim });
+    }
+    // Framed spandrel apron panel beneath each bay window sill.
+    if has_win && fy >= 2 && fy < eff_foot - 1 && p.far >= out - 1.2 {
+        if let Some(k) = arch::spandrel_panel(mu, front_half - 0.4, eff_foot - 1 - fy, eff_foot - 3, pal) {
+            return Some(k);
+        }
+    }
+    // Window opening with 1-cell recessed glazing, stained transom, slim sash mullions, and 3D interior backing.
     if has_win && fy >= eff_foot && fy < eff_head {
         let on_front_pane = mu.abs() < front_half - 0.8;
         let on_cheek_pane = mu.abs() > front_half + 0.6 && base_out >= 1.6;
@@ -4079,25 +4137,35 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
             if recess > 0.0 && p.far >= out - recess {
                 return Some(0);
             }
+            let win_h = (eff_head - eff_foot).max(1) as f32;
+            let v_rel = (fy - eff_foot) as f32 / win_h;
+            let u_rel = if on_front_pane {
+                (mu / (front_half - 0.8).max(1.0)).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
             if p.far >= out - glass_depth {
-                let meeting_rail = size == 1 && (fy - eff_foot) == (eff_head - eff_foot) / 2;
+                let mid_y = (eff_head - eff_foot) / 2;
+                let meeting_rail = size == 1 && (fy - eff_foot) == mid_y;
                 let center_mullion = size == 1 && on_front_pane && front_half >= 4.8 && mu.abs() < 0.55;
-                return Some(if meeting_rail || center_mullion {
-                    b.trim
-                } else {
-                    window_glass(b.seed, p.side, floor, bay, false)
-                });
+                let transom_bar = size == 1 && b.seed % 3 == 0 && (fy - eff_foot) == ((eff_head - eff_foot) * 4) / 5;
+                if meeting_rail || center_mullion || transom_bar {
+                    return Some(b.trim);
+                }
+                if size == 1 && b.seed % 3 == 0 && v_rel > 0.82 {
+                    return Some(arch::stained_transom_glass(b.seed, u_rel, v_rel));
+                }
+                return Some(window_glass(b.seed, p.side, floor, bay, false));
             }
-            return Some(kind(PLASTER, grey(13)));
+            let style = arch::InteriorStyle::for_window(b.seed, p.side, floor, bay);
+            return Some(arch::window_interior(style, b.seed, floor, bay, u_rel, v_rel, None));
         }
     }
     Some(b.wall)
 }
 
-/// 3D projecting window hood, sill ledge, and ground-to-upper floor-belt stringcourse in `What::By`
-/// for surveyed-bay and non-bay residential street windows (#834). Combines with the 1-cell inward
-/// recessed glazing in `front()` for 3-4 cells (30-40 cm) of crisp architectural relief without
-/// doubling bay boxes over surveyed bay footprints or adding clutter on tiny curved corner chords.
+/// 3D projecting window hood, sill ledge, corner capitals, and ground-to-upper floor-belt stringcourse
+/// in `What::By` for surveyed-bay and non-bay residential street windows (#834).
 fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, _size: i32) -> Option<Kind> {
     let detail = p.looks >> 24;
     if !b.home || b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || up >= top - 3 || street_y < 24 || p.far >= 3.0 {
@@ -4110,23 +4178,28 @@ fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32,
         return None;
     }
     let wb = bay_window_layout(b, p, up, top, street_y)?;
-    // Classic SF water-table / belt stringcourse dividing Floor 0 from the upper residential storeys.
-    if wb.fy == 0 && wb.floor == 1 && up < top - 5 && p.far < 1.6 {
-        return Some(b.trim);
+    let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+    // Classic SF water-table / belt stringcourse with heritage frieze band dividing Floor 0 from upper storeys.
+    if wb.fy == 0 && wb.floor == 1 && up < top - 5 && p.far < 1.8 {
+        return Some(pal.trim);
+    }
+    if wb.floor == 0 && wb.fy == b.storey - 1 && up < top - 6 && p.far < 1.1 {
+        return Some(pal.accent);
     }
     if !wb.has_opening || wb.door != 0 || (street_y - (wb.fy - wb.eff_foot) < 3) {
         return None;
     }
-    // Projecting window header / cornice hood (2.4-2.8 cells out + 1 cell recessed glazing = 34-38 cm total relief).
-    if wb.fy == wb.eff_head + 1 && b.storey >= 34 && wb.mu.abs() <= wb.half + 1.4 && p.far < 2.8 {
-        return Some(b.trim);
+    // Projecting window header / cornice hood with corner capital ears.
+    if wb.fy == wb.eff_head + 1 && b.storey >= 34 && wb.mu.abs() <= wb.half + 1.5 && p.far < 2.8 {
+        return Some(pal.trim);
     }
-    if wb.fy == wb.eff_head && wb.mu.abs() <= wb.half + 1.2 && p.far < 2.4 {
-        return Some(b.trim);
+    if wb.fy == wb.eff_head && wb.mu.abs() <= wb.half + 1.3 && p.far < 2.4 {
+        let ear = b.seed % 2 == 0 && wb.mu.abs() >= wb.half + 0.3 && p.far >= 1.3;
+        return Some(if ear { pal.highlight } else { pal.trim });
     }
     // Projecting window sill ledge casting shadow beneath each bay/window opening.
-    if wb.fy == wb.eff_foot - 1 && wb.mu.abs() <= wb.half + 1.0 && p.far < 2.0 {
-        return Some(b.trim);
+    if wb.fy == wb.eff_foot - 1 && wb.mu.abs() <= wb.half + 1.1 && p.far < 2.0 {
+        return Some(pal.trim);
     }
     None
 }
@@ -4204,8 +4277,14 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
         return b.wall;
     };
     let chance = hash(wb.bay, wb.window_side as i32, b.seed);
-    // Floor belt, sill, header lintel, and flush jamb casing on the outer wall skin where cells are fine enough.
-    if size == 1 && deep < 1.0 {
+    let pal = if b.home && b.special == 0 {
+        Some(arch::VictorianPalette::from_building(b.wall, b.trim, b.seed))
+    } else {
+        None
+    };
+    // Floor belt, sill, header lintel, framed spandrel apron, and flush jamb casing on the outer wall skin.
+    // Preserved at size <= 2 (20 cm) so residential houses retain crisp architectural trim from 50-100 m away.
+    if size <= 2 && deep < size as f32 {
         if wb.fy == 0 && wb.floor > 0 && (!b.home || (wb.floor == 1 && p.looks & 2 != 0 && p.long >= 8.0)) {
             return b.trim;
         }
@@ -4213,11 +4292,19 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
             if wb.fy == wb.eff_foot - 1 && wb.mu.abs() < wb.half + 1.0 {
                 return b.trim;
             }
+            if let Some(pal) = pal {
+                if size == 1 && p.looks & 2 != 0 && p.long >= 8.0 && wb.fy >= 2 && wb.fy < wb.eff_foot - 1 {
+                    if let Some(sp) = arch::spandrel_panel(wb.mu, wb.half, wb.eff_foot - 1 - wb.fy, wb.eff_foot - 3, pal) {
+                        return sp;
+                    }
+                }
+            }
             if b.home && p.looks & 2 != 0 && p.long >= 8.0 {
                 if wb.fy == wb.eff_head && wb.mu.abs() < wb.half + 1.2 {
                     return b.trim;
                 }
-                if wb.fy >= wb.eff_foot
+                if size == 1
+                    && wb.fy >= wb.eff_foot
                     && wb.fy < wb.eff_head
                     && wb.mu.abs() >= wb.half
                     && wb.mu.abs() < wb.half + 1.0
@@ -4233,20 +4320,38 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
     }
     let storefront = wb.floor == 0 && p.looks & 2 != 0 && over_ground < storey && (b.ground_floor == 1 || b.ground_floor == 4 || !b.home);
     let glass = window_glass(b.seed, wb.window_side, wb.floor, wb.bay, storefront);
+    let win_h = (wb.eff_head - wb.eff_foot).max(1) as f32;
+    let v_rel = (wb.fy - wb.eff_foot) as f32 / win_h;
+    let u_rel = (wb.mu / wb.half.max(1.0)).clamp(-1.0, 1.0);
+    let room_backing = if b.home && !storefront {
+        let style = arch::InteriorStyle::for_window(b.seed, wb.window_side, wb.floor, wb.bay);
+        arch::window_interior(style, b.seed, wb.floor, wb.bay, u_rel, v_rel, None)
+    } else {
+        dark
+    };
+    let sash_kind = b.trim;
     match wb.door {
         4 => if deep < 2.0 * size as f32 { 0 } else { dark },
         3 => if deep < 1.0 { 0 } else { glass },
         2 => if deep < 1.0 && size == 1 { 0 } else { kind(WOOD, grey(4 + (chance >> 4) as u8 % 6)) },
         1 => if deep < 1.0 && size == 1 { 0 } else if wb.fy >= wb.eff_head - 4 { glass } else { kind(WOOD, colour((chance >> 6) as u8 % 24, 5 + (chance >> 12) as u8 % 2)) },
-        // A window sits a cell back in its wall, with the room dark behind it.
-        _ if size > 1 => if deep < size as f32 { glass } else { dark },
+        // A window sits a cell back in its wall, with 3D curtains/shutters or dark interior behind it.
+        _ if size > 1 => if deep < size as f32 { glass } else { room_backing },
         _ => if deep < 1.0 { 0 } else if deep < 2.0 {
             // Sashes of about 0.9 m: a narrow window is two, divided in the middle.
             let sashes = (2.0 * wb.half / 9.0).round().max(2.0);
             let across = (wb.mu + wb.half) / (2.0 * wb.half) * sashes;
             let mullion = (across - across.round()).abs() * 2.0 * wb.half / sashes < 0.6 && across.round() > 0.0 && across.round() < sashes;
-            if mullion || (wb.fy - wb.eff_foot) == (wb.eff_head - wb.eff_foot) / 2 { b.trim } else { glass }
-        } else { dark },
+            let transom_y = ((wb.eff_head - wb.eff_foot) * 4) / 5;
+            let has_transom = b.home && !storefront && b.seed % 3 == 0 && wb.eff_head - wb.eff_foot >= 16;
+            if mullion || (wb.fy - wb.eff_foot) == (wb.eff_head - wb.eff_foot) / 2 || (has_transom && (wb.fy - wb.eff_foot) == transom_y) {
+                sash_kind
+            } else if has_transom && v_rel > 0.82 {
+                arch::stained_transom_glass(b.seed, u_rel, v_rel)
+            } else {
+                glass
+            }
+        } else { room_backing },
     }
 }
 
@@ -5246,7 +5351,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
 /// Shared tree crown envelope for both `owned_column` and `column`: anchors the ellipsoid underside to the trunk's
 /// full height and drops detached lower/outer lidar fringe specks (`foot > t - 4`) so tall trees never spawn floating wafers.
 #[inline]
-fn crown_shape(g: i32, t: i32, tall: i32, ragged: i32, on_road: bool, far: f32, trunk: [i32; 4]) -> Option<(i32, i32, Option<i32>, f32)> {
+fn crown_shape(g: i32, t: i32, tall: i32, ragged: i32, on_road: bool, far: f32, trunk: [i32; 4], size: i32) -> Option<(i32, i32, Option<i32>, f32)> {
     let high = (trunk[2] - g).max(tall);
     let measured = (trunk[3] >> 8) & 255;
     let rim = if measured > 0 { measured.min(REACH) as f32 } else { (high as f32 * 0.4).clamp(14.0, REACH as f32) };
@@ -5264,7 +5369,8 @@ fn crown_shape(g: i32, t: i32, tall: i32, ragged: i32, on_road: bool, far: f32, 
         middle
     };
     let edge = (far / rim.max(1.0)).min(1.0);
-    let stem = (!on_road && far <= (trunk[3] & 255) as f32 + 0.5).then(|| crown + (t - crown).max(0) / 3);
+    let stem_r = ((trunk[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
+    let stem = (!on_road && far <= stem_r).then(|| crown + (t - crown).max(0) / 3);
     let foot = (under as i32 + ragged).max(min_foot);
     if foot > t - 4 {
         return stem.map(|s| (t + 1, t, Some(s), edge));
@@ -6789,6 +6895,10 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                             _ => 2.4,
                         };
                         if p.far <= hood_out {
+                            if street_y == spec.portal_h && p.far <= 1.5 {
+                                let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+                                return pal.accent;
+                            }
                             return b.trim;
                         }
                     }
@@ -10739,11 +10849,9 @@ mod tests {
         let glass_k = synthetic_bay_at(&b, &probe_at(pane_along, 2.5, looks_bay), 47, top, 47, 1).expect("glass pane");
         assert_eq!(material(glass_k), GLASS);
         assert!((248..=255).contains(&((glass_k >> 8) as u8)), "coherent night window palette");
-        assert_eq!(
-            synthetic_bay_at(&b, &probe_at(pane_along, 1.5, looks_bay), 47, top, 47, 1),
-            Some(kind(PLASTER, grey(13))),
-            "recessed bay glass must have dark interior backing, not wall stucco"
-        );
+        let backing = synthetic_bay_at(&b, &probe_at(pane_along, 1.5, looks_bay), 47, top, 47, 1).expect("interior backing");
+        assert_eq!(material(backing), PLASTER, "recessed bay glass must have interior backing, not air");
+        assert_ne!(backing, b.wall, "recessed bay glass must have interior backing, not wall stucco");
         // Center vertical mullion and horizontal meeting rail render in trim.
         assert_eq!(synthetic_bay_at(&b, &probe_at(bay0_center, 2.5, looks_bay), 47, top, 47, 1), Some(b.trim));
         let rail_up = 32 + 8 + (27 - 8) / 2;
@@ -10975,6 +11083,99 @@ mod tests {
         let rail_up = 31 + 8 + (26 - 8) / 2;
         let l1_k = synthetic_bay_at(&b_hill, &p_bay, rail_up, 125, rail_up, 2).expect("L1 bay pane");
         assert_eq!(material(l1_k), GLASS, "L1 bay must stay clean dark glass rather than a chunky white rail");
+    }
+
+    #[test]
+    fn residential_cornices_have_dentils_and_windows_have_3d_interiors() {
+        let b = Building {
+            first: 0, count: 4, wall: kind(PLASTER, colour(14, 1)), trim: kind(PLASTER, WHITE), glass: None,
+            storey: 34, module: 32, home: true, special: 0, ground_floor: 0, seed: 42, base: 500,
+            has_surveyed_bays: false, eave_med: 600, low: [0, 0], high: [100, 100],
+        };
+        // Corniced street front produces alternating dentil teeth & contrasting frieze accent instead of a flat slab.
+        let flat_eave = 128 | ((600i16 as u16 as i32) << 8);
+        let p_tooth = Probe { inside: false, far: 1.8, along: 10.0, round: 10.0, long: 60.0, looks: 3 | flat_eave | (2 << 24), side: 1, on: [10.0, 0.0] };
+        let p_gap = Probe { along: 11.0, round: 11.0, ..p_tooth };
+        let p_frieze = Probe { far: 0.6, along: 10.0, round: 10.0, ..p_tooth };
+        assert_eq!(cornice_at(&b, &p_tooth, 99, 100, false, 1), Some(b.trim), "cornice dentil tooth at dy=-1");
+        assert_eq!(cornice_at(&b, &p_gap, 99, 100, false, 1), None, "cornice dentil gap at dy=-1");
+        let frieze_k = cornice_at(&b, &p_frieze, 97, 100, false, 1).expect("cornice frieze at dy=-3");
+        assert_ne!(frieze_k, b.wall);
+        assert_ne!(frieze_k, b.trim);
+
+        // Residential windows carry varied 3D interior curtains/shutters behind glass rather than uniform dead black.
+        let dark = kind(PLASTER, grey(13));
+        let mut non_dark = 0usize;
+        for seed in 0..12u32 {
+            let bs = Building { seed, ..b };
+            let p_in = Probe { inside: true, far: 2.5, along: 22.0, round: 22.0, long: 60.0, looks: 3, side: 1, on: [22.0, 0.0] };
+            let k = front(&bs, &p_in, 50, 100, 50, 2.5, 1, false);
+            if k != dark && k != bs.wall {
+                non_dark += 1;
+            }
+        }
+        assert!(non_dark > 0, "residential windows must expose 3D interior curtains/shutters behind glass");
+    }
+
+    #[test]
+    fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges() {
+        // Synthetic pack: a sidewalk tree at (100, 100) whose exact trunk cell lacks CANOPY (offset crown at 105..120),
+        // plus a second tree at (180, 100) whose trunk falls inside a landmark's owned volume while its crown spills out.
+        let mut p = Pack {
+            gstep: 10, gw: 32, gx0: 0, gz0: 0,
+            ground: vec![100; 32 * 32],
+            tstep: 5, tw: 64, tx0: 0, tz0: 0,
+            top: vec![NONE; 64 * 64],
+            class: vec![PAVEMENT; 64 * 64],
+            tint: vec![colour(7, 5); 64 * 64],
+            under_leaf_road: Vec::new(),
+            walls: Vec::new(),
+            buildings: Vec::new(),
+            verts: Vec::new(),
+            edge_len: Vec::new(),
+            trunks: vec![[100, 100, 155, 1 | (20 << 8)]],
+            near: PatchIndex::default(),
+            stems: PatchIndex::default(),
+            fixtures: Vec::new(),
+            fixtures_near: PatchIndex::default(),
+            skybridges: Vec::new(),
+            pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+        };
+        // Crown sits slightly offset from trunk (105..120, 95..115), leaving (100, 100) without CANOPY.
+        for j in 19..=23usize {
+            for i in 21..=24usize {
+                p.class[j * 64 + i] = PAVEMENT | CANOPY;
+                p.top[j * 64 + i] = 155;
+            }
+        }
+        p.stems = PatchIndex::build(1, |push| push(0, 0));
+        // Clear thread-local heroes so tree #1 is unobstructed.
+        HEROES.with_borrow_mut(|h| h.clear());
+        // At both size=1 (10 cm) and size=2 (20 cm), the trunk at (100, 100) MUST emit a grounded WOOD stem!
+        for size in [1, 2] {
+            let tw = p.tree_what(&[None, None], 100, 100, 100, size, PAVEMENT, colour(7, 5));
+            match tw {
+                Some(TreeWhat::Crown { trunk: Some(top_y), .. }) => {
+                    assert!(top_y >= 120, "size={size}: trunk stem must rise into crown (got {top_y})");
+                }
+                _ => panic!("size={size}: broadleaf trunk missing when canopy is offset"),
+            }
+        }
+        // Now place a Painted Ladies hero whose owned box covers (100, 100) (e.g. u=0, w=5), while the crown extends outside.
+        let _ = hero(heroes::PAINTED_LADIES, 100, 50, 100, 0);
+        // At (100, 50) with turn=0, u=(x-100)*0.1=0, w=(z-50)*0.1=+5.0 -> inside owns(PAINTED_LADIES)!
+        // Crown at (110, 100) (u=1, w=5 -> also check crown at z=170 -> w=12.0, outside owns!) must be suppressed.
+        p.trunks = vec![[100, 150, 155, 1 | (25 << 8)]]; // w = +10.0 (owned by PAINTED_LADIES!)
+        for j in 32..=36usize {
+            for i in 18..=22usize {
+                p.class[j * 64 + i] = PAVEMENT | CANOPY;
+                p.top[j * 64 + i] = 155;
+            }
+        }
+        // Sample at (100, 175) -> w = +12.5 (outside PAINTED_LADIES), linked to erased trunk at w = +10.0:
+        let orphan = p.tree_what(&[None, None], 100, 175, 100, 1, PAVEMENT | CANOPY, colour(7, 5));
+        assert!(orphan.is_none(), "crown from landmark-erased trunk must not float outside landmark edge");
+        HEROES.with_borrow_mut(|h| h.clear());
     }
 }
 
