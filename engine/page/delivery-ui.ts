@@ -1129,7 +1129,8 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         const active = document.activeElement
         const controlKey = (button: HTMLButtonElement) =>
           button.dataset.focusKey ?? button.dataset.focus ?? button.textContent?.trim()
-        const focusKey = sameTab && active instanceof HTMLButtonElement && scrollEl.contains(active)
+        const wasInScroll = active instanceof HTMLElement && scrollEl.contains(active)
+        const focusKey = sameTab && active instanceof HTMLButtonElement && wasInScroll
           ? controlKey(active) : null
         const oldMsgs = scrollEl.querySelector<HTMLElement>('.ds-msgs')
         msgsKeep = oldMsgs && composerOrderId && renderedTab === 'chat'
@@ -1144,9 +1145,10 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         else if (tab === 'chat') renderChatTab()
         else renderGarageTab()
         composer.hidden = !(tab === 'chat' && ctrl.activeOrders.length)
-        if (focusKey) {
-          const restore = [...scrollEl.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].find((b) => controlKey(b) === focusKey)
-          const next = restore ?? tabBtns.find((b) => b.dataset.tab === tab)
+        if (wasInScroll) {
+          const enabled = [...scrollEl.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+          const restore = focusKey ? enabled.find((b) => controlKey(b) === focusKey) : undefined
+          const next = restore ?? (sameTab ? tabBtns.find((b) => b.dataset.tab === tab) : enabled[0] ?? tabBtns.find((b) => b.dataset.tab === tab))
           next?.focus({ preventScroll: true })
         }
         scrollEl.scrollTop = sameTab ? scrollTop : 0
