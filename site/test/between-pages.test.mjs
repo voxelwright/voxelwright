@@ -23,13 +23,13 @@ const assets = directoryAssets(out);
 const get = (p, headers) => assets.fetch(new Request("http://site.test" + p, { headers }));
 
 test("only files named by their content are kept for good; pages, twins, feeds and scripts are checked every time", async () => {
-  let immutable = 0;
+  const immutableFiles = [];
   for (const file of files) {
     const url = file.replace(/(^|\/)index\.html$/, "$1");
     const cache = (await get(url)).headers.get("Cache-Control");
     if (/immutable/.test(cache)) {
-      immutable++;
-      assert.match(file, /^\/blog\/vendor\/village\/kit\/shared\/chunk-[A-Z0-9]{8}\.js$/, `${file} is kept for good but its name is not a content hash`);
+      immutableFiles.push(file);
+      assert.match(file, /^\/blog\/(?:vendor\/village\/kit\/(?:shared\/chunk-[A-Z0-9]{8}\.js|voxelmorphism-[0-9a-f]{8}\.css)|site-[0-9a-f]{8}\.css)$/, `${file} is kept for good but its name is not a content hash`);
       assert.equal(cache, "public, max-age=31536000, immutable");
     } else if (/^\/blog\/(?:fonts|vendor\/village\/kit\/fonts|support\/fonts)\//.test(file)) {
       assert.equal(cache, "public, max-age=604800, stale-while-revalidate=2592000", file);
@@ -37,7 +37,9 @@ test("only files named by their content are kept for good; pages, twins, feeds a
       assert.equal(cache, DEFAULT, `${file} must be checked before reuse`);
     }
   }
-  assert.ok(immutable > 0, "the kit's hashed chunks are kept for good");
+  assert.ok(immutableFiles.some((f) => /chunk-[A-Z0-9]{8}\.js$/.test(f)), "the kit's hashed chunks are kept for good");
+  assert.ok(immutableFiles.some((f) => /\/voxelmorphism-[0-9a-f]{8}\.css$/.test(f)), "voxelmorphism-<hash>.css is kept for good");
+  assert.ok(immutableFiles.some((f) => /^\/blog\/site-[0-9a-f]{8}\.css$/.test(f)), "site-<hash>.css is kept for good");
 });
 
 test("every chunk the kit imports exists, so a kept chunk is never asked for by a name the kit dropped", () => {
@@ -53,10 +55,10 @@ test("every chunk the kit imports exists, so a kept chunk is never asked for by 
 });
 
 test("the local server answers like the host: ETags, 304s, and _headers never served", async () => {
-  const first = await get("/blog/site.css");
+  const first = await get("/blog/site.js");
   const etag = first.headers.get("ETag");
   assert.match(etag, /^"[0-9a-f]+"$/);
-  assert.equal((await get("/blog/site.css", { "If-None-Match": etag })).status, 304);
+  assert.equal((await get("/blog/site.js", { "If-None-Match": etag })).status, 304);
   assert.equal((await get("/_headers")).status, 404);
   // the mounted site's rules are the host's, at the top; none is left inside the mount
   assert.equal(fs.existsSync(path.join(out, "blog/_headers")), false);

@@ -1171,12 +1171,22 @@ export interface Marcher {
   sparseVis: boolean
   /** Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX pass (zero extra VRAM when false on phones). */
   splitRefl: boolean
+  /** Lightweight `march-shade` fast-path (192 raymarch steps, single-tap sun, sky-only glass; toggleable live). */
+  fastShade: boolean
+  /** Procedural tile bevel/autotile detail (toggleable live). */
+  autotile: boolean
+  /** Screen-space half-res GTAO pass (lazily allocates on enable). */
+  gtao: boolean
+  /** Temporal GTAO mode (`2` vs `3` steps). */
+  taaMeta: boolean
   /** Whether the compacted material-split reflection pass ran on the most recent `draw()`. */
   readonly reflRan: boolean
   /** Persistent resource & dispatch statistics for the compacted reflection pass. */
   readonly reflStats: { readonly active: boolean; readonly size: readonly [number, number]; readonly reallocs: number; readonly dispatches: number }
-  /** Reads back the most recent compacted reflection worklist dispatch stats (`wgX`, active tile `count`, `totalTiles`). Allocates readback staging lazily on first call. */
-  readReflWorklistStats(): Promise<{ wgX: number; count: number; totalTiles: number } | null>
+  /** Reads back the most recent compacted reflection worklist dispatch stats (`wgX`, `wgY`, active tile `count`, `totalTiles`). Allocates readback staging lazily on first call. */
+  readReflWorklistStats(): Promise<{ wgX: number; wgY: number; count: number; totalTiles: number } | null>
+  /** Reads back the most recent sparse-vis edge worklist dispatch stats (`wgX`, `wgY`, active pixel `count`). Allocates readback staging lazily on first call. */
+  readEdgeWorklistStats(): Promise<{ wgX: number; wgY: number; count: number } | null>
   /** Primary geometry visibility buffer 0 (rgba32uint: cell xyz, packed kind/level/face/flags w). */
   readonly vis0View: GPUTextureView
   /** Primary geometry visibility buffer 1 (rgba32float: hitT, pane1T, pane1Meta, workSteps). */
@@ -1359,6 +1369,12 @@ export interface MarcherOptions {
   readonly envProbeFacesPerFrame?: number
   /** Lightweight `march-shade` fast-path for integrated GPUs (#811); defaults to `BUDGET.fastShade`. */
   readonly fastShade?: boolean
+  readonly autotile?: boolean
+  readonly gtao?: boolean
+  readonly gi?: boolean
+  readonly sparseVis?: boolean
+  readonly splitRefl?: boolean
+  readonly taaMeta?: boolean
 }
 
 export interface Moon {
@@ -1404,11 +1420,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // Dynamic import after march.ts module init completes avoids the water.ts -> march.ts top-level TDZ cycle.
   const { WATER_CAUSTICS_WGSL, waterCausticsBinding, createWaterCausticsUniforms, WATER_CAUSTICS_BYTES } = await import('./water.ts')
 
-  const gtaoOn = gtaoQuery === '1' || (gtaoQuery !== '0' && BUDGET.gtao)
-  const giOn = giQuery === '1' || (giQuery !== '0' && BUDGET.gi)
-  const fastShadeOn = options?.fastShade ?? (fastShadeQuery === '1' || (fastShadeQuery !== '0' && BUDGET.fastShade))
-  const autotileOn = autotileQuery === '1' || (autotileQuery !== '0' && AUTOTILE_ON && !fastShadeOn)
-  let splitReflOn: boolean = SPLIT_REFL_ASKED && BUDGET.sparseVis && BUDGET.splitRefl && hasCompute && !behind
+  let gtaoWanted: boolean = options?.gtao ?? (gtaoQuery === '1' || (gtaoQuery !== '0' && BUDGET.gtao))
+  const giOn = options?.gi ?? (giQuery === '1' || (giQuery !== '0' && BUDGET.gi))
+  let fastShadeOn: boolean = options?.fastShade ?? (fastShadeQuery === '1' || (fastShadeQuery !== '0' && BUDGET.fastShade))
+  let autotileOn: boolean = options?.autotile ?? (autotileQuery === '1' || (autotileQuery !== '0' && AUTOTILE_ON && !fastShadeOn))
+  let taaMetaOn: boolean = options?.taaMeta ?? BUDGET.taaMeta
+  const sparseVisInit: boolean = options?.sparseVis ?? BUDGET.sparseVis
+  let splitReflOn: boolean = (options?.splitRefl ?? (SPLIT_REFL_ASKED && sparseVisInit && BUDGET.splitRefl)) && hasCompute && !behind
 
   const traceDeps: TraceCodeDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
   const shadeDepsFor = (useF16: boolean): ShadeCodeDeps => ({
@@ -1815,7 +1833,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         )
       : Promise.resolve<WorldVoxelizer | null>(null)
 
-  const gtaoWanted = hasCompute && gtaoOn && !behind
   let gtaoMax: [number, number] = [
     Math.max(16, Math.round(maxSize?.[0] ?? 1920)),
     Math.max(16, Math.round(maxSize?.[1] ?? 1080)),
@@ -1824,7 +1841,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Deferred Shade pipeline cache (Pass 2: no FAR_MODEL permutation needed!) ──
   const defaultSplitRefl = (mirrors: boolean) => mirrors && splitReflOn && hasCompute && !behind
   const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) =>
-    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0)}`
+    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0)}`
   const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo = false, useCaustics = false) => {
     const sr = mirrors && useSplitRefl && !isUnder && !readback
     const cg = useCluster && useClusterGobo && night && !isUnder && !readback
@@ -1877,20 +1894,21 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     fragment: { module: mod, entryPoint: 'fs_sun', targets: [{ format: 'r32float' }] },
   })
 
+  const initUseGtao = hasCompute && gtaoWanted && !behind
   const initUseSplitRefl = defaultSplitRefl(true)
   const [[initMirrors, initPlain], initSun, initBeam, initVisPodium, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initEnvProbeDay, initEnvProbeNight, initEnvProbe, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
-    shading(initMods.shadeMod, deferMirrors, gtaoWanted, initUseSplitRefl),
+    shading(initMods.shadeMod, deferMirrors, initUseGtao, initUseSplitRefl),
     sunning(initMods.sunMod),
     makeBeamPipeline(initMods.beamMod),
     makeVisPodiumPipeline(initMods.visPodiumMod),
     makeVisPipeline(initMods.visMod, false, false, false),
     deferMirrors ? Promise.resolve(null) : makeVisPipeline(initMods.visMod, true, false, false),
-    BUDGET.sparseVis ? makeVisCoarsePipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
-    BUDGET.sparseVis ? makeVisFlatPipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
-    BUDGET.sparseVis ? makeVisEdgePipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
-    BUDGET.sparseVis && !deferMirrors ? makeVisCoarsePipeline(initMods.visMod, true, false, false) : Promise.resolve(null),
-    BUDGET.sparseVis && !deferMirrors ? makeVisFlatPipeline(initMods.visMod, true, false, false) : Promise.resolve(null),
-    BUDGET.sparseVis && !deferMirrors ? makeVisEdgePipeline(initMods.visMod, true, false, false) : Promise.resolve(null),
+    sparseVisInit ? makeVisCoarsePipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
+    sparseVisInit ? makeVisFlatPipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
+    sparseVisInit ? makeVisEdgePipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
+    sparseVisInit && !deferMirrors ? makeVisCoarsePipeline(initMods.visMod, true, false, false) : Promise.resolve(null),
+    sparseVisInit && !deferMirrors ? makeVisFlatPipeline(initMods.visMod, true, false, false) : Promise.resolve(null),
+    sparseVisInit && !deferMirrors ? makeVisEdgePipeline(initMods.visMod, true, false, false) : Promise.resolve(null),
     makeVisDepthPipeline(initMods.visDepthMod),
     makeHalfGbufPipeline(initMods.halfGbufMod),
     makePatchVelPipeline(initMods.patchVelMod),
@@ -1902,7 +1920,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     makeEnvProbePipeline(initMods.reflMod, true),
     initMods.reflMod && hasCompute ? createEnvProbe(device, envProbeOpts(options?.envProbeSize)) : Promise.resolve<EnvProbe | null>(null),
     makeSunUpdater(),
-    gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true, temporal: BUDGET.taaMeta }) : Promise.resolve<GtaoPass | null>(null),
+    initUseGtao ? createGtao(device, gtaoMax, { halfRes: true, temporal: taaMetaOn }) : Promise.resolve<GtaoPass | null>(null),
     makeVoxelizer(),
   ])
 
@@ -1961,7 +1979,26 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let sunUpdater: ComputeSunUpdater | null = initSunUpdater
   let gtaoPass: GtaoPass | null = initGtao
   let gtaoGrowing: Promise<void> | null = null
-  const voxelizer: WorldVoxelizer | null = initVoxelizer
+  let voxelizer: WorldVoxelizer | null = initVoxelizer
+  let voxelizerLoading: Promise<void> | null = null
+  const ensureVoxelizer = () => {
+    if (!hasCompute || behind || voxelizer || voxelizerLoading) return
+    voxelizerLoading = createWorldVoxelizer(
+      device,
+      world,
+      { GLOBALS, sunlitText, LIT_LETTERS, EDITS },
+      { globals, looks, sunMap: sunMaps.all },
+    ).then(
+      (v) => {
+        voxelizer = v
+        voxelizer.rebind()
+        if (extGi && !behind) {
+          warmShade(true, false, false, under, false, undefined, format, false, gtaoWanted && gtaoPass !== null, false, true, false)
+        }
+      },
+      (error: unknown) => { console.error('WorldVoxelizer lazy init failed', error) },
+    ).finally(() => { voxelizerLoading = null })
+  }
   let lastGtaoRan = false
   let lastShadeKey = '', lastShadeWanted = false
   let lastGiRan = false
@@ -1990,7 +2027,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let patchVelDepth: GPUTextureView | null = null
   let patchVelFar: GPUTextureView | null = null
 
-  let sparseVisOn: boolean = BUDGET.sparseVis
+  let sparseVisOn: boolean = sparseVisInit
   const visPipelines = new Map<string, GPUComputePipeline>()
   if (initVisPlain) visPipelines.set(visKeyOf(false, false, false), initVisPlain)
   if (initVisMirrors) visPipelines.set(visKeyOf(true, false, false), initVisMirrors)
@@ -2006,8 +2043,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   if (initVisEdgeMirrors) visEdgePipelines.set(visKeyOf(true, false, false), initVisEdgeMirrors)
   const visSparseMaking = new Map<string, Promise<unknown>>()
 
-  const shadePipelines = new Map<string, GPURenderPipeline>([[shadeKeyOf(false, false, false, false, false, format, false, gtaoWanted), initPlain]])
-  if (initMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, gtaoWanted, false, false, false, initUseSplitRefl), initMirrors)
+  const shadePipelines = new Map<string, GPURenderPipeline>([[shadeKeyOf(false, false, false, false, false, format, false, initUseGtao), initPlain]])
+  if (initMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, initUseGtao, false, false, false, initUseSplitRefl), initMirrors)
   const shadeMaking = new Map<string, Promise<unknown>>()
   const drawnShadePipelines = new WeakSet<GPURenderPipeline>()
   let coldShadeDraws = 0
@@ -2027,6 +2064,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useRestir: boolean
     useSplitRefl: boolean
     useCaustics: boolean
+    useFastShade: boolean
+    useAutotile: boolean
     format: GPUTextureFormat
   } | null = null
   let probeShadeMod: GPUShaderModule | null = null
@@ -2081,7 +2120,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     return p!
   }
 
-  const warmShadeWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = gtaoPass !== null, useCluster = false, useGi = false, useRestir = false, useSplitRefl = defaultSplitRefl(mirrors), useClusterGobo = false, useCaustics = false) => {
+  const warmShadeWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = gtaoWanted && gtaoPass !== null, useCluster = false, useGi = false, useRestir = false, useSplitRefl = defaultSplitRefl(mirrors), useClusterGobo = false, useCaustics = false) => {
     const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
     if (shadePipelines.has(k) || shadeMaking.has(k)) return
     const of = shadeModNow
@@ -2091,13 +2130,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     ).finally(() => { if (shadeMaking.get(k) === p) shadeMaking.delete(k) })
     shadeMaking.set(k, p)
   }
-  const warmShade = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = gtaoPass !== null, useCluster = false, useGi = false, useRestir = false) => {
+  const warmShade = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = gtaoWanted && gtaoPass !== null, useCluster = false, useGi = false, useRestir = false) => {
     warmShadeWith(mirrors, foggy, night, isUnder, occ, onReady, targetFormat, readback, useGtao, useCluster, useGi, useRestir, defaultSplitRefl(mirrors))
   }
   // Background-warm the daytime blast/local-light and daytime GI mirrors variants so boot and explosions never hitch.
   if (initMirrors && !behind) {
-    warmShadeWith(true, false, true, false, true, undefined, format, false, gtaoWanted, false, false, false, initUseSplitRefl)
-    if (giOn) warmShadeWith(true, false, false, false, false, undefined, format, false, gtaoWanted, false, true, false, initUseSplitRefl)
+    warmShadeWith(true, false, true, false, true, undefined, format, false, initUseGtao, false, false, false, initUseSplitRefl)
+    if (giOn) warmShadeWith(true, false, false, false, false, undefined, format, false, initUseGtao, false, true, false, initUseSplitRefl)
   }
   const requireShadePipelineWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) => {
     const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
@@ -2143,6 +2182,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let visEdgeBind1: GPUBindGroup | null = null
   let edgeArgsResetBuf: GPUBuffer | null = null
   let edgeArgsBuf: GPUBuffer | null = null
+  let edgeArgsReadBuf: GPUBuffer | null = null
   let edgeListBuf: GPUBuffer | null = null
   let edgeListCapPixels = 0
   let visDepthBind1: GPUBindGroup | null = null
@@ -2199,9 +2239,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   }
 
   const ensureGtaoSize = (needW: number, needH: number) => {
-    if (!gtaoWanted || gtaoGrowing || (needW <= gtaoMax[0] && needH <= gtaoMax[1])) return
+    if (!gtaoWanted || !hasCompute || behind || gtaoGrowing || (gtaoPass && needW <= gtaoMax[0] && needH <= gtaoMax[1])) return
     const nextMax: [number, number] = [Math.max(gtaoMax[0], needW), Math.max(gtaoMax[1], needH)]
-    gtaoGrowing = createGtao(device, nextMax, { halfRes: true, temporal: BUDGET.taaMeta }).then(
+    gtaoGrowing = createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn }).then(
       (nextPass) => {
         gtaoPass?.destroy()
         gtaoPass = nextPass
@@ -2303,7 +2343,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       edgeArgsResetBuf.unmap()
     }
     if (!edgeArgsBuf) {
-      edgeArgsBuf = device.createBuffer({ label: 'march-vis-edge-args', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST })
+      edgeArgsBuf = device.createBuffer({ label: 'march-vis-edge-args', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
       visFlatBind1 = null
       visEdgeBind1 = null
     }
@@ -3512,8 +3552,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get surfaceAuxView() { return lastAux.visNormalView },
     get sparseVis() { return sparseVisOn },
     set sparseVis(v: boolean) {
-      sparseVisOn = v
-      if (v) warmSparseVis(mirrorsReady, farMap[3] > 0, under)
+      sparseVisOn = Boolean(v) && hasCompute
+      if (sparseVisOn) warmSparseVis(mirrorsReady, farMap[3] > 0, under)
     },
     get splitRefl() { return splitReflOn },
     set splitRefl(v: boolean) {
@@ -3524,9 +3564,36 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (next) ensureReflPipelines()
       if (mirrorsStarted || mirrorsReady) {
         const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
-        warmShadeWith(true, false, wantNightNow, under, false, undefined, format, false, gtaoPass !== null, false, false, false, next)
+        warmShadeWith(true, false, wantNightNow, under, false, undefined, format, false, gtaoWanted && gtaoPass !== null, false, false, false, next)
       }
     },
+    get fastShade() { return fastShadeOn },
+    set fastShade(v: boolean) {
+      const next = Boolean(v)
+      if (next === fastShadeOn) return
+      fastShadeOn = next
+      if (fastShadeOn) autotileOn = false
+      else if (autotileQuery !== '0' && AUTOTILE_ON) autotileOn = true
+      coldShadePending = false
+      warmShadeWith(false, false, false, under, false, undefined, format, false, gtaoWanted && gtaoPass !== null)
+      if (mirrorsStarted || mirrorsReady) warmShadeWith(true, false, false, under, false, undefined, format, false, gtaoWanted && gtaoPass !== null, false, false, false, defaultSplitRefl(true))
+    },
+    get autotile() { return autotileOn },
+    set autotile(v: boolean) {
+      const next = Boolean(v)
+      if (next === autotileOn) return
+      autotileOn = next
+      coldShadePending = false
+    },
+    get gtao() { return gtaoWanted },
+    set gtao(v: boolean) {
+      const next = Boolean(v) && hasCompute && !behind
+      if (next === gtaoWanted) return
+      gtaoWanted = next
+      if (next) ensureGtaoSize(gtaoMax[0], gtaoMax[1])
+    },
+    get taaMeta() { return taaMetaOn },
+    set taaMeta(v: boolean) { taaMetaOn = Boolean(v) },
     get reflRan() { return lastReflRan },
     get reflStats() {
       return {
@@ -3547,7 +3614,20 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       await reflArgsReadBuf.mapAsync(GPUMapMode.READ, 0, 16)
       const words = new Uint32Array(reflArgsReadBuf.getMappedRange(0, 16).slice(0))
       reflArgsReadBuf.unmap()
-      return { wgX: words[0], count: words[3], totalTiles: lastReflTiles }
+      return { wgX: words[0], wgY: words[1], count: words[3], totalTiles: lastReflTiles }
+    },
+    async readEdgeWorklistStats() {
+      if (!edgeArgsBuf) return null
+      if (!edgeArgsReadBuf) {
+        edgeArgsReadBuf = device.createBuffer({ label: 'march-vis-edge-args-read', size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
+      const enc = device.createCommandEncoder({ label: 'march-edge-stats-readback' })
+      enc.copyBufferToBuffer(edgeArgsBuf, 0, edgeArgsReadBuf, 0, 16)
+      device.queue.submit([enc.finish()])
+      await edgeArgsReadBuf.mapAsync(GPUMapMode.READ, 0, 16)
+      const words = new Uint32Array(edgeArgsReadBuf.getMappedRange(0, 16).slice(0))
+      edgeArgsReadBuf.unmap()
+      return { wgX: words[0], wgY: words[1], count: words[3] }
     },
     get vis0View() { return vis0View },
     get vis1View() { return vis1View },
@@ -3957,8 +4037,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         extGi = ext.gi ?? null
         boundGiView = extGi?.giView ?? zeroHalfView
         changedBind1 = true
+        if (extGi && !voxelizer && !behind) ensureVoxelizer()
         if (extGi && voxelizer && !behind) {
-          warmShade(true, false, false, under, false, undefined, format, false, gtaoPass !== null, false, true, false)
+          warmShade(true, false, false, under, false, undefined, format, false, gtaoWanted && gtaoPass !== null, false, true, false)
         }
       }
       if (ext.restir !== undefined && ext.restir !== extRestir) {
@@ -3966,7 +4047,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         boundRestirView = extRestir?.outputView ?? zeroHalfView
         changedBind1 = true
         if (extRestir && !behind && lightsNow() > 0) {
-          warmShade(true, false, true, under, true, undefined, format, false, gtaoPass !== null, true, Boolean(extGi && voxelizer), true)
+          warmShade(true, false, true, under, true, undefined, format, false, gtaoWanted && gtaoPass !== null, true, Boolean(extGi && voxelizer), true)
         }
       }
       if (ext.glow !== undefined) {
@@ -4080,7 +4161,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const began = performance.now()
       const nextMods = await buildModules(change, changeTrace)
       const compiled = performance.now() - began
-      const useGtaoDefault = gtaoPass !== null
+      const useGtaoDefault = gtaoWanted && gtaoPass !== null
       const useSplitDefault = defaultSplitRefl(true)
       const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPodium, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextEnvDay, nextEnvNight, nextSunUpdater] = await Promise.all([
         shading(nextMods.shadeMod, false, useGtaoDefault, useSplitDefault),
@@ -4208,13 +4289,13 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const w = Math.max(1, to.size[0]), h = Math.max(1, to.size[1])
 
       let runGtao = false
-      if (!podiumFast && runCompute && gtaoPass && visDepthPipeline && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
+      if (gtaoWanted && !podiumFast && runCompute && gtaoPass && visDepthPipeline && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
         if (allocSize[0] <= gtaoMax[0] && allocSize[1] <= gtaoMax[1]) runGtao = true
         else ensureGtaoSize(allocSize[0], allocSize[1])
       }
       // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) when shadows are off or FLAT is set
       // (including podiumFast, where marchFlags includes FLAT so sampleGtao() is never called at runtime).
-      const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (gtaoPass !== null && !only && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))
+      const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (gtaoWanted && gtaoPass !== null && !only && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))
 
       const runGi = Boolean(
         !podiumFast && runCompute && extGi && voxelizer && halfGbufPipeline
@@ -4312,6 +4393,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && lastDrawnShade !== null
         && lastDrawnShade.format === targetFormat
         && lastDrawnShade.useGtao === shadeUseGtao
+        && lastDrawnShade.useFastShade === fastShadeOn
+        && lastDrawnShade.useAutotile === autotileOn
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
@@ -4344,7 +4427,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, format: targetFormat }
         }
       }
 
@@ -4647,7 +4730,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             falloffRange: 0.55,
             maxScreenRadius: 96,
             slices: 2,
-            steps: BUDGET.taaMeta ? 2 : 3,
+            steps: taaMetaOn ? 2 : 3,
             frameIndex: extra?.gtaoFrame ?? 0,
             halfRes: true,
             timestampWrites: extra?.gtaoTiming,

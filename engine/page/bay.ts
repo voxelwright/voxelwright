@@ -2,7 +2,7 @@
 // page server holds (`/bay/<square>.bay`, baked by engine/bay/bake.py; the core's bay.rs reads them). Every core
 // that makes or asks about the world (this page's, each maker of sectors, the mover) must hold the same packs
 // before it is asked anything, so each opens its core through `open`.
-import { createVelocityTracker, lookahead, parseTier, perfProfile, readTier, type BudgetTier, type Lookahead, type LookaheadParams, type PerfMode, type VelocityTracker } from './perf-mode.ts'
+import { createVelocityTracker, detectQualityTier, lookahead, parseTier, perfProfile, readTier, type BudgetTier, type Lookahead, type LookaheadParams, type PerfMode, type QualityTier, type VelocityTracker } from './perf-mode.ts'
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
@@ -118,8 +118,23 @@ export const llAsked = (said: string | null): [number, number] | null => {
   return v?.length === 2 && v.every(Number.isFinite) && Math.abs(v[0]) <= 90 && Math.abs(v[1]) <= 180 ? [v[0], v[1]] : null
 }
 const asked_ll = llAsked(ll)
-/** What a worker's address ends in, so that it opens its core as this page does. */
-export const BAY = (STREAM ? `?bay=${encodeURIComponent(asked!)}${asked_ll ? `&ll=${encodeURIComponent(asked_ll.join(','))}` : ''}` : SQUARES.length ? `?bay=${SQUARES.map(encodeURIComponent).join(',')}` : '') + (ON && query.get('heroes') === '0' ? '&heroes=0' : '')
+/** Whether this worker was spawned by `share()` / `shareCore()` and expects the page's compiled `WebAssembly.Module`. */
+const SHARED_WASM = query.get('wasm') === '1'
+/** What a worker's address ends in, so that it opens its core as this page does and receives the page's compiled Wasm module. */
+export const BAY = (() => {
+  const parts: string[] = []
+  if (STREAM) {
+    parts.push(`bay=${encodeURIComponent(asked!)}`)
+    if (asked_ll) parts.push(`ll=${encodeURIComponent(asked_ll.join(','))}`)
+  } else if (SQUARES.length) {
+    parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
+  }
+  if (ON && query.get('heroes') === '0') parts.push('heroes=0')
+  parts.push('wasm=1')
+  return `?${parts.join('&')}`
+})()
+/** Query string for standalone fine-core workers (`streetfaces.ts`, `robotaxi-maker.ts`) receiving the page's compiled Wasm module. */
+export const WASM_SHARED_QUERY = '?wasm=1'
 
 /**
  * Where on Earth a latitude and longitude are, as the world's cells have it (bay/earth.py `frame_of`, which this
@@ -380,6 +395,7 @@ export const BUDGETS = {
     // Quality rests at qualityRenderScale (the TSR Quality preset) and lowers only while its lock is missed. max sizes the targets.
     maxRenderScale: 0.75,
     minRenderScale: 0.5,
+    driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
     maxCanvasPixels: Infinity,
     sunSide: 512,
@@ -432,6 +448,7 @@ export const BUDGETS = {
     faces: 5_000_000,
     maxRenderScale: 0.85,
     minRenderScale: 0.5,
+    driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
     maxCanvasPixels: Infinity,
     sunSide: 1024,
@@ -490,6 +507,7 @@ export const BUDGETS = {
     faces: 6_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.50,
+    driveMinRenderScale: 0.50,
     qualityRenderScale: 0.80,
     maxCanvasPixels: 921_600,
     sunSide: 512,
@@ -542,6 +560,9 @@ export const BUDGETS = {
     faces: 12_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
+    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
+    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.67,
     maxCanvasPixels: Infinity,
     sunSide: 1024,
@@ -595,6 +616,9 @@ export const BUDGETS = {
     faces: 24_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
+    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
+    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.67,
     maxCanvasPixels: Infinity,
     sunSide: 2048,
@@ -652,6 +676,7 @@ export const BUDGETS = {
     faces: 8_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.6,
+    driveMinRenderScale: 0.6,
     qualityRenderScale: 1.0,
     maxCanvasPixels: Infinity,
     sunSide: 1024,
@@ -695,7 +720,8 @@ export const BUDGETS = {
 } as const
 export type Budget = (typeof BUDGETS)[BudgetTier]
 export let BUDGET: Budget = BUDGETS[TIER]
-export type { BudgetTier, PerfMode }
+export type { BudgetTier, PerfMode, QualityTier }
+export { detectQualityTier }
 /** `?tier=` (QA and tests): `phone`, `tablet`, `igpu`, `desktop`, `ultra`, `xr` or `auto`. */
 export const TIER_OVERRIDE: string | null = query.get('tier')
 /** What a page knows of its hardware, from the adapter (`adapter.info`, `adapter.limits`) and the XR session. */
@@ -787,11 +813,23 @@ export const profileOf = (tier: BudgetTier, mode: PerfMode) => perfProfile(tier,
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
+type TileBuffer = ArrayBuffer | SharedArrayBuffer
+const canShareBuffer = (): boolean =>
+  globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function'
+/** Moves an immutable `ArrayBuffer` into a `SharedArrayBuffer` when `crossOriginIsolated` so workers read it zero-copy. */
+function toShared(buf: ArrayBuffer | null): TileBuffer | null {
+  if (!buf || !buf.byteLength || !canShareBuffer()) return buf
+  const sab = new SharedArrayBuffer(buf.byteLength)
+  new Uint8Array(sab).set(new Uint8Array(buf))
+  releaseBuffer(buf)
+  return sab
+}
+
 interface HeldTile {
   /** In-flight fetch or cold-decompression promise; cleared once settled so cold demotion frees raw bytes. */
-  pending: Promise<ArrayBuffer | null> | null
+  pending: Promise<TileBuffer | null> | null
   /** Hot uncompressed tile bytes (null while fetching, for water, or while demoted to `packed`). */
-  raw: ArrayBuffer | null
+  raw: TileBuffer | null
   /** Cold deflate-raw compressed tile bytes (counted honestly in `heldTotal`). */
   packed: ArrayBuffer | null
   /** Bytes currently counted in `heldTotal` (`raw.byteLength` or `packed.byteLength`). */
@@ -813,10 +851,21 @@ const canPackTiles = () => TIER !== 'phone' && HOLD.bytes > 0
   && typeof CompressionStream === 'function'
   && typeof DecompressionStream === 'function'
   && typeof Blob === 'function'
-const deflateTile = async (raw: ArrayBuffer): Promise<ArrayBuffer> =>
-  new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
-const inflateTile = async (packed: ArrayBuffer): Promise<ArrayBuffer> =>
-  new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
+const deflateTile = async (raw: TileBuffer): Promise<ArrayBuffer> => {
+  if (raw instanceof SharedArrayBuffer) {
+    // Blob rejects SharedArrayBuffer views; stage a temporary copy for cold deflation and free it immediately.
+    const copy = new Uint8Array(raw.byteLength)
+    copy.set(new Uint8Array(raw))
+    try {
+      return await new Response(new Blob([copy]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
+    } finally {
+      releaseBuffer(copy.buffer)
+    }
+  }
+  return new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
+}
+const inflateTile = async (packed: ArrayBuffer): Promise<TileBuffer> =>
+  toShared(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())!
 const tileScore = (e: HeldTile) => e.used + Math.min(e.hits, 12) * 24
 function tryReleaseTile(e: HeldTile) {
   if (!e.evicted || e.packing || e.pending) return
@@ -953,7 +1002,7 @@ function evictLamps(name: string) {
     if (b) { b.delete(name); if (b.size === 0) lampBuckets.delete(keys[i]) }
   }
 }
-function extractLamps(name: string, body: ArrayBuffer | null) {
+function extractLamps(name: string, body: TileBuffer | null) {
   if (!body || body.byteLength < 72 || lampTiles.has(name)) return
   const view = new DataView(body)
   if (view.getInt32(0, true) !== 0x31594142) return
@@ -1019,7 +1068,17 @@ export function streetLamps(x: number, z: number, radius: number): readonly numb
   return lampScratch
 }
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
-export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, lastError: '' }
+export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
+const MAX_VERIFIED_KEYS = 4096
+const verifiedTiles = new Set<string>()
+function markVerified(url: string, bytes: number, sha256: string) {
+  if (verifiedTiles.size >= MAX_VERIFIED_KEYS) verifiedTiles.clear()
+  verifiedTiles.add(`${url}\0${bytes}\0${sha256}`)
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url, bytes, sha256 }) } catch {}
+}
+function evictCorruptAsset(url: string) {
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url }) } catch {}
+}
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -1035,7 +1094,7 @@ export async function listed(path: string): Promise<ArrayBuffer | null> {
  * Internal refcounted tile lookup for `share()` and `ground()`: keeps the cached `ArrayBuffer` alive while
  * any caller is cloning or ingesting it, and detaches evicted tile buffers immediately once readers finish (#544).
  */
-async function acquireTile(level: number, key: string, pin = false): Promise<{ body: ArrayBuffer | null; release: () => void }> {
+async function acquireTile(level: number, key: string, pin = false): Promise<{ body: TileBuffer | null; release: () => void }> {
   const source = await where()
   // Publish the in-flight request in the same turn as the lookup, even when several workers arrive together.
   const name = `${level}/${key}`, had = bytesHeld.get(name)
@@ -1100,7 +1159,7 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
   }
   const found = source.find(level, key)
   if (!found) { tally.water++; return { body: null, release: () => {} } }
-  const req = fetchTile(found)
+  const req = fetchTile(found).then((b) => toShared(b))
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
   const release = makeRelease(entry)
@@ -1124,7 +1183,7 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
 }
 
 /** A tile's bytes, fetched once however many cores want it. Null for water. Throws where a tile that should come does not. */
-export async function tile(level: number, key: string): Promise<ArrayBuffer | null> {
+export async function tile(level: number, key: string): Promise<ArrayBufferLike | null> {
   const { body, release } = await acquireTile(level, key, true)
   release()
   return body
@@ -1157,10 +1216,34 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
         if (body.byteLength !== found.bytes) {
           mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
+          evictCorruptAsset(found.url)
+        } else if (!found.sha256) {
+          tally.bytes += body.byteLength
+          return body
         } else {
-          const sum = found.sha256 ? await digest(body) : null
-          if (!found.sha256 || (sum ?? found.sha256) === found.sha256) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+          // Skip redundant SHA-256 on already-verified SW-immutable cache hits or in-session immutable cache hits
+          // (exact byteLength was just checked above); network-fetched tiles always run full SHA-256 verification.
+          const swActive = !!globalThis.navigator?.serviceWorker?.controller
+          const swVerified = swActive && answer.headers?.get('x-vw-verified') === found.sha256
+          const immutableHit = verifiedTiles.has(`${found.url}\0${found.bytes}\0${found.sha256}`)
+            && /\bimmutable\b/i.test(answer.headers?.get('cache-control') ?? '')
+          if (swVerified || immutableHit) {
+            tally.bytes += body.byteLength
+            tally.verifiedHits++
+            return body
+          }
+          tally.digests++
+          const sum = await digest(body)
+          if ((sum ?? found.sha256) === found.sha256) {
+            tally.bytes += body.byteLength
+            if (sum) {
+              markVerified(found.url, found.bytes, found.sha256)
+              passed(found.url, body)
+            }
+            return body
+          }
           mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
+          evictCorruptAsset(found.url)
         }
       }
     } catch {
@@ -1181,22 +1264,34 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
 }
 
 // ── A worker's side: it asks the page for tiles over a port the page gives it (`share`) ──
-type Said = { id: number; body?: ArrayBuffer | null; error?: string }
+type Said = { id: number; body?: TileBuffer | null; error?: string }
 let port: MessagePort | null = null, portCame: (p: MessagePort) => void = () => {}
 const portReady = new Promise<MessagePort>((r) => (portCame = r))
+let wasmCame: (m: WebAssembly.Module | null) => void = () => {}
+const wasmReady = new Promise<WebAssembly.Module | null>((r) => (wasmCame = r))
+let wasmResolved = false
+const deliverWasm = (m: WebAssembly.Module | null) => { if (!wasmResolved) { wasmResolved = true; wasmCame(m) } }
 let toldLevels: Level[] = LEVELS, toldKeep = HOLD.keep
-let toldHeroes: Landmark[] | undefined, toldSquares: ArrayBuffer | null | undefined, toldKerbs: ArrayBuffer | null | undefined, toldBridges: ArrayBuffer | null | undefined
+let toldHeroes: Landmark[] | undefined, toldSquares: TileBuffer | null | undefined, toldKerbs: TileBuffer | null | undefined, toldBridges: TileBuffer | null | undefined
 const waiting = new Map<number, (s: Said) => void>()
 let asks = 0
 /** The cores this context opened: what they hold is reported to the page (`memory`). */
 const opened: Core[] = []
 if (typeof document === 'undefined' && typeof self !== 'undefined') {
-  // The page's first message to a worker that streams the Bay. It is this module's alone: the worker's own handler
-  // (worker.ts, mover.ts) never sees it, since this listener was added first, when this module was evaluated.
+  // The page's first messages to a worker that streams the Bay (`{ wasm }` then `{ tiles, ... }`).
+  // These belong to this module alone: the worker's own handler (worker.ts, mover.ts) never sees them,
+  // since this listener was added first, when this module was evaluated.
   self.addEventListener('message', (e: MessageEvent) => {
-    const told = e.data as { tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null } | null
-    if (!told?.tiles) return
+    const told = e.data as { wasm?: WebAssembly.Module | null; tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: TileBuffer | null; kerbs?: TileBuffer | null; bridges?: TileBuffer | null } | null
+    if (!told) return
+    if ('wasm' in told && !told.tiles) {
+      e.stopImmediatePropagation()
+      deliverWasm(told.wasm ?? null)
+      return
+    }
+    if (!told.tiles) return
     e.stopImmediatePropagation()
+    if ('wasm' in told) deliverWasm(told.wasm ?? null)
     port = told.tiles; toldLevels = told.levels ?? LEVELS; toldKeep = told.keep ?? HOLD.keep
     toldHeroes = told.heroes; toldSquares = told.squares; toldKerbs = told.kerbs; toldBridges = told.bridges
     port.onmessage = (m: MessageEvent<Said | { memory: true } | { ping: number }>) => {
@@ -1210,21 +1305,92 @@ if (typeof document === 'undefined' && typeof self !== 'undefined') {
   })
 }
 /** A tile's bytes in a worker: asked of the page. */
-async function fromPage(level: number, key: string): Promise<ArrayBuffer | null> {
+async function fromPage(level: number, key: string): Promise<TileBuffer | null> {
   const p = await portReady, id = ++asks
   const s = await new Promise<Said>((r) => { waiting.set(id, r); p.postMessage({ id, level, key }) })
   if (s.error) throw new Error(s.error)
   return s.body ?? null
 }
+
+// ── Compiled WebAssembly.Module cache on the page (compile once, instantiate in every worker) ──
+const compiledModules = new Map<string, Promise<WebAssembly.Module>>()
+let defaultCoreModule: Promise<WebAssembly.Module> | null = null
+
+async function fetchAndCompile(url: string): Promise<WebAssembly.Module> {
+  const req = fetch(url)
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(req)
+    } catch (err) {
+      const res = await req.catch(() => null)
+      if (!res || !res.ok) throw err
+      if (res.bodyUsed) {
+        const retry = await fetch(url)
+        if (!retry.ok) throw new Error(`${url}: ${retry.status}`)
+        return WebAssembly.compile(await retry.arrayBuffer())
+      }
+      return WebAssembly.compile(await res.arrayBuffer())
+    }
+  }
+  const res = await req
+  if (!res.ok) throw new Error(`${url}: ${res.status}`)
+  return WebAssembly.compile(await res.arrayBuffer())
+}
+
+/** Compiles `core.wasm` once per URL via `compileStreaming` (with `compile(arrayBuffer)` fallback) and caches the module. */
+export function compileCore(url: string): Promise<WebAssembly.Module> {
+  let p = compiledModules.get(url)
+  if (!p) {
+    p = fetchAndCompile(url)
+    compiledModules.set(url, p)
+    p.catch(() => {
+      if (compiledModules.get(url) === p) compiledModules.delete(url)
+      if (defaultCoreModule === p) defaultCoreModule = null
+    })
+  }
+  if (!defaultCoreModule) defaultCoreModule = p
+  return p
+}
+
+/** Returns the cached compiled `WebAssembly.Module` promise for `url` (or the default core), if any. */
+export const compiledCore = (url?: string): Promise<WebAssembly.Module> | null =>
+  url ? (compiledModules.get(url) ?? null) : defaultCoreModule
+
+/** Sends the page's compiled `WebAssembly.Module` to a standalone fine-core worker (`streetfaces.ts`, `robotaxi-maker.ts`). */
+export function shareCore(worker: Worker): Worker {
+  const modPromise = defaultCoreModule
+  if (modPromise) {
+    void modPromise.then(
+      (wasm) => { try { worker.postMessage({ wasm }) } catch {} },
+      () => { try { worker.postMessage({ wasm: null }) } catch {} },
+    )
+  } else {
+    try { worker.postMessage({ wasm: null }) } catch {}
+  }
+  return worker
+}
+
 /**
- * The page's side: gives a worker a port to ask for tiles on (where it streams the Bay), answers it, and asks it
- * every second whether it is there: a worker ended without a word (a tab out of memory) is known by its silence.
+ * The page's side: gives a worker the compiled Wasm module immediately, then a port to ask for tiles on (where it
+ * streams the Bay), answers it, and asks it every second whether it is there: a worker ended without a word (a tab
+ * out of memory) is known by its silence.
  */
 export function share(worker: Worker): Worker {
   const { port1, port2 } = new MessageChannel()
   const entry = { port: port1, memory: { bytes: 0 }, owed: false, missed: 0 }
   let ping: ReturnType<typeof setInterval> | null = null
   let terminated = false
+  // Hand down the page's compiled WebAssembly.Module right away when available so workers instantiate immediately
+  // with zero re-fetch and zero re-compile, without waiting for kerbs.bin / bridges.bin / manifest.json.
+  let sentWasm = false
+  const modPromise = defaultCoreModule
+  if (modPromise) {
+    sentWasm = true
+    void modPromise.then(
+      (wasm) => { if (!terminated) worker.postMessage({ wasm }) },
+      () => { if (!terminated) worker.postMessage({ wasm: null }) },
+    )
+  }
   port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string } | { memory: number } | { pong: number }>) => {
     entry.owed = false; entry.missed = 0
     if ('pong' in m.data) return
@@ -1235,8 +1401,8 @@ export function share(worker: Worker): Worker {
       try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
     } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
   }
-  const give = (levels: Level[], h: Landmark[], sq: ArrayBuffer | null, kb: ArrayBuffer | null, br: ArrayBuffer | null) =>
-    worker.postMessage({ tiles: port2, levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
+  const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null) =>
+    worker.postMessage({ tiles: port2, ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
   // Hand levels, landmarks, marked squares, surveyed kerbs and elevated bridges once from the page so workers never duplicate /bay/ fetches (#82, #228).
   // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
   void Promise.all([
@@ -1273,26 +1439,95 @@ export async function memory(): Promise<{ page: number; workers: number[]; tiles
   return { page: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0), workers: [...sharing.values()].map((s) => s.memory.bytes), tiles: heldTotal }
 }
 
-/** A core from its address, holding the Bay's packs where the page asked for the Bay. */
-export async function open<T>(url: string): Promise<T> {
-  const core = (await WebAssembly.instantiateStreaming(fetch(url), {})).instance.exports as unknown as Core
-  return prepare<T>(core)
+export interface OpenOptions {
+  /** Pre-compiled module to instantiate directly (zero fetch, zero compile). */
+  module?: WebAssembly.Module
+  /** On the page, skip awaiting `kerbs.bin` and `bridges.bin` during `open()`; overlap them with GPU/worker boot and await `surveyReady(core)` before ground queries. */
+  deferSurvey?: boolean
+  /** Force fetching `url` on a worker (e.g. `{ core: url }` hot-swap without a pre-compiled module). */
+  fresh?: boolean
 }
+
+async function instantiateFromUrl(url: string): Promise<Core> {
+  if (owns) {
+    const mod = await compileCore(url)
+    return (await WebAssembly.instantiate(mod, {})).exports as unknown as Core
+  }
+  if (typeof WebAssembly.instantiateStreaming === 'function') {
+    try {
+      return (await WebAssembly.instantiateStreaming(fetch(url), {})).instance.exports as unknown as Core
+    } catch (err) {
+      if (err instanceof TypeError || /mime|wasm|streaming/i.test(String(err))) {
+        const res = await fetch(url)
+        if (!res.ok) throw new Error(`${url}: ${res.status}`)
+        return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance.exports as unknown as Core
+      }
+      throw err
+    }
+  }
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`${url}: ${res.status}`)
+  return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance.exports as unknown as Core
+}
+
+/** A core from its address (or pre-compiled module), holding the Bay's packs where the page asked for the Bay. */
+export async function open<T>(url: string, opts?: OpenOptions): Promise<T> {
+  let core: Core
+  if (opts?.module) {
+    core = (await WebAssembly.instantiate(opts.module, {})).exports as unknown as Core
+  } else if (!owns && SHARED_WASM && !opts?.fresh) {
+    const mod = await wasmReady
+    core = mod
+      ? (await WebAssembly.instantiate(mod, {})).exports as unknown as Core
+      : await instantiateFromUrl(url)
+  } else {
+    core = await instantiateFromUrl(url)
+  }
+  return prepare<T>(core, opts)
+}
+
+const surveyWait = new WeakMap<object, Promise<void>>()
+/** Resolves once deferred `kerbs.bin` and `bridges.bin` have been ingested into `core` (no-op if already loaded). */
+export const surveyReady = (core: object): Promise<void> => surveyWait.get(core) ?? Promise.resolve()
+
+function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
+  if (!opened.includes(core)) return
+  if (kerbs && core.bay_kerbs) {
+    const at = core.bay_room(kerbs.byteLength)
+    wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
+    if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+  }
+  if (bridges && core.bay_bridges) {
+    const at = core.bay_room(bridges.byteLength)
+    wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
+    if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
+  }
+}
+
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
-export async function prepare<T>(instance: object): Promise<T> {
+export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolean }): Promise<T> {
   const core = instance as Core
   opened.push(core)
   if (STREAM) core.bay_begin()
   // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
   if (query.get('heroes') === '0') core.bay_landmarks(0)
-  for (const h of await heroes()) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
+  // Start kerbs.bin + bridges.bin fetches immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
+  const kerbsP = surveyedKerbs()
+  const bridgesP = surveyedBridges()
+  const [hList, lines] = await Promise.all([heroes(), markedSquares()])
+  for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
   // Which squares the road's marks cover (#450, sf/marks.mjs): there the bake's own paint is not drawn. The marks
   // themselves come later, for the march alone (`marks`).
-  const [lines, kerbs, bridges] = await Promise.all([markedSquares(), surveyedKerbs(), surveyedBridges()])
   if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
-  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
-  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
+  if (opts?.deferSurvey && owns) {
+    const pending = Promise.all([kerbsP, bridgesP]).then(([kerbs, bridges]) => { applySurvey(core, kerbs, bridges) })
+    pending.catch(() => {})
+    surveyWait.set(core, pending)
+  } else {
+    const [kerbs, bridges] = await Promise.all([kerbsP, bridgesP])
+    applySurvey(core, kerbs, bridges)
+  }
   for (const name of SQUARES) await take(core, await whole(`${BASE}${name}.bay`))
   return core as unknown as T
 }
@@ -1323,43 +1558,43 @@ const markFile = (name: string, without: string, timeoutMs = fetchTimeout) => (O
   return null
 }, timeoutMs).catch((e: Error) => { console.error(`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
 /** The squares the marks cover, and no segments (marks-squares.bin, 2.5 KB): what every core needs before it makes a sector. */
-let squaring: Promise<ArrayBuffer | null> | null = null
+let squaring: Promise<TileBuffer | null> | null = null
 // Asked three times, a second apart, before a core goes on without them: a core that missed them keeps the bake's paint
 // under the page's lines in its own sectors.
 const markedSquares = () => (squaring ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : typeof LOCAL?.bay?.marksSquares === 'string' ? Promise.resolve(fromBase64(LOCAL.bay.marksSquares))
+    : typeof LOCAL?.bay?.marksSquares === 'string' ? Promise.resolve(toShared(fromBase64(LOCAL.bay.marksSquares)))
       : !owns ? portReady.then(() => (toldSquares !== undefined ? toldSquares : markFile('marks-squares.bin', "this core keeps the bake's 50 cm paint")))
         : (async () => {
           for (let tries = 3; ; tries--) {
             const bytes = await markFile('marks-squares.bin', tries > 1 ? 'asking again' : "this core keeps the bake's 50 cm paint")
-            if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return bytes
+            if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(bytes)
             await new Promise((r) => setTimeout(r, 1000))
           }
         })()
 ))
 /** Surveyed kerb polylines (kerbs.bin, sf/kerbs.mjs): loaded once on the page and shared with every core before it makes sectors (#150). */
-let kerbing: Promise<ArrayBuffer | null> | null = null
+let kerbing: Promise<TileBuffer | null> | null = null
 const surveyedKerbs = () => (kerbing ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
     : !owns ? portReady.then(() => (toldKerbs !== undefined ? toldKerbs : markFile('kerbs.bin', "sidewalks keep the bake's 50 cm raster")))
       : (async () => {
         for (let tries = 3; ; tries--) {
           const bytes = await markFile('kerbs.bin', tries > 1 ? 'asking again' : "sidewalks keep the bake's 50 cm raster")
-          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return bytes
+          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(bytes)
           await new Promise((r) => setTimeout(r, 1000))
         }
       })()
 ))
 /** Surveyed elevated bridges, viaducts, ramps and piers (bridges.bin, sf/bridges.mjs): loaded once on the page and shared with every core (#228). */
-let bridging: Promise<ArrayBuffer | null> | null = null
+let bridging: Promise<TileBuffer | null> | null = null
 const surveyedBridges = () => (bridging ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
     : !owns ? portReady.then(() => (toldBridges !== undefined ? toldBridges : markFile('bridges.bin', 'elevated highways keep bare-earth DEM')))
       : (async () => {
         for (let tries = 3; ; tries--) {
           const bytes = await markFile('bridges.bin', tries > 1 ? 'asking again' : 'elevated highways keep bare-earth DEM')
-          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return bytes
+          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(bytes)
           await new Promise((r) => setTimeout(r, 1000))
         }
       })()
@@ -1394,7 +1629,7 @@ async function whole(url: string): Promise<ArrayBuffer | null> {
 }
 
 /** Has a core take a pack. False where there is none to take: a tile that is all sea. */
-function take(core: Core, body: ArrayBuffer | null): boolean {
+function take(core: Core, body: TileBuffer | null): boolean {
   if (!body || !body.byteLength) return false
   const bytes = new Uint8Array(body)
   // The core's memory moves when it grows: ask for the room first, then look at the memory.
@@ -1407,7 +1642,7 @@ function take(core: Core, body: ArrayBuffer | null): boolean {
 /** Main-thread tile-ingest pacing queue: prevents multiple L0 bay_load() calls from stacking in one animation frame while driving. */
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
-function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
+function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
   if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body) : false)
   let out = false
   const next = mainTakeChain.then(async () => {
@@ -1631,6 +1866,7 @@ export const dropped = (core: object) => { const at = opened.indexOf(core as Cor
  */
 export async function hold(o: { pointer: string; read: typeof get; passed?: (url: string, body: ArrayBuffer) => void; heroes: Landmark[]; squares: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null; taken?: (core: object, x0: number, z0: number, size: number) => void; most?: number }): Promise<Source> {
   get = o.read; passed = o.passed ?? passed; owns = true; taken = o.taken ?? taken; most = o.most ?? most
+  verifiedTiles.clear()
   asked = '1'; STREAM = true; ON = true
   Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], pageKeep: [Infinity, Infinity, Infinity], bytes: 0 })
   // A tile is asked for once, and one that does not come rests before it is asked for again (longer each time): the

@@ -64,11 +64,15 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   12 MiB L2, E-core 64 KiB L1D / 4 MiB L2. x86 and most non-Apple ARM64 use **64-byte** lines. Never hardcode 64
   bytes when padding for false sharing.
 - **Rust/Wasm build.** `engine/core/Cargo.toml` sets `edition = "2024"`, `crate-type = ["cdylib", "rlib"]`,
-  `[profile.release]` `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `[profile.test]`
+  `[profile.release]` `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, `[profile.test]`
   `opt-level = 2`, and `[profile.fast-wasm]` (opt-level 2, no LTO, 16 codegen units, incremental: the local default of `build.mjs`;
   time and size claims are made on `build.mjs --release`). `engine/core/.cargo/config.toml` enables `+simd128,+bulk-memory` for `wasm32-unknown-unknown`.
-  `engine/core/build.mjs` passes `--remap-path-prefix` via `cargo --config` (never `RUSTFLAGS`, which wipes SIMD)
-  and caches clean builds with APFS clones; no `wasm-opt` or `wasm-bindgen` is used.
+  `engine/core/build.mjs` passes `--remap-path-prefix` via `cargo --config` (never `RUSTFLAGS`, which wipes SIMD),
+  runs `wasm-opt -O3 --enable-simd --enable-bulk-memory` post-link on `--release` when Binaryen is installed,
+  and caches clean builds with APFS clones; no `wasm-bindgen` is used. `engine/page/bay.ts` compiles the Wasm core once
+  on the main thread (`compileCore`) and shares the compiled `WebAssembly.Module` to workers (`share`, `shareCore`),
+  overlapping `kerbs.bin`/`bridges.bin` fetches with GPU/worker boot (`deferSurvey`) and sharing immutable survey and
+  tile buffers via `SharedArrayBuffer` when `crossOriginIsolated`.
 - **Where hot code and boundaries live.**
   - Wasm core: `engine/core/src/lib.rs` (`INSTANCE`, `edits_room`, `merge_rows`, `core_mem_stat`),
     `engine/core/src/scratch.rs` (`Scratch`, `BlastBounds`, `FINE_BLOCKS`, `TREE_WORDS`), `engine/core/src/fine.rs`

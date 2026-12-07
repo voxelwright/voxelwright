@@ -15,11 +15,18 @@
 import type { Edit } from './edits.ts'
 import { BUDGET } from './bay.ts'
 
-export const SUN_SIDE = BUDGET.sunSide, SUN_TILE = 64
-const TILES = SUN_SIDE / SUN_TILE
+export const SUN_TILE = 64
+/** Sun shadow map texture side in texels (`512` or `1024`, capped by the 256-bit `drawn0`/`drawn1` tile mask). */
+export let SUN_SIDE = Math.min(1024, BUDGET.sunSide)
 /** Tiles each side of the camera's that a map covers: one fewer than half the ring each side, so none meets itself coming round. */
-export const SUN_AROUND = (TILES >> 1) - 1
-const AROUND = SUN_AROUND
+export let SUN_AROUND = ((SUN_SIDE / SUN_TILE) >> 1) - 1
+
+/** Updates `SUN_SIDE` and `SUN_AROUND` before `marcher()` allocates `SunMaps` (#811). */
+export function setSunSide(side: number): void {
+  const clamped = side <= 512 ? 512 : 1024
+  SUN_SIDE = clamped
+  SUN_AROUND = ((clamped / SUN_TILE) >> 1) - 1
+}
 
 type V3 = readonly [number, number, number]
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -28,6 +35,9 @@ const mod = (a: number, n: number) => ((a % n) + n) % n
 export interface SunTile { level: number; slotX: number; slotY: number; tx: number; ty: number }
 
 export class SunMaps {
+  readonly side: number
+  readonly tiles: number
+  readonly around: number
   readonly texture: GPUTexture
   /** Every map, for the march to read. */
   readonly all: GPUTextureView
@@ -49,15 +59,18 @@ export class SunMaps {
   undrawn = 0
   spoiled = 0
 
-  constructor(device: GPUDevice, levels: number, sun: V3) {
+  constructor(device: GPUDevice, levels: number, sun: V3, side = SUN_SIDE) {
     this.levels = levels
-    this.texture = device.createTexture({ label: 'sun maps', size: [SUN_SIDE, SUN_SIDE, levels], format: 'r32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
+    this.side = side <= 512 ? 512 : 1024
+    this.tiles = this.side / SUN_TILE
+    this.around = (this.tiles >> 1) - 1
+    this.texture = device.createTexture({ label: 'sun maps', size: [this.side, this.side, levels], format: 'r32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
     this.all = this.texture.createView({ dimension: '2d-array' })
     this.layers = Array.from({ length: levels }, (_, i) => this.texture.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }))
-    this.held = Array.from({ length: levels }, () => new Int32Array(TILES * TILES * 2).fill(0x7fffffff))
+    this.held = Array.from({ length: levels }, () => new Int32Array(this.tiles * this.tiles * 2).fill(0x7fffffff))
     this.drawn = Array.from({ length: levels }, () => new Uint32Array(8))
     this.wrong = Array.from({ length: levels }, () => new Uint32Array(8))
-    this.when = Array.from({ length: levels }, () => new Float64Array(TILES * TILES))
+    this.when = Array.from({ length: levels }, () => new Float64Array(this.tiles * this.tiles))
     this.turn(sun)
   }
 
@@ -81,7 +94,7 @@ export class SunMaps {
    * Whoever binds either texture goes on reading the one it bound.
    */
   trade(other: SunMaps, device: GPUDevice) {
-    const size = [SUN_SIDE, SUN_SIDE, this.levels], spare = device.createTexture({ size, format: 'r32float', usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
+    const size = [this.side, this.side, this.levels], spare = device.createTexture({ size, format: 'r32float', usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
     const encoder = device.createCommandEncoder()
     encoder.copyTextureToTexture({ texture: this.texture }, { texture: spare }, size)
     encoder.copyTextureToTexture({ texture: other.texture }, { texture: this.texture }, size)
@@ -113,8 +126,8 @@ export class SunMaps {
     for (let level = 0; level < this.levels; level++) {
       const texel = 1 << level, held = this.held[level]
       const cx = Math.floor(dot(eye, this.u) / texel / SUN_TILE), cy = Math.floor(dot(eye, this.v) / texel / SUN_TILE)
-      for (let ty = cy - AROUND; ty <= cy + AROUND; ty++) for (let tx = cx - AROUND; tx <= cx + AROUND; tx++) {
-        const slotX = mod(tx, TILES), slotY = mod(ty, TILES), slot = slotX + TILES * slotY
+      for (let ty = cy - this.around; ty <= cy + this.around; ty++) for (let tx = cx - this.around; tx <= cx + this.around; tx++) {
+        const slotX = mod(tx, this.tiles), slotY = mod(ty, this.tiles), slot = slotX + this.tiles * slotY
         if (held[slot * 2] !== tx || held[slot * 2 + 1] !== ty) { held[slot * 2] = tx; held[slot * 2 + 1] = ty; this.clear(level, slot) }
         const drawn = this.isDrawn(level, slot)
         // (Counted before anything is left out: what is not drawn is not drawn, whoever may draw it.)
@@ -139,7 +152,7 @@ export class SunMaps {
     const out: SunTile[] = [...want, ...wrong, ...aged].slice(0, Math.min(most, want.length + 2))
     if (out.length < most && oldest && this.clock - oldest.rank > 600) out.push(oldest)
     for (const t of out) {
-      const slot = t.slotX + TILES * t.slotY
+      const slot = t.slotX + this.tiles * t.slotY
       this.drawn[t.level][slot >> 5] |= 1 << (slot & 31)
       this.wrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
       this.when[t.level][slot] = this.clock
@@ -159,7 +172,7 @@ export class SunMaps {
     for (let level = 0; level < this.levels; level++) {
       const size = (1 << level) * SUN_TILE, held = this.held[level]
       for (let ty = Math.floor((v - r) / size); ty <= Math.floor((v + r) / size); ty++) for (let tx = Math.floor((u - r) / size); tx <= Math.floor((u + r) / size); tx++) {
-        const slot = mod(tx, TILES) + TILES * mod(ty, TILES)
+        const slot = mod(tx, this.tiles) + this.tiles * mod(ty, this.tiles)
         if (held[slot * 2] === tx && held[slot * 2 + 1] === ty && this.isDrawn(level, slot)) this.wrong[level][slot >> 5] |= 1 << (slot & 31)
       }
     }
@@ -178,7 +191,7 @@ export class SunMaps {
   /** Where a map's texels are counted from, for the shader: the anchor's place in the map, in texels, wrapped. And which tiles are drawn. */
   tell(level: number, anchor: V3): { base: [number, number]; drawn: Uint32Array } {
     const texel = 1 << level
-    return { base: [mod(dot(anchor, this.u) / texel, SUN_SIDE), mod(dot(anchor, this.v) / texel, SUN_SIDE)], drawn: this.drawn[level] }
+    return { base: [mod(dot(anchor, this.u) / texel, this.side), mod(dot(anchor, this.v) / texel, this.side)], drawn: this.drawn[level] }
   }
 
   /** Where a tile's first texel's middle is from the anchor, across and up, in the finest cells. */

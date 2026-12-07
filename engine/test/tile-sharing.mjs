@@ -109,4 +109,212 @@ assert.equal(totalExtraFetches, 12, `each of the 12 tiles was fetched once (got 
 await Promise.all(Array.from({ length: 6 }, (_, i) => tile(0, `${30 + i}_0`)))
 const memAfterBurst = await memory()
 assert(memAfterBurst.tiles <= HOLD.bytes, `concurrent burst + incompressible tile drained to ${memAfterBurst.tiles} <= ${HOLD.bytes}`)
-console.log('Eight callers shared one failed request and one retry, retaining one copy of the tile; 12 tiles compressed under HOLD.bytes served zero duplicate fetches; concurrent burst drained cleanly')
+
+// ── SharedArrayBuffer zero-copy sharing (when crossOriginIsolated) & safe ArrayBuffer fallback ──
+{
+  const origIso = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated')
+  const setIso = (v) => Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: v })
+  try {
+    setIso(false)
+    const bayPlain = await import(`../page/bay.ts?sab=off&t=${Date.now()}`)
+    const sample = makeTile(77)
+    const sampleSha = sha(sample)
+    const mf = JSON.stringify({
+      version: 1, frame: '10n4250', names: {}, credits: [],
+      levels: [
+        { level: 0, size: 2500, gstep: 10, sea: [], tiles: { '0_0': { path: 'tiles/0/0_0.bay', bytes: sample.byteLength, sha256: sampleSha }, '1_0': { path: 'tiles/0/1_0.bay', bytes: sample.byteLength, sha256: sampleSha } } },
+        { level: 1, size: 10000, gstep: 20, sea: [], tiles: {} },
+        { level: 2, size: 40000, gstep: 160, sea: [], tiles: {} },
+      ],
+    })
+    const ptr = { version: 1, release: sha(mf), manifest: 'manifest.json' }
+    await bayPlain.hold({
+      pointer: 'http://localhost/current.json', heroes: [], squares: null,
+      read: async (url) => {
+        const p = new URL(url).pathname
+        if (p === '/current.json') return Response.json(ptr)
+        if (p === '/manifest.json') return new Response(mf)
+        return new Response(sample)
+      },
+    })
+    const nonIsoBuf = await bayPlain.tile(0, '0_0')
+    assert(nonIsoBuf instanceof ArrayBuffer, 'non-isolated context keeps plain ArrayBuffer fallback')
+
+    setIso(true)
+    const baySab = await import(`../page/bay.ts?sab=on&t=${Date.now()}`)
+    await baySab.hold({
+      pointer: 'http://localhost/current.json', heroes: [], squares: null,
+      read: async (url) => {
+        const p = new URL(url).pathname
+        if (p === '/current.json') return Response.json(ptr)
+        if (p === '/manifest.json') return new Response(mf)
+        return new Response(sample)
+      },
+    })
+    baySab.HOLD.bytes = 128 << 10
+    const sab0 = await baySab.tile(0, '0_0')
+    assert(sab0 instanceof SharedArrayBuffer, 'crossOriginIsolated context shares tile bytes via SharedArrayBuffer')
+    assert.deepEqual(new Uint8Array(sab0), sample, 'SharedArrayBuffer tile bytes match source')
+    // Trigger cold deflation of a SharedArrayBuffer tile (must copy out of SAB for Blob) and lossless re-inflation to SAB.
+    const sab1 = await baySab.tile(0, '1_0')
+    assert(sab1 instanceof SharedArrayBuffer, 'second tile also stored as SharedArrayBuffer')
+    await baySab.memory()
+    const sab0Again = await baySab.tile(0, '0_0')
+    assert(sab0Again instanceof SharedArrayBuffer, 're-inflated tile returns SharedArrayBuffer')
+    assert.deepEqual(new Uint8Array(sab0Again), sample, 'SAB cold deflate/inflate roundtrip is lossless')
+  } finally {
+    if (origIso) Object.defineProperty(globalThis, 'crossOriginIsolated', origIso)
+    else delete globalThis.crossOriginIsolated
+  }
+}
+
+// ── SHA-256 skip on verified SW-immutable and in-session immutable hits without weakening integrity ──
+{
+  const bayVer = await import(`../page/bay.ts?ver=${Date.now()}`)
+  const good = Uint8Array.of(10, 20, 30, 40, 50)
+  const goodSha = sha(good)
+  const mf = JSON.stringify({
+    version: 1, frame: '10n4250', names: {}, credits: [],
+    levels: [
+      {
+        level: 0, size: 2500, gstep: 10, sea: [],
+        tiles: {
+          '0_0': { path: 'tiles/0/0_0.bay', bytes: good.byteLength, sha256: goodSha },
+          '1_0': { path: 'tiles/0/1_0.bay', bytes: good.byteLength, sha256: goodSha },
+          '2_0': { path: 'tiles/0/2_0.bay', bytes: good.byteLength, sha256: goodSha },
+        },
+      },
+      { level: 1, size: 10000, gstep: 20, sea: [], tiles: {} },
+      { level: 2, size: 40000, gstep: 160, sea: [], tiles: {} },
+    ],
+  })
+  const ptr = { version: 1, release: sha(mf), manifest: 'manifest.json' }
+  const swMessages = []
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let swActive = false
+  let mode = 'plain'
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      get serviceWorker() {
+        return swActive ? { controller: { postMessage: (m) => swMessages.push(m) } } : {}
+      },
+    },
+  })
+  try {
+    await bayVer.hold({
+      pointer: 'http://localhost/current.json', heroes: [], squares: null,
+      read: async (url) => {
+        const p = new URL(url).pathname
+        if (p === '/current.json') return Response.json(ptr)
+        if (p === '/manifest.json') return new Response(mf)
+        if (p === '/tiles/0/0_0.bay') {
+          if (mode === 'immutable') return new Response(good, { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } })
+          return new Response(good)
+        }
+        if (p === '/tiles/0/1_0.bay') {
+          // Claims x-vw-verified; only trusted when SW controller is active!
+          return new Response(good, { headers: { 'X-VW-Cache': 'hit', 'X-VW-Verified': goodSha } })
+        }
+        if (p === '/tiles/0/2_0.bay') {
+          // Truncated body must ALWAYS fail even with x-vw-verified!
+          return new Response(Uint8Array.of(10, 20), { headers: { 'X-VW-Cache': 'hit', 'X-VW-Verified': goodSha } })
+        }
+        throw Error(`Unexpected ${url}`)
+      },
+    })
+    // HOLD.bytes = 0 (set by hold) evicts immediately after release, so each tile() exercises fetchTile().
+    // 1. Plain network fetch runs SHA-256 and records verified URL.
+    await bayVer.tile(0, '0_0')
+    assert.equal(bayVer.tally.digests, 1, 'initial network fetch runs SHA-256')
+    assert.equal(bayVer.tally.verifiedHits, 0)
+    // 2. x-vw-verified WITHOUT active SW controller is ignored (still runs full SHA-256); also evicts 0_0 since HOLD.bytes === 0.
+    swActive = false
+    await bayVer.tile(0, '1_0')
+    assert.equal(bayVer.tally.digests, 2, 'x-vw-verified without active SW still runs SHA-256')
+    // 3. Re-fetching evicted 0_0 with immutable Cache-Control skips redundant SHA-256 (also evicts 1_0).
+    mode = 'immutable'
+    await bayVer.tile(0, '0_0')
+    assert.equal(bayVer.tally.digests, 2, 'in-session immutable re-fetch skips redundant SHA-256')
+    assert.equal(bayVer.tally.verifiedHits, 1)
+    // 4. Re-fetching evicted 1_0 with active SW controller + matching x-vw-verified skips redundant SHA-256.
+    swActive = true
+    await bayVer.tile(0, '1_0')
+    assert.equal(bayVer.tally.digests, 2, 'verified SW cache hit skips redundant SHA-256')
+    assert.equal(bayVer.tally.verifiedHits, 2)
+    // 5. Size mismatch still fails even when x-vw-verified is present and notifies SW to evict.
+    await assert.rejects(bayVer.tile(0, '2_0'), /size mismatch/)
+    assert(swMessages.some((m) => m.type === 'EVICT_RELEASE_ASSET' && m.url.endsWith('/tiles/0/2_0.bay')), 'corrupt asset triggers SW eviction')
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav)
+    else delete globalThis.navigator
+  }
+}
+
+// ── Single-compile WebAssembly.Module sharing & non-blocking deferSurvey on page open() ──
+{
+  const { readFileSync } = await import('node:fs')
+  const wasmBytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
+  const origDoc = globalThis.document
+  const origLoc = globalThis.location
+  const origFetch = globalThis.fetch
+  let wasmFetches = 0
+  let releaseKerbs = null
+  let kerbsLoaded = 0
+  let bridgesLoaded = 0
+  const emptyMarks = new Uint8Array(Int32Array.of(0x4b52414d, 0, 0).buffer)
+  const emptyKerbs = new Uint8Array(Int32Array.of(0x4252454b, 1, 0, 0).buffer)
+  const emptyBridges = new Uint8Array(Int32Array.of(0x47445242, 1, 0, 0, 0, 0).buffer)
+  globalThis.document = { getElementById: () => null }
+  globalThis.location = new URL('http://localhost/city?bay=1')
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('core.wasm')) {
+      wasmFetches++
+      return new Response(wasmBytes, { status: 200, headers: { 'Content-Type': 'application/wasm' } })
+    }
+    if (s.endsWith('heroes.json')) return Response.json([])
+    if (s.endsWith('marks-squares.bin')) return new Response(emptyMarks, { status: 200 })
+    if (s.endsWith('kerbs.bin')) {
+      return new Promise((resolve) => {
+        releaseKerbs = () => resolve(new Response(emptyKerbs, { status: 200 }))
+      })
+    }
+    if (s.endsWith('bridges.bin')) return new Response(emptyBridges, { status: 200 })
+    if (s.endsWith('tiles/index.json')) {
+      return Response.json({ levels: [{ size: 2500, gstep: 10 }, { size: 10000, gstep: 20 }, { size: 40000, gstep: 160 }], tiles: [[], [], []], squares: [] })
+    }
+    return new Response(null, { status: 404 })
+  }
+  try {
+    const bayMod = await import(`../page/bay.ts?compile=${Date.now()}`)
+    const core = await Promise.race([
+      bayMod.open('http://localhost/page/core.wasm', { deferSurvey: true }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('deferSurvey blocked on kerbs.bin')), 2000)),
+    ])
+    assert.equal(wasmFetches, 1, 'core.wasm fetched and compiled exactly once')
+    assert.ok(core && typeof core.ground_at === 'function', 'open({ deferSurvey: true }) returns working core before kerbs.bin finishes')
+    const posted = []
+    const fakeWorker = {
+      postMessage(msg) { posted.push(msg); if (msg?.tiles) msg.tiles.close() },
+      terminate() {},
+    }
+    bayMod.share(fakeWorker)
+    await new Promise((r) => setTimeout(r, 20))
+    const wasmMsg = posted.find((m) => m?.wasm instanceof WebAssembly.Module)
+    assert.ok(wasmMsg, 'share() sends pre-compiled WebAssembly.Module immediately while kerbs.bin is still pending')
+    assert.equal(posted.some((m) => m?.tiles), false, 'tiles port waits for survey metadata before transferring')
+    releaseKerbs?.()
+    await bayMod.surveyReady(core)
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(posted.some((m) => m?.tiles), true, 'tiles port transfers once survey metadata resolves')
+    assert.equal(wasmFetches, 1, 'sharing core module to workers triggers zero extra core.wasm fetches')
+    fakeWorker.terminate()
+  } finally {
+    globalThis.document = origDoc
+    globalThis.location = origLoc
+    globalThis.fetch = origFetch
+  }
+}
+
+console.log('Eight callers shared one failed request and one retry, retaining one copy of the tile; 12 tiles compressed under HOLD.bytes served zero duplicate fetches; concurrent burst, SAB sharing, SHA-256 skip, and single-compile module sharing all verified')

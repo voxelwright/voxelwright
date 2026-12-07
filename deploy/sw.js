@@ -45,10 +45,46 @@ async function fetchWithTimeout(request, timeoutMs = RELEASE_FETCH_TIMEOUT_MS) {
 // In-memory LRU accounting for the active SW lifecycle; falls back cleanly to Cache.keys() insertion order after restarts.
 const tileSizes = new Map()
 const tileTouched = new Map()
+const VERIFIED_INDEX_PATH = '/__vw_verified__'
+const verifiedByCache = new Map()
+const persistChain = new Map()
+
+async function getVerifiedMap(cache, cacheName) {
+  let p = verifiedByCache.get(cacheName)
+  if (!p) {
+    p = (async () => {
+      const map = new Map()
+      try {
+        const res = await cache.match(VERIFIED_INDEX_PATH)
+        if (res?.ok) {
+          const obj = await res.json()
+          if (obj && typeof obj === 'object') {
+            for (const [k, v] of Object.entries(obj)) if (typeof v === 'string') map.set(k, v)
+          }
+        }
+      } catch { /* ignore unreadable index */ }
+      return map
+    })()
+    verifiedByCache.set(cacheName, p)
+  }
+  return p
+}
+
+function persistVerifiedMap(cache, cacheName, map) {
+  const prev = persistChain.get(cacheName) ?? Promise.resolve()
+  const next = prev.then(async () => {
+    try {
+      const body = JSON.stringify(Object.fromEntries(map))
+      await cache.put(VERIFIED_INDEX_PATH, new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    } catch { /* quota errors must never break tile delivery */ }
+  })
+  persistChain.set(cacheName, next)
+  return next
+}
 
 const OFFLINE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#10141a"><title>Offline · Voxelwright</title><style>html,body{margin:0;min-height:100%;background:#10141a;color:#e8ebf2;font:400 1rem/1.5 system-ui,-apple-system,sans-serif;display:grid;place-items:center;padding:16px;box-sizing:border-box}main{max-width:28rem;padding:24px;background:#1a2029;border-inline-start:8px solid #fff600;box-shadow:4px 5px 0 rgb(0 0 0/.45)}h1{margin:0 0 10px;font-size:1.35rem}p{margin:0;color:#b4bccb}button{margin-top:18px;padding:10px 16px;border:0;background:#fff600;color:#0a0f3d;font:650 0.95rem system-ui,sans-serif;cursor:pointer}</style></head><body><main><h1>You’re offline</h1><p>Voxelwright needs one online visit to cache San Francisco on this device. Reconnect and try again.</p><button type="button" onclick="location.reload()">Try again</button></main></body></html>`
 
-const isPinnedReleaseMeta = (pathname) => /\/(?:manifest|far)\.json$|\/names\/|\/packs\/landing\.pack$/.test(pathname)
+const isPinnedReleaseMeta = (pathname) => /\/(?:manifest|far)\.json$|\/names\/|\/packs\/landing\.pack$|\/__vw_verified__$/.test(pathname)
 
 function releasePinFromPath(pathname) {
   const m = /^\/releases\/([0-9a-zA-Z_-]+)\//.exec(pathname)
@@ -58,7 +94,11 @@ function releasePinFromPath(pathname) {
 async function pruneOldReleases(activePin) {
   const keep = `${RELEASE_PREFIX}${activePin.slice(0, 12)}`
   const names = await caches.keys()
-  await Promise.all(names.filter((n) => n.startsWith(RELEASE_PREFIX) && n !== keep).map((n) => caches.delete(n)))
+  await Promise.all(names.filter((n) => n.startsWith(RELEASE_PREFIX) && n !== keep).map((n) => {
+    verifiedByCache.delete(n)
+    persistChain.delete(n)
+    return caches.delete(n)
+  }))
 }
 
 async function responseSize(res) {
@@ -155,6 +195,41 @@ self.addEventListener('message', (event) => {
       await Promise.all(names.filter((n) => n.startsWith(RELEASE_PREFIX)).map((n) => caches.delete(n)))
       tileSizes.clear()
       tileTouched.clear()
+      verifiedByCache.clear()
+      persistChain.clear()
+    })())
+  }
+  if (msg.type === 'MARK_VERIFIED' && typeof msg.url === 'string' && typeof msg.sha256 === 'string' && /^[0-9a-f]{64}$/.test(msg.sha256)) {
+    event.waitUntil((async () => {
+      try {
+        const u = new URL(msg.url)
+        if (u.origin !== self.location.origin) return
+        const pin = releasePinFromPath(u.pathname)
+        if (!pin) return
+        const cacheName = `${RELEASE_PREFIX}${pin}`
+        const cache = await caches.open(cacheName)
+        const map = await getVerifiedMap(cache, cacheName)
+        if (map.get(u.href) === msg.sha256) return
+        map.set(u.href, msg.sha256)
+        await persistVerifiedMap(cache, cacheName, map)
+      } catch { /* ignore invalid url */ }
+    })())
+  }
+  if (msg.type === 'EVICT_RELEASE_ASSET' && typeof msg.url === 'string') {
+    event.waitUntil((async () => {
+      try {
+        const u = new URL(msg.url)
+        if (u.origin !== self.location.origin) return
+        const pin = releasePinFromPath(u.pathname)
+        if (!pin) return
+        const cacheName = `${RELEASE_PREFIX}${pin}`
+        const cache = await caches.open(cacheName)
+        await cache.delete(u.href)
+        tileSizes.delete(u.href)
+        tileTouched.delete(u.href)
+        const map = await getVerifiedMap(cache, cacheName)
+        if (map.delete(u.href)) await persistVerifiedMap(cache, cacheName, map)
+      } catch { /* ignore invalid url */ }
     })())
   }
 })
@@ -207,6 +282,14 @@ async function handleReleaseAsset(request, pathname, event) {
   const hit = await cache.match(request)
   if (hit) {
     tileTouched.set(request.url, Date.now())
+    const verified = await getVerifiedMap(cache, cacheName)
+    const sha = verified.get(request.url)
+    if (sha) {
+      const headers = new Headers(hit.headers)
+      headers.set('X-VW-Cache', 'hit')
+      headers.set('X-VW-Verified', sha)
+      return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers })
+    }
     return hit
   }
   const res = await fetchWithTimeout(request, RELEASE_FETCH_TIMEOUT_MS)

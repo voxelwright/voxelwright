@@ -183,7 +183,6 @@ html[data-hud] #realm .fold {
 @media (hover: hover) and (pointer: fine) {
   html[data-hud] #realm .fold:hover { opacity: 1; }
 }
-html:not(.first)[data-hud] #realm.folds .sky { top: calc(max(14px, env(safe-area-inset-top)) + 44px); right: max(14px, env(safe-area-inset-right)); }
 
 /* Servers / active lobby badge in play: slim voxel key at top-left. */
 html:not(.first)[data-hud] #realm .lobbies,
@@ -619,33 +618,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     bottom: calc(max(14px, env(safe-area-inset-bottom) + 10px) + var(--lift, 0px));
   }
 
-  /* Sky panel drawer clears top utility icons cleanly (including its 3D slim bevel). */
-  html:not(.first)[data-hud] #realm .sky,
-  html:not(.first)[data-hud] #realm.folds .sky { top: calc(env(safe-area-inset-top, 0px) + 74px); right: max(12px, env(safe-area-inset-right)); }
-  @media (orientation: portrait) {
-    html:not(.first)[data-hud] #realm .sky,
-    html:not(.first)[data-hud] #realm.folds .sky {
-      top: calc(env(safe-area-inset-top, 0px) + 70px);
-      padding-block: calc(var(--vx) * 3) calc(var(--vx) * 3.5);
-      gap: calc(var(--vx) * 2.5);
-    }
-  }
   /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
   html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
   /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
   html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 44px; padding: 0 12px; font-size: 13px; }
   @media (orientation: landscape) {
-    html:not(.first)[data-hud] #realm .sky,
-    html:not(.first)[data-hud] #realm.folds .sky,
-    html:not(.first)[data-hud] #realm .sky:has(.part.res) {
-      top: max(14px, calc(env(safe-area-inset-top, 0px) + 10px));
-      left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
-      right: auto;
-      inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
-      padding-block: calc(var(--vx) * 2.5);
-      gap: calc(var(--vx) * 2);
-      column-gap: calc(var(--vx) * 4);
-    }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
