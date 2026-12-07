@@ -268,7 +268,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
 
     const { making, primarySurface, primaryKinds } = buildMakingFromDoc(doc, variantIdx, low, detailId, spec.url ?? location.href, exteriorCounts)
     const before = new Set(host.pieces.list())
-    const thing = await alive.spawn(making)
+    const thing = await alive.spawn({ ...making, parked: false, strobes: true })
     if (!thing.alive || thing.id === 0) throw new Error(`failed to spawn vehicle "${doc.name || spec.id || 'vehicle'}"`)
 
     // Wait until its fine exterior shell wears cleanly, has smooth words uploaded, and suspension settles onto the floor.

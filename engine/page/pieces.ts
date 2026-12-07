@@ -1410,6 +1410,10 @@ export interface Piece {
    * `frontAxis` 1:+x, 2:-x, 3:+z, 4:-z (0 or omitted: inactive static lamp material).
    */
   lamps?: [number, number, number, number]
+  /** True when this vehicle is parked / engine off so hero running DRLs and tail lamps stay dark. */
+  parked?: boolean
+  /** False when a patrol vehicle's emergency lightbar and strobes are switched off (e.g. parked). */
+  strobes?: boolean
   /** Its detail atlas (#257): what `Pieces.detail` answered for it, plus how many of the atlas's texels lie along one of its cells (4 for a look of 2.5 cm, 8 for one of 5 cm). None: its cells' own colours. */
   detail?: number
   /** Its dents, scuffs and cracks (#37, deform.ts), kept by whoever records what struck it; none or no dents draws it as made. */

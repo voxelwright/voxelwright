@@ -251,6 +251,17 @@ export interface Making {
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
   /** The same when it is drawn as its own cells, cut (#332), if not where its look has them. */ bare?: Bare
   /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
+  /** True when the vehicle is parked / engine off (running DRLs and tail lamps off); defaults to true for driveable vehicles until mounted unless explicitly false (workbench / AI traffic). */ parked?: boolean
+  /** True when a patrol vehicle's emergency lightbar strobes are active; defaults to false until mounted or explicitly enabled. */ strobes?: boolean
+}
+/**
+ * Whether `living.ts` should project dynamic police emergency flasher point lights for a living vehicle:
+ * only when the player is actively driving a live patrol car wearing its patrol livery (`liveryOn`).
+ * Civilian Caliber Interceptors (`liveryOn === false`) and parked patrol cars (`!isRiding`) stay dark;
+ * AI-driven emergency vehicles emit their own flashers in `street.ts`.
+ */
+export function shouldEmitPatrolFlashers(isRiding: boolean, alive: boolean, liveryOn: boolean | undefined): boolean {
+  return isRiding && alive && Boolean(liveryOn)
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
 export interface Facts { asked?: Record<string, number>; measured?: Record<string, number> }
@@ -1281,6 +1292,8 @@ export function living(o: {
       next.rot = [...current.rot] as [number, number, number, number]
       next.cell = current.cell
       next.lamps = current.lamps
+      next.parked = current.parked
+      next.strobes = current.strobes
       next.detail = current.detail
       next.deform = current.deform
       next.cracks = current.cracks
@@ -1464,7 +1477,11 @@ export function living(o: {
       piece.born.com = [0, 0, 0]
       piece.cell = 0
       // Keep unmounted/woken parked vehicle lamps explicitly off (lampAxis = front + 1) so pieces.ts never lights them as generic lamps.
-      if ((thing.controls ?? 'drive') === 'drive') piece.lamps = [0, 0, 0, thing.motor.front + 1]
+      if ((thing.controls ?? 'drive') === 'drive') {
+        piece.lamps = [0, 0, 0, thing.motor.front + 1]
+        piece.parked = thing === riding ? false : (thing.parked ?? true)
+        piece.strobes = thing === riding ? Boolean(piece.hero?.liveryOn) : (thing.strobes ?? false)
+      }
       // Its detail atlas: four of its texels to a cell of 2.5 cm, so sixteen over this look's cells to the 10 cm.
       if (f.detail && !interior) piece.detail = f.detail + Math.round(16 / f.per)
       if (i === 0 && !interior) {
@@ -1698,8 +1715,12 @@ export function living(o: {
       // Its own cells are not drawn while it wears a look; broken, its pieces are drawn as they are.
       if (body) body.cell = 0
       const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
+      const driveable = (thing.controls ?? 'drive') === 'drive'
+      const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
+      const strobesOn = driveable ? (thing === riding ? Boolean(worn[0]?.piece.hero?.liveryOn) : (thing.strobes ?? false)) : undefined
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
+        if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn }
         if (thing.lookHeld || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
         const at = body && placeOf(thing, w.low)
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
@@ -1889,9 +1910,16 @@ export function living(o: {
       if (at) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = riding
-    if (was && was !== thing) setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
+    if (was && was !== thing) {
+      if ((was.controls ?? 'drive') === 'drive') { was.parked = true; was.strobes = false }
+      setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
+    }
     view(false)
     riding = thing?.alive ? thing : null
+    if (riding && (riding.controls ?? 'drive') === 'drive') {
+      riding.parked = false
+      riding.strobes = Boolean(looks.get(riding)?.[0]?.piece.hero?.liveryOn)
+    }
     said = ''
     resetDriveState()
     // The world is told who rides what, and a body on foot is taken up or set down.
@@ -2602,8 +2630,9 @@ export function living(o: {
             emitFor(car, lamps[2], lamps[0], lamps[1], 0, true)
           }
         }
-        // Living Caliber Interceptor patrol cars emit full red/blue roof & self-reflecting near-body strobes (#584).
-        if (car.name === 'Caliber Interceptor' || Boolean(p?.hero?.livery)) {
+        // Only an active patrol car (wearing its patrol livery, driven by the player) emits roof/body strobes here;
+        // civilian Caliber Interceptors and parked patrol cars stay dark, and AI emergency vehicles emit in street.ts.
+        if (shouldEmitPatrolFlashers(car === riding, car.alive, p?.hero?.liveryOn)) {
           const at = where(car)
           if (at) {
             const fwd = turned(at.rot, FRONTS[car.motor.front])
