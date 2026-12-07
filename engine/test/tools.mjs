@@ -25,8 +25,9 @@ try {
   await still(page)
   // (each button is its key's number, then its name)
   const names = await page.evaluate(() => [...document.querySelectorAll('#tools button')].map((b) => b.textContent.replace(/^\d+/, '')))
-  const first = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick'], weapons = ['Lightsaber', 'Rifle', 'Rocket', 'Laser', 'Grapple', 'Tennis']
-  check(names.length === 13 && first.every((n, i) => names[i] === n) && weapons.every((n, i) => names[7 + i] === n), `the bar has the seven tools, then the six weapons (${names.join(', ')})`)
+  const first = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick']
+  const weapons = ['Lightsaber', 'AK47', 'Rocket', 'Laser', 'Grapple', 'Tennis', 'Six-Seven Pistol', 'Deagle .50', 'Mac-10', 'AWP']
+  check(names.length === first.length + weapons.length && first.every((n, i) => names[i] === n) && weapons.every((n, i) => names[7 + i] === n), `the bar has the seven tools, then the ten weapons (${names.join(', ')})`)
   await page.evaluate(() => globalThis.engine.spells)
   check(await page.evaluate(() => !!globalThis.engine.cleave && !!globalThis.engine.rewind && !!globalThis.engine.combat), 'the Cleave, time and the weapons are made')
   // In the street, facing the houses on one side, a little up their fronts.

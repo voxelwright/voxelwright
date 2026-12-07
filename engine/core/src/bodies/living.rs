@@ -1236,9 +1236,31 @@ impl Live {
                 // At the height of its middle: a person who stops does not pitch over their own feet.
                 let at = sub(foot_at, scale(down, h_cg));
                 let v = b.speed_at(at);
-                let more = [stride[0] - v[0], 0.0, stride[2] - v[2]];
+                let vh = [v[0], 0.0, v[2]];
+                let v_mag = (vh[0] * vh[0] + vh[2] * vh[2]).sqrt();
+                let s_mag = (stride[0] * stride[0] + stride[2] * stride[2]).sqrt();
+                let more = [stride[0] - vh[0], 0.0, stride[2] - vh[2]];
                 let long = dot(more, more).sqrt();
-                let most = (self.power * mass / n * h).min(self.grip * press * h * 4.0);
+                // On-foot horizontal friction and counter-strafe braking (#863):
+                // - Coasting (no move key): ground friction alone (`0.62 * power` = 186 cells/s^2, ~240 ms full stop).
+                // - Opposing strafe (reversing W<->S or A<->D): active counter-strafe leg braking ramps smoothly
+                //   up to `1.65 * power` (495 cells/s^2), snapping horizontal speed from full 45 cells/s into the
+                //   <34% accurate window in ~60 ms and to zero in ~91 ms (within the 80-120 ms stop window).
+                // - Normal drive: `1.0 * power` (300 cells/s^2).
+                let accel_scale = if s_mag <= 1e-3 {
+                    0.62
+                } else if v_mag > 1.0 {
+                    let align = (vh[0] * stride[0] + vh[2] * stride[2]) / (v_mag * s_mag);
+                    if align < -0.15 {
+                        let oppose = ((-align - 0.15) / 0.85).clamp(0.0, 1.0);
+                        1.0 + 0.65 * oppose
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let most = (self.power * accel_scale * mass / n * h).min(self.grip * press * h * 4.0);
                 if long > 1e-4 && n_pushes < pushes.len() {
                     pushes[n_pushes] = (at, scale(more, (long * mass / n).min(most) / long));
                     n_pushes += 1;
@@ -3639,6 +3661,92 @@ pub mod tests {
         let (sixty, thirty, fifteen) = (far(60.0), far(30.0), far(15.0));
         eprintln!("ran {sixty} at 60 a second, {thirty} at 30, {fifteen} at 15");
         assert!(sixty > 75.0 && (thirty / sixty - 1.0).abs() < 0.06 && (fifteen / sixty - 1.0).abs() < 0.1, "as far at any pace of frames: {sixty}, {thirty}, {fifteen}");
+    }
+
+    /// Counter-strafing (`side: +1` -> `-1` and `go: +1` -> `-1`) brakes horizontal velocity into the
+    /// <34% accurate window in ~55-75 ms and to a full stop within the 80-120 ms target window,
+    /// significantly faster than coasting to rest without opposing input (#863).
+    #[test]
+    fn person_counter_strafe_brakes_crisply_into_accurate_window() {
+        let ground = city::ground(X, Z);
+        let top = 45.0_f32;
+        let accurate_thresh = 0.34 * top;
+        let step_dt = 1.0 / 120.0;
+
+        let measure = |axis_side: bool, counter: bool| -> (f32, f32) {
+            let mut bodies = Bodies::new();
+            let id = person(&mut bodies, [X - 14, ground + 5, Z + 9], top);
+            // Settle on ground first.
+            for _ in 0..180 {
+                bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+            }
+            // Accelerate to full speed along +Z (side) or +X (go).
+            for _ in 0..60 {
+                let (g, s) = if axis_side { (0.0, 1.0) } else { (1.0, 0.0) };
+                bodies.walk(id, 0.0, g, s, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+            }
+            let v0 = the(&bodies, id).vel;
+            let start_spd = (v0[0] * v0[0] + v0[2] * v0[2]).sqrt();
+            assert!(start_spd > top * 0.9, "must reach full speed before braking (got {start_spd})");
+
+            // Now either counter-strafe (opposite input) or coast (zero input).
+            let mut t_acc = f32::INFINITY;
+            let mut t_stop = f32::INFINITY;
+            for k in 1..=60 {
+                let t = k as f32 * step_dt;
+                let (g, s) = if !counter {
+                    (0.0, 0.0)
+                } else if axis_side {
+                    (0.0, -1.0)
+                } else {
+                    (-1.0, 0.0)
+                };
+                bodies.walk(id, 0.0, g, s, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+                let v = the(&bodies, id).vel;
+                let along = if axis_side { v[2] } else { v[0] };
+                let horiz = (v[0] * v[0] + v[2] * v[2]).sqrt();
+                if t_acc.is_infinite() && horiz <= accurate_thresh {
+                    t_acc = t;
+                }
+                if t_stop.is_infinite() && (along <= 1.5 || horiz <= 1.5) {
+                    t_stop = t;
+                    break;
+                }
+            }
+            (t_acc, t_stop)
+        };
+
+        let (side_acc, side_stop) = measure(true, true);
+        let (coast_side_acc, coast_side_stop) = measure(true, false);
+        let (go_acc, go_stop) = measure(false, true);
+
+        eprintln!(
+            "counter-strafe side: acc={:.1}ms stop={:.1}ms | coast side: acc={:.1}ms stop={:.1}ms | counter-strafe go: acc={:.1}ms stop={:.1}ms",
+            side_acc * 1000.0, side_stop * 1000.0,
+            coast_side_acc * 1000.0, coast_side_stop * 1000.0,
+            go_acc * 1000.0, go_stop * 1000.0,
+        );
+        assert!(
+            side_stop >= 0.070 && side_stop <= 0.125,
+            "side counter-strafe stop time must land in crisp ~80-120 ms window (got {:.1} ms)",
+            side_stop * 1000.0
+        );
+        assert!(
+            go_stop >= 0.070 && go_stop <= 0.125,
+            "forward/back counter-strafe stop time must land in crisp ~80-120 ms window (got {:.1} ms)",
+            go_stop * 1000.0
+        );
+        assert!(
+            side_acc < coast_side_acc * 0.55 && side_stop < coast_side_stop * 0.55,
+            "counter-strafing must brake dramatically faster than coasting (acc {:.1}ms vs {:.1}ms, stop {:.1}ms vs {:.1}ms)",
+            side_acc * 1000.0, coast_side_acc * 1000.0, side_stop * 1000.0, coast_side_stop * 1000.0
+        );
     }
 
     #[test]

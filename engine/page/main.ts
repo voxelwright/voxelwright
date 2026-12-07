@@ -1382,6 +1382,18 @@ async function main() {
     march.under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
     return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf }
   }
+  /** Base player aim direction (without visual camera viewkick) so 1:1 firearm recoil never double-counts (#863). */
+  const baseAimForward = (): readonly [number, number, number] => {
+    const pitch = pose.pitch + spellJolt[0], yaw = pose.yaw + spellJolt[1]
+    const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
+    if (pose.tilt) {
+      const q = pose.tilt
+      const [x, y, z, w] = q
+      const tx = 2 * (y * forward[2] - z * forward[1]), ty = 2 * (z * forward[0] - x * forward[2]), tz = 2 * (x * forward[1] - y * forward[0])
+      return [forward[0] + w * tx + (y * tz - z * ty), forward[1] + w * ty + (z * tx - x * tz), forward[2] + w * tz + (x * ty - y * tx)] as const
+    }
+    return forward
+  }
   /** Where a place in the world is on the screen (CSS pixels), or null behind the eye: for what the hud keeps beside a thing. */
   const project = (at: readonly [number, number, number]): [number, number] | null => {
     const v = view(), d = [at[0] - v.eye[0], at[1] - v.eye[1], at[2] - v.eye[2]], dot = (a: readonly number[]) => a[0] * d[0] + a[1] * d[1] + a[2] * d[2]
@@ -5423,7 +5435,8 @@ async function main() {
     const target: HitOrBlast = impact.cutEnergy > 0 ? { bone: impact.bone, cutEnergy: impact.cutEnergy } : impact.bone
     knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false, suppressBlunt: weapon === 'rifle' })
     if (weapon === 'rifle') {
-      ears?.combat.bulletImpact(hit.bone === BONE.Head ? 'headshot' : 'flesh', { at: hit.pos, dist: hit.dist, caliber: opts?.caliber })
+      const impactCal = opts?.caliber === 5 ? 0 : opts?.caliber === 6 ? 2 : opts?.caliber
+      ears?.combat.bulletImpact(hit.bone === BONE.Head ? 'headshot' : 'flesh', { at: hit.pos, dist: hit.dist, caliber: impactCal })
     }
     if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
       lastLaserHitmarkerAt = performance.now()
@@ -5576,7 +5589,8 @@ async function main() {
         igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || blockIfShielded() || now - litAt < 200) return; litAt = now; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
         ballisticsFire: (caliber, from, dir) => {
           fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] })
-          emitGunshotShock(from, caliber >= 2 ? 28 : caliber === 0 ? 18 : 22)
+          const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
+          emitGunshotShock(from, impactCal >= 2 ? 28 : impactCal === 0 ? 18 : 22)
           const rh = rayHit(from, dir, 4000)
           const folkHit = shootFolk(from, dir, rh?.npcSeed !== undefined ? rh.dist + 4 : (rh?.dist ?? 4000), 'rifle', { caliber })
           if (!folkHit && rh && rh.dist > 80) emitGunshotShock(rh.pos, 16)
@@ -5584,7 +5598,7 @@ async function main() {
             hitVehicleBody(rh, dir, 'rifle')
             if (!folkHit && !rh.car && rh.bodyId) triggerHitmarker(false)
             if (rh.bodyId === 0 && !rh.car && rh.npcSeed === undefined) {
-              pillars?.onBulletHit(rh.pos, rh.normal, rh.material, caliber)
+              pillars?.onBulletHit(rh.pos, rh.normal, rh.material, impactCal)
             }
           }
           return 0
@@ -5637,11 +5651,7 @@ async function main() {
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
   const rewindBuf: { id: number; pos: [number, number, number]; rot: [number, number, number, number] }[] = []
   const rewindPool: { id: number; pos: [number, number, number]; rot: [number, number, number, number] }[] = []
-  /** Shooter HUD, dynamic crosshair spread, AWP 2-stage scope zoom, and smooth recoil viewkick (#865). */
-  type CombatTelemetryLike = Partial<ShooterTelemetry> & {
-    readonly recoilDeg?: number | readonly [number, number]
-    readonly aimPunchDeg?: readonly [number, number]
-  }
+  /** Shooter HUD, dynamic crosshair spread, AWP 2-stage scope zoom, and smooth recoil viewkick (#863, #865). */
   const EMPTY_SHOOTER: ShooterTelemetry = {
     weaponName: '',
     active: false,
@@ -5674,8 +5684,13 @@ async function main() {
     const reduce = (reducedMotion?.matches ?? false) || document.documentElement.dataset.vxMotion === 'reduce'
     const baseFov = (driveFov === 0 && fov > 0 && fov < 180 ? fov : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov))) + spellFov
 
-    const combatObj = combat as (CombatTools & { telemetry?(): CombatTelemetryLike }) | null
-    const ext = combatObj?.telemetry?.() ?? null
+    combat?.setMovement({
+      speed: me.on ? me.moveSpeed : 0,
+      airborne: me.on && me.aloft,
+      crouching: me.on && me.crouching,
+    })
+
+    const ext = combat?.telemetry() ?? null
     const st = combat?.state() ?? null
     const rifleShots = st?.rifle.shots ?? 0
     if (rifleShots > fallbackRifleShots) {
@@ -5701,6 +5716,7 @@ async function main() {
 
     if (!active) {
       manualZoomStage = 0
+      me.weaponSpeed = null
       const targetFactor = 1
       shooterZoomBlend = reduce ? targetFactor : shooterZoomBlend + (targetFactor - shooterZoomBlend) * (1 - Math.exp(-dt / 0.04))
       if (Math.abs(shooterZoomBlend - 1) < 1e-3) shooterZoomBlend = 1
@@ -5714,30 +5730,16 @@ async function main() {
       return
     }
 
-    const moveSpeed = ext?.moveSpeed ?? me.feet?.speed ?? 0
+    me.weaponSpeed = ext?.maxMoveSpeed ?? null
+    const moveSpeed = ext?.moveSpeed ?? (me.on ? me.moveSpeed : 0)
     const accurateThreshold = ext?.accurateThreshold ?? 15.5
     const airborne = me.on && me.aloft
     const movePenalty = airborne ? 0.045 : moveSpeed > accurateThreshold ? Math.min(0.05, ((moveSpeed - accurateThreshold) / 30) * 0.036) : 0
     const spreadRad = ext?.spreadRad ?? (0.002 + movePenalty + fallbackBloomRad)
     const accurate = ext?.accurate ?? (!airborne && moveSpeed <= accurateThreshold && fallbackBloomRad < 0.005)
 
-    let targetPitchDeg = fallbackKickPitchDeg
-    let targetYawDeg = fallbackKickYawDeg
-    if (ext) {
-      if (typeof ext.recoilPitchDeg === 'number' || typeof ext.recoilYawDeg === 'number') {
-        targetPitchDeg = ext.recoilPitchDeg ?? 0
-        targetYawDeg = ext.recoilYawDeg ?? 0
-      } else if (Array.isArray(ext.aimPunchDeg)) {
-        targetPitchDeg = ext.aimPunchDeg[0] ?? 0
-        targetYawDeg = ext.aimPunchDeg[1] ?? 0
-      } else if (Array.isArray(ext.recoilDeg)) {
-        targetPitchDeg = ext.recoilDeg[0] ?? 0
-        targetYawDeg = ext.recoilDeg[1] ?? 0
-      } else if (typeof ext.recoilDeg === 'number') {
-        targetPitchDeg = ext.recoilDeg
-        targetYawDeg = 0
-      }
-    }
+    const targetPitchDeg = ext ? ext.recoilPitchDeg : fallbackKickPitchDeg
+    const targetYawDeg = ext ? ext.recoilYawDeg : fallbackKickYawDeg
     if (reduce) {
       recoilKickRad[0] = 0
       recoilKickRad[1] = 0
@@ -5844,7 +5846,7 @@ async function main() {
     spellRate = rate
   }
   /** The weapons moved on, by the world's time, with the eye where it is. */
-  const stepFight = (dt: number, v: View, rate: number) => { combat?.update(dt * rate, v.eye, v.forward) }
+  const stepFight = (dt: number, v: View, rate: number) => { combat?.update(dt * rate, v.eye, baseAimForward()) }
   /** The Cleave's seam and time's motes drawn into the picture, and what the last pass is told of them and of the last blast: null when it is told nothing. */
   const drawSpells = (encoder: GPUCommandEncoder, to: Offscreen, v: View, t: number) => {
     if (cleave) cleave.draw(encoder, to, v, t)
@@ -5863,9 +5865,22 @@ async function main() {
 
   // ── Tools ───────────────────────────────────────────────────────────────
   // What a click, a tap on the red button, or the space of a touch does: one of these, picked by key or from the bar.
-  // The first seven keep their keys (1 to 7); the weapons (#166) come after them.
-  const FIGHTS: Readonly<Record<string, ToolName>> = { Lightsaber: 'saber', Rifle: 'rifle', Rocket: 'rocket', Laser: 'laser', Grapple: 'grapple', Tennis: 'tennis' }
-  const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'laser', 'grapple'])
+  // The first seven keep their keys (1 to 7); the weapons (#166, #863) come after them (indices 7..12 preserve
+  // Lightsaber, primary rifle AK47, Rocket, Laser, Grapple, Tennis; indices 13..16 add the rest of the firearm roster).
+  const FIGHTS: Readonly<Record<string, ToolName>> = {
+    Lightsaber: 'saber',
+    AK47: 'ak47',
+    Rocket: 'rocket',
+    Laser: 'laser',
+    Grapple: 'grapple',
+    Tennis: 'tennis',
+    'Six-Seven Pistol': 'sixSeven',
+    'Deagle .50': 'deagle',
+    'Mac-10': 'mac10',
+    AWP: 'awp',
+  }
+  const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
+  const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser', 'grapple'])
   let toldLocalWeapon = false
   const noteLocalWeapon = (weapon: ToolName | null) => {
     if (!far || toldLocalWeapon || !weapon || !LOCAL_ONLY_WEAPONS.has(weapon)) return
@@ -5873,7 +5888,7 @@ async function main() {
     over.notice('This weapon is only a look here: the world keeps its own shape.', 4500)
   }
   /** A weapon used once (a tap, a check): pressed and let go. */
-  const fire = () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, v.forward, true); combat?.primary(v.eye, v.forward, false); return null }
+  const fire = () => { noteLocalWeapon(combat?.tool ?? null); const v = view(), aim = baseAimForward(); combat?.primary(v.eye, aim, true); combat?.primary(v.eye, aim, false); return null }
   const tools: { name: string; use: () => unknown }[] = [
     { name: 'Hammer', use: () => blast(5, false) },
     { name: 'Charge', use: () => blast(12) },
@@ -5884,19 +5899,26 @@ async function main() {
     { name: 'Brick', use: place },
     ...Object.keys(FIGHTS).map((name) => ({ name, use: fire })),
   ]
-  /** While a weapon is in hand the picture's button is its: held, a laser burns on, and the second button is its other use. */
+  /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
   const fighting: Mode = {
     name: 'fighting',
-    pointerDown: () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, v.forward, true); return true },
-    pointerUp: () => { const v = view(); combat?.primary(v.eye, v.forward, false); return true },
+    pointerDown: () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, baseAimForward(), true); return true },
+    pointerUp: () => { const v = view(); combat?.primary(v.eye, baseAimForward(), false); return true },
     rightClick: () => {
       const v = view()
-      combat?.secondary(v.eye, v.forward)
-      const combatTel = (combat as (CombatTools & { telemetry?(): { zoomStage?: number } }) | null)?.telemetry?.()
+      combat?.secondary(v.eye, baseAimForward())
+      const combatTel = combat?.telemetry()
       if (combatTel?.zoomStage === undefined && weaponHasScope(tools[tool]?.name)) {
         manualZoomStage = ((manualZoomStage + 1) % 3) as ZoomStage
       }
       return true
+    },
+    key: (code) => {
+      if (code === 'KeyR' && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
+        combat.reload()
+        return true
+      }
+      return false
     },
     wheel: (deltaY) => { if (combat?.tool !== 'grapple') return false; combat.reel(deltaY < 0 ? 1 : -1); return true },
     use: () => { fire(); return true },

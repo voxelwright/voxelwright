@@ -25,7 +25,7 @@ export const OWN: Readonly<Record<string, string>> = {
  */
 export const YIELDED: Readonly<Record<string, string>> = {
   KeyE: 'get on a ride, take up an instrument, beside one',
-  KeyR: 'rain; open radio while driving; restart while a race runs (it wins then)', KeyF: 'fire ahead; take a stopped traffic car; repair while driving; free roam from a race\'s finish card', KeyH: 'heat', KeyK: 'maps', KeyL: 'shadows',
+  KeyR: 'reload equipped firearm; rain; open radio while driving; restart while a race runs (it wins then)', KeyF: 'fire ahead; take a stopped traffic car; repair while driving; free roam from a race\'s finish card', KeyH: 'heat', KeyK: 'maps', KeyL: 'shadows',
   KeyN: 'next radio station while driving; the next course from a race\'s finish card',
   KeyI: 'toggle Studio IDE (Cmd/Ctrl+Shift+I)',
 }
