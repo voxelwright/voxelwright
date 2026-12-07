@@ -3910,6 +3910,7 @@ export function street(o: {
     return hourNow < 6.5 || hourNow > 19.2
   }
   const carLampState = (c: Car, nowSec: number): { head: number; brake: number; hazard: number } => {
+    if (c.kind === 'parked' && !c.depot && !c.driven && c.racer === undefined) return { head: 0, brake: 0, hazard: 0 }
     const darkNow = isDarkNow()
     const beamFlashing = !!c.beamFlash && nowSec < c.beamFlash
     if (c.model.kind === 'robotaxi') {
@@ -4236,7 +4237,8 @@ export function street(o: {
     let hero: VehicleHero | undefined
     try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined, looks[parts.findIndex(({ i }) => outside.has(i))]?.cells) }
     catch (error) { console.warn(`${m.id}: ${String(error)}`) }
-    const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: !c.toDrive })
+    const isParked = c.kind === 'parked' && !c.toDrive
+    const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: !c.toDrive, parked: isParked, strobes: !!(c.emergency && c.sirenActive) })
     c.waking = false
     if (c.evicted || !thing.alive) {
       if (thing.alive) o.alive.vanish(thing)
@@ -7208,7 +7210,8 @@ export function street(o: {
         if (!p) continue
         const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
         const type = meshOn && motor && m.heroMesh ? mesh.type(m, c.paint) : undefined
-        const pose = type && motor && streetMeshWanted(true, d) ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps) : undefined
+        const isParked = c.kind === 'parked' && !c.driven && c.racer === undefined
+        const pose = type && motor && streetMeshWanted(true, d) ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive) }) : undefined
         p.meshDrawn = !!pose
         if (!pose || !type || !motor) {
           if (!meshOn || d > STREET_MESH_DIST * 1.25) mesh.release(c.id)
@@ -7782,6 +7785,7 @@ export function street(o: {
       const c = drivenCar(carId)
       if (!c) return false
       c.driven = false; c.toDrive = undefined; c.thrown = true; c.crashed = simTime; c.going = undefined
+      if (c.thing) { c.thing.parked = true; c.thing.strobes = false }
       return true
     },
     remove(carId) {

@@ -336,6 +336,11 @@ test('selectHeroSkin draws the coarse far exterior only for an intact car seen f
   assert.equal(heroInstance(piece, [0, 0, 0]).wrecked, false, 'an intact car is no wreck')
   assert.equal(heroInstance({ ...piece, hero: { ...piece.hero, hulk: true } }, [0, 0, 0]).wrecked, true, 'a hulk is a wreck')
   assert.equal(heroInstance({ ...piece, charred: 0.4 }, [0, 0, 0]).wrecked, true, 'a charred car is a wreck')
+  // A parked car has its running DRLs and running tail lamps off; a non-parked car keeps them on.
+  assert.deepEqual(heroInstance({ ...piece, parked: true, lamps: [0, 0, 0, 1] }, [0, 0, 0]).lampMask, [0, 0, 0, 0], 'parked car has all lamps off')
+  assert.ok(heroInstance({ ...piece, parked: false, lamps: [0, 0, 0, 1] }, [0, 0, 0]).lampMask.every((v) => v > 0), 'active car keeps running lamps on')
+  assert.equal(heroInstance({ ...piece, strobes: false }, [0, 0, 0]).strobes, false, 'strobes off passes through to hero instance')
+  assert.equal(heroInstance({ ...piece, strobes: true }, [0, 0, 0]).strobes, true, 'strobes on passes through to hero instance')
   const subs = (lod) => heroSubMeshInstances(piece, [0, 0, 0], lod).map((i) => i.skin.id)
   assert.deepEqual(subs({ cameraDistCells: 100 }), ['dash'])
   assert.deepEqual(subs({ cameraDistCells: 300 }), [], 'the coarse skin carries no sub-meshes')

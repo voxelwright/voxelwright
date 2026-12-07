@@ -41,6 +41,7 @@ import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE } from '../page/deform.ts'
+import { shouldEmitPatrolFlashers } from '../page/living.ts'
 
 const tetra = [
   [0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2],
@@ -1514,12 +1515,21 @@ test('head and tail light spill follows the four individual lens gains, includin
   assert.deepEqual(emitted.map(([x,y,z,r]) => [x,y,z,r]), [[1,1,0,1.7], [3,1,0,.85]])
 })
 
-test('a wreck\'s patrol strobes are dark, as its lamps are', () => {
+test('a wreck or parked patrol car\'s strobes are dark, as its lamps are', () => {
   const src = HERO_SHADER
   const strobes = src.slice(src.indexOf('#584 patrol strobes'), src.indexOf('} else if (sub <= 4u) {'))
-  // Mode bit 4 (an ejected panel) and 1 << 16 (WRECKED: a burned hulk or charred car) both zero the strobes.
-  assert.match(strobes, /let live = select\(1\.0, 0\.0, \(obj\.sizeMode\.w & 65540u\) != 0u\);/)
+  // Mode bit 4 (ejected panel), 1 << 16 (WRECKED), and 1 << 17 (STROBES_OFF: parked/inactive) all zero the strobes.
+  assert.match(strobes, /let live = select\(1\.0, 0\.0, \(obj\.sizeMode\.w & 196612u\) != 0u\);/)
   assert.match(strobes, /m\.emission = lens\*\(\.55 \+ 5\.5\*flash\)\*knobs\.lamps0\.x\*live;/)
+})
+
+test('only a live patrol car being driven emits living emergency flashers, never parked or civilian interceptors', () => {
+  assert.equal(shouldEmitPatrolFlashers(false, true, true), false, 'parked patrol car stays dark')
+  assert.equal(shouldEmitPatrolFlashers(false, true, false), false, 'parked civilian interceptor stays dark')
+  assert.equal(shouldEmitPatrolFlashers(true, true, false), false, 'driven civilian interceptor stays dark')
+  assert.equal(shouldEmitPatrolFlashers(true, true, undefined), false, 'driven car without livery stays dark')
+  assert.equal(shouldEmitPatrolFlashers(true, false, true), false, 'destroyed patrol car stays dark')
+  assert.equal(shouldEmitPatrolFlashers(true, true, true), true, 'driven live patrol car emits flashers')
 })
 
 test('a smashed headlamp is dense hairline cracks over visible internals, not a stained-glass mosaic', () => {
