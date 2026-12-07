@@ -948,7 +948,7 @@ export async function createCombatTools(
   }
   const makeFirearmRuntime = (spec: WeaponDef): FirearmRuntime => ({
     mag: spec.magSize,
-    reserve: spec.reserveMax,
+    reserve: Infinity, // Infinite reserve for now; no ammo pickup/resupply exists yet.
     reloading: false,
     reloadTimer: 0,
     boltTimer: 0,

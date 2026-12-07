@@ -1187,7 +1187,7 @@ export function playHud(o: {
       avName.textContent = t.weaponName.toUpperCase()
       if (t.mag !== null && t.mag !== undefined) {
         avMag.textContent = String(t.mag)
-        avRes.textContent = t.reserve !== null && t.reserve !== undefined ? `/ ${t.reserve}` : ''
+        avRes.textContent = t.reserve !== null && t.reserve !== undefined ? `/ ${Number.isFinite(t.reserve) ? t.reserve : '∞'}` : ''
         const lowCap = t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3
         ammoPanel.classList.toggle('low', t.mag <= lowCap)
       } else {
