@@ -6947,7 +6947,6 @@ async function main() {
   }
   // Client-side RDR2/GTA 6 social interaction, Smartphone OS, Modular Store Interiors, DoorSmash & Garages.
   // Loaded lazily on first interaction / after dissolve in static SF realms; eagerly in synthetic city / explicit delivery/intro.
-  let phoneWasInsideBeforeOpen = false
   let wasAfootBeforeInterior = false
   /** Cells put in the world for a room (the walk-ins, the garages' bays): kept in this page's edits, told to the solver; which edit it is, and whether it still is. */
   const layCells = (edit: Edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true; return world.done().length - 1 }
@@ -6996,18 +6995,7 @@ async function main() {
       telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
       car: () => (alive.riding ? playedHud?.body() ?? null : null),
       onOpenChange: (isOpen, driving) => {
-        if (isOpen) {
-          me.phoneReading = me.on && !driving
-          if (driving) {
-            phoneWasInsideBeforeOpen = alive.inside
-            if (!alive.inside) alive.view(true)
-          }
-        } else {
-          me.phoneReading = false
-          if (driving && !phoneWasInsideBeforeOpen && alive.inside) {
-            alive.view(false)
-          }
-        }
+        me.phoneReading = isOpen && me.on && !driving
       },
     })
     interiorSys = createInteriorSystem({
