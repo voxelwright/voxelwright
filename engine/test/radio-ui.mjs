@@ -94,7 +94,7 @@ try {
   check(f?.value === 'Late drive', `the playlist name stays too ("${f?.value}")`)
   // Played, the fields empty and a notify does not bring the sent link back.
   await p.click('#rp-yt-playlist')
-  await p.keyboard.press('Control+A'); await p.keyboard.type(link)
+  await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.type(link)
   await p.keyboard.press('Enter')
   const atOnce = [await field(p, 'rp-yt-playlist'), await field(p, 'rp-yt-name')]
   check(atOnce[0]?.value === '' && atOnce[1]?.value === '', `played, the fields are empty at once, before any later notify ("${atOnce[0]?.value}", "${atOnce[1]?.value}")`)
