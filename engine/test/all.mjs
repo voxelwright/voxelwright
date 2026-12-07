@@ -200,6 +200,7 @@ let checks = [
   ['swap', 'node', ['test/swap.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
   ['telemetry', 'node', ['test/telemetry.mjs'], true],
+  ['feedback-queue', 'node', ['--test', 'test/feedback-queue.mjs'], false],
   ['scan-filter', 'node', ['test/scan-filter.mjs'], false],
   ['stuck-clock', 'node', ['test/stuck-clock.mjs'], false],
   ['sleep-watch', 'node', ['test/sleep-watch.mjs'], false],

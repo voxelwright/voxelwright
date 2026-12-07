@@ -58,11 +58,24 @@ export default defineConfig(({ mode }) => {
         notFoundHandling: "404-page",
         // Only the world target (or zahynailo.dev with negotiateMarkdown: true) runs Worker code (each call counts
         // against the Free plan's 100,000 requests a day).
-        // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now.
-        ...(world ? { runWorkerFirst: ["/releases/*", "/bay/*", "/weather"] } : negotiate ? { runWorkerFirst: PAGE_ROUTE_PATTERNS } : {}),
+        // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now;
+        // /api/feedback & /api/admin/* community pin-reporting and Access-gated hotspot triage.
+        ...(world ? { runWorkerFirst: ["/releases/*", "/bay/*", "/weather", "/api/feedback", "/api/admin/*"] } : negotiate ? { runWorkerFirst: PAGE_ROUTE_PATTERNS } : {}),
       },
       // With negotiateMarkdown off, zahynailo.dev is assets-only: no Worker code runs and static assets never count against Worker requests.
-      ...(world ? { entrypoint: "./world-worker.mjs", env: { ASSETS: bindings.assets() } } : negotiate ? { entrypoint: "../site/src/worker.mjs", env: { ASSETS: bindings.assets() } } : {}),
+      ...(world
+        ? {
+            entrypoint: "./world-worker.mjs",
+            env: {
+              ASSETS: bindings.assets(),
+              FEEDBACK_DB: bindings.d1({ name: "voxelwright-feedback" }),
+              FEEDBACK_R2: bindings.r2({ name: "voxelwright-feedback" }),
+              AI: bindings.ai(),
+            },
+          }
+        : negotiate
+          ? { entrypoint: "../site/src/worker.mjs", env: { ASSETS: bindings.assets() } }
+          : {}),
     },
   };
 });

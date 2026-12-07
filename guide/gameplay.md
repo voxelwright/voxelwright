@@ -585,7 +585,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `studio=1`, `studio=0` | Server | Load (`1`) or suppress (`0`, under `serve.mjs --studio`) the native in-game T3 Studio IDE and Game-Use runtime ([Studio & Game-Use IDE](/studio)); ignored on public static builds |
 | `stage=workbench`, `env=podium\|city`, `light=`, `asset=`, `assetType=`, `variant=` | Server | Open the Asset Workbench stage with zero HUD/NPCs on the pure Studio Podium (flat floor + 13 m turntable, or `env=city` for the street), configurable garage/studio/outdoor lighting presets (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), and optional auto-loaded asset by URL, adapter type (`piece` or `vehicle`), and variant ([Studio & Game-Use IDE](/studio)); ignored on the realm's static build. The hosted Car Podium (studio.voxelwright.world) runs this stage from its own page record instead |
 | `headless=1` | Server | Disable live Studio overlay DOM and skip gamepad polling for automated headless Chrome agents |
-| `telemetry=1` | Realm | Enable posting `/api/feedback` and `/api/session` traces on a local realm build |
+| `telemetry=1` | Realm | Enable posting `/api/session` traces on a local realm build (`POST /api/feedback` is enabled by default on HTTP/HTTPS origins; `telemetry=0` disables feedback submission) |
 | `status=1` | Both | Show the status line on a phone |
 | `boards=0`, `boards=edit` | Realm | No signs, or the sign editor |
 | `face=zakon`, `face=block` | Realm | The typeface for signs and keys |

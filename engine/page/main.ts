@@ -6022,6 +6022,7 @@ async function main() {
       over.notice(msg, 6000)
     },
     endpointBase: !LOCAL || query.get('telemetry') === '1' ? '' : null,
+    feedbackEndpoint: query.get('telemetry') === '0' ? null : (typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:') ? '/api/feedback' : null),
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
