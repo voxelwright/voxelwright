@@ -233,6 +233,7 @@ let checks = [
   ['network-opt', 'node', ['test/network-opt.mjs'], false],
   ['page-anomaly-clusters-node', 'node', ['test/page-anomaly-clusters.mjs', '--node-only'], false],
   ['ragdoll-live', 'node', ['test/ragdoll-live.mjs'], false],
+  ['combat-bone-panic', 'node', ['test/combat-bone-panic.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
   ['ai-statetree', 'node', ['test/ai-statetree.mjs'], false],
   ['eqs-perception', 'node', ['test/eqs-perception.mjs'], false],

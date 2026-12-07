@@ -2032,7 +2032,7 @@ export function street(o: {
     detourSign?: number
     yieldUntil?: number
   }
-  interface ActiveThreat { x: number; y: number; z: number; radius: number; age: number; crash: boolean }
+  interface ActiveThreat { x: number; y: number; z: number; radius: number; age: number; maxAge: number; crash: boolean; gunshot: boolean }
   const crowdAgents = new Map<number, CrowdAgentState>()
   const awningCache = new Map<number, { x: number; z: number; y: number } | null>()
   let lastFlowSig = '', lastFlowRefresh = -99, flowSpansActive = 0, flowFrames = 0, lastAwningShockLen = 0
@@ -2091,16 +2091,19 @@ export function street(o: {
   const syncPanicFlow = (eye: readonly number[], t: number): ActiveThreat[] => {
     const active: ActiveThreat[] = []
     const collect = (list: readonly Shock[], crash: boolean) => {
-      const maxAge = crash ? 12 : 22
-      const maxEyeDist = crash ? REACH + 300 : REACH + 450
       for (let i = list.length - 1; i >= 0 && active.length < 8; i--) {
         const s = list[i], age = t - s.t
+        const gunshot = !crash && s.kind === 'gunshot'
+        const maxAge = crash ? 12 : gunshot ? 14 : 22
+        const maxEyeDist = crash ? REACH + 300 : gunshot ? REACH + 360 : REACH + 450
         if (age < 0 || age > maxAge) continue
         if (Math.hypot(s.at[0] - eye[0], s.at[2] - eye[2]) > maxEyeDist) continue
         const radius = crash
           ? Math.max(160, Math.min(300, s.radius * 6 + 120))
-          : Math.max(220, Math.min(480, s.radius * 10 + 160))
-        active.push({ x: s.at[0], y: s.at[1], z: s.at[2], radius, age, crash })
+          : gunshot
+            ? Math.max(200, Math.min(420, s.radius * 8 + 140))
+            : Math.max(220, Math.min(480, s.radius * 10 + 160))
+        active.push({ x: s.at[0], y: s.at[1], z: s.at[2], radius, age, maxAge, crash, gunshot })
       }
     }
     collect(o.shocks, false)
@@ -2113,7 +2116,7 @@ export function street(o: {
       const a = active[i]
       if (Math.abs(a.y - feetAt(Math.round(a.x), Math.round(a.z))) > 120) continue
       flowThreats.push(a)
-      sig += `${Math.round(a.x / 32)},${Math.round(a.z / 32)},${Math.round(a.radius / 32)},${a.crash ? 1 : 0};`
+      sig += `${Math.round(a.x / 32)},${Math.round(a.z / 32)},${Math.round(a.radius / 32)},${a.crash ? 1 : a.gunshot ? 2 : 0};`
     }
     flowFrames++
     const clearing = flowThreats.length === 0 && lastFlowSig !== ''
@@ -2190,9 +2193,11 @@ export function street(o: {
     hasFolkStep = true
     folkPass++
     wanted(eye)
-    if (o.shocks.length !== lastAwningShockLen) {
+    let blastShockCount = 0
+    for (let i = 0; i < o.shocks.length; i++) if (o.shocks[i].kind !== 'gunshot') blastShockCount++
+    if (blastShockCount !== lastAwningShockLen) {
       awningCache.clear()
-      lastAwningShockLen = o.shocks.length
+      lastAwningShockLen = blastShockCount
     }
     if (dt <= 0.075) {
       if (o.land.nav_rebake_budget && (!o.land.nav_dirty_count || o.land.nav_dirty_count() > 0)) {
@@ -2333,13 +2338,18 @@ export function street(o: {
       : undefined
 
     // Shared deterministic pedestrian evaluation + Three-Ring AI LOD classification & taken suppression (#164).
+    // Filter out non-cratering `gunshot` shocks from `walkGraph.query` so bystanders stay upright and immediately
+    // enter divergent panic roles (`flee`/`shelter`/`film`/`glance`) via `activeThreats` instead of blast-flopping (#859).
+    const blastShocks = o.shocks.some((s) => s.kind === 'gunshot')
+      ? o.shocks.filter((s) => s.kind !== 'gunshot')
+      : o.shocks
     const queried = walkGraph.query([eye[0], eye[2]], {
       reach: REACH,
       t,
       hour,
       rain,
       taken: o.taken,
-      shocks: o.shocks,
+      shocks: blastShocks,
       crashShocks,
       feetAt,
       ring3Feet: true,
@@ -2609,6 +2619,7 @@ export function street(o: {
         if (o.shocks.length && down <= 0.3) {
           for (let si = o.shocks.length - 1; si >= 0; si--) {
             const sh = o.shocks[si]
+            if (sh.kind === 'gunshot') continue
             const age = t - sh.t
             if (age > 6.5) break
             if (age < 0) continue
@@ -2622,7 +2633,7 @@ export function street(o: {
         }
         const effDown = Math.max(down, shockDown)
 
-        // Check active nearby blast/crash threat for divergent crowd reactions (with perimeter hysteresis so fleeing
+        // Check active nearby blast/crash/gunshot threat for divergent crowd reactions (with perimeter hysteresis so fleeing
         // pedestrians never oscillate back and forth across `th.radius` against the nominal-route pull, #255).
         let perimeterWait = false
         if (activeThreats.length && effDown <= 0.3) {
@@ -2638,7 +2649,7 @@ export function street(o: {
           }
           if (bestTh) {
             panicThreat = bestTh
-            const maxAge = bestTh.crash ? 12 : 22
+            const maxAge = bestTh.maxAge
             panicEnv = ease(bestTh.age / 0.25) * (1 - ease((bestTh.age - (maxAge - 3)) / 3))
             const u = chance(seed, 513)
             panicRole = u < 0.45 ? 'flee' : u < 0.65 ? 'shelter' : u < 0.90 ? 'film' : 'glance'
@@ -3699,7 +3710,7 @@ export function street(o: {
    * frame): elsewhere the world is the rule's.
    */
   const changedNear = (x: number, z: number) => {
-    for (const s of o.shocks) if (Math.abs(s.at[0] - x) < s.radius * 2 + 80 && Math.abs(s.at[2] - z) < s.radius * 2 + 80) return true
+    for (const s of o.shocks) if (s.kind !== 'gunshot' && Math.abs(s.at[0] - x) < s.radius * 2 + 80 && Math.abs(s.at[2] - z) < s.radius * 2 + 80) return true
     for (const s of o.cuts ?? []) if (Math.abs(s.at[0] - x) < s.radius + 60 && Math.abs(s.at[2] - z) < s.radius + 60) return true
     return false
   }
@@ -6755,6 +6766,12 @@ export function street(o: {
     if (o.shocks.length < heard) heard = 0
     for (; heard < o.shocks.length; heard++) {
       const s = o.shocks[heard], reach = s.radius * 3 + 40
+      if (s.kind === 'gunshot') {
+        // Acoustic/visual gunfire panic: alert/brake nearby traffic without tossing cars, hiding buses, or probing craters (#859).
+        const alertReach = Math.max(220, Math.min(520, s.radius * 10 + 180))
+        for (const c of traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < alertReach) c.shaken = Math.max(c.shaken ?? -Infinity, simTime - 1.5)
+        continue
+      }
       // Whatever stands in the blast itself goes, whatever it is (a bus is too big to throw: it is taken off, broken);
       // of the rest, the three nearest that can be are thrown.
       const inside = (c: Car) => Math.hypot(c.x - s.at[0], c.z - s.at[2]) < s.radius + c.model.long / 2 && Math.abs(c.y - s.at[1]) < s.radius + 20
@@ -7317,7 +7334,7 @@ export function street(o: {
       lastSeconds = 0; lastFolkClock = 0; hasFolkStep = false
       aiStats.laneChanges = 0; aiStats.detours = 0; aiStats.sirenYields = 0; aiStats.activeEmergency = 0; aiStats.deadlocksResolved = 0
       detourCache.map.clear(); nearMissCues.length = 0; pedNearMissCool.clear(); activeCongested.clear(); activeBlockedSig = ''
-      watching.clear(); crowdAgents.clear(); awningCache.clear(); lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; lastAwningShockLen = o.shocks.length
+      watching.clear(); crowdAgents.clear(); awningCache.clear(); lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; lastAwningShockLen = o.shocks.filter((s) => s.kind !== 'gunshot').length
       crowdStats.rvoAgents = 0; crowdStats.rvoStepMs = 0; crowdStats.flowActive = false
       crowdStats.panicRoles = { flee: 0, shelter: 0, film: 0, glance: 0 }; crowdStats.rainSheltered = 0
       if (o.land.nav_flow_clear) o.land.nav_flow_clear()
