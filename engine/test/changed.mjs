@@ -26,7 +26,7 @@ export const RULES = [
   [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
   [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'racing-line', 'sf-junctions', 'sf-grid']],
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
-  [/^engine\/(sf|page)\/intro\//, "the intro chase's road and what is built on it", ['types', 'intro-route']],
+  [/^engine\/(sf|page)\/intro\//, "the intro chase's road and what is built on it", ['types', 'intro-route', 'intro-hud-rules']],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', ...REALM]],
   // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.
   [/^engine\/sf\/(hero-vehicles|hero-atlas|hero-bake)\.mjs$|^engine\/sf\/cars\/[^/]+-cuts\.mjs$/, "the mesh cars' registry and bake, which the gates and hero checks read (#584)", ['types', 'hero-mesh', 'hero-modules', 'bake-mesh', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
@@ -91,6 +91,8 @@ export const OUTSIDE_RUNNERS = {
   'sf-towers.mjs': { kind: 'helper', reason: 'SF tower projection helper imported by SF sign checks' },
   'smooth-shapes.mjs': { kind: 'helper', reason: 'synthetic voxel shapes imported by test/smooth-cars.mjs' },
   'soak-faults.mjs': { kind: 'helper', reason: 'shared soak anomaly fault gate imported by drive-soak, chaos-soak, and sleep-watch' },
+  'intro-deck.mjs': { kind: 'helper', reason: "whether the intro's pack keeps to the ramp's deck, judged from samples, imported by test/sf-intro-chase.mjs (held without a GPU by test/intro-chase.mjs)" },
+  'intro-hud.mjs': { kind: 'helper', reason: "the intro chase's HUD faults read from the live page, imported by test/sf-intro-chase.mjs (its judge: test/intro-hud-rules.mjs)" },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
   'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev landing at / end to end: live, phone, plain fallbacks, PLAY, the map-first realm (#708; needs a site build with the landing laid over it)' },
@@ -98,7 +100,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-mesh-cars.mjs': { kind: 'sf-closer', reason: 'a parked mesh car woken on foot in a built SF realm draws its four wheels in the wheel pass (#584; GPU, needs --dist)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
-  'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro chase driven from the bridge to the handover in a built SF realm: pack keep-up, lane, burn and HUD samples (#712; GPU, minutes)" },
+  'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
   'sf-connect.mjs': { kind: 'sf-closer', reason: 'closer SF visitor AI connection check (needs dist-sf)' },
