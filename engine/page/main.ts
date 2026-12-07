@@ -119,6 +119,7 @@ import type { GaragesFeature } from './features/garages.ts'
 import type { RaceTunerFeature } from './features/race-tuner.ts'
 import type { RacingFeature } from './features/racing.ts'
 import type { PillarsLoop } from './pillars-loop.ts'
+import type { LookThemeId } from './looks.ts'
 import type { PodiumReflection } from './podium-refl.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
@@ -5335,7 +5336,8 @@ async function main() {
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false, npcVocal: (o) => ears?.combat.npcVocal(o) ?? false },
   }
-  const startPillars = () => import('./pillars-loop.ts').then(({ createPillarsLoop }) => {
+  let pillarsPromise: Promise<PillarsLoop | null> | null = null
+  const startPillars = () => (pillarsPromise ??= import('./pillars-loop.ts').then(({ createPillarsLoop }) => {
     pillars = createPillarsLoop({
       gpu, world, march, core: core as never, hud: over, staff, alive, moving, smoke, debris, water,
       ragdolls, limbs, folkSeen, pose, tempo, query, phone, bayOn: BAY_ON, far, view,
@@ -5363,7 +5365,7 @@ async function main() {
     if (ears) pillars.onSoundReady(ears)
     void firstPicture.then(() => { void pillars?.restoreHashSnapshot() })
     return pillars
-  }).catch((e: unknown) => { console.warn('pillars init failed:', e); return null })
+  }).catch((e: unknown) => { console.warn('pillars init failed:', e); return null }))
   if (!LOCAL || stageWorkbench) await startPillars()
   else if (!globalThis.VW_LANDING) void afterDissolve.then(startPillars)
   /** The most people down at once. */
@@ -6988,7 +6990,30 @@ async function main() {
       import('./play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
       const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
-        ...((pillars as PillarsLoop | null)?.realmLookOptions ?? {}),
+        ...(!globalThis.VW_LANDING ? {
+          onLookTheme: (theme: LookThemeId) => {
+            if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
+            else {
+              march.setLookTheme(theme, true)
+              void startPillars()
+            }
+          },
+          get dof() { return pillars?.realmLookOptions.dof ?? false },
+          get frameInterp() { return pillars?.realmLookOptions.frameInterp ?? march.frameInterp },
+          onDof: (on: boolean) => {
+            if (pillars) pillars.realmLookOptions.onDof?.(on)
+            else void startPillars().then((p) => p?.realmLookOptions.onDof?.(on))
+          },
+          onFrameInterp: (on: boolean) => {
+            if (pillars) pillars.realmLookOptions.onFrameInterp?.(on)
+            else {
+              march.setFrameInterp(on)
+              void startPillars()
+            }
+          },
+          photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
+          snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
+        } : {}),
         // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
         modes: localCfg.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || localCfg.look?.hour !== undefined || localCfg.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
         // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
