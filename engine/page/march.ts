@@ -4251,7 +4251,6 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && lastDrawnShade !== null
         && lastDrawnShade.format === targetFormat
         && lastDrawnShade.useGtao === shadeUseGtao
-        && lastDrawnShade.useSplitRefl === (mirrors && useSplitRefl)
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
