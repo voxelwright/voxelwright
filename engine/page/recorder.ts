@@ -9,6 +9,13 @@ import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
 import type { Street } from './street.ts'
 import { FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
+import {
+  buildFeedbackFormData,
+  createFeedbackQueue,
+  encodeFeedbackUpload,
+  type FeedbackQueue,
+  type QueuedFeedbackRecord,
+} from './feedback-queue.ts'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 
@@ -922,12 +929,18 @@ export interface RecorderDeps {
     request?(name: string, callback: () => Promise<void>): Promise<void>
   } | null
   endpointBase: string | null
+  /** Optional dedicated endpoint for human feedback (`POST /api/feedback`), independent of session telemetry `endpointBase`. */
+  feedbackEndpoint?: string | null
+  /** Optional offline IndexedDB feedback queue adapter (defaults to `vw-feedback-queue-v1`; `null` disables queueing). */
+  feedbackQueue?: FeedbackQueue | null
 }
 
 export interface Recorder {
   readonly sessionId: string
-  /** Base URL for telemetry & feedback endpoints (`''` for same-origin, `null` when disabled/offline). */
+  /** Base URL for telemetry endpoints (`''` for same-origin, `null` when disabled/offline). */
   readonly endpointBase: string | null
+  /** Endpoint for user feedback submissions (`'/api/feedback'`, or `null` when disabled). */
+  readonly feedbackEndpoint: string | null
   readonly anomalies: readonly Anomaly[]
   readonly events: readonly TraceEvent[]
   readonly keyframes: readonly Keyframe[]
@@ -975,12 +988,18 @@ export interface Recorder {
   captureCanvas(maxWidth?: number): Promise<string | null>
   /** Raycasts from the current view (or normalized viewport pin [u, v] in 0..1) and resolves material + geo + nearest vehicle. */
   pickAt(pin?: readonly [number, number] | null): Promise<PickInfo | null>
+  /** Builds a synchronous SessionTrace snapshot without performing an async pick. */
+  snapshotSync(options?: { reason?: string; pick?: PickInfo | null; voxelBox?: boolean; tags?: readonly string[] }): SessionTrace
   /** Builds a self-contained SessionTrace snapshot of the current rolling black box. */
   snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean; tags?: readonly string[] }): Promise<SessionTrace>
   /** Captures a full FeedbackPayload (canvas screenshot + pick + frozen 30 s black-box trace) and optionally POSTs it to `/api/feedback`. */
-  report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; id?: string; error?: string }>
+  report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; queued?: boolean; queueId?: string; id?: string; error?: string }>
   /** Submits an already-captured FeedbackPayload through the recorder's configured endpoint and logs the `feedback` event (#394). */
-  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; id?: string; error?: string }>
+  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; queued?: boolean; queueId?: string; id?: string; error?: string }>
+  /** Flushes any offline-queued feedback reports to the server. */
+  flushFeedbackQueue(): Promise<{ sent: number; remaining: number }>
+  /** Returns how many feedback reports are currently queued offline in IndexedDB. */
+  pendingFeedbackCount(): Promise<number>
   /** Flushes the current session summary & trace to `/api/session`. */
   flush(reason?: string, beacon?: boolean): Promise<boolean>
   /** Concise health summary for playtests and dashboards. */
@@ -1283,6 +1302,29 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   let cachedSafeInsets: SafeInsets | null = null
   let safeProbeEl: HTMLDivElement | null = null
+
+  const resolvedFeedbackEndpoint =
+    deps.feedbackEndpoint !== undefined
+      ? deps.feedbackEndpoint
+      : (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
+  const fbQueue = deps.feedbackQueue === undefined ? createFeedbackQueue() : deps.feedbackQueue
+
+  const sendQueuedRecord = async (rec: QueuedFeedbackRecord): Promise<{ sent: boolean; permanent?: boolean; id?: string; error?: string }> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { sent: false, error: 'offline' }
+    }
+    try {
+      const res = await fetch(rec.endpoint, { method: 'POST', body: buildFeedbackFormData(rec) })
+      if (res.ok) {
+        const body = await res.json().catch(() => ({})) as { id?: string }
+        return { sent: true, id: body.id }
+      }
+      const permanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429
+      return { sent: false, permanent, error: `server answered ${res.status}` }
+    } catch (e) {
+      return { sent: false, error: e instanceof Error ? e.message : String(e) }
+    }
+  }
 
   // Pending one-shot canvas capture callbacks resolved synchronously inside `onPresented()`
   const pendingShots: { maxWidth: number; resolve: (dataUrl: string | null) => void; timer: ReturnType<typeof setTimeout> }[] = []
@@ -1635,6 +1677,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         if (!pageHidden) writeBreadcrumb(false)
       }
     })
+    if (resolvedFeedbackEndpoint && fbQueue) {
+      window.addEventListener('online', () => { void self.flushFeedbackQueue() })
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        setTimeout(() => { if (!pageClosed) void self.flushFeedbackQueue() }, 2500)
+      }
+    }
   }
 
   const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[], worldDt = dt) => {
@@ -2517,6 +2565,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const self: Recorder = {
     sessionId,
     get endpointBase() { return deps.endpointBase },
+    get feedbackEndpoint() { return resolvedFeedbackEndpoint },
     get anomalies() { return anomalies },
     get events() { return events },
     get keyframes() { return keyframes },
@@ -2905,7 +2954,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       let v = base
       const pinned = Boolean(pin && Number.isFinite(pin[0]) && Number.isFinite(pin[1]))
       if (pin && pinned) {
-        const aspect = innerWidth / Math.max(1, innerHeight)
+        const vw = typeof innerWidth !== 'undefined' ? innerWidth : 1280
+        const vh = typeof innerHeight !== 'undefined' ? innerHeight : 720
+        const aspect = vw / Math.max(1, vh)
         const nx = (pin[0] * 2 - 1) * base.tanHalf * aspect
         const ny = (1 - pin[1] * 2) * base.tanHalf
         const fx = base.forward[0] + base.right[0] * nx + base.up[0] * ny
@@ -2968,13 +3019,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
     },
 
-    async snapshot(options = {}) {
+    snapshotSync(options = {}) {
       const p = deps.perf()
       const s = deps.settings()
       const v = deps.view()
       const camYaw = Math.atan2(v.forward[0], -v.forward[2])
       const camPitch = Math.asin(Math.max(-1, Math.min(1, v.forward[1])))
-      const pick = options.pick ? await self.pickAt(options.pin ?? null) : null
       const voxelAround = options.voxelBox ? sampleVoxelAround(playerCell()) : null
       const allTags = new Set<string>(tags)
       if (Array.isArray(options.tags)) {
@@ -3015,7 +3065,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           camera: [r2(v.eye[0] / 10), r2(v.eye[1] / 10), r2(v.eye[2] / 10), r3(camYaw), r3(camPitch), r1(deps.fov())],
         },
         summary: self.summary(),
-        pick,
+        pick: options.pick ?? null,
         voxelAround,
         keyframes: [...keyframes],
         events: [...events],
@@ -3026,18 +3076,38 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
     },
 
+    async snapshot(options = {}) {
+      const pick = options.pick ? await self.pickAt(options.pin ?? null) : null
+      return self.snapshotSync({ reason: options.reason, pick, voxelBox: options.voxelBox, tags: options.tags })
+    },
+
     async submitFeedback(payload, explicitEndpoint) {
       pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
-      const endpoint = explicitEndpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
+      const endpoint = explicitEndpoint ?? resolvedFeedbackEndpoint
       if (!endpoint) return { sent: false, error: 'no feedback endpoint configured' }
-      try {
-        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-        if (!res.ok) return { sent: false, error: `server answered ${res.status}` }
-        const body = await res.json().catch(() => ({})) as { id?: string }
-        return { sent: true, id: body.id }
-      } catch (e) {
-        return { sent: false, error: e instanceof Error ? e.message : String(e) }
+      const { record } = await encodeFeedbackUpload(payload, endpoint)
+      const res = await sendQueuedRecord(record)
+      if (res.sent) {
+        if (fbQueue) void self.flushFeedbackQueue()
+        return { sent: true, id: res.id }
       }
+      if (!res.permanent && fbQueue) {
+        const queued = await fbQueue.enqueue(record)
+        if (queued) {
+          return { sent: false, queued: true, queueId: record.queueId, error: res.error }
+        }
+      }
+      return { sent: false, error: res.error }
+    },
+
+    async flushFeedbackQueue() {
+      if (!fbQueue) return { sent: 0, remaining: 0 }
+      return fbQueue.flush(sendQueuedRecord)
+    },
+
+    async pendingFeedbackCount() {
+      if (!fbQueue) return 0
+      return fbQueue.count()
     },
 
     async report(message, options = {}) {
