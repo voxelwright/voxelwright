@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-01T08:45:48.026Z",
+  "generatedAt": "2026-12-07T19:40:36.398Z",
   "music": {
     "town": {
       "file": "music/town.mp3",
@@ -1156,6 +1156,163 @@
       ],
       "duration": 0.351,
       "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "npc_hit_male": {
+      "files": [
+        "sfx/npc_hit_male_0.mp3",
+        "sfx/npc_hit_male_1.mp3",
+        "sfx/npc_hit_male_2.mp3",
+        "sfx/npc_hit_male_3.mp3"
+      ],
+      "duration": 0.336,
+      "source": "nox-essentials"
+    },
+    "npc_hit_female": {
+      "files": [
+        "sfx/npc_hit_female_0.mp3",
+        "sfx/npc_hit_female_1.mp3",
+        "sfx/npc_hit_female_2.mp3",
+        "sfx/npc_hit_female_3.mp3"
+      ],
+      "duration": 0.318,
+      "source": "nox-essentials"
+    },
+    "npc_pain_male": {
+      "files": [
+        "sfx/npc_pain_male_0.mp3",
+        "sfx/npc_pain_male_1.mp3",
+        "sfx/npc_pain_male_2.mp3",
+        "sfx/npc_pain_male_3.mp3"
+      ],
+      "duration": 0.808,
+      "source": "nox-essentials"
+    },
+    "npc_pain_female": {
+      "files": [
+        "sfx/npc_pain_female_0.mp3",
+        "sfx/npc_pain_female_1.mp3",
+        "sfx/npc_pain_female_2.mp3",
+        "sfx/npc_pain_female_3.mp3"
+      ],
+      "duration": 0.709,
+      "source": "nox-essentials"
+    },
+    "police_shots_fired": {
+      "files": [
+        "sfx/police_shots_fired_0.mp3",
+        "sfx/police_shots_fired_1.mp3"
+      ],
+      "duration": 1.533,
+      "source": "sonniss-gdc-2026"
+    },
+    "headshot_dink": {
+      "files": [
+        "sfx/headshot_dink_0.mp3",
+        "sfx/headshot_dink_1.mp3",
+        "sfx/headshot_dink_2.mp3"
+      ],
+      "duration": 0.358,
+      "source": "sonniss-gdc-2026"
+    },
+    "impact_steel": {
+      "files": [
+        "sfx/impact_steel_0.mp3",
+        "sfx/impact_steel_1.mp3",
+        "sfx/impact_steel_2.mp3"
+      ],
+      "duration": 0.477,
+      "source": "sonniss-gdc-2026"
+    },
+    "impact_concrete": {
+      "files": [
+        "sfx/impact_concrete_0.mp3",
+        "sfx/impact_concrete_1.mp3",
+        "sfx/impact_concrete_2.mp3"
+      ],
+      "duration": 0.23,
+      "source": "sonniss-gdc-2026+nox-essentials"
+    },
+    "impact_brick": {
+      "files": [
+        "sfx/impact_brick_0.mp3",
+        "sfx/impact_brick_1.mp3",
+        "sfx/impact_brick_2.mp3"
+      ],
+      "duration": 0.265,
+      "source": "nox-essentials+sonniss-gdc-2026"
+    },
+    "impact_wood": {
+      "files": [
+        "sfx/impact_wood_0.mp3",
+        "sfx/impact_wood_1.mp3",
+        "sfx/impact_wood_2.mp3"
+      ],
+      "duration": 0.198,
+      "source": "sonniss-gdc-2026+nox-essentials"
+    },
+    "impact_glass": {
+      "files": [
+        "sfx/impact_glass_0.mp3",
+        "sfx/impact_glass_1.mp3",
+        "sfx/impact_glass_2.mp3"
+      ],
+      "duration": 0.473,
+      "source": "sonniss-gdc-2026"
+    },
+    "impact_water": {
+      "files": [
+        "sfx/impact_water_0.mp3",
+        "sfx/impact_water_1.mp3",
+        "sfx/impact_water_2.mp3"
+      ],
+      "duration": 0.673,
+      "source": "nox-essentials+sonniss-gdc-2026"
+    },
+    "impact_flesh": {
+      "files": [
+        "sfx/impact_flesh_0.mp3",
+        "sfx/impact_flesh_1.mp3",
+        "sfx/impact_flesh_2.mp3",
+        "sfx/impact_flesh_3.mp3"
+      ],
+      "duration": 0.291,
+      "source": "sonniss-gdc-2026"
+    },
+    "weapon_reload": {
+      "files": [
+        "sfx/weapon_reload_0.mp3",
+        "sfx/weapon_reload_1.mp3",
+        "sfx/weapon_reload_2.mp3"
+      ],
+      "duration": 0.285,
+      "source": "sonniss-gdc-2026"
+    },
+    "weapon_dryfire": {
+      "files": [
+        "sfx/weapon_dryfire_0.mp3",
+        "sfx/weapon_dryfire_1.mp3",
+        "sfx/weapon_dryfire_2.mp3"
+      ],
+      "duration": 0.135,
+      "source": "sonniss-gdc-2026"
+    },
+    "weapon_bolt": {
+      "files": [
+        "sfx/weapon_bolt_0.mp3",
+        "sfx/weapon_bolt_1.mp3",
+        "sfx/weapon_bolt_2.mp3"
+      ],
+      "duration": 0.34,
+      "source": "sonniss-gdc-2026"
+    },
+    "weapon_boom": {
+      "files": [
+        "sfx/weapon_boom_0.mp3",
+        "sfx/weapon_boom_1.mp3",
+        "sfx/weapon_boom_2.mp3"
+      ],
+      "duration": 0.983,
+      "source": "sonniss-gdc-2026"
     }
   },
   "stations": [

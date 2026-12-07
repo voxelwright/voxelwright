@@ -793,10 +793,278 @@ export const FAL_SFX_ITEMS = SFX_CUES.map((c) => ({
 export const ALL_CATALOG_ITEMS = [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS, ...SFX_SOURCES]
 export const ALL_FAL_ITEMS = [...BED_ITEMS, ...FAL_SFX_ITEMS]
 
+/**
+ * Recorded combat, material impact, vocal reaction, and mechanical weapon Foley cues extracted from
+ * local sound packs (`Essentials_Series_NOX_SOUND.zip` CC0 + `Sonniss.com-GDC2026-GameAudioBundle1of5..5of5.zip` EULA).
+ * Extracted and trimmed to game MP3s by `engine/sound/packs/extract.mjs` (never commit raw WAVs).
+ */
+export const PACK_SFX_CUES = [
+  // ── NPC vocal hit/pain & police radio ────────────────────────────────────
+  {
+    cue: 'npc_hit_male',
+    pack: 'nox',
+    license: 'CC0',
+    source: 'nox-essentials',
+    attribution: 'Nox Sound - Essentials Series (Voices Essentials, CC0)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V1_Hit_Short_Mono_01.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V1_Hit_Short_Mono_02.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V2_Hit_Short_Mono_01.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V2_Hit_Short_Mono_03.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+    ],
+  },
+  {
+    cue: 'npc_hit_female',
+    pack: 'nox',
+    license: 'CC0',
+    source: 'nox-essentials',
+    attribution: 'Nox Sound - Essentials Series (Voices Essentials, CC0)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Hit/Voice_Female_V1_Hit_Short_Mono_01.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Hit/Voice_Female_V1_Hit_Short_Mono_02.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Hit/Voice_Female_V2_Hit_Short_Mono_01.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Hit/Voice_Female_V2_Hit_Short_Mono_03.wav', startSec: 0, minDurSec: 0.2, maxDurSec: 0.45 },
+    ],
+  },
+  {
+    cue: 'npc_pain_male',
+    pack: 'nox',
+    license: 'CC0',
+    source: 'nox-essentials',
+    attribution: 'Nox Sound - Essentials Series (Voices Essentials, CC0)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Pain/Voice_Male_V1_Pain_Mono_01.wav', startSec: 0, minDurSec: 0.45, maxDurSec: 1.15 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Pain/Voice_Male_V1_Pain_Mono_03.wav', startSec: 0, minDurSec: 0.45, maxDurSec: 1.15 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Pain/Voice_Male_V2_Pain_Mono_01.wav', startSec: 0, minDurSec: 0.45, maxDurSec: 1.15 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Pain/Voice_Male_V2_Pain_Mono_03.wav', startSec: 0, minDurSec: 0.45, maxDurSec: 1.25 },
+    ],
+  },
+  {
+    cue: 'npc_pain_female',
+    pack: 'nox',
+    license: 'CC0',
+    source: 'nox-essentials',
+    attribution: 'Nox Sound - Essentials Series (Voices Essentials, CC0)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Pain/Voice_Female_V1_Pain_Mono_01.wav', startSec: 0, minDurSec: 0.35, maxDurSec: 1.0 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Pain/Voice_Female_V1_Pain_Mono_03.wav', startSec: 0, minDurSec: 0.35, maxDurSec: 1.0 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Pain/Voice_Female_V2_Pain_Mono_01.wav', startSec: 0, minDurSec: 0.45, maxDurSec: 1.25 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Pain/Voice_Female_V2_Pain_Mono_03.wav', startSec: 0, minDurSec: 0.3, maxDurSec: 1.0 },
+    ],
+  },
+  {
+    cue: 'police_shots_fired',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (Epic Stock Media - AAA Game Character Police Officer)',
+    targetRmsDb: -16,
+    bitrate: '96k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - AAA Game Character Police Officer/VOXMale_Police Officer Custom Lines Vocal Male Emergency Shots Fired Need Backup.wav', startSec: 0.08, minDurSec: 1.4, maxDurSec: 2.0 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - AAA Game Character Police Officer/VOXMale_Police Officer Custom Lines Vocal Male Emergency Shots Fired Need Backup.wav', startSec: 0.08, minDurSec: 1.4, maxDurSec: 2.0, filter: 'highpass=f=320,lowpass=f=3200,acompressor=threshold=-20dB:ratio=4' },
+    ],
+  },
+
+  // ── Material bullet impacts & headshot crunch/dink ───────────────────────
+  {
+    cue: 'headshot_dink',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (Epic Stock Media - HD Game Materials / Tower Defense / Halloween)',
+    targetRmsDb: -16,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - HD Game Materials/METLImpt_Metal Old File Impact Tap Against Tire Iron Metallic Hit 01_ESM_HDGM.wav', startSec: 0.08, minDurSec: 0.18, maxDurSec: 0.36 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - Tower Defense Game/WOODImpt_Hit Blood Spill Splat Wood Impact Light Hit Squelch Small Thump 03_ESM_TDG.wav', startSec: 0, minDurSec: 0.18, maxDurSec: 0.32 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - Halloween Game - Haunted House and Horror Audio Scare Kit/GORESplt_Gore Designed Transient Heavy Impact Smash 01_ESM_HALG.wav', startSec: 0, minDurSec: 0.25, maxDurSec: 0.48 },
+    ],
+  },
+  {
+    cue: 'impact_steel',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (344 Audio - Historical Weapons Vol. 2 & Haunting Ambiences Vol. 3)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Historical Weapons Vol. 2/WEAPSwrd_Sword Slide Cuts, Metallic, Impact CM4 2_344 Audio_Medieval Weapons Vol 2.wav', startSec: 4.30, minDurSec: 0.24, maxDurSec: 0.45 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Historical Weapons Vol. 2/WEAPSwrd_Sword Slide Cuts, Metallic, Impact CM4 2_344 Audio_Medieval Weapons Vol 2.wav', startSec: 10.78, minDurSec: 0.24, maxDurSec: 0.45 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Haunting Ambiences Vol. 3/METLImpt_Metal Bangs, Metal Hits, Banging On Doors_344 Audio_Haunting Ambiences Vol 3.wav', startSec: 22.58, minDurSec: 0.3, maxDurSec: 0.6 },
+    ],
+  },
+  {
+    cue: 'impact_concrete',
+    pack: 'nox+sonniss',
+    license: 'CC0 + Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026+nox-essentials',
+    attribution: 'Sonniss GDC 2026 (InMotionAudio) + Nox Sound (Footsteps Essentials, CC0)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle3of5.zip', entry: 'InMotionAudio - Instrument Case/OBJLug_CaseDown_Concrete12_InMotionAudio_InstrumentCase.wav', startSec: 0, minDurSec: 0.16, maxDurSec: 0.35 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_01.wav', startSec: 0, minDurSec: 0.16, maxDurSec: 0.32 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_02.wav', startSec: 0, minDurSec: 0.16, maxDurSec: 0.32 },
+    ],
+  },
+  {
+    cue: 'impact_brick',
+    pack: 'nox+sonniss',
+    license: 'CC0 + Sonniss GDC 2026 EULA',
+    source: 'nox-essentials+sonniss-gdc-2026',
+    attribution: 'Nox Sound (Footsteps Essentials, CC0) + Sonniss GDC 2026 (InMotionAudio)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_01.wav', startSec: 0, minDurSec: 0.18, maxDurSec: 0.35 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_02.wav', startSec: 0, minDurSec: 0.18, maxDurSec: 0.35 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle3of5.zip', entry: 'InMotionAudio - Sinister Textures 5/GOREMisc_Concrete_MetalPipe02_InMotionAudio_SinisterTextures5.wav', startSec: 0.02, minDurSec: 0.18, maxDurSec: 0.34 },
+    ],
+  },
+  {
+    cue: 'impact_wood',
+    pack: 'nox+sonniss',
+    license: 'CC0 + Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026+nox-essentials',
+    attribution: 'Sonniss GDC 2026 (344 Audio - Historical Weapons Vol. 2) + Nox Sound (CC0)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Historical Weapons Vol. 2/WEAPBlnt_Spear And Stick Impact, Wooden MKH 2_344 Audio_Medieval Weapons Vol 2.wav', startSec: 1.94, minDurSec: 0.14, maxDurSec: 0.28 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Historical Weapons Vol. 2/WEAPBlnt_Spear And Stick Impact, Wooden MKH 2_344 Audio_Medieval Weapons Vol 2.wav', startSec: 5.00, minDurSec: 0.16, maxDurSec: 0.32 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Jump/Footsteps_Wood_Jump_Land_01.wav', startSec: 0, minDurSec: 0.16, maxDurSec: 0.32 },
+    ],
+  },
+  {
+    cue: 'impact_glass',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (Epic Stock Media / Alexander Kopeikin / Cinematic Sound Design)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - Elemental Mutation Whooshes and Impacts/GLASMvmt_Whoosh Glass Crystal Fragments Sharp Shards Dry 05_ESM_EMWI.wav', startSec: 1.02, minDurSec: 0.28, maxDurSec: 0.62 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Alexander Kopeikin - 100 kHz Designed Ice/ice, block of ice crushed, heavy-015.wav', startSec: 0.80, minDurSec: 0.28, maxDurSec: 0.56 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Cinematic Sound Design - Interface & Infographics/Interface Accept Glassy Snap.wav', startSec: 0, minDurSec: 0.16, maxDurSec: 0.32 },
+    ],
+  },
+  {
+    cue: 'impact_water',
+    pack: 'nox+sonniss',
+    license: 'CC0 + Sonniss GDC 2026 EULA',
+    source: 'nox-essentials+sonniss-gdc-2026',
+    attribution: 'Nox Sound (Footsteps Essentials Water, CC0) + Sonniss GDC 2026 (344 Audio)',
+    targetRmsDb: -17,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Big_01.wav', startSec: 0.18, minDurSec: 0.35, maxDurSec: 0.72 },
+      { archive: 'Essentials_Series_NOX_SOUND.zip', entry: 'Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Big_03.wav', startSec: 0.12, minDurSec: 0.35, maxDurSec: 0.72 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Elemental Palette Designed Vol. 1/WATRMisc_Water, Liquid Impact, Bubble, Sci Fi, Hit 04_344 Audio_Elemental Palette Designed Vol 1.wav', startSec: 0.10, minDurSec: 0.3, maxDurSec: 0.58 },
+    ],
+  },
+  {
+    cue: 'impact_flesh',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (344 Audio - Cinematic Fight Vol. 1)',
+    targetRmsDb: -16,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Cinematic Fight Vol. 1/FGHTImpt_4 x Punch, Body 02_344 Audio_Cinematic Fight Vol 1.wav', startSec: 0.15, minDurSec: 0.18, maxDurSec: 0.32 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Cinematic Fight Vol. 1/FGHTImpt_4 x Punch, Body 02_344 Audio_Cinematic Fight Vol 1.wav', startSec: 1.12, minDurSec: 0.18, maxDurSec: 0.34 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Cinematic Fight Vol. 1/FGHTImpt_4 x Punch, Body 02_344 Audio_Cinematic Fight Vol 1.wav', startSec: 2.17, minDurSec: 0.18, maxDurSec: 0.30 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Cinematic Fight Vol. 1/FGHTImpt_4 x Punch, Body 02_344 Audio_Cinematic Fight Vol 1.wav', startSec: 3.18, minDurSec: 0.18, maxDurSec: 0.34 },
+    ],
+  },
+
+  // ── Weapon mechanical Foley & sub-boom punch ─────────────────────────────
+  {
+    cue: 'weapon_reload',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (Epic Stock Media - HD Lock And Mechanism / 344 Audio)',
+    targetRmsDb: -18,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - HD Lock And Mechanism Sound Design Kit/MACHMech_Mechanism Counting Machine Interact Loose Container Short 01_ESM_HDLM.wav', startSec: 0, minDurSec: 0.15, maxDurSec: 0.28 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Antique Luggage/OBJLug_Suitcase Being Locked, Antique Suitcase 1_344 Audio_Antiques - Luggage.wav', startSec: 2.18, minDurSec: 0.16, maxDurSec: 0.32 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Antique Luggage/OBJLug_Suitcase Being Locked, Antique Suitcase 1_344 Audio_Antiques - Luggage.wav', startSec: 7.78, minDurSec: 0.16, maxDurSec: 0.32 },
+    ],
+  },
+  {
+    cue: 'weapon_dryfire',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (Epic Stock Media - HD Lock And Mechanism / InMotionAudio)',
+    targetRmsDb: -18,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - HD Lock And Mechanism Sound Design Kit/MECHLtch_Click Deep Mechanism Latch Button Nearfield Thunk 02_ESM_HDLM.wav', startSec: 0, minDurSec: 0.10, maxDurSec: 0.20 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - Board Game - Sound Set Kit for Tabletop and Digital Games/UIClick_UI Button Analog Vintage Double Click Neutral Dry Press 11_ESM_BG.wav', startSec: 0, minDurSec: 0.10, maxDurSec: 0.18 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle3of5.zip', entry: 'InMotionAudio - USA Hotel/MECHClik_USALightSwitch_On05_InMotionAudio_USAHotel.wav', startSec: 0, minDurSec: 0.10, maxDurSec: 0.18 },
+    ],
+  },
+  {
+    cue: 'weapon_bolt',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (Epic Stock Media - HD Lock And Mechanism / 344 Audio - Antique Small Metals)',
+    targetRmsDb: -18,
+    bitrate: '80k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - HD Lock And Mechanism Sound Design Kit/MECHMisc_Tool Tape Measure Pull Retract Spring Slide Spin Long 07_ESM_HDLM.wav', startSec: 0.44, minDurSec: 0.20, maxDurSec: 0.42 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Epic Stock Media - HD Lock And Mechanism Sound Design Kit/MECHMisc_Tool Tape Measure Pull Retract Spring Slide Spin Long 07_ESM_HDLM.wav', startSec: 1.48, minDurSec: 0.20, maxDurSec: 0.42 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle1of5.zip', entry: '344 Audio - Antique Small Metals/METLMvmt_  Tinkering Antique Lock_344 Audio_Antique Small Metals.wav', startSec: 3.26, minDurSec: 0.16, maxDurSec: 0.30 },
+    ],
+  },
+  {
+    cue: 'weapon_boom',
+    pack: 'sonniss',
+    license: 'Sonniss GDC 2026 EULA',
+    source: 'sonniss-gdc-2026',
+    attribution: 'Sonniss GDC 2026 (Federico Soler - Effective Trailer Booms Vol. 2)',
+    targetRmsDb: -15,
+    bitrate: '96k',
+    slices: [
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Federico Soler - Effective Trailer Booms Vol. 2/EffectiveTrailer_Booms_Vol2_075.wav', startSec: 0.22, minDurSec: 0.55, maxDurSec: 0.95 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Federico Soler - Effective Trailer Booms Vol. 2/EffectiveTrailer_Booms_Vol2_214.wav', startSec: 0.22, minDurSec: 0.60, maxDurSec: 1.05 },
+      { archive: 'Sonniss.com-GDC2026-GameAudioBundle2of5.zip', entry: 'Federico Soler - Effective Trailer Booms Vol. 2/EffectiveTrailer_Booms_Vol2_011.wav', startSec: 0.22, minDurSec: 0.55, maxDurSec: 0.95 },
+    ],
+  },
+]
+
+export const PACK_SFX_ITEMS = PACK_SFX_CUES.map((c) => ({
+  id: `sfx/${c.cue}`,
+  cue: c.cue,
+  kind: 'sfx-pack',
+  provider: 'pack',
+  pack: c.pack,
+  license: c.license,
+  source: c.source,
+  attribution: c.attribution,
+  variations: c.slices.length,
+}))
+
 /** Estimate total API generation cost in USD for a filtered list of catalog items (Gemini + fal.ai). */
 export function estimateCostUsd(items = ALL_CATALOG_ITEMS, modelOverride = null) {
   let total = 0
   for (const item of items) {
+    if (item.provider === 'pack') continue
     const m = modelOverride || item.model
     if (m === MODELS.falSfx || item.provider === 'fal') {
       const secs = (item.durationSec ?? item.dur ?? 1.0) * (item.variations ?? 1)
