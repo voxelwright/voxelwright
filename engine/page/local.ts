@@ -71,6 +71,8 @@ export interface Local extends Realm {
   bay?: { heroes?: unknown[]; marksSquares?: string }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
   packs?: PackConfig
+  /** Git commit SHA of this realm build (sf/build.mjs), for tying telemetry & feedback to a deployed commit. */
+  commit?: string
 }
 
 /** Rules where a page is in no local realm: as the engine's page always was. */

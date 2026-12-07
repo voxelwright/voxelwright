@@ -63,6 +63,9 @@ if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1)
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
 const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
+// Stamp the built code commit so telemetry & F8 feedback tie each report to the exact deployed commit (not only the SF data pin).
+const rawCommit = (process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dirname(root), encoding: 'utf8' }).stdout || '').trim()
+if (/^[0-9a-f]{7,40}$/i.test(rawCommit)) realm.commit = rawCommit.slice(0, 12).toLowerCase()
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
 

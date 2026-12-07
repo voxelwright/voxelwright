@@ -115,6 +115,23 @@ test('gzipJsonBytes and encodeFeedbackUpload produce gzipped trace and binary sc
   const decompressed = JSON.parse(gunzipSync(Buffer.from(await traceField.arrayBuffer())).toString('utf8'))
   assert.equal(decompressed.screenshot, undefined)
   assert.equal(decompressed.feedback.category, 'spot')
+
+  // When a long session exceeds 20 anomalies, compactMeta retains the 20 most recent (not oldest).
+  const many = Array.from({ length: 25 }, (_, i) => ({ id: `a-${i + 1}`, kind: 'frame_stall', summary: `stall ${i + 1}` }))
+  const { record: recentRec } = await encodeFeedbackUpload({
+    sessionId: 's-recent',
+    startedAt: 't0',
+    capturedAt: 't1',
+    reason: 'feedback',
+    kind: 'feedback',
+    meta: { localRealm: 'sf', bay: true, build: 'city-4@84578993fd23' },
+    feedback: { message: 'stutter', category: 'bug' },
+    anomalies: many,
+  }, '/api/feedback')
+  const recentMeta = JSON.parse(recentRec.metaJson)
+  assert.equal(recentMeta.anomalies.length, 20)
+  assert.equal(recentMeta.anomalies[0].id, 'a-6')
+  assert.equal(recentMeta.anomalies[19].id, 'a-25')
 })
 
 test('feedbackQueue caps stored items, preserves order, and drains on flush', async () => {
