@@ -25,9 +25,12 @@ try {
   await still(page)
   // (each button is its key's number, then its name)
   const names = await page.evaluate(() => [...document.querySelectorAll('#tools button')].map((b) => b.textContent.replace(/^\d+/, '')))
-  const first = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick']
-  const weapons = ['Lightsaber', 'AK47', 'Rocket', 'Laser', 'Grapple', 'Tennis', 'Six-Seven Pistol', 'Deagle .50', 'Mac-10', 'AWP']
-  check(names.length === first.length + weapons.length && first.every((n, i) => names[i] === n) && weapons.every((n, i) => names[7 + i] === n), `the bar has the seven tools, then the ten weapons (${names.join(', ')})`)
+  const expected = [
+    'Six-Seven Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP',
+    'Lightsaber', 'Rocket', 'Charge', 'Big charge', 'Fireball', 'Cleave',
+    'Tennis', 'Grapple', 'Torch',
+  ]
+  check(names.length === expected.length && expected.every((n, i) => names[i] === n), `the bar has the reorganized tools (${names.join(', ')})`)
   await page.evaluate(() => globalThis.engine.spells)
   check(await page.evaluate(() => !!globalThis.engine.cleave && !!globalThis.engine.rewind && !!globalThis.engine.combat), 'the Cleave, time and the weapons are made')
   // In the street, facing the houses on one side, a little up their fronts.
@@ -70,9 +73,9 @@ try {
   }
   check(lit > 0, `the torch set a tree alight (${lit} cells burning)`)
 
-  // Cleave (tool 6, key 6): in hand, its gesture is the picture's; a stroke drawn across the houses parts them.
-  const inHand = await page.evaluate(() => { globalThis.engine.pickTool(5); const e = globalThis.engine; return { tool: e.tool, live: e.input.live('cleaving') } })
-  check(inHand.tool === 'Cleave' && inHand.live, `tool 6 is the Cleave, and its gesture is the picture's (${JSON.stringify(inHand)})`)
+  // Cleave (tool 11, key -): in hand, its gesture is the picture's; a stroke drawn across the houses parts them.
+  const inHand = await page.evaluate(() => { globalThis.engine.pickTool(10); const e = globalThis.engine; return { tool: e.tool, live: e.input.live('cleaving') } })
+  check(inHand.tool === 'Cleave' && inHand.live, `Cleave is tool 11, and its gesture is the picture's (${JSON.stringify(inHand)})`)
   before = await fell()
   const cleft = await turned(-0.5, async () => { const made = await page.evaluate(() => globalThis.engine.cut()); await page.waitForTimeout(1500); await still(page); return made })
   after = await fell()

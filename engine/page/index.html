@@ -25,6 +25,8 @@
   #aim .pip.l { left: 50%; top: 50%; width: 8px; height: 2px; margin-top: -1px; transform: translateX(calc(-1 * var(--aim-gap, 5px) - 8px)); }
   #aim .pip.r { left: 50%; top: 50%; width: 8px; height: 2px; margin-top: -1px; transform: translateX(var(--aim-gap, 5px)); }
   html.shooter-aim:not(.aim-accurate) #aim .pip { opacity: 0.86; }
+  #aim .reload-ring { display: none; position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px; pointer-events: none; color: var(--vx-hw-amber, #ffbe66); transform: rotate(-90deg); filter: drop-shadow(0 0 1.5px rgba(6, 10, 14, 0.95)); }
+  html.shooter-aim.aim-reloading:not(.riding):not(.workbench) body:not(.wand) #aim .reload-ring { display: block; }
   html.scoped #aim { visibility: hidden !important; }
   [data-panel="awp-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; background: radial-gradient(circle at 50% 50%, transparent 0%, transparent 32vmin, rgba(5, 8, 12, 0.64) 41vmin, rgba(2, 4, 7, 0.96) 50vmin, #020305 62vmin); }
   html.scoped:not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="awp-scope"] { display: block; }

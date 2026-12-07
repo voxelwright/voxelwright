@@ -452,6 +452,26 @@ export function saveShooterPrefs(prefs: ShooterPrefs, storage: StorageLike | nul
   } catch { /* private mode */ }
 }
 
+export const EXPERIMENTAL_TOOLS_KEY = 'vw.experimentalTools.v1' as const
+
+/** Loads the opt-in Experimental weapon wheel slot preference (off by default). */
+export function loadExperimentalTools(storage: StorageLike | null = save.prefs): boolean {
+  if (!storage) return false
+  try {
+    return storage.getItem(EXPERIMENTAL_TOOLS_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Saves the opt-in Experimental weapon wheel slot preference for the user. */
+export function saveExperimentalTools(enabled: boolean, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(EXPERIMENTAL_TOOLS_KEY, enabled ? 'true' : 'false')
+  } catch { /* private mode */ }
+}
+
 export type ZoomStage = 0 | 1 | 2
 
 /** AWP 2-stage zoom magnification factors: hipfire (1x), stage 1 (2.2x), stage 2 (4.5x). */

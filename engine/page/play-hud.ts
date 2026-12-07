@@ -23,7 +23,7 @@
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
 import { actions } from './actions.ts'
-import { activeHudMode, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, loadExperimentalTools, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
@@ -34,17 +34,32 @@ import { save } from './save.ts'
 export const TOOL_WHEEL = 'ToolWheel'
 /** How long Tab is held before the tool wheel comes; let go sooner, it is a tap (the quick swap). */
 const TAB_HOLD_MS = 180
+/** Tools in the opt-in Experimental weapon wheel slot (hidden unless enabled in Settings). */
+export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Wand', 'Torch'])
 /** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
 const KIN: Readonly<Record<string, string>> = {
-  Hammer: 'blast', Charge: 'blast', 'Big charge': 'blast', Brick: 'blast',
-  Cannon: 'heavy', Rocket: 'heavy',
-  Rifle: 'guns',
-  'Six-Seven Pistol': 'guns',
-  'Deagle .50': 'guns',
-  'Mac-10': 'guns',
-  AK47: 'guns',
-  AWP: 'guns',
-  Laser: 'guns',
+  // 1. Pistols
+  'Six-Seven Pistol': 'pistols',
+  'Deagle .50': 'pistols',
+  // 2. SMGs
+  'Mac-10': 'smgs',
+  // 3. Assault Rifles
+  AK47: 'rifles',
+  AWP: 'rifles',
+  // 4. Melee
+  Lightsaber: 'melee',
+  // 5. Explosives
+  Rocket: 'explosives',
+  Charge: 'explosives',
+  'Big charge': 'explosives',
+  // 6. Spells
+  Fireball: 'spells',
+  Cleave: 'spells',
+  // 7. Experimental (opt-in)
+  Tennis: 'experimental',
+  Grapple: 'experimental',
+  Wand: 'experimental',
+  Torch: 'experimental',
 }
 
 export const HUDS = ['wheel', 'context', 'quiet'] as const
@@ -66,6 +81,10 @@ export interface PlayHud {
   /** The wheel of tools (wheel only): whether it is open, and opens or closes it. */
   readonly choosing: boolean
   choose(open: boolean): void
+  /** Enables or disables the opt-in Experimental weapon wheel slot (Tennis, Grapple, Wand, Torch). */
+  setExperimental(enabled: boolean): void
+  /** Whether the opt-in Experimental weapon wheel slot is currently enabled. */
+  readonly experimentalEnabled: boolean
   /** Feeds live firearm telemetry (spread, ammo, zoom, accuracy) from `main.ts` / `#863`. */
   setShooter(telemetry: ShooterTelemetry | null): void
   /** Updates opt-in hitmarker preference (off by default). */
@@ -79,6 +98,8 @@ export interface PlayHud {
     readonly gapPx: number
     readonly zoomStage: ZoomStage
     readonly hitmarkersEnabled: boolean
+    readonly reloading: boolean
+    readonly reloadProgress: number
   }
 }
 
@@ -937,6 +958,8 @@ export function playHud(o: {
   wand?: { held: boolean }
   /** While riding (living.ts): the corners of the thing ridden (cells), which are kept clear as the body is; none with the eye in the seat. Null on foot. */
   vehicle?: () => readonly (readonly [number, number, number])[] | null
+  /** Initial opt-in Experimental tools state (defaults to saved user pref). */
+  experimental?: boolean
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
   const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
@@ -1112,6 +1135,9 @@ export function playHud(o: {
   const avRes = ammoPanel.querySelector<HTMLElement>('.av-res')!
   const avState = ammoPanel.querySelector<HTMLElement>('.av-state')!
 
+  const RELOAD_RING_R = 14
+  const RELOAD_RING_CIRCUMFERENCE = 2 * Math.PI * RELOAD_RING_R
+
   const crosshairEl = document.getElementById('aim')
   if (crosshairEl && !crosshairEl.querySelector('.pip')) {
     for (const dir of ['t', 'r', 'b', 'l'] as const) {
@@ -1120,6 +1146,28 @@ export function playHud(o: {
       crosshairEl.append(pip)
     }
   }
+  let reloadRingEl = crosshairEl?.querySelector<SVGSVGElement>('.reload-ring') ?? null
+  if (crosshairEl && !reloadRingEl) {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('class', 'reload-ring')
+    svg.setAttribute('viewBox', '0 0 36 36')
+    svg.setAttribute('aria-hidden', 'true')
+    const arc = document.createElementNS(ns, 'circle')
+    arc.setAttribute('class', 'reload-arc')
+    arc.setAttribute('cx', '18')
+    arc.setAttribute('cy', '18')
+    arc.setAttribute('r', String(RELOAD_RING_R))
+    arc.setAttribute('fill', 'none')
+    arc.setAttribute('stroke', 'currentColor')
+    arc.setAttribute('stroke-width', '2.4')
+    arc.setAttribute('stroke-linecap', 'round')
+    arc.setAttribute('stroke-dasharray', `0.010 ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
+    svg.append(arc)
+    crosshairEl.append(svg)
+    reloadRingEl = svg
+  }
+  const reloadArcEl = reloadRingEl?.querySelector<SVGCircleElement>('.reload-arc') ?? null
 
   let scopeEl = document.querySelector<HTMLElement>('[data-panel="awp-scope"]')
   if (!scopeEl) {
@@ -1164,6 +1212,8 @@ export function playHud(o: {
   let currentHudMode: HudModeId = 'foot'
   let currentGapPx = 5
   let currentZoomStage: ZoomStage = 0
+  let currentReloading = false
+  let currentReloadProgress = 0
 
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
@@ -1171,9 +1221,19 @@ export function playHud(o: {
     const zoomStage: ZoomStage = active && t ? (t.zoomStage === 2 ? 2 : t.zoomStage === 1 ? 1 : 0) : 0
     currentZoomStage = zoomStage
     const scoped = active && zoomStage > 0
+    const reloading = Boolean(active && t?.reloading)
+    const rawProgress = t?.reloadProgress ?? 0
+    const reloadProgress = reloading && Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0
+    currentReloading = reloading
+    currentReloadProgress = reloadProgress
     html.classList.toggle('shooter-hud', active)
     html.classList.toggle('shooter-aim', active)
+    html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
+    if (reloadArcEl) {
+      const dash = reloading ? Math.max(0.01, reloadProgress * RELOAD_RING_CIRCUMFERENCE) : 0.01
+      reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
+    }
     scopeEl!.hidden = !scoped
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
@@ -1246,7 +1306,15 @@ export function playHud(o: {
   }
   adoptOne(held)
   adoptOne(toolkey)
-  const next = (step: number) => { const n = o.tools.length; o.pickTool((((o.tool() + step) % n) + n) % n) }
+  let experimentalEnabled = o.experimental ?? loadExperimentalTools()
+  const activeToolIndices = () => o.tools.map((_, i) => i).filter((i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(o.tools[i]))
+  const next = (step: number) => {
+    const avail = activeToolIndices()
+    if (!avail.length) return
+    const pos = avail.indexOf(o.tool())
+    const nextPos = pos < 0 ? 0 : (((pos + step) % avail.length) + avail.length) % avail.length
+    o.pickTool(avail[nextPos])
+  }
   // What the wheel chooses from: the tools, and the wand after them (with the wheel it is a tool as they are: Q still
   // takes it up and puts it away). Held, it is what is chosen; any other choice puts it away.
   const WAND = o.wand && mode === 'wheel' ? o.tools.length : -1
@@ -1296,9 +1364,15 @@ export function playHud(o: {
     root.append(pie.el)
     return { pie, groups, pickIn }
   }
-  const kin: number[][] = [], kinOf = new Map<string, number>()
-  choices.forEach((c, i) => { const k = KIN[c] ?? c; let g = kinOf.get(k); if (g === undefined) { g = kin.length; kinOf.set(k, g); kin.push([]) } kin[g].push(i) })
-  const flat = layout(choices.map((_, i) => [i])), slotted = kin.length < choices.length ? layout(kin) : flat
+  const buildLayouts = () => {
+    const active = choices.map((_, i) => i).filter((i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const kin: number[][] = [], kinOf = new Map<string, number>()
+    active.forEach((i) => { const c = choices[i], k = KIN[c] ?? c; let g = kinOf.get(k); if (g === undefined) { g = kin.length; kinOf.set(k, g); kin.push([]) } kin[g].push(i) })
+    const nextFlat = layout(active.map((i) => [i]))
+    const nextSlotted = kin.length < active.length ? layout(kin) : nextFlat
+    return { flat: nextFlat, slotted: nextSlotted }
+  }
+  let { flat, slotted } = buildLayouts()
   // (The layout had carries `had`, so a check finds its wedges.)
   let L = coarse.matches ? flat : slotted, pie = L.pie, wheel = pie.el, slots = pie.slots
   wheel.classList.add('had')
@@ -1332,7 +1406,7 @@ export function playHud(o: {
   // The tools held, newest first, for the quick swap (whatever changed it: the wheel, a number, Q for the wand).
   const recent: number[] = []
   const swap = () => {
-    const cur = current(), ok = (i: number) => i !== cur && (pins.size === 0 || pins.has(i))
+    const cur = current(), ok = (i: number) => i !== cur && (experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i])) && (pins.size === 0 || pins.has(i))
     const to = recent.find(ok) ?? [...pins].find(ok)
     if (to !== undefined) take(to)
   }
@@ -1430,48 +1504,73 @@ export function playHud(o: {
   let pressed = -1
   let touchPick: number | null = null
   let discSkipClickUntil = 0
-  for (const disc of new Set([flat, slotted].map((l) => l.pie.el.querySelector<HTMLElement>('.pie')!))) {
-  // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
-  disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
-  disc.addEventListener('pointerdown', (e) => {
-    pressed = pie.at(e.clientX, e.clientY, true)
-    if (e.pointerType === 'touch') {
+  const bindLayout = (l: typeof L) => {
+    const disc = l.pie.el.querySelector<HTMLElement>('.pie')!
+    // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
+    disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
+    disc.addEventListener('pointerdown', (e) => {
+      pressed = pie.at(e.clientX, e.clientY, true)
+      if (e.pointerType === 'touch') {
+        e.preventDefault()
+        e.stopPropagation()
+        touchPick = e.pointerId
+        try { disc.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+        if (pressed >= 0) point(pressed)
+      }
+    })
+    disc.addEventListener('pointermove', (e) => {
+      if (touchPick === null || e.pointerId !== touchPick) return
+      const i = pie.at(e.clientX, e.clientY, true)
+      if (i !== at) point(i)
+    })
+    disc.addEventListener('pointerup', (e) => {
+      if (touchPick === null || e.pointerId !== touchPick) return
       e.preventDefault()
       e.stopPropagation()
-      touchPick = e.pointerId
-      try { disc.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
-      if (pressed >= 0) point(pressed)
-    }
-  })
-  disc.addEventListener('pointermove', (e) => {
-    if (touchPick === null || e.pointerId !== touchPick) return
-    const i = pie.at(e.clientX, e.clientY, true)
-    if (i !== at) point(i)
-  })
-  disc.addEventListener('pointerup', (e) => {
-    if (touchPick === null || e.pointerId !== touchPick) return
-    e.preventDefault()
-    e.stopPropagation()
-    touchPick = null
-    const i = pie.at(e.clientX, e.clientY, true)
-    pressed = -1
-    discSkipClickUntil = performance.now() + 400
-    if (i >= 0) { dismissedAt = performance.now(); point(i); choose(false, true) }
-  })
-  for (const ev of ['pointercancel', 'lostpointercapture'] as const) {
-    disc.addEventListener(ev, (e) => {
-      if (touchPick !== null && e.pointerId === touchPick) { touchPick = null; pressed = -1 }
+      touchPick = null
+      const i = pie.at(e.clientX, e.clientY, true)
+      pressed = -1
+      discSkipClickUntil = performance.now() + 400
+      if (i >= 0) { dismissedAt = performance.now(); point(i); choose(false, true) }
     })
+    for (const ev of ['pointercancel', 'lostpointercapture'] as const) {
+      disc.addEventListener(ev, (e) => {
+        if (touchPick !== null && e.pointerId === touchPick) { touchPick = null; pressed = -1 }
+      })
+    }
+    disc.addEventListener('click', (e) => {
+      if (e.detail === 0) return
+      if (performance.now() < discSkipClickUntil) { discSkipClickUntil = 0; e.preventDefault(); return }
+      const i = pie.at(e.clientX, e.clientY, true), was = pressed
+      pressed = -1
+      if (i >= 0 && i === was) { point(i); choose(false, true) }
+    })
+    l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
   }
-  disc.addEventListener('click', (e) => {
-    if (e.detail === 0) return
-    if (performance.now() < discSkipClickUntil) { discSkipClickUntil = 0; e.preventDefault(); return }
-    const i = pie.at(e.clientX, e.clientY, true), was = pressed
-    pressed = -1
-    if (i >= 0 && i === was) { point(i); choose(false, true) }
-  })
+  for (const l of new Set([flat, slotted])) bindLayout(l)
+  const setExperimental = (enabled: boolean) => {
+    const nextEnabled = Boolean(enabled)
+    if (nextEnabled === experimentalEnabled) return
+    if (open) choose(false)
+    experimentalEnabled = nextEnabled
+    if (!experimentalEnabled && EXPERIMENTAL_TOOLS.has(name(current()))) {
+      const firstSafe = activeToolIndices()[0] ?? 0
+      take(firstSafe)
+    }
+    for (const l of new Set([flat, slotted])) l.pie.el.remove()
+    const rebuilt = buildLayouts()
+    flat = rebuilt.flat
+    slotted = rebuilt.slotted
+    for (const l of new Set([flat, slotted])) {
+      l.groups.forEach((_, e) => paint(l, e))
+      bindLayout(l)
+    }
+    L = coarse.matches ? flat : slotted
+    pie = L.pie
+    wheel = pie.el
+    slots = pie.slots
+    wheel.classList.add('had')
   }
-  for (const l of new Set([flat, slotted])) l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
   let dismissedAt = 0
@@ -1879,6 +1978,8 @@ export function playHud(o: {
     parts,
     get choosing() { return open },
     choose: (on) => { byHold = false; choose(on) },
+    setExperimental,
+    get experimentalEnabled() { return experimentalEnabled },
     setShooter: syncShooterUi,
     setHitmarkers(enabled: boolean) {
       hitmarkersEnabled = Boolean(enabled)
@@ -1903,6 +2004,8 @@ export function playHud(o: {
         gapPx: currentGapPx,
         zoomStage: currentZoomStage,
         hitmarkersEnabled,
+        reloading: currentReloading,
+        reloadProgress: currentReloadProgress,
       }
     },
   }

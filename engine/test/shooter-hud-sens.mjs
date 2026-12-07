@@ -143,6 +143,9 @@ const HARNESS = `<!doctype html>
       shooterPrefs = p
       hud.setHitmarkers(p.combatHitmarkers)
     },
+    onExperimentalTools: (enabled) => {
+      hud.setExperimental(enabled)
+    },
   })
   const hud = playHud({
     ui,
@@ -341,6 +344,61 @@ try {
     `shooter HUD activates with ammo-vitals, outlined 4-pip dynamic reticle, and counter-strafe snap (${JSON.stringify(shooterChecks)})`,
   )
 
+  // Verify circular reload ring around #aim: starts as a dot (progress 0), fills to a full circle (progress 1), then disappears when ready
+  const reloadChecks = await page.evaluate(() => {
+    const h = window.__hud
+    const ring = document.querySelector('#aim .reload-ring')
+    const arc = document.querySelector('#aim .reload-arc')
+    const base = {
+      weaponName: 'AK47',
+      active: true,
+      spreadRad: 0.002,
+      moveSpeed: 0,
+      accurateThreshold: 15.5,
+      accurate: true,
+      recoilPitchDeg: 0,
+      recoilYawDeg: 0,
+      mag: 7,
+      magSize: 30,
+      reserve: 90,
+      hasScope: false,
+      zoomStage: 0,
+      zoomFactor: 1,
+      fovDeg: 70,
+    }
+    const readDash = () => parseFloat((arc.getAttribute('stroke-dasharray') || '0').split(/\s+/)[0])
+    const beforeDisplay = getComputedStyle(ring).display
+    h.setShooter({ ...base, reloading: true, reloadProgress: 0 })
+    const startDisplay = getComputedStyle(ring).display
+    const startDash = readDash()
+    h.setShooter({ ...base, reloading: true, reloadProgress: 0.5 })
+    const midDash = readDash()
+    h.setShooter({ ...base, reloading: true, reloadProgress: 1 })
+    const fullDash = readDash()
+    h.setShooter({ ...base, reloading: false, reloadProgress: 0 })
+    const endDisplay = getComputedStyle(ring).display
+    return {
+      beforeDisplay,
+      startDisplay,
+      startDash,
+      midDash,
+      fullDash,
+      endDisplay,
+      reloading: h.shooterState.reloading,
+    }
+  })
+  check(
+    reloadChecks.beforeDisplay === 'none' &&
+      reloadChecks.startDisplay === 'block' &&
+      reloadChecks.startDash > 0 &&
+      reloadChecks.startDash < 0.1 &&
+      reloadChecks.midDash > reloadChecks.startDash &&
+      reloadChecks.fullDash > reloadChecks.midDash * 1.8 &&
+      reloadChecks.endDisplay === 'none' &&
+      !reloadChecks.reloading,
+    `circular reload ring starts as a dot around #aim, fills to a full circle, and disappears when ready (${JSON.stringify(reloadChecks)})`,
+  )
+
   // Verify AWP 2-stage scope hides hipfire #aim & shows scope reticle + zoom badge
   const scopeChecks = await page.evaluate(() => {
     const h = window.__hud
@@ -420,6 +478,30 @@ try {
   await page.keyboard.press('Digit5') // selects wedge 5 (Guns -> Rifle at index 8)
   const wheelPicked = await page.evaluate(() => ({ choosing: window.__hud.choosing, tool: window.__tool() }))
   check(!wheelPicked.choosing && wheelPicked.tool >= 0, `radial wheel digit hotkey picks cleanly (${JSON.stringify(wheelPicked)})`)
+
+  // Verify Experimental tools (opt-in in Settings, saved for the user) adds/removes Experimental slot cleanly
+  const expDefault = await page.evaluate(() => ({
+    enabled: window.__hud.experimentalEnabled,
+    ui: window.__ui.experimentalTools,
+    slots: [...document.querySelectorAll('#realm .wheel.had .slot .name')].map((el) => el.textContent.trim()),
+  }))
+  check(
+    !expDefault.enabled && !expDefault.ui && !expDefault.slots.includes('Tennis') && !expDefault.slots.includes('Torch'),
+    `Experimental tools are off by default (${JSON.stringify(expDefault)})`,
+  )
+  await page.evaluate(() => window.__ui.fold(false))
+  await page.click('#esc-tab-controls')
+  await page.click('label:has(input.acc-experimental-tools)')
+  await page.evaluate(() => window.__ui.fold(true))
+  const expEnabled = await page.evaluate(() => ({
+    enabled: window.__hud.experimentalEnabled,
+    ui: window.__ui.experimentalTools,
+    slots: [...document.querySelectorAll('#realm .wheel.had .slot .name')].map((el) => el.textContent.trim()),
+  }))
+  check(
+    expEnabled.enabled && expEnabled.ui && expEnabled.slots.includes('Torch'),
+    `Enabling Experimental tools in Settings adds Experimental slot to wheel (${JSON.stringify(expEnabled)})`,
+  )
 
   check(errors.length === 0, `zero page errors (${errors.join('; ')})`)
   await ctx.close()
