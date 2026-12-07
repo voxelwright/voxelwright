@@ -1584,8 +1584,8 @@ function recordOf(file) {
 // world's file, for every realm of this server: a record says which it wears (`controls.fine[].kept`), and a page
 // fetches each once. A car's parts are megabytes of cells, mostly empty, and are kept and sent gzipped.
 const fineDir = worldFile ? join(dirname(worldFile), `${basename(worldFile).replace(/\.log$/, '')}.fine`) : realmsDir ? join(realmsDir, 'fine') : ''
-// Anyone who can reach the server can send cells, so what may be sent is bounded: 16 MB a part (8 million cells:
-// page/living.ts `FINE_PART_CELLS`), a few parts a minute, and 512 MB kept in all for this server's worlds; past that
+// Anyone who can reach the server can send cells, so what may be sent is bounded: 16 MB a part (8 million cells; a
+// page wears at most 5 million, page/living.ts `FINE_PART_CELLS`), a few parts a minute, and 512 MB kept in all for this server's worlds; past that
 // nothing new is kept until someone clears the folder (nothing yet takes out looks no record wears). A part is
 // squeezed and written off the server's own thread of work, so a big one does not hold every realm up.
 const FINE_MOST = 16 << 20, FINE_A_MINUTE = 24, FINE_ALL = 512 << 20

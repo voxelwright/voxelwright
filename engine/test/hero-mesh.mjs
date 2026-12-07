@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
-import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
+import { assertPageDrawsLooks, bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
+import { controlsOf, exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { heroPaintFinish, vehicleHero } from '../page/hero-vehicle.ts'
+import { heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-vehicle.ts'
 import { palette } from '../page/march.ts'
 import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
@@ -122,24 +123,90 @@ const uniformLook = (per, filled, size) => {
 }
 const lookRecord = (looks) => ({ name: 'Fixture', size: [4, 4, 4], looks, variants: [{ name: 'red', looks: looks.map((l) => l.palette) }] })
 
+// A look of `size` laid by `fill(x, y, z)` (a kind or 0), as a baked record holds it.
+const laidLook = (per, size, fill) => {
+  const [w, h, d] = size, bytes = [], leb = (v) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
+  let run = 0, kind = -1
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    const k = fill(x, y, z) ? 1 : 0
+    if (k === kind) { run++; continue }
+    if (run) { leb(run); leb(kind) }
+    kind = k; run = 1
+  }
+  if (run) { leb(run); leb(kind) }
+  return { size, per, low: [0, 0, 0], palette: [0, 0x0101], runs: Buffer.from(bytes).toString('base64') }
+}
+// `singles` cells two apart, each alone (six faces), and `pairs` of two that touch (ten faces) at the end of a row.
+const scattered = (per, size, singles, pairs = 0) => {
+  const [w] = size, at = new Set()
+  let n = 0
+  for (let y = 0; y < size[1] && n < singles + pairs; y += 2) for (let z = 0; z < size[2] && n < singles + pairs; z += 2) for (let x = 0; x < w && n < singles + pairs; x += 2) {
+    const pair = n >= singles
+    if (pair && x !== w - 2) continue
+    at.add((y * size[2] + z) * w + x); if (pair) at.add((y * size[2] + z) * w + x + 1)
+    n++
+  }
+  if (n < singles + pairs) throw new Error('scattered: the box is too small')
+  return laidLook(per, size, (x, y, z) => at.has((y * size[2] + z) * w + x))
+}
+
+test('a look is limited by what it costs a page: its boxes and its exposed faces, not its filled cells', () => {
+  // #584: filled cells cost nothing (87% of the Polygon's cabin is inside it); boxes grow the smoother and the dense
+  // copies, faces the GPU and the record. Each case failed on the 1,500,000 filled-cell limit or passed it wrongly.
+  const part = (size, per = 9) => ({ size, per })
+  assert.equal(exposedFaces(Uint16Array.of(1, 1, 0, 1), [4, 1, 1]), 16, 'two that touch (ten faces) and one alone (six)')
+  assert.equal(lookWithin([part([5_000_000, 1, 1])], 0), true)
+  assert.match(lookOver([part([5_000_001, 1, 1])], 0), /5000001 cells \(most 5000000 a part\)/)
+  assert.equal(lookWithin([part([100, 100, 100])], FINE_FACES), true)
+  // Faces come in pairs (six a cell, less two for each touch), so 1,000,002 is the first real count over.
+  assert.match(lookOver([part([100, 100, 100])], 1_000_001), /1000001 exposed faces \(most 1000000\)/)
+  // 12 million in all, counting only the worn parts: per-2 and per-1 levels are never worn.
+  assert.equal(lookWithin([part([5_000_000, 1, 1], 4), part([5_000_000, 1, 1]), part([5_000_000, 1, 1], 2)], 0), true)
+  assert.match(lookOver([part([5_000_000, 1, 1], 4), part([5_000_000, 1, 1]), part([2_000_001, 1, 1], 8)], 0), /12000001 cells \(most 12000000 in all\)/)
+  assert.equal(FINE_PART_CELLS, 5_000_000)
+  // A look from the shared world: its parts are kept by the server, and the record's `controls.fine` is dropped
+  // when any part is over (its thing is then drawn as its own cells). A part's box holds for every part, worn or not:
+  // a page fetches and holds each part the record names.
+  const motor = { front: 0, grip: 1, power: 1, top: 1, steer: 1, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 1, feet: [] }
+  const kept = (size, per = 9) => ({ size, per, low: [0, 0, 0], kept: 'a'.repeat(64) })
+  const shared = (...fine) => controlsOf({ scheme: 'drive', motor, fine })?.fine?.length ?? 0
+  assert.equal(shared(kept([200, 125, 200])), 1, 'a 5,000,000 cell part is kept')
+  assert.equal(shared(kept([251, 100, 200])), 0, 'a 5,020,000 cell part is not')
+  assert.equal(shared(kept([251, 100, 200], 2)), 0, 'nor a 5,020,000 cell part that is not worn')
+})
+
+test('a hero whose bake authored no mechanical parts owns none, and loads', async () => {
+  // #584: the Polygon is electric, its bake shapes no mechanical parts and writes no `mechanical`; the page refused
+  // its hero ("Missing hero mechanical ownership") and drew it without its mesh.
+  const owns = await mechanicalOwnership(undefined, [4, 4, 4])
+  assert.equal(owns(0, 0, 0) || owns(3, 3, 3), false)
+  await assert.rejects(mechanicalOwnership(null, [4, 4, 4]), /Invalid hero mechanical ownership/)
+})
+
 test('a baked record is written only when the page will draw the looks it wears', () => {
-  // #584 review: the page wears the per-4 outside and the per-8 cabin (living.ts `wornLooks`) and draws none over
-  // 1,500,000 filled cells; the per-2 and per-1 levels are never worn, so they do not count.
   const dir = mkdtempSync(join(tmpdir(), 'look-budget-'))
   try {
-    const outside = (filled) => uniformLook(4, filled, [200, 100, 100])
-    const cabin = (filled) => uniformLook(8, filled, [200, 100, 100])
-    assert.throws(() => writeBakedCar(dir, 'over', lookRecord([outside(1_000_000), cabin(500_001)])), /more than the page draws: 1500001/)
-    writeBakedCar(dir, 'exact', lookRecord([outside(1_000_000), cabin(500_000)]))
-    // 1,490,000 worn and 20,000 in the coarse levels: the page draws it, so the bake must not refuse it.
-    writeBakedCar(dir, 'coarse', lookRecord([outside(990_000), cabin(500_000), uniformLook(2, 15_000, [100, 50, 50]), uniformLook(1, 5_000, [50, 25, 25])]))
-    // `cars.mjs --primary-only` puts a reused cabin into a fresh record: a 300,000-cell outside passes on its own, but
-    // with a 1,250,000-cell cabin the page would get 1,550,000.
-    const fresh = lookRecord([outside(300_000), uniformLook(2, 40_000, [100, 50, 50]), uniformLook(1, 5_000, [50, 25, 25])])
+    const outside = uniformLook(4, 1_000, [100, 50, 50])
+    // A cabin of 1,937,500 filled cells in a small box (125 x 124 x 125, 93,250 faces): the old limit refused it.
+    const solid = uniformLook(9, 1_937_500, [125, 124, 125])
+    writeBakedCar(dir, 'solid', lookRecord([outside, solid]))
+    assert.deepEqual(assertPageDrawsLooks(lookRecord([outside, solid]), 'solid').looks[1], { per: 9, size: [125, 124, 125], box: 1_937_500, faces: 93_250 })
+    // A part's box: 5,000,000 cells pass, 5,025,000 do not, filled or not.
+    writeBakedCar(dir, 'box', lookRecord([outside, uniformLook(9, 10, [200, 125, 200])]))
+    assert.throws(() => writeBakedCar(dir, 'big', lookRecord([outside, uniformLook(9, 10, [201, 125, 200])])), /more than the page draws: a part of 201x125x200 is 5025000 cells \(most 5000000 a part\)/)
+    // Faces across the worn looks: 1,000,000 pass (166,665 cells alone, one pair), 1,000,002 (166,667 alone) do not.
+    const exact = scattered(9, [120, 120, 100], 166_665, 1), over = scattered(9, [120, 120, 100], 166_667)
+    assert.equal(assertPageDrawsLooks(lookRecord([exact]), 'exact').faces, 1_000_000)
+    writeBakedCar(dir, 'exact', lookRecord([exact]))
+    assert.throws(() => writeBakedCar(dir, 'over', lookRecord([over])), /1000002 exposed faces \(most 1000000\)/)
+    // The per-2 and per-1 levels are never worn, so their faces do not count: 999,990 worn and 3,006 in the coarse.
+    writeBakedCar(dir, 'coarse', lookRecord([scattered(4, [120, 120, 100], 166_665), scattered(2, [40, 40, 40], 501)]))
+    // `cars.mjs --primary-only` puts a reused cabin into a fresh record: the outside passes on its own, the two do not.
+    const fresh = lookRecord([scattered(4, [120, 120, 100], 100_000), uniformLook(2, 4_000, [100, 50, 50])])
     writeBakedCar(dir, 'fresh', fresh)
-    const merged = mergePrimaryWithExistingCabin(fresh, { look: cabin(1_250_000), variantPalettes: new Map() })
-    assert.deepEqual(merged.looks.map((l) => l.per), [4, 8, 2, 1])
-    assert.throws(() => writeBakedCar(dir, 'merged', merged), /more than the page draws: 1550000/)
+    const merged = mergePrimaryWithExistingCabin(fresh, { look: scattered(8, [120, 120, 100], 70_000), variantPalettes: new Map() })
+    assert.deepEqual(merged.looks.map((l) => l.per), [4, 8, 2])
+    assert.throws(() => writeBakedCar(dir, 'merged', merged), /1020000 exposed faces/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

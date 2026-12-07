@@ -22,6 +22,8 @@ import { request as httpRequest } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { strobeMask, strobePhase } from '../page/workbench-camera.ts'
+import { capturePinProblems } from './capture-pins.mjs'
 import { readPng, writePng } from './detail.mjs'
 import {
   DEFAULT_HERO_GLB,
@@ -117,7 +119,7 @@ export function formatUsage() {
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap] [--offline] [--out-dir <dir>]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode legacy|field] [--no-surface-mask] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode legacy|field] [--no-surface-mask] [--strobe off|red|blue|both] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -1592,6 +1594,12 @@ async function cmdShot(opts = {}) {
   const surfaceMask = Boolean(opts.surfaceMask ?? !hasFlag('no-surface-mask'))
   const maskSet = await invokeOp(st, 'eval', { expression: `engine.setSurfaceMask(${surfaceMask})` }, 'act')
   if (maskSet?.value !== surfaceMask) throw new Error(`engine.setSurfaceMask(${surfaceMask}) returned ${JSON.stringify(maskSet?.value)} (reload the page?)`)
+  // The strobes (#584), pinned on every shot like the two above: the page draws this mask, never the clock's, so a
+  // frame does not depend on when it was taken. A spec that names none pins them dark.
+  const strobe = strobePhase(opts.strobe ?? flag('strobe'))
+  const lampMask = strobeMask(strobe)
+  const lampSet = await invokeOp(st, 'eval', { expression: `engine.setLampPhases(${lampMask})` }, 'act')
+  if (lampSet?.value !== lampMask) throw new Error(`engine.setLampPhases(${lampMask}) returned ${JSON.stringify(lampSet?.value)} (reload the page?)`)
   const stagedStatus = await stageShotWithFallback(st, stageArgs)
   assertStagedVariant(stagedStatus?.asset, variant)
   const mode = opts.debug ?? flag('debug', 'color')
@@ -1688,6 +1696,9 @@ async function cmdShot(opts = {}) {
     if (envProbe?.size !== envProbeSize || !envProbe?.warmed) throw new Error(`env probe is ${JSON.stringify(envProbe)} after asking for ${envProbeSize}`)
   }
 
+  // The camera the frame was taken with and the screen it was taken on (#584): a shot depends on the car and its spec
+  // alone, and this is what a run on another host is compared with (sf/pose-diff.mjs).
+  const camera = (await invokeOp(st, 'eval', { expression: 'engine.shotCamera()', awaitPromise: false }, 'observe').catch(() => null))?.value ?? null
   // What the frame drew of the crash: the page's own record of its last grid.
   const crash = (await invokeOp(st, 'eval', { expression: 'engine.crash.status()', awaitPromise: false }, 'observe'))?.value ?? null
   const ms = Math.round(performance.now() - t0)
@@ -1697,6 +1708,12 @@ async function cmdShot(opts = {}) {
     mode: frame.mode,
     crashMode,
     surfaceMask,
+    strobe: { phase: strobe, mask: lampMask },
+    ...(preset ? { preset } : {}),
+    ...(variant !== undefined ? { variant: typeof variant === 'number' ? stagedStatus?.asset?.variants?.[variant] ?? variant : variant } : {}),
+    camera,
+    ...(stagedStatus?.staged?.seatSettled !== undefined && stagedStatus.staged.seatSettled !== null ? { seatSettled: stagedStatus.staged.seatSettled } : {}),
+    ...(typeof stagedStatus?.staged?.seatEyeDelta === 'number' ? { seatEyeDelta: stagedStatus.staged.seatEyeDelta } : {}),
     ...(crash?.impacts ? { crash } : {}),
     size: outSize,
     luma,
@@ -2015,6 +2032,7 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
       look: shot.look,
       fov: shot.fov,
       variant: shot.variant ?? suiteDefaultVariant,
+      strobe: shot.strobe,
       probeSize: shot.probeSize,
       surfaceMask: shot.surfaceMask,
       debug: shot.debug,
@@ -2039,6 +2057,9 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
     saveRun()
     console.error(`Captured ${shot.name} (${rendered.length}/${resolved.shots.length})`)
   }
+
+  // Let the page's strobes follow the clock again for whoever uses it next.
+  await invokeOp(st, 'eval', { expression: 'engine.setLampPhases(null)' }, 'act').catch(() => null)
 
   if (wantAutoCrops && allRoiTiles.length) {
     const sheet = buildContactSheetRgba(allRoiTiles)
@@ -2074,6 +2095,12 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
   }
 
   const manifest = saveRun()
+  // A run whose manifest does not say how its strobes and seat eye were pinned fails (sf/capture-pins.mjs).
+  const pinProblems = capturePinProblems(manifest, { id: resolved.assetId })
+  if (pinProblems.length) {
+    console.error(`capture pins: ${pinProblems.join('; ')}`)
+    process.exitCode = 1
+  }
   console.log(JSON.stringify(manifest, null, 2))
   return manifest
 }

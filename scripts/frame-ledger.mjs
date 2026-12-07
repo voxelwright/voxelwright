@@ -4,6 +4,7 @@
 //   node scripts/frame-ledger.mjs --dist DIR [--out DIR] [--only calibrate,sweep,chain,ablate,cars,race,speed,sizes] [--reps 3]
 //        [--size 1920x1080] [--sizes 1280x720,3440x1440] [--scales 0.35,0.5,0.7,1] [--stations start,embarcadero,tunnel,broadway]
 //        [--ablate-at embarcadero,tunnel] [--ablate-scale 0.5] [--names gi,restir,...] [--quiet-within 900] [--lock 31]
+//        [--shared] [--paired giOff,restirOff --pairs 6]
 //
 // The GPU is shared (engine/test/kit.mjs): the runner first waits up to --quiet-within seconds for every GPU turn
 // (`kit.quiet`), and no other lane draws a frame while it holds them. So it holds them in stretches: at each break
@@ -11,7 +12,8 @@
 // (15 minutes: the longest stretch, with the longest experiment added), stops its page drawing, rests --rest-min (5
 // minutes, or less once nobody else has held a turn for 20 s) and takes them again. If it cannot have every turn, it
 // takes one, measures beside whoever holds another, and every number so measured is marked CONTENDED with who that
-// was. `--quiet-within 0` never waits for them.
+// was. `--quiet-within 0` never waits for them, and `--shared` is the same: one ordinary turn, no hold of the others
+// (on a box busy with other lanes, where no quiet is to be had). Measure a change there with `paired`.
 //
 // It boots an SF release build in a headed Chrome (after taking a GPU turn, engine/test/kit.mjs), pins the render scale
 // (which also turns the dynamic resolution governor off and its shed quality steps back on), and measures a frame
@@ -58,6 +60,10 @@
 //           each of --march-scales, as a frame traces them (the beam's head start, the flat fill) and as one plain ray
 //           a pixel, sorted by how far off what they met is. Steps are what the trace's time is made of.
 //   cars    the start grid held in the countdown (the world's tempo at 0): the race's cars in view, and the parts that draw them
+//   paired  for each --paired switch at each --ablate-at station (at --ablate-scale): --pairs interleaved pairs, the page
+//           as it is (A) then with the switch in `engine.off` (B), each a short and a long burst of the same lengths
+//           twice. Both arms see the same contention, so the difference holds on a busy GPU: it reports the median of
+//           the paired savings (A - B) with their range, and each arm's median. (Not in the default --only.)
 //   race    60 s of a piloted race with a CPU profile of the main thread (CDP), self time by file, and each frame's
 //           speed, overlay passes and doneMs
 // Writes ledger.json (everything measured, with the conditions of each number) and ledger.md (the tables) into --out.
@@ -86,7 +92,7 @@ const { values: opt } = parseArgs({
     dist: { type: 'string' }, out: { type: 'string', default: 'frame-ledger-out' }, only: { type: 'string', default: 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' },
     size: { type: 'string', default: '1920x1080' }, sizes: { type: 'string', default: '1280x720,2560x1440,3440x1440' },
     scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
-    'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
+    'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, shared: { type: 'boolean' }, paired: { type: 'string' }, pairs: { type: 'string', default: '6' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
     reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
     'march-at': { type: 'string', default: 'embarcadero' }, 'march-scales': { type: 'string', default: '0.5,0.8' }, 'march-parts': { type: 'string' },
     course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, shared: { type: 'boolean' }, paired: { type: 'string' }, pairs: { type: 'string', default: '5' }, 'paired-burst': { type: 'string', default: '30' }, help: { type: 'boolean', short: 'h' },
@@ -182,6 +188,11 @@ function renderLedger(l) {
     for (const r of x.cpuProfile.files.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share * 100)}% |`)
     lines.push('', '| function | ms a frame | share |', '|---|---|---|')
     for (const r of x.cpuProfile.functions.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share * 100)}% |`)
+    lines.push('')
+  }
+  if (l.experiments.paired?.length) {
+    lines.push('## Paired switches (A: the page as it is, B: with the switch; interleaved in one page, on a shared GPU)', '', '| station | switch | saves (median of pairs) | range | A median | B median | pairs | load average |', '|---|---|---|---|---|---|---|---|')
+    for (const r of l.experiments.paired) lines.push(`| ${r.at} | ${r.switch} | ${r.savesMedianMs} | ${r.savesRange.join(' to ')} | ${r.aMedianMs} | ${r.bMedianMs} | ${r.pairs} | ${r.loadavg} |`)
     lines.push('')
   }
   if (l.failed) lines.push('## Not measured', '', ...Object.entries(l.failed).map(([k, v]) => `- ${k}: ${v}`), '')
@@ -298,7 +309,7 @@ let back = () => {}, stopServer = () => {}, browser = null, quietBack = null, he
 const HOLD_MS = Number(opt['hold-min']) * 60_000, REST_MS = Number(opt['rest-min']) * 60_000
 // (A runner that has gone on for an hour and a half has gone wrong: it ends, and its turns with it.)
 setTimeout(() => { console.error('frame-ledger: still running after 90 minutes: ending'); process.exit(3) }, 90 * 60_000).unref()
-const within = Number(opt['quiet-within']) * 1000
+const within = opt.shared ? 0 : Number(opt['quiet-within']) * 1000
 try {
   // Every GPU turn, if they can be had, asked for before the page is opened: one that waits for every turn is let
   // through by those waiting for one (kit.mjs `turn` stands aside), where a plain wait for a turn among several lanes
@@ -498,6 +509,39 @@ try {
     const rows = a.parts.map((p, k) => ({ step: steps[k], left: r2(a.baseline.burstMs - p.burstDeltaMs), stepSavesMs: r2(p.burstDeltaMs - (k ? a.parts[k - 1].burstDeltaMs : 0)), cumulativeSavesMs: p.burstDeltaMs, spread: p.burstDeltaSpread, unsettled: p.unsettled, burstCpuMs: p.burstCpuMs }))
     ledger.experiments.chain = { at: station, scale, baseline: a.baseline, steps: rows, leftMs: rows.at(-1).left }
     for (const r of rows) say(`  then without ${r.step}: saves ${r.stepSavesMs} ms more (${r.left} ms left, spread ${r.spread})`)
+  })
+
+  // A switch against the page as it is, A B A B in one page: what it saves, valid however busy the GPU is (both arms
+  // share the contention). Each arm's sample is the mean of two slopes between bursts of the same two lengths.
+  await experiment('paired', async () => {
+    const switches = (opt.paired ?? '').split(',').filter(Boolean), scale = Number(opt['ablate-scale']), n = Math.max(5, Number(opt.pairs))
+    if (!switches.length) throw new Error('paired needs --paired <switch[,switch...]>')
+    const slope = async () => {
+      const ss = []
+      for (let i = 0; i < 2; i++) {
+        const [a, b] = await page.evaluate(async ([n1, n2]) => { const e = globalThis.engine; return [await e.burst(n1), await e.burst(n2)] }, BURST)
+        ss.push((b.ms * b.frames - a.ms * a.frames) / (b.frames - a.frames))
+      }
+      return mean(ss)
+    }
+    const median = (xs) => { const v = [...xs].sort((x, y) => x - y), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2 }
+    ledger.experiments.paired = []
+    await pin(scale)
+    for (const station of opt['ablate-at'].split(',').map((s) => s.split('@')[0])) {
+      await stand(station)
+      for (const sw of switches) {
+        const a = [], b = [], d = []
+        for (let i = 0; i < n; i++) {
+          await setOff([]); await sleep(300); const x = await slope()
+          await setOff(sw.split('+')); await sleep(300); const y = await slope()
+          a.push(x); b.push(y); d.push(x - y)
+        }
+        await setOff([])
+        const row = { at: station, scale, switch: sw, pairs: n, savesMedianMs: r2(median(d)), savesRange: [r2(Math.min(...d)), r2(Math.max(...d))], aMedianMs: r2(median(a)), bMedianMs: r2(median(b)), diffs: d.map(r2), loadavg: r2(os.loadavg()[0]), beside: others() }
+        ledger.experiments.paired.push(row)
+        say(`  paired ${station} ${sw}: saves ${row.savesMedianMs} ms (median of ${n} pairs; range ${row.savesRange.join(' to ')}), A ${row.aMedianMs}, B ${row.bMedianMs}, load ${row.loadavg}`)
+      }
+    }
   })
 
   const parts = opt.names ? opt.names.split(',') : PARTS

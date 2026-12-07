@@ -25,7 +25,7 @@ function run({ frames, load, budget = B60, role = 'drive', config = {}, clocked 
     const l = load(i)
     const fixed = l.fixed ?? 4
     const s = g.scale
-    const cost = fixed + l.k * s * s * (1 - 0.06 * Math.min(g.shed, 3))
+    const cost = fixed + l.k * s * s * (1 - 0.04 * g.shed)
     drawnAt.push(s)
     costs.push(cost)
     // A reading of the frame drawn two frames ago, on every third frame.
@@ -114,8 +114,10 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   const a = run({ frames: 3600, load })
   const order = []
   for (let i = 1; i < a.sheds.length; i++) if (a.sheds[i] !== a.sheds[i - 1]) order.push(a.sheds[i])
-  assert.deepEqual(order, [1, 2, 3, 2, 1, 0], `steps: shed then restored as ${order.join(',')}`)
-  assert.equal(QUALITY_STEPS.length, 3)
+  const all = QUALITY_STEPS.length
+  const up = Array.from({ length: all }, (_, i) => i + 1)
+  assert.deepEqual(order, [...up, ...up.slice(0, -1).reverse(), 0], `steps: shed then restored as ${order.join(',')}`)
+  assert.equal(all, 7)
   const firstShed = a.sheds.findIndex((s) => s > 0)
   assert.ok(a.scales[firstShed] <= RANGE.min + 1e-9, 'steps: shed only at the minimum scale')
   const quick = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }), config: { restoreDwell: 0, shedDwell: 1 } })

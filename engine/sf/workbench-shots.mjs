@@ -28,14 +28,24 @@ export const CITY_SHOTS = Object.freeze([
  * takes `variant` (`nightShots`).
  */
 export const NIGHT_SHOTS = Object.freeze([
-  { name: 'night-head-on', env: 'city', scenario: 'night-front', preset: 'night-front-axis' },
-  { name: 'night-head-off', env: 'city', scenario: 'pristine', preset: 'night-front-axis' },
-  { name: 'night-tail-on', env: 'city', scenario: 'night-braking', preset: 'night-rear-axis' },
-  { name: 'night-tail-off', env: 'city', scenario: 'pristine', preset: 'night-rear-axis' },
+  { name: 'night-head-on', env: 'city', scenario: 'night-front', preset: 'night-front-axis', strobe: 'off' },
+  { name: 'night-head-off', env: 'city', scenario: 'pristine', preset: 'night-front-axis', strobe: 'off' },
+  { name: 'night-tail-on', env: 'city', scenario: 'night-braking', preset: 'night-rear-axis', strobe: 'off' },
+  { name: 'night-tail-off', env: 'city', scenario: 'pristine', preset: 'night-rear-axis', strobe: 'off' },
 ].map(Object.freeze))
 
-/** `NIGHT_SHOTS` for one car, each wearing `variant` when it has one (the patrol's livery carries the light bar). */
-export const nightShots = (variant) => NIGHT_SHOTS.map((s) => ({ ...s, ...(variant ? { variant } : {}) }))
+/**
+ * A livery car's strobes (#584), each colour pinned lit in its own frame on the car's axis: the strobe gate
+ * (sf/gates/night-spill.mjs) reads these, so it never depends on when the frame was taken. The lamp pairs above pin
+ * them dark, so strobe light never lands in the road bands their spill is measured in.
+ */
+export const NIGHT_STROBE_SHOTS = Object.freeze([
+  { name: 'night-strobe-red', env: 'city', scenario: 'night-front', preset: 'night-front-axis', strobe: 'red' },
+  { name: 'night-strobe-blue', env: 'city', scenario: 'night-front', preset: 'night-front-axis', strobe: 'blue' },
+].map(Object.freeze))
+
+/** `NIGHT_SHOTS` for one car, each wearing `variant` when it has one (the patrol's livery carries the light bar, and its strobe shots). */
+export const nightShots = (variant) => [...NIGHT_SHOTS, ...(variant ? NIGHT_STROBE_SHOTS : [])].map((s) => ({ ...s, ...(variant ? { variant } : {}) }))
 
 export const TRACKB_SHOTS = Object.freeze([
   { name: 'trackb-crashed-fl', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'crashed-fl', preset: 'close-front-left' },

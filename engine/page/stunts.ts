@@ -726,6 +726,11 @@ export function stunts(o: {
   alive: Living
   hud: Hud
   sound?: () => Sound | null
+  /**
+   * While true, no stunt is scored, sounded or shown, and a run under way is dropped unbanked (the intro's chase, #712:
+   * the drive is the story's, not a score's). Asked every frame and on every near miss and crash.
+   */
+  quiet?: () => boolean
 }): Stunts {
   const core = createStuntEngine()
   const panel = o.hud.panel('stunts')
@@ -780,11 +785,14 @@ export function stunts(o: {
   }
 
   // Listen to traffic near-miss and hard crash custom events from reactive SF traffic (#29).
+  const quiet = () => o.quiet?.() === true
   const onNearMiss = (e: Event) => {
+    if (quiet()) return
     const detail = (e as CustomEvent<NearMissDetail | undefined>).detail
     if (core.nearMiss(detail)) render()
   }
   const onCrash = (e: Event) => {
+    if (quiet()) return
     const riding = o.alive.riding
     if (!riding || (riding.controls ?? 'drive') !== 'drive') return
     const detail = (e as CustomEvent<CrashDetail | undefined>).detail
@@ -895,6 +903,17 @@ export function stunts(o: {
 
   return {
     frame(dt: number) {
+      if (quiet()) {
+        // Dropped, not banked: nothing scored before the quiet is paid out in it, and nothing struck in it busts after.
+        if (core.phase !== 'idle' || wasRidingId !== 0) {
+          core.resetSession()
+          bannerFadeLeft = 0
+          render()
+        }
+        wasRidingId = 0
+        lastStruck = o.alive.struck[o.alive.struck.length - 1] ?? null
+        return
+      }
       const riding = o.alive.riding
       const isDrive = !!riding && (riding.controls ?? 'drive') === 'drive'
       if (!isDrive) {
@@ -938,11 +957,13 @@ export function stunts(o: {
       render()
     },
     nearMiss(detail) {
+      if (quiet()) return false
       const ok = core.nearMiss(detail)
       if (ok) render()
       return ok
     },
     bust() {
+      if (quiet()) return false
       const ok = core.bust()
       if (ok) render()
       return ok

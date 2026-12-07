@@ -1794,6 +1794,34 @@ full speed: say it again four times a second.
   figure, no hinged parts, no behaviour scripts. A thing's feet see the standing world only: it drives through
   nothing but does not ride up onto another body. No shadow under it (no body casts one).
 
+## What a look costs a page, and its limits (#584, December 5)
+
+A worn look (a part of 4 or more cells to the body's, `hero-limits.mjs` `isWornLook`) is limited by one rule,
+`page/living.ts` `lookWithin`, which the page's `wear`, the bake (`sf/bake-mesh.mjs` `assertPageDrawsLooks`), a typed
+thing (`make/alive.mjs`) and a look from the shared world all use. Measured on the Polygon, Furia and Steiner records
+in Node on knz-omarchy (`~/.cache/vw-cells/REPORT.md`):
+- **The box costs, not the filled cells.** The smoother (`facesWithSmooth`, the streetfaces worker) grows Wasm to 22-26
+  bytes a cell of the box padded 7 a side (194 MB for the Polygon's 6.74 million cell cabin, a transient peak as the car
+  is worn); the page keeps a part's cells dense (2 bytes a cell, twice for a worn cabin); the shared world sends them
+  dense (16 MB a part). Faces, GPU bytes and the record's runs follow the surface. 87 % of the Polygon's cabin was
+  inside cells that cost none of these.
+- **The limits**: 5 million cells in a part's box (`FINE_PART_CELLS`, a ratchet over the cut Polygon cabin's 4.29
+  million, not a phone measurement), 12 million in all the worn boxes (`FINE_CELLS`), 1 million exposed faces across them
+  (`FINE_FACES`, `exposedFaces`: a filled cell's side on an empty cell or the box's edge; always even). Filled cells
+  are not limited: the old 1.5 million filled limit refused the Polygon and rewarded hollowing, which doubled the
+  faces and changed nothing that costs.
+- **A cabin's box is its cells'.** The bake lays a hero's cabin in fixed fractions of the outside's box, then cuts it to
+  the box of its filled cells (`sf/cabin.mjs` `cropToFilled`, the surface words re-keyed with it): the smoother's faces
+  and smooth words came out byte for byte the same, moved, on all three records. Its floor is `FLOOR_DEPTH` (3 cm) deep
+  instead of a slab down to the pan. The cabin cells the chassis buries (it is laid after the cabin, in its air) are
+  kept: emptying those two outside cells deep added faces (256 on the Furia, 2,116 on the Steiner) and cut no box.
+- **Counting faces in JS** is one pass with no allocation, 16 ms over the Polygon's 6.74 million cell cabin; `wear`
+  caches it per cells array.
+- **Not built, for a bus or a truck**: a smoother that works on bricks near the surface (its peak would scale with
+  the surface, not the box), and long outsides split into parts along their length (part 0 is the whole outside to
+  `wear`: the hero baseline, wheel carving and repair read it; a part past 0 at 4 a cell is dented and carved like an
+  outside). A 12 m bus's cabin by fractions is 25 million cells.
+
 ## Shape finer than a cell: three ways measured (#259, November 13)
 
 A made thing at 2.5 cm cells is a metre or two across and up to 54,000 cells. Three ways to hold and draw one were

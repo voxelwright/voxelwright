@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict'
 import { buildMechanicalInterior, CHASSIS_KINDS, PANEL_NAMES, PANEL_ZONES, panelBoxesOf } from '../sf/chassis.mjs'
 import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
-import { cabinOf } from '../sf/cabin.mjs'
+import { cabinOf, cropToFilled, FLOOR_DEPTH } from '../sf/cabin.mjs'
+import { facesWithSmooth } from '../page/fine.ts'
 import { fits, read, SKIN_CLIP_TAG } from '../page/told.ts'
 
 const GLASS = 11
@@ -223,6 +224,67 @@ test('mechanical interior leaves passenger cabin clear so cabin.mjs clips zero g
     }
     assert.equal(overlaps, 0, `${label}: mechanical interior must have 0 overlap with cabin.mjs passenger geometry`)
   }
+})
+
+// The cabin the bake lays (#584), on this shell with its seats standing high: the hero's fraction box at 9 a cell.
+function heroCabin(seatY) {
+  const [w, h, d] = size, per = GT_COUPE.per
+  const x0 = Math.floor(w * 0.22), x1 = Math.ceil(w * 0.78), y0 = Math.floor(h * 0.14), y1 = Math.ceil(h * 0.92), z0 = Math.floor(d * 0.10), z1 = Math.ceil(d * 0.90)
+  const inSize = [x1 - x0, y1 - y0, z1 - z0].map((s) => Math.ceil((s * 9) / per)), low = [x0 / per, y0 / per, z0 / per]
+  const seats = [[17.5, seatY, 5.5], [17.5, seatY, 13.7]], eye = [19.5, seatY + 5.6, 5.5]
+  const empty = { kinds: new Uint16Array(inSize[0] * inSize[1] * inSize[2]), size: inSize, per: 9, low }
+  const cab = cabinOf('suv', empty, { kinds: skin, size, per, low: [0, 0, 0] }, { seats, eye, hero: true })
+  return { cab, look: { kinds: cab.kinds, size: inSize, per: 9, low }, seats }
+}
+
+test('a cabin is cut to the box of its filled cells and is drawn the same', () => {
+  const { cab, look } = heroCabin(4.2)
+  assert.ok(cab.laid > 1000, `cabinOf laid ${cab.laid} cells`)
+  const surface = cab.surfaceOf(look.kinds)
+  assert.ok(surface.length > 100, 'the wheel and the display carry surface words')
+  const cut = cropToFilled(look, surface)
+  const [w, h, d] = look.size, [cw, ch, cd] = cut.size
+  assert.ok(cw * ch * cd < 0.9 * w * h * d, `the box shrinks: ${look.size.join('x')} to ${cut.size.join('x')}`)
+  // Every cell is where it was in the body, and none was lost.
+  const at = (l, x, y, z) => l.kinds[(y * l.size[2] + z) * l.size[0] + x]
+  let moved = 0, kept = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    const k = at(look, x, y, z), [X, Y, Z] = [x - cut.cut[0], y - cut.cut[1], z - cut.cut[2]]
+    const inside = X >= 0 && Y >= 0 && Z >= 0 && X < cw && Y < ch && Z < cd
+    if (k && !(inside && at({ ...cut, size: cut.size }, X, Y, Z) === k)) moved++
+    if (k) kept++
+  }
+  assert.equal(moved, 0, `${moved} of ${kept} cells moved or were lost`)
+  for (let a = 0; a < 3; a++) assert.ok(Math.abs(cut.low[a] - (look.low[a] + cut.cut[a] / 9)) < 1e-12, 'low moves by the cells cut')
+  // The smoother makes the same faces and the same smooth words, moved by the cut (#584: identical on the Polygon,
+  // Furia and Steiner records too).
+  const a = facesWithSmooth(look.kinds, look.size, undefined, surface), b = facesWithSmooth(cut.kinds, cut.size, undefined, cut.surface)
+  const shifted = a.faces.slice()
+  for (let i = 0; i < shifted.length; i += 2) {
+    const v = shifted[i]
+    shifted[i] = (((v & 1023) - cut.cut[0]) | ((((v >>> 10) & 1023) - cut.cut[1]) << 10) | ((((v >>> 20) & 1023) - cut.cut[2]) << 20) | (v & 0xc0000000)) >>> 0
+  }
+  assert.deepEqual([...shifted], [...b.faces])
+  assert.deepEqual([...a.smooth], [...b.smooth])
+})
+
+test('the cabin floor is its top FLOOR_DEPTH, not a slab down to the pan', () => {
+  // Seats standing 45 cm over the shell's floor: the floor line (the seat's foot less 17 cm) stands well over it, and
+  // the cabin used to fill everything under that line (the Polygon's 30 cm, 504 thousand cells).
+  const { look, seats } = heroCabin(4.5)
+  const floorTop = seats[0][1] / 10 - 0.17, [w, h, d] = look.size
+  let under = 0, floor = 0
+  for (let y = 0; y < h; y++) {
+    const Y = (look.low[1] + (y + 0.5) / 9) / 10
+    for (let i = (y * d) * w; i < (y + 1) * d * w; i++) {
+      if (!look.kinds[i]) continue
+      if (Y < floorTop - FLOOR_DEPTH) under++
+      else if (Y < floorTop) floor++
+    }
+  }
+  assert.equal(FLOOR_DEPTH, 0.03)
+  assert.ok(floor > 1000, `a floor is laid under the seats (${floor} cells)`)
+  assert.equal(under, 0, `${under} cells laid under the floor's ${FLOOR_DEPTH * 100} cm`)
 })
 
 test('panelBoxesOf aligns all 6 breakaway panel zones with Rust panel_local_box', () => {

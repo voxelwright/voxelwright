@@ -1335,6 +1335,29 @@ try {
     console.log('  ok   bake refuses a Node without Math.f16round before it reads anything')
   }
 
+  {
+    // A seat shot sees with its own preset's lens, never the one the last shot left: after a 62-degree side-glass shot,
+    // the next car's seat frame came out narrower and read as a moved eye (#584, the Polygon's driver-seat frame).
+    globalThis.requestAnimationFrame ??= (f) => setImmediate(() => f(0))
+    const { createAssetWorkbench } = await import('../page/workbench.ts')
+    let fov = 75
+    const host = { pieces: {}, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, getFov: () => fov, setFov: (v) => { fov = v } }
+    const wb = createAssetWorkbench(host)
+    const handle = { type: 'seated', id: 'seated', variant: 0, variants: [], origin: [0, 0, 0], yaw: 0, boundsM: [4, 1.5, 2], inspectPieces: () => [], dispose() {} }
+    wb.registerAdapter({
+      type: 'seated',
+      load: async () => handle,
+      presets: () => [{ name: 'side-glass', offset: [0, 16, 20], lookOffset: [0, 0, 0], fov: 62 }, { name: 'seat', offset: [0, 0, -20], lookOffset: [0, 0, 20], fov: 68, seat: true }],
+      actions: { enterSeat: async () => ({ ok: true, inside: true }) },
+    })
+    await wb.load({ type: 'seated', data: {} })
+    await wb.setCamera('side-glass')
+    assert.equal(fov, 62)
+    await wb.setCamera('seat')
+    assert.equal(fov, 68, 'a seat shot takes its own lens, not the one the shot before it left')
+    console.log('  ok   a seat shot sees with its own lens, whatever shot came before')
+  }
+
   console.log('workbench-tooling: ok')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
