@@ -395,10 +395,10 @@ export interface Flowing {
   readonly bricks: BrickForest | null
   /** Makes the forest of bricks this water draws with while it holds any. Nothing is made until this is asked. */
   forest(): Promise<BrickForest>
+  warm?(): Promise<void>
 }
 
-export async function flowing(device: GPUDevice, format: GPUTextureFormat, march?: Marcher): Promise<Flowing> {
-  const module = await shader(device, 'water', CODE)
+export async function flowing(device: GPUDevice, format: GPUTextureFormat, march?: Marcher, options?: { defer?: boolean }): Promise<Flowing> {
   const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
   const ownLayout = device.createBindGroupLayout({
     entries: [
@@ -417,29 +417,42 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
   const depthLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout] })
   const shadeLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const [depthPipeline, shadePipeline, shadeVelPipeline] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'water-depth-prepass', layout: depthLayout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'fsDepth', targets: [] },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'water-shade', layout: shadeLayout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'water-shade-velocity', layout: shadeLayout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'fsVel', targets: [{ format, blend: { color: blend, alpha: blend } }, VELOCITY_TARGET] },
-      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
-  ])
+  let depthPipeline: GPURenderPipeline | null = null
+  let shadePipeline: GPURenderPipeline | null = null
+  let shadeVelPipeline: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (depthPipeline && shadePipeline && shadeVelPipeline) return Promise.resolve()
+    return (warming ??= shader(device, 'water', CODE).then((module) =>
+      Promise.all([
+        device.createRenderPipelineAsync({
+          label: 'water-depth-prepass', layout: depthLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'fsDepth', targets: [] },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+          primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'water-shade', layout: shadeLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+          primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'water-shade-velocity', layout: shadeLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'fsVel', targets: [{ format, blend: { color: blend, alpha: blend } }, VELOCITY_TARGET] },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+          primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        }),
+      ]),
+    ).then(
+      ([d, s, sv]) => { depthPipeline = d; shadePipeline = s; shadeVelPipeline = sv },
+      (e) => { warming = null; console.error('water pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const dummySun = device.createTexture({ size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -566,6 +579,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
         if (over - top > 30 && k++ % 7 === 0 && landings.length < 24) landings.push([low[0] + x * col, base + top, low[1] + z * col])
       }
     },
+    warm,
     draw(encoder, to, view, time) {
       // Water under water is drawn first, from its bricks: what lies over it is laid on top. A forest told to
       // cover every layer draws them all, and the heights are left out so that no surface is drawn twice.
@@ -574,6 +588,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       const velocity = worldFor().march?.velocityFor(to.allocSize ?? to.size) ?? null
       if (bricks && (bricks.bricks > 0 || bricks.wanted > 0)) bricks.draw(encoder, to, view, time, velocity)
       if (!wet || (bricks && bricks.bricks > 0 && bricks.covers === 'all')) return
+      if (!depthPipeline || !shadePipeline || !shadeVelPipeline) { void warm(); return }
       const oGroup = ownFor(to.depth)
       if (!oGroup) return
       const wDepth = waterDepthFor(to)

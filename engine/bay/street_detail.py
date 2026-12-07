@@ -362,8 +362,8 @@ STEPS = 64  # on a pavement sample: a flight of steps, drawn as level treads (co
 
 def half_width(lanes):
     """Half a road's width in cells from its lanes (both ways): 1.75 m a lane and 3.5 m for kerbside parking, at least
-    7 m, less half a metre. Within it a road is always road."""
-    return max(70, 17.5 * lanes + 35) - 5
+    5 m (9 m total for 1-lane alleys, 13 m for 2+ lanes), less half a metre. Within it a road is always road."""
+    return max(50, 17.5 * lanes + 35) - 5
 
 
 def furthest(lanes):
@@ -425,8 +425,8 @@ def carriageway(sq, src, network, stats):
         joins.setdefault(b, []).append(a)
     walked = np.array([p for e in network["pavements"] for p in e["line"]] or [[0, 0]], float)
     inside = lambda p: h[1] - 50 <= p[0] <= h[1] + h[3] + 50 and h[2] - 50 <= p[1] <= h[2] + h[3] + 50
-    near, axis, walls, paper, past, reach = (Image.new("1", (tw, tw)) for _ in range(6))
-    dn, da, dw, dp, dpast, dr = map(ImageDraw.Draw, (near, axis, walls, paper, past, reach))
+    near, axis, walls, steps_mask, paper, past, reach = (Image.new("1", (tw, tw)) for _ in range(7))
+    dn, da, dw, ds, dp, dpast, dr = map(ImageDraw.Draw, (near, axis, walls, steps_mask, paper, past, reach))
     for (a, b), n in lanes.items():
         half, most = half_width(n) / 5, furthest(n) / 5
         dn.line([pixel(a), pixel(b)], fill=1, width=round(2 * half))
@@ -452,25 +452,52 @@ def carriageway(sq, src, network, stats):
                            (x + uz * side + ux * 36, z - ux * side + uz * 36), (x - uz * side + ux * 36, z + ux * side + uz * 36)], fill=1)
     for k in network["kerbs"]:
         dw.line([pixel(p) for p in k["line"]], fill=1, width=2)
-    sq.centrelines = []
+    for e in network["pavements"]:
+        if e["kind"] == "steps":
+            pts = [pixel(p) for p in e["line"]]
+            dw.line(pts, fill=1, width=2)
+            ds.line(pts, fill=1, width=2)
+    all_centrelines = []
     for f in json.loads(src.read("streets.geojson"))["features"]:
         p, g = f["properties"], f["geometry"]
         if g is None or p.get("active") in (False, "false") or p.get("date_dropped"):
             continue
         for line in g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]:
-            sq.centrelines.append([cells(*q[:2]) for q in line])
-            dp.line([pixel(q) for q in sq.centrelines[-1]], fill=1, width=3)
-    near = np.asarray(near)
+            all_centrelines.append([cells(*q[:2]) for q in line])
+            dp.line([pixel(q) for q in all_centrelines[-1]], fill=1, width=3)
+    reach_arr = np.asarray(reach)
+    # Keep only DataSF centrelines that run beyond every OSM road's reach (paper streets, not drivable roads).
+    sq.centrelines = []
+    for line in all_centrelines:
+        pts = np.asarray(line, float)
+        if len(pts) < 2:
+            continue
+        run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+        if run[-1] < 20:
+            continue
+        t = np.arange(0, run[-1] + 1e-6, 10.0)
+        px = np.rint((np.interp(t, run, pts[:, 0]) - h[10]) / 5).astype(int)
+        pz = np.rint((np.interp(t, run, pts[:, 1]) - h[11]) / 5).astype(int)
+        ok = (px >= 0) & (px < tw) & (pz >= 0) & (pz < tw)
+        if ok.any() and (~reach_arr[pz[ok], px[ok]]).any():
+            sq.centrelines.append(line)
+    steep = np.zeros((tw, tw), bool)
+    if getattr(sq, "ground", None) is not None:
+        gy, gx = np.gradient(sq.ground.astype(np.float32) / 10.0)
+        slope_1m = np.hypot(gx, gy)
+        slope_2 = np.repeat(np.repeat(slope_1m[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
+        steep = (slope_2 > 0.40) & ~grow(np.asarray(axis), 4)
+    near = np.asarray(near) & ~np.asarray(steps_mask) & ~steep
     past = np.asarray(past) & ~near
-    free = road & ~np.asarray(walls) & np.asarray(reach)
+    free = road & ~(np.asarray(walls) | steep) & reach_arr
     mine = np.asarray(axis) & road
     # A DataSF centreline is a paper street's only beyond every OSM road's reach. Seeded nearer, its front won the race to
     # the lanes beside OSM's axis and paved them over in strips (out of the Broadway Tunnel's portals, #704).
-    theirs = np.asarray(paper) & ~np.asarray(reach) & road & ~mine
+    theirs = np.asarray(paper) & ~reach_arr & road & ~mine
     for _ in range(36):  # as far as the bake grows a carriageway (18 m)
         mine = grow(mine) & free & ~theirs & ~past
         theirs = grow(theirs) & free & ~mine
-    mine = grow(mine) & road & np.asarray(reach) & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
+    mine = grow(mine) & road & reach_arr & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
     demote = road & ~mine & ~near
     with src.open("naip.png") as f:
         red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
@@ -483,9 +510,9 @@ def carriageway(sq, src, network, stats):
     stats["carriagewayToPavement"] = int((demote & ~leafy).sum())
     stats["carriagewayToGrass"] = int((demote & leafy).sum())
     # The paving of paper streets and stairways: what was carriageway, and pavement out of every OSM road's reach.
-    sq.paper = demote | (((sq.cls & 7) == 1) & ~np.asarray(reach))
+    sq.paper = demote | (((sq.cls & 7) == 1) & ~reach_arr)
     # Within 15 m of a DataSF centreline that runs where no OSM road does: a paper street's right of way and its banks.
-    sq.alongside = grow(np.asarray(paper) & ~near, 30)
+    sq.alongside = grow(np.asarray(paper) & ~reach_arr, 30)
 
 
 def ground_samples(sq, px):

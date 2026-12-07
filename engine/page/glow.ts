@@ -5,7 +5,7 @@
 // The spells' own finishing (#226, after Small Magic's page.js, MIT): what the Cleave, a blast, a singularity and
 // stopped time do to the whole picture (`PostFx`). It is a second shader module and pipeline, used only in a frame
 // some effect is on: with none, or with no `fx` given, the plain pass below draws exactly as it always has.
-import { shader, type Gpu, type Offscreen, BLOOM_DAY_MATTE_OVER, BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER, NEAR, FAR } from '../probe/gpu.ts'
+import { shader, withShader, type Gpu, type Offscreen, BLOOM_DAY_MATTE_OVER, BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER, NEAR, FAR } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import {
   BRIGHT_ALBEDO_WGSL,
@@ -1198,7 +1198,6 @@ export type GlowPass = GlowDraw & {
 /** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, SDR tone mapping, and optional rain. */
 export async function glow(gpu: Gpu): Promise<GlowPass> {
   const { device } = gpu
-  const [module, portalModule, rainModule] = await Promise.all([shader(device, 'glow', codeOf(gpu.canF16)), shader(device, 'glow portal', PORTAL_CODE), shader(device, 'rain', RAIN)])
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
@@ -1213,22 +1212,40 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
-  const make = (entryPoint: string, format: GPUTextureFormat) => device.createRenderPipelineAsync({ label: `glow ${entryPoint}`, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint, targets: [{ format }] } })
+  const basePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const small: GPUTextureFormat = 'rgba16float'
-  const [bright, blur, last, down, lastPortal] = await Promise.all([
-    make('bright', small), make('blur', small), make('last', gpu.format), make('down', small),
-    device.createRenderPipelineAsync({ label: 'glow lastPortal', layout: device.createPipelineLayout({ bindGroupLayouts: [layout, portalLayout] }), vertex: { module: portalModule, entryPoint: 'vs' }, fragment: { module: portalModule, entryPoint: 'lastPortal', targets: [{ format: gpu.format }] } }),
-  ])
+  const [bright, blur, last, down, add] = await withShader(device, 'glow', codeOf(gpu.canF16), (module) => {
+    const make = (entryPoint: string, format: GPUTextureFormat) => device.createRenderPipelineAsync({ label: `glow ${entryPoint}`, layout: basePipeLayout, vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint, targets: [{ format }] } })
+    return Promise.all([
+      make('bright', small), make('blur', small), make('last', gpu.format), make('down', small),
+      device.createRenderPipelineAsync({ label: 'glow add', layout: basePipeLayout, vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'plain', targets: [{ format: small, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] }, primitive: { topology: 'triangle-list' } }),
+    ])
+  })
   const portalBlock = device.createBuffer({ label: 'glow portal', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const portalBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   const portalScratch = new Float32Array(4)
-  const add = await device.createRenderPipelineAsync({ label: 'glow add', layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'plain', targets: [{ format: small, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] }, primitive: { topology: 'triangle-list' } })
+  // Portal and rain pipelines compile lazily via createRenderPipelineAsync on first use so boot pays zero extra modules.
+  let lastPortal: GPURenderPipeline | null = null, lastPortalMaking = false
+  const warmPortal = () => {
+    if (lastPortal || lastPortalMaking) return
+    lastPortalMaking = true
+    void shader(device, 'glow portal', PORTAL_CODE)
+      .then((portalModule) => device.createRenderPipelineAsync({ label: 'glow lastPortal', layout: device.createPipelineLayout({ bindGroupLayouts: [layout, portalLayout] }), vertex: { module: portalModule, entryPoint: 'vs' }, fragment: { module: portalModule, entryPoint: 'lastPortal', targets: [{ format: gpu.format }] } }))
+      .then((p) => { lastPortal = p }, (e) => { lastPortalMaking = false; console.error('glow lastPortal pipeline failed', e) })
+  }
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
   const wet = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
-  const falling = await device.createRenderPipelineAsync({
-    label: 'rain', layout: device.createPipelineLayout({ bindGroupLayouts: [wet] }), vertex: { module: rainModule, entryPoint: 'vs' },
-    fragment: { module: rainModule, entryPoint: 'falling', targets: [{ format: gpu.format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-  })
+  let falling: GPURenderPipeline | null = null, fallingMaking = false
+  const warmRain = () => {
+    if (falling || fallingMaking) return
+    fallingMaking = true
+    void shader(device, 'rain', RAIN)
+      .then((rainModule) => device.createRenderPipelineAsync({
+        label: 'rain', layout: device.createPipelineLayout({ bindGroupLayouts: [wet] }), vertex: { module: rainModule, entryPoint: 'vs' },
+        fragment: { module: rainModule, entryPoint: 'falling', targets: [{ format: gpu.format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
+      }))
+      .then((p) => { falling = p }, (e) => { fallingMaking = false; console.error('glow rain pipeline failed', e) })
+  }
   const rainBlock = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const rainBind = device.createBindGroup({ layout: wet, entries: [{ binding: 0, resource: { buffer: rainBlock } }] })
 
@@ -1995,7 +2012,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       p.setBindGroup(1, lookBind)
       p.draw(3)
       p.end()
-    } else if (portal) {
+    } else if (portal && lastPortal) {
       let bg = portalBinds.get(portal.view)
       if (!bg) { bg = device.createBindGroup({ layout: portalLayout, entries: [{ binding: 0, resource: portal.view }, { binding: 1, resource: { buffer: portalBlock } }] }); portalBinds.set(portal.view, bg) }
       portalScratch[0] = portal.uvMax[0]; portalScratch[1] = portal.uvMax[1]
@@ -2007,14 +2024,21 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       p.setBindGroup(1, bg)
       p.draw(3)
       p.end()
-    } else pass(encoder, last, binds[3], to)
+    } else {
+      if (portal) warmPortal()
+      pass(encoder, last, binds[3], to)
+    }
     if (rain > 0) {
-      device.queue.writeBuffer(rainBlock, 0, new Float32Array([srcW, srcH, time, rain * 0.4]))
-      const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'load', storeOp: 'store' }] })
-      p.setPipeline(falling)
-      p.setBindGroup(0, rainBind)
-      p.draw(3)
-      p.end()
+      if (falling) {
+        device.queue.writeBuffer(rainBlock, 0, new Float32Array([srcW, srcH, time, rain * 0.4]))
+        const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'load', storeOp: 'store' }] })
+        p.setPipeline(falling)
+        p.setBindGroup(0, rainBind)
+        p.draw(3)
+        p.end()
+      } else {
+        warmRain()
+      }
     }
   }
 

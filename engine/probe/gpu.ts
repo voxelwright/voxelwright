@@ -347,13 +347,31 @@ export async function openGpu(): Promise<Gpu> {
   return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canTime, faults, ledger, onLost }
 }
 
-/** A shader module, or an error that says what the compiler said. */
-export async function shader(device: GPUDevice, label: string, code: string): Promise<GPUShaderModule> {
-  const module = device.createShaderModule({ label, code })
+/** Validates a shader module's compilation info and throws formatted WGSL errors if any. */
+export async function checkShader(module: GPUShaderModule, label: string): Promise<GPUShaderModule> {
   const info = await module.getCompilationInfo()
   const errors = info.messages.filter((m) => m.type === 'error')
   if (errors.length) throw new Error(`${label}: ${errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
   return module
+}
+
+/** A shader module, or an error that says what the compiler said. */
+export function shader(device: GPUDevice, label: string, code: string): Promise<GPUShaderModule> {
+  return checkShader(device.createShaderModule({ label, code }), label)
+}
+
+/**
+ * Starts `build(module)` immediately without waiting for the `getCompilationInfo()` IPC round-trip first,
+ * while still running `checkShader` concurrently so any WGSL syntax/type error surfaces with line numbers.
+ */
+export async function withShader<T>(device: GPUDevice, label: string, code: string, build: (module: GPUShaderModule) => Promise<T>): Promise<T> {
+  const module = device.createShaderModule({ label, code })
+  const check = checkShader(module, label)
+  const [result] = await Promise.all([
+    build(module).catch(async (err) => { await check; throw err }),
+    check,
+  ])
+  return result
 }
 
 /** Somewhere to draw: a colour texture and a depth texture, with an active viewport sub-rect (`size`) inside `allocSize`. */

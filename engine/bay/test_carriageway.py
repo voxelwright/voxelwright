@@ -133,5 +133,51 @@ class OwnLinesKept(unittest.TestCase):
         self.assertTrue(((sq.cls[rows, :] & 7) == 0).all(), f"lanes paved beside the DataSF line: {dict(stats)}")
 
 
+class CliffAndPaperCentrelines(unittest.TestCase):
+    """Regressions for 265 Union St (Union St & Calhoun Terrace):
+    (1) `carriageway` must not spill asphalt over `highway=steps` or down a >40% cliff beside a 1-lane alley;
+    (2) `paths` must only lay ground from paper-street centrelines, never from a drivable OSM road's centreline."""
+
+    def test_steps_and_cliff_demote_off_road_asphalt(self):
+        # A 1-lane north-south alley (like Calhoun Terrace) at E0+50 with a >40% cliff and steps 6 m east.
+        g = build_graph({
+            "1": ({"highway": "residential", "lanes": "1", "name": "Calhoun Terrace"}, [(E0 + 50, N - 30), (E0 + 50, N + 30)]),
+            "2": ({"highway": "steps"}, [(E0 + 56, N), (E0 + 70, N)]),
+        })
+        x, z = street_graph.cells(*lonlat(E0 + 50, N))
+        sq = FakeSquare(x - 500, z - 500)
+        sq.h[4], sq.h[5], sq.h[6], sq.h[7] = 10, sq.h[9] // 2 + 1, sq.h[10], sq.h[11]
+        sq.ground = np.full((sq.h[5], sq.h[5]), 570, np.int16)
+        # Drop ground at >40% east of x + 5.5 m (column 55 on 1 m grid).
+        for col in range(56, sq.h[5]):
+            sq.ground[:, col] = max(400, 570 - (col - 55) * 6)
+        carriageway(sq, grey_zip(sq.h[9]), g, Counter())
+        # East of the alley (6.5 m..9.5 m = px 113..119) must be demoted from ROAD (0) to pavement/grass.
+        self.assertTrue(((sq.cls[95:105, 113:120] & 7) != 0).all(), "cliff/steps east of 1-lane alley remained ROAD")
+
+    def test_drivable_osm_road_does_not_lay_paper_ground(self):
+        from street_detail import paths
+
+        # North-south drivable road at E0+50 (57.0 m), east-west paper street east of E0+50 along N (54.6 m).
+        g = build_graph({
+            "1": ({"highway": "residential", "lanes": "1", "name": "Calhoun Terrace"}, [(E0 + 50, N - 40), (E0 + 50, N + 40)]),
+        })
+        x, z = street_graph.cells(*lonlat(E0 + 50, N))
+        sq = FakeSquare(x - 500, z - 500)
+        sq.h[4], sq.h[5], sq.h[6], sq.h[7] = 10, sq.h[9] // 2 + 1, sq.h[10], sq.h[11]
+        sq.top = np.full((sq.h[9], sq.h[9]), -32768, np.int16)
+        sq.ground = np.full((sq.h[5], sq.h[5]), 546, np.int16)
+        sq.ground[:, :53] = 570  # road corridor at 57.0 m; hillside east of it at 54.6 m
+        datasf = [
+            [lonlat(E0 + 50, N - 40), lonlat(E0 + 50, N + 40)],  # drivable Calhoun Terrace
+            [lonlat(E0 + 50, N), lonlat(E0 + 120, N)],            # paper street Union St UPROW
+        ]
+        stats = Counter()
+        carriageway(sq, grey_zip(sq.h[9], datasf), g, stats)
+        paths(sq, g, stats)
+        # 7 m east of Calhoun Terrace, 8.5 m south of Union St UPROW (gx=57, gz=58): must NOT jump to 57.0 m.
+        self.assertLess(int(sq.ground[58, 57]), 555, f"drivable road raised hillside to {sq.ground[58, 57]}")
+
+
 if __name__ == "__main__":
     unittest.main()
