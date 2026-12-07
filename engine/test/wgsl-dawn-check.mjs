@@ -57,7 +57,8 @@ try {
       MARK_RAIN_WGSL,
       ASPHALT_LOOK_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
-      MARKS: 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
+      MARKS: 'const SHADE_CUT: u32 = 0u;\nvar<private> tally: u32 = 0u;\n'
+        + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
 

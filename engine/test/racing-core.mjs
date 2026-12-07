@@ -20,6 +20,7 @@ import {
   buildBeaconMesh, createFlares,
 } from '../page/racing/checkpoints.ts'
 import { worldBounds } from '../sf/corridor-shots.mjs'
+import { latLonToWorldM } from '../sf/places.mjs'
 
 const failures = []
 let passed = 0
@@ -54,9 +55,9 @@ await test("SF's box in world metres is the corners of SF_BOUNDS by sf/places.mj
   assert.deepEqual(box, { x: [...SF_WORLD_BOX.x], z: [...SF_WORLD_BOX.z] })
 })
 
-await test('each course goes where it says: the sprint ends on Russian Hill, the circuit runs Grant, Montgomery and Market, the open race ends at the Golden Gate', () => {
+await test('each course goes where it says: the sprint runs down Hyde Street, the circuit runs Grant, Montgomery and Market, the open race ends at the Golden Gate', () => {
   const sprint = courseById(doc, 'bay-to-broadway')
-  assert.deepEqual(sprint.checkpoints.map((g) => g.road.name), ['The Embarcadero', 'Broadway', 'Broadway', 'Columbus Avenue'])
+  assert.deepEqual(sprint.checkpoints.map((g) => g.road.name), ['The Embarcadero', 'Broadway', 'Broadway', 'Columbus Avenue', 'Hyde Street'])
   assert.equal(sprint.finish.road.name, 'Hyde Street')
   const bore = sprint.checkpoints.find((g) => g.id === 'tunnel-bore')
   assert.ok(bore.road.tunnel && bore.covered && bore.floorM > 39 && bore.floorM < 55, 'the tunnel gate is in the bore, at its floor')
@@ -67,6 +68,38 @@ await test('each course goes where it says: the sprint ends on Russian Hill, the
   assert.ok(open.checkpoints.some((g) => g.road.name === 'Lombard Street') && open.finish.id === 'golden-gate-approach')
   // The finish lies west of every open gate: the Golden Gate approach is the far end of the city.
   assert.ok(open.checkpoints.every((g) => g.at[0] > open.finish.at[0] + 1500))
+})
+
+// Bay to Broadway's two ends (#704, Gate 3): it starts on the northbound Embarcadero in front of the Ferry Building, and
+// it finishes going down Hyde Street to the Bay, north of Chestnut, not up it to Lombard.
+// The clock tower: the hero's centre, then FB_TOWER_W (17.5 m, core/src/heroes.rs) towards Market Street, which is the
+// quay axis (`at` to `toward`, southeast) turned a quarter, as heroes.rs defines the building's frame.
+const FERRY_TOWER = (() => {
+  const h = JSON.parse(readFileSync(join(ROOT, 'engine/sf/heroes.json'), 'utf8')).find((x) => x.name === 'Ferry Building')
+  const [cx, cz] = latLonToWorldM(h.at[0], h.at[1]), [tx, tz] = latLonToWorldM(h.toward[0], h.toward[1])
+  const l = Math.hypot(tx - cx, tz - cz), ux = (tx - cx) / l, uz = (tz - cz) / l
+  return [cx - uz * 17.5, cz + ux * 17.5]
+})()
+const START_FERRY_M = 60
+/** Hyde Street, then the way down: the last gate is on Hyde at Chestnut and the finish lies 300 m or more north of it (z counts south). */
+const finishesDownHyde = (c) => {
+  const turn = c.checkpoints.at(-1)
+  return c.finish.road.name === 'Hyde Street' && turn.id === 'chestnut-hyde' && turn.road.name === 'Hyde Street' && c.finish.at[1] < turn.at[1] - 300
+}
+const startsAtFerry = (c) => Math.hypot(c.start.at[0] - FERRY_TOWER[0], c.start.at[1] - FERRY_TOWER[1]) <= START_FERRY_M
+
+await test(`Bay to Broadway starts within ${START_FERRY_M} m of the Ferry Building's clock tower and finishes down Hyde Street north of Chestnut`, () => {
+  const sprint = courseById(doc, 'bay-to-broadway')
+  const away = Math.hypot(sprint.start.at[0] - FERRY_TOWER[0], sprint.start.at[1] - FERRY_TOWER[1])
+  assert.ok(startsAtFerry(sprint), `the start is ${away.toFixed(1)} m from the Ferry Building's clock tower (${FERRY_TOWER.map((v) => v.toFixed(1))})`)
+  assert.equal(sprint.start.road.name, 'The Embarcadero')
+  assert.ok(finishesDownHyde(sprint), 'the last gate is on Hyde at Chestnut and the finish is well north of it, on Hyde')
+  assert.ok(sprint.finish.at[1] > 65000 && sprint.finish.at[1] < 65600, 'the finish is at Beach Street, by Aquatic Park')
+  // The control: the course as it was (rev 2: the start near Washington Street, the finish at Hyde and Lombard) fails both.
+  const was = clone(sprint)
+  was.start.at = [53213.5, 66524.4]; was.checkpoints.pop()
+  was.finish = { id: 'russian-hill-crest', label: 'was', at: [51091.8, 65995], radiusM: 12, road: { name: 'Hyde Street', highway: 'tertiary', tunnel: false, segment: [[51091.8, 65995], [51093.1, 66002.3]] } }
+  assert.ok(!startsAtFerry(was) && !finishesDownHyde(was), 'control: the old start and the old finish are refused')
 })
 
 await test('the check refuses a gate in cells, a gate with x and z swapped, a gate off its road, a sprint of two laps, a tunnel gate with no floor, two gates on top of each other', () => {
@@ -116,12 +149,12 @@ await test(`every gate, start and shortcut is on its road in the ${whole ? 'whol
   if (whole) assert.equal(unchecked, 0)
   assert.ok(checked >= (whole ? 30 : 8))
   // And it does catch a gate moved off its road, or a tunnel gate set on the street over the bore.
-  const moved = clone(doc.courses[0]); moved.finish.at = [moved.finish.at[0] + 80, moved.finish.at[1]] // along Lombard, off Hyde
-  assert.match(crossCheckRoads(moved, roads, { covers }).problems.join('\n'), /russian-hill-crest: \d+\.\d m from Hyde Street/)
+  const moved = clone(doc.courses[0]); moved.finish.at = [moved.finish.at[0] + 80, moved.finish.at[1]] // along Beach Street, off Hyde
+  assert.match(crossCheckRoads(moved, roads, { covers }).problems.join('\n'), /hyde-beach: \d+\.\d m from Hyde Street/)
   const surface = clone(doc.courses[0]); surface.checkpoints[2].road.tunnel = true
   const noBore = roads.filter((r) => !r.tunnel)
   assert.match(crossCheckRoads(surface, noBore, { covers }).problems.join('\n'), /tunnel-bore: no tunnel of Broadway/)
-  assert.ok(covers([51091.8, 65995]) && covers([51540.9, 66564.3]), 'the crest and the bore are in pilot squares too')
+  assert.ok(covers([51073.4, 65886]) && covers([51540.9, 66564.3]), 'the Chestnut gate and the bore are in pilot squares too')
 })
 
 // ── A small course for the race's own rules: gates along x, 100 m apart ──

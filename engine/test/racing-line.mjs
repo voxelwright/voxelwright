@@ -13,11 +13,12 @@
 //   node test/racing-line.mjs
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { J_ALLEY, J_ONEWAY, J_PASSAGE, J_PLAZA, J_SHORTCUT, JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
-import { CELLS_PER_M, keepRightCells, racingLine } from '../page/features/racing.ts'
+import { CELLS_PER_M, RIVALS, gateNodes, keepRightCells, racingLine, slotEdge } from '../page/features/racing.ts'
+import { RIVAL_ARCHETYPES, RivalPack } from '../page/racing/rivals.ts'
 import { parseCourses } from '../page/racing/courses.ts'
 import { LANE_WIDTH_CELLS } from '../page/traffic-ai.ts'
 
@@ -58,6 +59,12 @@ for (const [name, dir] of graphs) {
   console.log(`1-2. Bay to Broadway's line on the ${name}`)
   const g = graphOf(dir), router = new JunctionRouter(g)
   const line = racingLine(router, course)
+  // The pilot squares are six of the city's; Bay to Broadway's two ends (the Ferry Building, Hyde at Beach) lie outside
+  // them, so a course that cannot route there is not a fault of the course. The staged release holds the whole city.
+  const squares = new Set(readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)))
+  const inSquares = ([x, z]) => squares.has(`${((Math.floor((x + 500_000 - 700) / 1000) * 1000 + 700) / 1000).toFixed(1)}_${((Math.floor((4_250_000 - z - 500) / 1000) * 1000 + 500) / 1000).toFixed(1)}`)
+  const outside = [course.start, ...course.checkpoints, course.finish].filter((p) => !inSquares(p.at))
+  if (!line && outside.length) { console.log(`     (${outside.length} of the course's points lie outside the ${name}: not routed there)`); continue }
   check(!!line, `the course routes on the ${name}`)
   if (!line) continue
   // Every edge segment, bucketed by 50 m.
@@ -117,6 +124,41 @@ for (const [name, dir] of graphs) {
   check(worst >= KEEP_RIGHT_MIN_M, `every two-way sample stands ${KEEP_RIGHT_MIN_M} m or more right of the centre line (least ${worst.toFixed(2)} m${worstAt ? ` at x ${worstAt[0]} z ${worstAt[1]}, ${worstAt[2]} m along` : ''})`)
   check(leftOf === 0, `no sample stands left of a two-way road's centre line (${leftOf})`)
   check(movedOneWay === 0, `a one-way road's or a shortcut's samples stay on the drawn line (${movedOneWay} moved)`)
+
+  // 4. The rivals read the same course: `gateNodes` sends each pack car through every gate, so the pack runs the way
+  // the line does. Four rivals driven by the pack from the start (no street cars carry them here) take the Chestnut
+  // gate and then stay on Hyde Street down to the finish. (The police, `PursuitDirector`, read no course: they take the
+  // router and the player's place, and chase wherever the player drives.)
+  const cell = (m) => m * CELLS_PER_M
+  const heading = Math.atan2(-Math.cos((course.start.headingDeg * Math.PI) / 180), Math.sin((course.start.headingDeg * Math.PI) / 180))
+  const startEdge = router.nearest(cell(course.start.at[0]), cell(course.start.at[1]), 600, 0, Math.cos(heading), Math.sin(heading))
+  const gateJunctions = startEdge >= 0 ? gateNodes(router, course, g.edgeFrom[startEdge]) : null
+  check(!!gateJunctions && gateJunctions.length === course.checkpoints.length + 1, `the rivals' junctions: one for every gate and the finish (${gateJunctions?.length ?? 0} of ${course.checkpoints.length + 1})`)
+  if (gateJunctions) {
+    const turn = course.checkpoints.at(-1), end = course.finish
+    const pack = new RivalPack(router, Array.from({ length: RIVALS }, (_, i) => ({ archetype: RIVAL_ARCHETYPES[i % RIVAL_ARCHETYPES.length], seed: 101 + i * 17 })))
+    check(pack.start(gateJunctions, g.edgeFrom[startEdge], -1, 0), 'the pack plans its first leg')
+    for (let i = 0; i < RIVALS; i++) { pack.street[i] = 0; slotEdge(pack, i, { x: cell(course.start.at[0]), z: cell(course.start.at[1]), heading }) }
+    pack.held = false
+    const toTurn = Array(RIVALS).fill(Infinity), straySince = Array(RIVALS).fill(0)
+    /** Metres from (x, z) to the segment from the Chestnut gate to the finish: Hyde Street runs straight between them. */
+    const hyde = (x, z) => {
+      const ax = turn.at[0], az = turn.at[1], dx = end.at[0] - ax, dz = end.at[1] - az, u = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)))
+      return Math.hypot(ax + u * dx - x, az + u * dz - z)
+    }
+    let ms = 0
+    while (ms < 20 * 60_000 && !Array.from({ length: RIVALS }, (_, i) => pack.finished(i)).every(Boolean)) {
+      ms += 50; pack.step(ms)
+      for (let i = 0; i < RIVALS; i++) {
+        const x = pack.x[i] / CELLS_PER_M, z = pack.z[i] / CELLS_PER_M
+        if (!pack.finished(i)) { toTurn[i] = Math.min(toTurn[i], Math.hypot(x - turn.at[0], z - turn.at[1])); if (toTurn[i] <= turn.radiusM && hyde(x, z) > 25) straySince[i]++ }
+      }
+    }
+    const done = Array.from({ length: RIVALS }, (_, i) => pack.finished(i)).filter(Boolean).length
+    check(done === RIVALS, `all ${RIVALS} rivals finish (${(ms / 60000).toFixed(1)} min)`)
+    check(toTurn.every((d) => d <= turn.radiusM), `every rival takes the Chestnut gate (closest ${toTurn.map((d) => d.toFixed(1)).join(', ')} m)`)
+    check(straySince.every((n) => n === 0), `after that gate no rival leaves Hyde Street (${straySince.reduce((a, b) => a + b, 0)} samples more than 25 m off it)`)
+  }
 }
 
 console.log(failures.length ? `\nracing-line: ${failures.length} failed` : '\nracing-line: all passed')
