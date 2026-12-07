@@ -599,7 +599,8 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   // Rough dielectrics (earth, sand, grass, brick) scatter ambient via skylight/bounce rather than mirror IBL;
   // metallics and smooth dielectrics retain full GGX specular & hemisphere environment reflection.
   let specEnergy = mix(1.0 - 0.78 * r * r, 1.0, metallic);
-  let envWeight = mix((1.0 - r) * (1.0 - r), 0.35 + 0.65 * (1.0 - r), metallic) * skyLit;
+  let omR = 1.0 - r;
+  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
   ${useF16 ? `let alb = vec3<f16>(min(max(albedo, vec3f(0.0)), vec3f(60000.0)));
   let met = f16(clamp(metallic, 0.0, 1.0));
   let f0 = mix(vec3<f16>(0.04h), alb, met);
