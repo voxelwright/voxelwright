@@ -14,6 +14,7 @@ export const TOOL_ICONS: Record<string, string> = {
   'Big charge': '<rect x="6" y="3" width="38" height="8" rx="2.5"/><rect x="6" y="12" width="38" height="8" rx="2.5"/><rect x="6" y="21" width="38" height="8" rx="2.5"/><rect x="21" y="1" width="6" height="30" rx="1" fill-opacity=".55"/><path d="M44 16c5 0 8-3 9-8" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M55 1l1.4 3.6L60 6l-3.6 1.4L55 11l-1.4-3.6L50 6l3.6-1.4z"/>',
   Cannon: '<path d="M6 9.5L50 6h6v12h-6L6 20.5a5.5 5.5 0 0 1 0-11z"/><path fill-rule="evenodd" d="M24 14a9 9 0 1 1 0 18a9 9 0 0 1 0-18zm0 6a3 3 0 1 0 0 6a3 3 0 0 0 0-6z"/><path d="M33 26h18v4H31z"/>',
   Torch: '<rect x="4" y="9" width="17" height="21" rx="5"/><rect x="9" y="5" width="7" height="5" rx="1"/><path d="M21 13h15l3 2v3l-3 2H21z"/><path d="M40 16.5C46 9 56 8 62 16.5C56 25 46 24 40 16.5z"/><path d="M44 16.5c3-3 7-3.5 10 0c-3 3.5-7 3-10 0z" fill-opacity=".45"/>',
+  Fireball: '<circle cx="42" cy="16" r="10"/><path d="M36 7C25 7 15 11 4 16c11 5 21 9 32 9c-4-3-6-6-6-9s2-6 6-9z" fill-opacity=".65"/><path d="M26 11c-7 1-14 3-20 5c6 2 13 4 20 5c-2-1.5-3-3.2-3-5s1-3.5 3-5z" fill-opacity=".45"/><circle cx="44" cy="15" r="4" fill-opacity=".4"/>',
   Cleave: CLEAVE,
   // The cutter the Cleave replaces: the same picture, for whoever still names tool 6 so.
   Cutter: CLEAVE,
