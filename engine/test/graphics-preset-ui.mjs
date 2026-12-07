@@ -1,11 +1,12 @@
-// The Settings' Graphics preset (#704, #811 follow-up, page/realm-ui.ts) in real headless Chrome, with no GPU and no world:
+// The Settings' Graphics & Screen tabs (#704, #811 follow-up, page/realm-ui.ts) in real headless Chrome, with no GPU and no world:
 // the real panel over the real pacing feature and graphics-setup.ts, at a desk's size and a phone's.
-//   - Preset is Min, Med, High, Ultra and Custom, plus an Auto-detect button;
-//   - On boot (or after clicking Auto-detect), Auto-detect runs and shows the detected tier; Custom's controls stay hidden;
-//   - Choosing Min/Med/High/Ultra updates the active tier and clears Auto; clicking Auto-detect re-detects and restores Auto;
-//   - With Custom, Graphics features (Shadows, Reflections, Clouds/fog/AO, GI, Fast mode), FPS limit, Dynamic resolution,
-//     Upscaling and Motion blur show cleanly; a typed 500 is kept as 360, 45 as 45;
-//   - Returning to a preset puts its values back and hides Custom's controls again.
+//   - Graphics tab holds Preset (Min, Med, High, Ultra and Custom) plus an Auto-detect button;
+//   - On boot (or after clicking Auto-detect), Auto-detect runs and shows the detected tier; Custom's Graphics features stay hidden;
+//   - Choosing Min/Med/High/Ultra updates the active tier and clears Auto without overwriting Screen settings;
+//   - With Custom, Graphics features (Shadows, Reflections, Clouds/fog/AO, GI, Fast mode) show cleanly;
+//   - Screen tab always shows Dynamic resolution, Upscaling, Sharpness, Motion blur and FPS limit, and editing any of
+//     them updates Screen state without switching Graphics Preset to Custom; a typed 500 is kept as 360, 45 as 45;
+//   - Returning to a preset puts its Graphics features back and hides Custom's Graphics features again.
 //
 //   node test/graphics-preset-ui.mjs [--shots dir [--chrome]]
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -29,13 +30,11 @@ const HARNESS = `<!doctype html>
   import { QUALITY_SPECS, QUALITY_TIERS, qualityFeaturesOf } from '/page/perf-mode.ts'
   import { pacingFeature as pacing } from '/page/features/pacing.ts'
   pacing.init({ tier: 'desktop', blur: () => {}, storage: null })
-  let activeTier = 'high', activeFeatures = qualityFeaturesOf('high'), scale = 0.75, auto = true, upscale = 'tsr'
+  let activeTier = 'high', activeFeatures = qualityFeaturesOf('high'), scale = 0.75, auto = true, upscale = 'tsr', sharpness = 0.3
   const choice = createGraphicsSetup({
     pacing,
     detect: () => 'high',
     applyTier: (tier, features) => { activeTier = tier; activeFeatures = { ...features } },
-    dynamicResolution: () => { auto = true },
-    upscaler: (mode) => { upscale = mode },
   }, () => {}, 'high')
   choice.load(null)
   const presets = [{ id: 'auto', label: 'Dynamic', shortLabel: 'Auto', auto: true, scale: null }, { id: 'native', label: 'Native AA', shortLabel: 'Native', auto: false, scale: 1 }, { id: 'quality', label: 'Quality (67%)', shortLabel: 'Quality', auto: false, scale: 0.67 }, { id: 'balanced', label: 'Balanced (59%)', shortLabel: 'Balanced', auto: false, scale: 0.59 }, { id: 'performance', label: 'Performance (50%)', shortLabel: 'Perf', auto: false, scale: 0.5 }, { id: 'ultra', label: 'Ultra Perf (35%)', shortLabel: 'Ultra', auto: false, scale: 0.35 }]
@@ -61,18 +60,18 @@ const HARNESS = `<!doctype html>
         if (to.autoDetect) choice.autoDetect()
         if (to.setup) choice.choose(to.setup)
         if (to.features) choice.setFeatures(to.features)
-        if (to.limit) { choice.custom(); choice.setLimit(to.limit) }
-        if (to.auto !== undefined || to.scale !== undefined) { choice.custom(); if (to.auto !== undefined) auto = to.auto; if (to.scale !== undefined) { scale = to.scale; auto = false } }
+        if (to.limit) choice.setLimit(to.limit)
+        if (to.auto !== undefined || to.scale !== undefined) { if (to.auto !== undefined) auto = to.auto; if (to.scale !== undefined) { scale = to.scale; auto = false } }
       },
     },
-    motionBlur: { get: () => pacing.motionBlur, set: (s) => { choice.custom(); pacing.setMotionBlur(s, false) } },
-    upscaler: { modes: ['tsr', 'easu', 'off'], presets, get: () => ({ mode: upscale, preset: auto ? 'auto' : 'custom', sharpness: 0.5, available: true }), setMode(m) { choice.custom(); upscale = m }, setPreset() { choice.custom() }, setSharpness() { choice.custom() } },
+    motionBlur: { get: () => pacing.motionBlur, set: (s) => { pacing.setMotionBlur(s, false) } },
+    upscaler: { modes: ['tsr', 'easu', 'off'], presets, get: () => ({ mode: upscale, preset: auto ? 'auto' : 'custom', sharpness, available: true }), setMode(m) { upscale = m }, setPreset(id) { const p = presets.find((x) => x.id === id); if (p && p.scale !== null) { scale = p.scale; auto = false } }, setSharpness(s) { sharpness = s } },
   }
   const watchers = new Set()
   const ui = realmControls({ march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 }, controls: input(document.getElementById('c'), { phone: matchMedia('(pointer: coarse)').matches }), hour: () => 12, setHour() {}, east: () => 0, tools: ['Hammer', 'Charge'], tool: () => 0, pickTool() {}, reset() {}, watch: (fn) => void watchers.add(fn), graphics })
   const frame = (now) => { pacing.due(now); for (const fn of watchers) fn(16); requestAnimationFrame(frame) }
   requestAnimationFrame(frame)
-  window.__ui = ui; window.__choice = choice; window.__pacing = pacing; window.__tier = () => activeTier; window.__features = () => activeFeatures; window.__upscale = () => upscale; window.__probeCalls = () => probeCalls; window.__finishProbe = () => finishProbe?.()
+  window.__ui = ui; window.__choice = choice; window.__pacing = pacing; window.__tier = () => activeTier; window.__features = () => activeFeatures; window.__upscale = () => upscale; window.__sharpness = () => sharpness; window.__auto = () => auto; window.__scale = () => scale; window.__probeCalls = () => probeCalls; window.__finishProbe = () => finishProbe?.()
   window.__ready = true
 </script></body></html>`
 
@@ -105,7 +104,11 @@ try {
         text: texts.join('\n'),
         limit: { shown: !!document.querySelector('#realm .fps-limit') && shown(document.querySelector('#realm .fps-limit')), keys: [...document.querySelectorAll('#realm input[name=realm-limit]')].map((el) => el.parentElement.textContent.trim()), typed: (() => { const el = document.querySelector('#realm input.limit-fps'); return el ? { shown: shown(el), min: el.min, max: el.max } : null })(), hint: document.querySelector('#realm .limit-hint')?.textContent ?? '', here: document.querySelector('#realm output.fps-here')?.value ?? '' },
         toggles: { shown: shown(document.querySelector('#realm .gfx-toggles')), keys: [...document.querySelectorAll('#realm input.gfx-feature')].map((el) => ({ feature: el.dataset.feature, checked: el.checked })) },
-        dyn: shown(document.querySelector('#realm .res-auto')), blur: shown(document.querySelector('#realm .blur-amount')),
+        dyn: shown(document.querySelector('#realm .res-auto')),
+        upscale: shown(document.querySelector('#realm .res-upscale')),
+        sharp: shown(document.querySelector('#realm .res-sharpness')),
+        blur: shown(document.querySelector('#realm .blur-amount')),
+        tabs: [...document.querySelectorAll('#realm .esc-tab')].map((el) => ({ id: el.dataset.tab, label: el.textContent.trim(), inside: (() => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && el.scrollWidth <= el.clientWidth + 1 })() })),
         setup: window.__choice.setup, autoDetected: window.__choice.autoDetected,
         fits: (() => { const r = panel.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, h: innerHeight, w: innerWidth, right: r.right } })(),
       }
@@ -114,10 +117,11 @@ try {
     const shoot = async (name) => { if (shots) await p.waitForTimeout(4000); if (shots) await p.screenshot({ path: join(shots, `${size}-${name}.png`), timeout: 120_000 }) }
 
     let s = await read()
+    check(s.tabs.map((t) => t.id).join() === 'world,graphics,screen,controls,comfort,system' && s.tabs.every((t) => t.inside), `${size}: 6 tabs with Screen separated from Graphics, all labels fit (${s.tabs.map((t) => t.id).join(', ')})`)
     check(s.setupValues.join() === 'min,med,high,ultra,custom' && s.setupLabels.join() === 'Min,Med,High,Ultra,Custom', `${size}: Preset has Min, Med, High, Ultra and Custom (${s.setupLabels.join(', ')})`)
     check(s.setupChecked.join() === 'high' && s.autoDetected && s.autoText === 'Auto (High)' && s.autoBtnShown, `${size}: opens with pre-boot Auto-detect (High), Auto-detect button shown (${s.autoText})`)
-    check(!NO_FPS.test(s.text), `${size}: Auto preset shows no frame-rate number`)
-    check(!s.limit.shown && !s.toggles.shown && !s.dyn && !s.blur, `${size}: Preset hides Custom controls`)
+    check(!NO_FPS.test(s.text), `${size}: Graphics Auto preset shows no frame-rate number`)
+    check(!s.limit.shown && !s.toggles.shown && !s.dyn && !s.upscale && !s.sharp && !s.blur, `${size}: Graphics tab hides Custom features and holds no Screen controls`)
     await shoot('high-auto')
 
     await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=high]').click())
@@ -129,8 +133,8 @@ try {
     await p.waitForTimeout(100)
     s = await read()
     check(s.setup === 'min' && s.setupChecked.join() === 'min' && !s.autoDetected && s.autoText === '', `${size}: Min is chosen manually and clears Auto label`)
-    check(await p.evaluate(() => window.__features().fastShade === true && window.__upscale() === 'off' && window.__pacing.motionBlur === 0), `${size}: Min sets fastShade, upscaler off, motion blur 0`)
-    check(!s.limit.shown && !s.toggles.shown, `${size}: Min hides Custom controls`)
+    check(await p.evaluate(() => window.__features().fastShade === true && window.__upscale() === 'tsr' && window.__pacing.motionBlur === 1), `${size}: Min sets fastShade without overwriting Screen upscaler or motion blur`)
+    check(!s.limit.shown && !s.toggles.shown, `${size}: Min hides Custom features`)
     await shoot('min')
 
     await p.evaluate(() => document.querySelector('#realm button.auto-detect').click())
@@ -149,31 +153,82 @@ try {
     check(done.text === 'Auto-detect' && !done.disabled && done.busy === null && done.calls === 1, `${size}: Auto-detect button restores after probe and ignores duplicate clicks (${JSON.stringify(done)})`)
     s = await read()
     check(s.setup === 'high' && s.setupChecked.join() === 'high' && s.autoDetected && s.autoText === 'Auto (High)', `${size}: clicking Auto-detect restores detected High tier`)
-    check(await p.evaluate(() => window.__features().fastShade === false && window.__upscale() === 'tsr' && window.__pacing.motionBlur === 1), `${size}: Auto-detect restores TSR and motion blur`)
 
     await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=custom]').click())
     await p.waitForTimeout(150)
     s = await read()
     check(s.setup === 'custom' && s.setupChecked.join() === 'custom' && !s.autoDetected, `${size}: Custom is chosen`)
-    check(s.limit.shown && s.limit.keys.join('|') === 'Match display|30|60|120' && s.limit.typed?.shown && s.limit.typed.min === '20' && s.limit.typed.max === '360', `${size}: Custom shows FPS limit`)
-    check(/^\d+ fps on this display$/.test(s.limit.here), `${size}: Custom shows display rate ("${s.limit.here}")`)
-    check(s.toggles.shown && s.toggles.keys.map((k) => k.feature).join() === 'shadows,mirrors,volumetrics,gi,fastShade' && s.dyn && s.blur, `${size}: Custom shows feature switches, dynamic resolution and motion blur`)
+    check(s.toggles.shown && s.toggles.keys.map((k) => k.feature).join() === 'shadows,mirrors,volumetrics,gi,fastShade', `${size}: Custom shows Graphics feature switches`)
+    check(!s.limit.shown && !s.dyn && !s.upscale && !s.sharp && !s.blur, `${size}: Screen controls stay on Screen tab, not Graphics Custom`)
     check(s.fits.bottom <= s.fits.h && s.fits.top >= 0, `${size}: Custom's panel fits in window (${Math.round(s.fits.bottom)} of ${s.fits.h})`)
-    await shoot('custom')
+    await shoot('graphics-custom')
 
-    const lay = await p.evaluate(() => {
+    const gfxLay = await p.evaluate(() => {
       const sky = document.querySelector('#realm .sky'), shown = (el) => el.checkVisibility({ checkVisibilityCSS: true }) && el.getBoundingClientRect().height > 1
-      const heads = [...sky.querySelectorAll('.gfx-setup h3, .gfx-level h3, .fps-limit h3, .res-dynamic .r-title, .res-upscale h3, .blur-amount h3')].filter(shown).map((el) => el.textContent.trim())
+      const heads = [...sky.querySelectorAll('.part.gfx .gfx-setup h3, .part.gfx .gfx-level h3')].filter(shown).map((el) => el.textContent.trim())
       const looks = sky.querySelector('.realm-looks'), custom = sky.querySelector('.custom'), part = sky.querySelector('.part.gfx')
-      const groups = [...sky.querySelectorAll('.gfx-setup, .gfx-level, .fps-limit, .res-dynamic, .res-upscale, .blur-amount')].filter(shown).map((el) => el.getBoundingClientRect())
+      const groups = [...sky.querySelectorAll('.part.gfx .gfx-setup, .part.gfx .gfx-level')].filter(shown).map((el) => el.getBoundingClientRect())
       const gaps = groups.slice(1).map((r, i) => Math.round(r.top - groups[i].bottom))
       const keys = [...sky.querySelectorAll('.setups > label')].map((el) => { const r = el.getBoundingClientRect(), t = (el.querySelector('.vx-label') ?? el).getBoundingClientRect(); return { value: el.querySelector('input')?.value, w: Math.round(r.width * 10) / 10, inside: t.left >= r.left - 0.5 && t.right <= r.right + 0.5 } })
       return { heads, looksLast: !!looks && part.lastElementChild !== null && custom.compareDocumentPosition(looks) === Node.DOCUMENT_POSITION_FOLLOWING, gaps, keys }
     })
-    check(lay.heads.join('|') === 'Preset|Graphics features|FPS limit|Dynamic resolution|Upscaling|Motion blur', `${size}: Custom groups ordered cleanly (${lay.heads.join(', ')})`)
-    check(lay.looksLast, `${size}: Look theme and Loading screen are after Custom groups`)
-    check(lay.gaps.every((g) => g >= 8), `${size}: each group stands >= 8 px apart (${lay.gaps.join(', ')})`)
-    check(lay.keys.length === 5 && lay.keys.every((k) => k.inside), `${size}: all 5 Preset keys keep words inside (${JSON.stringify(lay.keys)})`)
+    check(gfxLay.heads.join('|') === 'Preset|Graphics features', `${size}: Graphics Custom groups ordered cleanly (${gfxLay.heads.join(', ')})`)
+    check(gfxLay.looksLast, `${size}: Look theme and Loading screen are after Custom groups`)
+    check(gfxLay.gaps.every((g) => g >= 8), `${size}: Graphics groups stand >= 8 px apart (${gfxLay.gaps.join(', ')})`)
+    check(gfxLay.keys.length === 5 && gfxLay.keys.every((k) => k.inside), `${size}: all 5 Preset keys keep words inside (${JSON.stringify(gfxLay.keys)})`)
+
+    await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=gi]').click())
+    check(await p.evaluate(() => window.__features().gi === false && window.__choice.setup === 'custom'), `${size}: toggling GI off keeps Custom`)
+    await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=ultra]').click())
+    await p.waitForTimeout(100)
+    s = await read()
+    check(s.setup === 'ultra' && !s.toggles.shown && !NO_FPS.test(s.text) && (await p.evaluate(() => window.__features().gi)) === true, `${size}: Ultra restores GI, hides Custom features`)
+
+    // Switch to Screen tab: Dynamic resolution, Upscaling, Sharpness, Motion blur and FPS limit are all shown directly.
+    await p.evaluate(() => document.querySelector('#esc-tab-screen')?.click())
+    await p.waitForTimeout(150)
+    s = await read()
+    check(s.dyn && s.upscale && s.sharp && s.blur && s.limit.shown && s.limit.keys.join('|') === 'Match display|30|60|120' && s.limit.typed?.shown && s.limit.typed.min === '20' && s.limit.typed.max === '360', `${size}: Screen tab shows Dynamic resolution, Upscaling, Sharpness, Motion blur and FPS limit even on Ultra`)
+    check(/^\d+ fps on this display$/.test(s.limit.here), `${size}: Screen tab shows display rate ("${s.limit.here}")`)
+    check(s.fits.bottom <= s.fits.h && s.fits.top >= 0, `${size}: Screen panel fits in window (${Math.round(s.fits.bottom)} of ${s.fits.h})`)
+    await shoot('screen')
+
+    const screenLay = await p.evaluate(() => {
+      const sky = document.querySelector('#realm .sky'), shown = (el) => el.checkVisibility({ checkVisibilityCSS: true }) && el.getBoundingClientRect().height > 1
+      const heads = [...sky.querySelectorAll('.part.screen .res-dynamic .r-title, .part.screen .res-upscale h3, .part.screen .res-sharpness h3, .part.screen .blur-amount h3, .part.screen .fps-limit h3')].filter(shown).map((el) => el.textContent.trim())
+      const groups = [...sky.querySelectorAll('.part.screen .res-dynamic, .part.screen .res-upscale, .part.screen .res-sharpness, .part.screen .blur-amount, .part.screen .fps-limit')].filter(shown).map((el) => el.getBoundingClientRect())
+      const gaps = groups.slice(1).map((r, i) => Math.round(r.top - groups[i].bottom))
+      return { heads, gaps }
+    })
+    check(screenLay.heads.join('|') === 'Dynamic resolution|Upscaling|Sharpness|Motion blur|FPS limit', `${size}: Screen groups ordered cleanly (${screenLay.heads.join(', ')})`)
+    check(screenLay.gaps.every((g) => g >= 8), `${size}: Screen groups stand >= 8 px apart (${screenLay.gaps.join(', ')})`)
+
+    // Editing Screen controls works without changing Graphics preset to Custom.
+    await p.fill('#realm input.limit-fps', '500'); await p.dispatchEvent('#realm input.limit-fps', 'change')
+    check((await p.evaluate(() => window.__choice.limit.fps)) === 360, `${size}: typed 500 clamps to 360`)
+    await p.fill('#realm input.limit-fps', '45'); await p.dispatchEvent('#realm input.limit-fps', 'change')
+    check((await p.evaluate(() => window.__choice.limit.fps)) === 45, `${size}: typed 45 stays 45`)
+    await p.fill('#realm input.limit-fps', '3'); await p.dispatchEvent('#realm input.limit-fps', 'change')
+    check((await p.evaluate(() => window.__choice.limit.fps)) === 20, `${size}: typed 3 clamps to 20`)
+    await p.evaluate(() => document.querySelector('#realm input[name=realm-limit][value=display]').click())
+    check((await p.evaluate(() => window.__choice.limit.fps === 0 && window.__choice.setup === 'ultra')), `${size}: Match display sets fps 0 and leaves Graphics preset Ultra`)
+
+    await p.evaluate(() => document.querySelector('#realm label.res-auto').click())
+    await p.waitForTimeout(100)
+    const manualShown = await p.evaluate(() => !window.__auto() && document.querySelector('#realm .res-manual')?.checkVisibility() && window.__choice.setup === 'ultra')
+    check(manualShown, `${size}: Dynamic resolution off reveals manual presets & resolution slider without switching Graphics to Custom`)
+    await p.evaluate(() => document.querySelector('#realm input[name=realm-upscale][value=easu]').click())
+    const screenMutated = await p.evaluate(() => {
+      const sharp = document.querySelector('#realm .sky input.sharp')
+      sharp.value = '65'
+      sharp.dispatchEvent(new Event('input', { bubbles: true }))
+      const blur = document.querySelector('#realm .sky input.blur')
+      blur.value = '40'
+      blur.dispatchEvent(new Event('input', { bubbles: true }))
+      return window.__upscale() === 'easu' && Math.abs(window.__sharpness() - 0.65) < 0.01 && Math.abs(window.__pacing.motionBlur - 0.4) < 0.01 && window.__choice.setup === 'ultra'
+    })
+    check(screenMutated, `${size}: Upscaling, Sharpness and Motion blur update independently without changing Graphics preset`)
+    await shoot('screen-manual')
 
     const foot = await p.evaluate(() => {
       const sky = document.querySelector('#realm .sky'), panes = sky.querySelector('.esc-panes')
@@ -185,30 +240,6 @@ try {
     check(foot.keys.length >= 2 && foot.keys.every((k) => k.bottom <= foot.h && k.top >= 0) && foot.keys.some((k) => k.name === 'Credits') && foot.keys.some((k) => /reset world/i.test(k.name)), `${size}: foot actions visible after scroll`)
     await p.evaluate(() => { window.__ui.fold(true); window.__ui.fold(false) })
     check((await p.evaluate(() => { const sky = document.querySelector('#realm .sky'); return Math.max(sky.scrollTop, sky.querySelector('.esc-panes')?.scrollTop ?? 0) })) === 0, `${size}: reopening panel resets scrollTop to top`)
-
-    // Toggle GI off and Fast mode on in Custom, type FPS limits, then return to Ultra.
-    await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=gi]').click())
-    check(await p.evaluate(() => window.__features().gi === false && window.__choice.setup === 'custom'), `${size}: toggling GI off keeps Custom`)
-    await p.fill('#realm input.limit-fps', '500'); await p.dispatchEvent('#realm input.limit-fps', 'change')
-    check((await p.evaluate(() => window.__choice.limit.fps)) === 360, `${size}: typed 500 clamps to 360`)
-    await p.fill('#realm input.limit-fps', '45'); await p.dispatchEvent('#realm input.limit-fps', 'change')
-    check((await p.evaluate(() => window.__choice.limit.fps)) === 45, `${size}: typed 45 stays 45`)
-    await p.fill('#realm input.limit-fps', '3'); await p.dispatchEvent('#realm input.limit-fps', 'change')
-    check((await p.evaluate(() => window.__choice.limit.fps)) === 20, `${size}: typed 3 clamps to 20`)
-    await p.evaluate(() => document.querySelector('#realm input[name=realm-limit][value=display]').click())
-    check((await p.evaluate(() => window.__choice.limit.fps)) === 0, `${size}: Match display sets fps 0`)
-
-    await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=ultra]').click())
-    await p.waitForTimeout(100)
-    s = await read()
-    check(s.setup === 'ultra' && !s.limit.shown && !s.toggles.shown && !NO_FPS.test(s.text) && (await p.evaluate(() => window.__features().gi)) === true, `${size}: Ultra restores GI, hides Custom controls`)
-    const blurCustomSync = await p.evaluate(() => {
-      const el = document.querySelector('#realm .sky input.blur')
-      el.value = '40'
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-      return !document.querySelector('#realm .sky .custom')?.hidden && document.querySelector('#realm input[name=realm-setup]:checked')?.value === 'custom'
-    })
-    check(blurCustomSync, `${size}: adjusting motion blur reveals Custom synchronously`)
     await ctx.close()
   }
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join('; ')}` : ''}`)

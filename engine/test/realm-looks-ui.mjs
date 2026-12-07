@@ -16,7 +16,7 @@ test('each persisted theme selects exactly one of the labelled options', () => {
   }
 })
 
-test('effects follow availability and initial state; motion blur is the Graphics strength fader, not a Look checkbox', () => {
+test('effects follow availability and initial state; motion blur is the Screen strength fader, not a Look checkbox', () => {
   const callbacks = { onDof() {}, onFrameInterp() {} }
   assert.deepEqual(realmPostFx({}), [])
   assert.deepEqual(realmPostFx(callbacks).map(e => e.checked), [false, false])
