@@ -23,7 +23,8 @@ import type { Born, Placed, SkinClip, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { decodeSurface } from './fine.ts'
-import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, stripTyres, type WheelProfile } from './wheels.ts'
+import { clearVehicleSteer, setVehicleSteer } from './wheels.ts'
+import { carveWheelWells, rollsOnCarWheels, stripTyres, type WheelProfile } from './wheel-carve.ts'
 import { outsideAir, sculptCoupe } from './car-sculpt.ts'
 import {
   CUT_CAPSULE,
@@ -107,7 +108,7 @@ export interface Controls {
  * the body's own cells from the body's low corner (it may be fractional); `cells` are kinds laid
  * `cells[(y * d + z) * w + x]`, as base64 of the 16-bit kinds when a string.
  */
-export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number; /** Baked true-surface corner words (`encodeSurface` base64 or flat `[corner_idx, word]` pairs, #262). */ surface?: string | Uint32Array }
+export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number; /** Baked true-surface corner words (`encodeSurface` base64 or flat `[corner_idx, word]` pairs, #262). */ surface?: string | Uint32Array; /** Wheel-well profile when `cells` and `surface` were already carved off-thread (`streetfaces.ts`, #731). */ wheelProfile?: WheelProfile; /** Uncarved cells token for `o.look({ fallback })` when `cells` was already carved off-thread (`streetfaces.ts`, #731). */ carvedFallback?: Uint16Array }
 /** A part of a look as a shared world's record says it: its cells are fetched by `kept`, so a record of a car stays small. */
 export interface FineKept { size: [number, number, number]; per: number; low: [number, number, number]; kept: string }
 /** A look's cells as kinds, or null if they are not as many as its size says. */
@@ -1039,7 +1040,6 @@ export function living(o: {
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
   const facesCache = new WeakMap<Uint16Array, number>()
-  const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
   /** A mesh car's look without its tyres (`stripTyres`), one per look, so `carveWheelWells`' own cache (keyed by
    * the array it is given) is hit for every car of one look. */
   const stripped = new WeakMap<Uint16Array, Uint16Array>()
@@ -1275,7 +1275,7 @@ export function living(o: {
     if (o.refitLook) {
       o.refitLook(current, newKinds, newSize, newSurface)
     } else if (o.look) {
-      const next = o.look(newKinds, newSize, { smooth: true, surface: newSurface })
+      const next = o.look(newKinds, newSize, { smooth: current.skin !== undefined, surface: newSurface })
       next.born.com = [0, 0, 0]
       next.pos = [...current.pos] as [number, number, number]
       next.rot = [...current.rot] as [number, number, number, number]
@@ -1414,7 +1414,7 @@ export function living(o: {
       repairLook(thing)
     }
   }
-  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array }[]) => {
+  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array; wheelProfile?: WheelProfile; carvedFallback?: Uint16Array }[]) => {
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
     // Within what a look may be, counted before any of it is made into faces: its parts' boxes, and their exposed faces.
     let faces = 0
@@ -1428,18 +1428,23 @@ export function living(o: {
       // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
-      const decodedRawSurface = typeof f.surface === 'string'
       const carving = carveWheels && !interior
-      // A car of a model and paint already worn: its carve is kept (wheels.ts) and so is its carved surface.
-      const kept = carving && f.surface ? carvedSurfaces.get(f.kinds)?.get(f.surface) : undefined
-      const rawSurface = kept !== undefined ? (decodedRawSurface ? undefined : f.surface as Uint32Array) : f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
+      const preCarved = carving && f.wheelProfile !== undefined
+      const decodedRawSurface = !preCarved && typeof f.surface === 'string'
+      // A car of a model and paint already worn: its carve is kept (wheel-carve.ts) and so is its carved surface.
+      const kept = carving && !preCarved && f.surface ? carvedSurfaces.get(f.kinds)?.get(f.surface) : undefined
+      const rawSurface = preCarved
+        ? (typeof f.surface === 'string' ? undefined : f.surface as Uint32Array | undefined)
+        : kept !== undefined ? (decodedRawSurface ? undefined : f.surface as Uint32Array)
+        : f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
       // A mesh car's looks carry tyres for the street and the garage (sf/bake-mesh.mjs `fillTyres`, #584); awake, its
       // wheels are drawn by the wheel pass in the same cylinders, so its look is carved from a copy without them.
       const heroFeet = thing.hero?.wheels
-      const uncarved = carving && heroFeet && heroFeet.feet.length === thing.motor.feet.length
+      const uncarved = carving && !preCarved && heroFeet && heroFeet.feet.length === thing.motor.feet.length
         ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
-      let carved = carving ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
-      if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
+      let carved = carving && !preCarved ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
+      if (preCarved && !thing.wheelProfile) thing.wheelProfile = f.wheelProfile
+      else if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       if (carved && f.surface && kept === undefined) {
         let bySource = carvedSurfaces.get(f.kinds)
         if (!bySource) carvedSurfaces.set(f.kinds, (bySource = new Map()))
@@ -1449,7 +1454,7 @@ export function living(o: {
       const surface = carved ? (kept !== undefined ? kept ?? undefined : carved.surface) : rawSurface
       let piece: Piece
       try {
-        piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
+        piece = o.look!(kinds, f.size, { smooth: true, fallback: f.carvedFallback ?? (carved ? f.kinds : undefined), surface })
       } finally {
         if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
         // (A carved surface is kept for the next car of this model and paint: never let go here.)
@@ -1472,7 +1477,7 @@ export function living(o: {
           ...(decodedRawSurface ? { surfaceB64: f.surface as string } : rawSurface ? { surfaceRef: rawSurface } : {}),
           carveWheels,
           motor: thing.motor,
-          wheelProfile: carved?.profile ?? thing.wheelProfile,
+          wheelProfile: f.wheelProfile ?? carved?.profile ?? thing.wheelProfile,
           thingLow: [thing.low[0], thing.low[1], thing.low[2]],
           coarseSize: [thing.size[0], thing.size[1], thing.size[2]],
           front: (thing.motor.front & 3) as VehicleFront,
@@ -2131,7 +2136,11 @@ export function living(o: {
               maybePruneOrigSkin(victim.id)
             }
             things.push(thing)
-            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] })
+            const toWearParts = (fine: readonly Fine[]) => fine.flatMap((f) => {
+              const kinds = kindsOf(f)
+              return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface, ...(f.wheelProfile ? { wheelProfile: f.wheelProfile } : {}), ...(f.carvedFallback ? { carvedFallback: f.carvedFallback } : {}) }] : []
+            })
+            const parts = toWearParts(m.fine ?? [])
             if (parts.length) wear(thing, parts)
             else if (m.finePending) {
               void m.finePending.then((fine) => {
@@ -2139,7 +2148,7 @@ export function living(o: {
                 thing.finePending = undefined
                 if (!fine?.length || isCarved(thing)) { pendingDents.delete(thing); return }
                 thing.fine = fine
-                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] }))
+                wear(thing, toWearParts(fine))
               }, () => {
                 thing.finePending = undefined
                 pendingDents.delete(thing)

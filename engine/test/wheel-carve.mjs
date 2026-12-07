@@ -1,0 +1,206 @@
+// Off-thread wheel-well carving (#731): verifies `page/wheel-carve.ts` is GPU/DOM-free, matches `page/wheels.ts`
+// re-exports, runs inside the `page/streetfaces.ts` worker off the main thread (producing the exact same carved cells,
+// wheelProfile, and filtered surface), and integrates with `living.ts` `wear()` without re-carving on the main thread.
+//
+//   node test/wheel-carve.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { Worker } from 'node:worker_threads'
+import { gunzipSync } from 'node:zlib'
+import { decodeSurface, encodeSurface } from '../page/fine.ts'
+import { unrun } from '../page/runs.ts'
+import { carveWheelWells, filterCarvedSurface, rollsOnCarWheels, stripTyres } from '../page/wheel-carve.ts'
+import { here } from './kit.mjs'
+
+/** Minimal RLE encoder matching `runs.ts` `unrun` (`LEB128 count`, `LEB128 paletteIdx`) for synthetic worker payloads. */
+function encodeRuns(cells) {
+  const palette = [0]
+  const indexOf = new Map([[0, 0]])
+  const bytes = []
+  const writeLeb = (v) => { while (v >= 128) { bytes.push((v & 127) | 128); v >>>= 7 } bytes.push(v) }
+  let i = 0
+  while (i < cells.length) {
+    const k = cells[i]
+    let p = indexOf.get(k)
+    if (p === undefined) { p = palette.length; palette.push(k); indexOf.set(k, p) }
+    let run = 1
+    while (i + run < cells.length && cells[i + run] === k) run++
+    writeLeb(run)
+    writeLeb(p)
+    i += run
+  }
+  return { runs: Buffer.from(bytes).toString('base64'), kinds: palette }
+}
+
+/** Runs `page/streetfaces.ts` in a real Node `worker_threads` worker and awaits one message response. */
+function askWorker(msg) {
+  return new Promise((resolve, reject) => {
+    const workerUrl = new URL('../page/streetfaces.ts', import.meta.url).href
+    const bootstrap = `
+      import { parentPort } from 'node:worker_threads'
+      globalThis.self = {
+        onmessage: null,
+        postMessage: (data, transfer) => parentPort.postMessage(data, transfer),
+      }
+      await import(${JSON.stringify(workerUrl)})
+      parentPort.on('message', (data) => globalThis.self.onmessage?.({ data }))
+    `
+    const w = new Worker(bootstrap, { eval: true })
+    w.once('message', (data) => { void w.terminate(); resolve(data) })
+    w.once('error', (err) => { void w.terminate(); reject(err) })
+    w.postMessage(msg)
+  })
+}
+
+test('wheel-carve.ts imports no GPU or DOM modules and matches wheels.ts re-exports', async () => {
+  const src = readFileSync(join(here, 'page', 'wheel-carve.ts'), 'utf8')
+  assert.doesNotMatch(src, /gpu\.ts|march\.ts|pieces\.ts|lights\.ts|tube-lights\.ts|GPUDevice|document|window/)
+  assert.equal(globalThis.GPUDevice, undefined)
+  assert.equal(globalThis.document, undefined)
+
+const stubElement = () => ({ hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => stubElement(), querySelectorAll: () => [] })
+
+  // Verify `wheels.ts` re-exports the exact same function identities when loaded with minimal DOM/GPU stubs.
+  globalThis.document ??= { documentElement: stubElement(), head: stubElement(), body: stubElement(), createElement: stubElement, getElementById: () => null, querySelector: () => null, addEventListener() {}, removeEventListener() {}, hidden: false }
+  globalThis.window ??= globalThis
+  globalThis.addEventListener ??= () => {}
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  globalThis.GPUBufferUsage ??= { UNIFORM: 64, COPY_DST: 8, STORAGE: 128, VERTEX: 32, INDEX: 16 }
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUTextureUsage ??= { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16, COPY_DST: 2 }
+  const wheels = await import('../page/wheels.ts')
+  assert.equal(wheels.carveWheelWells, carveWheelWells)
+  assert.equal(wheels.stripTyres, stripTyres)
+  assert.equal(wheels.filterCarvedSurface, filterCarvedSurface)
+  assert.equal(wheels.rollsOnCarWheels, rollsOnCarWheels)
+})
+
+test('streetfaces.ts worker carves wheel wells and filters baked surface off the main thread', async () => {
+  const car = JSON.parse(gunzipSync(readFileSync(join(here, 'test/fixtures/mesh-car-wheels/patrol-empty-arches.json.gz'))))
+  const look = car.looks[0]
+  const [w, h, d] = look.size
+  const rawCells = unrun(look.runs, w * h * d, look.palette)
+
+  // Synthesize a baked surface covering every cell corner in the wheel-arch region and on the fender/roof so both
+  // pruned (carved) and preserved corners are exercised.
+  const cw = w + 1, cd = d + 1
+  const pairs = []
+  for (let y = 0; y < h; y += 3) {
+    for (let z = 0; z < d; z += 4) {
+      for (let x = 0; x < w; x += 4) {
+        if (!rawCells[(y * d + z) * w + x]) continue
+        pairs.push((y * cd + z) * cw + x, 0x80123456)
+      }
+    }
+  }
+  const surfacePairs = Uint32Array.from(pairs)
+  const surfaceB64 = encodeSurface(surfacePairs)
+  const { runs, kinds } = encodeRuns(rawCells)
+  const heroFeet = { feet: car.heroWheels }
+
+  // Direct main-thread reference.
+  const stripped = stripTyres(rawCells, look.size, look.per, look.low, car.motor, heroFeet)
+  const ref = carveWheelWells(stripped, look.size, look.per, look.low, car.motor, car.size, decodeSurface(surfaceB64), { cache: false })
+  assert.ok(ref && ref.surface && ref.surface.length < surfacePairs.length, 'reference carve pruned wheel-arch surface entries')
+
+  // Off-thread worker execution via `streetfaces.ts`.
+  const workerRes = await askWorker({
+    key: 'carve-test',
+    runs,
+    kinds,
+    size: look.size,
+    cells: true,
+    carve: {
+      per: look.per,
+      low: look.low,
+      motor: {
+        front: car.motor.front,
+        upright: car.motor.upright,
+        feet: car.motor.feet.map((f) => ({ at: f.at, reach: f.reach })),
+      },
+      thingSize: car.size,
+      heroFeet,
+      surface: surfaceB64,
+    },
+  })
+
+  assert.equal(workerRes.error, undefined)
+  assert.ok(workerRes.cells instanceof Uint16Array)
+  assert.deepEqual(workerRes.wheelProfile, ref.profile)
+  assert.equal(Buffer.compare(Buffer.from(workerRes.cells.buffer, workerRes.cells.byteOffset, workerRes.cells.byteLength), Buffer.from(ref.kinds.buffer, ref.kinds.byteOffset, ref.kinds.byteLength)), 0, 'worker carved cells match reference byte-for-byte')
+  assert.ok(workerRes.carvedSurface instanceof Uint32Array)
+  assert.equal(Buffer.compare(Buffer.from(workerRes.carvedSurface.buffer, workerRes.carvedSurface.byteOffset, workerRes.carvedSurface.byteLength), Buffer.from(ref.surface.buffer, ref.surface.byteOffset, ref.surface.byteLength)), 0, 'worker filtered surface matches reference byte-for-byte')
+
+  // Verify `living.ts` `wear()` uses pre-carved worker outputs directly without re-carving or re-filtering.
+  const { living } = await import('../page/living.ts')
+  const { thing: makeBorn } = await import('../page/fine.ts')
+  const { createToldScratch } = await import('../page/told.ts')
+  const lookCalls = []
+  const preFallback = new Uint16Array(0)
+  const fallbackBorn = makeBorn(new Uint16Array(1), [1, 1, 1])
+  const sys = living({
+    body: () => null,
+    person: () => false,
+    kind: () => 0,
+    send: () => {
+      const bornBody = { id: 42, cells: 100, low: [0, 0, 0], size: car.size, com: [car.size[0] / 2, car.size[1] / 2, car.size[2] / 2], faces: new Uint32Array(0) }
+      const { told } = createToldScratch()
+      told.born.push(bornBody)
+      queueMicrotask(() => sys.heard({ spawned: 42 }, told))
+    },
+    wake: () => {},
+    piece: () => undefined,
+    input: {
+      held: () => false,
+      turn: () => [0, 0],
+      stick: [0, 0],
+      push: () => () => {},
+      live: () => true,
+      top: 'moving',
+      locked: false,
+      always() {},
+      use() {},
+      hold() {},
+      thumb: null,
+      stickSide: 'left',
+    },
+    hud: {
+      panel: () => globalThis.document.createElement('div'),
+      cue: () => ({ remove() {} }),
+      card() {},
+      notice() {},
+    },
+    look: (k, sz, opts) => {
+      lookCalls.push({ kinds: k, size: sz, opts })
+      return { born: { ...fallbackBorn, com: [0, 0, 0] }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 0, destroy() {} }
+    },
+    ground: () => 0,
+    made: () => [],
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+  })
+  const spawned = await sys.spawn({
+    name: 'precarved',
+    cells: new Int32Array(car.size[0] * car.size[1] * car.size[2]),
+    size: car.size,
+    low: [0, 0, 0],
+    motor: car.motor,
+    controls: 'drive',
+    fine: [{
+      size: look.size,
+      per: look.per,
+      low: look.low,
+      cells: workerRes.cells,
+      surface: workerRes.carvedSurface,
+      wheelProfile: workerRes.wheelProfile,
+      carvedFallback: preFallback,
+    }],
+  })
+  assert.equal(spawned.id, 42)
+  assert.equal(lookCalls.length, 1)
+  assert.equal(lookCalls[0].kinds, workerRes.cells, 'wear() passed worker-carved cells directly without copying/re-carving')
+  assert.equal(lookCalls[0].opts.surface, workerRes.carvedSurface, 'wear() passed worker-filtered surface directly without re-decoding')
+  assert.equal(lookCalls[0].opts.fallback, preFallback, 'wear() forwarded pre-carved fallback token to look()')
+  assert.equal(spawned.wheelProfile, workerRes.wheelProfile, 'wear() adopted worker wheelProfile')
+})

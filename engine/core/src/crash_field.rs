@@ -970,6 +970,38 @@ mod tests {
             + f(0, 2) * (f(1, 0) * f(2, 1) - f(1, 1) * f(2, 0))
     }
 
+    /// How far the front face went back under one square blow at `speed`: the deepest push along the blow of any texel
+    /// near its line, in body cells.
+    fn nose_crush(speed: f32) -> f32 {
+        let mut f = Field::default();
+        let hit = front_hit(speed);
+        f.build(&car(false), &[hit]).unwrap();
+        let mut deepest = 0f32;
+        for z in 0..f.dims[2] {
+            for y in 0..f.dims[1] {
+                for x in 0..f.dims[0] {
+                    let c = [f.centre(x), f.centre(y), f.centre(z)];
+                    if ((c[1] - hit.point[1]).powi(2) + (c[2] - hit.point[2]).powi(2)).sqrt() < 8.0 {
+                        deepest = deepest.max(-f.disp[f.index(x, y, z)][0]);
+                    }
+                }
+            }
+        }
+        deepest / 4.0
+    }
+
+    /// #731: a hero car that met a wall at 94 km/h barely dented, because the crush stopped growing at 46 km/h
+    /// (128 cells a second): before, both blows pushed the nose back the same 1.4 body cells.
+    #[test]
+    fn a_harder_blow_crushes_deeper_past_the_knee() {
+        let (knee, fast) = (nose_crush(128.0), nose_crush(261.0));
+        eprintln!("nose crush: {knee:.2} cells at 46 km/h, {fast:.2} at 94 km/h");
+        assert!(knee > 1.0, "a 46 km/h blow pushed the nose back only {knee:.2} cells");
+        assert!(fast > 1.6 * knee, "a 94 km/h blow pushed the nose back {fast:.2} cells against {knee:.2} at 46 km/h");
+        // Never past the cabin's front (the box starts at 60 fine cells, 15 body cells; the nose is at 188, 47).
+        assert!(fast < (188.0 - 60.0) / 4.0, "a 94 km/h blow pushed the nose {fast:.2} cells, into the cabin");
+    }
+
     #[test]
     fn the_same_impacts_build_the_same_bits() {
         let mut a = Field::default();

@@ -884,7 +884,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
         const e = globalThis.engine
         if (typeof e?.watch === 'function' && !e.resting) {
           let off = () => {}
-          const timer = setTimeout(() => { off(); done() }, 1000)
+          const timer = setTimeout(() => { off(); done() }, 5000)
           off = e.watch(() => { off(); clearTimeout(timer); queueMicrotask(done) })
         } else {
           requestAnimationFrame(done)
