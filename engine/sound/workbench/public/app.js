@@ -6,7 +6,7 @@
 // detail pane. The library list (up to 101 rows) uses the page's own row styles and is never adopted.
 // A region that is rebuilt is released first, then refilled, then adopted again.
 
-import { adopt, release, refresh, toast as vxToast } from '/kit/src/index.js'
+import { adopt, defineLook, getStage, release, refresh, SLIM_FINISHES, toast as vxToast } from '/kit/src/index.js'
 
 const ACCENT_SWATCHES = ['#ff4fa0', '#ffae34', '#35d0ba', '#6c7bff', '#34d399', '#f87171', '#c084fc', '#38bdf8']
 
@@ -18,6 +18,15 @@ const MODEL_OPTIONS = [
 const BITRATES = ['64k', '80k', '96k', '112k', '128k', '160k', '192k']
 const KEY_HINT = 'Space plays · ↑ ↓ move · R regenerates · ⌘S saves the draft'
 const LISTEN_HINT = 'Public listening · Space plays · ↑ ↓ move'
+const countFormat = new Intl.NumberFormat('en-US')
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const worstData = new URLSearchParams(location.search).get('data') === 'worst'
+const previewNames = {
+  'sfx/world_car_thump': 'car_turbo_spool_sf_northbeach_fourth_gear_wet_pavement_v12.wav',
+  'sfx/world_body_bump': 'Дощ на лобовому склі — запис з салону, ранковий Сан-Франциско',
+  'sfx/world_car_horn': 'Вечірній гудок на набережній Сан-Франциско · close mic alternate take 12',
+}
+const displayTitle = (item) => (worstData && previewNames[item.id]) || item.title
 
 const state = {
   tab: 'sfx', // 'sfx' | 'bed' | 'music' | 'radio'
@@ -37,11 +46,14 @@ const state = {
   selectedVarIndex: 0,
   selectedDraftId: null,
   selectedDraftVarIndex: 0,
+  auditionSource: 'live',
   radioAddTab: 'generate', // 'generate' | 'upload' | 'url' | 'existing'
   showNewStationForm: false,
   mobileView: 'list', // 'list' | 'detail' on narrow viewports (<= 860px)
   busy: false,
   busyLabel: '',
+  generating: false,
+  saveAllState: 'idle',
   cacheBust: Date.now(),
   audio: new Audio(),
   playingUrl: null,
@@ -60,6 +72,46 @@ state.audio.volume = 0.85
 const $ = (sel, root = document) => root.querySelector(sel)
 let uid = 0
 const nextId = (p) => `${p}-${++uid}`
+
+const finishKeys = [...document.querySelectorAll('.finish-bank [data-finish]')]
+// Each native finish keeps its own material table, including when revisited.
+for (const [finish, materials] of Object.entries(SLIM_FINISHES)) {
+  defineLook(`aw02-${finish}`, { from: 'slim', materials })
+}
+// The slim look inherits the continuous lit meter. Use the segmented component
+// with the same dark rail and emitter palette as the rest of the console.
+defineLook('aw02-meter', { from: 'slim', parts: { meter: undefined } })
+
+function setFinish(finish) {
+  const root = document.documentElement
+  root.dataset.vxFinish = finish
+  root.style.setProperty('--vx-look', `aw02-${finish}`)
+  $('#app').dataset.vxFinish = finish
+  for (const button of finishKeys) button.setAttribute('aria-pressed', String(button.dataset.finish === finish))
+  for (const part of getStage()?.lives.values() ?? []) part.retint()
+}
+setFinish(document.documentElement.dataset.vxFinish)
+for (const button of finishKeys) {
+  button.addEventListener('click', () => {
+    const finish = button.dataset.finish
+    setFinish(finish)
+    try { localStorage.setItem('voxelwright-audio-finish', finish) } catch {}
+    // A deliberate selection takes over from a one-off URL preview.
+    const url = new URL(location.href)
+    if (url.searchParams.has('finish')) {
+      url.searchParams.set('finish', finish)
+      history.replaceState(history.state, '', url)
+    }
+  })
+}
+
+function middleParts(text, limit) {
+  if (text.length <= limit) return [text, '']
+  const chars = Array.from(graphemes.segment(text), ({ segment }) => segment)
+  if (chars.length <= limit) return [text, '']
+  const tail = Math.ceil((limit - 1) / 3)
+  return [chars.slice(0, limit - tail - 1).join('') + '…', chars.slice(-tail).join('')]
+}
 
 const el = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag)
@@ -81,6 +133,15 @@ const el = (tag, attrs = {}, ...children) => {
     node.append(ch instanceof Node ? ch : document.createTextNode(String(ch)))
   }
   return node
+}
+
+function middleLabel(text, limit) {
+  const [start, end] = middleParts(text, limit)
+  if (!end) return text
+  return [
+    el('span', { class: 'middle-prefix' }, start),
+    el('span', { class: 'middle-suffix' }, end),
+  ]
 }
 
 /** Replace a region's content: give its parts back, fill it, and draw what is new. */
@@ -142,7 +203,7 @@ function dial(input, label, fmt = (v) => v) {
   const out = el('output', { for: input.id }, fmt(input.value))
   input.addEventListener('input', () => { out.textContent = fmt(input.value) })
   return el('div', { class: 'ctl ctl-dial' },
-    el('span', { class: 'vx-rotary' }, input),
+    el('span', { class: 'vx-rotary', 'data-vx-pips': '11' }, input),
     el('label', { class: 'dial-label', for: input.id }, label, ' ', out),
   )
 }
@@ -247,6 +308,114 @@ const pb = {
 const loopOn = () => pb.loop.getAttribute('aria-pressed') === 'true'
 const setLoop = (on) => { if (loopOn() !== on) pb.loop.setAttribute('aria-pressed', String(on)) }
 
+const monitorSettings = [
+  { key: 'gain', label: 'Gain', min: -18, max: 6, value: 0, step: 0.5, format: (v) => `${v} dB` },
+  { key: 'pitch', label: 'Pitch', min: -12, max: 12, value: 0, step: 1, format: (v) => `${v} st` },
+  { key: 'decay', label: 'Decay', min: 0, max: 2, value: 0, step: 0.05, format: (v) => `${v.toFixed(2)} s` },
+  { key: 'lowpass', label: 'Lowpass', min: 200, max: 20000, value: 20000, step: 100, format: (v) => `${(v / 1000).toFixed(1)} kHz` },
+]
+const monitorValues = Object.fromEntries(monitorSettings.map(({ key, value }) => [key, value]))
+let monitor = null
+let playRequest = 0
+let vuFrame = 0
+let lastMeterAt = 0
+const VU_SEGMENTS = 16
+const VU_FLOOR = -36
+let vuMeters = []
+
+function connectMonitor() {
+  if (!monitor && typeof AudioContext === 'function') {
+    const context = new AudioContext()
+    const source = context.createMediaElementSource(state.audio)
+    const filter = new BiquadFilterNode(context, { type: 'lowpass', Q: -3, frequency: monitorValues.lowpass })
+    // Explicit stereo duplicates mono cues onto both monitor channels.
+    const gain = new GainNode(context, { channelCount: 2, channelCountMode: 'explicit' })
+    const output = new GainNode(context, { gain: Number(pb.vol.value) / 100 })
+    const splitter = context.createChannelSplitter(2)
+    const channels = Array.from({ length: 2 }, (_, channel) => {
+      const analyser = new AnalyserNode(context, { fftSize: 512 })
+      splitter.connect(analyser, channel)
+      return { analyser, samples: new Float32Array(analyser.fftSize) }
+    })
+    source.connect(filter).connect(gain)
+    gain.connect(output).connect(context.destination)
+    gain.connect(splitter)
+    state.audio.volume = 1
+    monitor = { context, filter, gain, output, channels }
+  }
+  if (monitor?.context.state === 'suspended') void monitor.context.resume().catch(() => {})
+}
+
+function applyMonitorSettings() {
+  state.audio.preservesPitch = false
+  state.audio.playbackRate = 2 ** (monitorValues.pitch / 12)
+  if (!monitor) return
+  monitor.filter.frequency.setTargetAtTime(monitorValues.lowpass, monitor.context.currentTime, 0.012)
+  applyMonitorGain()
+}
+
+function applyMonitorGain() {
+  if (!monitor) return
+  const remaining = (state.audio.duration - state.audio.currentTime) / state.audio.playbackRate
+  const envelope = monitorValues.decay && !state.audio.loop && Number.isFinite(remaining)
+    ? Math.max(0, Math.min(1, remaining / monitorValues.decay))
+    : 1
+  monitor.gain.gain.setTargetAtTime(envelope * 10 ** (monitorValues.gain / 20), monitor.context.currentTime, 0.012)
+}
+
+function showVu(index, db) {
+  const meter = vuMeters[index]
+  if (!meter) return
+  const level = Math.max(0, Math.min(VU_SEGMENTS, Math.round((db - VU_FLOOR) / -VU_FLOOR * VU_SEGMENTS)))
+  if (meter.level === level) return
+  meter.level = level
+  meter.progress.setAttribute('value', String(level))
+  meter.progress.setAttribute('aria-valuetext', level ? `${Math.round(db)} dBFS` : `${VU_FLOOR} dBFS or lower`)
+  for (let i = 0; i < meter.cells.length; i++) {
+    meter.cells[i].classList.toggle(meter.bands[i], i < level)
+  }
+}
+
+function updateVu(now) {
+  updateClock()
+  if (now - lastMeterAt >= 48) {
+    lastMeterAt = now
+    if (monitorValues.decay > 0) applyMonitorGain()
+    monitor?.channels.forEach(({ analyser, samples }, index) => {
+      analyser.getFloatTimeDomainData(samples)
+      let peak = 0
+      for (const sample of samples) peak = Math.max(peak, Math.abs(sample))
+      showVu(index, 20 * Math.log10(peak))
+    })
+  }
+  vuFrame = requestAnimationFrame(updateVu)
+}
+
+function syncMonitor() {
+  if (state.isPlaying) {
+    if (!vuFrame) vuFrame = requestAnimationFrame(updateVu)
+  } else {
+    cancelAnimationFrame(vuFrame)
+    vuFrame = 0
+    showVu(0, VU_FLOOR)
+    showVu(1, VU_FLOOR)
+  }
+}
+
+function startAudio() {
+  const request = ++playRequest
+  connectMonitor()
+  applyMonitorSettings()
+  state.isPlaying = true
+  playStateChanged()
+  void state.audio.play().catch((err) => {
+    if (request !== playRequest) return
+    state.isPlaying = false
+    playStateChanged()
+    toast(`Playback failed: ${err.message}`, 'err')
+  })
+}
+
 function playAudioUrl(url, { key: k, label, sub = '', loop = false } = {}) {
   if (state.playingUrl === url && state.isPlaying) {
     stopAudio()
@@ -259,17 +428,12 @@ function playAudioUrl(url, { key: k, label, sub = '', loop = false } = {}) {
   state.playingKey = k || url
   state.playingLabel = label || url
   state.playingSub = sub
-  state.isPlaying = true
   setLoop(state.audio.loop)
-  playStateChanged()
-  void state.audio.play().catch((err) => {
-    state.isPlaying = false
-    playStateChanged()
-    toast(`Playback failed: ${err.message}`, 'err')
-  })
+  startAudio()
 }
 
 function stopAudio() {
+  playRequest++
   state.audio.pause()
   state.audio.currentTime = 0
   state.isPlaying = false
@@ -278,6 +442,7 @@ function stopAudio() {
 
 /** What follows a start or a stop: the transport, the rows' play marks and the waveforms. */
 function playStateChanged() {
+  syncMonitor()
   updatePlayerBar()
   renderListOnly()
   syncDetailPlayKeys()
@@ -292,6 +457,7 @@ function updatePlayerBar() {
   pb.glyph.textContent = state.isPlaying ? '■' : '▶'
   pb.toggle.classList.toggle('is-playing', state.isPlaying)
   pb.title.textContent = state.playingLabel || 'Ready to audition'
+  pb.title.title = pb.title.textContent
   pb.sub.textContent = state.busy ? state.busyLabel : (state.playingSub || activeKeyHint())
   $('#transport').classList.toggle('is-busy', state.busy)
   updateClock()
@@ -301,8 +467,10 @@ function updateClock() {
   const dur = Number.isFinite(state.audio.duration) ? state.audio.duration : 0
   const cur = Number.isFinite(state.audio.currentTime) ? state.audio.currentTime : 0
   const short = dur > 0 && dur < 10
-  pb.time.textContent = fmtClock(cur, short)
-  pb.dur.textContent = fmtClock(dur, short)
+  const time = fmtClock(cur, short)
+  const duration = fmtClock(dur, short)
+  if (pb.time.textContent !== time) pb.time.textContent = time
+  if (pb.dur.textContent !== duration) pb.dur.textContent = duration
   if (!state.seeking) {
     const v = dur > 0 ? String(Math.round((cur / dur) * 1000)) : '0'
     if (pb.seek.value !== v) pb.seek.value = v
@@ -313,7 +481,10 @@ state.audio.addEventListener('timeupdate', () => {
   updateClock()
   redrawWaveforms()
 })
-state.audio.addEventListener('loadedmetadata', updateClock)
+state.audio.addEventListener('loadedmetadata', () => {
+  updateClock()
+  applyMonitorGain()
+})
 state.audio.addEventListener('ended', () => {
   if (!state.audio.loop) {
     state.isPlaying = false
@@ -323,19 +494,25 @@ state.audio.addEventListener('ended', () => {
 
 pb.toggle.addEventListener('click', () => {
   if (state.isPlaying) stopAudio()
-  else if (state.playingUrl) {
-    state.isPlaying = true
-    void state.audio.play()
-    playStateChanged()
-  } else playSelectedPrimary()
+  else if (state.playingUrl) startAudio()
+  else playSelectedPrimary()
 })
-pb.loop.addEventListener('vx-change', () => { state.audio.loop = loopOn() })
+pb.loop.addEventListener('vx-change', () => {
+  state.audio.loop = loopOn()
+  applyMonitorGain()
+})
 pb.vol.addEventListener('input', () => {
-  state.audio.volume = Number(pb.vol.value) / 100
+  const volume = Number(pb.vol.value) / 100
+  if (monitor) monitor.output.gain.setTargetAtTime(volume, monitor.context.currentTime, 0.012)
+  else state.audio.volume = volume
   pb.volOut.textContent = pb.vol.value
 })
-pb.seek.addEventListener('pointerdown', () => { state.seeking = true })
-addEventListener('pointerup', () => { state.seeking = false })
+pb.seek.addEventListener('pointerdown', (event) => {
+  if (event.button === 0) state.seeking = true
+})
+for (const event of ['pointerup', 'pointercancel', 'blur']) {
+  addEventListener(event, () => { state.seeking = false })
+}
 pb.seek.addEventListener('input', () => {
   const dur = Number.isFinite(state.audio.duration) ? state.audio.duration : 0
   if (dur > 0) state.audio.currentTime = (Number(pb.seek.value) / 1000) * dur
@@ -345,8 +522,8 @@ pb.seek.addEventListener('input', () => {
 
 const waveformRegistry = new Map()
 const WAVE = {
-  saved: { lit: '#fff600', glow: 'rgba(255, 246, 0, 0.35)' },
-  draft: { lit: '#ffae34', glow: 'rgba(255, 174, 52, 0.35)' },
+  saved: { lit: '#6ef7e6', idle: '#4ee6d4', glow: '#4ee6d43d' },
+  draft: { lit: '#ffcf86', idle: '#f2b155', glow: '#f2b1553d' },
 }
 
 function drawWaveformCanvas(canvas, { peaks = [], url = '', tone = 'saved' }) {
@@ -361,30 +538,39 @@ function drawWaveformCanvas(canvas, { peaks = [], url = '', tone = 'saved' }) {
   }
   const ctx = canvas.getContext('2d')
   ctx.clearRect(0, 0, w, h)
-  const bars = peaks.length ? peaks : Array.from({ length: 64 }, () => 0.06)
+  const bars = peaks
   const progress = state.playingUrl === url && state.audio.duration > 0
     ? Math.min(1, Math.max(0, state.audio.currentTime / state.audio.duration))
     : -1
   const colors = WAVE[tone] || WAVE.saved
   // Voxel bars: each bar is a stack of square cells, so the readout matches the kit's grid.
-  const cell = Math.max(2, Math.round(3 * dpr))
-  const gap = Math.max(1, Math.round(dpr))
+  const cell = Math.round(3 * dpr)
+  const gap = Math.round(dpr)
   const step = w / bars.length
-  const barW = Math.max(cell - gap, Math.floor(step) - gap)
+  const barW = Math.max(1, Math.floor(step) - gap)
   const rows = Math.max(2, Math.floor(h / cell))
   const mid = Math.floor(rows / 2)
-  // graticule
-  ctx.fillStyle = 'rgba(160, 175, 230, 0.10)'
-  for (let gx = 0; gx < w; gx += cell * 8) ctx.fillRect(gx, 0, gap, h)
-  ctx.fillRect(0, mid * cell, w, gap)
+  // Full division lines and small center ticks on the scope graticule.
+  ctx.fillStyle = '#6ef7e618'
+  for (let i = 1; i < 12; i++) {
+    const x = Math.round(w * i / 12)
+    ctx.fillRect(x, 0, gap, h)
+    ctx.fillRect(x + Math.round(w / 24), (mid - 1) * cell, gap, 2 * cell)
+  }
+  for (const y of [0.25, 0.5, 0.75]) ctx.fillRect(0, Math.floor(h * y), w, gap)
+  ctx.shadowBlur = 4 * dpr
+  ctx.shadowColor = colors.glow
   for (let i = 0; i < bars.length; i++) {
-    const amp = Math.max(0.04, Math.min(1, bars[i]))
+    const amp = Math.sqrt(Math.max(0, Math.min(1, bars[i])))
     const half = Math.max(1, Math.round(amp * (mid - 1)))
     const x = Math.round(i * step)
     const on = progress >= 0 && i / bars.length <= progress
-    ctx.fillStyle = on ? colors.lit : 'rgba(205, 214, 245, 0.42)'
+    ctx.fillStyle = on ? colors.lit : colors.idle
+    ctx.globalAlpha = on || progress < 0 ? 0.87 : 0.52
     for (let r = mid - half; r < mid + half; r++) ctx.fillRect(x, r * cell, barW, cell - gap)
   }
+  ctx.globalAlpha = 1
+  ctx.shadowBlur = 0
   if (progress >= 0) {
     const px = Math.round(progress * w)
     ctx.fillStyle = colors.glow
@@ -416,27 +602,23 @@ function waveScope({ fileDetail, label, sub, tone, loop = false, title, extra = 
     if (state.playingUrl !== url) {
       playAudioUrl(url, { key: url, label, sub, loop })
       const seekOnce = () => {
+        if (state.playingUrl !== url) return
         if (state.audio.duration > 0) state.audio.currentTime = frac * state.audio.duration
-        state.audio.removeEventListener('loadedmetadata', seekOnce)
       }
-      state.audio.addEventListener('loadedmetadata', seekOnce)
+      state.audio.addEventListener('loadedmetadata', seekOnce, { once: true })
     } else if (state.audio.duration > 0) {
       state.audio.currentTime = frac * state.audio.duration
-      if (!state.isPlaying) {
-        state.isPlaying = true
-        void state.audio.play()
-        playStateChanged()
-      }
+      if (!state.isPlaying) startAudio()
     }
     redrawWaveforms()
   })
   requestAnimationFrame(() => drawWaveformCanvas(canvas, waveformRegistry.get(canvas) || {}))
 
   const playing = state.isPlaying && state.playingUrl === url
-  return el('div', { class: `vx-recess scope scope-${tone}` },
+  return el('div', { class: `scope scope-${tone}` },
     el('div', { class: 'scope-top' },
-      el('span', { class: 'scope-title' }, title),
-      el('span', { class: 'scope-file' }, fileDetail.file || ''),
+      el('span', { class: 'scope-title' }, 'Field scope'),
+      el('span', { class: 'scope-file', title: fileDetail.file || title }, middleLabel(fileDetail.file || title, 40)),
     ),
     canvas,
     el('div', { class: 'scope-foot' },
@@ -452,6 +634,54 @@ function waveScope({ fileDetail, label, sub, tone, loop = false, title, extra = 
         fileDetail.sizeBytes ? el('span', {}, el('b', {}, 'SIZE'), fmtBytes(fileDetail.sizeBytes)) : null,
       ),
       ...extra,
+    ),
+  )
+}
+
+function stereoMeter() {
+  const meters = ['L', 'R'].map((channel) => {
+    const progress = el('progress', {
+      max: VU_SEGMENTS, value: 0,
+      'aria-label': `${channel === 'L' ? 'Left' : 'Right'} channel peak`,
+      'aria-valuetext': `${VU_FLOOR} dBFS or lower`,
+    })
+    const cells = Array.from({ length: VU_SEGMENTS }, () => el('i'))
+    const bands = cells.map((_, i) => {
+      const midpoint = (i + 0.5) / VU_SEGMENTS
+      return midpoint > 0.8 ? 'on-high' : midpoint > 0.56 ? 'on-mid' : 'on-go'
+    })
+    return {
+      level: 0, progress, cells, bands,
+      row: el('div', { class: 'vu-row' },
+        el('span', { class: 'vu-channel', 'aria-hidden': 'true' }, channel),
+        el('div', { class: 'vx-meter', 'data-vx-kind': 'segmented', 'data-vx-segments': VU_SEGMENTS, 'data-vx-band': 'vu' },
+          progress,
+          el('span', { class: 'vx-led-meter', 'aria-hidden': 'true' }, cells),
+        ),
+      ),
+    }
+  })
+  vuMeters = meters
+  return el('section', { class: 'vu-well', 'aria-label': 'Stereo VU meter' },
+    el('div', { class: 'vu-heading' }, 'Stereo VU', el('span', {}, 'dBFS')),
+    ...meters.map(({ row }) => row),
+    el('div', { class: 'vu-scale', 'aria-hidden': 'true' },
+      ...[-24, -12, -6, -3, 0].map((db) => el('span', { style: { '--tick': `${(db - VU_FLOOR) / -VU_FLOOR * 100}%` } }, db)),
+    ),
+  )
+}
+
+function monitorRack() {
+  return el('div', { class: 'monitor-rack', role: 'group', 'aria-label': 'Audition settings' },
+    el('span', { class: 'monitor-label' }, 'Monitor trim'),
+    ...monitorSettings.map(({ key, label, min, max, step, format }) =>
+      dial(el('input', {
+        type: 'range', min, max, step, value: String(monitorValues[key]),
+        onInput: (event) => {
+          monitorValues[key] = event.currentTarget.valueAsNumber
+          applyMonitorSettings()
+        },
+      }), label, (v) => format(Number(v))),
     ),
   )
 }
@@ -497,17 +727,19 @@ async function loadLibrary({ keepSelection = true } = {}) {
   else renderDetailEmpty()
 }
 
-async function loadItemDetail(id) {
+async function loadItemDetail(id, { auditionSource } = {}) {
   state.selectedId = id
   try {
     const detail = await api(`/api/item?id=${encodeURIComponent(id)}`)
     if (state.selectedId !== id) return // a newer pick won
+    if (state.selectedDetail?.id !== id) state.auditionSource = 'live'
     state.selectedDetail = detail
     state.selectedVarIndex = Math.min(state.selectedVarIndex, Math.max(0, detail.fileDetails.length - 1))
     if (!detail.drafts.some((d) => d.draftId === state.selectedDraftId)) {
       state.selectedDraftId = detail.drafts[0]?.draftId ?? null
       state.selectedDraftVarIndex = 0
     }
+    if (auditionSource) state.auditionSource = auditionSource
     renderListOnly()
     renderItemDetail()
   } catch (err) {
@@ -521,12 +753,13 @@ function updateTopBar() {
   let recount = false
   const setCount = (id, n) => {
     const node = $(id)
-    if (node.textContent !== String(n)) {
-      node.textContent = n
+    const text = countFormat.format(n)
+    if (node.textContent !== text) {
+      node.textContent = text
       recount = true
     }
   }
-  setCount('#count-sfx', c.sfx)
+  setCount('#count-sfx', worstData ? 1284 : c.sfx)
   setCount('#count-bed', c.beds)
   setCount('#count-music', c.music)
   setCount('#count-radio', c.radioStations)
@@ -540,14 +773,16 @@ function updateTopBar() {
   const mcpBtn = $('#btn-mcp-info')
   const loginBtn = $('#btn-auth-login')
   const logoutBtn = $('#btn-auth-logout')
-  const label = `${c.drafts} unsaved`
-  if (pill.hidden === hasDrafts || $('#drafts-count-label').textContent !== label) {
-    pill.hidden = !hasDrafts
-    saveAll.hidden = !hasDrafts
-    $('#drafts-count-label').textContent = label
-    refresh(pill)
-    refresh(saveAll)
-  }
+  const draftLabel = `${countFormat.format(c.drafts)} ${c.drafts === 1 ? 'draft' : 'drafts'}`
+  $('#drafts-count-label').textContent = draftLabel
+  pill.hidden = !editable
+  pill.disabled = !hasDrafts
+  pill.dataset.hasDrafts = String(hasDrafts)
+  $('#tip-drafts').textContent = hasDrafts ? 'Open the first unsaved draft' : 'No unsaved drafts'
+  saveAll.hidden = !editable
+  saveAll.disabled = !hasDrafts || state.busy || state.saveAllState !== 'idle'
+  refresh(pill)
+  refresh(saveAll)
 
   const showProviders = editable
   $('#pill-fal').hidden = !showProviders
@@ -576,8 +811,8 @@ function updateTopBar() {
   const gemOk = state.status.providers.geminiKeyPresent
   $('#dot-fal').dataset.vxLight = falOk ? 'go' : 'stop'
   $('#dot-gemini').dataset.vxLight = gemOk ? 'go' : 'stop'
-  $('#pill-fal').title = falOk ? 'fal.ai API key detected (ready)' : 'Missing FAL_KEY or Keychain item village-fal'
-  $('#pill-gemini').title = gemOk ? 'Gemini API key detected (ready)' : 'Missing GEMINI_API_KEY or Keychain item village-gemini'
+  $('#tip-fal').textContent = falOk ? 'fal.ai ready' : 'fal.ai API key missing'
+  $('#tip-gemini').textContent = gemOk ? 'Lyria 3 ready' : 'Gemini API key missing'
 
   const radio = $(`.mode-bank input[value="${state.tab}"]`)
   if (radio && !radio.checked) radio.checked = true
@@ -594,13 +829,19 @@ function filteredItems() {
         if (!['upload', 'url'].includes(i.provider)) return false
       } else if (i.provider !== state.providerFilter) return false
     }
-    if (q && !`${i.id} ${i.cue} ${i.title} ${i.category} ${i.prompt} ${i.source}`.toLowerCase().includes(q)) return false
+    if (q && !`${i.id} ${i.cue} ${i.title} ${displayTitle(i)} ${i.category} ${i.prompt} ${i.source} ${i.files.join(' ')}`.toLowerCase().includes(q)) return false
     return true
   })
 }
 
 function playSelectedPrimary() {
   const d = state.selectedDetail
+  const draft = state.auditionSource === 'draft' && d?.drafts.find((item) => item.draftId === state.selectedDraftId)
+  const draftFile = draft?.fileDetails[state.selectedDraftVarIndex]
+  if (draftFile) {
+    playAudioUrl(draftFile.url, { key: draft.draftId, label: `${d.title} (Draft)`, sub: d.id, loop: draft.config?.loop ?? d.loop })
+    return
+  }
   if (d?.fileDetails?.length) {
     const fd = d.fileDetails[state.selectedVarIndex] || d.fileDetails[0]
     playAudioUrl(fd.url, { key: d.id, label: `${d.title} (Saved)`, sub: d.id, loop: d.loop })
@@ -631,7 +872,7 @@ function renderLibraryHead() {
   const search = el('input', {
     class: 'search-input',
     type: 'search',
-    placeholder: `Search ${allOfKind.length} cues`,
+    placeholder: `Search ${countFormat.format(worstData && state.tab === 'sfx' ? 1284 : allOfKind.length)} cues`,
     'aria-label': 'Search the library',
     autocomplete: 'off',
     value: state.search,
@@ -685,18 +926,25 @@ function renderListOnly() {
   const list = el('div', { class: 'item-list', id: 'item-list', role: 'list' })
   if (!items.length) list.append(el('div', { class: 'list-empty' }, 'No sounds match these filters.'))
   for (const item of items) {
-    const firstFile = item.files?.[0] ? `/audio/${item.files[0]}` : null
+    const title = displayTitle(item)
+    const file = item.files[0]
+    const firstFile = file ? `/audio/${file}` : null
     const playing = state.isPlaying && (state.playingKey === item.id || (firstFile && state.playingUrl === firstFile))
     const selected = state.selectedId === item.id
     list.append(el('div', {
       class: `item-row${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
       role: 'listitem',
       dataset: { id: item.id },
+      title,
       onClick: () => {
         setMobileView('detail')
         void loadItemDetail(item.id)
       },
     },
+      el('span', {
+        class: `row-lens${item.draftCount ? ' has-drafts' : ''}`,
+        title: item.draftCount ? `${item.draftCount} unsaved draft(s)` : undefined,
+      }),
       el('button', {
         class: 'row-play',
         type: 'button',
@@ -708,11 +956,8 @@ function renderListOnly() {
         },
       }, playing ? '■' : '▶'),
       el('div', { class: 'row-main' },
-        el('div', { class: 'row-title-line' },
-          item.draftCount > 0 ? el('span', { class: 'led led-amber', title: `${item.draftCount} unsaved draft(s)` }) : null,
-          el('span', { class: 'row-title' }, item.title),
-        ),
-        el('div', { class: 'row-id' }, item.id),
+        el('div', { class: 'row-title', title }, middleLabel(title, 24)),
+        el('div', { class: 'row-id', title: file ? `${item.id} · ${file}` : item.id }, middleLabel(item.id, 23)),
       ),
       el('div', { class: 'row-right' },
         el('div', { class: 'row-tags' }, item.files.length > 1 ? el('span', { class: 'tag' }, `${item.files.length}×`) : null, providerTag(item)),
@@ -723,12 +968,22 @@ function renderListOnly() {
   const prevScroll = body.scrollTop
   body.replaceChildren(list)
   body.scrollTop = prevScroll
+  syncLibraryFade()
 }
+
+function syncLibraryFade() {
+  const body = $('#sidebar-body')
+  body.classList.toggle('can-scroll-up', body.scrollTop > 1)
+  body.classList.toggle('can-scroll-down', body.scrollHeight - body.clientHeight - body.scrollTop > 1)
+}
+$('#sidebar-body').addEventListener('scroll', syncLibraryFade, { passive: true })
+new ResizeObserver(syncLibraryFade).observe($('#sidebar-body'))
 
 // ── Inspector (SFX, beds, place music, one radio track) ─────────────────────
 
 function renderDetailEmpty() {
   waveformRegistry.clear()
+  vuMeters = []
   mount($('#detail'), el('div', { class: 'empty-state' },
     el('h2', {}, 'Pick a sound'),
     el('p', {}, 'Choose an effect, bed, place track or station to read its prompt, audition it, regenerate it, upload a file or import a link.'),
@@ -758,9 +1013,9 @@ function renderItemDetail() {
   const head = el('div', { class: 'inspector-head', dataset: { itemId: item.id } },
     el('div', { class: 'inspector-title-wrap' },
       backKey,
-      el('h2', { class: 'inspector-title' }, item.title),
+      el('h2', { class: 'inspector-title', title: displayTitle(item) }, displayTitle(item)),
       el('div', { class: 'inspector-meta' },
-        el('span', { class: 'mono' }, item.id),
+        el('span', { class: 'mono', title: item.id }, middleParts(item.id, 60).join('')),
         el('span', { class: 'tag' }, item.category),
         providerTag(item),
         item.model ? el('span', { class: 'mono quiet' }, item.model) : null,
@@ -769,7 +1024,8 @@ function renderItemDetail() {
       ),
     ),
     el('div', { class: 'inspector-actions' },
-      key('Regenerate', {
+      key(state.generating ? 'Generating…' : 'Regenerate', {
+        id: 'btn-regenerate',
         kind: 'main',
         busyOff: editable && Boolean(item.prompt),
         disabled: !editable || state.busy || !item.prompt,
@@ -780,7 +1036,7 @@ function renderItemDetail() {
     ),
   )
 
-  // Saved (A) beside the staged draft (B)
+  // The same field scope can show the live clip or a staged take.
   const varBank = item.fileDetails.length > 1
     ? el('div', { class: 'vx-toggle-group var-bank', role: 'radiogroup', 'aria-label': 'Saved variation' },
         ...item.fileDetails.map((_, i) => el('label', {},
@@ -797,15 +1053,15 @@ function renderItemDetail() {
   const saved = currentFile
     ? waveScope({
         fileDetail: currentFile,
-        title: 'A · Saved',
+        title: 'Live',
         label: `${item.title} (Saved${item.fileDetails.length > 1 ? ` #${state.selectedVarIndex + 1}` : ''})`,
         sub: `${item.id} · ${item.source}`,
         tone: 'saved',
         loop: item.loop,
         extra: [varBank],
       })
-    : el('div', { class: 'vx-recess scope scope-empty' },
-        el('span', { class: 'scope-title' }, 'A · Saved'),
+    : el('div', { class: 'scope scope-empty' },
+        el('span', { class: 'scope-title' }, 'Field scope'),
         el('p', {}, 'No saved MP3 on disk yet. Regenerate, upload or import from a link below.'),
       )
 
@@ -840,7 +1096,7 @@ function renderItemDetail() {
       draftFile
         ? waveScope({
             fileDetail: draftFile,
-            title: 'B · Staged draft',
+            title: 'Draft',
             label: `${item.title} (Draft · ${activeDraft.action})`,
             sub: `${activeDraft.config?.model || activeDraft.action}`,
             tone: 'draft',
@@ -855,16 +1111,6 @@ function renderItemDetail() {
           takeBank,
         ),
         el('div', { class: 'key-row' },
-          currentFile && draftFile
-            ? key('A ⇄ B', {
-                title: 'Switch between the saved sound and the draft',
-                onClick: () => {
-                  const onDraft = state.isPlaying && state.playingUrl === draftFile.url
-                  if (onDraft) playAudioUrl(currentFile.url, { key: item.id, label: `${item.title} (A: Saved)`, sub: item.id, loop: item.loop })
-                  else playAudioUrl(draftFile.url, { key: activeDraft.draftId, label: `${item.title} (B: Draft)`, sub: activeDraft.action, loop: activeDraft.config?.loop ?? item.loop })
-                },
-              })
-            : null,
           key('Discard', { kind: 'danger', busyOff: true, disabled: state.busy, onClick: () => void runDiscardDraft(activeDraft.draftId) }),
           key('Save to game', { kind: 'main', busyOff: true, disabled: state.busy, title: 'Save this draft (⌘S)', onClick: () => void runSaveDraft(activeDraft.draftId) }),
         ),
@@ -873,7 +1119,30 @@ function renderItemDetail() {
     )
   }
 
-  const deck = el('section', { class: `audition${draft ? ' has-draft' : ''}`, 'aria-label': 'Audition' }, saved, draft)
+  if (!draft) state.auditionSource = 'live'
+  const scopeStack = el('div', { class: 'scope-stack' }, saved, draft)
+  const sourceBank = draft && latchBank('audition-source', 'Audition source', [
+    { value: 'live', label: 'Live' },
+    { value: 'draft', label: 'Draft' },
+  ], state.auditionSource)
+  const syncSource = () => {
+    const draftSelected = state.auditionSource === 'draft'
+    saved.hidden = draftSelected
+    if (draft) draft.hidden = !draftSelected
+    requestAnimationFrame(redrawWaveforms)
+  }
+  if (sourceBank) {
+    sourceBank.classList.add('audition-source')
+    sourceBank.addEventListener('change', () => {
+      state.auditionSource = bankValue(sourceBank)
+      syncSource()
+    })
+  }
+  syncSource()
+  const deck = el('section', { class: 'audition', 'aria-label': 'Audition' },
+    el('div', { class: 'scope-layout' }, scopeStack, el('div', { class: 'scope-side' }, stereoMeter(), sourceBank)),
+    monitorRack(),
+  )
   if (item.sourceUrl || item.originalFilename) {
     deck.append(el('p', { class: 'source-note mono' }, item.sourceUrl ? `Source URL: ${item.sourceUrl}` : `Uploaded file: ${item.originalFilename}`))
   }
@@ -886,7 +1155,7 @@ function renderItemDetail() {
     el('div', { class: 'panel-head' }, workTabs),
     state.inspectorTab === 'ai' ? buildAiRegenForm(item) : state.inspectorTab === 'upload' ? buildUploadForm(item) : buildUrlImportForm(item),
   )
-  mount($('#detail'), head, deck, el('div', { class: 'vx-groove', role: 'separator' }), panel)
+  mount($('#detail'), head, deck, el('div', { class: 'console-seam', role: 'separator' }), panel)
 }
 
 function costText(v) {
@@ -1227,7 +1496,7 @@ function renderStationList(body) {
         renderRadioDetail()
       },
     },
-      el('span', { class: 'station-stripe', 'aria-hidden': 'true' }),
+      el('span', { class: 'station-stripe row-lens', 'aria-hidden': 'true' }),
       el('button', {
         class: 'row-play',
         type: 'button',
@@ -1239,7 +1508,7 @@ function renderStationList(body) {
         },
       }, playing ? '■' : '▶'),
       el('div', { class: 'row-main' },
-        el('div', { class: 'row-title' }, st.name),
+        el('div', { class: 'row-title', title: st.name }, middleLabel(st.name, 24)),
         el('div', { class: 'row-id' }, `${st.tracks.length} track${st.tracks.length === 1 ? '' : 's'} · ${fmtSec(st.totalDuration)}`),
       ),
       el('div', { class: 'row-right' },
@@ -1251,12 +1520,14 @@ function renderStationList(body) {
   const prevScroll = body.scrollTop
   body.replaceChildren(list)
   body.scrollTop = prevScroll
+  syncLibraryFade()
 }
 
 function renderRadioDetail() {
   const st = state.stations.find((s) => s.id === state.selectedStationId)
   if (!st) return renderDetailEmpty()
   waveformRegistry.clear()
+  vuMeters = []
   const editable = canEdit()
 
   const nameIn = el('input', { type: 'text', value: st.name })
@@ -1441,7 +1712,7 @@ function renderRadioDetail() {
     el('div', { class: 'panel-head' }, el('h3', { class: 'panel-title' }, 'Add a track'), addTabs),
     buildAddRadioTrackForm(st),
   )
-  mount($('#detail'), head, settings, pending, playlist, el('div', { class: 'vx-groove', role: 'separator' }), add)
+  mount($('#detail'), head, settings, pending, playlist, el('div', { class: 'console-seam', role: 'separator' }), add)
 }
 
 function buildAddRadioTrackForm(st) {
@@ -1605,10 +1876,24 @@ function setBusy(on, label = '') {
       refresh(b)
     }
   }
+  const saveAll = $('#btn-save-all')
+  saveAll.disabled = on || !state.status?.counts.drafts || state.saveAllState !== 'idle'
+  refresh(saveAll)
   updatePlayerBar()
 }
 
+function setActionLabel(button, label) {
+  if (!button) return
+  const text = button.querySelector('.vx-label') || button
+  if (text.textContent === label) return
+  text.textContent = label
+  refresh(button)
+}
+
 async function runRegenerate(id, opts) {
+  if (state.busy) return
+  state.generating = true
+  setActionLabel($('#btn-regenerate'), 'Generating…')
   setBusy(true, 'Regenerating…')
   try {
     const res = await api('/api/item/regenerate', json('POST', { id, ...opts }))
@@ -1616,6 +1901,7 @@ async function runRegenerate(id, opts) {
     if (res.draft?.draftId) {
       state.selectedDraftId = res.draft.draftId
       state.selectedDraftVarIndex = 0
+      if (state.selectedId === id) state.auditionSource = 'draft'
     }
     await loadLibrary()
     const fresh = state.selectedDetail?.drafts?.find((d) => d.draftId === res.draft?.draftId)
@@ -1630,11 +1916,14 @@ async function runRegenerate(id, opts) {
   } catch (err) {
     toast(err.message, 'err')
   } finally {
+    state.generating = false
+    setActionLabel($('#btn-regenerate'), 'Regenerate')
     setBusy(false)
   }
 }
 
 async function runSaveDraft(draftId) {
+  if (state.busy) return
   setBusy(true, 'Saving…')
   try {
     const res = await api(`/api/drafts/${encodeURIComponent(draftId)}/save`, { method: 'POST' })
@@ -1648,6 +1937,7 @@ async function runSaveDraft(draftId) {
 }
 
 async function runDiscardDraft(draftId) {
+  if (state.busy) return
   setBusy(true, 'Discarding…')
   try {
     await api(`/api/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' })
@@ -1694,16 +1984,34 @@ $('#btn-drafts-pill').addEventListener('click', () => {
   if (!target) return
   if (state.tab !== target.kind) switchTab(target.kind === 'radio' ? 'radio' : target.kind)
   setMobileView('detail')
-  void loadItemDetail(target.id)
+  void loadItemDetail(target.id, { auditionSource: 'draft' })
 })
 
 $('#btn-save-all').addEventListener('click', async () => {
+  if (state.busy || state.saveAllState !== 'idle') return
+  const button = $('#btn-save-all')
+  state.saveAllState = 'saving'
+  setActionLabel(button, 'Saving…')
+  setBusy(true, 'Saving…')
   try {
     const res = await api('/api/drafts/save-all', { method: 'POST' })
+    state.saveAllState = 'saved'
+    setActionLabel(button, 'Saved')
+    setTimeout(() => {
+      state.saveAllState = 'idle'
+      setActionLabel(button, 'Save all')
+      updateTopBar()
+    }, 1450)
     toast(`Saved ${res.savedCount} draft(s) to the game audio pack`, 'ok')
     await loadLibrary()
   } catch (err) {
+    if (state.saveAllState === 'saving') {
+      state.saveAllState = 'idle'
+      setActionLabel(button, 'Save all')
+    }
     toast(err.message, 'err')
+  } finally {
+    setBusy(false)
   }
 })
 
@@ -1795,6 +2103,5 @@ function connectEvents() {
 
 adopt($('#deck'))
 adopt($('#transport'))
-adopt($('#workspace > .split'))
 adopt($('#mcp-dialog'))
 void loadLibrary({ keepSelection: false })
