@@ -31,7 +31,7 @@ beam (quarter size), visibility, GTAO (half), half-size G-buffer, GI and ReSTIR 
 (`cs_refl_classify` -> indirect `cs_refl_trace` -> `cs_refl_denoise`, half size on desktop/tablet via `BUDGET.splitRefl`,
 off on phones), shade (render size: colour,
 velocity, normals, panes); far model, cloud composite, marine fog, water, grass, rubble; one overlay pass
-(`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, crumbs, then glass); smoke and combat; froxel fog;
+(`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, catenary-wires, crumbs, then glass); smoke and combat; froxel fog;
 spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone map, grade; rain on the swapchain.
 
 ## Coordinates and targets
@@ -83,13 +83,13 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 ## Time and history
 
 - Jitter (scale-adaptive 8–64 Halton(2, 3) via `upscaleJitter` in `taa.ts`, `ceil(8 * (outW / renderW)^2)`) is applied to
-  the march and to `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `under.ts`, `tracks.ts`,
+  the march and to `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `catenary-wires.ts`, `under.ts`, `tracks.ts`,
   `crumbs.ts`, `screens.ts`, and `billows.ts` when `upscaleMode === 'tsr'`.
 - Motion vectors: `march-shade.ts` computes analytic camera + virtual-reflection motion vectors (`hit.t + reflT` when
   `!hasPane` on mirror-dominant glass or smooth wet puddles) into `march.velocityView`, plus `surfaceAux` (`visNormalView` repurposed
   post-GTAO as `[0.25, 1.0]`-clamped matte demodulation albedo in `.rgb` and voxel-property reactive weight in `.a`).
   `grass.ts` and `overlay-tbdr` track per-object motion (`pieces.ts` rigid body, `wheels.ts` hub-frame spin-free,
-  `people.ts` Y-rotation, `storefront-signs.ts` `eyeDelta`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
+  `people.ts` Y-rotation, `storefront-signs.ts` `eyeDelta`, `catenary-wires.ts` f64-anchored `prevViewProj`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
   glints/shadows/billows); `crumbs`, `screens`, flame tongues, and foreground `farModel` (`march.patchVelocity` via
   `farDepth < marchDepth` test) write sentinel `(2, 2)`, which `taa.ts` reconstructs with 12-tap FSR 1 EASU in Karis
   HDR space. Flowing and brick water (`water.ts`) also blend `(2, 2)` via `march.velocityFor`. Desktop/tablet keep

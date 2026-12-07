@@ -73,6 +73,7 @@ let checks = [
   ['world-pillars', 'node', ['--test', 'test/world-pillars.mjs'], false, here, { noCore: true }],
   ['realm-looks-ui', 'node', ['--test', 'test/realm-looks-ui.mjs'], false, here, { noCore: true }],
   ['wgsl-dawn-check', 'node', ['test/wgsl-dawn-check.mjs'], true],
+  ['catenary-wires', 'node', ['test/catenary-wires.mjs'], true],
   ['split-shade', 'node', ['test/split-shade.mjs'], true],
   ['postfx-themes', 'node', ['test/postfx-themes.mjs'], true],
   ['retrowave-road', 'node', ['test/retrowave-road.mjs'], true],

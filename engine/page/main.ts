@@ -65,6 +65,7 @@ import { NAMED } from './moves.ts'
 import { detailImage, pieces, type Piece } from './pieces.ts'
 import { under } from './under.ts'
 import { tracks } from './tracks.ts'
+import { createCatenaryWires, type CatenaryWires } from './catenary-wires.ts'
 import { checkpointBeacons } from './racing/checkpoints.ts'
 import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
@@ -89,7 +90,7 @@ import { far as farOf, samePath } from './far.ts'
 import { unseen } from './landing-view.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, capCanvasSize, compileCore, DEVICE, HOLD, setBudgetTier, TIER, TOUCH_ONLY, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, capCanvasSize, CATENARY_WIRES_ON, compileCore, DEVICE, HOLD, setBudgetTier, TIER, TOUCH_ONLY, trackEye, holds, heroes as landmarksOf, mapData, overheadWires, overheadWiresRevision, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import type { AutoSettlerSample, GpuRates, MemoryTier } from './auto-detect.ts'
 import { createAutoDetectController, resolveBootAutoDetect, type AutoDetectController } from './auto-detect-runtime.ts'
 import { probeGpuCapacity } from './gpu-probe.ts'
@@ -573,7 +574,7 @@ async function main() {
     return s
   }
   const envProbeSize: EnvProbeSize = isEnvProbeSize(probeSizeAsked) ? probeSizeAsked : probeSizeFor(bootTier)
-  const [march, blit, initTaa, initDynShadows, skyLut, initVolClouds, initFroxelFog, initGi, debris, smoke, water, planet, shade, roadTracks, released] = await Promise.all([
+  const [march, blit, initTaa, initDynShadows, skyLut, initVolClouds, initFroxelFog, initGi, debris, smoke, water, planet, shade, roadTracks, catenaryWires, released] = await Promise.all([
     marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
       envProbeSize,
       fastShade: bootFastShade,
@@ -598,8 +599,11 @@ async function main() {
     space(device, gpu.sceneFormat),
     under(device, gpu.sceneFormat),
     tracks(device, gpu.sceneFormat),
+    BAY_ON && CATENARY_WIRES_ON ? createCatenaryWires(device, gpu.sceneFormat).catch((e) => { console.warn('catenaryWires init failed:', e); return null }) : Promise.resolve<CatenaryWires | null>(null),
     releasedPromise,
   ])
+  let catenaryEnabled = Boolean(catenaryWires && CATENARY_WIRES_ON)
+  let lastWireRev = -1, lastWireX = NaN, lastWireZ = NaN, lastCatenaryActive = false
   // Quenched fire's steam comes as dust of kind WATER (#414): it rises from the smoke, not as cubes from the debris.
   debris.steam = (at, amount) => smoke.steam(at, amount)
   let taaPass: TaaPass | null = initTaa
@@ -2236,7 +2240,7 @@ async function main() {
       }
       march.localLights.clear()
       lastClusterActive = false; lastDynShadowActive = false; lastSkyLutActive = false; lastVolCloudsActive = false; lastFroxelFogActive = false
-      lastGiActive = false; lastRestirActive = false
+      lastGiActive = false; lastRestirActive = false; lastCatenaryActive = false
       giMs = 0; giCascadeMs = 0; giTraceMs = 0; giSvgfMs = 0
       overlayPasses.passes = 0; overlayPasses.merged = 0; overlayPasses.mask = 0
       // Where the page starts is the land's middle (land.rs HOME), 70 m east and 407 m south of the world's corner.
@@ -2717,9 +2721,53 @@ async function main() {
       const drawTubes = !indoors && march.tubeLights.prepare(to.size, v, overlayTemporal)
       // A race's checkpoint beacons (#704): added light, depth-tested against the world, no depth written.
       const drawBeacons = !indoors && !off.has('beacons') && racing.prepareBeacons(to, v, overlayTemporal)
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0)
+      // Analytic overhead catenary wires (#836): thin screen-space AA ribbons in linear HDR before froxel fog & TAA.
+      let drawWires = false
+      if (catenaryWires && catenaryEnabled && !podiumActive && !indoors && !studioDarkBackdrop && !isDebugOrPlain && !off.has('catenary')) {
+        const wRev = overheadWiresRevision()
+        if (wRev !== lastWireRev || !Number.isFinite(lastWireX) || Math.hypot(v.eye[0] - lastWireX, v.eye[2] - lastWireZ) > 320) {
+          const wireRadius = phone ? 2800 : 4400
+          const spans = overheadWires(v.eye[0], v.eye[2], wireRadius)
+          const wAnchor: [number, number, number] = [Math.floor(v.eye[0] / 64) * 64, Math.floor(v.eye[1] / 64) * 64, Math.floor(v.eye[2] / 64) * 64]
+          catenaryWires.setSpans(spans, wAnchor)
+          lastWireRev = wRev
+          lastWireX = v.eye[0]
+          lastWireZ = v.eye[2]
+        }
+        if (catenaryWires.count > 0) {
+          const sunC = march.overlaySun
+          const ambC = march.overlayAmbient
+          const horC = march.overlayHorizon
+          const fogC = march.overlayFogTint
+          const fogMix = Math.min(1, fogLvl * 1.15 + march.rain * 0.55 + march.cloud * 0.35)
+          const gMix = goldenHaze * (1 - fogMix)
+          // Ground distant wire haze in shaded ambient + damped horizon/fog so wires never glow brighter than shadowed streets behind them (`froxelFog` also runs after `overlay-tbdr`).
+          const hScale = 0.24 + 0.20 * fogMix
+          const hazeColor: [number, number, number] = [
+            ambC[0] * 0.32 + (horC[0] + (fogC[0] - horC[0]) * fogMix) * hScale + gMix * 0.14,
+            ambC[1] * 0.32 + (horC[1] + (fogC[1] - horC[1]) * fogMix) * hScale + gMix * 0.07,
+            ambC[2] * 0.32 + (horC[2] + (fogC[2] - horC[2]) * fogMix) * hScale - gMix * 0.03,
+          ]
+          const hazeNear = fogLvl > 0.45 ? 240 : 360
+          const hazeDensity = 0.00007 * aerialStrength + gMix * 0.00010 + fogLvl * 0.00042 + march.rain * 0.00022
+          drawWires = catenaryWires.prepare(to, v, {
+            sunDir: march.sun.s,
+            sunColor: [sunC[0], sunC[1], sunC[2]],
+            ambientColor: [ambC[0], ambC[1], ambC[2]],
+            hazeColor,
+            hazeDensity,
+            hazeNear,
+            day: march.day,
+            goldenLow: shown.low * march.day * shown.direct * (1 - fogMix * 0.85),
+            fadeStart: phone ? 1100 : 1500,
+            maxDist: phone ? 1900 : 2750,
+          }, farModel.depth, overlayTemporal)
+        }
+      }
+      lastCatenaryActive = drawWires
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0)
       overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + (mainHero && taaActive ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
@@ -2751,6 +2799,7 @@ async function main() {
         if (drawWalkInSigns) walkInSys!.recordSigns(pass)
         if (drawInteriorSigns) interiorSys!.recordSigns(pass)
         if (drawPeople) folk.record(pass)
+        if (drawWires) catenaryWires!.record(pass)
         if (drawCrumbs) debris.record(pass)
         if (drawTubes) march.tubeLights.record(pass)
         if (drawBeacons) racing.recordBeacons(pass)
@@ -5987,7 +6036,7 @@ async function main() {
     watchers.add(hatch)
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate } }))
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate }, catenaryWires: { get enabled() { return catenaryEnabled }, set enabled(v: boolean) { catenaryEnabled = !!v && !!catenaryWires }, get active() { return lastCatenaryActive }, get count() { return catenaryWires?.count ?? 0 }, stats: () => catenaryWires?.stats() ?? null } }))
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */ get streetMesh() { return streetMeshOn() }, set streetMesh(on: boolean) { setStreetMesh(on) }, /** How many sleeping street cars drew their mesh this frame. */ get streetMeshCount() { return streetMeshCars.length }, /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */ get heroCache() { return heroRenderer ? heroCacheStats(device) : [] }, /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */ probePixels, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })
