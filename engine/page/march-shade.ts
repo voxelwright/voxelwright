@@ -807,8 +807,8 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
     let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
     phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
   }
-  // Soft-rolloff only extreme >2.2 linear sun-core Mie spikes so golden-hour sky stays rich without clipping.
-  phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  // Soft-rolloff only extreme >3.0 linear sun-core Mie spikes so golden-hour sky keeps warm luminous glow (#810).
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(3.0), vec3f(0.0)) * 0.28);
   let dayFade = shadeExtra.skyOvercast.w;
   let ov = shadeExtra.skyOvercast.x;
   if (ov > 0.001) {
@@ -849,9 +849,11 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
   ${useF16 ? 'var col = vec3<f16>(min(max(skyBasePhys(rd), vec3f(0.0)), vec3f(60000.0)));' : 'var col = skyBasePhys(rd);'}
   let toward = max(dot(rd, g.sun), 0.0);
   if (g.day > 0.0) {
-    let haloScale = mix(1.0, mix(0.26, 0.08, g.low), shadeExtra.atmoInfo.x);
-    let discScale = mix(1.0, mix(0.55, 0.18, g.low), shadeExtra.atmoInfo.x);
-    let sunGlow = min(g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) * g.day, vec3f(60000.0));
+    let haloScale = mix(1.0, mix(0.26, 0.12, g.low), shadeExtra.atmoInfo.x);
+    let discScale = mix(1.0, mix(0.55, 0.22, g.low), shadeExtra.atmoInfo.x);
+    let horizonBand = 1.0 - smoothstep(0.02, 0.36, max(rd.y, 0.0));
+    let goldenAureole = pow(toward, 10.0) * 0.24 * g.low * (1.0 - shadeExtra.skyOvercast.x) * horizonBand;
+    let sunGlow = min(g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale + goldenAureole) * g.day, vec3f(60000.0));
     ${useF16 ? 'col += vec3<f16>(sunGlow);' : 'col += sunGlow;'}
   }
   let moonVis = shadeExtra.gtaoInfo.w;
@@ -1462,8 +1464,19 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
+  if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
+    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skySunDir.w * 0.31830989);
+    let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let aboveSh = 0.5 + 0.5 * n.y;
+    let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
+    let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
+    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.75;
+    skyShIrr = vec4f(shBalanced, shMix);
+  }
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
   giOverride = vec4f(0.0);
+  skyShIrr = vec4f(0.0);
   ${probe ? 'probeDiffuse = vec3f(col); probeClearcoat = vec3f(0.0); probeCoatFactor = 0.0; probeEnv = vec3f(0.0); probeRoughVal = surfRough;' : ''}
   if (USE_WATER_CAUSTICS && stuff != 5u && stuff != 15u && (g.flags & (4u | 8u | 16u | 32u)) == 0u) {
     let causticsIrr = evalWaterCaustics(p, n, sunVisOut, hit.t, max(hit.t, 1.0) * g.pixel);
@@ -2234,9 +2247,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (apBlend > 0.001) {
         let ap = sampleAerialPerspective(jitUV, first * 0.0001);
         var apScatter = ap.rgb * shadeExtra.skySunDir.w * shadeExtra.skyOvercast.w;
-        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes so distant
-        // towers keep warm golden rim light and lit-window contrast without washing out.
-        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.40 + 1.15 * g.low));
+        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes while preserving warm golden depth (#810).
+        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.35 + 0.55 * g.low));
         let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
         col = mix(hazed, phys, apBlend);
       } else {

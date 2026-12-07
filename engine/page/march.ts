@@ -29,7 +29,7 @@ import { hoverUniform, pickVis0 as pickVis0FromTex, type VisHit } from './wand.t
 import { SDF_SCULPT_WGSL, type SdfSculpt } from './sdf-sculpt.ts'
 import { createDecalSystem, DECAL_HEADER_BYTES, DECAL_WGSL, DECALS_BUFFER_BYTES, DecalRingBuffer, MAX_WORLD_DECALS, type DecalSystem, type WorldDecalInput } from './decals.ts'
 import type { Rewind } from './rewind.ts'
-import type { FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams, FroxelWakeInput } from './froxel-fog.ts'
+import type { FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams, FroxelSunMapParams, FroxelWakeInput } from './froxel-fog.ts'
 import { createVoxelBvh, type VoxelBvh, type VoxelBvhOptions } from './voxel-bvh.ts'
 import type { SkylineQuadrantRadiance, SkylineScreenPlacement } from './youtube-skyline.ts'
 import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from './water.ts'
@@ -550,6 +550,8 @@ fn nightFill(ndv: f32) -> vec3f { return vec3f(0.062, 0.074, 0.100) * g.weather.
 var<private> roomLit: f32 = 1.0;
 var<private> skyLit: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
+// Directional L2 sky SH irradiance (linear, scaled to skylight luminance) set by march-shade when skyLut is active (#810).
+var<private> skyShIrr: vec4f = vec4f(0.0);
 // Where the voxel GI is on (giOverride.a > 0) it is the ambient: a room it finds sealed is dark but readable. Its floor
 // is the brighter of nightFill and GI_FLOOR (linear irradiance), not a third of the outdoors' ambient with the room light
 // in it, which lit every closed room like a shaded street (#407). Taking max (not sum) keeps night sealed rooms from
@@ -607,8 +609,10 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let fillCol = vec3<f16>(min(max(g.lightFill.rgb, vec3f(0.0)), vec3f(60000.0)));
   let openH = f16(directOpen);
   let directLit = sunCol * f16(direct * 3.6) * (kD * alb * (0.75h + 0.25h * openH) + F * f16(dv * 3.14159265 * specEnergy) * (0.65h + 0.35h * openH));
-  let skylight = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
-  let bounce = vec3<f16>(0.24h, 0.2h, 0.15h) * f16(bounceW);
+  let skylightBase = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
+  let skylight = select(skylightBase, mix(skylightBase, vec3<f16>(min(max(skyShIrr.rgb, vec3f(0.0)), vec3f(60000.0))), f16(skyShIrr.a)), skyShIrr.a > 0.001);
+  let goldenBounce = mix(vec3<f16>(0.24h, 0.20h, 0.15h), sunCol * vec3<f16>(0.34h, 0.26h, 0.17h), f16(g.low * g.day));
+  let bounce = goldenBounce * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
   let outAmb = (skylight + bounce) * f16(skyLit);
   let baseAmb = outAmb + room + vec3<f16>(nightFill(ndv));
@@ -627,8 +631,10 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let kD = (vec3f(1.0) - F * specEnergy) * (1.0 - metallic);
   let SUN_LIGHT = g.lightSun.rgb;
   let directLit = SUN_LIGHT * direct * 3.6 * (kD * albedo * (0.75 + 0.25 * directOpen) + F * (dv * 3.14159265 * specEnergy) * (0.65 + 0.35 * directOpen));
-  let skylight = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
-  let bounce = vec3f(0.24, 0.2, 0.15) * bounceW;
+  let skylightBase = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
+  let skylight = select(skylightBase, mix(skylightBase, skyShIrr.rgb, skyShIrr.a), skyShIrr.a > 0.001);
+  let goldenBounce = mix(vec3f(0.24, 0.20, 0.15), SUN_LIGHT * vec3f(0.34, 0.26, 0.17), g.low * g.day);
+  let bounce = goldenBounce * bounceW;
   let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
   let outAmb = (skylight + bounce) * skyLit;
   let baseAmb = outAmb + room + nightFill(ndv);
@@ -2914,7 +2920,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     const [sx, , sz] = sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = [0.03, 0.045, 0.085], cloudy: Colour = [0.035, 0.045, 0.075]
     const overcast = Math.max(rain, cloud, 0.2 * fog)
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
-    const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
+    const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55 * (1 - 0.50 * low)) : c
     f.set([
       ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
@@ -3777,9 +3783,52 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     updateFroxelFog(encoder, params) {
       if (!extFroxelFog) return false
       paceRan(PACE_GPU_FROXEL)
+      let sunMapParam: FroxelSunMapParams | undefined = params.sunMap ?? undefined
+      if (!sunMapParam && params.sunMap === undefined && !params.sunShadowMap && maps && sunMaps.s[1] > 0.04) {
+        const tilesSide = SUN_SIDE / SUN_TILE
+        const needTiles = Math.max(1, (2 * SUN_AROUND + 1) * (2 * SUN_AROUND + 1) - 8)
+        const countBits = (arr: Uint32Array): number => {
+          let total = 0
+          for (let i = 0; i < arr.length; i++) {
+            let v = arr[i]
+            v = v - ((v >>> 1) & 0x55555555)
+            v = (v & 0x33333333) + ((v >>> 2) & 0x33333333)
+            total += (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24
+          }
+          return total
+        }
+        const maxLvl = world.levels.length - 1
+        const tryLevels = tilesSide >= 16 ? [Math.min(3, maxLvl), Math.min(4, maxLvl)] : [Math.min(4, maxLvl), Math.min(3, maxLvl)]
+        for (const lvl of tryLevels) {
+          const told = sunMaps.tell(lvl, lastAnchor)
+          if (countBits(told.drawn) >= needTiles) {
+            const texel = 1 << lvl
+            const ex = params.view.eye[0], ey = params.view.eye[1], ez = params.view.eye[2]
+            const su = sunMaps.u, sv = sunMaps.v, sd = sunMaps.s
+            const eyeU = (((ex * su[0] + ey * su[1] + ez * su[2]) / texel) % SUN_SIDE + SUN_SIDE) % SUN_SIDE
+            const eyeV = (((ex * sv[0] + ey * sv[1] + ez * sv[2]) / texel) % SUN_SIDE + SUN_SIDE) % SUN_SIDE
+            const eyeS = ex * sd[0] + ey * sd[1] + ez * sd[2]
+            sunMapParam = {
+              view: sunMaps.layers[lvl],
+              u: su,
+              v: sv,
+              dir: sd,
+              texel,
+              sunSide: SUN_SIDE,
+              sunAroundTexels: SUN_AROUND * SUN_TILE - 2,
+              eyeU,
+              eyeV,
+              eyeS,
+              minVisibility: 0.14,
+            }
+            break
+          }
+        }
+      }
       extFroxelFog.update(encoder, {
         ...params,
         orographic: params.orographic ?? orographicFog ?? undefined,
+        sunMap: sunMapParam,
       })
       return true
     },
@@ -4603,18 +4652,25 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             giSunIrrBuf[1] = f[lb + 1] * sunScale
             giSunIrrBuf[2] = f[lb + 2] * sunScale
             const skyZenDay = 1.08 + 0.92 * hDay
-            giSkyZenithBuf[0] = f[lb + 4] * skyZenDay
-            giSkyZenithBuf[1] = f[lb + 5] * skyZenDay
-            giSkyZenithBuf[2] = f[lb + 6] * skyZenDay
+            // Preserve crisp cool-slate zenith in shadow while warming the horizon toward the low sun (#810).
+            const golden = low * hDay * (1 - Math.max(rain, cloud))
+            const zenCool = 0.24 * golden
+            giSkyZenithBuf[0] = (f[lb + 4] * (1 - zenCool) + f[lb + 8] * zenCool * 1.45) * skyZenDay
+            giSkyZenithBuf[1] = (f[lb + 5] * (1 - zenCool) + f[lb + 9] * zenCool * 1.55) * skyZenDay
+            giSkyZenithBuf[2] = (f[lb + 6] * (1 - zenCool) + f[lb + 10] * zenCool * 1.75) * skyZenDay
             const skyHorDay = 1.04 + 1.56 * hDay
-            giSkyHorizonBuf[0] = ((f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)) * skyHorDay
-            giSkyHorizonBuf[1] = ((f[lb + 5] * 0.62 + f[lb + 13] * 0.38 * 1.01) * hDay + f[lb + 5] * (1 - hDay)) * skyHorDay
-            giSkyHorizonBuf[2] = ((f[lb + 6] * 0.62 + f[lb + 14] * 0.38 * 0.84) * hDay + f[lb + 6] * (1 - hDay)) * skyHorDay
+            const horWarm = 0.30 * golden
+            const baseHorR = (f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)
+            const baseHorG = (f[lb + 5] * 0.62 + f[lb + 13] * 0.38 * 1.01) * hDay + f[lb + 5] * (1 - hDay)
+            const baseHorB = (f[lb + 6] * 0.62 + f[lb + 14] * 0.38 * 0.84) * hDay + f[lb + 6] * (1 - hDay)
+            giSkyHorizonBuf[0] = (baseHorR * (1 - horWarm) + f[lb + 16] * horWarm * 0.52) * skyHorDay
+            giSkyHorizonBuf[1] = (baseHorG * (1 - horWarm) + f[lb + 17] * horWarm * 0.52) * skyHorDay
+            giSkyHorizonBuf[2] = (baseHorB * (1 - horWarm) + f[lb + 18] * horWarm * 0.52) * skyHorDay
             const gndDay = 0.28 + 0.24 * hDay
-            giSkyGroundBuf[0] = gndDay * 1.14 * f[lb + 7]
-            giSkyGroundBuf[1] = gndDay * 1.00 * f[lb + 7]
-            giSkyGroundBuf[2] = gndDay * 0.84 * f[lb + 7]
-            giSkyObj.sunGlow = 0.15 * hDay * (1 - Math.max(rain, cloud))
+            giSkyGroundBuf[0] = gndDay * (1.14 + 0.22 * golden) * f[lb + 7]
+            giSkyGroundBuf[1] = gndDay * (1.00 + 0.08 * golden) * f[lb + 7]
+            giSkyGroundBuf[2] = gndDay * (0.84 - 0.10 * golden) * f[lb + 7]
+            giSkyObj.sunGlow = (0.15 + 0.38 * low) * hDay * (1 - Math.max(rain, cloud))
 
             const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
             const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
