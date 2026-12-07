@@ -769,6 +769,7 @@ export const TERRACE_SUN_ON = new URLSearchParams(globalThis.location?.search ??
  * hairlines show only where a cell is six pixels or more, and the whole fades out by two and a half pixels a cell,
  * past which no lookup is made.
  */
+// (Its neighbour cells are asked through the shading's `kindNear`, march-shade.ts: one walk down the tree a block, #704.)
 export const AUTOTILE = /* wgsl */ `
 fn tileOpen(k: u32) -> bool { return k == 0u || (k & 15u) == 11u; }
 fn tileSolid(k: u32) -> bool { return k != 0u && (k & 15u) != 5u && (k & 15u) != 11u; }
@@ -821,16 +822,16 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
     let fu = q.y;
     let along = f32(dot(cell, t)) + fa;
     block = floor(along / 6.0) + f32(cell.y) * 31.0;
-    let low = kindAt(c - up + out, level);
+    let low = kindNear(c - up + out, level);
     let grounded = tileSolid(low);
     if (structural) {
-      let above = kindAt(c + up, level);
+      let above = kindNear(c + up, level);
       if (tileOpen(above) || ((above & 15u) != stuff && !tileTerrain(above))) {
         // Coping or sill: a stone cap, its top arris lit, a shadow line under its lip.
         stone = select(0.0, 0.8, masonry);
         v *= 1.06 + 0.07 * smoothstep(0.8 - w, 0.8 + w, fu);
         v *= 1.0 - 0.28 * crisp * (1.0 - smoothstep(0.08 - w, 0.08 + w, fu));
-      } else if (!grounded && tileOpen(kindAt(c - up, level))) {
+      } else if (!grounded && tileOpen(kindNear(c - up, level))) {
         // Lintel or soffit edge: a stone course with a drip line along its foot.
         stone = select(0.0, 0.7, masonry);
         v *= 1.0 - 0.3 * crisp * (1.0 - smoothstep(0.1 - w, 0.1 + w, fu));
@@ -846,10 +847,10 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
     var side = t;
     var fs = 1.0 - fa;
     if (fa < 0.5) { side = -t; fs = fa; }
-    let beside = kindAt(c + side, level);
+    let beside = kindNear(c + side, level);
     if (structural && tileOpen(beside)) {
       var corner = beside != 0u;
-      if (!corner) { corner = !tileSolid(kindAt(c + side - out, level)); }
+      if (!corner) { corner = !tileSolid(kindNear(c + side - out, level)); }
       if (corner) {
         // Arris: a lit chamfer on an outside corner or a window's jamb, a groove just inside it.
         v *= 1.0 + 0.1 * (1.0 - smoothstep(0.15 - w, 0.15 + w, fs));
@@ -876,8 +877,8 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
     var sz = vec3i(0, 0, 1);
     var dz = 1.0 - q.z;
     if (q.z < 0.5) { sz = vec3i(0, 0, -1); dz = q.z; }
-    let kx = kindAt(c + sx, level);
-    let kz = kindAt(c + sz, level);
+    let kx = kindNear(c + sx, level);
+    let kz = kindNear(c + sz, level);
     let at = vec2f(f32(cell.x), f32(cell.z)) + q.xz;
     let rough = (soft(at / 2.5, 63u) - 0.5) + (soft(at * 1.7, 64u) - 0.5) * 0.35;
     let mottle = 0.55 + 0.45 * soft(at * 4.0, 66u);
@@ -1123,8 +1124,12 @@ export interface Marcher {
   marks(bytes: ArrayBuffer): number
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
-  /** Rebuilds the marcher's shaders while the page runs (#264, workshop). */
-  reshade(change: (wgsl: string) => string): Promise<{ compiled: number; ms: number }>
+  /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
+   *  `changeTrace`, if any, the visibility trace's and the sun lines' (#704: the ledger swaps a cut's switch in either). */
+  reshade(change: (wgsl: string) => string, changeTrace?: (wgsl: string) => string): Promise<{ compiled: number; ms: number }>
+  /** Debug only (#704): the same texts compiled and thrown away, with no pipeline made of them: whether a change to
+   *  the shaders is WGSL at all, in the seconds that takes on any adapter. Rejects with the compiler's words. */
+  checkShaders(change: (wgsl: string) => string, changeTrace?: (wgsl: string) => string): Promise<void>
   /** Draws a few tiles of the sun's maps as they stand for this view. */
   tend(encoder: GPUCommandEncoder, view: View, ready: boolean | number, most?: number, timing?: { querySet: GPUQuerySet; begin: number; end: number }): number
   /** The sun's maps: an edit must spoil the tiles it touches. */
@@ -1193,8 +1198,18 @@ export interface Marcher {
   /** How far the eye is in a room, 0 to 1. */
   roofed: number
   /** Debug only (#704, scripts/frame-ledger.mjs): parts of the march left out by name, for costing them by ablation.
-   *  `shade`: Pass 2 draws nothing (its targets are still cleared); `refl`: no split reflection passes. Null: all drawn. */
+   *  `shade`: Pass 2 draws nothing (its targets are still cleared); `refl`: no split reflection passes. The rest
+   *  freeze a pass: it is not run and what it last wrote stays bound, so every later pass does the work it did (a
+   *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
+   *  `gtao` (its depth and normal pre-pass too). Null: all drawn. */
   ablate: ReadonlySet<string> | null
+  /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
+   *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
+  readonly shadeDrawn: { key: string; wanted: boolean }
+  /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
+   *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without
+   *  this it is one plain ray a pixel. */
+  countAsDrawn: boolean
   /** How far windows, lamps and signs are lit, 0 to 1. */
   readonly lights: number
   /** The lettering boards' own light (letterlight.ts). */
@@ -1393,13 +1408,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, INLOOP,
   }
 
-  const buildModules = async (change?: (wgsl: string) => string) => {
+  const buildModules = async (change?: (wgsl: string) => string, changeTrace?: (wgsl: string) => string) => {
     const shadeSrc = shadeCode(world, shadeDepsFor(canF16), canF16)
+    const traced = (wgsl: string) => (changeTrace ? changeTrace(wgsl) : wgsl)
     const [shadeMod, sunMod, beamMod, visMod, visPodiumMod, visDepthMod, halfGbufMod, patchVelMod, reflMod] = await Promise.all([
       shader(device, 'march-shade', change ? change(shadeSrc) : shadeSrc),
-      shader(device, 'march-sun', sunCode(world, traceDeps)),
+      shader(device, 'march-sun', traced(sunCode(world, traceDeps))),
       hasCompute ? shader(device, 'march-beam', beamCode(world, traceDeps, behind)) : Promise.resolve(null),
-      hasCompute ? shader(device, 'march-vis', visCode(world, traceDeps, behind)) : Promise.resolve(null),
+      hasCompute ? shader(device, 'march-vis', traced(visCode(world, traceDeps, behind))) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-vis-podium', visPodiumCode(traceDeps)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-vis-depth', visDepthCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind ? shader(device, 'march-half-gbuf', halfGbufCode(traceDeps)) : Promise.resolve(null),
@@ -1930,6 +1946,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let gtaoGrowing: Promise<void> | null = null
   const voxelizer: WorldVoxelizer | null = initVoxelizer
   let lastGtaoRan = false
+  let lastShadeKey = '', lastShadeWanted = false
   let lastGiRan = false
   let lastRestirRan = false
   let lastReflRan = false
@@ -3321,6 +3338,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get under() { return under },
     set under(v: boolean) { under = v },
     ablate: null,
+    countAsDrawn: false,
     get roofed() { return roofed },
     set roofed(v: number) { if (v !== roofed) { roofed = v; colours() } },
     get detail() { return detail },
@@ -3371,6 +3389,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get glassReady() { return glassReady },
     get coldShadeDraws() { return coldShadeDraws },
     get gtaoRan() { return lastGtaoRan },
+    get shadeDrawn() { return { key: lastShadeKey, wanted: lastShadeWanted } },
     get giRan() { return lastGiRan },
     get restirRan() { return lastRestirRan },
     get worldBindGroupLayout() { return beamLayout0 },
@@ -3995,9 +4014,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (mirrorsStarted || mirrorsReady) warmShade(true, false, wantNight, under, wantOcc, () => { mirrorsReady = true })
       }
     },
-    async reshade(change) {
+    async checkShaders(change, changeTrace) { await buildModules(change, changeTrace) },
+    async reshade(change, changeTrace) {
       const began = performance.now()
-      const nextMods = await buildModules(change)
+      const nextMods = await buildModules(change, changeTrace)
       const compiled = performance.now() - began
       const useGtaoDefault = gtaoPass !== null
       const useSplitDefault = defaultSplitRefl(true)
@@ -4238,6 +4258,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         // variants never stack past WebKit's 15 s IPC stream timeout (#431).
         if (!activeShade) warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
         activeShade = lastDrawnShade!.pipeline
+        lastShadeWanted = false
         mirrors = lastDrawnShade!.mirrors
         useCluster = lastDrawnShade!.useCluster
         useClusterGobo = lastDrawnShade!.useClusterGobo
@@ -4248,6 +4269,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       } else {
         if (!activeShade) activeShade = requireShadePipelineWith(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
         if (!isReadback && !wantUnder) {
+          lastShadeKey = wantShadeKey; lastShadeWanted = true
           if (!drawnShadePipelines.has(activeShade)) {
             drawnShadePipelines.add(activeShade)
             coldShadeDraws++
@@ -4410,9 +4432,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         const oh = only ? only[3] : h
         const beamW = Math.max(1, Math.ceil(w / 4))
         const beamH = Math.max(1, Math.ceil(h / 4))
+        const asDrawn = self.countAsDrawn && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === COUNT
         const useBeam = !podiumFast
           && BEAM_ON
-          && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0
+          && ((flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0 || asDrawn)
           && !under
           && w >= 16 && h >= 16
           && beamPipeline !== null
@@ -4437,6 +4460,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         traceParamsF32[12] = jx; traceParamsF32[13] = jy; traceParamsF32[14] = podiumVoidCutoff; traceParamsF32[15] = 0
         device.queue.writeBuffer(traceParams, 0, traceParamsRaw)
 
+        const frozen = self.ablate
         if (podiumFast && visPodiumPipeline && visBind1) {
           // Analytic Studio Podium fast-path (#584): exact flat-floor intersection at y = 256.0, skipping cs_beam and 3D octree cs_vis.
           const podiumPass = encoder.beginComputePass({
@@ -4450,7 +4474,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           podiumPass.end()
         } else {
         // Pass 0: 1/4-res conservative cone beam pre-pass.
-        if (useBeam && beamPipeline && beamBind1) {
+        if (useBeam && beamPipeline && beamBind1 && !frozen?.has('beam')) {
           const beamPass = encoder.beginComputePass({
             label: 'march-beam',
             ...(timing?.beginningOfPassWriteIndex !== undefined ? { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } } : {}),
@@ -4463,10 +4487,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
 
         // Pass 1: Primary geometry + glass visibility pass (vis0/vis1), 3-stage compacted sparse 2x2 + indirect edge trace when warm.
-        const visMirrors = mirrors && !wantUnder
+        const visMirrors = (mirrors || (asDrawn && (flags & MIRRORS) !== 0 && visPipelines.has(visKeyOf(true, useFar, false)))) && !wantUnder
         const visKey = visKeyOf(visMirrors, useFar, wantUnder)
         if (sparseVisOn && !wantUnder) warmSparseVis(visMirrors, useFar, wantUnder)
-        const coarsePipe = sparseVisOn && !only && w >= 32 && h >= 32 && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0 && !wantUnder
+        const coarsePipe = sparseVisOn && !only && w >= 32 && h >= 32 && ((flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0 || asDrawn) && !wantUnder
           ? visCoarsePipelines.get(visKey) : undefined
         const flatPipe = coarsePipe ? visFlatPipelines.get(visKey) : undefined
         const edgePipe = flatPipe ? visEdgePipelines.get(visKey) : undefined
@@ -4474,31 +4498,39 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           ensureCoarseVisTextures(visAllocW, visAllocH)
           const cw = Math.max(1, (ow + 1) >> 1)
           const ch = Math.max(1, (oh + 1) >> 1)
-          encoder.copyBufferToBuffer(edgeArgsResetBuf!, 0, edgeArgsBuf!, 0, 16)
+          // (Frozen for a costing, a stage keeps what it last wrote: the edge list too, so the edge trace does the same work.)
+          const noVis = frozen?.has('vis') ?? false, noFlat = noVis || (frozen?.has('visFlat') ?? false)
+          if (!noFlat) encoder.copyBufferToBuffer(edgeArgsResetBuf!, 0, edgeArgsBuf!, 0, 16)
 
           const coarsePass = encoder.beginComputePass({
             label: 'march-vis-coarse',
             ...(!useBeam && timing?.beginningOfPassWriteIndex !== undefined ? { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } } : {}),
           })
-          coarsePass.setPipeline(coarsePipe)
-          coarsePass.setBindGroup(0, visBind0)
-          coarsePass.setBindGroup(1, visCoarseBind1!)
-          coarsePass.dispatchWorkgroups(Math.ceil(cw / 8), Math.ceil(ch / 8), 1)
+          if (!noVis && !frozen?.has('visCoarse')) {
+            coarsePass.setPipeline(coarsePipe)
+            coarsePass.setBindGroup(0, visBind0)
+            coarsePass.setBindGroup(1, visCoarseBind1!)
+            coarsePass.dispatchWorkgroups(Math.ceil(cw / 8), Math.ceil(ch / 8), 1)
+          }
           coarsePass.end()
 
-          const flatPass = encoder.beginComputePass({ label: 'march-vis-flat' })
-          flatPass.setPipeline(flatPipe)
-          flatPass.setBindGroup(0, visBind0)
-          flatPass.setBindGroup(1, visFlatBind1!)
-          flatPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
-          flatPass.end()
+          if (!noFlat) {
+            const flatPass = encoder.beginComputePass({ label: 'march-vis-flat' })
+            flatPass.setPipeline(flatPipe)
+            flatPass.setBindGroup(0, visBind0)
+            flatPass.setBindGroup(1, visFlatBind1!)
+            flatPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
+            flatPass.end()
+          }
 
-          const edgePass = encoder.beginComputePass({ label: 'march-vis-edges' })
-          edgePass.setPipeline(edgePipe)
-          edgePass.setBindGroup(0, visBind0)
-          edgePass.setBindGroup(1, visEdgeBind1!)
-          edgePass.dispatchWorkgroupsIndirect(edgeArgsBuf!, 0)
-          edgePass.end()
+          if (!noVis && !frozen?.has('visEdges')) {
+            const edgePass = encoder.beginComputePass({ label: 'march-vis-edges' })
+            edgePass.setPipeline(edgePipe)
+            edgePass.setBindGroup(0, visBind0)
+            edgePass.setBindGroup(1, visEdgeBind1!)
+            edgePass.dispatchWorkgroupsIndirect(edgeArgsBuf!, 0)
+            edgePass.end()
+          }
         } else {
           const activeVis = requireVisPipeline(visMirrors, useFar, wantUnder)
           if (visBind1) {
@@ -4506,17 +4538,21 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               label: 'march-vis',
               ...(!useBeam && timing?.beginningOfPassWriteIndex !== undefined ? { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } } : {}),
             })
-            visPass.setPipeline(activeVis)
-            visPass.setBindGroup(0, visBind0)
-            visPass.setBindGroup(1, visBind1)
-            visPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
+            if (!frozen?.has('vis')) {
+              visPass.setPipeline(activeVis)
+              visPass.setBindGroup(0, visBind0)
+              visPass.setBindGroup(1, visBind1)
+              visPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
+            }
             visPass.end()
           }
         }
         }
 
         // Pass 1.5a: Lightweight depth + normal pre-pass -> half-res compute GTAO between Pass 1 and Pass 2 (retires ~3 ms openness()).
-        if (runGtao && gtaoPass && visDepthPipeline && visDepthBind1) {
+        if (runGtao && gtaoPass && visDepthPipeline && visDepthBind1 && frozen?.has('gtao')) {
+          lastGtaoRan = true
+        } else if (runGtao && gtaoPass && visDepthPipeline && visDepthBind1) {
           const depthPass = encoder.beginRenderPass({
             label: 'march-vis-depth',
             colorAttachments: [{ view: aux.visNormalView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],

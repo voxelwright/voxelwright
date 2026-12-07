@@ -23,6 +23,9 @@ as constants. Depth lives in `references/`; read only the file the task needs:
   memory detachment, worker transfers and `SharedArrayBuffer`/COEP, CPU-side GPU uploads and pipeline stalls.
 - [references/city-scale-algorithms.md](references/city-scale-algorithms.md): complexity cliffs, spatial
   structures, incremental compaction, time-slicing, memory high-water reclamation.
+- [references/per-pixel-cost.md](references/per-pixel-cost.md): what a rendered pixel of the march costs, part by
+  part (#704), and how voxel and ray-marched renderers and open-world engines keep that down, each technique set
+  against the cost of ours it is aimed at.
 - [references/streaming-at-speed.md](references/streaming-at-speed.md): how shipped engines stream round a fast
   eye, what our streamer asks for at a speed, what the Gate 2 hitches were, and the stream probe's classes.
 - [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes

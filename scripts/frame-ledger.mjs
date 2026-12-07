@@ -51,6 +51,14 @@
 //   chain   --chain's parts left out one after another at the first station: steps that add up, and what is left
 //   speed   the rail from 100 m at 0, 60, 120 and 240 km/h, as the page runs: what moving costs (sun tiles, world.update)
 //   sizes   the scale sweep at other backbuffer sizes at one station: what follows the output's pixels, not the render's
+//   march   (asked for by name) the march in parts at --march-at, at each of --march-scales: its passes frozen in turn
+//           (`march.ablate`: the pass is not run and what it last wrote stays bound, so every later pass does the work
+//           it did), then parts of shading compiled out in turn (`cut:<name>`, the SHADE_CUT bits of march-shade.ts,
+//           swapped in through `march.reshade`). Each part's saving at two scales gives what it costs a megapixel.
+//           --march-parts names fewer.
+//   census  (asked for by name) the visibility rays counted, no clock involved: `engine.stepsBy` at every station and
+//           each of --march-scales, as a frame traces them (the beam's head start, the flat fill) and as one plain ray
+//           a pixel, sorted by how far off what they met is. Steps are what the trace's time is made of.
 //   cars    the start grid held in the countdown (the world's tempo at 0): the race's cars in view, and the parts that draw them
 //   paired  for each --paired switch at each --ablate-at station (at --ablate-scale): --pairs interleaved pairs, the page
 //           as it is (A) then with the switch in `engine.off` (B), each a short and a long burst of the same lengths
@@ -60,6 +68,16 @@
 //           speed, overlay passes and doneMs
 // Writes ledger.json (everything measured, with the conditions of each number) and ledger.md (the tables) into --out.
 //   node scripts/frame-ledger.mjs --report DIR/ledger.json     writes ledger.md again from a ledger already measured
+//
+// On a busy machine (--shared, --paired): a quiet GPU cannot be had while builds run and lanes queue, and holding every
+// turn stalls them. `--shared` takes one ordinary turn (run it with ENGINE_TURNS=4), holds nobody else off, and gives
+// up after two minutes without one (exit 75: do something else and come back). What still means something beside
+// other work is a difference: `--paired <part>[,<part>...]` draws the same view with the part as shipped (A) and
+// switched (B) in turn, A B A B, --pairs times (5), a burst of --paired-burst frames (30) each at each of
+// --march-scales, and reports each arm's median, the median of the paired differences B - A and their range. Both
+// arms see the same contention. A part is named as in `march`: a pass to freeze, `cut:<group>`, or a shipped cut's
+// switch turned off (`wgsl:NEAR_PROBES=false`), for which B - A is what the cut saves.
+//   ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --paired wgsl:NEAR_PROBES=false,wgsl:OCTANT_SKIP=false
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -76,12 +94,13 @@ const { values: opt } = parseArgs({
     scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
     'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, shared: { type: 'boolean' }, paired: { type: 'string' }, pairs: { type: 'string', default: '6' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
     reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
-    course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, help: { type: 'boolean', short: 'h' },
+    'march-at': { type: 'string', default: 'embarcadero' }, 'march-scales': { type: 'string', default: '0.5,0.8' }, 'march-parts': { type: 'string' },
+    course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, shared: { type: 'boolean' }, paired: { type: 'string' }, pairs: { type: 'string', default: '5' }, 'paired-burst': { type: 'string', default: '30' }, help: { type: 'boolean', short: 'h' },
   },
 })
 if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0) }
 const say = (s) => console.log(`frame-ledger: ${s}`)
-const only = new Set(opt.only.split(',').filter(Boolean))
+const only = new Set(opt.paired ? ['paired', ...(opt.only.includes('census') && opt.only !== 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' ? ['census'] : [])] : opt.only.split(',').filter(Boolean))
 const REPS = Number(opt.reps), LOCK = Number(opt.lock)
 /** The short and the long burst of a measurement, frames. */
 const BURST = [6, 30]
@@ -129,6 +148,23 @@ function renderLedger(l) {
     const b = a.baseline
     lines.push(`## Parts left out at ${a.at}${a.scale ? `, scale ${a.scale}` : ''}${a.racing ? ` (the grid held: ${a.racing.rivalsOnStreet} rivals, ${a.racing.cops} police)` : ''}`, '', `Baseline: burst ${f(b.burstMs)} ms (spread ${f(b.burstSpread)} over ${b.all.length} baselines${b.unsettled ? `, ${b.unsettled} of them unsettled` : ''}, this thread ${f(b.burstCpuMs)}), march ${f(b.marchMs)}, at ${b.render?.join('x') ?? '?'} of ${b.canvas.join('x')}${b.look ? `, hour ${b.look.hour}, fog ${b.look.fog}, lights ${b.look.lights}` : ''}. Clock: ${Object.entries(b.clock).map(([k, v]) => `${k} ${f(v)}`).join(', ')}. Running: ${Object.entries(b.active).filter(([, v]) => v).map(([k, v]) => (v === true ? k : `${k} ${v}`)).join(', ')}. Overlay stages: ${b.overlay.stages.join(', ') || 'none'}.`, '', '| part left out | burst saved | spread | each repeat | march span saved | unsettled | this thread a frame without it |', '|---|---|---|---|---|---|---|')
     for (const p of [...a.parts].sort((p, q) => q.burstDeltaMs - p.burstDeltaMs)) lines.push(`| ${p.part}${C(p)} | ${f(p.burstDeltaMs)} | ${f(p.burstDeltaSpread)} | ${p.reps.map((v) => f(v)).join(', ')} | ${f(p.marchDeltaMs)} | ${p.unsettled ?? '-'} | ${f(p.burstCpuMs)} |`)
+    lines.push('')
+  }
+  if (x.march) {
+    const m = x.march
+    lines.push(`## The march in parts at ${m.at}`, '', `Baseline: ${m.baseline.map((b) => `${f(b.burstMs)} ms at scale ${b.scale} (${f(b.renderMP)} MP, spread ${f(b.burstSpread)} over ${b.n})`).join(', ')}; ${f(m.baselineFit.fixedMs)} + ${f(m.baselineFit.perMP)} x MP. A frozen pass is not run and what it last wrote stays bound, so the passes after it do the work they did; a \`cut:\` part is compiled out of the shading (march-shade.ts \`SHADE_CUT\`). Saved = fixed + per MP x render megapixels, from the two scales.`, '', `| part | ${m.scales.map((s) => `saved at ${s}`).join(' | ')} | spread | fixed | per render MP | share of the frame's per-MP cost |`, `|---|${m.scales.map(() => '---|').join('')}---|---|---|---|`)
+    for (const p of m.parts) lines.push(`| ${p.part}${p.contended ? ' C' : ''}${p.wrongPipeline ? ' (another pipeline drew)' : ''} | ${p.saved.map((v) => f(v)).join(' | ')} | ${p.spread.map((v) => f(v)).join(', ')} | ${f(p.fit.fixedMs)} | ${f(p.fit.perMP)} | ${f((100 * p.fit.perMP) / m.baselineFit.perMP, 0)}% |`)
+    lines.push('')
+  }
+  if (x.paired?.length) {
+    const p0 = x.paired[0]
+    lines.push(`## Paired: each part as shipped (A) and switched (B) in turn at ${p0.at}`, '', `One page, one ordinary GPU turn, other work drawing beside it (${l.quiet}). A B A B, ${p0.pairs} pairs, a burst of ${p0.frames} frames each. A time alone says little here; the difference B - A is of two bursts seconds apart under the same load. For a shipped cut's switch turned off (\`wgsl:...=false\`), B - A is what the cut saves.`, '', '| part | scale | render MP | A median | B median | B - A median | least to most | a megapixel |', '|---|---|---|---|---|---|---|---|')
+    for (const p of x.paired) for (const [i, scale] of p.scales.entries()) lines.push(`| ${i ? '' : `\`${p.part}\`${p.wrongPipeline ? ' (another pipeline drew)' : ''}`} | ${scale} | ${f(p.renderMP[i])} | ${f(p.a[i])} | ${f(p.b[i])} | ${f(p.diff[i])} | ${f(p.diffLeast[i])} to ${f(p.diffMost[i])} | ${i === p.scales.length - 1 ? f(p.perMP) : ''} |`)
+    lines.push('')
+  }
+  for (const c of x.census ?? []) {
+    lines.push(`## Visibility rays at ${c.station}, scale ${c.scale} (${c.asDrawn.size.join('x')})`, '', `As a frame traces them: ${f(c.asDrawn.mean)} steps a pixel (95% of pixels at most ${c.asDrawn.p95}, the most ${c.asDrawn.most}); the flat fill answered ${f(100 * c.asDrawn.filled, 1)}% of pixels without a ray. One plain ray a pixel, no beam: ${f(c.plain.mean)} steps (95% at most ${c.plain.p95}, the most ${c.plain.most}).`, '', '| what the ray met, up to | share of pixels | steps a pixel as drawn | share of all steps | filled without a ray | steps, one plain ray |', '|---|---|---|---|---|---|')
+    for (const [k, b] of c.asDrawn.bands.entries()) lines.push(`| ${b.to === 'sky' ? 'the sky' : b.to === null || b.to === Infinity ? 'further' : `${b.to} m`} | ${f(100 * b.share, 1)}% | ${f(b.mean, 1)} | ${f(100 * b.stepShare, 1)}% | ${f(100 * b.filled, 1)}% | ${f(c.plain.bands[k].mean, 1)} |`)
     lines.push('')
   }
   if (x.chain) {
@@ -278,13 +314,18 @@ try {
   // Every GPU turn, if they can be had, asked for before the page is opened: one that waits for every turn is let
   // through by those waiting for one (kit.mjs `turn` stands aside), where a plain wait for a turn among several lanes
   // can go twenty minutes unanswered. Failing that, one turn, and the numbers are marked CONTENDED.
-  if (within > 0) {
+  if (within > 0 && !opt.shared) {
     say(`waiting up to ${opt['quiet-within']} s for every GPU turn (held now by: ${others().join('; ') || 'nobody'})`)
     quietBack = await kit.quiet({ within, maxMs: HOLD_MS + 5 * 60_000 })
   }
-  if (!quietBack) back = await kit.turn({ maxMs: 3 * 3600 * 1000 })
+  if (opt.shared) {
+    // One ordinary turn, or none: two minutes is as long as a lane waits for the GPU.
+    const got = await Promise.race([kit.turn({ maxMs: 40 * 60_000 }), new Promise((done) => setTimeout(() => done(null), 120_000))])
+    if (!got) { console.error(`frame-ledger: no GPU turn within two minutes (held by: ${others().join('; ') || 'nobody'}): nothing measured`); process.exit(75) }
+    back = got
+  } else if (!quietBack) back = await kit.turn({ maxMs: 3 * 3600 * 1000 })
   heldSince = Date.now()
-  ledger.quiet = quietBack ? `every GPU turn was held while measuring, in stretches of at most ${opt['hold-min']} min with ${opt['rest-min']} min between` : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}`
+  ledger.quiet = opt.shared ? 'not asked for (--shared): one ordinary turn, beside whoever else drew; only paired differences mean anything' : quietBack ? `every GPU turn was held while measuring, in stretches of at most ${opt['hold-min']} min with ${opt['rest-min']} min between` : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}`
   say(`quiet: ${ledger.quiet}`)
   const { resolveSfDist } = await import(join(engine, 'studio', 'game-hub.mjs'))
   const { plain } = await import(join(engine, 'player', 'serve.mjs'))
@@ -518,6 +559,125 @@ try {
       ledger.experiments.ablate.push({ scale, ...(await ablate(station, k === 0 || opt.names ? parts : FEWER)) })
       save()
     }
+  })
+
+  await experiment('census', async () => {
+    ledger.experiments.census = []
+    for (const station of opt.stations.split(',')) {
+      await pin(Number(opt['march-scales'].split(',')[0])); await stand(station)
+      for (const scale of opt['march-scales'].split(',').map(Number)) {
+        await pin(scale); await sleep(1200)
+        // (Twice: the first asks for any pipeline the count needs, and may be traced by a stand-in.)
+        await page.evaluate(() => globalThis.engine.stepsBy(true)); await sleep(1500)
+        const [asDrawn, plain] = await page.evaluate(async () => { const e = globalThis.engine; return [await e.stepsBy(true), await e.stepsBy(false)] })
+        ledger.experiments.census.push({ station, scale, asDrawn, plain })
+        say(`  census ${station} at ${scale}: ${asDrawn.mean} steps a pixel as drawn (filled ${Math.round(asDrawn.filled * 100)}%), ${plain.mean} plain; by distance ${asDrawn.bands.map((b) => `${b.to ?? 'further'}: ${Math.round(b.share * 100)}% px x ${b.mean} = ${Math.round(b.stepShare * 100)}%`).join(', ')}`)
+      }
+    }
+  })
+
+  // The march in parts. A pass frozen keeps its last outputs, so it is frozen only once a frame at this scale has
+  // been drawn whole; a cut is a shader of its own, and the timing waits until that shader is the one drawing.
+  const FROZEN = ['beam', 'visCoarse', 'visFlat', 'visEdges', 'vis', 'gtao', 'refl', 'shade', 'glow']
+  const CUTS = { floor: 1, normals: 2, tiles: 4, sunTaps: 8, night: 16, marks: 32, mirrors: 64, haze: 128, allButFloor: 254, penumbra: 256, sunTrace: 512 }
+  const keyNow = () => page.evaluate(() => globalThis.engine.march.shadeDrawn)
+  /** The shading pipeline's key as the view is first drawn: a swap is done when that one draws again. */
+  let baseKey = null
+  // What a part swaps in the shaders' text: `cut:<name>` a SHADE_CUT group, `wgsl:<NAME>=<value>[&...]` a switch's
+  // const line in the shading or the trace (a cut of ours turned off: what it "saves" left out is, negated, what it buys).
+  const constsOf = (part) => (part?.startsWith('cut:') ? { SHADE_CUT: `${CUTS[part.slice(4)] ?? Number(part.slice(4))}u` } : part?.startsWith('wgsl:') ? Object.fromEntries(part.slice(5).split('&').map((kv) => kv.split('='))) : {})
+  let shaderNow = '{}'
+  const setShader = async (consts) => {
+    baseKey ??= (await keyNow()).key
+    const want = JSON.stringify(consts)
+    if (want === shaderNow) return true
+    await page.evaluate(async (consts) => {
+      const met = new Set()
+      const swap = (w) => { for (const [name, value] of Object.entries(consts)) w = w.replace(new RegExp(`const ${name}: (\\w+) = [^;]+;`), (_, type) => { met.add(name); return `const ${name}: ${type} = ${value};` }); return w }
+      await globalThis.engine.march.reshade(swap, swap)
+      for (const name of Object.keys(consts)) if (!met.has(name)) throw new Error(`no \`const ${name}\` line in the march's shaders`)
+    }, consts)
+    shaderNow = want
+    let same = 0
+    // (Up to a minute: beside other lanes' work a pipeline can take that long to compile.)
+    for (let i = 0; i < 300 && same < 3; i++) { await sleep(200); const d = await keyNow(); same = d.wanted && d.key === baseKey ? same + 1 : 0 }
+    await sleep(600)
+    return same >= 3
+  }
+  /** The page set to draw without `part` at `scale` (null: everything), and whether the shading that draws is the one meant. */
+  const set = async (part, scale) => {
+    const swapped = Boolean(part && (part.startsWith('cut:') || part.startsWith('wgsl:')))
+    await setOff([])
+    const ok = await setShader(constsOf(part))
+    await pin(scale); await sleep(350)
+    if (part && !swapped) await setOff(part.split('+'))
+    return ok
+  }
+  // Each part as shipped (A) and switched (B) in turn, in this one page: a difference that holds beside other work.
+  await experiment('paired', async () => {
+    const station = opt['march-at'], sc = opt['march-scales'].split(',').map(Number), pairs = Math.max(1, Number(opt.pairs)), frames = Number(opt['paired-burst'])
+    await pin(sc[0]); await stand(station)
+    const median = (a) => { const v = [...a].sort((x, y) => x - y); return v.length % 2 ? v[v.length >> 1] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2 }
+    const mp = []
+    /** One visit to an arm: at each scale, a short burst thrown away (a pipeline just swapped in compiles as it first draws), then the burst that counts. */
+    const arm = async (part) => {
+      const out = []
+      for (const [i, scale] of sc.entries()) {
+        const ok = await set(part, scale)
+        const got = await page.evaluate(async (frames) => { const e = globalThis.engine; e.perf.rate = 0; await e.burst(6); const b = await e.burst(frames); const r = e.taa.stats?.().renderSize; return { ms: b.ms, cpuMs: b.cpuMs, render: r ? [r[0], r[1]] : null } }, frames)
+        mp[i] = got.render ? (got.render[0] * got.render[1]) / 1e6 : mp[i]
+        out.push({ ...got, ok })
+      }
+      return out
+    }
+    ledger.experiments.paired = []
+    for (const part of opt.paired.split(',')) {
+      const A = sc.map(() => []), B = sc.map(() => []), D = sc.map(() => [])
+      let wrong = false
+      try {
+        for (let k = 0; k < pairs; k++) {
+          const a = await arm(null), b = await arm(part)
+          for (const i of sc.keys()) { A[i].push(a[i].ms); B[i].push(b[i].ms); D[i].push(b[i].ms - a[i].ms); wrong ||= !a[i].ok || !b[i].ok }
+        }
+      } catch (error) { say(`  paired ${part} FAILED: ${String(error?.message ?? error).slice(0, 400)}`); shaderNow = '?'; continue }
+      const diff = D.map((d) => r2(median(d)))
+      const row = { part, at: station, scales: sc, renderMP: mp.map(r2), pairs, frames, a: A.map((v) => r2(median(v))), b: B.map((v) => r2(median(v))), diff, diffLeast: D.map((d) => r2(Math.min(...d))), diffMost: D.map((d) => r2(Math.max(...d))), diffs: D.map((d) => d.map(r2)), perMP: sc.length > 1 ? r2((diff.at(-1) - diff[0]) / (mp.at(-1) - mp[0])) : r2(diff[0] / mp[0]), beside: others(), wrongPipeline: wrong, loadavg: r2(os.loadavg()[0]) }
+      ledger.experiments.paired.push(row)
+      say(`  paired ${part} at ${station}: ${sc.map((scale, i) => `scale ${scale}: A ${row.a[i]} ms, B ${row.b[i]} ms, B - A ${row.diff[i]} (${row.diffLeast[i]} to ${row.diffMost[i]} over ${pairs})`).join('; ')}; ${row.perMP} ms a megapixel${wrong ? ' ANOTHER PIPELINE DREW' : ''}`)
+      save()
+    }
+    await set(null, sc[0])
+  })
+
+  await experiment('march', async () => {
+    const station = opt['march-at'], sc = opt['march-scales'].split(',').map(Number)
+    const parts = opt['march-parts'] ? opt['march-parts'].split(',') : [...FROZEN, ...Object.keys(CUTS).map((k) => `cut:${k}`)]
+    await pin(sc[0]); await stand(station)
+    const base = sc.map(() => []), rows = {}
+    for (let rep = 0; rep < REPS; rep++) {
+      if (rep) await breathe()
+      for (let k = 0; k < parts.length; k++) {
+        if (k % 4 === 0) for (const [i, scale] of sc.entries()) { await set(null, scale); base[i].push(await measure({ wait: 1000 })) }
+        // (A cut that does not compile is said and left out; the rest are still measured.)
+        try {
+          const got = []
+          for (const [i, scale] of sc.entries()) { const ok = await set(parts[k], scale); got.push({ m: await measure({ wait: 1000 }), before: base[i].length - 1, ok }) }
+          for (const [i, g] of got.entries()) ((rows[parts[k]] ??= sc.map(() => []))[i]).push(g)
+        } catch (error) { say(`  ${station} without ${parts[k]} FAILED: ${String(error?.message ?? error).slice(0, 400)}`); shaderNow = '?'; continue }
+        say(`  ${station} without ${parts[k]} (rep ${rep + 1}): ${sc.map((scale, i) => { const r = rows[parts[k]][i].at(-1); return `${r2(base[i][r.before].burstMs - r.m.burstMs)} ms at ${scale}${r.ok ? '' : ' (ANOTHER PIPELINE DREW)'}` }).join(', ')}`)
+      }
+      for (const [i, scale] of sc.entries()) { await set(null, scale); base[i].push(await measure({ wait: 1000 })) }
+    }
+    await set(null, sc[0])
+    const mp = sc.map((_, i) => { const b = base[i][0]; return (b.render[0] * b.render[1]) / 1e6 })
+    const baseline = sc.map((scale, i) => ({ scale, renderMP: r2(mp[i]), burstMs: r2(mean(base[i].map((m) => m.burstMs))), burstSpread: r2(spread(base[i].map((m) => m.burstMs))), burstMin: r2(Math.min(...base[i].map((m) => m.burstMin))), n: base[i].length, all: base[i].map((m) => r2(m.burstMs)), contended: base[i].some((m) => m.contended) }))
+    const result = parts.filter((part) => rows[part]).map((part) => {
+      const ds = sc.map((_, i) => rows[part][i].map(({ m, before }) => (base[i][before].burstMs + base[i][Math.min(base[i].length - 1, before + 1)].burstMs) / 2 - m.burstMs))
+      const saved = ds.map((d) => r2(mean(d)))
+      return { part, saved, spread: ds.map((d) => r2(spread(d))), reps: ds.map((d) => d.map(r2)), fit: sc.length > 1 ? fit(mp, saved) : { fixedMs: null, perMP: r2(saved[0] / mp[0]) }, contended: rows[part].some((at) => at.some(({ m }) => m.contended)), wrongPipeline: rows[part].some((at) => at.some(({ ok }) => !ok)), unsettled: rows[part].flat().filter(({ m }) => !m.burstClean).length }
+    })
+    ledger.experiments.march = { at: station, scales: sc, shadeKey: baseKey, baseline, baselineFit: sc.length > 1 ? fit(mp, baseline.map((b) => b.burstMs)) : { fixedMs: null, perMP: r2(baseline[0].burstMs / mp[0]) }, look: base[0][0].look, active: base[0][0].active, parts: result }
+    for (const p of result) say(`  march without ${p.part}: saves ${p.saved.join(' / ')} ms at ${sc.join(' / ')} = ${p.fit.fixedMs} + ${p.fit.perMP} x MP${p.contended ? ' CONTENDED' : ''}${p.wrongPipeline ? ' ANOTHER PIPELINE DREW' : ''}${p.unsettled ? ` UNSETTLED x${p.unsettled}` : ''}`)
   })
 
   /** The race as a player starts it (scripts/frame-pace.mjs `driveRace`): F6, the course, Enter. Returns in the countdown. */
