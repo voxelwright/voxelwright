@@ -279,10 +279,13 @@ async function handle(data: Ask): Promise<void> {
   }
   // The core built again (#264, main.ts `recore`): what is asked from here on is done by the new one, which knows
   // nothing yet: whoever sent this tells it the world's edits again and makes its bodies again.
-  const anew = (data as unknown as { core?: string }).core
-  if (anew) {
+  const recoreMsg = data as unknown as { core?: string; module?: WebAssembly.Module }
+  if (recoreMsg.core || recoreMsg.module) {
     const prev = ready
-    ready = watched(applyBudget(open<Core>(anew)))
+    const next = recoreMsg.module
+      ? open<Core>(recoreMsg.core ?? '', { module: recoreMsg.module })
+      : open<Core>(recoreMsg.core!, { fresh: true })
+    ready = watched(applyBudget(next))
     void prev.then((c) => dropped(c), () => {})
     bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
     return

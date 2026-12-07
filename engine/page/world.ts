@@ -416,7 +416,7 @@ export class World {
   private hire(): Maker {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}`, import.meta.url), { type: 'module' }))
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
-    if (this.core) worker.postMessage({ core: this.core })
+    if (this.core) worker.postMessage(this.coreModule ? { core: this.core, module: this.coreModule } : { core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
@@ -451,6 +451,7 @@ export class World {
         if (this.core && ++this.coreFails >= 3) {
           const droppedUrl = this.core
           this.core = null
+          this.coreModule = null
           this.coreReverted = true
           this.onCoreReverted?.({ url: droppedUrl, failures: this.coreFails, message: String(msg.failed) })
         }
@@ -592,6 +593,7 @@ export class World {
   }
   /** The core the workers were last told to use (`recore`), for one hired after. */
   private core: string | null = null
+  private coreModule: WebAssembly.Module | null = null
   /** Pure Studio Podium world mode (#630): forwarded to newly hired workers and toggled via `setPodium`. */
   private podium = false
   /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
@@ -710,15 +712,17 @@ export class World {
    * The core has been built again (#264, the workshop): every worker takes the module at `url`, and every sector is
    * made again by it. What was made before is shown until its like comes back, so the picture is never empty.
    */
-  recore(url: string) {
+  recore(url: string, module?: WebAssembly.Module) {
     this.core = url
+    this.coreModule = module ?? null
     this.coreFails = 0
     this.coreReverted = false
     this.failTries.clear()
     this.holdOff.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    for (const w of this.workers) w.worker.postMessage({ core: url })
+    const msg = module ? { core: url, module } : { core: url }
+    for (const w of this.workers) w.worker.postMessage(msg)
     for (const level of this.levels) {
       let changed = false
       for (let slot = 0; slot < level.state.length; slot++) {
