@@ -55,7 +55,7 @@ flowchart LR
 | Rules | `engine/rules` | Run each rule in a thread and a QuickJS interpreter of its own. |
 | Plugins | `engine/plugins` | Folders of trusted engine code that a running world loads while it runs. |
 
-The core in each place is the same `page/core.wasm`. The page instantiates it with no imports (`open` in `engine/page/bay.ts`), so every function the outside calls is a plain export.
+The core in each place is the same `page/core.wasm`. The page compiles it once with no imports (`compileCore` / `open` in `engine/page/bay.ts`) and shares the compiled `WebAssembly.Module` to its workers (`share` / `shareCore`), so every worker instantiates it directly with zero re-fetch and zero re-compile and every function the outside calls is a plain export.
 
 ## How a frame is made
 

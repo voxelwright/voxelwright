@@ -7,6 +7,19 @@ import { loadFineCore } from './fine-core.ts'
 import { buildRobotaxiModel } from './robotaxi.ts'
 import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 
-void loadFineCore().finally(() => {
-  ;(self as unknown as Worker).postMessage(ROBOTAXI_SERVICES.map(buildRobotaxiModel))
-})
+const sharedWasm = new URLSearchParams(globalThis.location?.search ?? '').get('wasm') === '1'
+const run = (mod?: WebAssembly.Module | null) => {
+  void loadFineCore(mod).finally(() => {
+    ;(self as unknown as Worker).postMessage(ROBOTAXI_SERVICES.map(buildRobotaxiModel))
+  })
+}
+if (sharedWasm) {
+  let started = false
+  self.onmessage = (e: MessageEvent<{ wasm?: WebAssembly.Module | null }>) => {
+    if (started) return
+    started = true
+    run(e.data?.wasm ?? null)
+  }
+} else {
+  run()
+}

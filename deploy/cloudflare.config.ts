@@ -44,6 +44,7 @@ export default defineConfig(({ mode }) => {
   }
   const world = mode === "world";
   const negotiate = !world && site.negotiateMarkdown;
+  const feedbackStorage = process.env.FEEDBACK_STORAGE === "on";
   return {
     worker: {
       name: world ? "voxelwright" : "zahynailo",
@@ -52,7 +53,10 @@ export default defineConfig(({ mode }) => {
       // Each Worker answers only at its own domains: no *.workers.dev copy without the zones' rules in front.
       workersDev: false,
       // Each target binds apex and www. Both zones redirect www to the apex; zahynailo.dev also redirects old realm query links.
-      domains: world ? ["voxelwright.world", "www.voxelwright.world"] : ["zahynailo.dev", "www.zahynailo.dev"],
+      // voxelwright.world 301-redirects to voxels.world, so keep all four bound so triggers stay intact.
+      domains: world
+        ? ["voxels.world", "www.voxels.world", "voxelwright.world", "www.voxelwright.world"]
+        : ["zahynailo.dev", "www.zahynailo.dev"],
       assets: {
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "404-page",
@@ -68,9 +72,15 @@ export default defineConfig(({ mode }) => {
             entrypoint: "./world-worker.mjs",
             env: {
               ASSETS: bindings.assets(),
-              FEEDBACK_DB: bindings.d1({ name: "voxelwright-feedback" }),
-              FEEDBACK_R2: bindings.r2({ name: "voxelwright-feedback" }),
-              AI: bindings.ai(),
+              // D1/R2/Workers AI require R2 enabled on the account, provisioned resources, and matching CI token scopes.
+              // Gate behind FEEDBACK_STORAGE=on so world deploys succeed while storage is unprovisioned (/api/feedback returns 503 and clients queue offline).
+              ...(feedbackStorage
+                ? {
+                    FEEDBACK_DB: bindings.d1({ name: "voxelwright-feedback" }),
+                    FEEDBACK_R2: bindings.r2({ name: "voxelwright-feedback" }),
+                    AI: bindings.ai(),
+                  }
+                : {}),
             },
           }
         : negotiate

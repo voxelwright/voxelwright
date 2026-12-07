@@ -39,7 +39,7 @@ import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
 import { wasmView } from './wasm.ts'
 import { lent, type SharedLent } from './lent.ts'
-import { BUDGET, DEVICE, streamCentre } from './bay.ts'
+import { BUDGET, DEVICE, shareCore, streamCentre, WASM_SHARED_QUERY } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
@@ -3495,7 +3495,7 @@ export function street(o: {
   }
   const maker = o.facePool
     ? o.facePool.attach({ busy: () => asking > 0 || cellsAsked.size > 0, onMessage: madeFaces, onError: resetMaker })
-    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 350 : undefined)
+    : lent(() => { const w = shareCore(new Worker(new URL(`./streetfaces.ts${WASM_SHARED_QUERY}`, import.meta.url), { type: 'module' })); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 350 : undefined)
   let prewarmOn = false
   const warmQueue: { m: Model; paint: number; i: number }[] = []
   const warmQueued = new Set<string>()

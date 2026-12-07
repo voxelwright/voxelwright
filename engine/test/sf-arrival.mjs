@@ -55,13 +55,22 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   // The street not in yet, as on the owner's phone (see `trip`): while `__unloaded` says so, the page's core holds
   // nothing in a square round a place, whatever has really come in there. (Only the page's own core: no worker's.)
   await ctx.addInitScript(() => {
-    const real = WebAssembly.instantiateStreaming
-    WebAssembly.instantiateStreaming = async (...a) => {
-      const got = await real.apply(WebAssembly, a), ex = got.instance.exports
-      if (typeof ex.world_kind !== 'function') return got
+    const wrapEx = (ex) => {
+      if (typeof ex.world_kind !== 'function') return ex
       const exports = Object.assign(Object.create(null), ex), kind = ex.world_kind
       exports.world_kind = (x, y, z) => { const h = globalThis.__unloaded; return h && performance.now() < h.until && Math.abs(x - h.x) < h.r && Math.abs(z - h.z) < h.r ? 0 : kind(x, y, z) }
-      return { module: got.module, instance: { exports } }
+      return exports
+    }
+    const real = WebAssembly.instantiateStreaming
+    WebAssembly.instantiateStreaming = async (...a) => {
+      const got = await real.apply(WebAssembly, a)
+      return { module: got.module, instance: { exports: wrapEx(got.instance.exports) } }
+    }
+    const realInst = WebAssembly.instantiate
+    WebAssembly.instantiate = async (...a) => {
+      const got = await realInst.apply(WebAssembly, a)
+      if (a[0] instanceof WebAssembly.Module) return { exports: wrapEx(got.exports) }
+      return { module: got.module, instance: { exports: wrapEx(got.instance.exports) } }
     }
   })
   if (records) await ctx.addInitScript((blob) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('voxelwright.save', blob); sessionStorage.setItem('seeded', '1') } }, saved(records))

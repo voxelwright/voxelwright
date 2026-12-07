@@ -11,7 +11,7 @@
 //   npm run core                     (node core/build.mjs [--fast | --release] [--no-cache])
 //   npm --prefix engine run core -- --release
 import { execFileSync } from 'node:child_process'
-import { constants, copyFileSync, existsSync, mkdirSync, renameSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,6 +22,12 @@ const profile = args.includes('--release') ? 'release' : args.includes('--fast')
 const built = join(core, 'target', 'wasm32-unknown-unknown', profile, 'village_core.wasm')
 const cache = join(homedir(), '.village', 'engine', 'core-cache')
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: core, encoding: 'utf8' }).trim()
+
+const wasmOptVersion = () => {
+  try { return execFileSync('wasm-opt', ['--version'], { cwd: core, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }
+  catch { return null }
+}
+const optVersion = profile === 'release' ? wasmOptVersion() : null
 
 /** A clone where the disk can (APFS), a copy elsewhere, written beside and renamed so a reader never sees half. */
 const place = (from, to) => {
@@ -47,7 +53,8 @@ const key = () => {
     if (run('git', ['status', '--porcelain', '--', '.']) !== '') return null
     const tree = run('git', ['rev-parse', 'HEAD:./'])
     const rustc = run('rustc', ['-V']).replace(/[^\w.-]+/g, '_')
-    return `${tree}-${rustc}-${REMAPPED}-${profile}`
+    const optTag = profile === 'release' ? (optVersion ? `-${optVersion.replace(/[^\w.-]+/g, '_')}` : '-noopt') : ''
+    return `${tree}-${rustc}-${REMAPPED}-${profile}${optTag}`
   } catch { return null }
 }
 
@@ -57,6 +64,29 @@ if (kept && existsSync(kept)) {
   console.log(`core: kept ${profile} build ${k.slice(0, 12)}`)
 } else {
   execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...remap()], { cwd: core, stdio: 'inherit' })
-  place(built, out)
-  if (kept) { mkdirSync(cache, { recursive: true }); place(built, kept) }
+  let source = built
+  let tempOpt = null
+  if (profile === 'release') {
+    if (optVersion) {
+      const beforeBytes = statSync(built).size
+      tempOpt = `${built}.${process.pid}.opt.wasm`
+      execFileSync(
+        'wasm-opt',
+        ['-O3', '--enable-simd', '--enable-bulk-memory', '--enable-sign-ext', '--enable-nontrapping-float-to-int', '--enable-mutable-globals', '--enable-multivalue', built, '-o', tempOpt],
+        { cwd: core, stdio: 'inherit' },
+      )
+      const afterBytes = statSync(tempOpt).size
+      const pct = (((afterBytes - beforeBytes) / beforeBytes) * 100).toFixed(1)
+      console.log(`core: wasm-opt -O3 (${optVersion}): ${(beforeBytes / 1024).toFixed(1)} KB -> ${(afterBytes / 1024).toFixed(1)} KB (${pct}%)`)
+      source = tempOpt
+    } else {
+      console.log('core: wasm-opt not found in PATH; skipping post-link release optimization (install binaryen for smaller core.wasm)')
+    }
+  }
+  try {
+    place(source, out)
+    if (kept) { mkdirSync(cache, { recursive: true }); place(source, kept) }
+  } finally {
+    if (tempOpt) rmSync(tempOpt, { force: true })
+  }
 }
