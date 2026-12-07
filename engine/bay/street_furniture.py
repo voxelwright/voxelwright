@@ -151,6 +151,110 @@ def utility_evidence(sq, src, graph, survey, stats):
 STEEL, DARK, WOOD = 12 | 9 << 8, 12 | 14 << 8, 10 | 46 << 8
 SENSED_POLE, SPAN_WIRE = 14, 3
 
+WIRE_MAGIC = b"SFWR"
+WIRE_VERSION = 1
+WIRE_RECORD_BYTES = 28
+WIRE_KIND_TROLLEY = 0
+WIRE_KIND_UTILITY = 1
+WIRE_KIND_SPAN = 2
+
+
+def is_wire_segment(seg):
+    """Return True for overhead wire segments (trolley, utility, lidar spans) rather than standing fixtures."""
+    return seg[6] <= SPAN_WIRE and seg[7] == DARK
+
+
+def _wire_sag_mm(ax, ay, az, bx, by, bz):
+    length = math.hypot(bx - ax, bz - az)
+    sag_cells = max(0.12, min(3.2, length * length * 0.000025))
+    return max(10, min(65535, int(round(sag_cells * 100.0))))
+
+
+def split_wire_segments(segments):
+    """Separate standing fixtures from overhead wires and collapse V-midpoint lidar spans into pole-to-pole catenaries.
+
+    Returns ``(fixtures, spans)`` where ``fixtures`` keeps all poles, crossarms, lamps, signs and hydrants intact and
+    ``spans`` is a sorted, deduplicated list of ``(ax, ay, az, bx, by, bz, sag_mm, flags)`` tuples.
+    """
+    fixtures = []
+    raw_wires = []
+    for seg in segments:
+        if is_wire_segment(seg):
+            raw_wires.append(seg)
+        else:
+            fixtures.append(seg)
+    if not raw_wires:
+        return fixtures, []
+
+    adj = {}
+    for idx, seg in enumerate(raw_wires):
+        a = (int(seg[0]), int(seg[1]), int(seg[2]))
+        b = (int(seg[3]), int(seg[4]), int(seg[5]))
+        if a == b:
+            continue
+        adj.setdefault(a, []).append((idx, b))
+        adj.setdefault(b, []).append((idx, a))
+
+    used = set()
+    spans = set()
+    for mid, links in adj.items():
+        if len(links) != 2:
+            continue
+        (i0, a), (i1, b) = links
+        if i0 in used or i1 in used or a == b:
+            continue
+        mx_exp = 0.5 * (a[0] + b[0])
+        my_exp = 0.5 * (a[1] + b[1])
+        mz_exp = 0.5 * (a[2] + b[2])
+        if (
+            abs(mid[0] - mx_exp) <= 2.5
+            and abs(mid[2] - mz_exp) <= 2.5
+            and mid[1] < my_exp - 2.0
+            and math.hypot(b[0] - a[0], b[2] - a[2]) >= 20.0
+        ):
+            used.add(i0)
+            used.add(i1)
+            p0, p1 = (a, b) if a <= b else (b, a)
+            sag_mm = max(10, min(65535, int(round((my_exp - mid[1]) * 100.0))))
+            flags = WIRE_KIND_SPAN | (16 << 4)
+            spans.add((*p0, *p1, sag_mm, flags))
+
+    for idx, seg in enumerate(raw_wires):
+        if idx in used:
+            continue
+        a = (int(seg[0]), int(seg[1]), int(seg[2]))
+        b = (int(seg[3]), int(seg[4]), int(seg[5]))
+        if math.hypot(b[0] - a[0], b[2] - a[2]) < 1.0:
+            continue
+        p0, p1 = (a, b) if a <= b else (b, a)
+        sag_mm = _wire_sag_mm(*p0, *p1)
+        flags = WIRE_KIND_TROLLEY | (15 << 4)
+        spans.add((*p0, *p1, sag_mm, flags))
+
+    return fixtures, sorted(spans)
+
+
+def encode_wires(spans):
+    """Encode pole-to-pole catenary spans as compact ``SFWR`` binary metadata (12-byte header + 28 bytes/span)."""
+    if not spans:
+        return b""
+    buf = bytearray(struct.pack("<4sII", WIRE_MAGIC, WIRE_VERSION, len(spans)))
+    for span in spans:
+        buf.extend(struct.pack("<6iHH", *span))
+    return bytes(buf)
+
+
+def decode_wires(data):
+    """Decode ``SFWR`` catenary wire span metadata back into ``(ax, ay, az, bx, by, bz, sag_mm, flags)`` tuples."""
+    if not data:
+        return []
+    if len(data) < 12 or data[:4] != WIRE_MAGIC:
+        raise ValueError("invalid catenary wire header")
+    version, count = struct.unpack_from("<II", data, 4)
+    if version != WIRE_VERSION or len(data) != 12 + WIRE_RECORD_BYTES * count:
+        raise ValueError("invalid catenary wire payload")
+    return list(struct.iter_unpack("<6iHH", data[12:]))
+
 
 def standing(segments):
     """Drop sensed poles that end no measured span, as bake now does.
@@ -418,12 +522,18 @@ def bake(sq, src, detail, survey, stop_points, graph, stats):
 
 
 def verify_tile_tail(tail, vertex_count):
-    """A level-zero release tile may follow its fixtures with indexed 30 cm wall texels."""
+    """A level-zero release tile may follow its fixtures with compact SFWR spans and/or indexed 30 cm wall texels."""
     if tail.startswith(b"SFST"):
         if len(tail) < 8:
             raise ValueError("short fixture header")
         end = 8 + 32 * struct.unpack_from("<I", tail, 4)[0]
         decode(tail[:end])
+        tail = tail[end:]
+    if tail.startswith(WIRE_MAGIC):
+        if len(tail) < 12:
+            raise ValueError("short wire span header")
+        end = 12 + WIRE_RECORD_BYTES * struct.unpack_from("<I", tail, 8)[0]
+        decode_wires(tail[:end])
         tail = tail[end:]
     if not tail:
         return

@@ -34,6 +34,7 @@ import { brotliCompressSync, constants } from 'node:zlib'
 import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
 import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
+import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -267,6 +268,14 @@ writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
+// Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
+// and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
+const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))
+  && readFileSync(join(reuse, 'sf', pointer.manifest)).equals(readFileSync(join(out, 'sf', pointer.manifest)))
+  ? join(reuse, 'bay/wires.bin') : null
+const wiresBytes = reusedWires ? readFileSync(reusedWires) : wiresForRelease(join(out, 'sf', dirname(pointer.manifest)), manifest).bytes
+writeFileSync(join(out, 'bay/wires.bin'), wiresBytes)
+console.log(`  catenary wires: ${wiresSaid(wiresBytes)}${reusedWires ? ' (reused)' : ''}`)
 // The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
 // rivals and police on it, and the page asks for it only when a race starts. A realm with street life and no graph
 // would race alone, so a build without one fails.
