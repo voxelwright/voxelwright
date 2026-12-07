@@ -805,7 +805,9 @@ export async function start(opts) {
       p.on('response', (r) => { if (r.status() >= 500) reject(new Error(`the page failed as it started: ${r.status()} for ${r.url()}`)) })
     })
     broke.catch(() => {})   // it may fail before anything waits on it
-    await p.goto(`${url}/city?fly=0&${world ? 'shared=1&' : ''}${query}`)
+    // Keep desktop feature tests on `desktop` even on integrated-GPU hosts (`?tier=auto` or `?tier=igpu` opts in, #811).
+    const tierPin = !options?.phone && !/(?:^|&)tier=/.test(query) ? 'tier=desktop&' : ''
+    await p.goto(`${url}/city?fly=0&${world ? 'shared=1&' : ''}${tierPin}${query}`)
     // Beside other checks on one GPU the engine can take a while to come up. A page that fails as it starts (a shader
     // that does not compile) will never have one: `broke` says so at once, not after the wait.
     await Promise.race([p.waitForFunction(() => globalThis.engine, null, { timeout: 90_000 }), broke])

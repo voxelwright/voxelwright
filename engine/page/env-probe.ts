@@ -37,11 +37,11 @@ export const ENV_PROBE_SCRATCH_BYTES = mipChainBytes(ENV_PROBE_SIZE >> 1, ENV_PR
 export const ENV_PROBE_VRAM_BYTES = ENV_PROBE_CUBEMAP_BYTES + ENV_PROBE_SCRATCH_BYTES
 
 export type EnvProbeSize = 64 | 128 | 256
-export type EnvProbeTier = 'phone' | 'tablet' | 'xr' | 'desktop' | 'ultra'
+export type EnvProbeTier = 'phone' | 'tablet' | 'igpu' | 'xr' | 'desktop' | 'ultra'
 
-/** Cubemap face size for a budget tier: phone 64, tablet/xr 128, desktop/ultra 256. */
+/** Cubemap face size for a budget tier: phone/igpu 64, tablet/xr 128, desktop/ultra 256. */
 export function envProbeSizeForTier(tier: EnvProbeTier): EnvProbeSize {
-  if (tier === 'phone') return 64
+  if (tier === 'phone' || tier === 'igpu') return 64
   if (tier === 'tablet' || tier === 'xr') return 128
   return 256
 }

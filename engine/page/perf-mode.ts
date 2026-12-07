@@ -1,7 +1,7 @@
 // Quality vs Performance, frame pacing, and where the world is streamed ahead (#651 follow-up).
 //
 // Pure and import-free so the page, the far model, a worker and a Node test all read the same numbers.
-//   Tiers:    `phone | tablet | desktop | ultra | xr` (bay.ts `BUDGETS` owns every memory cap; this owns the clock).
+//   Tiers:    `phone | tablet | igpu | desktop | ultra | xr` (bay.ts `BUDGETS` owns every memory cap; this owns the clock).
 //   Modes:    `quality` is locked near 30 fps with a calibrated 180 degree shutter's motion blur; `performance` near 60.
 //             Each lock is a whole fraction of the display's refresh (#704): 33 and 55 on 165 Hz, 36 and 72 on 144 Hz.
 //             XR has no 30 fps: a headset below its stereo floor is sick-making, so both modes hold >= 72 fps and blur is off.
@@ -11,7 +11,7 @@
 //   Streaming: `lookahead` shifts the prefetch centre forward along the velocity (up to ~350-500 m at 150 mph).
 // Strictly erasable TypeScript (Node strips the types): no enums, namespaces or parameter properties.
 
-export type BudgetTier = 'phone' | 'tablet' | 'desktop' | 'ultra' | 'xr'
+export type BudgetTier = 'phone' | 'tablet' | 'igpu' | 'desktop' | 'ultra' | 'xr'
 export type PerfMode = 'quality' | 'performance'
 
 /** The frame the look (glow.ts `GlowLookInput.motionBlur`, `motionBlurMaxPx`) is given, with its clamps (`0..1`, `4..48`). */
@@ -54,6 +54,7 @@ interface TierPace {
 export const PACE: Readonly<Record<BudgetTier, TierPace>> = {
   phone: { simHz: 60, quality: { fps: 30, locked: true, floor: 24, shutter: 180, maxPx: 24 }, performance: { fps: 60, locked: false, floor: 30, shutter: 0, maxPx: 16 } },
   tablet: { simHz: 60, quality: { fps: 30, locked: true, floor: 24, shutter: 180, maxPx: 28 }, performance: { fps: 60, locked: false, floor: 30, shutter: 90, maxPx: 16 } },
+  igpu: { simHz: 60, quality: { fps: 30, locked: true, floor: 30, shutter: 0, maxPx: 16 }, performance: { fps: 60, locked: false, floor: 30, shutter: 0, maxPx: 16 } },
   desktop: { simHz: 120, quality: { fps: 30, locked: true, floor: 30, shutter: 180, maxPx: 32 }, performance: { fps: 60, locked: false, floor: 45, shutter: 90, maxPx: 20 } },
   ultra: { simHz: 240, quality: { fps: 30, locked: true, floor: 30, shutter: 180, maxPx: 36 }, performance: { fps: 120, locked: false, floor: 60, shutter: 90, maxPx: 24 } },
   xr: { simHz: 120, quality: { fps: 72, locked: true, floor: 72, shutter: 0, maxPx: 4 }, performance: { fps: 90, locked: false, floor: 72, shutter: 0, maxPx: 4 } },
@@ -144,7 +145,7 @@ export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
 
 /** A tier the player (or QA) picked, or `auto`: the hardware decides (bay.ts `budgetTierFor`). */
 export type TierChoice = BudgetTier | 'auto'
-export const TIER_NAMES: readonly BudgetTier[] = ['phone', 'tablet', 'desktop', 'ultra', 'xr']
+export const TIER_NAMES: readonly BudgetTier[] = ['phone', 'tablet', 'igpu', 'desktop', 'ultra', 'xr']
 export const parseTier = (said: unknown): TierChoice | null => (said === 'auto' || (TIER_NAMES as readonly unknown[]).includes(said) ? (said as TierChoice) : null)
 const TIER_KEY = 'vw.tier'
 /** The saved tier choice; `auto` when none is saved, it is not a tier, or the store is blocked. */
