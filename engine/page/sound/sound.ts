@@ -45,6 +45,8 @@ export interface Play {
   pan?: number
   /** Whether it waits for sound to cross the distance (a blast does; default yes). */
   travels?: boolean
+  /** Force AudioWorklet synthesis instead of AI SFX sample playback (e.g. to match a held synth patch). */
+  synth?: boolean
 }
 export interface Told { voices: number; stolen: number; peak: number; held: number; dropped: number; reset: number; ms: number; worst: number; blocks: number; frame: number; /** The names of the held tones that sound now. */ named?: number[] }
 
@@ -244,8 +246,8 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     }
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
-    // custom realm-rule patches, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
-    if (name === 0) {
+    // custom realm-rule patches, explicit synth-forced calls, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
+    if (name === 0 && !how.synth) {
       const cue = cueOf(patch)
       const busId = how.bus ?? BUS.world
       const tier = busId === BUS.world ? TIER.world : busId === BUS.ambient ? TIER.ambience : -1

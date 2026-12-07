@@ -2192,7 +2192,7 @@ export function street(o: {
   const activeCongested = new Set<string>()
   const blockedRoads = new Set<string>()
   let activeBlockedSig = ''
-  let lastCrowdShout = -99, crowdShoutsStat = 0, rtFilmersStat = 0, rtYellersStat = 0, stuckHonksStat = 0, lastStuckHorn = -99
+  let lastCrowdShout = -99, crowdShoutsStat = 0, rtFilmersStat = 0, rtYellersStat = 0, stuckHonksStat = 0, lastStuckHorn = -99, lastPedHorn = -99
   let peopleMs = 0
   const folk = (view: View, seconds: number = hasFolkStep ? lastSeconds : simTime): readonly Person[] => {
     if (!on) { shown.length = 0; return shown }
@@ -5945,8 +5945,9 @@ export function street(o: {
       // Pedestrian crosswalk impatience: hurried drivers honk earlier when held up by pedestrians.
       if (!c.rtStuck && why === 'person' && c.v < 8) {
         c.pedBlockedTime = (c.pedBlockedTime ?? 0) + dt
-        if (c.pedBlockedTime > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 4.5 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
+        if (c.pedBlockedTime > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 12.0 && nowDrive - lastPedHorn > 4.5 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
           c.honkedBack = nowDrive
+          lastPedHorn = nowDrive
           const heavy = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
           const pitch = heavy ? 235 + chance(c.seed, 47) * 65 : 350 + chance(c.seed, 47) * 140
           hornQueue.push({ at: [c.x, c.y + 8, c.z], pitch, annoyed: profile.aggression > 0.55, when: nowDrive + 0.04 })
@@ -5966,7 +5967,7 @@ export function street(o: {
         })
         if (blockedByRT) {
           c.annoyedAt = (c.annoyedAt ?? 0) + dt
-          if (c.annoyedAt > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 5.0 && nowDrive - lastStuckHorn > 2.0 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
+          if (c.annoyedAt > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 12.0 && nowDrive - lastStuckHorn > 5.5 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
             c.honkedBack = nowDrive
             lastStuckHorn = nowDrive
             c.beamFlash = nowDrive + 0.65
@@ -7064,12 +7065,12 @@ export function street(o: {
             // Nudge stopped or slow traffic ahead to gently pull forward / clear shake.
             if (ahead > -10 && ahead < 240 && across < 50 && c.v < 22) c.honked = now
             // Candidate for a rate-limited friendly/annoyed horn response within ~18 m.
-            if (d < 185 && now - (c.honkedBack ?? -99) > 4.0) {
+            if (d < 185 && now - (c.honkedBack ?? -99) > 8.0) {
               const score = d - (c.v < 12 ? 35 : 0) - (ahead > 0 && across < 45 ? 25 : 0)
               if (score < bestScore) { bestScore = score; responder = c }
             }
           }
-          if (responder && now - lastTrafficHorn >= 1.6) {
+          if (responder && now - lastTrafficHorn >= 3.2) {
             lastTrafficHorn = now
             responder.honkedBack = now
             const heavy = responder.model.kind === 'bus' || responder.model.kind === 'trolley' || responder.model.kind === 'truck'
@@ -7365,7 +7366,7 @@ export function street(o: {
       crashShocks.length = 0; hornPulse = null; hornQueue.length = 0; nearMissAt.clear()
       prevRideId = 0; prevRideAt = null; rideDt = 0; rideVel[0] = 0; rideVel[1] = 0; rideVel[2] = 0
       hornWas = false; lastHornPulse = -99; lastTrafficHorn = -99
-      lastCrowdShout = -99; crowdShoutsStat = 0; rtFilmersStat = 0; rtYellersStat = 0; stuckHonksStat = 0; lastStuckHorn = -99
+      lastCrowdShout = -99; crowdShoutsStat = 0; rtFilmersStat = 0; rtYellersStat = 0; stuckHonksStat = 0; lastStuckHorn = -99; lastPedHorn = -99
       simTime = 0
       lastSeconds = 0; lastFolkClock = 0; hasFolkStep = false
       aiStats.laneChanges = 0; aiStats.detours = 0; aiStats.sirenYields = 0; aiStats.activeEmergency = 0; aiStats.deadlocksResolved = 0
@@ -8117,7 +8118,7 @@ export function street(o: {
           void wake(c, how)
         }
         if (isHeavy) for (const tCar of traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = simTime - 2.5
-        if ((weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 2.5) {
+        if ((weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 6.0) {
           c.honkedBack = simTime
           const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
           const pitch = heavyHorn ? 235 + chance(c.seed, 41) * 65 : 345 + chance(c.seed, 41) * 145
@@ -8128,7 +8129,7 @@ export function street(o: {
       }
 
       c.shaken = simTime
-      if (c.kind === 'traffic' && (weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 2.5) {
+      if (c.kind === 'traffic' && (weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 6.0) {
         c.honkedBack = simTime
         const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
         o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch: heavyHorn ? 235 : 380, annoyed: true })
