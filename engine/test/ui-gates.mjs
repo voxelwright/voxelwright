@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_UI_ACCESS, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadUiAccess, saveUiAccess, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadShooterPrefs, loadUiAccess, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { here } from './kit.mjs'
 
@@ -179,7 +180,7 @@ check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-tran
 })
 
 check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue retirement', () => {
-  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1']) {
+  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
   const playHudTs = read('page/play-hud.ts')
@@ -268,7 +269,31 @@ check('activeHudMode resolves mode precedence deterministically', () => {
   assert.equal(activeHudMode({ driving: true, racing: true }).id, 'race')
   assert.equal(activeHudMode({ driving: true, interior: true }).id, 'interior')
   assert.equal(activeHudMode({ interior: true, garage: true }).id, 'garage')
+  assert.equal(activeHudMode({ shooter: true }).id, 'shooter')
+  assert.equal(activeHudMode({ driving: true, shooter: true }).id, 'drive')
   assert.equal(activeHudMode({ garage: true, override: 'plane' }).id, 'plane')
+})
+
+check('Mouse m_yaw sensitivity, zoom ratio, crosshair gap, and opt-in hitmarker defaults hold', () => {
+  assert.equal(MOUSE_YAW_DEG, 0.022)
+  assert.ok(Math.abs(mouseDeltaRad(100, 1.25) - 100 * 1.25 * 0.022 * (Math.PI / 180)) < 1e-12)
+  const zoomFov = (2 * Math.atan(Math.tan((70 * Math.PI) / 360) / 2.2) * 180) / Math.PI
+  assert.ok(Math.abs(zoomSensitivityScale(zoomFov, 70, 1.0) - 1 / 2.2) < 1e-9)
+  assert.equal(spreadToCrosshairGapPx(0.0018, 70, 720), 4)
+  assert.ok(spreadToCrosshairGapPx(0.045, 70, 720) > 15)
+  const ms = memStorage()
+  assert.deepEqual(loadMousePrefs(ms), DEFAULT_MOUSE_PREFS)
+  saveMousePrefs({ sensitivity: 1.5, zoomSensitivity: 0.9 }, ms)
+  assert.deepEqual(loadMousePrefs(ms), { sensitivity: 1.5, zoomSensitivity: 0.9 })
+  ms.setItem(MOUSE_PREFS_KEY, '{bad')
+  assert.deepEqual(loadMousePrefs(ms), DEFAULT_MOUSE_PREFS)
+  const ss = memStorage()
+  assert.deepEqual(loadShooterPrefs(ss), DEFAULT_SHOOTER_PREFS)
+  assert.equal(loadShooterPrefs(ss).combatHitmarkers, false)
+  saveShooterPrefs({ combatHitmarkers: true }, ss)
+  assert.equal(loadShooterPrefs(ss).combatHitmarkers, true)
+  ss.setItem(SHOOTER_PREFS_KEY, 'bad')
+  assert.equal(loadShooterPrefs(ss).combatHitmarkers, false)
 })
 
 check('createEventQueue preserves higher-priority alerts when full', () => {

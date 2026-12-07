@@ -16,7 +16,30 @@
   @media (pointer: coarse) and (max-height: 520px), (pointer: coarse) and (max-width: 520px) { body:not(.status) #hud { display: none; } }
   html.workbench #hud, html.workbench #aim, html.workbench #tools, html.workbench #boom, html.workbench #minimap, html.workbench #world-map, html.workbench #over > :not([data-panel="studio"]) { display: none !important; }
   #hud { position: fixed; left: max(10px, env(safe-area-inset-left)); top: max(10px, env(safe-area-inset-top)); padding: 5px 9px; border-radius: 8px; background: rgba(12, 16, 22, 0.6); font-variant-numeric: tabular-nums; max-width: calc(100vw - 20px); pointer-events: none; }
-  #aim { position: fixed; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: rgba(255, 255, 255, 0.82); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4); pointer-events: none; transition: opacity 0.2s ease-out; }
+  #aim { position: fixed; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: rgba(255, 255, 255, 0.82); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4); pointer-events: none; transition: opacity 0.2s ease-out; z-index: 4; }
+  #aim .pip { display: none; position: absolute; pointer-events: none; background: #5cff6a; box-shadow: 0 0 0 1px rgba(6, 10, 14, 0.92), 0 0 3px rgba(0, 0, 0, 0.55); border-radius: 0.5px; transition: transform 0.04s linear, opacity 0.08s ease-out; }
+  html.shooter-aim:not(.riding):not(.workbench) #aim { width: 22px; height: 22px; margin: -11px; border-radius: 0; background: transparent; box-shadow: none; }
+  html.shooter-aim:not(.riding):not(.workbench) body:not(.wand) #aim .pip { display: block; }
+  #aim .pip.t { left: 50%; top: 50%; width: 2px; height: 8px; margin-left: -1px; transform: translateY(calc(-1 * var(--aim-gap, 5px) - 8px)); }
+  #aim .pip.b { left: 50%; top: 50%; width: 2px; height: 8px; margin-left: -1px; transform: translateY(var(--aim-gap, 5px)); }
+  #aim .pip.l { left: 50%; top: 50%; width: 8px; height: 2px; margin-top: -1px; transform: translateX(calc(-1 * var(--aim-gap, 5px) - 8px)); }
+  #aim .pip.r { left: 50%; top: 50%; width: 8px; height: 2px; margin-top: -1px; transform: translateX(var(--aim-gap, 5px)); }
+  html.shooter-aim:not(.aim-accurate) #aim .pip { opacity: 0.86; }
+  html.scoped #aim { visibility: hidden !important; }
+  [data-panel="awp-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; background: radial-gradient(circle at 50% 50%, transparent 0%, transparent 32vmin, rgba(5, 8, 12, 0.64) 41vmin, rgba(2, 4, 7, 0.96) 50vmin, #020305 62vmin); }
+  html.scoped:not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="awp-scope"] { display: block; }
+  [data-panel="awp-scope"] svg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  [data-panel="awp-scope"] .scope-zoom { position: fixed; left: 50%; top: calc(50% + 23vmin); transform: translateX(-50%); padding: 2px 7px; border-radius: 3px; background: rgba(10, 14, 18, 0.78); border: 1px solid rgba(110, 247, 230, 0.34); color: var(--vx-hw-cyan, #6ef7e6); font: 700 10.5px/1.2 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0.06em; }
+  [data-panel="hitmarker"] { position: fixed; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px; pointer-events: none; z-index: 5; opacity: 0; transform: scale(0.92); transition: opacity 0.14s ease-out, transform 0.14s ease-out; }
+  [data-panel="hitmarker"].on { opacity: 1; transform: scale(1); transition: none; }
+  [data-panel="hitmarker"][data-kind="headshot"].on { transform: scale(1.16); }
+  [data-panel="hitmarker"] i { position: absolute; left: 50%; top: 50%; width: 7px; height: 2px; margin: -1px 0 0 -3.5px; border-radius: 1px; background: #ffffff; box-shadow: 0 0 0 1px rgba(6, 10, 14, 0.9); }
+  [data-panel="hitmarker"][data-kind="headshot"] i { width: 8px; margin-left: -4px; background: #ff453a; box-shadow: 0 0 0 1px rgba(6, 10, 14, 0.94), 0 0 6px rgba(255, 190, 102, 0.85); }
+  [data-panel="hitmarker"] i.tl { transform: rotate(45deg) translateX(-7px); }
+  [data-panel="hitmarker"] i.tr { transform: rotate(-45deg) translateX(7px); }
+  [data-panel="hitmarker"] i.bl { transform: rotate(-45deg) translateX(-7px); }
+  [data-panel="hitmarker"] i.br { transform: rotate(45deg) translateX(7px); }
+  html.drawer [data-panel="hitmarker"], html.choosing [data-panel="hitmarker"], html.riding [data-panel="hitmarker"], html.first [data-panel="hitmarker"] { display: none; }
   #tools { position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 4px; padding: 5px; border-radius: 12px; background: rgba(12, 16, 22, 0.62); max-width: calc(100vw - 120px); overflow-x: auto; }
   #tools button { border: 0; border-radius: 8px; padding: 6px 10px 6px 8px; background: transparent; color: #cfd6df; font: 600 12px -apple-system, system-ui, sans-serif; white-space: nowrap; touch-action: manipulation; }
   #tools button i { font-style: normal; font-weight: 400; opacity: 0.55; margin-right: 6px; }
@@ -401,9 +424,12 @@
       border-color: rgba(242, 246, 252, 0.85);
     }
   }
-  html[data-vx-motion="reduce"] :is(#aim, #ask, #notices p, [data-panel="stunts"], [data-panel="radio-toast"], [data-panel="drive-hud"] .dh-cam, [data-panel="drive-hud"] .dh-boost i) {
+  html[data-vx-motion="reduce"] :is(#aim, #aim .pip, [data-panel="hitmarker"], #ask, #notices p, [data-panel="stunts"], [data-panel="radio-toast"], [data-panel="drive-hud"] .dh-cam, [data-panel="drive-hud"] .dh-boost i) {
     transition: none !important;
     animation: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #aim .pip, [data-panel="hitmarker"] { transition: none !important; }
   }
 </style>
 </head>
