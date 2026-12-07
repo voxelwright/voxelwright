@@ -2438,8 +2438,8 @@ async function main() {
         const cloudMist = Math.max(0, march.cloud - 0.15)
         const weatherBlend = Math.min(1, fogLvl * 2.5 + march.rain * 2.0 + cloudMist * 2.0)
         const clearGolden = goldenHaze * (1 - weatherBlend)
-        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000095
-        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00024
+        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000060
+        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00015
         // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
         // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
         const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
@@ -2453,7 +2453,7 @@ async function main() {
         const fogDayBlend = fogDayT * fogDayT * (3 - 2 * fogDayT)
         const geo = (night: number, dayLevel: number) => night * Math.pow(Math.max(dayLevel, 1e-6) / night, fogDayT)
         const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
-        const sunAniso = (0.65 + 0.06 * clearGolden) * (1.0 - fogLvl) + 0.25 * fogLvl
+        const sunAniso = (0.65 + 0.04 * clearGolden) * (1.0 - fogLvl) + 0.25 * fogLvl
         const sunMul = march.day * shown.direct * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
         const lowMix = shown.low * (1.0 - fogLvl * 0.85)
         const daySunR = ((3.4 + 1.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul

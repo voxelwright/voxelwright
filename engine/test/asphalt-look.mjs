@@ -81,8 +81,8 @@ test("the world's cells are wrapped in integers before they become floats", () =
 })
 
 test("the look's numbers stay in their ranges, and cracks fade in by footprint", () => {
-  assert.ok(ASPHALT.polishedRough >= 0.75 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.75..0.90, velvety satin without grazing sun clipping')
-  assert.ok(ASPHALT.crackDarkMin >= 0.60 && ASPHALT.crackDarkMax <= 0.80 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken subtly to 0.60..0.80')
+  assert.ok(ASPHALT.polishedRough >= 0.78 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.78..0.90, even velvety sheen without damp mottling or grazing sun clipping')
+  assert.ok(ASPHALT.crackDarkMin >= 0.70 && ASPHALT.crackDarkMax <= 0.90 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken subtly to 0.70..0.90')
   assert.ok(ASPHALT.crackRough >= 0.9 && ASPHALT.crackRough <= 1, 'cracks are rough')
   assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.05, 'crack tilt subtle hairline (<= 0.05)')
   assert.equal(asphaltCrackFade(0), 0)
@@ -164,7 +164,7 @@ test('crack field produces sparse sharp fissures with zero closed contour loops 
       if (cross > maxCrossWidth) maxCrossWidth = cross
     }
   }
-  assert.ok(maxCrossWidth <= 3, `hairline crack cross-section <= 3 half-cells / 15 cm everywhere (got ${maxCrossWidth})`)
+  assert.ok(maxCrossWidth <= 2, `hairline crack cross-section <= 2 half-cells / 10 cm everywhere (got ${maxCrossWidth})`)
   assert.match(code, /let paintSoft = 1\.0 - smoothstep\(0\.22, 0\.42, lumBase\);/, 'cracks are fully suppressed over painted road markings')
   // Sanity-check the detector itself: a synthetic closed ring must be caught (loops === 1).
   const synth = new Uint8Array(64 * 64)
