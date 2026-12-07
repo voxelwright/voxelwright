@@ -140,7 +140,7 @@
     "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
     "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
     "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
-    "engine/page/main.ts": "lines:^const PRESETS = |let fov = Number\\(",
+    "engine/page/main.ts": "lines:^const PRESETS = |(?:const earlyFov|let fov) = Number\\(",
     "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): ",
     "engine/page/lights.ts": "lines:const scale = dHalf > 1 \\? dHalf \\* dHalf : 1",
     "engine/page/march-shade.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",

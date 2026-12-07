@@ -79,6 +79,7 @@ export interface Wand {
    * its box in lines and what lies in it lit, warm gold when it adds, crimson when it carves or rakes. Null for none.
    */
   buildPreview?: { box: Box; subtractive: boolean } | null
+  warm?(): Promise<void>
 }
 
 const CODE = /* wgsl */ `
@@ -309,12 +310,22 @@ function* gather(core: Core, start: Cell, normal: Cell, share: Share, budget = 3
 const STUFF = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp']
 const metres = (cells: number) => (cells / 10).toFixed(cells < 100 ? 1 : 0)
 
-export async function wand(device: GPUDevice, format: GPUTextureFormat, march: Marcher, core: Core, keys: Input, over: Hud): Promise<Wand> {
-  const module = await shader(device, 'wand', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'wand', layout: 'auto', vertex: { module, entryPoint: 'vs' },
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-  })
+export async function wand(device: GPUDevice, format: GPUTextureFormat, march: Marcher, core: Core, keys: Input, over: Hud, options?: { defer?: boolean }): Promise<Wand> {
+  let pipeline: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline) return Promise.resolve()
+    return (warming ??= shader(device, 'wand', CODE).then((module) =>
+      device.createRenderPipelineAsync({
+        label: 'wand', layout: 'auto', vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
+      }),
+    ).then(
+      (p) => { pipeline = p },
+      (e) => { warming = null; console.error('wand pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
   const block = new ArrayBuffer(144), floats = new Float32Array(block)
   const uniforms = device.createBuffer({ size: block.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const none = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -490,10 +501,12 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
         if (hoverHit) self.onGunCast?.(self.gun, hoverHit)
       } else self.oncast?.(target())
     },
+    warm,
     draw(encoder, to, view, time) {
       const building = held && self.buildPreview ? self.buildPreview : null
       const aimed = held && met ? target() : null, showing = building || (held && met && (aimed || (mode === 'thing' && mask !== none)))
       if (!showing && flash <= 0) return
+      if (!pipeline) { void warm(); return }
       const anchor = view.eye.map(Math.floor), rel = (p: readonly number[]) => [p[0] - anchor[0], p[1] - anchor[1], p[2] - anchor[2]]
       const box = building ? building.box : mode === 'area' ? areaBox() : mode === 'thing' && thing ? thing.box : null
       floats.set([...rel(view.eye), view.tanHalf, ...view.right, to.size[0] / to.size[1], ...view.up, time % 1000, ...view.forward, building ? 4 : showing ? MODES.indexOf(mode) + 1 : 0])

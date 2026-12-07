@@ -646,11 +646,14 @@ export class MapGpu {
   private uniformBuf: GPUBuffer
   private uniformData = new Float32Array(40) // 160 bytes
   private sampler: GPUSampler
-  private terrainPipe: GPURenderPipeline
-  private roadPipe: GPURenderPipeline
-  private bldgPipe: GPURenderPipeline
-  private routePipe: GPURenderPipeline
-  private beaconPipe: GPURenderPipeline
+  private commonLayout: GPUBindGroupLayout
+  private terrainLayout: GPUBindGroupLayout
+  private terrainPipe: GPURenderPipeline | null = null
+  private roadPipe: GPURenderPipeline | null = null
+  private bldgPipe: GPURenderPipeline | null = null
+  private routePipe: GPURenderPipeline | null = null
+  private beaconPipe: GPURenderPipeline | null = null
+  private pipeWarming: Promise<void> | null = null
   private commonBind: GPUBindGroup
   private terrainBind: GPUBindGroup | null = null
   private rasterTex: GPUTexture | null = null
@@ -685,18 +688,24 @@ export class MapGpu {
     this.uniformBuf = device.createBuffer({ label: 'map-uniforms', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
 
-    const commonLayout = device.createBindGroupLayout({
+    this.commonLayout = device.createBindGroupLayout({
       entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
     })
-    const terrainLayout = device.createBindGroupLayout({
+    this.terrainLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     })
-    this.commonBind = device.createBindGroup({ layout: commonLayout, entries: [{ binding: 0, resource: { buffer: this.uniformBuf } }] })
+    this.commonBind = device.createBindGroup({ layout: this.commonLayout, entries: [{ binding: 0, resource: { buffer: this.uniformBuf } }] })
+  }
 
+  /** Compiles the 5 map MSAA pipelines asynchronously on first `setMap()` or `render()` so boot avoids 5 sync `createRenderPipeline` stalls. */
+  warm(): Promise<void> {
+    if (this.terrainPipe && this.roadPipe && this.bldgPipe && this.routePipe && this.beaconPipe) return Promise.resolve()
+    if (this.pipeWarming) return this.pipeWarming
+    const { device, format, commonLayout, terrainLayout } = this
     const blend: GPUBlendState = {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -704,95 +713,105 @@ export class MapGpu {
     const msaa = { count: SAMPLE_COUNT }
     const depthNoWrite: GPUDepthStencilState = { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
     const depthWrite: GPUDepthStencilState = { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' }
-
+    const commonPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [commonLayout] })
     const tMod = device.createShaderModule({ label: 'map-terrain', code: TERRAIN_WGSL })
-    this.terrainPipe = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [terrainLayout] }),
-      vertex: { module: tMod, entryPoint: 'vs' },
-      fragment: { module: tMod, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: depthNoWrite,
-      multisample: msaa,
-    })
-
     const rMod = device.createShaderModule({ label: 'map-roads', code: ROAD_WGSL })
-    this.roadPipe = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [commonLayout] }),
-      vertex: {
-        module: rMod,
-        entryPoint: 'vs',
-        buffers: [{
-          arrayStride: 32,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x2' },
-            { shaderLocation: 1, offset: 8, format: 'float32x2' },
-            { shaderLocation: 2, offset: 16, format: 'float32x2' },
-            { shaderLocation: 3, offset: 24, format: 'float32x2' },
-          ],
-        }],
-      },
-      fragment: { module: rMod, entryPoint: 'fs', targets: [{ format, blend }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: depthNoWrite,
-      multisample: msaa,
-    })
-
     const bMod = device.createShaderModule({ label: 'map-bldgs', code: BLDG_WGSL })
-    this.bldgPipe = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [commonLayout] }),
-      vertex: {
-        module: bMod,
-        entryPoint: 'vs',
-        buffers: [{
-          arrayStride: 20,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'unorm16x2' },
-            { shaderLocation: 1, offset: 4, format: 'unorm16x4' },
-            { shaderLocation: 2, offset: 12, format: 'snorm8x4' },
-            { shaderLocation: 3, offset: 16, format: 'unorm8x4' },
-          ],
-        }],
-      },
-      fragment: { module: bMod, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: depthWrite,
-      multisample: msaa,
-    })
-
     const rtMod = device.createShaderModule({ label: 'map-route', code: ROUTE_WGSL })
-    this.routePipe = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [commonLayout] }),
-      vertex: {
-        module: rtMod,
-        entryPoint: 'vs',
-        buffers: [{
-          arrayStride: 24,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x2' },
-            { shaderLocation: 1, offset: 8, format: 'float32x2' },
-            { shaderLocation: 2, offset: 16, format: 'float32x2' },
-          ],
-        }],
-      },
-      fragment: { module: rtMod, entryPoint: 'fs', targets: [{ format, blend }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: depthNoWrite,
-      multisample: msaa,
-    })
-
     const bcMod = device.createShaderModule({ label: 'map-beacon', code: BEACON_WGSL })
-    this.beaconPipe = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [commonLayout] }),
-      vertex: { module: bcMod, entryPoint: 'vs' },
-      fragment: { module: bcMod, entryPoint: 'fs', targets: [{ format, blend }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: depthNoWrite,
-      multisample: msaa,
-    })
+    this.pipeWarming = Promise.all([
+      device.createRenderPipelineAsync({
+        label: 'map-terrain',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [terrainLayout] }),
+        vertex: { module: tMod, entryPoint: 'vs' },
+        fragment: { module: tMod, entryPoint: 'fs', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: depthNoWrite,
+        multisample: msaa,
+      }),
+      device.createRenderPipelineAsync({
+        label: 'map-roads',
+        layout: commonPipeLayout,
+        vertex: {
+          module: rMod,
+          entryPoint: 'vs',
+          buffers: [{
+            arrayStride: 32,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x2' },
+              { shaderLocation: 1, offset: 8, format: 'float32x2' },
+              { shaderLocation: 2, offset: 16, format: 'float32x2' },
+              { shaderLocation: 3, offset: 24, format: 'float32x2' },
+            ],
+          }],
+        },
+        fragment: { module: rMod, entryPoint: 'fs', targets: [{ format, blend }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: depthNoWrite,
+        multisample: msaa,
+      }),
+      device.createRenderPipelineAsync({
+        label: 'map-bldgs',
+        layout: commonPipeLayout,
+        vertex: {
+          module: bMod,
+          entryPoint: 'vs',
+          buffers: [{
+            arrayStride: 20,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'unorm16x2' },
+              { shaderLocation: 1, offset: 4, format: 'unorm16x4' },
+              { shaderLocation: 2, offset: 12, format: 'snorm8x4' },
+              { shaderLocation: 3, offset: 16, format: 'unorm8x4' },
+            ],
+          }],
+        },
+        fragment: { module: bMod, entryPoint: 'fs', targets: [{ format }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: depthWrite,
+        multisample: msaa,
+      }),
+      device.createRenderPipelineAsync({
+        label: 'map-route',
+        layout: commonPipeLayout,
+        vertex: {
+          module: rtMod,
+          entryPoint: 'vs',
+          buffers: [{
+            arrayStride: 24,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x2' },
+              { shaderLocation: 1, offset: 8, format: 'float32x2' },
+              { shaderLocation: 2, offset: 16, format: 'float32x2' },
+            ],
+          }],
+        },
+        fragment: { module: rtMod, entryPoint: 'fs', targets: [{ format, blend }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: depthNoWrite,
+        multisample: msaa,
+      }),
+      device.createRenderPipelineAsync({
+        label: 'map-beacon',
+        layout: commonPipeLayout,
+        vertex: { module: bcMod, entryPoint: 'vs' },
+        fragment: { module: bcMod, entryPoint: 'fs', targets: [{ format, blend }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: depthNoWrite,
+        multisample: msaa,
+      }),
+    ]).then(
+      ([t, r, b, rt, bc]) => {
+        this.terrainPipe = t; this.roadPipe = r; this.bldgPipe = b; this.routePipe = rt; this.beaconPipe = bc
+      },
+      (e) => { this.pipeWarming = null; console.error('map-gpu pipeline failed', e) },
+    )
+    return this.pipeWarming
   }
 
   /** Uploads a MapData's terrain texture, vector road mesh, and spatially-chunked 3D buildings to GPU buffers. */
   setMap(map: MapData) {
+    void this.warm()
     this.map = map
     this.uploadRaster(map)
     this.uploadRoads(map)
@@ -826,7 +845,7 @@ export class MapGpu {
     })
     this.device.queue.writeTexture({ texture: this.rasterTex }, rgba, { bytesPerRow: tw * 4 }, [tw, th])
     this.terrainBind = this.device.createBindGroup({
-      layout: this.terrainPipe.getBindGroupLayout(0),
+      layout: this.terrainLayout,
       entries: [
         { binding: 0, resource: { buffer: this.uniformBuf } },
         { binding: 1, resource: this.rasterTex.createView() },
@@ -1201,6 +1220,10 @@ export class MapGpu {
   /** Renders one frame to `canvas` (physical pixels `w x h`) with `cam`. Returns the view-projection matrix for 2D overlay alignment. */
   render(canvas: HTMLCanvasElement, w: number, h: number, cam: MapCamera): Float32Array | null {
     if (!this.map || !this.terrainBind || w < 2 || h < 2) return null
+    if (!this.terrainPipe || !this.roadPipe || !this.bldgPipe || !this.routePipe || !this.beaconPipe) {
+      void this.warm()
+      return null
+    }
     const surf = this.surface(canvas, w, h)
     if (!surf || !surf.msaaView || !surf.depthView) return null
 

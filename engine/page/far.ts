@@ -29,7 +29,7 @@
 //   ?fardetail=0.75      how many pixels across a face must be to be drawn
 //   ?farlanding=<url>    a landing cut's landing.json (sf/far/landing.mjs), for a release that does not list one
 //   ?farcutfit=1.6       how many times taller than the cut's tallest picture it is still trusted as the whole of the landing's
-import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, bounded, type Marcher, type View } from './march.ts'
 import { BUDGET as HELD, TIER, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
@@ -758,12 +758,15 @@ export interface Far {
   readonly depth: GPUTextureView | null
   /** Dedicated `r8unorm` window portal alpha mask written when `march.screen.portal` is active (works even on `rg11b10ufloat` HDR targets). */
   readonly portalMask: GPUTextureView | null
+  /** Starts async background compilation of deferred `fsPortal` pipeline (idempotent). */
+  warmSecondary?(): void
 }
 
 /** The far model whose listing is at `base`far.json (a folder beside the page) or in the release manifest `base` names, or one that draws nothing. */
-export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher, base: string | null, preloaded?: unknown): Promise<Far> {
+export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher | (() => Marcher), base: string | null, preloaded?: unknown): Promise<Far> {
+  const getMarch = typeof march === 'function' ? march : () => march
   const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
-  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null }
+  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
   // A folder with far.json in it, or a release's manifest (engine/sf/release.md), whose `far` is the same listing.
@@ -778,20 +781,40 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     ? await fetch(landingAt).then((r) => (r.ok ? (r.json() as Promise<Landing>) : null)).then((l) => (l ? { ...l, base: new URL('.', new URL(landingAt, location.href)).href } : null)).catch(() => null)
     : listing.landing ? { ...listing.landing, base } : null
 
-  const module = await shader(device, 'far', CODE)
   const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 20, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((n) => ({ shaderLocation: n, offset: n * 4, format: 'uint32' as const })) }]
-  const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers }
-  const vertexNeon: GPUVertexState = { module, entryPoint: 'vsNeon', buffers: vertexBuffers }
   const F = GPUShaderStage.FRAGMENT, VF = GPUShaderStage.VERTEX | F
   const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }] })
   const blockLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true, minBindingSize: 64 } }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, blockLayout] })
-  const pipelineFor = (entry: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync({
-    label: `far ${entry}`, layout, vertex,
-    fragment: { module, entryPoint: entry, targets: targets.map((format) => ({ format })) },
+  const pipelineDesc = (mod: GPUShaderModule, entry: string, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
+    label: `far ${entry}`, layout, vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
+    fragment: { module: mod, entryPoint: entry, targets: targets.map((format) => ({ format })) },
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
   })
+  // Compile critical Frame-1 `far fs` and `far depth` in parallel; defer `fsPortal` (background async warm) and `fsIds` (lazy diagnostic readback).
+  const [{ module, picture }, merging] = await Promise.all([
+    withShader(device, 'far', CODE, async (mod) => ({
+      module: mod,
+      picture: await device.createRenderPipelineAsync(pipelineDesc(mod, 'fs', format)),
+    })),
+    withShader(device, 'far depth', MERGE, (mergeModule) => device.createRenderPipelineAsync({
+      label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    })),
+  ])
+  const vertexNeon: GPUVertexState = { module, entryPoint: 'vsNeon', buffers: vertexBuffers }
+  const pipelineFor = (entry: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync(pipelineDesc(module, entry, ...targets))
+  let picturePortal: GPURenderPipeline | null = null, picturePortalMaking = false
+  const warmPortal = () => {
+    if (picturePortal || picturePortalMaking) return
+    picturePortalMaking = true
+    void pipelineFor('fsPortal', format, 'r8unorm').then(
+      (p) => { picturePortal = p },
+      (e) => { picturePortalMaking = false; console.error('far fsPortal pipeline failed', e) },
+    )
+  }
+  let numbers: GPURenderPipeline | null = null
   const neonBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }
   const neonPipelineMake = (portal: boolean) => device.createRenderPipelineAsync({
     label: portal ? 'far fsNeonPortal' : 'far fsNeon', layout, vertex: vertexNeon,
@@ -803,11 +826,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'equal' },
   })
-  const [picture, picturePortal, numbers] = await Promise.all([
-    pipelineFor('fs', format),
-    pipelineFor('fsPortal', format, 'r8unorm'),
-    pipelineFor('fsIds', 'rgba8unorm'),
-  ])
   // Compile additive neon-wash pipelines lazily on the first night frame with an active neon blade sign so boot and daytime pay zero compile cost (#429).
   let pictureNeon: GPURenderPipeline | null = null, pictureNeonMaking = false
   let picturePortalNeon: GPURenderPipeline | null = null, picturePortalNeonMaking = false
@@ -827,11 +845,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
   // (The windows' keys are for placing the eggs' lockers, by the tools: made the first time they are asked for.)
   let keyed: Promise<GPURenderPipeline> | null = null
-  const mergeModule = await shader(device, 'far depth', MERGE)
-  const merging = await device.createRenderPipelineAsync({
-    label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
-    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
-  })
   const mergeBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   const uniforms = device.createBuffer({ size: 160 + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const windows = device.createBuffer({ size: 16 * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -1216,11 +1229,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     held: () => tiles.flatMap((t) => t.held.flatMap((h, k) => (h && h !== 'coming' ? [t.recs[k]!.path] : []))),
     get depth() { return own?.view ?? null },
     get portalMask() { return maskTex?.view ?? null },
+    warmSecondary() { warmPortal() },
     draw(encoder, to, view) {
+      const activeMarch = getMarch()
       const alloc = to.allocSize ?? to.size
-      const usePortal = march.screen.portal && march.screen.up > 0
-      const wantNeon = march.lights > 0 && march.neonLights.length > 0
-      if (usePortal) pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true) : null)
+      const usePortal = activeMarch.screen.portal && activeMarch.screen.up > 0
+      const wantNeon = activeMarch.lights > 0 && activeMarch.neonLights.length > 0
+      if (usePortal && !picturePortal) warmPortal()
+      if (usePortal && picturePortal) pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true) : null)
       else pass(encoder, [to.color], to.depth, to.size, alloc, view, picture, false, false, wantNeon ? neonPipelineFor(false) : null)
       if (!stats.faces || !own) return
       let bind = mergeBinds.get(own.view)
@@ -1233,7 +1249,11 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       merge.draw(3)
       merge.end()
     },
-    drawIds(encoder, ids, depth, size, view) { pass(encoder, [ids], depth, size, size, view, numbers, true) },
+    drawIds(encoder, ids, depth, size, view) {
+      // Diagnostic/tool readback outside `frame()`: compile `fsIds` lazily on first call.
+      numbers ??= device.createRenderPipeline(pipelineDesc(module, 'fsIds', 'rgba8unorm'))
+      pass(encoder, [ids], depth, size, size, view, numbers, true)
+    },
     async drawKeys(encoder, keys, at, depth, size, view) { pass(encoder, [keys, at], depth, size, size, view, await (keyed ??= pipelineFor('fsKeys', 'rgba32uint', 'rgba32float')), true) },
     lockers(words) { device.queue.writeBuffer(lockerTable, 0, words) },
     lockerHeader(words) { device.queue.writeBuffer(lockerTable, 4, words) },
@@ -1274,6 +1294,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     neonBufs[n] = buf; neonSlots[n] = slot; neonStarts[n] = start; neonCounts[n] = count
   }
   const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null) => {
+    const activeMarch = getMarch()
     frame++
     const reach = self.reach * 10, aspect = sz[0] / sz[1], focal = sz[1] / (2 * view.tanHalf), eye = view.eye
     const ex = eye[0], ey = eye[1], ez = eye[2]
@@ -1281,7 +1302,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // The march's map of held tiles is 64 a side round the eye's tile (the city is wider than that: 32 km).
     const mapX = Math.floor(ex / size) - 32, mapZ = Math.floor(ez / size) - 32
     const map: [number, number] = [mapX, mapZ]
-    const shaded = sunBaked && march.sun.s ? sunBaked[0] * march.sun.s[0] + sunBaked[1] * march.sun.s[1] + sunBaked[2] * march.sun.s[2] > 0.999 : false
+    const shaded = sunBaked && activeMarch.sun.s ? sunBaked[0] * activeMarch.sun.s[0] + sunBaked[1] * activeMarch.sun.s[1] + sunBaked[2] * activeMarch.sun.s[2] > 0.999 : false
     const there = !!landing && Math.hypot(ex - landing.eye[0], ey - landing.eye[1], ez - landing.eye[2]) < LANDED
     const exact = there && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && (self.cutAlone || (!!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999))
     const want: { t: Tile; band: number; d: number; seen: number; bytes: number; packUrl: string | null; packHot: number }[] = []
@@ -1528,7 +1549,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     }
     stats.held = held; stats.heldBytes = heldBytes
     // The faces' light was read off a clear afternoon: it is theirs as far as the day is clear (the march's own overcast).
-    const fair = Math.max(0, Math.min(1, march.day)) * (1 - Math.max(march.rain, march.cloud, 0.2 * march.fog))
+    const fair = Math.max(0, Math.min(1, activeMarch.day)) * (1 - Math.max(activeMarch.rain, activeMarch.cloud, 0.2 * activeMarch.fog))
     const w = listing.wedge && view.tanHalf < NARROW ? listing.wedge : null
     const near = Math.min(reach, 10 * Math.max(self.near, onCut || exact ? landing?.reach ?? self.reach : 0))
     const wedge = w ? [w.at[0], w.at[1], w.far * 10, near, (w.from * Math.PI) / 180, (w.to * Math.PI) / 180] : null
@@ -1539,7 +1560,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     uBuf[4] = view.right[0]; uBuf[5] = view.right[1]; uBuf[6] = view.right[2]; uBuf[7] = aspect
     uBuf[8] = view.up[0]; uBuf[9] = view.up[1]; uBuf[10] = view.up[2]; uBuf[11] = reach
     uBuf[12] = view.forward[0]; uBuf[13] = view.forward[1]; uBuf[14] = view.forward[2]; uBuf[15] = shaded ? 1 : 0
-    uBuf[16] = march.sun.s[0]; uBuf[17] = march.sun.s[1]; uBuf[18] = march.sun.s[2]; uBuf[19] = (2 * view.tanHalf) / sz[1]
+    uBuf[16] = activeMarch.sun.s[0]; uBuf[17] = activeMarch.sun.s[1]; uBuf[18] = activeMarch.sun.s[2]; uBuf[19] = (2 * view.tanHalf) / sz[1]
     if (wedge) {
       uBuf[20] = wedge[0] - ex; uBuf[21] = wedge[1] - ez; uBuf[22] = wedge[2]; uBuf[23] = wedge[3]
       uBuf[24] = wedge[4]; uBuf[25] = wedge[5]; uBuf[26] = 0; uBuf[27] = 0
@@ -1570,14 +1591,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     if (coverDirty) {
       coverInit = true; prevReach = reach; prevNear = wedgeNear; prevMapX = mapX; prevMapZ = mapZ; prevKept = kept; prevEditsSig = editsSig
       prevCover.set(cover)
-      march.farCover(map, size, reach, cover, wedge, kept, edits.map((e) => [...e]))
+      activeMarch.farCover(map, size, reach, cover, wedge, kept, edits.map((e) => [...e]))
       let cnt = 0
       for (let i = 0; i < 128; i++) { for (let v = cover[i]; v; v &= v - 1) cnt++ }
       stats.covered = cnt
     }
 
     let bind = viewBinds.get(depth)
-    if (!bind) { bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: march.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: march.screen.view }, { binding: 5, resource: { buffer: lockerTable } }] }); viewBinds.set(depth, bind) }
+    if (!bind) { bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }] }); viewBinds.set(depth, bind) }
     const out = encoder.beginRenderPass({
       label: 'far',
       colorAttachments: colours.map((view, idx) => ({
@@ -1589,8 +1610,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       depthStencilAttachment: { view: ownDepth(allocSz), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     })
     let neonCount = 0
-    if (neonPipeline && march.lights > 0 && march.neonLights.length > 0) {
-      const list = march.neonLights
+    if (neonPipeline && activeMarch.lights > 0 && activeMarch.neonLights.length > 0) {
+      const list = activeMarch.neonLights
       for (let i = 0; i < list.length && neonCount < NEON_LIGHTS; i++) {
         const nl = list[i]
         if (nl.span <= 0 || nl.range <= 0) continue
