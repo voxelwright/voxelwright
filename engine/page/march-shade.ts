@@ -17,6 +17,7 @@ import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import { CLUSTER_GOBO_WGSL, clusterGoboBindings } from './lights-cluster.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
+import { WIRE_SHADOW_WGSL, wireShadowBindings } from './catenary-wires.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
 import { HOVER_HIGHLIGHT_WGSL } from './wand.ts'
 import { GTAO_WGSL } from './gtao.ts'
@@ -157,6 +158,8 @@ ${SKY_LUT_WGSL}
 ${skyLutBindings(3, 3)}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
+${WIRE_SHADOW_WGSL}
+${wireShadowBindings(3, 9)}
 
 override MIRRORS: bool = true;
 override SPLIT_REFL: bool = false;
@@ -1510,6 +1513,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     if (sunVis > 0.001 && shadeExtra.atmoInfo.z > 0.5) {
       let dynVis = sampleDynamicSunShadow(select(p, at, bwSmooth) + shadeExtra.anchorInfo.xyz, geomN);
       sunVis = min(sunVis, dynVis);
+    }
+    if (sunVis > 0.001 && wireShadow.params.x > 0.001) {
+      let wireVis = sampleCatenaryWireShadow(select(p, at, bwSmooth), geomN);
+      sunVis *= wireVis;
     }
     sunVisOut = sunVis;
     direct *= sunVis;

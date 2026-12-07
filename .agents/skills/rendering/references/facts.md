@@ -121,6 +121,11 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 - Dynamic shadows (`dynamic-shadows.ts`): casters are only `falling.castShadows` and `folk.castShadows`; the only
   receiver is the march (`sampleDynamicSunShadow` in `march-shade.ts`). Wheels, crumbs, rubble, smoke, grass, water
   and the far model cast nothing; pieces, people, grass and water receive nothing.
+- Analytic catenary wire shadows (`catenary-wires.ts` `renderShadows`, `#849`): 2-cascade texel-snapped light-space
+  `rg16float` transmittance + coverage-weighted sun-offset map (`1024²` desktop, `512²` phone; 28 m and 102.4 m radii;
+  f64 anchor-relative origins), sampled in `march-shade.ts` (`sampleCatenaryWireShadow` at `@group(3)` bindings 9–11)
+  into `sunVis` so only sunlit march surfaces darken with height/ray-distance penumbra softening (zero double-darkening
+  in building shadows, overcast, or night).
 - One light falloff in two copies: `lights.ts` `localLightsEval` divides by `1 + d²/dHalf²`, the march's
   `evalClusteredLocalLights` by `srcR² + d²` with `srcR = dHalf`, and they agree only because `lights.ts` multiplies
   each clustered light's colour by `dHalf²` before upload. Local-light specular is Blinn-Phong; the sun's is GGX.

@@ -9,6 +9,7 @@ import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
 import { createComputeSunUpdater, MAX_SUN_TILES, prepareSunTiles, type ComputeSunUpdater, type SunComputeStats } from './sun-compute.ts'
 import { createGtao, type GtaoPass, type GtaoStats, type GtaoTimestampWrites } from './gtao.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import { WIRE_SHADOW_UNIFORM_BYTES, type CatenaryWires } from './catenary-wires.ts'
 import type { SkyLut } from './sky-lut.ts'
 import type { VoxelGIPass, VoxelGISky } from './gi.ts'
 import { createWorldVoxelizer, type GiEmissiveInput, type WorldVoxelizer } from './gi-world.ts'
@@ -1083,6 +1084,7 @@ export type WaterCausticsOptions = Partial<Omit<WaterCausticsInput, 'anchor' | '
 
 export interface MarcherExternalPasses {
   readonly dynShadows?: DynamicShadows | null
+  readonly catenaryWires?: CatenaryWires | null
   readonly skyLut?: SkyLut | null
   readonly gi?: VoxelGIPass | null
   readonly restir?: RestirDIPass | null
@@ -1684,7 +1686,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: F | C, sampler: { type: 'filtering' } },
     ],
   })
-  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7) + water caustics uniforms (8).
+  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7) + water caustics uniforms (8) + analytic catenary wire shadows (9..11).
   const shadeLayout3 = device.createBindGroupLayout({
     label: 'march-shade-atmo-shadow-bgl',
     entries: [
@@ -1697,6 +1699,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: F, sampler: { type: 'filtering' } },
       { binding: 7, visibility: F, buffer: { type: 'read-only-storage' } },
       { binding: 8, visibility: F, buffer: { type: 'uniform' } },
+      { binding: 9, visibility: F, buffer: { type: 'uniform' } },
+      { binding: 10, visibility: F, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+      { binding: 11, visibility: F, sampler: { type: 'filtering' } },
     ],
   })
   const shadeLayout = device.createPipelineLayout({ bindGroupLayouts: [shadeLayout0, shadeLayout1, shadeLayout2, shadeLayout3] })
@@ -2710,8 +2715,18 @@ fn clayNormal(p: vec3f) -> vec3f {
   const skyFallbackLinear = device.createSampler({ label: 'march-sky-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
   const skyShFallbackBuf = device.createBuffer({ label: 'march-skysh-fallback', size: 9 * 16, usage: GPUBufferUsage.STORAGE })
   const waterCausticsFallbackBuf = device.createBuffer({ label: 'march-caustics-fallback', size: WATER_CAUSTICS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const wireShadowFallbackUniform = device.createBuffer({ label: 'march-wireshadow-fallback-u', size: WIRE_SHADOW_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const wireShadowFallbackTex = device.createTexture({
+    label: 'march-wireshadow-fallback-tex',
+    size: [1, 1, 2],
+    format: 'rg16float',
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const wireShadowFallbackView = wireShadowFallbackTex.createView({ dimension: '2d-array', arrayLayerCount: 2 })
+  const wireShadowFallbackSamp = device.createSampler({ label: 'march-wireshadow-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
 
   let extDynShadows: DynamicShadows | null = null
+  let extCatenaryWires: CatenaryWires | null = null
   let extSkyLut: SkyLut | null = null
   let extGi: VoxelGIPass | null = null
   let extRestir: RestirDIPass | null = null
@@ -2777,6 +2792,9 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 6, resource: extSkyLut?.clampSampler ?? skyFallbackLinear },
       { binding: 7, resource: { buffer: extSkyLut?.shBuffer ?? skyShFallbackBuf } },
       { binding: 8, resource: { buffer: waterCausticsFeed?.buffer ?? waterCausticsFallbackBuf } },
+      { binding: 9, resource: { buffer: extCatenaryWires?.shadowUniformBuffer ?? wireShadowFallbackUniform } },
+      { binding: 10, resource: extCatenaryWires?.shadowTextureView ?? wireShadowFallbackView },
+      { binding: 11, resource: extCatenaryWires?.shadowSampler ?? wireShadowFallbackSamp },
     ],
   })
   let shadeBind3 = makeShadeBind3()
@@ -4034,6 +4052,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       let changedBind3 = false
       if (ext.dynShadows !== undefined && ext.dynShadows !== extDynShadows) {
         extDynShadows = ext.dynShadows ?? null
+        changedBind3 = true
+      }
+      if (ext.catenaryWires !== undefined && ext.catenaryWires !== extCatenaryWires) {
+        extCatenaryWires = ext.catenaryWires ?? null
         changedBind3 = true
       }
       if (ext.skyLut !== undefined && ext.skyLut !== extSkyLut) {
