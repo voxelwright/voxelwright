@@ -89,7 +89,7 @@ import { far as farOf, samePath } from './far.ts'
 import { unseen } from './landing-view.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, capCanvasSize, DEVICE, HOLD, setBudgetTier, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -391,29 +391,33 @@ async function main() {
     workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
     podium: podiumActive,
   })
+  // Resolve hardware tier and update the live `BUDGET` binding before allocating GPU targets or passes (#811).
+  const budgetTier = budgetTierFor(TIER, { adapterInfo: (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info, limits: gpu.adapter.limits, isFallbackAdapter: (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter })
+  setBudgetTier(budgetTier)
   // Build independent GPU pipelines concurrently in two batches (#83) so shader compilation never serializes startup.
   const initDpr = Math.min(devicePixelRatio || 1, 2)
-  const initMax: [number, number] = [
-    Math.max(1, Math.round((laid.w || innerWidth || 1280) * initDpr)),
-    Math.max(1, Math.round((laid.h || innerHeight || 720) * initDpr)),
-  ]
+  const initMax: [number, number] = capCanvasSize(
+    (laid.w || innerWidth || 1280) * initDpr,
+    (laid.h || innerHeight || 720) * initDpr,
+    BUDGET.maxCanvasPixels,
+  )
   const initRenderScale = query.has('scale') ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5) : BUDGET.maxRenderScale
   const renderMax: [number, number] = [
     Math.max(1, Math.round(initMax[0] * initRenderScale)),
     Math.max(1, Math.round(initMax[1] * initRenderScale)),
   ]
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
-  const taaAsked = query.get('taa') !== '0'
+  const taaAsked = query.has('taa') ? query.get('taa') !== '0' : BUDGET.taa
   const upscalePinned = query.has('taa')
   let upscaleMode: UpscaleMode = hasCompute && taaAsked ? 'tsr' : 'off'
   let taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
   let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (BUDGET.taaSharp ? 0.30 : 0)
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
-  const dynShadowsAsked = query.get('dyn_shadows') !== '0'
+  const dynShadowsAsked = query.has('dyn_shadows') ? query.get('dyn_shadows') !== '0' : BUDGET.dynShadows
   const skyLutAsked = query.get('sky_lut') !== '0'
-  const volCloudsAsked = query.get('vol_clouds') !== '0'
-  const froxelFogAsked = query.get('froxel_fog') !== '0'
+  const volCloudsAsked = query.has('vol_clouds') ? query.get('vol_clouds') !== '0' : BUDGET.volClouds
+  const froxelFogAsked = query.has('froxel_fog') ? query.get('froxel_fog') !== '0' : BUDGET.froxelFog
   const giParam = query.get('gi')
   const restirParam = query.get('restir')
   const giAlloc = giParam === '1' || (giParam !== '0' && BUDGET.gi)
@@ -426,8 +430,7 @@ async function main() {
   let skyLutEnabled = skyLutAsked && hasCompute
   let volCloudsEnabled = volCloudsAsked && hasCompute
   let froxelFogEnabled = froxelFogAsked && hasCompute
-  const budgetTier = budgetTierFor(TIER, { adapterInfo: (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info, limits: gpu.adapter.limits })
-  // Env-probe cubemap face size by tier (phone 64, tablet/xr 128, desktop/ultra 256); `?probeSize=64|128|256` overrides (#584).
+  // Env-probe cubemap face size by tier (phone/igpu 64, tablet/xr 128, desktop/ultra 256); `?probeSize=64|128|256` overrides (#584).
   const probeSizeAsked = Number(query.get('probeSize'))
   const envProbeSize: EnvProbeSize = isEnvProbeSize(probeSizeAsked) ? probeSizeAsked : envProbeSizeForTier(budgetTier)
   const [march, blit, taaPass, dynShadows, skyLut, initVolClouds, initFroxelFog, giPass, debris, smoke, water, planet, shade, roadTracks, released] = await Promise.all([
@@ -695,7 +698,7 @@ async function main() {
   }
   // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.)
   if (soundEnabled && !globalThis.VW_LANDING) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
-  march.detail = Number(query.get('detail') ?? 1)
+  march.detail = Number(query.get('detail') ?? BUDGET.marchDetail)
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
@@ -898,9 +901,10 @@ async function main() {
   const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step) || levelSheds(preset, step) || off.has('shedAll') || off.has(step)
   let target: Offscreen | null = null
   const fit = () => {
-    // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.)
+    // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.
+    // On `igpu`, `BUDGET.maxCanvasPixels` caps the backing store so the display compositor upscales for free, #811.)
     const dpr = Math.min(devicePixelRatio || 1, 2)
-    const w = Math.max(1, Math.round(laid.w * dpr)), h = Math.max(1, Math.round(laid.h * dpr))
+    const [w, h] = capCanvasSize(laid.w * dpr, laid.h * dpr, BUDGET.maxCanvasPixels)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     const size: [number, number] = [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))]
     const capScale = Math.max(BUDGET.maxRenderScale, scale)
@@ -1133,7 +1137,7 @@ async function main() {
   }
   /** In a shared world, the hour the town's residents are out by: the realm's own, else eleven, as the world's process has it (world.mjs `hourNow`), whatever hour this page shows. Null where the world is the page's own. */
   let worldHour: (() => number) | null = null
-  let flags = (query.get('shadows') === '0' ? 0 : SHADOWS) | (query.get('mirrors') === '0' ? 0 : MIRRORS) | (query.get('heat') === '1' ? HEAT : 0) | (query.get('flat') === '1' ? FLAT : 0)
+  let flags = (query.get('shadows') === '0' ? 0 : SHADOWS) | ((query.has('mirrors') ? query.get('mirrors') !== '0' : BUDGET.mirrors) ? MIRRORS : 0) | (query.get('heat') === '1' ? HEAT : 0) | (query.get('flat') === '1' ? FLAT : 0)
   let playedHud: import('./play-hud.ts').PlayHud | null = null
   // How the picture is drawn, as chosen in the realm's Sky panel (#450) and kept in this browser. Graphics presets
   // control rendering passes (shadows and mirrors) only and never change resolution. What the address says is kept

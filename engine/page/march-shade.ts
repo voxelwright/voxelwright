@@ -184,6 +184,7 @@ override TERRACE_SUN: bool = true;
 // a cut with no clock: walks down the tree from the top made for the near probes, texels of the sun's maps read,
 // and road-mark segments walked, each a pixel.
 const SHADE_CUT: u32 = 0u;
+override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;
 // Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
@@ -1467,7 +1468,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // Skip asphalt roads (stuff == 6u): convex edges on a sloped carriageway are 10 cm terrain terrace steps,
   // and beveling them under satin asphalt roughness creates bright stitched glints and creases across crosswalks (#810).
   let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-  if ((SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
+  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
   var asphRough = -1.0;
@@ -1484,7 +1485,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
-    if (g.sunMaps != 0u) { sunny = sunlitSoft(at, geomN, hit.level, px, v0Center); }
+    if (g.sunMaps != 0u) {
+      if (FAST_SHADE) { sunny = sunlit(at, geomN, hit.level); }
+      else { sunny = sunlitSoft(at, geomN, hit.level, px, v0Center); }
+    }
     if ((SHADE_CUT & 512u) != 0u && sunny < 0.0) { sunny = 1.0; }
     if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
       let o = at + geomN * (0.05 / lvh.scale);
@@ -1523,7 +1527,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       specAo = mix(ao, 1.0, 0.25);
     }
   } else {
-    if (shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
+    if (!FAST_SHADE && shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
       let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
       directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
     }
@@ -1588,7 +1592,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ${useF16 ? 'col += vec3<f16>(min(albedo * causticsIrr, vec3f(60000.0)));' : 'col += albedo * causticsIrr;'}
   }
   // Cell-thickness backlit subsurface scattering glow on foliage canopies and thin fabric awnings (#601).
-  if (g.day > 0.05 && g.sun.y > 0.04) {
+  if (!FAST_SHADE && g.day > 0.05 && g.sun.y > 0.04) {
     let cLocal = hit.cell - lvh.cells;
     if (stuff == 13u && hit.level <= 2u) {
       let thick = cellThickness(cLocal, g.sun, hit.level, 13u, 5);
@@ -2260,9 +2264,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               skyShown = false;
             }
           }
-        } else if (ask) { skyShown = false; }
+        } else if (ask && !FAST_SHADE) { skyShown = false; }
         if (skyShown || !LAZY_MIRROR_SKY) { seen = sky(safe, reflectCloud) * 0.8; }
-        if (!SPLIT_REFL && ask) {
+        if (!SPLIT_REFL && ask && !FAST_SHADE) {
           let traceDir = select(safe, select(ggxSampleDir(rd, n, effRough, vec2u(px), 0u), safe, effRough < 0.08), !isWater && !glass);
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);

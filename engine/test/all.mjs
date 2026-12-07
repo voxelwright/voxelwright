@@ -163,6 +163,7 @@ let checks = [
   ['car-destruction', 'node', ['test/car-destruction.mjs'], false],
   ['bake-mesh', 'node', ['test/bake-mesh.mjs'], false],
   ['mesh-car-wheels', 'node', ['test/mesh-car-wheels.mjs'], false],
+  ['wheel-carve', 'node', ['test/wheel-carve.mjs'], false],
   ['hero-mesh', 'node', ['test/hero-mesh.mjs'], false],
   ['street-mesh', 'node', ['test/street-mesh.mjs'], false],
   ['street-mesh-page', 'node', ['test/street-mesh-page.mjs', '--mode', 'on'], true, here, { timeoutSec: 1200 }],

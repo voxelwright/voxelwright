@@ -210,13 +210,12 @@ fn unfold(word: u32) -> vec3f {
   return out;
 }
 // Whether a face is lit smooth: it has smooth words, and its smooth normal looks at the eye. On smooth exterior
-// shells, keep smooth shading active down to grazing angles so curved horizontal bevel treads never snap back to raw
-// square axis normals (+Y bright-sky sawtooth triangles).
+// shells seen from outside, keep smooth shading active down to grazing angles so curved horizontal bevel treads never
+// snap back to raw square axis normals. From inside the cabin, faces pointing away from the eye (outside of A-pillars
+// and roof edge seen through the glass) stay square so they never mirror the sky (#255, #731).
 fn smoothSeen(in: Out, rd: vec3f) -> bool {
   if (in.hasSmooth == 0u) { return false; }
-  if (u.cell < 1.0 && eyeInsidePiece() && (in.inner != 0u || (in.kind & 15u) == 14u)) { return true; }
-  if (u.cell < 1.0 && in.inner == 0u && (in.kind & 128u) != 0u && eyeInsidePiece()) { return dot(in.lit, -rd) > -0.22; }
-  if (u.cell < 1.0 && in.inner == 0u) { return dot(in.lit, -rd) > -0.35; }
+  if (u.cell < 1.0 && !eyeInsidePiece() && in.inner == 0u) { return dot(in.lit, -rd) > -0.35; }
   return dot(in.lit, -rd) > 0.0;
 }
 // The normal a smooth face is lit by: on smooth exterior faces, gently bend grazing normals slightly toward the eye
@@ -275,11 +274,13 @@ fn streetEnv(back: vec3f, open: f32, edge: f32) -> vec3f {
 }
 // Crisp horizon transition so curved fenders and doors catch an unmistakable liquid clearcoat horizon reflection line.
 fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.026); }
-// A smooth car's paint: glossy dielectric clearcoat over metallic basecoat with vivid sky/ground reflection contrast
-// and tight specular sun highlights so daylight vehicles read as wet automotive lacquer rather than matte clay.
+// A smooth car's paint: the clear coat mirrors as Schlick says, the colour under it has a metal's sheen, and the sun is
+// a hard small spot in the coat. At a glance the coat mirrors no more than about a third (#255): the chase camera sees the
+// roof nearly along it, where Schlick's whole mirror of a blue sky turned a red roof lilac; and what it mirrors there is
+// the sky's light more than its blue, so the paint under it keeps its own colour, as a red car's roof does in a photograph (#731).
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32, nSpread: f32) -> vec3f {
   let ndv = clamp(dot(-rd, n), 0.0, 1.0);
-  var f = 0.115 + 0.66 * pow(1.0 - ndv, 3.0);
+  var f = 0.04 + 0.35 * pow(1.0 - ndv, 5.0);
   var envGain = 1.0;
   var coatGain = 1.0;
   var coatExp = 190.0;
@@ -294,8 +295,7 @@ fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: 
   let back = reflect(rd, n);
   let env = street(back, open) * envGain;
   let luma = vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722)));
-  let horizonBand = smoothstep(-0.04, 0.03, back.y) * (1.0 - smoothstep(0.05, 0.26, back.y)) * g.day * open;
-  let mirrored = mix(env, luma, 0.24) + g.lightFill.rgb * (horizonBand * 0.58 * envGain);
+  let mirrored = mix(env, luma, 0.8);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.50, g.day);
   // Specular anti-aliasing on high-curvature edges (A-pillars, mirror rims, fender creases) so sharp clearcoat
@@ -303,8 +303,7 @@ fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: 
   let specAA = 1.0 / (1.0 + nSpread * nSpread * 14.0);
   let sheen = sunScale * (pow(toSun, 26.0) * direct * 0.56 * mix(vec3f(1.0), albedo, 0.42) * (0.40 + 0.60 * specAA));
   let coat = sunScale * (pow(toSun, coatExp) * direct * 3.4 * specAA);
-  // Darken basecoat slightly under strong clearcoat Fresnel to preserve rich automotive color depth under sky bounce.
-  return col * (1.0 - f * 0.88 * clamp(coatGain, 0.0, 1.0)) + (mirrored * f * mix(0.78, 1.0, open) + sheen + coat) * coatGain;
+  return col * (1.0 - f * clamp(coatGain, 0.0, 1.0)) + (mirrored * f * mix(0.7, 1.0, open) + sheen + coat) * coatGain;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
 fn factoryPaint(kind: u32, fine: vec3f) -> vec3f {
@@ -1079,10 +1078,7 @@ fn pane(in: Out) -> bool {
   if ((in.kind & 15u) != 11u) { return false; }
   let towards = dot(in.facing, in.seen) < 0.0;
   if (u.cell >= 1.0) { return towards; }
-  if (eyeInsidePiece()) {
-    if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
-    return (u.smoothOn == 0.0 || in.inner != 0u) && towards;
-  }
+  if (eyeInsidePiece()) { return (u.smoothOn == 0.0 || in.inner != 0u) && towards; }
   // On a smooth fine piece seen from outside, only smooth outer skin faces are panes (never raw inner stair back-faces).
   if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
   return (u.smoothOn == 0.0 || in.inner == 0u) && towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0;

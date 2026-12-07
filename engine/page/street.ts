@@ -14,11 +14,13 @@
 // parked car within a few steps of someone on foot is brought to life where it stands, so E gets in and drives it;
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
-import { vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
 import { createStreetMesh, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
 import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
+import { rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
+import type { WorkerCarveSpec } from './streetfaces.ts'
 import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
@@ -3415,7 +3417,7 @@ export function street(o: {
   }
   // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
   let asking = 0
-  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; error?: string }>) => {
+  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; error?: string }>) => {
     if (typeof e.data?.key !== 'string') return
     if (e.data.error) {
       const req = cellsAsked.get(e.data.key)
@@ -3434,6 +3436,11 @@ export function street(o: {
     }
     if (e.data.cells) {
       const k = e.data.key
+      const result: FineCells = {
+        cells: e.data.cells,
+        ...(e.data.wheelProfile ? { wheelProfile: e.data.wheelProfile } : {}),
+        ...(e.data.carvedSurface ? { carvedSurface: e.data.carvedSurface } : {}),
+      }
       fineKept.delete(k)
       fineKeptAt.delete(k)
       while (fineKept.size >= BUDGET.maxFineKept) {
@@ -3441,11 +3448,11 @@ export function street(o: {
         fineKept.delete(dropKey)
         fineKeptAt.delete(dropKey)
       }
-      fineKept.set(k, Promise.resolve(e.data.cells))
+      fineKept.set(k, Promise.resolve(result))
       fineKeptAt.set(k, performance.now())
       const req = cellsAsked.get(k)
       cellsAsked.delete(k)
-      req?.done(e.data.cells)
+      req?.done(result)
       maker.rest()
       return
     }
@@ -4184,8 +4191,8 @@ export function street(o: {
     c.waking = true
     const kinds = c.paint >= 0 ? m.variants[c.paint].body : m.body.palette
     const body = unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], kinds)
-    // Its looks' cells, decoded off the page's thread.
-    let looks: Uint16Array[]
+    // Its looks' cells, decoded (and wheel-well carved for exterior car parts) off the page's thread (#731).
+    let looks: FineCells[]
     try {
       looks = await Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i)))
     } catch {
@@ -4201,10 +4208,33 @@ export function street(o: {
       return false
     }
     const outside = new Set(lods(m).map((x) => x.i))
-    const fine = parts.map(({ l, i }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells, ...(m.detailId && outside.has(i) ? { detail: m.detailId } : {}), ...(l.surface ? { surface: l.surface } : {}) } })
+    const fine = parts.map(({ l, i }, k) => {
+      const got = looks[k]
+      const pre = made[k]!
+      let carvedFallback: Uint16Array | undefined
+      if (got.wheelProfile) {
+        let preKey = preFallbackKeys.get(pre)
+        if (!preKey) {
+          preKey = new Uint16Array(0)
+          preFallbackKeys.set(pre, preKey)
+          o.faces?.(preKey, l.size, pre)
+        }
+        carvedFallback = preKey
+      } else {
+        o.faces?.(got.cells, l.size, pre)
+      }
+      const surface = got.wheelProfile ? got.carvedSurface : l.surface
+      return {
+        size: l.size, per: l.per, low: l.low, cells: got.cells,
+        ...(m.detailId && outside.has(i) ? { detail: m.detailId } : {}),
+        ...(surface ? { surface } : {}),
+        ...(got.wheelProfile ? { wheelProfile: got.wheelProfile } : {}),
+        ...(carvedFallback ? { carvedFallback } : {}),
+      }
+    })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
     let hero: VehicleHero | undefined
-    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined, looks[parts.findIndex(({ i }) => outside.has(i))]) }
+    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined, looks[parts.findIndex(({ i }) => outside.has(i))]?.cells) }
     catch (error) { console.warn(`${m.id}: ${String(error)}`) }
     const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: !c.toDrive })
     c.waking = false
@@ -4253,8 +4283,10 @@ export function street(o: {
   let wakeLag = 0.05
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
-  type CellsReq = { done: (cells: Uint16Array) => void; fail: (err: Error) => void; retry: () => void; retries: number }
-  const fineKept = new Map<string, Promise<Uint16Array>>(), fineKeptAt = new Map<string, number>(), cellsAsked = new Map<string, CellsReq>()
+  type FineCells = { cells: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer> }
+  type CellsReq = { done: (res: FineCells) => void; fail: (err: Error) => void; retry: () => void; retries: number }
+  const preFallbackKeys = new WeakMap<Born, Uint16Array>()
+  const fineKept = new Map<string, Promise<FineCells>>(), fineKeptAt = new Map<string, number>(), cellsAsked = new Map<string, CellsReq>()
   let lastFineTrimAt = 0
   const trimIdleFineKept = (now = performance.now()) => {
     if (DEVICE !== 'phone' || !fineKept.size) return
@@ -4266,13 +4298,35 @@ export function street(o: {
       }
     }
   }
-  const fineCells = (m: Model, paint: number, i: number): Promise<Uint16Array> => {
+  const carveSpecOf = (m: Model, i: number): WorkerCarveSpec | undefined => {
+    const l = m.looks[i]
+    const interior = i > 0 && l.per > 4
+    if (!m.motor || interior || !rollsOnCarWheels(m.motor, m.controls ?? 'drive')) return undefined
+    let heroFeet: WheelProfile | undefined
+    if (m.heroWheels !== undefined) {
+      try { heroFeet = parseHeroWheels(m.heroWheels, new URL(`${m.id}.json`, o.cars).href) } catch {}
+    }
+    return {
+      per: l.per,
+      low: l.low,
+      motor: {
+        front: m.motor.front,
+        upright: m.motor.upright,
+        feet: m.motor.feet.map((f) => ({ at: f.at, reach: f.reach })),
+      },
+      thingSize: m.size,
+      ...(heroFeet ? { heroFeet } : {}),
+      ...(l.surface ? { surface: l.surface } : {}),
+    }
+  }
+  const fineCells = (m: Model, paint: number, i: number): Promise<FineCells> => {
     const key = `${m.id}/${paint}/${i}`
     let k = fineKept.get(key)
     if (k) { fineKept.delete(key); fineKept.set(key, k); fineKeptAt.set(key, performance.now()); return k }
     if (!k) {
       const l = m.looks[i]
-      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true })
+      const carve = carveSpecOf(m, i)
+      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true, ...(carve ? { carve } : {}) })
       fineKept.set(key, k = new Promise((done, fail) => { cellsAsked.set(key, { done, fail, retry: post, retries: 0 }) }))
       fineKeptAt.set(key, performance.now())
       try {

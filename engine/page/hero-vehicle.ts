@@ -6,7 +6,7 @@ import { palette } from './march.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
-import type { FootProfile, WheelProfile } from './wheels.ts'
+import type { FootProfile, WheelProfile } from './wheel-carve.ts'
 
 type V3 = readonly [number, number, number]
 /**
@@ -178,6 +178,14 @@ export function heroAppearance(livery: HeroLivery | undefined, paint: HeroPaint,
     : { ...(livery ? { liveryOn } : {}), ...heroPaintFinish(paint, outside, frequencies) }
 }
 
+export function parseHeroWheels(feet: unknown, url: string): WheelProfile | undefined {
+  if (feet === undefined) return undefined
+  if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
+      || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
+      || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
+  return { feet: feet as FootProfile[] }
+}
+
 /**
  * The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule),
  * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
@@ -189,14 +197,7 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
     throw new Error(`Invalid heroMesh sidecar for ${url}`)
   }
-  const feet = doc.heroWheels
-  let wheels: WheelProfile | undefined
-  if (feet !== undefined) {
-    if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
-        || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
-        || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
-    wheels = { feet: feet as FootProfile[] }
-  }
+  const wheels = parseHeroWheels(doc.heroWheels, url)
   const base = new URL(url, location.href)
   const subMeshes = parseHeroSubMeshes(doc.heroSubMeshes, base, url)
   const cockpit = parseHeroCockpit(doc.heroCockpit, url)

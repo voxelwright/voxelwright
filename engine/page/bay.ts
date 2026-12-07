@@ -367,10 +367,19 @@ export const BUDGETS = {
     maxRenderScale: 0.75,
     minRenderScale: 0.5,
     qualityRenderScale: 0.67,
+    maxCanvasPixels: Infinity,
     sunSide: 512,
     dynShadowSize: 512,
     gi: false,
     restir: false,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: false,
     taaMeta: false,
@@ -410,10 +419,19 @@ export const BUDGETS = {
     maxRenderScale: 0.85,
     minRenderScale: 0.5,
     qualityRenderScale: 0.67,
+    maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
     restir: true,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
@@ -440,6 +458,64 @@ export const BUDGETS = {
     lookaheadMaxM: 300,
     lighting: { indirect: 'full', bounce: 0.85, mood: 1, hemisphere: true },
   },
+  /**
+   * An integrated desktop GPU (e.g. Intel UHD Graphics 770 / gen-12lp, Iris Xe, Vega 3–8, #811): plenty of system RAM
+   * for city streaming, but low ALU & shared-memory bandwidth. Caps the backing canvas to 720p pixel count (921,600 px:
+   * 1484x622 on 21:9 3440x1440, 1280x720 on 16:9, compositor-upscaled for free), disables bandwidth-heavy GI/ReSTIR/
+   * GTAO/TSR/mirrors/sparseVis, and enables `fastShade` + coarser octree LOD so the game holds 30+ fps out of the box.
+   */
+  igpu: {
+    keep: [16, 8, 6],
+    pageKeep: [16, 8, 6],
+    bytes: 64 << 20,
+    packCache: 16,
+    packBytes: 64 << 20,
+    audioCacheBytes: 96 << 20,
+    pool: 192,
+    workers: 4,
+    faces: 6_000_000,
+    maxRenderScale: 1.0,
+    minRenderScale: 0.50,
+    qualityRenderScale: 0.80,
+    maxCanvasPixels: 921_600,
+    sunSide: 512,
+    dynShadowSize: 512,
+    gi: false,
+    restir: false,
+    gtao: false,
+    volClouds: false,
+    froxelFog: false,
+    dynShadows: false,
+    mirrors: true,
+    taa: false,
+    fastShade: true,
+    marchDetail: 1.75,
+    froxelDims: [80, 48, 32] as readonly [number, number, number],
+    taaSharp: false,
+    taaMeta: false,
+    sparseVis: false,
+    splitRefl: false,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 10,
+    mapRasterDiv: 1,
+    mainKeeps: 24,
+    moverKeeps: 48,
+    maxLiving: 20,
+    maxBodies: 160,
+    maxFires: 12_000,
+    maxFineKept: 6,
+    maxStreetFaces: 96,
+    streetRadius: 12_000,
+    maxStreetSquares: 16,
+    namesKept: 16,
+    eyes: 1,
+    taaHistory: 0.9,
+    lookaheadSeconds: 5,
+    lookaheadMaxM: 300,
+    lighting: { indirect: 'lite', bounce: 0.55, mood: 1, hemisphere: true },
+  },
   desktop: {
     keep: [28, 12, 8],
     pageKeep: [28, 12, 8],
@@ -453,10 +529,19 @@ export const BUDGETS = {
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
     qualityRenderScale: 0.67,
+    maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
     restir: true,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [160, 90, 64] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
@@ -497,10 +582,19 @@ export const BUDGETS = {
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
     qualityRenderScale: 0.67,
+    maxCanvasPixels: Infinity,
     sunSide: 2048,
     dynShadowSize: 2048,
     gi: true,
     restir: true,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [240, 135, 96] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
@@ -545,10 +639,19 @@ export const BUDGETS = {
     maxRenderScale: 1.0,
     minRenderScale: 0.6,
     qualityRenderScale: 1.0,
+    maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
     restir: false,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: false,
@@ -576,9 +679,10 @@ export const BUDGETS = {
     lighting: { indirect: 'full', bounce: 0.8, mood: 1, hemisphere: true },
   },
 } as const
-export const BUDGET = BUDGETS[TIER]
+export type Budget = (typeof BUDGETS)[BudgetTier]
+export let BUDGET: Budget = BUDGETS[TIER]
 export type { BudgetTier, PerfMode }
-/** `?tier=` (QA and tests): `phone`, `tablet`, `desktop`, `ultra`, `xr` or `auto`. */
+/** `?tier=` (QA and tests): `phone`, `tablet`, `igpu`, `desktop`, `ultra`, `xr` or `auto`. */
 export const TIER_OVERRIDE: string | null = query.get('tier')
 /** What a page knows of its hardware, from the adapter (`adapter.info`, `adapter.limits`) and the XR session. */
 export interface TierHints {
@@ -591,16 +695,41 @@ export interface TierHints {
   adapterInfo?: { vendor?: string; architecture?: string; device?: string; description?: string }
   /** `adapter.limits`: a card that cannot make a 16384 texture is not an `ultra`. */
   limits?: { maxTextureDimension2D?: number }
+  /** True when WebGPU gave a software fallback adapter (`adapter.isFallbackAdapter`). */
+  isFallbackAdapter?: boolean
   /** The adapter's description when `adapterInfo` is not to hand. */
   gpu?: string
   vramGiB?: number
 }
 /**
+ * True when `adapter.info` or `gpu` identifies a low-throughput integrated or software GPU (Intel Gen9/11/12LP
+ * UHD/HD/Iris Xe, AMD Vega 3–8, or a software fallback adapter). Discrete Intel Arc (`xe-hpg`/`xe2-hpg`) and
+ * Apple Silicon stay on `desktop` (#811).
+ */
+export function isIntegratedGpu(hints: TierHints): boolean {
+  if (hints.isFallbackAdapter) return true
+  const vendor = (hints.adapterInfo?.vendor ?? '').toLowerCase()
+  const arch = (hints.adapterInfo?.architecture ?? '').toLowerCase()
+  const name = [hints.adapterInfo?.description, hints.adapterInfo?.device, hints.gpu].filter(Boolean).join(' ')
+  if (vendor === 'intel' && /^(gen-(9|11|12lp)|xe-?lpg?)$/.test(arch)) return true
+  if (/\bintel\b/i.test(name) && /\b(uhd|hd\s+graphics|iris|integrated)\b/i.test(name) && !/\barc\b/i.test(name)) return true
+  if (/\b(uhd\s+graphics|hd\s+graphics|iris\s+(?:plus|xe)|radeon\s+vega\s+[3678]\b|llvmpipe|swiftshader)\b/i.test(name)) return true
+  return false
+}
+/** Caps canvas backing dimensions to `maxPixels` while preserving aspect ratio (even pixel counts, #811). */
+export function capCanvasSize(w: number, h: number, maxPixels: number): [number, number] {
+  const cw = Math.max(1, Math.round(w)), ch = Math.max(1, Math.round(h))
+  if (!(maxPixels > 0) || !Number.isFinite(maxPixels) || cw * ch <= maxPixels) return [cw, ch]
+  const s = Math.sqrt(maxPixels / (cw * ch))
+  return [Math.max(2, Math.round((cw * s) / 2) * 2), Math.max(2, Math.round((ch * s) / 2) * 2)]
+}
+/**
  * The budget a page runs on, in this order: the `?tier=` override (QA and tests), then the player's saved tier
- * (`readTier`, `writeTier`), then the hardware: the browser's class (`TIER`), lifted to `xr` inside an immersive session
- * and to `ultra` on a desktop whose adapter is an RTX 4090-class card (named by `adapterInfo` or `gpu`, or `vramGiB` of
- * 20 or more; refused when `limits` says it cannot make a 16384 texture), never on a phone or tablet. An explicit
- * choice is taken as given, whatever the hardware. A worker, or a page that has not asked the adapter yet, stays on its class.
+ * (`readTier`, `writeTier`), then the hardware: the browser's class (`TIER`), lifted to `xr` inside an immersive session,
+ * lifted to `ultra` on a desktop whose adapter is an RTX 4090-class card (named by `adapterInfo` or `gpu`, or `vramGiB` of
+ * 20 or more; refused when `limits` says it cannot make a 16384 texture), or lowered to `igpu` on an integrated/software
+ * desktop GPU (`isIntegratedGpu`), never on a phone or tablet. An explicit choice is taken as given, whatever the hardware.
+ * A worker, or a page that has not asked the adapter yet, stays on its class.
  */
 export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierHints = {}): BudgetTier {
   const asked = parseTier(hints.override === undefined ? TIER_OVERRIDE : hints.override)
@@ -614,7 +743,18 @@ export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierH
   const name = [hints.adapterInfo?.description, hints.adapterInfo?.device, hints.gpu].filter(Boolean).join(' ')
   const capable = (hints.limits?.maxTextureDimension2D ?? 16384) >= 16384
   const big = /\brtx\s*(4090|5090|5080)\b|\b7900\s*xtx\b/i.test(name) || (hints.vramGiB ?? 0) >= 20
-  return big && capable ? 'ultra' : 'desktop'
+  if (big && capable) return 'ultra'
+  if (isIntegratedGpu(hints)) return 'igpu'
+  return 'desktop'
+}
+/** Updates the live `BUDGET` binding, `HOLD` caps, and pack cache budget once `budgetTierFor` resolves (#811). */
+export function setBudgetTier(tier: BudgetTier): Budget {
+  BUDGET = BUDGETS[tier]
+  setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+  HOLD.keep = [...BUDGET.keep]
+  HOLD.pageKeep = [...BUDGET.pageKeep]
+  HOLD.bytes = BUDGET.bytes
+  return BUDGET
 }
 /** What a tier's lookahead is asked for: the tier's seconds of travel, capped by its metres. */
 export const lookaheadOf = (tier: BudgetTier): LookaheadParams => ({ seconds: BUDGETS[tier].lookaheadSeconds, maxM: BUDGETS[tier].lookaheadMaxM })

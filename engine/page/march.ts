@@ -56,11 +56,14 @@ export const MAX_LEVELS = 10 + Math.max(0, FINE_ASKED - 1)
 const BEAM_ON = new URLSearchParams(globalThis.location?.search ?? '').get('beam') !== '0'
 /** Diagnostic override: `?sun_compute=0` falls back to legacy per-tile `fs_sun` render passes. */
 const SUN_COMPUTE_ON = new URLSearchParams(globalThis.location?.search ?? '').get('sun_compute') !== '0'
-/** Diagnostic override: `?gtao=0` falls back to legacy 4-tree-walk `openness()` AO. */
-const GTAO_ON = new URLSearchParams(globalThis.location?.search ?? '').get('gtao') !== '0'
-/** Diagnostic override: `?gi=0` disables voxel-native 3D clipmap GI + SVGF allocation and warmup; `?gi=1` forces it on phones. */
+/** Diagnostic override: `?gtao=0` disables GTAO (falls back to `openness()` unless `FAST_SHADE`); `?gtao=1` forces it on `igpu`. */
+const gtaoQuery = new URLSearchParams(globalThis.location?.search ?? '').get('gtao')
+/** Diagnostic override: `?gi=0` disables voxel-native 3D clipmap GI + SVGF allocation and warmup; `?gi=1` forces it on phones/igpu. */
 const giQuery = new URLSearchParams(globalThis.location?.search ?? '').get('gi')
-const GI_ON = giQuery === '1' || (giQuery !== '0' && BUDGET.gi)
+/** Diagnostic override: `?fast_shade=1` compiles out soft PCF, micro-bevel, SSS, openness, and autotiling (#811). */
+const fastShadeQuery = new URLSearchParams(globalThis.location?.search ?? '').get('fast_shade')
+/** Diagnostic override: `?autotile=0|1` overrides autotiling independently of `FAST_SHADE`. */
+const autotileQuery = new URLSearchParams(globalThis.location?.search ?? '').get('autotile')
 /** Diagnostic override: `?split_refl=0` falls back to inline reflections in `march-shade.ts`. */
 const SPLIT_REFL_ASKED = new URLSearchParams(globalThis.location?.search ?? '').get('split_refl') !== '0'
 
@@ -1354,6 +1357,8 @@ export interface MarcherOptions {
   readonly envProbeSize?: EnvProbeSize
   /** Faces traced per frame in steady state (1..6, default 1). */
   readonly envProbeFacesPerFrame?: number
+  /** Lightweight `march-shade` fast-path for integrated GPUs (#811); defaults to `BUDGET.fastShade`. */
+  readonly fastShade?: boolean
 }
 
 export interface Moon {
@@ -1399,6 +1404,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // Dynamic import after march.ts module init completes avoids the water.ts -> march.ts top-level TDZ cycle.
   const { WATER_CAUSTICS_WGSL, waterCausticsBinding, createWaterCausticsUniforms, WATER_CAUSTICS_BYTES } = await import('./water.ts')
 
+  const gtaoOn = gtaoQuery === '1' || (gtaoQuery !== '0' && BUDGET.gtao)
+  const giOn = giQuery === '1' || (giQuery !== '0' && BUDGET.gi)
+  const fastShadeOn = options?.fastShade ?? (fastShadeQuery === '1' || (fastShadeQuery !== '0' && BUDGET.fastShade))
+  const autotileOn = autotileQuery === '1' || (autotileQuery !== '0' && AUTOTILE_ON && !fastShadeOn)
   let splitReflOn: boolean = SPLIT_REFL_ASKED && BUDGET.sparseVis && BUDGET.splitRefl && hasCompute && !behind
 
   const traceDeps: TraceCodeDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
@@ -1797,7 +1806,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         })
       : Promise.resolve<ComputeSunUpdater | null>(null)
   const makeVoxelizer = () =>
-    hasCompute && !behind && GI_ON
+    hasCompute && !behind && giOn
       ? createWorldVoxelizer(
           device,
           world,
@@ -1806,7 +1815,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         )
       : Promise.resolve<WorldVoxelizer | null>(null)
 
-  const gtaoWanted = hasCompute && GTAO_ON && !behind
+  const gtaoWanted = hasCompute && gtaoOn && !behind
   let gtaoMax: [number, number] = [
     Math.max(16, Math.round(maxSize?.[0] ?? 1920)),
     Math.max(16, Math.round(maxSize?.[1] ?? 1080)),
@@ -1850,8 +1859,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_GI: useGi && !isUnder && !readback ? 1 : 0,
         USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
         USE_WATER_CAUSTICS: useCaustics && !isUnder && !readback ? 1 : 0,
-        AUTOTILE: AUTOTILE_ON ? 1 : 0,
+        AUTOTILE: autotileOn ? 1 : 0,
         TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
+        FAST_SHADE: fastShadeOn ? 1 : 0,
       },
       targets: shadeTargets(mirrors, targetFormat, readback),
     },
@@ -2087,7 +2097,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // Background-warm the daytime blast/local-light and daytime GI mirrors variants so boot and explosions never hitch.
   if (initMirrors && !behind) {
     warmShadeWith(true, false, true, false, true, undefined, format, false, gtaoWanted, false, false, false, initUseSplitRefl)
-    if (GI_ON) warmShadeWith(true, false, false, false, false, undefined, format, false, gtaoWanted, false, true, false, initUseSplitRefl)
+    if (giOn) warmShadeWith(true, false, false, false, false, undefined, format, false, gtaoWanted, false, true, false, initUseSplitRefl)
   }
   const requireShadePipelineWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) => {
     const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
@@ -3019,7 +3029,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     f.set(sunMaps.s, 16)
     u[19] = flags | (under ? UNDER : 0)
     f.set(size, 20)
-    u[22] = 384
+    u[22] = fastShadeOn ? 192 : 384
     f[23] = -anchor[1]
     f[24] = (2 * view.tanHalf) / size[1]
     f[25] = detail
@@ -3456,8 +3466,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               USE_GI: s.useGi && !s.isUnder ? 1 : 0,
               USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
               USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
-              AUTOTILE: AUTOTILE_ON ? 1 : 0,
+              AUTOTILE: autotileOn ? 1 : 0,
               TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
+              FAST_SHADE: fastShadeOn ? 1 : 0,
             },
             targets: [{ format: s.format, writeMask: 0 }],
           },
@@ -4301,7 +4312,6 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && lastDrawnShade !== null
         && lastDrawnShade.format === targetFormat
         && lastDrawnShade.useGtao === shadeUseGtao
-        && lastDrawnShade.useSplitRefl === (mirrors && useSplitRefl)
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
