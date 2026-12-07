@@ -2285,9 +2285,17 @@ export function realmControls(page: RealmPage) {
   $<HTMLButtonElement>('.esc-resume').addEventListener('click', () => putAway())
   backdrop.addEventListener('click', () => putAway())
 
-  // Escape closes the open console (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
+  // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
   addEventListener('keydown', (e) => {
-    if (panel.hidden) return
+    if (panel.hidden) {
+      if ((e.key === 'Escape' || e.code === 'Escape') && !e.repeat && !e.defaultPrevented && !coarse.matches) {
+        if (document.querySelector('dialog[open], [popover]:popover-open')) return
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return
+        e.preventDefault()
+        opened()
+      }
+      return
+    }
     if (listeningId !== null) return
     if (e.key === 'Escape' || e.code === 'Escape') {
       if (document.querySelector('#first-credits:popover-open')) return
