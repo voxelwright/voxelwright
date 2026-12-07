@@ -344,7 +344,7 @@ node engine/test/engine-loops.mjs --only b58
 
 ## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
 
-When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, and replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips.
+When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips, and serves 17 recorded combat, impact, vocal, and weapon-handling Foley cues (`PACK_SFX_CUES` / `PACK_SFX_ITEMS` in [ai-catalog.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/ai-catalog.mjs)) extracted from Nox Essentials (CC0) and Sonniss GDC 2026 (EULA) archives by [engine/sound/packs/](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
 
 - **Powertrain-aware vehicles & autonomous Waymo/PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
   - **Combustion cars**: each car's own simulated engine (see [A car's own engine](#a-cars-own-engine)); the shared dual-RPM `engine` + `engine_high` crossfade plays until it loads or when there is none. Also the `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
@@ -366,6 +366,10 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
 
   # Or import exported .mp3/.wav tracks from Google Flow Music (flowmusic.app)
   node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+
+  # Rebuild pack inventory metadata and extract/verify recorded Nox & Sonniss combat Foley cues (<5 ms onset, <= -1 dBFS)
+  node engine/sound/packs/inventory.mjs
+  node engine/sound/packs/extract.mjs --verify-only
   ```
 
 Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [google-ai-audio skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/google-ai-audio/SKILL.md) for API details and limits.

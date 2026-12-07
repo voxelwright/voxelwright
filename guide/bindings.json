@@ -71,8 +71,9 @@
     ]
   },
   ".agents/skills/google-ai-audio/SKILL.md": {
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES)",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (resolveApiKey|extractAudioFromInteraction|generateLyriaClip|importLocalAudio|generateCatalog)",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (SAMPLE_RATE|MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
     "engine/page/sound/ai.ts": "lines:^export (interface|function) (AiManifest|AiAudio|createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)"
   },
   ".agents/skills/jolt-physics/SKILL.md": {
@@ -513,6 +514,11 @@
     "engine/bay/transport.py": "lines:\"0\" if k == \"layer\"|allWay=|cli.add_argument",
     "engine/sf/life.py": "lines:^ap.add_argument"
   },
+  "engine/sound/packs/README.md": {
+    "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
+  },
   "engine/studio/README.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
@@ -908,8 +914,9 @@
     "engine/test/judged.mjs": "lines:^const hard|^const fresh|^check\\(",
     "engine/test/all.mjs": "lines:^\\['(sound|music|heard|played|judged|sounded|radio|ai-audio)',",
     "engine/page/sound/ai.ts": "lines:^export function (createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)",
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES)",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (generateLyriaClip|importLocalAudio|generateCatalog)",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(click|static|whoosh|whooshTail): \\{ how|^const (MIN_WHOOSH_KMH|TOAST_MS) =|^const (targetGain|amt) =|^let remembered =|^autoStartDelay = 0\\.|^for \\(const lateral of|^if \\(absSide > |^nearCarCool\\.set|^if \\(scanAcc <|^if \\(s [<>] 0\\) whooshCool",
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
