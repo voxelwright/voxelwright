@@ -8,7 +8,7 @@
 // The state machines run without a device (Node tests pass `null`), and an idle `draw` begins no pass.
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import type { View } from './march.ts'
-import type { CombatSound } from './sound/combat.ts'
+import type { BulletImpactMaterial, CombatSound } from './sound/combat.ts'
 import { SABER_GRIP_LOCAL, WEAPON_MUZZLE, type WeaponAction } from './weapon-pose.ts'
 import {
   BALL_RADIUS_CELLS,
@@ -190,6 +190,8 @@ export interface RayHit {
   npcSeed?: number
   /** Street vehicle metadata if the ray met a vehicle in `streetLife`. */
   car?: { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; living: boolean }
+  /** Core material id (0..15) or semantic impact material for per-material hit audio (#861). */
+  material?: number | BulletImpactMaterial
 }
 
 export interface BeamSegment { a: Vec3; b: Vec3; reflected?: boolean }
@@ -686,11 +688,18 @@ export async function createCombatTools(
     const end = muzzleHit ? [...muzzleHit.pos] as V3 : aimRes.target
     cb.ballisticsFire?.(1, muzzle, shotDir)
     audio?.bulletCrack?.({ at: muzzle, speed: BULLET_SPEED / 10 })
+    audio?.ak47?.({ at: muzzle, crack: false })
     flashes.push({ at: muzzle, born: now, life: 0.04, radius: 0.45, color: [3, 2.1, 0.8] })
     const path = sub(end, muzzle)
     tracers.push({ a: muzzle, b: end, born: now, speed: BULLET_SPEED, life: len(path) / BULLET_SPEED + 0.09, ricochet: false })
     if (!muzzleHit) return
     sparksOf(muzzleHit.pos, muzzleHit.normal, 10, [1, 0.75, 0.4], 50)
+    if (muzzleHit.npcSeed === undefined || !cb.ballisticsFire) {
+      audio?.bulletImpact?.(
+        muzzleHit.material ?? (muzzleHit.npcSeed !== undefined ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
+        { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: 1 },
+      )
+    }
     const along = unit(path)
     const grazing = Math.abs(dot(along, muzzleHit.normal)) < 0.35
     if (muzzleHit.hard && grazing) {
@@ -717,6 +726,7 @@ export async function createCombatTools(
     const hit = cb.raycast?.(muzzle, shotDir, range) ?? null
     const hitAt = now + (hit ? hit.dist : range) / ROCKET_SPEED
     rockets.push({ origin: muzzle, pos: muzzle, dir: shotDir, born: now, hitAt, hit, trail: [muzzle] })
+    audio?.rocketLaunch?.({ at: muzzle })
     flashes.push({ at: muzzle, born: now, life: 0.07, radius: 0.8, color: [3, 1.8, 0.6] })
   }
 

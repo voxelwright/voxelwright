@@ -393,6 +393,7 @@ export function traceWorldRay(
         bodyId: 0,
         mirror: isMirrorKind(kind),
         hard: isHardMaterial(kind),
+        material: materialOfKind(kind),
       }
       break
     }
@@ -430,6 +431,7 @@ export function traceWorldRay(
           bodyId: id,
           mirror: firstKind ? isMirrorKind(firstKind) : false,
           hard: isVeh || (firstKind ? isHardMaterial(firstKind) : false),
+          material: firstKind ? materialOfKind(firstKind) : (isVeh ? MAT.STEEL : undefined),
           ...(streetCar ? { car: { id: streetCar.id, kind: streetCar.kind, living: true } } : {}),
         }
       }
@@ -448,6 +450,7 @@ export function traceWorldRay(
           bodyId: 0,
           mirror: false,
           hard: false,
+          material: 'flesh',
           npcSeed: p.seed,
         }
       }
@@ -465,6 +468,7 @@ export function traceWorldRay(
         bodyId: 0,
         mirror: false,
         hard: true,
+        material: MAT.STEEL,
         car: { id: carHit.id, kind: carHit.kind, living: carHit.living },
       }
     }

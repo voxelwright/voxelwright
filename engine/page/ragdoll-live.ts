@@ -62,6 +62,10 @@ export interface HitOptions {
   ko?: boolean
   /** Override whether initial spawn enables autonomous `auto_stand_up` reflexes (forced `false` when `ko` is true). */
   enableReflexes?: boolean
+  /** Skip generic `bluntHit` when ballistic impact audio already sounded at the hit point (#861). */
+  suppressBlunt?: boolean
+  /** Trigger NPC hit/pain vocal reaction (default `true`, cooldown-throttled per NPC, #861). */
+  vocal?: boolean
 }
 
 interface BoneCapsuleSpec {
@@ -422,7 +426,7 @@ export interface RagdollMoverCallbacks {
   onReflexChange?(npcId: number, state: Readonly<RagdollReflexState>): void
   /** The final feet anchor is available to the NPC owner when locomotion resumes. */
   onSettled?(npcId: number, pose: RagdollRenderPose): void
-  combatAudio?: Pick<CombatSound, 'bluntHit' | 'bladeStab' | 'shockwaveBoom'>
+  combatAudio?: Pick<CombatSound, 'bluntHit' | 'bladeStab' | 'shockwaveBoom'> & Partial<Pick<CombatSound, 'npcVocal'>>
 }
 
 export interface RagdollLiveOptions {
@@ -448,6 +452,7 @@ interface Actor {
   damage: number
   hits: number
   ko: boolean
+  lastVocalAtMs: number
   state: RagdollHealthState
   // POSE has no detached-body translations. Keep the joint frame at first observed separation.
   detached: Map<BoneId, LimbTransform>
@@ -530,6 +535,7 @@ export class RagdollLiveController {
         damage: 0,
         hits: 0,
         ko: false,
+        lastVocalAtMs: -Infinity,
         state: 'active',
         detached: new Map(),
       }
@@ -585,6 +591,7 @@ export class RagdollLiveController {
     } finally {
       actor.pendingHits--
     }
+    const wasKo = actor.ko
     actor.hits++
     actor.damage += opts?.damage ?? 0
     const impMag = Math.hypot(push[0], push[1], push[2])
@@ -601,7 +608,15 @@ export class RagdollLiveController {
     const audio = mover.combatAudio
     if ('radius' in target) audio?.shockwaveBoom({ at, radius: target.radius })
     else if (cut > 0) audio?.bladeStab({ at, material: 'flesh' })
-    else audio?.bluntHit({ at, material: 'flesh' })
+    else if (!opts?.suppressBlunt) audio?.bluntHit({ at, material: 'flesh' })
+    if (opts?.vocal !== false && !wasKo && audio?.npcVocal) {
+      const nowMs = this.nowMs()
+      if (nowMs - actor.lastVocalAtMs >= 550) {
+        actor.lastVocalAtMs = nowMs
+        const pain = actor.state === 'downed' || (actor.ko && bone !== BONE.Head) || impMag >= RAGDOLL_KNOCKDOWN_IMPULSE || actor.hits >= 2 || 'radius' in target || cut > 0
+        audio.npcVocal({ at, seed: npcId, kind: pain ? 'pain' : 'hit' })
+      }
+    }
     return true
   }
 

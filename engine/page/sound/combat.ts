@@ -7,11 +7,34 @@
 // voice and enforces the hard `CEILING` (-1 dBFS) after mixing.
 import { BUS, type Play, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
-import { tagCues } from './ai.ts'
+import { tagCue, tagCues } from './ai.ts'
+import { MATERIALS } from './kinds.ts'
+import { chance } from '../residents.ts'
 
 export type Vec3 = readonly [number, number, number]
 export type CourtSurface = 'hard' | 'clay' | 'grass'
 export type ImpactMaterial = 'flesh' | 'wood' | 'stone' | 'metal'
+export type FirearmId = 'sixSeven' | 'deagle' | 'mac10' | 'ak47' | 'awp'
+export type BulletImpactMaterial =
+  | 'steel'
+  | 'concrete'
+  | 'brick'
+  | 'wood'
+  | 'glass'
+  | 'water'
+  | 'flesh'
+  | 'headshot'
+  | 'stone'
+  | 'metal'
+  | (typeof MATERIALS)[number]
+export type NpcVoice = 'male' | 'female'
+
+/** Deterministic NPC voice sex matching `people.ts`'s seed-driven appearance (`beard` implies male). */
+export function npcVoiceOf(seed: number): NpcVoice {
+  const hairstyle = Math.floor(chance(seed, 10) * 5)
+  if (chance(seed, 43) < 0.16 && (hairstyle === 1 || hairstyle === 2)) return 'male'
+  return chance(seed, 44) < 0.5 ? 'female' : 'male'
+}
 
 /** Minimal `Sound` surface required by `combatSound` (satisfied by `Sound` and offline `Synth` harnesses). */
 export type CombatVoice = Pick<Sound, 'play' | 'hold' | 'release' | 'glide' | 'place'> & {
@@ -29,6 +52,8 @@ export interface CombatPlayOpts {
   gain?: number
   /** Delay by speed of sound when spatialized. */
   travels?: boolean
+  /** Seconds after now to start playback. */
+  after?: number
 }
 
 export type CombatPatchName =
@@ -434,6 +459,523 @@ export const COMBAT_PATCHES: Readonly<Record<CombatPatchName, Patch>> = {
 const camelToSnake = (s: string) => s.replace(/[A-Z]/g, (ch) => `_${ch.toLowerCase()}`)
 tagCues(COMBAT_PATCHES as Record<string, Patch>, (k) => `combat_${camelToSnake(k)}`)
 
+/**
+ * Pure-data patches for CS firearm roster, mechanical foley, rocket/cannon blasts, and shell casings (#861).
+ * Firearm supersonic transients stay synthesized so rapid fire stays crisp; pack-backed mechanical & boom layers
+ * are tagged with `#860` `weapon_*` cue IDs for automatic AI playback with synth fallback.
+ */
+export const WEAPON_PATCHES = {
+  sixSevenCrack: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.92,
+    modes: [[1, 0.55], [2.4, 0.85], [4.8, 1], [8.1, 0.65]],
+    pitch: 760,
+    ring: 0.032,
+    damp: 0.86,
+    bend: 0.85,
+    air: { from: 11200, to: 1550, for: 0.085, gain: 0.92, q: 0.72 },
+    gain: 0.84,
+  },
+  sixSevenBody: {
+    how: 'struck',
+    hard: 0.78,
+    rough: 0.55,
+    shape: 'tube',
+    pitch: 245,
+    ring: 0.055,
+    damp: 0.72,
+    bend: 0.65,
+    gain: 0.66,
+  },
+  deagleCrack: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.96,
+    modes: [[1, 0.8], [2.1, 0.95], [3.9, 0.88], [6.6, 0.52]],
+    pitch: 340,
+    ring: 0.075,
+    damp: 0.76,
+    bend: 1.05,
+    air: { from: 8200, to: 360, for: 0.19, gain: 0.98, q: 0.6 },
+    gain: 0.9,
+  },
+  deagleBody: {
+    how: 'struck',
+    hard: 0.52,
+    rough: 0.62,
+    shape: 'skin',
+    pitch: 96,
+    ring: 0.16,
+    damp: 0.82,
+    bend: 1.25,
+    gain: 0.86,
+  },
+  mac10Crack: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.9,
+    modes: [[1, 0.45], [2.7, 0.82], [5.1, 1], [8.8, 0.55]],
+    pitch: 540,
+    ring: 0.026,
+    damp: 0.88,
+    bend: 0.7,
+    air: { from: 7200, to: 980, for: 0.06, gain: 0.88, q: 0.85 },
+    gain: 0.78,
+  },
+  mac10Bolt: {
+    how: 'struck',
+    hard: 0.95,
+    rough: 0.3,
+    shape: 'bar',
+    pitch: 1420,
+    ring: 0.024,
+    damp: 0.65,
+    gain: 0.56,
+  },
+  ak47Crack: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.98,
+    modes: [[1, 0.68], [2.25, 0.92], [4.2, 1], [7.3, 0.64]],
+    pitch: 440,
+    ring: 0.055,
+    damp: 0.82,
+    bend: 0.92,
+    air: { from: 9400, to: 480, for: 0.14, gain: 0.96, q: 0.65 },
+    gain: 0.88,
+  },
+  ak47Body: {
+    how: 'struck',
+    hard: 0.68,
+    rough: 0.58,
+    shape: 'skin',
+    pitch: 138,
+    ring: 0.11,
+    damp: 0.78,
+    bend: 0.95,
+    gain: 0.82,
+  },
+  awpCrack: {
+    how: 'struck',
+    hard: 1,
+    rough: 1,
+    modes: [[1, 0.65], [2.35, 0.95], [4.5, 1], [7.9, 0.72]],
+    pitch: 620,
+    ring: 0.11,
+    damp: 0.74,
+    bend: 1.15,
+    air: { from: 11600, to: 240, for: 0.28, gain: 1, q: 0.55 },
+    gain: 0.94,
+  },
+  awpBody: {
+    how: 'struck',
+    hard: 0.42,
+    rough: 0.68,
+    shape: 'skin',
+    pitch: 72,
+    ring: 0.28,
+    damp: 0.8,
+    bend: 1.45,
+    air: { from: 1600, to: 90, for: 0.42, gain: 0.9, q: 0.5 },
+    gain: 0.92,
+  },
+  weaponBoom: {
+    how: 'struck',
+    hard: 0.22,
+    rough: 0.48,
+    shape: 'skin',
+    pitch: 46,
+    ring: 0.65,
+    damp: 0.88,
+    bend: 1.15,
+    air: { from: 420, to: 55, for: 0.55, gain: 0.86, q: 0.55 },
+    gain: 0.84,
+  },
+  awpBolt: {
+    how: 'struck',
+    hard: 0.96,
+    rough: 0.28,
+    shape: 'bar',
+    pitch: 1180,
+    ring: 0.075,
+    damp: 0.42,
+    pieces: { count: 3, over: 0.22, spread: 0.35 },
+    air: { from: 3200, to: 900, for: 0.14, gain: 0.35, q: 1.4 },
+    gain: 0.72,
+  },
+  awpZoom: {
+    how: 'struck',
+    hard: 0.92,
+    rough: 0.1,
+    shape: 'bar',
+    pitch: 1750,
+    ring: 0.032,
+    damp: 0.58,
+    gain: 0.58,
+  },
+  reload: {
+    how: 'struck',
+    hard: 0.9,
+    rough: 0.32,
+    shape: 'bar',
+    pitch: 860,
+    ring: 0.065,
+    damp: 0.52,
+    pieces: { count: 3, over: 0.28, spread: 0.45 },
+    air: { from: 2400, to: 650, for: 0.18, gain: 0.32, q: 1.2 },
+    gain: 0.7,
+  },
+  dryFire: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.15,
+    shape: 'bar',
+    pitch: 2250,
+    ring: 0.025,
+    damp: 0.76,
+    gain: 0.64,
+  },
+  shellCasing: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.12,
+    modes: [[1, 0.75], [2.76, 1], [5.4, 0.7], [8.9, 0.38]],
+    pitch: 3400,
+    ring: 0.16,
+    damp: 0.22,
+    pieces: { count: 3, over: 0.22, spread: 0.22 },
+    gain: 0.64,
+  },
+  rocketLaunch: {
+    how: 'struck',
+    hard: 0.32,
+    rough: 0.85,
+    shape: 'tube',
+    pitch: 84,
+    ring: 0.38,
+    damp: 0.75,
+    bend: 0.68,
+    air: { from: 2800, to: 180, for: 0.55, gain: 0.92, q: 0.65 },
+    gain: 0.88,
+  },
+  cannonFire: {
+    how: 'struck',
+    hard: 0.55,
+    rough: 0.82,
+    shape: 'skin',
+    pitch: 64,
+    ring: 0.52,
+    damp: 0.72,
+    bend: 1.15,
+    air: { from: 3200, to: 160, for: 0.52, gain: 0.94, q: 0.5 },
+    gain: 0.92,
+  },
+} as const satisfies Record<string, Patch>
+
+tagCue(WEAPON_PATCHES.weaponBoom, 'weapon_boom')
+tagCue(WEAPON_PATCHES.reload, 'weapon_reload')
+tagCue(WEAPON_PATCHES.dryFire, 'weapon_dryfire')
+tagCue(WEAPON_PATCHES.awpBolt, 'weapon_bolt')
+tagCue(WEAPON_PATCHES.cannonFire, 'world_shot')
+
+/** Per-material bullet impact synth fallbacks tagged with `#860` `impact_*` / `headshot_dink` cues. */
+export const IMPACT_PATCHES = {
+  headshotDink: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.35,
+    modes: [[1, 0.72], [1.62, 1], [2.48, 0.68], [3.95, 0.42]],
+    pitch: 1580,
+    ring: 0.26,
+    damp: 0.22,
+    bend: 0.18,
+    air: { from: 6800, to: 1400, for: 0.08, gain: 0.65, q: 1.6 },
+    gain: 0.86,
+  },
+  steel: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.18,
+    shape: 'plate',
+    pitch: 980,
+    ring: 0.38,
+    damp: 0.22,
+    bend: 0.35,
+    air: { from: 8200, to: 2200, for: 0.06, gain: 0.45, q: 1.8 },
+    gain: 0.8,
+  },
+  concrete: {
+    how: 'struck',
+    hard: 0.94,
+    rough: 0.62,
+    shape: 'lump',
+    pitch: 460,
+    ring: 0.055,
+    damp: 0.84,
+    pieces: { count: 3, over: 0.1, spread: 0.45 },
+    air: { from: 5400, to: 1100, for: 0.075, gain: 0.58, q: 0.9 },
+    gain: 0.82,
+  },
+  brick: {
+    how: 'struck',
+    hard: 0.9,
+    rough: 0.68,
+    shape: 'lump',
+    pitch: 580,
+    ring: 0.05,
+    damp: 0.82,
+    pieces: { count: 4, over: 0.12, spread: 0.55 },
+    air: { from: 4800, to: 950, for: 0.09, gain: 0.62, q: 0.85 },
+    gain: 0.82,
+  },
+  wood: {
+    how: 'struck',
+    hard: 0.72,
+    rough: 0.45,
+    shape: 'bar',
+    pitch: 340,
+    ring: 0.085,
+    damp: 0.58,
+    pieces: { count: 2, over: 0.08, spread: 0.35 },
+    air: { from: 3200, to: 750, for: 0.06, gain: 0.44, q: 1.0 },
+    gain: 0.82,
+  },
+  glass: {
+    how: 'struck',
+    hard: 1,
+    rough: 0.28,
+    shape: 'plate',
+    pitch: 1850,
+    ring: 0.22,
+    damp: 0.32,
+    pieces: { count: 8, over: 0.22, spread: 0.85 },
+    air: { from: 8600, to: 3200, for: 0.12, gain: 0.55, q: 0.8 },
+    gain: 0.8,
+  },
+  water: {
+    how: 'struck',
+    hard: 0.35,
+    rough: 0.72,
+    shape: 'hollow',
+    pitch: 520,
+    ring: 0.08,
+    damp: 0.58,
+    bend: -0.65,
+    pieces: { count: 5, over: 0.18, spread: 0.65 },
+    air: { from: 2200, to: 5400, for: 0.2, gain: 0.68, q: 0.65 },
+    gain: 0.78,
+  },
+  flesh: {
+    how: 'struck',
+    hard: 0.2,
+    rough: 0.55,
+    shape: 'lump',
+    pitch: 118,
+    ring: 0.065,
+    damp: 0.92,
+    bend: 0.42,
+    air: { from: 950, to: 180, for: 0.075, gain: 0.56, q: 0.85 },
+    gain: 0.84,
+  },
+} as const satisfies Record<string, Patch>
+
+tagCue(IMPACT_PATCHES.headshotDink, 'headshot_dink')
+tagCue(IMPACT_PATCHES.steel, 'impact_steel')
+tagCue(IMPACT_PATCHES.concrete, 'impact_concrete')
+tagCue(IMPACT_PATCHES.brick, 'impact_brick')
+tagCue(IMPACT_PATCHES.wood, 'impact_wood')
+tagCue(IMPACT_PATCHES.glass, 'impact_glass')
+tagCue(IMPACT_PATCHES.water, 'impact_water')
+tagCue(IMPACT_PATCHES.flesh, 'impact_flesh')
+
+/** NPC hit/pain vocal & police radio reaction synth fallbacks tagged with `#860` cues. */
+export const VOCAL_PATCHES = {
+  npcHitMale: {
+    how: 'struck',
+    hard: 0.38,
+    rough: 0.56,
+    modes: [[1, 1], [1.9, 0.55], [4.2, 0.35], [7.8, 0.18]],
+    pitch: 132,
+    ring: 0.14,
+    damp: 0.65,
+    bend: 0.35,
+    air: { from: 1500, to: 480, for: 0.11, gain: 0.38, q: 1.4 },
+    gain: 0.74,
+  },
+  npcHitFemale: {
+    how: 'struck',
+    hard: 0.4,
+    rough: 0.5,
+    modes: [[1, 1], [2.1, 0.58], [4.8, 0.38], [8.5, 0.18]],
+    pitch: 238,
+    ring: 0.13,
+    damp: 0.62,
+    bend: 0.32,
+    air: { from: 2200, to: 720, for: 0.1, gain: 0.36, q: 1.5 },
+    gain: 0.74,
+  },
+  npcPainMale: {
+    how: 'struck',
+    hard: 0.28,
+    rough: 0.62,
+    modes: [[1, 1], [1.85, 0.6], [4.0, 0.38], [7.2, 0.2]],
+    pitch: 118,
+    ring: 0.32,
+    damp: 0.6,
+    bend: 0.48,
+    waver: 0.22,
+    air: { from: 1400, to: 400, for: 0.26, gain: 0.42, q: 1.3 },
+    gain: 0.78,
+  },
+  npcPainFemale: {
+    how: 'struck',
+    hard: 0.3,
+    rough: 0.55,
+    modes: [[1, 1], [2.05, 0.62], [4.6, 0.4], [8.1, 0.2]],
+    pitch: 222,
+    ring: 0.3,
+    damp: 0.58,
+    bend: 0.45,
+    waver: 0.24,
+    air: { from: 2100, to: 650, for: 0.24, gain: 0.4, q: 1.4 },
+    gain: 0.78,
+  },
+  policeShotsFired: {
+    how: 'struck',
+    hard: 0.85,
+    rough: 0.7,
+    shape: 'bar',
+    pitch: 1480,
+    ring: 0.08,
+    damp: 0.35,
+    bend: -0.25,
+    pieces: { count: 3, over: 0.22, spread: 0.3 },
+    air: { from: 4600, to: 2200, for: 0.28, gain: 0.45, q: 2.2 },
+    gain: 0.68,
+  },
+} as const satisfies Record<string, Patch>
+
+tagCue(VOCAL_PATCHES.npcHitMale, 'npc_hit_male')
+tagCue(VOCAL_PATCHES.npcHitFemale, 'npc_hit_female')
+tagCue(VOCAL_PATCHES.npcPainMale, 'npc_pain_male')
+tagCue(VOCAL_PATCHES.npcPainFemale, 'npc_pain_female')
+tagCue(VOCAL_PATCHES.policeShotsFired, 'police_shots_fired')
+
+/** Complete set of combat, weapon, impact, and vocal patches for offline DSP validation. */
+export const ALL_COMBAT_PATCHES: Readonly<Record<string, Patch>> = {
+  ...COMBAT_PATCHES,
+  ...WEAPON_PATCHES,
+  ...IMPACT_PATCHES,
+  ...VOCAL_PATCHES,
+}
+
+interface GunSpec {
+  crack: Patch
+  body: Patch
+  reach: number
+  crackForce: number
+  bodyForce: number
+  boomForce: number
+  boomPitch: number
+  boomSize: number
+  shellAfter: number
+  shellPitch: number
+}
+
+const WEAPON_SPECS: Readonly<Record<FirearmId, GunSpec>> = {
+  sixSeven: {
+    crack: WEAPON_PATCHES.sixSevenCrack,
+    body: WEAPON_PATCHES.sixSevenBody,
+    reach: 34,
+    crackForce: 0.86,
+    bodyForce: 0.72,
+    boomForce: 0.28,
+    boomPitch: 62,
+    boomSize: 0.78,
+    shellAfter: 0.24,
+    shellPitch: 3900,
+  },
+  deagle: {
+    crack: WEAPON_PATCHES.deagleCrack,
+    body: WEAPON_PATCHES.deagleBody,
+    reach: 58,
+    crackForce: 0.96,
+    bodyForce: 0.92,
+    boomForce: 0.85,
+    boomPitch: 44,
+    boomSize: 1.08,
+    shellAfter: 0.3,
+    shellPitch: 2550,
+  },
+  mac10: {
+    crack: WEAPON_PATCHES.mac10Crack,
+    body: WEAPON_PATCHES.mac10Bolt,
+    reach: 32,
+    crackForce: 0.82,
+    bodyForce: 0.65,
+    boomForce: 0.24,
+    boomPitch: 58,
+    boomSize: 0.75,
+    shellAfter: 0.2,
+    shellPitch: 3600,
+  },
+  ak47: {
+    crack: WEAPON_PATCHES.ak47Crack,
+    body: WEAPON_PATCHES.ak47Body,
+    reach: 62,
+    crackForce: 0.92,
+    bodyForce: 0.88,
+    boomForce: 0.68,
+    boomPitch: 50,
+    boomSize: 0.96,
+    shellAfter: 0.27,
+    shellPitch: 3100,
+  },
+  awp: {
+    crack: WEAPON_PATCHES.awpCrack,
+    body: WEAPON_PATCHES.awpBody,
+    reach: 95,
+    crackForce: 1.0,
+    bodyForce: 0.96,
+    boomForce: 1.0,
+    boomPitch: 38,
+    boomSize: 1.24,
+    shellAfter: 0,
+    shellPitch: 2650,
+  },
+}
+
+const IMPACT_SPECS: Readonly<Record<string, { patch: Patch; pitchMul: number; reach: number; force: number }>> = {
+  headshot: { patch: IMPACT_PATCHES.headshotDink, pitchMul: 1, reach: 34, force: 0.94 },
+  steel: { patch: IMPACT_PATCHES.steel, pitchMul: 1, reach: 36, force: 0.85 },
+  metal: { patch: IMPACT_PATCHES.steel, pitchMul: 0.96, reach: 36, force: 0.85 },
+  concrete: { patch: IMPACT_PATCHES.concrete, pitchMul: 1, reach: 28, force: 0.82 },
+  asphalt: { patch: IMPACT_PATCHES.concrete, pitchMul: 0.92, reach: 28, force: 0.8 },
+  rock: { patch: IMPACT_PATCHES.concrete, pitchMul: 1.12, reach: 30, force: 0.84 },
+  stone: { patch: IMPACT_PATCHES.concrete, pitchMul: 1.05, reach: 28, force: 0.82 },
+  brick: { patch: IMPACT_PATCHES.brick, pitchMul: 1, reach: 28, force: 0.82 },
+  plaster: { patch: IMPACT_PATCHES.brick, pitchMul: 0.84, reach: 24, force: 0.72 },
+  roofing: { patch: IMPACT_PATCHES.brick, pitchMul: 1.18, reach: 28, force: 0.8 },
+  earth: { patch: IMPACT_PATCHES.brick, pitchMul: 0.56, reach: 20, force: 0.7 },
+  grass: { patch: IMPACT_PATCHES.brick, pitchMul: 0.48, reach: 18, force: 0.62 },
+  sand: { patch: IMPACT_PATCHES.brick, pitchMul: 0.68, reach: 18, force: 0.64 },
+  wood: { patch: IMPACT_PATCHES.wood, pitchMul: 1, reach: 24, force: 0.8 },
+  leaves: { patch: IMPACT_PATCHES.wood, pitchMul: 1.28, reach: 16, force: 0.55 },
+  glass: { patch: IMPACT_PATCHES.glass, pitchMul: 1, reach: 34, force: 0.88 },
+  lamp: { patch: IMPACT_PATCHES.glass, pitchMul: 1.15, reach: 30, force: 0.85 },
+  water: { patch: IMPACT_PATCHES.water, pitchMul: 1, reach: 26, force: 0.82 },
+  flesh: { patch: IMPACT_PATCHES.flesh, pitchMul: 1, reach: 22, force: 0.86 },
+}
+
+const RELOAD_PITCH_SCALE: Readonly<Record<FirearmId, number>> = {
+  sixSeven: 1.12,
+  mac10: 1.08,
+  ak47: 1.0,
+  deagle: 0.92,
+  awp: 0.86,
+}
+
 const COURT_TUNING: Readonly<Record<CourtSurface, { pitch: number; forceMul: number; size: number }>> = {
   hard: { pitch: 268, forceMul: 1, size: 0.96 },
   clay: { pitch: 226, forceMul: 0.9, size: 1.04 },
@@ -476,6 +1018,37 @@ export interface CombatSound {
   saberClash(opts?: CombatPlayOpts & { impulse?: number; force?: number; size?: number }): boolean
   /** Supersonic bullet crack and close-pass air whiz. */
   bulletCrack(opts?: CombatPlayOpts & { speed?: number; force?: number }): boolean
+  /** Layered CS firearm signatures combining supersonic synth transient + mechanical body + optional `weapon_boom` + shell casing. */
+  gunshot(weapon: FirearmId, opts?: CombatPlayOpts & { force?: number; size?: number; crack?: boolean; shell?: boolean }): boolean
+  sixSeven(opts?: CombatPlayOpts & { force?: number; size?: number; crack?: boolean; shell?: boolean }): boolean
+  deagle(opts?: CombatPlayOpts & { force?: number; size?: number; crack?: boolean; shell?: boolean }): boolean
+  mac10(opts?: CombatPlayOpts & { force?: number; size?: number; crack?: boolean; shell?: boolean }): boolean
+  ak47(opts?: CombatPlayOpts & { force?: number; size?: number; crack?: boolean; shell?: boolean }): boolean
+  awp(opts?: CombatPlayOpts & { force?: number; size?: number; crack?: boolean; shell?: boolean }): boolean
+  /** AWP bolt-action cycle (`weapon_bolt`) + brass shell ejection. */
+  awpBolt(opts?: CombatPlayOpts & { force?: number; shell?: boolean }): boolean
+  /** AWP 2-stage scope zoom click. */
+  awpZoom(opts?: CombatPlayOpts & { stage?: number; force?: number }): boolean
+  /** Mechanical magazine swap & slide rack (`weapon_reload`). */
+  reload(opts?: CombatPlayOpts & { weapon?: FirearmId; force?: number }): boolean
+  /** Empty chamber striker click (`weapon_dryfire`). */
+  dryFire(opts?: CombatPlayOpts & { force?: number }): boolean
+  /** Brass shell casing bounce tinkle. */
+  shellCasing(opts?: CombatPlayOpts & { caliber?: number; force?: number; pitch?: number }): boolean
+  /** RPG / rocket launcher ignition whoosh + `weapon_boom`. */
+  rocketLaunch(opts?: CombatPlayOpts & { force?: number }): boolean
+  /** Heavy iron cannon firing thump + `weapon_boom`. */
+  cannonFire(opts?: CombatPlayOpts & { force?: number }): boolean
+  /** Material-specific bullet impact (`impact_*` / `headshot_dink` with AudioWorklet synth fallbacks). */
+  bulletImpact(
+    mat: BulletImpactMaterial | number,
+    optsOrAt?: (CombatPlayOpts & { force?: number; headshot?: boolean; caliber?: number; dist?: number }) | Vec3,
+    dist?: number,
+  ): boolean
+  /** NPC vocal hit/pain reaction (`npc_hit_*` / `npc_pain_*`, male/female by seed or explicit voice). */
+  npcVocal(opts?: CombatPlayOpts & { seed?: number; voice?: NpcVoice; kind?: 'hit' | 'pain'; force?: number }): boolean
+  /** Cooldown-throttled police "Shots Fired" radio reaction (`police_shots_fired`). */
+  policeShotsFired(opts?: CombatPlayOpts & { force?: number; cooldown?: number }): boolean
   /** Metallic grazing ricochet zing with fast downward pitch chirp. */
   ricochet(opts?: CombatPlayOpts & { force?: number; pitch?: number; size?: number }): boolean
   /** Concussive shockwave boom: crisp crack + boom when open, low-pass muffled sub-thump when occluded (boolean or 0..1). */
@@ -511,13 +1084,53 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
 
   let laserHumId = 0
   let laserSizzleId = 0
+  let lastPoliceRadioAt = -100
 
   const spatial = (opts: CombatPlayOpts | undefined, defaultReach: number, defaultTravels = true): Play => {
     const out: Play = { bus: BUS.world, reach: opts?.reach ?? defaultReach, travels: opts?.travels ?? defaultTravels }
     if (opts?.at) out.at = opts.at
     if (opts?.pan !== undefined) out.pan = clamp(opts.pan, -1, 1, 0)
     if (opts?.gain !== undefined) out.gain = clamp(opts.gain, 0, 1, 1)
+    if (opts?.after !== undefined && opts.after > 0) out.after = opts.after
     return out
+  }
+
+  const playGunshot = (
+    weapon: FirearmId,
+    opts?: CombatPlayOpts & { force?: number; size?: number; crack?: boolean; shell?: boolean },
+  ): boolean => {
+    const spec = WEAPON_SPECS[weapon]
+    const scale = clamp(opts?.force ?? 1, 0.08, 1, 1)
+    const size = clamp(opts?.size ?? 1, 0.5, 2, 1) * vary(0.05)
+    const base = spatial(opts, spec.reach, true)
+    let ok = false
+    if (opts?.crack !== false) {
+      ok = voice.play(spec.crack, {
+        ...base,
+        force: clamp(spec.crackForce * scale * vary(0.04), 0.05, 1, spec.crackForce),
+        size,
+      }) || ok
+    }
+    ok = voice.play(spec.body, {
+      ...base,
+      force: clamp(spec.bodyForce * scale * vary(0.04), 0.05, 1, spec.bodyForce),
+      size,
+    }) || ok
+    ok = voice.play(WEAPON_PATCHES.weaponBoom, {
+      ...base,
+      force: clamp(spec.boomForce * scale * vary(0.05), 0.04, 1, spec.boomForce),
+      pitch: spec.boomPitch * vary(0.04),
+      size: spec.boomSize * vary(0.04),
+    }) || ok
+    if (spec.shellAfter > 0 && opts?.shell !== false) {
+      voice.play(WEAPON_PATCHES.shellCasing, {
+        ...spatial(opts, 8, false),
+        after: (opts?.after ?? 0) + spec.shellAfter * vary(0.12),
+        force: clamp(0.42 * scale, 0.06, 0.85, 0.42),
+        pitch: spec.shellPitch * vary(0.08),
+      })
+    }
+    return ok
   }
 
   const releaseSaber = () => {
@@ -691,6 +1304,144 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
         ...spatial(opts, 48, true),
         force,
         size,
+      })
+    },
+
+    gunshot: playGunshot,
+    sixSeven: (opts) => playGunshot('sixSeven', opts),
+    deagle: (opts) => playGunshot('deagle', opts),
+    mac10: (opts) => playGunshot('mac10', opts),
+    ak47: (opts) => playGunshot('ak47', opts),
+    awp: (opts) => playGunshot('awp', opts),
+
+    awpBolt(opts) {
+      const force = clamp(opts?.force ?? 0.78, 0.1, 1, 0.78) * vary(0.04)
+      const played = voice.play(WEAPON_PATCHES.awpBolt, {
+        ...spatial(opts, 12, false),
+        force: Math.min(1, force),
+        size: vary(0.04),
+      })
+      if (played && opts?.shell !== false) {
+        voice.play(WEAPON_PATCHES.shellCasing, {
+          ...spatial(opts, 8, false),
+          after: (opts?.after ?? 0) + 0.18 * vary(0.1),
+          force: clamp(force * 0.65, 0.08, 0.85, 0.5),
+          pitch: 2650 * vary(0.06),
+        })
+      }
+      return played
+    },
+
+    awpZoom(opts) {
+      const stage = opts?.stage ?? 1
+      const pitch = stage >= 2 ? 2150 : stage <= 0 ? 1320 : 1750
+      const base = spatial(opts, 6, false)
+      return voice.play(WEAPON_PATCHES.awpZoom, {
+        ...base,
+        bus: opts?.at ? BUS.world : BUS.play,
+        force: clamp(opts?.force ?? 0.62, 0.08, 1, 0.62),
+        pitch: pitch * vary(0.03),
+      })
+    },
+
+    reload(opts) {
+      const wScale = opts?.weapon ? RELOAD_PITCH_SCALE[opts.weapon] : 1
+      return voice.play(WEAPON_PATCHES.reload, {
+        ...spatial(opts, 10, false),
+        force: clamp(opts?.force ?? 0.76, 0.08, 1, 0.76),
+        pitch: WEAPON_PATCHES.reload.pitch * wScale * vary(0.04),
+      })
+    },
+
+    dryFire(opts) {
+      return voice.play(WEAPON_PATCHES.dryFire, {
+        ...spatial(opts, 8, false),
+        force: clamp(opts?.force ?? 0.72, 0.08, 1, 0.72),
+        pitch: WEAPON_PATCHES.dryFire.pitch * vary(0.05),
+      })
+    },
+
+    shellCasing(opts) {
+      const cal = opts?.caliber ?? 1
+      const basePitch = opts?.pitch ?? (cal >= 2 ? 2600 : cal === 0 ? 3750 : 3200)
+      return voice.play(WEAPON_PATCHES.shellCasing, {
+        ...spatial(opts, 8, false),
+        force: clamp(opts?.force ?? 0.68, 0.06, 1, 0.68),
+        pitch: clamp(basePitch * vary(0.08), 1200, 6500, 3200),
+      })
+    },
+
+    rocketLaunch(opts) {
+      const force = clamp(opts?.force ?? 0.92, 0.1, 1, 0.92)
+      const base = spatial(opts, 65, true)
+      const a = voice.play(WEAPON_PATCHES.rocketLaunch, { ...base, force, size: vary(0.05) })
+      const b = voice.play(WEAPON_PATCHES.weaponBoom, {
+        ...base,
+        force: clamp(force * 0.78, 0.08, 1, 0.72),
+        pitch: 42 * vary(0.05),
+        size: 1.12 * vary(0.04),
+      })
+      return a || b
+    },
+
+    cannonFire(opts) {
+      const force = clamp(opts?.force ?? 0.95, 0.1, 1, 0.95)
+      const base = spatial(opts, 80, true)
+      const a = voice.play(WEAPON_PATCHES.cannonFire, { ...base, force, size: vary(0.05) })
+      const b = voice.play(WEAPON_PATCHES.weaponBoom, {
+        ...base,
+        force: clamp(force * 0.9, 0.08, 1, 0.85),
+        pitch: 36 * vary(0.04),
+        size: 1.25 * vary(0.04),
+      })
+      return a || b
+    },
+
+    bulletImpact(mat, optsOrAt, distArg) {
+      const opts = Array.isArray(optsOrAt) ? { at: optsOrAt as Vec3, dist: distArg } : (optsOrAt as CombatPlayOpts & { force?: number; headshot?: boolean; caliber?: number; dist?: number } | undefined)
+      const matName = opts?.headshot
+        ? 'headshot'
+        : typeof mat === 'number'
+          ? (MATERIALS[mat & 15] ?? 'concrete')
+          : mat
+      const spec = IMPACT_SPECS[matName] ?? IMPACT_SPECS.concrete
+      const calScale = opts?.caliber === 0 ? 0.85 : opts?.caliber !== undefined && opts.caliber >= 2 ? 1.18 : 1.0
+      const dist = opts?.dist ?? distArg
+      const distGain = !opts?.at && typeof dist === 'number' && Number.isFinite(dist) && dist > 0
+        ? clamp(spec.reach / (spec.reach + dist / 10), 0.12, 1, 1)
+        : 1
+      const force = clamp((opts?.force ?? spec.force) * calScale * distGain * vary(0.06), 0.06, 1, spec.force)
+      return voice.play(spec.patch, {
+        ...spatial(opts, spec.reach, true),
+        force,
+        pitch: spec.patch.pitch * spec.pitchMul * vary(0.06),
+        size: clamp((2 - calScale) * 0.5 + 0.5, 0.65, 1.35, 1) * vary(0.05),
+      })
+    },
+
+    npcVocal(opts) {
+      const v: NpcVoice = opts?.voice ?? (opts?.seed !== undefined ? npcVoiceOf(opts.seed) : 'male')
+      const kind = opts?.kind ?? 'hit'
+      const p = v === 'female'
+        ? (kind === 'pain' ? VOCAL_PATCHES.npcPainFemale : VOCAL_PATCHES.npcHitFemale)
+        : (kind === 'pain' ? VOCAL_PATCHES.npcPainMale : VOCAL_PATCHES.npcHitMale)
+      const pitchSpread = opts?.seed !== undefined ? 0.92 + chance(opts.seed, 91) * 0.16 : 1
+      return voice.play(p, {
+        ...spatial(opts, 22, false),
+        force: clamp(opts?.force ?? (kind === 'pain' ? 0.86 : 0.78), 0.08, 1, 0.8),
+        pitch: p.pitch * pitchSpread * vary(0.04),
+      })
+    },
+
+    policeShotsFired(opts) {
+      const now = clock()
+      const cooldown = clamp(opts?.cooldown ?? 10, 0, 120, 10)
+      if (now - lastPoliceRadioAt < cooldown) return false
+      lastPoliceRadioAt = now
+      return voice.play(VOCAL_PATCHES.policeShotsFired, {
+        ...spatial(opts, 42, false),
+        force: clamp(opts?.force ?? 0.78, 0.1, 1, 0.78),
+        pitch: VOCAL_PATCHES.policeShotsFired.pitch * vary(0.03),
       })
     },
 
