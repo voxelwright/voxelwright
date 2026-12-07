@@ -17,15 +17,15 @@
 export const ASPHALT = {
   /** Whole cells are wrapped by this mask (2048 cells, 204.8 m) before they become floats. */
   wrap: 2047,
-  /** Dry roughness where tyres have polished the road most, and where least. */
-  polishedRough: 0.70,
-  unpolishedRough: 0.84,
+  /** Dry roughness where tyres have polished the road most, and where least (velvety sheen without sun clipping). */
+  polishedRough: 0.78,
+  unpolishedRough: 0.88,
   /** A crack's albedo against the road's, darkest and lightest, and its roughness. */
-  crackDarkMin: 0.58,
-  crackDarkMax: 0.70,
+  crackDarkMin: 0.64,
+  crackDarkMax: 0.76,
   crackRough: 0.92,
   /** The largest hairline tilt a crack's edge gives the normal (before it is renormalised). */
-  crackTilt: 0.025,
+  crackTilt: 0.020,
   /** Cracks fade in from this many pixels a cell spans, fully over `crackFadeSpan` more. */
   crackFadeFrom: 1.5,
   crackFadeSpan: 4.0,
@@ -69,10 +69,10 @@ function jsSeam(along: number, frAlong: number, across: number, frAcross: number
   const n1 = jsNoise1(along, frAlong, lane, 5, seed)
   const n2 = jsNoise1(along, frAlong, lane, 3, seed + 1)
   const n3 = jsNoise1(along, frAlong, lane, 1, seed + 2)
-  const center = 32 + (n1 - 0.5) * 24 + (n2 - 0.5) * 6.5 + (n3 - 0.5) * 2.2
+  const center = 32 + (n1 - 0.5) * 18 + (n2 - 0.5) * 4.0 + (n3 - 0.5) * 1.0
   const d = Math.abs(local - center)
-  const w = 0.22 + 0.10 * jsNoise1(along, frAlong, lane, 2, seed + 3)
-  const line = 1 - jsSmoothstep(w * 0.65, w, d)
+  const w = 0.14 + 0.06 * jsNoise1(along, frAlong, lane, 2, seed + 3)
+  const line = 1 - jsSmoothstep(w * 0.55, w, d)
   const seg = jsSmoothstep(segLo, segLo + 0.12, jsNoise1(along, frAlong, lane, 3, seed + 4))
   const patch = jsSmoothstep(0.42, 0.66, jsNoise1(along, frAlong, lane, 6, seed + 5))
   return line * seg * patch
@@ -143,11 +143,11 @@ fn asphSeam(along: i32, frAlong: f32, across: i32, frAcross: f32, segLo: f32, se
   let n1 = asphNoise1(along, frAlong, lane, 5u, seed);
   let n2 = asphNoise1(along, frAlong, lane, 3u, seed + 1u);
   let n3 = asphNoise1(along, frAlong, lane, 1u, seed + 2u);
-  let center = 32.0 + (n1 - 0.5) * 24.0 + (n2 - 0.5) * 6.5 + (n3 - 0.5) * 2.2;
+  let center = 32.0 + (n1 - 0.5) * 18.0 + (n2 - 0.5) * 4.0 + (n3 - 0.5) * 1.0;
   let signedD = local - center;
   let d = abs(signedD);
-  let w = 0.22 + 0.10 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
-  let line = 1.0 - smoothstep(w * 0.65, w, d);
+  let w = 0.14 + 0.06 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
+  let line = 1.0 - smoothstep(w * 0.55, w, d);
   let seg = smoothstep(segLo, segLo + 0.12, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
   let patchM = smoothstep(0.42, 0.66, asphNoise1(along, frAlong, lane, 6u, seed + 5u));
   let mask = line * seg * patchM;
@@ -181,7 +181,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
       let sA = asphSeam(c.y, fr.y, c.x, fr.x, 0.62, 31u);
       let sB = asphSeam(c.x, fr.x, c.y, fr.y, 0.72, 41u);
       let lumBase = dot(baseAlbedo, vec3f(0.2126, 0.7152, 0.0722));
-      let paintSoft = 1.0 - 0.60 * smoothstep(0.35, 0.75, lumBase);
+      let paintSoft = 1.0 - smoothstep(0.22, 0.42, lumBase);
       let m = max(sA.x, sB.x) * crackOn * paintSoft;
       let dark = mix(${f(ASPHALT.crackDarkMin)}, ${f(ASPHALT.crackDarkMax)}, w1);
       albedo = albedo * mix(1.0, dark, m);

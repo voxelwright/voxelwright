@@ -81,8 +81,8 @@ test("the world's cells are wrapped in integers before they become floats", () =
 })
 
 test("the look's numbers stay in their ranges, and cracks fade in by footprint", () => {
-  assert.ok(ASPHALT.polishedRough >= 0.62 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.62..0.90, velvety satin without ice blowout')
-  assert.ok(ASPHALT.crackDarkMin >= 0.44 && ASPHALT.crackDarkMax <= 0.72 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken to 0.44..0.72')
+  assert.ok(ASPHALT.polishedRough >= 0.75 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.75..0.90, velvety satin without grazing sun clipping')
+  assert.ok(ASPHALT.crackDarkMin >= 0.60 && ASPHALT.crackDarkMax <= 0.80 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken subtly to 0.60..0.80')
   assert.ok(ASPHALT.crackRough >= 0.9 && ASPHALT.crackRough <= 1, 'cracks are rough')
   assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.05, 'crack tilt subtle hairline (<= 0.05)')
   assert.equal(asphaltCrackFade(0), 0)
@@ -147,9 +147,25 @@ test('crack field produces sparse sharp fissures with zero closed contour loops 
     }
   }
   const coverage = hitCount / (N * N)
-  assert.ok(coverage > 0.0002 && coverage < 0.02, `sparse hairline crack coverage ${(coverage * 100).toFixed(2)}% in (0.02%, 2%)`)
+  assert.ok(coverage > 0.0001 && coverage < 0.015, `sparse hairline crack coverage ${(coverage * 100).toFixed(2)}% in (0.01%, 1.5%)`)
   const loops = countClosedLoops(mask, N)
   assert.equal(loops, 0, `zero closed crack loops/rings (found ${loops})`)
+  // Verify cracks remain hairline-thin (never widen into thick dark smudges on bends).
+  let maxCrossWidth = 0
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      if (!mask[y * N + x]) continue
+      let rx = 1, rz = 1
+      for (let i = x - 1; i >= 0 && mask[y * N + i]; i--) rx++
+      for (let i = x + 1; i < N && mask[y * N + i]; i++) rx++
+      for (let j = y - 1; j >= 0 && mask[j * N + x]; j--) rz++
+      for (let j = y + 1; j < N && mask[j * N + x]; j++) rz++
+      const cross = Math.min(rx, rz)
+      if (cross > maxCrossWidth) maxCrossWidth = cross
+    }
+  }
+  assert.ok(maxCrossWidth <= 3, `hairline crack cross-section <= 3 half-cells / 15 cm everywhere (got ${maxCrossWidth})`)
+  assert.match(code, /let paintSoft = 1\.0 - smoothstep\(0\.22, 0\.42, lumBase\);/, 'cracks are fully suppressed over painted road markings')
   // Sanity-check the detector itself: a synthetic closed ring must be caught (loops === 1).
   const synth = new Uint8Array(64 * 64)
   for (let i = 20; i <= 40; i++) { synth[20 * 64 + i] = 1; synth[40 * 64 + i] = 1; synth[i * 64 + 20] = 1; synth[i * 64 + 40] = 1 }

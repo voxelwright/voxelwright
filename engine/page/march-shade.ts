@@ -2383,7 +2383,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         let ap = sampleAerialPerspective(jitUV, first * 0.0001);
         var apScatter = ap.rgb * shadeExtra.skySunDir.w * shadeExtra.skyOvercast.w;
         // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes while preserving warm golden depth (#810).
-        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.35 + 0.55 * g.low));
+        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.35 + 0.78 * g.low));
         let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
         col = mix(hazed, phys, apBlend);
       } else {
