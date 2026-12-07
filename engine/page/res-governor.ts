@@ -47,7 +47,7 @@ export const QUALITY_STEPS = [
   'giFarLean',
   /** The sun's shadow tiles get half their share of a moving frame. */
   'sunTilesHalfShare',
-  /** 48 local lights by importance to the picture (the road ahead first), 6 a cluster, 8 in the fog. */
+  /** 48 local lights by importance to the picture (the road ahead first), 8 in the fog (no per-cluster truncation). */
   'lightsBudget',
   /** ReSTIR-DI off: the shading loops each cluster's (capped) lights itself. */
   'restirOff',
