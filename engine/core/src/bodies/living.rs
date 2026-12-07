@@ -165,13 +165,37 @@ fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
     if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push <= 0.0 {
         return 0.0;
     }
-    crush_cells(closing_speed, push) * 0.9
+    knock_cells(closing_speed, push) * 0.9
 }
 
-/// How far a hit pushes a fine look's skin in, in cells: the page's `crushDepthForImpact` (`deform.ts`). The hull
-/// crush above is 0.9 of it; the crash field (`crash_field.rs`) uses it whole.
-pub(crate) fn crush_cells(closing_speed: f32, push: f32) -> f32 {
+/// The part of a crush that grows with severity, in cells: 0.08 to 2.58, full from 128 cells a second (46 km/h). The
+/// hull crush above is 0.9 of it; the page's `knockDepthForImpact` (`deform.ts`).
+fn knock_cells(closing_speed: f32, push: f32) -> f32 {
     0.08 + 2.5 * impact_severity(closing_speed, push)
+}
+
+/// Closing speed (cells a second) from which a look crushes deeper than a full knock, and the most it counts.
+const BEYOND_FROM: f32 = 128.0;
+const BEYOND_MOST: f32 = 348.0;
+/// Cells of crush a look takes for each 110 cells a second of closing speed beyond `BEYOND_FROM`.
+const BEYOND_CELLS: f32 = 2.3;
+
+/// How far a hit pushes a fine look's skin in, in cells: the page's `crushDepthForImpact` (`deform.ts`), which
+/// `test/wasm-parity.mjs` holds to this. A knock (`knock_cells`), and past 46 km/h more again, about as deep as the
+/// speed is high (#731): the knock alone stopped growing there, so a car that met a wall at 94 km/h showed the dent of
+/// one at 46 km/h. 0.54 m at 94 km/h, 0.72 m from 125 km/h; the crash field's plane cap and its cabin and wheel
+/// clamps stop it short of the cabin. The collision hull keeps the knock alone: this changes the look, not physics.
+pub(crate) fn crush_cells(closing_speed: f32, push: f32) -> f32 {
+    // (`f32::min` drops a NaN: a speed that is no number adds nothing here, and the knock says what it says.)
+    let speed = if closing_speed.is_finite() { closing_speed } else { 0.0 };
+    let beyond = (speed.min(BEYOND_MOST) - BEYOND_FROM).max(0.0) / 110.0;
+    knock_cells(closing_speed, push) + BEYOND_CELLS * beyond
+}
+
+/// [`crush_cells`] for `test/wasm-parity.mjs`, which holds it against the page's `crushDepthForImpact` (`deform.ts`).
+#[unsafe(no_mangle)]
+pub extern "C" fn crush_cells_export(closing_speed: f32, push: f32) -> f32 {
+    crush_cells(closing_speed, push)
 }
 
 /// 0..1 for how hard a hit was, from how fast it closed (cells a second) and its impulse: the page's `impactSeverity`
