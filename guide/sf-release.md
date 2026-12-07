@@ -111,7 +111,7 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 
 ## Loading metrics and caching
 
-`deploy/assemble.mjs` marks `/assets/*`, `/loading-*.webp`, `/loader-*`, and `/kit/voxelmorphism-*.css` immutable for a year, keeps the PWA precache shell lean (core UI fonts only; optional fonts cache lazily), and `deploy/sw.js` serves content-hashed `/loader-*.webp` posters and postcards cache-first with Navigation Preload enabled. On cold visits, `engine/page/pwa.ts` defers `/sw.js` registration until the first near view is ready so install precaching never competes with initial boot bandwidth.
+`deploy/assemble.mjs` adds a Cloudflare 103 Early Hints `Link` header (`rel=modulepreload`) on `/` for `/assets/main-<hash>.js`, marks `/assets/*`, `/loading-*.webp`, `/loader-*`, and `/kit/voxelmorphism-*.css` immutable for a year, keeps the PWA precache shell lean (core UI fonts only; optional fonts cache lazily), and `deploy/sw.js` serves content-hashed `/loader-*.webp` posters and postcards cache-first with Navigation Preload enabled. On cold visits, `engine/page/pwa.ts` defers `/sw.js` registration until the first near view is ready so install precaching never competes with initial boot bandwidth. On zahynailo.dev's `/`, `deploy/landing.mjs` starts `import()` of the landing bundle immediately inside `<head>` on live WebGPU visits, and `engine/page/landing-setup.ts` streams `.gz` binary decompression directly through `DecompressionStream('gzip')` without buffering full compressed blobs in RAM.
 
 Measure cold desktop, cold mobile, and warm repeat loading metrics (TTFB, FCP, LCP, TBT, CLS, boot stages, Brotli wire bytes, and duplicate fetches) against any built SF folder with `node engine/test/load-metrics.mjs --dir <dist-sf>`.
 

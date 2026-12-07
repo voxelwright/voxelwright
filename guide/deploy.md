@@ -57,20 +57,19 @@ The early-alpha notice (`alpha.js`) says the realm is in active development, bes
 | Path | Headers |
 | --- | --- |
 | `/*` | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` and the CSP |
+| `/` | `Link: </assets/main-<hash>.js>; rel=modulepreload`, so Cloudflare 103 Early Hints and HTTP/2+3 headers start fetching the entry bundle before the HTML body finishes arriving |
 | `/current.json` | `Cache-Control: no-cache`, so a new pin shows at once |
 | `/sw.js` | `Cache-Control: no-cache`, so service worker shell updates take effect promptly |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json; charset=utf-8` and `Cache-Control: public, max-age=3600` |
 | `/icons/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
-| `/loading-*.webp` | `public, max-age=31536000, immutable`: the loader's pictures are named by their content |
+| `/loading-*.webp`, `/loader-*` | `public, max-age=31536000, immutable`: the loader's pictures, posters, postcards and films are named by their content |
 | `/assets/*` | `public, max-age=31536000, immutable`: content-hashed ES module bundles, shared chunks, workers and `core-<hash>.wasm` |
 | `/kit/voxelmorphism-*.css` | `public, max-age=31536000, immutable`: content-hashed Voxelmorphism stylesheet |
-| `/kit/fonts/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
-
-The podium's films and stills and the postcards (`/loader-*`, #710) are named by their content too, but have no header of their own yet: they are revalidated on each visit and answered `304` while unchanged.
+| `/kit/fonts/*`, `/page/sound/ai/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
 
 [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
 
-Assembly fails when two sources would write the same path, when a folder holds more than 20,000 files, or when one file is over 25 MiB. Those are the Workers Free plan's limits for one version.
+Assembly fails when two sources would write the same path, when a `_headers` line reaches 2,000 characters, when a folder holds more than 20,000 files, or when one file is over 25 MiB. Those are the Workers static assets and Free plan limits for one version.
 
 ## Binary tiles and Brotli
 

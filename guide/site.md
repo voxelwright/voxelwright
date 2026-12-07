@@ -56,7 +56,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/blog/sitemap.xml` | Every page route, `/` first when the front page is built. |
 | `/robots.txt` | Allows everyone, names the AI crawlers it welcomes, and points at the sitemap. |
 | `/404.html` | "Lost in the fog", the host's not-found page. It has no Markdown twin. |
-| `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Its `/*` rule stays `/*`: the security headers cover the whole origin. |
+| `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Content-hashed kit chunks (`chunk-*`) and core stylesheets (`voxelmorphism-*.css`, `site-*.css`) are marked `immutable` for a year; its `/*` rule stays `/*` so the security headers cover the whole origin. |
 
 <Note>
 Every page route has a Markdown twin at the same address with `.md` in place of the trailing slash: `/blog/hello/` is `/blog/hello.md`, and the base itself is `/blog/index.md`. Each HTML page links its twin with `<link rel="alternate" type="text/markdown">`. Keep that mapping in `lib/paths.mjs` and nowhere else; the dev server and the Worker read it too.
@@ -104,7 +104,7 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 
 ## The kit
 
-`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/kit.mjs), with the kit's stylesheet and fonts, into `/blog/vendor/village/`. Every page is fitted as the Signal Desk's walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
+`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`). Every page is fitted as the Signal Desk's walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
 
 - The kit's stylesheet alone is the plain page, so every page reads without script.
 - `static/site.js` starts the kit. It calls `use()` with the renderer, or `use(null)` for a plain page, before the first `adopt()`, so a page never opens a second WebGPU device.
@@ -117,7 +117,7 @@ The design rules are in the [site-craft skill](https://github.com/voxelwright/vo
 
 On zahynailo.dev, `/` shows the realm's first view: Ina Coolbrith Park, the PLAY / FREE ROAM and BLOG signs, the lockers and their eggs (the video eggs and the YouTube skyline among them), the radio and the settings gear. It is the engine's own page, built by `engine/sf/build.mjs` as a slim bundle of its own (`landing/`, from `engine/page/landing.ts`) that leaves the game out: no street life, traffic, kept cars, people, physics, delivery, racing or map. It makes only the cells its still view can see, lets its sector makers go once the view is whole, and keeps only what it holds of the world's pool on the GPU. PLAY opens [voxelwright.world](https://voxelwright.world/) in a new tab, and the realm there opens straight on the map (`?first=1` keeps the old first view).
 
-[deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) lays the landing's page over the front page, so `/` is one document. A gate in its `<head>` picks one before anything is drawn. A browser without WebGPU, `?view=2d`, reduced motion, Save-Data or forced colours get the front page exactly as `/lite/` has it, and so does a visitor whose engine fails. Only the chosen page's code is fetched, and crawlers read the front page's words either way.
+[deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) lays the landing's page over the front page, so `/` is one document. A gate in its `<head>` picks one before anything is drawn: on live WebGPU visits it starts `import()` of the landing bundle immediately inside `<head>`, and `engine/page/landing-setup.ts` streams `.gz` binary decompression directly through `DecompressionStream('gzip')`. A browser without WebGPU, `?view=2d`, reduced motion, Save-Data or forced colours gets the front page on `DOMContentLoaded` exactly as `/lite/` has it, and so does a visitor whose engine fails. Only the chosen page's code is fetched, and crawlers read the front page's words either way.
 
 The dev server lays it over `/` too when `engine/dist-sf/landing/` exists (`SITE_LANDING=<folder>` names another build, `SITE_LANDING=0` turns it off).
 
