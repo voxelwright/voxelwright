@@ -6,25 +6,29 @@ import { paintPicker, paintPickerHtml, type Respray } from './paint.ts'
 import type { Phase } from './garages.ts'
 
 const STYLE = /* css */ `
-#garage-card { position: fixed; z-index: 8; right: max(16px, env(safe-area-inset-right)); top: 50%; transform: translateY(-50%);
-  inline-size: min(388px, calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 10px;
-  padding: 16px 18px 14px; font: 400 14px/1.4 var(--vx-font, system-ui, sans-serif); color: var(--vx-ink); pointer-events: auto; }
+#garage-card { position: fixed; z-index: 8; right: max(14px, env(safe-area-inset-right)); top: 50%; transform: translateY(-50%);
+  inline-size: min(312px, calc(100vw - 28px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 9px;
+  padding: 13px 14px 12px; border-radius: 6px;
+  background: var(--vx-hw-face, linear-gradient(180deg, #2a363f 0%, #212c34 100%));
+  border: 2px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28));
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset, 0 12px 28px rgb(0 0 0 / 0.5);
+  font: 400 13px/1.35 var(--vx-font, system-ui, sans-serif); color: var(--vx-hw-ink, var(--vx-ink)); pointer-events: auto; overscroll-behavior: contain; }
 #garage-card[hidden] { display: none; }
 #garage-card header { display: grid; gap: 2px; }
-#garage-card h2 { margin: 0; font: 700 16px/1.15 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.04em; }
-#garage-card .where { margin: 0; font-size: 12px; color: var(--vx-ink-quiet); letter-spacing: 0.02em; }
-#garage-card .line { margin: 0; font: 600 14px/1.35 var(--vx-font, system-ui, sans-serif); }
-#garage-card .note { margin: 0; font-size: 12.5px; color: var(--vx-ink-quiet); }
-#garage-card .bar { block-size: 6px; border-radius: 3px; background: color-mix(in srgb, var(--vx-ink) 14%, transparent); overflow: hidden; }
-#garage-card .bar > i { display: block; block-size: 100%; inline-size: 0; background: #d9822b; }
-#garage-card .paint-box { display: grid; gap: 14px; }
+#garage-card h2 { margin: 0; font: 700 14px/1.15 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.06em; text-transform: uppercase; }
+#garage-card .where { margin: 0; font-size: 11.5px; color: var(--vx-hw-ink-dim, var(--vx-ink-quiet)); letter-spacing: 0.02em; }
+#garage-card .line { margin: 0; font: 600 13px/1.35 var(--vx-font, system-ui, sans-serif); }
+#garage-card .note { margin: 0; font-size: 12px; color: var(--vx-hw-ink-dim, var(--vx-ink-quiet)); }
+#garage-card .bar { block-size: 6px; border-radius: 3px; background: var(--vx-hw-well, #101519); box-shadow: 0 1px 3px rgb(0 0 0 / 0.8) inset; overflow: hidden; }
+#garage-card .bar > i { display: block; block-size: 100%; inline-size: 0; background: linear-gradient(90deg, var(--vx-hw-terra, #b85e36), var(--vx-hw-amber, #ffbe66)); }
+#garage-card .paint-box { display: grid; gap: 11px; }
 #garage-card .paint-box[hidden], #garage-card .work[hidden], #garage-card .keys[hidden] { display: none; }
-#garage-card .paint-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
-#garage-card .paint-swatch { position: relative; display: grid; place-items: center; block-size: 40px; cursor: pointer; }
+#garage-card .paint-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 6px; border-radius: 4px; background: var(--vx-hw-well, #101519); box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.78) inset; }
+#garage-card .paint-swatch { position: relative; display: grid; place-items: center; block-size: 32px; cursor: pointer; }
 #garage-card .paint-swatch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-#garage-card .paint-swatch i { inline-size: 26px; block-size: 26px; border-radius: 50%; background: linear-gradient(155deg, #ffffff55, transparent 48%, #0003), var(--paint); box-shadow: inset 0 0 0 1px #0004; }
-#garage-card .paint-swatch input:checked + i { outline: 2px solid var(--vx-ink); outline-offset: 3px; }
-#garage-card .paint-swatch input:focus-visible + i { outline: 2px dashed var(--vx-ink); outline-offset: 3px; }
+#garage-card .paint-swatch i { inline-size: 100%; block-size: 100%; border-radius: 4px; background: linear-gradient(155deg, #ffffff55, transparent 48%, #0004), var(--paint); box-shadow: 0 1px 0 rgb(255 255 255 / 0.42) inset, 0 -2px 3px rgb(0 0 0 / 0.45) inset, 0 1px 2px rgb(0 0 0 / 0.55); }
+#garage-card .paint-swatch input:checked + i { box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px var(--vx-hw-cyan, #6ef7e6), 0 0 8px var(--vx-hw-cyan-glow, rgb(92 242 224 / 0.48)); }
+#garage-card .paint-swatch input:focus-visible + i { outline: 2px solid var(--vx-hw-cyan, #6ef7e6); outline-offset: 2px; }
 #garage-card input.paint[data-own]::-webkit-color-swatch { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--vx-ink) 22%, transparent) 5px 7px) !important; }
 #garage-card input.paint[data-own]::-moz-color-swatch { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--vx-ink) 22%, transparent) 5px 7px) !important; }
 #garage-card .row { display: flex; align-items: center; gap: 8px; min-block-size: 48px; }
@@ -68,6 +72,10 @@ html.garage-work #garage-goal, html.arriving #garage-goal { display: none; }
 #garage-tip .keys > button { flex: 1; min-block-size: 44px; justify-content: center; }
 /* (Over the sky, clear of the car seen from behind: under the minimap and the keys along the top of a phone held upright.) */
 @media (pointer: coarse) and (orientation: portrait) { #garage-tip { top: calc(env(safe-area-inset-top, 0px) + 196px); } }
+@media (prefers-reduced-transparency: reduce) {
+  #garage-card, #garage-goal, #garage-tip { background: #1e272e; backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+html[data-vx-solid="1"] :is(#garage-card, #garage-goal, #garage-tip) { background: #1e272e; backdrop-filter: none; -webkit-backdrop-filter: none; }
 `
 
 /** The wrench a garage's pin and the tip show. */
@@ -107,7 +115,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
     <p class="note"></p>
     <div class="paint-box" hidden>${paintPickerHtml({ name: 'garage', swatches: true })}</div>
     <div class="keys" hidden>
-      <button class="vx-button spray" type="button" data-vx-kind="primary">Spray<kbd>Enter</kbd></button>
+      <button class="vx-button spray" type="button" data-vx-kind="main">Spray<kbd>Enter</kbd></button>
       <button class="vx-button out" type="button">Drive out<kbd>Esc</kbd></button>
     </div>`
   const goalEl = doc.createElement('div')
