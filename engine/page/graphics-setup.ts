@@ -1,14 +1,12 @@
 // The Graphics preset (#704, #811 follow-up): unified quality tiers (`min`, `med`, `high`, `ultra`) and `custom`,
 // plus `autoDetect` which runs before boot and can be re-triggered at any time from Settings.
 //
-// Each quality tier targets responsive frame pacing (`performance`, near 60 fps or display-matched, with dynamic
-// resolution on) and applies its tuned `QUALITY_SPECS` / `QualityFeatures` live. `custom` starts from the currently
-// active tier (its base tier, feature toggles, frame-rate limit, dynamic resolution, upscaler, and blur) so nothing
-// jumps, and exposes individual controls in Settings. Any edit to a Custom control switches to `custom`.
-// Strictly erasable TypeScript, so Node tests it as it is (engine/test/graphics-setup.mjs).
+// Each quality tier applies its tuned `QUALITY_SPECS` / `QualityFeatures` live. `custom` starts from the currently
+// active tier (its base tier and feature toggles) so nothing jumps, and exposes individual Graphics feature toggles in
+// Settings. Screen settings (dynamic resolution, upscaler, sharpness, motion blur, FPS limit) are independent of the
+// Graphics preset. Strictly erasable TypeScript, so Node tests it as it is (engine/test/graphics-setup.mjs).
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
 import {
-  QUALITY_SPECS,
   RESOLUTION_VERSION,
   parseMode,
   parseQualityTier,
@@ -59,10 +57,10 @@ export interface GraphicsSetupWiring {
   detect(): QualityTier
   /** Applies the active tier + feature toggles live to the engine (`march`, `main`, `flags`, `passes`). */
   applyTier(tier: QualityTier, features: QualityFeatures, keep: boolean): void
-  /** Dynamic resolution on (the governor steers; a manual scale is let go). */
-  dynamicResolution(): void
-  /** Sets the tier's upscaler (`'off'` on `min`, `'tsr'` elsewhere, unless pinned by URL). */
-  upscaler(mode: 'tsr' | 'off', keep: boolean): void
+  /** Dynamic resolution on (optional legacy hook; Screen owns dynamic resolution independently). */
+  dynamicResolution?(): void
+  /** Sets the tier's upscaler (optional legacy hook; Screen owns upscaling independently). */
+  upscaler?(mode: 'tsr' | 'off', keep: boolean): void
   /** What changed, for telemetry. */
   changed?(setup: GraphicsSetup, meta?: { autoDetect?: boolean }): void
 }
@@ -121,22 +119,15 @@ export function createGraphicsSetup(
   const { pacing } = wiring
 
   const applyPreset = (tier: QualityTier, saving: boolean, isAuto: boolean) => {
-    const spec = QUALITY_SPECS[tier]
     base = tier
     setup = tier
     autoDetected = isAuto
     features = qualityFeaturesOf(tier)
-    limit = { fps: 60, from: 'performance' }
-    pacing.setMode('performance')
     wiring.applyTier(tier, features, saving)
-    pacing.setMotionBlur(spec.motionBlur ? 1 : 0, saving)
-    wiring.dynamicResolution()
-    wiring.upscaler(spec.upscale, saving)
   }
 
   const enterCustom = () => {
     if (setup === 'custom') return
-    limit = pacing.rate === 0 ? { fps: 0 } : { fps: pacing.rate, from: pacing.mode }
     setup = 'custom'
     autoDetected = false
   }
@@ -189,19 +180,18 @@ export function createGraphicsSetup(
     setEngineerRate(fps) {
       pacing.setRate(fps)
       if (fps === 0) {
-        enterCustom()
         limit = { fps: 0 }
       }
     },
     load(prefs) {
+      if (prefs?.limit) self.setLimit(prefs.limit, false)
+      else pacing.setRate(60)
       if (prefs?.setup === 'custom') {
         autoDetected = false
         base = prefs.base ?? wiring.detect()
         setup = 'custom'
         features = { ...qualityFeaturesOf(base), ...prefs.features }
         wiring.applyTier(base, features, false)
-        if (prefs.limit) self.setLimit(prefs.limit, false)
-        else pacing.setRate(60)
       } else if (prefs && prefs.autoDetect === false && parseQualityTier(prefs.setup)) {
         applyPreset(prefs.setup as QualityTier, false, false)
       } else {
@@ -214,7 +204,6 @@ export function createGraphicsSetup(
       const mode = parseMode(query.get('mode'))
       if (mode) pacing.setMode(mode)
       if (query.get('fps') === 'max') {
-        enterCustom()
         self.setLimit({ fps: 0 }, false)
       }
     },
@@ -223,7 +212,8 @@ export function createGraphicsSetup(
         v: RESOLUTION_VERSION,
         setup,
         autoDetect: autoDetected,
-        ...(setup === 'custom' ? { base, features: { ...features }, limit } : {}),
+        ...(setup === 'custom' ? { base, features: { ...features } } : {}),
+        ...(!limit.from || setup === 'custom' ? { limit } : {}),
       }
     },
   }
