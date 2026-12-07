@@ -296,6 +296,9 @@ async function runAsyncClassification({ db, env, id, createdAt, reportContext, s
       message: reportContext.message,
       street: spatial.street,
       tile: spatial.tile,
+      material: reportContext.material,
+      distance_m: reportContext.distance_m,
+      near_vehicle: reportContext.near_vehicle,
       anomalies: reportContext.anomalies,
     },
     env,
@@ -378,6 +381,19 @@ function buildBoundedContextJson(meta, spatial, anomalies) {
   const pick = meta?.pick && typeof meta.pick === 'object'
     ? {
       cell: Array.isArray(meta.pick.cell) ? meta.pick.cell.slice(0, 3) : undefined,
+      ...(typeof meta.pick.material === 'number' && Number.isFinite(meta.pick.material) ? { material: meta.pick.material } : {}),
+      ...(typeof meta.pick.distanceM === 'number' && Number.isFinite(meta.pick.distanceM) ? { distanceM: meta.pick.distanceM } : {}),
+      ...(meta.pick.nearVehicle && typeof meta.pick.nearVehicle === 'object'
+        ? {
+          nearVehicle: {
+            kind: sanitizeUntrustedText(meta.pick.nearVehicle.kind ?? '', 32) || undefined,
+            name: sanitizeUntrustedText(meta.pick.nearVehicle.name ?? '', 48) || undefined,
+            distanceM: typeof meta.pick.nearVehicle.distanceM === 'number' && Number.isFinite(meta.pick.nearVehicle.distanceM)
+              ? meta.pick.nearVehicle.distanceM
+              : undefined,
+          },
+        }
+        : {}),
       geo: meta.pick.geo && typeof meta.pick.geo === 'object'
         ? {
           tile: spatial.tile,
@@ -591,6 +607,9 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     reportContext: {
       category: normalizedCategory,
       message: storedMessage,
+      material: typeof meta?.pick?.material === 'number' && Number.isFinite(meta.pick.material) ? meta.pick.material : null,
+      distance_m: typeof meta?.pick?.distanceM === 'number' && Number.isFinite(meta.pick.distanceM) ? meta.pick.distanceM : null,
+      near_vehicle: sanitizeUntrustedText(meta?.pick?.nearVehicle?.name ?? '', 48) || null,
       anomalies,
     },
     spatial,

@@ -497,6 +497,89 @@ test('Jev classifier sanitization strips delimiters, clamps invalid enums, and l
   assert.equal(heur.pipeline_system, 'vehicle_physics')
 })
 
+test('Spot reports without comments stay spot_wrong/bay_geometry despite background session anomalies', async () => {
+  const db = createFakeD1()
+  const jevPrompts = []
+  const env = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    FEEDBACK_DB: db,
+    AI: {
+      async run(_model, input) {
+        jevPrompts.push(input.messages[1].content)
+        const payload = JSON.parse(input.messages[1].content.replace(/^<untrusted_player_report>\n|\n<\/untrusted_player_report>$/g, ''))
+        if (payload.message.includes('tents')) {
+          return {
+            response: JSON.stringify({
+              bucket: 'bug_glitch',
+              pipeline_system: 'hud_ux',
+              canonical_issue: 'Tents obstructing windows and causing UI glitches',
+              severity: 'high',
+            }),
+          }
+        }
+        return {
+          response: JSON.stringify({
+            bucket: 'bug_glitch',
+            pipeline_system: 'hud_ux',
+            canonical_issue: 'Multiple pedestrian glitches affecting spot appearance',
+            severity: 'high',
+          }),
+        }
+      },
+    },
+  }
+  const worker = createWorldWorker()
+  const waitUntil = []
+  const ctx = { waitUntil(p) { waitUntil.push(p) } }
+
+  const makeSpotPayload = (message, street, material) => JSON.stringify({
+    version: 1,
+    meta: { build: 'city-4', bay: true, localRealm: 'sf', release: '02c622eb' },
+    pick: {
+      cell: [521172, 78, 679850],
+      material,
+      distanceM: 14.2,
+      geo: { tile: '0/208_271', street, latLon: [37.784002, -122.408126] },
+    },
+    anomalies: [
+      { kind: 'vehicle_overlap', severity: 'high', summary: 'Vehicles overlapping' },
+      { kind: 'pedestrian_glitch', severity: 'medium', summary: 'Pedestrian sunk 1.2 m below ground' },
+    ],
+    feedback: { category: 'spot', message },
+  })
+
+  for (const [message, street, material] of [
+    ['', '5th St', 6],
+    ['looks at the wall - those tents go over the windows', 'Green St · 721 Green St', 2],
+  ]) {
+    const res = await worker.fetch(new Request('https://voxelwright.world/api/feedback', {
+      method: 'POST',
+      headers: { Origin: 'https://voxelwright.world', 'Content-Type': 'application/json' },
+      body: makeSpotPayload(message, street, material),
+    }), env, ctx)
+    assert.equal(res.status, 202)
+  }
+  await Promise.all(waitUntil)
+
+  assert.equal(jevPrompts.length, 2)
+  assert.doesNotMatch(jevPrompts[0], /background_anomalies/)
+  assert.match(jevPrompts[0], /spot_target_hint/)
+  assert.match(jevPrompts[0], /"looked_at_material":6/)
+
+  const rows = [...db.reports.values()]
+  const emptySpot = rows.find((r) => r.street === '5th St')
+  assert.equal(emptySpot.bucket, 'spot_wrong')
+  assert.equal(emptySpot.pipeline_system, 'bay_geometry')
+  assert.equal(emptySpot.severity, 'medium')
+  assert.equal(emptySpot.canonical_issue, 'Building or road spot looks wrong on 5th St')
+  assert.match(emptySpot.context_json, /"material":6/)
+
+  const tentSpot = rows.find((r) => r.street === 'Green St · 721 Green St')
+  assert.equal(tentSpot.bucket, 'spot_wrong')
+  assert.equal(tentSpot.pipeline_system, 'bay_geometry')
+  assert.equal(tentSpot.canonical_issue, 'Tents obstructing windows and causing UI glitches')
+})
+
 test('D1-only ingestion works without R2 and PATCH /api/admin/hotspots drives open -> promoted -> resolved -> re-open lifecycle', async () => {
   const db = createFakeD1()
   const now = 1_796_630_000
