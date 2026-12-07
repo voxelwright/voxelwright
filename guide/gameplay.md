@@ -45,10 +45,12 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Pin a tool for the quick swap | Right click its slot in the wheel (again to unpin) | - | - |
 | Pick a tool | 1 to 9, 0, - and = (in the open wheel, its slots), or a wedge of the wheel | A wedge of the wheel | - |
 | Use the tool | Click (Right click cycles AWP `1×` → `2.2×` → `4.5×` scope; `R` reloads the equipped firearm) | Use key | RT, X / Square or RB |
-| Draw a Cleave (tool 6) | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
+| Draw a Cleave | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
 | Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | - |
 | Set what is ahead alight | F | - | - |
-| Take the wand | Q | Wand on the wheel | - |
+| Take the wand | Q | Wand on the wheel (Experimental) | - |
+
+The desktop weapon wheel groups tools into six default slots — **Pistols** (`Six-Seven Pistol`, `Deagle .50`), **SMGs** (`Mac-10`), **Assault Rifles** (`AK47`, `AWP`), **Melee** (`Lightsaber`), **Explosives** (`Rocket`, `Charge`, `Big charge`), and **Spells** (`Fireball`, `Cleave`) — plus an opt-in **Experimental** slot (`Tennis`, `Grapple`, `Torch`, `Wand`) toggled in **Settings → Controls** and saved per user.
 | **Driving** | | | |
 | Throttle, brake and reverse | W, S | Gas and Brake (under the right thumb), or Brake alone with auto gas ([touch schemes](#touch-driving)) | RT, LT (analog) |
 | Steer | A, D | Arrows (the default), a wheel, a slide or tilting the phone, under the left thumb ([touch schemes](#touch-driving)) | Left stick |
