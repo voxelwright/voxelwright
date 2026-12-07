@@ -188,21 +188,39 @@ test('assemble refuses a site build missing its personal page at /', (t) => {
 })
 
 test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with the realm Worker', async () => {
-  const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
-  const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
-  assert.equal(personal.name, 'zahynailo')
-  assert.equal(personal.entrypoint, undefined)
-  assert.equal(personal.env, undefined)
-  assert.equal(personal.assets.runWorkerFirst, undefined)
-  assert.equal(personal.assets.notFoundHandling, '404-page')
-  assert.equal(world.name, 'voxelwright')
-  assert.equal(world.entrypoint, './world-worker.mjs')
-  assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather', '/api/feedback', '/api/admin/*'])
-  assert.equal(world.env.FEEDBACK_DB.type, 'd1')
-  assert.equal(world.env.FEEDBACK_R2.type, 'r2')
-  assert.equal(world.env.AI.type, 'ai')
-  assert.equal(personal.workersDev, false)
-  assert.equal(world.workersDev, false)
+  const prevFeedbackStorage = process.env.FEEDBACK_STORAGE
+  try {
+    delete process.env.FEEDBACK_STORAGE
+    const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
+    const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
+    assert.equal(personal.name, 'zahynailo')
+    assert.equal(personal.entrypoint, undefined)
+    assert.equal(personal.env, undefined)
+    assert.equal(personal.assets.runWorkerFirst, undefined)
+    assert.equal(personal.assets.notFoundHandling, '404-page')
+    assert.equal(world.name, 'voxelwright')
+    assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
+    assert.equal(world.entrypoint, './world-worker.mjs')
+    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather', '/api/feedback', '/api/admin/*'])
+    assert.equal(world.env.ASSETS.type, 'assets')
+    assert.equal(world.env.FEEDBACK_DB, undefined)
+    assert.equal(world.env.FEEDBACK_R2, undefined)
+    assert.equal(world.env.AI, undefined)
+    assert.equal(personal.workersDev, false)
+    assert.equal(world.workersDev, false)
+
+    process.env.FEEDBACK_STORAGE = 'on'
+    const worldWithStorage = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
+    assert.equal(worldWithStorage.env.FEEDBACK_DB.type, 'd1')
+    assert.equal(worldWithStorage.env.FEEDBACK_R2.type, 'r2')
+    assert.equal(worldWithStorage.env.AI.type, 'ai')
+
+    const publishScript = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
+    assert.match(publishScript, /publish voxelwright https:\/\/voxels\.world dist-world/)
+  } finally {
+    if (prevFeedbackStorage === undefined) delete process.env.FEEDBACK_STORAGE
+    else process.env.FEEDBACK_STORAGE = prevFeedbackStorage
+  }
 })
 
 test('the two zahynailo-realm rules use only Free-plan constructs and redirect only realm queries at /', () => {
