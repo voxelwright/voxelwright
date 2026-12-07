@@ -7,7 +7,7 @@ Two Cloudflare Workers serve everything public. **`voxelwright`** serves the San
 
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
-| `voxelwright` | voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
+| `voxelwright` | voxels.world, www.voxels.world, voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
 | `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
@@ -101,7 +101,7 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 
 ## Community pin-reporting
 
-`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores raw blobs in R2 (`FEEDBACK_R2`) and report metadata plus `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, migration `deploy/migrations/0001_feedback.sql`), and returns `202 Accepted`. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`. All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` is gated by Cloudflare Zero Trust Access (`deploy/access.mjs`) and returns multi-city hotspots keyed by `(city_id, grid_cell)` with `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
+`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores raw blobs in R2 (`FEEDBACK_R2`) and report metadata plus `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, migration `deploy/migrations/0001_feedback.sql`), and returns `202 Accepted`. In `deploy/cloudflare.config.ts`, the `FEEDBACK_DB`, `FEEDBACK_R2`, and `AI` bindings are gated behind `FEEDBACK_STORAGE=on` (requiring R2 enabled on the Cloudflare account, provisioned resources, and matching API token scopes); when unbound, `/api/feedback` returns `503` and clients queue submissions offline in IndexedDB. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`. All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` is gated by Cloudflare Zero Trust Access (`deploy/access.mjs`) and returns multi-city hotspots keyed by `(city_id, grid_cell)` with `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
 
 ## The data bundle
 
@@ -171,7 +171,7 @@ Changing the workflow, the environment or the redirects changes what the public 
 [publish.sh](https://github.com/voxelwright/voxelwright/blob/main/deploy/publish.sh) then deploys `voxelwright` and `zahynailo` side by side, each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes both into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
 
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
-2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for voxelwright.world, and `/`, `/blog/` and `/blog/feed.xml` for zahynailo.dev.
+2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for voxels.world, and `/`, `/blog/` and `/blog/feed.xml` for zahynailo.dev.
 3. For voxelwright.world, the manifest arrives with `Content-Encoding: br` and the same length as its `.br` file in `dist-world`.
 
 If a check fails after the upload, the script runs `wrangler rollback` for that Worker. Each outcome, and the traffic status after an error, goes to the Actions summary. The two are independent: a failure on one rolls back only that Worker and leaves the other on its new version, and the step fails if either failed. `publish.sh` reads `GITHUB_SHA` and `GITHUB_STEP_SUMMARY` and uses GNU `stat`, so it runs only in Actions.

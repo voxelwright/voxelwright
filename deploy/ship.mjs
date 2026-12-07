@@ -46,7 +46,7 @@ export function buildPlan(opts, sha) {
     steps.push({ label: 'assemble deploy folders', cmd: process.execPath, args: ['deploy/assemble.mjs'], cwd: repo })
   }
   if (opts.world) {
-    steps.push({ label: 'deploy voxelwright.world', cmd: 'npx', args: ['cf', 'deploy', '--mode', 'world', '--message', sha], cwd: here })
+    steps.push({ label: 'deploy voxels.world', cmd: 'npx', args: ['cf', 'deploy', '--mode', 'world', '--message', sha], cwd: here })
   }
   if (opts.site) {
     steps.push({ label: 'deploy zahynailo.dev', cmd: 'npx', args: ['cf', 'deploy', '--message', sha], cwd: here })
@@ -57,18 +57,18 @@ export function buildPlan(opts, sha) {
 async function verifyLive(opts) {
   if (opts.world) {
     const pinned = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8'))
-    const ptrRes = await fetch('https://voxelwright.world/current.json', { cache: 'no-store' })
-    if (!ptrRes.ok) throw new Error(`https://voxelwright.world/current.json returned HTTP ${ptrRes.status}`)
+    const ptrRes = await fetch('https://voxels.world/current.json', { cache: 'no-store' })
+    if (!ptrRes.ok) throw new Error(`https://voxels.world/current.json returned HTTP ${ptrRes.status}`)
     const livePtr = await ptrRes.json()
     if (livePtr.release !== pinned.release) {
       throw new Error(`live release ${livePtr.release} differs from pinned ${pinned.release}`)
     }
-    const mapRes = await fetch('https://voxelwright.world/bay/map.bin', { method: 'HEAD', headers: { 'Accept-Encoding': 'br' } })
-    if (!mapRes.ok) throw new Error(`https://voxelwright.world/bay/map.bin returned HTTP ${mapRes.status}`)
-    const weatherRes = await fetch('https://voxelwright.world/weather')
-    if (!weatherRes.ok) throw new Error(`https://voxelwright.world/weather returned HTTP ${weatherRes.status}`)
-    console.log(`live ok: voxelwright.world pinned to ${livePtr.release.slice(0, 12)}, /bay/map.bin 200, /weather 200`)
-    execFileSync(process.execPath, ['test/sf-live.mjs', '--url', 'https://voxelwright.world/'], { cwd: join(repo, 'engine'), stdio: 'inherit' })
+    const mapRes = await fetch('https://voxels.world/bay/map.bin', { method: 'HEAD', headers: { 'Accept-Encoding': 'br' } })
+    if (!mapRes.ok) throw new Error(`https://voxels.world/bay/map.bin returned HTTP ${mapRes.status}`)
+    const weatherRes = await fetch('https://voxels.world/weather')
+    if (!weatherRes.ok) throw new Error(`https://voxels.world/weather returned HTTP ${weatherRes.status}`)
+    console.log(`live ok: voxels.world pinned to ${livePtr.release.slice(0, 12)}, /bay/map.bin 200, /weather 200`)
+    execFileSync(process.execPath, ['test/sf-live.mjs', '--url', 'https://voxels.world/'], { cwd: join(repo, 'engine'), stdio: 'inherit' })
   }
   if (opts.site) {
     for (const url of ['https://zahynailo.dev/', 'https://zahynailo.dev/blog/']) {
@@ -91,7 +91,7 @@ async function main() {
     throw new Error('working tree has uncommitted changes (commit first, or pass --allow-dirty)')
   }
   const eggMedia = resolveEggMedia(opts)
-  console.log(`ship ${sha.slice(0, 8)}: targets=${[opts.world && 'voxelwright.world', opts.site && 'zahynailo.dev'].filter(Boolean).join(', ')}, egg media=${eggMedia ? 'included' : 'procedural-only'}`)
+  console.log(`ship ${sha.slice(0, 8)}: targets=${[opts.world && 'voxels.world', opts.site && 'zahynailo.dev'].filter(Boolean).join(', ')}, egg media=${eggMedia ? 'included' : 'procedural-only'}`)
   const steps = buildPlan(opts, sha)
   if (opts.dryRun) {
     for (const s of steps) console.log(`  [dry-run] (${s.cwd === here ? 'deploy' : 'repo'}) ${s.cmd} ${s.args.join(' ')}`)
