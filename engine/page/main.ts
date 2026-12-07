@@ -2018,7 +2018,9 @@ async function main() {
   const carplay = features.get('carplay')
   let feedback: FeedbackUi | null = null
   let realmUiRef: { readonly settingsOpen: boolean } | null = null
-  let paused = false, saying = ''
+  let paused = false, saying = '', wasMenuPaused = false
+  const MENU_MODES = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
+  const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(realmUiRef?.settingsOpen) || MENU_MODES.has(controls.top))
   /** Parts of a frame left out, by name, for finding what a slow frame is spent on: pieces, crumbs, puffs, flames, spoil. */
   const off = new Set<string>()
   // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.mjs, #704.)
@@ -2397,18 +2399,25 @@ async function main() {
     // Riding a thing, the eye goes where it goes; otherwise where the keys take it.
     const ph = playHooks
     if (!headlessSession) controls.poll?.(dt)
-    shot?.before?.()
-    ph?.drawAhead(now)
-    if (!resetInProgress && !interiorSys?.frame(dt) && !(ph?.alive.frame(dt) ?? false) && !(ph?.me.frame(dt) ?? false)) walk(dt)
-    ph?.stuntHud.frame(dt)
-    phoneOs?.frame(dt)
-    shot?.after(dt)
+    const menuPaused = isMenuPaused()
+    if (wasMenuPaused && !menuPaused && ticking && tickSentAt > 0) tickSentAt = began
+    wasMenuPaused = menuPaused
     const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
-    if (!discontinuity) steer(budget, gap, resting)
-    // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
-    ph?.stepSpells(dt)
+    if (!menuPaused) {
+      shot?.before?.()
+      ph?.drawAhead(now)
+      if (!resetInProgress && !interiorSys?.frame(dt) && !(ph?.alive.frame(dt) ?? false) && !(ph?.me.frame(dt) ?? false)) walk(dt)
+      ph?.stuntHud.frame(dt)
+      phoneOs?.frame(dt)
+      shot?.after(dt)
+      if (!discontinuity) steer(budget, gap, resting)
+      // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
+      ph?.stepSpells(dt)
+    } else {
+      controls.turn()
+    }
     /** How fast the world goes this frame (`worldPace`). */
-    const worldRate = ph ? ph.worldPace() : tempo.rate
+    const worldRate = menuPaused ? 0 : (ph ? ph.worldPace() : tempo.rate)
     // The features' frame (feature-registry.ts): written in place, then each feature's fixed steps and tick.
     {
       const f = engineFrame, tel = ph?.alive.telemetry ?? null
@@ -2419,7 +2428,7 @@ async function main() {
       if (tel) { drivingNow.kmh = tel.kmh; drivingNow.slip = tel.slip; drivingNow.drifting = tel.drifting; f.driving = drivingNow } else f.driving = null
       f.rain = march.rain; f.dark = march.lights; f.indoors = Boolean(interiorSys?.active)
       // The darkroom podium stage holds the page's features (the delivery shift, racing) still, as it did before the registry (#584).
-      if (!podiumActive) features.tick()
+      if (!podiumActive && !menuPaused) features.tick()
     }
     if (rewind) {
       if (rewindPrevClock !== null) soloSimTime += rewind.clock - rewindPrevClock
@@ -2435,16 +2444,18 @@ async function main() {
     eyeWas = v.eye
     march.roofed = roomedBy(dt, eyeSpeed)
     staffRef?.frame(v)
-    ears?.frame(v.eye, pose.yaw, dt)
-    ph?.getMagic()?.step(dt)
-    ph?.grip.frame()
-    ph?.ownHold(v)
+    ears?.frame(v.eye, pose.yaw, menuPaused ? 0 : dt)
+    if (!menuPaused) {
+      ph?.getMagic()?.step(dt)
+      ph?.grip.frame()
+      ph?.ownHold(v)
+    }
     lap('steer')
     const indoors = Boolean(interiorSys?.active)
     // (Never last frame's: their skins may have been released since.)
     streetMeshCars = []
     if (!resetInProgress) {
-      ph?.fallOn(dt)
+      if (!menuPaused) ph?.fallOn(dt)
       lap('fallOn')
       if (!indoors) {
         if (resetWarmFrames > 0) {
@@ -3502,7 +3513,7 @@ async function main() {
         choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
         && !navigator.webdriver && !document.hidden
         && (!first || first.engaged) && !mapSys?.opaque && !globalThis.VW_LANDING && !podiumActive
-        && !interiorSys?.active && !paused && !resetInProgress && resetWarmFrames === 0
+        && !interiorSys?.active && !paused && !menuPaused && !resetInProgress && resetWarmFrames === 0
         && seen.near > 0 && world.stats.stale === 0 && (now - lastColdShadeDrawAt > 4000),
       )
       settlerSample.tier = activeTier
@@ -5157,7 +5168,7 @@ async function main() {
    * How fast the world goes: its own pace (a shared world's), times the spells', times a race's Zone (features/racing.ts
    * `timeScale`). The one product every clock of the world reads; the racing mix hears the Zone from it alone.
    */
-  const worldPace = () => tempo.rate * spellRate * (racing?.timeScale ?? 1)
+  const worldPace = () => (isMenuPaused() ? 0 : tempo.rate * spellRate * (racing?.timeScale ?? 1))
   /** Bodies asleep with nothing under them, as the mover last counted them (#370): for the flight recorder. */
   let asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null = null
   /** T went down for time while the hands held nothing to throw (hands.ts takes T then): held, time is wound back. */
@@ -6204,7 +6215,7 @@ async function main() {
     const middle = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
     return { march: middle(alone), withFar: middle(both), withFog: fogged.length ? middle(fogged) : null, size: [canvas.width, canvas.height], ...farModel.stats }
   }
-  Object.assign((globalThis as unknown as { engine: object }).engine, { fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses, pause: (on: boolean) => { paused = on } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses, pause: (on: boolean) => { paused = on }, get menuPaused() { return isMenuPaused() } })
   // How thick the marine layer is, 0 to 1 (fog.ts): a property, as the hour and the rain are.
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'fog', { get: () => marine.strength, set: (v: number) => { marine.strength = Math.max(0, Math.min(1, v)) } })
 
@@ -7272,7 +7283,7 @@ async function main() {
       }),
       tileFails: () => tally.failed,
       tileLastError: () => tally.lastError,
-      perf: () => ({ frameMs, gpuMs, cpuMs, workCpuMs, presentWaitMs, scale, bodies, loose: loose(), burning, resting, paused, mapOpen: !!mapSys?.opaque, firstStill: firstStill(), asleepUnsupported }),
+      perf: () => ({ frameMs, gpuMs, cpuMs, workCpuMs, presentWaitMs, scale, bodies, loose: loose(), burning, resting, paused: paused || isMenuPaused(), mapOpen: !!mapSys?.opaque, firstStill: firstStill(), asleepUnsupported }),
       settings: () => ({ hour, rain: march.rain, fog: marine.strength, graphics: activeTier, hud: (globalThis as unknown as { engine?: { playHud?: { mode: string | null } } }).engine?.playHud?.mode ?? null }),
       clock: () => folkClock.now(),
       groundAt: (x, z) => core.ground_at(x, z),
