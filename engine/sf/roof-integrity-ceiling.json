@@ -1,0 +1,12 @@
+{
+  "release": "02c622eb00f2",
+  "note": "City-wide SF L0 roof & steep-lot integrity ratchet (#868). Fails if any category regresses above max.",
+  "max": {
+    "ruinedBuildingsUnique": 47500,
+    "eaveCliffs": 16900,
+    "sawtoothEdges": 9450,
+    "roofCraters": 36100,
+    "slicedWindows": 3300,
+    "rubbleLots": 1200
+  }
+}
