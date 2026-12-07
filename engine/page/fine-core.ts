@@ -141,26 +141,30 @@ export function getFineCore(): FineCore | null {
   return active
 }
 
-/** Asynchronously instantiates `./core.wasm` for Web Workers (or returns the already-registered instance). */
-export function loadFineCore(): Promise<FineCore | null> {
+/** Asynchronously instantiates `./core.wasm` (or a pre-compiled `WebAssembly.Module`) for Web Workers, or returns the already-registered instance. */
+export function loadFineCore(module?: WebAssembly.Module | null): Promise<FineCore | null> {
   if (active) return Promise.resolve(active)
   const sync = getFineCore()
   if (sync) return Promise.resolve(sync)
   if (!loading) {
     loading = (async () => {
       try {
-        const url = new URL('./core.wasm', import.meta.url)
         let inst: WebAssembly.Instance
-        if (typeof WebAssembly.instantiateStreaming === 'function') {
-          try {
-            inst = (await WebAssembly.instantiateStreaming(fetch(url))).instance
-          } catch {
+        if (module) {
+          inst = await WebAssembly.instantiate(module, {})
+        } else {
+          const url = new URL('./core.wasm', import.meta.url)
+          if (typeof WebAssembly.instantiateStreaming === 'function') {
+            try {
+              inst = (await WebAssembly.instantiateStreaming(fetch(url))).instance
+            } catch {
+              const bytes = await (await fetch(url)).arrayBuffer()
+              inst = (await WebAssembly.instantiate(bytes)).instance
+            }
+          } else {
             const bytes = await (await fetch(url)).arrayBuffer()
             inst = (await WebAssembly.instantiate(bytes)).instance
           }
-        } else {
-          const bytes = await (await fetch(url)).arrayBuffer()
-          inst = (await WebAssembly.instantiate(bytes)).instance
         }
         if (hasFineExports(inst.exports)) { active = inst.exports; loadError = null }
         else loadError = 'core.wasm missing fine exports'

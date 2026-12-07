@@ -96,7 +96,12 @@ function loadSw({ version = 'abc123def456', precache = ['/', '/manifest.webmanif
     await Promise.all(waits)
     return { handled: true, response }
   }
-  return { stores, caches, dispatchLifecycle, dispatchFetch, state: () => ({ skipped, claimed }) }
+  const dispatchMessage = async (data) => {
+    const waits = []
+    for (const fn of listeners.get('message') ?? []) fn({ data, waitUntil: (p) => waits.push(p) })
+    await Promise.all(waits)
+  }
+  return { stores, caches, dispatchLifecycle, dispatchFetch, dispatchMessage, state: () => ({ skipped, claimed }) }
 }
 
 test('install precaches shell files and activate prunes older shell caches without touching releases', async () => {
@@ -293,4 +298,35 @@ test('/releases/* without Content-Length caches cleanly and survives cache quota
   const second = await sw.dispatchFetch('https://voxelwright.world/releases/abcdef0123456789/tiles/0/208_264.bay')
   assert.equal(second.response.status, 200)
   assert.deepEqual(new Uint8Array(await second.response.arrayBuffer()), payload)
+})
+
+test('MARK_VERIFIED tags /releases/* cache hits with X-VW-Verified and EVICT_RELEASE_ASSET purges corrupt entries', async () => {
+  const payload = new Uint8Array([9, 8, 7, 6])
+  const sha = 'a'.repeat(64)
+  let fetches = 0
+  const sw = loadSw({
+    fetchImpl: async () => {
+      fetches++
+      return new Response(payload, { status: 200, headers: { 'Content-Length': String(payload.byteLength) } })
+    },
+  })
+  const url = 'https://voxelwright.world/releases/abcdef0123456789/tiles/0/209_264.bay'
+  const first = await sw.dispatchFetch(url)
+  assert.equal(first.response.headers.get('x-vw-verified'), null, 'initial network fetch is never pre-marked verified')
+  assert.equal(fetches, 1)
+
+  const unverifiedHit = await sw.dispatchFetch(url)
+  assert.equal(unverifiedHit.response.headers.get('x-vw-verified'), null, 'unverified cache hit stays unmarked until client confirms SHA-256')
+  assert.equal(fetches, 1)
+
+  await sw.dispatchMessage({ type: 'MARK_VERIFIED', url, sha256: sha })
+  const verifiedHit = await sw.dispatchFetch(url)
+  assert.equal(verifiedHit.response.headers.get('x-vw-cache'), 'hit')
+  assert.equal(verifiedHit.response.headers.get('x-vw-verified'), sha, 'verified cache hit carries confirmed SHA-256 header')
+  assert.equal(fetches, 1)
+
+  await sw.dispatchMessage({ type: 'EVICT_RELEASE_ASSET', url })
+  const refetched = await sw.dispatchFetch(url)
+  assert.equal(refetched.response.headers.get('x-vw-verified'), null, 'evicted asset re-fetches from network without verified header')
+  assert.equal(fetches, 2)
 })

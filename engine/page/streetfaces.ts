@@ -40,7 +40,10 @@ type AskMsg = {
 
 const worker = self as unknown as Worker
 let coreReady = false
-const boot = loadFineCore().finally(() => { coreReady = true })
+const sharedWasm = new URLSearchParams(globalThis.location?.search ?? '').get('wasm') === '1'
+let wasmCame: (m: WebAssembly.Module | null) => void = () => {}
+const wasmReady = sharedWasm ? new Promise<WebAssembly.Module | null>((r) => (wasmCame = r)) : Promise.resolve(null)
+const boot = wasmReady.then((mod) => loadFineCore(mod)).finally(() => { coreReady = true })
 let chain: Promise<void> = boot.then(() => {})
 
 function handle(data: AskMsg) {
@@ -126,8 +129,13 @@ function handle(data: AskMsg) {
   worker.postMessage({ key, faces: made, filled }, [made.buffer])
 }
 
-self.onmessage = (e: MessageEvent<AskMsg>) => {
-  const data = e.data
+self.onmessage = (e: MessageEvent<AskMsg | { wasm?: WebAssembly.Module | null }>) => {
+  const raw = e.data
+  if (raw && typeof raw === 'object' && 'wasm' in raw && !('key' in raw)) {
+    wasmCame(raw.wasm ?? null)
+    return
+  }
+  const data = raw as AskMsg
   const run = () => {
     try {
       handle(data)
