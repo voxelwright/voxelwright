@@ -100,6 +100,10 @@ check('primary text inputs declare >= 16px font size unconditionally', () => {
   const dsTs = read('page/delivery-ui.ts')
   const dsPx = ruleFontPx(dsTs, /\.ds-chat-input\s*\{([^}]+)\}/)
   assert.ok(dsPx >= 16, `.ds-chat-input font is ${dsPx}px`)
+
+  const mmTs = read('page/minimap.ts')
+  const wmPx = ruleFontPx(mmTs, /#world-map\s+\.wm-search-input\s*\{([^}]+)\}/)
+  assert.ok(wmPx >= 16, `.wm-search-input font is ${wmPx}px`)
 })
 
 // ── 3. Zero transition: all & Voxelmorphism 2.0 kit accessibility hooks ──
@@ -107,19 +111,60 @@ const hwCss = read('kit/css/hardware-v2.css')
 
 const stripCssComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
 
-check('no transition: all in index.html, hardware-v2.css, or Surface 1 HUD modules', () => {
-  for (const rel of ['page/index.html', 'kit/css/hardware-v2.css', 'page/play-hud.ts', 'page/radial.ts', 'page/pillars-ui.ts', 'page/garage-ui.ts']) {
+const ALL_SURFACES = [
+  'page/index.html',
+  'kit/css/hardware-v2.css',
+  'page/play-hud.ts',
+  'page/radial.ts',
+  'page/pillars-ui.ts',
+  'page/garage-ui.ts',
+  'page/realm-ui.ts',
+  'page/podium-ui.ts',
+  'page/phone.ts',
+  'page/delivery-ui.ts',
+  'page/summon.ts',
+  'page/radio-ui.ts',
+  'page/carplay.ts',
+  'page/minimap.ts',
+  'page/map-search.ts',
+  'sound/workbench/public/styles.css',
+]
+
+check('no transition: all across all 6 rebuilt UI surfaces', () => {
+  for (const rel of ALL_SURFACES) {
     assert.doesNotMatch(stripCssComments(read(rel)), /\btransition\s*:\s*all\b/i, `found transition: all in ${rel}`)
   }
 })
 
-check('legacy neon pink (#ff4fa0) removed from Surface 1 HUD modules and hollow gimbal stays open under reduced transparency', () => {
-  for (const rel of ['page/index.html', 'page/play-hud.ts', 'page/radial.ts', 'page/pillars-ui.ts', 'page/garage-ui.ts']) {
+check('legacy neon pink (#ff4fa0) removed from rebuilt UI modules and hollow gimbal stays open under reduced transparency', () => {
+  for (const rel of ALL_SURFACES) {
     assert.doesNotMatch(read(rel), /#ff4fa0/i, `legacy pink #ff4fa0 found in ${rel}`)
   }
   const ph = read('page/play-hud.ts')
   assert.match(ph, /#realm \.float\s*\{[^}]*background:\s*transparent\s*!important/)
   assert.match(ph, /\.gimbal-ring \.gr-outer\s*\{[^}]*fill:\s*none\s*!important/)
+})
+
+check('Settings console matches e.code === Escape, yields to Phone OS, hides .fold when open, and respects safe-area insets', () => {
+  const rui = read('page/realm-ui.ts')
+  assert.match(rui, /e\.key\s*===\s*'Escape'\s*\|\|\s*e\.code\s*===\s*'Escape'/)
+  assert.match(rui, /if\s*\(!panel\.hidden\s*&&\s*html\.classList\.contains\('phone-open'\)\)/)
+  assert.match(rui, /html:not\(\.first\)\s+#realm\.open\s*>\s*\.fold\s*\{[^}]*pointer-events:\s*none/)
+  assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-left,\s*0px\)[^}]*env\(safe-area-inset-right,\s*0px\)/)
+  assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)[^}]*env\(safe-area-inset-bottom,\s*0px\)/)
+  assert.doesNotMatch(rui, /max-block-size:\s*calc\(100dvh\s*-\s*\d+px\)/)
+})
+
+check('direct-launched docked Radio closes Phone OS instead of stranding players on Phone Home', () => {
+  const radioUi = read('page/radio-ui.ts')
+  assert.match(radioUi, /let openedPhoneForRadio = false/)
+  assert.match(radioUi, /if\s*\(openedPhoneForRadio\)\s*\{[^}]*phone\.closePhone\(\)/)
+})
+
+check('touch 36px phone and radio keys vertically center with 44px Settings gear', () => {
+  const phoneTs = read('page/phone.ts')
+  assert.match(phoneTs, /\[data-panel="phone-trigger"\]\s*\{\s*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*18px\)/)
+  assert.match(phoneTs, /html:has\(\[data-panel="phone-trigger"\]\)\s*\[data-panel="radio-trigger"\]\s*\{\s*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*18px\)/)
 })
 
 check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-transparency/contrast/motion', () => {

@@ -132,6 +132,9 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
+    if (self.registration?.navigationPreload) {
+      await self.registration.navigationPreload.enable().catch(() => {})
+    }
     const names = await caches.keys()
     await Promise.all(
       names
@@ -156,10 +159,11 @@ self.addEventListener('message', (event) => {
   }
 })
 
-async function handleNavigate(request) {
+async function handleNavigate(request, event) {
   const cache = await caches.open(SHELL_CACHE)
   try {
-    const res = await fetch(request)
+    const preloaded = event?.preloadResponse ? await event.preloadResponse : null
+    const res = preloaded ?? await fetch(request)
     if (res.ok && new URL(request.url).pathname === '/') {
       void cache.put('/', res.clone())
     }
@@ -272,7 +276,7 @@ self.addEventListener('fetch', (event) => {
   if (pathname === '/sw.js' || /\.(?:mp4|m4a)$/i.test(pathname)) return
 
   if (request.mode === 'navigate') {
-    event.respondWith(handleNavigate(request))
+    event.respondWith(handleNavigate(request, event))
     return
   }
   if (pathname === '/current.json') {
@@ -291,8 +295,8 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(handleWeather(request, event))
     return
   }
-  // Content-hashed loader images, bundled JS/WASM chunks and hashed kit stylesheet: cache-first.
-  if (/^\/loading-[^/]+\.webp$/.test(pathname) || pathname.startsWith('/assets/') || /^\/kit\/voxelmorphism-[0-9a-f]+\.css$/.test(pathname)) {
+  // Content-hashed loader images/posters/postcards, bundled JS/WASM chunks and hashed kit stylesheet: cache-first.
+  if (/^\/(?:loading|loader)-[^/]+\.webp$/.test(pathname) || pathname.startsWith('/assets/') || /^\/kit\/voxelmorphism-[0-9a-f]+\.css$/.test(pathname)) {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL_CACHE)
       const hit = await cache.match(request)

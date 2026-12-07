@@ -187,7 +187,7 @@ try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field'
 /** Keys, pointer and touch (input.ts), and what is shown over the picture (hud.ts): the one owner of each. */
 const controls = input(canvas, { phone, useButton: document.querySelector('#boom') })
 const over = hud(controls)
-const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms) })
+const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })
 
 /** Cells in a metre. */
 const M = 10
@@ -212,6 +212,8 @@ const flying = !LOCAL && !stageWorkbench && (query.get('fly') ?? (location.pathn
 let explores: (() => void) | null = null, explored = false
 /** The GPU device is gone (`onLost`): no frame is drawn again. */
 let lost = false
+/** Why the device was lost (`reason: message`), for `burst` and the ledger (#704). */
+let lostWhy = ''
 if (embedded) hear((m) => { if (m.type === 'explore') { if (explores) explores(); else explored = true } })
 
 /**
@@ -305,6 +307,7 @@ async function main() {
   // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
   gpu.onLost((info) => {
     lost = true
+    lostWhy = `${info.reason}: ${info.message}`
     telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
@@ -460,6 +463,17 @@ async function main() {
   const taaAsked = query.has('taa') ? query.get('taa') !== '0' : (savedResPrefs?.setup === 'custom' && typeof savedUpPrefs?.mode === 'string' ? savedUpPrefs.mode !== 'off' : bootSpec.upscale !== 'off')
   const upscalePinned = query.has('taa')
   let upscaleMode: UpscaleMode = hasCompute && taaAsked ? 'tsr' : 'off'
+  /** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
+  const scaleRangeFor = (mode: UpscaleMode, tier: QualityTier = bootTier, fastShade = bootFeatures.fastShade) => {
+    const ultraFloor = tier === 'ultra' && !fastShade
+    const min = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
+    return {
+      min,
+      max: BUDGET.maxRenderScale,
+      quality: BUDGET.qualityRenderScale,
+      driveMin: !ultraFloor && mode === 'tsr' ? BUDGET.driveMinRenderScale : min,
+    }
+  }
   let taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
   let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.30 : 0)
@@ -514,7 +528,7 @@ async function main() {
       taaMeta: bootSpec.taaMeta && !bootFastShade,
     }),
     glow(gpu),
-    taaAsked && hasCompute ? createTaa(device, initMax, { depthHistory: bootSpec.taaMeta && !bootFastShade }) : Promise.resolve<TaaPass | null>(null),
+    taaAsked && hasCompute ? createTaa(device, initMax, { depthHistory: bootSpec.taaMeta && !bootFastShade, prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy' }) : Promise.resolve<TaaPass | null>(null),
     dynShadowsAsked ? createDynamicShadows(device, bootSpec.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
     skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
     volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
@@ -539,7 +553,7 @@ async function main() {
     pendingUpscaleMode = want
     if (taaPass || taaOpening || taaFailed || !hasCompute) return
     const targetSize: [number, number] = [Math.max(initMax[0], canvas.width || 1280), Math.max(initMax[1], canvas.height || 720)]
-    taaOpening = createTaa(device, targetSize, { depthHistory: QUALITY_SPECS[activeTier].taaMeta && !activeFeatures.fastShade }).then(
+    taaOpening = createTaa(device, targetSize, { depthHistory: QUALITY_SPECS[activeTier].taaMeta && !activeFeatures.fastShade, prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy' }).then(
       (pass) => {
         taaPass = pass
         march.setExternalPasses({ taa: pass })
@@ -650,11 +664,13 @@ async function main() {
     resetRestir()
   }
   const resetTaa = () => { taaNeedsReset = true; prevOverlayValid = false; taaPass?.reset(); resetVolumetrics() }
-  const taaGlowSrc: { texture: GPUTexture; color: GPUTextureView; size: [number, number]; allocSize: [number, number] } = {
+  const taaGlowSrc: { texture: GPUTexture; color: GPUTextureView; size: [number, number]; allocSize: [number, number]; bloomSize: [number, number]; bloomAllocSize: [number, number] } = {
     texture: null as unknown as GPUTexture,
     color: null as unknown as GPUTextureView,
     size: [1, 1],
     allocSize: [1, 1],
+    bloomSize: [1, 1],
+    bloomAllocSize: [1, 1],
   }
   // A world that comes to hold finer cells is drawn by a shader that looks into them: made again behind the frames, the old one drawing until it is ready.
   world.onFine = () => { core.fine_cells(1); void march.reshade((wgsl) => wgsl) }
@@ -672,7 +688,7 @@ async function main() {
   if (query.has('far') && farAsked === null) console.warn('?far= names no path of this site: the realm\'s own far model is drawn')
   const [falling, farModel, marine, skyEggs, folk, staff, carWheels, initRestir] = await Promise.all([
     pieces(device, gpu.sceneFormat, march),
-    farOf(device, gpu.sceneFormat, march, farAsked ?? (released?.far ? released.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null)),
+    farOf(device, gpu.sceneFormat, march, farAsked ?? (released?.far ? released.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null), farAsked === null && released?.far ? released.farListing : undefined),
     fog(device, gpu.sceneFormat, march),
     eggSky(device, gpu.sceneFormat, march),
     people(device, gpu.sceneFormat, march),
@@ -837,9 +853,10 @@ async function main() {
     if (ears) run(ears)
     else void startSound().then(run)
   }
-  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.)
-  if (soundEnabled && !globalThis.VW_LANDING) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
-  march.detail = Number(query.get('detail') ?? (bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : 1))
+  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
+  // In a static realm, wait until `nearPicture` so the 40+ AI audio MP3 prefetches never compete with initial world tiles.)
+  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? nearPicture : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
+  march.detail = Number(query.get('detail') ?? (bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
@@ -1103,11 +1120,7 @@ async function main() {
   // sets the blur, which the Motion blur strength scales.
   const pacing = features.start('pacing', {
     tier: budgetTier,
-    scaleRange: {
-      min: bootTier === 'ultra' && !bootFeatures.fastShade ? Math.max(BUDGET.minRenderScale, bootSpec.minRenderScale) : BUDGET.minRenderScale,
-      max: BUDGET.maxRenderScale,
-      quality: BUDGET.qualityRenderScale,
-    },
+    scaleRange: scaleRangeFor(upscaleMode),
     blur: (strength, maxPx) => march.setMotionBlur(strength, maxPx),
     reducedMotion: () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
   })
@@ -1317,6 +1330,7 @@ async function main() {
     taaEnabled = actual !== 'off' && !!taaPass
     if (prev !== actual) {
       resetTaa()
+      pacing.governor.setRange(scaleRangeFor(actual, activeTier, activeFeatures.fastShade))
       telemetry?.event('upscaler_changed', { from: prev, to: actual })
     }
     if (keep) keepUpscaler()
@@ -1366,11 +1380,7 @@ async function main() {
     if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0') ensureGiPass()
     if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0') ensureRestirPass()
     if (!isEnvProbeSize(probeSizeAsked)) void march.setEnvProbeSize(probeSizeFor(tier))
-    pacing.governor.setRange({
-      min: tier === 'ultra' && !features.fastShade ? Math.max(BUDGET.minRenderScale, spec.minRenderScale) : BUDGET.minRenderScale,
-      max: BUDGET.maxRenderScale,
-      quality: BUDGET.qualityRenderScale,
-    })
+    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade))
     if (prev !== tier) telemetry?.event('graphics_changed', { from: prev, to: tier })
     if (keep) try { save.prefs.setItem('village.graphics', tier) } catch { /* this visit only */ }
   }
@@ -2764,6 +2774,8 @@ async function main() {
       taaGlowSrc.color = resolvedView
       taaGlowSrc.size[0] = canvas.width; taaGlowSrc.size[1] = canvas.height
       taaGlowSrc.allocSize[0] = cap[0]; taaGlowSrc.allocSize[1] = cap[1]
+      taaGlowSrc.bloomSize[0] = to.size[0]; taaGlowSrc.bloomSize[1] = to.size[1]
+      taaGlowSrc.bloomAllocSize[0] = to.allocSize[0]; taaGlowSrc.bloomAllocSize[1] = to.allocSize[1]
       blitSrc = pillars ? pillars.applyFrameInterp(encoder, taaGlowSrc, to.size, to.allocSize, [canvas.width, canvas.height], taaReset) : taaGlowSrc
       taaRan = true
       if (taaActive) taaFrame++
@@ -2938,6 +2950,8 @@ async function main() {
    * as a frame is, so its commands go to the GPU while the next is encoded. The world's time moves by what they took.
    */
   const burst = async (n = 24) => {
+    // A lost device draws nothing, and its frames return at once: say so instead of timing them as 0 ms (#704).
+    if (lost) return { frames: 0, ms: NaN, cpuMs: NaN, lost: lostWhy || 'lost' }
     const turn = new MessageChannel()
     const nextTask = () => new Promise<void>((done) => { turn.port1.onmessage = () => done(); turn.port2.postMessage(0) })
     bursting = true
@@ -2947,7 +2961,7 @@ async function main() {
       let cpu = 0
       for (let i = 0; i < n; i++) { const t = performance.now(); frame(t, true); cpu += performance.now() - t; await nextTask() }
       await device.queue.onSubmittedWorkDone()
-      return { frames: n, ms: (performance.now() - t0) / n, cpuMs: cpu / n }
+      return { frames: n, ms: lost ? NaN : (performance.now() - t0) / n, cpuMs: cpu / n, lost: lost ? lostWhy || 'lost' : null }
     } finally { bursting = false; turn.port1.close() }
   }
   /** When the first picture was drawn and when the world round the eye was first whole: ms since the page was asked for. */
@@ -5443,6 +5457,7 @@ async function main() {
   if (LOCAL) void nearPicture.then(() => {
     for (const p of signboards?.planes ?? []) p.begin()
     loading.done()
+    pwa.registerSw()
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
     if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING) {
       const bootGen = setDownGen

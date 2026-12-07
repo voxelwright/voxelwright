@@ -51,8 +51,18 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   froxel fog, `taa.ts` accumulates demodulated irradiance (`color / max(albedo, 0.25)`) and remodulates in `cs_sharpen`.
 - Tone-mapped weights. Karis weights samples by `1 / (1 + luma)`; it "Maintains chroma" and, applied before post,
   gives "No more flickering bloom". Ours resolves in that space.
+- Work per render texel once, not per output pixel (#704). The resolve's inputs are render-size, so every output
+  pixel that lands on a texel re-reads it: 4 times at scale 0.5, 8 at 0.35. `taa.ts` `cs_prepare` runs a `10×10`
+  workgroup-shared tile once per render texel and writes two `rgba32uint` render-size textures (`taa-prepared`:
+  Karis colour f16, 16-bit log depth, face, plane tag, reactive weight and albedo; `taa-prep-stat`: 3×3 YCoCg
+  moments, 5-bit Chebyshev AABB ratios, closest-depth dilated velocity, depth/albedo span and bypass flag).
+  `cs_accumulate` then does an unrolled 2×2 sub-pixel gather and a single stat load per output pixel instead of
+  repeating the 9-tap neighborhood loop. Anything new the resolve reads per tap belongs in `cs_prepare`, not in
+  `cs_accumulate`. `?tsr=legacy` keeps the single pass to compare.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field
-  and post come after, on an already stable image. Anything drawn after TAA is unfiltered (our rain).
+  and post come after, on an already stable image. Bloom scratch (`glow.ts` `bloomSize`/`bloomAllocSize`) still
+  sizes to the render resolution rather than the upscaled output canvas so bloom cost and VRAM shrink with dynamic
+  resolution (#704). Anything drawn after TAA is unfiltered (our rain).
 
 ## The other histories
 

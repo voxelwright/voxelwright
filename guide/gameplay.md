@@ -530,6 +530,15 @@ What the first full pass found and what was done about it is in [#712](https://g
 
 Where 101 South runs on the ground it still follows the measured terrain, with its faults: that is listed in #712 and not fixed yet. The survey opens a deck's side wherever another deck of its level lies against it, at any height, so other ramps and medians beside the route still stand a step apart with no barrier: `engine/test/intro-route.mjs` lists the 21 sides still open that way within 12 m of the line, each with where it is. The drive takes `--lane-offset` to follow a line that many metres right of the route's (negative for left) and no farther out than the middle of the outer lane, so the outer lanes are driven too.
 
+## Interface and hardware finishes
+
+In-game controls use the slim **Voxelmorphism 2.0** hardware layer (`engine/kit/css/hardware-v2.css`, `engine/page/hud-shell.ts`, `engine/page/actions.ts`): real 3D WebGPU voxel parts with local emissive LED/groove bounce (`engine/blocks/pass.ts`) and a matching zero-layout-shift CSS fallback.
+
+- **Unobstructed play:** on desktop on foot, permanent Phone and Radio dock buttons stay hidden until keyboard focus or an unread alert (`ArrowUp` / `P` opens Phone, `N` cycles stations, `Shift+N` opens Radio); the driving cluster shows a slim OLED readout with a 12-segment LED RPM grid; the `Tab` tool wheel is stepped-octagonal; and touch play uses an open hollow thumbstick gimbal that stays transparent even under reduced transparency (`html[data-vx-solid="1"]`).
+- **Four shared hardware finishes:** switch between `alloy`, `walnut`, `smoke`, and `opal` in the five-tab **Settings console (`Esc`)** (`WORLD & SKY`, `GRAPHICS`, `CONTROLS`, `COMFORT`, `AUDIO & SYS`, `engine/page/realm-ui.ts`), saved under `vw.uiFinish` and persisted alongside custom keybinds (`vw.keybinds.v1`), retired first-run cues (`vw.cuesRetired.v1`), and comfort/accessibility flags (`vw.uiAccess.v1`). Opening the phone stows Settings automatically so overlays never collide.
+- **Titanium Phone OS (`ArrowUp` / `P`):** hosts DoorSmash, Valet (garage/summon), and the unified Radio app (with CarPlay alignment while driving), using warm charcoal/cream titanium chrome and 1:1 swipe-to-stow momentum (`engine/page/phone.ts`, `delivery-ui.ts`, `summon.ts`, `radio-ui.ts`, `carplay.ts`).
+- **Hybrid minimap and SF map (`M`):** a compact bolted hardware bezel (`164×102` desktop, `110×66` phone landscape, `104×64` portrait) opens onto a calm dark-slate 2D/3D cartographic map with monochrome SVG POI pins, unconditional `16px` search (`/`), horizontally scrollable category chips, and a draggable bottom sheet on mobile (`engine/page/minimap.ts`, `map-search.ts`).
+
 ## What the game remembers
 
 The game keeps one save in this browser: a single `localStorage` entry, `voxelwright.save`, owned by `engine/page/save.ts`. Nothing leaves the browser, and another browser or device starts fresh.
@@ -607,8 +616,8 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `lobbies=1`, `master=`, `lobby=` | Both | Find and join lobbies through a master server |
 | `fly=1`, `breaks=0`, `seconds=` | Server | The measuring flight (the default at `/`) and its settings |
 | `shadows=0`, `mirrors=0`, `maps=0`, `heat=1`, `flat=1` | Both | Drawing switches, as the keys give |
-| `sky_lut=0`, `vol_clouds=0`, `froxel_fog=0`, `dyn_shadows=0`, `cluster_lights=0` | Both | Diagnostic fallbacks disabling physical sky LUTs, volumetric 3D clouds, froxel volumetric fog, dynamic-object shadows, or 3D clustered local lights ([the page](/engine-page#concepts)) |
-| `gi=0`, `gi=1`, `restir=0`, `restir=1` | Both | Disable (`0`) or force (`1`) live Voxel-Native 3D Clipmap GI + SVGF and ReSTIR-DI 64-tree shadowed local lights (default ON on High preset, off on Low/Medium; ReSTIR-DI is skipped at 0 ms whenever 0 local lights are active) |
+| `sky_lut=0`, `vol_clouds=0`, `froxel_fog=0`, `dyn_shadows=0`, `cluster_lights=0`, `tsr=legacy` | Both | Diagnostic fallbacks disabling physical sky LUTs, volumetric 3D clouds, froxel volumetric fog, dynamic-object shadows, 3D clustered local lights, or prepared TSR (`cs_prepare`/`cs_accumulate`, falling back to legacy `cs_resolve`) ([the page](/engine-page#concepts)) |
+| `gi=0`, `gi=1`, `restir=0`, `restir=1` | Both | Disable (`0`) or force (`1`) live Voxel-Native 3D Clipmap GI + SVGF and ReSTIR-DI 64-tree shadowed local lights (default ON on High/Ultra presets, off on Min/Med; ReSTIR-DI is skipped at 0 ms whenever 0 local lights are active) |
 | `scale`, `detail`, `rest=0`, `suntiles`, `ahead=0` | Both | Fixed resolution scale (0.25 to 1.5), march detail, no resting at 30 fps when still, a fixed number of sun-map tiles a frame ([the sun's share](/engine-page#the-suns-share-of-a-frame)), bodies drawn as the mover last said them ([where a moving thing is drawn](/engine-page#where-a-moving-thing-is-drawn)) |
 | `bricks`, `finesun`, `fine`, `levels`, `pool`, `grid`, `workers` | Both | World size and finer cells, for measuring (`fine` 0 to 2, `workers` 1 to 8, `pool` 16 to 2048 MiB) |
 | `panes`, `through`, `tries`, `fog`, `walk=loop` | Both | Glass, finer-cell and sea-fog settings, and a march variant, for measuring |
@@ -631,7 +640,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Stunts | `engine/page/stunts.ts` | `engine/test/stunts.mjs` |
 | The save, what the game remembers | `engine/page/save.ts`, `engine/page/remember.ts`, `engine/page/realm-ui.ts` (Saved game) | `engine/test/save.mjs`, `engine/test/save-page.mjs` |
 | Traffic & robotaxis | `engine/page/street.ts`, `engine/page/robotaxi-services.ts`, `engine/page/ojai-sculpt.ts`, `engine/page/robotaxi.ts` | `engine/test/street.mjs`, `engine/test/crash-stack.mjs`, `engine/test/sf-robotaxi.mjs` |
-| HUD | `engine/page/hud.ts`, `engine/page/play-hud.ts`, `engine/page/radial.ts` | `engine/test/sf-hud.mjs`, `engine/test/feedback-anomalies.mjs` |
+| HUD | `engine/page/hud.ts`, `engine/page/hud-shell.ts`, `engine/page/actions.ts`, `engine/page/play-hud.ts`, `engine/page/radial.ts` | `engine/test/ui-gates.mjs`, `engine/test/hud-ui.mjs`, `engine/test/hud-thumb-keys.mjs`, `engine/test/sf-hud.mjs`, `engine/test/feedback-anomalies.mjs` |
 | Map and GPS | `engine/page/minimap.ts`, `engine/page/map-search.ts`, `engine/page/gps.ts` | `engine/test/sf-map.mjs`, `engine/test/map-search.mjs` |
 | Gamepad | `engine/page/gamepad.ts` | `engine/test/gamepad.mjs` |
 | Sky and weather | `engine/page/modes.ts`, `engine/page/almanac.ts`, `engine/page/weather.ts` | `engine/test/almanac.mjs`, `engine/test/sf-modes.mjs` |
