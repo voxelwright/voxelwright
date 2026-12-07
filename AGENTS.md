@@ -61,6 +61,7 @@ shape comes from (#262).
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.
 - Track work in GitHub issues. Branches use `feature/`. Commit subjects use
   `[#<issue>] <change>`.
+- **GitHub issue triggers (`run-agent`):** Adding the `run-agent` label to a `zahynailo`-authored issue fires T3 Code's webhook launcher to spawn a fresh top-level worktree thread off `origin/main` (honoring optional `Model:` / `Effort:` lines at the top of the issue body). When the owner tells an agent in T3 that a task/wave is done or to start the next issue/wave, close the finished issue (if tracked) and set `run-agent` (`gh issue edit <n> --remove-label queued --add-label run-agent`). To auto-chain milestones between engineering waves, put `next-wave: <Next Milestone Title>` in the current milestone's description and label the next milestone's issues `queued`; `.github/workflows/wave-trigger.yml` swaps `queued` → `run-agent` when the current milestone reaches 0 open issues.
 - The lead decides, builds or delegates, and merges to main. Builders write
   code in their own worktrees.
 - A change lands when the lead has run the changed flow and the checks that
