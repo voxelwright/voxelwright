@@ -4684,29 +4684,30 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             // Physically balanced sun-to-sky cache ratio: midday open-sky GI matches ~25% of direct sun
             // (Filament 25k/105k lx) so shaded canopies, street shadows, and windowed rooms stay lit without
             // the old 34% outdoor+ROOM_LIGHT ambient floor, while sealed rooms stay exact 0 (#407).
-            const sunScale = 7.2 + 4.8 * hDay
+            const golden = low * hDay * (1 - Math.max(rain, cloud))
+            const sunScale = (7.2 + 4.8 * hDay) * (1 + 0.35 * golden)
             giSunIrrBuf[0] = f[lb] * sunScale
             giSunIrrBuf[1] = f[lb + 1] * sunScale
             giSunIrrBuf[2] = f[lb + 2] * sunScale
             const skyZenDay = 1.08 + 0.92 * hDay
-            // Keep GI zenith neutral-cool slate in shadow (avoid lavender/cobalt cast) while warming horizon bounce (#810).
-            const golden = low * hDay * (1 - Math.max(rain, cloud))
-            giSkyZenithBuf[0] = f[lb + 4] * (1 - 0.02 * golden) * skyZenDay
-            giSkyZenithBuf[1] = f[lb + 5] * skyZenDay
-            giSkyZenithBuf[2] = f[lb + 6] * (1 + 0.03 * golden) * skyZenDay
+            // During clear golden hour, keep GI zenith warm-neutral (avoid dusk cooling/darkening on shaded streets)
+            // and boost sunlit-facade and amber-horizon bounce into shaded canyons (#810).
+            giSkyZenithBuf[0] = f[lb + 4] * (1 + 0.14 * golden) * skyZenDay
+            giSkyZenithBuf[1] = f[lb + 5] * (1 + 0.07 * golden) * skyZenDay
+            giSkyZenithBuf[2] = f[lb + 6] * (1 - 0.05 * golden) * skyZenDay
             const skyHorDay = 1.04 + 1.56 * hDay
-            const horWarm = 0.30 * golden
+            const horWarm = 0.42 * golden
             const baseHorR = (f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)
             const baseHorG = (f[lb + 5] * 0.62 + f[lb + 13] * 0.38 * 1.01) * hDay + f[lb + 5] * (1 - hDay)
             const baseHorB = (f[lb + 6] * 0.62 + f[lb + 14] * 0.38 * 0.84) * hDay + f[lb + 6] * (1 - hDay)
-            giSkyHorizonBuf[0] = (baseHorR * (1 - horWarm) + f[lb + 16] * horWarm * 0.52) * skyHorDay
-            giSkyHorizonBuf[1] = (baseHorG * (1 - horWarm) + f[lb + 17] * horWarm * 0.52) * skyHorDay
-            giSkyHorizonBuf[2] = (baseHorB * (1 - horWarm) + f[lb + 18] * horWarm * 0.52) * skyHorDay
+            giSkyHorizonBuf[0] = (baseHorR * (1 - horWarm) + f[lb + 16] * horWarm * 0.78) * skyHorDay
+            giSkyHorizonBuf[1] = (baseHorG * (1 - horWarm) + f[lb + 17] * horWarm * 0.78) * skyHorDay
+            giSkyHorizonBuf[2] = (baseHorB * (1 - horWarm) + f[lb + 18] * horWarm * 0.78) * skyHorDay
             const gndDay = 0.28 + 0.24 * hDay
-            giSkyGroundBuf[0] = gndDay * (1.14 + 0.22 * golden) * f[lb + 7]
-            giSkyGroundBuf[1] = gndDay * (1.00 + 0.08 * golden) * f[lb + 7]
+            giSkyGroundBuf[0] = gndDay * (1.14 + 0.34 * golden) * f[lb + 7]
+            giSkyGroundBuf[1] = gndDay * (1.00 + 0.16 * golden) * f[lb + 7]
             giSkyGroundBuf[2] = gndDay * (0.84 - 0.10 * golden) * f[lb + 7]
-            giSkyObj.sunGlow = (0.15 + 0.38 * low) * hDay * (1 - Math.max(rain, cloud))
+            giSkyObj.sunGlow = (0.15 + 0.45 * low) * hDay * (1 - Math.max(rain, cloud))
 
             const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
             const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)

@@ -6,6 +6,7 @@
 //
 //   node engine/test/asphalt-look.mjs
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ASPHALT, ASPHALT_LOOK_WGSL, asphaltCrackFade, asphaltCrackMask } from '../page/asphalt-look.ts'
 
@@ -153,4 +154,11 @@ test('crack field produces sparse sharp fissures with zero closed contour loops 
   const synth = new Uint8Array(64 * 64)
   for (let i = 20; i <= 40; i++) { synth[20 * 64 + i] = 1; synth[40 * 64 + i] = 1; synth[i * 64 + 20] = 1; synth[i * 64 + 40] = 1 }
   assert.equal(countClosedLoops(synth, 64), 1, 'loop detector catches a synthetic closed ring')
+})
+
+test('march-shade does not micro-bevel asphalt carriageway terraces (prevents bright stepped-seam glints & crosswalk creases)', () => {
+  const marchShade = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const m = marchShade.match(/let\s+canBevel\s*=\s*([^;]+);/)
+  assert.ok(m, 'canBevel definition found in march-shade.ts')
+  assert.doesNotMatch(m[1], /\bstuff\s*==\s*6u\b/, `asphalt road (stuff == 6u) must not be micro-beveled: ${m[0]}`)
 })
