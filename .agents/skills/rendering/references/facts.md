@@ -65,7 +65,10 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   light is spread over files: the march's direct sun `× 3.6` (`shadePbrAo`), the sky LUTs' `sunIlluminance` 20 and
   their own `skyExposure` (`DEFAULT_SKY_EXPOSURE = 1.12` in `march.ts`, shared with `main.ts`), GI's sun `× (7.2 + 4.8 * day)` (under GI, `march.ts` `shadePbrAo` floors ambient at `nightFill + GI_FLOOR` instead of 34 % of outdoor ambient + `ROOM_LIGHT` and scales `envSpec` by `giOpenness`, #407), lamps `3.2` plus `10.5` at
   night, local lights tuned by eye in `lights.ts`.
-- Bloom extracts above `mix(GLOWS_OVER * 2.35, 1.10, nightMask)` after exposure, so 2.35 by day, 1.10 at night.
+- Bloom extracts after exposure above thresholds owned by `probe/gpu.ts` (#810): by day lamps, emissives, glossy paint
+  and sky from `BLOOM_DAY_OVER` 1.9 with a 0.48 soft knee, matte surfaces (judged by their light in `looks.ts`
+  `brightAlbedo`) and every pixel of the plain `bright` pass from `BLOOM_DAY_MATTE_OVER` 2.35 with a 0.35 knee; 1.10
+  at night for all.
 - Tone map calibrated GT7 (AgX on `?tonemap=agx`, ACES on `?tonemap=aces`), then grade and tint in display space, to a non-sRGB swapchain, with no
   dither. Rain is added after the tone map.
 - Two sun directions (`main.ts` `sunlight`): `sun` (y held at ≥ 0.06 for shadow-map stability, while the sun's own

@@ -60,8 +60,8 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 
 - Lit by the sun maps: puffs, flowing water, grass, rubble. By local lights: puffs, water, froxels. Crumbs, billows,
   tongues and combat get neither.
-- Brightness is set against fixed exposure and the bloom threshold (2.35 by day, 1.10 at night after exposure, in
-  `glow.ts`): fire puffs peak near 5.8 with emission-absorption optical thickness (and skip redundant blast fireball
+- Brightness is set against fixed exposure and the bloom threshold (for emissives 1.9 by day with a 0.48 knee, 1.10 at
+  night after exposure, `probe/gpu.ts` `BLOOM_*`, #810): fire puffs peak near 5.8 with emission-absorption optical thickness (and skip redundant blast fireball
   billboards when 3D billows are enabled), billow fire peaks near 3.5 in hot crevices while outer lobes cool to dark
   soot, and combat cores reach 3 to 9. Crumb sparks peak at about 5 in linear HDR and bloom (#467).
 - Effects add light only through `smoke.lights`: hot puffs (heat ≥ 0.16; flame puffs spawn at 0.44, blast ember puffs at
