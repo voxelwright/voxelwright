@@ -1892,7 +1892,12 @@ async function main() {
       const dayT = Math.max(0, Math.min(1, twilight / 0.22))
       const dayFade = dayT * dayT * (3 - 2 * dayT)
       const camAltKm = Math.max(0.005, (extView.eye[1] / M) * 0.001)
-      const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15
+      // Clear-day golden-hour atmospheric Mie haze (#810): desktop/tablet only when sun is low so
+      // sunlit street canyons and distant landmarks get shadowed golden depth without midday froxel cost.
+      const goldenHaze = !phone && !globalThis.VW_LANDING
+        ? march.day * shown.direct * Math.max(0, Math.min(1, (shown.low - 0.14) / 0.56)) * Math.max(0, 1 - Math.max(fogLvl, march.rain, march.cloud))
+        : 0
+      const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15 || goldenHaze >= 0.04
 
       const podiumDarkroom = podiumActive && march.tubeLights.darkBackdrop > 0.5
       const clusterActive = Boolean(clusterLightsEnabled && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
@@ -1955,7 +1960,7 @@ async function main() {
         // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
         // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
         skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
-        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low)
+        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
       }
 
       // 3. Quarter-res 4x4 temporally amortized Volumetric 3D Clouds (faded cleanly off at night).
@@ -2427,16 +2432,18 @@ async function main() {
       if (!indoors && !off.has('puffs') && falling.debugView === 'beauty') smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
       if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
 
-      // 6. 3D Froxel Volumetric Fog (active only during fog/rain/overcast; composited onto linear HDR BEFORE TAA & bloom).
+      // 6. 3D Froxel Volumetric Fog & Clear-Day Golden-Hour Haze (composited onto linear HDR BEFORE TAA & bloom).
       if (froxelFogActive && froxelFog && !studioDarkBackdrop) {
         march.localLights.feedFroxel(froxelFog, 64)
         const cloudMist = Math.max(0, march.cloud - 0.15)
-        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025
-        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045
-        // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist) so the
-        // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve unmistakably into coastal fog.
-        const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : 110)
-        const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : 0.32)
+        const weatherBlend = Math.min(1, fogLvl * 2.5 + march.rain * 2.0 + cloudMist * 2.0)
+        const clearGolden = goldenHaze * (1 - weatherBlend)
+        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000060
+        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00015
+        // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
+        // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
+        const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
+        const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : (weatherBlend > 0.05 ? 0.32 : 0.12))
         // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566): the day's ambient is scaled by 4*PI
         // for cool coastal mist, while night fog stays moody, dark navy (unscaled). Day and night were switched at
         // day = 0.03, a step of about x17 (#407): they are now blended through twilight, the ambient geometrically so
@@ -2446,12 +2453,12 @@ async function main() {
         const fogDayBlend = fogDayT * fogDayT * (3 - 2 * fogDayT)
         const geo = (night: number, dayLevel: number) => night * Math.pow(Math.max(dayLevel, 1e-6) / night, fogDayT)
         const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
-        const sunAniso = 0.65 * (1.0 - fogLvl) + 0.25 * fogLvl
+        const sunAniso = (0.65 + 0.04 * clearGolden) * (1.0 - fogLvl) + 0.25 * fogLvl
         const sunMul = march.day * shown.direct * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
         const lowMix = shown.low * (1.0 - fogLvl * 0.85)
-        const daySunR = ((3.4 + 1.4 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
-        const daySunG = ((3.4 - 0.3 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
-        const daySunB = ((3.4 - 1.1 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
+        const daySunR = ((3.4 + 1.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
+        const daySunG = ((3.4 - 0.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
+        const daySunB = ((3.4 - 1.85 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
         const nightSunR = 0.055 * march.moon.light
         const nightSunG = 0.075 * march.moon.light
         const nightSunB = 0.13 * march.moon.light
@@ -2462,11 +2469,22 @@ async function main() {
         ]
         const dayLit = 0.16 + 0.84 * twilight
         const rainDim = 1.0 - 0.24 * march.rain
-        const coolSkyR = (0.66 * (1.0 - fogLvl) + 0.84 * fogLvl) * dayLit * rainDim * FOUR_PI
-        const coolSkyG = (0.72 * (1.0 - fogLvl) + 0.88 * fogLvl) * dayLit * rainDim * FOUR_PI
-        const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI
+        // Clear golden-hour air ambient in-scatter stays warm-neutral (B/R <= 1.0) so distant shaded roads
+        // never accumulate a blue haze cast when looking away from the low sun (#810).
+        const coolSkyR = (0.66 * (1.0 - fogLvl) + 0.84 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.16 * clearGolden)
+        const coolSkyG = (0.72 * (1.0 - fogLvl) + 0.88 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.24 * clearGolden)
+        const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.34 * clearGolden)
         const fAmbSky: [number, number, number] = [geo(0.09, coolSkyR), geo(0.12, coolSkyG), geo(0.21, coolSkyB)]
-        const fAmbGnd: [number, number, number] = [geo(0.08, coolSkyR * 0.78), geo(0.09, coolSkyG * 0.79), geo(0.13, coolSkyB * 0.81)]
+        const fAmbGnd: [number, number, number] = [
+          geo(0.08, coolSkyR * (0.78 + 0.35 * clearGolden)),
+          geo(0.09, coolSkyG * (0.79 + 0.18 * clearGolden)),
+          geo(0.13, coolSkyB * (0.81 - 0.14 * clearGolden)),
+        ]
+        const fAlbedo: [number, number, number] = [
+          0.92 + 0.08 * clearGolden,
+          0.94 - 0.02 * clearGolden,
+          0.97 - 0.18 * clearGolden,
+        ]
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every
         // frame; its temporal blend carries the frame between (a reset always refreshes).
@@ -2484,6 +2502,7 @@ async function main() {
           heightTop: 1200,
           heightFalloff: 360,
           noiseAmount: wNoise,
+          albedo: fAlbedo,
           extinctionScale: 1.0,
           sunDir: march.sun.s,
           sunColor: fSunCol,

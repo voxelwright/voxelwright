@@ -169,6 +169,7 @@ let checks = [
   ['street-mesh', 'node', ['test/street-mesh.mjs'], false],
   ['street-mesh-page', 'node', ['test/street-mesh-page.mjs', '--mode', 'on'], true, here, { timeoutSec: 1200 }],
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
+  ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['generate-car-glb', 'node', ['test/generate-car-glb.mjs'], false],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],

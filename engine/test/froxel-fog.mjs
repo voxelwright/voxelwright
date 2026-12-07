@@ -287,6 +287,77 @@ try {
     const backScatterLum = await measureSpotSymmetry(40, 1)
     const forwardScatterRatio = forwardPeakLum / Math.max(backScatterLum, 1e-6)
 
+    // Test 3c: Toroidal SunMaps voxel shadow shafts at San Francisco world coordinates (f64 wrapped).
+    const sunSide = 64
+    const sunTexel = 8
+    const sunMapTex = device.createTexture({
+      label: 'test-froxel-sunmap',
+      size: [sunSide, sunSide],
+      format: 'r32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    })
+    const sfEye = [516000, 300, 664000]
+    const viewSf = camera(sfEye, [sfEye[0], sfEye[1], sfEye[2] + 100], 60)
+    // Sun directly along +Z (facing camera forward): u = [1,0,0], v = [0,1,0], dir = [0,0,1].
+    // Shadow the left half (u < eyeU wrapped) with a huge blocker distance; leave right half open (-1e30).
+    const sunU = [1, 0, 0]
+    const sunV = [0, 1, 0]
+    const sunDir = [0, 0, 1]
+    const eyeU = (((sfEye[0] * sunU[0]) / sunTexel) % sunSide + sunSide) % sunSide
+    const eyeV = (((sfEye[1] * sunV[1]) / sunTexel) % sunSide + sunSide) % sunSide
+    const eyeS = sfEye[2] * sunDir[2]
+    const sunData = new Float32Array(sunSide * sunSide)
+    for (let y = 0; y < sunSide; y++) {
+      for (let x = 0; x < sunSide; x++) {
+        // Signed wrapped offset from eyeU in [-sunSide/2, sunSide/2)
+        let dx = x - eyeU
+        if (dx >= sunSide / 2) dx -= sunSide
+        if (dx < -sunSide / 2) dx += sunSide
+        // Left half of camera view (world +X is left when looking +Z in right-handed? Wait: right = forward x up = (0,0,1)x(0,1,0) = (-1,0,0), so dx < 0 is right!)
+        sunData[y * sunSide + x] = dx >= 0 ? eyeS + 1e6 : -1e30
+      }
+    }
+    device.queue.writeTexture({ texture: sunMapTex }, sunData, { bytesPerRow: sunSide * 4 }, [sunSide, sunSide])
+    {
+      const enc = device.createCommandEncoder()
+      fog.update(enc, {
+        view: viewSf,
+        aspect,
+        baseDensity: 0.008,
+        heightDensity: 0,
+        noiseAmount: 0,
+        sunDir,
+        sunColor: [4.5, 3.2, 1.8],
+        sunAnisotropy: 0.72,
+        sunVisibility: 1.0,
+        ambientSky: [0, 0, 0],
+        ambientGround: [0, 0, 0],
+        localLights: [],
+        sunMap: {
+          view: sunMapTex.createView(),
+          u: sunU,
+          v: sunV,
+          dir: sunDir,
+          texel: sunTexel,
+          sunSide,
+          sunAroundTexels: 28,
+          eyeU,
+          eyeV,
+          eyeS,
+          minVisibility: 0.12,
+        },
+        temporalJitter: false,
+        reset: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const sunMapVol = await readVolume(fog.integratedTexture)
+    // Sample mid-distance slice well inside ±28 texels (±224 cells) around the camera.
+    const sunMapLeftLum = lum(at(sunMapVol.data, W >> 2, H >> 1, 24))
+    const sunMapRightLum = lum(at(sunMapVol.data, (W * 3) >> 2, H >> 1, 24))
+    const sunMapShadowRatio = Math.max(sunMapLeftLum, sunMapRightLum) / Math.max(Math.min(sunMapLeftLum, sunMapRightLum), 1e-6)
+    sunMapTex.destroy()
+
     // ── Test 4: Temporal convergence, camera motion & instant reset ────────────
     const samplePatch = (data) => {
       const vals = []
@@ -516,6 +587,10 @@ try {
         forwardPeakLum,
         backScatterLum,
         forwardScatterRatio,
+        sunMapNonFinite: sunMapVol.nonFinite,
+        sunMapLeftLum,
+        sunMapRightLum,
+        sunMapShadowRatio,
       },
       test4: {
         temporalNonFinite,
@@ -564,6 +639,8 @@ try {
     `Test 3 warm street lamp halo: lum=${result.test3.lampBestLum.toFixed(4)}, warm(R>G>B)=${result.test3.lampWarm}`)
   check(result.test3.forwardScatterRatio > 5,
     `Test 3 HG forward-scattering peak: forward=${result.test3.forwardPeakLum.toFixed(4)} vs back=${result.test3.backScatterLum.toFixed(4)} (${result.test3.forwardScatterRatio.toFixed(1)}x)`)
+  check(result.test3.sunMapNonFinite === 0 && result.test3.sunMapShadowRatio > 4.0,
+    `Test 3c toroidal SunMaps volumetric shafts at SF coords: lit=${Math.max(result.test3.sunMapLeftLum, result.test3.sunMapRightLum).toFixed(4)} vs shaded=${Math.min(result.test3.sunMapLeftLum, result.test3.sunMapRightLum).toFixed(4)} (${result.test3.sunMapShadowRatio.toFixed(1)}x)`)
 
   // Test 4: Temporal convergence, camera motion & reset
   check(result.test4.temporalNonFinite === 0 && result.test4.motionNonFinite === 0 && result.test4.resetNonFinite === 0,
