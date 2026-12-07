@@ -16,6 +16,7 @@ import type { Cleave, CleaveCut } from './cleave.ts'
 import type { Rewind } from './rewind.ts'
 import type { Grass } from './grass.ts'
 import type { AvbdRubble } from './avbd-rubble.ts'
+import { activeHudMode, isShooterWeaponName, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from './combat-tools.ts'
 import type { SportsWasm } from './sports-court.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks, HitOrBlast, HitOptions, ShotWeapon } from './ragdoll-live.ts'
@@ -1354,18 +1355,21 @@ async function main() {
 
   /** What the Cleave does to the eye (#226): degrees added to the view, and its blows (pitch, yaw, roll). */
   let spellFov = 0, spellJolt: readonly [number, number, number] = [0, 0, 0]
+  /** Shooter scope zoom magnification (1 = hipfire, 2.2 / 4.5 = AWP) and recoil viewkick (pitch, yaw rad). */
+  let shooterZoomBlend = 1, recoilKickRad: [number, number] = [0, 0]
   /** Scales a 10 cm world-cell position to the octree's fine cells (`FINE = 1 << FINE_ASKED`, #397). */
   const eyeFine = (at: readonly [number, number, number]): readonly [number, number, number] =>
     FINE === 1 ? at : [at[0] * FINE, at[1] * FINE, at[2] * FINE]
   const view = (): View => {
-    const pitch = pose.pitch + spellJolt[0], yaw = pose.yaw + spellJolt[1]
+    const pitch = pose.pitch + spellJolt[0] + recoilKickRad[0], yaw = pose.yaw + spellJolt[1] + recoilKickRad[1]
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
     const level = [Math.cos(yaw), 0, Math.sin(yaw)] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
     const curRoll = roll + driveRoll + spellJolt[2]
     // A photographic lens (such as SF's 25.05° landing cut) can be narrower than the driving camera's 40° floor.
-    const curFov = (driveFov === 0 && fov > 0 && fov < 180 ? fov
+    const baseCurFov = (driveFov === 0 && fov > 0 && fov < 180 ? fov
       : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov))) + spellFov
+    const curFov = scopeZoomFovDeg(baseCurFov, shooterZoomBlend)
     // On a narrow podium keep the shot's horizontal coverage as the controls or orientation change.
     const tanHalf = Math.tan((curFov * Math.PI) / 360) * (podiumHost ? Math.max(1, 1.3 * laid.h / Math.max(1, laid.w)) : 1)
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
@@ -2017,7 +2021,7 @@ async function main() {
   let mapSys: MapSystem | null = null
   const carplay = features.get('carplay')
   let feedback: FeedbackUi | null = null
-  let realmUiRef: { readonly settingsOpen: boolean } | null = null
+  let realmUiRef: { readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null = null
   let paused = false, saying = '', wasMenuPaused = false
   const MENU_MODES = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
   const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(realmUiRef?.settingsOpen) || MENU_MODES.has(controls.top))
@@ -5198,10 +5202,20 @@ async function main() {
     streetCarOfBody: streetLife ? (id) => streetLife!.carOfThing(id) : undefined,
     ignoreBodyId: alive.riding?.id,
   })
+  let combatHitmarkers = loadShooterPrefs().combatHitmarkers
+  let lastLaserHitmarkerAt = 0
+  const triggerHitmarker = (headshot = false) => {
+    if (!combatHitmarkers) return
+    playedHud?.flashHitmarker(headshot)
+  }
   const livingLaserAt = new WeakMap<Thing, number>()
   const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon') => {
     if (hit.car) {
       streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
+      if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
+        lastLaserHitmarkerAt = performance.now()
+        triggerHitmarker(false)
+      }
       return
     }
     if (!hit.bodyId) return
@@ -5211,6 +5225,9 @@ async function main() {
       const tNow = performance.now()
       if (tNow - (livingLaserAt.get(th) ?? -9999) < 160) return
       livingLaserAt.set(th, tNow)
+      if (tNow - lastLaserHitmarkerAt > 360) { lastLaserHitmarkerAt = tNow; triggerHitmarker(false) }
+    } else {
+      triggerHitmarker(false)
     }
     const speed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
     const push = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
@@ -5343,6 +5360,10 @@ async function main() {
     knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false, suppressBlunt: weapon === 'rifle' })
     if (weapon === 'rifle') {
       ears?.combat.bulletImpact(hit.bone === BONE.Head ? 'headshot' : 'flesh', { at: hit.pos, dist: hit.dist, caliber: opts?.caliber })
+    }
+    if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
+      lastLaserHitmarkerAt = performance.now()
+      triggerHitmarker(hit.bone === BONE.Head)
     }
     if (hit.dist > 80) emitGunshotShock(hit.pos, weapon === 'cannon' ? 28 : weapon === 'laser' ? 14 : 20)
     return hit
@@ -5495,7 +5516,10 @@ async function main() {
           const rh = rayHit(from, dir, 4000)
           const folkHit = shootFolk(from, dir, rh?.npcSeed !== undefined ? rh.dist + 4 : (rh?.dist ?? 4000), 'rifle', { caliber })
           if (!folkHit && rh && rh.dist > 80) emitGunshotShock(rh.pos, 16)
-          if (rh) hitVehicleBody(rh, dir, 'rifle')
+          if (rh) {
+            hitVehicleBody(rh, dir, 'rifle')
+            if (!folkHit && !rh.car && rh.bodyId) triggerHitmarker(false)
+          }
           return 0
         },
         shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
@@ -5539,10 +5563,158 @@ async function main() {
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
   const rewindBuf: { id: number; pos: [number, number, number]; rot: [number, number, number, number] }[] = []
   const rewindPool: { id: number; pos: [number, number, number]; rot: [number, number, number, number] }[] = []
+  /** Shooter HUD, dynamic crosshair spread, AWP 2-stage scope zoom, and smooth recoil viewkick (#865). */
+  type CombatTelemetryLike = Partial<ShooterTelemetry> & {
+    readonly recoilDeg?: number | readonly [number, number]
+    readonly aimPunchDeg?: readonly [number, number]
+  }
+  const EMPTY_SHOOTER: ShooterTelemetry = {
+    weaponName: '',
+    active: false,
+    spreadRad: 0.002,
+    moveSpeed: 0,
+    accurateThreshold: 15.5,
+    accurate: true,
+    recoilPitchDeg: 0,
+    recoilYawDeg: 0,
+    mag: null,
+    magSize: null,
+    reserve: null,
+    reloading: false,
+    hasScope: false,
+    zoomStage: 0,
+    zoomFactor: 1,
+    fovDeg: 70,
+  }
+  let lastShooterTelemetry: ShooterTelemetry = EMPTY_SHOOTER
+  let manualZoomStage: ZoomStage = 0
+  let fallbackRifleShots = 0
+  let fallbackBloomRad = 0
+  let fallbackKickPitchDeg = 0
+  let fallbackKickYawDeg = 0
+
+  const stepShooter = (dt: number) => {
+    const toolName = tools[tool]?.name ?? ''
+    const engagedNow = !first || first.engaged
+    const active = engagedNow && isShooterWeaponName(toolName) && !alive.riding && !interiorSys?.active && !podiumActive
+    const reduce = (reducedMotion?.matches ?? false) || document.documentElement.dataset.vxMotion === 'reduce'
+    const baseFov = (driveFov === 0 && fov > 0 && fov < 180 ? fov : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov))) + spellFov
+
+    const combatObj = combat as (CombatTools & { telemetry?(): CombatTelemetryLike }) | null
+    const ext = combatObj?.telemetry?.() ?? null
+    const st = combat?.state() ?? null
+    const rifleShots = st?.rifle.shots ?? 0
+    if (rifleShots > fallbackRifleShots) {
+      const fired = rifleShots - fallbackRifleShots
+      fallbackRifleShots = rifleShots
+      if (active && !ext) {
+        fallbackBloomRad = Math.min(0.055, fallbackBloomRad + 0.015 * fired)
+        fallbackKickPitchDeg = Math.min(7.5, fallbackKickPitchDeg + 1.15 * fired)
+        const side = rifleShots % 2 === 0 ? 1 : -1
+        fallbackKickYawDeg = Math.max(-2.2, Math.min(2.2, fallbackKickYawDeg + side * 0.25))
+      }
+    } else if (rifleShots < fallbackRifleShots) {
+      fallbackRifleShots = rifleShots
+    }
+    const bloomDecay = Math.exp(-dt / 0.16)
+    const kickDecay = Math.exp(-dt / 0.14)
+    fallbackBloomRad *= bloomDecay
+    fallbackKickPitchDeg *= kickDecay
+    fallbackKickYawDeg *= kickDecay
+    if (fallbackBloomRad < 1e-4) fallbackBloomRad = 0
+    if (Math.abs(fallbackKickPitchDeg) < 1e-3) fallbackKickPitchDeg = 0
+    if (Math.abs(fallbackKickYawDeg) < 1e-3) fallbackKickYawDeg = 0
+
+    if (!active) {
+      manualZoomStage = 0
+      const targetFactor = 1
+      shooterZoomBlend = reduce ? targetFactor : shooterZoomBlend + (targetFactor - shooterZoomBlend) * (1 - Math.exp(-dt / 0.04))
+      if (Math.abs(shooterZoomBlend - 1) < 1e-3) shooterZoomBlend = 1
+      recoilKickRad[0] = 0
+      recoilKickRad[1] = 0
+      controls.setZoomFov?.(null, baseFov)
+      if (lastShooterTelemetry.active) {
+        lastShooterTelemetry = { ...EMPTY_SHOOTER, fovDeg: baseFov }
+        playedHud?.setShooter(lastShooterTelemetry)
+      }
+      return
+    }
+
+    const moveSpeed = ext?.moveSpeed ?? me.feet?.speed ?? 0
+    const accurateThreshold = ext?.accurateThreshold ?? 15.5
+    const airborne = me.on && me.aloft
+    const movePenalty = airborne ? 0.045 : moveSpeed > accurateThreshold ? Math.min(0.05, ((moveSpeed - accurateThreshold) / 30) * 0.036) : 0
+    const spreadRad = ext?.spreadRad ?? (0.002 + movePenalty + fallbackBloomRad)
+    const accurate = ext?.accurate ?? (!airborne && moveSpeed <= accurateThreshold && fallbackBloomRad < 0.005)
+
+    let targetPitchDeg = fallbackKickPitchDeg
+    let targetYawDeg = fallbackKickYawDeg
+    if (ext) {
+      if (typeof ext.recoilPitchDeg === 'number' || typeof ext.recoilYawDeg === 'number') {
+        targetPitchDeg = ext.recoilPitchDeg ?? 0
+        targetYawDeg = ext.recoilYawDeg ?? 0
+      } else if (Array.isArray(ext.aimPunchDeg)) {
+        targetPitchDeg = ext.aimPunchDeg[0] ?? 0
+        targetYawDeg = ext.aimPunchDeg[1] ?? 0
+      } else if (Array.isArray(ext.recoilDeg)) {
+        targetPitchDeg = ext.recoilDeg[0] ?? 0
+        targetYawDeg = ext.recoilDeg[1] ?? 0
+      } else if (typeof ext.recoilDeg === 'number') {
+        targetPitchDeg = ext.recoilDeg
+        targetYawDeg = 0
+      }
+    }
+    if (reduce) {
+      recoilKickRad[0] = 0
+      recoilKickRad[1] = 0
+    } else {
+      const targetP = (targetPitchDeg * Math.PI) / 180
+      const targetY = (targetYawDeg * Math.PI) / 180
+      const attackP = Math.abs(targetP) > Math.abs(recoilKickRad[0]) ? 0.022 : 0.065
+      const attackY = Math.abs(targetY) > Math.abs(recoilKickRad[1]) ? 0.022 : 0.065
+      recoilKickRad[0] += (targetP - recoilKickRad[0]) * (1 - Math.exp(-dt / attackP))
+      recoilKickRad[1] += (targetY - recoilKickRad[1]) * (1 - Math.exp(-dt / attackY))
+      if (Math.abs(recoilKickRad[0]) < 1e-5 && targetP === 0) recoilKickRad[0] = 0
+      if (Math.abs(recoilKickRad[1]) < 1e-5 && targetY === 0) recoilKickRad[1] = 0
+    }
+
+    const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
+    const zoomStage: ZoomStage = ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage
+    const zoomFactor = scopeZoomFactor(zoomStage)
+    shooterZoomBlend = reduce ? zoomFactor : shooterZoomBlend + (zoomFactor - shooterZoomBlend) * (1 - Math.exp(-dt / 0.035))
+    if (Math.abs(shooterZoomBlend - zoomFactor) < 1e-3) shooterZoomBlend = zoomFactor
+    const scopedFov = scopeZoomFovDeg(baseFov, zoomFactor)
+    controls.setZoomFov?.(zoomStage > 0 ? scopedFov : null, baseFov)
+
+    lastShooterTelemetry = {
+      weaponName: ext?.weaponName ?? toolName,
+      weaponId: ext?.weaponId ?? combat?.tool ?? undefined,
+      active: true,
+      spreadRad,
+      moveSpeed,
+      accurateThreshold,
+      accurate,
+      recoilPitchDeg: targetPitchDeg,
+      recoilYawDeg: targetYawDeg,
+      recoilIndex: ext?.recoilIndex,
+      mag: ext?.mag ?? null,
+      magSize: ext?.magSize ?? null,
+      reserve: ext?.reserve ?? null,
+      reloading: Boolean(ext?.reloading),
+      reloadProgress: ext?.reloadProgress,
+      hasScope,
+      zoomStage,
+      zoomFactor,
+      fovDeg: scopeZoomFovDeg(baseFov, shooterZoomBlend),
+    }
+    playedHud?.setShooter(lastShooterTelemetry)
+  }
+
   /** The spells, each frame, before the eye is placed: the Cleave's slowing and its hold on the view, and time's key. */
   const stepSpells = (dt: number) => {
     let rate = 1
     spellFov = 0; spellJolt = [0, 0, 0]
+    stepShooter(dt)
     if (cleave) {
       // On a trip (the way in's dive or still, a plain visit): the mover's world has gone ahead to where it ends, and
       // the eye has not, so nothing is struck or cut until it is there (#332).
@@ -5643,7 +5815,15 @@ async function main() {
     name: 'fighting',
     pointerDown: () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, v.forward, true); return true },
     pointerUp: () => { const v = view(); combat?.primary(v.eye, v.forward, false); return true },
-    rightClick: () => { const v = view(); combat?.secondary(v.eye, v.forward); return true },
+    rightClick: () => {
+      const v = view()
+      combat?.secondary(v.eye, v.forward)
+      const combatTel = (combat as (CombatTools & { telemetry?(): { zoomStage?: number } }) | null)?.telemetry?.()
+      if (combatTel?.zoomStage === undefined && weaponHasScope(tools[tool]?.name)) {
+        manualZoomStage = ((manualZoomStage + 1) % 3) as ZoomStage
+      }
+      return true
+    },
     wheel: (deltaY) => { if (combat?.tool !== 'grapple') return false; combat.reel(deltaY < 0 ? 1 : -1); return true },
     use: () => { fire(); return true },
   }
@@ -5651,6 +5831,7 @@ async function main() {
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
+    manualZoomStage = 0
     const name = tools[i]?.name ?? ''
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
     if (name === 'Cleave' && cleave) { putCleaveAway ??= controls.push(cleave.mode()) } else { cleave?.cancel(); putCleaveAway?.(); putCleaveAway = null }
@@ -5661,7 +5842,8 @@ async function main() {
     if (weapon && combat) { putWeaponAway ??= controls.push(fighting) } else { putWeaponAway?.(); putWeaponAway = null }
   }
   pickTool(tool)
-  tools.forEach((_, i) => { if (i < 9) own.keys.set(`Digit${i + 1}`, () => pickTool(i)) })
+  const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
+  tools.forEach((_, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => pickTool(i)) })
   own.keys.set('KeyF', () => void ignite())
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.keys.set('KeyT', () => { timeKey = true })
@@ -6709,7 +6891,7 @@ async function main() {
       import('./realm-ui.ts'),
       import('./play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
-      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
         ...((pillars as PillarsLoop | null)?.realmLookOptions ?? {}),
         // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
         modes: localCfg.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || localCfg.look?.hour !== undefined || localCfg.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
@@ -6721,6 +6903,7 @@ async function main() {
       if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
       const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
       playedHud = played
+      played.setHitmarkers(combatHitmarkers)
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.
       realmUi.modes?.start()
       void boardsPromise.then((sb) => {
@@ -6799,7 +6982,34 @@ async function main() {
     }).catch((e: unknown) => { console.warn('realm UI init failed:', e); unveil?.(); noWayIn() })
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate }, catenaryWires: { get enabled() { return catenaryEnabled }, set enabled(v: boolean) { catenaryEnabled = !!v && BAY_ON && CATENARY_WIRES_ON; if (catenaryEnabled && !catenaryWires) ensureCatenaryWires() }, get shadowsEnabled() { return catenaryShadowsEnabled }, set shadowsEnabled(v: boolean) { catenaryShadowsEnabled = !!v }, get active() { return lastCatenaryActive }, get shadowActive() { return lastCatenaryShadowActive }, get count() { return catenaryWires?.count ?? 0 }, stats: () => catenaryWires?.stats() ?? null } }))
+  const shooterApi = {
+    get active() { return lastShooterTelemetry.active },
+    get hudMode() {
+      return activeHudMode({
+        interior: !!interiorSys?.active,
+        garage: document.documentElement.classList.contains('garage-work'),
+        racing: document.documentElement.classList.contains('racing'),
+        driving: !!alive.riding,
+        flying: !me.on && !alive.riding,
+        building: !!staff?.held,
+        shooter: lastShooterTelemetry.active,
+        multiplayer: Boolean(document.getElementById('lobby-tag')),
+      }).id
+    },
+    get telemetry() { return lastShooterTelemetry },
+    get zoomStage() { return lastShooterTelemetry.zoomStage },
+    setZoomStage(stage: ZoomStage) { manualZoomStage = stage === 2 ? 2 : stage === 1 ? 1 : 0 },
+    get viewkickRad() { return [recoilKickRad[0], recoilKickRad[1]] as const },
+    get hitmarkers() { return combatHitmarkers },
+    setHitmarkers(on: boolean) {
+      combatHitmarkers = Boolean(on)
+      saveShooterPrefs({ combatHitmarkers })
+      realmUiRef?.syncShooterPrefs?.({ combatHitmarkers })
+      playedHud?.setHitmarkers(combatHitmarkers)
+    },
+    flashHitmarker(headshot = false) { triggerHitmarker(headshot) },
+  }
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, shooter: shooterApi, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate }, catenaryWires: { get enabled() { return catenaryEnabled }, set enabled(v: boolean) { catenaryEnabled = !!v && BAY_ON && CATENARY_WIRES_ON; if (catenaryEnabled && !catenaryWires) ensureCatenaryWires() }, get shadowsEnabled() { return catenaryShadowsEnabled }, set shadowsEnabled(v: boolean) { catenaryShadowsEnabled = !!v }, get active() { return lastCatenaryActive }, get shadowActive() { return lastCatenaryShadowActive }, get count() { return catenaryWires?.count ?? 0 }, stats: () => catenaryWires?.stats() ?? null } }))
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */ get streetMesh() { return streetMeshOn() }, set streetMesh(on: boolean) { setStreetMesh(on) }, /** How many sleeping street cars drew their mesh this frame. */ get streetMeshCount() { return streetMeshCars.length }, /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */ get heroCache() { return heroRenderer && heroMeshMod ? heroMeshMod.heroCacheStats(device) : [] }, /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */ probePixels, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })

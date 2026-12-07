@@ -23,6 +23,7 @@
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
 import { actions } from './actions.ts'
+import { activeHudMode, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
@@ -37,7 +38,13 @@ const TAB_HOLD_MS = 180
 const KIN: Readonly<Record<string, string>> = {
   Hammer: 'blast', Charge: 'blast', 'Big charge': 'blast', Brick: 'blast',
   Cannon: 'heavy', Rocket: 'heavy',
-  Rifle: 'guns', Laser: 'guns',
+  Rifle: 'guns',
+  'Six-Seven Pistol': 'guns',
+  'Deagle .50': 'guns',
+  'Mac-10': 'guns',
+  AK47: 'guns',
+  AWP: 'guns',
+  Laser: 'guns',
 }
 
 export const HUDS = ['wheel', 'context', 'quiet'] as const
@@ -50,6 +57,8 @@ type Kit = { adopt(root?: Element): void; refresh?(el: Element): void }
 export interface PlayHud {
   /** Which way the controls are had. */
   readonly mode: HudMode
+  /** Resolved declarative HUD mode from `hud-shell.ts` (`'foot'`, `'shooter'`, `'drive'`, etc.). */
+  readonly hudMode: HudModeId
   /** Where the body is on the screen now (CSS px, a box round its every corner, the canopy's too while one is open), or null when it is not seen. */
   body(): Box | null
   /** The same in parts: the figure, and under a canopy its lines and its dome. Nothing may be over any of them. */
@@ -57,6 +66,20 @@ export interface PlayHud {
   /** The wheel of tools (wheel only): whether it is open, and opens or closes it. */
   readonly choosing: boolean
   choose(open: boolean): void
+  /** Feeds live firearm telemetry (spread, ammo, zoom, accuracy) from `main.ts` / `#863`. */
+  setShooter(telemetry: ShooterTelemetry | null): void
+  /** Updates opt-in hitmarker preference (off by default). */
+  setHitmarkers(enabled: boolean): void
+  /** Flashes a brief hitmarker tick on confirmed hits (no-op unless hitmarkers are enabled). */
+  flashHitmarker(headshot?: boolean): void
+  /** Current shooter HUD snapshot for tests and Studio inspection. */
+  readonly shooterState: {
+    readonly hudMode: HudModeId
+    readonly reticle: 'dot' | 'cross' | 'scope' | 'none'
+    readonly gapPx: number
+    readonly zoomStage: ZoomStage
+    readonly hitmarkersEnabled: boolean
+  }
 }
 
 const JUMP_SVG = '<svg class="hud-ic ic-jump" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15V5"/><path d="M5.5 9.5L10 5l4.5 4.5"/></svg>'
@@ -352,6 +375,113 @@ html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
 @media (pointer: coarse) and (orientation: portrait) {
   html[data-hud] #realm .time-stop-pill { top: calc(env(safe-area-inset-top, 0px) + 130px); }
 }
+
+/* ── Shooter ammo & weapon vitals readout (slim hardware bezel, shown only in 'shooter' HUD mode) ── */
+#realm [data-panel="ammo-vitals"] {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 88px);
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 112px;
+  padding: 5px 9px 6px;
+  border-radius: 5px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28));
+  color: var(--vx-hw-ink, #e2ebf0);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.86)) inset, 0 8px 20px rgba(0, 0, 0, 0.44);
+}
+html.shooter-hud:not(.riding):not(.drawer):not(.choosing):not(.first):not(.map-open):not(.phone-open):not(.in-interior):not(.workbench):not(:has(#ask.open)):not(:has(#realm .egg-line:not([hidden]))) #realm [data-panel="ammo-vitals"] {
+  display: flex;
+}
+html.shooter-hud [data-panel="radio-toast"] {
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px);
+}
+#realm [data-panel="ammo-vitals"] .av-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font: 700 9.5px/1.1 var(--hud-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.78));
+}
+#realm [data-panel="ammo-vitals"] .av-name {
+  max-inline-size: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vx-hw-cyan, #6ef7e6);
+}
+#realm [data-panel="ammo-vitals"] .av-badge {
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(110, 247, 230, 0.14);
+  border: 1px solid rgba(110, 247, 230, 0.36);
+  color: var(--vx-hw-cyan, #6ef7e6);
+  font: 700 8.5px/1.1 var(--vx-mono, ui-monospace, monospace);
+}
+#realm [data-panel="ammo-vitals"] .av-badge[hidden] { display: none; }
+#realm [data-panel="ammo-vitals"] .av-well {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #0a0e12;
+  box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.88) inset, 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+#realm [data-panel="ammo-vitals"] .av-mag {
+  font: 700 20px/1 var(--vx-mono, ui-monospace, monospace);
+  color: var(--vx-hw-amber, #ffbe66);
+  text-shadow: 0 0 8px var(--vx-hw-amber-glow, rgb(255 179 71 / 0.45));
+}
+#realm [data-panel="ammo-vitals"].low .av-mag {
+  color: #ff6e62;
+  text-shadow: 0 0 8px rgb(255 90 74 / 0.52);
+}
+#realm [data-panel="ammo-vitals"] .av-res {
+  font: 600 11px/1 var(--vx-mono, ui-monospace, monospace);
+  color: rgba(220, 232, 240, 0.68);
+}
+#realm [data-panel="ammo-vitals"] .av-state {
+  font: 700 9px/1 var(--vx-mono, ui-monospace, monospace);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(212, 226, 236, 0.72);
+}
+#realm [data-panel="ammo-vitals"].acc .av-state {
+  color: #5cff6a;
+}
+#realm [data-panel="ammo-vitals"].reloading .av-state {
+  color: var(--vx-hw-amber, #ffbe66);
+}
+@media (pointer: coarse) {
+  #realm [data-panel="ammo-vitals"] {
+    bottom: auto;
+    right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+    top: calc(env(safe-area-inset-top, 0px) + 66px);
+    min-inline-size: 98px;
+    padding: 4px 7px 5px;
+  }
+  #realm [data-panel="ammo-vitals"] .av-mag { font-size: 16px; }
+  @media (orientation: landscape) {
+    #realm [data-panel="ammo-vitals"] {
+      right: auto;
+      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 146px);
+      top: calc(env(safe-area-inset-top, 0px) + 12px);
+    }
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #realm [data-panel="ammo-vitals"] { background: #1e272e; }
+}
+html[data-vx-solid="1"] #realm [data-panel="ammo-vitals"] { background: #1e272e; }
 
 /* ── context & quiet ── */
 #realm[data-hud="context"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); }
@@ -967,6 +1097,153 @@ export function playHud(o: {
     ;(globalThis as { engine?: { rewind?: { end?: () => void } } }).engine?.rewind?.end?.()
   })
   root.append(timeStopPill)
+
+  // ── Shooter HUD (`ammo-vitals`), 4-pip dynamic crosshair (`#aim`), AWP 2-stage scope, & opt-in hitmarker ──
+  const ammoPanel = document.createElement('div')
+  ammoPanel.dataset.panel = 'ammo-vitals'
+  ammoPanel.setAttribute('aria-live', 'off')
+  ammoPanel.innerHTML =
+    '<div class="av-head"><span class="av-name">RIFLE</span><span class="av-badge" hidden></span></div>' +
+    '<div class="av-well"><span class="av-mag">∞</span><span class="av-res"></span><span class="av-state">READY</span></div>'
+  root.append(ammoPanel)
+  const avName = ammoPanel.querySelector<HTMLElement>('.av-name')!
+  const avBadge = ammoPanel.querySelector<HTMLElement>('.av-badge')!
+  const avMag = ammoPanel.querySelector<HTMLElement>('.av-mag')!
+  const avRes = ammoPanel.querySelector<HTMLElement>('.av-res')!
+  const avState = ammoPanel.querySelector<HTMLElement>('.av-state')!
+
+  const crosshairEl = document.getElementById('aim')
+  if (crosshairEl && !crosshairEl.querySelector('.pip')) {
+    for (const dir of ['t', 'r', 'b', 'l'] as const) {
+      const pip = document.createElement('i')
+      pip.className = `pip ${dir}`
+      crosshairEl.append(pip)
+    }
+  }
+
+  let scopeEl = document.querySelector<HTMLElement>('[data-panel="awp-scope"]')
+  if (!scopeEl) {
+    scopeEl = document.createElement('div')
+    scopeEl.dataset.panel = 'awp-scope'
+    scopeEl.setAttribute('aria-hidden', 'true')
+    scopeEl.hidden = true
+    scopeEl.innerHTML =
+      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">' +
+        '<line x1="0" y1="500" x2="1000" y2="500" stroke="#080b0e" stroke-width="1.6"/>' +
+        '<line x1="500" y1="0" x2="500" y2="1000" stroke="#080b0e" stroke-width="1.6"/>' +
+        '<line x1="420" y1="494" x2="420" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="460" y1="495" x2="460" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="540" y1="495" x2="540" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="580" y1="494" x2="580" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="494" y1="420" x2="506" y2="420" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="495" y1="460" x2="505" y2="460" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="495" y1="540" x2="505" y2="540" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="494" y1="580" x2="506" y2="580" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<circle cx="500" cy="500" r="2.2" fill="#e83b32"/>' +
+        '<circle cx="500" cy="500" r="265" fill="none" stroke="rgba(16,22,28,0.85)" stroke-width="3"/>' +
+      '</svg>' +
+      '<span class="scope-zoom">2.2×</span>'
+    document.body.append(scopeEl)
+  }
+  const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
+
+  let hitmarkerEl = document.querySelector<HTMLElement>('[data-panel="hitmarker"]')
+  if (!hitmarkerEl) {
+    hitmarkerEl = document.createElement('div')
+    hitmarkerEl.dataset.panel = 'hitmarker'
+    hitmarkerEl.setAttribute('aria-hidden', 'true')
+    hitmarkerEl.hidden = true
+    hitmarkerEl.innerHTML = '<i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>'
+    document.body.append(hitmarkerEl)
+  }
+
+  let hitmarkersEnabled = loadShooterPrefs().combatHitmarkers
+  let hitHideTimer: ReturnType<typeof setTimeout> | null = null
+  let hitFadeTimer: ReturnType<typeof setTimeout> | null = null
+  let shooterTelemetry: ShooterTelemetry | null = null
+  let currentHudMode: HudModeId = 'foot'
+  let currentGapPx = 5
+  let currentZoomStage: ZoomStage = 0
+
+  const syncShooterUi = (t: ShooterTelemetry | null) => {
+    shooterTelemetry = t
+    const active = Boolean(t?.active)
+    const zoomStage: ZoomStage = active && t ? (t.zoomStage === 2 ? 2 : t.zoomStage === 1 ? 1 : 0) : 0
+    currentZoomStage = zoomStage
+    const scoped = active && zoomStage > 0
+    html.classList.toggle('shooter-hud', active)
+    html.classList.toggle('shooter-aim', active)
+    html.classList.toggle('scoped', scoped)
+    scopeEl!.hidden = !scoped
+    if (scoped) {
+      const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
+      scopeZoomLbl.textContent = `${zf.toFixed(1)}×`
+    }
+    if (active && t) {
+      const gapPx = spreadToCrosshairGapPx(t.spreadRad, t.fovDeg ?? 70, innerHeight || 720)
+      currentGapPx = gapPx
+      crosshairEl?.style.setProperty('--aim-gap', `${gapPx}px`)
+      html.classList.toggle('aim-accurate', t.accurate)
+      avName.textContent = t.weaponName.toUpperCase()
+      if (t.mag !== null && t.mag !== undefined) {
+        avMag.textContent = String(t.mag)
+        avRes.textContent = t.reserve !== null && t.reserve !== undefined ? `/ ${t.reserve}` : ''
+        const lowCap = t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3
+        ammoPanel.classList.toggle('low', t.mag <= lowCap)
+      } else {
+        avMag.textContent = '∞'
+        avRes.textContent = ''
+        ammoPanel.classList.remove('low')
+      }
+      ammoPanel.classList.toggle('reloading', Boolean(t.reloading))
+      ammoPanel.classList.toggle('acc', Boolean(t.accurate && !t.reloading))
+      if (t.reloading) avState.textContent = 'RELOAD'
+      else if (scoped) avState.textContent = `${scopeZoomFactor(zoomStage).toFixed(1)}×`
+      else if (t.mag !== null && t.mag <= (t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3)) avState.textContent = 'LOW'
+      else avState.textContent = t.accurate ? 'ACC' : 'SPREAD'
+      if (scoped) {
+        avBadge.textContent = `S${zoomStage}`
+        avBadge.hidden = false
+      } else {
+        avBadge.hidden = true
+      }
+    } else {
+      currentGapPx = 5
+      html.classList.remove('aim-accurate')
+      crosshairEl?.style.removeProperty('--aim-gap')
+    }
+    currentHudMode = activeHudMode({
+      interior: html.classList.contains('in-interior'),
+      garage: html.classList.contains('garage-work'),
+      racing: html.classList.contains('racing'),
+      driving: html.classList.contains('driving'),
+      flying: !o.me.on && !o.vehicle?.(),
+      building: !!o.wand?.held,
+      shooter: active,
+      multiplayer: Boolean(document.getElementById('lobby-tag')),
+    }).id
+    html.dataset.hudMode = currentHudMode
+  }
+
+  const flashHitmarker = (headshot = false) => {
+    if (!hitmarkersEnabled || !hitmarkerEl) return
+    if (hitHideTimer !== null) { clearTimeout(hitHideTimer); hitHideTimer = null }
+    if (hitFadeTimer !== null) { clearTimeout(hitFadeTimer); hitFadeTimer = null }
+    hitmarkerEl.hidden = false
+    hitmarkerEl.dataset.kind = headshot ? 'headshot' : 'hit'
+    hitmarkerEl.classList.remove('on')
+    void hitmarkerEl.offsetWidth
+    hitmarkerEl.classList.add('on')
+    const reduce = reducedMotion.matches || html.dataset.vxMotion === 'reduce'
+    hitFadeTimer = setTimeout(() => {
+      hitFadeTimer = null
+      hitmarkerEl?.classList.remove('on')
+      hitHideTimer = setTimeout(() => {
+        hitHideTimer = null
+        if (hitmarkerEl) hitmarkerEl.hidden = true
+      }, reduce ? 16 : 150)
+    }, reduce ? 80 : 45)
+  }
   adoptOne(held)
   adoptOne(toolkey)
   const next = (step: number) => { const n = o.tools.length; o.pickTool((((o.tool() + step) % n) + n) % n) }
@@ -1112,7 +1389,8 @@ export function playHud(o: {
         }
         if (e.repeat) return true
         const d = /^Digit([1-9])$/.exec(code)
-        if (d && Number(d[1]) <= count()) { point(Number(d[1]) - 1); choose(false, true); return true }
+        const pickSlot = d ? Number(d[1]) - 1 : code === 'Digit0' ? 9 : code === 'Minus' ? 10 : code === 'Equal' ? 11 : -1
+        if (pickSlot >= 0 && pickSlot < count()) { point(pickSlot); choose(false, true); return true }
         if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
         if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
         // Q and E go through the tools of the wedge marked, in place.
@@ -1377,7 +1655,8 @@ export function playHud(o: {
     // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
     // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
     // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
-    const dot: Box = { left: vw / 2 - 3.5, top: vh / 2 - 3.5, right: vw / 2 + 3.5, bottom: vh / 2 + 3.5 }
+    const aimHalf = shooterTelemetry?.active ? Math.min(20, Math.max(6, currentGapPx + 8)) : 3.5
+    const dot: Box = { left: vw / 2 - aimHalf, top: vh / 2 - aimHalf, right: vw / 2 + aimHalf, bottom: vh / 2 + aimHalf }
     if (all.some((p) => meets(dot, p))) aimMetAt = now
     html.classList.toggle('aim-body', now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
@@ -1467,7 +1746,7 @@ export function playHud(o: {
       // Clear of the keys, minimap, street name, phone/radio triggers, ask pill, and center #aim reticle too (#304):
       // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
       // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
       const aimEl = document.querySelector<HTMLElement>('#aim')
       const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
       const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))
@@ -1562,5 +1841,38 @@ export function playHud(o: {
     const stopText = o.input.device === 'pad' ? 'TIME STOPPED · D-pad ← to resume' : touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
     if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
-  return { mode, body, parts, get choosing() { return open }, choose: (on) => { byHold = false; choose(on) } }
+  return {
+    mode,
+    get hudMode() { return currentHudMode },
+    body,
+    parts,
+    get choosing() { return open },
+    choose: (on) => { byHold = false; choose(on) },
+    setShooter: syncShooterUi,
+    setHitmarkers(enabled: boolean) {
+      hitmarkersEnabled = Boolean(enabled)
+      if (!hitmarkersEnabled && hitmarkerEl) {
+        hitmarkerEl.classList.remove('on')
+        hitmarkerEl.hidden = true
+      }
+    },
+    flashHitmarker,
+    get shooterState() {
+      const reticle: 'dot' | 'cross' | 'scope' | 'none' =
+        currentHudMode === 'drive' || currentHudMode === 'race' || currentHudMode === 'garage'
+          ? 'none'
+          : currentZoomStage > 0
+            ? 'scope'
+            : shooterTelemetry?.active || currentHudMode === 'build'
+              ? 'cross'
+              : 'dot'
+      return {
+        hudMode: currentHudMode,
+        reticle,
+        gapPx: currentGapPx,
+        zoomStage: currentZoomStage,
+        hitmarkersEnabled,
+      }
+    },
+  }
 }
