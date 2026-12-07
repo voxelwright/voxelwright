@@ -2231,6 +2231,7 @@ export function realmControls(page: RealmPage) {
 
   // ── Open / Close with critically damped single entrance, focus trap & focus restore ──
   let previousFocus: HTMLElement | null = null
+  let leaveSettings: (() => void) | null = null
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
     if (on) {
@@ -2249,6 +2250,12 @@ export function realmControls(page: RealmPage) {
     fold.setAttribute('aria-expanded', String(!on))
     root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
+    if (isOpen && !html.classList.contains('first')) {
+      leaveSettings ??= page.controls.push({ name: 'settings', solid: true, text: true, still: true })
+    } else if (!isOpen) {
+      leaveSettings?.()
+      leaveSettings = null
+    }
     if (!wasOpen && isOpen && !isReducedMotion()) {
       panel.classList.add('esc-entering')
       backdrop.classList.add('esc-entering')
