@@ -1472,6 +1472,7 @@ async function main() {
   /** Whoever has gone limp is drawn as their ragdoll lies (ragdoll-live.ts), until they are up again. */
   interface LimpEntry { age: number; ko: boolean; token: number; at: [number, number, number] }
   const limp = new Map<number, LimpEntry>()
+  const shotFolkSeeds = new Set<number>()
   let limpToken = 0
   /** How long a non-KO ragdoll may lie before it is retired if unable to get up (s, sim clock), and how far away a KO'd ragdoll must be before retiring (cells). */
   const LIMP_LONGEST = 25
@@ -1518,9 +1519,14 @@ async function main() {
     const list = src(v, s)
     social?.observeLocal(list)
     for (const p of list) folkSeen.set(p.seed, p)
-    if (!ragdollsRef || (!limp.size && !ragdollsRef.activeCount)) return list
+    if (!ragdollsRef || (!limp.size && !ragdollsRef.activeCount && !shotFolkSeeds.size)) return list
     const r = ragdollsRef
-    return list.map((p) => { const ragdollPose = r.poseFor(p.seed); return ragdollPose ? { ...p, ragdollPose } : p })
+    return list.map((p) => {
+      const ragdollPose = r.poseFor(p.seed)
+      const shot = shotFolkSeeds.has(p.seed)
+      if (!ragdollPose && !shot) return p
+      return { ...p, ...(ragdollPose ? { ragdollPose } : {}), ...(shot || ragdollPose ? { filming: 0, says: undefined } : {}) }
+    })
   }
   const lively = !!LOCAL?.street && query.get('street') !== '0'
   /** How much colour and how much contrast the last pass gives the picture (glow.ts): the day's, until an hour is set. */
@@ -3602,7 +3608,7 @@ async function main() {
     { rollsOnCarWheels, wheels },
     { RagdollLiveController, raycastFolkBones, resolveShotImpact },
     { BONE, RAGDOLL_MODE },
-    { traceWorldRay },
+    { traceWorldRay, resolvePoliceRadioTarget },
     { strikePedestrians },
     { realms },
     { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, wornLooks },
@@ -5078,23 +5084,8 @@ async function main() {
     }
     shocks.push({ at: [at[0], at[1], at[2]], radius, t, kind: 'gunshot' })
     if (ears && (t - lastPoliceRadioClock >= 10 || t < lastPoliceRadioClock)) {
-      let copAt: [number, number, number] | null = null
-      let copBest = 1200
-      for (const c of streetLife?.snapshot(at[0], at[2], 1200) ?? []) {
-        if (c.emergency !== 'police') continue
-        const d = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2])
-        if (d < copBest) { copBest = d; copAt = [c.x, c.y + 12, c.z] }
-      }
-      if (copAt) {
-        if (ears.combat.policeShotsFired({ at: copAt, after: 0.35 })) lastPoliceRadioClock = t
-      } else {
-        for (const p of folkSeen.values()) {
-          if (Math.hypot(p.at[0] - at[0], p.at[1] - at[1], p.at[2] - at[2]) < 360) {
-            if (ears.combat.policeShotsFired({ at: [p.at[0], p.at[1] + 14, p.at[2]], after: 0.85 })) lastPoliceRadioClock = t
-            break
-          }
-        }
-      }
+      const copAt = streetLife ? resolvePoliceRadioTarget(at, streetLife.snapshot(at[0], at[2], 1200)) : null
+      if (copAt && ears.combat.policeShotsFired({ at: copAt, after: 0.35 })) lastPoliceRadioClock = t
     }
   }
 
@@ -5328,6 +5319,7 @@ async function main() {
     if (!localRagdolls || blockIfShielded()) return null
     const hit = raycastFolkBones(from, dir, reach, folkSeen.values(), (seed) => ragdolls.poseFor(seed))
     if (!hit || !ensureLimpSlot(hit.person.seed)) return null
+    shotFolkSeeds.add(hit.person.seed)
     const pose = ragdolls.poseFor(hit.person.seed)
     const alreadyDowned = hit.alreadyRagdoll && (pose?.mode === RAGDOLL_MODE.FullRagdoll || ragdolls.isKnockedOut(hit.person.seed))
     const impact = resolveShotImpact(hit.bone, dir, weapon, {
@@ -6398,7 +6390,7 @@ async function main() {
       const life = streetOf({
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
         noParking: garagesWanted ? (x, z) => isBeforeGarageDoor(x / M, z / M) : undefined,
-        fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
+        fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
         faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
         facePool,
         heroRenderer: loadHeroRenderer,
@@ -6571,7 +6563,7 @@ async function main() {
         releaseResetInput ??= controls.push({ name: 'resetting', solid: true, key: (code) => { if (code === 'Backspace') { void reset(); return true } return true } })
         for (const piece of moving.values()) piece.destroy()
         for (const l of lying) l.piece.destroy()
-        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0; shotFolkSeeds.clear(); lastPoliceRadioClock = -100
         heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
         for (const e of world.swap([])) spoiled.push({ box: e.box })
         farModel.forget()
@@ -7615,7 +7607,7 @@ async function main() {
           for (const t of [...alive.things]) alive.vanish(t)
           for (const piece of moving.values()) piece.destroy()
           for (const l of lying) l.piece.destroy()
-          moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0
+          moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; shotFolkSeeds.clear(); lastPoliceRadioClock = -100
           roadTracks.clear(); carWheels.clear(); cleave?.clear(); rubble?.clear(); smoke.clear(); debris.clear(); lastBlast = null
           bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
           if (moverWorker) moverWorker.postMessage({ forget: true })

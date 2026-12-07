@@ -1,7 +1,8 @@
 // Headless deterministic regression checks for #858:
-//   1. Hard-surface ricochet & mirror classification matching `engine/core/src/kinds.rs` (steel/rock/concrete/asphalt/glass, never water).
+//   1. Hard-surface ricochet & mirror classification matching `engine/core/src/kinds.rs` (steel/rock/concrete/asphalt, never glass/water).
 //   2. Ray-OBB, ray-capsule, and entity-aware `traceWorldRay` (NPCs, `moving` pieces with `cell=0`, and street vehicles before background walls).
-//   3. Real `street()` OBB `raycast()` + `hitCar()` wake/jolt reactions for rifle, rocket, laser, and cannon on parked, traffic, and rail cars.
+//   3. Real `street()` OBB `raycast()` + `hitCar()` wake/jolt reactions for rifle, rocket, laser, and cannon on parked, traffic, and rail cars,
+//      plus non-ricochet on car/static glass and police-only `resolvePoliceRadioTarget`.
 //
 //   node engine/test/ray-hit-entities.mjs
 import assert from 'node:assert/strict'
@@ -13,6 +14,7 @@ import {
   isHardMaterial,
   isMirrorKind,
   obbFromBottomCenter,
+  resolvePoliceRadioTarget,
   traceWorldRay,
 } from '../page/ray-hit.ts'
 import { street } from '../page/street.ts'
@@ -30,19 +32,30 @@ const unit = (v) => {
 }
 
 // ── 1. Material classification (kinds.rs) ────────────────────────────────────
-console.log('1. Hard-surface & mirror material classification (never WATER)')
+console.log('1. Hard-surface & mirror material classification (never GLASS/WATER)')
 {
-  for (const m of [MAT.STEEL, MAT.ROCK, MAT.CONCRETE, MAT.ASPHALT, MAT.GLASS]) {
+  for (const m of [MAT.STEEL, MAT.ROCK, MAT.CONCRETE, MAT.ASPHALT]) {
     assert.equal(isHardMaterial(m), true, `material ${m} is hard`)
     assert.equal(isHardMaterial(m | (7 << 8)), true, `coloured material ${m} is hard`)
   }
-  for (const m of [MAT.WATER, MAT.EARTH, MAT.GRASS, MAT.SAND, MAT.BRICK, MAT.PLASTER, MAT.WOOD, MAT.LEAVES, MAT.ROOFING, MAT.LAMP]) {
-    assert.equal(isHardMaterial(m), false, `material ${m} is not hard`)
+  for (const m of [MAT.GLASS, MAT.WATER, MAT.EARTH, MAT.GRASS, MAT.SAND, MAT.BRICK, MAT.PLASTER, MAT.WOOD, MAT.LEAVES, MAT.ROOFING, MAT.LAMP]) {
+    assert.equal(isHardMaterial(m), false, `material ${m} is not hard (no bullet bounce)`)
   }
   assert.equal(isMirrorKind(MAT.GLASS), true, 'GLASS is a mirror')
   assert.equal(isMirrorKind(MAT.STEEL | POLISHED_BIT), true, 'POLISHED steel is a mirror')
   assert.equal(isMirrorKind(MAT.WATER), false, 'WATER is not a mirror')
   assert.equal(isMirrorKind(MAT.STEEL), false, 'unpolished STEEL is not a mirror')
+  assert.equal(resolvePoliceRadioTarget([0, 0, 0], []), null, 'no police cars -> no shots fired radio trigger')
+  assert.equal(
+    resolvePoliceRadioTarget([0, 0, 0], [{ emergency: 'ambulance', x: 80, y: 0, z: 0 }, { x: 40, y: 0, z: 0 }]),
+    null,
+    'civilian/ambulance units never trigger police shots fired radio',
+  )
+  assert.deepEqual(
+    resolvePoliceRadioTarget([0, 0, 0], [{ x: 40, y: 0, z: 0 }, { emergency: 'police', x: 300, y: 5, z: -200 }]),
+    [300, 17, -200],
+    'police car within range triggers policeShotsFired at cop rooftop',
+  )
 
   const wallAtZ = (zWall, matKind) => (x, y, z) => (z === zWall && x >= -100 && x <= 100 && y >= -100 && y <= 100 ? matKind : 0)
   const hitWater = traceWorldRay([0, 10, 0], [0, 0, -1], 200, { worldKind: wallAtZ(-20, MAT.WATER) })
@@ -52,12 +65,12 @@ console.log('1. Hard-surface & mirror material classification (never WATER)')
   ok(hitWater && hitWater.hard === false && hitWater.mirror === false, 'voxel WATER hit is neither hard nor mirror')
   ok(hitSteel && hitSteel.hard === true && hitSteel.mirror === false, 'voxel STEEL hit is hard and non-mirror')
   ok(hitConcrete && hitConcrete.hard === true && hitConcrete.mirror === false, 'voxel CONCRETE hit is hard and non-mirror')
-  ok(hitGlass && hitGlass.hard === true && hitGlass.mirror === true, 'voxel GLASS hit is both hard and mirror')
+  ok(hitGlass && hitGlass.hard === false && hitGlass.mirror === true, 'voxel GLASS hit is mirror (lasers reflect) but never hard (no bullet ricochet)')
 
-  // Grazing rifle shot off floor at y=0 (voxel at y=-1): ricochets on STEEL & CONCRETE, never on WATER.
+  // Grazing rifle shot off floor at y=0 (voxel at y=-1): ricochets on STEEL & CONCRETE, never on GLASS or WATER.
   const floorWorld = (matKind) => (_x, y, _z) => (y <= -1 ? matKind : 0)
   const graze = unit([0, -0.12, -1])
-  for (const [label, kind, expectRicochet] of [['WATER', MAT.WATER, 0], ['STEEL', MAT.STEEL, 1], ['CONCRETE', MAT.CONCRETE, 1]]) {
+  for (const [label, kind, expectRicochet] of [['WATER', MAT.WATER, 0], ['GLASS', MAT.GLASS, 0], ['STEEL', MAT.STEEL, 1], ['CONCRETE', MAT.CONCRETE, 1]]) {
     const tools = await createCombatTools(null, 'rgba16float', {
       raycast: (o, d, max) => traceWorldRay(o, d, max, { worldKind: floorWorld(kind) }),
     })
@@ -339,6 +352,24 @@ console.log('4. Real street() parked & traffic car OBB raycast and wake/jolt hoo
       await new Promise((r) => setTimeout(r, 5))
     }
     ok(kicks.length > kicksBeforeCannon && kicks[kicks.length - 1].push[2] < -100, 'cannon hitCar wakes traffic car with strong impact velocity along cannonball direction')
+
+    // Grazing rifle shot onto a street car's upper cabin / glass roof (e.g. Marconi roof) must NOT ricochet.
+    const glassTools = await createCombatTools(null, 'rgba16float', {
+      raycast: (o, d, max) => traceWorldRay(o, d, max, {
+        worldKind: wallBehindParked,
+        streetRaycast: (from, dir, m) => st.raycast(from, dir, m),
+      }),
+    })
+    const roofCar = st.spawnEmergency({ kind: 'ambulance', at: [700, 0], siren: false })
+    assert.ok(roofCar, 'spawned car for roof glass check')
+    const roofDir = unit([1, -0.15, 0])
+    const roofOrigin = [roofCar.x - 40, roofCar.y + 18, roofCar.z]
+    const roofRayHit = st.raycast(roofOrigin, roofDir, 120)
+    ok(roofRayHit !== null && roofRayHit.material === MAT.GLASS, `grazing ray onto upper car cabin/glass roof reports GLASS material (got ${roofRayHit?.material})`)
+    glassTools.select('rifle')
+    glassTools.fireRifle(roofOrigin, roofDir)
+    assert.equal(glassTools.state().rifle.ricochets, 0, 'grazing rifle shot onto car glass roof never ricochets')
+    glassTools.destroy()
 
     tools.destroy()
   } finally {

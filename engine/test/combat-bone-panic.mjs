@@ -468,6 +468,7 @@ console.log('4. Crowd & traffic panic on gunfire (no craters, no car toss, no bl
     spawn: async () => { spawnedTossedCars++; return { alive: false } },
     place() {}, kick() {}, vanish() {}, hit() {}, mount() {},
   }
+  const injuredSeeds = new Set()
   const noopHud = { cue: () => ({ remove() {} }), notice() {} }
   const noopInput = { held: () => false, always: () => () => {}, push: () => () => {} }
 
@@ -480,6 +481,7 @@ console.log('4. Crowd & traffic panic on gunfire (no craters, no car toss, no bl
       rain: () => 0,
       clock: () => clockSec,
       shocks,
+      injured: (seed) => injuredSeeds.has(seed),
       bodies: () => [],
       settled: () => [],
       feet: () => null,
@@ -544,6 +546,21 @@ console.log('4. Crowd & traffic panic on gunfire (no craters, no car toss, no bl
     check(
       spawnedTossedCars === 0 && counts.craters === 0 && counts.blockedRoads === 0,
       `gunshot shock never tosses cars or creates craters/blocked roads (tossed=${spawnedTossedCars}, craters=${counts.craters}, blocked=${counts.blockedRoads})`,
+    )
+
+    // Pedestrians who were shot/injured must NEVER calmly start filming (`filming === 0`).
+    const initialFilmers = list.filter((p) => (p.filming ?? 0) > 0)
+    check(initialFilmers.length > 0, `at least one unhit bystander films (${initialFilmers.length})`)
+    for (const fPed of initialFilmers) injuredSeeds.add(fPed.seed)
+    for (let f = 0; f < 4; f++) {
+      clockSec += 0.05
+      st.frame(0.05, view)
+      list = st.folk(view, clockSec)
+    }
+    const stillFilmingShot = list.filter((p) => injuredSeeds.has(p.seed) && (p.filming ?? 0) > 0)
+    check(
+      stillFilmingShot.length === 0,
+      `shot/injured pedestrians never film with a camera (stillFilming=${stillFilmingShot.length})`,
     )
   } finally {
     globalThis.fetch = origFetch
