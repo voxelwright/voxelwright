@@ -31,7 +31,7 @@ try {
       { VIS_SURF_TAG_WGSL },
       { MARK_RAIN_WGSL, MARKS },
       { ASPHALT_LOOK_WGSL },
-      { CATENARY_WIRES_WGSL },
+      { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
       import('/page/lights-cluster.ts'),
@@ -59,6 +59,8 @@ try {
       MARK_RAIN_WGSL,
       ASPHALT_LOOK_WGSL,
       CATENARY_WIRES_WGSL,
+      CATENARY_WIRE_SHADOW_CASTER_WGSL,
+      WIRE_SHADOW_WGSL: WIRE_SHADOW_WGSL + wireShadowBindings(0, 0),
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
       MARKS: 'const SHADE_CUT: u32 = 0u;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'

@@ -12,8 +12,17 @@ export const CATENARY_SEGMENTS = 12
 export const CATENARY_STRIP_VERTS = 2 * (CATENARY_SEGMENTS + 1)
 /** Maximum instanced wire spans rendered in one frame (32 bytes/span -> 128 KB GPU buffer). */
 export const MAX_CATENARY_SPANS = 4096
+/** Default light-space wire shadow map resolution (texels per cascade side; 512 on constrained/phone). */
+export const DEFAULT_WIRE_SHADOW_RESOLUTION = 1024
+export const WIRE_SHADOW_CASCADE_COUNT = 2 as const
+/** Half-width/height of Cascade 0 (28 m, 5.5 cm texels @ 1024) and Cascade 1 (102.4 m, 20 cm texels @ 1024) in 10 cm cells. */
+export const WIRE_SHADOW_CASCADE_RADII: readonly [number, number] = [280, 1024]
+/** Half-depth span along the sun ray for each wire shadow cascade in 10 cm cells. */
+export const WIRE_SHADOW_DEPTH_HALVES: readonly [number, number] = [2400, 3600]
 const INSTANCE_FLOATS = 8 // 2 x vec4f (32 bytes)
 const UNIFORM_FLOATS = 56 // 224 bytes (16-byte aligned)
+const WIRE_SHADOW_UNIFORM_FLOATS = 44 // 176 bytes (3 header vec4 + 2 cascades * 4 vec4, 16-byte aligned)
+export const WIRE_SHADOW_UNIFORM_BYTES = WIRE_SHADOW_UNIFORM_FLOATS * 4
 
 /** Default visual tuning constants (pixels / cells) exposed for tests and calibration. */
 export const CATENARY_DEFAULTS = {
@@ -28,6 +37,25 @@ export const CATENARY_DEFAULTS = {
   /** Maximum atmospheric fog blend applied to distant wires (`froxelFog` also runs after `overlay-tbdr`, so cap low to keep dark silhouettes crisp in golden-hour/morning light). */
   fogMax: 0.18,
 } as const
+
+/** Default analytic wire shadow tuning constants (exposed for tests and calibration). */
+export const WIRE_SHADOW_DEFAULTS = {
+  /** Beer-Lambert optical strength for a single full-coverage cable shadow at nominal street height (~52% direct sun attenuation at midday). */
+  opticalStrength: 0.78,
+  /** Minimum direct-sun visibility floor inside overlapping wire penumbras (real 3 cm cables never cast a 0.0 pitch-black umbra on the street). */
+  minVisFloor: 0.24,
+  /** Solar angular-diameter penumbra softening slope per 10 cm cell of ray distance beyond 5 m. */
+  rayPenumbraSlope: 0.0032,
+  /** Outer cascade blend fraction between Cascade 0 and Cascade 1. */
+  cascadeBlendFraction: 0.15,
+  /** Outer fade fraction at the edge of Cascade 1 so shadows dissolve invisibly to 1.0. */
+  outerFadeFraction: 0.15,
+} as const
+
+export interface CatenaryWiresOptions {
+  /** Resolution per cascade side of the 2-cascade light-space `rg16float` wire shadow map (default `1024`). */
+  readonly shadowResolution?: number
+}
 
 /** Pure CPU evaluation of a catenary span at parameter `t` in `[0, 1]` (matches WGSL vertex shader exactly). */
 export function evalCatenaryPoint(
@@ -79,6 +107,9 @@ export interface CatenaryWiresStats {
   readonly segments: number
   readonly active: boolean
   readonly uploads: number
+  readonly shadowActive: boolean
+  readonly shadowResolution: number
+  readonly shadowRenders: number
 }
 
 export interface CatenaryWires {
@@ -88,6 +119,18 @@ export interface CatenaryWires {
    * Subtracts `anchor` in f64 before writing f32 GPU instances so SF coordinates never jitter.
    */
   setSpans(spans: readonly number[], anchor: readonly [number, number, number]): number
+  /**
+   * Updates and renders the 2-cascade texel-snapped light-space analytic wire shadow map (`rg16float`)
+   * storing coverage (`R`) and coverage-weighted signed sun-axis offset (`G`) for `march-shade.ts`.
+   * Re-rasterizes only cascades whose snapped origin, sun direction, or span upload changed.
+   */
+  renderShadows(
+    encoder: GPUCommandEncoder,
+    eye: readonly [number, number, number],
+    sunDir: readonly [number, number, number],
+    marchAnchor: readonly [number, number, number],
+    strength: number,
+  ): boolean
   /** Uploads camera, lighting, and temporal uniforms before `overlay-tbdr` begins; returns true when spans will draw. */
   prepare(
     to: Target,
@@ -108,11 +151,219 @@ export interface CatenaryWires {
     velocityView?: GPUTextureView | null,
     temporal?: OverlayTemporal,
   ): void
+  /** Uniform buffer (`WireShadowUniforms`, anchored to `marchAnchor`) for `@group(3)` in `march-shade.ts`. */
+  readonly shadowUniformBuffer: GPUBuffer
+  /** 2-cascade `rg16float` `2d-array` view (`R = coverage`, `G = coverage * wireSunOffsetCells`) for `march-shade.ts`. */
+  readonly shadowTextureView: GPUTextureView
+  /** Linear clamp-to-edge sampler for `sampleCatenaryWireShadow`. */
+  readonly shadowSampler: GPUSampler
+  readonly shadowActive: boolean
   readonly count: number
   stats(): CatenaryWiresStats
   clear(): void
   destroy(): void
 }
+
+/**
+ * Generates WGSL bindings for `WIRE_SHADOW_WGSL`:
+ *   - `@binding(start + 0)` `wireShadow`: `var<uniform> WireShadowUniforms`
+ *   - `@binding(start + 1)` `wireShadowTex`: `texture_2d_array<f32>`
+ *   - `@binding(start + 2)` `wireShadowSamp`: `sampler`
+ */
+export function wireShadowBindings(group: number, startBinding = 9): string {
+  return /* wgsl */ `
+@group(${group}) @binding(${startBinding}) var<uniform> wireShadow: WireShadowUniforms;
+@group(${group}) @binding(${startBinding + 1}) var wireShadowTex: texture_2d_array<f32>;
+@group(${group}) @binding(${startBinding + 2}) var wireShadowSamp: sampler;
+`
+}
+
+const WIRE_SHADOW_STRUCTS_WGSL = /* wgsl */ `
+struct WireShadowCascade {
+  // xyz: texel-snapped cascade origin relative to active anchor (cells), w: 1.0 / radius
+  originInvR: vec4f,
+  // xyz: light-space right axis U, w: texelSize (cells)
+  axisUTexel: vec4f,
+  // xyz: light-space up axis V, w: 1.0 / (2.0 * depthHalf)
+  axisVInvDepth: vec4f,
+  // xyz: light-space toward-sun axis S, w: depthHalf (cells)
+  axisSDepthHalf: vec4f,
+}
+
+struct WireShadowUniforms {
+  // x: activeStrength (0..1, 0 = disabled), y: resolution, z: invResolution, w: cascadeBlendFraction
+  params: vec4f,
+  // xyz: unit sun direction (toward sun), w: opticalStrength
+  sunInfo: vec4f,
+  // x: pcfRadiusTexels, y: outerFadeFraction, z: minVisFloor, w: rayPenumbraSlope
+  filterParams: vec4f,
+  cascades: array<WireShadowCascade, 2>,
+}
+`
+
+/**
+ * Reusable Safari/Metal-safe WGSL sampling library for analytic overhead catenary wire shadows.
+ *
+ * Requires `wireShadowBindings(group, startBinding)` in the host shader module (`march-shade.ts`).
+ * Uses `textureSampleLevel(..., 0.0)` (safe inside non-uniform branches) with a 4-tap rotated-grid
+ * bilinear filter on the coverage-weighted `(cov, cov * wireS)` map, ensuring exact depth recovery
+ * across filter edges without empty-texel depth pollution, plus solar angular-diameter penumbra
+ * softening by sun-ray distance (`wireS - surfS`).
+ *
+ * Exports:
+ *   - `sampleCatenaryWireShadow(posRelMarch: vec3f, worldNormal: vec3f) -> f32`
+ *     Returns direct-sun visibility in `[minVisFloor, 1.0]`; multiply into `sunVis` so shadowed
+ *     surfaces, overcast skies, and night frames are never double-darkened.
+ */
+export const WIRE_SHADOW_WGSL = /* wgsl */ `
+${WIRE_SHADOW_STRUCTS_WGSL}
+
+fn wireShadowSampleCascade(layer: i32, posRel: vec3f, worldNormal: vec3f) -> f32 {
+  let c = wireShadow.cascades[layer];
+  let rel = (posRel + worldNormal * 0.15) - c.originInvR.xyz;
+  let ndcX = dot(rel, c.axisUTexel.xyz) * c.originInvR.w;
+  let ndcY = dot(rel, c.axisVInvDepth.xyz) * c.originInvR.w;
+  let surfS = dot(rel, c.axisSDepthHalf.xyz);
+  let uvCenter = vec2f(ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5);
+  let invRes = wireShadow.params.z;
+  let pcfStep = wireShadow.filterParams.x * invRes * select(1.0, 0.65, layer > 0);
+  let uvMin = vec2f(invRes * 0.5);
+  let uvMax = vec2f(1.0 - invRes * 0.5);
+
+  let t0 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f(-0.375, -0.875) * pcfStep, uvMin, uvMax), layer, 0.0);
+  let t1 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f( 0.875, -0.375) * pcfStep, uvMin, uvMax), layer, 0.0);
+  let t2 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f(-0.875,  0.375) * pcfStep, uvMin, uvMax), layer, 0.0);
+  let t3 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f( 0.375,  0.875) * pcfStep, uvMin, uvMax), layer, 0.0);
+  let sumCov = t0.x + t1.x + t2.x + t3.x;
+  let sumWS = t0.y + t1.y + t2.y + t3.y;
+
+  var vis = 1.0;
+  if (sumCov > 0.002) {
+    let cov = sumCov * 0.25;
+    let wireS = sumWS / sumCov;
+    let rayDist = wireS - surfS;
+    let downSun = smoothstep(1.0, 6.0, rayDist);
+    let distAtten = 1.0 / (1.0 + max(rayDist - 50.0, 0.0) * wireShadow.filterParams.w);
+    let farRayFade = 1.0 - smoothstep(550.0, 950.0, rayDist);
+    let tau = cov * downSun * distAtten * farRayFade * wireShadow.params.x * wireShadow.sunInfo.w;
+    vis = clamp(exp(-tau), wireShadow.filterParams.z, 1.0);
+  }
+  return vis;
+}
+
+fn sampleCatenaryWireShadow(posRel: vec3f, worldNormal: vec3f) -> f32 {
+  var vis = 1.0;
+  if (wireShadow.params.x > 0.001 && wireShadow.sunInfo.y > 0.03) {
+    let c0 = wireShadow.cascades[0];
+    let rel0 = posRel - c0.originInvR.xyz;
+    let ext0 = max(abs(dot(rel0, c0.axisUTexel.xyz)), abs(dot(rel0, c0.axisVInvDepth.xyz))) * c0.originInvR.w;
+
+    let c1 = wireShadow.cascades[1];
+    let rel1 = posRel - c1.originInvR.xyz;
+    let ext1 = max(abs(dot(rel1, c1.axisUTexel.xyz)), abs(dot(rel1, c1.axisVInvDepth.xyz))) * c1.originInvR.w;
+
+    let margin = max(wireShadow.filterParams.x + 1.0, 2.5) * wireShadow.params.z;
+    let edge = 1.0 - margin;
+    if (ext1 < edge) {
+      let blendStart = max(0.0, edge - wireShadow.params.w);
+      if (ext0 <= blendStart) {
+        vis = wireShadowSampleCascade(0, posRel, worldNormal);
+      } else if (ext0 < edge) {
+        let s0 = wireShadowSampleCascade(0, posRel, worldNormal);
+        let s1 = wireShadowSampleCascade(1, posRel, worldNormal);
+        vis = mix(s0, s1, smoothstep(blendStart, edge, ext0));
+      } else {
+        vis = wireShadowSampleCascade(1, posRel, worldNormal);
+      }
+      let fadeStart = max(0.0, edge - wireShadow.filterParams.y);
+      if (ext1 > fadeStart) {
+        vis = mix(vis, 1.0, smoothstep(fadeStart, edge, ext1));
+      }
+    }
+  }
+  return vis;
+}
+`
+
+/** Light-space orthographic analytic catenary wire shadow caster shader (`rg16float`, additive coverage + weighted sun-offset). */
+export const CATENARY_WIRE_SHADOW_CASTER_WGSL = /* wgsl */ `
+${WIRE_SHADOW_STRUCTS_WGSL}
+
+struct WireCascadeSelect {
+  index: u32,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+}
+
+@group(0) @binding(0) var<uniform> wireShadow: WireShadowUniforms;
+@group(0) @binding(1) var<uniform> wireCascadeSel: WireCascadeSelect;
+
+struct ShadowOut {
+  @builtin(position) pos: vec4f,
+  @location(0) edgeCells: f32,
+  @location(1) coreHalf: f32,
+  @location(2) aaPad: f32,
+  @location(3) energyScale: f32,
+  @location(4) sPos: f32,
+}
+
+const SHADOW_SEGMENTS = ${CATENARY_SEGMENTS}u;
+
+@vertex fn vs_shadow(
+  @builtin(vertex_index) vid: u32,
+  @location(0) aSag: vec4f,
+  @location(1) bRad: vec4f,
+) -> ShadowOut {
+  let c = wireShadow.cascades[wireCascadeSel.index];
+  let segIdx = vid >> 1u;
+  let side = select(-1.0, 1.0, (vid & 1u) != 0u);
+  let t = f32(segIdx) / f32(SHADOW_SEGMENTS);
+
+  let sag = aSag.w;
+  let p = mix(aSag.xyz, bRad.xyz, t) - vec3f(0.0, 4.0 * t * (1.0 - t) * sag, 0.0);
+  let tanRaw = (bRad.xyz - aSag.xyz) - vec3f(0.0, 4.0 * (1.0 - 2.0 * t) * sag, 0.0);
+  let tanLen = length(tanRaw);
+  let tanW = select(vec3f(1.0, 0.0, 0.0), tanRaw / tanLen, tanLen > 1e-4);
+
+  let rel = p - c.originInvR.xyz;
+  let uPos = dot(rel, c.axisUTexel.xyz);
+  let vPos = dot(rel, c.axisVInvDepth.xyz);
+  let sPos = clamp(dot(rel, c.axisSDepthHalf.xyz), -c.axisSDepthHalf.w, c.axisSDepthHalf.w);
+
+  let tanUV = vec2f(dot(tanW, c.axisUTexel.xyz), dot(tanW, c.axisVInvDepth.xyz));
+  let tanUVLen = length(tanUV);
+  let perpUV = select(vec2f(1.0, 0.0), vec2f(-tanUV.y, tanUV.x) / max(tanUVLen, 1e-5), tanUVLen > 1e-4);
+
+  // Energy-conserving light-space AA: keep every cable at least ~1 texel wide so diagonal shadows
+  // never break into dashes or shimmer, while scaling peak optical density inversely with widening
+  // so Cascade 1 stays soft and subtle instead of bloating into thick dark bars.
+  let texelSize = c.axisUTexel.w;
+  let physHalf = max(bRad.w, 0.15) + 0.35;
+  let minCoreHalf = texelSize * 0.90;
+  let aaPad = texelSize * 0.95;
+  let coreHalf = max(physHalf, minCoreHalf);
+  let drawHalf = coreHalf + aaPad;
+  let energyScale = clamp(physHalf / coreHalf, 0.24, 1.0);
+
+  let uvCorner = vec2f(uPos, vPos) + perpUV * (side * drawHalf);
+  var out: ShadowOut;
+  out.pos = vec4f(uvCorner.x * c.originInvR.w, uvCorner.y * c.originInvR.w, 0.5, 1.0);
+  out.edgeCells = side * drawHalf;
+  out.coreHalf = coreHalf;
+  out.aaPad = aaPad;
+  out.energyScale = energyScale;
+  out.sPos = sPos;
+  return out;
+}
+
+@fragment fn fs_shadow(in: ShadowOut) -> @location(0) vec4f {
+  let d = abs(in.edgeCells);
+  let profile = 1.0 - smoothstep(in.coreHalf * 0.12, in.coreHalf + in.aaPad, d);
+  let cov = profile * in.energyScale;
+  return vec4f(cov, cov * in.sPos, 0.0, 0.0);
+}
+`
 
 export const CATENARY_WIRES_WGSL = /* wgsl */ `
 struct CatenaryU {
@@ -285,8 +536,16 @@ struct WireVelOut {
 }
 `
 
-export async function createCatenaryWires(device: GPUDevice, format: GPUTextureFormat): Promise<CatenaryWires> {
-  const module = await shader(device, 'catenary-wires', CATENARY_WIRES_WGSL)
+export async function createCatenaryWires(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  options: CatenaryWiresOptions = {},
+): Promise<CatenaryWires> {
+  const shadowRes = Math.max(64, Math.floor(options.shadowResolution ?? DEFAULT_WIRE_SHADOW_RESOLUTION))
+  const [module, shadowModule] = await Promise.all([
+    shader(device, 'catenary-wires', CATENARY_WIRES_WGSL),
+    shader(device, 'catenary-wire-shadows', CATENARY_WIRE_SHADOW_CASTER_WGSL),
+  ])
   const bgl = device.createBindGroupLayout({
     label: 'catenary-wires-bgl',
     entries: [
@@ -295,19 +554,18 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ label: 'catenary-wires-layout', bindGroupLayouts: [bgl] })
+  const instanceBufferLayout: GPUVertexBufferLayout = {
+    arrayStride: INSTANCE_FLOATS * 4,
+    stepMode: 'instance',
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x4' },
+      { shaderLocation: 1, offset: 16, format: 'float32x4' },
+    ],
+  }
   const vertexState: GPUVertexState = {
     module,
     entryPoint: 'vs',
-    buffers: [
-      {
-        arrayStride: INSTANCE_FLOATS * 4,
-        stepMode: 'instance',
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x4' },
-          { shaderLocation: 1, offset: 16, format: 'float32x4' },
-        ],
-      },
-    ],
+    buffers: [instanceBufferLayout],
   }
   const colorTarget: GPUColorTargetState = {
     format,
@@ -321,7 +579,27 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
     depthWriteEnabled: false,
     depthCompare: 'less',
   }
-  const [pipeline, pipelineVel] = await Promise.all([
+
+  const shadowBgl = device.createBindGroupLayout({
+    label: 'catenary-wire-shadows-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+    ],
+  })
+  const shadowPipelineLayout = device.createPipelineLayout({
+    label: 'catenary-wire-shadows-layout',
+    bindGroupLayouts: [shadowBgl],
+  })
+  const shadowColorTarget: GPUColorTargetState = {
+    format: 'rg16float',
+    blend: {
+      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+    },
+  }
+
+  const [pipeline, pipelineVel, shadowPipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'catenary-wires',
       layout: pipelineLayout,
@@ -337,6 +615,13 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
       fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil,
+    }),
+    device.createRenderPipelineAsync({
+      label: 'catenary-wire-shadows',
+      layout: shadowPipelineLayout,
+      vertex: { module: shadowModule, entryPoint: 'vs_shadow', buffers: [instanceBufferLayout] },
+      fragment: { module: shadowModule, entryPoint: 'fs_shadow', targets: [shadowColorTarget] },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
     }),
   ])
 
@@ -358,8 +643,97 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
   })
   const dummyDepthView = dummyDepthTex.createView()
 
+  // 2-cascade light-space analytic wire shadow map (`rg16float`: R = cov, G = cov * wireSunOffsetCells).
+  const shadowTex = device.createTexture({
+    label: 'catenary-wire-shadows-tex',
+    size: [shadowRes, shadowRes, WIRE_SHADOW_CASCADE_COUNT],
+    format: 'rg16float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const shadowTextureView = shadowTex.createView({
+    label: 'catenary-wire-shadows-array-view',
+    dimension: '2d-array',
+    baseArrayLayer: 0,
+    arrayLayerCount: WIRE_SHADOW_CASCADE_COUNT,
+  })
+  const shadowCascadeViews: readonly [GPUTextureView, GPUTextureView] = [
+    shadowTex.createView({ label: 'catenary-wire-shadows-c0', dimension: '2d', baseArrayLayer: 0, arrayLayerCount: 1 }),
+    shadowTex.createView({ label: 'catenary-wire-shadows-c1', dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 }),
+  ]
+  const shadowSampler = device.createSampler({
+    label: 'catenary-wire-shadows-sampler',
+    magFilter: 'linear',
+    minFilter: 'linear',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  })
+  const shadowCasterUniformBuf = device.createBuffer({
+    label: 'catenary-wire-shadows-caster-u',
+    size: WIRE_SHADOW_UNIFORM_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  const shadowRecvUniformBuf = device.createBuffer({
+    label: 'catenary-wire-shadows-recv-u',
+    size: WIRE_SHADOW_UNIFORM_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  const shadowCascadeSelBufs: readonly [GPUBuffer, GPUBuffer] = [
+    device.createBuffer({ label: 'catenary-wire-shadows-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    device.createBuffer({ label: 'catenary-wire-shadows-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+  ]
+  device.queue.writeBuffer(shadowCascadeSelBufs[0], 0, new Uint32Array([0, 0, 0, 0]))
+  device.queue.writeBuffer(shadowCascadeSelBufs[1], 0, new Uint32Array([1, 0, 0, 0]))
+  const shadowBindGroups: readonly [GPUBindGroup, GPUBindGroup] = [
+    device.createBindGroup({
+      label: 'catenary-wire-shadows-bg-0',
+      layout: shadowBgl,
+      entries: [
+        { binding: 0, resource: { buffer: shadowCasterUniformBuf } },
+        { binding: 1, resource: { buffer: shadowCascadeSelBufs[0] } },
+      ],
+    }),
+    device.createBindGroup({
+      label: 'catenary-wire-shadows-bg-1',
+      layout: shadowBgl,
+      entries: [
+        { binding: 0, resource: { buffer: shadowCasterUniformBuf } },
+        { binding: 1, resource: { buffer: shadowCascadeSelBufs[1] } },
+      ],
+    }),
+  ]
+  const shadowPassDescs: readonly [GPURenderPassDescriptor, GPURenderPassDescriptor] = [
+    {
+      label: 'catenary-wire-shadows-c0',
+      colorAttachments: [{ view: shadowCascadeViews[0], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+    },
+    {
+      label: 'catenary-wire-shadows-c1',
+      colorAttachments: [{ view: shadowCascadeViews[1], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+    },
+  ]
+
   const uData = new Float32Array(UNIFORM_FLOATS)
   const instData = new Float32Array(MAX_CATENARY_SPANS * INSTANCE_FLOATS)
+  const shadowCasterData = new Float32Array(new ArrayBuffer(WIRE_SHADOW_UNIFORM_BYTES))
+  const shadowRecvData = new Float32Array(new ArrayBuffer(WIRE_SHADOW_UNIFORM_BYTES))
+  const shadowTexelSizes: readonly [number, number] = [
+    (2 * WIRE_SHADOW_CASCADE_RADII[0]) / shadowRes,
+    (2 * WIRE_SHADOW_CASCADE_RADII[1]) / shadowRes,
+  ]
+  // Static shadow uniform header constants (shared by caster & receiver buffers).
+  for (const buf of [shadowCasterData, shadowRecvData]) {
+    buf[0] = 0 // activeStrength
+    buf[1] = shadowRes
+    buf[2] = 1 / shadowRes
+    buf[3] = WIRE_SHADOW_DEFAULTS.cascadeBlendFraction
+    buf[7] = WIRE_SHADOW_DEFAULTS.opticalStrength
+    buf[8] = 0.75 // pcfRadiusTexels (updated per sun elevation)
+    buf[9] = WIRE_SHADOW_DEFAULTS.outerFadeFraction
+    buf[10] = WIRE_SHADOW_DEFAULTS.minVisFloor
+    buf[11] = WIRE_SHADOW_DEFAULTS.rayPenumbraSlope
+  }
+  device.queue.writeBuffer(shadowRecvUniformBuf, 0, shadowRecvData)
+
   const bindCache = new WeakMap<GPUTextureView, GPUBindGroup>()
   const getBindGroup = (depthView: GPUTextureView): GPUBindGroup => {
     let bg = bindCache.get(depthView)
@@ -383,6 +757,150 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
   let prepared = false
   let preparedWriteVel = false
   let preparedBg: GPUBindGroup | null = null
+  let shadowActive = false
+  let shadowRenders = 0
+  let shadowRecvDirty = true
+  const renderedGen: [number, number] = [-1, -1]
+  const renderedOrigins: [[number, number, number], [number, number, number]] = [
+    [NaN, NaN, NaN],
+    [NaN, NaN, NaN],
+  ]
+  const renderedSun: [number, number, number] = [NaN, NaN, NaN]
+  const lastRecvAnchor: [number, number, number] = [NaN, NaN, NaN]
+  let lastRecvStrength = -1
+
+  const renderShadows: CatenaryWires['renderShadows'] = (encoder, eye, sunDir, marchAnchor, strength) => {
+    const slen = Math.hypot(sunDir[0], sunDir[1], sunDir[2])
+    const sx = slen > 1e-6 ? sunDir[0] / slen : 0
+    const sy = slen > 1e-6 ? sunDir[1] / slen : 1
+    const sz = slen > 1e-6 ? sunDir[2] / slen : 0
+    const clampedStrength = Number.isFinite(strength) ? Math.max(0, Math.min(1, strength)) : 0
+    if (spanCount <= 0 || clampedStrength <= 0.005 || sy <= 0.03) {
+      if (shadowActive || lastRecvStrength !== 0) {
+        shadowRecvData[0] = 0
+        device.queue.writeBuffer(shadowRecvUniformBuf, 0, shadowRecvData, 0, 4)
+        shadowActive = false
+        lastRecvStrength = 0
+      }
+      return false
+    }
+
+    // Orthonormal right-handed light basis (u, v, s) with u x v = s, matching sun.ts & dynamic-shadows.ts.
+    const across = Math.hypot(sz, sx)
+    let ux: number, uy: number, uz: number
+    if (across > 1e-4) {
+      ux = sz / across
+      uy = 0
+      uz = -sx / across
+    } else {
+      ux = 1
+      uy = 0
+      uz = 0
+    }
+    const vx = sy * uz - sz * uy
+    const vy = sz * ux - sx * uz
+    const vz = sx * uy - sy * ux
+
+    const lowSun = Math.max(0, Math.min(1, 1 - (sy - 0.12) / 0.55))
+    const pcfRadiusTexels = 0.65 + 1.05 * lowSun
+    const sunChanged =
+      !Number.isFinite(renderedSun[0]) ||
+      Math.hypot(sx - renderedSun[0], sy - renderedSun[1], sz - renderedSun[2]) > 1e-4
+
+    const ex = eye[0], ey = eye[1], ez = eye[2]
+    const eyeU = ex * ux + ey * uy + ez * uz
+    const eyeV = ex * vx + ey * vy + ez * vz
+    const eyeS = ex * sx + ey * sy + ez * sz
+
+    let dirtyMask = 0
+    for (let c = 0; c < WIRE_SHADOW_CASCADE_COUNT; c++) {
+      const radius = WIRE_SHADOW_CASCADE_RADII[c]
+      const depthHalf = WIRE_SHADOW_DEPTH_HALVES[c]
+      const texelSize = shadowTexelSizes[c]
+      const depthSnap = texelSize * 16
+
+      // Texel-snap cascade origin in light space (f64) so wire shadows never crawl or shimmer while driving.
+      const cu = Math.floor(eyeU / texelSize) * texelSize
+      const cv = Math.floor(eyeV / texelSize) * texelSize
+      const cs = Math.floor(eyeS / depthSnap) * depthSnap
+
+      const ox = ux * cu + vx * cv + sx * cs
+      const oy = uy * cu + vy * cv + sy * cs
+      const oz = uz * cu + vz * cv + sz * cs
+
+      const ro = renderedOrigins[c]
+      const originChanged =
+        sunChanged ||
+        renderedGen[c] !== uploads ||
+        Math.abs(ox - ro[0]) > 1e-4 ||
+        Math.abs(oy - ro[1]) > 1e-4 ||
+        Math.abs(oz - ro[2]) > 1e-4
+      if (originChanged) {
+        dirtyMask |= 1 << c
+        ro[0] = ox; ro[1] = oy; ro[2] = oz
+        renderedGen[c] = uploads
+      }
+
+      const base = 12 + c * 16
+      // Anchor-relative origins subtracted in f64 (Rendering Rule 3: zero absolute f32 SF coords on GPU).
+      shadowCasterData[base + 0] = ox - spanAnchor[0]
+      shadowCasterData[base + 1] = oy - spanAnchor[1]
+      shadowCasterData[base + 2] = oz - spanAnchor[2]
+      shadowCasterData[base + 3] = 1 / radius
+      shadowRecvData[base + 0] = ox - marchAnchor[0]
+      shadowRecvData[base + 1] = oy - marchAnchor[1]
+      shadowRecvData[base + 2] = oz - marchAnchor[2]
+      shadowRecvData[base + 3] = 1 / radius
+
+      shadowCasterData[base + 4] = ux; shadowCasterData[base + 5] = uy; shadowCasterData[base + 6] = uz; shadowCasterData[base + 7] = texelSize
+      shadowRecvData[base + 4] = ux; shadowRecvData[base + 5] = uy; shadowRecvData[base + 6] = uz; shadowRecvData[base + 7] = texelSize
+
+      const invDepth = 1 / (2 * depthHalf)
+      shadowCasterData[base + 8] = vx; shadowCasterData[base + 9] = vy; shadowCasterData[base + 10] = vz; shadowCasterData[base + 11] = invDepth
+      shadowRecvData[base + 8] = vx; shadowRecvData[base + 9] = vy; shadowRecvData[base + 10] = vz; shadowRecvData[base + 11] = invDepth
+
+      shadowCasterData[base + 12] = sx; shadowCasterData[base + 13] = sy; shadowCasterData[base + 14] = sz; shadowCasterData[base + 15] = depthHalf
+      shadowRecvData[base + 12] = sx; shadowRecvData[base + 13] = sy; shadowRecvData[base + 14] = sz; shadowRecvData[base + 15] = depthHalf
+    }
+
+    if (dirtyMask !== 0) {
+      renderedSun[0] = sx; renderedSun[1] = sy; renderedSun[2] = sz
+      shadowCasterData[0] = clampedStrength
+      shadowCasterData[4] = sx; shadowCasterData[5] = sy; shadowCasterData[6] = sz
+      shadowCasterData[8] = pcfRadiusTexels
+      device.queue.writeBuffer(shadowCasterUniformBuf, 0, shadowCasterData)
+      for (let c = 0; c < WIRE_SHADOW_CASCADE_COUNT; c++) {
+        if ((dirtyMask & (1 << c)) === 0) continue
+        const pass = encoder.beginRenderPass(shadowPassDescs[c])
+        pass.setViewport(0, 0, shadowRes, shadowRes, 0, 1)
+        pass.setScissorRect(0, 0, shadowRes, shadowRes)
+        pass.setPipeline(shadowPipeline)
+        pass.setBindGroup(0, shadowBindGroups[c])
+        pass.setVertexBuffer(0, instanceBuf, 0, spanCount * INSTANCE_FLOATS * 4)
+        pass.draw(CATENARY_STRIP_VERTS, spanCount)
+        pass.end()
+        shadowRenders++
+      }
+    }
+
+    const anchorChanged =
+      marchAnchor[0] !== lastRecvAnchor[0] ||
+      marchAnchor[1] !== lastRecvAnchor[1] ||
+      marchAnchor[2] !== lastRecvAnchor[2]
+    const strengthChanged = Math.abs(clampedStrength - lastRecvStrength) > 1e-4
+    if (dirtyMask !== 0 || anchorChanged || strengthChanged || shadowRecvDirty || !shadowActive) {
+      shadowRecvData[0] = clampedStrength
+      shadowRecvData[4] = sx; shadowRecvData[5] = sy; shadowRecvData[6] = sz
+      shadowRecvData[8] = pcfRadiusTexels
+      device.queue.writeBuffer(shadowRecvUniformBuf, 0, shadowRecvData)
+      lastRecvAnchor[0] = marchAnchor[0]; lastRecvAnchor[1] = marchAnchor[1]; lastRecvAnchor[2] = marchAnchor[2]
+      lastRecvStrength = clampedStrength
+      shadowRecvDirty = false
+    }
+
+    shadowActive = true
+    return true
+  }
 
   const prepare: CatenaryWires['prepare'] = (to, view, lighting, faced = null, temporal) => {
     if (spanCount <= 0) {
@@ -458,9 +976,14 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
       if (n > 0) {
         device.queue.writeBuffer(instanceBuf, 0, instData.subarray(0, n * INSTANCE_FLOATS))
         uploads++
+      } else {
+        renderedGen[0] = -1
+        renderedGen[1] = -1
+        shadowRecvDirty = true
       }
       return n
     },
+    renderShadows,
     prepare,
     record,
     draw(encoder, to, view, lighting, faced = null, velocityView = null, temporal) {
@@ -480,6 +1003,10 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
       record(pass)
       pass.end()
     },
+    shadowUniformBuffer: shadowRecvUniformBuf,
+    shadowTextureView,
+    shadowSampler,
+    get shadowActive() { return shadowActive },
     get count() { return spanCount },
     stats() {
       return {
@@ -487,16 +1014,33 @@ export async function createCatenaryWires(device: GPUDevice, format: GPUTextureF
         segments: spanCount * CATENARY_SEGMENTS,
         active: prepared && spanCount > 0,
         uploads,
+        shadowActive,
+        shadowResolution: shadowRes,
+        shadowRenders,
       }
     },
     clear() {
       spanCount = 0
       prepared = false
+      renderedGen[0] = -1
+      renderedGen[1] = -1
+      shadowRecvDirty = true
+      if (shadowActive || lastRecvStrength !== 0) {
+        shadowRecvData[0] = 0
+        device.queue.writeBuffer(shadowRecvUniformBuf, 0, shadowRecvData, 0, 4)
+        shadowActive = false
+        lastRecvStrength = 0
+      }
     },
     destroy() {
       uniformBuf.destroy()
       instanceBuf.destroy()
       dummyDepthTex.destroy()
+      shadowTex.destroy()
+      shadowCasterUniformBuf.destroy()
+      shadowRecvUniformBuf.destroy()
+      shadowCascadeSelBufs[0].destroy()
+      shadowCascadeSelBufs[1].destroy()
     },
   }
 }

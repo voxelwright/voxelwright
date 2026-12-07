@@ -7,6 +7,9 @@
 //      distant diagonal wires, smooth anti-aliased edge falloff, non-bloated stroke width).
 //   4. Exact depth occlusion against the scene `depth24plus` buffer (`NEAR=1, FAR=100000`).
 //   5. Analytic camera motion vectors (`rg16float`) for ghost-free TSR/TAA and golden-hour haze attenuation.
+//   6. Analytic 2-cascade light-space catenary wire shadows (`rg16float`): sunlit ground darkening with smooth
+//      anti-aliased penumbra profile, f64 anchor mismatch alignment, up-sun/above-wire guard, ray-distance
+//      penumbra softening, and zero darkening at night/overcast/in-shadow.
 import { start } from './kit.mjs'
 import { extractBayTileWires, encodeWiresBin, WIRE_DARK_KIND } from '../sf/wires.mjs'
 
@@ -81,7 +84,7 @@ try {
   const gpuRes = await page.evaluate(async ({ bayBytes, wiresBytes }) => {
     const [
       { openGpu, FAR, NEAR },
-      { CATENARY_DEFAULTS, createCatenaryWires, CATENARY_WIRES_WGSL, evalCatenaryPoint, catenarySagForLength },
+      { CATENARY_DEFAULTS, createCatenaryWires, CATENARY_WIRES_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings, evalCatenaryPoint, catenarySagForLength },
       { stripWireFixtures, loadWireSpans, overheadWires, peelCollinearWireDuplicates },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
@@ -352,6 +355,121 @@ try {
         if (minR > hdrMaxCenterR) hdrMaxCenterR = minR
       }
 
+      // ── Case D: Analytic 2-cascade light-space catenary wire shadows (sunlit AA profile, above-wire guard, night/overcast off, height softening) ──
+      // Put a single east-west wire at SF coords y = 270 (7 m above ground y = 200), z = 662000, x in [-300, +300],
+      // with spanAnchor != marchAnchor to prove f64 anchor-relative alignment at San Francisco coordinates!
+      const shadowSpanAnchor = [519936, 192, 661952]
+      const shadowMarchAnchor = [520000, 192, 662016]
+      const shadowEye = [520000, 220, 662000]
+      const middaySun = [0, 0.96, 0.28] // shines slightly from +Z toward -Z
+      wires.setSpans([
+        520000 - 300, 270, 662000, 520000 + 300, 270, 662000, 1.0, 0.15,
+      ], shadowSpanAnchor)
+
+      // Probe shader evaluating sampleCatenaryWireShadow at 64 world points in one dispatch.
+      const probeWgsl = /* wgsl */ `
+        ${WIRE_SHADOW_WGSL}
+        ${wireShadowBindings(0, 0)}
+        @group(0) @binding(3) var<storage, read> pts: array<vec4f>;
+        @group(0) @binding(4) var<storage, read_write> outVis: array<f32>;
+        @compute @workgroup_size(64) fn cs(@builtin(global_invocation_id) id: vec3u) {
+          let i = id.x;
+          if (i >= arrayLength(&pts)) { return; }
+          let p = pts[i].xyz;
+          outVis[i] = sampleCatenaryWireShadow(p, vec3f(0.0, 1.0, 0.0));
+        }
+      `
+      const probeMod = device.createShaderModule({ label: 'wire-shadow-probe', code: probeWgsl })
+      const probeComp = await probeMod.getCompilationInfo()
+      const shadowCompileErrors = probeComp.messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}:${m.linePos} ${m.message}`)
+      const probePipe = await device.createComputePipelineAsync({
+        layout: 'auto',
+        compute: { module: probeMod, entryPoint: 'cs' },
+      })
+      const N_PTS = 64
+      const ptsBuf = device.createBuffer({ size: N_PTS * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      const outBuf = device.createBuffer({ size: N_PTS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const readBuf = device.createBuffer({ size: N_PTS * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const probeBg = device.createBindGroup({
+        layout: probePipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: wires.shadowUniformBuffer } },
+          { binding: 1, resource: wires.shadowTextureView },
+          { binding: 2, resource: wires.shadowSampler },
+          { binding: 3, resource: { buffer: ptsBuf } },
+          { binding: 4, resource: { buffer: outBuf } },
+        ],
+      })
+
+      // Ground plane y = 200 (70 cells = 7 m below wire mid-span y = 269).
+      // Projected shadow centerline on y = 200 is at zShadow = 662000 - (69 / 0.96) * 0.28 = 661979.875.
+      const wireMidY = 269
+      const zShadowLow = 662000 - ((wireMidY - 200) / middaySun[1]) * middaySun[2]
+      const zShadowDeep = 662000 - ((wireMidY - 40) / middaySun[1]) * middaySun[2] // 22.9 m below wire -> softer penumbra
+      const zAbove = 662000 + ((295 - wireMidY) / middaySun[1]) * middaySun[2] // 2.6 m ABOVE wire -> must be 1.0!
+      const ptsData = new Float32Array(N_PTS * 4)
+      // Slots 0..47: 48-sample fine transect across zShadowLow (step 0.25 cells = 2.5 cm, spanning -6..+5.75 cells)
+      for (let i = 0; i < 48; i++) {
+        const dz = (i - 24) * 0.25
+        ptsData[i * 4 + 0] = 520000 - shadowMarchAnchor[0]
+        ptsData[i * 4 + 1] = 200 - shadowMarchAnchor[1]
+        ptsData[i * 4 + 2] = (zShadowLow + dz) - shadowMarchAnchor[2]
+        ptsData[i * 4 + 3] = 0
+      }
+      // Slot 48: sunlit open ground 30 cells sideways
+      ptsData[48 * 4 + 0] = 520000 - shadowMarchAnchor[0]
+      ptsData[48 * 4 + 1] = 200 - shadowMarchAnchor[1]
+      ptsData[48 * 4 + 2] = (zShadowLow + 30) - shadowMarchAnchor[2]
+      // Slot 49: roof surface ABOVE the wire (must stay 1.0)
+      ptsData[49 * 4 + 0] = 520000 - shadowMarchAnchor[0]
+      ptsData[49 * 4 + 1] = 295 - shadowMarchAnchor[1]
+      ptsData[49 * 4 + 2] = zAbove - shadowMarchAnchor[2]
+      // Slot 50: deeper ground 23 m below wire (must be softer / higher visibility than 7 m below)
+      ptsData[50 * 4 + 0] = 520000 - shadowMarchAnchor[0]
+      ptsData[50 * 4 + 1] = 40 - shadowMarchAnchor[1]
+      ptsData[50 * 4 + 2] = zShadowDeep - shadowMarchAnchor[2]
+      device.queue.writeBuffer(ptsBuf, 0, ptsData)
+
+      const runShadowProbe = async (sunDir, strength) => {
+        const enc = device.createCommandEncoder()
+        wires.renderShadows(enc, shadowEye, sunDir, shadowMarchAnchor, strength)
+        const cpass = enc.beginComputePass()
+        cpass.setPipeline(probePipe)
+        cpass.setBindGroup(0, probeBg)
+        cpass.dispatchWorkgroups(1)
+        cpass.end()
+        enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, N_PTS * 4)
+        device.queue.submit([enc.finish()])
+        await readBuf.mapAsync(GPUMapMode.READ)
+        const res = new Float32Array(readBuf.getMappedRange().slice(0))
+        readBuf.unmap()
+        return res
+      }
+
+      const visDay = await runShadowProbe(middaySun, 1.0)
+      const rendersAfter1 = wires.stats().shadowRenders
+      // Second identical call must reuse cached light-space shadow cascades (0 extra renders!).
+      await runShadowProbe(middaySun, 1.0)
+      const rendersAfter2 = wires.stats().shadowRenders
+      // Night / disabled strength=0 must return 1.0 everywhere.
+      const visNight = await runShadowProbe(middaySun, 0.0)
+      const shadowActiveNight = wires.shadowActive
+
+      let shadowMinVis = 1, shadowSoftSamples = 0, shadowMaxJump = 0
+      for (let i = 0; i < 48; i++) {
+        shadowMinVis = Math.min(shadowMinVis, visDay[i])
+        if (visDay[i] > 0.62 && visDay[i] < 0.96) shadowSoftSamples++
+        if (i > 0) shadowMaxJump = Math.max(shadowMaxJump, Math.abs(visDay[i] - visDay[i - 1]))
+      }
+      const shadowOpenVis = visDay[48]
+      const shadowAboveVis = visDay[49]
+      const shadowDeepVis = visDay[50]
+      const shadowNightMin = Math.min(...visNight.subarray(0, 51))
+
+      ptsBuf.destroy()
+      outBuf.destroy()
+      readBuf.destroy()
+
       const validationErr = await device.popErrorScope()
       wires.destroy()
       occBuf.destroy()
@@ -362,11 +480,13 @@ try {
       return {
         p0, pm, p1, pQuarter, sagShort, sagLong,
         keptCount, sfptTag, loadedA, loadedB, nearbyLen: nearby.length, peeledCount, fogMaxDefault, fadeStartDefault,
-        compileErrors, validationErr: validationErr?.message ?? null,
+        compileErrors, shadowCompileErrors, validationErr: validationErr?.message ?? null,
         leftClose, midClose, rightClose,
         distColsHit, distColsTotal, distMaxWidth, distSoftTotal,
         mvx, mvy, closeCenterLuma, distCenterLuma,
         occLeft, occRight, occCenterMinR, hdrColsHit, hdrMaxCenterR, maxDistDefault: CATENARY_DEFAULTS.maxDist,
+        shadowMinVis, shadowSoftSamples, shadowMaxJump, shadowOpenVis, shadowAboveVis, shadowDeepVis, shadowNightMin,
+        shadowActiveNight, rendersAfter1, rendersAfter2,
       }
     } finally {
       device.destroy()
@@ -399,6 +519,20 @@ try {
     `distant 140 m wire softens gently into golden-hour haze without washing out to pale tan (close R=${gpuRes.closeCenterLuma.toFixed(3)}, distant R=${gpuRes.distCenterLuma.toFixed(3)})`)
   check(gpuRes.occLeft.bestDrop > 0.5 && gpuRes.occRight.bestDrop > 0.5 && gpuRes.occCenterMinR >= 0.245,
     `depth occlusion against depth24plus clean (left drop=${gpuRes.occLeft.bestDrop.toFixed(2)}, right drop=${gpuRes.occRight.bestDrop.toFixed(2)}, center minR=${gpuRes.occCenterMinR.toFixed(3)})`)
+  check(gpuRes.shadowCompileErrors.length === 0,
+    `WIRE_SHADOW_WGSL compiled with 0 errors (${gpuRes.shadowCompileErrors.join('; ') || 'ok'})`)
+  check(gpuRes.shadowMinVis >= 0.24 && gpuRes.shadowMinVis <= 0.72 && gpuRes.shadowOpenVis >= 0.995,
+    `sunlit ground darkens cleanly under overhead SF wire with spanAnchor!=marchAnchor (center vis=${gpuRes.shadowMinVis.toFixed(3)}, open=${gpuRes.shadowOpenVis.toFixed(3)})`)
+  check(gpuRes.shadowSoftSamples >= 4 && gpuRes.shadowMaxJump < 0.22,
+    `wire shadow cross-section has smooth anti-aliased penumbra with zero harsh steps (softSamples=${gpuRes.shadowSoftSamples}, maxStep=${gpuRes.shadowMaxJump.toFixed(3)})`)
+  check(gpuRes.shadowAboveVis >= 0.999,
+    `surface above/up-sun of overhead wire receives zero shadow (aboveVis=${gpuRes.shadowAboveVis.toFixed(4)})`)
+  check(gpuRes.shadowDeepVis > gpuRes.shadowMinVis + 0.05 && gpuRes.shadowDeepVis < 0.98,
+    `higher ray-distance shadow softens naturally via solar penumbra attenuation (7m vis=${gpuRes.shadowMinVis.toFixed(3)} -> 23m vis=${gpuRes.shadowDeepVis.toFixed(3)})`)
+  check(gpuRes.shadowNightMin >= 0.9999 && !gpuRes.shadowActiveNight,
+    `night/overcast strength=0 produces exact 1.0 visibility with shadowActive=false (minVis=${gpuRes.shadowNightMin.toFixed(4)})`)
+  check(gpuRes.rendersAfter1 === 2 && gpuRes.rendersAfter2 === 2,
+    `wire shadow cascades cache static spans across unchanged camera/sun frames (renders ${gpuRes.rendersAfter1} -> ${gpuRes.rendersAfter2})`)
 } catch (error) {
   check(false, error.stack ?? String(error))
 }
