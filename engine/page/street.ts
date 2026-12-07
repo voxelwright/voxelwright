@@ -113,7 +113,7 @@ export interface CrowdAiStats {
 
 type Ring = Float64Array
 interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean }
-interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
+interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean; aligned?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
 /** A piece of one directed service, starting `offset` cells from its route's origin. */
@@ -602,6 +602,87 @@ export interface LaneRoad {
 export function laneOffset(lanes: number, flags: number, lane: number, railShift: number): number {
   return (flags & 1 ? (lane - (lanes - 1) / 2) * LANE_CELLS : (lane + 0.5) * LANE_CELLS) + railShift
 }
+export interface ParkSlotRoad {
+  readonly way: number
+  readonly flags: number
+  readonly p: ArrayLike<number>
+  readonly highway?: string
+  readonly bridge?: boolean
+  readonly tunnel?: boolean
+  readonly layer?: number
+}
+
+/**
+ * Aligns a parked-car slot against nearby ground-level roads: flips any slot facing opposite its closest parallel
+ * one-way carriageway, drops unmapped motorway/ramp slots, and drops unmapped left-side slots on divided-boulevard
+ * center medians (e.g. Van Ness Ave BRT) where an opposing carriageway of the same class lies across the median.
+ */
+export function alignParkedSlot(
+  px: number,
+  pz: number,
+  yaw: number,
+  mapped: boolean,
+  roadsNear: Iterable<ParkSlotRoad>,
+): { keep: boolean; yaw: number } {
+  const fx = Math.cos(yaw), fz = Math.sin(yaw)
+  let bestD2 = 14401 // 120^2 cells (12 m)
+  let found = false
+  let bestOneWay = false
+  let bestUx = 0, bestUz = 0, bestDot = 0, bestWay = 0, bestRight = 0
+  let bestHw: string | undefined
+  for (const r of roadsNear) {
+    if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel) continue
+    const p = r.p
+    const oneway = (r.flags & 1) !== 0
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], dx = p[i + 2] - ax, dz = p[i + 3] - az
+      const l2 = dx * dx + dz * dz
+      if (l2 < 1) continue
+      const l = Math.sqrt(l2), ux = dx / l, uz = dz / l
+      const par = fx * ux + fz * uz
+      if (Math.abs(par) < 0.9) continue
+      const t = Math.max(0, Math.min(l, (px - ax) * ux + (pz - az) * uz))
+      const qx = ax + ux * t - px, qz = az + uz * t - pz
+      const d2 = qx * qx + qz * qz
+      if (d2 > 14400) continue
+      if (d2 < bestD2 - 1 || (Math.abs(d2 - bestD2) <= 1 && bestOneWay && !oneway)) {
+        found = true
+        bestD2 = d2
+        bestOneWay = oneway
+        bestUx = ux
+        bestUz = uz
+        bestDot = par
+        bestWay = r.way
+        bestHw = r.highway
+        bestRight = (px - ax) * -uz + (pz - az) * ux
+      }
+    }
+  }
+  if (!found) return { keep: true, yaw }
+  if (!mapped) {
+    if (bestHw === 'motorway' || bestHw === 'motorway_link' || bestHw === 'trunk_link') return { keep: false, yaw }
+    if (bestOneWay && (bestHw === 'trunk' || bestHw === 'primary') && bestRight < -15) {
+      const lx = bestUz, lz = -bestUx
+      for (const r of roadsNear) {
+        if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel || r.way === bestWay || r.highway !== bestHw) continue
+        const p = r.p
+        for (let i = 0; i + 3 < p.length; i += 2) {
+          const ax = p[i], az = p[i + 1], dx = p[i + 2] - ax, dz = p[i + 3] - az
+          const l2 = dx * dx + dz * dz
+          if (l2 < 1) continue
+          const l = Math.sqrt(l2), ux = dx / l, uz = dz / l
+          if (bestUx * ux + bestUz * uz > -0.85) continue
+          const t = Math.max(0, Math.min(l, (px - ax) * ux + (pz - az) * uz))
+          const vx = ax + ux * t - px, vz = az + uz * t - pz
+          if (vx * lx + vz * lz > 10 && vx * vx + vz * vz <= 57600) return { keep: false, yaw }
+        }
+      }
+    }
+  }
+  if (bestOneWay && bestDot < -0.9) return { keep: true, yaw: Math.atan2(-fz, -fx) }
+  return { keep: true, yaw }
+}
+
 /** How far a place is from a line of x, z pairs (cells). */
 export function offLine(line: ArrayLike<number>, x: number, z: number): number {
   let best = Infinity
@@ -1522,6 +1603,19 @@ export function street(o: {
   const file = (grid: Map<number, unknown[]>, x0: number, z0: number, x1: number, z1: number, v: unknown, keysOut?: Set<number>) => {
     for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) { const k = cell(gx, gz); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(v); if (keysOut) keysOut.add(k) }
   }
+  const EMPTY_ROADS: readonly Road[] = []
+  const alignScratch: Road[] = []
+  const roadsAroundSlot = (px: number, pz: number, radius: number): readonly Road[] => {
+    const gx0 = Math.floor((px - radius) / GRID), gx1 = Math.floor((px + radius) / GRID)
+    const gz0 = Math.floor((pz - radius) / GRID), gz1 = Math.floor((pz + radius) / GRID)
+    if (gx0 === gx1 && gz0 === gz1) return roadGrid.get(cell(gx0, gz0)) ?? EMPTY_ROADS
+    alignScratch.length = 0
+    for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+      const bucket = roadGrid.get(cell(gx, gz))
+      if (bucket) for (let i = 0; i < bucket.length; i++) alignScratch.push(bucket[i])
+    }
+    return alignScratch
+  }
   const box = (p: Ring) => { let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity; for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]) } return [x0, z0, x1, z1] as const }
   const rebuildTrackGrid = () => {
     trackGrid.clear()
@@ -1663,9 +1757,11 @@ export function street(o: {
         while (parkIdx < s.park.length) {
           const end = Math.min(s.park.length, parkIdx + 1024)
           for (; parkIdx < end; parkIdx += 4) {
-            const px = s.park[parkIdx], pz = s.park[parkIdx + 1]
+            const px = s.park[parkIdx], pz = s.park[parkIdx + 1], mapped = s.park[parkIdx + 3] === 1
             if (o.noParking?.(px, pz)) continue
-            const slot: Slot = { x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz), key: slotKey(px, pz), square: name }
+            const aligned = alignParkedSlot(px, pz, s.park[parkIdx + 2] / 100, mapped, roadsAroundSlot(px, pz, 240))
+            if (!aligned.keep) continue
+            const slot: Slot = { x: px, z: pz, yaw: aligned.yaw, mapped, seed: mix(px, pz), key: slotKey(px, pz), square: name }
             const n = nextSlotId++
             slots.set(n, slot)
             rec.slotIdxs.push(n)
@@ -4162,6 +4258,12 @@ export function street(o: {
           continue
         }
         if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
+        if (!s.aligned) {
+          s.aligned = true
+          const aligned = alignParkedSlot(s.x, s.z, s.yaw, s.mapped, roadsAroundSlot(s.x, s.z, 240))
+          if (!aligned.keep) { gone.add(i); continue }
+          s.yaw = aligned.yaw
+        }
         const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
         if (g <= -25) continue
         const van = o.onlyModel ? undefined : ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
