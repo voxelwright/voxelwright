@@ -134,6 +134,8 @@ interface Car {
   road?: Road; prev?: Road | null; next?: Road | null; lane?: number; s?: number; hold?: number | null; stuck?: number; queued?: boolean
   /** Accumulated seconds stopped (v < 2) while holding an unsignalled junction > 40 cells back (#379). */
   holdStall?: number
+  /** Seconds it has stood in a queue behind queued cars (`wait` 'queue'): a ring of them through a junction never ends of itself (a queued car is never stuck), and in a race it is let go after RACE_GRIDLOCK_S. */
+  gridS?: number
   /** Marked to retire out of view rather than popping out onscreen (#379). */
   retiring?: boolean
   /** Active smooth visible U-turn interpolation (`from` -> `to` over `dur` seconds) so cars never flip 180° in one frame (#379). */
@@ -617,6 +619,10 @@ export const RACE_MARSHAL_REACH = 1500
 export const RACE_WRECK_LINE = 45
 /** Seconds a wreck in a race's way stands still before it is shoved aside, and seconds after that before it is cleared. */
 export const RACE_WRECK_REST = 1, RACE_WRECK_CLEAR = 2.5
+/** Seconds a street car near a racer may stand in a queue behind queued cars before it goes (#704 Gate 3: a ring of queued cars at Columbus and Chestnut, a five-way with lights, held the pilot for 290 s). */
+export const RACE_GRIDLOCK_S = 20
+/** Seconds a street car crossing a race's line waits at a marshalled junction before the junction's own rules take it again. */
+export const RACE_MARSHAL_WAIT_S = 15
 /** Cells a second a wreck in the race's way is shoved aside at: a slide of two or three metres towards the nearer side. */
 export const RACE_WRECK_SHOVE = 80
 
@@ -5516,6 +5522,10 @@ export function street(o: {
       if (c.retiring) {
         const dRet = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
         if (dRet > TRAFFIC_RETIRE || unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+        // Frozen to retire out of sight, but a racer who stops here keeps it in sight for good, and it is a wall: near
+        // a racer it goes after RACE_GRIDLOCK_S, in sight, the cars queued behind it with it (#704 Gate 3).
+        c.gridS = (c.gridS ?? 0) + dt
+        if (racing?.line && c.racer === undefined && !c.macro && c.gridS > RACE_GRIDLOCK_S && marshalled(c.x, c.z)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
         c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'
         continue
       }
@@ -5609,7 +5619,10 @@ export function street(o: {
       // A race's marshal at a junction on its line, while a racer is near (#704 Gate 3): the street's own cars along the
       // line go through its sign or lights and do not stop for a turn (a queue at a sign on the line pinned the player
       // between a bus and the kerb at Gate 1 and Gate 2); one crossing the line, or turning across it, waits at its line.
-      const marshal = left < 150 && racing?.line && !isEmergencyActive && busyJunction(r.b) ? raceMarshal(c, r) : ''
+      // (A racer who stops near it, stuck in a queue itself, would keep the cross traffic there for good: after
+      // RACE_MARSHAL_WAIT_S the junction's own rules take it again.)
+      let marshal = left < 150 && racing?.line && !isEmergencyActive && busyJunction(r.b) ? raceMarshal(c, r) : ''
+      if (marshal === 'hold' && (c.held ?? 0) > RACE_MARSHAL_WAIT_S) marshal = ''
       if (marshal === 'hold' && left > 25) line(30, 'marshal')
       if (left < 150 && busyJunction(r.b) && !marshal) {
         const j = junctionOf(r.b)
@@ -5839,6 +5852,7 @@ export function street(o: {
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
       c.stuck = c.v < 2 && !queued && !c.rtStuck ? prevStuck + dt : 0
       c.wait = c.v < 2 ? (why === 'car' && leadYielding ? 'queue' : why) : ''
+      c.gridS = c.wait === 'queue' ? (c.gridS ?? 0) + dt : 0
 
       // Pedestrian crosswalk impatience: hurried drivers honk earlier when held up by pedestrians.
       if (!c.rtStuck && why === 'person' && c.v < 8) {
@@ -6118,6 +6132,9 @@ export function street(o: {
       // Locked with a race's car for 10 s, the street's own car goes even in sight: frozen there to retire, it would
       // hold the race's car (never retired in sight) for good (#704).
       if (mutualDeadlock && deadCar!.racer !== undefined) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+      // A ring of queued cars through a junction waits on itself for good, since a queued car is never stuck: near a racer
+      // the street's own cars in it go, in sight too, as in the lock above, so the race's car is not held by a wall (#704).
+      if (racing?.line && c.racer === undefined && !c.macro && (c.gridS ?? 0) > RACE_GRIDLOCK_S && marshalled(c.x, c.z)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
       if (mutualDeadlock || vehicleStall) { retireOrRemove(c, i, view, d); continue }
       // Someone held a junction a long time without moving (a person stands in front of them): let it go.
       if (c.stuck! > 6) letGo(c)
