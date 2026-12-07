@@ -4,7 +4,7 @@
 //   2. Route   — Apple Maps / Google Maps–style reorderable multi-stop GPS + supermarket checklist + Hangouts
 //   3. Cargo   — Death Stranding–style interactive spatial cargo grid (Move, Rotate, Seal Lid, Eat Food 🍔!)
 //   4. Chat    — Live customer messages with quick replies, custom text, ignore, and send 🖕!
-//   5. Garage  — Buy/equip E-Scooter, Moped, Prius Hybrid, Turbo Hatch + Paints, Lighting & Practical Upgrades + Driver Stars & 👍 Likes!
+//   5. Garage  — Buy/equip E-Scooter, Moped, Prius Hybrid, Turbo Hatch + Paints, Lighting & Practical Upgrades + Driver Stars & Likes!
 import { itemDims, type CargoItem } from './delivery-cargo.ts'
 import type { DeliveryController, ShiftFocus } from './delivery.ts'
 import {
@@ -26,22 +26,25 @@ const STYLE = /* css */ `
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #0d111a;
-  color: #f3f6fb;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
+  background: #17181c;
+  color: #f2ece1;
+  font-family: -apple-system, BlinkMacSystemFont, "IBM Plex Sans", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
 }
 .ds-hdr {
   flex: none;
-  padding: 8px 12px 7px;
-  background: linear-gradient(135deg, #c81d2b 0%, #991322 100%);
+  padding: 7px 10px 9px;
+  background: #17181c;
+  border-bottom: 1px solid #393533;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 .ds-brand { display: flex; flex-direction: column; }
-.ds-title { font: 900 14px/1 -apple-system, system-ui, sans-serif; letter-spacing: -0.02em; }
-.ds-sub { font: 600 10px/1.2 -apple-system, system-ui, sans-serif; opacity: 0.86; margin-top: 2px; }
+.ds-title { font: 700 16px/1 -apple-system, system-ui, sans-serif; letter-spacing: -0.02em; }
+.ds-sub { font: 550 10.5px/1.2 -apple-system, system-ui, sans-serif; opacity: 0.86; margin-top: 2px; }
 .ds-stats {
   display: flex;
   align-items: center;
@@ -54,48 +57,52 @@ const STYLE = /* css */ `
   background: rgba(0, 0, 0, 0.28);
   white-space: nowrap;
 }
-.ds-pill.cash { color: #6ee7b7; }
-.ds-pill.star { color: #fde047; }
+.ds-pill.cash { color: #5eead4; }
+.ds-pill.star { color: #f2d0a6; }
 
 .ds-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  mask-image: linear-gradient(#000 calc(100% - 6px), transparent);
+  padding: 8px 9px 13px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .ds-card {
-  padding: 10px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.055);
+  flex: none;
+  padding: 9px;
+  border-radius: 10px;
+  background: #212329;
   border: 1px solid rgba(255, 255, 255, 0.09);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.ds-card.offer { border-color: rgba(255, 77, 61, 0.45); background: linear-gradient(180deg, rgba(255, 77, 61, 0.12), rgba(255, 255, 255, 0.04)); }
-.ds-card.market { border-color: rgba(56, 189, 248, 0.45); background: linear-gradient(180deg, rgba(56, 189, 248, 0.12), rgba(255, 255, 255, 0.04)); }
-.ds-card.receipt { border-color: rgba(16, 185, 129, 0.52); background: linear-gradient(180deg, rgba(16, 185, 129, 0.14), rgba(255, 255, 255, 0.04)); }
-.ds-card.warn { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.12); }
+.ds-card.offer { border-color: #684637; }
+.ds-card.market { border-color: #375650; }
+.ds-card.receipt { border-color: rgba(94, 234, 212, 0.52); background: linear-gradient(180deg, rgba(94, 234, 212, 0.14), rgba(255, 255, 255, 0.04)); }
+.ds-card.warn { border-color: rgba(224, 181, 135, 0.55); background: rgba(224, 181, 135, 0.12); }
 
 .ds-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ds-name { font: 700 12.5px/1.2 -apple-system, system-ui, sans-serif; }
-.ds-meta { font: 500 11px/1.25 -apple-system, system-ui, sans-serif; color: rgba(220, 230, 245, 0.72); }
-.ds-pay { font: 800 14px/1 -apple-system, system-ui, sans-serif; color: #6ee7b7; }
+.ds-meta { font: 500 11px/1.25 -apple-system, system-ui, sans-serif; color: #c3b9ad; }
+.ds-pay { font: 800 14px/1 -apple-system, system-ui, sans-serif; color: #5eead4; }
 .ds-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .ds-tag {
-  padding: 2px 6px;
-  border-radius: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
   font: 700 9.5px/1.2 -apple-system, system-ui, sans-serif;
-  background: rgba(255, 255, 255, 0.1);
-  color: #e2e8f0;
+  background: #312e2d;
+  color: #e9ded3;
 }
-.ds-tag.hot { background: rgba(249, 115, 22, 0.25); color: #fdba74; }
-.ds-tag.liq { background: rgba(56, 189, 248, 0.25); color: #7dd3fc; }
+.ds-tag.hot { background: rgba(212, 114, 69, 0.25); color: #f1b38e; }
+.ds-tag.liq { background: rgba(94, 234, 212, 0.25); color: #9cded5; }
 .ds-tag.bad { background: rgba(239, 68, 68, 0.28); color: #fca5a5; }
-.ds-tag.good { background: rgba(16, 185, 129, 0.25); color: #6ee7b7; }
+.ds-tag.good { background: rgba(94, 234, 212, 0.25); color: #5eead4; }
 
 .ds-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 .ds-btn {
@@ -105,18 +112,20 @@ const STYLE = /* css */ `
   border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.09);
-  color: #f3f6fb;
+  color: #f2ece1;
   font: 700 11px/1.1 -apple-system, system-ui, sans-serif;
   cursor: pointer;
   touch-action: manipulation;
   text-align: center;
 }
-.ds-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.17); }
 .ds-btn:disabled { opacity: 0.4; cursor: default; }
-.ds-btn.primary { background: #e63946; border-color: #ff6b6b; color: #fff; }
-.ds-btn.primary:hover:not(:disabled) { background: #f24856; }
-.ds-btn.green { background: #059669; border-color: #34d399; color: #fff; }
-.ds-btn.amber { background: #b45309; border-color: #fbbf24; color: #fff; }
+.ds-btn.primary { background: #f2ece1; border-color: #f2ece1; color: #241c18; }
+.ds-btn.green { background: #25423e; border-color: #43756b; color: #9cebdd; }
+.ds-btn.amber { background: #49362b; border-color: #785640; color: #f1c4a6; }
+@media (hover: hover) and (pointer: fine) {
+  .ds-btn:hover:not(:disabled) { border-color: #b9afa4; }
+  .ds-btn.primary:hover:not(:disabled) { background: #e8d5c2; }
+}
 .ds-btn.danger { background: rgba(220, 38, 38, 0.3); border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
 .ds-btn.sm { flex: none; padding: 5px 8px; font-size: 10.5px; min-width: 0; }
 
@@ -126,7 +135,7 @@ const STYLE = /* css */ `
   gap: 5px;
   padding: 8px;
   border-radius: 12px;
-  background: #080b12;
+  background: #18171b;
   border: 1.5px solid rgba(255, 255, 255, 0.12);
 }
 .ds-cell {
@@ -139,20 +148,20 @@ const STYLE = /* css */ `
   align-items: center;
   justify-content: center;
   font-size: 10px;
-  color: rgba(200, 214, 234, 0.48);
+  color: #b9afa4;
   cursor: pointer;
   padding: 3px;
   text-align: center;
 }
-.ds-cell.thermal { border-color: rgba(249, 115, 22, 0.5); background: rgba(249, 115, 22, 0.09); color: #fdba74; }
-.ds-cell.liquid { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.09); color: #7dd3fc; }
+.ds-cell.thermal { border-color: rgba(212, 114, 69, 0.5); background: rgba(212, 114, 69, 0.09); color: #f1b38e; }
+.ds-cell.liquid { border-color: rgba(94, 234, 212, 0.5); background: rgba(94, 234, 212, 0.09); color: #9cded5; }
 .ds-cell.occ {
   border-style: solid;
-  border-color: rgba(110, 231, 183, 0.55);
-  background: rgba(16, 185, 129, 0.18);
-  color: #f8fafc;
+  border-color: rgba(94, 234, 212, 0.55);
+  background: rgba(94, 234, 212, 0.18);
+  color: #f2ece1;
 }
-.ds-cell.sel { box-shadow: 0 0 0 2px #fde047; }
+.ds-cell.sel { box-shadow: 0 0 0 2px #f2d0a6; }
 .ds-cell.hazard { border-color: #ef4444; background: rgba(239, 68, 68, 0.24); }
 .ds-bar {
   width: 100%;
@@ -162,20 +171,23 @@ const STYLE = /* css */ `
   overflow: hidden;
   margin-top: 3px;
 }
-.ds-bar > i { display: block; height: 100%; background: #34d399; }
+.ds-bar > i { display: block; height: 100%; background: #5eead4; }
 .ds-bar.low > i { background: #ef4444; }
 
 /* Chat Bubbles */
-.ds-msgs { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.ds-msgs { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .ds-msg {
   max-width: 86%;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
   padding: 7px 10px;
   border-radius: 12px;
   font: 500 11.5px/1.3 -apple-system, system-ui, sans-serif;
 }
-.ds-msg.customer { align-self: flex-start; background: rgba(255, 255, 255, 0.11); color: #f3f6fb; border-bottom-left-radius: 4px; }
-.ds-msg.driver { align-self: flex-end; background: #e63946; color: #fff; border-bottom-right-radius: 4px; }
-.ds-msg.system { align-self: center; background: transparent; color: rgba(180, 196, 220, 0.65); font-size: 10.5px; text-align: center; }
+.ds-msg.customer { align-self: flex-start; background: rgba(255, 255, 255, 0.11); color: #f2ece1; border-bottom-left-radius: 4px; }
+.ds-msg.driver { align-self: flex-end; background: #53382e; color: #f2ece1; border-bottom-right-radius: 4px; }
+.ds-msg.system { align-self: center; background: transparent; color: #b9afa4; font-size: 10.5px; text-align: center; }
 /* The reply line sits under the list, outside what render() rebuilds, so a typed reply, its focus and caret
    (and an IME composition) live through every update (#384). */
 .ds-chat-form {
@@ -183,7 +195,7 @@ const STYLE = /* css */ `
   display: flex;
   gap: 5px;
   padding: 7px 10px;
-  background: #0d111a;
+  background: #17181c;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 .ds-chat-form[hidden] { display: none; }
@@ -194,9 +206,8 @@ const STYLE = /* css */ `
   border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(0, 0, 0, 0.35);
-  color: #fff;
+  color: #f2ece1;
   font: 500 16px/1.2 -apple-system, system-ui, sans-serif;
-  outline: none;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -211,11 +222,11 @@ const STYLE = /* css */ `
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
-  color: #eef3f8;
+  color: #f2ece1;
   font: 600 10px/1 -apple-system, system-ui, sans-serif;
   cursor: pointer;
 }
-.ds-swatch.on { border-color: #fde047; background: rgba(253, 224, 71, 0.14); }
+.ds-swatch.on { border-color: #f2d0a6; background: rgba(253, 224, 71, 0.14); }
 .ds-dot { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.45); }
 
 /* Bottom Tab Bar */
@@ -223,7 +234,7 @@ const STYLE = /* css */ `
   flex: none;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  background: #090c13;
+  background: #17181c;
   border-top: 1px solid rgba(255, 255, 255, 0.09);
   padding: 4px 4px 5px;
   gap: 2px;
@@ -232,7 +243,7 @@ const STYLE = /* css */ `
   position: relative;
   border: 0;
   background: transparent;
-  color: rgba(200, 214, 234, 0.62);
+  color: #c3b9ad;
   font: 700 9.5px/1.15 -apple-system, system-ui, sans-serif;
   padding: 5px 2px;
   border-radius: 8px;
@@ -242,8 +253,8 @@ const STYLE = /* css */ `
   align-items: center;
   gap: 2px;
 }
-.ds-tab.on { color: #ff6b6b; background: rgba(255, 77, 61, 0.12); }
-.ds-tab-ic { font-size: 13px; line-height: 1; }
+.ds-tab.on { color: #eea583; background: rgba(212, 114, 69, 0.12); }
+.ds-tab-ic { display: grid; place-items: center; }
 .ds-tab-dot {
   position: absolute;
   top: 2px;
@@ -251,7 +262,7 @@ const STYLE = /* css */ `
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #ff3b30;
+  background: #d47245;
 }
 
 /* Shift Status Bar & Sign-Up Card */
@@ -262,8 +273,8 @@ const STYLE = /* css */ `
   gap: 8px;
   padding: 7px 9px;
   border-radius: 11px;
-  background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(94, 234, 212, 0.14);
+  border: 1px solid rgba(94, 234, 212, 0.45);
 }
 .ds-shift-live {
   display: flex;
@@ -271,21 +282,20 @@ const STYLE = /* css */ `
   gap: 6px;
   min-width: 0;
   font: 700 11px/1.15 -apple-system, system-ui, sans-serif;
-  color: #a7f3d0;
+  color: #96ebd9;
 }
 .ds-live-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 8px #34d399;
+  background: #5eead4;
   flex: none;
 }
 .ds-shift-card {
   padding: 12px;
   border-radius: 14px;
-  background: linear-gradient(155deg, rgba(230, 57, 70, 0.16), rgba(16, 22, 34, 0.72));
-  border: 1px solid rgba(255, 77, 61, 0.42);
+  background: linear-gradient(155deg, #302521, #212329);
+  border: 1px solid rgba(212, 114, 69, 0.42);
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -300,16 +310,34 @@ const STYLE = /* css */ `
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
-  color: rgba(226, 234, 248, 0.84);
+  color: #e1d5c8;
   font: 700 10px/1.15 -apple-system, system-ui, sans-serif;
   cursor: pointer;
   text-align: center;
 }
 .ds-focus-btn.on {
-  background: rgba(255, 77, 61, 0.24);
-  border-color: #ff6b6b;
-  color: #fff;
+  background: rgba(212, 114, 69, 0.24);
+  border-color: #eea583;
+  color: #f2ece1;
 }
+
+.ds-app :is(button, input, textarea):focus-visible { outline: 2px solid #5eead4; outline-offset: -2px; }
+.ds-app :is(input, textarea) { font-size: 16px; }
+.keyboard-up .ds-app:has(.ds-chat-input:focus) .ds-tabs { display: none; }
+.ds-tag::before { content: '◆ ' / ''; }
+.ds-tag.hot::before { content: '▲ ' / ''; }
+.ds-tag.liq::before { content: '◈ ' / ''; }
+.ds-tag.bad::before { content: '! ' / ''; }
+.ds-tag.good::before { content: '✓ ' / ''; }
+
+@media (prefers-contrast: more) {
+  .ds-app :is(.ds-hdr, .ds-card, .ds-btn, .ds-chat-input, .ds-tabs) { border-color: #b9afa4; }
+  .ds-app :is(.ds-meta, .ds-sub, .ds-tab) { color: #f2ece1; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .ds-scroll { mask-image: none; }
+}
+html[data-vx-solid="1"] .ds-scroll { mask-image: none; }
 
 /* Compact dashboard car-mount scaling when open on mobile while driving */
 [data-panel="phone"].mobile-drive-dock .ds-hdr { padding: 4px 8px 3px; }
@@ -322,7 +350,7 @@ const STYLE = /* css */ `
 [data-panel="phone"].mobile-drive-dock .ds-btn { padding: 4px 6px; font-size: 10px; }
 [data-panel="phone"].mobile-drive-dock .ds-tabs { padding: 2px 3px 2px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab { padding: 2.5px 1px; font-size: 8.5px; gap: 1px; }
-[data-panel="phone"].mobile-drive-dock .ds-tab-ic { font-size: 11px; }
+[data-panel="phone"].mobile-drive-dock .ds-tab-ic svg { width: 12px; height: 12px; }
 /* Docked on a touch phone while driving: no typing, and the line would leave the 211 px dock no room for the
    thread. The quick replies stay; a draft waits in the hidden line for the phone to come off the dock. */
 [data-panel="phone"].mobile-drive-dock .ds-chat-form { display: none; }
@@ -336,14 +364,17 @@ const STYLE = /* css */ `
 }
 `
 
-const DOORSMASH_ICON = `<svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5c2.2-6 7-8.5 13-8.5 3.6 0 6.5 1.9 7 5.2H4v3.3z" fill="rgba(255,255,255,0.2)"/><path d="M3 18.5h22"/><circle cx="9" cy="21" r="2.1" fill="#fff"/><circle cx="19" cy="21" r="2.1" fill="#fff"/><path d="M12.5 5.5l1.5-2.5"/></svg>`
+const lineIcon = (path: string, size = 15) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`
+
+const DOORSMASH_ICON = lineIcon('<path d="M4 11h16l1 6H3Zm5 0V7h6v4M5 17v2m14-2v2M7 14h1m8 0h1"/>', 23)
 
 export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
   return {
     id: 'doorsmash',
     name: 'DoorSmash',
     subtitle: 'SF Food & Market Delivery',
-    accent: 'linear-gradient(145deg, #ff4d3d 0%, #b91c1c 100%)',
+    accent: '#d47245',
     iconSvg: DOORSMASH_ICON,
     order: 1,
     badge: () => {
@@ -372,7 +403,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       root.innerHTML = `
         <div class="ds-hdr">
           <div class="ds-brand">
-            <div class="ds-title">DOORSMASH</div>
+            <div class="ds-title">DoorSmash</div>
             <div class="ds-sub"></div>
           </div>
           <div class="ds-stats">
@@ -382,11 +413,11 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         </div>
         <div class="ds-scroll"></div>
         <div class="ds-tabs">
-          <button type="button" class="ds-tab on" data-tab="orders"><span class="ds-tab-ic">🛵</span><span>Orders</span></button>
-          <button type="button" class="ds-tab" data-tab="route"><span class="ds-tab-ic">🗺️</span><span>GPS</span></button>
-          <button type="button" class="ds-tab" data-tab="cargo"><span class="ds-tab-ic">📦</span><span>Cargo</span></button>
-          <button type="button" class="ds-tab" data-tab="chat"><span class="ds-tab-ic">💬</span><span>Chat</span></button>
-          <button type="button" class="ds-tab" data-tab="garage"><span class="ds-tab-ic">🔧</span><span>Garage</span></button>
+          <button type="button" class="ds-tab on" data-tab="orders"><span class="ds-tab-ic">${lineIcon('<rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 9h6m-6 4h6m-6 4h3"/>')}</span><span>Orders</span></button>
+          <button type="button" class="ds-tab" data-tab="route"><span class="ds-tab-ic">${lineIcon('<path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2ZM9 4v14m6-12v14"/>')}</span><span>GPS</span></button>
+          <button type="button" class="ds-tab" data-tab="cargo"><span class="ds-tab-ic">${lineIcon('<path d="m3 8 9-4 9 4v9l-9 4-9-4Zm0 0 9 4 9-4m-9 4v9"/>')}</span><span>Cargo</span></button>
+          <button type="button" class="ds-tab" data-tab="chat"><span class="ds-tab-ic">${lineIcon('<path d="M4 5h16v11h-9l-5 3v-3H4Zm4 5h8m-8 3h5"/>')}</span><span>Chat</span></button>
+          <button type="button" class="ds-tab" data-tab="garage"><span class="ds-tab-ic">${lineIcon('<path d="m3 10 9-6 9 6v9H3Zm4 9v-6h10v6m-10-3h10"/>')}</span><span>Garage</span></button>
         </div>
       `
       container.append(root)
@@ -403,7 +434,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       composer.className = 'ds-chat-form'
       composer.hidden = true
       composer.innerHTML = `
-        <input class="ds-chat-input" type="text" placeholder="Reply to customer (or ignore)..." maxlength="120" aria-label="Reply to customer">
+        <input class="ds-chat-input" type="text" placeholder="Reply to customer" maxlength="120" aria-label="Reply to customer">
         <button type="submit" class="ds-btn sm primary">Send</button>
       `
       root.insertBefore(composer, root.querySelector('.ds-tabs'))
@@ -506,7 +537,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             sc.className = 'ds-card receipt'
             sc.innerHTML = `
               <div class="ds-row"><span class="ds-name">Shift Signed Off</span><span class="ds-pay">$${sum.earnings.toFixed(2)}</span></div>
-              <div class="ds-meta">${sum.completed} deliver${sum.completed === 1 ? 'y' : 'ies'} · +${sum.likes} 👍 Likes · ${formatDur(sum.durationS)} on shift</div>
+              <div class="ds-meta">${sum.completed} deliver${sum.completed === 1 ? 'y' : 'ies'} · +${sum.likes} Likes · ${formatDur(sum.durationS)} on shift</div>
             `
             scrollEl.append(sc)
           }
@@ -547,7 +578,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           card.innerHTML = `
             <div class="ds-row"><span class="ds-name">Delivered · ${r.storeName}</span><span class="ds-pay">+$${r.totalPay.toFixed(2)}</span></div>
             <div class="ds-meta">Base $${r.basePay.toFixed(2)} · Time +$${r.timeBonus.toFixed(2)} · Cond +$${r.conditionBonus.toFixed(2)} · Style +$${r.styleBonus.toFixed(2)} · Tip +$${r.tip.toFixed(2)}</div>
-            <div class="ds-row"><span class="ds-tag good">${r.starsEarned.toFixed(1)}★ · Score ${r.score}/100</span><span class="ds-tag liq">+${r.likesEarned} 👍 Likes</span></div>
+            <div class="ds-row"><span class="ds-tag good">${r.starsEarned.toFixed(1)}★ · Score ${r.score}/100</span><span class="ds-tag liq">+${r.likesEarned} Likes</span></div>
             <div class="ds-meta">${r.review}</div>
           `
           scrollEl.append(card)
@@ -579,7 +610,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             card.querySelector('.ds-meta')!.textContent = `→ ${ord.customerName} · ${ord.dropoff.address} · ${remS}s left`
             const tags = card.querySelector('.ds-tags')!
             if (ord.restaurantTrait === 'obnoxious' && ord.status !== 'in_transit') tags.innerHTML += `<span class="ds-tag bad">Slow Kitchen</span>`
-            if (ord.doubleParkedPickup || ord.doubleParkedDropoff) tags.innerHTML += `<span class="ds-tag good">🚨 Double-Parked</span>`
+            if (ord.doubleParkedPickup || ord.doubleParkedDropoff) tags.innerHTML += `<span class="ds-tag good">Double-parked</span>`
             if (ord.unreadChat > 0) tags.innerHTML += `<span class="ds-tag hot">${ord.unreadChat} new msg</span>`
 
             const btns = card.querySelector('.ds-btns')!
@@ -587,6 +618,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
               const enterBtn = document.createElement('button')
               enterBtn.type = 'button'
               enterBtn.className = 'ds-btn primary'
+              enterBtn.dataset.focusKey = `enter:${ord.id}`
               enterBtn.textContent = ord.isSupermarket ? 'Enter Store' : 'Enter / Pickup'
               enterBtn.addEventListener('click', () => {
                 ctrl.enterStore(ord.store)
@@ -597,6 +629,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
               const cargoBtn = document.createElement('button')
               cargoBtn.type = 'button'
               cargoBtn.className = 'ds-btn amber'
+              cargoBtn.dataset.focusKey = `cargo:${ord.id}`
               cargoBtn.textContent = 'Cargo / Eat'
               cargoBtn.addEventListener('click', () => { tab = 'cargo'; render() })
               btns.append(cargoBtn)
@@ -604,6 +637,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             const chatBtn = document.createElement('button')
             chatBtn.type = 'button'
             chatBtn.className = 'ds-btn'
+            chatBtn.dataset.focusKey = `chat:${ord.id}`
             chatBtn.textContent = `Chat${ord.unreadChat ? ` (${ord.unreadChat})` : ''}`
             chatBtn.addEventListener('click', () => { selectedChatOrderId = ord.id; tab = 'chat'; render() })
             btns.append(chatBtn)
@@ -611,6 +645,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             const cancelBtn = document.createElement('button')
             cancelBtn.type = 'button'
             cancelBtn.className = 'ds-btn sm danger'
+            cancelBtn.dataset.focusKey = `cancel:${ord.id}`
             cancelBtn.textContent = '✕'
             cancelBtn.title = 'Unassign / Cancel order'
             cancelBtn.setAttribute('aria-label', 'Cancel order')
@@ -660,22 +695,26 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
               <button type="button" class="ds-btn sm ds-dec">Decline</button>
             </div>
           `
-          card.querySelector('.ds-name')!.textContent = `${off.isSupermarket ? '🛒 ' : ''}${off.store.name}`
+          card.querySelector('.ds-name')!.textContent = `${off.isSupermarket ? 'Market · ' : ''}${off.store.name}`
           const tipTxt = off.upfrontTip > 0 ? `incl. $${off.upfrontTip.toFixed(2)} upfront tip` : 'customer tips after'
           card.querySelector('.ds-meta')!.textContent = `${formatDistance(off.distanceM)} · ${off.etaSeconds}s ETA · ${tipTxt} · → ${off.dropoff.address}`
           const tags = card.querySelector('.ds-tags')!
           for (const sp of off.itemSpecs) {
             const cls = sp.kind === 'pizza' ? 'hot' : sp.isLiquid ? 'liq' : ''
             const note = sp.kind === 'pizza' ? ' · FLAT' : sp.isLiquid ? ' · SEAL' : sp.fragile ? ' · FRAGILE' : ''
-            tags.innerHTML += `<span class="ds-tag ${cls}">${sp.emoji} ${sp.name}${note}</span>`
+            tags.innerHTML += `<span class="ds-tag ${cls}">${sp.name}${note}</span>`
           }
           if (off.isSupermarket) tags.innerHTML += `<span class="ds-tag liq">${off.shoppingList.length} Aisle Items</span>`
           if (off.restaurantTrait === 'obnoxious') tags.innerHTML += `<span class="ds-tag bad">Busy / Slow Prep</span>`
           if (off.customerTrait === 'obnoxious') tags.innerHTML += `<span class="ds-tag bad">Picky Customer</span>`
           if (off.customerTrait === 'generous') tags.innerHTML += `<span class="ds-tag good">High Tipper</span>`
 
-          card.querySelector('.ds-acc')!.addEventListener('click', () => ctrl.acceptOffer(off.id))
-          card.querySelector('.ds-dec')!.addEventListener('click', () => ctrl.declineOffer(off.id))
+          const accept = card.querySelector<HTMLButtonElement>('.ds-acc')!
+          const decline = card.querySelector<HTMLButtonElement>('.ds-dec')!
+          accept.dataset.focusKey = `accept:${off.id}`
+          decline.dataset.focusKey = `decline:${off.id}`
+          accept.addEventListener('click', () => ctrl.acceptOffer(off.id))
+          decline.addEventListener('click', () => ctrl.declineOffer(off.id))
           scrollEl.append(card)
         }
       }
@@ -692,9 +731,8 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             const row = document.createElement('div')
             row.className = 'ds-row'
             row.style.cssText = 'padding:6px 7px;border-radius:9px;background:rgba(255,255,255,0.05);'
-            const badgeCol = st.accent ?? '#ff4d3d'
             row.innerHTML = `
-              <span style="width:19px;height:19px;border-radius:50%;background:${badgeCol};color:#fff;font:800 10.5px/19px system-ui;text-align:center;flex:none;">${idx + 1}</span>
+              <span style="width:19px;height:19px;border-radius:50%;background:#45332b;color:#f2ece1;font:800 10.5px/19px system-ui;text-align:center;flex:none;">${idx + 1}</span>
               <div style="flex:1;min-width:0;">
                 <div class="ds-name" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
                 <div class="ds-meta" style="font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
@@ -706,8 +744,13 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             `
             row.querySelector('.ds-name')!.textContent = st.name
             row.querySelector('.ds-meta')!.textContent = st.subtitle ?? ''
-            row.querySelector('.r-up')!.addEventListener('click', () => ctrl.reorderStop(idx, idx - 1))
-            row.querySelector('.r-dn')!.addEventListener('click', () => ctrl.reorderStop(idx, idx + 1))
+            const up = row.querySelector<HTMLButtonElement>('.r-up')!
+            const down = row.querySelector<HTMLButtonElement>('.r-dn')!
+            const stopKey = st.id
+            up.dataset.focusKey = `up:${stopKey}`
+            down.dataset.focusKey = `down:${stopKey}`
+            up.addEventListener('click', () => ctrl.reorderStop(idx, idx - 1))
+            down.addEventListener('click', () => ctrl.reorderStop(idx, idx + 1))
             card.append(row)
           })
         }
@@ -718,11 +761,11 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           if (!ord.isSupermarket || ord.status === 'in_transit') continue
           const sc = document.createElement('div')
           sc.className = 'ds-card market'
-          sc.innerHTML = `<div class="ds-row"><span class="ds-name">🛒 ${ord.store.name} Checklist</span><span class="ds-tag liq">${ord.shoppingList.filter((i) => i.collected).length}/${ord.shoppingList.length}</span></div>`
+          sc.innerHTML = `<div class="ds-row"><span class="ds-name">${ord.store.name} checklist</span><span class="ds-tag liq">${ord.shoppingList.filter((i) => i.collected).length}/${ord.shoppingList.length}</span></div>`
           for (const it of ord.shoppingList) {
             const r = document.createElement('div')
             r.className = 'ds-row'
-            r.innerHTML = `<span class="ds-meta" style="${it.collected ? 'text-decoration:line-through;opacity:0.55;' : 'color:#f8fafc;'}">A${it.aisleNumber} (${it.aisleName}): ${it.name}${it.price ? ` ($${it.price})` : ''}</span><span class="ds-tag ${it.collected ? 'good' : ''}">${it.collected ? '✓ Bought' : 'Need'}</span>`
+            r.innerHTML = `<span class="ds-meta" style="${it.collected ? 'text-decoration:line-through;opacity:0.55;' : 'color:#f2ece1;'}">A${it.aisleNumber} (${it.aisleName}): ${it.name}${it.price ? ` ($${it.price})` : ''}</span><span class="ds-tag ${it.collected ? 'good' : ''}">${it.collected ? '✓ Bought' : 'Need'}</span>`
             sc.append(r)
           }
           scrollEl.append(sc)
@@ -731,7 +774,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         // Delivery Driver Hangout Spots
         const hc = document.createElement('div')
         hc.className = 'ds-card'
-        hc.innerHTML = `<div class="ds-row"><span class="ds-name">🛵 Courier Hangout Spots</span><span class="ds-tag liq">👍 Likes + Surge</span></div>`
+        hc.innerHTML = `<div class="ds-row"><span class="ds-name">Courier Hangouts</span><span class="ds-tag liq">Likes + Surge</span></div>`
         for (const h of ctrl.hangouts.slice(0, 4)) {
           const r = document.createElement('div')
           r.className = 'ds-row'
@@ -783,6 +826,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             const occ = itemAt(x, y)
             const cell = document.createElement('button')
             cell.type = 'button'
+            cell.dataset.focusKey = `cell:${x}:${y}`
             cell.className = `ds-cell ${role === 'thermal' ? 'thermal' : role === 'liquid' ? 'liquid' : ''} ${occ ? 'occ' : ''} ${occ?.id === selectedItemId ? 'sel' : ''} ${occ?.hazard ? 'hazard' : ''}`
             if (occ) {
               const intPct = Math.round(occ.integrity)
@@ -890,6 +934,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             const b = document.createElement('button')
             b.type = 'button'
             b.className = `ds-btn sm ${o.id === selectedChatOrderId ? 'primary' : ''}`
+            b.dataset.focusKey = `thread:${o.id}`
             b.textContent = `${o.customerName}${o.unreadChat ? ` (${o.unreadChat})` : ''}`
             b.addEventListener('click', () => { selectedChatOrderId = o.id; render() })
             bar.append(b)
@@ -980,6 +1025,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           const btn = document.createElement('button')
           btn.type = 'button'
           btn.className = `ds-btn ${equipped ? '' : owned ? 'green' : 'primary'}`
+          btn.dataset.focusKey = `vehicle:${v.id}`
           btn.textContent = equipped ? 'Equipped' : owned ? 'Switch to Vehicle' : `Buy ($${v.cost})`
           btn.disabled = equipped || (!owned && p.cash < v.cost)
           btn.addEventListener('click', () => {
@@ -1010,6 +1056,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           const btn = document.createElement('button')
           btn.type = 'button'
           btn.className = 'ds-btn amber'
+          btn.dataset.focusKey = `upgrade:${key}`
           btn.textContent = maxed ? 'Maxed Out ✓' : `Install Lv.${lvl + 1} ($${cost})`
           btn.disabled = maxed || p.cash < cost
           btn.addEventListener('click', () => {
@@ -1024,13 +1071,14 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         // Visual Paint & Lighting Kits
         const vis = document.createElement('div')
         vis.className = 'ds-card'
-        vis.innerHTML = `<div class="ds-name">🎨 Paint & 💡 Lighting Kits</div>`
+        vis.innerHTML = `<div class="ds-name">Paint & lighting</div>`
         const sw = document.createElement('div')
         sw.className = 'ds-swatches'
         for (const pt of DELIVERY_PAINTS) {
           const b = document.createElement('button')
           b.type = 'button'
           b.className = `ds-swatch ${curUp.paint === pt.id ? 'on' : ''}`
+          b.dataset.focusKey = `paint:${pt.id}`
           b.innerHTML = `<span class="ds-dot" style="background:${pt.hex}"></span><span>${pt.name}${pt.cost && curUp.paint !== pt.id ? ` $${pt.cost}` : ''}</span>`
           b.addEventListener('click', () => { shopNotice = ctrl.buyPaint(pt.id).message; render() })
           sw.append(b)
@@ -1044,6 +1092,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           const b = document.createElement('button')
           b.type = 'button'
           b.className = `ds-btn sm ${curUp.lighting === lt.id ? 'green' : ''}`
+          b.dataset.focusKey = `lighting:${lt.id}`
           b.textContent = `${lt.name}${lt.cost && curUp.lighting !== lt.id ? ` $${lt.cost}` : ''}`
           b.addEventListener('click', () => { shopNotice = ctrl.buyLighting(lt.id).message; render() })
           ltRow.append(b)
@@ -1055,7 +1104,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       const render = () => {
         syncPlayClocks()
         const p = ctrl.profile
-        subEl.textContent = `${ctrl.onShift ? '● ON SHIFT' : '○ OFF SHIFT'} · ${ctrl.rank}`
+        subEl.textContent = ctrl.rank
         starEl.textContent = `★ ${p.stars.toFixed(2)}`
         cashEl.textContent = `$${p.cash.toFixed(0)}`
 
@@ -1077,6 +1126,11 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         // What the rebuild below would lose: where each list was scrolled.
         const sameTab = renderedTab === tab
         const scrollTop = scrollEl.scrollTop
+        const active = document.activeElement
+        const controlKey = (button: HTMLButtonElement) =>
+          button.dataset.focusKey ?? button.dataset.focus ?? button.textContent?.trim()
+        const focusKey = sameTab && active instanceof HTMLButtonElement && scrollEl.contains(active)
+          ? controlKey(active) : null
         const oldMsgs = scrollEl.querySelector<HTMLElement>('.ds-msgs')
         msgsKeep = oldMsgs && composerOrderId && renderedTab === 'chat'
           ? { orderId: composerOrderId, top: oldMsgs.scrollTop, atBottom: oldMsgs.scrollHeight - oldMsgs.clientHeight - oldMsgs.scrollTop <= 2 }
@@ -1090,6 +1144,11 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         else if (tab === 'chat') renderChatTab()
         else renderGarageTab()
         composer.hidden = !(tab === 'chat' && ctrl.activeOrders.length)
+        if (focusKey) {
+          const restore = [...scrollEl.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].find((b) => controlKey(b) === focusKey)
+          const next = restore ?? tabBtns.find((b) => b.dataset.tab === tab)
+          next?.focus({ preventScroll: true })
+        }
         scrollEl.scrollTop = sameTab ? scrollTop : 0
         renderedTab = tab
       }

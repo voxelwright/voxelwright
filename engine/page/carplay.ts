@@ -443,7 +443,7 @@ function paintRichterCluster(
   roundRectPath(ctx, 0, 0, w, h, 14)
   ctx.clip()
 
-  ctx.fillStyle = '#070b12'
+  ctx.fillStyle = '#17181c'
   ctx.fillRect(0, 0, w, h)
 
   const cy = h * 0.54
@@ -471,7 +471,7 @@ function paintRichterCluster(
     for (let i = 0; i <= 8; i++) {
       const a = aStart + (aSpan * i) / 8
       const rIn = r - 12, rOut = r - 5
-      ctx.strokeStyle = i >= 7 ? '#f97316' : 'rgba(226, 232, 240, 0.75)'
+      ctx.strokeStyle = i >= 7 ? '#d47245' : 'rgba(242, 236, 225, 0.75)'
       ctx.lineWidth = 2.5
       ctx.beginPath()
       ctx.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn)
@@ -480,23 +480,23 @@ function paintRichterCluster(
     }
 
     // Center digital readout
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 40px ${FONT_UI}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(valStr, cx, cy - 4)
-    ctx.fillStyle = '#94a3b8'
+    ctx.fillStyle = '#b4a698'
     ctx.font = `700 15px ${FONT_UI}`
     ctx.fillText(unit, cx, cy + 28)
   }
   const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
 
   const speedFrac = clamp01(state.kmh / 200)
-  drawDial(w * 0.23, speedFrac, String(Math.round(state.kmh)), 'KM/H', '#38bdf8', true)
+  drawDial(w * 0.23, speedFrac, String(Math.round(state.kmh)), 'KM/H', '#5eead4', true)
   const parked = state.gearLabel === 'P' || state.gearLabel === 'N'
   const tachFrac = parked ? (state.isEv ? 0 : 0.09) : clamp01(state.rpm)
   const rpmNum = parked ? '0.8' : (0.8 + tachFrac * 6.7).toFixed(1)
-  drawDial(w * 0.77, tachFrac, state.isEv ? `${Math.round(tachFrac * 100)}%` : rpmNum, state.isEv ? 'PWR' : 'x1000', tachFrac > 0.78 ? '#f43f5e' : (state.isEv ? '#22d3ee' : '#f59e0b'), true)
+  drawDial(w * 0.77, tachFrac, state.isEv ? `${Math.round(tachFrac * 100)}%` : rpmNum, state.isEv ? 'PWR' : 'x1000', tachFrac > 0.78 ? '#e69775' : (state.isEv ? '#5eead4' : '#dcb382'), true)
 
   // Center gear + heading badge between twin dials (lifted cleanly above the steering-wheel hub!).
   const midX = w * 0.5
@@ -510,10 +510,10 @@ function paintRichterCluster(
   ctx.textBaseline = 'middle'
   ctx.fillText(state.gearLabel, midX, h * 0.13 + 17.5)
 
-  ctx.fillStyle = '#cbd5e1'
+  ctx.fillStyle = '#c7baab'
   ctx.font = `700 17px ${FONT_UI}`
   ctx.fillText(compassOf(state.headingDeg), midX, h * 0.44)
-  ctx.fillStyle = state.isEv ? '#22d3ee' : '#38bdf8'
+  ctx.fillStyle = '#5eead4'
   ctx.font = `700 15px ${FONT_UI}`
   ctx.fillText(state.isEv ? '94% · 412 KM' : 'AWD · AUTO', midX, h * 0.61)
 
@@ -600,10 +600,9 @@ function compassOf(deg: number): string {
 }
 
 function gearColors(label: string): { bg: string; fg: string } {
-  if (label === 'R') return { bg: '#ef4444', fg: '#ffffff' }
-  if (label === 'EV') return { bg: '#22c55e', fg: '#04130a' }
-  if (label === 'D') return { bg: '#38bdf8', fg: '#04121d' }
-  return { bg: '#334155', fg: '#e2e8f0' }
+  if (label === 'R') return { bg: '#96442f', fg: '#f2ece1' }
+  if (label === 'EV' || label === 'D') return { bg: '#5eead4', fg: '#172420' }
+  return { bg: '#393637', fg: '#e1d6c9' }
 }
 
 function radioDisplayOf(radio: RadioState | null): {
@@ -619,7 +618,7 @@ function radioDisplayOf(radio: RadioState | null): {
       title: 'Radio Off',
       subtitle: 'Press N to tune FM',
       badge: 'FM RADIO',
-      accent: '#64748b',
+      accent: '#b8aea2',
       playing: false,
       active: false,
     }
@@ -628,7 +627,6 @@ function radioDisplayOf(radio: RadioState | null): {
   const station = radio.station
   const playlist = radio.playlist
   const track = radio.track
-  const accent = playlist?.accent || station.accent || '#ff4fa0'
   const badge = prov === 'youtube' ? 'YOUTUBE'
     : prov === 'spotify' ? 'SPOTIFY'
       : prov === 'apple' ? 'APPLE'
@@ -642,7 +640,7 @@ function radioDisplayOf(radio: RadioState | null): {
     title,
     subtitle,
     badge,
-    accent,
+    accent: '#d47245',
     playing: radio.playing,
     active: true,
   }
@@ -717,9 +715,9 @@ function drawLiveMapCard(
     }
     // Centered navigation arrow.
     const px = mx + mw * 0.5, py = my + mh * 0.64
-    ctx.fillStyle = '#0ea5e9'
+    ctx.fillStyle = '#5eead4'
     ctx.beginPath(); ctx.arc(px, py, 12, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#172420'
     ctx.beginPath()
     ctx.moveTo(px, py - 6.5)
     ctx.lineTo(px + 5.5, py + 5.5)
@@ -729,14 +727,14 @@ function drawLiveMapCard(
     ctx.fill()
   }
 
-  // Top turn-by-turn Apple CarPlay emerald green banner when navigating to a GPS destination.
+  // Turn-by-turn banner when navigating to a destination.
   if (state.destination && state.remainingM !== null) {
     const pad = 6
     const bh = compact ? 48 : 54
     const bx = mx + pad, by = my + pad, bw = mw - pad * 2
     const grad = ctx.createLinearGradient(bx, by, bx, by + bh)
-    grad.addColorStop(0, '#16a34a')
-    grad.addColorStop(1, '#15803d')
+    grad.addColorStop(0, '#285e55')
+    grad.addColorStop(1, '#214842')
     ctx.fillStyle = grad
     roundRectPath(ctx, bx, by, bw, bh, 9)
     ctx.fill()
@@ -746,7 +744,7 @@ function drawLiveMapCard(
 
     // Crisp white directional arrow glyph on left.
     const ax = bx + (compact ? 19 : 21), ay = by + bh * 0.5
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.beginPath()
     ctx.moveTo(ax, ay - 10)
     ctx.lineTo(ax + 8, ay - 1)
@@ -770,7 +768,7 @@ function drawLiveMapCard(
     ctx.fillStyle = 'rgba(4, 24, 12, 0.45)'
     roundRectPath(ctx, ex, ey, etaW, 30, 7)
     ctx.fill()
-    ctx.fillStyle = '#dcfce7'
+    ctx.fillStyle = '#d0efeb'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(etaStr, ex + etaW * 0.5, ey + 15.5)
@@ -780,11 +778,11 @@ function drawLiveMapCard(
     const maxTextW = Math.max(40, ex - tx - 8)
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 22px ${FONT_UI}`
     ctx.fillText(fitText(ctx, distStr, maxTextW), tx, by + (compact ? 23 : 25))
 
-    ctx.fillStyle = '#f0fdf4'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `700 17px ${FONT_UI}`
     const label = state.nextStreet || state.destination.name
     ctx.fillText(fitText(ctx, label, maxTextW), tx, by + (compact ? 43 : 46))
@@ -802,7 +800,7 @@ function drawLiveMapCard(
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)'
     ctx.lineWidth = 1.4
     ctx.stroke()
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
     ctx.fillText(fitText(ctx, pillText, pw - 18), px + 11, py + ph * 0.5 + 0.5)
@@ -883,12 +881,12 @@ export function paintCarPlay(
   ctx.save()
   ctx.scale(sx, sy)
 
-  // Deep obsidian dark-glass chassis with subtle station-accent glow top-right.
-  ctx.fillStyle = '#090d14'
+  // Warm charcoal with a subtle terracotta wash behind the media card.
+  ctx.fillStyle = '#17181c'
   ctx.fillRect(0, 0, lw, lh)
   const glow = ctx.createRadialGradient(lw * 0.86, lh * 0.14, 12, lw * 0.86, lh * 0.14, lw * 0.55)
-  glow.addColorStop(0, media.active ? `${media.accent}28` : 'rgba(56, 189, 248, 0.08)')
-  glow.addColorStop(1, 'rgba(9, 13, 20, 0)')
+  glow.addColorStop(0, media.active ? `${media.accent}28` : 'rgba(212, 114, 69, 0.06)')
+  glow.addColorStop(1, 'rgba(23, 24, 28, 0)')
   ctx.fillStyle = glow
   ctx.fillRect(0, 0, lw, lh)
 
@@ -897,7 +895,7 @@ export function paintCarPlay(
   if (state.profile === 'saloon') {
     // ── SALOON LAYOUT (logical 512 × 300 @ 1024×600): Left CarPlay Dock + Split-Screen Live Map + Radio & Status ──
     const dockX = 6, dockY = 6, dockW = 82, dockH = lh - 12
-    ctx.fillStyle = '#111827'
+    ctx.fillStyle = '#212329'
     roundRectPath(ctx, dockX, dockY, dockW, dockH, 12)
     ctx.fill()
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
@@ -907,7 +905,7 @@ export function paintCarPlay(
     const dcx = dockX + dockW * 0.5
 
     // Crisp clock at top of dock (no micro 4 px bars that smear on angled projections).
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 22px ${FONT_UI}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
@@ -918,10 +916,10 @@ export function paintCarPlay(
     ctx.fillRect(dockX + 12, 48, dockW - 24, 1.4)
 
     // Bold live speed readout + unit + gear pill.
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 38px ${FONT_UI}`
     ctx.fillText(String(Math.max(0, Math.round(state.kmh))), dcx, 78)
-    ctx.fillStyle = '#e2e8f0'
+    ctx.fillStyle = '#e1d6c9'
     ctx.font = `800 17px ${FONT_UI}`
     ctx.fillText('KM/H', dcx, 108)
 
@@ -938,10 +936,10 @@ export function paintCarPlay(
     ctx.fillRect(dockX + 12, 163, dockW - 24, 1.4)
 
     // Minimal CarPlay App Icons: Nav Pin, Radio Wave, Home Grid.
-    ctx.fillStyle = '#16a34a'
+    ctx.fillStyle = '#285e55'
     roundRectPath(ctx, dcx - 17, 174, 34, 34, 8)
     ctx.fill()
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.beginPath()
     ctx.moveTo(dcx, 181)
     ctx.lineTo(dcx + 8, 199)
@@ -950,10 +948,10 @@ export function paintCarPlay(
     ctx.closePath()
     ctx.fill()
 
-    ctx.fillStyle = media.active ? media.accent : '#334155'
+    ctx.fillStyle = media.active ? media.accent : '#393637'
     roundRectPath(ctx, dcx - 17, 215, 34, 34, 8)
     ctx.fill()
-    ctx.strokeStyle = '#ffffff'
+    ctx.strokeStyle = media.active ? '#211915' : '#f2ece1'
     ctx.lineWidth = 2.4
     ctx.lineCap = 'round'
     ctx.beginPath()
@@ -966,7 +964,7 @@ export function paintCarPlay(
     ctx.arc(dcx, 232, 8.2, Math.PI * 0.25, Math.PI * 0.75)
     ctx.stroke()
 
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.85)'
+    ctx.fillStyle = 'rgba(242, 236, 225, 0.85)'
     for (let r = 0; r < 2; r++) {
       for (let c = 0; c < 4; c++) {
         roundRectPath(ctx, dcx - 14 + c * 7.8, 261 + r * 7.8, 5.2, 5.2, 1.5)
@@ -980,8 +978,8 @@ export function paintCarPlay(
     // ── Right Split-Screen Radio Now-Playing Card ──
     const rx = 324, ry = 6, rw = lw - rx - 6, rh = 212
     const rGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh)
-    rGrad.addColorStop(0, '#161e2e')
-    rGrad.addColorStop(1, '#0e1420')
+    rGrad.addColorStop(0, '#282427')
+    rGrad.addColorStop(1, '#1b1b20')
     ctx.fillStyle = rGrad
     roundRectPath(ctx, rx, ry, rw, rh, 12)
     ctx.fill()
@@ -994,7 +992,7 @@ export function paintCarPlay(
     ctx.arc(rx + 16, ry + 20, 5.5, 0, Math.PI * 2)
     ctx.fill()
 
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 18px ${FONT_UI}`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
@@ -1004,7 +1002,7 @@ export function paintCarPlay(
     const ax = rx + 12, ay = ry + 40, aw = rw - 24, ah = 58
     const artGrad = ctx.createLinearGradient(ax, ay, ax + aw, ay + ah)
     artGrad.addColorStop(0, media.accent)
-    artGrad.addColorStop(1, '#1e293b')
+    artGrad.addColorStop(1, '#28262c')
     ctx.fillStyle = artGrad
     roundRectPath(ctx, ax, ay, aw, ah, 10)
     ctx.fill()
@@ -1015,11 +1013,11 @@ export function paintCarPlay(
 
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 24px ${FONT_UI}`
     ctx.fillText(fitText(ctx, media.title, rw - 24), rx + 12, ry + 128)
 
-    ctx.fillStyle = '#cbd5e1'
+    ctx.fillStyle = '#c7baab'
     ctx.font = `700 18px ${FONT_UI}`
     const shortSub = media.subtitle.replace('Press N to tune FM', 'Press N · FM')
     ctx.fillText(fitText(ctx, shortSub, rw - 24), rx + 12, ry + 153)
@@ -1027,7 +1025,7 @@ export function paintCarPlay(
     const cy = ry + 184, cx = rx + rw * 0.5
     ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
     ctx.beginPath(); ctx.arc(cx, cy, 15, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#090d14'
+    ctx.fillStyle = '#17181c'
     if (media.playing) {
       ctx.fillRect(cx - 4.5, cy - 6, 3.2, 12)
       ctx.fillRect(cx + 1.4, cy - 6, 3.2, 12)
@@ -1049,7 +1047,7 @@ export function paintCarPlay(
 
     // ── Bottom-Right Driving / Route Quick Card ──
     const qy = ry + rh + 6, qh = lh - qy - 6
-    ctx.fillStyle = '#111827'
+    ctx.fillStyle = '#212329'
     roundRectPath(ctx, rx, qy, rw, qh, 12)
     ctx.fill()
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
@@ -1058,24 +1056,24 @@ export function paintCarPlay(
 
     if (state.destination && state.remainingM !== null && state.totalM && state.totalM > 0) {
       const pct = Math.max(0, Math.min(1, 1 - state.remainingM / state.totalM))
-      ctx.fillStyle = '#cbd5e1'
+      ctx.fillStyle = '#c7baab'
       ctx.font = `800 17px ${FONT_UI}`
       ctx.textAlign = 'left'
       ctx.textBaseline = 'alphabetic'
       ctx.fillText('ROUTE', rx + 12, qy + 22)
-      ctx.fillStyle = '#ffffff'
+      ctx.fillStyle = '#f2ece1'
       ctx.font = `800 19px ${FONT_UI}`
       ctx.fillText(fitText(ctx, state.destination.name, rw - 24), rx + 12, qy + 44)
       ctx.fillStyle = 'rgba(255, 255, 255, 0.16)'
       roundRectPath(ctx, rx + 12, qy + 53, rw - 24, 10, 5)
       ctx.fill()
-      ctx.fillStyle = '#22c55e'
+      ctx.fillStyle = '#5eead4'
       roundRectPath(ctx, rx + 12, qy + 53, Math.max(10, (rw - 24) * pct), 10, 5)
       ctx.fill()
     } else {
       const modeTag = state.drifting ? 'DRIFT' : state.boosting ? 'BOOST' : state.surface === 'wet' ? 'WET' : state.isEv ? 'EV' : 'SPORT'
-      const tagCol = state.drifting ? '#f43f5e' : state.boosting ? '#f59e0b' : state.surface === 'wet' ? '#38bdf8' : '#22c55e'
-      ctx.fillStyle = '#f1f5f9'
+      const tagCol = state.drifting ? '#e69775' : state.boosting ? '#dcb382' : state.surface === 'wet' ? '#5eead4' : '#5eead4'
+      ctx.fillStyle = '#f2ece1'
       ctx.font = `800 18px ${FONT_UI}`
       ctx.textAlign = 'left'
       ctx.textBaseline = 'alphabetic'
@@ -1090,7 +1088,7 @@ export function paintCarPlay(
       const barW = rw - 24, segW = (barW - segGap * (segs - 1)) / segs
       const lit = Math.max(1, Math.min(segs, Math.round(state.rpm * segs)))
       for (let i = 0; i < segs; i++) {
-        ctx.fillStyle = i < lit ? (i >= 7 ? '#ef4444' : i >= 5 ? '#f59e0b' : '#38bdf8') : 'rgba(255, 255, 255, 0.16)'
+        ctx.fillStyle = i < lit ? (i >= 7 ? '#ad5039' : i >= 5 ? '#dcb382' : '#5eead4') : 'rgba(255, 255, 255, 0.16)'
         roundRectPath(ctx, rx + 12 + i * (segW + segGap), qy + 37, segW, 18, 4)
         ctx.fill()
       }
@@ -1101,21 +1099,21 @@ export function paintCarPlay(
     mapBlitted = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
 
     // Top telemetry strip: Speed + Gear Pill + Bold SF Clock (no tiny signal bar clutter).
-    ctx.fillStyle = '#111827'
+    ctx.fillStyle = '#212329'
     roundRectPath(ctx, rx, 6, rw, 68, 11)
     ctx.fill()
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
     ctx.lineWidth = 1.2
     ctx.stroke()
 
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 36px ${FONT_UI}`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
     const spdStr = String(Math.max(0, Math.round(state.kmh)))
     ctx.fillText(spdStr, rx + 10, 39)
     const spdW = ctx.measureText(spdStr).width
-    ctx.fillStyle = '#e2e8f0'
+    ctx.fillStyle = '#e1d6c9'
     ctx.font = `800 18px ${FONT_UI}`
     ctx.fillText('KM/H', rx + 14 + spdW, 43)
 
@@ -1129,7 +1127,7 @@ export function paintCarPlay(
     ctx.textAlign = 'center'
     ctx.fillText(state.gearLabel, gx + 19, 40)
 
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 24px ${FONT_UI}`
     ctx.textAlign = 'right'
     ctx.fillText(formatClock(state.hour), rx + rw - 8, 40)
@@ -1137,8 +1135,8 @@ export function paintCarPlay(
     // Bottom Now-Playing Radio Card (clean bold hierarchy legible at ~210px screen width).
     const ry = 80, rh = lh - ry - 6
     const rGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh)
-    rGrad.addColorStop(0, '#161e2e')
-    rGrad.addColorStop(1, '#0e1420')
+    rGrad.addColorStop(0, '#282427')
+    rGrad.addColorStop(1, '#1b1b20')
     ctx.fillStyle = rGrad
     roundRectPath(ctx, rx, ry, rw, rh, 11)
     ctx.fill()
@@ -1149,7 +1147,7 @@ export function paintCarPlay(
     const ax = rx + 10, ay = ry + 14, aSize = 46
     const artGrad = ctx.createLinearGradient(ax, ay, ax + aSize, ay + aSize)
     artGrad.addColorStop(0, media.accent)
-    artGrad.addColorStop(1, '#1e293b')
+    artGrad.addColorStop(1, '#28262c')
     ctx.fillStyle = artGrad
     roundRectPath(ctx, ax, ay, aSize, aSize, 9)
     ctx.fill()
@@ -1167,16 +1165,16 @@ export function paintCarPlay(
 
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 21px ${FONT_UI}`
     const shortBadge = media.badge.replace('FM RADIO', 'FM').replace('AI RADIO', 'RADIO')
     ctx.fillText(fitText(ctx, shortBadge, maxW - 16), tx + 15, ry + 32)
 
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 25px ${FONT_UI}`
     ctx.fillText(fitText(ctx, media.title, rw - 20), rx + 10, ry + 86)
 
-    ctx.fillStyle = '#cbd5e1'
+    ctx.fillStyle = '#c7baab'
     ctx.font = `700 20px ${FONT_UI}`
     const shortSub = media.subtitle.replace('Press N to tune FM', 'Press N · FM')
     ctx.fillText(fitText(ctx, shortSub, rw - 20), rx + 10, ry + 111)
@@ -1184,7 +1182,7 @@ export function paintCarPlay(
     const cy = ry + 135, cx = rx + rw * 0.5
     ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
     ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#090d14'
+    ctx.fillStyle = '#17181c'
     if (media.playing) {
       ctx.fillRect(cx - 4, cy - 5, 2.8, 10)
       ctx.fillRect(cx + 1.2, cy - 5, 2.8, 10)
@@ -1251,8 +1249,8 @@ export function carPlayCameraView(kind: 'dashcam' | 'backup', vehicle: Pick<Thin
  */
 export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   const scr: Screens = await screensOf(opts.device, opts.format)
-  const style = { ground: '#0a0d14', ink: '#f8fafc', glows: true, glow: 0.35, dim: 0.92 }
-  const hubStyle = { ground: 'transparent', ink: '#ffffff', glows: false, least: 0.34 }
+  const style = { ground: '#17181c', ink: '#f2ece1', glows: true, glow: 0.35, dim: 0.92 }
+  const hubStyle = { ground: 'transparent', ink: '#f2ece1', glows: false, least: 0.34 }
   // A screen's texture size is fixed when it is added, so each (role, pixel size) gets its own screen: the stock
   // saloon, SUV and cluster sizes up front, and an anchored modular-cockpit size the first time one is driven.
   const pool = new Map<string, Screen>()
@@ -1487,7 +1485,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         surface: tel?.surface ?? 'paved',
         headingDeg: (riderYaw * 180) / Math.PI,
         district: opts.district?.() ?? '',
-        reducedMotion: reducedMotion.matches,
+        reducedMotion: reducedMotion.matches || document.documentElement.dataset.vxMotion === 'reduce',
         mapReady: !!mm?.ready,
         mapCanvas: mm?.canvas ?? null,
         mapOverlayCanvas: mm?.overlayCanvas ?? null,
