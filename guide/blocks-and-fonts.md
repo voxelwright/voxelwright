@@ -49,6 +49,10 @@ In a page the picture is drawn at four samples a pixel and resolved, with a cabi
 | `ao` | 2 words | Corner occlusion, two bits a corner. With `surfaceBytes: true`, bits 16 to 23 of the second word scale chamfer and seam, and bits 24 to 31 scale specular. |
 | `normals` | 4 bytes, optional | A surface normal and blend weight. |
 | `groundSoft` | per part, optional | Ground-shadow filter radius in voxels, clamped to 0 to 2. |
+| `localBounce` | per part, optional | Local emissive bounce strength from glowing cubes onto neighbouring faces (default `0.48` when `light.glow > 0`; `0` disables). |
+| `localBounceRadius` | per part, optional | Smooth falloff cutoff radius in voxels for local emissive bounce. |
+
+Glowing cubes (`col.a > 0`) are automatically clustered per part into up to 16 energy-conserving local point lights inside the dynamic uniform slot (`SLOT = 1024` bytes), with zero extra bind groups or per-frame allocations. When a keycap descends into an illuminated groove, its sidewalls naturally brighten from inverse-square distance falloff. Parts with no glowing cubes skip the loop cleanly.
 
 The kit's lit look sets `groundSoft` and per-material finishes (`finishes` in `engine/kit/src/looks/lit.js`), and the kit's stage turns `finishes` into `surfaceBytes: true` on every frame it hands over.
 

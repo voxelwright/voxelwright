@@ -146,8 +146,8 @@ const cornerStep = (W, H) => {
 // inside W x H with no bulky outer collar. Sculpted stepped plateau, backlit under-ring that
 // flares on press, and an optional top pilot LED slit when active/latched.
 const slimKey = {
-  pad: 5,
-  soft: 0.45,
+  pad: 4,
+  soft: 0.42,
 
   build(live, m) {
     const { W, H, el } = live;
@@ -323,24 +323,25 @@ const slimRecess = {
     }
     if (el.classList.contains('float')) {
       const cx = (W - 1) / 2, cy = (H - 1) / 2;
-      const rOut = Math.min(W, H) / 2 - 0.3;
-      const rIn = rOut - 2.1;
+      const rOut = Math.min(W, H) / 2 - 0.35;
+      const rIn = rOut - 1.65;
       const gimbal = m.part('ring');
       gimbal.grounded = false;
-      // Stepped circular/octagonal hollow voxel ring — 100% open interior!
+      // Slim stepped octagonal hollow voxel ring — 100% open interior, never bulky!
+      const oct = (dx, dy) => Math.max(Math.abs(dx), Math.abs(dy), (Math.abs(dx) + Math.abs(dy)) * 0.7071);
       for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
-          const d = Math.hypot(x - cx, y - cy);
+          const dx = x - cx, dy = y - cy, d = oct(dx, dy);
           if (d <= rOut && d >= rIn) {
-            const cardinal = Math.abs(x - cx) < 1.2 || Math.abs(y - cy) < 1.2;
+            const cardinal = Math.abs(dx) < 1.1 || Math.abs(dy) < 1.1;
             gimbal.plot(x, y, 0, 'chalk');
-            if (d >= rIn + 0.7) gimbal.plot(x, y, 1, cardinal ? 'steel' : 'chalk');
+            if (d >= rIn + 0.55) gimbal.plot(x, y, 1, cardinal ? 'steel' : 'chalk');
           }
         }
       }
-      // Subtle 1-voxel backlit compass ticks at N/S/E/W.
+      // Subtle 1-voxel backlit mint-cyan compass ticks at N/S/E/W.
       const midX = Math.round(cx), midY = Math.round(cy);
-      const tick = Math.max(2, Math.round(rIn) - 1);
+      const tick = Math.max(2, Math.round((rOut + rIn) * 0.5));
       for (const [tx, ty] of [[midX, midY - tick], [midX, midY + tick], [midX - tick, midY], [midX + tick, midY]]) {
         if (tx >= 0 && tx < W && ty >= 0 && ty < H) gimbal.plot(tx, ty, 1, 'light');
       }
@@ -369,10 +370,69 @@ const slimKbd = {
   },
 };
 
+/** Voxelmorphism 2.0 slim hardware finish palettes (#812): alloy, walnut, smoke, opal. */
+export const SLIM_FINISHES = {
+  alloy: {
+    chalk:  { day: '#34424c', night: '#26313a', jitter: 0.005 },
+    floor:  { day: '#141a1f', night: '#0f1418', jitter: 0.003 },
+    slate:  { day: '#202930', night: '#171f25', jitter: 0.005 },
+    gasket: { day: '#101519', night: '#0b0f13', jitter: 0.003 },
+    steel:  { day: '#5a6e7a', night: '#4b5e69', jitter: 0.007 },
+    key:    { day: '#31363b', night: '#272b30', jitter: 0.005 },
+    ivory:  { day: '#eef3f6', night: '#e4ecf1', jitter: 0.003 },
+    ink:    { day: '#eef3f6', night: '#eef3f6', jitter: 0, seamless: true },
+  },
+  walnut: {
+    chalk:  { day: '#5c3e27', night: '#462f1d', jitter: 0.012 },
+    floor:  { day: '#1b120b', night: '#140d08', jitter: 0.004 },
+    slate:  { day: '#352315', night: '#291a10', jitter: 0.008 },
+    gasket: { day: '#170f09', night: '#110b06', jitter: 0.004 },
+    steel:  { day: '#8c6945', night: '#735535', jitter: 0.008 },
+    key:    { day: '#332e2a', night: '#282421', jitter: 0.005 },
+    ivory:  { day: '#f4ebdf', night: '#ece0d0', jitter: 0.003 },
+    ink:    { day: '#f5ece1', night: '#f5ece1', jitter: 0, seamless: true },
+  },
+  smoke: {
+    chalk:  { day: '#21262e', night: '#171b22', jitter: 0.004, transmission: 0.24 },
+    floor:  { day: '#0f1217', night: '#0a0c10', jitter: 0.003, transmission: 0.18 },
+    slate:  { day: '#1a1f27', night: '#12161c', jitter: 0.004, transmission: 0.20 },
+    gasket: { day: '#0d1014', night: '#090b0f', jitter: 0.003, transmission: 0.14 },
+    steel:  { day: '#4e5662', night: '#3e4550', jitter: 0.006 },
+    key:    { day: '#262b33', night: '#1d2128', jitter: 0.005, transmission: 0.16 },
+    ivory:  { day: '#edf2f7', night: '#e2e9f0', jitter: 0.003 },
+    ink:    { day: '#edf2f7', night: '#edf2f7', jitter: 0, seamless: true },
+  },
+  opal: {
+    chalk:  { day: '#dce5eb', night: '#c9d5de', jitter: 0.004, transmission: 0.20 },
+    floor:  { day: '#a4b5c1', night: '#8fa2b0', jitter: 0.003 },
+    slate:  { day: '#c6d3dc', night: '#b2c2cd', jitter: 0.004 },
+    gasket: { day: '#8b9eab', night: '#768997', jitter: 0.003 },
+    steel:  { day: '#f2f7fa', night: '#dce6ec', jitter: 0.005 },
+    key:    { day: '#eef4f7', night: '#dce6ec', jitter: 0.004, transmission: 0.14 },
+    ivory:  { day: '#182630', night: '#15222c', jitter: 0.002 },
+    ink:    { day: '#16222c', night: '#16222c', jitter: 0, seamless: true },
+  },
+};
+
+let currentSlimFinish = 'alloy';
+
+/** Switch the live 3D `slim` look & matching `[data-vx-finish]` CSS fallback palette. */
+export function applySlimFinish(name, rootEl = typeof document !== 'undefined' ? document.documentElement : null) {
+  const key = Object.prototype.hasOwnProperty.call(SLIM_FINISHES, name) ? name : 'alloy';
+  currentSlimFinish = key;
+  const look = LOOKS.slim;
+  if (look?.materials) Object.assign(look.materials, SLIM_FINISHES[key]);
+  if (rootEl) rootEl.dataset.vxFinish = key;
+  return key;
+}
+
+/** Return the active slim hardware finish name. */
+export function slimFinish() { return currentSlimFinish; }
+
 defineLook('slim', {
   from: 'lit',
   quiet: false,
-  groundSoft: 0.7,
+  groundSoft: 0.65,
   icons: SLIM_ICONS,
   inlay: true,
   rise: 3,
@@ -382,45 +442,44 @@ defineLook('slim', {
   latch: 0,
   shoulders: false,
   step: 1,
-  slab: 3,
+  slab: 2,
   round: 2,
   float: 3,
   dialog: 4,
   well: 2,
   groove: 1,
-  seam: 0.45,
-  grain: 0.55,
+  seam: 0.42,
+  grain: 0.48,
   finishes: {
     ...LOOKS.lit.finishes,
-    chalk: { chamfer: 135, specular: 95 },
+    chalk: { chamfer: 135, specular: 105 },
     floor: { chamfer: 0, specular: 0 },
-    slate: { chamfer: 90, specular: 30 },
-    gasket: { chamfer: 85, specular: 25 },
-    steel: { chamfer: 195, specular: 170 },
-    enamel: { chamfer: 190, specular: 165 },
-    key: { chamfer: 170, specular: 130 },
-    ivory: { chamfer: 160, specular: 95 },
+    slate: { chamfer: 85, specular: 28 },
+    gasket: { chamfer: 80, specular: 22 },
+    steel: { chamfer: 190, specular: 165 },
+    enamel: { chamfer: 165, specular: 120 },
+    key: { chamfer: 125, specular: 42 },
+    ivory: { chamfer: 140, specular: 65 },
     lens: { chamfer: 50, specular: 140 },
+    'warm-metal': { chamfer: 140, specular: 180 },
+    'spun-brass': { chamfer: 90, specular: 220 },
   },
   light: {
-    day: { glow: FULL, seam: 0.012, sun: 0.82, shadow: [0.04, 0.06, 0.12, 0.34] },
-    night: { glow: FULL, seam: 0.018, sun: 0.68, shadow: [0, 0, 0.04, 0.52] },
+    day: { glow: FULL, seam: 0.012, sun: 0.82, shadow: [0.03, 0.05, 0.08, 0.34] },
+    night: { glow: FULL, seam: 0.016, sun: 0.68, shadow: [0, 0, 0.03, 0.50] },
   },
   materials: {
-    chalk: { day: '#151c29', night: '#111622', jitter: 0.005, transmission: 0.14 },
-    floor: { day: '#0f141e', night: '#0c1018', jitter: 0.004, transmission: 0.12 },
-    slate: { day: '#131924', night: '#0e131d', jitter: 0.006, transmission: 0.12 },
-    gasket: { day: '#0b0f17', night: '#080b12', jitter: 0.004, transmission: 0.10 },
-    steel: { day: '#5a6b86', night: '#485872', jitter: 0.008 },
-    enamel: { day: '#1f52e8', night: '#2c60f6', jitter: 0.008, transmission: 0.06 },
-    key: { day: '#1d2638', night: '#182030', jitter: 0.006, transmission: 0.15 },
-    ivory: { day: '#f0f5fc', night: '#e4ebf6', jitter: 0.004 },
-    ink: { day: '#f0f5fc', night: '#f0f5fc', jitter: 0, seamless: true },
-    light: { day: '#4e9aff', night: '#60a8ff', glow: 0.94 },
-    'light-warm': { day: '#7e93b5', night: '#627698', glow: 0.28 },
-    signal: { day: '#4e9aff', night: '#60a8ff', glow: 1 },
-    'light-go': { day: '#2ee07a', night: '#38eb84', glow: 1 },
-    'light-stop': { day: '#ff5847', night: '#ff6454', glow: 1 },
+    ...SLIM_FINISHES.alloy,
+    // Primary action: warm terracotta PBT (matching Voxelmorphism 2.0 design).
+    enamel: { day: '#c46539', night: '#d27144', jitter: 0.006 },
+    // Active indicator & backlit groove: mint-cyan Tide diffuser.
+    light: { day: '#4ee6d4', night: '#6ef7e6', glow: 0.96 },
+    'light-warm': { day: '#f2b155', night: '#ffbe66', glow: 0.68 },
+    signal: { day: '#56eedc', night: '#6ef7e6', glow: 1 },
+    'light-go': { day: '#34d874', night: '#3ee882', glow: 1 },
+    'light-stop': { day: '#e84f40', night: '#ff6152', glow: 1 },
+    'warm-metal': { day: '#c7aa6c', night: '#bfa266', jitter: 0.008 },
+    'spun-brass': { day: '#e3ca8c', night: '#d9be7f', jitter: 0.006 },
   },
   parts: {
     button: slimKey,
