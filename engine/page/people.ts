@@ -1060,10 +1060,10 @@ export interface People {
   castShadows(shadows: DynamicShadows): number
   /** How many people and boxes the last frame drew, and what working them out cost this thread (ms, smoothed). */
   readonly drawn: { people: number; boxes: number; ms: number }
+  warm?(): Promise<void>
 }
 
-export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<People> {
-  const module = await shader(device, 'people', CODE)
+export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<People> {
   const bgl0 = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -1080,53 +1080,91 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] })
   const floats = (n: number, from: number): GPUVertexAttribute[] => Array.from({ length: n }, (_, i) => ({ shaderLocation: i, offset: from + i * 16, format: 'float32x4' as const }))
-  const bodyVertex: GPUVertexState = {
-    module,
-    entryPoint: 'vs',
-    buffers: [
-      { arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) },
-      { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, offset: 0, format: 'uint32' }] },
-    ],
-  }
-  const shadowVertex: GPUVertexState = {
-    module,
-    entryPoint: 'shadowVs',
-    buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }],
-  }
+  const bodyBuffers: GPUVertexBufferLayout[] = [
+    { arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) },
+    { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, offset: 0, format: 'uint32' }] },
+  ]
+  const shadowBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }]
   const shadowBlend: GPUBlendState = {
     color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
     alpha: { srcFactor: 'zero', dstFactor: 'one' },
   }
-  const [bodies, bodiesVel, shadows, shadowsVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'people', layout,
-      vertex: bodyVertex,
-      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people-vel', layout,
-      vertex: bodyVertex,
-      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people shadows', layout,
-      vertex: shadowVertex,
-      fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: shadowBlend }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people shadows-vel', layout,
-      vertex: shadowVertex,
-      fragment: { module, entryPoint: 'shadowFs_vel', targets: [{ format, blend: shadowBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-  ])
+  const signBgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  const signBgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] })
+  const signLayout = device.createPipelineLayout({ bindGroupLayouts: [signBgl0, signBgl1] })
+  const signBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0) }]
+  const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
+  let bodies: GPURenderPipeline | null = null
+  let bodiesVel: GPURenderPipeline | null = null
+  let shadows: GPURenderPipeline | null = null
+  let shadowsVel: GPURenderPipeline | null = null
+  let signed: GPURenderPipeline | null = null
+  let signedVel: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (bodies && bodiesVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
+    return (warming ??= Promise.all([
+      shader(device, 'people', CODE).then((module) => {
+        const bodyVertex: GPUVertexState = { module, entryPoint: 'vs', buffers: bodyBuffers }
+        const shadowVertex: GPUVertexState = { module, entryPoint: 'shadowVs', buffers: shadowBuffers }
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'people', layout,
+            vertex: bodyVertex,
+            fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people-vel', layout,
+            vertex: bodyVertex,
+            fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people shadows', layout,
+            vertex: shadowVertex,
+            fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: shadowBlend }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people shadows-vel', layout,
+            vertex: shadowVertex,
+            fragment: { module, entryPoint: 'shadowFs_vel', targets: [{ format, blend: shadowBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+        ])
+      }),
+      shader(device, 'people signs', SIGN).then((signs) => {
+        const signVertex: GPUVertexState = { module: signs, entryPoint: 'vs', buffers: signBuffers }
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'people signs', layout: signLayout,
+            vertex: signVertex,
+            fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: signBlend }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people signs-vel', layout: signLayout,
+            vertex: signVertex,
+            fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+        ])
+      }),
+    ]).then(
+      ([[b, bv, sh, shv], [sg, sgv]]) => {
+        bodies = b; bodiesVel = bv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
+      },
+      (e) => { warming = null; console.error('people pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const boxes = device.createBuffer({ size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const boxPersonBuf = device.createBuffer({ size: MOST * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
@@ -1160,28 +1198,6 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number }>()
   let personSeenTick = 0
   // Names and words: each is drawn once into a slot of the sheet, and the slot longest unused is the next to go.
-  const signs = await shader(device, 'people signs', SIGN)
-  const signBgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
-  const signBgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] })
-  const signLayout = device.createPipelineLayout({ bindGroupLayouts: [signBgl0, signBgl1] })
-  const signVertex: GPUVertexState = { module: signs, entryPoint: 'vs', buffers: [{ arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0) }] }
-  const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
-  const [signed, signedVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'people signs', layout: signLayout,
-      vertex: signVertex,
-      fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: signBlend }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people signs-vel', layout: signLayout,
-      vertex: signVertex,
-      fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-  ])
   // The sheet (8 MB on a desk) is made when the first name or word is shown (#708: a view with nobody in it, as the
   // landing's, never needs it); `signSheet` binds it, and a sign is drawn only after `write` has made it.
   let sheet: GPUTexture | null = null, signSheet: GPUBindGroup | null = null
@@ -1259,9 +1275,15 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const shadowPeople = new Float32Array(MAX_SHADOW_PEOPLE * 6)
   let shadowPeopleCount = 0
   const self: People = {
+    warm,
     from: [],
     drawn,
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
+      if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
+        shadowPeopleCount = 0
+        if (self.from.length) void warm()
+        return false
+      }
       const began = performance.now()
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       shadowPeopleCount = 0
@@ -1393,6 +1415,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (!preparedBoxes || !preparedPanes) return
       pass.setBindGroup(0, view0)
       pass.setBindGroup(1, litFor(preparedPanes))
+      if (!bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return
       if (preparedLies) {
         pass.setPipeline(preparedWriteVel ? shadowsVel : shadows)
         pass.setVertexBuffer(0, lain)

@@ -418,6 +418,7 @@ export interface Wheels {
   readonly count: number
   /** Per-vehicle runtime wheel states for checks and debugging. */
   readonly state: ReadonlyMap<number, { steer: number; wheels: readonly WheelDebug[] }>
+  warm?(): Promise<void>
 }
 
 const turned = (q: readonly number[], v: readonly number[]): [number, number, number] => {
@@ -825,8 +826,7 @@ interface ActiveWheel {
   state: VehicleState['wheels'][number]
 }
 
-export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer): Promise<Wheels> {
-  const module = await shader(device, 'wheels', CODE)
+export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean }): Promise<Wheels> {
   // One mesh a look of wheel (the stock one, and each vehicle's own that it asks for), made the first time it is seen.
   const meshes = new Map<string, { buf: GPUBuffer; count: number; order: number }>()
   // A baked rim centre is keyed by identity, so its base64 payload is never stringified per frame.
@@ -852,7 +852,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     }
     return m
   }
-  meshOf()
+  if (!options?.defer) meshOf()
   /** The wheels drawn last, a run of instances for each mesh. */
   const runs: { mesh: { buf: GPUBuffer; count: number; order: number }; first: number; count: number }[] = []
 
@@ -864,56 +864,67 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout] })
-  const vertexState: GPUVertexState = {
-    module,
-    entryPoint: 'vs',
-    buffers: [
-      {
-        arrayStride: VERT_FLOATS * 4,
-        stepMode: 'vertex',
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' },
-          { shaderLocation: 1, offset: 12, format: 'float32x3' },
-          { shaderLocation: 2, offset: 24, format: 'float32x3' },
-          { shaderLocation: 3, offset: 36, format: 'float32x4' },
-          { shaderLocation: 8, offset: 52, format: 'float32x2' },
-        ],
-      },
-      {
-        arrayStride: INST_FLOATS * 4,
-        stepMode: 'instance',
-        attributes: [
-          { shaderLocation: 4, offset: 0, format: 'float32x4' },
-          { shaderLocation: 5, offset: 16, format: 'float32x4' },
-          { shaderLocation: 6, offset: 32, format: 'float32x4' },
-          { shaderLocation: 7, offset: 48, format: 'float32x4' },
-          { shaderLocation: 9, offset: 64, format: 'float32x4' },
-          { shaderLocation: 10, offset: 80, format: 'float32x4' },
-          { shaderLocation: 11, offset: 96, format: 'float32x4' },
-          { shaderLocation: 12, offset: 112, format: 'float32x4' },
-        ],
-      },
-    ],
-  }
-  const wheelColour = (targetFormat: GPUTextureFormat): GPURenderPipelineDescriptor => ({
+  const vertexBuffers: GPUVertexBufferLayout[] = [
+    {
+      arrayStride: VERT_FLOATS * 4,
+      stepMode: 'vertex',
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x3' },
+        { shaderLocation: 3, offset: 36, format: 'float32x4' },
+        { shaderLocation: 8, offset: 52, format: 'float32x2' },
+      ],
+    },
+    {
+      arrayStride: INST_FLOATS * 4,
+      stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 4, offset: 0, format: 'float32x4' },
+        { shaderLocation: 5, offset: 16, format: 'float32x4' },
+        { shaderLocation: 6, offset: 32, format: 'float32x4' },
+        { shaderLocation: 7, offset: 48, format: 'float32x4' },
+        { shaderLocation: 9, offset: 64, format: 'float32x4' },
+        { shaderLocation: 10, offset: 80, format: 'float32x4' },
+        { shaderLocation: 11, offset: 96, format: 'float32x4' },
+        { shaderLocation: 12, offset: 112, format: 'float32x4' },
+      ],
+    },
+  ]
+  const wheelColour = (mod: GPUShaderModule, targetFormat: GPUTextureFormat): GPURenderPipelineDescriptor => ({
     label: 'wheels',
     layout: pipelineLayout,
-    vertex: vertexState,
-    fragment: { module, entryPoint: 'fs', targets: [{ format: targetFormat }] },
+    vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
+    fragment: { module: mod, entryPoint: 'fs', targets: [{ format: targetFormat }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
   })
-  const [pipeline, pipelineVel] = await Promise.all([
-    device.createRenderPipelineAsync(wheelColour(format)),
-    device.createRenderPipelineAsync({
-      label: 'wheels-vel',
-      layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-  ])
+  let wheelMod: GPUShaderModule | null = null
+  let pipeline: GPURenderPipeline | null = null
+  let pipelineVel: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline && pipelineVel) return Promise.resolve()
+    return (warming ??= shader(device, 'wheels', CODE).then((mod) => {
+      wheelMod = mod
+      const vertexState: GPUVertexState = { module: mod, entryPoint: 'vs', buffers: vertexBuffers }
+      return Promise.all([
+        device.createRenderPipelineAsync(wheelColour(mod, format)),
+        device.createRenderPipelineAsync({
+          label: 'wheels-vel',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: { module: mod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        }),
+      ])
+    }).then(
+      ([p, pv]) => { pipeline = p; pipelineVel = pv },
+      (e) => { warming = null; console.error('wheels pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
 
   const instBuf = device.createBuffer({ size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -1302,14 +1313,16 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         }
       }
     },
+    warm,
     prepare(to, view, temporal, advanceHistory = true) {
-      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
-      if (preparedAlpha) alphaPipeline ??= device.createRenderPipeline(wheelColour('rgba16float'))
-      preparedWriteVel = Boolean(temporal?.writeVelocity)
-      if (!active.length) {
+      if (!active.length || !pipeline || !pipelineVel || !wheelMod) {
         lastCount = 0
+        if (active.length) void warm()
         return false
       }
+      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
+      if (preparedAlpha) alphaPipeline ??= device.createRenderPipeline(wheelColour(wheelMod, 'rgba16float'))
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       if (advanceHistory) lastEye = [ex, ey, ez]
       const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
@@ -1419,6 +1432,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     },
     record(pass) {
       if (!lastCount) return
+      if (!pipeline || !pipelineVel) return
       pass.setPipeline(preparedAlpha && alphaPipeline ? alphaPipeline : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
       pass.setVertexBuffer(1, instBuf)

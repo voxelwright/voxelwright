@@ -52,6 +52,7 @@ export interface Tracks {
   /** Draws active skidmarks. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, ground: (x: number, y: number, z: number) => number, sharedPass?: GPURenderPassEncoder): void
   readonly count: number
+  warm?(): Promise<void>
 }
 
 const MAX_SEGS = 1024
@@ -73,8 +74,7 @@ interface Seg {
   step: boolean; pieces: number[] | null
 }
 
-export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promise<Tracks> {
-  const skidMod = await shader(device, 'tracks-skid', SKID_CODE)
+export async function tracks(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Tracks> {
   const attrs: GPUVertexAttribute[] = [
     { shaderLocation: 0, offset: 0, format: 'float32x3' },
     { shaderLocation: 1, offset: 12, format: 'float32x2' },
@@ -82,24 +82,36 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
   ]
   const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
-  const vertexState: GPUVertexState = { module: skidMod, entryPoint: 'vs', buffers: [{ arrayStride: FLOATS * 4, attributes: attrs }] }
   const colorTarget: GPUColorTargetState = { format, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
-  const [skidPipe, skidPipeVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'tracks-skid', layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module: skidMod, entryPoint: 'fs', targets: [colorTarget] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'tracks-skid-vel', layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module: skidMod, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-  ])
+  let skidPipe: GPURenderPipeline | null = null
+  let skidPipeVel: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (skidPipe && skidPipeVel) return Promise.resolve()
+    return (warming ??= shader(device, 'tracks-skid', SKID_CODE).then((skidMod) => {
+      const vertexState: GPUVertexState = { module: skidMod, entryPoint: 'vs', buffers: [{ arrayStride: FLOATS * 4, attributes: attrs }] }
+      return Promise.all([
+        device.createRenderPipelineAsync({
+          label: 'tracks-skid', layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: { module: skidMod, entryPoint: 'fs', targets: [colorTarget] },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'tracks-skid-vel', layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: { module: skidMod, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+        }),
+      ])
+    }).then(
+      ([p, pv]) => { skidPipe = p; skidPipeVel = pv },
+      (e) => { warming = null; console.error('tracks pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const skidBuf = device.createBuffer({ size: MAX_QUADS * 6 * FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const skidBind = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
@@ -159,7 +171,13 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
       tails.clear()
       preparedSkid = 0
     },
+    warm,
     prepare(to, view, ground, temporal) {
+      if (!segs.length || !skidPipe || !skidPipeVel) {
+        preparedSkid = 0
+        if (segs.length) void warm()
+        return false
+      }
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       let nSkid = 0
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
@@ -222,7 +240,7 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
       return true
     },
     record(pass) {
-      if (preparedSkid) {
+      if (preparedSkid && skidPipe && skidPipeVel) {
         pass.setPipeline(preparedWriteVel ? skidPipeVel : skidPipe)
         pass.setBindGroup(0, skidBind)
         pass.setVertexBuffer(0, skidBuf)

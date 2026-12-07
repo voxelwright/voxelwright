@@ -40,7 +40,7 @@ import { createVoxelGI, type VoxelGIPass } from './gi.ts'
 import { createRestirDI, type RestirDIPass } from './restir.ts'
 import { fill } from '../probe/fill.ts'
 import { isEnvProbeSize, type EnvProbeSize } from './env-probe.ts'
-import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type OverlayTemporal, type View } from './march.ts'
+import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Marcher, type Moon, type OverlayTemporal, type View } from './march.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { Heavens } from './almanac.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
@@ -333,7 +333,7 @@ async function main() {
   })
   loading.step('gpu')
   const { device } = gpu
-  report.env.gpu = await describe(gpu)
+  void describe(gpu).then((info) => { report.env.gpu = info }, () => {})
   report.faults = gpu.faults
   const context = canvas.getContext('webgpu')!
   let portalAlpha = false
@@ -506,7 +506,60 @@ async function main() {
     workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
     podium: podiumActive,
   })
-  // Build independent GPU pipelines concurrently in two batches (#83) so shader compilation never serializes startup.
+  // Start sector workers immediately so tile fetches and near-sector builds overlap WebGPU shader compilation (#840 Phase 2B).
+  const farAsked = query.get('far') === '' ? '' : query.has('far') ? samePath(query.get('far')) : null
+  if (query.has('far') && farAsked === null) console.warn('?far= names no path of this site: the realm\'s own far model is drawn')
+  const earlyFarReach = bounded(query.get('farreach'), 500, 0, 20_000)
+  const expectFar = farAsked !== '' && (farAsked !== null || !!LOCAL?.far || !!LOCAL?.release) && earlyFarReach > 0
+  if (expectFar) {
+    world.farFrom = world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
+  }
+  const askNowPinned = query.get('asknow') === '1'
+  world.leadAsks = query.get('nearlead') === '1'
+  // Keep workers fed immediately on answer while booting before `seen.near` (no edits yet, zero tidy cost); restored once `seen.near` clears.
+  world.askOnAnswer = true
+  // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
+  // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
+  world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
+  while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
+  const earlyAt = arrive
+    ? arrive.at.map((c) => c / M)
+    : stageWorkbench && !query.has('at')
+      ? (podiumActive ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0] : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9])
+      : numbers('at', [startX / M, Math.max(core.ground_at(startX, startZ), 0) / M + 12, startZ / M])
+  const earlyLook = arrive && !query.has('look')
+    ? [(arrive.yaw * 180) / Math.PI, (arrive.pitch * 180) / Math.PI]
+    : stageWorkbench && !query.has('look')
+      ? (podiumActive ? [-131, -8.5] : [-53.75, -8.56])
+      : numbers('look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
+  const earlyFov = Number(query.get('fov') ?? (arrive && upright?.fov) ?? (directLL ? undefined : LOCAL?.fov) ?? 70)
+  const earlyYaw = (earlyLook[0] * Math.PI) / 180
+  const earlyPitch = (Math.max(-90, Math.min(90, earlyLook[1])) * Math.PI) / 180
+  const earlyEye: readonly [number, number, number] = [earlyAt[0] * M * FINE, earlyAt[1] * M * FINE, earlyAt[2] * M * FINE]
+  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number) => {
+    if (podiumActive) return
+    const cp = Math.cos(pitch), aspect = (laid.w || innerWidth || 1280) / Math.max(1, laid.h || innerHeight || 720)
+    world.setFrustum({
+      eye,
+      forward: [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
+      right: [Math.cos(yaw), 0, Math.sin(yaw)],
+      tanHalfX: Math.tan((fovDeg * Math.PI) / 360) * Math.max(0.25, aspect),
+    }, true)
+  }
+  if (!globalThis.VW_LANDING) {
+    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+    world.update(earlyEye)
+  } else {
+    // Landing ships only the 24 wedge tiles: wait for `manifest.json`'s wedge before dispatching worker fetches.
+    void releasedPromise.then((r) => {
+      const w = (r?.farListing as { wedge?: Parameters<typeof unseen>[0] } | undefined)?.wedge
+      if (w && !world.unseen) world.unseen = (x0, z0, x1, z1) => unseen(w, x0, z0, x1, z1)
+      applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+      world.update(earlyEye)
+    })
+  }
+  // Build ONLY the critical Frame-1 GPU pipelines in one concurrent Promise.all (#83, #840 Phase 2B);
+  // non-Frame-1 passes warm asynchronously after `firstPicture` unless explicitly forced by query flags.
   let activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
   const initMax: [number, number] = capCanvasSize(
     (laid.w || innerWidth || 1280) * initDpr,
@@ -574,35 +627,159 @@ async function main() {
     return s
   }
   const envProbeSize: EnvProbeSize = isEnvProbeSize(probeSizeAsked) ? probeSizeAsked : probeSizeFor(bootTier)
-  const [march, blit, initTaa, initDynShadows, skyLut, initVolClouds, initFroxelFog, initGi, debris, smoke, water, planet, shade, roadTracks, catenaryWires, released] = await Promise.all([
-    marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
-      envProbeSize,
-      fastShade: bootFastShade,
-      autotile: bootAutotile,
-      gtao: gtaoAlloc,
-      gi: giAlloc,
-      sparseVis: sparseVisAlloc,
-      splitRefl: splitReflAlloc,
-      taaMeta: bootSpec.taaMeta && !bootFastShade,
-    }),
+  // Keep deterministic test paths waiting cleanly when explicitly requested by query flags or workbench mode.
+  const eagerAll = stageWorkbench
+  const eagerTaa = eagerAll || (query.has('taa') && taaAsked)
+  const eagerDynShadows = eagerAll || (query.has('shadows') && query.get('shadows') !== '0') || (dynShadowsParam !== null && dynShadowsParam !== '0')
+  const eagerSkyLut = eagerAll || query.get('sky_lut') === '1'
+  const eagerVolClouds = eagerAll || volCloudsParam === '1'
+  const eagerFroxelFog = eagerAll || froxelFogParam === '1'
+  const eagerGi = giParam === '1'
+  const eagerRestir = restirParam === '1'
+  const eagerCluster = eagerAll || query.get('cluster_lights') === '1' || eagerRestir || eagerGi
+  const eagerGtao = gtaoParam === '1'
+  const eagerFog = eagerAll || (query.has('fog') && Number(query.get('fog')) > 0)
+  const eagerSpace = earlyAt[1] > 6_000
+  const eagerNight = (() => {
+    const h = query.get('hour')
+    if (h === null) return false
+    const n = Number(h)
+    return Number.isFinite(n) && (n < 7 || n > 17.5)
+  })()
+  const deferPass = { defer: !eagerAll }
+  let marchRef: Marcher | null = null
+  const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
+    envProbeSize,
+    fastShade: bootFastShade,
+    autotile: bootAutotile,
+    gtao: gtaoAlloc,
+    gi: giAlloc,
+    sparseVis: sparseVisAlloc,
+    splitRefl: splitReflAlloc,
+    taaMeta: bootSpec.taaMeta && !bootFastShade,
+    deferNonCritical: !eagerAll,
+    podium: podiumActive,
+    eagerGtao,
+    eagerGi,
+    eagerRestir,
+    eagerNight,
+  }).then((m) => {
+    marchRef = m
+    loading.step('engine')
+    return m
+  })
+  const farPromise = releasedPromise.then((rel) =>
+    farOf(
+      device,
+      gpu.sceneFormat,
+      () => marchRef!,
+      farAsked ?? (rel?.far ? rel.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null),
+      farAsked === null && rel?.far ? rel.farListing : undefined,
+    ),
+  )
+  const [
+    march,
+    blit,
+    farModel,
+    initTaa,
+    initDynShadows,
+    initSkyLut,
+    initVolClouds,
+    initFroxelFog,
+    initGi,
+    initPlanet,
+    initCatenaryWires,
+    initRestir,
+    debris,
+    smoke,
+    water,
+    shade,
+    roadTracks,
+    released,
+  ] = await Promise.all([
+    marchPromise,
     glow(gpu),
-    taaAsked && hasCompute ? createTaa(device, initMax, { depthHistory: bootSpec.taaMeta && !bootFastShade, prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy' }) : Promise.resolve<TaaPass | null>(null),
-    dynShadowsAsked ? createDynamicShadows(device, bootSpec.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
-    skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
-    volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
+    farPromise,
+    eagerTaa && taaAsked && hasCompute ? createTaa(device, initMax, { depthHistory: bootSpec.taaMeta && !bootFastShade, prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy' }) : Promise.resolve<TaaPass | null>(null),
+    eagerDynShadows && dynShadowsAsked ? createDynamicShadows(device, bootSpec.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
+    eagerSkyLut && skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
+    eagerVolClouds && volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
     // On phones and the landing (#708), defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
-    froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING ? createFroxelFog(device, bootSpec.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
-    giAlloc && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
-    crumbs(device, gpu.sceneFormat),
-    puffs(device, gpu.sceneFormat),
-    flowing(device, gpu.sceneFormat),
-    space(device, gpu.sceneFormat),
-    under(device, gpu.sceneFormat),
-    tracks(device, gpu.sceneFormat),
-    BAY_ON && CATENARY_WIRES_ON ? createCatenaryWires(device, gpu.sceneFormat).catch((e) => { console.warn('catenaryWires init failed:', e); return null }) : Promise.resolve<CatenaryWires | null>(null),
+    eagerFroxelFog && froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING ? createFroxelFog(device, bootSpec.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
+    eagerGi && giAlloc && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
+    eagerSpace ? space(device, gpu.sceneFormat) : Promise.resolve<Awaited<ReturnType<typeof space>> | null>(null),
+    eagerAll && BAY_ON && CATENARY_WIRES_ON ? createCatenaryWires(device, gpu.sceneFormat).catch((e) => { console.warn('catenaryWires init failed:', e); return null }) : Promise.resolve<CatenaryWires | null>(null),
+    eagerRestir && restirAlloc && hasCompute
+      ? marchPromise.then((m) => createRestirDI(device, {
+          maxSize: halfInitMax,
+          evalMode: 'scene',
+          occlusionWgsl: m.restirOcclusionWgsl,
+          occlusionBindGroupLayout: m.worldBindGroupLayout,
+        }).catch((e) => { console.warn('restir init failed:', e); return null }))
+      : Promise.resolve<RestirDIPass | null>(null),
+    crumbs(device, gpu.sceneFormat, deferPass),
+    puffs(device, gpu.sceneFormat, undefined, deferPass),
+    flowing(device, gpu.sceneFormat, undefined, deferPass),
+    under(device, gpu.sceneFormat, deferPass),
+    tracks(device, gpu.sceneFormat, deferPass),
     releasedPromise,
+    eagerCluster && clusterLightsEnabled
+      ? marchPromise.then((m) => m.localLights.initClustered().catch((e) => { console.warn('clusterLights init failed:', e); clusterLightsEnabled = false; return null }))
+      : Promise.resolve(null),
   ])
-  let catenaryEnabled = Boolean(catenaryWires && CATENARY_WIRES_ON)
+  // Construct deferred march-dependent controllers synchronously with zero shader compile when `!eagerAll`.
+  const [falling, marine, folk, staff, carWheels] = await Promise.all([
+    pieces(device, gpu.sceneFormat, march, deferPass),
+    fog(device, gpu.sceneFormat, march, { defer: !eagerFog }),
+    people(device, gpu.sceneFormat, march, deferPass),
+    wand(device, gpu.sceneFormat, march, core, controls, over, deferPass),
+    wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, deferPass),
+  ])
+  let planet: Awaited<ReturnType<typeof space>> | null = initPlanet
+  let planetOpening: Promise<void> | null = null
+  const ensurePlanet = () => {
+    if (planet || planetOpening) return
+    planetOpening = space(device, gpu.sceneFormat).then(
+      (p) => { planet = p },
+      (e: unknown) => { console.warn('space lazy init failed:', e) },
+    ).finally(() => { planetOpening = null })
+  }
+  let skyEggs: Awaited<ReturnType<typeof eggSky>> | null = null
+  let skyEggsOpening: Promise<void> | null = null
+  const ensureSkyEggs = () => {
+    if (skyEggs || skyEggsOpening) return
+    skyEggsOpening = eggSky(device, gpu.sceneFormat, march).then(
+      (p) => { skyEggs = p },
+      (e: unknown) => { console.warn('eggSky lazy init failed:', e) },
+    ).finally(() => { skyEggsOpening = null })
+  }
+  let catenaryWires: CatenaryWires | null = initCatenaryWires
+  let catenaryOpening: Promise<void> | null = null
+  let catenaryEnabled = Boolean(BAY_ON && CATENARY_WIRES_ON)
+  const ensureCatenaryWires = () => {
+    if (!BAY_ON || !CATENARY_WIRES_ON || catenaryWires || catenaryOpening) return
+    catenaryOpening = createCatenaryWires(device, gpu.sceneFormat).then(
+      (p) => { catenaryWires = p },
+      (e: unknown) => { console.warn('catenaryWires lazy init failed:', e); catenaryEnabled = false },
+    ).finally(() => { catenaryOpening = null })
+  }
+  let skyLut: SkyLut | null = initSkyLut
+  let skyLutOpening: Promise<void> | null = null
+  const ensureSkyLut = () => {
+    if (!skyLutEnabled || !hasCompute || skyLut || skyLutOpening) return
+    skyLutOpening = createSkyLut(device).then(
+      (pass) => { skyLut = pass; march.setExternalPasses({ skyLut: pass }) },
+      (e: unknown) => { console.warn('skyLut lazy init failed:', e); skyLutEnabled = false },
+    ).finally(() => { skyLutOpening = null })
+  }
+  let clusterOpening: Promise<void> | null = null
+  const ensureClusterLights = () => {
+    if (!clusterLightsEnabled || !hasCompute || march.localLights.clustered || clusterOpening) return
+    clusterOpening = march.localLights.initClustered().then(
+      () => {},
+      (e: unknown) => { console.warn('clusterLights lazy init failed:', e); clusterLightsEnabled = false },
+    ).finally(() => { clusterOpening = null })
+  }
   let lastWireRev = -1, lastWireX = NaN, lastWireZ = NaN, lastCatenaryActive = false
   // Quenched fire's steam comes as dust of kind WATER (#414): it rises from the smoke, not as cubes from the debris.
   debris.steam = (at, amount) => smoke.steam(at, amount)
@@ -756,30 +933,6 @@ async function main() {
   /** From this high (metres) the planet is drawn in place of the boxes of cells. The widest box is 13 km tall with the
    * eye at its middle, so the ground is out of it when the eye is 6.5 km up: from 8 km there was a blue square in haze. */
   const SPACE = 6_000
-  loading.step('engine')
-  // The far model (#450, far.ts): the city past the cells' reach as faces, where the realm has one (its record's
-  // `far`, a folder beside the page) or the address names one (`?far=/path/`).
-  // (A path the address names is this site's own or nothing, #81: `samePath`. The realm's own and its release's are as they say.)
-  const farAsked = query.get('far') === '' ? '' : query.has('far') ? samePath(query.get('far')) : null
-  if (query.has('far') && farAsked === null) console.warn('?far= names no path of this site: the realm\'s own far model is drawn')
-  const [falling, farModel, marine, skyEggs, folk, staff, carWheels, initRestir] = await Promise.all([
-    pieces(device, gpu.sceneFormat, march),
-    farOf(device, gpu.sceneFormat, march, farAsked ?? (released?.far ? released.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null), farAsked === null && released?.far ? released.farListing : undefined),
-    fog(device, gpu.sceneFormat, march),
-    eggSky(device, gpu.sceneFormat, march),
-    people(device, gpu.sceneFormat, march),
-    wand(device, gpu.sceneFormat, march, core, controls, over),
-    wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer),
-    restirAlloc && hasCompute
-      ? createRestirDI(device, {
-          maxSize: halfInitMax,
-          evalMode: 'scene',
-          occlusionWgsl: march.restirOcclusionWgsl,
-          occlusionBindGroupLayout: march.worldBindGroupLayout,
-        }).catch((e) => { console.warn('restir init failed:', e); return null })
-      : Promise.resolve<RestirDIPass | null>(null),
-    clusterLightsEnabled ? march.localLights.initClustered().catch((e) => { console.warn('clusterLights init failed:', e); clusterLightsEnabled = false; return null }) : Promise.resolve(null),
-  ])
   restirPass = initRestir
   if (restirPass) march.setExternalPasses({ restir: restirPass })
   let restirOpening: Promise<void> | null = null
@@ -824,8 +977,7 @@ async function main() {
   const jumped = () => cleave?.clear()
   /** Puts the eye somewhere else at once: every jump of it in this file is made here. */
   const jumpEye = (to: Partial<typeof pose>) => { cleave?.clear(); Object.assign(pose, to) }
-  // The spells' pass is built ahead of its first use, off the frame.
-  void blit.warmFx()
+  // The spells' pass is warmed after `firstPicture` alongside other secondary GPU passes.
   // Smoke that meets walls (#166, smoke-grid.ts): its 32³ grid knows what is solid via batched `world_solid_box`
   // so recentering never allocates 512 KB `Ground::kept` sectors or thrashes phone caches. `?smokegrid=0` leaves it out.
   if (query.get('smokegrid') !== '0') {
@@ -847,15 +999,16 @@ async function main() {
   const nearLevels = farModel.listing && farModel.reach > 0
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
     : world.levels
+  const farFromChanged = world.farFrom !== nearLevels.length
   world.farFrom = nearLevels.length
-  world.leadAsks = query.get('nearlead') === '1'; world.askOnAnswer = query.get('asknow') === '1'
-  // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
-  // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
-  world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
   if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
+  if (farFromChanged && !podiumActive) {
+    world.setFrustum(null, false)
+    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+  }
   // Its folder holds the far model's landing cut and none of its bands: the cut is the far model there on every lens.
   farModel.cutAlone = !!globalThis.VW_LANDING
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
@@ -863,8 +1016,60 @@ async function main() {
   const colours = palette(), stuff = materials()
   // What is heard (#247): `?sound=0` leaves it out. Deferred until after the first picture is drawn (#83) so
   // AudioContext creation (~250-350 ms) never blocks first paint or control.
+  let firstDrawn = false
   let firstPictured = () => {}, nearPictured = () => {}
-  const firstPicture = new Promise<void>((r) => { firstPictured = r })
+  const firstPicture = new Promise<void>((r) => { firstPictured = () => { firstDrawn = true; r() } })
+  // Background-warm all deferred non-Frame-1 GPU pipelines in small macrotask slices right after Frame 1
+  // so shader compilation runs off the critical path without creating long tasks (TBT).
+  void firstPicture.then(() => {
+    const slices: readonly (() => void)[] = [
+      () => { march.warmSecondary(); farModel.warmSecondary?.() },
+      () => {
+        if (skyLutEnabled && !skyLut) ensureSkyLut()
+        if (upscaleMode !== 'off' && !taaPass && hasCompute) ensureTaa(upscaleMode)
+      },
+      () => {
+        if (dynShadowsEnabled && !dynShadows) ensureDynShadows(QUALITY_SPECS[activeTier].dynShadowSize)
+        if (clusterLightsEnabled && !march.localLights.clustered) ensureClusterLights()
+      },
+      () => {
+        if (volCloudsEnabled && !volClouds) ensureVolClouds()
+        if (froxelFogEnabled && !froxelFog && !phone && !globalThis.VW_LANDING) ensureFroxelFog(QUALITY_SPECS[activeTier].froxelDims)
+      },
+      () => {
+        const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
+        if ((giOverride ?? wantGiNow) && !giPass && hasCompute && giParam !== '0') ensureGiPass()
+        if ((restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !restirPass && hasCompute && restirParam !== '0') ensureRestirPass()
+      },
+      () => {
+        void falling.warm?.()
+        void folk.warm?.()
+        void carWheels.warm?.()
+        void shade.warm?.()
+        void roadTracks.warm?.()
+      },
+      () => {
+        void debris.warm?.()
+        void smoke.warm?.()
+        void water.warm?.()
+        void marine.warm?.()
+        void staff.warm?.()
+      },
+      () => {
+        if (BAY_ON && CATENARY_WIRES_ON && !catenaryWires) ensureCatenaryWires()
+        ensurePlanet()
+        ensureSkyEggs()
+        void blit.warmFx()
+      },
+    ]
+    let i = 0
+    const next = () => {
+      if (lost || i >= slices.length) return
+      slices[i++]()
+      if (i < slices.length) setTimeout(next, 0)
+    }
+    setTimeout(next, 0)
+  })
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
   /** Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation (#840). */
@@ -940,23 +1145,34 @@ async function main() {
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
-  // Before the first picture only the finest round the start (#450): what is asked of the ground there, first on the
-  // line. The coarser ones come after; the makers of sectors ask for what they need themselves.
+  // When `arrive` already gives exact opening coordinates, keep `underfootPromise` + `surveyReady(inner)` overlapping
+  // Frame 1 (and gate `seen.near` on them) so `firstFrame` and `farModel`'s `landing.pack` fetch start immediately.
+  let mainSurveyReady = false
+  const street = { x: startX / M, y: 0, z: startZ / M }
   if (STREAM && !podiumActive) {
     const there = query.get('at')?.split(',').map(Number)
-    await Promise.all([underfootPromise, surveyReady(inner)])
-    if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M))
-    else void afterDissolve.then(() => { void nearMain(inner, startX, startZ) })
+    if (arrive && !there) {
+      void Promise.all([underfootPromise, surveyReady(inner)]).then(
+        () => { street.y = core.ground_at(startX, startZ) / M },
+        () => {},
+      ).finally(() => { mainSurveyReady = true })
+      void afterDissolve.then(() => { void nearMain(inner, startX, startZ) })
+    } else {
+      await Promise.all([underfootPromise, surveyReady(inner)])
+      mainSurveyReady = true
+      if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M))
+      else void afterDissolve.then(() => { void nearMain(inner, startX, startZ) })
+    }
   } else {
     await surveyReady(inner)
+    mainSurveyReady = true
   }
   loading.step('streets')
-  while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   // A place given by latitude and longitude may be a roof: the eye starts over what stands there, not inside it.
-  const at = arrive ? arrive.at.map((c) => c / M) : stageWorkbench && !query.has('at') ? (podiumActive ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0] : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9]) : numbers('at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
-  const look = arrive && !query.has('look') ? [(arrive.yaw * 180) / Math.PI, (arrive.pitch * 180) / Math.PI] : stageWorkbench && !query.has('look') ? (podiumActive ? [-131, -8.5] : [-53.75, -8.56]) : numbers('look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
+  const at = arrive ? earlyAt : stageWorkbench && !query.has('at') ? (podiumActive ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0] : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9]) : numbers('at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
+  const look = earlyLook
   /** The eye's angle from top to bottom, degrees. */
-  let fov = Number(query.get('fov') ?? (arrive && upright?.fov) ?? (directLL ? undefined : LOCAL?.fov) ?? 70)
+  let fov = earlyFov
   /** How far the picture is turned about the look, clockwise as the eye sees, radians: a photograph's camera has it (#423). */
   const roll = (Number(query.get('roll') ?? (directLL ? 0 : LOCAL?.roll) ?? 0) * Math.PI) / 180
   /** Dynamic driving camera offsets set each frame by living.ts (0 whenever not driving). */
@@ -969,23 +1185,15 @@ async function main() {
   const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k)) && !arrivalWanted
   loading.view(pictured ? (upright ? 'upright' : 'wide') : null)
   const pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] } = { x: at[0], y: at[1], z: at[2], yaw: (look[0] * Math.PI) / 180, pitch: (Math.max(-90, Math.min(90, look[1])) * Math.PI) / 180 }
-  // Feed sector workers immediately (#83), scoped to the opening camera frustum until `seen.near` resolves (#840).
+  // Refresh frustum and worker queue with the refined opening pose (workers already launched right after `new World`).
   const openEye: readonly [number, number, number] = [pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE]
-  if (!podiumActive) {
-    const cp = Math.cos(pose.pitch), aspect = (laid.w || innerWidth || 1280) / Math.max(1, laid.h || innerHeight || 720)
-    world.setFrustum({
-      eye: openEye,
-      forward: [Math.sin(pose.yaw) * cp, Math.sin(pose.pitch), -Math.cos(pose.yaw) * cp],
-      right: [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)],
-      tanHalfX: Math.tan((fov * Math.PI) / 360) * Math.max(0.25, aspect),
-    }, true)
-  }
+  applyOpeningFrustum(openEye, pose.yaw, pose.pitch, fov)
   world.update(openEye)
   // The landing's view stands still (#708): its makers rest once the world is whole (world.ts `restsWhenWhole`).
   // While they rest its pool's buffer keeps only what it holds (world.ts `fit`), and the march binds the new one.
   world.restsWhenWhole = !!globalThis.VW_LANDING
   world.onPoolBuffer = () => march.rebind()
-  const street = { x: startX / M, y: core.ground_at(startX, startZ) / M, z: startZ / M }
+  if (mainSurveyReady) street.y = core.ground_at(startX, startZ) / M
   let speed = 12
   // A realm the page runs alone opens on its picture (#450, first.ts): its controls come when the visitor engages.
   // Not after a join the visitor chose (#526: the list's ticket, or the question answered yes in this load): they asked
@@ -1415,8 +1623,9 @@ async function main() {
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
     if (next !== 'off' && !taaPass && hasCompute) {
       upscaleMode = next
+      pendingUpscaleMode = next
       taaEnabled = false
-      ensureTaa(next)
+      if (firstDrawn || eagerAll) ensureTaa(next)
       if (keep) keepUpscaler()
       return
     }
@@ -1450,11 +1659,20 @@ async function main() {
     if (spec.auto) resolve({ auto: true }, keep)
     else if (spec.scale !== null) resolve({ auto: false, scale: spec.scale }, keep)
   }
+  let bootingGraphics = false
+  let pendingBootTier: { tier: QualityTier; features: QualityFeatures } | null = null
   const applyTier = (tier: QualityTier, features: QualityFeatures, keep = true) => {
+    if (bootingGraphics) {
+      activeTier = tier
+      activeFeatures = features
+      pendingBootTier = { tier, features }
+      return
+    }
     const prev = activeTier
     activeTier = tier
     activeFeatures = features
     const spec = QUALITY_SPECS[tier]
+    const canWarmNow = firstDrawn || eagerAll
     activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
     if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
     if (fastShadeParam === null) march.fastShade = features.fastShade
@@ -1469,14 +1687,14 @@ async function main() {
     march.sparseVis = wantGi && !phone
     if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
     dynShadowsEnabled = dynShadowsParam !== null ? dynShadowsParam !== '0' : (features.shadows && !features.fastShade && spec.dynShadows)
-    if (dynShadowsEnabled) ensureDynShadows(spec.dynShadowSize)
+    if (dynShadowsEnabled && canWarmNow) ensureDynShadows(spec.dynShadowSize)
     volCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && spec.volClouds))
-    if (volCloudsEnabled && !volClouds) ensureVolClouds()
+    if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
     froxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
-    if (froxelFogEnabled && froxelFog) ensureFroxelFog(spec.froxelDims)
+    if (froxelFogEnabled && froxelFog && canWarmNow) ensureFroxelFog(spec.froxelDims)
     if (!sharpPinned) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
-    if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0') ensureGiPass()
-    if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0') ensureRestirPass()
+    if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0' && canWarmNow) ensureGiPass()
+    if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0' && canWarmNow) ensureRestirPass()
     if (!isEnvProbeSize(probeSizeAsked)) void march.setEnvProbeSize(probeSizeFor(tier))
     pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade))
     if (prev !== tier) telemetry?.event('graphics_changed', { from: prev, to: tier })
@@ -1535,11 +1753,19 @@ async function main() {
       choice.load(migratedPrefs)
     } catch { /* storage may be unavailable */ }
   }
-  // Apply the landing defaults and saved choices before the first frame is queued.
+  // Apply the landing defaults and saved choices before the first frame is queued, coalescing `keptGraphics()`
+  // and `choice.address(query)` so `?quality=high` never bounces `high -> min -> high` on boot.
+  bootingGraphics = true
   if (podiumHost) setUpscalePreset('quality', false)
   if (LOCAL || podiumHost) keptGraphics()
   // (`?quality=min|med|high|ultra` overrides for this visit; `?mode=quality|performance` and `?fps=max` remain for benchmarks.)
   choice.address(query)
+  bootingGraphics = false
+  if (pendingBootTier) {
+    const { tier, features } = pendingBootTier
+    pendingBootTier = null
+    applyTier(tier, features, false)
+  }
   const currentDisplayHints = () => ({
     cssWidth: laid.w || innerWidth || 1280,
     cssHeight: laid.h || innerHeight || 720,
@@ -2161,7 +2387,7 @@ async function main() {
     if (seen.first > 0 && !seen.near && !podiumActive && document.getElementById('loading')) {
       const fp = world.frustumProgress(nearLevels)
       loading.progress(fp.share)
-      const nearReady = world.stats.stale === 0 && world.stats.made > 0 && fp.done
+      const nearReady = mainSurveyReady && world.stats.stale === 0 && world.stats.made > 0 && fp.done
       const farNeedsTick = !farModel.ready && pose.y <= SPACE && farModel.stats.coming === 0
       if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) return
       lastCoveredDraw = now
@@ -2244,7 +2470,8 @@ async function main() {
       giMs = 0; giCascadeMs = 0; giTraceMs = 0; giSvgfMs = 0
       overlayPasses.passes = 0; overlayPasses.merged = 0; overlayPasses.mask = 0
       // Where the page starts is the land's middle (land.rs HOME), 70 m east and 407 m south of the world's corner.
-      planet.draw(encoder, to, v, pose.y / 1000, [(pose.x - 70) / 1000, (pose.z - 407) / 1000], march.sun.s, march.day, (now - started) / 1000, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
+      if (planet) planet.draw(encoder, to, v, pose.y / 1000, [(pose.x - 70) / 1000, (pose.z - 407) / 1000], march.sun.s, march.day, (now - started) / 1000, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
+      else ensurePlanet()
     } else {
       const seconds = (now - started) / 1000
       if (pendingShaderProbe && !lost) {
@@ -2422,7 +2649,7 @@ async function main() {
       //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
       syncWeapon(dt, v, worldRate)
       folkSeen.clear()
-      const drawPeople = !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive, overlayTemporal)
+      const drawPeople = (seen.first > 0 || eagerAll) && !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive, overlayTemporal)
       stepFight(dt, v, worldRate)
 
       // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
@@ -2549,7 +2776,7 @@ async function main() {
             aspect,
           })
         }
-        if (!indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        if (skyEggs && !indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
         if (!froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marine.draw(encoder, to, farModel.depth, extView, seconds)
       }
       if (!podiumActive && !off.has('water')) water.draw(encoder, to, extView, seconds)
@@ -2711,7 +2938,7 @@ async function main() {
       const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       const drawInteriorSigns = !podiumActive && !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       let drawCrumbs = false
-      if (!indoors && !off.has('crumbs')) {
+      if ((seen.first > 0 || eagerAll) && !indoors && !off.has('crumbs')) {
         // (crumbs and sparks bounce off what the picture shows, #166)
         debris.setDepthSource(off.has('crumbdepth') ? null : to.depth)
         debris.defer(overlayTemporal)
@@ -3138,8 +3365,9 @@ async function main() {
     if (!seen.near) {
       const fp = world.frustumProgress(nearLevels)
       loading.progress(fp.share)
-      if (world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && fp.done) {
+      if (mainSurveyReady && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && fp.done) {
         seen.near = performance.now()
+        world.askOnAnswer = askNowPinned
         world.setFrustum(null, false)
         void afterDissolve.then(() => farModel.shown())
         nearPictured()
@@ -4809,7 +5037,7 @@ async function main() {
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
   const anchored = new WeakMap<CableAnchor, V3>()
   let jointHandle = 0, litAt = 0
-  const spellsReady = Promise.all([
+  const spellsReady = (eagerAll ? Promise.resolve() : firstPicture.then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
     createCleave(gpu, gpu.sceneFormat, { reach: CLEAVE_REACH, onCut: cleft, onCue: (what, much) => ears?.cleave(what, much), probe: (eye, dir, reach) => rayHit(eye, dir, reach)?.dist ?? null }).then((made) => {
       cleave = made
       if (tools[tool]?.name === 'Cleave') pickTool(tool)
@@ -4861,7 +5089,7 @@ async function main() {
       jointsRemove: (handle) => { if (far || resetInProgress) return false; mover.postMessage({ removeJoint: handle } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
     }, { cellScale: 1 }).then((made) => { combat = made; pickTool(tool) }),
-  ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
+  ])).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
 
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
   const rewindBuf: { id: number; pos: [number, number, number]; rot: [number, number, number, number] }[] = []
@@ -5259,7 +5487,7 @@ async function main() {
     /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */
     get pinned() { return fixed || pacing.governor.pinned },
   }
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, graphics: engineGraphics, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */ setLampPhases: (mask: number | null) => (lampPhaseOverride = mask === null ? null : mask & 15), /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */ shotCamera: () => ({ x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, tilt: pose.tilt ? [...pose.tilt] : null, fov, driveFov, lampPhases: lampPhaseOverride, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio || 1, canvas: [canvas.width, canvas.height] }), crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade) }, set enabled(v: boolean) { giOverride = !!v; if (v && !giPass && hasCompute) ensureGiPass(); resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr') }, set enabled(v: boolean) { restirOverride = !!v; if (v && !restirPass && hasCompute) ensureRestirPass(); resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, graphics: engineGraphics, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && hasCompute; if (clusterLightsEnabled && !march.localLights.clustered) ensureClusterLights() }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v; if (dynShadowsEnabled && !dynShadows) ensureDynShadows() }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && hasCompute; if (skyLutEnabled && !skyLut) ensureSkyLut() }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */ setLampPhases: (mask: number | null) => (lampPhaseOverride = mask === null ? null : mask & 15), /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */ shotCamera: () => ({ x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, tilt: pose.tilt ? [...pose.tilt] : null, fov, driveFov, lampPhases: lampPhaseOverride, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio || 1, canvas: [canvas.width, canvas.height] }), crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && hasCompute; if (volCloudsEnabled && !volClouds) ensureVolClouds(); resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && hasCompute; if (froxelFogEnabled && !froxelFog) ensureFroxelFog(); resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade) }, set enabled(v: boolean) { giOverride = !!v; if (v && !giPass && hasCompute) ensureGiPass(); resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr') }, set enabled(v: boolean) { restirOverride = !!v; if (v && !restirPass && hasCompute) ensureRestirPass(); resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     pillars,
@@ -6036,7 +6264,7 @@ async function main() {
     watchers.add(hatch)
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate }, catenaryWires: { get enabled() { return catenaryEnabled }, set enabled(v: boolean) { catenaryEnabled = !!v && !!catenaryWires }, get active() { return lastCatenaryActive }, get count() { return catenaryWires?.count ?? 0 }, stats: () => catenaryWires?.stats() ?? null } }))
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ get cleave() { return cleave }, get rewind() { return rewind }, get grass() { return grass }, get avbd() { return rubble }, get billows() { return smoke.billows }, get combat() { return combat }, ragdolls, get limp() { return limp.size }, spells: spellsReady, get spellRate() { return spellRate }, catenaryWires: { get enabled() { return catenaryEnabled }, set enabled(v: boolean) { catenaryEnabled = !!v && BAY_ON && CATENARY_WIRES_ON; if (catenaryEnabled && !catenaryWires) ensureCatenaryWires() }, get active() { return lastCatenaryActive }, get count() { return catenaryWires?.count ?? 0 }, stats: () => catenaryWires?.stats() ?? null } }))
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({ tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD }, /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */ get localLights() { return march.localLights.stats }, /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */ sunRoom, /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */ get ahead() { return aheadOn }, set ahead(on: boolean) { aheadOn = on }, reset, local: LOCAL, rules: RULES, setDown, /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */ project, get street() { return streetLife }, /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */ get streetMesh() { return streetMeshOn() }, set streetMesh(on: boolean) { setStreetMesh(on) }, /** How many sleeping street cars drew their mesh this frame. */ get streetMeshCount() { return streetMeshCars.length }, /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */ get heroCache() { return heroRenderer ? heroCacheStats(device) : [] }, /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */ probePixels, get neighborhood() { return neighborhood }, seen, get fov() { return fov }, set fov(v: number) { fov = v }, /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */ get rests() { return rests }, set rests(on: boolean) { rests = on }, get idling() { return resting }, watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) } }))
   // Realms (#264), on a line of their own.
   Object.assign((globalThis as unknown as { engine: object }).engine, { realms: realm, pieces: () => moving.size, look: () => ({ hour, rain: march.rain, ...realmLook }) })
