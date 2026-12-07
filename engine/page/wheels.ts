@@ -1184,14 +1184,14 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const gF = groundUnder(restW[0] + bodyFwd[0] * footSpan, rayY, restW[2] + bodyFwd[2] * footSpan)
           const gB = groundUnder(restW[0] - bodyFwd[0] * footSpan, rayY, restW[2] - bodyFwd[2] * footSpan)
           const groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
-          const minDroop = -Math.min(4.8, Math.max(4.2, foot.reach * 0.82))
-          const rawDelta = (groundY + radius + 0.04 - restW[1]) / Math.max(0.35, bodyUp[1])
+          const minDroop = -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
+          const rawDelta = bodyUp[1] > 0.35 ? (groundY + radius + 0.04 - restW[1]) / bodyUp[1] : 0
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {
             ws.susp = clampedDelta
             ws.init = true
           } else if (calm) {
-            ws.susp += (Math.max(-4.5, Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
+            ws.susp += (Math.max(Math.max(minDroop, -0.85), Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
           } else {
             const dampRate = clampedDelta > ws.susp ? 24 : 14
             ws.susp += (clampedDelta - ws.susp) * Math.min(1, clampedDt * dampRate)
