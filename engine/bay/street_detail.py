@@ -2,9 +2,10 @@
 
 import gzip
 import json
+import math
 import struct
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 import zipfile
 
@@ -14,6 +15,7 @@ from shapely.geometry import Polygon, Point, shape
 from shapely.strtree import STRtree
 
 from street_furniture import bake as furniture, encode
+from street_detail_sources import palm_kind
 from earth import style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
@@ -792,6 +794,62 @@ def inland_water(sq, detail, stats):
         sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
 
 
+TRUNK_PALM = 1 << 16  # species bit: palm tree (0 = broadleaf/untagged, core bay.rs `TRUNK_PALM`)
+TRUNK_SPECIES_KNOWN = 1 << 17  # DataSF/OSM species matched; suppresses legacy fallback on confirmed broadleaf
+TRUNK_PALM_FAN = 1 << 18  # fan palm (Washingtonia / Trachycarpus) vs feather/date palm
+
+
+def trees(sq, src, detail, stats):
+    """Tag baked trunks with DataSF street-tree and OSM `leaf_type=palm` species flags."""
+    if not sq.trunks:
+        return
+    bins = defaultdict(list)
+    if "trees.geojson" in src.namelist():
+        for feature in json.loads(src.read("trees.geojson")).get("features", ()):
+            p = feature.get("properties") or {}
+            if str(p.get("planttype", "")).lower() != "tree" or not p.get("longitude") or not p.get("latitude"):
+                continue
+            x, z = cells(float(p["longitude"]), float(p["latitude"]))
+            bins[x // 40, z // 40].append((x, z, palm_kind(p.get("species")), 0))
+    for entry in detail.get("osmTrees", ()):
+        if len(entry) < 4:
+            continue
+        x, z, tag = int(entry[1]), int(entry[2]), entry[3]
+        pk = tag if tag in ("fan", "feather") else ("feather" if tag is True or tag == "palm" else None)
+        bins[x // 40, z // 40].append((x, z, pk, 1))
+    if not bins:
+        return
+    mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN
+    for tr in sq.trunks:
+        tx, tz = tr[0], tr[1]
+        bx, bz = tx // 40, tz // 40
+        best_ds, best_any = None, None
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for x, z, pk, prio in bins.get((bx + dx, bz + dz), ()):
+                    dist = math.hypot(tx - x, tz - z)
+                    if dist > 35:
+                        continue
+                    cand = (dist, prio, pk)
+                    if best_any is None or dist < best_any[0]:
+                        best_any = cand
+                    if prio == 0 and (best_ds is None or dist < best_ds[0]):
+                        best_ds = cand
+        match = best_ds if best_ds is not None and (best_any is None or best_ds[0] <= best_any[0] + 15) else best_any
+        flags = int(tr[3]) & ~mask
+        if match is not None:
+            pk = match[2]
+            flags |= TRUNK_SPECIES_KNOWN
+            if pk is not None:
+                flags |= TRUNK_PALM
+                if pk == "fan":
+                    flags |= TRUNK_PALM_FAN
+                stats["palmTrunks"] += 1
+            else:
+                stats["broadleafTrunks"] += 1
+        tr[3] = flags
+
+
 def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
     sq = Square(path)
     stats = Counter()
@@ -799,6 +857,7 @@ def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
         detail = json.load(observations)
         if detail["version"] != 1 or detail["square"] != path.stem:
             raise ValueError("incorrect street detail input")
+        trees(sq, src, detail, stats)
         audit = buildings(sq, src, detail, stats)
         inland_water(sq, detail, stats)
         if stage >= 2:
