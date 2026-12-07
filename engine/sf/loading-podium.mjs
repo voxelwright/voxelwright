@@ -160,9 +160,11 @@ const cut = (frame, size, dir) => {
     last = `x${i}`
   }
   // (Tagged BT.709, as browsers take a film of this size, so that the poster and the film are one colour.)
-  chain.push(`[${last}][tail]xfade=transition=${CUTS[MOVES.length - 1]}:duration=${FADE}:offset=${length - FADE}[loop]`, `[loop]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]`)
+  // Encode the looping video at 540p (960x540 / 540x960) with aq-mode 3 so dark neon gradients stay crisp at ~380-450 KB (#840).
+  const filmSize = frame === 'upright' ? [540, 960] : [960, 540]
+  chain.push(`[${last}][tail]xfade=transition=${CUTS[MOVES.length - 1]}:duration=${FADE}:offset=${length - FADE}[loop]`, `[loop]scale=${filmSize[0]}:${filmSize[1]}:flags=lanczos,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]`)
   const filmFile = `podium-${frame}.mp4`, poster = `podium-${frame}-poster.webp`
-  ffmpeg([...inputs, '-filter_complex', chain.join(';'), '-map', '[v]', '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'slower', '-crf', arg('crf', '30'), '-tune', 'film', '-g', String(FPS * 2), '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', '-an', join(out, filmFile)])
+  ffmpeg([...inputs, '-filter_complex', chain.join(';'), '-map', '[v]', '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryslow', '-crf', arg('crf', '35'), '-aq-mode', '3', '-g', String(FPS * 3), '-bf', '3', '-refs', '5', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', '-an', join(out, filmFile)])
   ffmpeg(['-i', join(out, filmFile), '-frames:v', '1', '-c:v', 'libwebp', '-quality', '80', '-compression_level', '6', join(out, poster)])
   // A still of each move, from its middle, for a visitor who wants no motion or saves data.
   const stills = MOVES.map((_, i) => {

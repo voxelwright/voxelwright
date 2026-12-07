@@ -51,6 +51,18 @@ export function askAway(cx: number, cz: number, ex: number, ez: number, lx: numb
 
 export const columnKey = (level: number, sx: number, sz: number) => level * 4294967296 + (sx & 0xffff) * 65536 + (sz & 0xffff)
 
+/** Camera horizontal frustum for frustum-first sector scheduling and `seen.near` readiness (#840). */
+export interface WorldFrustum {
+  /** Camera eye in finest cells. */
+  readonly eye: readonly [number, number, number]
+  /** Camera unit forward vector. */
+  readonly forward: readonly [number, number, number]
+  /** Camera unit right vector. */
+  readonly right: readonly [number, number, number]
+  /** Camera horizontal half-FOV tangent (`tanHalf * aspect`). */
+  readonly tanHalfX: number
+}
+
 export interface WorldOptions {
   /** Sectors a side of every box: across, up, deep. Multiples of 4. */
   grid: readonly [number, number, number]
@@ -356,6 +368,17 @@ export class World {
   private readonly maxWorkerWasmBytes: number
   private readonly recycleCooldownMs: number
   private plan = true
+  /** Active camera frustum for frustum-first column prioritization, and whether to defer back-hemisphere & coarse levels until `seen.near` (#840). */
+  private hasFrustum = false
+  private frustumOnly = false
+  private fEyeX = 0
+  private fEyeY = 0
+  private fEyeZ = 0
+  private fFwdX = 0
+  private fFwdY = 0
+  private fFwdZ = -1
+  private fTanX = 1
+  private readonly fPlanes = new Float64Array(9)
   /**
    * Whether asks lead the eye along its velocity (`askAway`, #704), by the far model's own rule (perf-mode.ts
    * `lookahead`, #651). Off unless asked for (`?nearlead=1`): the order is then by distance from the eye alone. It
@@ -1321,6 +1344,110 @@ export class World {
     }
   }
 
+  /**
+   * Configures camera-frustum column prioritization (and optional `frustumOnly` gating before `seen.near` so back-hemisphere
+   * sectors and coarse levels past `farFrom` wait until the opening view is ready, #840). Allocation-free when unchanged.
+   */
+  setFrustum(frustum: WorldFrustum | null, only = false): void {
+    const nextOnly = !!frustum && only
+    if (!frustum) {
+      if (this.hasFrustum || this.frustumOnly) {
+        this.hasFrustum = false
+        this.frustumOnly = false
+        this.plan = true
+      }
+      return
+    }
+    const ex = frustum.eye[0], ey = frustum.eye[1], ez = frustum.eye[2]
+    const f0 = frustum.forward[0], f1 = frustum.forward[1], f2 = frustum.forward[2]
+    const r0 = frustum.right[0], r1 = frustum.right[1], r2 = frustum.right[2]
+    const tx = Math.max(0.1, frustum.tanHalfX * 1.25)
+    const changed =
+      !this.hasFrustum ||
+      this.frustumOnly !== nextOnly ||
+      f0 * this.fFwdX + f1 * this.fFwdY + f2 * this.fFwdZ < 0.999 ||
+      Math.abs(tx - this.fTanX) > 0.02 ||
+      Math.abs(ex - this.fEyeX) > 32 ||
+      Math.abs(ey - this.fEyeY) > 32 ||
+      Math.abs(ez - this.fEyeZ) > 32
+    if (!changed) return
+    this.hasFrustum = true
+    this.frustumOnly = nextOnly
+    this.fEyeX = ex; this.fEyeY = ey; this.fEyeZ = ez
+    this.fFwdX = f0; this.fFwdY = f1; this.fFwdZ = f2
+    this.fTanX = tx
+    // Left, right, and front half-space inward normals (dot(n, p - eye) >= 0 is inside).
+    this.fPlanes[0] = f0 * tx + r0; this.fPlanes[1] = f1 * tx + r1; this.fPlanes[2] = f2 * tx + r2
+    this.fPlanes[3] = f0 * tx - r0; this.fPlanes[4] = f1 * tx - r1; this.fPlanes[5] = f2 * tx - r2
+    this.fPlanes[6] = f0; this.fPlanes[7] = f1; this.fPlanes[8] = f2
+    this.plan = true
+  }
+
+  /** Whether column `(sx, sz)` in `level` lies inside the active camera frustum (always keeps the 3×3 ring round the eye). */
+  private columnInFrustum(level: Level, sx: number, sz: number): boolean {
+    if (!this.hasFrustum) return true
+    const size = SIDE << level.index
+    const esx = Math.floor(this.fEyeX / size), esz = Math.floor(this.fEyeZ / size)
+    if (Math.abs(sx - esx) <= 1 && Math.abs(sz - esz) <= 1) return true
+    const l0 = sx * size - this.fEyeX, h0 = l0 + size
+    const l1 = level.origin[1] * size - this.fEyeY, h1 = l1 + level.grid[1] * size
+    const l2 = sz * size - this.fEyeZ, h2 = l2 + size
+    const p = this.fPlanes
+    for (let k = 0; k < 9; k += 3) {
+      const nx = p[k], ny = p[k + 1], nz = p[k + 2]
+      if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) return false
+    }
+    return true
+  }
+
+  /**
+   * Axis-aligned sub-box `[bx0, bx1) x [bz0, bz1)` inside `level`'s inner half-box that bounds all in-frustum columns
+   * (plus the 3×3 ring around the eye). Using the AABB ensures `grow(level)` expands `level.whole` across the entire
+   * visible opening view so `march.ts` marches every visible pixel without clipped diagonal corners (#840).
+   */
+  private frustumHalfBox(level: Level): [number, number, number, number] {
+    const g = level.grid, o = level.origin
+    const hx0 = o[0] + (g[0] >> 2), hx1 = hx0 + (g[0] >> 1)
+    const hz0 = o[2] + (g[2] >> 2), hz1 = hz0 + (g[2] >> 1)
+    if (!this.hasFrustum) return [hx0, hx1, hz0, hz1]
+    let bx0 = hx1, bx1 = hx0, bz0 = hz1, bz1 = hz0
+    for (let sz = hz0; sz < hz1; sz++) {
+      for (let sx = hx0; sx < hx1; sx++) {
+        if (!this.columnInFrustum(level, sx, sz)) continue
+        if (sx < bx0) bx0 = sx
+        if (sx + 1 > bx1) bx1 = sx + 1
+        if (sz < bz0) bz0 = sz
+        if (sz + 1 > bz1) bz1 = sz + 1
+      }
+    }
+    return bx0 < bx1 && bz0 < bz1 ? [bx0, bx1, bz0, bz1] : [hx0, hx1, hz0, hz1]
+  }
+
+  /**
+   * Readiness of the inner half-box across `levels`, scoped to the opening camera frustum's forward AABB when active (#840).
+   * Matches `l.whole >= l.grid / 2` when no frustum is set.
+   */
+  frustumProgress(levels: readonly Level[]): { ready: number; total: number; share: number; done: boolean } {
+    let ready = 0, total = 0
+    for (let li = 0; li < levels.length; li++) {
+      const l = levels[li], g = l.grid, o = l.origin
+      if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) return { ready: 0, total: 1, share: 0, done: false }
+      const [x0, x1, z0, z1] = this.frustumHalfBox(l)
+      const y0 = o[1] + (g[1] >> 2), y1 = y0 + (g[1] >> 1)
+      for (let sz = z0; sz < z1; sz++) {
+        for (let sx = x0; sx < x1; sx++) {
+          total++
+          let colReady = true
+          for (let sy = y0; sy < y1; sy++) {
+            if (l.state[l.slot(sx, sy, sz)] < READY) { colReady = false; break }
+          }
+          if (colReady) ready++
+        }
+      }
+    }
+    return { ready, total, share: total > 0 ? ready / total : 0, done: total > 0 && ready === total }
+  }
+
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
@@ -1330,10 +1457,18 @@ export class World {
       const g = level.grid, o = level.origin, size = SIDE << level.index
       let changed = false
       for (let i = 0; i < level.state.length; i++) if (level.state[i] === QUEUED) { level.state[i] = MISSING; changed = true }
+      if (this.frustumOnly && level.index >= this.farFrom) {
+        if (changed) level.statsDirty = true
+        continue
+      }
       // Where the eye is heading, held inside this box: no further than half a sector short of its leading face.
       const reach = (Math.min(g[0], g[2]) / 2 - 0.5) * size, lead = Math.hypot(this.leadX, this.leadZ), held = lead > reach ? reach / lead : 1
       const lx = eye[0] + this.leadX * held, lz = eye[2] + this.leadZ * held
-      for (let sz = o[2]; sz < o[2] + g[2]; sz++) for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
+      // While `frustumOnly` is active before `seen.near`, scope strictly to the forward in-frustum half-box AABB
+      // so workers never spend boot time or tile fetches on back-hemisphere or outer-rim sectors before `seen.near`.
+      const [sx0, sx1, sz0, sz1] = this.frustumOnly ? this.frustumHalfBox(level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
+      for (let sz = sz0; sz < sz1; sz++) for (let sx = sx0; sx < sx1; sx++) {
+        const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
         if (this.holdOff.size) {
           const due = this.holdOff.get(columnKey(level.index, sx, sz))
           if (due !== undefined && due > now) continue
@@ -1347,9 +1482,9 @@ export class World {
           stale ||= state === STALE
         }
         if (y0 > y1) continue
-        // How far the column is from the eye, in this level's sectors: every box fills from its middle outwards, the far ones a little sooner (boxes past the far model's handover come last).
+        // How far the column is from the eye, in this level's sectors: in-frustum columns first, then every box fills from its middle outwards (boxes past the far model's handover come last).
         const far = askAway((sx + 0.5) * size, (sz + 0.5) * size, eye[0], eye[2], lx, lz, size)
-        this.asks.push({ level: level.index, sx, sz, y0, y1, rank: stale ? -1 : far - level.index * 0.05 + (level.index >= this.farFrom ? 100 : 0) })
+        this.asks.push({ level: level.index, sx, sz, y0, y1, rank: stale ? -1 : far - level.index * 0.05 + (inF ? 0 : 25) + (level.index >= this.farFrom ? 100 : 0) })
         for (let sy = y0; sy <= y1; sy++) {
           const slot = level.slot(sx, sy, sz)
           if (level.state[slot] === MISSING) { level.state[slot] = QUEUED; changed = true }

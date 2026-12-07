@@ -21,6 +21,7 @@ const settle = Number(arg('settle', '1500'))
 const jsonOut = arg('json', null)
 const compareFile = arg('compare', null)
 const enforce = has('check')
+const details = has('details')
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -217,7 +218,7 @@ function startPacedServer() {
     if (req.headers['if-none-match'] === etag) {
       const start = Math.max(Date.now() + state.latency, state.linkFree)
       state.linkFree = start + 0.5
-      const entry = { path: p, status: 304, at: at - state.t0, done: 0, raw: 0, br: 0 }
+      const entry = { path: p, status: 304, at: at - state.t0, done: null, raw: 0, br: 0 }
       state.log.push(entry)
       setTimeout(() => {
         entry.done = Date.now() - state.t0
@@ -231,7 +232,7 @@ function startPacedServer() {
     const start = Math.max(Date.now() + state.latency, state.linkFree)
     const end = start + (br * 8) / (state.mbit * 1e3)
     state.linkFree = end
-    const entry = { path: p, status: 200, at: at - state.t0, done: 0, raw: body.length, br }
+    const entry = { path: p, status: 200, at: at - state.t0, done: null, raw: body.length, br }
     state.log.push(entry)
     setTimeout(() => {
       entry.done = Date.now() - state.t0
@@ -298,7 +299,7 @@ async function measureVisit(page, host, profile, url) {
 
     const log = host.getLog()
     const cutoff = m.firstPictureMs ?? m.loaderDoneMs ?? Infinity
-    const toInteractive = log.filter((e) => (e.status === 200 || e.status === 304) && e.done <= cutoff)
+    const toInteractive = log.filter((e) => (e.status === 200 || e.status === 304) && e.at <= cutoff)
     const byKind = {}
     const counts = new Map()
     for (const e of toInteractive) {
@@ -341,6 +342,15 @@ async function measureVisit(page, host, profile, url) {
         duplicates,
         revalidated,
         notFound: log.filter((e) => e.status === 404).map((e) => e.path),
+        files: toInteractive.map((e) => ({
+          path: e.path,
+          kind: classify(e.path),
+          status: e.status,
+          rawKB: kb(e.raw),
+          brKB: kb(e.br),
+          at: e.at,
+          done: e.done,
+        })),
       },
       errors,
     }
@@ -375,6 +385,8 @@ try {
         const pre = persistent.pages()[0] ?? await persistent.newPage()
         await measureVisit(pre, host, { ...p, warm: false }, url)
         const page = await persistent.newPage()
+        await pre.close()
+        await new Promise((r) => setTimeout(r, 200))
         results[name] = await measureVisit(page, host, p, url)
         await page.close()
       } finally {
@@ -412,6 +424,11 @@ for (const [name, r] of Object.entries(results)) {
   console.log(`  kinds:  ${Object.entries(r.wire.byKindKB).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v} KB`).join(' · ')}`)
   if (r.wire.duplicates.length) console.log(`  dups:   ${r.wire.duplicates.map((d) => `${d.path} x${d.count}`).join(', ')}`)
   if (r.wire.revalidated.length) console.log(`  304s:   ${r.wire.revalidated.join(', ')}`)
+  if (details && r.wire.files?.length) {
+    const big = [...r.wire.files].filter((f) => f.brKB >= 50 || f.rawKB >= 100).sort((a, b) => b.brKB - a.brKB)
+    console.log(`  files (>=50 KB br or >=100 KB raw, ${big.length} of ${r.wire.files.length}):`)
+    for (const f of big) console.log(`    ${String(f.brKB).padStart(7)} KB br (${String(f.rawKB).padStart(7)} KB raw) [${f.kind.padEnd(8)}] ${f.status} @${f.at}..${f.done}ms  ${f.path}`)
+  }
   if (r.errors.length) console.log(`  errors: ${r.errors.join('; ')}`)
 }
 
@@ -440,10 +457,15 @@ if (compareFile && existsSync(compareFile)) {
 
 if (enforce) {
   const failures = []
+  const DEFERRED_BEFORE_INTERACTIVE = /\/packs\/(?:cars|life-meta|life-[^/]+|names-[^/]+|far0-[^/]+)\.pack$|\/bay\/(?:places\.json|map\.bin)$/
   for (const [name, r] of Object.entries(results)) {
     if (r.errors.length) failures.push(`${name}: page errors (${r.errors.join('; ')})`)
     if (r.wire.notFound.length) failures.push(`${name}: 404s (${r.wire.notFound.join(', ')})`)
     if (r.wire.duplicates.length) failures.push(`${name}: duplicate fetches (${r.wire.duplicates.map((d) => `${d.path} x${d.count}`).join(', ')})`)
+    const leaked = (r.wire.files ?? []).filter((f) => f.status === 200 && DEFERRED_BEFORE_INTERACTIVE.test(f.path)).map((f) => f.path)
+    if (leaked.length) failures.push(`${name}: deferred assets fetched before firstPicture (${leaked.join(', ')})`)
+    const limitMB = name === 'warm' ? 2.0 : 8.0
+    if (r.wire.brMB > limitMB) failures.push(`${name}: pre-interactive wire ${r.wire.brMB} MB br exceeds ${limitMB} MB budget`)
   }
   if (results.warm && results.warm.wire.revalidated.some((p) => /\/loader-/.test(p))) {
     failures.push(`warm: loader assets revalidated instead of immutable (${results.warm.wire.revalidated.join(', ')})`)

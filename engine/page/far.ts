@@ -1361,7 +1361,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const enough = exact && !t.fails[C]
       const seenBool = seen > 0
       for (let k = 0; k < C; k++) {
-        fetchBuf[k] = first ? (k === 0 && seenBool && !cutting && !exact) : landed ? (needBuf[k] && seenBool && (cutting ? !enough : !exact)) : needBuf[k]
+        // Before `shown()` (`first`), when at the landing viewpoint (`there`), fetch ONLY the landing cut (`k === C`,
+        // `landing.pack`) — never 3-4 MB of `far0-*.pack` band-0 tiles on upright/non-exact lenses before `seen.near` (#840).
+        fetchBuf[k] = first ? (k === 0 && seenBool && !there) : landed ? (needBuf[k] && seenBool && (cutting ? !enough : !exact)) : needBuf[k]
       }
       fetchBuf[C] = !all && seenBool && cutting
       for (let k = 0; k <= C; k++) {
@@ -1458,7 +1460,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const effMissingBase = phoneCapHorizon
       ? nearMissingBase || (minMissingFarBase < Infinity && held + comingFaces + minMissingFarBase <= horizonBudget)
       : seenMissingBase
-    const plan = planFarFetches(fetchWant, held, comingFaces, stats.coming, BUDGET, effMissingBase, seenComing, minMissingFiner, 6, unseenBudget)
+    // All landing-cut slices share one deduplicated `landing.pack` HTTP fetch and pace GPU uploads via `withUploadSlot`,
+    // so admit them in one pass instead of stalling across 10+ full-screen render frames (#840).
+    const maxComing = first && fetchWant.length > 0 && fetchWant.every((w) => w.band < 0) ? Math.max(6, fetchWant.length) : 6
+    const plan = planFarFetches(fetchWant, held, comingFaces, stats.coming, BUDGET, effMissingBase, seenComing, minMissingFiner, maxComing, unseenBudget)
     for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
     // While concurrency is saturated (`stats.coming >= 6`) and a visible finer band still waits on reclaim headroom, keep

@@ -1968,7 +1968,7 @@ export function nameRoad(name: string | null): void {
  * Where one is, said as a map would: the street underfoot and the nearest address, bottom left, with whose data the
  * place is made from. `at` is the eye's place in cells. Nothing here says who lives anywhere: the data does not.
  */
-export async function whereabouts(at: () => [number, number], /** Whose else the place is made from (the far model's, far.ts). */ more: readonly string[] = [], /** Who shows the credits instead of the line under the street's name (first.ts): given each, said once. */ said?: (credits: string[]) => void): Promise<void> {
+export async function whereabouts(at: () => [number, number], /** Whose else the place is made from (the far model's, far.ts). */ more: readonly string[] = [], /** Who shows the credits instead of the line under the street's name (first.ts): given each, said once. */ said?: (credits: string[]) => void, /** Optional gate (e.g. `nearPicture`) to defer `names-*.pack` fetches until after first picture. */ ready?: Promise<void>): Promise<void> {
   const src = STREAM ? await where() : null
   const entries = (src ? src.names : SQUARES.map((square) => ({ square, url: `${BASE}${square}.json` }))).map((e) => ({ ...e, box: squareBox(e.square) }))
   const label = document.createElement('div')
@@ -1996,16 +1996,23 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
     }
     return coming
   }
+  // Who the place is made from: the release's credits where there is one (they name every source in it, already in
+  // manifest.json with zero extra fetches), else the initial square's and the planet's; with `more`, each said once.
+  const credits = src?.credits ?? null
+  if (credits) {
+    const each = [...new Set([...credits, ...more])].filter(Boolean)
+    if (said) said(each); else credit.textContent = each.join('; ')
+  }
+  if (ready) await ready
   const initial = at()
   const firstBatch = ensure(initial[0], initial[1])
-  // Who the place is made from: the release's credits where there is one (they name every source in it), else the
-  // initial square's and the planet's; with whose else the place is made from (`more`), each said once.
-  const credits = src?.credits ?? null
-  if (!credits && firstBatch.length) await Promise.all(firstBatch)
-  const fallbackCredits = credits ?? [...[...loaded.values()].map((s) => s.data.credit), ...(STREAM ? ['© OpenStreetMap contributors, Overture Maps Foundation; terrain: Mapterhorn'] : [])]
-  // (Whole, as written: first.ts cuts them where a "; " stands outside brackets, credits.ts.)
-  const each = [...new Set([...fallbackCredits, ...more])].filter(Boolean)
-  if (said) said(each); else credit.textContent = each.join('; ')
+  if (!credits) {
+    if (firstBatch.length) await Promise.all(firstBatch)
+    const fallbackCredits = [...[...loaded.values()].map((s) => s.data.credit), ...(STREAM ? ['© OpenStreetMap contributors, Overture Maps Foundation; terrain: Mapterhorn'] : [])]
+    // (Whole, as written: first.ts cuts them where a "; " stands outside brackets, credits.ts.)
+    const each = [...new Set([...fallbackCredits, ...more])].filter(Boolean)
+    if (said) said(each); else credit.textContent = each.join('; ')
+  }
   const update = () => {
     const [x, z] = at()
     ensure(x, z)

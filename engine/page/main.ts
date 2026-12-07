@@ -420,7 +420,8 @@ async function main() {
   const directLL = query.has('ll') && !!BAY_START
   const arrive = !query.has('at') && !directLL && LOCAL?.arrive?.at.length === 3 ? { ...LOCAL.arrive, ...(upright?.yaw !== undefined ? { yaw: upright.yaw } : {}), ...(upright?.pitch !== undefined ? { pitch: upright.pitch } : {}) } : null
   let startX = arrive ? arrive.at[0] : podiumActive ? 0 : BAY_START ? BAY_START[0] : BAY_ON ? 519_500 : 700, startZ = arrive ? arrive.at[2]! : podiumActive ? 0 : BAY_START ? BAY_START[1] : BAY_ON ? 661_150 : 4070
-  const underfootPromise = STREAM && !podiumActive ? underfoot(inner, startX, startZ) : Promise.resolve(true)
+  // Before `seen.near`, fetch only the single L0 tile under the eye for `ground_at`/`feet_at` (full `nearMain` defers to `nearPicture`, #840).
+  const underfootPromise = STREAM && !podiumActive ? need(inner, startX - 250, startZ - 250, startX + 250, startZ + 250, 1) : Promise.resolve(true)
   const releasedPromise = LOCAL?.release ? where().catch(() => null) : Promise.resolve(null)
 
   const room = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize)
@@ -792,6 +793,10 @@ async function main() {
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
+  /** Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation (#840). */
+  const afterDissolve = LOCAL ? nearPicture.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+  let dissolved = !LOCAL
+  void afterDissolve.then(() => { dissolved = true })
   const vehicleAcoustics = query.get('acoustics') !== '0'
   // Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
   // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
@@ -855,16 +860,22 @@ async function main() {
     else void startSound().then(run)
   }
   // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
-  // In a static realm, wait until `nearPicture` so the 40+ AI audio MP3 prefetches never compete with initial world tiles.)
-  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? nearPicture : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
+  // In a static realm, wait until `afterDissolve` so the 40+ AI audio MP3 prefetches never compete with initial world tiles or the loader dissolve.)
+  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterDissolve : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
   march.detail = Number(query.get('detail') ?? (bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
   // Before the first picture only the finest round the start (#450): what is asked of the ground there, first on the
   // line. The coarser ones come after; the makers of sectors ask for what they need themselves.
-  if (STREAM && !podiumActive) { const there = query.get('at')?.split(',').map(Number); await Promise.all([underfootPromise, surveyReady(inner)]); void nearMain(inner, startX, startZ); if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
-  else { await surveyReady(inner) }
+  if (STREAM && !podiumActive) {
+    const there = query.get('at')?.split(',').map(Number)
+    await Promise.all([underfootPromise, surveyReady(inner)])
+    if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M))
+    else void afterDissolve.then(() => { void nearMain(inner, startX, startZ) })
+  } else {
+    await surveyReady(inner)
+  }
   loading.step('streets')
   while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   // A place given by latitude and longitude may be a roof: the eye starts over what stands there, not inside it.
@@ -884,8 +895,18 @@ async function main() {
   const pictured = !!arrive && !['look', 'fov', 'roll'].some((k) => query.has(k)) && !arrivalWanted
   loading.view(pictured ? (upright ? 'upright' : 'wide') : null)
   const pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] } = { x: at[0], y: at[1], z: at[2], yaw: (look[0] * Math.PI) / 180, pitch: (Math.max(-90, Math.min(90, look[1])) * Math.PI) / 180 }
-  // Feed sector workers immediately (#83) so they begin making near tiles while the rest of page init completes.
-  world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
+  // Feed sector workers immediately (#83), scoped to the opening camera frustum until `seen.near` resolves (#840).
+  const openEye: readonly [number, number, number] = [pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE]
+  if (!podiumActive) {
+    const cp = Math.cos(pose.pitch), aspect = (laid.w || innerWidth || 1280) / Math.max(1, laid.h || innerHeight || 720)
+    world.setFrustum({
+      eye: openEye,
+      forward: [Math.sin(pose.yaw) * cp, Math.sin(pose.pitch), -Math.cos(pose.yaw) * cp],
+      right: [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)],
+      tanHalfX: Math.tan((fov * Math.PI) / 360) * Math.max(0.25, aspect),
+    }, true)
+  }
+  world.update(openEye)
   // The landing's view stands still (#708): its makers rest once the world is whole (world.ts `restsWhenWhole`).
   // While they rest its pool's buffer keeps only what it holds (world.ts `fit`), and the march binds the new one.
   world.restsWhenWhole = !!globalThis.VW_LANDING
@@ -907,7 +928,7 @@ async function main() {
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && !introAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
-  if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
+  if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined, afterDissolve)
 
   // ── Moving ──────────────────────────────────────────────────────────────
   // The page's own mode, under any a lane adds (input.ts): the keys and the look move the eye, a click uses the
@@ -1990,8 +2011,23 @@ async function main() {
       lap('fallOn')
       lap('street')
     }
-    world.update(eyeFine(interiorSys?.streetAnchor ?? ahead ?? v.eye))
+    const worldEye = eyeFine(interiorSys?.streetAnchor ?? ahead ?? v.eye)
+    if (!seen.near && !podiumActive) {
+      world.setFrustum({ eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }, true)
+    }
+    world.update(worldEye)
     lap('update')
+    // While the opaque loading overlay covers the canvas before `seen.near`, keep feeding sector workers every rAF
+    // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and
+    // sector uploads; draw immediately as soon as the opening frustum is ready or `landing.pack` finishes (#840).
+    if (seen.first > 0 && !seen.near && !podiumActive && document.getElementById('loading')) {
+      const fp = world.frustumProgress(nearLevels)
+      loading.progress(fp.share)
+      const nearReady = world.stats.stale === 0 && world.stats.made > 0 && fp.done
+      const farNeedsTick = !farModel.ready && pose.y <= SPACE && farModel.stats.coming === 0
+      if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) return
+      lastCoveredDraw = now
+    }
     if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
     if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) { for (const edit of spoiled) march.sun.spoil(edit); spoiled.length = 0; giSunPending = true; giForceFullFrames = Math.max(giForceFullFrames, 8) }
     lap('spoil')
@@ -2914,9 +2950,18 @@ async function main() {
     // The picture with the place in it (as player/stage.ts counts it): every box whole across its middle half.
     // And the far model's share of it (far.ts `ready`): at the landing, the faces seen from there of every far tile in the
     // view, so that the skyline is in the first picture; then what the view needs past the cut, and once the visitor leaves the first view the rest (leaveLanding).
-    // The loader's last stage (loading.ts): how near the least whole box is to the half across its middle that `near` waits for.
-    if (!seen.near) loading.progress(Math.min(...nearLevels.flatMap((l) => [0, 2].map((a) => (l.whole.high[a] - l.whole.low[a]) / (l.grid[a] / 2)))))
-    if (!seen.near && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && nearLevels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2))) { seen.near = performance.now(); farModel.shown(); nearPictured() }
+    // The loader's last stage (loading.ts): frustum-first readiness of the opening view's near sectors + skyline (`farModel.ready`),
+    // then immediately un-gating back-hemisphere & coarse sectors to stream while the loader dissolves (#840).
+    if (!seen.near) {
+      const fp = world.frustumProgress(nearLevels)
+      loading.progress(fp.share)
+      if (world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && fp.done) {
+        seen.near = performance.now()
+        world.setFrustum(null, false)
+        void afterDissolve.then(() => farModel.shown())
+        nearPictured()
+      }
+    }
     leaveLanding()
     if (!seen.whole && world.stats.wanted === 0 && world.stats.stale === 0 && world.stats.made > 0) seen.whole = performance.now()
     features.overlay()
@@ -2968,6 +3013,7 @@ async function main() {
   }
   /** When the first picture was drawn and when the world round the eye was first whole: ms since the page was asked for. */
   const seen = { first: 0, near: 0, whole: 0 }
+  let lastCoveredDraw = 0
   // The road's paint and rails (#450): lines the march draws over the asphalt (marks.ts), asked for once the place is
   // shown round the eye, so the first picture waits on none of their bytes. Until then a road is bare asphalt.
   // One that fails is asked for again, four times at most, 15 s apart.
@@ -2978,7 +3024,7 @@ async function main() {
       if (bytes) { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
     })
   }
-  if (BAY_ON) void nearPicture.then(() => { if (!marksAsked) markRoads(4) })
+  if (BAY_ON) void afterDissolve.then(() => { if (!marksAsked) markRoads(4) })
   requestAnimationFrame(frame)
 
   // ── Breaking ────────────────────────────────────────────────────────────
@@ -3055,7 +3101,17 @@ async function main() {
   // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
   // Moving fast, the tiles ahead are asked for too (#651, bay.ts `near`): the eye's velocity goes with it (not while
   // flying to a place: `ahead` is already where it is going).
-  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M), vel: [number, number] | undefined = ahead ? undefined : [engineFrame.eyeVelocity[0], engineFrame.eyeVelocity[1]]; void nearMain(inner, x, z, vel); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never) }; tell(); setInterval(tell, 500) }
+  if (STREAM) {
+    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL
+    const tell = () => {
+      if (!dissolved && !eagerNear) return
+      const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M), vel: [number, number] | undefined = ahead ? undefined : [engineFrame.eyeVelocity[0], engineFrame.eyeVelocity[1]]
+      void nearMain(inner, x, z, vel); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never)
+    }
+    tell()
+    if (!eagerNear) void afterDissolve.then(tell)
+    setInterval(tell, 500)
+  }
   const moving = new Map<number, Piece>()
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
@@ -4042,12 +4098,12 @@ async function main() {
   }
   const loadSfMap = (tries: number): Promise<boolean> => mapData().then((bytes) => {
     const parsed = bytes ? parseMap(bytes, LOCAL?.name ?? 'San Francisco') : null
-    if (parsed) { mapSys?.setMapData(parsed); void ensurePlacesPayload(); return true }
+    if (parsed) { mapSys?.setMapData(parsed); if (seen.near) void ensurePlacesPayload(); return true }
     if (tries > 1) return new Promise<boolean>((r) => setTimeout(() => void loadSfMap(tries - 1).then(r), 8000))
     return false
   })
   const ensureMap = (): Promise<boolean> => {
-    if (mapSys?.ready) { void ensurePlacesPayload(); return Promise.resolve(true) }
+    if (mapSys?.ready) { if (seen.near) void ensurePlacesPayload(); return Promise.resolve(true) }
     if (!BAY_ON) { townCenter = [pose.x, pose.z]; mapSys?.setMapData(buildTownMap(core, pose.x, pose.z)); return Promise.resolve(true) }
     return (sfMapPromise ??= loadSfMap(3).then((ok) => { if (!ok) sfMapPromise = null; return ok }))
   }
@@ -4109,8 +4165,8 @@ async function main() {
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
-  // The arrival opens on the map (#711): it is fetched as the page loads, not when the arrival begins.
-  if (arrivalAsked) void ensureMap()
+  // The arrival opens on the map (#711): defer map.bin until `nearPicture` so it overlaps the loader dissolve instead of stalling cold boot (#840).
+  if (arrivalAsked) void nearPicture.then(() => { void ensureMap() })
   features.start('carplay', {
     device, format: gpu.sceneFormat, living: alive,
     minimap: () => mapSys,
@@ -5361,7 +5417,7 @@ async function main() {
     // Sculpt robotaxis off the page thread right after first picture (#83).
     // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
     // second concurrent fine-core instance (`-100 MB` peak Wasm at first view, #255).
-    const robotaxis = firstPicture.then((): Promise<readonly RobotaxiModel[]> => facePool
+    const robotaxis = afterDissolve.then((): Promise<readonly RobotaxiModel[]> => facePool
       ? askSmoother({ buildRobotaxis: true }, 20_000).then((ans) => {
           const models = ans.robotaxis ?? ROBOTAXI_SERVICES.map(buildRobotaxiModel)
           adoptRobotaxiModels(models)
@@ -5414,7 +5470,11 @@ async function main() {
       },
     })
     streetLife = life
-    if ((landing && first && !first.engaged) || podiumActive) life.enabled = false
+    // Never fetch cars.pack / life-meta.pack / life-*.pack before `seen.near` + loader dissolve under any entry mode (#840).
+    life.enabled = false
+    void afterDissolve.then(() => {
+      if (!((landing && first && !first.engaged) || podiumActive)) life.enabled = true
+    })
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
   if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
@@ -5462,7 +5522,7 @@ async function main() {
   if (LOCAL) void nearPicture.then(() => {
     for (const p of signboards?.planes ?? []) p.begin()
     loading.done()
-    pwa.registerSw()
+    void afterDissolve.then(() => pwa.registerSw())
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
     if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING) {
       const bootGen = setDownGen

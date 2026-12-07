@@ -84,9 +84,9 @@ const visit = async (name, view, mobile) => {
       })
       if (r.flat !== undefined) flat.push([Math.round(r.at), Math.round(r.flat * 1000) / 1000])
       if (r.top === 255) drawn = true
-      if (!pressed && flat.length === 3) { await page.keyboard.press('Shift'); pressed = true }
       if (r.shown) break
-      await page.waitForTimeout(400)
+      if (!pressed && flat.length === 3) { await page.keyboard.press('Shift'); pressed = true }
+      await page.waitForTimeout(250)
     }
     console.log(`  .... ${name}: the place shown at ${await page.evaluate(() => Math.round(performance.now()))} ms`)
     const worst = flat.reduce((m, [, f]) => Math.max(m, f), 0)
@@ -161,7 +161,7 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
     const loader = await page.evaluate(() => document.getElementById('loading')?.dataset.loader)
     check(loader === kind, `${name}: the loader is the ${kind} (${loader})`)
-    let pressed = false, first = null, film = null, card = null
+    let pressed = false, first = null, film = null, card = null, ready = 0
     const until = Date.now() + 120_000
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the place is shown within 120 s`); return }
@@ -178,24 +178,23 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
       })
       if (first === null && r.came !== undefined && r.paint !== undefined) first = { paint: Math.round(r.paint), came: Math.round(r.came) }
       if (r.film) film = r.film
-      if (!pressed && r.at > 3000) { await page.keyboard.press('Shift'); pressed = true }
-      if (r.shown) break
-      if (card === null && r.full && r.at > 1500) card = await cardOnTop(page)
-      await page.waitForTimeout(250)
+      if (r.shown) { ready = Math.round(r.at); break }
+      if (!pressed && r.at > 1000) { await page.keyboard.press('Shift'); pressed = true }
+      if (card === null && r.paint !== undefined && r.full && r.at > 1500) card = await cardOnTop(page)
+      await page.waitForTimeout(100)
     }
-    const ready = await page.evaluate(() => Math.round(performance.now()))
+    // The handoff, looked at: capture dissolve screenshots immediately on `r.shown` before extra CDP evaluations so fast 950 ms dissolves on 3x DPR phones always record >= 3 frames.
+    const looks = [light(await page.screenshot())]
+    for (let i = 0; i < 12 && (await page.evaluate(() => !!document.getElementById('loading'))); i++) looks.push(light(await page.screenshot()))
+    const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
+    const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
+    await page.waitForTimeout(200)
+    looks.push(light(await page.screenshot()))
     console.log(`  .... ${name}: the place shown at ${ready} ms`)
     check(!!first && first.came - first.paint < 1000, `${name}: its first picture came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
     check(card !== null && card > 6, `${name}: the card is drawn over the reel (its box ${card?.toFixed(1)} apart with it and without it, at least 6)`)
     if (kind === 'podium') check(!!film && film.time > 1 && film.total > 24 && film.dropped / film.total < 0.1, `${name}: the film plays while the engine starts (at ${film?.time.toFixed(1)} s, ${film?.dropped} of ${film?.total} frames dropped)`)
-    // The handoff, looked at: from the reel as it was, through the dissolve, to the live picture.
-    const looks = [light(await page.screenshot())]
-    const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
     const held = await page.evaluate(() => globalThis.keysHeard)
-    for (let i = 0; i < 12 && (await page.evaluate(() => !!document.getElementById('loading'))); i++) looks.push(light(await page.screenshot()))
-    const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
-    await page.waitForTimeout(200)
-    looks.push(light(await page.screenshot()))
     await page.keyboard.press('Shift')
     const heard = await page.evaluate(() => globalThis.keysHeard)
     check(pressed && doneAt && held === 0 && heard === 1, `${name}: a key while it loads is held, and one once it is ready is the page's (${held} heard while loading, ${heard - held} after)`)
