@@ -10,7 +10,7 @@
 import type { HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { vehicleHero, type HeroPosed, type VehicleHero, type WornHero } from './hero-vehicle.ts'
 import type { Motor } from './living.ts'
-import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
 
 type V3 = [number, number, number]
 type Q = [number, number, number, number]
@@ -95,7 +95,7 @@ export function createStreetMesh(o: {
   cars: URL
   /** A model's primary worn look index (street.ts `wakeParts(m, false)[0]`), and that look's cells in a paint. */
   primary: (m: StreetMeshModel) => number | undefined
-  cells: (m: StreetMeshModel, paint: number, i: number) => Promise<Uint16Array>
+  cells: (m: StreetMeshModel, paint: number, i: number) => Promise<{ cells: Uint16Array; wheelProfile?: WheelProfile } | Uint16Array>
 }) {
   const types = new Map<StreetMeshModel, TypeState>()
   const paints = new Map<string, PaintState>()
@@ -111,13 +111,15 @@ export function createStreetMesh(o: {
         const motor = m.motor
         if (i === undefined || !motor) throw new Error('no worn look')
         const look = m.looks[i]
-        const [r, cells] = await Promise.all([o.renderer(), o.cells(m, paint, i)])
+        const [r, rawCells] = await Promise.all([o.renderer(), o.cells(m, paint, i)])
         renderer = r
+        const cells = rawCells instanceof Uint16Array ? rawCells : rawCells.cells
+        const preProfile = rawCells instanceof Uint16Array ? undefined : rawCells.wheelProfile
         const hero = vehicleHero(m as Parameters<typeof vehicleHero>[0], new URL(`${m.id}.json`, o.cars).href, paint >= 0 ? { variant: m.variants[paint].name } : undefined, cells)
         if (!hero) throw new Error('no hero mesh')
         // The baseline living.ts wears (`wear`): the carved fine look. hero-mesh.ts keys its GPU asset by hash and keeps
         // whichever baseline loaded first, so this must be the same grid the awake car loads.
-        const carved = rollsOnCarWheels(motor, m.controls ?? 'drive') ? carveWheelWells(cells, look.size, look.per, look.low, motor, m.size) : null
+        const carved = !preProfile && rollsOnCarWheels(motor, m.controls ?? 'drive') ? carveWheelWells(cells, look.size, look.per, look.low, motor, m.size) : null
         const kinds = carved ? carved.kinds : cells
         const baseline = { kinds, size: look.size }
         const subConfigs = (hero.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
@@ -132,7 +134,7 @@ export function createStreetMesh(o: {
         if (failed) { for (const skin of loaded) skin.release(); throw failed.reason }
         const lod1 = hero.lod1 ? loaded.pop() : undefined
         const [root, ...subRoots] = loaded
-        const wheels = hero.wheels && hero.wheels.feet.length === motor.feet.length ? hero.wheels : carved?.profile
+        const wheels = hero.wheels && hero.wheels.feet.length === motor.feet.length ? hero.wheels : (preProfile ?? carved?.profile)
         types.set(m, { status: 'ready', root, ...(lod1 ? { lod1 } : {}), subs: subConfigs.map((sub, k) => ({ sub, root: subRoots[k] })),
           look: { size: [...look.size], per: look.per, low: [...look.low] }, kinds, ...(wheels ? { wheels } : {}), front: motor.front & 3 })
         paints.set(`${m.id}/${paint}`, { status: 'ready', hero })
@@ -150,7 +152,8 @@ export function createStreetMesh(o: {
     const i = o.primary(m)
     if (i === undefined) return undefined
     paints.set(key, { status: 'loading' })
-    o.cells(m, paint, i).then(cells => {
+    o.cells(m, paint, i).then(rawCells => {
+      const cells = rawCells instanceof Uint16Array ? rawCells : rawCells.cells
       const hero = vehicleHero(m as Parameters<typeof vehicleHero>[0], new URL(`${m.id}.json`, o.cars).href, paint >= 0 ? { variant: m.variants[paint].name } : undefined, cells)
       paints.set(key, { status: hero ? 'ready' : 'failed', hero })
     }, () => paints.set(key, { status: 'failed' }))

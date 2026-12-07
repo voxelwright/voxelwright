@@ -11,6 +11,16 @@ import { buildRobotaxiModel } from './robotaxi.ts'
 import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 import { unrun } from './runs.ts'
 import { releaseBuffer } from './wasm.ts'
+import { carveWheelWells, stripTyres, type CarveMotor, type WheelProfile } from './wheel-carve.ts'
+
+export interface WorkerCarveSpec {
+  per: number
+  low: [number, number, number]
+  motor: CarveMotor
+  thingSize: [number, number, number]
+  heroFeet?: WheelProfile
+  surface?: string
+}
 
 type AskMsg = {
   key: string | number
@@ -20,6 +30,7 @@ type AskMsg = {
   surface?: string | Uint32Array
   size?: [number, number, number]
   cells?: boolean
+  carve?: WorkerCarveSpec
   reach?: number
   kartPaint?: number
   sculptCoupe?: CoupeSpec
@@ -73,7 +84,36 @@ function handle(data: AskMsg) {
   }
   // (Or the cells themselves, `raw`: a look the page has already, carved for its wheels, main.ts `look`.)
   const cells = data.raw ?? unrun(runs!, size[0] * size[1] * size[2], kinds!)
-  if (data.cells) { worker.postMessage({ key, cells }, [cells.buffer]); return }
+  if (data.cells) {
+    if (data.carve) {
+      const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+      const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
+        ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
+      const rawSurface = surface ? decodeSurface(surface) : null
+      try {
+        const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+        if (carved) {
+          const outCells = carved.kinds
+          const outSurf = carved.surface
+          if (uncarved !== cells) releaseBuffer(uncarved.buffer)
+          releaseBuffer(cells.buffer)
+          const xfer: Transferable[] = outSurf ? [outCells.buffer, outSurf.buffer] : [outCells.buffer]
+          worker.postMessage({
+            key,
+            cells: outCells,
+            wheelProfile: carved.profile,
+            ...(outSurf ? { carvedSurface: outSurf } : {}),
+          }, xfer)
+          return
+        }
+      } finally {
+        if (rawSurface) releaseBuffer(rawSurface.buffer)
+      }
+      if (uncarved !== cells) releaseBuffer(uncarved.buffer)
+    }
+    worker.postMessage({ key, cells }, [cells.buffer])
+    return
+  }
   let filled = 0
   for (let i = 0; i < cells.length; i++) if (cells[i]) filled++
   if (data.reach) {

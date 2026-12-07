@@ -11,7 +11,7 @@
  * - Returned glass shard `centroids` are in fine grid coordinates `[0..w, 0..h, 0..d]`.
  */
 import { outsideAir } from './car-sculpt.ts'
-import { filterCarvedSurface } from './wheels.ts'
+import { filterCarvedSurface } from './wheel-carve.ts'
 
 export const MAT_PLASTER = 9
 export const MAT_GLASS = 11

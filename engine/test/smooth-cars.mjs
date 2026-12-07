@@ -316,10 +316,15 @@ if (has('page')) {
     await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 })
     await tap('KeyV')
     await page.waitForTimeout(1200)
-    // Pause temporal/stochastic world passes (TAA, GI, ReSTIR) and step a few animation frames between the two
-    // captures so background street/cloud noise (~0.30% A/A) does not mask or flake the cabin/pillar comparison.
+    // Pause temporal/stochastic/drifting world passes (TAA, GI, ReSTIR, volumetric clouds) and wait for the seat
+    // camera and suspension to settle before taking the square/smooth pair so background drift does not flake (#731).
     const frames = (n = 4) => page.evaluate((n) => new Promise((done) => { let k = 0; const step = () => { if (++k >= n) done(); else requestAnimationFrame(step) }; requestAnimationFrame(step) }), n)
-    await page.evaluate(() => { const e = globalThis.engine; e.off.add('taa'); e.off.add('gi'); e.off.add('restir') })
+    await page.evaluate(() => { const e = globalThis.engine; e.off.add('taa'); e.off.add('gi'); e.off.add('restir'); e.off.add('volClouds') })
+    await page.waitForFunction(() => {
+      const p = globalThis.engine.pose, cur = `${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)},${p.yaw.toFixed(4)},${p.pitch.toFixed(4)}`
+      if (globalThis.__lastSeatPose === cur) return ++globalThis.__seatSteady >= 6
+      globalThis.__lastSeatPose = cur; globalThis.__seatSteady = 0; return false
+    }, null, { timeout: 15_000 }).catch(() => {})
     await frames(4)
     const seat = []
     for (const on of [false, true]) {
