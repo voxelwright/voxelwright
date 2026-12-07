@@ -5,10 +5,10 @@
 //   - Multi-city (city_id, grid_cell) hotspot aggregation
 //   - Access-gated GET /api/admin/hotspots (RS256 JWT / service token, fail-closed, no-store, noindex)
 import assert from 'node:assert/strict'
-import { performance } from 'node:perf_hooks'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { clearJwksCache } from './access.mjs'
+import { FEEDBACK_CONTEXT_MAX_BYTES } from './feedback-store.mjs'
 import { classifyFeedbackHeuristic, normalizeJevClassification } from './jev-classifier.mjs'
 import { createWorldWorker, securityHeaders } from './worker.mjs'
 
@@ -241,10 +241,13 @@ function makeMultipartFeedback({ city_id = 'sf', cell = [516500, 120, 664000], c
   return form
 }
 
-test('POST /api/feedback ingests multipart + gzip trace into R2 + D1, returns 202 in <30 ms, and runs async Jev classifier', async () => {
+test('POST /api/feedback ingests multipart + gzip trace into R2 + D1, returns 202 before async Jev classifier finishes', async () => {
   const db = createFakeD1()
   const r2 = createFakeR2()
   const jevCalls = []
+  let releaseJev
+  const jevGate = new Promise((resolve) => { releaseJev = resolve })
+  let jevFinished = false
   const now = 1_796_630_000
   const { jwks, signJwt } = await createAccessFixture()
 
@@ -267,6 +270,8 @@ test('POST /api/feedback ingests multipart + gzip trace into R2 + D1, returns 20
       if (s === 'https://jev.internal.example/classify') {
         const body = JSON.parse(init.body)
         jevCalls.push(body)
+        await jevGate
+        jevFinished = true
         return Response.json({
           choices: [{
             message: {
@@ -297,11 +302,9 @@ test('POST /api/feedback ingests multipart + gzip trace into R2 + D1, returns 20
     body: form,
   })
 
-  const t0 = performance.now()
   const res = await worker.fetch(req, env, ctx)
-  const elapsedMs = performance.now() - t0
   assert.equal(res.status, 202)
-  assert.ok(elapsedMs < 30, `POST /api/feedback took ${elapsedMs.toFixed(2)} ms (expected < 30 ms)`)
+  assert.equal(jevFinished, false, 'POST /api/feedback must return 202 without awaiting async Jev classification')
 
   const body = await res.json()
   assert.equal(body.ok, true)
@@ -319,9 +322,11 @@ test('POST /api/feedback ingests multipart + gzip trace into R2 + D1, returns 20
   const storedShot = await r2.get(body.shotKey)
   assert.ok(storedShot && storedShot.opts.httpMetadata.contentType === 'image/jpeg')
 
-  // Wait for async Jev classifier waitUntil work
+  // Release & wait for async Jev classifier waitUntil work
   assert.equal(waitUntilPromises.length, 1)
+  releaseJev()
   await Promise.all(waitUntilPromises)
+  assert.equal(jevFinished, true)
   assert.equal(jevCalls.length, 1)
   assert.match(jevCalls[0].messages[1].content, /<untrusted_player_report>/)
   assert.doesNotMatch(jevCalls[0].messages[1].content, /<<</)
@@ -497,6 +502,89 @@ test('Jev classifier sanitization strips delimiters, clamps invalid enums, and l
   assert.equal(heur.pipeline_system, 'vehicle_physics')
 })
 
+test('Spot reports without comments stay spot_wrong/bay_geometry despite background session anomalies', async () => {
+  const db = createFakeD1()
+  const jevPrompts = []
+  const env = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    FEEDBACK_DB: db,
+    AI: {
+      async run(_model, input) {
+        jevPrompts.push(input.messages[1].content)
+        const payload = JSON.parse(input.messages[1].content.replace(/^<untrusted_player_report>\n|\n<\/untrusted_player_report>$/g, ''))
+        if (payload.message.includes('tents')) {
+          return {
+            response: JSON.stringify({
+              bucket: 'bug_glitch',
+              pipeline_system: 'hud_ux',
+              canonical_issue: 'Tents obstructing windows and causing UI glitches',
+              severity: 'high',
+            }),
+          }
+        }
+        return {
+          response: JSON.stringify({
+            bucket: 'bug_glitch',
+            pipeline_system: 'hud_ux',
+            canonical_issue: 'Multiple pedestrian glitches affecting spot appearance',
+            severity: 'high',
+          }),
+        }
+      },
+    },
+  }
+  const worker = createWorldWorker()
+  const waitUntil = []
+  const ctx = { waitUntil(p) { waitUntil.push(p) } }
+
+  const makeSpotPayload = (message, street, material) => JSON.stringify({
+    version: 1,
+    meta: { build: 'city-4', bay: true, localRealm: 'sf', release: '02c622eb' },
+    pick: {
+      cell: [521172, 78, 679850],
+      material,
+      distanceM: 14.2,
+      geo: { tile: '0/208_271', street, latLon: [37.784002, -122.408126] },
+    },
+    anomalies: [
+      { kind: 'vehicle_overlap', severity: 'high', summary: 'Vehicles overlapping' },
+      { kind: 'pedestrian_glitch', severity: 'medium', summary: 'Pedestrian sunk 1.2 m below ground' },
+    ],
+    feedback: { category: 'spot', message },
+  })
+
+  for (const [message, street, material] of [
+    ['', '5th St', 6],
+    ['looks at the wall - those tents go over the windows', 'Green St · 721 Green St', 2],
+  ]) {
+    const res = await worker.fetch(new Request('https://voxelwright.world/api/feedback', {
+      method: 'POST',
+      headers: { Origin: 'https://voxelwright.world', 'Content-Type': 'application/json' },
+      body: makeSpotPayload(message, street, material),
+    }), env, ctx)
+    assert.equal(res.status, 202)
+  }
+  await Promise.all(waitUntil)
+
+  assert.equal(jevPrompts.length, 2)
+  assert.doesNotMatch(jevPrompts[0], /background_anomalies/)
+  assert.match(jevPrompts[0], /spot_target_hint/)
+  assert.match(jevPrompts[0], /"looked_at_material":6/)
+
+  const rows = [...db.reports.values()]
+  const emptySpot = rows.find((r) => r.street === '5th St')
+  assert.equal(emptySpot.bucket, 'spot_wrong')
+  assert.equal(emptySpot.pipeline_system, 'bay_geometry')
+  assert.equal(emptySpot.severity, 'medium')
+  assert.equal(emptySpot.canonical_issue, 'Building or road spot looks wrong on 5th St')
+  assert.match(emptySpot.context_json, /"material":6/)
+
+  const tentSpot = rows.find((r) => r.street === 'Green St · 721 Green St')
+  assert.equal(tentSpot.bucket, 'spot_wrong')
+  assert.equal(tentSpot.pipeline_system, 'bay_geometry')
+  assert.equal(tentSpot.canonical_issue, 'Tents obstructing windows and causing UI glitches')
+})
+
 test('D1-only ingestion works without R2 and PATCH /api/admin/hotspots drives open -> promoted -> resolved -> re-open lifecycle', async () => {
   const db = createFakeD1()
   const now = 1_796_630_000
@@ -590,4 +678,141 @@ test('D1-only ingestion works without R2 and PATCH /api/admin/hotspots drives op
   assert.equal(checkData.hotspots[0].github_issue_number, 999)
   assert.equal(checkData.hotspots[0].resolved_release, null)
   assert.equal(checkData.reports[0].context.release, 'abc123def456')
+})
+
+test('D1 context_json preserves commit, session perf summary, client settings, and structured latest anomaly details within 8 KiB', async () => {
+  const db = createFakeD1()
+  const worker = createWorldWorker()
+  const env = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    FEEDBACK_DB: db,
+  }
+  const waitUntil = []
+  const ctx = { waitUntil(p) { waitUntil.push(p) } }
+
+  // 15 anomalies: oldest 3 must be dropped so the 12 most recent (including recent stalls & overlaps) survive intact.
+  const anomalies = []
+  for (let i = 1; i <= 13; i++) {
+    anomalies.push({
+      id: `a-old-${i}`,
+      t: i * 1000,
+      at: `2026-12-07T22:44:${String(i).padStart(2, '0')}.000Z`,
+      kind: 'pedestrian_glitch',
+      severity: 'medium',
+      summary: `Pedestrian #${i} sunk 0.9 m below ground`,
+      where: { cell: [520000 + i, 80, 680000] },
+    })
+  }
+  anomalies.push(
+    {
+      id: 'a-14-stall',
+      t: 126795,
+      at: '2026-12-07T22:46:28.061Z',
+      kind: 'frame_stall',
+      severity: 'medium',
+      summary: 'Frame stall 176 ms (gpu 21.6 ms, bodies 10)',
+      where: { cell: [527133, 79, 676900], tile: '0/210_270', street: 'Mission St' },
+      detail: {
+        gapMs: 176.2,
+        gpuMs: 21.6,
+        cpuMs: 152.4,
+        workCpuMs: 148.1,
+        presentWaitMs: 4.3,
+        scale: 0.85,
+        bodies: 10,
+        loose: 4,
+      },
+    },
+    {
+      id: 'a-15-overlap',
+      t: 127623,
+      at: '2026-12-07T22:46:28.890Z',
+      kind: 'vehicle_overlap',
+      severity: 'high',
+      summary: 'Vehicles overlapping (Caliber Interceptor [living] & Marconi 3 [living], depth 1.20 m)',
+      where: { cell: [527200, 78, 676800] },
+      detail: {
+        penetrationCells: 12.0,
+        streak: 2,
+        a: { id: 1, kind: 'living', name: 'Caliber Interceptor', v: 18.4, road: 42, lane: 1 },
+        b: { id: 2, kind: 'living', name: 'Marconi 3', v: 9.2, road: 42, lane: 1 },
+      },
+    },
+  )
+
+  const form = new FormData()
+  const meta = {
+    version: 1,
+    kind: 'feedback',
+    sessionId: 's-mission-stutter-1',
+    city_id: 'sf',
+    grid_cell: '2109_2706',
+    feedback: { message: 'stutter', category: 'bug' },
+    pick: { cell: [527498, 78, 676520], geo: { tile: '0/210_270', street: 'Mission St · 643 Mission St', latLon: [37.786967, -122.400918] } },
+    meta: {
+      localRealm: 'sf',
+      bay: true,
+      build: 'city-4@84578993fd23',
+      release: '02c622eb00f28811',
+      viewport: [1280, 720],
+      dpr: 2,
+      camera: [52749.8, 7.8, 67652.0, 0.72, -0.05, 70],
+      settings: { graphics: 'performance', scale: 0.85, fov: 70, hour: 14.5, rain: 0, fog: 0.1, hud: 'full' },
+    },
+    summary: {
+      durationS: 139.4,
+      frames: 6120,
+      fpsP50: 60,
+      fpsP95: 38,
+      worstGapMs: 224.3,
+      stalls: 4,
+      distanceM: 1240.5,
+      anomalyCount: 15,
+      highCount: 2,
+      anomaliesByKind: { frame_stall: 4, vehicle_overlap: 2, pedestrian_glitch: 9 },
+    },
+    anomalies,
+  }
+  form.append('meta', JSON.stringify(meta))
+  form.append('trace', new Blob([gzipSync(Buffer.from(JSON.stringify(meta)))], { type: 'application/gzip' }), 'trace.json.gz')
+
+  const res = await worker.fetch(new Request('https://voxels.world/api/feedback', {
+    method: 'POST',
+    headers: { Origin: 'https://voxels.world' },
+    body: form,
+  }), env, ctx)
+  assert.equal(res.status, 202)
+  const postBody = await res.json()
+  await Promise.all(waitUntil)
+
+  const row = db.reports.get(postBody.id)
+  assert.equal(row.build, 'city-4@84578993fd23')
+  assert.ok(new TextEncoder().encode(row.context_json).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES)
+  const parsed = JSON.parse(row.context_json)
+  assert.equal(parsed.sessionId, 's-mission-stutter-1')
+  assert.equal(parsed.commit, '84578993fd23')
+  assert.deepEqual(parsed.client.viewport, [1280, 720])
+  assert.equal(parsed.client.settings.graphics, 'performance')
+  assert.equal(parsed.summary.fpsP50, 60)
+  assert.equal(parsed.summary.fpsP95, 38)
+  assert.equal(parsed.summary.worstGapMs, 224.3)
+  assert.equal(parsed.summary.stalls, 4)
+  assert.equal(parsed.summary.anomaliesByKind.frame_stall, 4)
+
+  // Latest 12 kept, structured (not truncated strings), with full detail intact.
+  assert.equal(parsed.anomalies.length, 12)
+  assert.equal(parsed.anomalies[0].id, 'a-old-4')
+  const stall = parsed.anomalies[10]
+  assert.equal(stall.kind, 'frame_stall')
+  assert.deepEqual(stall.where.cell, [527133, 79, 676900])
+  assert.equal(stall.detail.gapMs, 176.2)
+  assert.equal(stall.detail.gpuMs, 21.6)
+  assert.equal(stall.detail.workCpuMs, 148.1)
+  assert.equal(stall.detail.presentWaitMs, 4.3)
+  assert.equal(stall.detail.bodies, 10)
+  const overlap = parsed.anomalies[11]
+  assert.equal(overlap.kind, 'vehicle_overlap')
+  assert.equal(overlap.detail.penetrationCells, 12)
+  assert.equal(overlap.detail.a.name, 'Caliber Interceptor')
+  assert.equal(overlap.detail.b.name, 'Marconi 3')
 })

@@ -296,6 +296,9 @@ async function runAsyncClassification({ db, env, id, createdAt, reportContext, s
       message: reportContext.message,
       street: spatial.street,
       tile: spatial.tile,
+      material: reportContext.material,
+      distance_m: reportContext.distance_m,
+      near_vehicle: reportContext.near_vehicle,
       anomalies: reportContext.anomalies,
     },
     env,
@@ -374,10 +377,177 @@ async function runAsyncClassification({ db, env, id, createdAt, reportContext, s
   )
 }
 
-function buildBoundedContextJson(meta, spatial, anomalies) {
+const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+const SUMMARY_NUM_KEYS = [
+  'durationS', 'frames', 'fpsP50', 'fpsP95', 'worstGapMs', 'stalls',
+  'distanceM', 'blasts', 'crashes', 'nearMisses', 'vehiclesDriven',
+  'anomalyCount', 'criticalCount', 'highCount',
+]
+
+function finiteNum(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : undefined
+}
+
+function finiteNums(arr, maxLen) {
+  if (!Array.isArray(arr) || !arr.length) return undefined
+  const out = []
+  for (let i = 0; i < arr.length && out.length < maxLen; i++) {
+    const n = finiteNum(arr[i])
+    if (n === undefined) return undefined
+    out.push(n)
+  }
+  return out.length ? out : undefined
+}
+
+function cleanKey(raw, max = 32) {
+  return String(raw ?? '').replace(/[^a-zA-Z0-9_-]+/g, '').slice(0, max)
+}
+
+function sanitizeDetailValue(v, allowNested) {
+  if (typeof v === 'number') return finiteNum(v)
+  if (typeof v === 'boolean') return v
+  if (typeof v === 'string') {
+    const s = sanitizeUntrustedText(v, 96)
+    return s || undefined
+  }
+  if (Array.isArray(v)) {
+    return finiteNums(v, 6)
+  }
+  if (allowNested && v && typeof v === 'object') {
+    const sub = {}
+    let count = 0
+    for (const [k, sv] of Object.entries(v)) {
+      if (BLOCKED_KEYS.has(k) || count >= 12) continue
+      const ck = cleanKey(k, 32)
+      if (!ck || BLOCKED_KEYS.has(ck)) continue
+      const cleanVal = sanitizeDetailValue(sv, false)
+      if (cleanVal !== undefined) {
+        sub[ck] = cleanVal
+        count++
+      }
+    }
+    return count > 0 ? sub : undefined
+  }
+  return undefined
+}
+
+function compactAnomaly(raw, { includeDetail = true, allowNested = true } = {}) {
+  if (typeof raw === 'string') return sanitizeUntrustedText(raw, 180)
+  if (!raw || typeof raw !== 'object') return null
+  const out = {}
+  const id = sanitizeUntrustedText(raw.id ?? '', 32)
+  if (id) out.id = id
+  const t = finiteNum(raw.t)
+  if (t !== undefined) out.t = t
+  const at = sanitizeUntrustedText(raw.at ?? '', 32)
+  if (at) out.at = at
+  const kind = sanitizeUntrustedText(raw.kind ?? '', 40)
+  if (kind) out.kind = kind
+  const severity = sanitizeUntrustedText(raw.severity ?? '', 16)
+  if (severity) out.severity = severity
+  const summary = sanitizeUntrustedText(raw.summary ?? '', 160)
+  if (summary) out.summary = summary
+  if (raw.where && typeof raw.where === 'object') {
+    const where = {}
+    const cell = finiteNums(raw.where.cell, 3)
+    if (cell && cell.length === 3) where.cell = cell
+    const tile = sanitizeUntrustedText(raw.where.tile ?? '', 40)
+    if (tile) where.tile = tile
+    const street = sanitizeUntrustedText(raw.where.street ?? '', 100)
+    if (street) where.street = street
+    if (Object.keys(where).length) out.where = where
+  }
+  if (includeDetail && raw.detail && typeof raw.detail === 'object') {
+    const detail = {}
+    let count = 0
+    for (const [k, v] of Object.entries(raw.detail)) {
+      if (BLOCKED_KEYS.has(k) || count >= 16) continue
+      const ck = cleanKey(k, 32)
+      if (!ck || BLOCKED_KEYS.has(ck)) continue
+      const cleanVal = sanitizeDetailValue(v, allowNested)
+      if (cleanVal !== undefined) {
+        detail[ck] = cleanVal
+        count++
+      }
+    }
+    if (count > 0) out.detail = detail
+  }
+  return Object.keys(out).length ? out : null
+}
+
+function compactSummary(raw) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const out = {}
+  for (const key of SUMMARY_NUM_KEYS) {
+    const n = finiteNum(raw[key])
+    if (n !== undefined) out[key] = n
+  }
+  if (raw.anomaliesByKind && typeof raw.anomaliesByKind === 'object') {
+    const kinds = {}
+    let count = 0
+    for (const [k, v] of Object.entries(raw.anomaliesByKind)) {
+      if (BLOCKED_KEYS.has(k) || count >= 16) continue
+      const ck = cleanSlug(k, 40, '')
+      const n = finiteNum(v)
+      if (ck && n !== undefined && n > 0) {
+        kinds[ck] = Math.round(n)
+        count++
+      }
+    }
+    if (count > 0) out.anomaliesByKind = kinds
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function compactClient(rawMeta) {
+  if (!rawMeta || typeof rawMeta !== 'object') return undefined
+  const out = {}
+  const viewport = finiteNums(rawMeta.viewport, 2)
+  if (viewport && viewport.length === 2) out.viewport = viewport.map((n) => Math.round(n))
+  const dpr = finiteNum(rawMeta.dpr)
+  if (dpr !== undefined) out.dpr = dpr
+  const camera = finiteNums(rawMeta.camera, 6)
+  if (camera && camera.length >= 3) out.camera = camera
+  if (rawMeta.settings && typeof rawMeta.settings === 'object') {
+    const s = rawMeta.settings
+    const settings = {}
+    const graphics = sanitizeUntrustedText(s.graphics ?? '', 24)
+    if (graphics) settings.graphics = graphics
+    const hud = sanitizeUntrustedText(s.hud ?? '', 24)
+    if (hud) settings.hud = hud
+    for (const key of ['scale', 'fov', 'hour', 'rain', 'fog']) {
+      const n = finiteNum(s[key])
+      if (n !== undefined) settings[key] = n
+    }
+    if (Object.keys(settings).length) out.settings = settings
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function extractCodeCommit(meta, build) {
+  const explicit = sanitizeUntrustedText(meta?.meta?.commit ?? meta?.commit ?? '', 40)
+  if (/^[0-9a-f]{7,40}$/i.test(explicit)) return explicit.slice(0, 12).toLowerCase()
+  const m = /@([0-9a-f]{7,40})$/i.exec(String(build ?? ''))
+  return m ? m[1].slice(0, 12).toLowerCase() : undefined
+}
+
+export function buildBoundedContextJson(meta, spatial, anomalies) {
   const pick = meta?.pick && typeof meta.pick === 'object'
     ? {
       cell: Array.isArray(meta.pick.cell) ? meta.pick.cell.slice(0, 3) : undefined,
+      ...(typeof meta.pick.material === 'number' && Number.isFinite(meta.pick.material) ? { material: meta.pick.material } : {}),
+      ...(typeof meta.pick.distanceM === 'number' && Number.isFinite(meta.pick.distanceM) ? { distanceM: meta.pick.distanceM } : {}),
+      ...(meta.pick.nearVehicle && typeof meta.pick.nearVehicle === 'object'
+        ? {
+          nearVehicle: {
+            kind: sanitizeUntrustedText(meta.pick.nearVehicle.kind ?? '', 32) || undefined,
+            name: sanitizeUntrustedText(meta.pick.nearVehicle.name ?? '', 48) || undefined,
+            distanceM: typeof meta.pick.nearVehicle.distanceM === 'number' && Number.isFinite(meta.pick.nearVehicle.distanceM)
+              ? meta.pick.nearVehicle.distanceM
+              : undefined,
+          },
+        }
+        : {}),
       geo: meta.pick.geo && typeof meta.pick.geo === 'object'
         ? {
           tile: spatial.tile,
@@ -387,22 +557,39 @@ function buildBoundedContextJson(meta, spatial, anomalies) {
         : undefined,
     }
     : undefined
-  const base = {
+
+  const sessionId = sanitizeUntrustedText(meta?.sessionId ?? '', 64) || undefined
+  const commit = extractCodeCommit(meta, spatial.build)
+  const summary = compactSummary(meta?.summary)
+  const client = compactClient(meta?.meta)
+  const recent = Array.isArray(anomalies) ? anomalies.slice(-12) : []
+
+  const core = {
     version: typeof meta?.version === 'number' ? meta.version : 1,
+    ...(sessionId ? { sessionId } : {}),
     release: spatial.release_sha,
     build: spatial.build,
+    ...(commit ? { commit } : {}),
     bay: meta?.meta?.bay ?? undefined,
     localRealm: sanitizeUntrustedText(meta?.meta?.localRealm ?? '', 40) || undefined,
     ...(pick ? { pick } : {}),
-    anomalies: anomalies.slice(0, 12).map((a) => sanitizeUntrustedText(typeof a === 'string' ? a : JSON.stringify(a), 180)),
+    ...(client ? { client } : {}),
+    ...(summary ? { summary } : {}),
   }
+
   const encoder = new TextEncoder()
-  let raw = JSON.stringify(base)
-  if (encoder.encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES) return raw
-  base.anomalies = base.anomalies.slice(0, 4).map((a) => a.slice(0, 96))
-  raw = JSON.stringify(base)
-  if (encoder.encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES) return raw
-  return JSON.stringify({ version: base.version, release: base.release, build: base.build })
+  const candidates = [
+    () => ({ ...core, anomalies: recent.map((a) => compactAnomaly(a, { includeDetail: true, allowNested: true })).filter(Boolean) }),
+    () => ({ ...core, anomalies: recent.slice(-8).map((a) => compactAnomaly(a, { includeDetail: true, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: recent.slice(-6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: [] }),
+    () => ({ version: core.version, release: core.release, build: core.build, ...(commit ? { commit } : {}) }),
+  ]
+  for (const buildCandidate of candidates) {
+    const raw = JSON.stringify(buildCandidate())
+    if (encoder.encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES) return raw
+  }
+  return JSON.stringify({ version: core.version, release: core.release, build: core.build })
 }
 
 /**
@@ -450,7 +637,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
 
   const normalizedCategory = category || (hasPin ? 'spot' : 'other')
   const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
-  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(0, 12) : []
+  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(-12) : []
   const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
 
   const r2Meta = {
@@ -591,6 +778,9 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     reportContext: {
       category: normalizedCategory,
       message: storedMessage,
+      material: typeof meta?.pick?.material === 'number' && Number.isFinite(meta.pick.material) ? meta.pick.material : null,
+      distance_m: typeof meta?.pick?.distanceM === 'number' && Number.isFinite(meta.pick.distanceM) ? meta.pick.distanceM : null,
+      near_vehicle: sanitizeUntrustedText(meta?.pick?.nearVehicle?.name ?? '', 48) || null,
       anomalies,
     },
     spatial,

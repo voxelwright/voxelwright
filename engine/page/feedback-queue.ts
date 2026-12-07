@@ -167,7 +167,7 @@ export async function encodeFeedbackUpload(payload: FeedbackMetaShape, endpoint:
     pick: payload.pick ?? null,
     meta: payload.meta,
     summary: payload.summary ?? null,
-    anomalies: Array.isArray(payload.anomalies) ? payload.anomalies.slice(0, 20) : [],
+    anomalies: Array.isArray(payload.anomalies) ? payload.anomalies.slice(-20) : [],
     ...(payload.previousCrash ? { previousCrash: payload.previousCrash } : {}),
   }
 

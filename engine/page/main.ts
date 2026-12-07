@@ -7550,7 +7550,7 @@ async function main() {
   let telemetryPromise: Promise<void> | null = null
   const ensureTelemetry = (): Promise<void> => (telemetryPromise ??= Promise.all([import('./recorder.ts'), import('./feedback.ts')]).then(([{ createRecorder }, { feedbackUi }]) => {
     telemetry = createRecorder({
-      build: 'city-4',
+      build: LOCAL?.commit ? `city-4@${LOCAL.commit}` : 'city-4',
       localRealm: LOCAL?.id ?? null,
       bay: BAY_ON,
       env: () => report.env,
