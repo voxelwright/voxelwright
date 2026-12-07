@@ -622,14 +622,4 @@ export function hoverUniform(hit: VisHit | null): Uint32Array<ArrayBuffer> {
   return hit ? Uint32Array.of(...hit.cell, hit.kind | hit.level << 16 | hit.faceIdx << 20 | 1 << 23) : new Uint32Array(4)
 }
 
-/** Uses the marcher's VIS_SURF_TAG_WGSL. Compare the source plane as well to reject 8-bit tag collisions. */
-export const HOVER_HIGHLIGHT_WGSL = /* wgsl */ `
-fn hoverHighlight(rgb: vec3f, pixel: vec4u, hover: vec4u) -> vec3f {
-  let face = (hover.w >> 20u) & 7u;
-  if (face == 0u || face > 6u || ((pixel.w ^ hover.w) & 0xff0000u) != 0u ||
-      visSurfTag(pixel, true) != visSurfTag(hover, true)) { return rgb; }
-  let axis = (face - 1u) / 2u;
-  if (pixel[axis] != hover[axis]) { return rgb; }
-  return mix(rgb, vec3f(0.45, 1.05, 1.35), 0.35);
-}
-`
+export { HOVER_HIGHLIGHT_WGSL } from './march-shade-wgsl.ts'

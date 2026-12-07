@@ -21,8 +21,8 @@ export const WIRE_SHADOW_CASCADE_RADII: readonly [number, number] = [280, 1024]
 export const WIRE_SHADOW_DEPTH_HALVES: readonly [number, number] = [2400, 3600]
 const INSTANCE_FLOATS = 8 // 2 x vec4f (32 bytes)
 const UNIFORM_FLOATS = 56 // 224 bytes (16-byte aligned)
-const WIRE_SHADOW_UNIFORM_FLOATS = 44 // 176 bytes (3 header vec4 + 2 cascades * 4 vec4, 16-byte aligned)
-export const WIRE_SHADOW_UNIFORM_BYTES = WIRE_SHADOW_UNIFORM_FLOATS * 4
+import { WIRE_SHADOW_STRUCTS_WGSL, WIRE_SHADOW_UNIFORM_BYTES } from './march-shade-wgsl.ts'
+export { WIRE_SHADOW_UNIFORM_BYTES, WIRE_SHADOW_WGSL, wireShadowBindings } from './march-shade-wgsl.ts'
 
 /** Default visual tuning constants (pixels / cells) exposed for tests and calibration. */
 export const CATENARY_DEFAULTS = {
@@ -170,120 +170,7 @@ export interface CatenaryWires {
  *   - `@binding(start + 1)` `wireShadowTex`: `texture_2d_array<f32>`
  *   - `@binding(start + 2)` `wireShadowSamp`: `sampler`
  */
-export function wireShadowBindings(group: number, startBinding = 9): string {
-  return /* wgsl */ `
-@group(${group}) @binding(${startBinding}) var<uniform> wireShadow: WireShadowUniforms;
-@group(${group}) @binding(${startBinding + 1}) var wireShadowTex: texture_2d_array<f32>;
-@group(${group}) @binding(${startBinding + 2}) var wireShadowSamp: sampler;
-`
-}
 
-const WIRE_SHADOW_STRUCTS_WGSL = /* wgsl */ `
-struct WireShadowCascade {
-  // xyz: texel-snapped cascade origin relative to active anchor (cells), w: 1.0 / radius
-  originInvR: vec4f,
-  // xyz: light-space right axis U, w: texelSize (cells)
-  axisUTexel: vec4f,
-  // xyz: light-space up axis V, w: 1.0 / (2.0 * depthHalf)
-  axisVInvDepth: vec4f,
-  // xyz: light-space toward-sun axis S, w: depthHalf (cells)
-  axisSDepthHalf: vec4f,
-}
-
-struct WireShadowUniforms {
-  // x: activeStrength (0..1, 0 = disabled), y: resolution, z: invResolution, w: cascadeBlendFraction
-  params: vec4f,
-  // xyz: unit sun direction (toward sun), w: opticalStrength
-  sunInfo: vec4f,
-  // x: pcfRadiusTexels, y: outerFadeFraction, z: minVisFloor, w: rayPenumbraSlope
-  filterParams: vec4f,
-  cascades: array<WireShadowCascade, 2>,
-}
-`
-
-/**
- * Reusable Safari/Metal-safe WGSL sampling library for analytic overhead catenary wire shadows.
- *
- * Requires `wireShadowBindings(group, startBinding)` in the host shader module (`march-shade.ts`).
- * Uses `textureSampleLevel(..., 0.0)` (safe inside non-uniform branches) with a 4-tap rotated-grid
- * bilinear filter on the coverage-weighted `(cov, cov * wireS)` map, ensuring exact depth recovery
- * across filter edges without empty-texel depth pollution, plus solar angular-diameter penumbra
- * softening by sun-ray distance (`wireS - surfS`).
- *
- * Exports:
- *   - `sampleCatenaryWireShadow(posRelMarch: vec3f, worldNormal: vec3f) -> f32`
- *     Returns direct-sun visibility in `[minVisFloor, 1.0]`; multiply into `sunVis` so shadowed
- *     surfaces, overcast skies, and night frames are never double-darkened.
- */
-export const WIRE_SHADOW_WGSL = /* wgsl */ `
-${WIRE_SHADOW_STRUCTS_WGSL}
-
-fn wireShadowSampleCascade(layer: i32, posRel: vec3f, worldNormal: vec3f) -> f32 {
-  let c = wireShadow.cascades[layer];
-  let rel = (posRel + worldNormal * 0.15) - c.originInvR.xyz;
-  let ndcX = dot(rel, c.axisUTexel.xyz) * c.originInvR.w;
-  let ndcY = dot(rel, c.axisVInvDepth.xyz) * c.originInvR.w;
-  let surfS = dot(rel, c.axisSDepthHalf.xyz);
-  let uvCenter = vec2f(ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5);
-  let invRes = wireShadow.params.z;
-  let pcfStep = wireShadow.filterParams.x * invRes * select(1.0, 0.65, layer > 0);
-  let uvMin = vec2f(invRes * 0.5);
-  let uvMax = vec2f(1.0 - invRes * 0.5);
-
-  let t0 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f(-0.375, -0.875) * pcfStep, uvMin, uvMax), layer, 0.0);
-  let t1 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f( 0.875, -0.375) * pcfStep, uvMin, uvMax), layer, 0.0);
-  let t2 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f(-0.875,  0.375) * pcfStep, uvMin, uvMax), layer, 0.0);
-  let t3 = textureSampleLevel(wireShadowTex, wireShadowSamp, clamp(uvCenter + vec2f( 0.375,  0.875) * pcfStep, uvMin, uvMax), layer, 0.0);
-  let sumCov = t0.x + t1.x + t2.x + t3.x;
-  let sumWS = t0.y + t1.y + t2.y + t3.y;
-
-  var vis = 1.0;
-  if (sumCov > 0.002) {
-    let cov = sumCov * 0.25;
-    let wireS = sumWS / sumCov;
-    let rayDist = wireS - surfS;
-    let downSun = smoothstep(1.0, 6.0, rayDist);
-    let distAtten = 1.0 / (1.0 + max(rayDist - 50.0, 0.0) * wireShadow.filterParams.w);
-    let farRayFade = 1.0 - smoothstep(550.0, 950.0, rayDist);
-    let tau = cov * downSun * distAtten * farRayFade * wireShadow.params.x * wireShadow.sunInfo.w;
-    vis = clamp(exp(-tau), wireShadow.filterParams.z, 1.0);
-  }
-  return vis;
-}
-
-fn sampleCatenaryWireShadow(posRel: vec3f, worldNormal: vec3f) -> f32 {
-  var vis = 1.0;
-  if (wireShadow.params.x > 0.001 && wireShadow.sunInfo.y > 0.03) {
-    let c0 = wireShadow.cascades[0];
-    let rel0 = posRel - c0.originInvR.xyz;
-    let ext0 = max(abs(dot(rel0, c0.axisUTexel.xyz)), abs(dot(rel0, c0.axisVInvDepth.xyz))) * c0.originInvR.w;
-
-    let c1 = wireShadow.cascades[1];
-    let rel1 = posRel - c1.originInvR.xyz;
-    let ext1 = max(abs(dot(rel1, c1.axisUTexel.xyz)), abs(dot(rel1, c1.axisVInvDepth.xyz))) * c1.originInvR.w;
-
-    let margin = max(wireShadow.filterParams.x + 1.0, 2.5) * wireShadow.params.z;
-    let edge = 1.0 - margin;
-    if (ext1 < edge) {
-      let blendStart = max(0.0, edge - wireShadow.params.w);
-      if (ext0 <= blendStart) {
-        vis = wireShadowSampleCascade(0, posRel, worldNormal);
-      } else if (ext0 < edge) {
-        let s0 = wireShadowSampleCascade(0, posRel, worldNormal);
-        let s1 = wireShadowSampleCascade(1, posRel, worldNormal);
-        vis = mix(s0, s1, smoothstep(blendStart, edge, ext0));
-      } else {
-        vis = wireShadowSampleCascade(1, posRel, worldNormal);
-      }
-      let fadeStart = max(0.0, edge - wireShadow.filterParams.y);
-      if (ext1 > fadeStart) {
-        vis = mix(vis, 1.0, smoothstep(fadeStart, edge, ext1));
-      }
-    }
-  }
-  return vis;
-}
-`
 
 /** Light-space orthographic analytic catenary wire shadow caster shader (`rg16float`, additive coverage + weighted sun-offset). */
 export const CATENARY_WIRE_SHADOW_CASTER_WGSL = /* wgsl */ `

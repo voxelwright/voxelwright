@@ -25,25 +25,49 @@ import {
   type SkylineScreenPlacement,
 } from './youtube-skyline.ts'
 
+import {
+  CLUSTER_COUNT,
+  CLUSTER_GOBO_WGSL,
+  CLUSTER_LIGHTS_WGSL,
+  CLUSTER_SHARED_STRUCTS_WGSL as SHARED_STRUCTS_WGSL,
+  CLUSTER_X,
+  CLUSTER_Y,
+  CLUSTER_Z,
+  DEFAULT_CLUSTER_Z_FAR,
+  DEFAULT_CLUSTER_Z_NEAR,
+  GOBO_ATLAS_LAYERS,
+  MAX_CLUSTER_LIGHTS,
+  clusterGoboBindings,
+  clusterLightsBindings,
+  clusterZToDepth,
+  depthToClusterZ,
+} from './march-shade-wgsl.ts'
+
+export {
+  CLUSTER_COUNT,
+  CLUSTER_GOBO_WGSL,
+  CLUSTER_LIGHTS_WGSL,
+  CLUSTER_X,
+  CLUSTER_Y,
+  CLUSTER_Z,
+  DEFAULT_CLUSTER_Z_FAR,
+  DEFAULT_CLUSTER_Z_NEAR,
+  GOBO_ATLAS_LAYERS,
+  MAX_CLUSTER_LIGHTS,
+  clusterGoboBindings,
+  clusterLightsBindings,
+  clusterZToDepth,
+  depthToClusterZ,
+}
+
 export type ClusterVec3 = readonly [number, number, number]
 
-export const CLUSTER_X = 16
-export const CLUSTER_Y = 9
-export const CLUSTER_Z = 24
-export const CLUSTER_COUNT = CLUSTER_X * CLUSTER_Y * CLUSTER_Z
-
-export const MAX_CLUSTER_LIGHTS = 512
 export const MAX_SUPPORTED_CLUSTER_LIGHTS = 1024
 export const MAX_LIGHTS_PER_CLUSTER = 64
 export const CLUSTER_INDEX_POOL_SIZE = CLUSTER_COUNT * 32
 export const CLUSTER_LIGHT_BYTES = 64
 export const CLUSTER_GOBO_BYTES = 32
 export const GOBO_ATLAS_SIZE = 128
-export const GOBO_ATLAS_LAYERS = 8
-
-/** Default clustered depth bounds in cells (5 cells = 0.5 m, 4000 cells = 400 m). */
-export const DEFAULT_CLUSTER_Z_NEAR = 5.0
-export const DEFAULT_CLUSTER_Z_FAR = 4000.0
 
 /** Light category codes matching engine/page/lights.ts + city-scale emissive categories (#601). */
 export const CLUSTER_LIGHT_CAR = 0
@@ -111,34 +135,6 @@ const WG_Z = 4
 const DISPATCH_X = Math.ceil(CLUSTER_X / WG_X)
 const DISPATCH_Y = Math.ceil(CLUSTER_Y / WG_Y)
 const DISPATCH_Z = Math.ceil(CLUSTER_Z / WG_Z)
-
-/**
- * Exact logarithmic depth-to-Z-slice mapping (matching WGSL `depthToClusterZ`).
- * `linearDepth` is positive forward distance along the camera view axis in cells.
- */
-export function depthToClusterZ(
-  linearDepth: number,
-  zNear = DEFAULT_CLUSTER_Z_NEAR,
-  zFar = DEFAULT_CLUSTER_Z_FAR,
-): number {
-  if (linearDepth <= zNear) return 0
-  if (linearDepth >= zFar) return CLUSTER_Z - 1
-  const scale = CLUSTER_Z / Math.log(zFar / zNear)
-  const slice = Math.floor(Math.log(linearDepth / zNear) * scale)
-  return Math.max(0, Math.min(CLUSTER_Z - 1, slice))
-}
-
-/**
- * Exact inverse of `depthToClusterZ`: returns the near-plane depth (cells) of slice boundary `slice`
- * in `[0, CLUSTER_Z]`, matching WGSL `clusterZToDepth`.
- */
-export function clusterZToDepth(
-  slice: number,
-  zNear = DEFAULT_CLUSTER_Z_NEAR,
-  zFar = DEFAULT_CLUSTER_Z_FAR,
-): number {
-  return zNear * Math.pow(zFar / zNear, slice / CLUSTER_Z)
-}
 
 export interface ClusterCameraParams {
   /** Camera eye position in world space (cells). Anchor passed to `beginFrame()` is subtracted automatically. */
@@ -282,343 +278,6 @@ export interface ClusteredLights {
   /** Releases all GPU buffers & textures owned by this clustering module. */
   destroy(): void
 }
-
-/**
- * Generates standard WGSL resource bindings for `CLUSTER_LIGHTS_WGSL` in the chosen bind group.
- * Consumers (`march-shade.ts`, etc.) may call this or declare the four identifiers
- * (`clusterParams`, `clusterLights`, `clusterGrid`, `clusterLightIndices`) at custom slots.
- */
-export function clusterLightsBindings(group = 1, baseBinding = 0): string {
-  return /* wgsl */ `
-@group(${group}) @binding(${baseBinding}) var<uniform> clusterParams: ClusterParams;
-@group(${group}) @binding(${baseBinding + 1}) var<storage, read> clusterLights: array<ClusterLight>;
-@group(${group}) @binding(${baseBinding + 2}) var<storage, read> clusterGrid: array<ClusterCell>;
-@group(${group}) @binding(${baseBinding + 3}) var<storage, read> clusterLightIndices: array<u32>;
-`
-}
-
-/**
- * Generates opt-in WGSL resource bindings for textured gobo beam projection (`CLUSTER_GOBO_WGSL`),
- * layered beside `clusterLightsBindings()` without altering existing 4-binding consumers.
- */
-export function clusterGoboBindings(group = 2, baseBinding = 4): string {
-  return /* wgsl */ `
-@group(${group}) @binding(${baseBinding}) var<storage, read> clusterGobos: array<ClusterGobo>;
-@group(${group}) @binding(${baseBinding + 1}) var clusterGoboAtlas: texture_2d_array<f32>;
-@group(${group}) @binding(${baseBinding + 2}) var clusterGoboSampler: sampler;
-`
-}
-
-const SHARED_STRUCTS_WGSL = /* wgsl */ `
-struct ClusterParams {
-  // xyz: anchor-relative camera eye (cells), w: tanHalf
-  eyeTanHalf: vec4f,
-  // xyz: unit camera forward, w: aspect
-  fwdAspect: vec4f,
-  // xyz: unit camera right, w: zNear (cells)
-  rightNear: vec4f,
-  // xyz: unit camera up, w: zFar (cells)
-  upFar: vec4f,
-  // x: zScale = CLUSTER_Z / log(zFar / zNear), y: 1 / CLUSTER_X, z: 1 / CLUSTER_Y, w: f32(CLUSTER_Z)
-  sliceParams: vec4f,
-  // x: active lightCount, y: maxLightsPerCluster, z: indexPoolCapacity, w: clusterCount
-  counts: vec4u,
-  // x: CLUSTER_X, y: CLUSTER_Y, z: CLUSTER_Z, w: pad
-  dims: vec4u,
-}
-
-struct ClusterLight {
-  // xyz: anchor-relative world position (cells), w: radius (cells)
-  posRange: vec4f,
-  // rgb: linear HDR radiance, w: spotCosOuter (< -1.5 for omnidirectional point light)
-  colorType: vec4f,
-  // xyz: unit spot direction (world space), w: spotCosInner
-  dirInner: vec4f,
-  // x: sourceRadius (cells), y: shadowId / occludeFlag, z: kind, w: flags / pad
-  extra: vec4f,
-}
-
-struct ClusterCell {
-  offset: u32,
-  count: u32,
-}
-`
-
-/**
- * Reusable WGSL 3D clustered light lookup & energy-conserving GGX PBR evaluation library
- * ready for drop-in integration into `march-shade.ts` (Wave 2C).
- *
- * Expects bindings `clusterParams`, `clusterLights`, `clusterGrid`, and `clusterLightIndices`
- * (see `clusterLightsBindings()`).
- */
-export const CLUSTER_LIGHTS_WGSL = /* wgsl */ `
-${SHARED_STRUCTS_WGSL}
-
-const CLUSTER_PI: f32 = 3.14159265359;
-const CLUSTER_INV_PI: f32 = 0.31830988618;
-
-// Logarithmic depth -> Z-slice index in [0, CLUSTER_Z - 1]. Exact match with TS depthToClusterZ.
-fn depthToClusterZ(linearDepth: f32) -> u32 {
-  let zNear = clusterParams.rightNear.w;
-  let zFar = clusterParams.upFar.w;
-  if (linearDepth <= zNear) { return 0u; }
-  if (linearDepth >= zFar) { return clusterParams.dims.z - 1u; }
-  let slice = floor(log(linearDepth / zNear) * clusterParams.sliceParams.x);
-  return u32(clamp(slice, 0.0, f32(clusterParams.dims.z - 1u)));
-}
-
-// Exact inverse of depthToClusterZ: depth (cells) of slice boundary in [0, CLUSTER_Z].
-fn clusterZToDepth(slice: f32) -> f32 {
-  let zNear = clusterParams.rightNear.w;
-  let zFar = clusterParams.upFar.w;
-  return zNear * pow(zFar / zNear, slice / clusterParams.sliceParams.w);
-}
-
-// Screen UV in [0, 1]^2 (top-left origin) and positive linear depth -> (cx, cy, cz).
-fn clusterCoordFor(uv: vec2f, linearDepth: f32) -> vec3u {
-  let cx = u32(clamp(floor(uv.x * f32(clusterParams.dims.x)), 0.0, f32(clusterParams.dims.x - 1u)));
-  let cy = u32(clamp(floor(uv.y * f32(clusterParams.dims.y)), 0.0, f32(clusterParams.dims.y - 1u)));
-  let cz = depthToClusterZ(linearDepth);
-  return vec3u(cx, cy, cz);
-}
-
-// Flat 3D cluster index for screen UV in [0, 1]^2 and positive linear depth (cells).
-fn clusterIndexFor(uv: vec2f, linearDepth: f32) -> u32 {
-  let c = clusterCoordFor(uv, linearDepth);
-  return (c.z * clusterParams.dims.y + c.y) * clusterParams.dims.x + c.x;
-}
-
-// Single-light energy-conserving GGX + Schlick Fresnel + smooth distance windowing:
-//   att = pow(saturate(1 - (d/r)^4), 2) / (d^2 + 1)
-fn evalClusterLightGGX(
-  light: ClusterLight,
-  worldPos: vec3f,
-  N: vec3f,
-  V: vec3f,
-  albedo: vec3f,
-  roughness: f32,
-  metallic: f32,
-) -> vec3f {
-  let toL = light.posRange.xyz - worldPos;
-  let d2 = dot(toL, toL);
-  let radius = max(light.posRange.w, 1e-4);
-  let r2 = radius * radius;
-  if (d2 <= 1e-8 || d2 >= r2) { return vec3f(0.0); }
-
-  let invD = inverseSqrt(d2);
-  let L = toL * invD;
-  let NdotL = max(dot(N, L), 0.0);
-  if (NdotL <= 0.0) { return vec3f(0.0); }
-
-  var spot = 1.0;
-  let cosOuter = light.colorType.w;
-  if (cosOuter > -1.5) {
-    let cosAngle = dot(-L, light.dirInner.xyz);
-    if (cosAngle <= cosOuter) { return vec3f(0.0); }
-    let cosInner = max(light.dirInner.w, cosOuter + 1e-4);
-    let t = clamp((cosAngle - cosOuter) / (cosInner - cosOuter), 0.0, 1.0);
-    spot = t * t * (3.0 - 2.0 * t);
-  }
-
-  // Smooth windowed inverse-square falloff: pow(saturate(1 - (d/r)^4), 2) / (d^2 + 1)
-  let norm2 = d2 / r2;
-  let win = clamp(1.0 - norm2 * norm2, 0.0, 1.0);
-  let att = (win * win) / (d2 + 1.0);
-
-  let NdotV = max(dot(N, V), 1e-4);
-  let hRaw = L + V;
-  let hLen = length(hRaw);
-  let H = select(N, hRaw / hLen, hLen > 1e-5);
-  let NdotH = max(dot(N, H), 0.0);
-  let VdotH = max(dot(V, H), 0.0);
-
-  let r = clamp(roughness, 0.045, 1.0);
-  let alpha = r * r;
-  let a2 = alpha * alpha;
-
-  // Trowbridge-Reitz GGX normal distribution
-  let denomD = NdotH * NdotH * (a2 - 1.0) + 1.0;
-  let D = a2 / max(CLUSTER_PI * denomD * denomD, 1e-7);
-
-  // Height-correlated Smith-GGX visibility (G / (4 * NdotV * NdotL))
-  let visV = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
-  let visL = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
-  let Vis = 0.5 / max(visV + visL, 1e-5);
-
-  // Schlick Fresnel with dielectric F0 = 0.04
-  let m = clamp(metallic, 0.0, 1.0);
-  let f0 = mix(vec3f(0.04), albedo, m);
-  let oneMinusVH = 1.0 - VdotH;
-  let f2 = oneMinusVH * oneMinusVH;
-  let F = f0 + (vec3f(1.0) - f0) * (f2 * f2 * oneMinusVH);
-
-  // Energy-conserving Lambertian diffuse + microfacet specular
-  let kD = (vec3f(1.0) - F) * (1.0 - m);
-  let diffuse = kD * albedo * CLUSTER_INV_PI;
-  let specular = (D * Vis) * F;
-
-  let radiance = light.colorType.rgb * (att * spot);
-  return (diffuse + specular) * radiance * NdotL;
-}
-
-// Evaluates all clustered lights affecting the 3D frustum cluster at (uv, linearDepth).
-fn evalClusteredLightsGGX(
-  worldPos: vec3f,
-  normal: vec3f,
-  viewDir: vec3f,
-  albedo: vec3f,
-  roughness: f32,
-  metallic: f32,
-  uv: vec2f,
-  linearDepth: f32,
-) -> vec3f {
-  if (clusterParams.counts.x == 0u || linearDepth <= 0.0 || linearDepth > clusterParams.upFar.w) {
-    return vec3f(0.0);
-  }
-  let idx = clusterIndexFor(uv, linearDepth);
-  let cell = clusterGrid[idx];
-  if (cell.count == 0u) {
-    return vec3f(0.0);
-  }
-  let N = normalize(normal);
-  let V = normalize(viewDir);
-  var sum = vec3f(0.0);
-  let endIdx = min(cell.offset + cell.count, clusterParams.counts.z);
-  for (var i = cell.offset; i < endIdx; i++) {
-    let lightIdx = clusterLightIndices[i];
-    sum += evalClusterLightGGX(clusterLights[lightIdx], worldPos, N, V, albedo, roughness, metallic);
-  }
-  return sum;
-}
-`
-
-/**
- * Reusable WGSL Textured Gobo Projection extension layered on top of `CLUSTER_LIGHTS_WGSL` (#601).
- *
- * Expects `clusterGobos`, `clusterGoboAtlas`, and `clusterGoboSampler` (see `clusterGoboBindings()`),
- * plus `CLUSTER_LIGHTS_WGSL` and `clusterLightsBindings()` already declared in the module.
- * Uses `textureSampleLevel` exclusively so it is 100% valid inside branches, loops, and compute shaders.
- */
-export const CLUSTER_GOBO_WGSL = /* wgsl */ `
-struct ClusterGobo {
-  // xyz: world-space projector up axis (orienting headlight cutoff / cinema horizon), w: tanHalfSpread (0 = no gobo)
-  upSpread: vec4f,
-  // x: gobo atlas layer (1..7, 0 = none), y: aspect (width / height), z: strength (0..1), w: phase rotation (rad)
-  projection: vec4f,
-}
-
-// Projects worldPos into the light's oriented gobo plane and returns linear RGB transmittance from clusterGoboAtlas.
-fn sampleClusterGobo(light: ClusterLight, gobo: ClusterGobo, worldPos: vec3f) -> vec3f {
-  var tint = vec3f(1.0);
-  let layerF = gobo.projection.x;
-  let tanHalf = gobo.upSpread.w;
-  let strength = clamp(gobo.projection.z, 0.0, 1.0);
-  if (layerF >= 0.5 && tanHalf > 1e-4 && strength > 1e-3) {
-    let fromL = worldPos - light.posRange.xyz;
-    let d2 = dot(fromL, fromL);
-    if (d2 > 1e-6) {
-      let dir = fromL * inverseSqrt(d2);
-      let fwd = normalize(light.dirInner.xyz);
-      let zProj = dot(dir, fwd);
-      if (zProj <= 1e-4) {
-        tint = mix(vec3f(1.0), vec3f(0.0), strength);
-      } else {
-        let refUp = gobo.upSpread.xyz;
-        let altUp = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(fwd.y) > 0.95);
-        let rawR = cross(fwd, refUp);
-        let right = normalize(select(cross(fwd, altUp), rawR, dot(rawR, rawR) > 1e-6));
-        let up = cross(right, fwd);
-
-        let aspect = max(gobo.projection.y, 0.1);
-        var px = dot(dir, right) / (zProj * tanHalf * aspect);
-        var py = dot(dir, up) / (zProj * tanHalf);
-
-        let angle = gobo.projection.w;
-        if (abs(angle) > 1e-4) {
-          let ca = cos(angle);
-          let sa = sin(angle);
-          let rx = px * ca - py * sa;
-          let ry = px * sa + py * ca;
-          px = rx;
-          py = ry;
-        }
-
-        let gUv = vec2f(px * 0.5 + 0.5, 0.5 - py * 0.5);
-        let inX = smoothstep(0.0, 0.04, gUv.x) * (1.0 - smoothstep(0.96, 1.0, gUv.x));
-        let inY = smoothstep(0.0, 0.04, gUv.y) * (1.0 - smoothstep(0.96, 1.0, gUv.y));
-        let edgeMask = inX * inY;
-        let layer = clamp(i32(round(layerF)), 0, ${GOBO_ATLAS_LAYERS - 1});
-        let texRgb = textureSampleLevel(
-          clusterGoboAtlas,
-          clusterGoboSampler,
-          clamp(gUv, vec2f(0.0), vec2f(1.0)),
-          layer,
-          0.0,
-        ).rgb;
-        tint = mix(vec3f(1.0), texRgb * edgeMask, strength);
-      }
-    }
-  }
-  return tint;
-}
-
-// Single-light GGX PBR direct illumination modulated by its projected textured gobo pattern.
-fn evalClusterLightGoboGGX(
-  light: ClusterLight,
-  gobo: ClusterGobo,
-  worldPos: vec3f,
-  N: vec3f,
-  V: vec3f,
-  albedo: vec3f,
-  roughness: f32,
-  metallic: f32,
-) -> vec3f {
-  let base = evalClusterLightGGX(light, worldPos, N, V, albedo, roughness, metallic);
-  if (dot(base, vec3f(1.0)) <= 1e-6 || gobo.projection.x < 0.5) {
-    return base;
-  }
-  return base * sampleClusterGobo(light, gobo, worldPos);
-}
-
-// Evaluates all clustered lights in the pixel's 3D frustum cluster with textured gobo projection.
-fn evalClusteredLightsGoboGGX(
-  worldPos: vec3f,
-  normal: vec3f,
-  viewDir: vec3f,
-  albedo: vec3f,
-  roughness: f32,
-  metallic: f32,
-  uv: vec2f,
-  linearDepth: f32,
-) -> vec3f {
-  if (clusterParams.counts.x == 0u || linearDepth <= 0.0 || linearDepth > clusterParams.upFar.w) {
-    return vec3f(0.0);
-  }
-  let idx = clusterIndexFor(uv, linearDepth);
-  let cell = clusterGrid[idx];
-  if (cell.count == 0u) {
-    return vec3f(0.0);
-  }
-  let N = normalize(normal);
-  let V = normalize(viewDir);
-  var sum = vec3f(0.0);
-  let endIdx = min(cell.offset + cell.count, clusterParams.counts.z);
-  for (var i = cell.offset; i < endIdx; i++) {
-    let lightIdx = clusterLightIndices[i];
-    sum += evalClusterLightGoboGGX(
-      clusterLights[lightIdx],
-      clusterGobos[lightIdx],
-      worldPos,
-      N,
-      V,
-      albedo,
-      roughness,
-      metallic,
-    );
-  }
-  return sum;
-}
-`
 
 const CLUSTER_BOUNDS_WGSL = /* wgsl */ `
 ${SHARED_STRUCTS_WGSL}
