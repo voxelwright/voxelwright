@@ -604,6 +604,21 @@ impl Bodies {
             self.shockwaves.step(dt, &shock_targets, &mut events);
         }
 
+        let ballistic_dust_amount = |mat: u8| -> u32 {
+            match mat {
+                crate::kinds::GLASS => 5,
+                crate::kinds::LAMP => 4,
+                crate::kinds::WOOD | crate::kinds::PLASTER | crate::kinds::LEAVES => 4,
+                crate::kinds::BRICK
+                | crate::kinds::CONCRETE
+                | crate::kinds::ROCK
+                | crate::kinds::ASPHALT
+                | crate::kinds::ROOFING => 3,
+                crate::kinds::STEEL => 3,
+                _ => 2,
+            }
+        };
+
         let mut chip_runs: Vec<Run> = Vec::new();
         for ev in events.drain(..) {
             match ev {
@@ -616,32 +631,113 @@ impl Bodies {
                             (cell[1] as f32 + 0.5).to_bits(),
                             (cell[2] as f32 + 0.5).to_bits(),
                             kind as u32,
-                            1,
+                            ballistic_dust_amount(material(kind)),
                         ],
                     );
                 }
                 crate::ballistics::BallisticEvent::Ricochet { pos, material, .. } => {
                     self.record(
                         DUST,
-                        &[pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits(), material as u32, 2],
+                        &[
+                            pos[0].to_bits(),
+                            pos[1].to_bits(),
+                            pos[2].to_bits(),
+                            material as u32,
+                            ballistic_dust_amount(material),
+                        ],
                     );
                 }
-                crate::ballistics::BallisticEvent::BodyHit { body_id, pos, impulse, .. } => {
-                    let pos = o.heard(pos);
+                crate::ballistics::BallisticEvent::BodyHit { body_id, pos, dir, impulse, energy, is_pierce } => {
+                    let pos = self.origin.heard(pos);
                     if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
                         if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
                             active.hit(bone, pos, impulse, 0.0, false);
                         }
                     } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
                         self.wake_body_and_island(idx);
-                        let b = &mut self.list[idx];
-                        if b.inv_mass > 0.0 {
-                            let r = sub(pos, b.pos);
-                            b.vel = add(b.vel, scale(impulse, b.inv_mass));
-                            b.spin = add(b.spin, b.turn_resist(cross(r, impulse)));
-                            b.still = 0.0;
-                            if let Some(live) = &mut b.live {
-                                if live.rides() { live.impact_cool = live.impact_cool.max(0.45); }
+                        // Refine AABB entry point to the exact struck local voxel via `Body::ray_cell` (#862).
+                        let ray_dir = if dot(dir, dir) > 1e-8 {
+                            unit(dir)
+                        } else if dot(impulse, impulse) > 1e-8 {
+                            unit(impulse)
+                        } else {
+                            [0.0, 0.0, 0.0]
+                        };
+                        let refined = if dot(ray_dir, ray_dir) > 0.5 {
+                            let b = &self.list[idx];
+                            let ray_origin = sub(pos, scale(ray_dir, 0.75));
+                            let max_t = (b.radius * 2.0 + 3.0).max(6.0);
+                            b.ray_cell(ray_origin, ray_dir, 0.0, max_t)
+                                .map(|(t, cell, kind, _)| (add(ray_origin, scale(ray_dir, t)), cell, kind))
+                        } else {
+                            None
+                        };
+                        let hit_pos = refined.map(|(p, _, _)| p).unwrap_or(pos);
+                        {
+                            let b = &mut self.list[idx];
+                            if b.inv_mass > 0.0 {
+                                // Exact `dp = m * dv` for vehicles and heavy bodies; for light loose props
+                                // (< 240 kg), couple at most 3% of deposited kinetic energy into a bounded
+                                // spall/ejecta kick along `ray_dir` (strictly capped under 85 cells/s so
+                                // bullets never tunnel a prop through a 1-cell wall at 120 Hz).
+                                const MAX_PROP_DV: f32 = 85.0;
+                                const MAX_PROP_DSPIN: f32 = 12.0;
+                                let eff_impulse = if b.live.is_none() && energy.is_finite() && energy > 0.0 {
+                                    let mass = 1.0 / b.inv_mass;
+                                    let light_t = 1.0 - (mass / 240.0).clamp(0.0, 1.0);
+                                    if light_t > 0.0 && dot(ray_dir, ray_dir) > 0.5 {
+                                        let spall_mag = (2.0 * mass * 0.03 * light_t * energy).sqrt() * 10.0;
+                                        let base_mag = dot(impulse, impulse).sqrt();
+                                        if spall_mag > base_mag {
+                                            scale(ray_dir, spall_mag)
+                                        } else {
+                                            impulse
+                                        }
+                                    } else {
+                                        impulse
+                                    }
+                                } else {
+                                    impulse
+                                };
+                                let mut dv = scale(eff_impulse, b.inv_mass);
+                                if b.live.is_none() {
+                                    let dv_len = dot(dv, dv).sqrt();
+                                    if dv_len > MAX_PROP_DV {
+                                        dv = scale(dv, MAX_PROP_DV / dv_len);
+                                    }
+                                }
+                                let r = sub(hit_pos, b.pos);
+                                let mut dspin = b.turn_resist(cross(r, eff_impulse));
+                                if b.live.is_none() {
+                                    let ds_len = dot(dspin, dspin).sqrt();
+                                    if ds_len > MAX_PROP_DSPIN {
+                                        dspin = scale(dspin, MAX_PROP_DSPIN / ds_len);
+                                    }
+                                }
+                                b.vel = add(b.vel, dv);
+                                b.spin = add(b.spin, dspin);
+                                b.still = 0.0;
+                                if let Some(live) = &mut b.live {
+                                    if live.rides() { live.impact_cool = live.impact_cool.max(0.45); }
+                                }
+                            }
+                        }
+                        if let Some((hit_world, local_cell, hit_kind)) = refined {
+                            let carved = self.carve_body(body_id, |b, next| {
+                                carve::carve_bullet_cells(b, local_cell, hit_kind, energy, is_pierce, next)
+                            });
+                            if carved == 0 {
+                                let wpos = self.origin.words(hit_world);
+                                self.record(
+                                    DUST,
+                                    &[
+                                        wpos[0],
+                                        wpos[1],
+                                        wpos[2],
+                                        hit_kind as u32,
+                                        ballistic_dust_amount(material(hit_kind)),
+                                    ],
+                                );
                             }
                         }
                     }

@@ -4037,7 +4037,7 @@ async function main() {
     if (!far || far.live) ears?.told(told, moving)
     for (const id of told.broke) { moving.get(id)?.destroy(); moving.delete(id) }
     // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
-    if (!far || far.live) for (const b of told.bursts) { smoke.blast(b.at, b.radius); shocks.push({ at: b.at, radius: b.radius, t: folkClock.now() }); fell.bursts++ }
+    if (!far || far.live) for (const b of told.bursts) { smoke.blast(b.at, b.radius); shocks.push({ at: b.at, radius: b.radius, t: folkClock.now() }); pillars?.onBlast(b.at, b.radius); fell.bursts++ }
     // What the last step moved and this one did not lies where that step left it, not where it was drawn on to.
     if (step) {
       stepped++
@@ -4104,6 +4104,8 @@ async function main() {
         if (nowMs - (hitMap.get(carHit.id) ?? -9999) < 350) continue
         hitMap.set(carHit.id, nowMs)
         streetLife.hitCar(carHit.id, carHit.pos, dir, 'cannon', carHit.normal)
+        debris.spark(carHit.pos, 14, { dir: carHit.normal, speed: 95, spread: 0.65, lasts: 0.4, size: 0.16 })
+        smoke.paint(carHit.pos, [carHit.normal[0] * 14, carHit.normal[1] * 14 + 5, carHit.normal[2] * 14], [0.48, 0.46, 0.44], true)
         const vn = dir[0] * carHit.normal[0] + dir[1] * carHit.normal[1] + dir[2] * carHit.normal[2]
         if (vn < 0 && !far) {
           const speed = dist / stepDt
@@ -4144,17 +4146,58 @@ async function main() {
     }
     if ((!far || far.live) && told.dust.length) {
       const hulks = alive.chunks().filter(chunk => chunk.cutKind === 4)
+      let impactPuffs = 0
+      let steelSparks = 0
       for (const d of told.dust) {
-        if ((d.kind & 15) === 11) {
-          debris.burst(d.at, 1.5, Math.min(40, Math.max(8, d.amount * 2)), [0.06, 0.08, 0.09], 0.11, 1.6, 0.55)
+        const mat = d.kind & 15
+        if (d.kind === (5 | (1 << 8))) {
+          debris.dust(d.at, d.kind, d.amount, [0.88, 0.9, 0.92])
+        } else if (mat === 11) {
+          const nearHulk = hulks.some(chunk => {
+            const at = moving.get(chunk.id)?.pos
+            const radius = Math.max(...chunk.size) / chunk.per * .8
+            return at && Math.hypot(d.at[0] - at[0], d.at[1] - at[1], d.at[2] - at[2]) < radius
+          })
+          const c = hue(d.kind)
+          const glassCol: [number, number, number] = nearHulk
+            ? [0.14, 0.19, 0.22]
+            : [0.55 + c[0] * 0.45, 0.65 + c[1] * 0.35, 0.72 + c[2] * 0.28]
+          debris.burst(d.at, 1.4, Math.min(48, Math.max(10, d.amount * 3)), glassCol, 0.14, 1.8, 0.72, true)
+        } else if (mat === 15) {
+          debris.burst(d.at, 1.2, Math.min(28, Math.max(8, d.amount * 3)), [0.95, 0.90, 0.72], 0.12, 1.5, 0.7, true)
+          if (steelSparks < 8) {
+            steelSparks++
+            debris.spark(d.at, Math.min(12, Math.max(4, d.amount * 2)), { speed: 75, lasts: 0.35, size: 0.14 })
+          }
         } else {
           const nearHulk = hulks.some(chunk => {
             const at = moving.get(chunk.id)?.pos
             const radius = Math.max(...chunk.size) / chunk.per * .8
-            return at && Math.hypot(d.at[0]-at[0],d.at[1]-at[1],d.at[2]-at[2]) < radius
+            return at && Math.hypot(d.at[0] - at[0], d.at[1] - at[1], d.at[2] - at[2]) < radius
           })
           const c = hue(d.kind)
-          debris.dust(d.at, d.kind, d.amount, nearHulk ? HERO_SOOT : [c[0], c[1], c[2]])
+          const col: [number, number, number] = nearHulk ? [HERO_SOOT[0], HERO_SOOT[1], HERO_SOOT[2]] : [c[0], c[1], c[2]]
+          if (mat === 10) {
+            debris.burst(d.at, 1.3, Math.min(32, Math.max(6, d.amount * 3)), col, 0.24, 2.2, 0.55, 'splinter')
+            if (impactPuffs < 6 && d.amount >= 2) {
+              impactPuffs++
+              smoke.paint(d.at, [0, 4, 0], [0.45 + 0.45 * col[0], 0.42 + 0.45 * col[1], 0.36 + 0.45 * col[2]], true)
+            }
+          } else if (mat === 12) {
+            debris.dust(d.at, d.kind, Math.max(3, d.amount), col)
+            if (!nearHulk && steelSparks < 8) {
+              steelSparks++
+              debris.spark(d.at, Math.min(16, Math.max(6, d.amount * 3)), { speed: 95, lasts: 0.40, size: 0.15 })
+            }
+          } else if (mat === 2 || mat === 6 || mat === 7 || mat === 8 || mat === 9) {
+            debris.dust(d.at, d.kind, Math.max(3, d.amount), col)
+            if (impactPuffs < 6) {
+              impactPuffs++
+              smoke.paint(d.at, [0, 3.5, 0], [0.42 + 0.45 * col[0] ** 0.5, 0.42 + 0.45 * col[1] ** 0.5, 0.42 + 0.45 * col[2] ** 0.5], true)
+            }
+          } else {
+            debris.dust(d.at, d.kind, d.amount, col)
+          }
         }
         fell.dust += d.amount
       }
@@ -5112,12 +5155,14 @@ async function main() {
     let from: [number, number, number]
     let vel: [number, number, number]
     let aimDir: [number, number, number]
+    let cannonHit: RayHit | null = null
     let cannonReach = 1200
     if (h) {
       const d = v.forward
       const minAhead = Math.max(0, (h.feet[0] - v.eye[0]) * d[0] + (h.feet[1] + 13 - v.eye[1]) * d[1] + (h.feet[2] - v.eye[2]) * d[2] + 8)
       let hit = rayHit(v.eye, d, 1200)
       if (hit && hit.dist < minAhead) hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, 1200 - minAhead)
+      cannonHit = hit
       const target: V3 = hit ? [hit.pos[0], hit.pos[1], hit.pos[2]] : [v.eye[0] + d[0] * 1200, v.eye[1] + d[1] * 1200, v.eye[2] + d[2] * 1200]
       from = [h.feet[0] + d[0] * 10, h.feet[1] + 13 + d[1] * 10, h.feet[2] + d[2] * 10]
       const toTarget = [target[0] - from[0], target[1] - from[1], target[2] - from[2]]
@@ -5127,13 +5172,32 @@ async function main() {
     } else {
       from = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
       aimDir = unitV(v.forward)
-      cannonReach = rayHit(from, aimDir, 1200)?.dist ?? 1200
+      cannonHit = rayHit(from, aimDir, 1200)
+      cannonReach = cannonHit?.dist ?? 1200
       vel = [aimDir[0] * 420, aimDir[1] * 420, aimDir[2] * 420]
     }
+    const muzzle: V3 = [from[0] - aimDir[0] * 2.5, from[1] - aimDir[1] * 2.5, from[2] - aimDir[2] * 2.5]
+    smoke.glint(muzzle, 3.4)
+    smoke.exhaust(muzzle, aimDir, true, false)
+    smoke.paint(
+      [muzzle[0] + aimDir[0] * 2.5, muzzle[1] + aimDir[1] * 2.5, muzzle[2] + aimDir[2] * 2.5],
+      [aimDir[0] * 36, aimDir[1] * 36 + 6, aimDir[2] * 36],
+      [0.46, 0.45, 0.44],
+      true,
+    )
+    smoke.paint(muzzle, [aimDir[0] * 16, aimDir[1] * 16 + 8, aimDir[2] * 16], [0.34, 0.34, 0.36], true)
+    debris.spark(muzzle, 16, { dir: aimDir, speed: 125, spread: 0.42, lasts: 0.36, size: 0.16 })
     telemetry?.edit({ op: 'shoot', from, speed: vel, radius: 4 })
     mover.postMessage({ ball: { from, speed: vel, radius: 4, kind: 12 | (5 << 8) } } satisfies Ask)
     emitGunshotShock(from, 34)
-    shootFolk(from, aimDir, cannonReach, 'cannon')
+    const folkReach = cannonHit?.npcSeed !== undefined ? cannonReach + 4 : cannonReach
+    const folkHit = shootFolk(from, aimDir, folkReach, 'cannon')
+    if (folkHit) {
+      debris.spark(folkHit.pos, 10, { dir: [-aimDir[0], -aimDir[1], -aimDir[2]], speed: 70, spread: 0.7, lasts: 0.3, size: 0.14 })
+      smoke.paint(folkHit.pos, [aimDir[0] * 18, aimDir[1] * 18 + 6, aimDir[2] * 18], [0.55, 0.52, 0.48], true)
+      knock(folkHit.pos, 14, 18)
+    }
+    if (cannonHit?.car && cannonHit.dist < 18) hitVehicleBody(cannonHit, aimDir, 'cannon')
     // Until the answer says how many bodies there are, there is at least this one to move.
     bodies = Math.max(bodies, 1)
   }
@@ -5519,11 +5583,19 @@ async function main() {
           if (rh) {
             hitVehicleBody(rh, dir, 'rifle')
             if (!folkHit && !rh.car && rh.bodyId) triggerHitmarker(false)
+            if (rh.bodyId === 0 && !rh.car && rh.npcSeed === undefined) {
+              pillars?.onBulletHit(rh.pos, rh.normal, rh.material, caliber)
+            }
           }
           return 0
         },
         shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
-        onRocketHit: (hit, dir) => hitVehicleBody(hit, dir, 'rocket'),
+        onRocketHit: (hit, dir) => {
+          hitVehicleBody(hit, dir, 'rocket')
+          if (hit.bodyId === 0 && !hit.car && hit.npcSeed === undefined) {
+            pillars?.onRocketHit(hit.pos, hit.normal, 12)
+          }
+        },
         beamsFire: (from, dir, power, dt) => {
           fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt })
           emitGunshotShock(from, 16)
@@ -5535,7 +5607,9 @@ async function main() {
             const folkHit = shootFolk(o, d, bh?.npcSeed !== undefined ? bh.dist + 4 : (bh?.dist ?? left), 'laser', { dt })
             if (!bh) break
             if (bounce === 0 && !folkHit && bh.dist > 80) emitGunshotShock(bh.pos, 14)
-            pillars?.onLaserHit(o, bh.pos, bh.normal)
+            if (bh.bodyId === 0 && !bh.car && bh.npcSeed === undefined) {
+              pillars?.onLaserHit(o, bh.pos, bh.normal)
+            }
             hitVehicleBody(bh, d, 'laser')
             left -= bh.dist
             if (!bh.mirror) break

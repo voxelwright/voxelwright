@@ -828,7 +828,7 @@ impl Body {
     /// Marches a ray `(origin, dir)` (in `Origin`-relative cells, with unit `dir`) through this body's local voxel
     /// grid over `[t_min, t_max]`. Returns `(t, cell, kind, world_normal)` for the first solid cell hit, or `None`
     /// when the ray passes only through empty cells (such as a bored tunnel or carved cavity, #356).
-    fn ray_cell(&self, origin: V, dir: V, t_min: f32, t_max: f32) -> Option<(f32, [i32; 3], Kind, V)> {
+    pub(super) fn ray_cell(&self, origin: V, dir: V, t_min: f32, t_max: f32) -> Option<(f32, [i32; 3], Kind, V)> {
         if self.count == 0 || self.size[0] == 0 || self.size[1] == 0 || self.size[2] == 0 {
             return None;
         }
