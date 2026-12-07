@@ -330,7 +330,7 @@ console.log('5. Magazine, KeyR reload, dry-fire clicks, swap cancellation, and R
   const audio = recorder()
   const tools = await createCombatTools(null, 'rgba16float', { combatAudio: audio.proxy }, { seed: 99 })
 
-  tools.select('deagle') // 7 rounds, 35 reserve
+  tools.select('deagle') // 7 rounds, infinite reserve
   for (let i = 0; i < 7; i++) {
     tools.primary(eye, dir, true)
     tools.primary(eye, dir, false)
@@ -350,16 +350,16 @@ console.log('5. Magazine, KeyR reload, dry-fire clicks, swap cancellation, and R
   for (let f = 0; f < 60; f++) tools.update(1 / 60, eye, dir) // 1.0 s < 2.2 s
   tools.select('sixSeven')
   tools.select('deagle')
-  check(!tools.telemetry().reloading && tools.telemetry().mag === 0 && tools.telemetry().reserve === 35, 'weapon swap cancels reload cleanly without consuming reserve')
+  check(!tools.telemetry().reloading && tools.telemetry().mag === 0 && tools.telemetry().reserve === Infinity, 'weapon swap cancels reload cleanly with infinite reserve')
 
-  // Full reload completes cleanly.
+  // Full reload completes cleanly without depleting infinite reserve.
   check(tools.reload() === true, 're-starting reload succeeds')
   for (let f = 0; f < 140; f++) tools.update(1 / 60, eye, dir) // 2.33 s > 2.2 s
-  check(!tools.telemetry().reloading && tools.telemetry().mag === 7 && tools.telemetry().reserve === 28, `reload refills mag from reserve (mag=${tools.telemetry().mag}, reserve=${tools.telemetry().reserve})`)
+  check(!tools.telemetry().reloading && tools.telemetry().mag === 7 && tools.telemetry().reserve === Infinity, `reload refills mag with infinite reserve (mag=${tools.telemetry().mag}, reserve=${tools.telemetry().reserve})`)
 
-  // Clear (world Reset) refills all magazines and reserves.
+  // Clear (world Reset) refills all magazines and keeps infinite reserves.
   tools.clear()
-  check(tools.telemetry().mag === 7 && tools.telemetry().reserve === 35, 'clear() resets firearm ammo & reserves on world Reset')
+  check(tools.telemetry().mag === 7 && tools.telemetry().reserve === Infinity, 'clear() resets firearm mag & infinite reserve on world Reset')
   tools.destroy()
 }
 
