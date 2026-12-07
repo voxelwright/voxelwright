@@ -263,7 +263,7 @@ try {
   if (goldenCheck.ambSky && goldenCheck.ambSky[0] > 1e-4) {
     const brRatio = goldenCheck.ambSky[2] / goldenCheck.ambSky[0]
     console.log(`  golden-hour clear froxel ambSky=[${goldenCheck.ambSky.map((v) => v.toFixed(3)).join(', ')}] (B/R=${brRatio.toFixed(3)})`)
-    check(brRatio <= 1.42, `golden-hour clear froxel sky fill stays cool-slate without blue/violet cast (B/R=${brRatio.toFixed(3)} <= 1.42)`)
+    check(brRatio <= 1.05, `golden-hour clear froxel sky fill stays warm-neutral without blue distance cast (B/R=${brRatio.toFixed(3)} <= 1.05)`)
   }
 
   if (framesDir) {

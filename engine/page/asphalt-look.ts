@@ -18,14 +18,14 @@ export const ASPHALT = {
   /** Whole cells are wrapped by this mask (2048 cells, 204.8 m) before they become floats. */
   wrap: 2047,
   /** Dry roughness where tyres have polished the road most, and where least. */
-  polishedRough: 0.68,
-  unpolishedRough: 0.86,
+  polishedRough: 0.70,
+  unpolishedRough: 0.84,
   /** A crack's albedo against the road's, darkest and lightest, and its roughness. */
-  crackDarkMin: 0.48,
-  crackDarkMax: 0.62,
+  crackDarkMin: 0.58,
+  crackDarkMax: 0.70,
   crackRough: 0.92,
   /** The largest hairline tilt a crack's edge gives the normal (before it is renormalised). */
-  crackTilt: 0.035,
+  crackTilt: 0.025,
   /** Cracks fade in from this many pixels a cell spans, fully over `crackFadeSpan` more. */
   crackFadeFrom: 1.5,
   crackFadeSpan: 4.0,
@@ -71,9 +71,9 @@ function jsSeam(along: number, frAlong: number, across: number, frAcross: number
   const n3 = jsNoise1(along, frAlong, lane, 1, seed + 2)
   const center = 32 + (n1 - 0.5) * 24 + (n2 - 0.5) * 6.5 + (n3 - 0.5) * 2.2
   const d = Math.abs(local - center)
-  const w = 0.52 + 0.28 * jsNoise1(along, frAlong, lane, 2, seed + 3)
-  const line = 1 - jsSmoothstep(w * 0.35, w, d)
-  const seg = jsSmoothstep(segLo, segLo + 0.14, jsNoise1(along, frAlong, lane, 3, seed + 4))
+  const w = 0.22 + 0.10 * jsNoise1(along, frAlong, lane, 2, seed + 3)
+  const line = 1 - jsSmoothstep(w * 0.65, w, d)
+  const seg = jsSmoothstep(segLo, segLo + 0.12, jsNoise1(along, frAlong, lane, 3, seed + 4))
   const patch = jsSmoothstep(0.42, 0.66, jsNoise1(along, frAlong, lane, 6, seed + 5))
   return line * seg * patch
 }
@@ -84,8 +84,8 @@ export function asphaltCrackMask(cellX: number, cellZ: number, fx = 0.5, fz = 0.
   const cz = (cellZ + Math.floor(fz)) & ASPHALT.wrap
   const frx = fx - Math.floor(fx)
   const frz = fz - Math.floor(fz)
-  const sA = jsSeam(cz, frz, cx, frx, 0.60, 31)
-  const sB = jsSeam(cx, frx, cz, frz, 0.70, 41)
+  const sA = jsSeam(cz, frz, cx, frx, 0.62, 31)
+  const sB = jsSeam(cx, frx, cz, frz, 0.72, 41)
   return Math.max(sA, sB)
 }
 
@@ -146,9 +146,9 @@ fn asphSeam(along: i32, frAlong: f32, across: i32, frAcross: f32, segLo: f32, se
   let center = 32.0 + (n1 - 0.5) * 24.0 + (n2 - 0.5) * 6.5 + (n3 - 0.5) * 2.2;
   let signedD = local - center;
   let d = abs(signedD);
-  let w = 0.52 + 0.28 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
-  let line = 1.0 - smoothstep(w * 0.35, w, d);
-  let seg = smoothstep(segLo, segLo + 0.14, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
+  let w = 0.22 + 0.10 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
+  let line = 1.0 - smoothstep(w * 0.65, w, d);
+  let seg = smoothstep(segLo, segLo + 0.12, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
   let patchM = smoothstep(0.42, 0.66, asphNoise1(along, frAlong, lane, 6u, seed + 5u));
   let mask = line * seg * patchM;
   let lip = select(-1.0, 1.0, signedD >= 0.0) * mask * (1.0 - line);
@@ -169,22 +169,24 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
     let w0 = asphNoise(c, fr, 6u, 11u);
     // The 1.6 m lattice settles to its mean before it is a pixel across, so a far hill's sheen does not crawl.
     let w1 = mix(0.5, asphNoise(c, fr, 4u, 12u), clamp(sharp * 8.0, 0.0, 1.0));
-    let wear = smoothstep(0.30, 0.80, w0 * 0.68 + w1 * 0.32);
+    let wear = smoothstep(0.28, 0.82, w0 * 0.55 + w1 * 0.45);
     // Aggregate grain (40 cm lattice): small flecks in colour and sheen where a cell is a pixel or more.
     var grain = 0.0;
     if (grainOn > 0.0) { grain = (asphNoise(c, fr, 2u, 13u) - 0.5) * grainOn; }
-    let worn = mix(${f(ASPHALT.unpolishedRough)}, ${f(ASPHALT.polishedRough)}, wear) + grain * 0.06;
+    let worn = mix(${f(ASPHALT.unpolishedRough)}, ${f(ASPHALT.polishedRough)}, wear) + grain * 0.05;
     var rough = mix(baseRough, min(baseRough, worn), dry);
-    var albedo = baseAlbedo * (1.0 + grain * 0.08 * up) * (1.0 + 0.025 * wear * dry);
+    var albedo = baseAlbedo * (1.0 + grain * 0.07 * up) * (1.0 + 0.02 * wear * dry);
     var tilt = vec2f(0.0);
     if (crackOn > 0.0) {
-      let sA = asphSeam(c.y, fr.y, c.x, fr.x, 0.60, 31u);
-      let sB = asphSeam(c.x, fr.x, c.y, fr.y, 0.70, 41u);
-      let m = max(sA.x, sB.x) * crackOn;
+      let sA = asphSeam(c.y, fr.y, c.x, fr.x, 0.62, 31u);
+      let sB = asphSeam(c.x, fr.x, c.y, fr.y, 0.72, 41u);
+      let lumBase = dot(baseAlbedo, vec3f(0.2126, 0.7152, 0.0722));
+      let paintSoft = 1.0 - 0.60 * smoothstep(0.35, 0.75, lumBase);
+      let m = max(sA.x, sB.x) * crackOn * paintSoft;
       let dark = mix(${f(ASPHALT.crackDarkMin)}, ${f(ASPHALT.crackDarkMax)}, w1);
       albedo = albedo * mix(1.0, dark, m);
       rough = mix(rough, max(rough, ${f(ASPHALT.crackRough)}), m * dry);
-      tilt = vec2f(sA.y, sB.y) * (${f(ASPHALT.crackTilt)} * crackOn * dry);
+      tilt = vec2f(sA.y, sB.y) * (${f(ASPHALT.crackTilt)} * crackOn * dry * paintSoft);
     }
     res.albedo = albedo;
     res.rough = clamp(rough, 0.02, 1.0);

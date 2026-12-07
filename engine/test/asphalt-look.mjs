@@ -146,7 +146,7 @@ test('crack field produces sparse sharp fissures with zero closed contour loops 
     }
   }
   const coverage = hitCount / (N * N)
-  assert.ok(coverage > 0.0005 && coverage < 0.04, `sparse crack coverage ${(coverage * 100).toFixed(2)}% in (0.05%, 4%)`)
+  assert.ok(coverage > 0.0002 && coverage < 0.02, `sparse hairline crack coverage ${(coverage * 100).toFixed(2)}% in (0.02%, 2%)`)
   const loops = countClosedLoops(mask, N)
   assert.equal(loops, 0, `zero closed crack loops/rings (found ${loops})`)
   // Sanity-check the detector itself: a synthetic closed ring must be caught (loops === 1).
