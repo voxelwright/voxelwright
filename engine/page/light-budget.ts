@@ -49,9 +49,13 @@ export const FULL_LIGHT_BUDGET: LightBudget = {
  * off-axis and the behind, and the noise the fewer samples leave is carried by a longer history.
  */
 export const LEAN = {
-  /** `lightsBudget`: 48 lights by importance (a night race stages 88-152), 6 a cluster, 8 in the fog. */
+  /**
+   * `lightsBudget`: 48 lights by importance (a night race stages 88-152), 8 in the fog.
+   * Keep `perCluster` at 64 (`FULL_LIGHT_BUDGET.perCluster`, >= `clusterLights`): truncating per cluster below the staged
+   * count drops lights inconsistently across `16x9x24` frustum cells and creates square shadow/light seams on streets.
+   */
   clusterLights: 48,
-  perCluster: 6,
+  perCluster: 64,
   froxelLights: 8,
   /** `giFarLean`: the medium and coarse cascades re-traced 4 times less often, 4 gather rays, 2 a-trous passes. */
   giFarStride: 4,

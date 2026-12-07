@@ -15,7 +15,9 @@ import {
 export const FEEDBACK_BODY_MAX_BYTES = 5 * 1024 * 1024
 export const FEEDBACK_TRACE_MAX_BYTES = 2 * 1024 * 1024
 export const FEEDBACK_SHOT_MAX_BYTES = 2 * 1024 * 1024
+export const FEEDBACK_CONTEXT_MAX_BYTES = 8192
 export const GRID_CELL_SIZE_CELLS = 250 // 25 m grid cell (1 cell = 10 cm)
+export const VALID_HOTSPOT_STATUSES = new Set(['open', 'promoted', 'resolved', 'ignored'])
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_reports (
@@ -40,6 +42,7 @@ const SCHEMA_STATEMENTS = [
     r2_shot_key TEXT,
     trace_bytes INTEGER NOT NULL DEFAULT 0,
     shot_bytes INTEGER NOT NULL DEFAULT 0,
+    context_json TEXT,
     bucket TEXT,
     pipeline_system TEXT,
     canonical_issue TEXT,
@@ -67,11 +70,16 @@ const SCHEMA_STATEMENTS = [
     last_report_at TEXT NOT NULL,
     latest_shot_key TEXT,
     latest_trace_key TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    github_issue_number INTEGER,
+    resolved_release TEXT,
+    resolved_at TEXT,
     trust_level TEXT NOT NULL DEFAULT 'untrusted',
     updated_at TEXT NOT NULL,
     PRIMARY KEY (city_id, grid_cell)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_hotspots_rank ON feedback_hotspots (city_id, max_severity_rank DESC, report_count DESC, last_report_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_hotspots_status ON feedback_hotspots (status, city_id, max_severity_rank DESC, report_count DESC)`,
 ]
 
 const VALID_CATEGORIES = new Set(['spot', 'bug', 'feature', 'building', 'stuck', 'vehicle', 'perf', 'other'])
@@ -366,15 +374,46 @@ async function runAsyncClassification({ db, env, id, createdAt, reportContext, s
   )
 }
 
+function buildBoundedContextJson(meta, spatial, anomalies) {
+  const pick = meta?.pick && typeof meta.pick === 'object'
+    ? {
+      cell: Array.isArray(meta.pick.cell) ? meta.pick.cell.slice(0, 3) : undefined,
+      geo: meta.pick.geo && typeof meta.pick.geo === 'object'
+        ? {
+          tile: spatial.tile,
+          street: spatial.street,
+          latLon: spatial.lat !== null && spatial.lon !== null ? [spatial.lat, spatial.lon] : undefined,
+        }
+        : undefined,
+    }
+    : undefined
+  const base = {
+    version: typeof meta?.version === 'number' ? meta.version : 1,
+    release: spatial.release_sha,
+    build: spatial.build,
+    bay: meta?.meta?.bay ?? undefined,
+    localRealm: sanitizeUntrustedText(meta?.meta?.localRealm ?? '', 40) || undefined,
+    ...(pick ? { pick } : {}),
+    anomalies: anomalies.slice(0, 12).map((a) => sanitizeUntrustedText(typeof a === 'string' ? a : JSON.stringify(a), 180)),
+  }
+  const encoder = new TextEncoder()
+  let raw = JSON.stringify(base)
+  if (encoder.encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES) return raw
+  base.anomalies = base.anomalies.slice(0, 4).map((a) => a.slice(0, 96))
+  raw = JSON.stringify(base)
+  if (encoder.encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES) return raw
+  return JSON.stringify({ version: base.version, release: base.release, build: base.build })
+}
+
 /**
  * Handles `POST /api/feedback`:
- * Validates multipart/JSON payload, writes trace + screenshot to R2 and metadata + hotspot bump to D1,
+ * Validates multipart/JSON payload, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound),
  * schedules async Jev classification via `ctx.waitUntil`, and returns `202 Accepted` quickly.
  */
 export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = {}) {
   const db = env?.FEEDBACK_DB
-  const r2 = env?.FEEDBACK_R2
-  if (!db || !r2) {
+  const r2 = env?.FEEDBACK_R2 || null
+  if (!db) {
     return { status: 503, body: { error: 'Feedback storage is not configured' } }
   }
 
@@ -406,11 +445,13 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   const id = makeReportId(now)
   const spatial = deriveCityAndCell(meta)
   const datePrefix = createdAt.slice(0, 10)
-  const traceKey = traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
-  const shotKey = shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
+  const traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
+  const shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
 
   const normalizedCategory = category || (hasPin ? 'spot' : 'other')
   const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
+  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(0, 12) : []
+  const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
 
   const r2Meta = {
     cityId: spatial.city_id,
@@ -419,7 +460,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   }
 
   const writes = []
-  if (traceKey && traceBlob) {
+  if (r2 && traceKey && traceBlob) {
     writes.push(
       r2.put(traceKey, traceBlob.bytes, {
         httpMetadata: {
@@ -430,7 +471,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
       }),
     )
   }
-  if (shotKey && shotBlob) {
+  if (r2 && shotKey && shotBlob) {
     writes.push(
       r2.put(shotKey, shotBlob.bytes, {
         httpMetadata: { contentType: shotBlob.contentType },
@@ -460,8 +501,8 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
                id, created_at, city_id, grid_cell, category, message,
                pin_u, pin_v, cell_x, cell_y, cell_z, lat, lon, tile, street,
                release_sha, build, r2_trace_key, r2_shot_key, trace_bytes, shot_bytes,
-               classifier_status, trust_level
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'untrusted')`,
+               context_json, classifier_status, trust_level
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'untrusted')`,
           )
           .bind(
             id,
@@ -485,6 +526,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
             shotKey,
             traceBlob?.bytes.byteLength ?? 0,
             shotBlob?.bytes.byteLength ?? 0,
+            contextJson,
           ),
         db
           .prepare(
@@ -493,10 +535,22 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
                top_bucket, top_pipeline_system, top_canonical_issue,
                sample_lat, sample_lon, sample_tile, sample_street,
                last_report_id, last_report_at, latest_shot_key, latest_trace_key,
-               trust_level, updated_at
-             ) VALUES (?, ?, 1, 1, 'low', ?, 'other', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'untrusted', ?)
+               status, trust_level, updated_at
+             ) VALUES (?, ?, 1, 1, 'low', ?, 'other', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'untrusted', ?)
              ON CONFLICT(city_id, grid_cell) DO UPDATE SET
                report_count = feedback_hotspots.report_count + 1,
+               status = CASE
+                 WHEN feedback_hotspots.status = 'resolved' THEN 'open'
+                 ELSE feedback_hotspots.status
+               END,
+               resolved_release = CASE
+                 WHEN feedback_hotspots.status = 'resolved' THEN NULL
+                 ELSE feedback_hotspots.resolved_release
+               END,
+               resolved_at = CASE
+                 WHEN feedback_hotspots.status = 'resolved' THEN NULL
+                 ELSE feedback_hotspots.resolved_at
+               END,
                sample_lat = COALESCE(excluded.sample_lat, feedback_hotspots.sample_lat),
                sample_lon = COALESCE(excluded.sample_lon, feedback_hotspots.sample_lon),
                sample_tile = COALESCE(excluded.sample_tile, feedback_hotspots.sample_tile),
@@ -537,7 +591,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     reportContext: {
       category: normalizedCategory,
       message: storedMessage,
-      anomalies: Array.isArray(meta?.anomalies) ? meta.anomalies.slice(0, 12) : [],
+      anomalies,
     },
     spatial,
     shotKey,
@@ -561,8 +615,35 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
       grid_cell: spatial.grid_cell,
       traceKey,
       shotKey,
+      storage: { d1: true, r2: Boolean(r2) },
     },
     asyncWork,
+  }
+}
+
+function formatHotspotRow(r) {
+  return {
+    city_id: r.city_id,
+    grid_cell: r.grid_cell,
+    report_count: Number(r.report_count) || 0,
+    max_severity: r.max_severity || 'low',
+    bucket: r.top_bucket || 'other',
+    pipeline_system: r.top_pipeline_system || 'other',
+    canonical_issue: sanitizeUntrustedText(r.top_canonical_issue || '', 120),
+    sample_lat: r.sample_lat ?? null,
+    sample_lon: r.sample_lon ?? null,
+    sample_tile: r.sample_tile ?? null,
+    sample_street: sanitizeUntrustedText(r.sample_street || '', 100) || null,
+    last_report_id: r.last_report_id,
+    last_report_at: r.last_report_at,
+    latest_shot_key: r.latest_shot_key ?? null,
+    latest_trace_key: r.latest_trace_key ?? null,
+    status: r.status || 'open',
+    github_issue_number: r.github_issue_number !== undefined && r.github_issue_number !== null ? Number(r.github_issue_number) : null,
+    resolved_release: r.resolved_release ?? null,
+    resolved_at: r.resolved_at ?? null,
+    updated_at: r.updated_at ?? null,
+    untrusted: true,
   }
 }
 
@@ -587,6 +668,8 @@ export async function queryAdminHotspots(url, env) {
   const pipeline_system = systemRaw && JEV_PIPELINE_SYSTEMS.includes(systemRaw) ? systemRaw : null
   const severityRaw = url.searchParams.get('severity')
   const severity = severityRaw && JEV_SEVERITIES.includes(severityRaw) ? severityRaw : null
+  const statusRaw = url.searchParams.get('status')
+  const hotspotStatus = statusRaw && VALID_HOTSPOT_STATUSES.has(statusRaw) ? statusRaw : null
 
   const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || '50') || 50))
   const offset = Math.max(0, Math.min(10_000, Number(url.searchParams.get('offset') || '0') || 0))
@@ -598,12 +681,14 @@ export async function queryAdminHotspots(url, env) {
   if (bucket) { where.push('top_bucket = ?'); params.push(bucket) }
   if (pipeline_system) { where.push('top_pipeline_system = ?'); params.push(pipeline_system) }
   if (severity) { where.push('max_severity = ?'); params.push(severity) }
+  if (hotspotStatus) { where.push('status = ?'); params.push(hotspotStatus) }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
   const sql = `SELECT
       city_id, grid_cell, report_count, max_severity, top_bucket, top_pipeline_system,
       top_canonical_issue, sample_lat, sample_lon, sample_tile, sample_street,
-      last_report_id, last_report_at, latest_shot_key, latest_trace_key, updated_at
+      last_report_id, last_report_at, latest_shot_key, latest_trace_key,
+      status, github_issue_number, resolved_release, resolved_at, updated_at
     FROM feedback_hotspots
     ${whereSql}
     ORDER BY max_severity_rank DESC, report_count DESC, last_report_at DESC
@@ -613,24 +698,7 @@ export async function queryAdminHotspots(url, env) {
     db.prepare(sql).bind(...params, limit, offset).all(),
   )
 
-  const hotspots = (rowsRes?.results ?? []).map((r) => ({
-    city_id: r.city_id,
-    grid_cell: r.grid_cell,
-    report_count: Number(r.report_count) || 0,
-    max_severity: r.max_severity || 'low',
-    bucket: r.top_bucket || 'other',
-    pipeline_system: r.top_pipeline_system || 'other',
-    canonical_issue: sanitizeUntrustedText(r.top_canonical_issue || '', 120),
-    sample_lat: r.sample_lat ?? null,
-    sample_lon: r.sample_lon ?? null,
-    sample_tile: r.sample_tile ?? null,
-    sample_street: sanitizeUntrustedText(r.sample_street || '', 100) || null,
-    last_report_id: r.last_report_id,
-    last_report_at: r.last_report_at,
-    latest_shot_key: r.latest_shot_key ?? null,
-    latest_trace_key: r.latest_trace_key ?? null,
-    untrusted: true,
-  }))
+  const hotspots = (rowsRes?.results ?? []).map(formatHotspotRow)
 
   let reports = undefined
   if (city_id && grid_cell) {
@@ -640,7 +708,7 @@ export async function queryAdminHotspots(url, env) {
           `SELECT id, created_at, city_id, grid_cell, category, message, pin_u, pin_v,
                   cell_x, cell_y, cell_z, lat, lon, tile, street,
                   bucket, pipeline_system, canonical_issue, severity, classifier_status,
-                  r2_shot_key, r2_trace_key
+                  r2_shot_key, r2_trace_key, context_json
            FROM feedback_reports
            WHERE city_id = ? AND grid_cell = ?
            ORDER BY created_at DESC
@@ -649,28 +717,35 @@ export async function queryAdminHotspots(url, env) {
         .bind(city_id, grid_cell)
         .all(),
     )
-    reports = (repRes?.results ?? []).map((r) => ({
-      id: r.id,
-      created_at: r.created_at,
-      city_id: r.city_id,
-      grid_cell: r.grid_cell,
-      category: r.category,
-      message: sanitizeUntrustedText(r.message || '', 300),
-      pin: r.pin_u !== null && r.pin_v !== null ? [r.pin_u, r.pin_v] : null,
-      cell: r.cell_x !== null && r.cell_y !== null && r.cell_z !== null ? [r.cell_x, r.cell_y, r.cell_z] : null,
-      lat: r.lat ?? null,
-      lon: r.lon ?? null,
-      tile: r.tile ?? null,
-      street: sanitizeUntrustedText(r.street || '', 100) || null,
-      bucket: r.bucket ?? null,
-      pipeline_system: r.pipeline_system ?? null,
-      canonical_issue: sanitizeUntrustedText(r.canonical_issue || '', 120) || null,
-      severity: r.severity ?? null,
-      classifier_status: r.classifier_status,
-      r2_shot_key: r.r2_shot_key ?? null,
-      r2_trace_key: r.r2_trace_key ?? null,
-      untrusted: true,
-    }))
+    reports = (repRes?.results ?? []).map((r) => {
+      let context = null
+      if (typeof r.context_json === 'string' && r.context_json) {
+        try { context = JSON.parse(r.context_json) } catch { context = null }
+      }
+      return {
+        id: r.id,
+        created_at: r.created_at,
+        city_id: r.city_id,
+        grid_cell: r.grid_cell,
+        category: r.category,
+        message: sanitizeUntrustedText(r.message || '', 300),
+        pin: r.pin_u !== null && r.pin_v !== null ? [r.pin_u, r.pin_v] : null,
+        cell: r.cell_x !== null && r.cell_y !== null && r.cell_z !== null ? [r.cell_x, r.cell_y, r.cell_z] : null,
+        lat: r.lat ?? null,
+        lon: r.lon ?? null,
+        tile: r.tile ?? null,
+        street: sanitizeUntrustedText(r.street || '', 100) || null,
+        bucket: r.bucket ?? null,
+        pipeline_system: r.pipeline_system ?? null,
+        canonical_issue: sanitizeUntrustedText(r.canonical_issue || '', 120) || null,
+        severity: r.severity ?? null,
+        classifier_status: r.classifier_status,
+        r2_shot_key: r.r2_shot_key ?? null,
+        r2_trace_key: r.r2_trace_key ?? null,
+        context,
+        untrusted: true,
+      }
+    })
   }
 
   return {
@@ -685,6 +760,91 @@ export async function queryAdminHotspots(url, env) {
       grid_cell,
       hotspots,
       ...(reports !== undefined ? { reports } : {}),
+    },
+  }
+}
+
+/**
+ * Handles `PATCH /api/admin/hotspots`:
+ * Updates lifecycle fields (`status`, `github_issue_number`, `resolved_release`, `resolved_at`)
+ * on a `(city_id, grid_cell)` hotspot during human triage or release resolution.
+ */
+export async function updateHotspotStatus(body, env) {
+  const db = env?.FEEDBACK_DB
+  if (!db) {
+    return { status: 503, body: { error: 'Feedback database is not configured' } }
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { error: 'Body must be a JSON object' } }
+  }
+
+  const city_id = cleanSlug(body.city_id, 40, '')
+  const grid_cell = cleanSlug(body.grid_cell, 48, '')
+  if (!city_id || !grid_cell) {
+    return { status: 400, body: { error: 'city_id and grid_cell are required' } }
+  }
+
+  const nextStatus = String(body.status ?? '').trim().toLowerCase()
+  if (!VALID_HOTSPOT_STATUSES.has(nextStatus)) {
+    return { status: 400, body: { error: 'status must be one of: open, promoted, resolved, ignored' } }
+  }
+
+  let issueNumber = null
+  if (body.github_issue_number !== undefined && body.github_issue_number !== null) {
+    const n = Number(body.github_issue_number)
+    if (!Number.isInteger(n) || n <= 0) {
+      return { status: 400, body: { error: 'github_issue_number must be a positive integer' } }
+    }
+    issueNumber = n
+  }
+
+  const now = new Date().toISOString()
+  const resolvedRelease = nextStatus === 'resolved'
+    ? (sanitizeUntrustedText(body.resolved_release ?? '', 64) || null)
+    : null
+  const resolvedAt = nextStatus === 'resolved'
+    ? (sanitizeUntrustedText(body.resolved_at ?? '', 40) || now)
+    : null
+
+  await withSchema(db, () =>
+    db
+      .prepare(
+        `UPDATE feedback_hotspots
+         SET status = ?,
+             github_issue_number = COALESCE(?, github_issue_number),
+             resolved_release = ?,
+             resolved_at = ?,
+             updated_at = ?
+         WHERE city_id = ? AND grid_cell = ?`,
+      )
+      .bind(nextStatus, issueNumber, resolvedRelease, resolvedAt, now, city_id, grid_cell)
+      .run(),
+  )
+
+  const checkRes = await withSchema(db, () =>
+    db
+      .prepare(
+        `SELECT city_id, grid_cell, report_count, max_severity, top_bucket, top_pipeline_system,
+                top_canonical_issue, sample_lat, sample_lon, sample_tile, sample_street,
+                last_report_id, last_report_at, latest_shot_key, latest_trace_key,
+                status, github_issue_number, resolved_release, resolved_at, updated_at
+         FROM feedback_hotspots
+         WHERE city_id = ? AND grid_cell = ?`,
+      )
+      .bind(city_id, grid_cell)
+      .all(),
+  )
+
+  const row = checkRes?.results?.[0]
+  if (!row) {
+    return { status: 404, body: { error: 'Hotspot not found' } }
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      hotspot: formatHotspotRow(row),
     },
   }
 }

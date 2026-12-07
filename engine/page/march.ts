@@ -7,12 +7,13 @@ import { BUDGET, DEVICE } from './bay.ts'
 import { mark, paceRan, ENV_PROBE_WARMUP, PACE_GPU_ENV_PROBE, PACE_GPU_FROXEL, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_SHADE, PACE_GPU_VIS_TRACE, SHADER_COMPILE } from './pace-probe.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
 import { createComputeSunUpdater, MAX_SUN_TILES, prepareSunTiles, type ComputeSunUpdater, type SunComputeStats } from './sun-compute.ts'
-import { createGtao, type GtaoPass, type GtaoStats, type GtaoTimestampWrites } from './gtao.ts'
+import type { GtaoPass, GtaoStats, GtaoTimestampWrites } from './gtao.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
-import { WIRE_SHADOW_UNIFORM_BYTES, type CatenaryWires } from './catenary-wires.ts'
+import { WIRE_SHADOW_UNIFORM_BYTES } from './march-shade-wgsl.ts'
+import type { CatenaryWires } from './catenary-wires.ts'
 import type { SkyLut } from './sky-lut.ts'
 import type { VoxelGIPass, VoxelGISky } from './gi.ts'
-import { createWorldVoxelizer, type GiEmissiveInput, type WorldVoxelizer } from './gi-world.ts'
+import type { GiEmissiveInput, WorldVoxelizer } from './gi-world.ts'
 import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
@@ -26,7 +27,7 @@ import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettin
 import type { GlowPass, GlowSource, PortalMask, PostFx } from './glow.ts'
 import type { FrameInterpInput, TaaInput, TaaPass } from './taa.ts'
 import type { PhotoConfig, PhotoModePass, PhotoStats } from './photo.ts'
-import { hoverUniform, pickVis0 as pickVis0FromTex, type VisHit } from './wand.ts'
+import type { VisHit } from './wand.ts'
 import { SDF_SCULPT_WGSL, type SdfSculpt } from './sdf-sculpt.ts'
 import { createDecalSystem, DECAL_HEADER_BYTES, DECAL_WGSL, DECALS_BUFFER_BYTES, DecalRingBuffer, MAX_WORLD_DECALS, type DecalSystem, type WorldDecalInput } from './decals.ts'
 import type { Rewind } from './rewind.ts'
@@ -36,7 +37,7 @@ import type { SkylineQuadrantRadiance, SkylineScreenPlacement } from './youtube-
 import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from './water.ts'
 import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
-import { captureBufferFrame, type BufferFrame } from './buffer-qa.ts'
+import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
 
 /**
@@ -1876,12 +1877,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       : Promise.resolve<ComputeSunUpdater | null>(null)
   const makeVoxelizer = () =>
     hasCompute && !behind && giOn
-      ? createWorldVoxelizer(
+      ? import('./gi-world.ts').then(({ createWorldVoxelizer }) => createWorldVoxelizer(
           device,
           world,
           { GLOBALS, sunlitText, LIT_LETTERS, EDITS },
           { globals, looks, sunMap: sunMaps.all },
-        )
+        ))
       : Promise.resolve<WorldVoxelizer | null>(null)
 
   let gtaoMax: [number, number] = [
@@ -2019,7 +2020,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       : Promise.resolve({ mod: null, cls: null, trDay: null, trNight: null, den: null, envDay: null, envNight: null }),
     bootSplitRefl ? createEnvProbe(device, envProbeOpts(requestedEnvProbeSize)) : Promise.resolve<EnvProbe | null>(null),
     bootSunCompute ? makeSunUpdater() : Promise.resolve<ComputeSunUpdater | null>(null),
-    bootGtaoPass ? createGtao(device, gtaoMax, { halfRes: true, temporal: taaMetaOn }) : Promise.resolve<GtaoPass | null>(null),
+    bootGtaoPass ? import('./gtao.ts').then(({ createGtao }) => createGtao(device, gtaoMax, { halfRes: true, temporal: taaMetaOn })) : Promise.resolve<GtaoPass | null>(null),
     bootGi ? makeVoxelizer() : Promise.resolve<WorldVoxelizer | null>(null),
   ])
   const initMirrors = shadeInit.mirrorsPipe
@@ -2221,12 +2222,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let voxelizerLoading: Promise<void> | null = null
   const ensureVoxelizer = () => {
     if (!hasCompute || behind || voxelizer || voxelizerLoading) return
-    voxelizerLoading = createWorldVoxelizer(
+    voxelizerLoading = import('./gi-world.ts').then(({ createWorldVoxelizer }) => createWorldVoxelizer(
       device,
       world,
       { GLOBALS, sunlitText, LIT_LETTERS, EDITS },
       { globals, looks, sunMap: sunMaps.all },
-    ).then(
+    )).then(
       (v) => {
         voxelizer = v
         voxelizer.rebind()
@@ -2484,7 +2485,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const needsPass = !gtaoPass || needW > gtaoMax[0] || needH > gtaoMax[1]
     gtaoGrowing = Promise.all([
       ensureVisDepth(),
-      needsPass ? createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn }) : Promise.resolve<GtaoPass | null>(null),
+      needsPass ? import('./gtao.ts').then(({ createGtao }) => createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn })) : Promise.resolve<GtaoPass | null>(null),
     ]).then(
       ([, nextPass]) => {
         if (nextPass) {
@@ -4117,6 +4118,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (!Number.isFinite(u) || !Number.isFinite(v)) return null
       const px = Math.min(lastRenderW - 1, Math.max(0, Math.floor(u * lastRenderW)))
       const py = Math.min(lastRenderH - 1, Math.max(0, Math.floor(v * lastRenderH)))
+      const { pickVis0: pickVis0FromTex } = await import('./wand.ts')
       return pickVis0FromTex(device, vis0Tex, vis1Tex, [px, py])
     },
     async pickDrawn(u, v) {
@@ -4126,7 +4128,14 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       return hit && material ? { t: hit.hitT / fineScale, material, colour: (hit.kind >> 8) & 255 } : null
     },
     setHoverHighlight(hit) {
-      hoverWords.set(hoverUniform(hit))
+      if (hit) {
+        hoverWords[0] = hit.cell[0]
+        hoverWords[1] = hit.cell[1]
+        hoverWords[2] = hit.cell[2]
+        hoverWords[3] = hit.kind | (hit.level << 16) | (hit.faceIdx << 20) | (1 << 23)
+      } else {
+        hoverWords.fill(0)
+      }
     },
     get sdfSculpt() { return extSdfSculpt },
     setSdfSculpt(sculpt) {
@@ -4281,6 +4290,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (!color || width <= 0 || height <= 0) {
         throw new Error('march.captureBuffers: draw a non-readback frame first or pass color, width, and height')
       }
+      const { captureBufferFrame } = await import('./buffer-qa.ts')
       return captureBufferFrame(device, {
         width,
         height,

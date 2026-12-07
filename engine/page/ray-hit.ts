@@ -33,10 +33,10 @@ export function materialOfKind(kind: number): number {
   return kind & 15
 }
 
-/** True for hard surfaces (`STEEL`, `ROCK`, `CONCRETE`, `ASPHALT`, `GLASS`; never `WATER`). */
+/** True for hard surfaces (`STEEL`, `ROCK`, `CONCRETE`, `ASPHALT`; never `GLASS` or `WATER`). */
 export function isHardMaterial(kind: number): boolean {
   const m = kind & 15
-  return m === MAT.STEEL || m === MAT.ROCK || m === MAT.CONCRETE || m === MAT.ASPHALT || m === MAT.GLASS
+  return m === MAT.STEEL || m === MAT.ROCK || m === MAT.CONCRETE || m === MAT.ASPHALT
 }
 
 /** True for `GLASS` or any `POLISHED` surface that reflects laser beams. */
@@ -63,6 +63,30 @@ export interface StreetCarHit {
   pos: V3
   normal: V3
   dist: number
+  /** Material ID when known (e.g. `MAT.GLASS` for car glass roof/windows, else `MAT.STEEL`). */
+  material?: number
+}
+
+/**
+ * Finds the nearest police unit (`emergency === 'police'`) near a gunfire origin so only
+ * actual police units (never civilian pedestrians) report "Shots fired!" on police radio.
+ */
+export function resolvePoliceRadioTarget(
+  at: readonly number[],
+  cars: Iterable<{ emergency?: string; x: number; y: number; z: number }>,
+  maxRange = 1200,
+): V3 | null {
+  let copAt: V3 | null = null
+  let best = maxRange
+  for (const c of cars) {
+    if (c.emergency !== 'police') continue
+    const d = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2])
+    if (d < best) {
+      best = d
+      copAt = [c.x, c.y + 12, c.z]
+    }
+  }
+  return copAt
 }
 
 export interface PersonRayTarget {
@@ -393,6 +417,7 @@ export function traceWorldRay(
         bodyId: 0,
         mirror: isMirrorKind(kind),
         hard: isHardMaterial(kind),
+        material: materialOfKind(kind),
       }
       break
     }
@@ -423,13 +448,16 @@ export function traceWorldRay(
         const streetCar = input.streetCarOfBody?.(id) ?? null
         const isVeh = !!streetCar || (input.isVehicleBody?.(id) ?? false) || p.lamps !== undefined
         const firstKind = p.born.faces && p.born.faces.length >= 2 ? p.born.faces[1] >>> 16 : 0
+        const vehGlass = isVeh && sy > 0 && (hit.pos[1] - (p.pos[1] - sy * 0.5)) > sy * 0.52
+        const mat = vehGlass ? MAT.GLASS : firstKind ? materialOfKind(firstKind) : (isVeh ? MAT.STEEL : undefined)
         bestHit = {
           pos: hit.pos,
           normal: hit.normal,
           dist: hit.dist,
           bodyId: id,
-          mirror: firstKind ? isMirrorKind(firstKind) : false,
-          hard: isVeh || (firstKind ? isHardMaterial(firstKind) : false),
+          mirror: vehGlass || (firstKind ? isMirrorKind(firstKind) : false),
+          hard: (isVeh && !vehGlass) || (firstKind ? isHardMaterial(firstKind) : false),
+          material: mat,
           ...(streetCar ? { car: { id: streetCar.id, kind: streetCar.kind, living: true } } : {}),
         }
       }
@@ -448,6 +476,7 @@ export function traceWorldRay(
           bodyId: 0,
           mirror: false,
           hard: false,
+          material: 'flesh',
           npcSeed: p.seed,
         }
       }
@@ -458,13 +487,15 @@ export function traceWorldRay(
     const carHit = input.streetRaycast(from, d, best)
     if (carHit && carHit.dist < best) {
       best = carHit.dist
+      const mat = carHit.material ?? MAT.STEEL
       bestHit = {
         pos: carHit.pos,
         normal: carHit.normal,
         dist: carHit.dist,
         bodyId: 0,
-        mirror: false,
-        hard: true,
+        mirror: mat === MAT.GLASS,
+        hard: mat !== MAT.GLASS,
+        material: mat,
         car: { id: carHit.id, kind: carHit.kind, living: carHit.living },
       }
     }

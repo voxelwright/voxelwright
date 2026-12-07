@@ -15,7 +15,8 @@ import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLO
 export const HERO_INSTANCE_BYTES = 1136
 export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
-export const HERO_SOOT = [0.082,0.084,0.090] as const
+import { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
+export { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
 // The inward cowl is below and forward of its backing at the windshield foot.
 export const HERO_COWL_BACKING = [-3, 2, 0] as const
 /** Rest-normal offsets for exterior paint, trim, and fascia whose primary backing is recessed. */
@@ -164,14 +165,7 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
 
 /** Four staggered double pulses per 800 ms cycle. Both the drawn lenses and their light
  * sources consume this frame's bits (side + 2 for blue). */
-export function patrolPulseMask(seconds: number): number {
-  let mask = 0
-  for (let phase = 0; phase < 4; phase++) {
-    const beat = (seconds * 1.25 + phase * 0.25) % 1
-    if (beat <= 0.12 || Math.abs(beat - 0.2) <= 0.06) mask |= 1 << phase
-  }
-  return mask
-}
+
 
 const PATROL_RED: V3 = [1, .02, .015]
 const PATROL_BLUE: V3 = [.03, .12, 1]

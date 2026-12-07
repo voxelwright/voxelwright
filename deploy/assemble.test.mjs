@@ -189,8 +189,10 @@ test('assemble refuses a site build missing its personal page at /', (t) => {
 
 test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with the realm Worker', async () => {
   const prevFeedbackStorage = process.env.FEEDBACK_STORAGE
+  const prevFeedbackR2 = process.env.FEEDBACK_R2
   try {
     delete process.env.FEEDBACK_STORAGE
+    delete process.env.FEEDBACK_R2
     const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
     const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
     assert.equal(personal.name, 'zahynailo')
@@ -203,23 +205,27 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     assert.equal(world.entrypoint, './world-worker.mjs')
     assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather', '/api/feedback', '/api/admin/*'])
     assert.equal(world.env.ASSETS.type, 'assets')
-    assert.equal(world.env.FEEDBACK_DB, undefined)
+    assert.equal(world.env.FEEDBACK_DB.type, 'd1')
+    assert.equal(world.env.FEEDBACK_DB.id, '3b394a2f-5733-4822-bc01-3be5bfc7e57d')
+    assert.equal(world.env.FEEDBACK_DB.name, 'voxelwright-feedback')
+    assert.equal(world.env.AI.type, 'ai')
     assert.equal(world.env.FEEDBACK_R2, undefined)
-    assert.equal(world.env.AI, undefined)
     assert.equal(personal.workersDev, false)
     assert.equal(world.workersDev, false)
 
-    process.env.FEEDBACK_STORAGE = 'on'
-    const worldWithStorage = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
-    assert.equal(worldWithStorage.env.FEEDBACK_DB.type, 'd1')
-    assert.equal(worldWithStorage.env.FEEDBACK_R2.type, 'r2')
-    assert.equal(worldWithStorage.env.AI.type, 'ai')
+    process.env.FEEDBACK_R2 = 'on'
+    const worldWithR2 = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
+    assert.equal(worldWithR2.env.FEEDBACK_DB.type, 'd1')
+    assert.equal(worldWithR2.env.FEEDBACK_R2.type, 'r2')
+    assert.equal(worldWithR2.env.AI.type, 'ai')
 
     const publishScript = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
     assert.match(publishScript, /publish voxelwright https:\/\/voxels\.world dist-world/)
   } finally {
     if (prevFeedbackStorage === undefined) delete process.env.FEEDBACK_STORAGE
     else process.env.FEEDBACK_STORAGE = prevFeedbackStorage
+    if (prevFeedbackR2 === undefined) delete process.env.FEEDBACK_R2
+    else process.env.FEEDBACK_R2 = prevFeedbackR2
   }
 })
 

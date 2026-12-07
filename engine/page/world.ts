@@ -11,16 +11,16 @@ import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate
 import { createVelocityTracker, lookahead, type LookaheadParams } from './perf-mode.ts'
 import { releaseBuffer } from './wasm.ts'
 import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, TidyAnswer, TidyAsk, WorkerAnswer } from './worker.ts'
-import {
-  cableKindToCode,
-  type CableChainPartSpec,
-  type CableSnapRecord,
-  type EqsCandidateRecord,
-  type PancakeEventRecord,
-  type SightSampleRecord,
-  type SteamEventRecord,
-  type StressCreakRecord,
-  type ThrusterPartSpec,
+import { cableKindToCode } from './contraptions-cable.ts'
+import type {
+  CableChainPartSpec,
+  CableSnapRecord,
+  EqsCandidateRecord,
+  PancakeEventRecord,
+  SightSampleRecord,
+  SteamEventRecord,
+  StressCreakRecord,
+  ThrusterPartSpec,
 } from './contraptions.ts'
 import { BAY, end, lookaheadOf, share, silent, TIER } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'

@@ -101,6 +101,8 @@ export interface Input {
   readonly device?: Device
   /** Hears the device used last change. Returns what stops it. */
   onDevice?(hear: (device: Device) => void): () => void
+  /** Hears the pointer lock released by the browser (Escape in play), not by our own exitPointerLock or focus loss. Returns what stops it. */
+  onPointerEscape?(hear: () => void): () => void
   /** Continuous dual-motor haptic feedback while driving; pass null to silence motors. */
   rumble?(telemetry: RumbleTelemetry | null): void
   /** One-shot strong-motor haptic pulse for hill landings, gear upshifts, and crash impacts. */
@@ -503,7 +505,37 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   addEventListener('blur', clearAll)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
   // Escape with the pointer held lets the pointer go, and a browser may not say the key was pressed: the pointer let go calls off the same.
-  document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas) cancel() })
+  let wasLocked = document.pointerLockElement === canvas
+  let programmaticUnlock = false
+  const escapeHearers = new Set<() => void>()
+  const nativeExitPointerLock = typeof document.exitPointerLock === 'function' ? document.exitPointerLock.bind(document) : null
+  if (nativeExitPointerLock) {
+    document.exitPointerLock = () => {
+      if (document.pointerLockElement) programmaticUnlock = true
+      nativeExitPointerLock()
+    }
+  }
+  document.addEventListener('pointerlockchange', () => {
+    const nowLocked = document.pointerLockElement === canvas
+    if (nowLocked) {
+      wasLocked = true
+      programmaticUnlock = false
+      return
+    }
+    if (!wasLocked) return
+    wasLocked = false
+    const wasProgrammatic = programmaticUnlock
+    programmaticUnlock = false
+    cancel()
+    if (wasProgrammatic || still() || top()?.solid || top()?.every) return
+    // Defer one tick so blur / visibilitychange / focus state has settled (e.g. Alt-Tab)
+    // and any synchronous Escape keydown in the same turn runs first.
+    setTimeout(() => {
+      if (document.hidden || !document.hasFocus()) return
+      if (document.pointerLockElement === canvas) return
+      for (const h of escapeHearers) h()
+    }, 0)
+  })
   canvas.addEventListener('mousedown', (e) => {
     pressTaken = false
     if (phone || still() || document.pointerLockElement !== canvas) return
@@ -575,6 +607,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     },
     get device() { return device },
     onDevice(hear) { hearers.add(hear); return () => { hearers.delete(hear) } },
+    onPointerEscape(hear) { escapeHearers.add(hear); return () => { escapeHearers.delete(hear) } },
     rumble(telemetry: RumbleTelemetry | null) { pad.rumble(telemetry) },
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {

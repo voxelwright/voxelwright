@@ -30,6 +30,11 @@ try {
   const result = await page.evaluate(async () => {
     const { openGpu, shader } = await import('/probe/gpu.ts')
     const {
+      FULL_LIGHT_BUDGET,
+      lightBudgetFor,
+      setLightBudget,
+    } = await import('/page/light-budget.ts')
+    const {
       createClusteredLights,
       CLUSTER_X,
       CLUSTER_Y,
@@ -557,6 +562,68 @@ fn fs(vIn: VsOut) -> FragOut {
       }
     }
 
+    // ── Test 5: Dense street overlap under lightsBudget must not drop lights per cluster ──
+    setLightBudget(lightBudgetFor({ giFarLean: false, lightsBudget: true, restirOff: false, giOff: false }))
+    let budgetStats = null
+    try {
+      clustered.beginFrame(0, 0, 0)
+      for (let i = 0; i < 16; i++) {
+        const side = i % 2 === 0 ? -65 : 65
+        const z = -120 - Math.floor(i / 2) * 55
+        clustered.addPoint(side, 40, z, 18.0, 14.0, 9.0, 420, 8.0, 0, CLUSTER_LIGHT_STREET, 0)
+      }
+      const enc = device.createCommandEncoder()
+      clustered.dispatch(enc, { ...cam, eye: [0, 35, 0] })
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+
+      const bCounters = await readBufferU32(clustered.counterBuffer, 4)
+      const bClusteredTex = device.createTexture({
+        size: [W, H],
+        format: 'rgba32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      })
+      const bRefTex = device.createTexture({
+        size: [W, H],
+        format: 'rgba32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      })
+      const rEnc = device.createCommandEncoder()
+      const rPass = rEnc.beginRenderPass({
+        colorAttachments: [
+          { view: bClusteredTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+          { view: bRefTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        ],
+      })
+      rPass.setPipeline(comparePipe)
+      rPass.setBindGroup(0, compareBg)
+      rPass.draw(3)
+      rPass.end()
+      device.queue.submit([rEnc.finish()])
+      await device.queue.onSubmittedWorkDone()
+
+      const bClustPx = await readTextureF32(bClusteredTex, W, H)
+      const bRefPx = await readTextureF32(bRefTex, W, H)
+      bClusteredTex.destroy()
+      bRefTex.destroy()
+
+      let bMaxAbsErr = 0
+      for (let i = 0; i < W * H; i++) {
+        const o = i * 4
+        for (let c = 0; c < 3; c++) {
+          const err = Math.abs(bClustPx[o + c] - bRefPx[o + c])
+          if (err > bMaxAbsErr) bMaxAbsErr = err
+        }
+      }
+      budgetStats = {
+        overflows: bCounters[1],
+        maxPerCluster: bCounters[2],
+        maxAbsErr: bMaxAbsErr,
+      }
+    } finally {
+      setLightBudget(FULL_LIGHT_BUDGET)
+    }
+
     clustered.destroy()
 
     return {
@@ -609,6 +676,7 @@ fn fs(vIn: VsOut) -> FragOut {
         cullGpuMinMs,
         cullGpuMaxMs,
       },
+      test5: budgetStats,
     }
   })
 
@@ -666,6 +734,13 @@ fn fs(vIn: VsOut) -> FragOut {
   check(
     result.canTime && t4.cullGpuMs !== null && t4.cullGpuMs > 0 && t4.cullGpuMs < 5.0,
     `Test 4B timestamp-query cs_cluster_cull (512 lights): median ${t4.cullGpuMs?.toFixed(4) ?? 'n/a'} ms (min ${t4.cullGpuMinMs?.toFixed(4) ?? 'n/a'} ms, max ${t4.cullGpuMaxMs?.toFixed(4) ?? 'n/a'} ms)`,
+  )
+
+  // Test 5: Dense street overlap under lightsBudget
+  const t5 = result.test5
+  check(
+    t5 !== null && t5.overflows === 0 && t5.maxAbsErr < 1e-4,
+    `Test 5 lightsBudget dense overlap (16 street lights): overflows=${t5?.overflows}, maxPerCluster=${t5?.maxPerCluster}, maxAbsErr=${t5?.maxAbsErr.toExponential(2)} (< 1e-4)`,
   )
 } catch (e) {
   failures.push(String(e))

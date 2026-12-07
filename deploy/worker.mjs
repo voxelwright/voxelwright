@@ -15,7 +15,7 @@
 // The site's security headers (#81) live here once: assemble.mjs writes them into dist-world/_headers for the static
 // assets, with the page's inline scripts' hashes in the CSP, and every answer below carries them too.
 import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.mjs'
-import { ingestFeedback, queryAdminHotspots } from './feedback-store.mjs'
+import { ingestFeedback, queryAdminHotspots, updateHotspotStatus } from './feedback-store.mjs'
 import { takesBrotli } from './encoding.mjs'
 
 const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.txt': 'text/plain; charset=utf-8' }
@@ -141,14 +141,27 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
           return jsonAnswer(result.body, result.status)
         }
         if (url.pathname === '/api/admin/hotspots') {
-          if (!readable) {
-            return jsonAnswer({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD' })
+          if (!readable && method !== 'PATCH') {
+            return jsonAnswer({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD, PATCH' })
           }
           const token = request.headers.get('Cf-Access-Jwt-Assertion') || parseCookies(request.headers.get('Cookie')).CF_Authorization || ''
           const verified = await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: true })
           if (!verified.ok) {
             const status = verified.reason === 'unauthorized-principal' ? 403 : 401
             return jsonAnswer({ error: 'Cloudflare Access authentication required', reason: verified.reason }, status, { 'X-Robots-Tag': 'noindex' })
+          }
+          if (method === 'PATCH') {
+            if (!isSameOriginFeedbackPost(request, url)) {
+              return jsonAnswer({ error: 'Cross-origin hotspot update rejected' }, 403, { 'X-Robots-Tag': 'noindex' })
+            }
+            let body
+            try {
+              body = await request.json()
+            } catch {
+              return jsonAnswer({ error: 'Body must be JSON' }, 400, { 'X-Robots-Tag': 'noindex' })
+            }
+            const result = await updateHotspotStatus(body, env)
+            return jsonAnswer(result.body, result.status, { 'X-Robots-Tag': 'noindex' })
           }
           const result = await queryAdminHotspots(url, env)
           return jsonAnswer(result.body, result.status, { 'X-Robots-Tag': 'noindex' })

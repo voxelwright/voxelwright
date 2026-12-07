@@ -99,7 +99,8 @@ type ById<M extends readonly AnyFeature[], Id extends M[number]['id']> = Extract
 type InitOf<F> = F extends Feature<string, infer I> ? I : never
 
 export class FeatureRegistry<const M extends readonly AnyFeature[]> {
-  readonly #manifest: M
+  readonly #manifest: AnyFeature[]
+  readonly #order: readonly string[] | null
   readonly #ctx: EngineContext
   /** The started features, in manifest order, and each phase's share of them. */
   #live: AnyFeature[] = []
@@ -108,14 +109,50 @@ export class FeatureRegistry<const M extends readonly AnyFeature[]> {
   #lights: AnyFeature[] = []
   #overlay: AnyFeature[] = []
 
-  constructor(manifest: M, ctx: EngineContext) {
+  constructor(manifest: M, ctx: EngineContext, order?: readonly string[]) {
     const ids = new Set<string>()
     for (const f of manifest) {
       if (ids.has(f.id)) throw new Error(`feature "${f.id}" is in the manifest twice`)
       ids.add(f.id)
     }
-    this.#manifest = manifest
+    this.#manifest = [...manifest]
+    this.#order = order ? [...order] : null
     this.#ctx = ctx
+  }
+
+  /** Registers an additional lazy-loaded feature into the manifest, preserving canonical order when provided. */
+  register<F extends AnyFeature>(feature: F): F {
+    const existing = this.#manifest.find((x) => x.id === feature.id)
+    if (existing) {
+      if (existing === feature) return feature
+      throw new Error(`feature "${feature.id}" is in the manifest twice`)
+    }
+    this.#manifest.push(feature)
+    if (this.#order) {
+      const rank = (id: string) => { const i = this.#order!.indexOf(id); return i >= 0 ? i : this.#order!.length }
+      this.#manifest.sort((a, b) => rank(a.id) - rank(b.id))
+    }
+    return feature
+  }
+
+  /** Registers (if needed) and starts a dynamically loaded feature with full type safety on its init payload. */
+  registerAndStart<F extends AnyFeature>(feature: F, init: InitOf<F>): F {
+    this.register(feature)
+    if (this.#live.includes(feature)) throw new Error(`feature "${feature.id}" is already started`)
+    feature.init(init, this.#ctx)
+    this.#live = this.#manifest.filter((x) => x === feature || this.#live.includes(x))
+    this.#phases()
+    return feature
+  }
+
+  /** Whether a feature is registered in the manifest (even before it is started). */
+  has(id: string): boolean {
+    return this.#manifest.some((x) => x.id === id)
+  }
+
+  /** Whether a feature (static or dynamically registered) has been started. */
+  started(id: string): boolean {
+    return this.#live.some((f) => f.id === id)
   }
 
   get context(): EngineContext { return this.#ctx }
@@ -125,11 +162,6 @@ export class FeatureRegistry<const M extends readonly AnyFeature[]> {
     const f = this.#manifest.find((x) => x.id === id)
     if (!f) throw new Error(`no feature "${id}" in the manifest`)
     return f as ById<M, Id>
-  }
-
-  /** Whether a feature has been started. */
-  started(id: M[number]['id']): boolean {
-    return this.#live.some((f) => f.id === id)
   }
 
   /** Starts a feature with what it needs. A feature starts once; one whose `init` throws is not started. */

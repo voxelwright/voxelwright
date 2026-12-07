@@ -39,7 +39,7 @@ export const SEVERITY_RANK = Object.freeze({
   low: 1,
 })
 
-const DEFAULT_JEV_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast'
+const DEFAULT_JEV_MODEL = '@cf/ibm-granite/granite-4.0-h-micro'
 const JEV_TIMEOUT_MS = 6000
 
 const SYSTEM_PROMPT = [
@@ -154,9 +154,13 @@ export function normalizeJevClassification(raw, fallbackReport = {}) {
   const fallback = classifyFeedbackHeuristic(fallbackReport)
   if (!obj) return null
 
-  const bucket = JEV_BUCKETS.includes(obj.bucket) ? obj.bucket : fallback.bucket
-  const pipeline_system = JEV_PIPELINE_SYSTEMS.includes(obj.pipeline_system) ? obj.pipeline_system : fallback.pipeline_system
-  const severity = JEV_SEVERITIES.includes(obj.severity) ? obj.severity : fallback.severity
+  const normEnum = (v) => String(v ?? '').trim().toLowerCase()
+  const rawBucket = normEnum(obj.bucket)
+  const rawSys = normEnum(obj.pipeline_system)
+  const rawSev = normEnum(obj.severity)
+  const bucket = JEV_BUCKETS.includes(rawBucket) ? rawBucket : fallback.bucket
+  const pipeline_system = JEV_PIPELINE_SYSTEMS.includes(rawSys) ? rawSys : fallback.pipeline_system
+  const severity = JEV_SEVERITIES.includes(rawSev) ? rawSev : fallback.severity
   const issue = sanitizeUntrustedText(typeof obj.canonical_issue === 'string' ? obj.canonical_issue : '', 100)
   const canonical_issue = issue || fallback.canonical_issue
 

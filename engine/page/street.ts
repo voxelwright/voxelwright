@@ -22,7 +22,7 @@ import type { WheelVehicle } from './wheels.ts'
 import { rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
 import type { WorkerCarveSpec } from './streetfaces.ts'
 import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
-import { intersectRayObb, obbFromBottomCenter, type StreetCarHit } from './ray-hit.ts'
+import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from './ray-hit.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
@@ -1440,6 +1440,8 @@ export function street(o: {
   shocks: readonly Shock[]
   /** Residents currently promoted to authoritative world actors: suppressed here so they never double-render (#164). */
   taken?: { has(seed: number): boolean }
+  /** Residents who have been struck by gunfire/weapons: never calmly film an incident (`panicRole = 'film'`). */
+  injured?: (seed: number) => boolean
   /** Where the cutter cut (main.ts `cut`): the road there is looked at as a blast's is. */
   cuts?: readonly { at: readonly [number, number, number]; radius: number }[]
   /** Where everyone else stands (their feet): people go round them, cars wait for them. */
@@ -2657,11 +2659,14 @@ export function street(o: {
             }
           }
           if (bestTh) {
+            const wasShot = down > 0.05 || Boolean(o.injured?.(seed))
             panicThreat = bestTh
             const maxAge = bestTh.maxAge
             panicEnv = ease(bestTh.age / 0.25) * (1 - ease((bestTh.age - (maxAge - 3)) / 3))
             const u = chance(seed, 513)
-            panicRole = u < 0.45 ? 'flee' : u < 0.65 ? 'shelter' : u < 0.90 ? 'film' : 'glance'
+            panicRole = wasShot
+              ? (u < 0.35 ? 'shelter' : 'flee')
+              : (u < 0.45 ? 'flee' : u < 0.65 ? 'shelter' : u < 0.90 ? 'film' : 'glance')
             mode = panicRole
             panicCounts[panicRole]++
             st!.panicAt ??= seconds
@@ -3249,12 +3254,13 @@ export function street(o: {
       p.running = paceVal > 16.5 && walkingVal > 0.2 ? Math.min(1, (paceVal - 16.5) / 8) : 0
       // Ring 3 skips phone reading & micro-animations; Ring 1 & 2 show posture/reading/umbrella cleanly.
       p.reading = lod <= 2 && !rtReact && !panicRole && ev.still && ev.far && chance(seed, 29) < 0.45 && !hornFlinch ? ease((ev.stood - 2.5) / 1.2) : 0
-      p.filming = panicRole === 'film' ? panicEnv : 0
+      const wasShot = Math.max(down, pr.shockDown) > 0.05 || Boolean(o.injured?.(seed))
+      p.filming = !wasShot && panicRole === 'film' ? panicEnv : 0
       p.robotaxiId = rtReact?.car.id
       p.move = panicRole === 'shelter' && pr.crouched ? { move: NAMED_MOVES.duck, t: Math.max(0.2, seconds - (pr.st?.panicAt ?? seconds)) } : undefined
       p.name = undefined
       p.says = undefined
-      if (rtReact && !panicRole && activeThreats.length === 0) {
+      if (rtReact && !panicRole && !wasShot && activeThreats.length === 0) {
         const svc = serviceOf(rtReact.car)
         const isFilmer = chance(seed, 71) < 0.54
         const phaseIdx = Math.floor((nowPerf + chance(seed, 72) * 10) / 5.5)
@@ -7989,7 +7995,16 @@ export function street(o: {
         const res = intersectRayObb(from, unitDir, best, obbFromBottomCenter([c.x, c.y, c.z], q, c.model.size))
         if (res && res.dist < best) {
           best = res.dist
-          hit = { id: c.id, kind: c.kind, living: false, pos: res.pos, normal: res.normal, dist: res.dist }
+          const glassHit = res.pos[1] > c.y + c.model.size[1] * 0.52
+          hit = {
+            id: c.id,
+            kind: c.kind,
+            living: false,
+            pos: res.pos,
+            normal: res.normal,
+            dist: res.dist,
+            material: glassHit ? MAT.GLASS : MAT.STEEL,
+          }
         }
       }
       for (const c of parked.values()) check(c)
