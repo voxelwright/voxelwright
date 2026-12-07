@@ -48,7 +48,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 - **Time.** 16-sample Halton(2, 3) jitter on the march only. Motion vectors are camera-only; anything drawn by
   raster in front of the march gets the sentinel `(2, 2)` and skips TAA history. GI, SVGF, ReSTIR, clouds and froxels
   each keep their own history; GTAO keeps none and relies on TAA.
-- **What runs.** Default preset `high`. Phones get no GI or ReSTIR. `low` turns off GTAO, dynamic shadows, clouds and
+- **What runs.** Default preset `high`. Phones get no GI or ReSTIR; integrated desktop GPUs (`igpu`, #811) cap the backing canvas at 720p pixel count (921,600 px), disable GI, ReSTIR, GTAO, clouds, froxels, dynamic shadows, sparse visibility and TSR, keep see-through glass with sky/Fresnel reflections, and enable `FAST_SHADE` (compiling out micro-bevel normals, soft sun PCF, legacy openness AO, SSS, and inline secondary reflection traces). `low` turns off GTAO, dynamic shadows, clouds and
   froxels. Built but unused by the page: the sky's SH irradiance, GI's demand passes and specular,
   `evalClusterLightGGX`.
 
