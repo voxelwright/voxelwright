@@ -27,7 +27,7 @@
      cross-fade. -->
 <link rel="preload" href="../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-  @font-face { font-family: "Vox Zakon"; src: url("../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2") format("woff2"); font-display: swap; }
+  @font-face { font-family: "Vox Zakon Loader"; src: url("../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2") format("woff2"); font-display: swap; }
   /* Over everything of the page's own (its controls are 2 to 40), under the site's notice (50). */
   #loading { position: fixed; inset: 0; z-index: 45; overflow: hidden; cursor: progress; touch-action: none; background: linear-gradient(var(--sky0, #72aee8), var(--sky1, #839db4) 40%, var(--sky2, #848583)); }
   #loading canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -47,7 +47,7 @@
   #loading:not([data-loader=fog]) .bar { display: block; }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
   #loading .card { position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: grid; gap: 8px; min-width: 210px; padding: 12px 14px 13px; border-radius: 12px; background: rgba(12, 16, 22, 0.66); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(8, 12, 18, 0.28); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; transition: opacity 0.4s ease-out, translate 0.4s ease-out; }
-  #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; }
+  #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; }
   #loading p { margin: 0; font: 500 13px/1.3 -apple-system, system-ui, sans-serif; color: #cfd6df; }
   #loading p.next { animation: loading-say 0.22s ease-out; }
   /* One cell for each stage, lit as it ends: the stage in hand breathes. */
