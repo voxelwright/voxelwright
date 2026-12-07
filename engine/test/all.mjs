@@ -60,6 +60,8 @@ let checks = [
   ['intro-hud-rules', 'node', ['test/intro-hud-rules.mjs'], false, here, { noCore: true }],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['res-governor', 'node', ['test/res-governor.mjs'], false, here, { noCore: true }],
+  ['auto-detect', 'node', ['test/auto-detect.mjs'], false, here, { noCore: true }],
+  ['gpu-probe', 'node', ['test/gpu-probe.mjs'], true, here, { noCore: true }],
   ['graphics-setup', 'node', ['test/graphics-setup.mjs'], false, here, { noCore: true }],
   ['light-budget', 'node', ['test/light-budget.mjs'], false, here, { noCore: true }],
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],

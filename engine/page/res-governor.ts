@@ -166,6 +166,10 @@ export interface Governor {
   /** The smoothed GPU cost per unit of scale squared, ms, and of the output-size passes, ms (0 before a sample). */
   readonly costPerScale2: number
   readonly fixedMs: number
+  /** Active minimum render scale floor (`driveMin` in `drive` role when set, else `range.min`). */
+  readonly floor: number
+  /** Smoothed share (`0..1`) of recent non-calm frames whose interval exceeded `budgetMs * lateFactor`. */
+  readonly lateShare: number
   readonly range: GovernorRange
   setRange(range: GovernorRange): void
   /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Ignored while pinned. */
@@ -240,6 +244,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   }
 
   const driveClocked = (f: GovernorFrame): boolean => {
+    lateness(f)
     const w = want(f.budgetMs)
     let changed = false
     if (panic) {
@@ -362,6 +367,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get clocked() { return clocked },
     get costPerScale2() { return k },
     get fixedMs() { return fixed },
+    get floor() { return floor() },
+    get lateShare() { return late },
     get range() { return r },
     get pinned() { return pinned },
     setRange(next: GovernorRange) {
