@@ -798,7 +798,6 @@ export function createEntry(o: EntryNeeds): EntryController {
       resolvePending = null
     }
     cancelRun = cleanup
-    state = 'going'
     setGoing(true)
     arriving(true)
     times.went = performance.now()
@@ -870,6 +869,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       return { cx: p.cx + (q.cx - p.cx) * e, cz: p.cz + (q.cz - p.cz) * e, yaw: p.yaw + turnTo(p.yaw, q.yaw) * e, tilt: p.tilt + (q.tilt - p.tilt) * e, span: p.span * Math.pow(q.span / p.span, e) }
     }
     show(a.from, 1)
+    // Enter `'going'` only once the camera is placed at the overhead map (`show(a.from, 1)`), never while awaiting deferred `map.bin` (#840).
+    state = 'going'
 
     await new Promise<void>((resolve) => {
       resolvePending = resolve
