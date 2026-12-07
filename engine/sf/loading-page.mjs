@@ -55,7 +55,16 @@ export const loaderPage = ({ root, name, release, put, say = console.log }) => {
   if (cards && cards.release !== release) say(`  sf/loaders/postcards.json was made from release ${cards.release.slice(0, 12)}, not this build's ${release.slice(0, 12)}: make it again if the city changed`)
   if (carried) say(`  loader: podium ${podium ? Object.keys(podium).join(' and ') : 'none'}, ${postcards?.cards.length ?? 0} postcards, ${(carried / 1048576).toFixed(2)} MB in all`)
   const escaped = name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-  return readFileSync(join(root, 'page/loading.html'), 'utf8')
+  // Inline the 4 KB Vox Zakon display font as a data URI so the loading card renders on byte 0 with zero FOIT/RTT.
+  const zakonPath = join(root, 'kit/fonts/vox-zakon/vox-zakon-400-normal.woff2')
+  const zakonData = existsSync(zakonPath) ? `data:font/woff2;base64,${readFileSync(zakonPath).toString('base64')}` : null
+  let html = readFileSync(join(root, 'page/loading.html'), 'utf8')
+  if (zakonData) {
+    html = html
+      .replace(/<link rel="preload" href="\.\.\/kit\/fonts\/vox-zakon\/vox-zakon-400-normal\.woff2"[^>]*>\n?/, '')
+      .replace('url("../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2")', `url("${zakonData}")`)
+  }
+  return html
     .replaceAll('{{name}}', () => escaped)
     .replace('/*pictures*/null', () => JSON.stringify(pictures))
     .replace('/*podium*/null', () => JSON.stringify(podium))

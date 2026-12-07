@@ -43,6 +43,8 @@ export interface Local extends Realm {
   kept?: { file: string; at: [number, number, number]; yaw?: number; /** Set down at the kerb of a street near `at`, not at it (main.ts `kerbside`). */ kerb?: boolean }[]
   /** Where the world's tiles come from: a release pointer beside the page (sf/release.md), read once a page load. */
   release?: string
+  /** Build-inlined release pointer (sf/build.mjs), eliminating the cold-boot current.json RTT before manifest fetch. */
+  pinned?: { version: number; release: string; manifest: string }
   /** The eye's angle from top to bottom, degrees, where the address does not say. */
   fov?: number
   /**

@@ -151,6 +151,7 @@ export function writeLanding({ out, page, realm, script, pointer, manifest, grap
   const landing = { ...record, ...(packs ? { packs } : {}) }
   const html = page
     .replace('<html lang="en">', `<html lang="en" data-squeezed="gzip" data-play="${PLAY}">`)
+    .replace(/<!--vw-preloads-->[\s\S]*?<!--\/vw-preloads-->/, '')
     .replace(/<link rel="modulepreload" href="[^"]+">/, `<link rel="modulepreload" href="./assets/${script}">`)
     .replace(/<script type="application\/json" id="realm">[\s\S]*?<\/script>/, () => `<script type="application/json" id="realm">${JSON.stringify(landing).replace(/</g, '\\u003c')}</script>`)
     .replace(/<script type="module" src="[^"]+">/, `<script type="module" src="./assets/${script}">`)
