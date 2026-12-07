@@ -12,16 +12,7 @@
 //           rgba16float target (.r = AO, .g = linear depth edge key, .ba = view normal XY).
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 
-/** Jimenez 2016 multi-bounce ambient occlusion approximation for downstream lighting shaders. */
-export const GTAO_WGSL = /* wgsl */ `
-fn gtaoMultiBounce(visibility: f32, albedo: vec3f) -> vec3f {
-  let a = 2.0404 * albedo - vec3f(0.3324);
-  let b = -4.7951 * albedo + vec3f(0.6417);
-  let c = 2.7552 * albedo + vec3f(0.6903);
-  let x = clamp(visibility, 0.0, 1.0);
-  return max(vec3f(x), ((x * a + b) * x + c) * x);
-}
-`
+export { GTAO_WGSL } from './march-shade-wgsl.ts'
 
 export interface GtaoProjParams {
   /** Tangent of half the vertical field of view (`camera.tanHalf`). */

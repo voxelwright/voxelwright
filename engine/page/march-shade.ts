@@ -14,14 +14,21 @@ import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
-import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
-import { CLUSTER_GOBO_WGSL, clusterGoboBindings } from './lights-cluster.ts'
-import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
-import { WIRE_SHADOW_WGSL, wireShadowBindings } from './catenary-wires.ts'
-import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
-import { HOVER_HIGHLIGHT_WGSL } from './wand.ts'
-import { GTAO_WGSL } from './gtao.ts'
-import { NIGHT_SURFACE_WGSL } from './restir.ts'
+import {
+  CLUSTER_GOBO_WGSL,
+  DYNAMIC_SHADOW_WGSL,
+  GTAO_WGSL,
+  HOVER_HIGHLIGHT_WGSL,
+  NIGHT_SURFACE_WGSL,
+  SHADER_PROBE_FIND_WGSL,
+  SHADER_PROBE_STRUCTS_WGSL,
+  SKY_LUT_WGSL,
+  WIRE_SHADOW_WGSL,
+  clusterGoboBindings,
+  dynamicShadowBindings,
+  skyLutBindings,
+  wireShadowBindings,
+} from './march-shade-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */

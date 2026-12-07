@@ -10,7 +10,7 @@
 import { shader } from '../probe/gpu.ts'
 import type { GlowSource } from './glow.ts'
 import type { DofSettings, GlowLookInput, LookBuffers, LookThemeId } from './looks.ts'
-import { halton64Jitter, halton64JitterNdc } from './taa.ts'
+import { halton64Jitter, halton64JitterNdc } from './taa-config.ts'
 
 export const PHOTO_MIN_SAMPLES = 32
 export const PHOTO_MAX_SAMPLES = 64

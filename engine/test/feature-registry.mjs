@@ -56,6 +56,24 @@ ok('phases run in manifest order, only for features that define them', () => {
   assert.throws(() => new FeatureRegistry([a, a], { frame, perf: null }), /twice/)
 })
 
+ok('dynamically registered features preserve canonical order and prevent double-start', () => {
+  const log = []
+  const mk = (id) => ({ id, init: () => log.push(`init ${id}`), onTick: () => log.push(`tick ${id}`), destroy: () => log.push(`destroy ${id}`) })
+  const a = mk('a'), b = mk('b'), c = mk('c')
+  const frame = emptyFrame()
+  const reg = new FeatureRegistry([a, c], { frame, perf: { tier: 'desktop', mode: 'performance', profile: null } }, ['a', 'b', 'c'])
+  reg.start('c', undefined)
+  assert.equal(reg.has('b'), false)
+  reg.registerAndStart(b, undefined)
+  assert.equal(reg.has('b'), true)
+  assert.equal(reg.started('b'), true)
+  reg.start('a', undefined)
+  assert.throws(() => reg.registerAndStart(b, undefined), /already started/)
+  log.length = 0
+  reg.tick()
+  assert.deepEqual(log, ['tick a', 'tick b', 'tick c'])
+})
+
 ok('the frame rate locks drawing and sets the mode; motion blur is its own kept strength', () => {
   const blur = []
   const store = new Map()

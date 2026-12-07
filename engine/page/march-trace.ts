@@ -6,7 +6,7 @@
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
-import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
+import { SKY_LUT_WGSL, skyLutBindings } from './march-shade-wgsl.ts'
 
 export interface TraceCodeDeps {
   GLOBALS: string
