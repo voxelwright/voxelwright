@@ -12,6 +12,8 @@ import {
   type PillarResult,
   type PillarWasmCore,
 } from './contraptions.ts'
+import { mergeRows, planTidy, type MergeCore } from './tidy.ts'
+import type { Edit } from './edits.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
 export type { DrainedPillarEvents, PillarCommand, PillarResult, PillarWasmCore }
@@ -84,10 +86,39 @@ export interface PillarAnswer {
   wasmBytes?: number
 }
 
-export type WorkerAsk = Ask | PillarAsk
-export type WorkerAnswer = Answer | PillarAnswer
+/**
+ * A column's edits to be made fewer (#704, world.ts `tidyAway`): tidy.ts `planTidy` with this core's `merge_rows`, off
+ * the page's thread. The edits come one after another in `words`, each ending at `ends[i]`, its box `boxes[6i..6i+6]`.
+ */
+export interface TidyAsk {
+  kind: 'tidy'
+  id: number
+  lod: number
+  x0: number
+  x1: number
+  z0: number
+  z1: number
+  maxWords: number
+  words: Int32Array<ArrayBuffer>
+  ends: Int32Array<ArrayBuffer>
+  boxes: Int32Array<ArrayBuffer>
+}
+/** The column's new list: `order[i]` is the index of an edit asked about (kept as it was), or `-1 - k` for `merged[k]` (its box `boxes[6k..6k+6]`). No `order` where nothing was merged. */
+export interface TidyAnswer {
+  kind: 'tidy'
+  id: number
+  order?: Int32Array<ArrayBuffer>
+  merged?: Int32Array<ArrayBuffer>[]
+  boxes?: Int32Array<ArrayBuffer>
+  ms: number
+  failed?: string
+  wasmBytes?: number
+}
 
-interface Core extends PillarWasmCore {
+export type WorkerAsk = Ask | PillarAsk | TidyAsk
+export type WorkerAnswer = Answer | PillarAnswer | TidyAnswer
+
+interface Core extends PillarWasmCore, MergeCore {
   memory: WebAssembly.Memory
   edits_room(words: number): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
@@ -165,6 +196,41 @@ function isPillarAsk(data: WorkerAsk): data is PillarAsk {
   return 'kind' in data && data.kind === 'pillars'
 }
 
+async function handleTidy(ask: TidyAsk): Promise<void> {
+  const t0 = performance.now()
+  const post = (answer: TidyAnswer, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(answer, transfer)
+  let core: Core | null = null
+  try {
+    core = await ready
+    const edits: Edit[] = [], index = new Map<Edit, number>()
+    for (let i = 0, at = 0; i < ask.ends.length; at = ask.ends[i++]) {
+      const b = ask.boxes
+      const e: Edit = { words: ask.words.subarray(at, ask.ends[i]), box: [b[i * 6], b[i * 6 + 1], b[i * 6 + 2], b[i * 6 + 3], b[i * 6 + 4], b[i * 6 + 5]] }
+      edits.push(e)
+      index.set(e, i)
+    }
+    const c = core
+    const plan = planTidy(edits, (slice) => mergeRows(c, slice, ask.lod, ask.x0, ask.x1, ask.z0, ask.z1), ask.maxWords)
+    if (!plan) { post({ kind: 'tidy', id: ask.id, ms: performance.now() - t0, wasmBytes: c.memory.buffer.byteLength }); return }
+    const order = new Int32Array(plan.out.length), merged: Int32Array<ArrayBuffer>[] = [], boxes: number[] = []
+    for (let i = 0; i < plan.out.length; i++) {
+      const e = plan.out[i], was = index.get(e)
+      if (was !== undefined) { order[i] = was; continue }
+      order[i] = -1 - merged.length
+      merged.push(e.words as Int32Array<ArrayBuffer>)
+      boxes.push(...e.box)
+    }
+    const box = Int32Array.from(boxes)
+    post({ kind: 'tidy', id: ask.id, order, merged, boxes: box, ms: performance.now() - t0, wasmBytes: c.memory.buffer.byteLength }, [order.buffer, box.buffer, ...merged.map((m) => m.buffer)])
+  } catch (failed) {
+    post({ kind: 'tidy', id: ask.id, ms: performance.now() - t0, failed: String(failed) })
+  } finally {
+    // As after a column (#544): the edits' scratch is let go, so the next ask's tiles reuse it.
+    if (core) { try { core.edits_room(0) } catch {} }
+    releaseBuffer(ask.words.buffer)
+  }
+}
+
 async function handle(data: WorkerAsk): Promise<void> {
   // Pure Studio Podium world mode (#630): flat studio floor + turntable, zero buildings/roads.
   const podium = (data as unknown as { podium?: boolean }).podium
@@ -178,6 +244,7 @@ async function handle(data: WorkerAsk): Promise<void> {
   const anew = (data as unknown as { core?: string }).core
   if (anew) { const prev = ready; ready = watched(applyPodium(open<Core>(anew))); void prev.then((c) => dropped(c), () => {}); return }
   if (isPillarAsk(data)) { await handlePillars(data); return }
+  if ('kind' in data && data.kind === 'tidy') { await handleTidy(data); return }
   const ask = data, t0 = performance.now()
   try {
     const core = await ready

@@ -15,6 +15,7 @@
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
 import { vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { introPlant } from './intro/plant.ts'
 import { createStreetMesh, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
 import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
@@ -207,6 +208,10 @@ interface Car {
   racer?: number
   /** A race's car kept to a line (`spawnRacer` `line`, x, z cells): at each junction it takes the road nearest the line. */
   racerLine?: ArrayLike<number>
+  /** A race's car the game drives as a body (`drive`, #712): asked to wake (`toDrive`), then awake (`driven`), kept awake
+   * until it is taken off (`remove`) or let go to the street (`release`): looked at as a mover, never put to sleep here. */
+  toDrive?: (thing: Thing | null) => void
+  driven?: boolean
   /** Accumulated sim time (seconds) held behind a lane obstruction (crater, stalled robotaxi, or stopped car). */
   blockedAheadTime?: number
   /** True when queued behind an obstructed lane so trailing cars proactively change lanes or detour. */
@@ -247,6 +252,10 @@ const DRAWN = 3600, DRIVEN = 2600, PARKED = 2200, CURVE = 60
 export const BROADWAY_BORE_WAY = 8921175
 /** Moving traffic spawn/retire/draw bounds (cells): stays inside phone `nearMain`'s ±200 m L1 loaded ground window (#255). */
 export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1900 : DRIVEN
+/** `holdLine` leaves a car on a held road that is in sight within this (cells): it would be seen to go. */
+const HOLD_SEEN = 4000
+/** A road on another layer than the one a racer kept to a line is on counts as this much further off the line (cells, `alongLine`). */
+const LINE_LAYER = 120
 export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 2000 : DRAWN
 const TRAFFIC_RETIRE = DEVICE === 'phone' ? 2000 : DRIVEN * 1.25
 /** A junction's lights (seconds): one cycle, each phase's green and amber, and how long a walking sign shows at the start of a green. */
@@ -912,7 +921,23 @@ export interface Street {
    * the road that keeps nearest the line (the intro's pack on its route, #712), unless the macro router steers it.
    * `speed` (cells a second): it starts at that speed and holds it until `pace` says otherwise (0, standing, when not said).
    */
-  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean; model?: string; emergency?: EmergencyKind; line?: ArrayLike<number>; speed?: number }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
+  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; layer?: number; paint?: number; variant?: string; hidden?: boolean; model?: string; emergency?: EmergencyKind; line?: ArrayLike<number>; speed?: number }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
+  /**
+   * Makes a race's car (`spawnRacer`) a body the game drives (#712: the intro's police, driven by the core's pilot):
+   * it comes to life where it is, going as it goes, with its look's hero (its livery, light bar and strobes), and is
+   * the game's from then on: the street draws, strikes and counts it (`snapshot`, `where`) but no longer drives it or
+   * puts it to sleep. Resolves with the body (null when the car is gone or cannot live), once it stands on the road.
+   */
+  drive(carId: number): Promise<Thing | null>
+  /**
+   * A car the game drives (`drive`) made where the street has no road (#712: the life squares leave parts of the Bay
+   * Bridge's west span out): `at` its place on the road's top (cells), `heading` as `cars` has it, going `speed`.
+   * `hidden`: only out of sight. It is not traffic at any moment; until it lives it is drawn standing. Null where it
+   * cannot be made (the model not ready, or it would be seen).
+   */
+  spawnDriven(opts: { at: readonly [number, number, number]; heading: number; model: string; variant?: string; emergency?: EmergencyKind; speed?: number; hidden?: boolean }): { id: number; body: Promise<Thing | null> } | null
+  /** Gives a driven car (`drive`) back to the street as a wreck: let go and put away out of reach, as a crash's are. */
+  release(carId: number): boolean
   /**
    * A race's grid (features/racing.ts): `n` slots back from `at` (cells) on the street's roads running within 60
    * degrees of `heading` (radians, as `cars` has it), each in a lane whose footprint is all asphalt (`laneGrid`). `against`
@@ -926,6 +951,15 @@ export interface Street {
    * turns onto it or into a junction on it. A race's cars and routed cars are not held. Returns the roads held.
    */
   holdGrid(grid: { slots: readonly GridSlot[]; against: boolean; ahead: number } | null): readonly string[]
+  /**
+   * Holds the street's own traffic off every road under a stretch of a line (x, z cells, a point at least every 20 m;
+   * `layers` the street-graph layer at each point, so the street under a deck is not held) from now until it or
+   * `holdGrid` is called with null (#712, the intro's route while the K3 is driven for the player): those on it now go
+   * (but those in sight within 400 m, which would be seen to go: called again as the eye goes on, it takes them then),
+   * none is made on it, and none turns onto it (those on a road into it wait at its end). Following the graph from
+   * road to road, as `holdGrid` does, stopped at a fork of the I-80 interchange. Returns the roads held.
+   */
+  holdLine(line: ArrayLike<number> | null, layers?: ArrayLike<number>): readonly string[]
   /**
    * The street's own traffic while a race runs (features/racing.ts, from the grid until the race is cleared; null lets
    * it go), #704: traffic stays a hazard the player can read, never a wall. `density` (0 to 1, the menu's Traffic) scales
@@ -942,7 +976,7 @@ export interface Street {
   hasModel(id: string): boolean
   /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
   remove(carId: number): boolean
-  /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. */
+  /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. A driven car (`drive`) is where its body is (y its middle). */
   where(carId: number, out: Float64Array): boolean
   /** Recent pedestrian near-miss reaction cues readable by street/HUD/sound (#164 Phase 3A). */
   readonly nearMissCues: readonly PedestrianNearMissCue[]
@@ -4114,6 +4148,8 @@ export function street(o: {
 
   // ── Brought to life: what someone on foot can reach ──
   const living = new Set<Car>()
+  /** A car the game drives (`drive`) by its id. */
+  const drivenCar = (id: number): Car | undefined => { for (const c of living) if (c.driven && c.id === id) return c; return undefined }
   /** Makes a car a living thing where it stands (the solver's, living.ts), and says when it is. */
   /**
    * Makes a car a living thing where it stands (the solver's, living.ts). Its look's faces are made first, off the
@@ -4170,7 +4206,7 @@ export function street(o: {
     let hero: VehicleHero | undefined
     try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined, looks[parts.findIndex(({ i }) => outside.has(i))]) }
     catch (error) { console.warn(`${m.id}: ${String(error)}`) }
-    const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
+    const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: !c.toDrive })
     c.waking = false
     if (c.evicted || !thing.alive) {
       if (thing.alive) o.alive.vanish(thing)
@@ -4191,6 +4227,13 @@ export function street(o: {
     if (c.piece?.meshDrawn && !o2.push) thing.lookHeld = true
     carByThing.set(thing, c)
     pending.delete(c)
+    if (c.toDrive) {
+      // The game's from now (`drive`): out of the street's traffic, going as it was, not thrown.
+      const i = traffic.indexOf(c)
+      if (i >= 0) traffic.splice(i, 1)
+      letGo(c)
+      c.driven = true; c.thrown = false; c.going = undefined
+    }
     // (Still drawn where it stood until its body is seen on the road, `landed`: the page sees it in the sky for an
     // answer or two yet, and put away now the car was not there at all for those frames.)
     c.landing = true
@@ -4300,6 +4343,7 @@ export function street(o: {
         if (wasLanding || !retiredUnmoved || c.slot === undefined || c.evicted) hide(c)
         continue
       }
+      if (c.driven) continue
       if (c.thrown) {
         // In a race a wreck goes a second after it was last in sight (#704): kept until the eye was 180 m off, one in the
         // Broadway Tunnel stood across the racing line for two minutes while the player kept backing off it in view.
@@ -4605,15 +4649,21 @@ export function street(o: {
     for (const [n, like] of options) { pick -= like; if (pick <= 0) return n }
     return options[options.length - 1][0]
   }
-  /** Of the roads on from `r`, the open one whose first 30 m keeps nearest a line (x, z cells): null where none is within 15 m of it. */
+  /**
+   * Of the roads on from `r`, the open one whose first 30 m keeps nearest a line (x, z cells): null where none is within
+   * 15 m of it. A line has no heights, and where a ramp runs over a street both are under it: a road on another layer
+   * than `r`'s counts as `LINE_LAYER` cells further off a layer (#712: a racer on the I-80 to 101 ramp went down to the
+   * street beneath), so the deck it is on is kept wherever it goes on along the line.
+   */
   const alongLine = (r: Road, line: ArrayLike<number>): Road | null => {
-    let best: Road | null = null, bestD = 150
+    let best: Road | null = null, bestD = 150, bestScore = Infinity
     for (const k of r.next) {
       const n = roads.get(k)
       if (!n || n.blocked || !open(n)) continue
       let d = 0
       for (const at of [Math.min(n.len, 100), Math.min(n.len, 300)]) { along(n.p, n.cum, at, Q); d = Math.max(d, offLine(line, Q.x, Q.z)) }
-      if (d < bestD) { bestD = d; best = n }
+      const score = d + (introPlant('layerblind') ? 0 : LINE_LAYER * Math.abs(n.layer - r.layer))
+      if (d < bestD && score < bestScore) { bestScore = score; best = n }
     }
     return best
   }
@@ -6925,7 +6975,7 @@ export function street(o: {
     }
     // Thrown cars the solver moves, and struck cars about to be: each goes on as the ridden one does.
     for (const c of living) {
-      if (!c.thing || c.thing === riding || !c.thrown) continue
+      if (!c.thing || c.thing === riding || !(c.thrown || c.driven)) continue
       const w = o.alive.where(c.thing)
       if (!w) continue
       // (Born in the sky and put down a message later: until the solver's answers show it on the road, it is not looked at.)
@@ -6935,7 +6985,8 @@ export function street(o: {
       movers.push({ thing: c.thing, car: c, how: null, ridden: false, x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], fx: w.front[0], fz: w.front[2], halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: g.vx, vz: g.vz, mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
     }
     for (const [c, how] of pending) {
-      if (!how.push || Math.hypot(how.push[0], how.push[2]) < 3) continue
+      // (One the game will drive, `drive`, is still the street's traffic until it lives: it drives as traffic does.)
+      if (c.toDrive || !how.push || Math.hypot(how.push[0], how.push[2]) < 3) continue
       movers.push({ thing: null, car: null, how, ridden: false, x: c.x, y: c.y, z: c.z, fx: Math.cos(c.heading), fz: Math.sin(c.heading), halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: how.push[0], vz: how.push[2], mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
     }
     if (!movers.length) return
@@ -7401,11 +7452,14 @@ export function street(o: {
     snapshot(x, z, r) {
       const out: ReturnType<Street['snapshot']> = []
       const push = (c: Car) => {
-        if (Math.hypot(c.x - x, c.z - z) >= r) return
+        // (A driven car, `drive`, is where its body is.)
+        const w = c.driven && c.thing?.alive ? o.alive.where(c.thing) : null
+        const cx = w ? w.at[0] : c.x, cy = w ? w.at[1] - c.model.size[1] * 0.5 : c.y, cz = w ? w.at[2] : c.z
+        if (Math.hypot(cx - x, cz - z) >= r) return
         out.push({
           id: c.id, kind: c.kind, model: c.model.kind, modelId: c.model.id, name: carName(c.model, c.paint),
-          x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10, z: Math.round(c.z * 10) / 10,
-          heading: Math.round(c.heading * 1000) / 1000, v: Math.round(c.v * 10) / 10,
+          x: Math.round(cx * 10) / 10, y: Math.round(cy * 10) / 10, z: Math.round(cz * 10) / 10,
+          heading: Math.round((w ? Math.atan2(w.front[2], w.front[0]) : c.heading) * 1000) / 1000, v: Math.round((w ? Math.abs(c.thing!.state?.speed ?? 0) : c.v) * 10) / 10,
           long: c.model.long, wide: c.model.wide,
           road: c.road?.key ?? '', lane: c.lane ?? 0, s: Math.round((c.s ?? 0) * 10) / 10,
           wait: c.wait ?? '', ...(c.waitReason ? { waitReason: c.waitReason } : {}), stuck: Math.round((c.stuck ?? 0) * 10) / 10,
@@ -7422,6 +7476,7 @@ export function street(o: {
       for (const c of depotCars) push(c)
       for (const c of cables) push(c)
       for (const c of trams) push(c)
+      for (const c of living) if (c.driven) push(c)
       return out
     },
     macro: {
@@ -7488,7 +7543,9 @@ export function street(o: {
       if (opts.hidden && lastEye && Math.hypot(x - lastEye[0], z - lastEye[2]) > TRAFFIC_DRIVEN) return null
       if (opts.hidden && lastView && !unseen(x, z, lastView)) return null
       const given = opts.road ? roads.get(opts.road) : undefined
-      const under = given ? { road: given, s: opts.s ?? onLine(given, x, z).s, right: onLine(given, x, z).right, against: false } : roadUnder(roadsNearPoint(x, z, 300), x, z, Math.cos(opts.heading), Math.sin(opts.heading), laneOff)
+      // (On `layer` when it is said: a deck and the street beneath it are both under a place.)
+      const near = roadsNearPoint(x, z, 300), onLayer = opts.layer !== undefined && !introPlant('layerblind') ? near.filter((r) => r.layer === opts.layer) : near
+      const under = given ? { road: given, s: opts.s ?? onLine(given, x, z).s, right: onLine(given, x, z).right, against: false } : roadUnder(onLayer.length ? onLayer : near, x, z, Math.cos(opts.heading), Math.sin(opts.heading), laneOff)
       if (!under || under.against) return null
       const r = under.road
       probes = Math.max(probes, 2)
@@ -7499,7 +7556,8 @@ export function street(o: {
       const s = Math.max(5, Math.min(r.len - 10, under.s))
       lanePoint(r, lane, s, P)
       if (opts.hidden && taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) return null
-      const paint = opts.paint !== undefined && opts.paint >= 0 && opts.paint < m.variants.length ? opts.paint : -1
+      const named = opts.variant !== undefined ? m.variants.findIndex((v) => v.name === opts.variant) : -1
+      const paint = named >= 0 ? named : opts.paint !== undefined && opts.paint >= 0 && opts.paint < m.variants.length ? opts.paint : -1
       const c = putOnRoad(m, { roadKey: r.key, lane, s }, opts.emergency, (car) => {
         // Standing (a grid's car), or already going at `speed` (one joining a chase at its pace).
         const v = Math.max(0, opts.speed ?? 0)
@@ -7559,6 +7617,31 @@ export function street(o: {
       }
       return [...heldRoads]
     },
+    holdLine(line, layers) {
+      heldRoads.clear()
+      if (!line || line.length < 4) return []
+      for (let i = 2; i + 1 < line.length; i += 2) {
+        const x0 = line[i - 2], z0 = line[i - 1], len = Math.hypot(line[i] - x0, line[i + 1] - z0) || 1, dx = (line[i] - x0) / len, dz = (line[i + 1] - z0) / len
+        const layer = layers ? layers[i / 2 - 1] : undefined
+        for (let t = 0; t < len; t += 100) {
+          const x = x0 + dx * t, z = z0 + dz * t
+          for (const r of roadsNearPoint(x, z, 200)) {
+            if (layer !== undefined && r.layer !== layer) continue
+            const at = onLine(r, x, z)
+            // (Under the line: within the road's own width of its middle, running the line's way.)
+            if (at.d > r.lanes * LANE_CELLS * 0.5 + 40 || at.tx * dx + at.tz * dz < 0.7) continue
+            heldRoads.add(r.key)
+          }
+        }
+      }
+      for (let i = traffic.length - 1; i >= 0; i--) {
+        const c = traffic[i]
+        if (c.racer !== undefined || !c.road || !heldRoads.has(c.road.key)) continue
+        if (lastView && lastEye && !unseen(c.x, c.z, lastView) && Math.hypot(c.x - lastEye[0], c.z - lastEye[2]) < HOLD_SEEN) continue
+        letGo(c); hide(c); traffic.splice(i, 1)
+      }
+      return [...heldRoads]
+    },
     raceTraffic(race) {
       if (!race) { racing = null; return [] }
       const held = new Set<string>()
@@ -7598,14 +7681,69 @@ export function street(o: {
     where(carId, out) {
       let c: Car | undefined
       for (let i = 0; i < traffic.length; i++) if (traffic[i].id === carId) { c = traffic[i]; break }
-      if (!c) return false
+      if (!c) {
+        const d = drivenCar(carId), w = d?.thing?.alive ? o.alive.where(d.thing) : null
+        if (!d || !w) {
+          // (One made where there is no road, `spawnDriven`, on its way to life: where it stands.)
+          const p = [...pending.keys()].find((q) => q.id === carId && q.toDrive && !q.road)
+          if (!p) return false
+          out[0] = p.x; out[1] = p.y; out[2] = p.z; out[3] = p.heading; out[4] = p.v
+          return true
+        }
+        out[0] = w.at[0]; out[1] = w.at[1]; out[2] = w.at[2]; out[3] = Math.atan2(w.front[2], w.front[0]); out[4] = Math.abs(d.thing!.state?.speed ?? 0)
+        return true
+      }
       out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.v
+      return true
+    },
+    drive(carId) {
+      const c = traffic.find((t) => t.id === carId)
+      if (!c || c.racer === undefined || !c.model.motor || c.toDrive || c.thing) return Promise.resolve(null)
+      return new Promise<Thing | null>((done) => {
+        c.toDrive = done
+        const how: Waking = { inside: false, push: [Math.cos(c.heading) * c.v, 0, Math.sin(c.heading) * c.v], asked: performance.now() / 1000, then: (thing) => done(thing) }
+        pending.set(c, how)
+        void wake(c, how)
+      })
+    },
+    spawnDriven(opts) {
+      const m = ready.get(opts.model)
+      if (!m?.motor) return null
+      const [x, y, z] = opts.at
+      if (opts.hidden && lastView && !unseen(x, z, lastView)) return null
+      const named = opts.variant !== undefined ? m.variants.findIndex((v) => v.name === opts.variant) : -1
+      const seed = ids + 1, v = Math.max(0, opts.speed ?? 0)
+      const c: Car = { id: ids++, model: m, paint: named, kind: 'parked', seed, x, y, z, heading: opts.heading, pitch: 0, v, piece: null, shown: '', racer: v, profile: driverProfile(seed, m.kind, opts.emergency) }
+      if (opts.emergency) { c.emergency = opts.emergency; c.sirenActive = true }
+      mark(BODY_SPAWN)
+      const body = new Promise<Thing | null>((done) => {
+        c.toDrive = done
+        const how: Waking = { inside: false, push: [Math.cos(c.heading) * v, 0, Math.sin(c.heading) * v], asked: performance.now() / 1000, then: (thing) => done(thing) }
+        pending.set(c, how)
+        void wake(c, how)
+      })
+      return { id: c.id, body }
+    },
+    release(carId) {
+      const c = drivenCar(carId)
+      if (!c) return false
+      c.driven = false; c.toDrive = undefined; c.thrown = true; c.crashed = simTime; c.going = undefined
       return true
     },
     remove(carId) {
       const i = traffic.findIndex((t) => t.id === carId)
-      if (i < 0) return false
+      if (i < 0) {
+        const d = drivenCar(carId) ?? [...pending.keys()].find((p) => p.id === carId && p.toDrive)
+        if (!d) return false
+        if (!d.driven) { d.evicted = true; pending.delete(d); d.toDrive?.(null); d.toDrive = undefined; hide(d); return true }
+        if (d.thing) { carByThing.delete(d.thing); o.alive.vanish(d.thing) }
+        d.thing = null; d.driven = false; d.toDrive = undefined; d.landing = false; d.then = undefined
+        living.delete(d); hide(d)
+        return true
+      }
       const c = traffic[i]
+      // (One on its way to being driven goes no further.)
+      if (c.toDrive) { c.evicted = true; pending.delete(c); c.toDrive(null); c.toDrive = undefined }
       letGo(c); hide(c); traffic.splice(i, 1)
       if (c.emergency) aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
       return true
@@ -7725,6 +7863,13 @@ export function street(o: {
             ls.head, ls.brake, 0, ls.hazard, 0, false,
           )
         }
+      }
+      // A driven police car (`drive`) is drawn as its body: its flashers go where that is.
+      for (const c of living) {
+        if (!c.driven || !c.emergency || !c.sirenActive || !c.thing?.alive || c.landing) continue
+        const w = o.alive.where(c.thing)
+        if (!w) continue
+        emitEmergencyFlashers(sink, { x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), height: c.model.size[1], emergency: c.emergency, sirenActive: true, seed: c.seed }, simTime)
       }
       emitList(traffic)
       emitList(depotCars)

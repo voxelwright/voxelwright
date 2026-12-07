@@ -89,7 +89,7 @@ import { far as farOf, samePath } from './far.ts'
 import { unseen } from './landing-view.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -124,6 +124,7 @@ import { createFrameClock, stepFrameClock } from './steer.ts'
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
 import { parseSetup, readResolutionPrefs, type FpsLimit, type GraphicsSetup } from './perf-mode.ts'
 import { createGraphicsSetup, levelSheds } from './graphics-setup.ts'
+import { lightBudgetFor, setLightBudget } from './light-budget.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
 import { initPwa } from './pwa.ts'
 import { createSocial, type SocialCandidate, type SocialController } from './social.ts'
@@ -132,7 +133,9 @@ import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
 import { paceClockWords, paceOn, paceProbe, paceRan, PACE_CLOCK_PHASE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX } from './pace-probe.ts'
-import { streamProbe } from './stream-probe.ts'
+import { HELD, streamHeld, streamOn, streamProbe } from './stream-probe.ts'
+import { mergeRows } from './tidy.ts'
+import { refitLook, type RefitPiece } from './refit-look.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
@@ -141,6 +144,7 @@ import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } 
 import { save, type CarKind } from './save.ts'
 import { beforeDoor, DELIVERY_START, openGarages } from './garages.ts'
 import { HANDOVER_M, Route, START_M } from './intro/chase.ts'
+import { introPlant } from './intro/plant.ts'
 import { coatOf, paintName, type Respray } from './paint.ts'
 import { forgetPlace, introAddress, remember, replayIntro } from './remember.ts'
 
@@ -368,19 +372,7 @@ async function main() {
   // (Three whole sizes from 2 to 32 sectors, #81, or the device's own: a link cannot ask for a box past the GPU.)
   const gridAsked = numbers('grid', []), grid = (gridAsked.length === 3 && gridAsked.every((n) => Number.isFinite(n)) ? gridAsked.map((n) => bounded(String(n), 8, 2, 32, true)) : phone ? [8, 8, 8] : [16, 8, 16]) as [number, number, number]
   /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */
-  const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit => {
-    const words = stream(edits)
-    try {
-      const room = core.edits_room(words.length)
-      wasmView(Int32Array, core.memory, room, words.length).set(words)
-    } finally {
-      releaseBuffer(words.buffer)
-    }
-    const n = core.merge_rows(lod, x0, x1, z0, z1), merged = wasmView(Int32Array, core.memory, core.merged_words(), n).slice()
-    let y0 = 0, y1 = 0
-    for (let i = 2; i < n; i += 5) { y0 = i === 2 ? merged[4] : Math.min(y0, merged[i + 2]); y1 = i === 2 ? merged[4] + 1 : Math.max(y1, merged[i + 2] + 1) }
-    return { words: merged, box: [x0, y0, z0, x1, y1, z1] }
-  }
+  const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit => mergeRows(core, edits, lod, x0, x1, z0, z1)
   const world = new World(device, {
     merge,
     surveyedWalls: BAY_ON,
@@ -621,6 +613,9 @@ async function main() {
     : world.levels
   world.farFrom = nearLevels.length
   world.leadAsks = query.get('nearlead') === '1'; world.askOnAnswer = query.get('asknow') === '1'
+  // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
+  // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
+  world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
   const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
@@ -718,6 +713,8 @@ async function main() {
   const roll = (Number(query.get('roll') ?? (directLL ? 0 : LOCAL?.roll) ?? 0) * Math.PI) / 180
   /** Dynamic driving camera offsets set each frame by living.ts (0 whenever not driving). */
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
+  /** The strobe mask every lens and light source draws instead of the clock's (`engine.setLampPhases`, #584: a capture pins its strobes); null follows the clock. */
+  let lampPhaseOverride: number | null = null
   // The loader's pictures are of the arrival as the realm frames it (sf/loading.mjs): which one this eye is, or none.
   // The arrival (#711) opens on the map, not the first view: the loader is told it has no picture of where the page opens.
   const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') !== '0' && query.get('first') !== '1' && query.get('intro') !== '1'
@@ -897,8 +894,8 @@ async function main() {
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })
   }
-  /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the Graphics quality level (graphics-setup.ts `levelSheds`): the hooks below apply each. (`shedAll` in `engine.off` sheds them all, for costing them.) */
-  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step) || levelSheds(preset, step) || off.has('shedAll')
+  /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the Graphics quality level (graphics-setup.ts `levelSheds`): the hooks below apply each. (`shedAll` in `engine.off` sheds them all, and a step's own name sheds that one, for costing them: scripts/frame-ledger.mjs.) */
+  const shedding = (step: QualityStep) => pacing.governor.shed > QUALITY_STEPS.indexOf(step) || levelSheds(preset, step) || off.has('shedAll') || off.has(step)
   let target: Offscreen | null = null
   const fit = () => {
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.)
@@ -1901,7 +1898,9 @@ async function main() {
       if (!indoors && !podiumDarkroom && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
       const giWanted = giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high')
-      const giActive = Boolean(!podiumActive && giPass && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
+      // Quality steps `giFarLean`, `lightsBudget`, `restirOff`, `giOff` (res-governor.ts): the lighting budget this frame draws with.
+      const lit = lightBudgetFor({ giFarLean: shedding('giFarLean'), lightsBudget: shedding('lightsBudget'), restirOff: shedding('restirOff'), giOff: shedding('giOff') }); setLightBudget(lit)
+      const giActive = Boolean(!podiumActive && giPass && giWanted && lit.gi && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) volCloudsNeedsReset = true
       if (!froxelFogActive) froxelFogNeedsReset = true
       if (!giActive) { giNeedsReset = true; giMs = 0; giCascadeMs = 0; giTraceMs = 0; giSvgfMs = 0 }
@@ -1912,10 +1911,10 @@ async function main() {
       lastFroxelFogActive = froxelFogActive
 
       // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
-      const lampPhases = patrolPulseMask(seconds)
+      const lampPhases = lampPhaseOverride ?? patrolPulseMask(seconds)
       updateLocalLights(v, lampPhases)
       const restirWanted = restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high')
-      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
+      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && lit.restir && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || clusterHadLights)) {
         march.localLights.dispatchCluster(
@@ -2579,7 +2578,7 @@ async function main() {
           uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
         }
       : null
-    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask, pillars?.glowLookForFrame((now - started) / 1000) ?? null, march.day, worldRate, shown.low)
+    if (!off.has('glow')) blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask, pillars?.glowLookForFrame((now - started) / 1000) ?? null, march.day, worldRate, shown.low)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
@@ -2974,10 +2973,13 @@ async function main() {
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
     if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
     const told = readInto(answer.words, moverTold)
+    const lapLiving = streamOn() ? performance.now() : 0
     alive.heard(answer, told)
+    if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
     if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
     if (!far) me.heard(answer, told)
+    const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
     for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
       if (isBoxes) {
@@ -2997,6 +2999,8 @@ async function main() {
       put()
       for (const edit of split) change(edit)
     }
+    if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
+    const lapBorn = told.born.length && streamOn() ? performance.now() : 0
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
     for (const born of told.born) {
@@ -3020,6 +3024,7 @@ async function main() {
       } else { fell.pieces++; fell.cells += born.cells }
       moving.set(born.id, piece)
     }
+    if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
     // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
     // it freed, though a wide building or a tower comes loose over later answers.
     if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }
@@ -3125,6 +3130,7 @@ async function main() {
     }
     } finally {
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+      streamHeld(HELD.mover, performance.now() - t0)
     }
   }
   // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
@@ -3157,14 +3163,20 @@ async function main() {
       smoothPending.delete(k)
       p.reject(err)
     }
-    for (const entry of smoothKeys.values()) clearTimeout(entry.timer)
+    const dropped = [...smoothKeys.values()]
+    for (const entry of dropped) clearTimeout(entry.timer)
     smoothKeys.clear()
     smoothing.clear()
+    for (const entry of dropped) entry.onDrop?.()
   }
   // Had only while something is owed (lent.ts): the sculpt of the player's car left its core holding 168 MB.
   // On phones, share one `streetfaces.ts` worker with `street.ts` so two Wasm instances never coexist (#255).
   const facePool = DEVICE === 'phone' ? sharedLent(() => new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }), 350) : null
   const heardSmooth = (e: MessageEvent<FaceAnswer>) => {
+    const t0 = streamOn() ? performance.now() : 0
+    try { heardSmoothNow(e) } finally { if (t0) streamHeld(HELD.smoother, performance.now() - t0) }
+  }
+  const heardSmoothNow = (e: MessageEvent<FaceAnswer>) => {
     if (typeof e.data?.key !== 'number') return
     const pending = smoothPending.get(e.data.key)
     if (pending) {
@@ -3180,6 +3192,7 @@ async function main() {
     const born = entry?.born
     if (!born || !e.data.faces || !e.data.smooth) {
       if (born) smoothing.delete(born)
+      entry?.onDrop?.()
       return
     }
     const expectedKinds = entry?.kinds
@@ -3262,11 +3275,11 @@ async function main() {
     by.set(key, born)
     return born
   }
-  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array) => {
+  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array, onDrop?: () => void) => {
     smoothing.set(born, [])
     const key = ++smoothAsked
-    const entry = { born, kinds, timer: undefined as unknown as ReturnType<typeof setTimeout> }
-    entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born) }, (t) => { entry.timer = t })
+    const entry = { born, kinds, onDrop, timer: undefined as unknown as ReturnType<typeof setTimeout> }
+    entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born); onDrop?.() }, (t) => { entry.timer = t })
     smoothKeys.set(key, entry)
     const raw = kinds.slice()
     const surf = surface?.length ? surface.slice() : undefined
@@ -3278,10 +3291,13 @@ async function main() {
       smoothKeys.delete(key)
       smoothing.delete(born)
       smootherLent.rest()
+      onDrop?.()
     }
   }
   let smoothAsked = 0
-  const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; timer: ReturnType<typeof setTimeout> }>()
+  /** `?refitnow=1`: a damaged look's square faces made on this thread at once, as before #704 (refit-look.ts). */
+  const refitNow = query.get('refitnow') === '1'
+  const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; onDrop?: () => void; timer: ReturnType<typeof setTimeout> }>()
   let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
   /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
   const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }, 10_000).then((ans) => {
@@ -3337,28 +3353,15 @@ async function main() {
       smoothing.get(born)?.push(piece)
       return piece
     },
+    // A damaged look's faces come from the smoother; the piece keeps its own until then (refit-look.ts, #704).
     refitLook: (piece, kinds, size, surface) => {
-      const sizeTuple: [number, number, number] = [size[0], size[1], size[2]]
-      const cached = lookFaces.get(kinds)?.get(sizeTuple.join())
-      piece.born.size = sizeTuple
-      piece.skin = kinds
-      if (cached?.smooth) {
-        piece.born.cells = cached.cells
-        falling.refit(piece, cached.faces, cached.smooth)
-        return
-      }
-      const quick = thing(kinds, sizeTuple)
-      piece.born.cells = quick.cells
-      falling.refit(piece, quick.faces, undefined)
-      const freshBorn: Born = {
-        ...piece.born,
-        size: sizeTuple,
-        com: [...piece.born.com],
-        low: [...piece.born.low],
-        faces: quick.faces,
-      }
-      smoothen(kinds, sizeTuple, freshBorn, 15_000, surface)
-      smoothing.get(freshBorn)?.push(piece)
+      refitLook(piece, kinds, size, surface, {
+        cached: (k, sz) => lookFaces.get(k)?.get(sz.join()),
+        refit: (p, faces, smooth) => falling.refit(p as Piece, faces, smooth),
+        thing,
+        smoothen: (k, sz, born, surf, onDrop) => { smoothen(k, sz, born, 15_000, surf, onDrop); const waiting = smoothing.get(born); return waiting ? { waiting: waiting as RefitPiece[] } : null },
+        now: refitNow,
+      })
     },
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
@@ -3413,7 +3416,8 @@ async function main() {
       radio: (action) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter') },
     },
   })
-  const stuntHud = stunts({ alive, hud: over, sound: () => ears?.voice ?? null })
+  // No stunts while the intro's chase (#712) is on: it is set up after this (startIntro), so it is read when asked.
+  const stuntHud = stunts({ alive, hud: over, sound: () => ears?.voice ?? null, quiet: () => { const s = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state; return !introPlant('stunts') && (s === 'pursuit' || s === 'chase') } })
   /** Where under each living thing & destroyed vehicle chunk the ground is darkened (under.ts): footprint contact shadow + blast scorch stain under charred wrecks (#584). */
   const shades = () => {
     const out: { at: readonly [number, number, number]; yaw: number; half: readonly [number, number]; high: number; lift: number; scorch?: number }[] = []
@@ -3653,7 +3657,9 @@ async function main() {
         return
       }
       // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
+      const t0 = streamOn() ? performance.now() : 0
       if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      if (t0) streamHeld(HELD.shadow, performance.now() - t0)
     }
     w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
     return w
@@ -4511,6 +4517,96 @@ async function main() {
   }
 
   /**
+   * Debug (#704): the rays of the picture from here counted as a frame traces them (`march.countAsDrawn`: the beam's
+   * head start, the sparse visibility's flat fill, the look through glass), at the size the march draws at, and sorted
+   * by how far off what each met is. `filled` is the share of pixels the flat fill answered without a ray (they count
+   * one step); `stepShare` is a band's share of every step taken, which is where the trace's time goes. `asDrawn`
+   * false counts one plain ray a pixel, as `steps` does. A still view only: it draws two pictures of its own.
+   */
+  const stepsBy = async (asDrawn = true, withFlags = flags) => {
+    const size: [number, number] = [Math.max(32, Math.round(canvas.width * scale)), Math.max(32, Math.round(canvas.height * scale))], v = view(), row = Math.ceil((size[0] * 4) / 256) * 256
+    const shot = async (f: number) => {
+      const to = offscreen(gpu, size, 'rgba8unorm'), read = device.createBuffer({ size: row * size[1], usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const encoder = device.createCommandEncoder()
+      march.draw(encoder, to, v, f, 0)
+      encoder.copyTextureToBuffer({ texture: to.texture }, { buffer: read, bytesPerRow: row }, size)
+      device.queue.submit([encoder.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const bytes = new Uint8Array(read.getMappedRange().slice(0))
+      read.unmap(); read.destroy(); to.destroy()
+      return bytes
+    }
+    paused = true
+    let counts: Uint8Array, picks: Uint8Array
+    try {
+      march.countAsDrawn = asDrawn
+      counts = await shot((withFlags & ~(HEAT | PICK)) | COUNT)
+      march.countAsDrawn = false
+      picks = await shot((withFlags & ~(HEAT | COUNT)) | PICK)
+    } finally { march.countAsDrawn = false; paused = false }
+    // Bands by distance, metres (a cell is 10 cm; a pick's distance is in eighths of a cell): the last is the sky.
+    const ENDS = [10, 30, 100, 300, 1000, Infinity], bands = [...ENDS, -1].map((to) => ({ to, pixels: 0, steps: 0, filled: 0 }))
+    const hist = new Uint32Array(1025)
+    let sum = 0, most = 0, filled = 0
+    for (let y = 0; y < size[1]; y++) for (let x = 0; x < size[0]; x++) {
+      const i = y * row + x * 4, n = counts[i] + counts[i + 1] * 256
+      const pick = (picks[i] | (picks[i + 1] << 8) | (picks[i + 2] << 16) | (picks[i + 3] << 24)) >>> 0
+      const m = (pick & 0xfffff) / 80
+      const band = bands[pick === 0 ? ENDS.length : ENDS.findIndex((end) => m < end)]
+      band.pixels++; band.steps += n; sum += n; most = Math.max(most, n); hist[Math.min(n, 1024)]++
+      if (n === 1) { band.filled++; filled++ }
+    }
+    const all = size[0] * size[1]
+    let seen = 0, p95 = 0
+    for (let n = 0; n <= 1024 && seen < all * 0.95; n++) { seen += hist[n]; p95 = n }
+    const r = (x: number) => Math.round(x * 1000) / 1000
+    return { size, asDrawn, mean: r(sum / all), p95, most, filled: r(filled / all), bands: bands.map((b) => ({ to: b.to < 0 ? 'sky' : b.to, share: r(b.pixels / all), mean: r(b.pixels ? b.steps / b.pixels : 0), stepShare: r(sum ? b.steps / sum : 0), filled: r(b.pixels ? b.filled / b.pixels : 0) })) }
+  }
+
+  /**
+   * Debug (#704, test/march-cuts.mjs): the march alone from here, one picture of 640 x 360 with shadows and no mirrors,
+   * no jitter, no local lights and none of a frame's histories (GTAO starts afresh; one full-size ray a pixel, not the
+   * sparse fill, so two shots trace alike whatever has compiled), as bytes. Hold the sun's tiles still meanwhile
+   * (`engine.off.add('sun')`): a tile drawn again between two shots moves a shadow's edge. With a shot taken before, how the two differ: the share
+   * of pixels with any channel more than 2 in 255 apart, and the most any is apart. A cut that changes what a frame
+   * costs and not what it shows is held to this. With `mirrors` the glass and the traced reflections are in it,
+   * whose noise moves from shot to shot: two such shots of one view differ a little, and say by how much.
+   */
+  const marchShot = async (against?: Uint8Array, mirrors = false) => {
+    const size: [number, number] = [640, 360], v = view(), row = Math.ceil((size[0] * 4) / 256) * 256, sparse = march.sparseVis
+    const shot = async () => {
+      const hdr = offscreen(gpu, size, gpu.sceneFormat), ldr = offscreen(gpu, size, gpu.format)
+      const read = device.createBuffer({ size: row * size[1], usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const encoder = device.createCommandEncoder()
+      // (No local lights: a passing car's headlamps would make two shots of one view two pictures.)
+      march.draw(encoder, hdr, v, SHADOWS | (mirrors ? MIRRORS : 0), 0, undefined, undefined, undefined, { resetHistory: true, skipLocalLights: true })
+      blit(encoder, hdr, ldr.color, 0, 0, [1, 0], 0)
+      encoder.copyTextureToBuffer({ texture: ldr.texture }, { buffer: read, bytesPerRow: row }, size)
+      device.queue.submit([encoder.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const bytes = new Uint8Array(read.getMappedRange().slice(0))
+      read.unmap(); read.destroy(); ldr.destroy(); hdr.destroy()
+      return bytes
+    }
+    paused = true
+    let bytes: Uint8Array
+    try {
+      march.sparseVis = false
+      bytes = await shot()
+      // (A shading variant still compiling is stood in for by another: wait for the one meant.)
+      for (let tries = 0; tries < 60 && (!march.shadeDrawn.wanted || !march.glassReady); tries++) { await new Promise((done) => setTimeout(done, 100)); bytes = await shot() }
+    } finally { march.sparseVis = sparse; paused = false }
+    if (!against) return { bytes, differ: 0, most: 0 }
+    let differ = 0, most = 0
+    for (let y = 0; y < size[1]; y++) for (let x = 0; x < size[0]; x++) {
+      const i = y * row + x * 4, d = Math.max(Math.abs(bytes[i] - against[i]), Math.abs(bytes[i + 1] - against[i + 1]), Math.abs(bytes[i + 2] - against[i + 2]))
+      if (d > 2) differ++
+      most = Math.max(most, d)
+    }
+    return { bytes, differ: differ / (size[0] * size[1]), most }
+  }
+
+  /**
    * How much of the picture from here differs between shadows from the sun's maps and shadows traced: the share
    * of pixels (of a small picture) that differ by more than a tenth of the range in any colour. For the checks.
    */
@@ -4648,7 +4744,7 @@ async function main() {
   }
 
   // For the checks, and for looking round from the console.
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */ setLampPhases: (mask: number | null) => (lampPhaseOverride = mask === null ? null : mask & 15), /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */ shotCamera: () => ({ x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, tilt: pose.tilt ? [...pose.tilt] : null, fov, driveFov, lampPhases: lampPhaseOverride, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio || 1, canvas: [canvas.width, canvas.height] }), crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     pillars,
@@ -5787,7 +5883,10 @@ async function main() {
       shadow?.postMessage({ bay: [gx, gz] } as never)
       if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
     }
+    // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
+    if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
     const intro = features.start('intro', {
+      road: nameRoad,
       police: query.get('police') || 'patrol',
       from: Number(query.get('from') ?? START_M),
       handover: Number(query.get('handover') ?? HANDOVER_M),
@@ -5813,7 +5912,7 @@ async function main() {
         return thing
       },
       alive: {
-        pilot: (t, line, offset, speed) => alive.pilot(t, line, offset, speed),
+        pilot: (t, line, offset, speed, follow) => alive.pilot(t, line, offset, speed, follow),
         unpilot: (t) => alive.unpilot(t),
         where: (t) => (t.alive ? alive.where(t) : null),
         place: (t, at, heading) => alive.place(t, at, headingQuat(t.motor.front, heading)),

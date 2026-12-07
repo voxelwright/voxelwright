@@ -20,6 +20,7 @@
 //                 (compiled only on High via LOCAL_OCCLUDE, skipped on mirror/through-pane rays and past 60 m).
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
+import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
 import {
   CLUSTER_COUNT,
   CLUSTER_LIGHTS_WGSL,
@@ -408,6 +409,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   const clCandKind = new Uint8Array(MAX_CLUSTER_CANDIDATES)
   const clCandIdx = new Int32Array(MAX_CLUSTER_CANDIDATES)
   let clCandCount = 0
+  // The lighting budget's scratch (light-budget.ts, `lightsBudget`): importance, kept flags, bands and the staged order.
+  const clCandImp = new Float32Array(MAX_CLUSTER_CANDIDATES)
+  const clCandKept = new Uint8Array(MAX_CLUSTER_CANDIDATES)
+  const clCandBand = new Uint8Array(MAX_CLUSTER_CANDIDATES)
+  const clCandOrder = new Int32Array(MAX_CLUSTER_CANDIDATES)
+  const fogImp = new Float32Array(MAX_CANDIDATES)
+  const fogIdx = new Int32Array(MAX_CANDIDATES)
 
   // Pre-allocated mutable camera parameter struct reused every frame in dispatchCluster() (zero GC).
   const camEye: [number, number, number] = [0, 0, 0]
@@ -487,10 +495,28 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     if (clustered === null) { clusterStagedCount = 0; stats.clustered = 0; return }
     const count = clCandCount
     if (count === 0) { clusterStagedCount = 0; stats.clustered = 0; return }
-    const take = partitionTopK(clCandIdx, count, clCandScore, clustered.maxLights)
+    const budget = lightBudget().clusterLights
+    let order = clCandIdx
+    let take: number
+    if (budget >= clustered.maxLights) {
+      take = partitionTopK(clCandIdx, count, clCandScore, clustered.maxLights)
+    } else {
+      // Under the budget: the most important lights to this picture (light-budget.ts `lightImportance`), staged by
+      // importance band so a cluster's cap keeps the brightest, in an order that holds from frame to frame.
+      for (let i = 0; i < count; i++) {
+        const o = i * CLUSTER_CAND_STRIDE
+        const vx = clCandF32[o] - frameEyeX, vy = clCandF32[o + 1] - frameEyeY, vz = clCandF32[o + 2] - frameEyeZ
+        clCandImp[i] = lightImportance(clCandScore[i], vx, vy, vz, Math.hypot(vx, vy, vz), clCandF32[o + 9], frameFwdX, frameFwdY, frameFwdZ)
+      }
+      const kept = partitionTopK(clCandIdx, count, clCandImp, Math.max(1, budget))
+      clCandKept.fill(0, 0, count)
+      for (let i = 0; i < kept; i++) clCandKept[clCandIdx[i]] = 1
+      take = orderByBands(clCandKept, clCandImp, count, clCandBand, clCandOrder)
+      order = clCandOrder
+    }
     let staged = 0
     for (let i = 0; i < take; i++) {
-      const ci = clCandIdx[i]
+      const ci = order[i]
       const o = ci * CLUSTER_CAND_STRIDE
       const dHalf = clCandF32[o + 10]
       const scale = dHalf > 1 ? dHalf * dHalf : 1
@@ -1040,9 +1066,24 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     feedFroxel(froxel, maxLights = 64) {
       froxel.beginLights()
       if (activeCount <= 0) return
-      const limit = Math.min(activeCount, Math.max(0, maxLights))
+      const limit = Math.min(activeCount, Math.max(0, maxLights), lightBudget().froxelLights)
+      // Under the lighting budget the fog takes the most important lights (light-budget.ts), not the first: the uniform
+      // list puts every car's lamps before the street's.
+      let pick = mergedIdx
+      if (limit < Math.min(activeCount, Math.max(0, maxLights))) {
+        for (let i = 0; i < activeCount; i++) {
+          const ci = mergedIdx[i]
+          const o = ci * CAND_STRIDE
+          const vx = candF32[o] - frameEyeX, vy = candF32[o + 1] - frameEyeY, vz = candF32[o + 2] - frameEyeZ
+          fogImp[i] = lightImportance(candScore[ci], vx, vy, vz, Math.hypot(vx, vy, vz), candF32[o + 9], frameFwdX, frameFwdY, frameFwdZ)
+          fogIdx[i] = i
+        }
+        selectTop(fogIdx, activeCount, fogImp, limit)
+        for (let i = 0; i < limit; i++) fogIdx[i] = mergedIdx[fogIdx[i]]
+        pick = fogIdx
+      }
       for (let i = 0; i < limit; i++) {
-        const ci = mergedIdx[i]
+        const ci = pick[i]
         const o = ci * CAND_STRIDE
         const kind = candKind[ci]
         const px = candF32[o], py = candF32[o + 1], pz = candF32[o + 2]

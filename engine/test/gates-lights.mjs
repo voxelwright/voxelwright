@@ -30,9 +30,10 @@ const rect = (set, x0, y0, x1, y1, rgb) => { for (let y = y0; y < y1; y++) for (
 const disc = (set, cx, cy, r, rgb) => { for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) set(x, y, rgb) }
 
 const dirs = []
-function capture(files) {
+function capture(files, manifestShots) {
   const dir = mkdtempSync(join(tmpdir(), 'gates-lights-'))
   dirs.push(dir)
+  if (manifestShots) writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ shots: manifestShots }))
   for (const [name, img] of Object.entries(files)) writeFileSync(join(dir, `${name}.png`), writePng(img.width, img.height, img.data))
   return dir
 }
@@ -121,7 +122,7 @@ await test('night-spill: headlamps are judged by a lamps-off pair only', async (
   assert.match(lone.note, /night-head-off/)
 })
 
-await test('night-spill: the patrol strobes pass when caught glowing, are unmeasured when caught dark, fail with no glow round a lit lens', async () => {
+await test('night-spill: a strobe is judged only in frames pinned lit in the livery: glow passes, none fails, no pinned frame is unmeasured', async () => {
   assert.deepEqual(strobeColours('patrol').sort(), ['blue', 'red'])
   assert.deepEqual(strobeColours('suv'), [])
   // A lit lens (saturated, 40 x 6) inside its coloured halo, and a flat unlit one without.
@@ -130,16 +131,32 @@ await test('night-spill: the patrol strobes pass when caught glowing, are unmeas
     rect(set, 620, 220, 660, 226, colour === 'blue' ? [60, 100, 255] : [255, 60, 50])
   })
   const flat = (colour) => frame((set) => rect(set, 620, 220, 660, 226, colour === 'blue' ? [30, 60, 200] : [190, 30, 30]))
-  const lit = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'patrol-night-front': glow('blue') }) })
-  assert.match(lit.note, /strobe blue: glow/)
-  assert.match(lit.note, /strobe red: dark in all 1 frames/)
-  assert.equal(lit.status, 'pass')
-  const dark = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'patrol-night-front': flat('blue') }) })
-  assert.equal(dark.status, 'unmeasured', 'a dark phase proves nothing and is never a pass')
+  const pin = (name, phase, mask, variant = 'patrol') => ({ name, strobe: { phase, mask }, variant })
+  const both = [pin('night-strobe-red', 'red', 0b0011), pin('night-strobe-blue', 'blue', 0b1100)]
+  // Each colour pinned lit in its own frame, both glowing: both are real readings, neither unmeasured.
+  const ok = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'night-strobe-red': glow('red'), 'night-strobe-blue': glow('blue') }, both) })
+  assert.equal(ok.status, 'pass')
+  assert.match(ok.note, /strobe blue: glow/)
+  assert.match(ok.note, /strobe red: glow/)
+  assert.doesNotMatch(ok.note, /unmeasured|not pinned|no frame/)
+  // Pinned lit but dark in the frame: a failure, never "unmeasured" (the old gate called every dark frame unmeasured).
+  const dark = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'night-strobe-red': flat('red'), 'night-strobe-blue': glow('blue') }, both) })
+  assert.equal(dark.status, 'fail')
+  assert.match(dark.note, /strobe red: pinned lit but only/)
   // A saturated lens with no coloured light round it.
-  const hard = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'patrol-night-front': frame((set) => rect(set, 620, 220, 660, 226, [255, 10, 10])) }) })
+  const hard = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'night-strobe-red': frame((set) => rect(set, 620, 220, 660, 226, [255, 10, 10])), 'night-strobe-blue': glow('blue') }, both) })
   assert.equal(hard.status, 'fail')
   assert.ok(hard.measure < MIN_STROBE_GLOW)
+  // The same frames with no manifest (an old capture) or pinned dark say nothing about the strobes.
+  const legacy = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'patrol-night-front': glow('blue') }) })
+  assert.equal(legacy.status, 'unmeasured')
+  assert.match(legacy.note, /no run manifest/)
+  const off = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'night-strobe-red': flat('red'), 'night-strobe-blue': flat('blue') }, [pin('night-strobe-red', 'off', 0), pin('night-strobe-blue', 'off', 0)]) })
+  assert.equal(off.status, 'unmeasured')
+  assert.match(off.note, /strobe red: no frame with it pinned lit/)
+  // Pinned lit in a paint with no livery is no strobe frame.
+  const plain = await nightSpill.run({ id: 'patrol', captureDir: capture({ 'night-strobe-red': glow('red'), 'night-strobe-blue': glow('blue') }, both.map((m) => ({ ...m, variant: 'white' }))) })
+  assert.equal(plain.status, 'unmeasured')
 })
 
 await test('night-spill: no frames at all is unmeasured, and a car with no hero entry has no lamp parts', async () => {
@@ -202,11 +219,13 @@ await test('lamp geometry helpers', () => {
   assert.equal(lampExtent(frame((set) => disc(set, 640, 300, 8, WHITE)), (d, i) => d[i] > 200), null)
 })
 
-await test('the capture spec asks for the four night shots and the two day shots, in a livery for the patrol', () => {
+await test('the capture spec asks for the four night shots (and the strobe pair for the patrol) and the two day shots, in a livery for the patrol', () => {
   const spec = lightsSpec('patrol')
-  assert.deepEqual(spec.shots.map((s) => s.name), ['night-head-on', 'night-head-off', 'night-tail-on', 'night-tail-off', 'podium-white-front', 'podium-white-rear'])
-  assert.deepEqual(spec.shots.slice(0, 4).map((s) => s.variant), ['patrol', 'patrol', 'patrol', 'patrol'])
+  assert.deepEqual(spec.shots.map((s) => s.name), ['night-head-on', 'night-head-off', 'night-tail-on', 'night-tail-off', 'night-strobe-red', 'night-strobe-blue', 'podium-white-front', 'podium-white-rear'])
+  assert.deepEqual(spec.shots.slice(0, 6).map((s) => s.variant), Array(6).fill('patrol'))
+  assert.deepEqual(spec.shots.slice(0, 6).map((s) => s.strobe), ['off', 'off', 'off', 'off', 'red', 'blue'], 'the lamp pairs pin the strobes dark; the strobe pair pins each colour lit')
   assert.equal(lightsSpec('suv').shots[0].variant, undefined)
+  assert.deepEqual(lightsSpec('suv').shots.map((s) => s.name), ['night-head-on', 'night-head-off', 'night-tail-on', 'night-tail-off', 'podium-white-front', 'podium-white-rear'], 'a car with no livery has no strobe shots')
   assert.throws(() => lightsSpec('nope'), /not a hero vehicle/)
   assert.deepEqual(lightsSpec('suv').shots.slice(0, 4).map((s) => s.preset), ['night-front-axis', 'night-front-axis', 'night-rear-axis', 'night-rear-axis'])
 })

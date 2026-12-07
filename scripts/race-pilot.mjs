@@ -9,6 +9,18 @@
 // straight before swinging its nose back to the line and counts that as a recovery. It
 // never moves the car by hand, so a finish is a drive.
 //
+// The line is the street graph's, and the world's walls are not drawn from it: through the Broadway Tunnel it is one
+// straight 375 m chord that starts in the rock north of the bore and ends against the pier, and at 2,044 m it runs
+// 0.2 m from the walkway's kerb for the car's right side (#704, Ally's QA pass 3: 5 wrecks in 6 passes). So wherever it
+// aims, the pilot reads the corridor between there and the car (`corridorShift`): at three points along the way, the
+// cells beside it from 0.3 to 0.6 m over the road (over a kerb a car rides up, under its body) out to 10 m each side.
+// It moves the aim the least that keeps the car's sides `CLEAR` from what is there at every one of them, or to the
+// middle where the corridor is narrower than that. With nothing within 10 m (an open street) it aims where it did.
+//
+// `status().events` lists what happened to the car where (x, z metres, metres along the line, km/h): `wreck`, a race
+// reset of a wreck (features/racing.ts `wrecked`); `strike`, a blow the core told (living.ts `struck`) at `hitKmh`,
+// the speed it closed on what it met, and `with`, the thing it met (0: the world); `recovery`, a backing-off. scripts/frame-pace.mjs keeps them in its report.
+//
 // `installRacePilot` is evaluated in the page (no imports, nothing of Node); `courseDistanceM` runs in Node on a report.
 
 /** Page side: starts the pilot on `engine.features.get('racing')`'s race. Returns an error string or null. */
@@ -35,13 +47,91 @@ export function installRacePilot() {
     return out
   }
   const P = [0, 0, 0], Q = [0, 0, 0]
-  /** Seconds the pilot waits behind a car stopped in its way before it backs off. */
-  const WAIT_S = 8
+
+  // The corridor (see the top of the file). All in cells: 10 = 1 m.
+  /** How far the car's sides keep from a wall or a kerb it would not ride over, where the corridor has room: 1.5 m. */
+  const CLEAR = 15
+  /** Half a race car's width: the K3's and the coupes' 2 m, near enough. */
+  const HALF_WIDE = 10
+  /** How far each side of the way the corridor is read (10 m: a bore and its walkway, a street to its fronts), in steps. */
+  const SIDE_READ = 100, SIDE_STEP = 2
+  /** The band over the road a wall is looked for in, cells from the first open one: 0.3 to 0.6 m, under a car's body and
+   * over a 0.2 m kerb it rides up. The tunnel's walkway (0.5 m) is in it. */
+  const BAND_LO = 3, BAND_HI = 6
+  /** A drop beside the road deeper than this is a wall too: off it the car falls. */
+  const DROP = 6
+  /** The most the aim is moved (15 m): past that the line is somewhere else and the gate or the recovery has it. */
+  const SHIFT_MOST = 150
+  /** The longest the pilot waits behind a stopped car before it backs off as from a wall (s). */
+  const WAIT_MOST = 6
+  const solid = typeof e.kind === 'function' ? (x, y, z) => e.kind(x, y, z) !== 0 : () => false
+  /** The first open cell over solid ground in the column (x, z) nearest the height `y`, within `span` of it: the road,
+   * not the top of the wall or the rock over a bore. */
+  const roadAt = (x, z, y, span) => {
+    for (let d = 0; d <= span; d++) {
+      for (const k of d ? [y + d, y - d] : [y]) if (solid(x, k - 1, z) && !solid(x, k, z)) return k
+    }
+    return null
+  }
+  /**
+   * How far right of the way from the car (cx, cz) to the aim (tx, tz) to move the aim so the car keeps its sides
+   * CLEAR of the corridor's walls at a third, two thirds and all of the way there, the nearer first. 0 with nothing
+   * in reach. `carRoad`: the first open cell under the car.
+   */
+  const corridorShift = (cx, cz, tx, tz, carRoad) => {
+    const dx = tx - cx, dz = tz - cz, len = Math.hypot(dx, dz)
+    if (len < 20 || carRoad === null) return 0
+    const nx = -dz / len, nz = dx / len // right of the way
+    let lo = -Infinity, hi = Infinity
+    for (const f of [1 / 3, 2 / 3, 1]) {
+      const px = cx + dx * f, pz = cz + dz * f
+      const at = (u) => [Math.round(px + nx * u), Math.round(pz + nz * u)]
+      // The road here: under the way, or beside it where the way is in the rock (allowing a steep street's rise).
+      const span = 12 + Math.ceil(len * f * 0.35)
+      let road = null
+      for (let u = 0; u <= SIDE_READ && road === null; u += 10) {
+        for (const sgn of u ? [1, -1] : [1]) if (road === null) { const [x, z] = at(u * sgn); road = roadAt(x, z, carRoad, span) }
+      }
+      if (road === null) continue
+      const blocked = (u) => {
+        const [x, z] = at(u)
+        for (let y = road + BAND_LO; y < road + BAND_HI; y++) if (solid(x, y, z)) return true
+        for (let y = road - 1; y >= road - DROP; y--) if (solid(x, y, z)) return false
+        return true
+      }
+      // The open run nearest the way: from it out to what blocks each side, or the nearest open run beside it.
+      let open = null
+      for (let d = 0; d <= SIDE_READ && open === null; d += SIDE_STEP) {
+        if (!blocked(d)) open = d
+        else if (d && !blocked(-d)) open = -d
+      }
+      if (open === null) continue
+      let a = open, b = open
+      while (a > -SIDE_READ && !blocked(a - SIDE_STEP)) a -= SIDE_STEP
+      while (b < SIDE_READ && !blocked(b + SIDE_STEP)) b += SIDE_STEP
+      const room = HALF_WIDE + CLEAR
+      let sLo = a <= -SIDE_READ ? -Infinity : a + room, sHi = b >= SIDE_READ ? Infinity : b - room
+      // Narrower than the car and its clearance both sides: its middle.
+      if (sLo > sHi) sLo = sHi = (a + b) / 2
+      // Where the car goes a fraction f of the way, it is moved f of what the aim is.
+      const nLo = Math.max(lo, sLo / f), nHi = Math.min(hi, sHi / f)
+      // The nearer points come first: a farther one that asks what they cannot both have is not heard.
+      if (nLo > nHi) break
+      lo = nLo; hi = nHi
+    }
+    return Math.max(-SHIFT_MOST, Math.min(SHIFT_MOST, Math.max(lo, Math.min(hi, 0))))
+  }
+
   const st = {
     running: true, error: null, idx: 0, s: 0, taken: 0, total: gates.length, standingsAt: 0,
     steerAccum: 0, steering: 0, gas: false, brake: false, boost: false,
     under1MpsS: 0, waitS: 0, passSide: 0, straightBack: null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
     lastTick: performance.now(), distM: 0, lastPos: null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [],
+    shiftedS: 0, maxShiftM: 0, events: [], wasWrecked: false, seenStruck: new WeakSet(),
+  }
+  /** Notes what happened to the car where (`status().events`), the first 400. */
+  const note = (kind, cx, cz, kmh, more) => {
+    if (st.events.length < 400) st.events.push({ kind, x: Math.round(cx) / 10, z: Math.round(cz) / 10, alongM: Math.round(st.s / 10), kmh: Math.round(kmh), ...more })
   }
   const hold = (code, on) => e.input.hold(code, on)
   const setSteer = (d) => { if (d === st.steering) return; if (st.steering) hold(st.steering > 0 ? 'KeyD' : 'KeyA', false); if (d) hold(d > 0 ? 'KeyD' : 'KeyA', true); st.steering = d }
@@ -118,6 +208,15 @@ export function installRacePilot() {
     if (!w) { release(); return }
     const cx = w.at[0], cz = w.at[2], heading = Math.atan2(w.front[2], w.front[0])
     const kmh = Math.abs(e.alive.telemetry?.kmh ?? 0)
+    // What happened to the car since the last tick: a wreck the race is holding, and the blows the core told.
+    const wrecked = !!f.wrecked
+    if (wrecked && !st.wasWrecked) note('wreck', cx, cz, kmh)
+    st.wasWrecked = wrecked
+    for (const hit of e.alive.struck ?? []) {
+      if (st.seenStruck.has(hit)) continue
+      st.seenStruck.add(hit)
+      if (hit.a === car.id || hit.b === car.id) note('strike', hit.at[0], hit.at[2], kmh, { hitKmh: Math.round(hit.speed * 3.6) / 10, with: hit.a === car.id ? hit.b : hit.a })
+    }
     st.maxKmh = Math.max(st.maxKmh, kmh); st.kmhSum += kmh; st.kmhN++
     // Ground speed from where the car is, not the telemetry's (which reads the wheels: spinning against a wall it is not 0).
     let ground = kmh
@@ -156,15 +255,16 @@ export function installRacePilot() {
     if (now < st.backUntil) { setGas(false); setBoost(false); setBrake(true); setSteer(st.backDir); return }
     const traffic = trafficAhead(cx, cz, st.groundKmh / 0.36)
     st.passSide = traffic.side
-    // Waiting behind a stopped car it cannot pass is for a few seconds only: after that it backs off and tries again
-    // (a street car that never moves held it 290 s at Gate 3).
-    if (traffic.waiting) st.waitS += dt; else st.waitS = 0
-    if (traffic.waiting && st.waitS < WAIT_S) { release(); st.stuckS = 0; return }
+    // Waiting behind a stopped car is not being stuck, for a while: a car that waits for the pilot as the pilot waits
+    // for it (a truck held at a light the pilot's car is wedged beside) held one run at 328 m for 565 s.
+    if (traffic.waiting && st.waitS < WAIT_MOST) { st.waitS += dt; release(); st.stuckS = 0; return }
+    if (!traffic.waiting) st.waitS = 0
     if (st.groundKmh < 6) {
       st.stuckS += dt
       if (st.stuckS > 2) {
         const again = st.s - st.lastBackS < 150
         st.stuckS = 0; st.recoveries++; st.lastBackS = st.s
+        note('recovery', cx, cz, kmh)
         st.backDir = again ? -st.backDir : st.lastErr > 0 ? -1 : 1
         st.straightBack = { x: cx, z: cz, heading, deadline: now + 3000, swingMs: again ? 3000 : 1800 }
         st.steerAccum = 0; release(); return
@@ -184,6 +284,13 @@ export function installRacePilot() {
       at(st.s + Math.min(look, traffic.end, 120), P)
       tx = P[0] - Math.sin(P[2]) * traffic.side
       tz = P[1] + Math.cos(P[2]) * traffic.side
+    }
+    // Wherever it aims, the car's sides keep clear of the corridor's walls on the way there.
+    const shift = corridorShift(cx, cz, tx, tz, roadAt(Math.round(cx), Math.round(cz), Math.round(w.at[1]), 30))
+    if (shift) {
+      const dx = tx - cx, dz = tz - cz, len = Math.hypot(dx, dz)
+      tx -= (dz / len) * shift; tz += (dx / len) * shift
+      st.shiftedS += dt; st.maxShiftM = Math.max(st.maxShiftM, Math.abs(shift) / 10)
     }
     const err = wrap(Math.atan2(tz - cz, tx - cx) - heading)
     st.lastErr = err
@@ -207,6 +314,7 @@ export function installRacePilot() {
     distM: Math.round(st.distM), maxKmh: Math.round(st.maxKmh), avgKmh: st.kmhN ? Math.round(st.kmhSum / st.kmhN) : 0,
     recoveries: st.recoveries, under1MpsS: Math.round(st.under1MpsS * 10) / 10, offLineMaxM: Math.round(st.offLineMaxM), gateAtS: st.gateAtS.slice(),
     brakingPct: st.drivenS ? Math.round((100 * st.brakingS) / st.drivenS) : 0, boostingPct: st.drivenS ? Math.round((100 * st.boostingS) / st.drivenS) : 0,
+    shiftedPct: st.drivenS ? Math.round((100 * st.shiftedS) / st.drivenS) : 0, maxShiftM: Math.round(st.maxShiftM * 10) / 10, events: st.events.slice(),
   })
   globalThis.__racePilot = {
     line: Array.from(line),

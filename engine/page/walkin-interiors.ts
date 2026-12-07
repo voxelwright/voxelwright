@@ -1043,7 +1043,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         : 0
       lastScanX = player.x
       lastScanZ = player.z
-      const drivingFast = player.driving && speedMps > 5.0
+      // Any eye off foot going fast (#704: the streaming bench's rail is a flying eye, and hydrated shops at 67 m/s there)
+      const drivingFast = !player.onFoot && speedMps > 5.0
       const groundHere = sampleLoadedGroundCells(opts.land, player.x, player.z)
       const flyingHigh = groundHere !== null && (player.y - groundHere / M) > 18
 

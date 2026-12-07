@@ -2020,6 +2020,13 @@ pub extern "C" fn living_pilot(id: u32, count: usize, offset: f32, speed: f32) -
     })
 }
 
+/// Has a piloted rolling vehicle follow body `lead` `gap` cells behind it along its line (#712, bodies/pilot.rs
+/// `Follow`): the pilot's speed is then a cap. A negative gap stops following. Returns 1 if it has a pilot.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_follow(id: u32, lead: u32, gap: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).follow(id, lead, gap) as u32)
+}
+
 /// Sets how much of a rolling vehicle's crumple reserve is spent, `0..1` (#704: a car put back on a race course after
 /// a `living_repair` keeps part of its wear). Returns 1 if it is a rolling vehicle.
 #[unsafe(no_mangle)]

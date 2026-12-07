@@ -881,31 +881,52 @@ export function emitEmergencyFlashers(
   simTime: number,
 ): void {
   if (!car.sirenActive) return
-  const freq = car.emergency === 'police' ? 3.4 : 2.6
+  const freq = car.emergency === 'police' ? 2.5 : 2.2
   const phase = (simTime * freq + (car.seed & 15) * 0.13) % 1
-  const rx = -Math.sin(car.heading), rz = Math.cos(car.heading)
-  const roofY = car.y + car.height + 2.5
-  const barOff = 4.2
+  const fx = Math.cos(car.heading), fz = Math.sin(car.heading)
+  const rx = -fz, rz = fx
+  const roofY = car.y + car.height + 2.8
+  const doorY = car.y + car.height * 0.62
+  const barOff = 4.4
+  const sillOff = 12.2
 
-  // Alternating crisp red (left) and blue (right) roof bar strobe pulses (ambulance adds bright white-red alternating pulse).
-  const redPulse = phase < 0.45 ? (phase < 0.16 || (phase > 0.24 && phase < 0.42) ? 1.0 : 0.22) : 0.06
-  const bluePulse = phase >= 0.50 ? (phase < 0.68 || (phase > 0.76 && phase < 0.94) ? 1.0 : 0.22) : 0.06
+  // Alternating crisp double-pulse red (left) and blue (right) roof bar + near-body sill/hood strobes.
+  // Wide roof lights wash surrounding street facades & smoke; tight near-body lights reflect sharply on
+  // the patrol car's own glossy bodywork (white doors, hood, roof, trunk) and the asphalt beneath.
+  const redPulse = phase < 0.48 ? (phase < 0.17 || (phase > 0.25 && phase < 0.44) ? 1.0 : 0.25) : 0.08
+  const bluePulse = phase >= 0.50 ? (phase < 0.69 || (phase > 0.77 && phase < 0.96) ? 1.0 : 0.25) : 0.08
+  const isAmb = car.emergency === 'ambulance'
 
   if (redPulse > 0.15) {
-    const p = 3.8 * redPulse
+    const pEnv = 16.0 * redPulse
     sink.addPoint(
       car.x - rx * barOff, roofY, car.z - rz * barOff,
-      p, 0.08 * p, 0.06 * p,
-      245, 58, 1.5, 250, 0,
+      pEnv, 0.05 * pEnv, 0.04 * pEnv,
+      400, 44, 3.2, 255, 0,
+    )
+    // Tight near-body self-reflection light on left door / hood / roof & ground
+    const pSelf = 10.5 * redPulse
+    sink.addPoint(
+      car.x - rx * sillOff + fx * 3.0, doorY, car.z - rz * sillOff + fz * 3.0,
+      pSelf, 0.04 * pSelf, 0.03 * pSelf,
+      58, 8, 4.4, 255, 1,
     )
   }
   if (bluePulse > 0.15) {
-    const p = 3.6 * bluePulse
-    const isAmb = car.emergency === 'ambulance'
+    const pEnv = 15.0 * bluePulse
+    const br = isAmb ? 0.85 : 0.06
+    const bg = isAmb ? 0.92 : 0.34
     sink.addPoint(
       car.x + rx * barOff, roofY, car.z + rz * barOff,
-      (isAmb ? 0.85 : 0.10) * p, (isAmb ? 0.92 : 0.36) * p, p,
-      245, 58, 1.5, 245, 0,
+      br * pEnv, bg * pEnv, pEnv,
+      400, 44, 3.2, 255, 0,
+    )
+    // Tight near-body self-reflection light on right door / hood / roof & ground
+    const pSelf = 10.0 * bluePulse
+    sink.addPoint(
+      car.x + rx * sillOff + fx * 3.0, doorY, car.z + rz * sillOff + fz * 3.0,
+      br * pSelf, bg * pSelf, pSelf,
+      58, 8, 4.4, 255, 1,
     )
   }
 }

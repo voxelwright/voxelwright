@@ -864,6 +864,12 @@ impl Bodies {
                         found.push((r, [0.0; 3], n, deep));
                         continue;
                     }
+                    // A wall beside it (a kerb's face, a walkway, a building) drawn off the grid: its own face, not
+                    // a riser of its staircase, so a graze scrapes and is not a head-on stop (#704).
+                    if let Some((n, deep)) = ride_wall_contact(p, cell, r, origin, &mut self.ground) {
+                        found.push((r, [0.0; 3], n, deep));
+                        continue;
+                    }
                 }
                 // Shut in deep: search up to 3 cells, then 4..=8 for fast vehicles; if still buried, push coherent
                 // opposite velocity for moving vehicles so symmetric corners never pinch inward along Z (#364).
@@ -1370,23 +1376,29 @@ impl Bodies {
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
-            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool)> = None;
+            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
                 let vehicle = body.live.as_ref().is_some_and(|live| live.rides());
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
+                // A vehicle that glances off a wall scrapes it (`GLANCE_SIN`, #704): masonry and steel are not broken so.
+                let glances = vehicle && body.live.as_ref().is_some_and(|live| {
+                    let met = add(live.was, cross(body.spin, t.ra));
+                    -t.closing < GLANCE_SIN * dot(met, met).sqrt()
+                });
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
-            if let Some((at, push, id, live, fragments)) = worst {
+            if let Some((at, push, id, live, fragments, glances)) = worst {
                 // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
-                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) {
+                let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
+                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
@@ -1399,6 +1411,20 @@ impl Bodies {
         // What was knocked harder than it can take breaks where it is.
         // Defer `shatter()` until after the pass so phone-cap retirement (`self.list.remove(idx)`) cannot shift
         // unvisited bodies at `i..` left past `i` and skip their `crumple()`, `live.jolt`, or breaking (#477).
+        // The hardest each rolling vehicle closed on what it met in this step, along that thing's face (cells a
+        // second): what its blow is judged by (`judge`), so a wall grazed at speed is the scrape it is (#704).
+        let mut closed: Vec<(usize, f32)> = Vec::new();
+        for t in &self.touches {
+            for k in [t.a, t.b] {
+                if k == NONE || !self.list[k].live.as_ref().is_some_and(|live| live.rides()) {
+                    continue;
+                }
+                match closed.iter_mut().find(|c| c.0 == k) {
+                    Some(c) => c.1 = c.1.max(-t.closing),
+                    None => closed.push((k, -t.closing)),
+                }
+            }
+        }
         let mut i = 0;
         let mut shattered: Vec<Body> = Vec::new();
         while i < self.list.len() {
@@ -1408,7 +1434,17 @@ impl Bodies {
             let (knock, takes) = match &b.live {
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
-                Some(live) => { let lost = sub(sub(b.vel, live.was), scale(live.given, hull::YIELDS)); (if live.hurt { f32::MAX } else { dot(lost, lost).sqrt() }, live.tough) }
+                Some(live) => {
+                    let lost = sub(sub(b.vel, live.was), scale(live.given, hull::YIELDS));
+                    let lost = dot(lost, lost).sqrt();
+                    // A rolling vehicle's blow is the speed it closed on what it met along its face, never more than
+                    // it lost: what was rubbed off along a wall it scraped is no blow (`BLOW_BOUNCE`).
+                    let blow = match closed.iter().find(|c| c.0 == i) {
+                        Some(&(_, c)) if live.rides() => lost.min(c.max(0.0) * BLOW_BOUNCE),
+                        _ => lost,
+                    };
+                    (if live.hurt { f32::MAX } else { blow }, live.tough)
+                }
             };
             #[cfg(test)]
             if b.live.as_ref().is_some_and(|l| l.rides()) && knock > 30.0 && std::env::var_os("CRASH_TRACE").is_some() {
