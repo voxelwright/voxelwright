@@ -2286,6 +2286,17 @@ export function realmControls(page: RealmPage) {
   backdrop.addEventListener('click', () => putAway())
 
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
+  let openedByUnlockAt = 0
+  page.controls.onPointerEscape?.(() => {
+    if (!panel.hidden || coarse.matches) return
+    if (document.querySelector('dialog[open], [popover]:popover-open')) return
+    if (document.documentElement.classList.contains('phone-open')) return
+    const active = document.activeElement
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    openedByUnlockAt = performance.now()
+    opened()
+  })
+
   addEventListener('keydown', (e) => {
     if (panel.hidden) {
       if ((e.key === 'Escape' || e.code === 'Escape') && !e.repeat && !e.defaultPrevented && !coarse.matches) {
@@ -2298,6 +2309,11 @@ export function realmControls(page: RealmPage) {
     }
     if (listeningId !== null) return
     if (e.key === 'Escape' || e.code === 'Escape') {
+      if (performance.now() - openedByUnlockAt < 50) {
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
       if (document.querySelector('#first-credits:popover-open')) return
       e.preventDefault()
       e.stopPropagation()
