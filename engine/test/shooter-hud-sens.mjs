@@ -341,6 +341,61 @@ try {
     `shooter HUD activates with ammo-vitals, outlined 4-pip dynamic reticle, and counter-strafe snap (${JSON.stringify(shooterChecks)})`,
   )
 
+  // Verify circular reload ring around #aim: starts as a dot (progress 0), fills to a full circle (progress 1), then disappears when ready
+  const reloadChecks = await page.evaluate(() => {
+    const h = window.__hud
+    const ring = document.querySelector('#aim .reload-ring')
+    const arc = document.querySelector('#aim .reload-arc')
+    const base = {
+      weaponName: 'AK47',
+      active: true,
+      spreadRad: 0.002,
+      moveSpeed: 0,
+      accurateThreshold: 15.5,
+      accurate: true,
+      recoilPitchDeg: 0,
+      recoilYawDeg: 0,
+      mag: 7,
+      magSize: 30,
+      reserve: 90,
+      hasScope: false,
+      zoomStage: 0,
+      zoomFactor: 1,
+      fovDeg: 70,
+    }
+    const readDash = () => parseFloat((arc.getAttribute('stroke-dasharray') || '0').split(/\s+/)[0])
+    const beforeDisplay = getComputedStyle(ring).display
+    h.setShooter({ ...base, reloading: true, reloadProgress: 0 })
+    const startDisplay = getComputedStyle(ring).display
+    const startDash = readDash()
+    h.setShooter({ ...base, reloading: true, reloadProgress: 0.5 })
+    const midDash = readDash()
+    h.setShooter({ ...base, reloading: true, reloadProgress: 1 })
+    const fullDash = readDash()
+    h.setShooter({ ...base, reloading: false, reloadProgress: 0 })
+    const endDisplay = getComputedStyle(ring).display
+    return {
+      beforeDisplay,
+      startDisplay,
+      startDash,
+      midDash,
+      fullDash,
+      endDisplay,
+      reloading: h.shooterState.reloading,
+    }
+  })
+  check(
+    reloadChecks.beforeDisplay === 'none' &&
+      reloadChecks.startDisplay === 'block' &&
+      reloadChecks.startDash > 0 &&
+      reloadChecks.startDash < 0.1 &&
+      reloadChecks.midDash > reloadChecks.startDash &&
+      reloadChecks.fullDash > reloadChecks.midDash * 1.8 &&
+      reloadChecks.endDisplay === 'none' &&
+      !reloadChecks.reloading,
+    `circular reload ring starts as a dot around #aim, fills to a full circle, and disappears when ready (${JSON.stringify(reloadChecks)})`,
+  )
+
   // Verify AWP 2-stage scope hides hipfire #aim & shows scope reticle + zoom badge
   const scopeChecks = await page.evaluate(() => {
     const h = window.__hud

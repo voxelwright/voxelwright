@@ -79,6 +79,8 @@ export interface PlayHud {
     readonly gapPx: number
     readonly zoomStage: ZoomStage
     readonly hitmarkersEnabled: boolean
+    readonly reloading: boolean
+    readonly reloadProgress: number
   }
 }
 
@@ -1112,6 +1114,9 @@ export function playHud(o: {
   const avRes = ammoPanel.querySelector<HTMLElement>('.av-res')!
   const avState = ammoPanel.querySelector<HTMLElement>('.av-state')!
 
+  const RELOAD_RING_R = 14
+  const RELOAD_RING_CIRCUMFERENCE = 2 * Math.PI * RELOAD_RING_R
+
   const crosshairEl = document.getElementById('aim')
   if (crosshairEl && !crosshairEl.querySelector('.pip')) {
     for (const dir of ['t', 'r', 'b', 'l'] as const) {
@@ -1120,6 +1125,28 @@ export function playHud(o: {
       crosshairEl.append(pip)
     }
   }
+  let reloadRingEl = crosshairEl?.querySelector<SVGSVGElement>('.reload-ring') ?? null
+  if (crosshairEl && !reloadRingEl) {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('class', 'reload-ring')
+    svg.setAttribute('viewBox', '0 0 36 36')
+    svg.setAttribute('aria-hidden', 'true')
+    const arc = document.createElementNS(ns, 'circle')
+    arc.setAttribute('class', 'reload-arc')
+    arc.setAttribute('cx', '18')
+    arc.setAttribute('cy', '18')
+    arc.setAttribute('r', String(RELOAD_RING_R))
+    arc.setAttribute('fill', 'none')
+    arc.setAttribute('stroke', 'currentColor')
+    arc.setAttribute('stroke-width', '2.4')
+    arc.setAttribute('stroke-linecap', 'round')
+    arc.setAttribute('stroke-dasharray', `0.010 ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
+    svg.append(arc)
+    crosshairEl.append(svg)
+    reloadRingEl = svg
+  }
+  const reloadArcEl = reloadRingEl?.querySelector<SVGCircleElement>('.reload-arc') ?? null
 
   let scopeEl = document.querySelector<HTMLElement>('[data-panel="awp-scope"]')
   if (!scopeEl) {
@@ -1164,6 +1191,8 @@ export function playHud(o: {
   let currentHudMode: HudModeId = 'foot'
   let currentGapPx = 5
   let currentZoomStage: ZoomStage = 0
+  let currentReloading = false
+  let currentReloadProgress = 0
 
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
@@ -1171,9 +1200,19 @@ export function playHud(o: {
     const zoomStage: ZoomStage = active && t ? (t.zoomStage === 2 ? 2 : t.zoomStage === 1 ? 1 : 0) : 0
     currentZoomStage = zoomStage
     const scoped = active && zoomStage > 0
+    const reloading = Boolean(active && t?.reloading)
+    const rawProgress = t?.reloadProgress ?? 0
+    const reloadProgress = reloading && Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0
+    currentReloading = reloading
+    currentReloadProgress = reloadProgress
     html.classList.toggle('shooter-hud', active)
     html.classList.toggle('shooter-aim', active)
+    html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
+    if (reloadArcEl) {
+      const dash = reloading ? Math.max(0.01, reloadProgress * RELOAD_RING_CIRCUMFERENCE) : 0.01
+      reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
+    }
     scopeEl!.hidden = !scoped
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
@@ -1903,6 +1942,8 @@ export function playHud(o: {
         gapPx: currentGapPx,
         zoomStage: currentZoomStage,
         hitmarkersEnabled,
+        reloading: currentReloading,
+        reloadProgress: currentReloadProgress,
       }
     },
   }
