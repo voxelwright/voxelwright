@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-vx-look="slim" data-theme="dark">
+<html lang="en" data-vx-look="slim" data-theme="dark" data-vx-finish="alloy">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,22 +9,32 @@
   <link rel="stylesheet" href="/kit/voxelmorphism.css">
   <link rel="stylesheet" href="/styles.css">
   <script>
-    // ?theme=light or ?theme=dark; the console is a night instrument unless asked otherwise.
-    (function () { var t = new URLSearchParams(location.search).get('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t })()
+    // Set the case before the first paint, including when storage is unavailable.
+    {
+      const params = new URLSearchParams(location.search)
+      const theme = params.get('theme')
+      if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
+      const finishes = ['alloy', 'walnut', 'smoke', 'opal']
+      let finish = params.get('finish')
+      if (!finishes.includes(finish)) {
+        try { finish = localStorage.getItem('voxelwright-audio-finish') } catch {}
+      }
+      if (finishes.includes(finish)) document.documentElement.dataset.vxFinish = finish
+    }
   </script>
 </head>
 <body>
-  <div id="app" class="app">
+  <div id="app" class="app vx-deck" data-vx-finish="alloy">
     <header class="deck" id="deck">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <div class="brand-copy">
-          <h1>Audio Workbench</h1>
-          <span class="brand-sub">Voxelwright · AW–01</span>
+          <h1>Audio Studio</h1>
+          <span class="brand-sub">Voxelwright · AW–02</span>
         </div>
       </div>
 
-      <div class="vx-toggle-group mode-bank" role="radiogroup" aria-label="Audio category">
+      <div class="vx-toggle-group mode-bank" role="radiogroup" aria-label="Audio category" data-vx-size="small">
         <label class="mode-tab" data-tab="sfx"><input type="radio" name="mode" value="sfx" checked>Effects <span class="tab-count" id="count-sfx">0</span></label>
         <label class="mode-tab" data-tab="bed"><input type="radio" name="mode" value="bed">Beds <span class="tab-count" id="count-bed">0</span></label>
         <label class="mode-tab" data-tab="music"><input type="radio" name="mode" value="music">Music <span class="tab-count" id="count-music">0</span></label>
@@ -32,20 +42,30 @@
       </div>
 
       <div class="status-strip">
-        <span class="vx-badge" id="pill-fal"><span class="vx-lamp" id="dot-fal" data-vx-light="warm"></span>fal.ai</span>
-        <span class="vx-badge" id="pill-gemini"><span class="vx-lamp" id="dot-gemini" data-vx-light="warm"></span>Lyria 3</span>
-        <button class="vx-button drafts-key" id="btn-drafts-pill" hidden title="Open the first unsaved draft"><span class="vx-lamp" data-vx-light="accent" aria-hidden="true"></span><span id="drafts-count-label">0 unsaved</span></button>
+        <span class="pilot" id="pill-fal" tabindex="0" aria-describedby="tip-fal"><span class="pilot-lens" id="dot-fal" data-vx-light="warm" aria-hidden="true"></span><span class="pilot-name">fal.ai</span></span>
+        <span class="vx-tooltip" id="tip-fal" role="tooltip" popover="manual" data-vx-side="bottom">fal.ai provider status</span>
+        <span class="pilot" id="pill-gemini" tabindex="0" aria-describedby="tip-gemini"><span class="pilot-lens" id="dot-gemini" data-vx-light="warm" aria-hidden="true"></span><span class="pilot-name">Lyria 3</span></span>
+        <span class="vx-tooltip" id="tip-gemini" role="tooltip" popover="manual" data-vx-side="bottom">Lyria 3 provider status</span>
+        <button class="vx-button pilot drafts-key" id="btn-drafts-pill" hidden aria-describedby="tip-drafts"><span class="pilot-lens" data-vx-light="warm" aria-hidden="true"></span><span id="drafts-count-label">0 drafts</span></button>
+        <span class="vx-tooltip" id="tip-drafts" role="tooltip" popover="manual" data-vx-side="bottom">Open the first unsaved draft</span>
+        <button class="vx-button pilot" id="btn-mcp-info" aria-describedby="tip-mcp"><span class="pilot-lens" data-vx-light="signal" aria-hidden="true"></span>MCP</button>
+        <span class="vx-tooltip" id="tip-mcp" role="tooltip" popover="manual" data-vx-side="bottom">MCP access for AI agents</span>
         <button class="vx-button" data-vx-kind="main" id="btn-save-all" hidden>Save all</button>
-        <button class="vx-button" id="btn-mcp-info" title="MCP access for AI agents"><span class="vx-lamp" data-vx-light="go" aria-hidden="true"></span>MCP</button>
         <button class="vx-button" data-vx-kind="main" id="btn-auth-login" hidden title="Sign in as owner to edit and regenerate audio">Sign in</button>
         <button class="vx-button" id="btn-auth-logout" hidden title="Sign out of owner edit session">Sign out</button>
+        <div class="finish-bank" role="group" aria-label="Console finish">
+          <button type="button" data-finish="alloy" aria-label="Alloy" title="Alloy" aria-pressed="true"></button>
+          <button type="button" data-finish="walnut" aria-label="Walnut" title="Walnut" aria-pressed="false"></button>
+          <button type="button" data-finish="smoke" aria-label="Smoke" title="Smoke" aria-pressed="false"></button>
+          <button type="button" data-finish="opal" aria-label="Opal" title="Opal" aria-pressed="false"></button>
+        </div>
       </div>
     </header>
 
     <main id="workspace" class="workspace">
       <aside id="sidebar" class="sidebar" aria-label="Library">
         <div id="sidebar-head" class="sidebar-head"></div>
-        <div id="sidebar-body" class="sidebar-body"></div>
+        <div id="sidebar-body" class="sidebar-body vx-fade-y"></div>
       </aside>
       <div class="vx-groove split" data-vx-way="down" role="separator"></div>
       <section id="detail" class="detail" aria-live="off"></section>
@@ -58,18 +78,18 @@
           <div id="pb-title" class="player-title">Ready to audition</div>
           <div id="pb-sub" class="player-sub">Space plays · ↑ ↓ move · R regenerates · ⌘S saves the draft</div>
         </div>
-        <div class="readout-clock"><span id="pb-time">0:00</span><span class="clock-sep">/</span><span id="pb-dur">0:00</span></div>
+        <div class="readout-clock vx-oled"><span id="pb-time">0:00</span><span class="clock-sep">/</span><span id="pb-dur">0:00</span></div>
       </div>
       <label class="seek" for="pb-seek"><span class="sr-only">Seek</span><span class="vx-slider seek-fader"><input id="pb-seek" type="range" min="0" max="1000" value="0"></span></label>
       <button id="pb-loop" class="vx-toggle-button loop-key" type="button" aria-pressed="false">Loop</button>
       <div class="vol">
-        <span class="vx-rotary vol-dial"><input id="pb-vol" type="range" min="0" max="100" value="85" aria-label="Monitor volume"></span>
+        <span class="vx-rotary vol-dial" data-vx-pips="9"><input id="pb-vol" type="range" min="0" max="100" value="85" aria-label="Monitor volume"></span>
         <label for="pb-vol" class="dial-label">Vol <output id="pb-vol-out" for="pb-vol">85</output></label>
       </div>
     </footer>
   </div>
 
-  <dialog id="mcp-dialog" class="vx-dialog modal" aria-labelledby="mcp-title">
+  <dialog id="mcp-dialog" class="vx-dialog modal" aria-labelledby="mcp-title" data-vx-instant>
     <header><h2 id="mcp-title">MCP access for AI agents</h2></header>
     <div class="vx-dialog-body" id="mcp-body"></div>
     <footer><button class="vx-button" id="mcp-close" data-vx-close>Close</button></footer>

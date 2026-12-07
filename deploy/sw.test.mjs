@@ -245,6 +245,14 @@ test('content-hashed /assets/* chunks are served cache-first without hitting net
   const second = await sw.dispatchFetch('https://voxelwright.world/assets/main-deadbeef.js')
   assert.equal(second.handled, true)
   assert.equal(fetches, 1, 'cached immutable asset chunk served without revalidation')
+
+  // Content-hashed /loader-*.webp posters & postcards also serve cache-first.
+  const poster1 = await sw.dispatchFetch('https://voxelwright.world/loader-podium-wide-poster-0123456789ab.webp')
+  assert.equal(poster1.handled, true)
+  assert.equal(fetches, 2)
+  const poster2 = await sw.dispatchFetch('https://voxelwright.world/loader-podium-wide-poster-0123456789ab.webp')
+  assert.equal(poster2.handled, true)
+  assert.equal(fetches, 2, 'cached immutable loader poster served without revalidation')
 })
 
 test('/releases/* aborts stalled upstream fetches instead of hanging forever', async () => {

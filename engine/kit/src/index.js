@@ -76,10 +76,11 @@ export { MATERIALS, LIGHTS, defineMaterial } from './core/materials.js';
 export { LOOKS, defineLook } from './core/look.js';
 export { FULL, halo, byTheme, warmth, lightName, kindOf, ring, hole, cap, bezel } from './core/light.js';
 export { THEMES } from './looks/lit.js';
+export { SLIM_FINISHES, applySlimFinish, slimFinish } from './looks/slim.js';
 export { pick, picked, restore, EARLY } from './components/theme-picker.js';
 export { listeners, clamp } from './components/util.js';
 export { wrapLabel } from './components/util.js';
-export { Spring, assemble, crumble, PRESS, RELEASE, SLIDE, CALM } from './core/motion.js';
+export { Spring, assemble, crumble, PRESS, RELEASE, SLIDE, CALM, PANEL, MOMENTUM_DECAY, projectMomentum, rubberBand } from './core/motion.js';
 export { FONTS, registerFont, makeFont, layout as layoutText, measure as measureText } from './core/fonts/index.js';
 
 export { plant, pot, STAGES, stageOf } from './core/plant.js';

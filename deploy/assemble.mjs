@@ -190,7 +190,9 @@ function assemble(folder, entries, headers, world) {
       /^assets\/(?:main|core)-[^/]+\.(?:js|wasm)$/.test(p) ||
       /^kit\/voxelmorphism(?:-[0-9a-f]+)?\.css$/.test(p) ||
       /^loading-[^/]+\.webp$/.test(p) ||
-      /^kit\/fonts\/.*\.woff2$/.test(p) ||
+      p === 'kit/fonts/vox-zakon/vox-zakon-400-normal.woff2' ||
+      p === 'kit/fonts/vox-zakon/vox-zakon-text-400-normal.woff2' ||
+      p === 'kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2' ||
       /^icons\/icon-(?:192|512)\.png$/.test(p)
     )
     const precachePaths = [...entries.keys()].filter(isCoreShell).sort()
@@ -225,8 +227,10 @@ function assemble(folder, entries, headers, world) {
       '  Cache-Control: public, max-age=3600',
       '/icons/*',
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
-      '# The loader\'s pictures are named by their content.',
+      '# The loader\'s pictures, posters, postcards and films are named by their content.',
       '/loading-*.webp',
+      '  Cache-Control: public, max-age=31536000, immutable',
+      '/loader-*',
       '  Cache-Control: public, max-age=31536000, immutable',
       '# Content-hashed engine bundles, chunks, WebAssembly core and stylesheet.',
       '/assets/*',
@@ -235,6 +239,9 @@ function assemble(folder, entries, headers, world) {
       '  Cache-Control: public, max-age=31536000, immutable',
       '# Fonts keep their names but almost never change: a week, then checked in the background for a month.',
       '/kit/fonts/*',
+      '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
+      '# Pre-generated AI audio beds and SFX change only with an audio pack rebuild.',
+      '/page/sound/ai/*',
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
       '',
       headers,

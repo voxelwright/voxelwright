@@ -8,7 +8,7 @@ import test from 'node:test'
 import cloudflareConfig from './cloudflare.config.ts'
 import { securityHeaders } from './worker.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
+const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
 
 test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwright.world (realm only)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-assembly-'))
@@ -130,6 +130,7 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   assert.match(headers, /\/manifest\.webmanifest\n {2}Content-Type: application\/manifest\+json; charset=utf-8\n {2}Cache-Control: public, max-age=3600/)
   assert.match(headers, /\/icons\/\*\n {2}Cache-Control: public, max-age=604800, stale-while-revalidate=2592000/)
   assert.match(headers, /\/loading-\*\.webp\n {2}Cache-Control: public, max-age=31536000, immutable/)
+  assert.match(headers, /\/loader-\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(headers, /\/assets\/\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(headers, /\/kit\/voxelmorphism-\*\.css\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(headers, /\/kit\/fonts\/\*\n {2}Cache-Control: public, max-age=604800, stale-while-revalidate=2592000/)
@@ -189,7 +190,10 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
   assert.equal(personal.assets.notFoundHandling, '404-page')
   assert.equal(world.name, 'voxelwright')
   assert.equal(world.entrypoint, './world-worker.mjs')
-  assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather'])
+  assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather', '/api/feedback', '/api/admin/*'])
+  assert.equal(world.env.FEEDBACK_DB.type, 'd1')
+  assert.equal(world.env.FEEDBACK_R2.type, 'r2')
+  assert.equal(world.env.AI.type, 'ai')
   assert.equal(personal.workersDev, false)
   assert.equal(world.workersDev, false)
 })

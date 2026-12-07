@@ -9,6 +9,7 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
+import { ASPHALT_LOOK_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
@@ -119,6 +120,7 @@ struct ShadeExtra {
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
+${world.options.surveyedWalls ? ASPHALT_LOOK_WGSL : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(7) var<uniform> localLights: LocalLights;
@@ -885,8 +887,8 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
     let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
     phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
   }
-  // Soft-rolloff only extreme >2.2 linear sun-core Mie spikes so golden-hour sky stays rich without clipping.
-  phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  // Soft-rolloff only extreme >3.0 linear sun-core Mie spikes so golden-hour sky keeps warm luminous glow (#810).
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(3.0), vec3f(0.0)) * 0.28);
   let dayFade = shadeExtra.skyOvercast.w;
   let ov = shadeExtra.skyOvercast.x;
   if (ov > 0.001) {
@@ -927,9 +929,11 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
   ${useF16 ? 'var col = vec3<f16>(min(max(skyBasePhys(rd), vec3f(0.0)), vec3f(60000.0)));' : 'var col = skyBasePhys(rd);'}
   let toward = max(dot(rd, g.sun), 0.0);
   if (g.day > 0.0) {
-    let haloScale = mix(1.0, mix(0.26, 0.08, g.low), shadeExtra.atmoInfo.x);
-    let discScale = mix(1.0, mix(0.55, 0.18, g.low), shadeExtra.atmoInfo.x);
-    let sunGlow = min(g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) * g.day, vec3f(60000.0));
+    let haloScale = mix(1.0, mix(0.26, 0.12, g.low), shadeExtra.atmoInfo.x);
+    let discScale = mix(1.0, mix(0.55, 0.22, g.low), shadeExtra.atmoInfo.x);
+    let horizonBand = 1.0 - smoothstep(0.02, 0.36, max(rd.y, 0.0));
+    let goldenAureole = pow(toward, 10.0) * 0.20 * g.low * (1.0 - shadeExtra.skyOvercast.x) * horizonBand;
+    let sunGlow = min((g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) + g.lightSun.rgb * vec3f(1.06, 0.85, 0.58) * goldenAureole) * g.day, vec3f(60000.0));
     ${useF16 ? 'col += vec3<f16>(sunGlow);' : 'col += sunGlow;'}
   }
   let moonVis = shadeExtra.gtaoInfo.w;
@@ -1461,10 +1465,20 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }` : ''}
   let wide = 1.0 / (lvh.scale * max(hit.t, 1.0) * g.pixel);
   let geomN = face;
-  let canBevel = stuff == 2u || stuff == 6u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
+  // Skip asphalt roads (stuff == 6u): convex edges on a sloped carriageway are 10 cm terrain terrace steps,
+  // and beveling them under satin asphalt roughness creates bright stitched glints and creases across crosswalks (#810).
+  let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
   if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
+  var asphRough = -1.0;
+  ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
+    let asphScale = f32(1u << hit.level);
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), qc * asphScale, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
+    albedo = asph.albedo;
+    n = asph.n;
+    asphRough = asph.rough;
+  }` : ''}
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
   if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0) {
@@ -1533,7 +1547,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   let ci = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
   let sign = stuff == 15u && ci != 46u;
-  let baseRough = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let baseRoughRaw = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let baseRough = select(baseRoughRaw, asphRough, asphRough >= 0.0);
   let surfRough = max(baseRough, mix(baseRough, 0.94, grimeRough));
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
@@ -1555,8 +1570,22 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
+  if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
+    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skySunDir.w * 0.31830989);
+    let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let aboveSh = 0.5 + 0.5 * n.y;
+    let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
+    let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
+    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
+    let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
+    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
+    skyShIrr = vec4f(shToned, shMix);
+  }
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
   giOverride = vec4f(0.0);
+  skyShIrr = vec4f(0.0);
   ${probe ? 'probeDiffuse = vec3f(col); probeClearcoat = vec3f(0.0); probeCoatFactor = 0.0; probeEnv = vec3f(0.0); probeRoughVal = surfRough;' : ''}
   if (USE_WATER_CAUSTICS && stuff != 5u && stuff != 15u && (g.flags & (4u | 8u | 16u | 32u)) == 0u) {
     let causticsIrr = evalWaterCaustics(p, n, sunVisOut, hit.t, max(hit.t, 1.0) * g.pixel);
@@ -2353,9 +2382,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (apBlend > 0.001) {
         let ap = sampleAerialPerspective(jitUV, first * 0.0001);
         var apScatter = ap.rgb * shadeExtra.skySunDir.w * shadeExtra.skyOvercast.w;
-        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes so distant
-        // towers keep warm golden rim light and lit-window contrast without washing out.
-        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.40 + 1.15 * g.low));
+        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes while preserving warm golden depth (#810).
+        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.35 + 0.78 * g.low));
         let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
         col = mix(hazed, phys, apBlend);
       } else {

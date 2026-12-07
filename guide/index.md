@@ -19,7 +19,7 @@ flowchart LR
     Kit["engine/kit<br/>Voxelmorphism controls"]
   end
   subgraph Cloudflare["deploy/: four Workers"]
-    Realm["voxelwright<br/>static realm, /releases, /bay, /weather"]
+    Realm["voxelwright<br/>static realm, /releases, /bay, /weather, /api/feedback"]
     AudioW["voxelwright-audio<br/>audio.voxelwright.world"]
     StudioW["voxelwright-studio<br/>static Car Podium builds"]
     SiteW["zahynailo<br/>static site and blog"]

@@ -5,7 +5,7 @@
 // The spells' own finishing (#226, after Small Magic's page.js, MIT): what the Cleave, a blast, a singularity and
 // stopped time do to the whole picture (`PostFx`). It is a second shader module and pipeline, used only in a frame
 // some effect is on: with none, or with no `fx` given, the plain pass below draws exactly as it always has.
-import { shader, type Gpu, type Offscreen, GLOWS_OVER, NEAR, FAR } from '../probe/gpu.ts'
+import { shader, type Gpu, type Offscreen, BLOOM_DAY_MATTE_OVER, BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER, NEAR, FAR } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import {
   BRIGHT_ALBEDO_WGSL,
@@ -244,8 +244,9 @@ fn softBloom(c: vec3f, threshold: f32, knee: f32) -> vec3f {
   let hi = max(lo, u.uvClamp);
   let exposure = u.extra.y;
   let nightMask = min(u.strength * 1.45, 1.0);
-  let threshold = mix(${GLOWS_OVER.toFixed(2)} * 2.35, 1.10, nightMask);
-  let knee = 0.35;
+  // This pass cannot tell a sunlit wall from a lamp, so by day it keeps the matte threshold (#810, probe/gpu.ts).
+  let threshold = mix(${BLOOM_DAY_MATTE_OVER.toFixed(3)}, ${BLOOM_NIGHT_OVER.toFixed(3)}, nightMask);
+  let knee = ${BLOOM_MATTE_KNEE.toFixed(3)};
   var sum = vec3f(0.0);
   var wSum = 0.0;
   for (var k = 0; k < 4; k++) {

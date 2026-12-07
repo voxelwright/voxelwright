@@ -488,13 +488,27 @@ export function createInstallPrompt(opts: {
 /** Initializes all Voxelwright PWA features cleanly for the active realm page. */
 export function initPwa(opts: {
   notice?: (text: string, ms?: number) => void
+  /** Defer `/sw.js` registration until `registerSw()` (or a fallback timer) so first-visit SW precaching never competes with cold boot. */
+  deferSw?: boolean
 } = {}) {
   const standalone = isStandaloneDisplay()
   if (typeof document !== 'undefined') document.documentElement.classList.toggle('pwa', standalone)
   if (typeof window !== 'undefined') fitStandaloneHeight()
 
+  let swRegistered = false
+  let swTimer: ReturnType<typeof setTimeout> | null = null
+  const registerSw = () => {
+    if (swRegistered) return
+    swRegistered = true
+    if (swTimer !== null) { clearTimeout(swTimer); swTimer = null }
+    void registerServiceWorker()
+  }
   // Register SW (only on pages with <link rel="manifest">) and request durable storage when installed.
-  void registerServiceWorker()
+  if (opts.deferSw) {
+    swTimer = setTimeout(registerSw, 8000)
+  } else {
+    registerSw()
+  }
   if (standalone) void requestPersistentStorage()
 
   const theme = createThemeColorSync()
@@ -517,8 +531,10 @@ export function initPwa(opts: {
     theme,
     wakeLock,
     install,
+    registerSw,
     bindRadio: (radio: RadioMediaSource) => bindRadioMediaSession(radio),
     dispose() {
+      if (swTimer !== null) { clearTimeout(swTimer); swTimer = null }
       wakeLock.dispose()
       install.dispose()
       if (typeof window !== 'undefined') {
