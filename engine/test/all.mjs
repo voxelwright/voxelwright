@@ -101,6 +101,7 @@ let checks = [
   ['effects-clock', 'node', ['test/effects-clock.mjs'], true],
   ['froxel-seam', 'node', ['test/froxel-seam.mjs'], true],
   ['main-lighting', 'node', ['test/main-lighting.mjs'], true],
+  ['golden-hour-skyline', 'node', ['test/golden-hour-skyline.mjs'], true],
   ['effects-reset-flash', 'node', ['test/effects-reset-flash.mjs'], true],
   ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
