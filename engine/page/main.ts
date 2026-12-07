@@ -4816,6 +4816,7 @@ async function main() {
     return { at, ...hit }
   }
 
+  let lastPoliceRadioClock = -100
   /** Acoustic/visual gunfire shock for nearby crowds and traffic (distinct from cratering blast shocks, #859). */
   const emitGunshotShock = (at: readonly number[], radius: number) => {
     if (far || resetInProgress) return
@@ -4827,6 +4828,25 @@ async function main() {
       if (dtShock >= 0 && dtShock < 0.35 && Math.hypot(prev.at[0] - at[0], prev.at[1] - at[1], prev.at[2] - at[2]) < 60) return
     }
     shocks.push({ at: [at[0], at[1], at[2]], radius, t, kind: 'gunshot' })
+    if (ears && (t - lastPoliceRadioClock >= 10 || t < lastPoliceRadioClock)) {
+      let copAt: [number, number, number] | null = null
+      let copBest = 1200
+      for (const c of streetLife?.snapshot(at[0], at[2], 1200) ?? []) {
+        if (c.emergency !== 'police') continue
+        const d = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2])
+        if (d < copBest) { copBest = d; copAt = [c.x, c.y + 12, c.z] }
+      }
+      if (copAt) {
+        if (ears.combat.policeShotsFired({ at: copAt, after: 0.35 })) lastPoliceRadioClock = t
+      } else {
+        for (const p of folkSeen.values()) {
+          if (Math.hypot(p.at[0] - at[0], p.at[1] - at[1], p.at[2] - at[2]) < 360) {
+            if (ears.combat.policeShotsFired({ at: [p.at[0], p.at[1] + 14, p.at[2]], after: 0.85 })) lastPoliceRadioClock = t
+            break
+          }
+        }
+      }
+    }
   }
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
@@ -4969,7 +4989,7 @@ async function main() {
     ragdollReleaseGrab: (id, hand) => { if (far || resetInProgress) return false; mover.postMessage({ ragdollReleaseGrab: { id, hand } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
     ragdollStandUp: (id) => { if (far || resetInProgress) return false; mover.postMessage({ ragdollStandUp: id } satisfies Ask); bodies = Math.max(bodies, 1); return true },
     onSettled: (npc) => { limp.delete(npc) },
-    combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false },
+    combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false, npcVocal: (o) => ears?.combat.npcVocal(o) ?? false },
   }
   pillars = createPillarsLoop({
     gpu, world, march, core: core as never, hud: over, staff, alive, moving, smoke, debris, water,
@@ -5061,7 +5081,10 @@ async function main() {
       prevDamage: ragdolls.damageOf(hit.person.seed),
     })
     const target: HitOrBlast = impact.cutEnergy > 0 ? { bone: impact.bone, cutEnergy: impact.cutEnergy } : impact.bone
-    knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false })
+    knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false, suppressBlunt: weapon === 'rifle' })
+    if (weapon === 'rifle') {
+      ears?.combat.bulletImpact(hit.bone === BONE.Head ? 'headshot' : 'flesh', { at: hit.pos, dist: hit.dist, caliber: opts?.caliber })
+    }
     if (hit.dist > 80) emitGunshotShock(hit.pos, weapon === 'cannon' ? 28 : weapon === 'laser' ? 14 : 20)
     return hit
   }
