@@ -81,6 +81,9 @@
     ],
     "home/src/engine/jolt.ts": "lines:^import .*jolt-physics"
   },
+  ".agents/skills/juice/SKILL.md": {
+    "AGENTS.md": "lines:^Before building or changing UI"
+  },
   ".agents/skills/lead-orchestration/SKILL.md": {
     "AGENTS.md": "lines:^- The lead decides|^- GitHub's check workflows"
   },
