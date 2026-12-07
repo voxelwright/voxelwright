@@ -6,25 +6,25 @@
 // two that divide 2048, so the wrap has no seam.
 //
 // What it is tuned to: a matte-satin road under a low warm sun. Tyres polish the dry binder from `baseRough` (about
-// 0.92) down into 0.48..0.84 in broad organic patches, so a grazing sun lays a wide soft sheen down a hill without the
-// road reading as wet plastic. Cracks are dark seams (albedo 0.44..0.58 of the road's), rough (0.94), with walls that
-// tilt the normal by at most 0.12 so a raking sun catches their edge. Cracks and grain fade in by the cell's size on
-// screen (`sharp`, pixels a cell spans), so a far road never shimmers. Wet roads keep their caller's roughness and an
-// unbent normal, so puddle reflections stay clean.
+// 0.92) down into 0.64..0.88 in broad organic patches, so a grazing sun lays a wide warm sheen down a hill without the
+// road blowing out to wet ice. Cracks are sparse jagged seams (albedo 0.52..0.66 of the road's), rough (0.94), broken
+// by a 1.6 m gate so no contour closes into a ring, with subtle walls that tilt the normal by at most 0.04. Cracks and
+// grain fade in by the cell's size on screen (`sharp`, pixels a cell spans), so a far road never shimmers. Wet roads
+// keep their caller's roughness and an unbent normal, so puddle reflections stay clean.
 
 /** The numbers of the look, one owner: the WGSL below is written from these. */
 export const ASPHALT = {
   /** Whole cells are wrapped by this mask (2048 cells, 204.8 m) before they become floats. */
   wrap: 2047,
   /** Dry roughness where tyres have polished the road most, and where least. */
-  polishedRough: 0.48,
-  unpolishedRough: 0.84,
+  polishedRough: 0.64,
+  unpolishedRough: 0.88,
   /** A crack's albedo against the road's, darkest and lightest, and its roughness. */
-  crackDarkMin: 0.44,
-  crackDarkMax: 0.58,
+  crackDarkMin: 0.52,
+  crackDarkMax: 0.66,
   crackRough: 0.94,
   /** The largest tilt a crack's wall gives the normal (before it is renormalised). */
-  crackTilt: 0.12,
+  crackTilt: 0.04,
   /** Cracks fade in from this many pixels a cell spans, fully over `crackFadeSpan` more. */
   crackFadeFrom: 1.5,
   crackFadeSpan: 4.0,
@@ -107,17 +107,26 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
     var albedo = baseAlbedo * (1.0 + grain * 0.08 * up) * (1.0 + 0.03 * wear * dry);
     var tilt = vec2f(0.0);
     if (crackOn > 0.0) {
-      // Sparse cracking (12.8 m patches): a 3.2 m network of seams and finer 80 cm branches where it is worst.
+      // Sparse jagged fissures: domain-warp with fine angular jitter and gate by a 1.6 m break mask so no contour can
+      // ever close into a circular ring or smooth spaghetti loop (#810).
       let spread = asphNoise(c, fr, 7u, 14u).x;
-      let patchy = smoothstep(0.50, 0.72, spread);
-      let k1 = asphCrack(asphNoise(c, fr, 5u, 15u), 0.93, 0.99);
-      let k2 = asphCrack(asphNoise(c, fr, 3u, 16u), 0.95, 0.995) * smoothstep(0.60, 0.80, spread) * 0.7;
+      let patchy = smoothstep(0.56, 0.78, spread);
+      let segBreak = smoothstep(0.58, 0.80, asphNoise(c, fr, 4u, 19u).x);
+      let jx = (asphNoise(c, fr, 2u, 17u).x - 0.5) * 4.5 + (asphNoise(c, fr, 1u, 21u).x - 0.5) * 1.8;
+      let jz = (asphNoise(c, fr, 2u, 18u).x - 0.5) * 4.5 + (asphNoise(c, fr, 1u, 22u).x - 0.5) * 1.8;
+      let wPos = fr + vec2f(jx, jz);
+      let wFloor = floor(wPos);
+      let cw = (c + vec2i(wFloor)) & vec2i(${ASPHALT.wrap});
+      let fw = wPos - wFloor;
+      let k1 = asphCrack(asphNoise(cw, fw, 5u, 15u), 0.945, 0.992);
+      let k2 = asphCrack(asphNoise(cw, fw, 3u, 16u), 0.955, 0.995) * smoothstep(0.64, 0.84, spread) * 0.65;
       let k = select(k2, k1, k1.x >= k2.x);
-      let m = k.x * patchy * crackOn;
+      let mask = patchy * segBreak * crackOn;
+      let m = k.x * mask;
       let dark = mix(${f(ASPHALT.crackDarkMin)}, ${f(ASPHALT.crackDarkMax)}, w1);
       albedo = albedo * mix(1.0, dark, m);
       rough = mix(rough, max(rough, ${f(ASPHALT.crackRough)}), m * dry);
-      let g = k.yz * patchy * crackOn;
+      let g = k.yz * mask;
       let gl = length(g);
       tilt = g * (${f(ASPHALT.crackTilt)} * min(gl, 1.0) / max(gl, 1e-5)) * dry;
     }

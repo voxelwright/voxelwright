@@ -9,6 +9,7 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
+import { ASPHALT_LOOK_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
@@ -108,6 +109,7 @@ struct ShadeExtra {
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
+${world.options.surveyedWalls ? ASPHALT_LOOK_WGSL : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(7) var<uniform> localLights: LocalLights;
@@ -852,8 +854,8 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
     let haloScale = mix(1.0, mix(0.26, 0.12, g.low), shadeExtra.atmoInfo.x);
     let discScale = mix(1.0, mix(0.55, 0.22, g.low), shadeExtra.atmoInfo.x);
     let horizonBand = 1.0 - smoothstep(0.02, 0.36, max(rd.y, 0.0));
-    let goldenAureole = pow(toward, 10.0) * 0.24 * g.low * (1.0 - shadeExtra.skyOvercast.x) * horizonBand;
-    let sunGlow = min(g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale + goldenAureole) * g.day, vec3f(60000.0));
+    let goldenAureole = pow(toward, 10.0) * 0.20 * g.low * (1.0 - shadeExtra.skyOvercast.x) * horizonBand;
+    let sunGlow = min((g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) + g.lightSun.rgb * vec3f(1.06, 0.85, 0.58) * goldenAureole) * g.day, vec3f(60000.0));
     ${useF16 ? 'col += vec3<f16>(sunGlow);' : 'col += sunGlow;'}
   }
   let moonVis = shadeExtra.gtaoInfo.w;
@@ -1378,6 +1380,14 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
+  var asphRough = -1.0;
+  ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
+    let asphScale = f32(1u << hit.level);
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), qc * asphScale, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
+    albedo = asph.albedo;
+    n = asph.n;
+    asphRough = asph.rough;
+  }` : ''}
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
   if (shadows > 0u && direct > 0.0) {
@@ -1442,7 +1452,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   let ci = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
   let sign = stuff == 15u && ci != 46u;
-  let baseRough = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let baseRoughRaw = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let baseRough = select(baseRoughRaw, asphRough, asphRough >= 0.0);
   let surfRough = max(baseRough, mix(baseRough, 0.94, grimeRough));
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
@@ -1471,8 +1482,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
     let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
     let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
-    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.75;
-    skyShIrr = vec4f(shBalanced, shMix);
+    // Keep directional sky-SH shadow tint natural cool-slate rather than saturated Rayleigh cobalt (#810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.45);
+    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.48;
+    skyShIrr = vec4f(shToned, shMix);
   }
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
   giOverride = vec4f(0.0);

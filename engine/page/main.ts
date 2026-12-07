@@ -1956,7 +1956,7 @@ async function main() {
         // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
         // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
         skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
-        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low)
+        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
       }
 
       // 3. Quarter-res 4x4 temporally amortized Volumetric 3D Clouds (faded cleanly off at night).
@@ -2434,8 +2434,8 @@ async function main() {
         const cloudMist = Math.max(0, march.cloud - 0.15)
         const weatherBlend = Math.min(1, fogLvl * 2.5 + march.rain * 2.0 + cloudMist * 2.0)
         const clearGolden = goldenHaze * (1 - weatherBlend)
-        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.00018
-        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00046
+        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.00013
+        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00034
         // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
         // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
         const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
@@ -2452,9 +2452,9 @@ async function main() {
         const sunAniso = (0.65 + 0.14 * clearGolden) * (1.0 - fogLvl) + 0.25 * fogLvl
         const sunMul = march.day * shown.direct * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
         const lowMix = shown.low * (1.0 - fogLvl * 0.85)
-        const daySunR = ((3.4 + 1.8 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
-        const daySunG = ((3.4 - 0.25 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
-        const daySunB = ((3.4 - 1.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
+        const daySunR = ((3.4 + 1.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
+        const daySunG = ((3.4 - 0.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
+        const daySunB = ((3.4 - 1.85 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
         const nightSunR = 0.055 * march.moon.light
         const nightSunG = 0.075 * march.moon.light
         const nightSunB = 0.13 * march.moon.light

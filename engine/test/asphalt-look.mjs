@@ -70,16 +70,16 @@ test("the world's cells are wrapped in integers before they become floats", () =
   assert.doesNotMatch(look, /f32\(\s*worldCell|vec[23]f\(\s*worldCell/, 'no float of an unwrapped cell')
   assert.equal(ASPHALT.wrap & (ASPHALT.wrap + 1), 0, 'the wrap is a power of two less one')
   // Each noise lattice is 2^k cells: it divides the wrap only if 2^k <= wrap + 1.
-  const ks = [...look.matchAll(/asphNoise\(c, fr, (\d+)u/g)].map((m) => Number(m[1]))
+  const ks = [...look.matchAll(/asphNoise\((?:c|cw), (?:fr|fw), (\d+)u/g)].map((m) => Number(m[1]))
   assert.ok(ks.length >= 4, `lattices found (${ks})`)
   for (const k of ks) assert.ok(2 ** k <= ASPHALT.wrap + 1 && (ASPHALT.wrap + 1) % 2 ** k === 0, `lattice 2^${k} divides ${ASPHALT.wrap + 1}`)
 })
 
 test("the look's numbers stay in their ranges, and cracks fade in by footprint", () => {
-  assert.ok(ASPHALT.polishedRough >= 0.48 && ASPHALT.unpolishedRough <= 0.84 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.48..0.84, never wet plastic')
-  assert.ok(ASPHALT.crackDarkMin >= 0.44 && ASPHALT.crackDarkMax <= 0.58 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken to 0.44..0.58')
+  assert.ok(ASPHALT.polishedRough >= 0.55 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.55..0.90, velvety satin without ice blowout')
+  assert.ok(ASPHALT.crackDarkMin >= 0.44 && ASPHALT.crackDarkMax <= 0.72 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken to 0.44..0.72')
   assert.ok(ASPHALT.crackRough >= 0.9 && ASPHALT.crackRough <= 1, 'cracks are rough')
-  assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.12, 'crack tilt at most 0.12')
+  assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.06, 'crack tilt subtle (<= 0.06)')
   assert.equal(asphaltCrackFade(0), 0)
   assert.equal(asphaltCrackFade(1.5), 0, 'no cracks while a cell is 1.5 px or less')
   assert.equal(asphaltCrackFade(5.5), 1, 'full cracks from 5.5 px')

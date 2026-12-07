@@ -16,13 +16,13 @@ row) is not repeated here; read the file.
 - Tiers (`bay.ts` `tierOf`): no touch means desktop; touch with the short side under 600 means phone; under 900 or
   at most 4 GB means tablet. Render scale is steered per frame up to `BUDGET.maxRenderScale` (0.75 phone, 0.85
   tablet, 1.0 desktop).
-- Froxel fog: created at start on desktops and tablets, lazily on phones (`ensureFroxelFog`) when fog, rain or
+- Froxel fog: created at start on desktops and tablets (active during fog, rain, overcast, and clear golden-hour low sun, #810), lazily on phones (`ensureFroxelFog`) when fog, rain or
   cloud cover first calls for it. Volumetric clouds draw only while the day fade is at least 0.12, so never at night.
-- Built but unused by the page (only `engine/test/` reaches them): the sky's SH irradiance (`sky-lut.ts`, bound as
-  `skySh`, never read; ambient comes from the CPU's `g.lightFill`), GI's demand passes (`cs_inject_worklist`
+- Built but unused by the page (only `engine/test/` reaches them): GI's demand passes (`cs_inject_worklist`
   now uses `dispatchWorkgroupsIndirect` via `demandIndirectBuf`, while the live page still does not call
   `setDepthSource`) and `GI_SPECULAR_WGSL`, `lights-cluster.ts` `evalClusterLightGGX`, `gpu-particles.ts`
-  `createGpuParticles` (its culler is used).
+  `createGpuParticles` (its culler is used). (`sky-lut.ts` `skySh` is now consumed in `march-shade.ts` via
+  `evalSkyIrradianceSH(n)` → `skyShIrr`, #810.)
 
 ## The frame, in order (`main.ts` `frame`, `march.ts` `draw`)
 
