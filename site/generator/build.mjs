@@ -1,5 +1,6 @@
 // Builds the whole site into one directory.
 import { eggOverlay, landingVideos } from "../lib/egg-overlay.mjs";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildKit } from "./kit.mjs";
@@ -108,6 +109,8 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   });
   const vendor = path.join(siteDir, "vendor/village");
   await buildKit(vendor);
+  const kitCss = hashRename(path.join(vendor, "kit"), "voxelmorphism.css");
+  const siteCss = hashRename(siteDir, "site.css");
   if (eggOverlay && !mounted) {
     const dir = path.join(siteDir, "landing/eggs");
     fs.mkdirSync(dir, { recursive: true });
@@ -122,11 +125,11 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   }
 
   for (const page of pages) {
-    write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev }), page, site, features));
+    write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev, kitCss, siteCss }), page, site, features));
     write(outDir, markdownTwin(page.path, base), page.markdown);
   }
   const notFound = notFoundPage(site);
-  write(outDir, "404.html", inject(layout(notFound, site, { dev }), notFound, site, features));
+  write(outDir, "404.html", inject(layout(notFound, site, { dev, kitCss, siteCss }), notFound, site, features));
 
   // Post folders: everything beside index.md is published with the post.
   for (const post of posts) {
@@ -162,7 +165,7 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   for (const f of features) {
     if (!f.staticDir) continue;
     for (const rel of walk(f.staticDir)) {
-      if (fs.existsSync(path.join(siteDir, rel))) taken.push(`features/${f.name}/static/${rel} would replace a file the site already has.`);
+      if (fs.existsSync(path.join(siteDir, rel)) || fs.existsSync(path.join(ROOT, "static", rel))) taken.push(`features/${f.name}/static/${rel} would replace a file the site already has.`);
       // _headers, _redirects, .assetsignore and their kind are read by the host as rules for the whole site
       if (/^[._]/.test(rel.split(path.sep)[0])) taken.push(`features/${f.name}/static/${rel}: a name that starts with "." or "_" at the top of the site is configuration for the host, not a file to publish.`);
     }
@@ -179,6 +182,16 @@ function walk(dir, rel = "") {
     const next = path.join(rel, entry.name);
     return entry.isDirectory() ? walk(dir, next) : [next];
   });
+}
+
+function hashRename(dir, name) {
+  const from = path.join(dir, name);
+  const ext = path.extname(name);
+  const stem = name.slice(0, -ext.length);
+  const sum = createHash("sha256").update(fs.readFileSync(from)).digest("hex").slice(0, 8);
+  const hashed = `${stem}-${sum}${ext}`;
+  fs.renameSync(from, path.join(dir, hashed));
+  return hashed;
 }
 
 function write(outDir, rel, content) {

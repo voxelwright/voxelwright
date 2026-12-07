@@ -16,8 +16,12 @@
   X-Frame-Options: SAMEORIGIN
   Content-Security-Policy: frame-ancestors 'self'; object-src 'none'; base-uri 'self'
 
-# The kit's shared modules are named by their content hash (chunk-<hash>.js).
+# The kit's shared modules and the site's core stylesheets are named by their content hash.
 /vendor/village/kit/shared/chunk-*
+  Cache-Control: public, max-age=31536000, immutable
+/vendor/village/kit/voxelmorphism-*.css
+  Cache-Control: public, max-age=31536000, immutable
+/site-*.css
   Cache-Control: public, max-age=31536000, immutable
 
 # Fonts keep their names when they change, but they almost never change: kept a week, then

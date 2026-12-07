@@ -208,10 +208,18 @@ function assemble(folder, entries, headers, world) {
       .replace("/*PRECACHE*/['/', '/manifest.webmanifest', '/favicon.svg']", JSON.stringify(precacheUrls))
     writeFileSync(join(out, 'sw.js'), swSource)
 
+    const indexHtml = existsSync(join(out, 'index.html')) ? readFileSync(join(out, 'index.html'), 'utf8') : ''
+    const linkedMain = indexHtml.match(/<script\s+type="module"\s+src="(?:\.\.\/|\.\/|\/)?(assets\/main-[^"/?#]+\.js)"/)?.[1]
+    const mainEntry = (linkedMain && entries.has(linkedMain) ? linkedMain : null) ?? [...entries.keys()].filter((p) => /^assets\/main-[^/]+\.js$/.test(p)).sort()[0]
+    const earlyHints = mainEntry ? [
+      '# Early Hints (103): start fetching the entry module before the HTML body finishes arriving.',
+      '/',
+      `  Link: </${mainEntry}>; rel=modulepreload`,
+    ] : []
     const security = Object.entries(securityHeaders([...hashes].sort())).map(([name, value]) => `  ${name}: ${value}`)
     // Workers static assets reads at most 2,000 characters a line.
-    if (security.some((line) => line.length > 2000)) fail('a security header line is over 2,000 characters: too many inline scripts')
-    writeFileSync(join(out, '_headers'), [
+    if (security.some((line) => line.length >= 2000)) fail('a security header line is over 2,000 characters: too many inline scripts')
+    const worldHeaders = [
       '# The realm (engine/dist-sf). Security headers on everything (worker.mjs holds them; the CSP names the inline',
       '# scripts of the pages above by hash). The release pointer is asked for every time, so a new pin shows at once; the',
       '# release itself and the binary files are sent by worker.mjs, which sets their headers.',
@@ -219,6 +227,7 @@ function assemble(folder, entries, headers, world) {
       ...security,
       '/current.json',
       '  Cache-Control: no-cache',
+      ...earlyHints,
       '# The service worker is revalidated on every visit so shell updates take effect promptly.',
       '/sw.js',
       '  Cache-Control: no-cache',
@@ -245,8 +254,13 @@ function assemble(folder, entries, headers, world) {
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
       '',
       headers,
-    ].join('\n'))
+    ].join('\n')
+    const over = worldHeaders.split('\n').find((line) => line.length >= 2000)
+    if (over) fail(`a _headers line in ${folder} is ${over.length} characters: Workers static assets allows under 2,000`)
+    writeFileSync(join(out, '_headers'), worldHeaders)
   } else if (headers) {
+    const over = headers.split('\n').find((line) => line.length >= 2000)
+    if (over) fail(`a _headers line in ${folder} is ${over.length} characters: Workers static assets allows under 2,000`)
     writeFileSync(join(out, '_headers'), headers)
   }
   const all = files(out), bytes = all.reduce((n, f) => n + statSync(f).size, 0), biggest = Math.max(...all.map((f) => statSync(f).size))

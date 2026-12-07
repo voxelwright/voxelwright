@@ -212,4 +212,28 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   console.log('res-governor pinned and resting: held')
 }
 
+// ── 9. Performance's floor below the tier's minimum with TSR (#704). ─────────────────────────────────────────────
+// A load no scale fits: Performance drives to `driveMin` (0.35) before it sheds; Quality's guard and a range without
+// `driveMin` (Spatial or Off) stop at `min` (0.5). Holds the floor: on the old governor `driveMin` is ignored and it stops at 0.5.
+{
+  const TSR = { ...RANGE, driveMin: 0.35 }
+  const heavy = () => ({ sample: (g, at) => g.sample(at, 120 * at * at, 6) })
+  const settle = (g, budget, frames = 900) => { for (let i = 0; i < frames; i++) { if (i % 3 === 0) heavy().sample(g, g.scale); g.frame({ budgetMs: budget, intervalMs: budget * 2, workCpuMs: 2 }) } }
+  const drive = createGovernor(TSR)
+  settle(drive, B60)
+  assert.equal(drive.scale, 0.35, `Performance with TSR drives to its floor (got ${drive.scale})`)
+  assert.equal(drive.range.driveMin, 0.35)
+  const plain = createGovernor(RANGE)
+  settle(plain, B60)
+  assert.equal(plain.scale, 0.5, `without driveMin Performance stops at min (got ${plain.scale})`)
+  const guard = createGovernor(TSR)
+  guard.setRole('guard')
+  settle(guard, B30)
+  assert.ok(guard.scale >= 0.5 - 1e-9, `Quality keeps min as its floor (got ${guard.scale})`)
+  // The upscaler switched to Spatial: the range loses driveMin and the scale comes back up to min at once.
+  drive.setRange({ ...RANGE, driveMin: 0.5 })
+  assert.equal(drive.scale, 0.5, `leaving TSR lifts the scale to min (got ${drive.scale})`)
+  console.log('res-governor TSR floor: held (Performance 0.35, Quality and Spatial 0.5)')
+}
+
 console.log('res-governor: PASS')

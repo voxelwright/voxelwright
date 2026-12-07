@@ -1004,8 +1004,9 @@ struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: v
 @group(1) @binding(1) var beamIn: texture_2d<f32>;
 @group(1) @binding(2) var vis0Out: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(3) var vis1Out: texture_storage_2d<rgba32float, write>;
-struct EdgeArgsRW { wgX: atomic<u32>, wgY: u32, wgZ: u32, count: atomic<u32> }
+struct EdgeArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct EdgeArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+const EDGE_WG_X: u32 = 32768u;
 
 @group(1) @binding(4) var vis0CoarseIn: texture_2d<u32>;
 @group(1) @binding(5) var vis1CoarseIn: texture_2d<f32>;
@@ -1337,7 +1338,15 @@ fn cs_vis_flat(
     if (n > 0u) {
       let base = atomicAdd(&edgeArgsRW.count, n);
       wgBase = base;
-      atomicMax(&edgeArgsRW.wgX, (base + n + 63u) >> 6u);
+      // 2D indirect grid (wgX <= 32768, wgY = ceil(totalWg / 32768)): stays within WebGPU's 65535 per-dimension
+      // workgroup limit on ultrawide/4K canvases above 5.59 MP (e.g. 3840x2160 = 97,200 edge wgs), where 1D wgX > 65535 silently no-ops (#704).
+      let totalWg = (base + n + 63u) >> 6u;
+      if (totalWg <= EDGE_WG_X) {
+        atomicMax(&edgeArgsRW.wgX, totalWg);
+      } else {
+        atomicMax(&edgeArgsRW.wgX, EDGE_WG_X);
+        atomicMax(&edgeArgsRW.wgY, (totalWg + EDGE_WG_X - 1u) >> 15u);
+      }
     } else {
       wgBase = 0u;
     }
@@ -1356,7 +1365,7 @@ fn cs_vis_flat(
 // Stage 3: Indirect compacted edge pass — only full warps of silhouette/edge pixels run tracePixel().
 @compute @workgroup_size(64, 1, 1)
 fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
-  let idx = gid.x;
+  let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
   if (idx >= edgeArgsRO.count) { return; }
   let packed = edgeListRO[idx];
   let px = vec2u(packed & 0xffffu, packed >> 16u);
@@ -2181,8 +2190,9 @@ struct ReflParams {
   // xy=prevReflDims, zw=prevFullDims
   prevDims: vec4f,
 }
-struct ReflArgsRW { wgX: atomic<u32>, wgY: u32, wgZ: u32, count: atomic<u32> }
+struct ReflArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+const REFL_WG_X: u32 = 32768u;
 struct EnvProbeParams {
   // xyz: probe origin in march anchor-relative fine cells, w: t0 start distance
   originT0: vec4f,
@@ -2770,7 +2780,13 @@ fn cs_refl_classify(
     if (n > 0u) {
       let base = atomicAdd(&reflArgsRW.count, n);
       wgReflBase = base;
-      atomicMax(&reflArgsRW.wgX, (base + n + 63u) >> 6u);
+      let totalWg = (base + n + 63u) >> 6u;
+      if (totalWg <= REFL_WG_X) {
+        atomicMax(&reflArgsRW.wgX, totalWg);
+      } else {
+        atomicMax(&reflArgsRW.wgX, REFL_WG_X);
+        atomicMax(&reflArgsRW.wgY, (totalWg + REFL_WG_X - 1u) >> 15u);
+      }
     } else {
       wgReflBase = 0u;
     }
@@ -2788,7 +2804,7 @@ fn cs_refl_classify(
 // Stage 2: Indirect compacted reflection trace — only full warps of reflective/wet/rough-GGX tiles trace secondary rays.
 @compute @workgroup_size(64, 1, 1)
 fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
-  let idx = gid.x;
+  let idx = gid.y * (REFL_WG_X * 64u) + gid.x;
   if (idx >= reflArgsRO.count) { return; }
   let packedItem = reflListRO[idx];
   let hpx = vec2u(packedItem & 0xfffu, (packedItem >> 12u) & 0xfffu);

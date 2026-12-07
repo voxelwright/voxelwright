@@ -2,10 +2,14 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
+import { gzipSync } from 'node:zlib'
 import cloudflareConfig from './cloudflare.config.ts'
+import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
 
 const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
@@ -126,6 +130,7 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   for (const [name, value] of Object.entries(securityHeaders())) {
     if (name !== 'Content-Security-Policy') assert.ok(all.includes(`  ${name}: ${value}\n`), `${name} on /*`)
   }
+  assert.match(headers, /\/\n {2}Link: <\/assets\/main-deadbeef\.js>; rel=modulepreload/)
   assert.match(headers, /\/sw\.js\n {2}Cache-Control: no-cache/)
   assert.match(headers, /\/manifest\.webmanifest\n {2}Content-Type: application\/manifest\+json; charset=utf-8\n {2}Cache-Control: public, max-age=3600/)
   assert.match(headers, /\/icons\/\*\n {2}Cache-Control: public, max-age=604800, stale-while-revalidate=2592000/)
@@ -135,6 +140,8 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   assert.match(headers, /\/kit\/voxelmorphism-\*\.css\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(headers, /\/kit\/fonts\/\*\n {2}Cache-Control: public, max-age=604800, stale-while-revalidate=2592000/)
   assert.match(csp, /manifest-src 'self'/)
+  for (const line of headers.split('\n')) assert.ok(line.length < 2000, `dist-world/_headers line length ${line.length} >= 2000`)
+  for (const line of read('dist/_headers').split('\n')) assert.ok(line.length < 2000, `dist/_headers line length ${line.length} >= 2000`)
   assert.doesNotMatch(read('dist/_headers'), /Content-Security-Policy: script-src/, 'zahynailo.dev keeps its own headers')
 
   // PWA assets, manifest, service worker and iOS/mobile meta tags live on voxelwright.world only
@@ -303,8 +310,136 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
   assert.match(read('dist/_headers'), /\/current\.json\n {2}Cache-Control: no-cache/)
   assert.match(read('dist/_headers'), /Example: personal/)
 
-  // voxelwright.world: no landing files; its page opens on the map
+  // voxelwright.world: no landing files; its page opens on the map and carries Early Hints for main-<hash>.js
   assert.equal(existsSync(join(root, 'dist-world/landing')), false)
   assert.equal(existsSync(join(root, 'dist-world/assets/landing-0badf00d.js')), false)
   assert.match(read('dist-world/index.html'), /<html lang="en" data-opens="map">/)
+  assert.match(read('dist-world/_headers'), /\/\n {2}Link: <\/assets\/main-deadbeef\.js>; rel=modulepreload/)
+  assert.doesNotMatch(read('dist/_headers'), /Link:.*rel=modulepreload/, 'zahynailo.dev / chooses its bundle inside the head gate')
+  for (const file of ['dist/_headers', 'dist-world/_headers']) {
+    for (const line of read(file).split('\n')) assert.ok(line.length < 2000, `${file} line length ${line.length} >= 2000`)
+  }
+})
+
+test('landingFront gate imports landing bundle immediately in <head> when live and keeps DOMContentLoaded for plain', () => {
+  const front = '<!doctype html>\n<html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>.f{}</style><script>void 0</script></head><body><main class="front-column">Hi</main><script type="module" src="/blog/front/front.js"></script></body></html>'
+  const landing = '<!doctype html>\n<html lang="en" data-squeezed="gzip" data-play="https://voxelwright.world/"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>.l{}</style></head><body><canvas></canvas><script type="application/json" id="realm">{}</script><script type="module" src="./assets/landing-0badf00d.js"></script></body></html>'
+  const merged = landingFront(front, landing)
+  const gateMatch = merged.match(/<script>\n(\{\n  const r = document\.documentElement[\s\S]*?\n\})\n<\/script>/)
+  assert.ok(gateMatch, 'head gate script found')
+
+  const runGate = ({ gpu }) => {
+    const imported = []
+    const domReady = []
+    const classes = new Set()
+    const dataset = {}
+    const styles = { 'front-style': { media: 'all' }, 'landing-style': { media: 'not all' } }
+    const viewport = { content: 'width=device-width, initial-scale=1' }
+    const sandbox = {
+      URLSearchParams,
+      location: { search: '' },
+      navigator: gpu ? { gpu: {} } : {},
+      matchMedia: () => ({ matches: false }),
+      MutationObserver: class { observe() {} },
+      addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domReady.push(fn) },
+      document: {
+        readyState: 'loading',
+        documentElement: {
+          dataset,
+          hasAttribute: () => false,
+          classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+        },
+        getElementById: (id) => styles[id],
+        querySelector: () => viewport,
+        createElement: () => ({}),
+        head: { append() {} },
+      },
+    }
+    const code = gateMatch[1].replace(/\bimport\(/g, '__import(')
+    sandbox.__import = (spec) => { imported.push(spec); return Promise.resolve() }
+    vm.runInNewContext(code, sandbox)
+    return { imported, domReady, classes, styles }
+  }
+
+  const liveRun = runGate({ gpu: true })
+  assert.deepEqual(liveRun.imported, ['./assets/landing-0badf00d.js'], 'live visit starts importing landing bundle before DOMContentLoaded')
+  assert.equal(liveRun.domReady.length, 0, 'live visit registers no DOMContentLoaded wait for landing bundle')
+
+  const plainRun = runGate({ gpu: false })
+  assert.deepEqual(plainRun.imported, [], 'plain visit fetches nothing before DOMContentLoaded')
+  assert.equal(plainRun.domReady.length, 1, 'plain visit defers front.js to DOMContentLoaded')
+  plainRun.domReady[0]()
+  assert.deepEqual(plainRun.imported, ['/blog/front/front.js'], 'plain visit loads front.js on DOMContentLoaded')
+})
+
+test('landing-setup streams .gz decompression without buffering full response and handles Content-Encoding and 404s', async () => {
+  const src = readFileSync(new URL('../engine/page/landing-setup.ts', import.meta.url), 'utf8')
+  const js = stripTypeScriptTypes(src).replace(/\bexport \{\}\s*$/, '')
+  const calls = []
+  let customFetch
+  const handlers = new Map()
+  const sandbox = {
+    URL,
+    Request,
+    Response,
+    ReadableStream,
+    DecompressionStream,
+    Uint8Array,
+    Object,
+    location: { href: 'https://zahynailo.dev/', origin: 'https://zahynailo.dev' },
+    document: { documentElement: { dataset: { squeezed: 'gzip' } } },
+    fetch: async (input) => {
+      const u = new URL(input instanceof Request ? input.url : String(input), 'https://zahynailo.dev/')
+      calls.push(u.pathname)
+      return handlers.get(u.pathname)()
+    },
+  }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(js, sandbox)
+  customFetch = sandbox.fetch
+  assert.equal(sandbox.VW_LANDING, true)
+
+  // 1. True streaming: first unzipped chunk arrives while later .gz chunks are still pending, even across a 1-byte magic split.
+  const payload = Buffer.from('BAY1-' + 'voxelwright-streaming-tile-'.repeat(400))
+  const gz = gzipSync(payload, { level: 1 })
+  let pushRest
+  let restSent = false
+  handlers.set('/releases/p/tiles/0/1_2.bay.gz', () => new Response(new ReadableStream({
+    start(c) {
+      c.enqueue(new Uint8Array(gz.subarray(0, 1)))
+      c.enqueue(new Uint8Array(gz.subarray(1, Math.min(gz.length, 64))))
+      pushRest = () => {
+        restSent = true
+        c.enqueue(new Uint8Array(gz.subarray(Math.min(gz.length, 64))))
+        c.close()
+      }
+    },
+  }), { status: 200, headers: { 'Content-Type': 'application/gzip' } }))
+
+  const res = await customFetch('https://zahynailo.dev/releases/p/tiles/0/1_2.bay')
+  assert.equal(restSent, false, 'response resolves before full .gz stream finishes arriving')
+  pushRest()
+  const out = Buffer.from(await res.arrayBuffer())
+  assert.deepEqual(out, payload)
+
+  // 2. Host already decompressed via Content-Encoding: gzip -> passes stream straight through.
+  handlers.set('/bay/marks.bin.gz', () => new Response(new Uint8Array([0x1f, 0x8b, 0x01, 0x02]), {
+    status: 200,
+    headers: { 'Content-Encoding': 'gzip' },
+  }))
+  const ceRes = await customFetch('/bay/marks.bin')
+  assert.deepEqual(new Uint8Array(await ceRes.arrayBuffer()), new Uint8Array([0x1f, 0x8b, 0x01, 0x02]))
+
+  // 3. Plain bytes without gzip magic -> passed through without DecompressionStream error.
+  handlers.set('/bay/kerbs.bin.gz', () => new Response(Buffer.from('PLAIN_KERBS'), { status: 200 }))
+  const plainRes = await customFetch('/bay/kerbs.bin')
+  assert.equal(Buffer.from(await plainRes.arrayBuffer()).toString('utf8'), 'PLAIN_KERBS')
+
+  // 4. Missing .gz (404) falls back to the unsqueezed path.
+  calls.length = 0
+  handlers.set('/bay/bridges.bin.gz', () => new Response('missing', { status: 404 }))
+  handlers.set('/bay/bridges.bin', () => new Response(Buffer.from('BRIDGES'), { status: 200 }))
+  const fbRes = await customFetch('/bay/bridges.bin')
+  assert.equal(Buffer.from(await fbRes.arrayBuffer()).toString('utf8'), 'BRIDGES')
+  assert.deepEqual(calls, ['/bay/bridges.bin.gz', '/bay/bridges.bin'])
 })
