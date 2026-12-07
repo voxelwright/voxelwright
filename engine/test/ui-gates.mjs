@@ -107,9 +107,19 @@ const hwCss = read('kit/css/hardware-v2.css')
 
 const stripCssComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
 
-check('no transition: all in index.html or hardware-v2.css', () => {
-  assert.doesNotMatch(stripCssComments(indexHtml), /\btransition\s*:\s*all\b/i)
-  assert.doesNotMatch(stripCssComments(hwCss), /\btransition\s*:\s*all\b/i)
+check('no transition: all in index.html, hardware-v2.css, or Surface 1 HUD modules', () => {
+  for (const rel of ['page/index.html', 'kit/css/hardware-v2.css', 'page/play-hud.ts', 'page/radial.ts', 'page/pillars-ui.ts', 'page/garage-ui.ts']) {
+    assert.doesNotMatch(stripCssComments(read(rel)), /\btransition\s*:\s*all\b/i, `found transition: all in ${rel}`)
+  }
+})
+
+check('legacy neon pink (#ff4fa0) removed from Surface 1 HUD modules and hollow gimbal stays open under reduced transparency', () => {
+  for (const rel of ['page/index.html', 'page/play-hud.ts', 'page/radial.ts', 'page/pillars-ui.ts', 'page/garage-ui.ts']) {
+    assert.doesNotMatch(read(rel), /#ff4fa0/i, `legacy pink #ff4fa0 found in ${rel}`)
+  }
+  const ph = read('page/play-hud.ts')
+  assert.match(ph, /#realm \.float\s*\{[^}]*background:\s*transparent\s*!important/)
+  assert.match(ph, /\.gimbal-ring \.gr-outer\s*\{[^}]*fill:\s*none\s*!important/)
 })
 
 check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-transparency/contrast/motion', () => {
