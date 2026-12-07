@@ -25,7 +25,7 @@ import {
   type DrainedPillarEvents,
   type PillarWasmCore,
 } from './contraptions.ts'
-import type { TireSkidStamp, WorldDecalInput } from './decals.ts'
+import { DECAL_FACE_MASK_ALL, type TireSkidStamp, type WorldDecalInput } from './decals.ts'
 import type { Edit } from './edits.ts'
 import type { FroxelFogUpdateParams, FroxelOrographicParams } from './froxel-fog.ts'
 import type { GlowSource } from './glow.ts'
@@ -239,8 +239,10 @@ export interface PillarsLoop {
   }
   /** Called once per frame AFTER the main command encoder is submitted so `renderAuxView` never aliases uniforms (2B). */
   afterSubmit(nowMs: number, view: View, flags: number, seconds: number): void
-  /** Notification hooks from blasts, lasers, vehicle skids, and resets (2C/3A/4A). */
-  onBlast(at: readonly [number, number, number], radius: number): void
+  /** Notification hooks from blasts, bullets, rockets, lasers, vehicle skids, and resets (2C/3A/4A). */
+  onBlast(at: readonly [number, number, number], radius: number, normal?: V3): void
+  onBulletHit(pos: V3, normal: V3, material?: number | string, caliber?: number): void
+  onRocketHit(pos: V3, normal: V3, radius?: number): void
   onLaserHit(from: V3, to: V3, normal: V3): void
   onVehicleSkid(from: V3, to: V3, normal: V3, strength?: number): void
   /** Lays tyre rubber that lasts lap after lap (decals.ts `addTireSkid`), making the decal system on first use. */
@@ -723,6 +725,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   let lastFireUpdraftMs = -1e9
   let lastCloneUiMs = -1e9
   let lastLaserDecalMs = -1e9
+  let lastLaserHit: { pos: V3; normal: V3; atMs: number } | null = null
   let lastSkidDecalMs = -1e9
 
   // Scratch pose & input objects for zero-GC TimeClone recording.
@@ -1192,6 +1195,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     bvhPieces.clear()
     activeScaled.clear()
     blastFlashes.length = 0
+    lastLaserHit = null
     sdfSculpt?.truncate(0)
     latestClayStroke = null
     interpHasPrev = false
@@ -1592,7 +1596,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     }
   }
 
-  const onBlast = (at: readonly [number, number, number], radius: number) => {
+  const onBlast = (at: readonly [number, number, number], radius: number, normal?: V3) => {
     // 2C: Fog wake cavity, blast scorch decal & thermal updraft.
     march.pushFogWake({
       kind: 'explosion',
@@ -1606,12 +1610,13 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     stampWorldDecal({
       kind: 'scorch',
       position: [at[0], at[1], at[2]],
-      normal: [0, 1, 0],
+      normal: normal ? [normal[0], normal[1], normal[2]] : [0, 1, 0],
       halfWidth: Math.max(8, radius * 1.4),
       depth: Math.max(6, radius * 0.8),
       emissive: 1.4,
       coolRate: 0.35,
       ttl: 120,
+      faceMask: DECAL_FACE_MASK_ALL,
     })
     if (radius >= 8) {
       smoke.smokeGrid?.addUpdraft({
@@ -1642,25 +1647,154 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     }
   }
 
+  const onBulletHit = (pos: V3, normal: V3, material?: number | string, caliber = 1) => {
+    let mat = -1
+    if (typeof material === 'number') {
+      mat = material & 15
+    } else if (typeof material === 'string') {
+      switch (material) {
+        case 'water': mat = 5; break
+        case 'glass': mat = 11; break
+        case 'leaves': mat = 13; break
+        case 'steel': mat = 12; break
+        case 'wood': mat = 10; break
+        case 'brick': mat = 8; break
+        case 'plaster': mat = 9; break
+        case 'concrete': mat = 7; break
+        case 'asphalt': mat = 6; break
+        case 'rock': mat = 2; break
+        case 'lamp': mat = 15; break
+        case 'flesh':
+        case 'headshot':
+          return
+      }
+    }
+    // Water, foliage, and shattered glass do not keep static bullet-hole decals.
+    if (mat === 5 || mat === 11 || mat === 13) return
+    const cal = Number.isFinite(caliber) ? caliber : 1
+    const halfW = cal >= 2 ? 2.4 : cal === 0 ? 1.1 : 1.5
+    let color: V3 = [0.032, 0.032, 0.034]
+    let opacity = 0.90
+    let emissive = 0.40
+    let coolRate = 2.0
+    let washResist = 0.45
+    if (mat === 12) {
+      color = [0.025, 0.028, 0.034]
+      opacity = 0.90
+      emissive = 0.95
+      coolRate = 2.2
+      washResist = 0.72
+    } else if (mat === 10) {
+      color = [0.042, 0.028, 0.018]
+      opacity = 0.88
+      emissive = 0.35
+      coolRate = 1.8
+      washResist = 0.50
+    } else if (mat === 8 || mat === 9) {
+      color = [0.055, 0.040, 0.036]
+      opacity = 0.86
+      emissive = 0.25
+      coolRate = 2.0
+      washResist = 0.35
+    }
+    stampWorldDecal({
+      kind: 'scorch',
+      position: [pos[0], pos[1], pos[2]],
+      normal: [normal[0], normal[1], normal[2]],
+      halfWidth: halfW,
+      halfHeight: halfW,
+      depth: 2.2,
+      color,
+      opacity,
+      emissive,
+      coolRate,
+      washResist,
+      ttl: 90,
+    })
+  }
+
+  const onRocketHit = (pos: V3, normal: V3, radius = 12) => {
+    const r = Math.max(9, radius * 1.35)
+    stampWorldDecal({
+      kind: 'scorch',
+      position: [pos[0], pos[1], pos[2]],
+      normal: [normal[0], normal[1], normal[2]],
+      halfWidth: r,
+      halfHeight: r,
+      depth: Math.max(5.5, radius * 0.65),
+      opacity: 0.95,
+      emissive: 2.0,
+      coolRate: 0.35,
+      ttl: 150,
+      faceMask: DECAL_FACE_MASK_ALL,
+    })
+  }
+
   const onLaserHit = (from: V3, to: V3, normal: V3) => {
     const now = performance.now()
-    if (now - lastLaserDecalMs < 140) return
+    if (now - lastLaserDecalMs < 110) return
     lastLaserDecalMs = now
-    const mid: V3 = [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5, (from[2] + to[2]) * 0.5]
+    const nLen = Math.hypot(normal[0], normal[1], normal[2])
+    const n: V3 = nLen > 1e-4 ? [normal[0] / nLen, normal[1] / nLen, normal[2] / nLen] : [0, 1, 0]
     const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
     const len = Math.hypot(dx, dy, dz)
+    const alongN = Math.abs(dx * n[0] + dy * n[1] + dz * n[2])
+    // If `from -> to` is already a short surface-coplanar scar segment, stamp it directly;
+    // otherwise `from` is the off-surface beam origin, so stamp on the struck surface at `to`
+    // and connect continuous sweeping hits along the same plane (#862).
+    if (len > 0.5 && len <= 40 && alongN <= 2.5) {
+      const mid: V3 = [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5, (from[2] + to[2]) * 0.5]
+      stampWorldDecal({
+        kind: 'laserBurn',
+        position: mid,
+        normal: n,
+        tangent: [dx / len, dy / len, dz / len],
+        halfWidth: Math.max(2.6, len * 0.5 + 1.5),
+        halfHeight: 2.4,
+        depth: 4.5,
+        emissive: 2.4,
+        coolRate: 0.55,
+        ttl: 60,
+      })
+      lastLaserHit = { pos: [to[0], to[1], to[2]], normal: n, atMs: now }
+      return
+    }
+    const prev = lastLaserHit
+    if (prev && now - prev.atMs <= 350) {
+      const sx = to[0] - prev.pos[0], sy = to[1] - prev.pos[1], sz = to[2] - prev.pos[2]
+      const segLen = Math.hypot(sx, sy, sz)
+      const samePlane = prev.normal[0] * n[0] + prev.normal[1] * n[1] + prev.normal[2] * n[2] > 0.7
+      const segAlongN = Math.abs(sx * n[0] + sy * n[1] + sz * n[2])
+      if (samePlane && segLen > 0.5 && segLen <= 28 && segAlongN <= 2.5) {
+        const mid: V3 = [(prev.pos[0] + to[0]) * 0.5, (prev.pos[1] + to[1]) * 0.5, (prev.pos[2] + to[2]) * 0.5]
+        stampWorldDecal({
+          kind: 'laserBurn',
+          position: mid,
+          normal: n,
+          tangent: [sx / segLen, sy / segLen, sz / segLen],
+          halfWidth: Math.max(2.4, segLen * 0.5 + 1.4),
+          halfHeight: 2.2,
+          depth: 4.5,
+          emissive: 2.4,
+          coolRate: 0.55,
+          ttl: 60,
+        })
+        lastLaserHit = { pos: [to[0], to[1], to[2]], normal: n, atMs: now }
+        return
+      }
+    }
     stampWorldDecal({
       kind: 'laserBurn',
-      position: mid,
-      normal,
-      tangent: len > 1e-3 ? [dx / len, dy / len, dz / len] : undefined,
-      halfWidth: Math.max(3, len * 0.5 + 2),
-      halfHeight: 3.2,
+      position: [to[0], to[1], to[2]],
+      normal: n,
+      halfWidth: 2.4,
+      halfHeight: 2.2,
       depth: 4.5,
-      emissive: 2.2,
-      coolRate: 0.65,
-      ttl: 45,
+      emissive: 2.4,
+      coolRate: 0.55,
+      ttl: 60,
     })
+    lastLaserHit = { pos: [to[0], to[1], to[2]], normal: n, atMs: now }
   }
 
   const onVehicleSkid = (from: V3, to: V3, normal: V3, strength = 0.85) => {
@@ -1750,6 +1884,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     beforeDraw,
     afterSubmit,
     onBlast,
+    onBulletHit,
+    onRocketHit,
     onLaserHit,
     onVehicleSkid,
     onTireSkid,

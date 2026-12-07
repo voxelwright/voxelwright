@@ -265,6 +265,146 @@ pub fn burn_cells(body: &mut Body, burnt: &[([usize; 3], Kind)], next_id: &mut u
     finalize_carve(body, removed_cells, SKIN_CUT_MASK_ONLY, [0.0; 8], next_id)
 }
 
+/// Materials that bullets and shrapnel readily shatter or chip on dynamic bodies (windows, lights,
+/// wooden crates/trim, plaster panels, foliage) without carving through steel chassis or wheel mounts.
+#[inline]
+pub fn is_bullet_brittle(mat: u8) -> bool {
+    matches!(
+        mat,
+        crate::kinds::GLASS
+            | crate::kinds::WOOD
+            | crate::kinds::PLASTER
+            | crate::kinds::LAMP
+            | crate::kinds::LEAVES
+    )
+}
+
+/// Chips or shatters brittle/light cells (`GLASS`, `WOOD`, `PLASTER`, `LAMP`, `LEAVES`) around a
+/// ray-struck local voxel cell on `body` (#862). Uses `SKIN_CUT_MASK_ONLY` so skinned vehicles clip
+/// strictly to the removed cells (shattering windows/lamps without clipping adjacent steel pillars).
+/// High-energy armor-piercing impacts (`>= 10_000 J`, e.g. `.50 cal` or shaped-charge jets) can also
+/// chip the single struck masonry (`BRICK`/`CONCRETE`/`ROOFING`) cell.
+pub fn carve_bullet_cells(
+    body: &mut Body,
+    local_cell: [i32; 3],
+    hit_kind: Kind,
+    energy: f32,
+    is_pierce: bool,
+    next_id: &mut u32,
+) -> CarveReport {
+    if body.count == 0 || !energy.is_finite() || energy <= 0.0 {
+        return CarveReport::empty();
+    }
+    if (0..3).any(|a| local_cell[a] < 0 || (local_cell[a] as usize) >= body.size[a]) {
+        return CarveReport::empty();
+    }
+    let hit_mat = material(hit_kind);
+    let can_chip_heavy_masonry =
+        matches!(hit_mat, crate::kinds::BRICK | crate::kinds::CONCRETE | crate::kinds::ROOFING)
+            && energy >= 10_000.0;
+    if !is_bullet_brittle(hit_mat) && !can_chip_heavy_masonry {
+        return CarveReport::empty();
+    }
+    let min_energy = crate::ballistics::chip_energy_threshold(hit_mat);
+    if !is_pierce && energy < min_energy {
+        return CarveReport::empty();
+    }
+
+    let radius: f32 = match hit_mat {
+        crate::kinds::GLASS => {
+            if energy >= 10_000.0 {
+                4.2
+            } else if energy >= 1_200.0 {
+                3.2
+            } else if energy >= 400.0 {
+                2.5
+            } else {
+                1.8
+            }
+        }
+        crate::kinds::LAMP => {
+            if energy >= 1_200.0 { 1.35 } else { 0.9 }
+        }
+        crate::kinds::PLASTER => {
+            if energy >= 10_000.0 {
+                1.8
+            } else if energy >= 1_200.0 {
+                1.25
+            } else {
+                0.9
+            }
+        }
+        crate::kinds::WOOD | crate::kinds::LEAVES => {
+            if energy >= 10_000.0 {
+                1.65
+            } else if energy >= 1_200.0 {
+                1.15
+            } else {
+                0.85
+            }
+        }
+        _ => 0.75,
+    };
+
+    let center = [
+        local_cell[0] as f32 + 0.5,
+        local_cell[1] as f32 + 0.5,
+        local_cell[2] as f32 + 0.5,
+    ];
+    let Some((lo, hi)) = clamp_aabb(
+        [center[0] - radius, center[1] - radius, center[2] - radius],
+        [center[0] + radius, center[1] + radius, center[2] + radius],
+        body.size,
+    ) else {
+        return CarveReport::empty();
+    };
+
+    let [sx, _, sz] = body.size;
+    let stride_y = sx * sz;
+    let r_sq = radius * radius;
+    let target = [local_cell[0] as usize, local_cell[1] as usize, local_cell[2] as usize];
+    let mut removed_cells = Vec::new();
+
+    for y in lo[1]..hi[1] {
+        let dy = y as f32 + 0.5 - center[1];
+        let dy2 = dy * dy;
+        let y_off = y * stride_y;
+        for z in lo[2]..hi[2] {
+            let dz = z as f32 + 0.5 - center[2];
+            let dyz2 = dy2 + dz * dz;
+            if dyz2 > r_sq {
+                continue;
+            }
+            let row = y_off + z * sx;
+            for x in lo[0]..hi[0] {
+                let idx = row + x;
+                let k = body.cells[idx];
+                if k == 0 {
+                    continue;
+                }
+                let dx = x as f32 + 0.5 - center[0];
+                if dx * dx + dyz2 > r_sq {
+                    continue;
+                }
+                let m = material(k);
+                let removable = if hit_mat == crate::kinds::GLASS {
+                    m == crate::kinds::GLASS
+                } else if is_bullet_brittle(hit_mat) {
+                    m == hit_mat || m == crate::kinds::GLASS || m == crate::kinds::LAMP
+                } else {
+                    x == target[0] && y == target[1] && z == target[2]
+                };
+                if removable {
+                    body.cells[idx] = 0;
+                    removed_cells.push(([x, y, z], k));
+                }
+            }
+        }
+    }
+
+    finalize_carve(body, removed_cells, SKIN_CUT_MASK_ONLY, [0.0; 8], next_id)
+}
+
 /// Carves a world-space sphere out of `body` (hard geometric carve).
 pub fn carve_sphere(body: &mut Body, world_center: [f32; 3], radius: f32, next_id: &mut u32) -> CarveReport {
     carve_sphere_with(body, world_center, radius, CarveOptions::HARD, next_id)
