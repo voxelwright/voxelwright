@@ -16,6 +16,7 @@ import { createRewind, type Rewind } from './rewind.ts'
 import { createGrass, type Grass } from './grass.ts'
 import { createAvbdRubble, type AvbdRubble } from './avbd-rubble.ts'
 import { createCombatTools, hasMeleeExports, type CableAnchor, type CombatTools, type RayHit, type ToolName, type WeaponHolder } from './combat-tools.ts'
+import { traceWorldRay } from './ray-hit.ts'
 import { weaponPose } from './weapon-pose.ts'
 import { SportsWasm } from './sports-court.ts'
 import { RagdollLiveController, raycastFolkBones, resolveShotImpact, type RagdollMoverCallbacks, type HitOrBlast, type HitOptions, type ShotWeapon } from './ragdoll-live.ts'
@@ -3687,6 +3688,7 @@ async function main() {
   const hue = (kind: number) => (kind >> 8 ? colours.subarray((kind >> 8) * 4, (kind >> 8) * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3))
   const stale = { answers: 0 }
   const moverTold = createToldScratch()
+  const ballCarHits = new WeakMap<Piece, Map<number, number>>()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
     try {
@@ -3824,6 +3826,49 @@ async function main() {
       const piece = moving.get(rider.id), motion = piece && went.get(piece)
       if (piece && motion?.hasFrom && motion.step === stepped) {
         strikePedestrians(piece.born, motion, answer.steppedSeconds ?? tickWorldDt, folkSeen.values(), knockByVehicle)
+      }
+    }
+    const stepDt = answer.steppedSeconds ?? tickWorldDt
+    if (step && streetLife && stepDt > 0) {
+      const minStepSq = (150 * stepDt) ** 2
+      const nowMs = performance.now()
+      for (const [id, piece] of moving) {
+        if (piece.born.cells > 512 || alive.things.some((t) => t.id === id)) continue
+        const motion = went.get(piece)
+        if (!motion?.hasFrom || motion.step !== stepped) continue
+        const dx = motion.toPos[0] - motion.fromPos[0]
+        const dy = motion.toPos[1] - motion.fromPos[1]
+        const dz = motion.toPos[2] - motion.fromPos[2]
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq <= minStepSq || distSq >= 60 * 60) continue
+        const dist = Math.sqrt(distSq)
+        const dir: V3 = [dx / dist, dy / dist, dz / dist]
+        const ballR = Math.max(2, Math.min(6, piece.born.size[0] * (piece.cell || 1) * 0.5))
+        const carHit = streetLife.raycast(motion.fromPos, dir, dist + ballR)
+        if (!carHit) continue
+        let hitMap = ballCarHits.get(piece)
+        if (!hitMap) ballCarHits.set(piece, hitMap = new Map())
+        if (nowMs - (hitMap.get(carHit.id) ?? -9999) < 350) continue
+        hitMap.set(carHit.id, nowMs)
+        streetLife.hitCar(carHit.id, carHit.pos, dir, 'cannon', carHit.normal)
+        const vn = dir[0] * carHit.normal[0] + dir[1] * carHit.normal[1] + dir[2] * carHit.normal[2]
+        if (vn < 0 && !far) {
+          const speed = dist / stepDt
+          const bounceSpeed = Math.min(220, speed * 0.45)
+          const rx = dir[0] - 2 * vn * carHit.normal[0]
+          const ry = dir[1] - 2 * vn * carHit.normal[1]
+          const rz = dir[2] - 2 * vn * carHit.normal[2]
+          const bouncePos: V3 = [
+            carHit.pos[0] + carHit.normal[0] * (ballR + 0.5),
+            carHit.pos[1] + carHit.normal[1] * (ballR + 0.5),
+            carHit.pos[2] + carHit.normal[2] * (ballR + 0.5),
+          ]
+          const bounceVel: V3 = [rx * bounceSpeed, ry * bounceSpeed + 18, rz * bounceSpeed]
+          piece.pos = bouncePos
+          motion.hasFrom = false
+          motion.toPos[0] = bouncePos[0]; motion.toPos[1] = bouncePos[1]; motion.toPos[2] = bouncePos[2]
+          mover.postMessage({ pose: { id, pos: bouncePos, rot: [piece.rot[0], piece.rot[1], piece.rot[2], piece.rot[3]], vel: bounceVel, spin: [0, 0, 0] } } satisfies Ask)
+        }
       }
     }
     for (let i = 0; i < told.gone.length; i++) {
@@ -4872,32 +4917,33 @@ async function main() {
   const unitV = (a: readonly number[]): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l] }
   const turnV = (q: readonly number[], v: readonly number[]): V3 => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] }
 
-  /** The first solid cell along a way from a place (a voxel walk, cells), or a loose piece nearer: where, its face, how far. */
-  const rayHit = (from: readonly number[], dir: readonly number[], reach: number): RayHit | null => {
-    const d = unitV(dir), cell = [Math.floor(from[0]), Math.floor(from[1]), Math.floor(from[2])], step = d.map((v) => (v > 0 ? 1 : -1))
-    const next = d.map((v, a) => (v === 0 ? Infinity : ((v > 0 ? cell[a] + 1 - from[a] : from[a] - cell[a]) / Math.abs(v))))
-    const each = d.map((v) => (v === 0 ? Infinity : 1 / Math.abs(v)))
-    let t = 0, axis = -1, world: RayHit | null = null
-    while (t <= reach) {
-      const kind = core.world_kind(cell[0], cell[1], cell[2])
-      if (kind && axis >= 0) {
-        const normal: V3 = [0, 0, 0]; normal[axis] = -step[axis]
-        world = { pos: [from[0] + d[0] * t, from[1] + d[1] * t, from[2] + d[2] * t], normal, dist: t, bodyId: 0, mirror: (kind & 15) === 11, hard: (kind & 15) === 5 }
-        break
-      }
-      axis = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : next[1] < next[2] ? 1 : 2
-      t = next[axis]; next[axis] += each[axis]; cell[axis] += step[axis]
+  /** The first solid cell, loose piece OBB, NPC capsule, or street-vehicle OBB along `(from, dir)` within `reach` cells. */
+  const rayHit = (from: readonly number[], dir: readonly number[], reach: number): RayHit | null => traceWorldRay(from, dir, reach, {
+    worldKind: (x, y, z) => core.world_kind(x, y, z),
+    moving,
+    people: folkSeen.values(),
+    streetRaycast: streetLife ? (o, d, max) => streetLife!.raycast(o, d, max) : undefined,
+    isVehicleBody: (id) => alive.things.some((t) => t.id === id && (t.controls ?? 'drive') === 'drive'),
+    streetCarOfBody: streetLife ? (id) => streetLife!.carOfThing(id) : undefined,
+    ignoreBodyId: alive.riding?.id,
+  })
+  const livingLaserAt = new WeakMap<Thing, number>()
+  const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon') => {
+    if (hit.car) {
+      streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
+      return
     }
-    // (a loose piece, as a ball round its middle, nearer than the world)
-    let best = world?.dist ?? reach, body: RayHit | null = null
-    for (const [id, p] of moving) {
-      const r = Math.hypot(p.born.size[0], p.born.size[1], p.born.size[2]) * p.cell * 0.4, o = [p.pos[0] - from[0], p.pos[1] - from[1], p.pos[2] - from[2]]
-      const along = o[0] * d[0] + o[1] * d[1] + o[2] * d[2], off = o[0] * o[0] + o[1] * o[1] + o[2] * o[2] - along * along
-      if (along < 0 || off > r * r) continue
-      const at = along - Math.sqrt(r * r - off)
-      if (at > 0 && at < best) { best = at; const pos: V3 = [from[0] + d[0] * at, from[1] + d[1] * at, from[2] + d[2] * at]; body = { pos, normal: unitV([pos[0] - p.pos[0], pos[1] - p.pos[1], pos[2] - p.pos[2]]), dist: at, bodyId: id } }
+    if (!hit.bodyId) return
+    const th = alive.things.find((t) => t.id === hit.bodyId)
+    if (!th || (th.controls ?? 'drive') !== 'drive') return
+    if (weapon === 'laser') {
+      const tNow = performance.now()
+      if (tNow - (livingLaserAt.get(th) ?? -9999) < 160) return
+      livingLaserAt.set(th, tNow)
     }
-    return body ?? world
+    const speed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
+    const push = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
+    alive.hit(th, hit.pos, hit.normal, speed, push)
   }
   /** A weapon's work, told to the mover and answered as a blast is. */
   const fight = (c: Combat) => { if (far || resetInProgress || blockIfShielded()) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
@@ -5163,19 +5209,31 @@ async function main() {
         fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] })
         emitGunshotShock(from, caliber >= 2 ? 28 : caliber === 0 ? 18 : 22)
         const rh = rayHit(from, dir, 4000)
-        const folkHit = shootFolk(from, dir, rh?.dist ?? 4000, 'rifle', { caliber })
+        const folkHit = shootFolk(from, dir, rh?.npcSeed !== undefined ? rh.dist + 4 : (rh?.dist ?? 4000), 'rifle', { caliber })
         if (!folkHit && rh && rh.dist > 80) emitGunshotShock(rh.pos, 16)
+        if (rh) hitVehicleBody(rh, dir, 'rifle')
         return 0
       },
       shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
+      onRocketHit: (hit, dir) => hitVehicleBody(hit, dir, 'rocket'),
       beamsFire: (from, dir, power, dt) => {
         fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt })
         emitGunshotShock(from, 16)
-        const bh = rayHit(from, dir, 512)
-        shootFolk(from, dir, bh?.dist ?? 512, 'laser', { dt })
-        if (bh) {
-          if (bh.dist > 80) emitGunshotShock(bh.pos, 14)
-          pillars?.onLaserHit(from, bh.pos, bh.normal)
+        let o: V3 = [from[0], from[1], from[2]]
+        let d = unitV(dir)
+        let left = 512
+        for (let bounce = 0; bounce <= 6 && left > 0.5; bounce++) {
+          const bh = rayHit(o, d, left)
+          const folkHit = shootFolk(o, d, bh?.npcSeed !== undefined ? bh.dist + 4 : (bh?.dist ?? left), 'laser', { dt })
+          if (!bh) break
+          if (bounce === 0 && !folkHit && bh.dist > 80) emitGunshotShock(bh.pos, 14)
+          pillars?.onLaserHit(o, bh.pos, bh.normal)
+          hitVehicleBody(bh, d, 'laser')
+          left -= bh.dist
+          if (!bh.mirror) break
+          const dn = d[0] * bh.normal[0] + d[1] * bh.normal[1] + d[2] * bh.normal[2]
+          d = unitV([d[0] - 2 * dn * bh.normal[0], d[1] - 2 * dn * bh.normal[1], d[2] - 2 * dn * bh.normal[2]])
+          o = [bh.pos[0] + bh.normal[0] * 0.05, bh.pos[1] + bh.normal[1] * 0.05, bh.pos[2] + bh.normal[2] * 0.05]
         }
       },
       jointsAddRope: (a, b, length, breaks) => {

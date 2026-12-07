@@ -186,6 +186,10 @@ export interface RayHit {
   mirror?: boolean
   /** Steel, stone or glass: a grazing bullet ricochets off it. */
   hard?: boolean
+  /** Seed of an NPC (`folkSeen`) if the ray met a pedestrian. */
+  npcSeed?: number
+  /** Street vehicle metadata if the ray met a vehicle in `streetLife`. */
+  car?: { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; living: boolean }
 }
 
 export interface BeamSegment { a: Vec3; b: Vec3; reflected?: boolean }
@@ -235,6 +239,8 @@ export interface CombatToolCallbacks {
   ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3): number
   /** core `shockwave_blast`. */
   shockwaveBlast?(at: Vec3, radius: number, pressure: number, shrapnel: number): number
+  /** Called when a rocket detonates against a raycast hit (`hit`, incoming `dir`). */
+  onRocketHit?(hit: RayHit, dir: Vec3): void
   /** core `beams_fire`: its segment count, or the segments themselves when the host can read them. */
   beamsFire?(origin: Vec3, dir: Vec3, power: number, dt: number): number | readonly BeamSegment[] | void
   /** core `joints_add_rope`. Returns the joint id, `0` if refused. */
@@ -717,6 +723,7 @@ export async function createCombatTools(
   const detonate = (r: Rocket, at: V3) => {
     blasts++
     cb.shockwaveBlast?.(at, ROCKET_RADIUS, ROCKET_PRESSURE, 24)
+    if (r.hit) cb.onRocketHit?.(r.hit, r.dir)
     audio?.shockwaveBoom?.({ at, radius: ROCKET_RADIUS / 10, force: 1 })
     // A brief flash only: the fireball and smoke are the host's (shockwaveBlast and its puffs).
     flashes.push({ at, born: now, life: 0.18, radius: ROCKET_RADIUS * 0.3, color: [6, 3.4, 0.9] })

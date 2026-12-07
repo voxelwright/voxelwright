@@ -22,6 +22,7 @@ import type { WheelVehicle } from './wheels.ts'
 import { rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
 import type { WorkerCarveSpec } from './streetfaces.ts'
 import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
+import { intersectRayObb, obbFromBottomCenter, type StreetCarHit } from './ray-hit.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
@@ -843,6 +844,8 @@ export interface TrafficHorn { at: [number, number, number]; pitch: number; anno
 /** A frustrated pedestrian yelling at a stuck robotaxi blocking traffic. */
 export interface CrowdShout { service: string; serviceName: string; name: string; text: string; at: [number, number, number] }
 
+export type { StreetCarHit }
+
 export interface Street {
   /** The people to draw, for people.ts `from`. Omit `seconds` to evaluate at the current sim clock without advancing it. */
   folk(view: View, seconds?: number): readonly Person[]
@@ -859,6 +862,12 @@ export interface Street {
   meshWheels(): readonly WheelVehicle[]
   /** Everything as it was: the traffic begins again, every parked car is back at its kerb. */
   reset(): void
+  /** Intersects sleeping, driving, or landing street vehicle OBBs along `(from, dir)` within `maxDist` cells. */
+  raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
+  /** Applies a weapon hit (rifle, rocket, laser, cannon) to a street vehicle, waking or jolting it visibly. */
+  hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[]): boolean
+  /** Returns the street vehicle id and kind for a living `Thing.id`, or null if not owned by street life. */
+  carOfThing(thingId: number): { id: number; kind: Car['kind'] } | null
   /** Callback fired on a high-speed clean close pass (> 65 km/h within ~2.0 m lateral clearance, 3 s per-car cooldown). */
   onNearMiss?: (info: NearMiss) => void
   /** What is in sight: people and vehicles within `r` cells of a point (both counted on the ground plan) and in the eye's view. */
@@ -3914,6 +3923,7 @@ export function street(o: {
       // Always pass lampAxis (`front + 1`) even when off so pieces.ts keeps parked-car lamp voxels dark and skips generic LAMP spotlights.
       c.piece.lamps = [ls.brake, 0, ls.head, c.model.front + 1]
     }
+    if (c.beamFlash && nowShow >= c.beamFlash) c.beamFlash = undefined
   }
   const isDarkNow = () => {
     if (o.lights) return o.lights() > 0.2
@@ -7955,6 +7965,142 @@ export function street(o: {
     get ingestErrors() { return ingestErrors },
     get squares() { return squares.size },
     get ready() { return roads.size > 0 && ready.size > 0 && robotaxiModels.size === ROBOTAXI_SERVICES.length },
+    carOfThing(thingId) {
+      for (const c of living) if (c.thing?.id === thingId) return { id: c.id, kind: c.kind }
+      return null
+    },
+    raycast(from, dir, maxDist) {
+      if (!on || !Number.isFinite(maxDist) || maxDist <= 0) return null
+      const lenD = Math.hypot(dir[0], dir[1], dir[2])
+      if (!Number.isFinite(lenD) || lenD < 1e-12) return null
+      const dx = dir[0] / lenD, dy = dir[1] / lenD, dz = dir[2] / lenD
+      const unitDir: [number, number, number] = [dx, dy, dz]
+      let best = maxDist
+      let hit: StreetCarHit | null = null
+      const check = (c: Car) => {
+        if (c.evicted || (c.thing && !c.landing)) return
+        const sy = c.model.size[1]
+        const boundR = 0.5 * Math.hypot(c.model.size[0], sy, c.model.size[2]) + 1
+        const cx = c.x - from[0], cy = c.y + sy * 0.5 - from[1], cz = c.z - from[2]
+        const along = cx * dx + cy * dy + cz * dz
+        if (along < -boundR || along > best + boundR) return
+        if (cx * cx + cy * cy + cz * cz - along * along > boundR * boundR) return
+        const q = turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
+        const res = intersectRayObb(from, unitDir, best, obbFromBottomCenter([c.x, c.y, c.z], q, c.model.size))
+        if (res && res.dist < best) {
+          best = res.dist
+          hit = { id: c.id, kind: c.kind, living: false, pos: res.pos, normal: res.normal, dist: res.dist }
+        }
+      }
+      for (const c of parked.values()) check(c)
+      for (let i = 0; i < traffic.length; i++) check(traffic[i])
+      for (let i = 0; i < depotCars.length; i++) check(depotCars[i])
+      for (let i = 0; i < cables.length; i++) check(cables[i])
+      for (let i = 0; i < trams.length; i++) check(trams[i])
+      for (let i = 0; i < showcase.length; i++) check(showcase[i])
+      for (const c of pending.keys()) check(c)
+      return hit
+    },
+    hitCar(carId, at, dir, weapon, normal) {
+      let c: Car | null = null
+      for (const p of parked.values()) if (p.id === carId) { c = p; break }
+      if (!c) for (let i = 0; i < traffic.length; i++) if (traffic[i].id === carId) { c = traffic[i]; break }
+      if (!c) for (let i = 0; i < depotCars.length; i++) if (depotCars[i].id === carId) { c = depotCars[i]; break }
+      if (!c) for (let i = 0; i < cables.length; i++) if (cables[i].id === carId) { c = cables[i]; break }
+      if (!c) for (let i = 0; i < trams.length; i++) if (trams[i].id === carId) { c = trams[i]; break }
+      if (!c) for (let i = 0; i < showcase.length; i++) if (showcase[i].id === carId) { c = showcase[i]; break }
+      if (!c) for (const p of pending.keys()) if (p.id === carId) { c = p; break }
+      if (!c) for (const l of living) if (l.id === carId) { c = l; break }
+      if (!c || c.evicted) return false
+
+      const dl = Math.hypot(dir[0], dir[1], dir[2])
+      const d: [number, number, number] = dl > 1e-12 ? [dir[0] / dl, dir[1] / dl, dir[2] / dl] : [1, 0, 0]
+      const nl = normal ? Math.hypot(normal[0], normal[1], normal[2]) : 0
+      const norm: [number, number, number] = nl > 1e-12 && normal
+        ? [normal[0] / nl, normal[1] / nl, normal[2] / nl]
+        : [-d[0], 0.1, -d[2]]
+      const hitAt: [number, number, number] = [at[0], at[1], at[2]]
+
+      if (weapon === 'laser' && simTime - (c.hitAt ?? -99) < 0.16) return true
+      c.hitAt = simTime
+
+      const isHeavy = weapon === 'cannon' || weapon === 'rocket'
+      const glassHit = hitAt[1] > c.y + c.model.size[1] * 0.52
+      const pushSpeed = weapon === 'rocket' ? 165 : weapon === 'cannon' ? 150 : weapon === 'rifle' ? 24 : 16
+      const pushUp = weapon === 'rocket' ? 55 : weapon === 'cannon' ? 16 : weapon === 'rifle' ? 4 : 3
+      const hitSpeed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
+      const hitPush = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
+      const force = weapon === 'rocket' ? 0.95 : weapon === 'cannon' ? 0.85 : weapon === 'rifle' ? 0.28 : 0.22
+      const soundSpeed = isHeavy ? 95 : glassHit ? 65 : 34
+      c.beamFlash = Math.max(c.beamFlash ?? 0, simTime + (isHeavy ? 2.0 : weapon === 'rifle' ? 1.2 : 0.6))
+
+      if (c.thing?.alive) {
+        o.alive.hit(c.thing, hitAt, norm, hitSpeed, hitPush)
+        o.alive.kick(c.thing, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
+        c.thrown = true
+        c.crashed = c.crashed ?? simTime
+        if (c.slot !== undefined) releaseParkedSlot(c, true)
+        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), woke: true, ridden: false, thingId: c.thing.id })
+        return true
+      }
+
+      if (c.model.motor && !(racing && c.racer !== undefined)) {
+        const wasMoving = c.kind === 'traffic' ? c.v : 0
+        let px = Math.cos(c.heading) * wasMoving + d[0] * pushSpeed
+        let pz = Math.sin(c.heading) * wasMoving + d[2] * pushSpeed
+        const ph = Math.hypot(px, pz)
+        if (ph > 420) { px = (px * 420) / ph; pz = (pz * 420) / ph }
+        makeCrashRoom(c.x, c.z, o.alive.riding, null, simTime)
+        if (c.kind === 'traffic') { const idx = traffic.indexOf(c); if (idx >= 0) traffic.splice(idx, 1); letGo(c); c.kind = 'parked' }
+        const di = depotCars.indexOf(c)
+        if (di >= 0) { depotCars.splice(di, 1); c.depot = undefined; c.kind = 'parked' }
+        const si = showcase.indexOf(c)
+        if (si >= 0) showcase.splice(si, 1)
+        c.rtStuck = undefined
+        releaseParkedSlot(c, true)
+        c.crashed = simTime
+        c.thrown = true
+        const ext = lods(c.model)
+        if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
+        const existing = pending.get(c)
+        if (existing) {
+          const prev = existing.push ?? [0, 0, 0]
+          let nx = prev[0] + d[0] * pushSpeed, nz = prev[2] + d[2] * pushSpeed
+          const nh = Math.hypot(nx, nz)
+          if (nh > 420) { nx = (nx * 420) / nh; nz = (nz * 420) / nh }
+          existing.push = [nx, Math.max(prev[1], pushUp), nz]
+          const prevThen = existing.then
+          existing.then = (thing: Thing) => { prevThen?.(thing); o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush) }
+        } else {
+          const how: Waking = {
+            inside: false,
+            push: [px, pushUp, pz],
+            asked: performance.now() / 1000,
+            then: (thing: Thing) => o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush),
+          }
+          pending.set(c, how)
+          void wake(c, how)
+        }
+        if (isHeavy) for (const tCar of traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = simTime - 2.5
+        if ((weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 2.5) {
+          c.honkedBack = simTime
+          const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
+          const pitch = heavyHorn ? 235 + chance(c.seed, 41) * 65 : 345 + chance(c.seed, 41) * 145
+          o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch, annoyed: true })
+        }
+        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), woke: true, ridden: false, thingId: undefined })
+        return true
+      }
+
+      c.shaken = simTime
+      if (c.kind === 'traffic' && (weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 2.5) {
+        c.honkedBack = simTime
+        const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
+        o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch: heavyHorn ? 235 : 380, annoyed: true })
+      }
+      o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), woke: false, ridden: false, thingId: undefined })
+      return true
+    },
   }
   return self
 }
