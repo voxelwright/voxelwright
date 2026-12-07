@@ -1,0 +1,180 @@
+// The asphalt look's WGSL as written (#810), without a GPU: its names are not ones WGSL reserves, its helpers carry the
+// asph prefix so it can sit inside march-shade.ts, every function has one exit and no loop, the world's cells are wrapped
+// in integers before any float sees them, its lattices divide the wrap (no seam), its numbers stay in the look's ranges,
+// and its crack field forms zero closed topological loops across a 256x256 San Francisco road tile.
+// test/wgsl-dawn-check.mjs compiles it in Chrome's WebGPU.
+//
+//   node engine/test/asphalt-look.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { ASPHALT, ASPHALT_LOOK_WGSL, asphaltCrackFade, asphaltCrackMask } from '../page/asphalt-look.ts'
+
+// WGSL's keywords and reserved words (W3C WGSL, sections 15.1 and 15.2) and the few the skill says to avoid besides.
+const RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable
+false fn for if let loop override requires return struct switch true var while NULL Self abstract active alignas alignof
+as asm asm_fragment async attribute auto await become binding_array cast catch class co_await co_return co_yield
+coherent column_major common compile compile_fragment concept const_cast consteval constexpr constinit crate debugger
+decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external fallthrough filter
+final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout
+lowp macro macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept noinline
+nointerpolation non_coherent noncoherent noperspective null nullptr of operator package packoffset partition pass patch
+pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast
+require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super
+target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized
+use using varying virtual volatile wgsl where with writeonly yield half far sample`.split(/\s+/))
+
+const code = ASPHALT_LOOK_WGSL.replace(/\/\/[^\n]*/g, '')
+/** Each function's name, parameters and body, by brace matching. */
+const fns = [...code.matchAll(/fn\s+(\w+)\s*\(([^)]*)\)\s*->\s*\w+\s*\{/g)].map((m) => {
+  let depth = 1, i = m.index + m[0].length
+  for (; depth && i < code.length; i++) depth += code[i] === '{' ? 1 : code[i] === '}' ? -1 : 0
+  return { name: m[1], params: m[2], body: code.slice(m.index + m[0].length, i - 1) }
+})
+
+test('the WGSL is whole: braces and brackets balance, nothing interpolated came out empty', () => {
+  for (const [a, b] of [['{', '}'], ['(', ')'], ['[', ']']]) assert.equal(code.split(a).length, code.split(b).length, `${a} ${b} balance`)
+  assert.doesNotMatch(ASPHALT_LOOK_WGSL, /undefined|NaN|\$\{/, 'every interpolation is a number')
+  assert.ok(fns.some((f) => f.name === 'asphaltLook'), 'asphaltLook is defined')
+  assert.match(code, /struct AsphaltLook\s*\{\s*albedo: vec3f,\s*n: vec3f,\s*rough: f32\s*\}/, 'AsphaltLook is { albedo, n, rough }')
+  assert.match(code, /fn asphaltLook\(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, baseAlbedo: vec3f, baseRough: f32\) -> AsphaltLook/, "asphaltLook's signature is the one march-shade calls")
+})
+
+test('no declared name is one WGSL reserves, and every helper is asph-prefixed', () => {
+  const names = [
+    ...[...code.matchAll(/\b(?:let|var|const|override)\s+(\w+)/g)].map((m) => m[1]),
+    ...fns.map((f) => f.name),
+    ...fns.flatMap((f) => [...f.params.matchAll(/(\w+)\s*:/g)].map((m) => m[1])),
+    ...[...code.matchAll(/struct\s+\w+\s*\{([^}]*)\}/g)].flatMap((m) => [...m[1].matchAll(/(\w+)\s*:/g)].map((n) => n[1])),
+  ]
+  assert.ok(names.length > 30, `found the names (${names.length})`)
+  const bad = names.filter((n) => RESERVED.has(n))
+  assert.deepEqual(bad, [], `reserved names: ${bad.join(', ')}`)
+  const unprefixed = fns.map((f) => f.name).filter((n) => n !== 'asphaltLook' && !n.startsWith('asph'))
+  assert.deepEqual(unprefixed, [], 'helpers are asph-prefixed')
+  const structs = [...code.matchAll(/struct\s+(\w+)/g)].map((m) => m[1])
+  assert.deepEqual(structs, ['AsphaltLook'], 'one struct')
+  assert.doesNotMatch(code, /@group|@binding|var<(?:uniform|storage)/, 'no bindings: it can be dropped into any shader')
+})
+
+test('single exit, no loops', () => {
+  for (const f of fns) assert.equal(f.body.match(/\breturn\b/g)?.length ?? 0, 1, `${f.name} has one return`)
+  for (const f of fns) assert.ok(/\breturn\b[^;]*;\s*$/.test(f.body), `${f.name} returns at its end`)
+  assert.doesNotMatch(code, /\b(?:for|while|loop)\b/, 'no loops')
+  assert.doesNotMatch(code, /array<[^>]+>\s*\(/, 'no local arrays (dynamic indexing is a WebKit compile cliff)')
+})
+
+test("the world's cells are wrapped in integers before they become floats", () => {
+  const look = fns.find((f) => f.name === 'asphaltLook').body
+  const uses = [...look.matchAll(/worldCell[^;]*;/g)].map((m) => m[0])
+  assert.equal(uses.length, 1, `worldCell is used once (${uses.join(' | ')})`)
+  assert.match(uses[0], new RegExp(`^worldCell\\.xz \\+ vec2i\\(qi\\)\\) & vec2i\\(${ASPHALT.wrap}\\);$`), `and that use is the wrap: ${uses[0]}`)
+  assert.doesNotMatch(look, /f32\(\s*worldCell|vec[23]f\(\s*worldCell/, 'no float of an unwrapped cell')
+  assert.equal(ASPHALT.wrap & (ASPHALT.wrap + 1), 0, 'the wrap is a power of two less one')
+  // Each noise lattice is 2^k cells: it divides the wrap only if 2^k <= wrap + 1.
+  const ks = [
+    ...[...code.matchAll(/asphNoise\(c,\s*fr,\s*(\d+)u/g)].map((m) => Number(m[1])),
+    ...[...code.matchAll(/asphNoise1\(along,\s*frAlong,\s*lane,\s*(\d+)u/g)].map((m) => Number(m[1])),
+  ]
+  assert.ok(ks.length >= 6, `lattices found (${ks})`)
+  for (const k of ks) assert.ok(2 ** k <= ASPHALT.wrap + 1 && (ASPHALT.wrap + 1) % 2 ** k === 0, `lattice 2^${k} divides ${ASPHALT.wrap + 1}`)
+})
+
+test("the look's numbers stay in their ranges, and cracks fade in by footprint", () => {
+  assert.ok(ASPHALT.polishedRough >= 0.82 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough && (ASPHALT.unpolishedRough - ASPHALT.polishedRough) <= 0.04, 'dry wear stays in a narrow 0.82..0.90 band (spread <= 0.04) so grazing sun reads as dry velvety asphalt without damp mottling')
+  assert.ok(ASPHALT.crackDarkMin >= 0.70 && ASPHALT.crackDarkMax <= 0.90 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken subtly to 0.70..0.90')
+  assert.ok(ASPHALT.crackRough >= 0.9 && ASPHALT.crackRough <= 1, 'cracks are rough')
+  assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.05, 'crack tilt subtle hairline (<= 0.05)')
+  assert.equal(asphaltCrackFade(0), 0)
+  assert.equal(asphaltCrackFade(1.5), 0, 'no cracks while a cell is 1.5 px or less')
+  assert.equal(asphaltCrackFade(5.5), 1, 'full cracks from 5.5 px')
+  assert.equal(asphaltCrackFade(100), 1)
+  let last = -1
+  for (let s = 0; s <= 8; s += 0.25) { const v = asphaltCrackFade(s); assert.ok(v >= last, `monotone at ${s}`); last = v }
+  for (const v of [ASPHALT.polishedRough, ASPHALT.unpolishedRough, ASPHALT.crackDarkMin, ASPHALT.crackDarkMax, ASPHALT.crackRough, ASPHALT.crackTilt, ASPHALT.crackFadeFrom, ASPHALT.crackFadeSpan]) {
+    assert.ok(code.includes(v.toFixed(4)), `${v} is written into the WGSL`)
+  }
+  assert.match(code, /if \(n\.y > 0\.5\)/, 'only what faces up is changed')
+})
+
+/** Counts interior non-crack regions enclosed by crack pixels (closed loops / O-rings) on an N×N grid. */
+function countClosedLoops(mask, N) {
+  const visited = new Uint8Array(N * N)
+  const queue = new Int32Array(N * N)
+  let head = 0, tail = 0
+  const push = (idx) => {
+    if (!visited[idx] && !mask[idx]) { visited[idx] = 1; queue[tail++] = idx }
+  }
+  for (let i = 0; i < N; i++) {
+    push(i); push((N - 1) * N + i); push(i * N); push(i * N + (N - 1))
+  }
+  while (head < tail) {
+    const cur = queue[head++]
+    const x = cur % N, y = (cur - x) / N
+    if (x > 0) push(cur - 1)
+    if (x + 1 < N) push(cur + 1)
+    if (y > 0) push(cur - N)
+    if (y + 1 < N) push(cur + N)
+  }
+  let enclosedRegions = 0
+  for (let i = 0; i < N * N; i++) {
+    if (!visited[i] && !mask[i]) {
+      enclosedRegions++
+      head = 0; tail = 0
+      push(i)
+      while (head < tail) {
+        const cur = queue[head++]
+        const x = cur % N, y = (cur - x) / N
+        if (x > 0) push(cur - 1)
+        if (x + 1 < N) push(cur + 1)
+        if (y > 0) push(cur - N)
+        if (y + 1 < N) push(cur + N)
+      }
+    }
+  }
+  return enclosedRegions
+}
+
+test('crack field produces sparse sharp fissures with zero closed contour loops on a 25.6 m SF road tile', () => {
+  // Sample at half-cell (5 cm) resolution across a 25.6 m x 25.6 m tile at real SF coordinates (x=516000, z=664000).
+  const N = 256
+  const mask = new Uint8Array(N * N)
+  let hitCount = 0
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const m = asphaltCrackMask(516000 + (x >> 1), 664000 + (y >> 1), (x & 1) * 0.5 + 0.25, (y & 1) * 0.5 + 0.25)
+      if (m >= 0.20) { mask[y * N + x] = 1; hitCount++ }
+    }
+  }
+  const coverage = hitCount / (N * N)
+  assert.ok(coverage > 0.0001 && coverage < 0.015, `sparse hairline crack coverage ${(coverage * 100).toFixed(2)}% in (0.01%, 1.5%)`)
+  const loops = countClosedLoops(mask, N)
+  assert.equal(loops, 0, `zero closed crack loops/rings (found ${loops})`)
+  // Verify cracks remain hairline-thin (never widen into thick dark smudges on bends).
+  let maxCrossWidth = 0
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      if (!mask[y * N + x]) continue
+      let rx = 1, rz = 1
+      for (let i = x - 1; i >= 0 && mask[y * N + i]; i--) rx++
+      for (let i = x + 1; i < N && mask[y * N + i]; i++) rx++
+      for (let j = y - 1; j >= 0 && mask[j * N + x]; j--) rz++
+      for (let j = y + 1; j < N && mask[j * N + x]; j++) rz++
+      const cross = Math.min(rx, rz)
+      if (cross > maxCrossWidth) maxCrossWidth = cross
+    }
+  }
+  assert.ok(maxCrossWidth <= 2, `hairline crack cross-section <= 2 half-cells / 10 cm everywhere (got ${maxCrossWidth})`)
+  assert.match(code, /let paintSoft = 1\.0 - smoothstep\(0\.22, 0\.42, lumBase\);/, 'cracks are fully suppressed over painted road markings')
+  // Sanity-check the detector itself: a synthetic closed ring must be caught (loops === 1).
+  const synth = new Uint8Array(64 * 64)
+  for (let i = 20; i <= 40; i++) { synth[20 * 64 + i] = 1; synth[40 * 64 + i] = 1; synth[i * 64 + 20] = 1; synth[i * 64 + 40] = 1 }
+  assert.equal(countClosedLoops(synth, 64), 1, 'loop detector catches a synthetic closed ring')
+})
+
+test('march-shade does not micro-bevel asphalt carriageway terraces (prevents bright stepped-seam glints & crosswalk creases)', () => {
+  const marchShade = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const m = marchShade.match(/let\s+canBevel\s*=\s*([^;]+);/)
+  assert.ok(m, 'canBevel definition found in march-shade.ts')
+  assert.doesNotMatch(m[1], /\bstuff\s*==\s*6u\b/, `asphalt road (stuff == 6u) must not be micro-beveled: ${m[0]}`)
+})

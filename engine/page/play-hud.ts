@@ -22,6 +22,7 @@
 // body (the thumb is the mark then). What the help card said comes as a cue beside the body when it is of use: the
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
+import { actions } from './actions.ts'
 import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
@@ -88,25 +89,26 @@ const toolSvg = (toolName: string) => {
 }
 
 const STYLE = /* css */ `
-/* ── Voxelmorphism v1 "slim" look, the first view's keys and panel as well as the HUD in play (#75): one product ── */
+/* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
 html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
   --vx-look: slim;
-  --vx-ink: #f0f4fa;
-  --vx-ink-quiet: #9eb0ca;
-  --lit-legend: #f0f4fa;
-  --vx-on-enamel: #ffffff;
+  --vx-ink: var(--vx-hw-ink, #e8eef2);
+  --vx-ink-quiet: var(--vx-hw-ink-dim, #9eb0bc);
+  --lit-legend: var(--vx-hw-cap-ink, #eef2f5);
+  --vx-on-enamel: #fff6f0;
   --vx-danger-text: #ff7e70;
   --vx-danger-legend: #ff8e80;
-  --vx-key: #242d3e;
-  --vx-chalk: #1a2130;
-  --vx-chalk-top: #37445a;
-  --vx-chalk-side: #111620;
-  --vx-slate: #151c28;
-  --vx-floor: #111620;
-  --vx-steel: #4e5d75;
-  --vx-enamel: #2154e4;
-  --vx-enamel-top: #4b79ff;
-  --vx-enamel-side: #173bb0;
+  --vx-key: #2c3136;
+  --vx-chalk: #212c34;
+  --vx-chalk-top: #3a4a54;
+  --vx-chalk-side: #13181d;
+  --vx-slate: #1b242b;
+  --vx-floor: #101519;
+  --vx-steel: #52636e;
+  --vx-enamel: #c46539;
+  --vx-enamel-top: #d47245;
+  --vx-enamel-side: #7a391c;
+  --vx-led: var(--vx-hw-cyan, #6ef7e6);
   --hud-font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
 
@@ -163,21 +165,24 @@ html:not(.first)[data-hud] #realm .act .up.chute {
   color: #ffffff;
 }
 
-/* Settings gear button (first view and play): crisp low-profile slim voxel key with inlaid pearl-ivory gear relief. */
+/* Settings gear button (first view and play): whisper-slim voxel key top-right (32px desktop, 44px touch). */
 html[data-hud] #realm .fold {
   position: absolute;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  top: max(18px, env(safe-area-inset-top));
-  right: max(18px, env(safe-area-inset-right));
-  inline-size: 40px;
-  block-size: 40px;
-  min-inline-size: 40px;
-  min-block-size: 40px;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  inline-size: 32px;
+  block-size: 32px;
+  min-inline-size: 32px;
+  min-block-size: 32px;
   padding: 0;
+  opacity: 0.78;
 }
-html:not(.first)[data-hud] #realm.folds .sky { top: calc(max(18px, env(safe-area-inset-top)) + 52px); right: max(18px, env(safe-area-inset-right)); }
+@media (hover: hover) and (pointer: fine) {
+  html[data-hud] #realm .fold:hover { opacity: 1; }
+}
 
 /* Servers / active lobby badge in play: slim voxel key at top-left. */
 html:not(.first)[data-hud] #realm .lobbies,
@@ -221,32 +226,60 @@ html:has(#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], 
   color: #f4f7fc;
 }
 
-/* ── Floating hollow stepped octagonal voxel thumbstick gimbal + sculpted concave voxel cap ── */
+/* ── Floating hollow stepped octagonal voxel thumbstick gimbal + sculpted concave voxel cap ──
+   The interior MUST stay strictly open/transparent even under prefers-reduced-transparency so the street stays clear. */
 #realm .float {
   position: absolute;
   left: 0;
   top: 0;
-  inline-size: 108px;
-  block-size: 108px;
-  margin: -54px 0 0 -54px;
-  background: none;
-  box-shadow: none;
+  inline-size: 96px;
+  block-size: 96px;
+  margin: -48px 0 0 -48px;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   pointer-events: none !important;
   opacity: 0;
   transition: opacity 0.12s ease-out;
 }
 #realm .float.on { opacity: 1; }
+#realm .float .gimbal-ring {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+#realm .float[data-vx-live] .gimbal-ring { display: none; }
+#realm .float .gimbal-ring .gr-outer { fill: none !important; stroke: rgb(26 34 40 / 0.72); stroke-width: 7; stroke-linejoin: miter; }
+#realm .float .gimbal-ring .gr-bevel { fill: none !important; stroke: rgb(206 226 238 / 0.42); stroke-width: 1.5; stroke-linejoin: miter; }
+#realm .float .gimbal-ring .gr-pip { fill: var(--vx-hw-cyan, #6ef7e6); opacity: 0.9; }
+@media (prefers-reduced-transparency: reduce) {
+  #realm .float .gimbal-ring .gr-outer { stroke: #1a2228; }
+  #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; }
+}
+html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-outer { stroke: #1a2228; }
+html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; }
 #realm .float .cap {
   position: absolute;
   left: 50%;
   top: 50%;
-  inline-size: 40px;
-  block-size: 40px;
-  margin: -20px 0 0 -20px;
+  inline-size: 36px;
+  block-size: 36px;
+  margin: -18px 0 0 -18px;
   min-inline-size: 0;
   min-block-size: 0;
   padding: 0;
+  border-radius: 50%;
   pointer-events: none;
+}
+#realm .float .cap:not([data-vx-live]) {
+  background: radial-gradient(circle at 38% 32%, #48525b, #23282e 68%, #14181c);
+  border: 1.5px solid rgb(210 228 240 / 0.36);
+  box-shadow: 0 3px 8px rgb(0 0 0 / 0.56), inset 0 1px 0 rgb(255 255 255 / 0.24);
 }
 
 /* ── Held tool slim voxel key (desktop bottom-right) & pie wheel ── */
@@ -266,21 +299,24 @@ html:not(.first)[data-hud="wheel"] #realm .held {
   display: inline-flex;
   align-items: center;
   position: absolute;
-  right: max(18px, env(safe-area-inset-right));
-  bottom: max(18px, env(safe-area-inset-bottom));
-  block-size: 40px;
-  min-block-size: 40px;
-  padding: 0 14px 0 10px;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  block-size: 32px;
+  min-block-size: 32px;
+  padding: 0 10px 0 7px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
-html:not(.first)[data-hud="wheel"] #realm .held .vx-label { gap: 8px; }
-html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.78; }
+html:not(.first)[data-hud="wheel"] #realm .held .vx-label { gap: 6px; }
+html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.72; }
 #realm .held .vx-kbd {
   --vx: 2px;
-  min-inline-size: 20px;
-  min-block-size: 20px;
-  padding: 0 5px;
-  font: 600 11px/1 var(--vx-mono);
-  color: #f4f7fc;
+  min-inline-size: 18px;
+  min-block-size: 18px;
+  padding: 0 4px;
+  font: 600 10px/1 var(--vx-mono);
+  color: var(--vx-hw-cyan, #6ef7e6);
 }
 #realm .toolkey { touch-action: none; }
 html.in-interior #realm :is(.held, .tools) { display: none !important; }
@@ -367,28 +403,34 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
 @media (pointer: fine) {
   html:not(.first)[data-hud] #ask:not(.open) {
     left: auto;
-    right: max(18px, env(safe-area-inset-right));
-    bottom: calc(max(18px, env(safe-area-inset-bottom)) + 48px);
+    right: max(14px, env(safe-area-inset-right));
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 39px);
     transform: none;
     width: auto;
+    opacity: 0.76;
+  }
+  @media (hover: hover) {
+    html:not(.first)[data-hud] #ask:not(.open):hover { opacity: 1; }
   }
   html:not(.first)[data-hud] #ask:not(.open) #ask-row {
-    gap: 4px;
-    padding: 4px 8px 4px 10px;
-    block-size: 36px;
+    gap: 3px;
+    padding: 2px 6px 2px 7px;
+    block-size: 28px;
     box-sizing: border-box;
   }
   html:not(.first)[data-hud] #ask:not(.open) #line {
-    width: 46px;
+    width: 36px;
     flex: none;
-    padding: 0 2px;
-    font-size: 12.5px;
+    padding: 0 1px;
+    font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
     cursor: pointer;
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
-  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 34px + var(--mm-h, 150px)) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 64px + var(--mm-h, 150px)); left: max(18px, env(safe-area-inset-left)); }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px)); left: max(14px, env(safe-area-inset-left)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
@@ -446,24 +488,24 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
   #realm[data-hud] .act .use {
-    --w: 58px;
-    --h: 58px;
-    --x: 29px;
-    --y: 29px;
+    --w: 52px;
+    --h: 52px;
+    --x: 26px;
+    --y: 26px;
   }
-  #realm[data-hud] .act .use .tool-ic { inline-size: 26px; block-size: 13px; }
-  #realm[data-hud] .act .use .hud-lbl { font-size: 10px; opacity: 0.95; }
+  #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
+  #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
 
-  #realm[data-hud] .act :is(.up, .down, .walks) { --w: 48px; --h: 48px; --x: 29px; }
-  #realm[data-hud] .act .up { --y: 94px; }
-  #realm[data-hud] .act .walks { --y: 154px; }
-  #realm[data-hud] .act .down { --y: 214px; }
+  #realm[data-hud] .act :is(.up, .down, .walks) { --w: 44px; --h: 44px; --x: 26px; }
+  #realm[data-hud] .act .up { --y: 84px; }
+  #realm[data-hud] .act .walks { --y: 138px; }
+  #realm[data-hud] .act .down { --y: 192px; }
   /* Down is shown only while the body is off its feet, and the column makes room for it by that same fact: its slot
      comes from the key being there, not from a class set by another state (#707: with the two apart, Down and the
      tool's key were drawn on one spot). */
-  #realm[data-hud] .act:has(.down:not([hidden])) .down { --y: 94px; }
-  #realm[data-hud] .act:has(.down:not([hidden])) .up { --y: 154px; }
-  #realm[data-hud] .act:has(.down:not([hidden])) .walks { --y: 214px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .down { --y: 84px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .up { --y: 138px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .walks { --y: 192px; }
   #realm[data-hud] .act .down[hidden] { display: none; }
 
   /* Contextual icon swapping on mobile action keys. */
@@ -474,38 +516,38 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .walks.flying .ic-fly { display: none; }
   #realm[data-hud] .act .walks.flying .ic-walk { display: block; }
 
-  /* Tool switcher: compact slim voxel key right in thumb reach above Fly (shifts up cleanly while flying). */
+  /* Tool switcher: slim voxel key right in thumb reach above Fly (44px min hit box, shifts up cleanly while flying). */
   #realm[data-hud] .act .toolkey {
-    --w: 54px;
-    --h: 48px;
-    --x: 29px;
-    --y: 214px;
-    padding: 0 4px;
+    --w: 48px;
+    --h: 44px;
+    --x: 26px;
+    --y: 192px;
+    padding: 0 3px;
   }
-  #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --y: 274px; }
-  #realm[data-hud] .act .toolkey .tool-ic { inline-size: 24px; block-size: 12px; }
-  #realm[data-hud] .act .toolkey .name { font: 600 9px/1 var(--hud-font); max-inline-size: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --y: 246px; }
+  #realm[data-hud] .act .toolkey .tool-ic { inline-size: 21px; block-size: 10.5px; }
+  #realm[data-hud] .act .toolkey .name { font: 600 8.5px/1 var(--hud-font); max-inline-size: 42px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
 
-  /* Landscape phone: compact 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
+  /* Landscape phone: slim 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
   @media (orientation: landscape) {
-    #realm[data-hud] .act .use { --w: 56px; --h: 56px; --x: 28px; --y: 28px; }
-    #realm[data-hud] .act :is(.up, .down, .walks) { --w: 46px; --h: 46px; }
-    #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
-    #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
-    #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 94px; --y: 96px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 94px; --y: 28px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 28px; --y: 96px; }
+    #realm[data-hud] .act .use { --w: 50px; --h: 50px; --x: 25px; --y: 25px; }
+    #realm[data-hud] .act :is(.up, .down, .walks) { --w: 44px; --h: 44px; }
+    #realm[data-hud] .act .up { --x: 82px; --y: 25px; }
+    #realm[data-hud] .act .walks { --x: 25px; --y: 82px; }
+    #realm[data-hud] .act .down { --x: 82px; --y: 82px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 82px; --y: 82px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 82px; --y: 25px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 25px; --y: 82px; }
     #realm[data-hud] .act .toolkey {
-      --w: 112px;
+      --w: 96px;
       --h: 44px;
-      --x: 56px;
+      --x: 48px;
       bottom: auto;
-      top: calc(env(safe-area-inset-top, 0px) + 66px);
-      padding: 0 10px;
+      top: calc(env(safe-area-inset-top, 0px) + 64px);
+      padding: 0 8px;
     }
-    #realm[data-hud] .act .toolkey .vx-label { flex-direction: row; gap: 7px; }
-    #realm[data-hud] .act .toolkey .name { font-size: 11.5px; max-inline-size: 72px; }
+    #realm[data-hud] .act .toolkey .vx-label { flex-direction: row; gap: 5px; }
+    #realm[data-hud] .act .toolkey .name { font-size: 10.5px; max-inline-size: 60px; }
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
@@ -576,33 +618,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     bottom: calc(max(14px, env(safe-area-inset-bottom) + 10px) + var(--lift, 0px));
   }
 
-  /* Sky panel drawer clears top utility icons cleanly (including its 3D slim bevel). */
-  html:not(.first)[data-hud] #realm .sky,
-  html:not(.first)[data-hud] #realm.folds .sky { top: calc(env(safe-area-inset-top, 0px) + 74px); right: max(12px, env(safe-area-inset-right)); }
-  @media (orientation: portrait) {
-    html:not(.first)[data-hud] #realm .sky,
-    html:not(.first)[data-hud] #realm.folds .sky {
-      top: calc(env(safe-area-inset-top, 0px) + 70px);
-      padding-block: calc(var(--vx) * 3) calc(var(--vx) * 3.5);
-      gap: calc(var(--vx) * 2.5);
-    }
-  }
   /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
   html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
   /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
   html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 44px; padding: 0 12px; font-size: 13px; }
   @media (orientation: landscape) {
-    html:not(.first)[data-hud] #realm .sky,
-    html:not(.first)[data-hud] #realm.folds .sky,
-    html:not(.first)[data-hud] #realm .sky:has(.part.res) {
-      top: max(14px, calc(env(safe-area-inset-top, 0px) + 10px));
-      left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
-      right: auto;
-      inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
-      padding-block: calc(var(--vx) * 2.5);
-      gap: calc(var(--vx) * 2);
-      column-gap: calc(var(--vx) * 4);
-    }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
@@ -911,7 +931,16 @@ export function playHud(o: {
   const float = document.createElement('div')
   float.className = 'vx-recess float'
   float.setAttribute('aria-hidden', 'true')
-  float.innerHTML = '<span class="vx-button cap" data-vx-stick-cap tabindex="-1"></span>'
+  float.innerHTML =
+    '<svg class="gimbal-ring" viewBox="0 0 100 100" aria-hidden="true">' +
+      '<polygon class="gr-outer" points="31,6 69,6 94,31 94,69 69,94 31,94 6,69 6,31"/>' +
+      '<polygon class="gr-bevel" points="31,6 69,6 94,31 94,69 69,94 31,94 6,69 6,31"/>' +
+      '<rect class="gr-pip" x="48" y="3.5" width="4" height="5" rx="1"/>' +
+      '<rect class="gr-pip" x="48" y="91.5" width="4" height="5" rx="1"/>' +
+      '<rect class="gr-pip" x="3.5" y="48" width="5" height="4" rx="1"/>' +
+      '<rect class="gr-pip" x="91.5" y="48" width="5" height="4" rx="1"/>' +
+    '</svg>' +
+    '<span class="vx-button cap" data-vx-stick-cap tabindex="-1"></span>'
   root.append(float)
   const cap = float.querySelector<HTMLElement>('.cap')!
   kitDo((k) => k.adopt(float))
@@ -1265,7 +1294,18 @@ export function playHud(o: {
   // ── Every frame ──
   let shownTool = -1, b: Box | null = null, inside = false, stickOver = false, panelWas = false
   let looked = false, floatShown = false, askWasOpen = false, lastTouch = coarse.matches
+  const CUES_PREF = 'vw.cuesRetired.v1'
   const did = { chute: 0, flew: false, landed: 0 }
+  try {
+    const raw = save.prefs.getItem(CUES_PREF)
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<typeof did>
+      if (typeof p.chute === 'number' && Number.isFinite(p.chute)) did.chute = Math.max(0, Math.min(99, p.chute | 0))
+      if (typeof p.flew === 'boolean') did.flew = p.flew
+      if (typeof p.landed === 'number' && Number.isFinite(p.landed)) did.landed = Math.max(0, Math.min(99, p.landed | 0))
+    }
+  } catch { /* unreadable pref starts fresh */ }
+  const saveDid = () => { try { save.prefs.setItem(CUES_PREF, JSON.stringify(did)) } catch { /* not kept */ } }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
   let aimMetAt = -Infinity
   let cuePos: [number, number] | null = null
@@ -1366,15 +1406,17 @@ export function playHud(o: {
     }
     // What has been done, for the cues.
     const inInterior = html.classList.contains('in-interior')
-    if (o.me.canopy && !wasCanopy) did.chute++
+    let didChanged = false
+    if (o.me.canopy && !wasCanopy) { did.chute++; didChanged = true }
     wasCanopy = o.me.canopy
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
     if (o.vehicle?.() || inInterior) wasOn = true
     else {
-      if (!o.me.on && wasOn) { did.flew = true; flyingSince = now }
-      if (o.me.on && !wasOn) did.landed++
+      if (!o.me.on && wasOn) { if (!did.flew) didChanged = true; did.flew = true; flyingSince = now }
+      if (o.me.on && !wasOn) { did.landed++; didChanged = true }
       wasOn = o.me.on
     }
+    if (didChanged) saveDid()
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
     const off = !inInterior && o.me.on && o.me.aloft && !o.me.canopy
     if (!off) offSince = 0
@@ -1389,12 +1431,13 @@ export function playHud(o: {
     // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
     // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
     const pad = o.input.device === 'pad'
-    if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : 'Space', 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
-    if (cueFly) say(fly, pad ? 'D-pad ↓' : 'B', 'Fly')
-    if (cueLand) say(land, pad ? 'D-pad ↓' : 'B', 'Walk')
-    const heldKey = pad ? PAD.lb : 'Tab'
+    const dev = pad ? 'pad' : touch ? 'touch' : 'keyboard'
+    if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : actions.glyph('jump', 'keyboard'), 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
+    if (cueFly) say(fly, actions.glyph('fly', dev), 'Fly')
+    if (cueLand) say(land, actions.glyph('fly', dev), 'Walk')
+    const heldKey = pad ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
     const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
-    if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'; if (o.ui.kit) o.ui.kit.refresh?.(held) }
+    if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : `${heldKey} (hold) · Choose tool   ${heldKey} (tap) · Swap back   ${actions.glyph('rewind', 'keyboard')} · Rewind time`; if (o.ui.kit) o.ui.kit.refresh?.(held) }
     const drawer = touch && root.classList.contains('open'), free = !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
     html.classList.toggle('drawer', drawer)
     for (const [el, want] of [[chute, cueChute && free], [fly, cueFly && free], [land, cueLand && free]] as const) {

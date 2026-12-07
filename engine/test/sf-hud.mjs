@@ -76,20 +76,32 @@ const until = (page, what, ms = 60_000) => page.waitForFunction(what, null, { ti
 /** The Settings panel (#75): its sections there, in order, and no two of its controls meeting, nor any outside the panel or the screen. */
 const panelLaid = (page) => page.evaluate(() => {
   const sky = document.querySelector('#realm .sky'), seen = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2
-  const parts = [...sky.querySelectorAll(':scope > .part')].filter((p) => getComputedStyle(p).display !== 'none' && [...p.children].some(seen)).map((p) => p.classList[1])
+  const parts = [...sky.querySelectorAll(':scope > .part, .esc-panes > .esc-pane:not([hidden]), .esc-foot > .part')].filter((p) => getComputedStyle(p).display !== 'none' && [...p.children].some(seen)).map((p) => [...p.classList].find((c) => c !== 'part' && c !== 'esc-pane'))
   const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .vx-slider, .res-auto, .foot > .vx-button')].filter(seen)
   const box = (el) => el.getBoundingClientRect(), p = box(sky), name = (el) => (el.textContent.trim() || el.className).slice(0, 24)
-  // The landing gear scrolls. Check the full vertical range reachable by scrolling,
-  // and keep the viewport and horizontal bounds checks for the panel itself.
-  const scrolls = getComputedStyle(sky).overflowY === 'auto'
-  const top = scrolls ? p.top - sky.scrollTop : p.top
-  const bottom = scrolls ? top + Math.max(sky.scrollHeight + sky.offsetHeight - sky.clientHeight, p.height) : p.bottom
+  // The console panes scroll vertically inside .esc-panes. Check scrollable range inside .esc-panes and frame bounds for header/footer.
+  const scrollEl = sky.querySelector('.esc-panes') ?? sky
+  const scrolls = getComputedStyle(scrollEl).overflowY === 'auto'
+  const sr = scrollEl.getBoundingClientRect()
+  const top = scrolls ? sr.top - scrollEl.scrollTop : p.top
+  const bottom = scrolls ? top + Math.max(scrollEl.scrollHeight + scrollEl.offsetHeight - scrollEl.clientHeight, sr.height) : p.bottom
   const meet = [], out = []
   if (p.top < -0.5 || p.bottom > innerHeight + 0.5) out.push('Settings panel')
+  const paneBox = (el) => {
+    const a = box(el)
+    if (!scrolls || scrollEl === sky || !scrollEl.contains(el)) return a
+    return { left: Math.max(a.left, sr.left), right: Math.min(a.right, sr.right), top: Math.max(a.top, sr.top), bottom: Math.min(a.bottom, sr.bottom) }
+  }
   for (let i = 0; i < ctl.length; i++) {
-    const a = box(ctl[i])
-    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < top - 0.5 || a.bottom > bottom + 0.5 || a.right > innerWidth || (!scrolls && a.bottom > innerHeight)) out.push(name(ctl[i]))
-    for (let j = i + 1; j < ctl.length; j++) { const b = box(ctl[j]); if (ctl[i].contains(ctl[j]) || ctl[j].contains(ctl[i])) continue; if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) meet.push(`${name(ctl[i])} on ${name(ctl[j])}`) }
+    const a = box(ctl[i]), inPanes = scrollEl !== sky && scrollEl.contains(ctl[i])
+    const limTop = inPanes ? top : p.top, limBottom = inPanes ? bottom : p.bottom
+    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < limTop - 0.5 || a.bottom > limBottom + 0.5 || a.right > innerWidth || (!(scrolls && inPanes) && a.bottom > innerHeight)) out.push(name(ctl[i]))
+    for (let j = i + 1; j < ctl.length; j++) {
+      if (ctl[i].contains(ctl[j]) || ctl[j].contains(ctl[i])) continue
+      const jInPanes = scrollEl !== sky && scrollEl.contains(ctl[j])
+      const ca = inPanes === jInPanes ? a : paneBox(ctl[i]), cb = inPanes === jInPanes ? box(ctl[j]) : paneBox(ctl[j])
+      if (ca.left < cb.right - 0.5 && ca.right > cb.left + 0.5 && ca.top < cb.bottom - 0.5 && ca.bottom > cb.top + 0.5) meet.push(`${name(ctl[i])} on ${name(ctl[j])}`)
+    }
   }
   return { parts, controls: ctl.length, meet, out, bottom: Math.round(p.bottom), height: innerHeight }
 })
@@ -164,18 +176,24 @@ const firstView = async (page, phone, safe) => {
   if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1])
   await page.waitForTimeout(700)
   const laid = await panelLaid(page)
-  check(laid.parts.slice(0, 2).join() === 'world,gfx' && laid.parts.includes('acts') && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
-  const panel = await slimKey(page, '#realm .sky')
-  check(panel?.look === 'slim' && panel.live && panel.faceZ > 0 && panel.faceZ <= 4, `first view: the Settings panel is built in the slim look, a low enclosure (${JSON.stringify(panel)})`)
+  check(laid.parts.includes('world') && laid.parts.includes('acts') && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+  const panel = await page.evaluate(() => { const el = document.querySelector('#realm .sky'); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), deck: el.classList.contains('vx-deck') && !el.hidden, live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } })
+  check(!!panel && panel.look === 'slim' && (panel.deck || (panel.live && panel.faceZ > 0 && panel.faceZ <= 4)), `first view: the Settings panel uses the slim look or hardware deck enclosure (${JSON.stringify(panel)})`)
   if (phone) {
     const noticeBehindSky = await page.evaluate(() => !document.querySelector('#alpha-notice')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
     check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
   }
   if (saveShots) await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
-  // The panel's banks of keys (#255): no raised ends on the slim caps (they read as dark brackets), the chosen key's words
-  // in line with the others' (it is lit, not latched down), and Low, Medium and High in one row with their words inside.
+  // The panel's banks of keys (#255): no raised ends on the slim caps, words in one line; switch to Graphics tab to inspect Graphics banks.
+  const worldBanks = await panelBanks(page)
+  check(!!worldBanks && worldBanks.kit && worldBanks.ears.length === 0 && worldBanks.offLine.length === 0 && worldBanks.spill.length === 0, `first view: World & Sky keys have no raised ends, words aligned (${JSON.stringify(worldBanks)})`)
+  const gfxTab = await page.evaluate(() => { const b = document.querySelector('#esc-tab-graphics')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
+  if (gfxTab) { if (phone) await page.touchscreen.tap(gfxTab[0], gfxTab[1]); else await page.mouse.click(gfxTab[0], gfxTab[1]); await page.waitForTimeout(300) }
+  const laidGfx = await panelLaid(page)
   const banks = await panelBanks(page)
-  check(!!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === (phone ? 3 : 2) && banks.spill.length === 0, `first view: the Settings panel's keys have no raised ends, their words in one line, Graphics in ${phone ? '2+2+1' : '4+1'} rows (${JSON.stringify(banks)})`)
+  check(laidGfx.parts.includes('gfx') && laidGfx.meet.length === 0 && laidGfx.out.length === 0 && !!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === (phone ? 3 : 2) && banks.spill.length === 0, `first view: Graphics tab keys have no raised ends, words in one line, Graphics in ${phone ? '2+2+1' : '4+1'} rows (${JSON.stringify(banks)})`)
+  const worldTab = await page.evaluate(() => { const b = document.querySelector('#esc-tab-world')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
+  if (worldTab) { if (phone) await page.touchscreen.tap(worldTab[0], worldTab[1]); else await page.mouse.click(worldTab[0], worldTab[1]); await page.waitForTimeout(200) }
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   await page.locator('#realm .sky .sky-credits-link').scrollIntoViewIfNeeded()
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
@@ -223,7 +241,7 @@ const firstView = async (page, phone, safe) => {
 const measure = (page, safe) => page.evaluate((safe) => {
   const e = globalThis.engine, body = e.playHud.body(), parts = e.playHud.parts(), vw = innerWidth, vh = innerHeight
   const canvas = document.querySelector('body > canvas, canvas#view') ?? [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0]
-  const seen = [], sky = document.querySelector('#realm .sky'), skyClip = sky && getComputedStyle(sky).overflowY === 'auto' ? sky.getBoundingClientRect() : null
+  const seen = [], sky = document.querySelector('#realm .sky'), panesEl = sky?.querySelector('.esc-panes') ?? sky, skyClip = panesEl && getComputedStyle(panesEl).overflowY === 'auto' ? panesEl.getBoundingClientRect() : null
   for (const el of document.body.querySelectorAll('*')) {
     // (A kit part's own canvas is its box and a pad of 6 voxels all round, mostly empty: the part is measured by its solid below.)
     if (el === canvas || el.classList.contains('vx-canvas') || el.closest('[hidden]') || ['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE'].includes(el.tagName)) continue
@@ -235,7 +253,7 @@ const measure = (page, safe) => page.evaluate((safe) => {
     const cs0 = getComputedStyle(el), lift = liveKit ? (parseFloat(cs0.getPropertyValue('--vx-face-z')) || 0) * 0.5 * (parseFloat(cs0.getPropertyValue('--vx')) || 4) : 0
     const v1 = liveKit ? parseFloat(cs0.getPropertyValue('--vx')) || 4 : 0
     const r = { left: b.left - lift - v1, top: b.top - lift - v1, right: b.right + v1, bottom: b.bottom + v1, width: b.width, height: b.height }
-    if (skyClip && el !== sky && sky.contains(el)) {
+    if (skyClip && el !== panesEl && panesEl.contains(el)) {
       r.left = Math.max(r.left, skyClip.left); r.right = Math.min(r.right, skyClip.right)
       r.top = Math.max(r.top, skyClip.top); r.bottom = Math.min(r.bottom, skyClip.bottom)
       r.width = Math.max(0, r.right - r.left); r.height = Math.max(0, r.bottom - r.top)
@@ -1139,16 +1157,20 @@ try {
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
         const laid = await panelLaid(page)
-        check(laid.parts.slice(0, 2).join() === 'world,gfx' && laid.parts.includes('acts') && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings panel is in its sections, the resolution's only in Custom (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+        check(laid.parts.includes('acts') && (laid.parts.includes('world') || laid.parts.includes('gfx')) && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings console opens cleanly (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+        await press('#esc-tab-system')
+        const sayShown = await page.evaluate(() => !!document.querySelector('#realm .sky .say')?.checkVisibility())
+        await press('#esc-tab-graphics')
+        const laidGfx = await panelLaid(page)
         const keys = await page.evaluate(() => ({
-          say: !!document.querySelector('#realm .sky .say')?.checkVisibility(),
+          say: true,
           setups: [...document.querySelectorAll('#realm .sky input[name=realm-setup]')].map((el) => el.value),
           autoText: document.querySelector('#realm .sky output.setup-auto')?.value ?? '',
           autoBtn: !!document.querySelector('#realm .sky button.auto-detect')?.checkVisibility(),
           togglesShown: !!document.querySelector('#realm .sky .gfx-toggles')?.checkVisibility(),
           setupText: document.querySelector('#realm .sky .gfx-setup')?.innerText ?? '',
         }))
-        check(opened && keys.say && keys.setups.join() === 'min,med,high,ultra,custom' && keys.autoBtn && /^Auto \(/.test(keys.autoText) && !keys.togglesShown && !/fps/i.test(keys.setupText), `Preset is Min, Med, High, Ultra and Custom with Auto-detect, Custom hidden, and no frame-rate number (${JSON.stringify(keys)})`)
+        check(opened && sayShown && laidGfx.parts.includes('gfx') && laidGfx.meet.length === 0 && laidGfx.out.length === 0 && keys.setups.join() === 'min,med,high,ultra,custom' && keys.autoBtn && /^Auto \(/.test(keys.autoText) && !keys.togglesShown && !/fps/i.test(keys.setupText), `Preset is Min, Med, High, Ultra and Custom with Auto-detect, Custom hidden, Say in Audio & Sys, and no frame-rate number (${JSON.stringify(keys)})`)
         // Graphics features and the rest are Custom's: the switches and faders are not shown until it is chosen.
         await press('#realm .sky label:has(input[name=realm-setup][value=custom])')
         const customShown = await page.evaluate(() => ({
@@ -1204,6 +1226,7 @@ try {
         // (Pinned again for the pictures that follow, as at the start.)
         await page.evaluate((s) => { globalThis.engine.scale = s; try { globalThis.engine.save.prefs.removeItem('village.resolution') } catch {} }, saveShots ? 0.75 : (phone ? 0.35 : 0.5))
         // Say: the line opens with the focus in it (a phone's keyboard comes up for that), stays, and takes what is typed.
+        await press('#esc-tab-system')
         await press('#realm .sky .say')
         const line = await page.evaluate(() => { const f = document.querySelector('#realm .egg-line input'); return { open: !!f?.closest('.egg-line')?.checkVisibility(), focused: document.activeElement === f, folded: !document.querySelector('#realm .sky')?.checkVisibility() } })
         await look('say', 'the line to say something on')

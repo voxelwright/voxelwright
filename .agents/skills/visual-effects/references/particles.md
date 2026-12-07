@@ -27,7 +27,7 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 - Ours: puffs, combat, water and fog are premultiplied; billows, tracks and the cleave ribbon use straight alpha.
   When unifying, multiply colour by alpha in the shader, not in the vertex data, or the fade breaks.
 - Light-emitting effects in premultiplied form write their light with alpha 0. They add to the HDR target and bloom
-  like any other bright pixel; check them against fire (about 9) and the day bloom threshold (2.35 after exposure).
+  like any other bright pixel; check them against fire (about 9) and the day bloom threshold for emissives (1.9 after exposure, `BLOOM_DAY_OVER`).
 
 ## Depth
 

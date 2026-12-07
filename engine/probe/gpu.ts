@@ -389,6 +389,19 @@ export const NEAR = 1, FAR = 100000
 export const DEPTH: GPUTextureFormat = 'depth24plus'
 /** Exposed linear HDR luminance threshold above which the bloom pass extracts glow (glow.ts). */
 export const GLOWS_OVER = 1.0
+/**
+ * Daytime bloom extraction (#810), after exposure; night is 1.10 for everything (`mix(day, 1.10, nightMask)`).
+ * Lamps, emissives, glossy paint and the sky (the horizon's warm Mie glow at golden hour) bloom from `BLOOM_DAY_OVER`
+ * with a wide soft knee, so a car's tail lamps and a low sun get a gentle halation. Matte surfaces in the
+ * albedo-preserving pass are judged by their light, not their colour, against `BLOOM_DAY_MATTE_OVER` with the narrow
+ * knee they always had, so a sunlit pastel wall or midday concrete does not glow; so is every pixel of the plain
+ * `bright` pass, which cannot tell a wall from a lamp.
+ */
+export const BLOOM_DAY_OVER = GLOWS_OVER * 1.9
+export const BLOOM_DAY_KNEE = 0.48
+export const BLOOM_DAY_MATTE_OVER = GLOWS_OVER * 2.35
+export const BLOOM_MATTE_KNEE = 0.35
+export const BLOOM_NIGHT_OVER = 1.10
 
 export const depthFor = (device: GPUDevice, size: readonly [number, number]) => device.createTexture({ size: [size[0], size[1]], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
 

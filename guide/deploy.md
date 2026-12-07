@@ -7,7 +7,7 @@ Two Cloudflare Workers serve everything public. **`voxelwright`** serves the San
 
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
-| `voxelwright` | voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*` and `/weather` only |
+| `voxelwright` | voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
 | `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
@@ -24,6 +24,8 @@ flowchart TD
   VR -- otherwise --> VW{Path}
   VW -- "/weather" --> W[worker.mjs asks api.weather.gov]
   VW -- "/releases/*, /bay/*" --> B[worker.mjs sends the .br copy]
+  VW -- "POST /api/feedback" --> FB[D1 + R2 202 + async Jev classifier]
+  VW -- "GET /api/admin/hotspots" --> HS[Access-gated multi-city hotspots]
   VW -- everything else --> SA[static assets in dist-world]
   Z[zahynailo.dev request] --> ZR{Zone redirects}
   ZR -- "/ with a realm query key" --> V3["301 to voxelwright.world/"]
@@ -97,6 +99,10 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 ```
 
 `clouds` lists each layer's amount (`FEW`, `BKN`, `OVC` and so on). `ceiling` is the lowest base among the broken, overcast and obscured layers, and `visibility` the station's figure, each as the service gives it, or `null`. The Worker names itself to the service as `voxelwright.world (https://voxelwright.world)`. The upstream answer is cached ten minutes at the edge, and a failed one a minute, so an outage still costs one call a minute; the response is kept five minutes in the browser. If the service fails, the Worker answers `502` with `{ "error": ... }` and `no-store`, and the sky keeps its own weather.
+
+## Community pin-reporting
+
+`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores raw blobs in R2 (`FEEDBACK_R2`) and report metadata plus `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, migration `deploy/migrations/0001_feedback.sql`), and returns `202 Accepted`. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`. All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` is gated by Cloudflare Zero Trust Access (`deploy/access.mjs`) and returns multi-city hotspots keyed by `(city_id, grid_cell)` with `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
 
 ## The data bundle
 

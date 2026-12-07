@@ -24,6 +24,7 @@ export const meter = {
   build(live, m) {
     const { W, H, el } = live;
     const growth = live.state.growth = el.dataset.vxKind === 'growth';
+    const segmented = live.state.segmented = el.dataset.vxKind === 'segmented';
     const v = read(el);
     const s = live.spring('v', v, CALM.k, CALM.c);
     if (live.state.built === undefined) s.snap(v);
@@ -36,6 +37,27 @@ export const meter = {
       p.grounded = false;
       plant(p, { x: x + 3, base, z: 2, seed: Number(el.dataset.vxSeed || 1), height: Math.max(8, Math.min(22, base - 6)), petal: el.dataset.vxPetal });
       live.faceZ = 0;
+    } else if (segmented) {
+      // Recessed discrete LED segment bar (RPM or stereo VU): smoked-glass unlit cells + colour-banded lit cells.
+      const segs = Math.max(4, Math.min(24, Number(el.dataset.vxSegments || 12)));
+      const band = el.dataset.vxBand || 'vu'; // 'vu' (green->amber->red) | 'rpm' (ivory->amber->red)
+      const h = Math.max(3, H);
+      m.part('rail').slab(0, 0, 0, W, h, 2, 'gasket', 1).carve(1, 1, 1, Math.max(1, W - 2), Math.max(1, h - 2), 1);
+      m.part('floor').box(1, 1, 0, Math.max(1, W - 2), Math.max(1, h - 2), 1, 'floor');
+      const fill = m.part('fill');
+      fill.grounded = false;
+      const x = inlineX(live), inner = Math.max(1, W - 2);
+      const cellW = Math.max(1, Math.floor((inner - (segs - 1)) / segs));
+      const stride = cellW + 1;
+      for (let i = 0; i < segs; i++) {
+        const frac = (i + 0.5) / segs;
+        const mat = frac > 0.8 ? 'light-stop' : frac > 0.56 ? 'light-warm' : (band === 'rpm' ? 'ivory' : 'light-go');
+        const sx = 1 + i * stride;
+        for (let dx = 0; dx < cellW && sx + dx < W - 1; dx++) {
+          for (let j = 1; j < h - 1; j++) fill.plot(x(sx + dx), j, 1, mat, frac);
+        }
+      }
+      live.faceZ = 2;
     } else {
       const y = Math.floor((H - 5) / 2);
       m.part('rail').slab(0, y, 0, W, 5, 2, 'steel', 1).carve(1, y + 1, 1, W - 2, 3, 1);
@@ -64,7 +86,7 @@ export const meter = {
     watchDirection(live, on);
     const set = () => { live.spring('v').to(read(live.el)); live.invalidate(); };
     on.watch(live.el, { attributes: true, subtree: true, attributeFilter: ['value', 'max', 'data-vx-value'] }, set);
-    on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-kind', 'data-vx-seed', 'data-vx-petal', 'data-vx-pot'] }, () => live.rebuild());
+    on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-kind', 'data-vx-seed', 'data-vx-petal', 'data-vx-pot', 'data-vx-segments', 'data-vx-band'] }, () => live.rebuild());
     return on.done;
   },
 };

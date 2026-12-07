@@ -83,7 +83,7 @@ try {
     await p.goto(`${server.url}/__preset-harness__`)
     await p.waitForFunction(() => window.__ready === true)
     await p.waitForTimeout(shots ? 6000 : 1500)
-    await p.evaluate(() => window.__ui.fold(false))
+    await p.evaluate(() => { window.__ui.fold(false); document.querySelector('#esc-tab-graphics')?.click() })
     await p.waitForTimeout(100)
     const read = () => p.evaluate(() => {
       const panel = document.querySelector('#realm .sky')
@@ -157,14 +157,15 @@ try {
     check(lay.keys.length === 5 && lay.keys.every((k) => k.inside), `${size}: all 5 Preset keys keep words inside (${JSON.stringify(lay.keys)})`)
 
     const foot = await p.evaluate(() => {
-      const sky = document.querySelector('#realm .sky')
+      const sky = document.querySelector('#realm .sky'), panes = sky.querySelector('.esc-panes')
+      if (panes) panes.scrollTop = panes.scrollHeight
       sky.scrollTop = sky.scrollHeight
       const keys = [...sky.querySelectorAll('.foot > .vx-button')].filter((el) => el.checkVisibility()).map((el) => ({ name: el.textContent.trim(), bottom: Math.round(el.getBoundingClientRect().bottom), top: Math.round(el.getBoundingClientRect().top) }))
       return { keys, h: innerHeight }
     })
     check(foot.keys.length >= 2 && foot.keys.every((k) => k.bottom <= foot.h && k.top >= 0) && foot.keys.some((k) => k.name === 'Credits') && foot.keys.some((k) => /reset world/i.test(k.name)), `${size}: foot actions visible after scroll`)
     await p.evaluate(() => { window.__ui.fold(true); window.__ui.fold(false) })
-    check((await p.evaluate(() => document.querySelector('#realm .sky').scrollTop)) === 0, `${size}: reopening panel resets scrollTop to top`)
+    check((await p.evaluate(() => { const sky = document.querySelector('#realm .sky'); return Math.max(sky.scrollTop, sky.querySelector('.esc-panes')?.scrollTop ?? 0) })) === 0, `${size}: reopening panel resets scrollTop to top`)
 
     // Toggle GI off and Fast mode on in Custom, type FPS limits, then return to Ultra.
     await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=gi]').click())

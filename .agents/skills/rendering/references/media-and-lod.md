@@ -28,8 +28,8 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   froxels. Only one should draw at a time, and the switch is `froxelFogActive`: under it the march's `tell` writes
   `g.fog.x` as 0, so `far.ts`'s `inFog` adds nothing and the far model is fogged once (#407). Any change must check all three paths and
   the moments the switch flips (preset change, `?froxel_fog=0`, the eye over 2500 m, `pose.y <= 2500`).
-- The froxels can take a sun shadow map for shafts, but `main.ts` never passes one; in-scatter then ignores the
-  city's shadows.
+- The froxels sample the city's toroidal `r32float` `SunMaps` directly (`sunShadowMode: 'sunmap'`, binding 8, f64-wrapped
+  by `march.updateFroxelFog` once level 3 or 4 tiles are drawn, #810), so street-canyon volumetric shafts respect city shadows.
 
 ## Clouds (Schneider 2015)
 

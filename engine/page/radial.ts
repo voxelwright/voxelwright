@@ -35,40 +35,61 @@ const ICONS = TOOL_ICONS
 const STYLE = /* css */ `
 .radial { position: absolute; inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); display: grid; place-items: center; pointer-events: none; visibility: hidden; }
 .radial.on { visibility: visible; }
-.radial .pie { --d: min(520px, max(300px, 66vmin)); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; border-radius: 50%; pointer-events: none; opacity: 0; scale: 0.94; transition: opacity 90ms ease-in, scale 90ms ease-in; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.radial.on .pie { opacity: 1; scale: 1; pointer-events: auto; transition: opacity 140ms cubic-bezier(0.23, 1, 0.32, 1), scale 160ms cubic-bezier(0.23, 1, 0.32, 1); }
-@media (pointer: coarse) { .radial .pie { --d: min(440px, 94vw, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px)); } }
-.radial svg.disc { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; }
-.radial .wedge { fill: rgb(12 14 20 / 0.62); transition: fill 70ms linear; }
-.radial .wedge.at { fill: rgb(46 52 66 / 0.78); }
-.radial .seam { stroke: rgb(255 255 255 / 0.2); stroke-width: 0.35; vector-effect: non-scaling-stroke; }
-.radial .hole { fill: rgb(6 8 12 / 0.42); }
-.radial .ring { fill: none; stroke: rgb(255 255 255 / 0.82); stroke-width: 1.4; }
-.radial .rim { fill: none; stroke: var(--vx-enamel-top, #5f6dff); stroke-width: 1.6; stroke-linecap: round; opacity: 0; transition: opacity 90ms linear; filter: drop-shadow(0 0 1.5px rgb(95 109 255 / 0.9)); }
+.radial .pie { --d: min(440px, max(280px, 58vmin)); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; pointer-events: none; opacity: 0; scale: 0.96; transition: opacity 65ms ease-in, scale 65ms ease-in; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.radial.on .pie { opacity: 1; scale: 1; pointer-events: auto; transition: opacity 90ms cubic-bezier(0.23, 1, 0.32, 1), scale 110ms cubic-bezier(0.23, 1, 0.32, 1); }
+@media (pointer: coarse) { .radial .pie { --d: min(392px, 90vw, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px)); } }
+.radial svg.disc { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; filter: drop-shadow(0 14px 28px rgb(0 0 0 / 0.56)); }
+.radial .outer-bezel { fill: rgb(32 42 50 / 0.88); stroke: rgb(196 222 236 / 0.28); stroke-width: 1.1; }
+.radial .outer-well { fill: rgb(12 16 20 / 0.90); stroke: rgb(0 0 0 / 0.75); stroke-width: 0.9; }
+.radial .wedge { fill: rgb(28 33 39 / 0.86); transition: fill 55ms linear; }
+.radial .wedge.at { fill: rgb(34 56 59 / 0.96); }
+.radial .seam { stroke: rgb(8 11 14 / 0.92); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.radial .hole { fill: rgb(14 18 23 / 0.84); }
+.radial .ring { fill: none; stroke: rgb(196 222 236 / 0.34); stroke-width: 1.3; }
+.radial .ring-hi { fill: none; stroke: var(--vx-hw-cyan, #6ef7e6); stroke-width: 0.8; opacity: 0.35; }
+.radial .rim { fill: none; stroke: var(--vx-hw-cyan, #6ef7e6); stroke-width: 2.3; stroke-linecap: butt; opacity: 0; transition: opacity 55ms linear; filter: drop-shadow(0 0 2.5px rgb(110 247 230 / 0.88)); }
 .radial .rim.on { opacity: 1; }
-.radial .slot { position: absolute; left: 0; top: 0; inline-size: max-content; max-inline-size: 30cqi; translate: -50% -50%; display: grid; justify-items: center; gap: 0.6cqi; padding: 0; margin: 0; border: 0; background: none; color: #fff; font: 600 clamp(11px, 3.2cqi, 16px)/1.15 var(--vx-key-font, system-ui), system-ui, sans-serif; letter-spacing: 0.01em; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6); cursor: pointer; pointer-events: none; opacity: 0.74; transition: opacity 70ms linear, scale 110ms cubic-bezier(0.23, 1, 0.32, 1); -webkit-tap-highlight-color: transparent; }
-.radial .slot svg { inline-size: 17cqi; block-size: 8.5cqi; fill: #fff; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.55)); }
-.radial .slot .glyph { display: grid; place-items: center; inline-size: 7.5cqi; block-size: 7.5cqi; border: 2px solid #fff; border-radius: 50%; font-size: 3.6cqi; }
+.radial .slot { position: absolute; left: 0; top: 0; inline-size: max-content; max-inline-size: 28cqi; translate: -50% -50%; display: grid; justify-items: center; gap: 0.6cqi; padding: 0; margin: 0; border: 0; background: none; color: #eef2f5; font: 600 clamp(10px, 2.85cqi, 13.5px)/1.15 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.03em; text-transform: uppercase; text-shadow: 0 1px 2px rgb(0 0 0 / 0.72); cursor: pointer; pointer-events: none; opacity: 0.72; transition: opacity 55ms linear, scale 90ms cubic-bezier(0.23, 1, 0.32, 1); -webkit-tap-highlight-color: transparent; }
+.radial .slot svg { inline-size: 14.5cqi; block-size: 7.25cqi; fill: #eef2f5; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.6)); }
+.radial .slot .glyph { display: grid; place-items: center; inline-size: 6.8cqi; block-size: 6.8cqi; border: 1.5px solid #eef2f5; border-radius: 3px; font-size: 3.2cqi; }
 .radial .slot .label { display: flex; align-items: baseline; gap: 0.35em; white-space: nowrap; }
-.radial .slot .n { font-size: 0.82em; font-weight: 500; color: rgb(255 255 255 / 0.55); }
-.radial .slot.at { opacity: 1; scale: 1.08; }
-/* The one in hand: a lit bar under its number (a round dot beside it read as a stray pip, #255), as the bank marks it. */
+.radial .slot .n { font: 600 0.78em/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: rgb(212 226 236 / 0.56); }
+.radial .slot.at { opacity: 1; scale: 1.06; color: #ffffff; }
+.radial .slot.at svg { fill: var(--vx-hw-cyan, #6ef7e6); }
+/* The one in hand: a lit cyan diffuser bar under its label (never a stray dot beside it, #255). */
 .radial .slot.mine .label { position: relative; }
-.radial .slot.mine .label::after { content: ''; position: absolute; left: 50%; top: 100%; translate: -50% 0; margin-top: 0.3em; inline-size: 1.6em; block-size: 2px; border-radius: 1px; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); }
-.radial .pie.dense .slot { max-inline-size: 13cqi; gap: 0.5cqi; }
-.radial .slot .of { margin-top: 0.4em; font-size: 0.74em; font-weight: 500; line-height: 1; color: rgb(255 255 255 / 0.55); }
-.radial .slot.pinned .label::before { content: ''; align-self: center; inline-size: 0.45em; block-size: 0.45em; border-radius: 50%; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); }
-.radial .pie.dense .slot svg { inline-size: 11.5cqi; block-size: 5.75cqi; }
-.radial .pie.dense .slot .glyph { inline-size: 5.75cqi; block-size: 5.75cqi; font-size: 2.8cqi; }
+.radial .slot.mine .label::after { content: ''; position: absolute; left: 50%; top: 100%; translate: -50% 0; margin-top: 0.28em; inline-size: 1.65em; block-size: 2px; border-radius: 1px; background: var(--vx-hw-cyan, #6ef7e6); box-shadow: 0 0 6px rgb(110 247 230 / 0.72); }
+.radial .pie.dense .slot { max-inline-size: 13cqi; gap: 0.45cqi; }
+.radial .slot .of { margin-top: 0.35em; font: 600 0.72em/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--vx-hw-amber, #ffbe66); }
+.radial .slot.pinned .label::before { content: ''; align-self: center; inline-size: 0.42em; block-size: 0.42em; border-radius: 1px; background: var(--vx-hw-terra-hi, #d47245); box-shadow: 0 0 4px rgb(212 114 69 / 0.75); }
+.radial .pie.dense .slot svg { inline-size: 11cqi; block-size: 5.5cqi; }
+.radial .pie.dense .slot .glyph { inline-size: 5.5cqi; block-size: 5.5cqi; font-size: 2.6cqi; }
 .radial .pie.dense .slot .label { gap: 0; line-height: 1; }
 .radial .pie.dense .slot .name { display: none; }
-.radial .pie.dense .slot .n { font-size: clamp(9px, 2.3cqi, 11.5px); font-weight: 600; line-height: 1; color: rgb(255 255 255 / 0.68); }
-.radial .slot:focus-visible { outline: 2px solid var(--vx-enamel-top, #5f6dff); outline-offset: 4px; border-radius: 8px; }
-.radial .middle { position: absolute; left: 50%; top: 50%; translate: -50% -50%; inline-size: 30cqi; display: grid; justify-items: center; gap: 0.8cqi; text-align: center; pointer-events: none; color: #fff; font: 600 clamp(13px, 4cqi, 19px)/1.15 var(--vx-key-font, system-ui), system-ui, sans-serif; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6); }
-.radial .middle small { font-size: clamp(10px, 2.5cqi, 12px); font-weight: 500; color: rgb(255 255 255 / 0.6); letter-spacing: 0.04em; text-transform: uppercase; }
-.radial .dot { position: absolute; left: 50%; top: 50%; inline-size: 8px; block-size: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px rgb(0 0 0 / 0.35); pointer-events: none; opacity: 0; }
-.radial .dot.on { opacity: 0.9; }
-@media (prefers-reduced-motion: reduce) { .radial .pie, .radial.on .pie { scale: 1; transition: opacity 90ms linear; } .radial .slot { transition: opacity 70ms linear; } .radial .slot.at { scale: 1; } }
+.radial .pie.dense .slot .n { font-size: clamp(9px, 2.2cqi, 11px); font-weight: 600; line-height: 1; color: rgb(226 236 244 / 0.74); }
+.radial .slot:focus-visible { outline: 2px solid var(--vx-hw-cyan, #6ef7e6); outline-offset: 3px; border-radius: 4px; }
+.radial .middle { position: absolute; left: 50%; top: 50%; translate: -50% -50%; inline-size: 29cqi; display: grid; justify-items: center; gap: 0.7cqi; text-align: center; pointer-events: none; color: #f2ede4; font: 700 clamp(12px, 3.4cqi, 16px)/1.12 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.04em; text-transform: uppercase; text-shadow: 0 1px 2px rgb(0 0 0 / 0.75); }
+.radial .middle small { font: 600 clamp(9px, 2.1cqi, 10.5px)/1.2 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--vx-hw-amber, #ffbe66); letter-spacing: 0.05em; text-transform: uppercase; }
+.radial .dot { position: absolute; left: 50%; top: 50%; inline-size: 7px; block-size: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 2px; background: var(--vx-hw-cyan, #6ef7e6); box-shadow: 0 0 8px rgb(110 247 230 / 0.8), 0 0 0 1.5px rgb(8 11 14 / 0.75); pointer-events: none; opacity: 0; }
+.radial .dot.on { opacity: 0.95; }
+@media (prefers-reduced-transparency: reduce) {
+  .radial .outer-bezel { fill: #26313a; }
+  .radial .outer-well { fill: #0d1115; }
+  .radial .wedge { fill: #1d2329; }
+  .radial .wedge.at { fill: #1f393c; }
+  .radial .hole { fill: #10151a; }
+}
+html[data-vx-solid="1"] .radial .outer-bezel { fill: #26313a; }
+html[data-vx-solid="1"] .radial .outer-well { fill: #0d1115; }
+html[data-vx-solid="1"] .radial .wedge { fill: #1d2329; }
+html[data-vx-solid="1"] .radial .wedge.at { fill: #1f393c; }
+html[data-vx-solid="1"] .radial .hole { fill: #10151a; }
+@media (prefers-contrast: more) {
+  .radial .outer-bezel, .radial .ring { stroke: #f0f4f8; }
+  .radial .slot { opacity: 0.92; }
+}
+@media (prefers-reduced-motion: reduce) { .radial .pie, .radial.on .pie { scale: 1; transition: none; } .radial .slot, .radial .wedge, .radial .rim { transition: none; } .radial .slot.at { scale: 1; } }
+html[data-vx-motion="reduce"] .radial :is(.pie, .slot, .wedge, .rim) { transition: none !important; scale: 1 !important; }
 `
 
 export interface Radial {
@@ -113,27 +134,47 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   pie.className = n > 9 ? 'pie dense' : 'pie'
   el.append(pie)
 
-  // The disc in a box of 200 (radius 100, the middle at 0 0).
+  // The stepped-octagonal machined hardware disc in a box of 208 (radius 98 wedges inside 103 outer chamfered bezel).
   const disc = document.createElementNS(SVG, 'svg')
   disc.setAttribute('class', 'disc')
-  disc.setAttribute('viewBox', '-100 -100 200 200')
+  disc.setAttribute('viewBox', '-104 -104 208 208')
   disc.setAttribute('aria-hidden', 'true')
-  const R = 99, r0 = R * HOLE
+  const R = 96, r0 = R * HOLE
+  const sides = Math.max(8, n)
   const pt = (a: number, r: number) => `${(Math.cos(a) * r).toFixed(3)} ${(Math.sin(a) * r).toFixed(3)}`
+  const poly = (r: number, count: number, startAngle: number) =>
+    Array.from({ length: count }, (_, k) => pt(startAngle + (k * Math.PI * 2) / count, r)).join(' ')
+  const outerBezel = document.createElementNS(SVG, 'polygon')
+  outerBezel.setAttribute('class', 'outer-bezel')
+  outerBezel.setAttribute('points', poly(103 / Math.cos(Math.PI / sides), sides, -Math.PI / 2 - Math.PI / sides))
+  const outerWell = document.createElementNS(SVG, 'polygon')
+  outerWell.setAttribute('class', 'outer-well')
+  outerWell.setAttribute('points', poly(98.5 / Math.cos(Math.PI / sides), sides, -Math.PI / 2 - Math.PI / sides))
+  disc.append(outerBezel, outerWell)
+  const wedgeRadius = n >= 6 ? R / Math.cos(step / 2) : R
   const wedges = names.map((_, i) => {
     const a0 = mid(i) - step / 2, a1 = mid(i) + step / 2, big = step > Math.PI ? 1 : 0
     const p = document.createElementNS(SVG, 'path')
     p.setAttribute('class', 'wedge')
-    p.setAttribute('d', n === 1 ? `M ${pt(0, R)} A ${R} ${R} 0 1 1 ${pt(Math.PI, R)} A ${R} ${R} 0 1 1 ${pt(0, R)} M ${pt(0, r0)} A ${r0} ${r0} 0 1 0 ${pt(Math.PI, r0)} A ${r0} ${r0} 0 1 0 ${pt(0, r0)} Z` : `M ${pt(a0, r0)} L ${pt(a0, R)} A ${R} ${R} 0 ${big} 1 ${pt(a1, R)} L ${pt(a1, r0)} A ${r0} ${r0} 0 ${big} 0 ${pt(a0, r0)} Z`)
+    const d = n === 1
+      ? `M ${pt(0, R)} A ${R} ${R} 0 1 1 ${pt(Math.PI, R)} A ${R} ${R} 0 1 1 ${pt(0, R)} M ${pt(0, r0)} A ${r0} ${r0} 0 1 0 ${pt(Math.PI, r0)} A ${r0} ${r0} 0 1 0 ${pt(0, r0)} Z`
+      : n >= 6
+        ? `M ${pt(a0, r0 / Math.cos(step / 2))} L ${pt(a0, wedgeRadius)} L ${pt(a1, wedgeRadius)} L ${pt(a1, r0 / Math.cos(step / 2))} Z`
+        : `M ${pt(a0, r0)} L ${pt(a0, R)} A ${R} ${R} 0 ${big} 1 ${pt(a1, R)} L ${pt(a1, r0)} A ${r0} ${r0} 0 ${big} 0 ${pt(a0, r0)} Z`
+    p.setAttribute('d', d)
     disc.append(p)
     return p
   })
-  if (n > 1) names.forEach((_, i) => { const a = mid(i) - step / 2, s = document.createElementNS(SVG, 'line'); s.setAttribute('class', 'seam'); const [x1, y1] = pt(a, r0 + 1).split(' '), [x2, y2] = pt(a, R).split(' '); s.setAttribute('x1', x1); s.setAttribute('y1', y1); s.setAttribute('x2', x2); s.setAttribute('y2', y2); disc.append(s) })
-  const hole = document.createElementNS(SVG, 'circle'), ring = document.createElementNS(SVG, 'circle'), rim = document.createElementNS(SVG, 'path')
-  hole.setAttribute('class', 'hole'); hole.setAttribute('r', String(r0))
-  ring.setAttribute('class', 'ring'); ring.setAttribute('r', String(r0))
+  if (n > 1) names.forEach((_, i) => { const a = mid(i) - step / 2, s = document.createElementNS(SVG, 'line'); s.setAttribute('class', 'seam'); const [x1, y1] = pt(a, (r0 + 0.5) / (n >= 6 ? Math.cos(step / 2) : 1)).split(' '), [x2, y2] = pt(a, wedgeRadius).split(' '); s.setAttribute('x1', x1); s.setAttribute('y1', y1); s.setAttribute('x2', x2); s.setAttribute('y2', y2); disc.append(s) })
+  const hubSides = n >= 6 ? n : 8
+  const hubR = r0 / Math.cos(Math.PI / hubSides)
+  const hole = document.createElementNS(SVG, 'polygon'), ring = document.createElementNS(SVG, 'polygon'), ringHi = document.createElementNS(SVG, 'polygon'), rim = document.createElementNS(SVG, 'path')
+  const hubPts = poly(hubR, hubSides, -Math.PI / 2 - Math.PI / hubSides)
+  hole.setAttribute('class', 'hole'); hole.setAttribute('points', hubPts)
+  ring.setAttribute('class', 'ring'); ring.setAttribute('points', hubPts)
+  ringHi.setAttribute('class', 'ring-hi'); ringHi.setAttribute('points', poly(hubR - 2.4, hubSides, -Math.PI / 2 - Math.PI / hubSides))
   rim.setAttribute('class', 'rim')
-  disc.append(hole, ring, rim)
+  disc.append(hole, ring, ringHi, rim)
   pie.append(disc)
 
   // The middle: the marked entry's name, or the one in hand.
@@ -184,9 +225,10 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
     marked = i
     if (i >= 0) {
       wedges[i].classList.add('at'); slots[i].classList.add('at')
-      // The rim's arc: most of the wedge's outer edge, a little in from its seams.
-      const a0 = mid(i) - step / 2 + 0.05, a1 = mid(i) + step / 2 - 0.05, rr = R + 1.6
-      rim.setAttribute('d', n === 1 ? '' : `M ${pt(a0, rr)} A ${rr} ${rr} 0 ${step > Math.PI ? 1 : 0} 1 ${pt(a1, rr)}`)
+      // The glowing mint-cyan diffuser rim along the marked wedge's outer edge.
+      const a0 = mid(i) - step / 2 + 0.03, a1 = mid(i) + step / 2 - 0.03
+      const rr = n >= 6 ? (R + 1.4) / Math.cos(step / 2) : R + 1.6
+      rim.setAttribute('d', n === 1 ? '' : n >= 6 ? `M ${pt(a0, rr)} L ${pt(a1, rr)}` : `M ${pt(a0, rr)} A ${rr} ${rr} 0 ${step > Math.PI ? 1 : 0} 1 ${pt(a1, rr)}`)
     }
     rim.classList.toggle('on', i >= 0 && n > 1)
     tell()
