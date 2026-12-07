@@ -5,7 +5,8 @@
 //   Test 2: Box OBB + rigid mesh + pieces merged-face shadow accuracy, soft PCF penumbra,
 //           zero shadow acne on ground & caster top, plus branched fragment-shader verification
 //   Test 3: Texel-snapping camera-move stability across 10 sub-texel + boundary-crossing frames
-//   Test 4: Cascade 0 (20 m) -> cross-fade (44 m) -> Cascade 1 (100 m) handoff &
+//   Test 4: Cascade 0 (0.42 R0) -> cross-fade (0.92 R0) -> Cascade 1 (0.62 R1) handoff, placed from
+//           DEFAULT_CASCADE_RADII (22 m / 110 m since #810) &
 //           500-caster GPU performance via timestamp-query
 //
 //   node engine/test/dynamic-shadows.mjs [--headed]
@@ -26,9 +27,12 @@ try {
     const { openGpu, shader } = await import('/probe/gpu.ts')
     const {
       createDynamicShadows,
+      DEFAULT_CASCADE_RADII,
       DYNAMIC_SHADOW_WGSL,
       dynamicShadowBindings,
     } = await import('/page/dynamic-shadows.ts')
+    // Test 4 places its casters by the cascades' radii (cells), so it follows a change to them.
+    const [R0, R1] = DEFAULT_CASCADE_RADII
 
     const gpu = await openGpu()
     const { device } = gpu
@@ -385,12 +389,13 @@ struct VsOut {
     // ── TEST 4: Cascade 0 -> Cascade 1 Handoff & 500-Caster GPU Timing ───────
     shadows.updateView([0, 20, 0], SUN_45)
     shadows.beginFrame()
-    // Near caster at 20 m (200 cells, Cascade 0) -> shadow center at (200, 0, -15)
-    shadows.addBoxCaster([200, 15, 0], [12, 12, 12], [0, 0, 0, 1])
-    // Blend-band caster at 44 m (440 cells, C0->C1 cross-fade band [0.85..0.998]) -> shadow center at (440, 0, -15)
-    shadows.addBoxCaster([440, 15, 0], [14, 12, 14], [0, 0, 0, 1])
-    // Mid caster at 100 m (1000 cells, Cascade 1) -> shadow center at (1000, 0, -25)
-    shadows.addBoxCaster([1000, 25, 0], [20, 20, 20], [0, 0, 0, 1])
+    // Near caster at 0.42 R0 (Cascade 0) -> shadow center at (xNear, 0, -15)
+    const xNear = Math.round(0.42 * R0), xBlend = Math.round(0.92 * R0), xMid = Math.round(0.62 * R1)
+    shadows.addBoxCaster([xNear, 15, 0], [12, 12, 12], [0, 0, 0, 1])
+    // Blend-band caster at 0.92 R0 (C0->C1 cross-fade band [0.85..0.998]) -> shadow center at (xBlend, 0, -15)
+    shadows.addBoxCaster([xBlend, 15, 0], [14, 12, 14], [0, 0, 0, 1])
+    // Mid caster at 0.62 R1 (Cascade 1, inside its outer fade) -> shadow center at (xMid, 0, -25)
+    shadows.addBoxCaster([xMid, 25, 0], [20, 20, 20], [0, 0, 0, 1])
     {
       const enc = device.createCommandEncoder()
       shadows.render(enc)
@@ -398,18 +403,18 @@ struct VsOut {
       await device.queue.onSubmittedWorkDone()
     }
     const [c0Umbra, c0Lit, blendUmbra, c1Umbra, c1Lit, outsideC1] = await evalProbes([
-      [[200, 0, -15], UP],
-      [[200, 0, 60], UP],
-      [[440, 0, -15], UP],
-      [[1000, 0, -25], UP],
-      [[1000, 0, 90], UP],
-      [[2000, 0, 0], UP],
+      [[xNear, 0, -15], UP],
+      [[xNear, 0, 60], UP],
+      [[xBlend, 0, -15], UP],
+      [[xMid, 0, -25], UP],
+      [[xMid, 0, 90], UP],
+      [[Math.round(1.25 * R1), 0, 0], UP],
     ])
 
-    // Verify smooth cross-fade continuity across C0->C1 boundary with a long continuous wall caster at x in [360..540].
+    // Verify smooth cross-fade continuity across C0->C1 boundary with a long continuous wall caster at x in [0.75..1.125] R0.
     shadows.updateView([0, 20, 0], SUN_45)
     shadows.beginFrame()
-    shadows.addBoxCaster([450, 15, 0], [90, 12, 12], [0, 0, 0, 1])
+    shadows.addBoxCaster([Math.round(0.9375 * R0), 15, 0], [Math.round(0.1875 * R0), 12, 12], [0, 0, 0, 1])
     {
       const enc = device.createCommandEncoder()
       shadows.render(enc)
@@ -417,7 +422,7 @@ struct VsOut {
       await device.queue.onSubmittedWorkDone()
     }
     const handoffProbes = []
-    for (let x = 380; x <= 520; x += 5) handoffProbes.push([[x, 0, -15], UP])
+    for (let x = Math.round(0.79 * R0); x <= Math.round(1.083 * R0); x += 5) handoffProbes.push([[x, 0, -15], UP])
     const handoffVals = await evalProbes(handoffProbes)
     const handoffMax = Math.max(...handoffVals)
 
@@ -528,7 +533,7 @@ struct VsOut {
       },
       t4: {
         c0Umbra, c0Lit, blendUmbra, c1Umbra, c1Lit, outsideC1,
-        handoffMax,
+        handoffMax, R0, R1,
         benchCasters,
         gpuTotalMs,
         gpuC0Ms,
@@ -564,11 +569,11 @@ struct VsOut {
 
   // Test 4
   check(result.t4.c0Umbra < 0.05 && result.t4.c0Lit > 0.99,
-    `Test 4 Cascade 0 (20 m): umbra=${result.t4.c0Umbra.toFixed(4)}, lit=${result.t4.c0Lit.toFixed(4)}`)
+    `Test 4 Cascade 0 (${(0.042 * result.t4.R0).toFixed(1)} m of ${result.t4.R0 / 10} m): umbra=${result.t4.c0Umbra.toFixed(4)}, lit=${result.t4.c0Lit.toFixed(4)}`)
   check(result.t4.blendUmbra < 0.05 && result.t4.handoffMax < 0.05,
-    `Test 4 C0->C1 cross-fade handoff (44 m & continuous wall): blendUmbra=${result.t4.blendUmbra.toFixed(4)}, wallMax=${result.t4.handoffMax.toFixed(4)}`)
+    `Test 4 C0->C1 cross-fade handoff (${(0.092 * result.t4.R0).toFixed(1)} m & continuous wall): blendUmbra=${result.t4.blendUmbra.toFixed(4)}, wallMax=${result.t4.handoffMax.toFixed(4)}`)
   check(result.t4.c1Umbra < 0.05 && result.t4.c1Lit > 0.99 && result.t4.outsideC1 > 0.99,
-    `Test 4 Cascade 1 (100 m) & outer fade (200 m): umbra=${result.t4.c1Umbra.toFixed(4)}, lit=${result.t4.c1Lit.toFixed(4)}, outside=${result.t4.outsideC1.toFixed(4)}`)
+    `Test 4 Cascade 1 (${(0.062 * result.t4.R1).toFixed(1)} m of ${result.t4.R1 / 10} m) & outer fade (${(0.125 * result.t4.R1).toFixed(1)} m): umbra=${result.t4.c1Umbra.toFixed(4)}, lit=${result.t4.c1Lit.toFixed(4)}, outside=${result.t4.outsideC1.toFixed(4)}`)
   check(result.t4.benchCasters === 500 && (!result.canTime || (result.t4.gpuTotalMs !== null && result.t4.gpuTotalMs > 0)),
     `Test 4 GPU performance (500 OBB casters, 2x1024^2): ${result.t4.gpuTotalMs !== null ? `${result.t4.gpuTotalMs.toFixed(3)} ms total (C0=${result.t4.gpuC0Ms.toFixed(3)} ms, C1=${result.t4.gpuC1Ms.toFixed(3)} ms)` : 'timestamp-query unavailable'}`)
 

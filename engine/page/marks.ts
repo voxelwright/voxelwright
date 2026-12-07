@@ -21,6 +21,8 @@ export const CEILING_SHIFT = 8, CEILING_CLEAR = 5
 
 /** The squares the segments are filed by: 256 cells (25.6 m). */
 const SHIFT = 8
+/** Paint wear is keyed on whole cells wrapped by this mask (2048 cells), in integers. */
+const WEAR_WRAP = 2047
 /** How far from its segment a mark reaches (a crossing's bars, 1.5 m) and a little over for a footprint's width. */
 const REACH = 24
 
@@ -77,6 +79,28 @@ export const MARKS = /* wgsl */ `
 fn markBand(x: f32, lo: f32, hi: f32, w: f32) -> f32 { return clamp((min(hi, x + w) - max(lo, x - w)) / (2.0 * w), 0.0, 1.0); }
 // The same for a band either side of a line, lo to hi from it.
 fn markBoth(d: f32, lo: f32, hi: f32, w: f32) -> f32 { return select(markBand(d, lo, hi, w) + markBand(d, -hi, -lo, w), markBand(d, -hi, hi, w), lo <= 0.0); }
+// Paint worn into the road (#810): how much of a mark's paint holds at a whole cell \`at\` and its remainder \`fr\`, 0.90
+// to 0.96 of it, where the asphalt's aggregate breaks through in 40 cm patches and 10 cm flecks. Keyed on the cell wrapped
+// to 2048 in integers, so it holds half a megametre out; each scale settles to the same mean as a pixel grows past it
+// (\`across\`, cells), so a far line keeps its brightness and never sparkles.
+fn markHash(c: vec2i) -> f32 {
+  var h = (bitcast<u32>(c.x) * 0x8da6b343u) ^ (bitcast<u32>(c.y) * 0xd8163841u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = h ^ (h >> 13u);
+  return f32(h >> 8u) * (1.0 / 16777215.0);
+}
+fn markWear(at: vec2i, fr: vec2f, across: f32) -> f32 {
+  let c = at & vec2i(${WEAR_WRAP});
+  let i = c >> vec2u(2u);
+  let j = (i + vec2i(1)) & vec2i(${WEAR_WRAP >> 2});
+  let l = (vec2f(c & vec2i(3)) + fr) * 0.25;
+  let u = l * l * (3.0 - 2.0 * l);
+  let patches = mix(mix(markHash(i), markHash(vec2i(j.x, i.y)), u.x), mix(markHash(vec2i(i.x, j.y)), markHash(j), u.x), u.y);
+  let flecks = markHash(c + vec2i(4096, 0));
+  let worn = 0.07 + 0.03 * (patches - 0.5) * clamp((3.0 - across) / 2.0, 0.0, 1.0)
+    + 0.03 * (flecks - 0.5) * clamp((0.8 - across) / 0.5, 0.0, 1.0);
+  return 1.0 - worn;
+}
 // How much of the run to x falls on the first \`on\` of each \`period\`, and the share of [x - w, x + w] that does.
 fn markOn(x: f32, period: f32, on: f32) -> f32 { let n = floor(x / period); return n * on + clamp(x - n * period, 0.0, on); }
 fn markPeriodic(x: f32, period: f32, on: f32, w: f32) -> f32 { return clamp((markOn(x + w, period, on) - markOn(x - w, period, on)) / (2.0 * w), 0.0, 1.0); }
@@ -84,13 +108,13 @@ fn markPeriodic(x: f32, period: f32, on: f32, w: f32) -> f32 { return clamp((mar
 // rails, a streetcar's. Rails: the worn top of each rail 6 cm wide, the groove inside it 3 cm, 1067 mm between their
 // inner faces for a cable car with the cable's slot between them (2 cm, in steel lips), 1435 mm for a streetcar. Steel
 // worn bright where wheels run, the groove and the slot dark with the road's grime.
-fn markLines(col: vec3f, slot: u32, d: f32, w: f32) -> vec3f {
+fn markLines(col: vec3f, slot: u32, d: f32, w: f32, wear: f32) -> vec3f {
   let steel = vec3f(0.26, 0.26, 0.27);
   let dark = vec3f(0.03, 0.028, 0.026);
   var c = col;
   switch slot {
-    case 0u: { c = mix(c, looks.palette[2].rgb, markBoth(d, 0.0, 0.5, w)); }
-    case 1u: { c = mix(c, looks.palette[59].rgb, markBoth(d, 0.5, 1.5, w)); }
+    case 0u: { c = mix(c, looks.palette[2].rgb, markBoth(d, 0.0, 0.5, w) * wear); }
+    case 1u: { c = mix(c, looks.palette[59].rgb, markBoth(d, 0.5, 1.5, w) * wear); }
     case 2u: {
       c = mix(c, steel, markBoth(d, 0.1, 0.4, w) + markBoth(d, 5.335, 5.935, w));
       c = mix(c, dark, markBoth(d, 0.0, 0.1, w) + markBoth(d, 5.035, 5.335, w));
@@ -127,6 +151,8 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
   let v = select(vec2f(1.0, 0.0), rd.xz / flat, flat > 1e-4);
   let white = looks.palette[2].rgb;
   let yellow = looks.palette[59].rgb;
+  // Paint is worn the same at this spot whichever line it belongs to (rails are steel and are not).
+  let wear = markWear(at, p - floor(p), across);
   var c = col;
   // Lines whose bands are drawn round the nearest of their segments (so that a track's rails bend with it): white,
   // yellow, a cable car's, a streetcar's; how far, and the footprint's half-width across that segment.
@@ -183,7 +209,7 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
         }
       }
     }
-    c = mix(c, paint, cover);
+    c = mix(c, paint, cover * wear);
   }
   if (min(min(near[0], near[1]), min(near[2], near[3])) < 12.0) {
     for (var i = first; i < last; i++) {
@@ -208,8 +234,8 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
     }
   }
   for (var k = 0u; k < 4u; k++) {
-    c = markLines(c, k, near[k], wide[k]);
-    if (cross[k] < 12.0) { c = markLines(c, k, cross[k], crossWide[k]); }
+    c = markLines(c, k, near[k], wide[k], wear);
+    if (cross[k] < 12.0) { c = markLines(c, k, cross[k], crossWide[k], wear); }
   }
   return c;
 }

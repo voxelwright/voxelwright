@@ -461,6 +461,19 @@ export function heroEyeDist(piece: HeroPosed, eye: V3): number {
   return Math.hypot(piece.pos[0] + cx - eye[0], piece.pos[1] + cy - eye[1], piece.pos[2] + cz - eye[2])
 }
 
+/** How much brighter a car's running tail lamps burn by day than with its headlamps on (#810). */
+export const HERO_DAY_TAIL_LIFT = 0.65
+
+/**
+ * A rear lamp's level (`lampMask` z and w): the brightest of brake, reverse and the running tails, with a little of the
+ * headlamps' light. With the headlamps off (day, golden hour) the running tails are lifted by `HERO_DAY_TAIL_LIFT`, to
+ * about where they burn at night with the headlamps on, so they read warm against a sunlit street and reach the bloom's
+ * soft knee; with the headlamps on (night) the level is what it was, and brakes stay well above both (#810).
+ */
+export function heroRearLamp(tail: number, reverse: number, running: number, head: number): number {
+  return Math.max(tail, reverse, running * (1 + HERO_DAY_TAIL_LIFT * Math.max(0, 1 - head))) + 0.18 * head
+}
+
 /** The piece's hero pose; `lod` picks the skin (`selectHeroSkin`), the full one when omitted. */
 export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
   const hero = piece.hero
@@ -492,7 +505,7 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
       ...(hero.liveryOn ? {} : { partMask: ((hero.partMask ?? HERO_ALL_PARTS) & ~hero.livery.equipmentParts) >>> 0 }) } : {}),
     ...(hero.lamps ? { lamps: hero.lamps } : {}),
-    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
+    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, heroRearLamp(tail, reverse, running, head)), lampOut(3, heroRearLamp(tail, reverse, running, head))],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
   }
