@@ -81,7 +81,7 @@ test("the world's cells are wrapped in integers before they become floats", () =
 })
 
 test("the look's numbers stay in their ranges, and cracks fade in by footprint", () => {
-  assert.ok(ASPHALT.polishedRough >= 0.78 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.78..0.90, even velvety sheen without damp mottling or grazing sun clipping')
+  assert.ok(ASPHALT.polishedRough >= 0.82 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough && (ASPHALT.unpolishedRough - ASPHALT.polishedRough) <= 0.04, 'dry wear stays in a narrow 0.82..0.90 band (spread <= 0.04) so grazing sun reads as dry velvety asphalt without damp mottling')
   assert.ok(ASPHALT.crackDarkMin >= 0.70 && ASPHALT.crackDarkMax <= 0.90 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken subtly to 0.70..0.90')
   assert.ok(ASPHALT.crackRough >= 0.9 && ASPHALT.crackRough <= 1, 'cracks are rough')
   assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.05, 'crack tilt subtle hairline (<= 0.05)')

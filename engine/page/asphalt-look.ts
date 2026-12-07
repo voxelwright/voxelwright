@@ -17,9 +17,9 @@
 export const ASPHALT = {
   /** Whole cells are wrapped by this mask (2048 cells, 204.8 m) before they become floats. */
   wrap: 2047,
-  /** Dry roughness where tyres have polished the road most, and where least (even velvety sheen without damp mottling or clipping). */
-  polishedRough: 0.80,
-  unpolishedRough: 0.88,
+  /** Dry roughness range (narrow 0.03 band so grazing sunrise reads as even dry velvety asphalt, never damp mottling). */
+  polishedRough: 0.84,
+  unpolishedRough: 0.87,
   /** A crack's albedo against the road's, darkest and lightest, and its roughness. */
   crackDarkMin: 0.76,
   crackDarkMax: 0.86,
@@ -171,7 +171,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
     // Aggregate grain (40 cm lattice): small flecks in colour and sheen where a cell is a pixel or more.
     var grain = 0.0;
     if (grainOn > 0.0) { grain = (asphNoise(c, fr, 2u, 13u) - 0.5) * grainOn; }
-    let worn = mix(${f(ASPHALT.unpolishedRough)}, ${f(ASPHALT.polishedRough)}, wear) + grain * 0.05;
+    let worn = mix(${f(ASPHALT.unpolishedRough)}, ${f(ASPHALT.polishedRough)}, wear) + grain * 0.025;
     var rough = mix(baseRough, min(baseRough, worn), dry);
     var albedo = baseAlbedo * (1.0 + grain * 0.07 * up) * (1.0 + 0.02 * wear * dry);
     var tilt = vec2f(0.0);
