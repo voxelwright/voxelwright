@@ -46,6 +46,14 @@ and when to break them, is in `agentic-development`.
   into a long, finished lane thread: a 1,900-item thread carries stale context,
   and the owner stopped one. A completed delegate wakes the lead, so don't poll
   it.
+- **GitHub milestone triggers (for multi-phase plans):** When a plan already has
+  phases/waves and the owner approves starting phase 1, set up GitHub Milestones
+  for all phases (`next-wave: <Next Milestone Title>` in the description for
+  auto-chained engineering phases; omit it for human gates), create all phase
+  issues (with optional `Model:`/`Effort:` lines at the top of the body), label
+  phase 1 issues `run-agent` and later phase issues `queued`, and settle the
+  planning thread. Ensure every PR includes `Closes #<issue>` so closing the
+  last issue in a milestone triggers `.github/workflows/wave-trigger.yml`.
 - Split work by file, not by topic. Agents that run at once get separate files,
   and each brief says which files are off limits and who owns them. Five agents
   ran together without merge conflicts this way. Two agents that both edit
