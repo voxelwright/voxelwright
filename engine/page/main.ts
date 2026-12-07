@@ -2396,6 +2396,7 @@ async function main() {
     const menuPaused = isMenuPaused()
     if (wasMenuPaused && !menuPaused && ticking && tickSentAt > 0) tickSentAt = began
     wasMenuPaused = menuPaused
+    const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
     if (!menuPaused) {
       shot?.before?.()
       ph?.drawAhead(now)
@@ -2403,7 +2404,6 @@ async function main() {
       ph?.stuntHud.frame(dt)
       phoneOs?.frame(dt)
       shot?.after(dt)
-      const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
       if (!discontinuity) steer(budget, gap, resting)
       // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
       ph?.stepSpells(dt)
