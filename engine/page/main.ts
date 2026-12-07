@@ -11,7 +11,7 @@ import type { StreetMeshCar } from './street-mesh.ts'
 //   ?fly=1 (on by default at the address /): the flight that measures this device and posts what it found; ?seconds=40 how long it flies
 //   ?shadows=0  ?mirrors=0  ?heat=1 (show how many steps each pixel took)  ?detail=1 (pixels a thing must be wide to be drawn as itself)
 import { FAR, NEAR, offscreen, openGpu, pace, readMappedTimestampBuffer, viewProjection, type Offscreen } from '../probe/gpu.ts'
-import { blastCanInk, createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
+import { createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
 import type { Cleave, CleaveCut } from './cleave.ts'
 import type { Rewind } from './rewind.ts'
 import type { Grass } from './grass.ts'
@@ -5454,9 +5454,7 @@ async function main() {
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     if (radius >= 10) {
-      const v = view(), aspect = canvas.width / Math.max(1, canvas.height)
-      const ink = blastCanInk(at, radius, v, aspect) && inkGate.allow(performance.now() / 1000, reducedMotion?.matches ?? false)
-      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink }
+      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
     pillars?.onBlast(at, radius)
