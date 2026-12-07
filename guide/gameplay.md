@@ -87,7 +87,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
 | Quick Race in San Francisco: open the menu (Enter starts), end a race; restart while one runs (R wins over rain and the radio then); the special ability; on the finish card race again, next course or free roam ([racing](/racing)) | F6; R; X; R, N, F | - | - |
-| Race Tuner: grip, drift bias, steering curve, chase camera spring and FOV, motion blur, street neon, audio ducking (kept in the browser; Export Preset JSON) | F7 | - | - |
+| Race Tuner: grip, drift bias, steering curve, chase camera spring, FOV, distance, height and pitch, motion blur, street neon, audio ducking (kept in the browser; Export Preset JSON) | F9 | - | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
 | In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Shift+Tab | - | - |
