@@ -400,50 +400,55 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
       if (!await readbackFence(device, readBuf, isLost)) return null
     }
 
-    const timedStart = performance.now()
     const halfBudget = budgetMs * 0.5
     const targetBatchMs = Math.min(22, Math.max(8, halfBudget / (wantBatches + 1)))
 
-    // Timed Probe A: Octree Raymarch
-    const marchSamples: number[] = []
+    // Timed Probe A: Octree Raymarch (always collect >= 2 post-pilot batches so one spike cannot poison the reading).
+    const marchStart = performance.now()
+    const marchPilotSamples: number[] = []
+    const marchTimedSamples: number[] = []
     let marchReps = 2
     {
       const p0 = performance.now()
       submitMarch(1, 17)
       if (!await readbackFence(device, readBuf, isLost)) return null
       const pilotMs = Math.max(0.05, performance.now() - p0)
-      marchSamples.push(pilotMs / MARCH_MP)
+      marchPilotSamples.push(pilotMs / MARCH_MP)
       marchReps = Math.max(1, Math.min(16, Math.round(targetBatchMs / pilotMs)))
     }
     for (let b = 0; b < wantBatches; b++) {
-      if (performance.now() - timedStart >= halfBudget) break
+      if (b >= 2 && performance.now() - marchStart >= halfBudget) break
       const t0 = performance.now()
       submitMarch(marchReps, 31 + b * 7)
       if (!await readbackFence(device, readBuf, isLost)) return null
       const dt = performance.now() - t0
-      if (dt > 0 && Number.isFinite(dt)) marchSamples.push(dt / (marchReps * MARCH_MP))
+      if (dt > 0 && Number.isFinite(dt)) marchTimedSamples.push(dt / (marchReps * MARCH_MP))
     }
 
-    // Timed Probe B: Screen-Space Compute Bandwidth
-    const bwSamples: number[] = []
+    // Timed Probe B: Screen-Space Compute Bandwidth (independent budget + >= 2 post-pilot batches).
+    const bwStart = performance.now()
+    const bwPilotSamples: number[] = []
+    const bwTimedSamples: number[] = []
     let bwReps = 4
     {
       const p0 = performance.now()
       submitBw(2, 0)
       if (!await readbackFence(device, readBuf, isLost)) return null
       const pilotMs = Math.max(0.05, performance.now() - p0)
-      bwSamples.push(pilotMs / (2 * BW_MP))
+      bwPilotSamples.push(pilotMs / (2 * BW_MP))
       bwReps = Math.max(2, Math.min(24, Math.round((targetBatchMs / pilotMs) * 2)))
     }
     for (let b = 0; b < wantBatches; b++) {
-      if (performance.now() - timedStart >= budgetMs) break
+      if (b >= 2 && performance.now() - bwStart >= halfBudget) break
       const t0 = performance.now()
       submitBw(bwReps, b)
       if (!await readbackFence(device, readBuf, isLost)) return null
       const dt = performance.now() - t0
-      if (dt > 0 && Number.isFinite(dt)) bwSamples.push(dt / (bwReps * BW_MP))
+      if (dt > 0 && Number.isFinite(dt)) bwTimedSamples.push(dt / (bwReps * BW_MP))
     }
 
+    const marchSamples = marchTimedSamples.length >= 2 ? marchTimedSamples : [...marchPilotSamples, ...marchTimedSamples]
+    const bwSamples = bwTimedSamples.length >= 2 ? bwTimedSamples : [...bwPilotSamples, ...bwTimedSamples]
     if (!marchSamples.length || !bwSamples.length) return null
     const rawMarchMpMs = lowerQuartile(marchSamples)
     const rawBwMpMs = lowerQuartile(bwSamples)

@@ -81,12 +81,14 @@ try {
   check(!!result.manualProbe, 'manual micro-probe returned null')
   if (result.bootProbe) {
     check(result.bootProbe.rates.marchMpMs > 0 && Number.isFinite(result.bootProbe.rates.marchMpMs), `invalid boot marchMpMs: ${result.bootProbe.rates.marchMpMs}`)
-    check(result.bootProbe.rates.bwMpMs > 0 && Number.isFinite(result.bootProbe.rates.bwMpMs), `invalid boot bwMpMs: ${result.bootProbe.rates.bwMpMs}`)
+    check(result.bootProbe.rates.bwMpMs > 0 && result.bootProbe.rates.bwMpMs < 200, `invalid boot bwMpMs: ${result.bootProbe.rates.bwMpMs}`)
+    check(result.bootProbe.marchBatches >= 2 && result.bootProbe.bwBatches >= 2, `boot probe collected too few timed batches: march=${result.bootProbe.marchBatches} bw=${result.bootProbe.bwBatches}`)
     check(result.bootProbe.wallMs < 1500, `boot probe wall time excessive: ${result.bootProbe.wallMs} ms`)
   }
   if (result.manualProbe) {
     check(result.manualProbe.rates.marchMpMs > 0 && Number.isFinite(result.manualProbe.rates.marchMpMs), `invalid manual marchMpMs: ${result.manualProbe.rates.marchMpMs}`)
-    check(result.manualProbe.rates.bwMpMs > 0 && Number.isFinite(result.manualProbe.rates.bwMpMs), `invalid manual bwMpMs: ${result.manualProbe.rates.bwMpMs}`)
+    check(result.manualProbe.rates.bwMpMs > 0 && result.manualProbe.rates.bwMpMs < 200, `invalid manual bwMpMs: ${result.manualProbe.rates.bwMpMs}`)
+    check(result.manualProbe.marchBatches >= 2 && result.manualProbe.bwBatches >= 2, `manual probe collected too few timed batches: march=${result.manualProbe.marchBatches} bw=${result.manualProbe.bwBatches}`)
     check(result.manualProbe.wallMs < 2000, `manual probe wall time excessive: ${result.manualProbe.wallMs} ms`)
   }
   // Exact zero net leak in GPU ledger across both probe runs
@@ -107,6 +109,39 @@ try {
       console.log(`  ${label.padEnd(5)} -> ${dec.tier.padEnd(5)} (${est})`)
     }
   }
+
+  // End-to-end live engine boot with `?bench=1` + live `engine.graphics.autoDetect.run()` while drawing.
+  const liveErrors = []
+  page.on('pageerror', (e) => liveErrors.push(String(e)))
+  await page.goto(`${url}/?bench=1&first=0&arrival=0`)
+  await page.waitForFunction(() => Boolean(globalThis.engine?.graphics?.autoDetect), null, { timeout: 60_000 })
+  const live = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const beforeTier = e.graphics.autoDetect.tier
+    const probed = e.graphics.autoDetect.probed
+    const memTier = e.graphics.autoDetect.memoryTier
+    const gov = e.governor
+    const rerunTier = await e.graphics.autoDetect.run()
+    const faults = [...(e.gpu?.faults ?? [])]
+    return {
+      beforeTier,
+      rerunTier,
+      probed,
+      memTier,
+      govFloor: gov?.floor,
+      govLateShare: gov?.lateShare,
+      rates: e.graphics.autoDetect.rates,
+      faults,
+    }
+  })
+  check(!liveErrors.length, `live page errors: ${liveErrors.join(' | ')}`)
+  check(!live.faults.length, `live WebGPU faults: ${live.faults.join(' | ')}`)
+  check(live.probed === true, `expected ?bench=1 boot to run live GPU probe (got probed=${live.probed})`)
+  check(['min', 'med', 'high', 'ultra'].includes(live.beforeTier), `invalid boot tier: ${live.beforeTier}`)
+  check(['min', 'med', 'high', 'ultra'].includes(live.rerunTier), `invalid rerun tier: ${live.rerunTier}`)
+  check(typeof live.govFloor === 'number' && live.govFloor >= 0.35 && live.govFloor <= 1.0, `invalid governor.floor: ${live.govFloor}`)
+  check(typeof live.govLateShare === 'number' && Number.isFinite(live.govLateShare), `invalid governor.lateShare: ${live.govLateShare}`)
+  console.log(`  live   boot=${live.beforeTier} rerun=${live.rerunTier} memTier=${live.memTier} rates=${live.rates.marchMpMs.toFixed(2)}/${live.rates.bwMpMs.toFixed(2)} (${live.rates.source}) govFloor=${live.govFloor}`)
 } catch (e) {
   failures.push(String(e))
 }

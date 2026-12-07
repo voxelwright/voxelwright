@@ -89,7 +89,10 @@ import { far as farOf, samePath } from './far.ts'
 import { unseen } from './landing-view.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, capCanvasSize, compileCore, DEVICE, HOLD, setBudgetTier, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, capCanvasSize, compileCore, DEVICE, HOLD, setBudgetTier, TIER, TOUCH_ONLY, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import type { AutoSettlerSample, GpuRates, MemoryTier } from './auto-detect.ts'
+import { createAutoDetectController, resolveBootAutoDetect, type AutoDetectController } from './auto-detect-runtime.ts'
+import { probeGpuCapacity } from './gpu-probe.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -169,7 +172,11 @@ const canvas = document.querySelector('canvas')!
 // every frame, after the HUD had written to the page, it had the page laid out there and then: the largest single
 // self time on the page's thread in San Francisco (0.6 to 1.1 s of a 20 to 28 s drive, in Chrome's samples).
 const laid = { w: canvas.clientWidth, h: canvas.clientHeight }
-new ResizeObserver(() => { laid.w = canvas.clientWidth; laid.h = canvas.clientHeight }).observe(canvas)
+let onCanvasResize: ((w: number, h: number) => void) | null = null
+new ResizeObserver(() => {
+  laid.w = canvas.clientWidth; laid.h = canvas.clientHeight
+  onCanvasResize?.(laid.w, laid.h)
+}).observe(canvas)
 // One device class for the whole page (bay.ts `DEVICE`): what it draws and what it holds.
 const phone = DEVICE === 'phone'
 // A crashed car's shape (#584): the 10 cm crash field by default, half resolution and no wrinkle noise on a phone.
@@ -185,7 +192,7 @@ const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? 6) || 0)
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 /** The world's pool of cells on the GPU (MiB) and its makers of sectors are sized inside `main()` after hardware/preset auto-detect (#81, #811). */
 /** Keys, pointer and touch (input.ts), and what is shown over the picture (hud.ts): the one owner of each. */
-const controls = input(canvas, { phone, useButton: document.querySelector('#boom') })
+const controls = input(canvas, { phone: TOUCH_ONLY, useButton: document.querySelector('#boom') })
 const over = hud(controls)
 const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })
 
@@ -340,14 +347,64 @@ async function main() {
   // `recore` below): whoever was handed `core`, or one of its functions, goes on using the one that is in.
   let inner = innerInit
   const core = Object.defineProperties({}, Object.fromEntries(Object.keys(inner).map((k) => [k, typeof (inner as never)[k] === 'function' ? { value: (...a: number[]) => (inner as unknown as Record<string, (...a: number[]) => number>)[k](...a) } : { get: () => (inner as never)[k] }]))) as Core
-  // Resolve hardware tier and saved/auto-detected graphics tier before allocating World, workers, SunMaps, or GPU passes (#811).
-  const budgetTier = budgetTierFor(TIER, {
-    adapterInfo: (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info,
-    limits: gpu.adapter.limits,
-    isFallbackAdapter: (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter,
+  // Resolve hardware memory ceiling, GPU/display auto-detect tier, and saved/URL overrides before allocating World, workers, SunMaps, or GPU passes (#704, #811).
+  const adapterInfo = (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info
+  const adapterFallback = (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter
+  const hasCompute = typeof device.createComputePipelineAsync === 'function'
+  const adapterHints = {
+    vendor: adapterInfo?.vendor,
+    architecture: adapterInfo?.architecture,
+    device: adapterInfo?.device,
+    description: adapterInfo?.description,
+    isFallbackAdapter: adapterFallback,
+    hasCompute,
+    canF16: gpu.canF16,
+    maxTextureDimension2D: gpu.adapter.limits.maxTextureDimension2D,
+    maxBufferSize: gpu.adapter.limits.maxBufferSize,
+    maxStorageBufferBindingSize: gpu.adapter.limits.maxStorageBufferBindingSize,
+  }
+  const initDpr = Math.min(devicePixelRatio || 1, 2)
+  const bootDisplay = {
+    cssWidth: laid.w || innerWidth || 1280,
+    cssHeight: laid.h || innerHeight || 720,
+    dpr: initDpr,
+    refreshHz: 60,
+  }
+  const bootAuto = await resolveBootAutoDetect({
+    gpu,
+    adapterHints,
+    memoryEnv: {
+      touch: navigator.maxTouchPoints ?? 0,
+      shortSide: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4),
+      ua: navigator.userAgent ?? '',
+      hasUaData: 'userAgentData' in navigator,
+      deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      maxBufferSize: gpu.adapter.limits.maxBufferSize,
+      override: query.get('tier'),
+    },
+    display: bootDisplay,
+    storage: save.prefs,
+    query,
+    isWebdriver: Boolean(navigator.webdriver),
+    isHidden: document.hidden,
+    isLost: () => lost,
+    probe: probeGpuCapacity,
   })
+  const explicitTierOverride = query.get('tier')
+  const hasExplicitTier = Boolean(explicitTierOverride && explicitTierOverride !== 'auto')
+  const savedTierChoice = save.prefs.getItem('vw.tier')
+  const hasSavedTier = Boolean(!hasExplicitTier && explicitTierOverride !== 'auto' && savedTierChoice && savedTierChoice !== 'auto')
+  const legacyBudgetTier = budgetTierFor(TIER, { adapterInfo, limits: gpu.adapter.limits, isFallbackAdapter: adapterFallback })
+  const budgetTier = hasExplicitTier || hasSavedTier
+    ? legacyBudgetTier
+    : bootAuto.memoryTier === 'constrained'
+      ? 'phone'
+      : bootAuto.qualityTier === 'min'
+        ? 'igpu'
+        : bootAuto.budgetTier
   setBudgetTier(budgetTier)
-  const autoTier = detectQualityTier(budgetTier)
+  let autoTier: QualityTier = hasExplicitTier || hasSavedTier ? detectQualityTier(budgetTier) : bootAuto.qualityTier
   const legacyPresetOf = (s: string | null): QualityTier | null =>
     s === 'low' ? 'min' : s === 'medium' ? 'med' : s === 'high' ? 'high' : parseQualityTier(s)
   const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | undefined =>
@@ -449,8 +506,7 @@ async function main() {
     podium: podiumActive,
   })
   // Build independent GPU pipelines concurrently in two batches (#83) so shader compilation never serializes startup.
-  let activeMaxCanvasPixels = bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity
-  const initDpr = Math.min(devicePixelRatio || 1, 2)
+  let activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
   const initMax: [number, number] = capCanvasSize(
     (laid.w || innerWidth || 1280) * initDpr,
     (laid.h || innerHeight || 720) * initDpr,
@@ -461,7 +517,6 @@ async function main() {
     Math.max(1, Math.round(initMax[0] * initRenderScale)),
     Math.max(1, Math.round(initMax[1] * initRenderScale)),
   ]
-  const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const taaAsked = query.has('taa') ? query.get('taa') !== '0' : (savedResPrefs?.setup === 'custom' && typeof savedUpPrefs?.mode === 'string' ? savedUpPrefs.mode !== 'off' : bootSpec.upscale !== 'off')
   const upscalePinned = query.has('taa')
   let upscaleMode: UpscaleMode = hasCompute && taaAsked ? 'tsr' : 'off'
@@ -567,11 +622,19 @@ async function main() {
     ).finally(() => { taaOpening = null })
   }
   let dynShadows: DynamicShadows | null = initDynShadows
+  let dynShadowsSize = initDynShadows ? bootSpec.dynShadowSize : 0
   let dynShadowsOpening: Promise<void> | null = null
-  const ensureDynShadows = (size: number) => {
-    if (dynShadows || dynShadowsOpening) return
+  const ensureDynShadows = (size = QUALITY_SPECS[activeTier].dynShadowSize) => {
+    if (!dynShadowsEnabled || dynShadowsOpening) return
+    if (dynShadows && dynShadowsSize === size) return
     dynShadowsOpening = createDynamicShadows(device, size).then(
-      (pass) => { dynShadows = pass; march.setExternalPasses({ dynShadows: pass }) },
+      (pass) => {
+        const prev = dynShadows
+        dynShadows = pass
+        dynShadowsSize = size
+        march.setExternalPasses({ dynShadows: pass })
+        prev?.destroy()
+      },
       (e: unknown) => { console.warn('dynShadows lazy init failed:', e); dynShadowsEnabled = false },
     ).finally(() => { dynShadowsOpening = null })
   }
@@ -591,9 +654,16 @@ async function main() {
   let froxelFog: FroxelFogPass | null = initFroxelFog
   let froxelFogOpening: Promise<void> | null = null
   const ensureFroxelFog = (dims: readonly [number, number, number] = QUALITY_SPECS[activeTier].froxelDims) => {
-    if (froxelFog || froxelFogOpening || !froxelFogEnabled || !hasCompute) return
+    if (froxelFogOpening || !froxelFogEnabled || !hasCompute) return
+    if (froxelFog && froxelFog.dims[0] === dims[0] && froxelFog.dims[1] === dims[1] && froxelFog.dims[2] === dims[2]) return
     froxelFogOpening = createFroxelFog(device, dims).then(
-      (pass) => { froxelFog = pass; froxelFogNeedsReset = true; march.setExternalPasses({ froxelFog: pass }) },
+      (pass) => {
+        const prev = froxelFog
+        froxelFog = pass
+        froxelFogNeedsReset = true
+        march.setExternalPasses({ froxelFog: pass })
+        prev?.destroy()
+      },
       (e: unknown) => { console.warn('froxelFog lazy init failed:', e); froxelFogEnabled = false },
     ).finally(() => { froxelFogOpening = null })
   }
@@ -1085,7 +1155,7 @@ async function main() {
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.
     // On `min` / `igpu`, `activeMaxCanvasPixels` caps the backing store so the display compositor upscales for free, #811.)
     const dpr = Math.min(devicePixelRatio || 1, 2)
-    const [w, h] = capCanvasSize(laid.w * dpr, laid.h * dpr, activeMaxCanvasPixels)
+    const [w, h] = capCanvasSize(laid.w * dpr, laid.h * dpr, Math.min(BUDGET.maxCanvasPixels, activeMaxCanvasPixels))
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     const size: [number, number] = [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))]
     const capScale = Math.max(BUDGET.maxRenderScale, scale)
@@ -1381,7 +1451,7 @@ async function main() {
     activeTier = tier
     activeFeatures = features
     const spec = QUALITY_SPECS[tier]
-    activeMaxCanvasPixels = features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity
+    activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
     if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
     if (fastShadeParam === null) march.fastShade = features.fastShade
     if (autotileParam === null) march.autotile = !features.fastShade
@@ -1395,10 +1465,11 @@ async function main() {
     march.sparseVis = wantGi && !phone
     if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
     dynShadowsEnabled = dynShadowsParam !== null ? dynShadowsParam !== '0' : (features.shadows && !features.fastShade && spec.dynShadows)
-    if (dynShadowsEnabled && !dynShadows) ensureDynShadows(spec.dynShadowSize)
+    if (dynShadowsEnabled) ensureDynShadows(spec.dynShadowSize)
     volCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && spec.volClouds))
     if (volCloudsEnabled && !volClouds) ensureVolClouds()
     froxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
+    if (froxelFogEnabled && froxelFog) ensureFroxelFog(spec.froxelDims)
     if (!sharpPinned) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
     if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0') ensureGiPass()
     if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0') ensureRestirPass()
@@ -1465,6 +1536,58 @@ async function main() {
   if (LOCAL || podiumHost) keptGraphics()
   // (`?quality=min|med|high|ultra` overrides for this visit; `?mode=quality|performance` and `?fps=max` remain for benchmarks.)
   choice.address(query)
+  const currentDisplayHints = () => ({
+    cssWidth: laid.w || innerWidth || 1280,
+    cssHeight: laid.h || innerHeight || 720,
+    dpr: Math.min(devicePixelRatio || 1, 2),
+    refreshHz: pacing.refreshKnown ? pacing.refreshHz : 60,
+    xr: budgetTier === 'xr',
+    budgetMaxCanvasPixels: BUDGET.maxCanvasPixels,
+    budgetMaxRenderScale: BUDGET.maxRenderScale,
+  })
+  const autoDetectCtrl: AutoDetectController = createAutoDetectController({
+    gpu,
+    adapterHints,
+    memoryTier: bootAuto.memoryTier,
+    fingerprint: bootAuto.fingerprint,
+    initialRates: bootAuto.rates,
+    initialDisplay: bootDisplay,
+    storage: save.prefs,
+    probe: probeGpuCapacity,
+    getDisplay: currentDisplayHints,
+    isAutoDetected: () => choice.autoDetected && choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality'),
+    isHidden: () => document.hidden,
+    isLost: () => lost,
+    setPaused: (p) => { paused = p },
+    applyAutoTier: (tier, reason) => {
+      autoTier = tier
+      if (!choice.autoDetected || choice.setup === 'custom') return
+      choice.autoDetect(reason === 'manual')
+    },
+    notify: (msg) => over.notice(msg, 4500),
+    telemetry: (event, data) => telemetry?.event(event, data),
+  })
+  onCanvasResize = () => { autoDetectCtrl.onViewportChanged(currentDisplayHints()) }
+  type AutoDetectApi = (() => QualityTier) & {
+    run(): Promise<QualityTier>
+    readonly testing: boolean
+    readonly tier: QualityTier
+    readonly rates: GpuRates
+    readonly memoryTier: MemoryTier
+    readonly probed: boolean
+  }
+  const autoDetectApi = (() => choice.autoDetect()) as AutoDetectApi
+  autoDetectApi.run = () => {
+    if (!choice.autoDetected) choice.autoDetect(true)
+    return autoDetectCtrl.runManualAutoDetect()
+  }
+  Object.defineProperties(autoDetectApi, {
+    testing: { enumerable: true, get: () => autoDetectCtrl.testing },
+    tier: { enumerable: true, get: () => autoTier },
+    rates: { enumerable: true, get: () => autoDetectCtrl.rates },
+    memoryTier: { enumerable: true, get: () => bootAuto.memoryTier },
+    probed: { enumerable: true, get: () => bootAuto.probed },
+  })
   const graphics = {
     presets: QUALITY_TIERS,
     get: () => activeTier,
@@ -1473,7 +1596,7 @@ async function main() {
       const q = legacyPresetOf(p)
       if (q) choice.choose(q)
     },
-    autoDetect: () => choice.autoDetect(),
+    autoDetect: autoDetectApi,
     resolution: {
       get: () => ({
         scale,
@@ -1802,6 +1925,17 @@ async function main() {
   let probeSrgbCanvas: OffscreenCanvas | null = null
   /** The march's first draws with a shade pipeline already told to the recorder (#707). */
   let coldShadeSeen = 0
+  let lastColdShadeDrawAt = 0
+  // Pre-allocated mutable sample for `autoDetectCtrl.tickSettler` (zero per-frame GC allocation).
+  const settlerSample: {
+    dtMs: number; eligible: boolean; tier: AutoQualityTier; driving: boolean
+    scale: number; floor: number; shed: number; clocked: boolean
+    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number
+  } = {
+    dtMs: 0, eligible: false, tier: activeAutoTier, driving: false,
+    scale: 1, floor: 0.5, shed: 0, clocked: false,
+    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0,
+  }
   let pendingShaderProbe: {
     uvs: readonly (readonly [number, number])[]
     resolve: (v: ShaderProbeBreakdown[]) => void
@@ -2884,7 +3018,7 @@ async function main() {
     telemetry?.onPresented(canvas)
     // A first draw with a `march-shade` pipeline: on WebKit its Metal compiles now, on the GPU's serial queue, and can
     // hold the page for seconds; the crash box writes it at once so a tab that dies in it says so (#707).
-    if (march.coldShadeDraws !== coldShadeSeen) { coldShadeSeen = march.coldShadeDraws; telemetry?.event('cold_draw', { n: coldShadeSeen }) }
+    if (march.coldShadeDraws !== coldShadeSeen) { coldShadeSeen = march.coldShadeDraws; lastColdShadeDrawAt = now; telemetry?.event('cold_draw', { n: coldShadeSeen }) }
     lap('draw')
     over.frame(project, playedHud?.parts())
     interiorSys?.projectOverlay(project)
@@ -2971,6 +3105,30 @@ async function main() {
     workCpuMs += (workMs - workCpuMs) * 0.05
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
     drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width); drawnScale.shed = pacing.governor.shed
+    if (pacing.refreshKnown) autoDetectCtrl.onRefreshKnown(pacing.refreshHz)
+    {
+      const g = pacing.governor
+      const settlerBudget = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
+      settlerSample.dtMs = gap
+      settlerSample.eligible = Boolean(
+        choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
+        && !navigator.webdriver && !document.hidden
+        && (!first || first.engaged) && !mapSys?.opaque && !globalThis.VW_LANDING && !podiumActive
+        && !interiorSys?.active && !paused && !resetInProgress && resetWarmFrames === 0
+        && seen.near > 0 && world.stats.stale === 0 && (now - lastColdShadeDrawAt > 4000),
+      )
+      settlerSample.tier = activeAutoTier
+      settlerSample.driving = g.role === 'drive'
+      settlerSample.scale = g.scale
+      settlerSample.floor = g.floor
+      settlerSample.shed = g.shed
+      settlerSample.clocked = g.clocked
+      settlerSample.totalGpuMs = gpuMs + fixedGpuMs()
+      settlerSample.budgetMs = settlerBudget
+      settlerSample.lateShare = g.lateShare
+      settlerSample.workCpuMs = workCpuMs
+      autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
+    }
     paceProbe.frameEnd(laps, engineFrame, drawnScale)
     streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
     } catch (err) {
@@ -5035,7 +5193,7 @@ async function main() {
   }
 
   // For the checks, and for looking round from the console.
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */ setLampPhases: (mask: number | null) => (lampPhaseOverride = mask === null ? null : mask & 15), /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */ shotCamera: () => ({ x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, tilt: pose.tilt ? [...pose.tilt] : null, fov, driveFov, lampPhases: lampPhaseOverride, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio || 1, canvas: [canvas.width, canvas.height] }), crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade) }, set enabled(v: boolean) { giOverride = !!v; if (v && !giPass && hasCompute) ensureGiPass(); resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr') }, set enabled(v: boolean) { restirOverride = !!v; if (v && !restirPass && hasCompute) ensureRestirPass(); resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, graphics, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: setHeroSurfaceMask, /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */ setLampPhases: (mask: number | null) => (lampPhaseOverride = mask === null ? null : mask & 15), /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */ shotCamera: () => ({ x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, tilt: pose.tilt ? [...pose.tilt] : null, fov, driveFov, lampPhases: lampPhaseOverride, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio || 1, canvas: [canvas.width, canvas.height] }), crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade) }, set enabled(v: boolean) { giOverride = !!v; if (v && !giPass && hasCompute) ensureGiPass(); resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr') }, set enabled(v: boolean) { restirOverride = !!v; if (v && !restirPass && hasCompute) ensureRestirPass(); resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     pillars,
@@ -5712,7 +5870,7 @@ async function main() {
     // In a lobby it stays folded, as it is on the roof alone (#526).
     first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
     if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
-    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return activeTier }, set preset(p: string) { graphics.set(p) }, autoDetect: () => graphics.autoDetect(), get autoDetected() { return choice.autoDetected }, get features() { return choice.features }, set features(patch: Partial<QualityFeatures>) { choice.setFeatures(patch) }, /** The resolution and preset: { scale, auto, setup, autoDetect, features, limit, target, fixed }; set with any of scale, auto, setup, autoDetect, features, limit and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; autoDetect?: boolean; features?: Partial<QualityFeatures>; limit?: FpsLimit }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return activeTier }, set preset(p: string) { graphics.set(p) }, autoDetect: graphics.autoDetect, get autoDetected() { return choice.autoDetected }, get features() { return choice.features }, set features(patch: Partial<QualityFeatures>) { choice.setFeatures(patch) }, /** The resolution and preset: { scale, auto, setup, autoDetect, features, limit, target, fixed }; set with any of scale, auto, setup, autoDetect, features, limit and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; autoDetect?: boolean; features?: Partial<QualityFeatures>; limit?: FpsLimit }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || pacing.governor.pinned } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'engineSound', { get: () => ({ setting: engineSound, playing: soundVoice?.ai ? (soundVoice.ai.simEngines ? 'sim' : 'shared') : null, simEngine: soundVoice?.ai?.simEngine ?? null }), set: (m: EngineSound) => setEngineSound(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).

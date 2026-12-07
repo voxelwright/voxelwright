@@ -23,6 +23,11 @@ import {
   targetFrameMs,
   writeAutoDetectCache,
 } from '../page/auto-detect.ts'
+import {
+  createAutoDetectController,
+  resolveBootAutoDetect,
+  shouldSkipBootProbe,
+} from '../page/auto-detect-runtime.ts'
 
 const check = (name, fn) => {
   fn()
@@ -248,5 +253,156 @@ check('AutoSettler catches #841 0.35 muddy limbo, respects CPU-bound & eligibili
   settler.reset()
   assert.equal(settler.downshifts, 0)
 })
+
+await (async () => {
+  const winUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
+  const fakeGpu = (onDrain) => ({
+    device: {
+      lost: new Promise(() => {}),
+      queue: { onSubmittedWorkDone: async () => { onDrain?.() } },
+    },
+  })
+
+  // 1. Boot probe skips on webdriver, hidden tab, fallback, or ?bench=0; runs on normal cold boot & caches
+  {
+    const q = new URLSearchParams('')
+    const hints = { vendor: 'nvidia', architecture: 'ada', description: 'RTX 4060', canF16: true, hasCompute: true, maxStorageBufferBindingSize: 2 * (1 << 30) }
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: true, isHidden: false, adapterHints: hints }), true)
+    assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=1'), isWebdriver: true, isHidden: false, adapterHints: hints }), false)
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: true, adapterHints: hints }), true)
+    assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=0'), isWebdriver: false, isHidden: false, adapterHints: hints }), true)
+
+    const store = memStorage()
+    let probeCalls = 0
+    const mockProbe = async () => {
+      probeCalls++
+      return { rates: { marchMpMs: 0.16, bwMpMs: 0.10, source: 'probe' }, rawMarchMpMs: 0.20, rawBwMpMs: 0.045, wallMs: 55, marchBatches: 3, bwBatches: 3 }
+    }
+    const boot1 = await resolveBootAutoDetect({
+      gpu: fakeGpu(),
+      adapterHints: hints,
+      memoryEnv: { touch: 0, shortSide: 1440, ua: winUa, hasUaData: true, hardwareConcurrency: 24, maxBufferSize: 4 * (1 << 30) },
+      display: { cssWidth: 2560, cssHeight: 1440, dpr: 1, refreshHz: 60 },
+      storage: store,
+      query: q,
+      isWebdriver: false,
+      isHidden: false,
+      nowMs: () => 10_000,
+      probe: mockProbe,
+    })
+    assert.equal(probeCalls, 1)
+    assert.equal(boot1.probed, true)
+    assert.equal(boot1.qualityTier, 'ultra')
+    assert.equal(boot1.memoryTier, 'large', 'high-core desktop + ultra probe upgrades to large memory tier')
+    assert.equal(boot1.budgetTier, 'ultra')
+
+    // Second boot with same GPU hits cache -> 0 probe calls!
+    const boot2 = await resolveBootAutoDetect({
+      gpu: fakeGpu(),
+      adapterHints: hints,
+      memoryEnv: { touch: 0, shortSide: 1440, ua: winUa, hasUaData: true, hardwareConcurrency: 24, maxBufferSize: 4 * (1 << 30) },
+      display: { cssWidth: 3840, cssHeight: 2160, dpr: 1, refreshHz: 60 },
+      storage: store,
+      query: q,
+      isWebdriver: false,
+      isHidden: false,
+      nowMs: () => 20_000,
+      probe: mockProbe,
+    })
+    assert.equal(probeCalls, 1, 'repeat boot uses cached GPU rates without re-probing')
+    assert.equal(boot2.probed, false)
+    assert.equal(boot2.qualityTier, 'ultra')
+    console.log('  ok  resolveBootAutoDetect caches probe rates, skips on webdriver/hidden, and gates large memory on ultra')
+  }
+
+  // 2. Manual Auto-detect pauses frame loop, drains GPU queue, dedupes concurrent clicks, resumes on error, and settler never poisons cache
+  {
+    const store = memStorage()
+    const events = []
+    const applied = []
+    const notices = []
+    let autoDetected = true
+    let curDisplay = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }
+    const hints = { vendor: 'nvidia', architecture: 'ampere', description: 'RTX 3060', canF16: true, hasCompute: true }
+    const fp = hardwareFingerprint(hints)
+    writeAutoDetectCache(store, fp, { marchMpMs: 0.52, bwMpMs: 0.28, source: 'probe' }, 1000)
+
+    let releaseProbe
+    const ctrl = createAutoDetectController({
+      gpu: fakeGpu(() => events.push('drain')),
+      adapterHints: hints,
+      memoryTier: 'standard',
+      fingerprint: fp,
+      initialRates: { marchMpMs: 0.52, bwMpMs: 0.28, source: 'probe' },
+      initialDisplay: curDisplay,
+      storage: store,
+      probe: async () => {
+        events.push('probe')
+        await new Promise((r) => { releaseProbe = r })
+        return { rates: { marchMpMs: 0.52, bwMpMs: 0.28, source: 'probe' }, rawMarchMpMs: 0.65, rawBwMpMs: 0.13, wallMs: 140, marchBatches: 5, bwBatches: 5 }
+      },
+      getDisplay: () => curDisplay,
+      isAutoDetected: () => autoDetected,
+      isHidden: () => false,
+      isLost: () => false,
+      setPaused: (p) => events.push(p ? 'pause' : 'resume'),
+      applyAutoTier: (t, reason) => applied.push(`${reason}:${t}`),
+      notify: (msg) => notices.push(msg),
+      nowMs: () => 5000,
+    })
+
+    // Re-entrant double click deduplicates to one probe run
+    const p1 = ctrl.runManualAutoDetect()
+    const p2 = ctrl.runManualAutoDetect()
+    assert.equal(p1, p2)
+    assert.equal(ctrl.testing, true)
+    // Wait a microtask for drain -> probe
+    await new Promise((r) => setTimeout(r, 0))
+    releaseProbe()
+    const tier = await p1
+    assert.equal(tier, 'high')
+    assert.equal(ctrl.testing, false)
+    assert.deepEqual(events, ['pause', 'drain', 'probe', 'resume'])
+    assert.deepEqual(applied, ['manual-probe:high'])
+
+    // Resize 1080p -> 4K re-evaluates in 0 ms from cached rates: high -> med
+    curDisplay = { cssWidth: 3840, cssHeight: 2160, dpr: 1, refreshHz: 60 }
+    assert.equal(ctrl.onViewportChanged(curDisplay), 'med')
+    assert.equal(applied.at(-1), 'resize:med')
+
+    // Refresh meter flips known at 144 Hz -> re-evaluates once in 0 ms
+    curDisplay = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 144 }
+    assert.equal(ctrl.onRefreshKnown(144), 'high')
+    assert.equal(ctrl.onRefreshKnown(144), null, 'refresh re-eval runs once')
+
+    // Closed-loop settler downshift is session-only and does NOT overwrite the 30-day cached rates!
+    const cacheBefore = store.getItem(AUTODETECT_STORAGE_KEY)
+    let settled = null
+    for (let i = 0; i < 90 && !settled; i++) {
+      settled = ctrl.tickSettler({
+        dtMs: 100,
+        eligible: true,
+        tier: 'high',
+        driving: true,
+        scale: 0.40,
+        floor: 0.35,
+        shed: 0,
+        clocked: true,
+        totalGpuMs: 14.0,
+        budgetMs: 16.67,
+        lateShare: 0.05,
+        workCpuMs: 3.0,
+      })
+    }
+    assert.equal(settled, 'med')
+    assert.equal(notices.length, 1)
+    assert.equal(store.getItem(AUTODETECT_STORAGE_KEY), cacheBefore, 'settler must never poison the 30-day GPU cache')
+
+    // Manual tier selection stops resize re-evaluation
+    autoDetected = false
+    assert.equal(ctrl.onViewportChanged({ cssWidth: 1280, cssHeight: 720, dpr: 1, refreshHz: 60 }), null)
+    console.log('  ok  createAutoDetectController pauses/drains on manual probe, re-evals on resize/refresh, and keeps settler session-only')
+  }
+})()
 
 console.log('auto-detect: all checks passed')
