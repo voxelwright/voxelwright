@@ -5,7 +5,8 @@
 // render via a single `pass.drawIndirect()` inside PR #209's shared TBDR overlay render pass.
 import { depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
-import { HERO_SOOT, type HeroHeat } from './hero-mesh.ts'
+import { HERO_SOOT } from './hero-constants.ts'
+import type { HeroHeat } from './hero-mesh.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */

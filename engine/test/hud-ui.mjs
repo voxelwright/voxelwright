@@ -223,6 +223,72 @@ try {
   check(overlays.opened && overlays.byBack.closed && overlays.byBack.asked === 1 && overlays.byEscape === 0, `the phone opened lets the pointer go; put away by Backspace the picture asks for it back (${overlays.byBack.asked}), by Escape it does not (${overlays.byEscape}: a browser refuses it then)`)
   await op.close()
 
+  // ── Escape while pointer-locked immediately opens the settings menu (browser consumes keydown, fires pointerlockchange) ──
+  const escPage = await open({ viewport: { width: 1280, height: 720 } })
+  const escRes = await escPage.evaluate(async () => {
+    const { realmControls } = await import('/page/realm-ui.ts')
+    const canvas = document.getElementById('c')
+    let locked = false
+    Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => (locked ? canvas : null) })
+    const origExit = document.exitPointerLock.bind(document)
+    document.exitPointerLock = () => {
+      origExit()
+      locked = false
+      document.dispatchEvent(new Event('pointerlockchange'))
+    }
+    realmControls({
+      march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 },
+      controls: window.__controls,
+      hour: () => 12,
+      setHour() {},
+      east: () => 0,
+      tools: ['Hammer'],
+      tool: () => 0,
+      pickTool() {},
+      reset() {},
+      watch() {},
+    })
+    const panel = document.getElementById('realm-sky')
+    const tick = () => new Promise((r) => setTimeout(r, 60))
+
+    // 1. Lock pointer, then simulate browser Escape releasing lock (no keydown, no exitPointerLock)
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const openedOnUnlock = panel && !panel.hidden
+
+    // 2. Pressing Escape keydown closes it again
+    dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
+    const closedByKey = panel && panel.hidden
+
+    // 3. Programmatic exitPointerLock must NOT open the settings menu
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    document.exitPointerLock()
+    await tick()
+    const stayedClosedOnExit = panel && panel.hidden
+
+    // 4. Losing window focus (e.g. Alt-Tab) must NOT open the settings menu
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    const origHasFocus = document.hasFocus.bind(document)
+    document.hasFocus = () => false
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    document.hasFocus = origHasFocus
+    const stayedClosedOnBlur = panel && panel.hidden
+
+    return { openedOnUnlock, closedByKey, stayedClosedOnExit, stayedClosedOnBlur }
+  })
+  check(escRes.openedOnUnlock, 'Escape releasing pointer lock immediately opens settings menu')
+  check(escRes.closedByKey, 'Escape keydown closes the opened settings menu')
+  check(escRes.stayedClosedOnExit, 'programmatic document.exitPointerLock() does not open settings menu')
+  check(escRes.stayedClosedOnBlur, 'pointer lock release on focus loss does not open settings menu')
+  await escPage.close()
+
   // On a phone the stalled loader's card keeps its margin on the right too.
   const lphone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage()
   await lphone.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${loader}</body></html>` }))

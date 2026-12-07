@@ -24,8 +24,8 @@ flowchart TD
   VR -- otherwise --> VW{Path}
   VW -- "/weather" --> W[worker.mjs asks api.weather.gov]
   VW -- "/releases/*, /bay/*" --> B[worker.mjs sends the .br copy]
-  VW -- "POST /api/feedback" --> FB[D1 + R2 202 + async Jev classifier]
-  VW -- "GET /api/admin/hotspots" --> HS[Access-gated multi-city hotspots]
+  VW -- "POST /api/feedback" --> FB[D1 + optional R2 202 + async Jev]
+  VW -- "GET / PATCH /api/admin/hotspots" --> HS[Access-gated multi-city hotspots]
   VW -- everything else --> SA[static assets in dist-world]
   Z[zahynailo.dev request] --> ZR{Zone redirects}
   ZR -- "/ with a realm query key" --> V3["301 to voxelwright.world/"]
@@ -101,7 +101,9 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 
 ## Community pin-reporting
 
-`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores raw blobs in R2 (`FEEDBACK_R2`) and report metadata plus `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, migration `deploy/migrations/0001_feedback.sql`), and returns `202 Accepted`. In `deploy/cloudflare.config.ts`, the `FEEDBACK_DB`, `FEEDBACK_R2`, and `AI` bindings are gated behind `FEEDBACK_STORAGE=on` (requiring R2 enabled on the Cloudflare account, provisioned resources, and matching API token scopes); when unbound, `/api/feedback` returns `503` and clients queue submissions offline in IndexedDB. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`. All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` is gated by Cloudflare Zero Trust Access (`deploy/access.mjs`) and returns multi-city hotspots keyed by `(city_id, grid_cell)` with `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
+`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores report metadata, compact sanitized `context_json`, and `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, `voxelwright-feedback`, migrations `deploy/migrations/0001_feedback.sql` and `0002_feedback_triage.sql`) plus raw blobs in R2 (`FEEDBACK_R2`) when bound, and returns `202 Accepted`. In `deploy/cloudflare.config.ts`, `FEEDBACK_DB` (by explicit UUID) and `AI` are bound on `world`, while `FEEDBACK_R2` stays behind `FEEDBACK_R2=on` (or `FEEDBACK_STORAGE=on`) until R2 is enabled on the Cloudflare account; if `FEEDBACK_DB` is unavailable, `/api/feedback` returns `503` and clients queue submissions offline in IndexedDB. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI` defaulting to `@cf/ibm-granite/granite-4.0-h-micro`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`.
+
+All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*` and `voxelwright.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
 
 ## The data bundle
 

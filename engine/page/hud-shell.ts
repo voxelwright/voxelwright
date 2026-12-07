@@ -177,6 +177,8 @@ export interface HudModeFlags {
   readonly driving?: boolean
   readonly flying?: boolean
   readonly building?: boolean
+  readonly shooter?: boolean
+  readonly melee?: boolean
   readonly multiplayer?: boolean
 }
 
@@ -189,6 +191,8 @@ export function activeHudMode(flags: HudModeFlags): ModeDescriptor {
   if (flags.driving) return getHudMode('drive')
   if (flags.flying) return getHudMode('fly')
   if (flags.building) return getHudMode('build')
+  if (flags.shooter) return getHudMode('shooter')
+  if (flags.melee) return getHudMode('melee')
   if (flags.multiplayer) return getHudMode('multiplayer')
   return getHudMode('foot')
 }
@@ -415,3 +419,130 @@ export const WORST_DATA = {
   audioFile: 'car_turbo_wastegate_flutter_tunnel_echo_rev_v12.wav',
   counts: { zero: 0, one: 1, large: 1284 },
 } as const
+
+// ── Shooter HUD, dynamic 4-pip reticle, AWP 2-stage scope, & opt-in hitmarkers (#865) ──
+
+export const SHOOTER_PREFS_KEY = 'vw.shooterPrefs.v1' as const
+
+export interface ShooterPrefs {
+  /** Opt-in hitmarker ticks on confirmed entity/NPC/vehicle hits (strictly off by default). */
+  readonly combatHitmarkers: boolean
+}
+
+export const DEFAULT_SHOOTER_PREFS: ShooterPrefs = {
+  combatHitmarkers: false,
+}
+
+export function loadShooterPrefs(storage: StorageLike | null = save.prefs): ShooterPrefs {
+  if (!storage) return DEFAULT_SHOOTER_PREFS
+  try {
+    const raw = storage.getItem(SHOOTER_PREFS_KEY)
+    if (!raw) return DEFAULT_SHOOTER_PREFS
+    const p = JSON.parse(raw) as Partial<ShooterPrefs>
+    return { combatHitmarkers: p.combatHitmarkers === true }
+  } catch {
+    return DEFAULT_SHOOTER_PREFS
+  }
+}
+
+export function saveShooterPrefs(prefs: ShooterPrefs, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(SHOOTER_PREFS_KEY, JSON.stringify({ combatHitmarkers: Boolean(prefs.combatHitmarkers) }))
+  } catch { /* private mode */ }
+}
+
+export type ZoomStage = 0 | 1 | 2
+
+/** AWP 2-stage zoom magnification factors: hipfire (1x), stage 1 (2.2x), stage 2 (4.5x). */
+export const AWP_ZOOM_FACTORS = [1, 2.2, 4.5] as const
+
+export function scopeZoomFactor(stage: number): number {
+  if (stage === 1) return AWP_ZOOM_FACTORS[1]
+  if (stage === 2) return AWP_ZOOM_FACTORS[2]
+  return AWP_ZOOM_FACTORS[0]
+}
+
+/** Exact vertical FOV (degrees) for a perspective magnification factor `zoomFactor`. */
+export function scopeZoomFovDeg(baseFovDeg: number, zoomFactor: number): number {
+  const base = Number.isFinite(baseFovDeg) && baseFovDeg > 0 ? baseFovDeg : 70
+  if (!Number.isFinite(zoomFactor) || zoomFactor <= 1) return base
+  return (2 * Math.atan(Math.tan((base * Math.PI) / 360) / zoomFactor) * 180) / Math.PI
+}
+
+/**
+ * Projects live angular `spreadRad` into CSS pixel crosshair half-gap around center aim.
+ * Snaps tight at `minGapPx` when stationary/counter-strafed (`spreadRad <= accurateSpreadRad`).
+ */
+export function spreadToCrosshairGapPx(
+  spreadRad: number,
+  fovDeg = 70,
+  viewportHeightPx = 720,
+  opts?: { minGapPx?: number; maxGapPx?: number; accurateSpreadRad?: number },
+): number {
+  const minGap = opts?.minGapPx ?? 4
+  const maxGap = opts?.maxGapPx ?? 72
+  const accThreshold = opts?.accurateSpreadRad ?? 0.0025
+  if (!Number.isFinite(spreadRad) || spreadRad <= accThreshold) return minGap
+  const fov = Number.isFinite(fovDeg) && fovDeg > 1 && fovDeg < 179 ? fovDeg : 70
+  const vh = Number.isFinite(viewportHeightPx) && viewportHeightPx > 0 ? viewportHeightPx : 720
+  const tanHalf = Math.tan((fov * Math.PI) / 360)
+  const projected = (Math.tan(Math.min(0.45, spreadRad - accThreshold)) / Math.max(1e-4, tanHalf)) * (vh * 0.5)
+  return Math.max(minGap, Math.min(maxGap, Math.round((minGap + projected) * 10) / 10))
+}
+
+/** Tool names and weapon IDs that activate `'shooter'` HUD mode. */
+export const SHOOTER_WEAPON_NAMES: ReadonlySet<string> = new Set([
+  'Rifle',
+  'Six-Seven Pistol',
+  'Deagle .50',
+  'Mac-10',
+  'AK47',
+  'AWP',
+  'Rocket',
+  'Laser',
+  'rifle',
+  'six-seven',
+  'five-seven',
+  'deagle',
+  'mac10',
+  'mac-10',
+  'ak47',
+  'awp',
+  'rocket',
+  'laser',
+])
+
+export function isShooterWeaponName(name: string | null | undefined): boolean {
+  return typeof name === 'string' && SHOOTER_WEAPON_NAMES.has(name)
+}
+
+export function weaponHasScope(nameOrId: string | null | undefined): boolean {
+  return nameOrId === 'AWP' || nameOrId === 'awp'
+}
+
+/**
+ * Clean telemetry contract consumed by the shooter HUD (`play-hud.ts`) and camera/viewkick (`main.ts`).
+ * Populated by `#863` (`combat-tools.ts`) when present, with live `main.ts` fallback for existing firearms.
+ */
+export interface ShooterTelemetry {
+  readonly weaponName: string
+  readonly weaponId?: string
+  readonly active: boolean
+  readonly spreadRad: number
+  readonly moveSpeed: number
+  readonly accurateThreshold: number
+  readonly accurate: boolean
+  readonly recoilPitchDeg: number
+  readonly recoilYawDeg: number
+  readonly recoilIndex?: number
+  readonly mag: number | null
+  readonly magSize: number | null
+  readonly reserve: number | null
+  readonly reloading: boolean
+  readonly reloadProgress?: number
+  readonly hasScope: boolean
+  readonly zoomStage: ZoomStage
+  readonly zoomFactor: number
+  readonly fovDeg?: number
+}

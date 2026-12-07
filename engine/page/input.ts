@@ -19,8 +19,107 @@
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
 import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
+import { save, type StorageLike } from './save.ts'
 
 export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }
+
+/** Standard shooter yaw angle per raw mouse count (`m_yaw = 0.022°`, degrees). */
+export const MOUSE_YAW_DEG = 0.022
+/** Standard shooter yaw angle per raw mouse count (`m_yaw = 0.022°`, radians). */
+export const MOUSE_YAW_RAD = MOUSE_YAW_DEG * (Math.PI / 180)
+export const MOUSE_PREFS_KEY = 'vw.mousePrefs.v1' as const
+export const DEFAULT_MOUSE_SENSITIVITY = 2.0
+export const DEFAULT_ZOOM_SENSITIVITY = 1.0
+export const MIN_MOUSE_SENSITIVITY = 0.05
+export const MAX_MOUSE_SENSITIVITY = 20
+export const MIN_ZOOM_SENSITIVITY = 0.1
+export const MAX_ZOOM_SENSITIVITY = 5
+
+export interface MousePrefs {
+  readonly sensitivity: number
+  readonly zoomSensitivity: number
+}
+
+export const DEFAULT_MOUSE_PREFS: MousePrefs = {
+  sensitivity: DEFAULT_MOUSE_SENSITIVITY,
+  zoomSensitivity: DEFAULT_ZOOM_SENSITIVITY,
+}
+
+export function clampMouseSensitivity(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_MOUSE_SENSITIVITY
+  return Math.max(MIN_MOUSE_SENSITIVITY, Math.min(MAX_MOUSE_SENSITIVITY, Math.round(v * 1000) / 1000))
+}
+
+export function clampZoomSensitivity(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_ZOOM_SENSITIVITY
+  return Math.max(MIN_ZOOM_SENSITIVITY, Math.min(MAX_ZOOM_SENSITIVITY, Math.round(v * 1000) / 1000))
+}
+
+export function loadMousePrefs(storage: StorageLike | null = save.prefs): MousePrefs {
+  if (!storage) return DEFAULT_MOUSE_PREFS
+  try {
+    const raw = storage.getItem(MOUSE_PREFS_KEY)
+    if (!raw) return DEFAULT_MOUSE_PREFS
+    const p = JSON.parse(raw) as Partial<MousePrefs>
+    return {
+      sensitivity: typeof p.sensitivity === 'number' ? clampMouseSensitivity(p.sensitivity) : DEFAULT_MOUSE_SENSITIVITY,
+      zoomSensitivity: typeof p.zoomSensitivity === 'number' ? clampZoomSensitivity(p.zoomSensitivity) : DEFAULT_ZOOM_SENSITIVITY,
+    }
+  } catch {
+    return DEFAULT_MOUSE_PREFS
+  }
+}
+
+export function saveMousePrefs(prefs: MousePrefs, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(MOUSE_PREFS_KEY, JSON.stringify({
+      sensitivity: clampMouseSensitivity(prefs.sensitivity),
+      zoomSensitivity: clampZoomSensitivity(prefs.zoomSensitivity),
+    }))
+  } catch { /* private mode */ }
+}
+
+/**
+ * Scoped zoom sensitivity scaling (`zoom_sensitivity_ratio_mouse`): scales turn rate proportionally to the tangent
+ * of the active zoomed half-FOV relative to the unzoomed half-FOV (`tan(zoomFov/2) / tan(baseFov/2) * zoomSensitivity`).
+ */
+export function zoomSensitivityScale(
+  zoomFovDeg: number | null | undefined,
+  baseFovDeg: number | null | undefined,
+  zoomSensitivity = DEFAULT_ZOOM_SENSITIVITY,
+): number {
+  if (
+    zoomFovDeg === null ||
+    zoomFovDeg === undefined ||
+    baseFovDeg === null ||
+    baseFovDeg === undefined ||
+    !Number.isFinite(zoomFovDeg) ||
+    !Number.isFinite(baseFovDeg) ||
+    zoomFovDeg <= 0 ||
+    baseFovDeg <= 0 ||
+    zoomFovDeg >= baseFovDeg
+  ) {
+    return 1
+  }
+  const ratio = Math.tan((zoomFovDeg * Math.PI) / 360) / Math.tan((baseFovDeg * Math.PI) / 360)
+  return ratio * clampZoomSensitivity(zoomSensitivity)
+}
+
+/** Converts raw mouse counts (`movementX` / `-movementY`) into radians using exact `m_yaw = 0.022°`. */
+export function mouseDeltaRad(
+  counts: number,
+  sensitivity: number,
+  opts?: { zoomSensitivity?: number; zoomFovDeg?: number | null; baseFovDeg?: number | null },
+): number {
+  if (!Number.isFinite(counts) || counts === 0) return 0
+  return (
+    counts *
+    clampMouseSensitivity(sensitivity) *
+    MOUSE_YAW_RAD *
+    zoomSensitivityScale(opts?.zoomFovDeg ?? null, opts?.baseFovDeg ?? null, opts?.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
+  )
+}
 
 /** The device the player used last (#382): what a prompt names. `keys` and `mouse` are a desk's, `touch` a screen's, `pad` a gamepad's. */
 export type Device = 'keys' | 'mouse' | 'touch' | 'pad'
@@ -101,10 +200,18 @@ export interface Input {
   readonly device?: Device
   /** Hears the device used last change. Returns what stops it. */
   onDevice?(hear: (device: Device) => void): () => void
+  /** Hears the pointer lock released by the browser (Escape in play), not by our own exitPointerLock or focus loss. Returns what stops it. */
+  onPointerEscape?(hear: () => void): () => void
   /** Continuous dual-motor haptic feedback while driving; pass null to silence motors. */
   rumble?(telemetry: RumbleTelemetry | null): void
   /** One-shot strong-motor haptic pulse for hill landings, gear upshifts, and crash impacts. */
   pulse?(kind: RumbleImpact, intensity?: number): void
+  /** Mouse look sensitivity (`m_yaw = 0.022°` per count). Persisted in `vw.mousePrefs.v1`. */
+  sensitivity?: number
+  /** Scoped zoom sensitivity ratio (`zoom_sensitivity_ratio_mouse`, default `1.0`). */
+  zoomSensitivity?: number
+  /** Updates active scoped zoom FOV (degrees) and unzoomed base FOV for proportional scoped turn scaling. */
+  setZoomFov?(zoomFovDeg: number | null, baseFovDeg?: number): void
 }
 
 /** Whether keys typed there are letters of the page's own DOM (a line someone is writing on). A key, a fader or a radio in focus takes no letters: W still walks (#450). */
@@ -321,8 +428,14 @@ function enableMultiTouchClicks(canvas: HTMLCanvasElement) {
   document.addEventListener('visibilitychange', () => { if (document.hidden) clear() })
 }
 
-export function input(canvas: HTMLCanvasElement, { phone = false, useButton = null as Element | null } = {}): Input {
+export function input(
+  canvas: HTMLCanvasElement,
+  { phone = false, useButton = null as Element | null, storage = save.prefs as StorageLike | null } = {},
+): Input {
   const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, (e: KeyboardEvent) => boolean | void>()
+  let mousePrefs = loadMousePrefs(storage)
+  let activeZoomFov: number | null = null
+  let activeBaseFov = 70
   let right = 0, up = 0
   const touch = { move: null as null | { id: number; x: number; y: number; dx: number; dy: number }, turn: null as null | { id: number; x: number; y: number } }
   const stick: [number, number] = [0, 0]
@@ -503,7 +616,37 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   addEventListener('blur', clearAll)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
   // Escape with the pointer held lets the pointer go, and a browser may not say the key was pressed: the pointer let go calls off the same.
-  document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas) cancel() })
+  let wasLocked = document.pointerLockElement === canvas
+  let programmaticUnlock = false
+  const escapeHearers = new Set<() => void>()
+  const nativeExitPointerLock = typeof document.exitPointerLock === 'function' ? document.exitPointerLock.bind(document) : null
+  if (nativeExitPointerLock) {
+    document.exitPointerLock = () => {
+      if (document.pointerLockElement) programmaticUnlock = true
+      nativeExitPointerLock()
+    }
+  }
+  document.addEventListener('pointerlockchange', () => {
+    const nowLocked = document.pointerLockElement === canvas
+    if (nowLocked) {
+      wasLocked = true
+      programmaticUnlock = false
+      return
+    }
+    if (!wasLocked) return
+    wasLocked = false
+    const wasProgrammatic = programmaticUnlock
+    programmaticUnlock = false
+    cancel()
+    if (wasProgrammatic || still() || top()?.solid || top()?.every) return
+    // Defer one tick so blur / visibilitychange / focus state has settled (e.g. Alt-Tab)
+    // and any synchronous Escape keydown in the same turn runs first.
+    setTimeout(() => {
+      if (document.hidden || !document.hasFocus()) return
+      if (document.pointerLockElement === canvas) return
+      for (const h of escapeHearers) h()
+    }, 0)
+  })
   canvas.addEventListener('mousedown', (e) => {
     pressTaken = false
     if (phone || still() || document.pointerLockElement !== canvas) return
@@ -522,7 +665,11 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   enableMultiTouchClicks(canvas)
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement !== canvas) return
-    turned(e.movementX * 0.0022, -e.movementY * 0.0022)
+    const opts = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
+    turned(
+      mouseDeltaRad(e.movementX, mousePrefs.sensitivity, opts),
+      mouseDeltaRad(-e.movementY, mousePrefs.sensitivity, opts),
+    )
   })
   addEventListener('wheel', (e) => { if (!written(e.target)) each((m) => m.wheel?.(e.deltaY)) }, { passive: true })
   // A phone: the left half of the screen is a stick to move by, the right half turns the head.
@@ -575,6 +722,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     },
     get device() { return device },
     onDevice(hear) { hearers.add(hear); return () => { hearers.delete(hear) } },
+    onPointerEscape(hear) { escapeHearers.add(hear); return () => { escapeHearers.delete(hear) } },
     rumble(telemetry: RumbleTelemetry | null) { pad.rumble(telemetry) },
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {
@@ -608,5 +756,19 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     get stickSide() { return stickSide },
     // (A thumb already down on the stick keeps steering until it is lifted: the side is for touches that come next. #383)
     set stickSide(side) { stickSide = side },
+    get sensitivity() { return mousePrefs.sensitivity },
+    set sensitivity(v: number) {
+      mousePrefs = { ...mousePrefs, sensitivity: clampMouseSensitivity(v) }
+      saveMousePrefs(mousePrefs, storage)
+    },
+    get zoomSensitivity() { return mousePrefs.zoomSensitivity },
+    set zoomSensitivity(v: number) {
+      mousePrefs = { ...mousePrefs, zoomSensitivity: clampZoomSensitivity(v) }
+      saveMousePrefs(mousePrefs, storage)
+    },
+    setZoomFov(zoomFovDeg: number | null, baseFovDeg = 70) {
+      activeZoomFov = zoomFovDeg !== null && Number.isFinite(zoomFovDeg) && zoomFovDeg > 0 ? zoomFovDeg : null
+      if (Number.isFinite(baseFovDeg) && baseFovDeg > 0) activeBaseFov = baseFovDeg
+    },
   }
 }

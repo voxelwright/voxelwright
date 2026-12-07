@@ -15,7 +15,7 @@
 //     Blends volumetric fog cleanly in linear HDR: `color = color * transmittance + inScatter`.
 import { FAR, NEAR, shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
-import { dtBlendAlpha } from './taa.ts'
+import { dtBlendAlpha } from './taa-config.ts'
 
 /** Default froxel grid dimensions (width x height x depth slices). */
 export const DEFAULT_FROXEL_DIMS: readonly [number, number, number] = [160, 90, 64]

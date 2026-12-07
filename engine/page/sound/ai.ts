@@ -544,6 +544,23 @@ export function createAiAudio(
     'world_scooter_bell',
     'world_scooter_boost',
     'world_scooter_thump',
+    'weapon_reload',
+    'weapon_dryfire',
+    'weapon_bolt',
+    'weapon_boom',
+    'headshot_dink',
+    'impact_steel',
+    'impact_concrete',
+    'impact_brick',
+    'impact_wood',
+    'impact_glass',
+    'impact_water',
+    'impact_flesh',
+    'npc_hit_male',
+    'npc_hit_female',
+    'npc_pain_male',
+    'npc_pain_female',
+    'police_shots_fired',
   ]
   let warmed = false
   const maybeWarmup = () => {
@@ -1198,19 +1215,29 @@ export function createAiAudio(
     sfxPlayed++
   }
 
+  const resolveSfxEntry = (cue: string): { key: string; entry: AiSfxEntry } | null => {
+    if (!manifest) return null
+    const direct = manifest.sfx[cue]
+    if (direct && direct.files.length) return { key: cue, entry: direct }
+    const alt = cue.startsWith('sfx/') ? cue.slice(4) : `sfx/${cue}`
+    const fallback = manifest.sfx[alt]
+    return fallback && fallback.files.length ? { key: alt, entry: fallback } : null
+  }
+
   const playSfx = (cue: string, o: AiSfxPlay): boolean => {
     if (mode !== 'ai' || !manifest) return false
-    const entry = manifest.sfx[cue]
-    if (!entry || !entry.files.length) return false
+    const resolved = resolveSfxEntry(cue)
+    if (!resolved) return false
+    const { key, entry } = resolved
 
     // Pick a variation different from the previous hit when multiple variations exist.
     let idx = 0
     if (entry.files.length > 1) {
-      const prev = lastVarIndex.get(cue) ?? -1
+      const prev = lastVarIndex.get(key) ?? -1
       idx = Math.floor(Math.random() * entry.files.length)
       if (idx === prev) idx = (idx + 1) % entry.files.length
     }
-    lastVarIndex.set(cue, idx)
+    lastVarIndex.set(key, idx)
 
     const file = entry.files[idx]
     let buf = touchBuffer(file)
@@ -1243,8 +1270,8 @@ export function createAiAudio(
       for (const bed of Object.values(manifest.beds)) void loadBuffer(bed.file)
     }
     for (const cue of cues) {
-      const entry = manifest.sfx[cue]
-      if (entry?.files?.[0]) void loadBuffer(entry.files[0])
+      const resolved = resolveSfxEntry(cue)
+      if (resolved?.entry.files[0]) void loadBuffer(resolved.entry.files[0])
     }
   }
 

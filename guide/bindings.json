@@ -136,7 +136,7 @@
   ".agents/skills/rendering/SKILL.md": {
     "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
     "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
-    "engine/page/taa.ts": "lines:^export const HALTON_COUNT",
+    "engine/page/taa-config.ts": "lines:^export const HALTON_COUNT",
     "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
     "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
     "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",

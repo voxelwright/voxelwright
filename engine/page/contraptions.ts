@@ -22,15 +22,8 @@ export const CONTRAPTION_MATERIAL = {
 
 export type ContraptionMaterial = (typeof CONTRAPTION_MATERIAL)[keyof typeof CONTRAPTION_MATERIAL]
 
-/** Breakable XPBD cable presets aligned with `engine/core/src/joints.rs::CableKind`. */
-export const CABLE_KIND = {
-  TrolleyWire: 'trolley_wire',
-  PowerLine: 'power_line',
-  AwningRope: 'awning_rope',
-  GuyCable: 'guy_cable',
-} as const
-
-export type CableKind = (typeof CABLE_KIND)[keyof typeof CABLE_KIND]
+import { CABLE_KIND, cableKindToCode, type CableKind } from './contraptions-cable.ts'
+export { CABLE_KIND, cableKindToCode, type CableKind } from './contraptions-cable.ts'
 
 /** Material weld strength defaults matching `support.rs` & `joints.rs` (cell-scale units). */
 export const MATERIAL_WELD_DEFAULTS: Readonly<Record<ContraptionMaterial, {
@@ -1361,15 +1354,7 @@ export function emptyPillarEvents(): DrainedPillarEvents {
   }
 }
 
-export function cableKindToCode(kind: CableKind): number {
-  switch (kind) {
-    case CABLE_KIND.TrolleyWire: return 0
-    case CABLE_KIND.PowerLine: return 1
-    case CABLE_KIND.AwningRope: return 2
-    case CABLE_KIND.GuyCable: return 3
-    default: assertNever(kind)
-  }
-}
+
 
 function readThermalPlumes(core: PillarWasmCore): ThermalPlumeRecord[] {
   if (!core.fire_thermal_plumes_query || !core.fire_thermal_plumes_ptr) return []

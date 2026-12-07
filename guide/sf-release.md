@@ -230,7 +230,7 @@ During page startup (`engine/page/main.ts`, `engine/page/march.ts`, `engine/page
 | `<out>/bay/wires.bin` | `SFWR` (`0x52574653`), version 1, span count, 28-byte records (`int32` endpoints A/B in 10 cm cells, `uint16` catenary sag in mm, `uint16` kind/radius flags) | `page/catenary-wires.ts` / `page/bay.ts` (`loadWireSpans`, `overheadWires`): compact pole-to-pole overhead catenary wire metadata exported from release L0 `SFST` trailers by `sf/wires.mjs` (`engine/bay/street_furniture.py` format). |
 | `<out>/bay/map.bin` | `MAP1` (`0x3150414d`), version 1 or 2 | `parseMap` in `page/nav-data.ts`: the minimap and GPS. Written by `sf/map.mjs`. |
 | `<out>/bay/places.json` | JSON (served Brotli-compressed via `worker.mjs`) | `page/neighborhood.ts`: street-snapped storefronts (with configurable parody brands from `sf/brands.json`) and civic plazas (`sf/plazas.json`). Written by `sf/places.mjs`. |
-| `<out>/bay/heroes.json` | JSON | Landmarks made by rule in the core |
+| `<out>/bay/heroes.json` | JSON | Landmarks made by rule in the core (`engine/core/src/heroes.rs`, sharing 10 cm Victorian moldings, dentil cornices, stained transoms, and 3D window interiors with ordinary SF residential facades via `engine/core/src/arch.rs`; `engine/page/march.ts` preserves painted `PLASTER` trim hues in `AUTOTILE` and renders overlapping shingle courses on `ROOFING`). |
 
 ## How a release stays fixed
 

@@ -44,7 +44,7 @@ export default defineConfig(({ mode }) => {
   }
   const world = mode === "world";
   const negotiate = !world && site.negotiateMarkdown;
-  const feedbackStorage = process.env.FEEDBACK_STORAGE === "on";
+  const feedbackR2 = process.env.FEEDBACK_R2 === "on" || process.env.FEEDBACK_STORAGE === "on";
   return {
     worker: {
       name: world ? "voxelwright" : "zahynailo",
@@ -72,15 +72,10 @@ export default defineConfig(({ mode }) => {
             entrypoint: "./world-worker.mjs",
             env: {
               ASSETS: bindings.assets(),
-              // D1/R2/Workers AI require R2 enabled on the account, provisioned resources, and matching CI token scopes.
-              // Gate behind FEEDBACK_STORAGE=on so world deploys succeed while storage is unprovisioned (/api/feedback returns 503 and clients queue offline).
-              ...(feedbackStorage
-                ? {
-                    FEEDBACK_DB: bindings.d1({ name: "voxelwright-feedback" }),
-                    FEEDBACK_R2: bindings.r2({ name: "voxelwright-feedback" }),
-                    AI: bindings.ai(),
-                  }
-                : {}),
+              FEEDBACK_DB: bindings.d1({ id: "3b394a2f-5733-4822-bc01-3be5bfc7e57d", name: "voxelwright-feedback" }),
+              AI: bindings.ai(),
+              // R2 requires one-time Dashboard activation on the Cloudflare account; enable FEEDBACK_R2=on once active.
+              ...(feedbackR2 ? { FEEDBACK_R2: bindings.r2({ name: "voxelwright-feedback" }) } : {}),
             },
           }
         : negotiate

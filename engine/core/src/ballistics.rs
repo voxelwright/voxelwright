@@ -938,6 +938,8 @@ pub enum BallisticEvent {
     BodyHit {
         body_id: u32,
         pos: [f32; 3],
+        /// Unit incoming travel direction of the projectile, shrapnel ray, or shaped-charge jet.
+        dir: [f32; 3],
         impulse: [f32; 3],
         energy: f32,
         is_pierce: bool,
@@ -1193,6 +1195,7 @@ fn bore_shaped_charge_jet(
             events.push(BallisticEvent::BodyHit {
                 body_id: tgt.id,
                 pos: add3(start_pos, scale3(d, hit.t_enter)),
+                dir: d,
                 impulse: scale3(d, impulse_mag),
                 energy,
                 is_pierce: true,
@@ -1428,6 +1431,7 @@ pub fn step_projectile(
                         events.push(BallisticEvent::BodyHit {
                             body_id: id,
                             pos: hit.pos,
+                            dir,
                             impulse,
                             energy: (old_energy - new_energy).max(0.0),
                             is_pierce: false,
@@ -1459,6 +1463,7 @@ pub fn step_projectile(
                         events.push(BallisticEvent::BodyHit {
                             body_id: id,
                             pos: hit.pos,
+                            dir,
                             impulse,
                             energy: energy_lost,
                             is_pierce: true,
@@ -1482,6 +1487,7 @@ pub fn step_projectile(
                         events.push(BallisticEvent::BodyHit {
                             body_id: id,
                             pos: hit.pos,
+                            dir,
                             impulse,
                             energy: old_energy,
                             is_pierce: false,
@@ -1838,6 +1844,7 @@ impl ShockwaveQueue {
                 events.push(BallisticEvent::BodyHit {
                     body_id: tgt.id,
                     pos: hit_pos,
+                    dir: s.dir,
                     impulse,
                     energy,
                     is_pierce: false,

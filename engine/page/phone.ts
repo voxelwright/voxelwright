@@ -1,7 +1,6 @@
 // Extensible GTA 6–inspired Handheld Smartphone OS for Voxelwright.
 // Designed so DoorSmash is the flagship app while any future apps/games register cleanly via `registerApp()`.
-// Opening the phone while driving puts the eye in the driver's seat where the seat view is offered (`alive.view(true)`,
-// living.ts `seat`, `?seat=1`); by touch it docks clear of the driving keys, the car and the road ahead of it
+// By touch while driving, it docks clear of the driving keys, the car and the road ahead of it
 // (`computeMobileDriveDock`, #255).
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
 import type { Hud } from './hud.ts'
@@ -59,7 +58,7 @@ export interface PhoneOptions {
   driving: () => boolean
   /** True when inside a map, settings drawer, radial wheel, or ask composer. */
   blocked: () => boolean
-  /** Hook called when phone opens/closes so main.ts can switch driving into first-person seat & set on-foot reading pose. */
+  /** Hook called when phone opens/closes so main.ts can set on-foot reading pose. */
   onOpenChange?: (open: boolean, driving: boolean) => void
   /** Optional sound synthesizer getter. */
   sound?: () => Sound | null

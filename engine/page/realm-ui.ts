@@ -7,7 +7,7 @@
 // when live WebGPU voxels adopt the `.vx-*` hooks (`?kit=plain` keeps it plain).
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from './weather.ts'
 import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
-import { bindUseButton, type Input } from './input.ts'
+import { bindUseButton, clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
@@ -16,7 +16,7 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { applyUiAccess, loadUiAccess, saveUiAccess, type ColorVisionMode, type UiAccessPrefs } from './hud-shell.ts'
+import { applyUiAccess, loadShooterPrefs, loadUiAccess, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 
 export interface RealmLookOptions {
@@ -128,6 +128,8 @@ export interface RealmPage extends RealmLookOptions {
   install?: { available(): boolean; prompt(): Promise<unknown>; subscribe(fn: () => void): () => void }
   /** Called when the Settings drawer opens or closes (for telemetry / crash breadcrumbs, #255). */
   onSettings?(open: boolean): void
+  /** Called when shooter combat preferences (such as opt-in hitmarkers) change in Settings. */
+  onShooterPrefs?(prefs: ShooterPrefs): void
   /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
   saved?: { forget(): void; playIntro(): void }
 }
@@ -938,6 +940,51 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   padding: 5px 7px 4px;
   font: 600 10px/1 var(--vx-mono);
 }
+#realm-sky .mouse-aim {
+  padding-block-end: 8px;
+  border-block-end: 1px solid var(--vx-hw-rule);
+}
+#realm-sky .aim-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#realm-sky .aim-lbl {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font: 600 11px/1.2 var(--vx-font);
+  color: var(--vx-hw-ink);
+}
+#realm-sky .aim-lbl small {
+  margin-inline-start: 6px;
+  font: 500 10px/1.1 var(--vx-mono);
+  color: var(--vx-hw-ink-dim);
+}
+#realm-sky .aim-ctl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+#realm-sky .esc-num {
+  inline-size: 5.2em;
+  min-block-size: 32px;
+  box-sizing: border-box;
+  padding: 2px 7px;
+  font: 600 max(16px, calc(16px * var(--vw-ui-scale, 1)))/1 var(--vx-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  color: var(--vx-hw-cyan);
+  background: #0a0e12;
+  border: 1px solid var(--vx-hw-rule);
+  border-radius: 4px;
+  box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.85) inset;
+}
+#realm-sky .esc-num:focus-visible {
+  outline: 2px solid var(--esc-accent, var(--vx-hw-cyan));
+  outline-offset: 1px;
+}
 
 /* ── Comfort tab: Hardware Finish Chips ── */
 #realm-sky .fin-chips {
@@ -1249,7 +1296,8 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
   #realm-sky .vx-toggle-group:not([data-vx-live]) > label:has(input:checked) {
     box-shadow: 0 0 0 2px var(--esc-accent, var(--vx-hw-cyan)), 0 0 0 1px #081214 inset;
   }
-  #realm-sky .limit-typed input.limit-fps {
+  #realm-sky .limit-typed input.limit-fps,
+  #realm-sky .esc-num {
     border-color: rgb(255 255 255 / 0.55);
   }
 }
@@ -1369,6 +1417,11 @@ export function realmControls(page: RealmPage) {
   html.dataset.vxFinish = currentFinish
   let uiAccess: UiAccessPrefs = loadUiAccess()
   applyUiAccess(uiAccess, html)
+  let shooterPrefs: ShooterPrefs = loadShooterPrefs()
+  const initSens = clampMouseSensitivity(page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY)
+  const initZoomSens = clampZoomSensitivity(page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
+  const initSensSlider = Math.max(0.1, Math.min(8, initSens))
+  const initZoomSlider = Math.max(0.2, Math.min(2.5, initZoomSens))
 
   const root = document.createElement('div')
   root.id = 'realm'
@@ -1503,6 +1556,28 @@ export function realmControls(page: RealmPage) {
 
             <!-- 3. CONTROLS -->
             <div class="esc-pane" id="esc-pane-controls" role="tabpanel" aria-labelledby="esc-tab-controls" hidden>
+              <div class="esc-field mouse-aim">
+                <div class="esc-field-hdr"><h2>Mouse &amp; Aim</h2></div>
+                <div class="aim-row">
+                  <label class="aim-lbl" for="sens-num"><span>Sensitivity<small>m_yaw 0.022°</small></span></label>
+                  <div class="aim-ctl">
+                    ${sliderMarkup(`<input class="sens-range" type="range" min="0.1" max="8" step="0.05" value="${initSensSlider}" aria-label="Mouse sensitivity">`, 'cyan')}
+                    <input id="sens-num" class="sens-num esc-num" type="number" inputmode="decimal" min="0.05" max="20" step="any" value="${initSens}" aria-label="Mouse sensitivity value">
+                  </div>
+                </div>
+                <div class="aim-row">
+                  <label class="aim-lbl" for="zoom-sens-num"><span>Zoom ratio<small>Scoped FOV scale</small></span></label>
+                  <div class="aim-ctl">
+                    ${sliderMarkup(`<input class="zoom-sens-range" type="range" min="0.2" max="2.5" step="0.05" value="${initZoomSlider}" aria-label="Zoom sensitivity ratio">`, 'cyan')}
+                    <input id="zoom-sens-num" class="zoom-sens-num esc-num" type="number" inputmode="decimal" min="0.1" max="5" step="any" value="${initZoomSens}" aria-label="Zoom sensitivity ratio value">
+                  </div>
+                </div>
+                <label class="vx-toggle">
+                  <span class="esc-toggle-copy"><strong>Hitmarkers (opt-in)</strong><small>Flash brief tick on confirmed hits (off by default)</small></span>
+                  <input type="checkbox" role="switch" class="acc-hitmarkers"${shooterPrefs.combatHitmarkers ? ' checked' : ''}>
+                  <span class="vx-switch"></span>
+                </label>
+              </div>
               <div class="bind-head">
                 <h2>Key bindings</h2>
                 <button class="vx-hw-key esc-reset-keys" type="button" title="Restore all default key bindings">Reset all keys</button>
@@ -1766,6 +1841,55 @@ export function realmControls(page: RealmPage) {
       e.stopPropagation()
       selectTab(TABS[next].id, true)
     }
+  })
+
+  // ── Mouse sensitivity, zoom ratio & opt-in hitmarkers (CONTROLS tab) ──
+  const sensRange = $<HTMLInputElement>('input.sens-range')
+  const sensNum = $<HTMLInputElement>('input.sens-num')
+  const zoomSensRange = $<HTMLInputElement>('input.zoom-sens-range')
+  const zoomSensNum = $<HTMLInputElement>('input.zoom-sens-num')
+  const accHitmarkers = $<HTMLInputElement>('input.acc-hitmarkers')
+  syncSliderVisual(sensRange)
+  syncSliderVisual(zoomSensRange)
+
+  const applySensitivity = (raw: number, syncNum: boolean) => {
+    const clamped = clampMouseSensitivity(raw)
+    page.controls.sensitivity = clamped
+    sensRange.value = String(Math.max(0.1, Math.min(8, clamped)))
+    syncSliderVisual(sensRange)
+    if (syncNum) sensNum.value = String(clamped)
+    kit?.refresh?.(sensRange.closest('.vx-slider')!)
+  }
+  const applyZoomSensitivity = (raw: number, syncNum: boolean) => {
+    const clamped = clampZoomSensitivity(raw)
+    page.controls.zoomSensitivity = clamped
+    zoomSensRange.value = String(Math.max(0.2, Math.min(2.5, clamped)))
+    syncSliderVisual(zoomSensRange)
+    if (syncNum) zoomSensNum.value = String(clamped)
+    kit?.refresh?.(zoomSensRange.closest('.vx-slider')!)
+  }
+  sensRange.addEventListener('input', () => applySensitivity(Number(sensRange.value), true))
+  sensNum.addEventListener('input', () => {
+    const n = Number(sensNum.value)
+    if (Number.isFinite(n) && n > 0) applySensitivity(n, false)
+  })
+  sensNum.addEventListener('change', () => {
+    const n = Number(sensNum.value)
+    applySensitivity(Number.isFinite(n) && n > 0 ? n : (page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY), true)
+  })
+  zoomSensRange.addEventListener('input', () => applyZoomSensitivity(Number(zoomSensRange.value), true))
+  zoomSensNum.addEventListener('input', () => {
+    const n = Number(zoomSensNum.value)
+    if (Number.isFinite(n) && n > 0) applyZoomSensitivity(n, false)
+  })
+  zoomSensNum.addEventListener('change', () => {
+    const n = Number(zoomSensNum.value)
+    applyZoomSensitivity(Number.isFinite(n) && n > 0 ? n : (page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY), true)
+  })
+  accHitmarkers.addEventListener('change', () => {
+    shooterPrefs = { combatHitmarkers: accHitmarkers.checked }
+    saveShooterPrefs(shooterPrefs)
+    page.onShooterPrefs?.(shooterPrefs)
   })
 
   // ── Key Rebinding table (CONTROLS tab, wired to actions.ts) ──
@@ -2231,6 +2355,7 @@ export function realmControls(page: RealmPage) {
 
   // ── Open / Close with critically damped single entrance, focus trap & focus restore ──
   let previousFocus: HTMLElement | null = null
+  let leaveSettings: (() => void) | null = null
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
     if (on) {
@@ -2249,6 +2374,12 @@ export function realmControls(page: RealmPage) {
     fold.setAttribute('aria-expanded', String(!on))
     root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
+    if (isOpen && !html.classList.contains('first')) {
+      leaveSettings ??= page.controls.push({ name: 'settings', solid: true, text: true, still: true })
+    } else if (!isOpen) {
+      leaveSettings?.()
+      leaveSettings = null
+    }
     if (!wasOpen && isOpen && !isReducedMotion()) {
       panel.classList.add('esc-entering')
       backdrop.classList.add('esc-entering')
@@ -2286,6 +2417,17 @@ export function realmControls(page: RealmPage) {
   backdrop.addEventListener('click', () => putAway())
 
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
+  let openedByUnlockAt = 0
+  page.controls.onPointerEscape?.(() => {
+    if (!panel.hidden || coarse.matches) return
+    if (document.querySelector('dialog[open], [popover]:popover-open')) return
+    if (document.documentElement.classList.contains('phone-open')) return
+    const active = document.activeElement
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    openedByUnlockAt = performance.now()
+    opened()
+  })
+
   addEventListener('keydown', (e) => {
     if (panel.hidden) {
       if ((e.key === 'Escape' || e.code === 'Escape') && !e.repeat && !e.defaultPrevented && !coarse.matches) {
@@ -2298,6 +2440,11 @@ export function realmControls(page: RealmPage) {
     }
     if (listeningId !== null) return
     if (e.key === 'Escape' || e.code === 'Escape') {
+      if (performance.now() - openedByUnlockAt < 50) {
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
       if (document.querySelector('#first-credits:popover-open')) return
       e.preventDefault()
       e.stopPropagation()
@@ -2421,6 +2568,13 @@ export function realmControls(page: RealmPage) {
     sky, root, get kit() { return kit },
     /** Whether the Settings panel is currently visible. */
     get settingsOpen() { return !panel.hidden },
+    /** Current opt-in shooter preferences (`combatHitmarkers`). */
+    get shooterPrefs() { return shooterPrefs },
+    /** Syncs shooter preferences in the Settings UI when toggled externally. */
+    syncShooterPrefs(next: ShooterPrefs) {
+      shooterPrefs = { combatHitmarkers: Boolean(next.combatHitmarkers) }
+      accHitmarkers.checked = shooterPrefs.combatHitmarkers
+    },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */
     modes: mode,
     /** Folds the console behind its gear key, on a wide page too, or opens it. */

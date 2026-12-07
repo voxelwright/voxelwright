@@ -32,13 +32,14 @@ import {
   MAX_CLUSTER_LIGHTS,
   clusterLightsBindings,
   clusterZToDepth,
-  createClusteredLights,
   depthToClusterZ,
-  type ClusterCameraParams,
-  type ClusterLightKind,
-  type ClusterTimingWrites,
-  type ClusteredLights,
-  type ClusteredLightsStats,
+} from './march-shade-wgsl.ts'
+import type {
+  ClusterCameraParams,
+  ClusterLightKind,
+  ClusterTimingWrites,
+  ClusteredLights,
+  ClusteredLightsStats,
 } from './lights-cluster.ts'
 
 export {
@@ -596,7 +597,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     initClustered(maxLights = MAX_CLUSTER_LIGHTS) {
       if (clustered !== null) return Promise.resolve(clustered)
       if (clusterInitPromise !== null) return clusterInitPromise
-      clusterInitPromise = createClusteredLights(device, maxLights).then((c) => {
+      clusterInitPromise = import('./lights-cluster.ts').then(({ createClusteredLights }) => createClusteredLights(device, maxLights)).then((c) => {
         const bgl = device.createBindGroupLayout({
           label: 'local-lights-cluster-bgl',
           entries: [

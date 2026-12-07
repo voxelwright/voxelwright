@@ -493,7 +493,7 @@ export function hud(input: Input): Hud {
         return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
       }
       const clear = [...document.querySelectorAll('[data-hud-clear]')].map(visibleRect).filter((b): b is HudRect => b !== null)
-      const chromeSel = '#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+      const chromeSel = '#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
       const chrome = [...document.querySelectorAll(chromeSel)].map(visibleRect).filter((b): b is HudRect => b !== null)
       const aimBox = (() => { const a = document.querySelector('#aim'); return a ? visibleRect(a) : null })()
       const bodies = avoid ?? []

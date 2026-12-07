@@ -24,6 +24,11 @@ export const TOOL_ICONS: Record<string, string> = {
   // magnifying glass (#255).
   Lightsaber: '<rect x="2" y="13" width="16" height="6" rx="2"/><rect x="17" y="12" width="3" height="8" rx="1"/><rect x="21" y="14.5" width="40" height="3" rx="1.5"/><rect x="19" y="13.5" width="43" height="5" rx="2.5" fill-opacity=".35"/>',
   Rifle: '<path d="M2 16l8-4h30v-2h14v2h8v4H40l-4 3h-8l-3 6h-6l2-6H10l-8 3z"/><rect x="28" y="7" width="8" height="3" rx="1"/>',
+  'Six-Seven Pistol': '<path d="M10 10h38v5H27l-3 12h-8l3-12h-9z"/><rect x="16" y="8" width="26" height="3" rx="1"/>',
+  'Deagle .50': '<path d="M8 9h44v6H29l-4 13H15l4-13H8z"/><path d="M20 7h28v3H20z"/>',
+  'Mac-10': '<rect x="14" y="10" width="24" height="8" rx="1.5"/><rect x="38" y="12" width="16" height="3" rx="1"/><rect x="22" y="18" width="6" height="12" rx="1"/><path d="M14 12H6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
+  AK47: '<path d="M2 16l10-4h28v-2h12v2h10v3H42l-4 3h-7l3 9h-6l-4-9h-6l-2 6h-5l2-6H10l-8 3z"/><rect x="26" y="8" width="12" height="2.5" rx="1"/>',
+  AWP: '<path d="M2 17l11-4h22v-1.5h26v2.5H40l-5 3h-9l-3 5h-6l2-5H10l-8 3z"/><rect x="18" y="6.5" width="18" height="3.5" rx="1.2"/><rect x="24" y="10" width="2" height="2.5"/><rect x="31" y="10" width="2" height="2.5"/>',
   Rocket: '<rect x="6" y="11" width="44" height="9" rx="2"/><path d="M50 9h6l4 6.5-4 6.5h-6z"/><rect x="18" y="20" width="5" height="8" rx="1"/><path d="M6 12L1 9v13l5-3z" fill-opacity=".55"/>',
   Laser: '<rect x="2" y="12" width="18" height="8" rx="2"/><path d="M20 15h18l10-10 2 2-10 10 2 2H20z"/><path d="M48 5l12 22" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none" stroke-opacity=".6"/>',
   Grapple: '<path d="M4 28C14 20 26 14 40 12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><path d="M44 4v18M44 22c-5 0-8-3-8-7M44 22c5 0 8-3 8-7M44 4l-4 4M44 4l4 4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>',
@@ -195,7 +200,8 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
     b.setAttribute('aria-label', of ? `${name}, ${of}` : name)
     const pic = icon ? `<svg viewBox="0 0 64 32" aria-hidden="true">${icon}</svg>` : `<span class="glyph" aria-hidden="true"></span>`
     // (Where it is among its slot's tools goes on a line of its own under the name: beside it, it widened the wedge's label into its neighbour's.)
-    b.innerHTML = `${pic}<span class="label"><span class="n">${i + 1}</span><span class="name"></span></span>${of ? '<span class="of"></span>' : ''}`
+    const slotKey = i < 9 ? String(i + 1) : i === 9 ? '0' : i === 10 ? '-' : i === 11 ? '=' : String(i + 1)
+    b.innerHTML = `${pic}<span class="label"><span class="n">${slotKey}</span><span class="name"></span></span>${of ? '<span class="of"></span>' : ''}`
     b.querySelector('.name')!.textContent = name
     if (of) b.querySelector('.of')!.textContent = of
     if (!icon) b.querySelector('.glyph')!.textContent = name.slice(0, 1).toUpperCase()
@@ -205,7 +211,7 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
     b.type = 'button'
     b.className = 'slot'
     b.dataset.i = String(i)
-    b.setAttribute('aria-keyshortcuts', i < 9 ? String(i + 1) : '')
+    b.setAttribute('aria-keyshortcuts', i < 9 ? String(i + 1) : i === 9 ? '0' : i === 10 ? '-' : i === 11 ? '=' : '')
     paint(b, i)
     b.style.left = `${50 + Math.cos(mid(i)) * band * 50}%`
     b.style.top = `${50 + Math.sin(mid(i)) * band * 50}%`

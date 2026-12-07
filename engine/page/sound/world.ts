@@ -464,7 +464,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     markAcousticsDirty() { roomDirty = true },
     /** A tool was used and this is what it met (what the page's tools return): the stuff struck answers. */
     used(tool: string, hit: { at: readonly [number, number, number]; material: number } | null | undefined) {
-      if (tool === 'Cannon') { voice.play(WORLD.shot, { force: 0.9, reach: 20 }); return }
+      if (tool === 'Cannon') { combat.cannonFire({ force: 0.9, reach: 20 }); return }
       if (!hit) return
       const own = things?.hit(hit.at), ownBreak = things?.breaks(hit.at)
       const name = MATERIALS[hit.material] ?? 'brick', vary = { size: 0.9 + 0.2 * Math.random(), force: 0.75 + 0.2 * Math.random() }
@@ -481,7 +481,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       count.tellings++; count.moved += told.moves.length
       for (const b of told.bursts) blast(b.at, b.radius)
       if (told.edits.length > 0 || told.bursts.length > 0) roomDirty = true
-      for (const d of told.dust) if ((d.kind & 15) === 11 && d.amount > 2) voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.4 + d.amount / 40), reach: 8 })
+      let glassPlayed = 0
+      for (const d of told.dust) {
+        if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3) {
+          glassPlayed++
+          voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8 })
+        }
+      }
       // Real impacts reported by the core for living things (people bumping into cars/walls, or cars hitting walls, kerbs, props, or each other).
       for (const l of told.live) living.set(l.id, now)
       for (const s of told.struck) {
