@@ -958,6 +958,10 @@ const UNIFORM_BYTES = 64
 /** Minimal Linear HDR source accepted by `glow`: satisfied by both `Offscreen` and TAA's native-res resolved output. */
 export type GlowSource = Pick<Offscreen, 'texture' | 'color' | 'size'> & {
   readonly allocSize?: readonly [number, number]
+  /** Active render resolution that sizes the bloom pyramid (#704); defaults to `size`. */
+  readonly bloomSize?: readonly [number, number]
+  /** Grow-only backing bound for the bloom pyramid (#704); defaults to `allocSize ?? size`. */
+  readonly bloomAllocSize?: readonly [number, number]
 }
 
 type V3 = [number, number, number]
@@ -1285,7 +1289,13 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     device.createBindGroup({ layout, entries: [{ binding: 0, resource: picture }, { binding: 1, resource: sampler }, { binding: 2, resource: spread }, { binding: 3, resource: { buffer: uniforms } }] })
 
   const keep = (from: GlowSource): { k: Kept; binds: GPUBindGroup[] } => {
-    const alloc = from.allocSize ?? from.size
+    const srcAlloc = from.allocSize ?? from.size
+    const bAlloc = from.bloomAllocSize ?? srcAlloc
+    const bSize = from.bloomSize ?? from.size
+    const alloc: readonly [number, number] = [
+      Math.min(srcAlloc[0], Math.max(bAlloc[0], bSize[0])),
+      Math.min(srcAlloc[1], Math.max(bAlloc[1], bSize[1])),
+    ]
     const needGrow = !kept || alloc[0] > kept.alloc[0] || alloc[1] > kept.alloc[1]
     if (needGrow) {
       const nextAlloc: readonly [number, number] = kept
@@ -1841,9 +1851,14 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const alloc = workSrc.allocSize ?? workSrc.size
     const srcUvX = srcW / alloc[0], srcUvY = srcH / alloc[1]
     const srcStepX = 1 / alloc[0], srcStepY = 1 / alloc[1]
+    // Size the bloom pyramid to the render resolution (#704) so sub-native scaling cuts bloom fill-rate & VRAM too,
+    // while still reading the temporally-stable resolved HDR image.
+    const bloomW = Math.max(1, Math.min(srcW, Math.round(workSrc.bloomSize?.[0] ?? srcW)))
+    const bloomH = Math.max(1, Math.min(srcH, Math.round(workSrc.bloomSize?.[1] ?? srcH)))
+    const brightStepX = srcUvX / bloomW, brightStepY = srcUvY / bloomH
 
-    const qW = Math.max(1, Math.min(k.quarter[0], Math.ceil(srcW / 4)))
-    const qH = Math.max(1, Math.min(k.quarter[1], Math.ceil(srcH / 4)))
+    const qW = Math.max(1, Math.min(k.quarter[0], Math.ceil(bloomW / 4)))
+    const qH = Math.max(1, Math.min(k.quarter[1], Math.ceil(bloomH / 4)))
     const qUvX = qW / k.quarter[0], qUvY = qH / k.quarter[1]
     const qStepX = 1 / k.quarter[0], qStepY = 1 / k.quarter[1]
     const qActive: readonly [number, number] = [qW, qH]
@@ -1872,7 +1887,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }
 
     // 0: bright extraction (Karis average; albedo-preserving when surfaceAux is bound) -> quarter[0]
-    writeU(0, srcStepX, srcStepY, night, 0, fastWeight, slowExposure, lower, upper, srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), 1, 1, exposure)
+    writeU(0, brightStepX, brightStepY, night, 0, fastWeight, slowExposure, lower, upper, srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), 1, 1, exposure)
     // 1, 2: separable blur on quarter[0] <-> quarter[1]
     writeU(1, qStepX, 0, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
     writeU(2, 0, qStepY, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
@@ -1921,7 +1936,10 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     } else {
       pass(encoder, bright, binds[0], k.views[0], false, qActive)
     }
-    for (let twice = 0; twice < 2; twice++) {
+    // One separable blur pass at render scale <= ~0.78 matches the physical screen-space sigma of two passes at native
+    // (sigma_1 / 0.70 ≈ sqrt(2) * sigma_1) and halves the quarter-res blur cost (#704).
+    const blurPasses = bloomW * 1.28 <= srcW || bloomH * 1.28 <= srcH ? 1 : 2
+    for (let twice = 0; twice < blurPasses; twice++) {
       pass(encoder, blur, binds[1], k.views[1], false, qActive)
       pass(encoder, blur, binds[2], k.views[0], false, qActive)
     }

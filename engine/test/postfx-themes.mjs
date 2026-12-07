@@ -681,6 +681,41 @@ struct DvOut {
     const bloomHaloG = nightBloomPx[haloI + cG] / 255
     const bloomHaloB = nightBloomPx[haloI + cB] / 255
 
+    // Render-resolution bloom sizing (#704): bloom scratch allocates at bloomAllocSize (render backing cap)
+    // and blooms at bloomSize while still compositing onto full output size with intact crimson lamp halo.
+    let fullBloomBytes = 0
+    let scaledBloomBytes = 0
+    let scaledHaloR = 0, scaledHaloG = 0, scaledHaloB = 0
+    {
+      const gFull = await glowMod.glow(gpu)
+      const b0 = gpu.ledger.snapshot().textureBytes
+      const enc0 = device.createCommandEncoder()
+      gFull(enc0, { ...srcA, bloomSize: [W, H], bloomAllocSize: [W, H] }, outView, 0, 0, [1.0, 0.0], 0.85, [1, 1, 1], 0, 0, null, depthView, null, {
+        theme: 'natural',
+        buffers,
+        albedoPreserveBloom: true,
+      })
+      device.queue.submit([enc0.finish()])
+      fullBloomBytes = gpu.ledger.snapshot().textureBytes - b0
+      gFull.destroy()
+
+      const gScaled = await glowMod.glow(gpu)
+      const b1 = gpu.ledger.snapshot().textureBytes
+      const enc1 = device.createCommandEncoder()
+      gScaled(enc1, { ...srcA, bloomSize: [W >> 1, H >> 1], bloomAllocSize: [W >> 1, H >> 1] }, outView, 0, 0, [1.0, 0.0], 0.85, [1, 1, 1], 0, 0, null, depthView, null, {
+        theme: 'natural',
+        buffers,
+        albedoPreserveBloom: true,
+      })
+      device.queue.submit([enc1.finish()])
+      scaledBloomBytes = gpu.ledger.snapshot().textureBytes - b1
+      const scaledBloomPx = await readRgba8(outTex)
+      scaledHaloR = scaledBloomPx[haloI + cR] / 255
+      scaledHaloG = scaledBloomPx[haloI + cG] / 255
+      scaledHaloB = scaledBloomPx[haloI + cB] / 255
+      gScaled.destroy()
+    }
+
     // ── Test 5: True McGuire Velocity-Tile Per-Object Motion Blur + Reduced-Motion / Cut Guards ────
     renderScene(1, { velPx: 18 })
     // 5a: Motion blur OFF baseline
@@ -1027,6 +1062,7 @@ struct DvOut {
       ink: { spCornerInk, spInteriorL, spInteriorR, spSkyEdgeInk, spSkyOutside, spOnePxCheck, bpCornerInk, bpInteriorL, bpOnePxCheck },
       worldLockDiff,
       bloomHalo: { r: bloomHaloR, g: bloomHaloG, b: bloomHaloB },
+      renderResBloom: { fullBytes: fullBloomBytes, scaledBytes: scaledBloomBytes, r: scaledHaloR, g: scaledHaloG, b: scaledHaloB },
       motionBlur: { mbStaticMaxDiff, mbTrailOff, mbTrailOn, mbReducedMaxDiff, mbCutMaxDiff },
       dof: { maxFgRedBleed, maxFgSharpDiff, dofBgContrastOff, dofBgContrastOn, streakOffLuma, streakOnLuma },
       easu: { visRmse: easuVisStats.rmse, plainRmse: easuPlainStats.rmse, nonFinite: easuVisStats.nonFinite },
@@ -1074,6 +1110,16 @@ struct DvOut {
     report.bloomHalo.r > report.bloomHalo.g * 1.15 &&
     report.bloomHalo.r > report.bloomHalo.b * 1.20,
     `Test 4 (3D world-locked grain & albedo-preserving bloom): ghibli shiftDiff=${report.worldLockDiff.toFixed(4)}, bloomHaloRGB=[${report.bloomHalo.r.toFixed(3)},${report.bloomHalo.g.toFixed(3)},${report.bloomHalo.b.toFixed(3)}]`,
+  )
+
+  const rb = report.renderResBloom
+  check(
+    rb.fullBytes > 0 &&
+    rb.scaledBytes > 0 &&
+    rb.scaledBytes <= rb.fullBytes * 0.40 &&
+    rb.r > rb.g * 1.15 &&
+    rb.r > rb.b * 1.20,
+    `Test 4b (render-res bloom sizing, #704): scaledBytes=${rb.scaledBytes} vs fullBytes=${rb.fullBytes} (${(rb.scaledBytes / Math.max(1, rb.fullBytes)).toFixed(2)}x), haloRGB=[${rb.r.toFixed(3)},${rb.g.toFixed(3)},${rb.b.toFixed(3)}]`,
   )
 
   const mb = report.motionBlur
