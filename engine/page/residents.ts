@@ -36,8 +36,8 @@ export interface Resident {
   glance: number
 }
 
-/** Something that broke with a bang: where, how big (a blast's radius in cells), and when on the shared clock. */
-export interface Shock { at: readonly [number, number, number]; radius: number; t: number }
+/** Something that broke with a bang or startled the street: where, how big (cells), when on the shared clock, and optional `'gunshot'` kind (panic/traffic alert only, no craters or car toss). */
+export interface Shock { at: readonly [number, number, number]; radius: number; t: number; kind?: 'blast' | 'gunshot' }
 
 /** A block of the town (city.rs BLOCK_X, BLOCK_Z, STREET). */
 const BLOCK_X = 1280, BLOCK_Z = 800, STREET = 140
@@ -170,7 +170,7 @@ function startle(land: Land, seed: number, t: number, shocks: readonly Shock[], 
     if (age < 0 || age > SHAKEN) continue
     where(shock.t)
     const far = Math.hypot(W.x - shock.at[0], W.z - shock.at[2], land.feet_at(Math.round(W.x), Math.round(W.z)) + 9 - shock.at[1])
-    const close = far < shock.radius * 2.5 + 10
+    const close = shock.kind === 'gunshot' ? false : far < shock.radius * 2.5 + 10
     if (!close && far >= shock.radius * 6 + 60) continue
     const held = close ? 4.4 + 1.6 * chance(seed, 31) : 1.2 + 0.9 * chance(seed, 31)
     if (age < held) {

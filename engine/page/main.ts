@@ -18,8 +18,8 @@ import { createAvbdRubble, type AvbdRubble } from './avbd-rubble.ts'
 import { createCombatTools, hasMeleeExports, type CableAnchor, type CombatTools, type RayHit, type ToolName, type WeaponHolder } from './combat-tools.ts'
 import { weaponPose } from './weapon-pose.ts'
 import { SportsWasm } from './sports-court.ts'
-import { RagdollLiveController, type RagdollMoverCallbacks, type HitOrBlast } from './ragdoll-live.ts'
-import { BONE } from './ragdoll-bridge.ts'
+import { RagdollLiveController, raycastFolkBones, resolveShotImpact, type RagdollMoverCallbacks, type HitOrBlast, type HitOptions, type ShotWeapon } from './ragdoll-live.ts'
+import { BONE, RAGDOLL_MODE } from './ragdoll-bridge.ts'
 import { strikePedestrians } from './vehicle-pedestrian.ts'
 import type { CombatSound } from './sound/combat.ts'
 import {
@@ -1201,9 +1201,12 @@ async function main() {
   /** The people seen in the last frame, by their seed (#166): who a vehicle or a blow can knock down. */
   const folkSeen = new Map<number, Person>()
   /** Whoever has gone limp is drawn as their ragdoll lies (ragdoll-live.ts), until they are up again. */
-  const ragdolls = new RagdollLiveController(), limp = new Map<number, number>()
-  /** How long someone may lie before they are drawn walking again, whatever their ragdoll does (s). */
+  interface LimpEntry { age: number; ko: boolean; token: number; at: [number, number, number] }
+  const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => soloSimTime * 1000 }), limp = new Map<number, LimpEntry>()
+  let limpToken = 0
+  /** How long a non-KO ragdoll may lie before it is retired if unable to get up (s, sim clock), and how far away a KO'd ragdoll must be before retiring (cells). */
   const LIMP_LONGEST = 25
+  const KO_RETIRE_DIST = 600
   let phoneOs: PhoneOS | null = null
   let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
@@ -1241,8 +1244,8 @@ async function main() {
     const list = src(v, s)
     social?.observeLocal(list)
     for (const p of list) folkSeen.set(p.seed, p)
-    if (!limp.size) return list
-    return list.map((p) => { const ragdollPose = limp.has(p.seed) ? ragdolls.poseFor(p.seed) : undefined; return ragdollPose ? { ...p, ragdollPose } : p })
+    if (!limp.size && !ragdolls.activeCount) return list
+    return list.map((p) => { const ragdollPose = ragdolls.poseFor(p.seed); return ragdollPose ? { ...p, ragdollPose } : p })
   }
   const lively = !!LOCAL?.street && query.get('street') !== '0'
   if (!stageWorkbench && query.get('people') !== '0' && !LOCAL?.street && !WORLD?.release) folk.from.push(observeNpcFolk(townsfolk(core, () => (worldHour ? worldHour() : hour ?? 11), () => march.rain, () => folkClock.now(), shocks, takenOff, () => inTheWay()), true))
@@ -4540,6 +4543,19 @@ async function main() {
     return { at, ...hit }
   }
 
+  /** Acoustic/visual gunfire shock for nearby crowds and traffic (distinct from cratering blast shocks, #859). */
+  const emitGunshotShock = (at: readonly number[], radius: number) => {
+    if (far || resetInProgress) return
+    const t = folkClock.now()
+    for (let i = shocks.length - 1; i >= Math.max(0, shocks.length - 8); i--) {
+      const prev = shocks[i]
+      if (prev.kind !== 'gunshot') continue
+      const dtShock = t - prev.t
+      if (dtShock >= 0 && dtShock < 0.35 && Math.hypot(prev.at[0] - at[0], prev.at[1] - at[1], prev.at[2] - at[2]) < 60) return
+    }
+    shocks.push({ at: [at[0], at[1], at[2]], radius, t, kind: 'gunshot' })
+  }
+
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
   const shoot = () => {
     if (resetInProgress || blockIfShielded()) return
@@ -4547,6 +4563,8 @@ async function main() {
     const h = weaponHolder()
     let from: [number, number, number]
     let vel: [number, number, number]
+    let aimDir: [number, number, number]
+    let cannonReach = 1200
     if (h) {
       const d = v.forward
       const minAhead = Math.max(0, (h.feet[0] - v.eye[0]) * d[0] + (h.feet[1] + 13 - v.eye[1]) * d[1] + (h.feet[2] - v.eye[2]) * d[2] + 8)
@@ -4554,14 +4572,20 @@ async function main() {
       if (hit && hit.dist < minAhead) hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, 1200 - minAhead)
       const target: V3 = hit ? [hit.pos[0], hit.pos[1], hit.pos[2]] : [v.eye[0] + d[0] * 1200, v.eye[1] + d[1] * 1200, v.eye[2] + d[2] * 1200]
       from = [h.feet[0] + d[0] * 10, h.feet[1] + 13 + d[1] * 10, h.feet[2] + d[2] * 10]
-      const aimDir = unitV([target[0] - from[0], target[1] - from[1], target[2] - from[2]])
+      const toTarget = [target[0] - from[0], target[1] - from[1], target[2] - from[2]]
+      cannonReach = hit ? Math.hypot(toTarget[0], toTarget[1], toTarget[2]) : 1200
+      aimDir = unitV(toTarget)
       vel = [aimDir[0] * 420, aimDir[1] * 420, aimDir[2] * 420]
     } else {
       from = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
-      vel = [v.forward[0] * 420, v.forward[1] * 420, v.forward[2] * 420]
+      aimDir = unitV(v.forward)
+      cannonReach = rayHit(from, aimDir, 1200)?.dist ?? 1200
+      vel = [aimDir[0] * 420, aimDir[1] * 420, aimDir[2] * 420]
     }
     telemetry?.edit({ op: 'shoot', from, speed: vel, radius: 4 })
     mover.postMessage({ ball: { from, speed: vel, radius: 4, kind: 12 | (5 << 8) } } satisfies Ask)
+    emitGunshotShock(from, 34)
+    shootFolk(from, aimDir, cannonReach, 'cannon')
     // Until the answer says how many bodies there are, there is at least this one to move.
     bodies = Math.max(bodies, 1)
   }
@@ -4661,10 +4685,15 @@ async function main() {
     }
     if (runs.length) { telemetry?.noteUnreplayableEdit('carveCells'); make(rows(Int32Array.from(runs), box as [number, number, number, number, number, number]), [cells[0], cells[1], cells[2]]) }
   }
-  /** What a person is told when they go limp (ragdoll-live.ts): made and struck by the mover. */
+  /** What a person is told when they go limp (ragdoll-live.ts): made, struck, and reflex-driven on the mover worker (#166, #859). */
   const limbs: RagdollMoverCallbacks = {
     ragdollSpawn: (feet) => far || resetInProgress ? 0 : new Promise<number>((done) => { ragdollMade.push(done); mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2]] } satisfies Ask); bodies = Math.max(bodies, 1) }),
     ragdollHit: (id, bone, impulse, cut) => { if (resetInProgress) return false; mover.postMessage({ ragdollHit: { id, bone, impulse: [impulse[0], impulse[1], impulse[2]], cut } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+    ragdollEnableReflexes: (id) => { if (far || resetInProgress) return false; mover.postMessage({ ragdollEnableReflexes: id } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+    ragdollBlastCover: (id, blastPos, intensity) => { if (far || resetInProgress) return false; mover.postMessage({ ragdollBlastCover: { id, blastPos: [blastPos[0], blastPos[1], blastPos[2]], intensity } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+    ragdollGrab: (id, hand, anchorPos) => { if (far || resetInProgress) return false; mover.postMessage({ ragdollGrab: { id, hand, anchorPos: [anchorPos[0], anchorPos[1], anchorPos[2]] } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+    ragdollReleaseGrab: (id, hand) => { if (far || resetInProgress) return false; mover.postMessage({ ragdollReleaseGrab: { id, hand } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+    ragdollStandUp: (id) => { if (far || resetInProgress) return false; mover.postMessage({ ragdollStandUp: id } satisfies Ask); bodies = Math.max(bodies, 1); return true },
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false },
   }
@@ -4695,36 +4724,72 @@ async function main() {
   /** The most people down at once. */
   const LIMP_MOST = 12
   const localRagdolls = !far && query.get('ragdolls') !== '0'
-  const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast) => {
-    const seed = p.seed, at = performance.now()
-    limp.set(seed, at)
-    const failed = () => { if (limp.get(seed) === at && !ragdolls.poseFor(seed)) limp.delete(seed) }
-    void ragdolls.onHitOrBlast(seed, p.at, impulse, hit, limbs).then((done) => { if (!done) failed() }, failed)
+  /** Ensures a slot is free for `seed`, evicting the oldest/farthest KO'd ragdoll if at cap (`LIMP_MOST`). */
+  const ensureLimpSlot = (seed: number): boolean => {
+    if (limp.has(seed) || limp.size < LIMP_MOST) return true
+    const eye = view().eye
+    let evictSeed: number | null = null
+    let evictScore = -Infinity
+    for (const [s, e] of limp) {
+      if (!e.ko && e.age <= LIMP_LONGEST) continue
+      const d = Math.hypot(e.at[0] - eye[0], e.at[2] - eye[2])
+      const score = (d > 200 ? 10_000 : 0) + e.age * 10 + d
+      if (score > evictScore) { evictScore = score; evictSeed = s }
+    }
+    if (evictSeed === null) return false
+    limp.delete(evictSeed)
+    ragdolls.forget(evictSeed)
+    return true
+  }
+  const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast, opts?: HitOptions) => {
+    const seed = p.seed, token = ++limpToken
+    const existing = limp.get(seed)
+    const pose = ragdolls.poseFor(seed)
+    // If a KO'd ragdoll sat unhit past `bodies/mod.rs::RAGDOLL_RETIRE` (30 s), drop its stale id so a follow-up shot respawns where it lies.
+    if (existing && existing.age >= 29) ragdolls.forget(seed)
+    const spawnAt: V3 = pose ? [pose.feetPos[0], pose.feetPos[1], pose.feetPos[2]] : [p.at[0], p.at[1], p.at[2]]
+    const entry: LimpEntry = { age: 0, ko: Boolean(opts?.ko || existing?.ko || ragdolls.isKnockedOut(seed)), token, at: pose ? [pose.pelvisPos[0], pose.pelvisPos[1], pose.pelvisPos[2]] : [p.at[0], p.at[1] + 9, p.at[2]] }
+    limp.set(seed, entry)
+    const failed = () => { if (limp.get(seed)?.token === token && !ragdolls.poseFor(seed)) limp.delete(seed) }
+    void ragdolls.onHitOrBlast(seed, spawnAt, impulse, hit, limbs, opts).then((done) => {
+      if (!done) { failed(); return }
+      const cur = limp.get(seed)
+      if (cur && ragdolls.isKnockedOut(seed)) cur.ko = true
+    }, failed)
   }
   const knockByVehicle = (p: Person, impulse: V3) => {
-    if (limp.size < LIMP_MOST && !limp.has(p.seed) && !blockIfShielded()) knockPerson(p, impulse, BONE.Pelvis)
+    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) knockPerson(p, impulse, BONE.Pelvis)
   }
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cut = 0) => {
     if (!localRagdolls || blockIfShielded()) return
     for (const p of folkSeen.values()) {
-      if (limp.size >= LIMP_MOST) return
-      const o = [p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2]], d = Math.hypot(o[0], o[1], o[2])
-      if (d > radius || limp.has(p.seed)) continue
+      const pose = ragdolls.poseFor(p.seed)
+      const cx = pose ? pose.pelvisPos[0] : p.at[0], cy = pose ? pose.pelvisPos[1] : p.at[1] + 9, cz = pose ? pose.pelvisPos[2] : p.at[2]
+      const o = [cx - at[0], cy - at[1], cz - at[2]], d = Math.hypot(o[0], o[1], o[2])
+      if (d > radius) continue
+      if (!ensureLimpSlot(p.seed)) return
       const k = power * 70 * (1 - d / radius) ** 0.5, w = unitV([o[0], Math.abs(o[1]) + d * 0.6 + 1, o[2]])
       knockPerson(p, [w[0] * k, w[1] * k, w[2] * k], cut > 0 ? { bone: BONE.Chest, cutEnergy: cut } : { radius: radius / M })
     }
   }
-  /** The person a shot along a way meets first, before `reach` cells: knocked down as a shot knocks them. */
-  const shootFolk = (from: readonly number[], dir: readonly number[], reach: number, power: number, cut = 0) => {
-    const d = unitV(dir)
-    let best = reach, who: Person | null = null
-    for (const p of folkSeen.values()) {
-      const o = [p.at[0] - from[0], p.at[1] + 9 - from[1], p.at[2] - from[2]], along = o[0] * d[0] + o[1] * d[1] + o[2] * d[2]
-      if (along <= 0 || along >= best) continue
-      if (Math.hypot(o[0] - d[0] * along, o[1] - d[1] * along, o[2] - d[2] * along) < 6) { best = along; who = p }
-    }
-    if (who) knock([who.at[0] - d[0] * 4, who.at[1] + 9, who.at[2] - d[2] * 4], 8, power, cut)
+  /** Resolves per-bone capsule hits along a weapon ray (including already-downed ragdolls) and applies directional bone-scaled impulse (#859). */
+  const shootFolk = (from: readonly [number, number, number], dir: readonly [number, number, number], reach: number, weapon: ShotWeapon, opts?: { caliber?: number; dt?: number }) => {
+    if (!localRagdolls || blockIfShielded()) return null
+    const hit = raycastFolkBones(from, dir, reach, folkSeen.values(), (seed) => ragdolls.poseFor(seed))
+    if (!hit || !ensureLimpSlot(hit.person.seed)) return null
+    const pose = ragdolls.poseFor(hit.person.seed)
+    const alreadyDowned = hit.alreadyRagdoll && (pose?.mode === RAGDOLL_MODE.FullRagdoll || ragdolls.isKnockedOut(hit.person.seed))
+    const impact = resolveShotImpact(hit.bone, dir, weapon, {
+      caliber: opts?.caliber,
+      dt: opts?.dt,
+      alreadyDowned,
+      prevDamage: ragdolls.damageOf(hit.person.seed),
+    })
+    const target: HitOrBlast = impact.cutEnergy > 0 ? { bone: impact.bone, cutEnergy: impact.cutEnergy } : impact.bone
+    knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false })
+    if (hit.dist > 80) emitGunshotShock(hit.pos, weapon === 'cannon' ? 28 : weapon === 'laser' ? 14 : 20)
+    return hit
   }
   /** A blast's marks beyond the cells it empties (#226, #166): the grass laid flat and burnt, rubble thrown, the smoke's walls looked at again, its frame of ink, and whoever stood near it. */
   const blasted = (at: readonly [number, number, number], radius: number) => {
@@ -4866,9 +4931,25 @@ async function main() {
         knock(b, 10, 20, 300)
       },
       igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || blockIfShielded() || now - litAt < 200) return; litAt = now; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
-      ballisticsFire: (caliber, from, dir) => { fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] }); shootFolk(from, dir, rayHit(from, dir, 4000)?.dist ?? 4000, 60); return 0 },
+      ballisticsFire: (caliber, from, dir) => {
+        fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] })
+        emitGunshotShock(from, caliber >= 2 ? 28 : caliber === 0 ? 18 : 22)
+        const rh = rayHit(from, dir, 4000)
+        const folkHit = shootFolk(from, dir, rh?.dist ?? 4000, 'rifle', { caliber })
+        if (!folkHit && rh && rh.dist > 80) emitGunshotShock(rh.pos, 16)
+        return 0
+      },
       shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
-      beamsFire: (from, dir, power, dt) => { fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt }); const bh = rayHit(from, dir, 512); shootFolk(from, dir, bh?.dist ?? 512, 10, 200); if (bh) pillars?.onLaserHit(from, bh.pos, bh.normal) },
+      beamsFire: (from, dir, power, dt) => {
+        fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt })
+        emitGunshotShock(from, 16)
+        const bh = rayHit(from, dir, 512)
+        shootFolk(from, dir, bh?.dist ?? 512, 'laser', { dt })
+        if (bh) {
+          if (bh.dist > 80) emitGunshotShock(bh.pos, 14)
+          pillars?.onLaserHit(from, bh.pos, bh.normal)
+        }
+      },
       jointsAddRope: (a, b, length, breaks) => {
         if (far || resetInProgress) return 0
         for (const end of [a, b]) { const p = end.bodyId ? moving.get(end.bodyId) : undefined; if (p) anchored.set(end, turnV([-p.rot[0], -p.rot[1], -p.rot[2], p.rot[3]], [end.pos[0] - p.pos[0], end.pos[1] - p.pos[1], end.pos[2] - p.pos[2]])) }
@@ -4929,7 +5010,20 @@ async function main() {
       }
     }
     if (lastBlast) { lastBlast.t += dt; if (lastBlast.t > 0.7) lastBlast = null }
-    if (limp.size) { const now = performance.now(); for (const [seed, at] of limp) if (now - at > LIMP_LONGEST * 1000) { limp.delete(seed); ragdolls.forget(seed) } }
+    if (limp.size) {
+      const simStep = dt * tempo.rate * rate
+      const eye = view().eye
+      for (const [seed, entry] of limp) {
+        if (simStep > 0) entry.age += simStep
+        if (ragdolls.isKnockedOut(seed)) entry.ko = true
+        const pose = ragdolls.poseFor(seed)
+        if (pose) { entry.at[0] = pose.pelvisPos[0]; entry.at[1] = pose.pelvisPos[1]; entry.at[2] = pose.pelvisPos[2] }
+        if (entry.age <= LIMP_LONGEST) continue
+        if (entry.ko && Math.hypot(entry.at[0] - eye[0], entry.at[2] - eye[2]) <= KO_RETIRE_DIST) continue
+        limp.delete(seed)
+        ragdolls.forget(seed)
+      }
+    }
     spellRate = rate
   }
   /** The weapons moved on, by the world's time, with the eye where it is. */
