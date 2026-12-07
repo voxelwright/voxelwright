@@ -33,6 +33,8 @@ export interface SignSpec {
   normal: [number, number, number]
   /** 1 = readable from both sides (projecting blade signs & plaza entrance archways). */
   both: boolean
+  /** Optional outer draw distance (cells) for smooth screen-space dissolve before culling; 0/omitted = no distance fade. */
+  maxDistCells?: number
   style: SignStyle
 }
 
@@ -83,7 +85,7 @@ struct U {
   forward: vec3f, dull: f32,
   sun: vec3f, hasPrevCam: f32,
   eyeDelta: vec3f, jitterX: f32,
-  jitterY: f32, pad0: f32, pad1: f32, pad2: f32,
+  jitterY: f32, timeSec: f32, pad1: f32, pad2: f32,
   prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
@@ -102,6 +104,7 @@ struct Out {
   @location(6) @interpolate(flat) uFront: f32,
   @location(7) curClip: vec4f,
   @location(8) prevClip: vec4f,
+  @location(9) @interpolate(flat) fade: vec3f,
 }
 
 const NEAR = 1.0;
@@ -146,11 +149,22 @@ const FAR = 100000.0;
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
   out.uFront = uFront;
+  // fade = (bornSec, maxDistCells, centerDistCells) for smooth dissolve-in and outer distance fade.
+  out.fade = vec3f(hvPad.w, normPad.w, length(relCenter));
   return out;
+}
+
+fn signIgn(px: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(floor(px), vec2f(0.06711056, 0.00583715))));
 }
 
 fn evalFs(in: Out) -> vec4f {
   if (in.front < 0.5 && in.both < 0.5) { discard; }
+  // Smooth outer distance dissolve (last 22 m before cull) and brief 0.25 s dissolve-in on freshly painted signs.
+  let distFade = select(1.0, 1.0 - smoothstep(in.fade.y - 220.0, in.fade.y, in.fade.z), in.fade.y > 0.0);
+  let bornFade = select(1.0, clamp((u.timeSec - in.fade.x) / 0.25, 0.0, 1.0), in.fade.x > 0.0 && u.timeSec > 0.0);
+  let vis = distFade * bornFade;
+  if (vis < 0.999 && (vis <= 0.001 || signIgn(in.pos.xy) > vis)) { discard; }
   let fsize = textureDimensions(faced);
   if (fsize.x > 1u) {
     let behind = textureLoad(faced, min(vec2u(in.pos.xy), fsize - 1u), 0);
@@ -563,6 +577,9 @@ export async function createStorefrontSigns(
   const slotOf = new Map<string, number>()
   const slotOwner: (string | null)[] = Array(MAX_SIGNS).fill(null)
   const slotPainted: boolean[] = Array(MAX_SIGNS).fill(false)
+  const slotBornSec = new Float32Array(MAX_SIGNS)
+  const startPerf = performance.now()
+  let hasDrawnFrame = false
   let currentSpecs: readonly SignSpec[] = []
   let hasPendingPaints = false
   const instData = new Float32Array(MAX_SIGNS * FLOATS_PER_INST)
@@ -600,6 +617,7 @@ export async function createStorefrontSigns(
             [slotW, slotH],
           )
           slotPainted[slot] = true
+          slotBornSec[slot] = hasDrawnFrame ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
           paintedNow++
         } else {
           pending = true
@@ -626,11 +644,11 @@ export async function createStorefrontSigns(
       instData[o + 8] = spec.hv[0]
       instData[o + 9] = spec.hv[1]
       instData[o + 10] = spec.hv[2]
-      instData[o + 11] = 0
+      instData[o + 11] = slotBornSec[slot]
       instData[o + 12] = spec.normal[0]
       instData[o + 13] = spec.normal[1]
       instData[o + 14] = spec.normal[2]
-      instData[o + 15] = 0
+      instData[o + 15] = spec.maxDistCells ?? 0
       instData[o + 16] = u0
       instData[o + 17] = v0
       instData[o + 18] = u1
@@ -653,6 +671,8 @@ export async function createStorefrontSigns(
       slotOf.clear()
       slotOwner.fill(null)
       slotPainted.fill(false)
+      slotBornSec.fill(0)
+      hasDrawnFrame = false
       currentSpecs = []
       hasPendingPaints = false
       paintedThisFrame = 0
@@ -679,6 +699,7 @@ export async function createStorefrontSigns(
           slotOf.delete(owner)
           slotOwner[i] = null
           slotPainted[i] = false
+          slotBornSec[i] = 0
         }
       }
       for (let i = 0; i < capped.length; i++) {
@@ -728,7 +749,8 @@ export async function createStorefrontSigns(
         uData[20] = 0; uData[21] = 0; uData[22] = 0
         uData.fill(0, 28, 44)
       }
-      uData[23] = jx; uData[24] = jy; uData[25] = 0; uData[26] = 0; uData[27] = 0
+      uData[23] = jx; uData[24] = jy; uData[25] = Math.max(0.01, (performance.now() - startPerf) * 0.001); uData[26] = 0; uData[27] = 0
+      hasDrawnFrame = true
       device.queue.writeBuffer(uniforms, 0, uData)
       preparedBind = bindFor(faced ?? none)
       preparedCount = activeCount
