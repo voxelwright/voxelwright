@@ -67,6 +67,8 @@ export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf
   /** The display's refresh as measured from the rAF timestamps, Hz, and its period, ms. */
   readonly refreshHz: number
   readonly refreshMs: number
+  /** True once `RefreshMeter` has measured the panel's real refresh rate (not the initial 60 Hz assumption). */
+  readonly refreshKnown: boolean
   /** Frames a second the lock gives on this display (33 for 30 on 165 Hz); the refresh when every refresh is drawn. */
   readonly lockedFps: number
   /** Feeds a drawn frame's milliseconds into the fixed step and writes `steps`, `stepDt` and `alpha` into `frame`. */
@@ -186,6 +188,7 @@ export const pacingFeature: PacingFeature = {
   get interval() { return pacer.interval },
   get refreshHz() { return pacer.refreshHz },
   get refreshMs() { return pacer.period },
+  get refreshKnown() { return meter.known },
   get lockedFps() { return pacer.lockedFps },
   get governor() { return governor },
   init(init: PacingInit) {

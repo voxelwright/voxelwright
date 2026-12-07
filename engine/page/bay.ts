@@ -3,6 +3,7 @@
 // that makes or asks about the world (this page's, each maker of sectors, the mover) must hold the same packs
 // before it is asked anything, so each opens its core through `open`.
 import { createVelocityTracker, detectQualityTier, lookahead, parseTier, perfProfile, readTier, type BudgetTier, type Lookahead, type LookaheadParams, type PerfMode, type QualityTier, type VelocityTracker } from './perf-mode.ts'
+import { CONSTRAINED_MAX_CANVAS_PIXELS, isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier } from './auto-detect.ts'
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
@@ -370,11 +371,35 @@ export function tierOf(d: { touch: number; short: number; memory?: number }): 'p
   if (d.short < 600) return 'phone'
   return d.short < 900 || (d.memory !== undefined && d.memory <= 4) ? 'tablet' : 'desktop'
 }
-export const TIER = typeof navigator === 'undefined' ? 'desktop' : tierOf({ touch: navigator.maxTouchPoints ?? 0, short: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4), memory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory })
-/** Numeric tier code passed to Rust `world_budget` (`0` desktop, `1` tablet, `2` phone, #255). */
-export const TIER_CODE: 0 | 1 | 2 = TIER === 'phone' ? 2 : TIER === 'tablet' ? 1 : 0
-/** The device class most of the page asks about: a tablet draws as a desktop does, and holds less (`HOLD`, `BUDGET`). */
-export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
+/**
+ * OS memory & streaming ceiling (`constrained | standard | large`, auto-detect.ts): unifies iOS and iPadOS WebKit
+ * (both face the 2048 MB `WebContent` jetsam wall), Android phones / Playwright `PHONE_CONTEXT`, and `<= 4 GB`
+ * devices under `'constrained'`, honoring `?tier=` at module load so import-time caches stay aligned.
+ */
+export const MEMORY_TIER: MemoryTier = typeof navigator === 'undefined'
+  ? 'standard'
+  : memoryTierOf({
+      touch: navigator.maxTouchPoints ?? 0,
+      shortSide: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4),
+      ua: navigator.userAgent ?? '',
+      hasUaData: 'userAgentData' in navigator,
+      deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      override: query.get('tier'),
+    })
+/** True only on touch-only phone screens without a fine pointer (keeps mouse/pointer-lock working on 4 GB laptops and iPad trackpads). */
+export const TOUCH_ONLY: boolean = typeof navigator === 'undefined'
+  ? false
+  : isTouchOnlyInput({
+      touch: navigator.maxTouchPoints ?? 0,
+      shortSide: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4),
+      finePointer: typeof matchMedia === 'function' ? matchMedia('(any-pointer: fine)').matches : false,
+    })
+export const TIER: 'phone' | 'tablet' | 'desktop' = MEMORY_TIER === 'constrained' ? 'phone' : 'desktop'
+/** Numeric tier code passed to Rust `world_budget` (`0` desktop, `1` tablet, `2` phone/constrained, #255). */
+export let TIER_CODE: 0 | 1 | 2 = TIER === 'phone' ? 2 : 0
+/** Memory-safety device class (`'phone'` = 2 GB jetsam-safe ceilings for both iPhones and iPads; `'desktop'` = unconstrained). */
+export let DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
 /**
  * Fixed per-tier memory map (#255, #450, #81): every major GPU, Wasm, JS cache, streaming, and play cap is owned
  * here in one place per device class (`phone`, `tablet`, `desktop`, plus `ultra` for an RTX 4090-class GPU and `xr` for a headset; `budgetTierFor` picks them). Distances (`streetRadius`) are in 0.1 m world
@@ -397,7 +422,9 @@ export const BUDGETS = {
     minRenderScale: 0.5,
     driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
-    maxCanvasPixels: Infinity,
+    // Cap constrained-memory backing canvas to 1080p pixel area (2,073,600 px) so 13" iPad Pro G-buffers
+    // never blow WebKit's 2048 MB per-process jetsam ceiling.
+    maxCanvasPixels: CONSTRAINED_MAX_CANVAS_PIXELS,
     sunSide: 512,
     dynShadowSize: 512,
     gi: false,
@@ -720,8 +747,8 @@ export const BUDGETS = {
 } as const
 export type Budget = (typeof BUDGETS)[BudgetTier]
 export let BUDGET: Budget = BUDGETS[TIER]
-export type { BudgetTier, PerfMode, QualityTier }
-export { detectQualityTier }
+export type { BudgetTier, MemoryTier, PerfMode, QualityTier }
+export { detectQualityTier, memoryTierOf, memoryTierToBudgetTier }
 /** `?tier=` (QA and tests): `phone`, `tablet`, `igpu`, `desktop`, `ultra`, `xr` or `auto`. */
 export const TIER_OVERRIDE: string | null = query.get('tier')
 /** What a page knows of its hardware, from the adapter (`adapter.info`, `adapter.limits`) and the XR session. */
@@ -787,9 +814,11 @@ export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierH
   if (isIntegratedGpu(hints)) return 'igpu'
   return 'desktop'
 }
-/** Updates the live `BUDGET` binding, `HOLD` caps, and pack cache budget once `budgetTierFor` resolves (#811). */
+/** Updates the live `BUDGET` binding, `HOLD` caps, `TIER_CODE`/`DEVICE`, and pack cache budget once `budgetTierFor` resolves (#811). */
 export function setBudgetTier(tier: BudgetTier): Budget {
   BUDGET = BUDGETS[tier]
+  TIER_CODE = tier === 'phone' ? 2 : tier === 'tablet' ? 1 : 0
+  DEVICE = tier === 'phone' ? 'phone' : 'desktop'
   setPackBudget(BUDGET.packCache, BUDGET.packBytes)
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]

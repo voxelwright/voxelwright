@@ -39,11 +39,18 @@ const HARNESS = `<!doctype html>
   }, () => {}, 'high')
   choice.load(null)
   const presets = [{ id: 'auto', label: 'Dynamic', shortLabel: 'Auto', auto: true, scale: null }, { id: 'native', label: 'Native AA', shortLabel: 'Native', auto: false, scale: 1 }, { id: 'quality', label: 'Quality (67%)', shortLabel: 'Quality', auto: false, scale: 0.67 }, { id: 'balanced', label: 'Balanced (59%)', shortLabel: 'Balanced', auto: false, scale: 0.59 }, { id: 'performance', label: 'Performance (50%)', shortLabel: 'Perf', auto: false, scale: 0.5 }, { id: 'ultra', label: 'Ultra Perf (35%)', shortLabel: 'Ultra', auto: false, scale: 0.35 }]
+  let probeCalls = 0
+  let finishProbe = null
+  const autoDetectFn = () => choice.autoDetect()
+  autoDetectFn.run = () => new Promise((resolve) => {
+    probeCalls++
+    finishProbe = () => { finishProbe = null; resolve(choice.autoDetect()) }
+  })
   const graphics = {
     presets: QUALITY_TIERS,
     get: () => activeTier,
     set: (p) => choice.choose(p),
-    autoDetect: () => choice.autoDetect(),
+    autoDetect: autoDetectFn,
     resolution: {
       get: () => ({
         scale, auto, setup: choice.setup, autoDetected: choice.autoDetected, detected: 'high',
@@ -65,7 +72,7 @@ const HARNESS = `<!doctype html>
   const ui = realmControls({ march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 }, controls: input(document.getElementById('c'), { phone: matchMedia('(pointer: coarse)').matches }), hour: () => 12, setHour() {}, east: () => 0, tools: ['Hammer', 'Charge'], tool: () => 0, pickTool() {}, reset() {}, watch: (fn) => void watchers.add(fn), graphics })
   const frame = (now) => { pacing.due(now); for (const fn of watchers) fn(16); requestAnimationFrame(frame) }
   requestAnimationFrame(frame)
-  window.__ui = ui; window.__choice = choice; window.__pacing = pacing; window.__tier = () => activeTier; window.__features = () => activeFeatures; window.__upscale = () => upscale
+  window.__ui = ui; window.__choice = choice; window.__pacing = pacing; window.__tier = () => activeTier; window.__features = () => activeFeatures; window.__upscale = () => upscale; window.__probeCalls = () => probeCalls; window.__finishProbe = () => finishProbe?.()
   window.__ready = true
 </script></body></html>`
 
@@ -127,7 +134,19 @@ try {
     await shoot('min')
 
     await p.evaluate(() => document.querySelector('#realm button.auto-detect').click())
-    await p.waitForTimeout(100)
+    await p.waitForTimeout(40)
+    const busy = await p.evaluate(() => {
+      const btn = document.querySelector('#realm button.auto-detect')
+      return { text: btn?.textContent?.trim(), disabled: Boolean(btn?.disabled), busy: btn?.getAttribute('aria-busy'), calls: window.__probeCalls() }
+    })
+    check(busy.text === 'Testing…' && busy.disabled && busy.busy === 'true' && busy.calls === 1, `${size}: Auto-detect button shows disabled Testing… state while probing (${JSON.stringify(busy)})`)
+    await p.evaluate(() => { document.querySelector('#realm button.auto-detect').click(); window.__finishProbe() })
+    await p.waitForTimeout(60)
+    const done = await p.evaluate(() => {
+      const btn = document.querySelector('#realm button.auto-detect')
+      return { text: btn?.textContent?.trim(), disabled: Boolean(btn?.disabled), busy: btn?.getAttribute('aria-busy'), calls: window.__probeCalls() }
+    })
+    check(done.text === 'Auto-detect' && !done.disabled && done.busy === null && done.calls === 1, `${size}: Auto-detect button restores after probe and ignores duplicate clicks (${JSON.stringify(done)})`)
     s = await read()
     check(s.setup === 'high' && s.setupChecked.join() === 'high' && s.autoDetected && s.autoText === 'Auto (High)', `${size}: clicking Auto-detect restores detected High tier`)
     check(await p.evaluate(() => window.__features().fastShade === false && window.__upscale() === 'tsr' && window.__pacing.motionBlur === 1), `${size}: Auto-detect restores TSR and motion blur`)
