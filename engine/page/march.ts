@@ -1168,8 +1168,10 @@ export interface Marcher {
   readonly reflRan: boolean
   /** Persistent resource & dispatch statistics for the compacted reflection pass. */
   readonly reflStats: { readonly active: boolean; readonly size: readonly [number, number]; readonly reallocs: number; readonly dispatches: number }
-  /** Reads back the most recent compacted reflection worklist dispatch stats (`wgX`, active tile `count`, `totalTiles`). Allocates readback staging lazily on first call. */
-  readReflWorklistStats(): Promise<{ wgX: number; count: number; totalTiles: number } | null>
+  /** Reads back the most recent compacted reflection worklist dispatch stats (`wgX`, `wgY`, active tile `count`, `totalTiles`). Allocates readback staging lazily on first call. */
+  readReflWorklistStats(): Promise<{ wgX: number; wgY: number; count: number; totalTiles: number } | null>
+  /** Reads back the most recent sparse-vis edge worklist dispatch stats (`wgX`, `wgY`, active pixel `count`). Allocates readback staging lazily on first call. */
+  readEdgeWorklistStats(): Promise<{ wgX: number; wgY: number; count: number } | null>
   /** Primary geometry visibility buffer 0 (rgba32uint: cell xyz, packed kind/level/face/flags w). */
   readonly vis0View: GPUTextureView
   /** Primary geometry visibility buffer 1 (rgba32float: hitT, pane1T, pane1Meta, workSteps). */
@@ -2136,6 +2138,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let visEdgeBind1: GPUBindGroup | null = null
   let edgeArgsResetBuf: GPUBuffer | null = null
   let edgeArgsBuf: GPUBuffer | null = null
+  let edgeArgsReadBuf: GPUBuffer | null = null
   let edgeListBuf: GPUBuffer | null = null
   let edgeListCapPixels = 0
   let visDepthBind1: GPUBindGroup | null = null
@@ -2296,7 +2299,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       edgeArgsResetBuf.unmap()
     }
     if (!edgeArgsBuf) {
-      edgeArgsBuf = device.createBuffer({ label: 'march-vis-edge-args', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST })
+      edgeArgsBuf = device.createBuffer({ label: 'march-vis-edge-args', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
       visFlatBind1 = null
       visEdgeBind1 = null
     }
@@ -3540,7 +3543,20 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       await reflArgsReadBuf.mapAsync(GPUMapMode.READ, 0, 16)
       const words = new Uint32Array(reflArgsReadBuf.getMappedRange(0, 16).slice(0))
       reflArgsReadBuf.unmap()
-      return { wgX: words[0], count: words[3], totalTiles: lastReflTiles }
+      return { wgX: words[0], wgY: words[1], count: words[3], totalTiles: lastReflTiles }
+    },
+    async readEdgeWorklistStats() {
+      if (!edgeArgsBuf) return null
+      if (!edgeArgsReadBuf) {
+        edgeArgsReadBuf = device.createBuffer({ label: 'march-vis-edge-args-read', size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
+      const enc = device.createCommandEncoder({ label: 'march-edge-stats-readback' })
+      enc.copyBufferToBuffer(edgeArgsBuf, 0, edgeArgsReadBuf, 0, 16)
+      device.queue.submit([enc.finish()])
+      await edgeArgsReadBuf.mapAsync(GPUMapMode.READ, 0, 16)
+      const words = new Uint32Array(edgeArgsReadBuf.getMappedRange(0, 16).slice(0))
+      edgeArgsReadBuf.unmap()
+      return { wgX: words[0], wgY: words[1], count: words[3] }
     },
     get vis0View() { return vis0View },
     get vis1View() { return vis1View },
