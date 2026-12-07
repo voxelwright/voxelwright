@@ -745,42 +745,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     ? createWasmRagdollCallbacks(core, { combatAudio: limbs.combatAudio })
     : null
 
-  // Enrich the live ragdoll callbacks (`limbs`) with Wave 2 PD-reflex hooks backed by worker `runPillars` or `core`.
-  if (!limbs.ragdollEnableReflexes) {
-    limbs.ragdollEnableReflexes = (id) => {
-      if (core.ragdoll_enable_reflexes) return core.ragdoll_enable_reflexes(id) !== 0
-      void world.runPillars([{ op: 'ragdollEnableReflexes', id }]).catch(() => {})
-      return true
-    }
-  }
-  if (!limbs.ragdollBlastCover) {
-    limbs.ragdollBlastCover = (id, blastPos, intensity) => {
-      if (core.ragdoll_blast_cover) return core.ragdoll_blast_cover(id, blastPos[0], blastPos[1], blastPos[2], intensity) !== 0
-      void world.runPillars([{ op: 'ragdollBlastCover', id, blastPos, intensity }]).catch(() => {})
-      return true
-    }
-  }
-  if (!limbs.ragdollGrab) {
-    limbs.ragdollGrab = (id, hand, anchorPos) => {
-      if (core.ragdoll_try_grab) return core.ragdoll_try_grab(id, hand, anchorPos[0], anchorPos[1], anchorPos[2]) !== 0
-      void world.runPillars([{ op: 'ragdollTryGrab', id, handBone: hand, anchorPos }]).catch(() => {})
-      return true
-    }
-  }
-  if (!limbs.ragdollReleaseGrab) {
-    limbs.ragdollReleaseGrab = (id, hand) => {
-      if (core.ragdoll_release_grab) return core.ragdoll_release_grab(id, hand) !== 0
-      void world.runPillars([{ op: 'ragdollReleaseGrab', id, handBone: hand }]).catch(() => {})
-      return true
-    }
-  }
-  if (!limbs.ragdollStandUp) {
-    limbs.ragdollStandUp = (id) => {
-      if (core.ragdoll_stand_up) return core.ragdoll_stand_up(id) !== 0
-      void world.runPillars([{ op: 'ragdollStandUp', id }]).catch(() => {})
-      return true
-    }
-  }
+  // Live ragdolls live in the `mover` worker, so `limbs` carries the mover-backed PD-reflex hooks directly (#859).
+  // Do not overwrite `limbs` with main-thread `core` or terrain-worker `world.runPillars` calls that own no ragdolls.
 
   let lastSteamAudioMs = -1e9
   let lastArcAudioMs = -1e9
