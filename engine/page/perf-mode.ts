@@ -80,13 +80,187 @@ export function writeMode(mode: PerfMode, storage: { setItem(k: string, v: strin
 }
 
 /**
- * The Graphics preset (#704): Quality and Performance are the two modes, each picking its frame rate from the display
- * (`refreshesPerFrame`) and its settings from `perfProfile`; Custom is the player's own graphics quality, individual
- * settings and frame-rate limit, started from the preset it was chosen on.
+ * The Graphics presets (#704, #811 follow-up): unified visual quality tiers (`min`, `med`, `high`, `ultra`) and `custom`.
+ * Each preset targets responsive frame pacing (`performance`, near 60 fps or display-matched, with dynamic resolution on),
+ * while hardware auto-detection selects the initial tier before boot (`detectQualityTier`) and can be re-triggered at any
+ * time from Settings. `custom` starts from the active tier and exposes individual graphics toggles, FPS limit, dynamic
+ * resolution, upscaling, and motion blur.
  */
-export type GraphicsSetup = PerfMode | 'custom'
-export const SETUPS: readonly GraphicsSetup[] = ['quality', 'performance', 'custom']
-export const parseSetup = (said: unknown): GraphicsSetup | null => (said === 'quality' || said === 'performance' || said === 'custom' ? said : null)
+export type QualityTier = 'min' | 'med' | 'high' | 'ultra'
+export const QUALITY_TIERS: readonly QualityTier[] = ['min', 'med', 'high', 'ultra']
+export const parseQualityTier = (said: unknown): QualityTier | null =>
+  said === 'min' || said === 'med' || said === 'high' || said === 'ultra' ? said : null
+
+export type GraphicsSetup = QualityTier | 'custom'
+export const SETUPS: readonly GraphicsSetup[] = ['min', 'med', 'high', 'ultra', 'custom']
+export const parseSetup = (said: unknown): GraphicsSetup | null =>
+  said === 'custom' ? 'custom' : parseQualityTier(said)
+
+/** Individual visual feature toggles configurable in `Custom` and preset per quality tier. */
+export interface QualityFeatures {
+  /** Sun shadow maps & dynamic entity shadows. */
+  readonly shadows: boolean
+  /** Water & glass reflections (and split-res reflection trace on High/Ultra). */
+  readonly mirrors: boolean
+  /** GTAO, volumetric clouds & froxel fog. */
+  readonly volumetrics: boolean
+  /** Voxel Global Illumination & ReSTIR-DI (and sparse vis / split reflections). */
+  readonly gi: boolean
+  /** 720p canvas pixel cap, `FAST_SHADE`, and coarser raymarch LOD (`1.75`) for integrated/low-power GPUs. */
+  readonly fastShade: boolean
+}
+
+export interface QualitySpec extends QualityFeatures {
+  readonly maxCanvasPixels: number
+  readonly marchDetail: number
+  readonly autotile: boolean
+  readonly dynShadows: boolean
+  readonly dynShadowSize: number
+  readonly gtao: boolean
+  readonly volClouds: boolean
+  readonly froxelFog: boolean
+  readonly froxelDims: readonly [number, number, number]
+  readonly restir: boolean
+  readonly sparseVis: boolean
+  readonly splitRefl: boolean
+  readonly upscale: 'tsr' | 'off'
+  readonly taaSharp: boolean
+  readonly taaMeta: boolean
+  readonly envProbeSize: 64 | 128 | 256
+  readonly motionBlur: boolean
+  readonly minRenderScale: number
+  readonly sunSide: number
+}
+
+export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
+  min: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: false,
+    gi: false,
+    fastShade: true,
+    maxCanvasPixels: 921_600,
+    marchDetail: 1.75,
+    autotile: false,
+    dynShadows: false,
+    dynShadowSize: 512,
+    gtao: false,
+    volClouds: false,
+    froxelFog: false,
+    froxelDims: [80, 48, 32],
+    restir: false,
+    sparseVis: false,
+    splitRefl: false,
+    upscale: 'off',
+    taaSharp: false,
+    taaMeta: false,
+    envProbeSize: 64,
+    motionBlur: false,
+    minRenderScale: 0.5,
+    sunSide: 512,
+  },
+  med: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: true,
+    gi: false,
+    fastShade: false,
+    maxCanvasPixels: Infinity,
+    marchDetail: 1,
+    autotile: true,
+    dynShadows: true,
+    dynShadowSize: 512,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    froxelDims: [80, 48, 32],
+    restir: false,
+    sparseVis: false,
+    splitRefl: false,
+    upscale: 'tsr',
+    taaSharp: false,
+    taaMeta: false,
+    envProbeSize: 128,
+    motionBlur: true,
+    minRenderScale: 0.5,
+    sunSide: 1024,
+  },
+  high: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: true,
+    gi: true,
+    fastShade: false,
+    maxCanvasPixels: Infinity,
+    marchDetail: 1,
+    autotile: true,
+    dynShadows: true,
+    dynShadowSize: 1024,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    froxelDims: [160, 90, 64],
+    restir: true,
+    sparseVis: true,
+    splitRefl: true,
+    upscale: 'tsr',
+    taaSharp: true,
+    taaMeta: true,
+    envProbeSize: 256,
+    motionBlur: true,
+    minRenderScale: 0.5,
+    sunSide: 1024,
+  },
+  ultra: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: true,
+    gi: true,
+    fastShade: false,
+    maxCanvasPixels: Infinity,
+    marchDetail: 1,
+    autotile: true,
+    dynShadows: true,
+    dynShadowSize: 2048,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    froxelDims: [240, 135, 96],
+    restir: true,
+    sparseVis: true,
+    splitRefl: true,
+    upscale: 'tsr',
+    taaSharp: true,
+    taaMeta: true,
+    envProbeSize: 256,
+    motionBlur: true,
+    minRenderScale: 0.67,
+    sunSide: 1024,
+  },
+}
+
+export const qualityFeaturesOf = (tier: QualityTier): QualityFeatures => {
+  const s = QUALITY_SPECS[tier]
+  return { shadows: s.shadows, mirrors: s.mirrors, volumetrics: s.volumetrics, gi: s.gi, fastShade: s.fastShade }
+}
+
+export const parseQualityFeatures = (said: unknown): Partial<QualityFeatures> | undefined => {
+  if (!said || typeof said !== 'object') return undefined
+  const o = said as Record<string, unknown>
+  const out: { shadows?: boolean; mirrors?: boolean; volumetrics?: boolean; gi?: boolean; fastShade?: boolean } = {}
+  for (const k of ['shadows', 'mirrors', 'volumetrics', 'gi', 'fastShade'] as const) {
+    if (typeof o[k] === 'boolean') out[k] = o[k]
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Auto-detected graphics quality tier from the resolved hardware tier. */
+export function detectQualityTier(hardwareTier: BudgetTier): QualityTier {
+  if (hardwareTier === 'igpu') return 'min'
+  if (hardwareTier === 'phone') return 'med'
+  if (hardwareTier === 'ultra') return 'ultra'
+  return 'high'
+}
 
 /** The frame-rate limits a player may type (Custom). */
 export const LIMIT_MIN = 20, LIMIT_MAX = 360
@@ -98,7 +272,7 @@ export const clampLimit = (typed: unknown): number | null => {
 /**
  * Custom's frame-rate limit. `fps` is the most frames a second drawn, 0 for every display refresh ("Match display"; a browser's
  * frames are the display's refreshes, so there is no faster). `from` says it is still the lock of the preset Custom was
- * started on (Quality's or Performance's own rounding, so nothing jumps) until the player edits it.
+ * started on until the player edits it.
  */
 export interface FpsLimit { readonly fps: number; readonly from?: PerfMode }
 export const parseLimit = (said: unknown): FpsLimit | null => {
@@ -114,30 +288,76 @@ export const parseLimit = (said: unknown): FpsLimit | null => {
 /** The refreshes a limit rounds to: the most frames, never over what was typed (`LIMIT_ROUNDING` in `refreshesPerFrame`). */
 export const limitRefreshes = (refreshHz: number, fps: number): number => refreshesPerFrame(refreshHz, fps, LIMIT_ROUNDING)
 
-/** The kept resolution choice (`village.resolution`, main.ts): `v` 3 since #704 keeps the Graphics preset and Custom's limit; v2 kept the frame rate (`target`). */
-export const RESOLUTION_VERSION = 3
-export interface ResolutionPrefs { readonly auto?: boolean; readonly scale?: number; readonly setup?: GraphicsSetup; readonly limit?: FpsLimit }
+/** The kept resolution and graphics preset choice (`village.resolution`, main.ts): `v` 4 stores unified quality tiers + autoDetect + custom features. */
+export const RESOLUTION_VERSION = 4
+export interface ResolutionPrefs {
+  readonly auto?: boolean
+  readonly scale?: number
+  readonly setup?: GraphicsSetup
+  readonly autoDetect?: boolean
+  readonly base?: QualityTier
+  readonly features?: Partial<QualityFeatures>
+  readonly limit?: FpsLimit
+}
 /**
  * What a kept resolution says (a parsed `village.resolution`), whatever version wrote it; null when it says nothing.
- * From before the preset was kept, the old frame rate makes one: 30 was Quality, 60 Performance, 0 (the screen's own
- * rate, Max FPS) Custom with Match display. A pin saved before v2 at the old landing default (TSR Quality's 0.67)
- * was the page's choice, not the player's: it is dynamic resolution, not a manual scale.
+ * Migrates older v1-v3 `quality` / `performance` saves to `autoDetect: true` so existing devices get hardware auto-detection,
+ * while preserving `custom` setups and manual resolution scales.
  */
 export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
   if (!kept || typeof kept !== 'object') return null
-  const r = kept as { v?: unknown; auto?: unknown; scale?: unknown; target?: unknown; setup?: unknown; limit?: unknown }
-  const out: { auto?: boolean; scale?: number; setup?: GraphicsSetup; limit?: FpsLimit } = {}
-  const current = typeof r.v === 'number' && r.v >= 3
-  if (current) {
+  const r = kept as {
+    v?: unknown
+    auto?: unknown
+    scale?: unknown
+    target?: unknown
+    setup?: unknown
+    autoDetect?: unknown
+    base?: unknown
+    features?: unknown
+    limit?: unknown
+  }
+  const out: {
+    auto?: boolean
+    scale?: number
+    setup?: GraphicsSetup
+    autoDetect?: boolean
+    base?: QualityTier
+    features?: Partial<QualityFeatures>
+    limit?: FpsLimit
+  } = {}
+  const ver = typeof r.v === 'number' ? r.v : 0
+  if (ver >= 4) {
     const setup = parseSetup(r.setup)
     if (setup) out.setup = setup
+    if (typeof r.autoDetect === 'boolean') out.autoDetect = r.autoDetect
+    const base = parseQualityTier(r.base)
+    if (base && out.setup === 'custom') out.base = base
+    const features = parseQualityFeatures(r.features)
+    if (features && out.setup === 'custom') out.features = features
     const limit = parseLimit(r.limit)
     if (limit && out.setup === 'custom') out.limit = limit
-  } else if (r.target === 30) out.setup = 'quality'
-  else if (r.target === 60) out.setup = 'performance'
-  else if (r.target === 0) { out.setup = 'custom'; out.limit = { fps: 0 } }
+  } else if (ver >= 3) {
+    if (r.setup === 'custom') {
+      out.setup = 'custom'
+      out.autoDetect = false
+      const limit = parseLimit(r.limit)
+      if (limit) out.limit = limit
+    } else if (r.setup === 'quality' || r.setup === 'performance') {
+      out.autoDetect = true
+    } else {
+      const setup = parseSetup(r.setup)
+      if (setup) out.setup = setup
+    }
+  } else if (r.target === 30 || r.target === 60) {
+    out.autoDetect = true
+  } else if (r.target === 0) {
+    out.setup = 'custom'
+    out.autoDetect = false
+    out.limit = { fps: 0 }
+  }
   const scale = typeof r.scale === 'number' && Number.isFinite(r.scale) ? r.scale : undefined
-  const oldDefault = !(typeof r.v === 'number' && r.v >= 2) && r.auto === false && scale !== undefined && Math.abs(scale - 0.67) < 0.005
+  const oldDefault = !(ver >= 2) && r.auto === false && scale !== undefined && Math.abs(scale - 0.67) < 0.005
   if (r.auto === true || oldDefault) out.auto = true
   else if (r.auto === false || scale !== undefined) { out.auto = false; if (scale !== undefined) out.scale = scale }
   return out
