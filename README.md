@@ -51,7 +51,7 @@ Village, a private home for a family with villagers, reminders and the Elder, ca
 
 ## Checks
 
-The root check runner covers skills, the documentation, the paused Village folders and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway and Greenwich steps (`sf-carriageway`, `sf-steps`). Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Install the dependencies with `npm ci` in both `home/` and `host/`, then run from the repository root:
+The root check runner covers skills, the documentation, the paused Village folders and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway, Greenwich steps and hotspot geometry (`sf-carriageway`, `sf-steps`, `sf-spots`). Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Install the dependencies with `npm ci` in both `home/` and `host/`, then run from the repository root:
 
 ```sh
 npm run check
