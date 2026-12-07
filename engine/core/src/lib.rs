@@ -7,6 +7,7 @@
 
 pub mod abi_check;
 pub mod acoustics;
+pub mod arch;
 pub mod bake;
 pub mod ballistics;
 pub mod bay;

@@ -186,7 +186,7 @@ The march colours a face of a cell by the cells round it (#226: `autotile` in th
 | Seam on a wall | Walls of asphalt, concrete, brick, plaster and wood | Terrain one cell down in front, or beside | Moss from grass, dirt from earth or sand, feathered by noise |
 | Seam on a top | Tops of asphalt, concrete, brick and plaster | Terrain beside | The same stain, creeping over the edge |
 
-Wood takes the light and shadow of a trim but no stone. A pixel asks only about the neighbours nearest to it, at most five lookups on a wall and two on a top, through `kindNear` (`march-shade.ts`, #704), which keeps the walk down the sector's tree as far as the cell's block of sixteen, so neighbours in one block cost one walk.
+Plaster and wood take the light and shadow of a trim but no stone (keeping painted Victorian trim and siding true to hue). A pixel asks only about the neighbours nearest to it, at most five lookups on a wall and two on a top, through `kindNear` (`march-shade.ts`, #704), which keeps the walk down the sector's tree as far as the cell's block of sixteen, so neighbours in one block cost one walk.
 
 The trims go by how many pixels of the render size a cell covers. At 2.5 or fewer there are none and no lookup is made, and they reach full strength at 6.5. The shadow lines, grooves and joints begin above 6 pixels and are full at 12. Band edges are smoothed over about a pixel.
 
