@@ -204,3 +204,82 @@ test('streetfaces.ts worker carves wheel wells and filters baked surface off the
   assert.equal(lookCalls[0].opts.fallback, preFallback, 'wear() forwarded pre-carved fallback token to look()')
   assert.equal(spawned.wheelProfile, workerRes.wheelProfile, 'wear() adopted worker wheelProfile')
 })
+
+test('wheels.ts keeps wheels mounted inside wheel wells under turn roll, crest droop, calm mode, and overturn', async () => {
+  const { wheels } = await import('../page/wheels.ts')
+  const suv = JSON.parse(readFileSync(join(here, 'page', 'valet', 'suv.json'), 'utf8'))
+  const look = suv.fine[0]
+  const rawCells = unrun(look.runs, look.size[0] * look.size[1] * look.size[2], look.palette)
+  const carved = carveWheelWells(rawCells, look.size, look.per, look.low, suv.motor, suv.size, undefined, { cache: false })
+  assert.ok(carved, 'carved profile exists for Richter K3 (suv.json)')
+
+  const noop = () => ({})
+  const makeRenderer = () => wheels({
+    createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
+    createBindGroupLayout: noop,
+    createPipelineLayout: noop,
+    createRenderPipelineAsync: noop,
+    createBuffer: noop,
+    createBindGroup: noop,
+    queue: { writeBuffer: noop },
+  }, 'rgba8unorm', {})
+
+  const makeVehicle = (pos, rot = [0, 0, 0, 1], steerRad = 0) => ({
+    id: 101,
+    pos,
+    rot,
+    size: suv.size,
+    low: [0, 0, 0],
+    bornLow: [0, 0, 0],
+    bornCom: [suv.size[0] / 2, suv.size[1] / 2, suv.size[2] / 2],
+    front: suv.motor.front,
+    steerLimit: suv.motor.steer,
+    topSpeed: suv.motor.top,
+    feet: suv.motor.feet,
+    look: suv.motor.wheels,
+    hasFine: true,
+    profile: carved.profile,
+    steerRad,
+    fwdSpeed: 230,
+  })
+
+  // 1. Car body lifted/rolled 4.5 cells above road during a fast cresting turn (screenshot repro):
+  // wheels must stay mounted inside realistic strut droop (>= -1.35 cells), never jumping -4.5 cells out of the arch.
+  const renderer = await makeRenderer()
+  const rollAngle = 0.22 // ~12.6 deg cornering roll
+  const rollQ = [Math.sin(rollAngle * 0.5), 0, 0, Math.cos(rollAngle * 0.5)]
+  for (let i = 0; i < 30; i++) {
+    renderer.step(1 / 60, [makeVehicle([100, 13.5, 100], rollQ, 0.35)], () => 0)
+  }
+  const st = renderer.state.get(101)
+  assert.ok(st && st.wheels.length === 4)
+  for (const [idx, w] of st.wheels.entries()) {
+    assert.ok(w.susp >= -1.35 && w.susp <= carved.profile.feet[idx].maxBump,
+      `wheel ${idx} droop stayed mounted in arch (got ${w.susp.toFixed(3)} cells, expected >= -1.35)`)
+  }
+
+  // 2. Calm / reduced-motion mode must obey the same droop limit (no -4.5 cell escape).
+  const prevMatchMedia = globalThis.matchMedia
+  globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  try {
+    const calmRenderer = await makeRenderer()
+    calmRenderer.step(1 / 60, [makeVehicle([100, 9.0, 100])], () => 0)
+    for (let i = 0; i < 40; i++) {
+      calmRenderer.step(1 / 60, [makeVehicle([100, 14.0, 100], rollQ, 0.35)], () => 0)
+    }
+    const calmSt = calmRenderer.state.get(101)
+    for (const [idx, w] of calmSt.wheels.entries()) {
+      assert.ok(w.susp >= -1.35, `calm wheel ${idx} stayed mounted in arch (got ${w.susp.toFixed(3)})`)
+    }
+  } finally {
+    globalThis.matchMedia = prevMatchMedia
+  }
+
+  // 3. Overturned car (rolled 90 deg onto its side, bodyUp[1] <= 0.35) relaxes wheels to rest instead of pushing sideways.
+  const sideQ = [Math.SQRT1_2, 0, 0, Math.SQRT1_2]
+  const sideRenderer = await makeRenderer()
+  sideRenderer.step(1 / 60, [makeVehicle([100, 12.0, 100], sideQ)], () => 0)
+  for (const [idx, w] of sideRenderer.state.get(101).wheels.entries()) {
+    assert.equal(w.susp, 0, `overturned wheel ${idx} stays centered at rest hub (got ${w.susp})`)
+  }
+})
