@@ -995,7 +995,7 @@ async function main() {
     heroVehicleMod = hv
     hm.setHeroSurfaceMaskTier(phone)
     hm.setHeroSurfaceMask(heroSurfaceMaskOn)
-    return hm.createHeroRenderer(device)
+    return hm.createHeroRenderer(device, fetch, gpu.sceneFormat)
   }).then(renderer => heroRenderer = renderer)
   const heroCopies: { texture: GPUTexture; view: GPUTextureView }[][] = [[], []]
   void device.lost.then(() => { for (const pool of heroCopies) for (const copy of pool) copy.texture.destroy() })

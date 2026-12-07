@@ -103,7 +103,7 @@ Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge,
 - Give the page `overflow-x: clip`. A part's canvas is larger than its box on each side (its `pad`, up to 16 voxels), to hold its shadow and pieces in flight.
 - A part's canvas is at most 8192 px on a side, and on a screen past two device pixels a CSS pixel it holds at most as many pixels as the window has at two. A larger part (a panel that fills a phone's screen at 3x) is drawn at a lower density, never under two (`core/stage.js` `layout`). Each pixel is drawn through four samples of colour and depth, so a 1280 by 2304 px panel cost 100 MB of GPU memory while it was open.
 - Values set from code (`input.checked = true`) are drawn at once with no sound. For any other change a part is drawn from (its text, its children), call `refresh(el)`.
-- At rest nothing runs: no frame loop, no timers. A part is drawn again only when its state changes, and parts off screen wait until they come near.
+- At rest nothing runs: no frame loop, no timers. A part is drawn again only when its state changes, and parts off screen wait until they come near. Theme and look `MutationObserver` checks (`core/stage.js`) are scoped to live widgets inside mutated subtrees and deferred (`needsRetint`) for hidden/off-screen parts until they become visible.
 
 | Export | What it does |
 | --- | --- |

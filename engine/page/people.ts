@@ -1207,17 +1207,21 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     signSheet = device.createBindGroup({ layout: signBgl1, entries: [{ binding: 0, resource: sheet.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] })
     return sheet
   }
-  const paper = new OffscreenCanvas(SLOT[0], SLOT[1]), pen = paper.getContext('2d')!
+  const paper = new OffscreenCanvas(SLOT[0], SLOT[1]), pen = paper.getContext('2d', { willReadFrequently: true })!
   const signView = device.createBindGroup({ layout: signBgl0, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
   const boards = device.createBuffer({ size: SLOTS[0] * SLOTS[1] * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const board = new Float32Array(SLOTS[0] * SLOTS[1] * 12)
   const written = new Map<string, { slot: number; wide: number; tall: number; used: number }>()
   let frames = 0
-  /** The slot a name and its words are written in: written now, if they were not there. Sizes are the sheet's pixels. */
+  const MAX_SIGN_WRITES_PER_FRAME = 4
+  let signWritesThisFrame = 0
+  /** The slot a name and its words are written in: written now if cached or under this frame's upload budget, else null (deferred to next frame). */
   const write = (name: string, says: string) => {
     const key = `${name}\n${says}`
     let w = written.get(key)
     if (!w) {
+      if (signWritesThisFrame >= MAX_SIGN_WRITES_PER_FRAME) return null
+      signWritesThisFrame++
       let slot = written.size
       if (slot >= SLOTS[0] * SLOTS[1]) {
         let oldest = ''
@@ -1293,6 +1297,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       // Which way a shadow lies on the ground, and how long a figure's is: no longer than six of its heights.
       const flat = Math.hypot(sun[0], sun[2]) || 1, reach = sun[1] > 0.02 ? Math.min(100, 17 * flat / sun[1]) : 0
       let n = 0, count = 0, lies = 0, named = 0
+      signWritesThisFrame = 0
       frames++
       for (const source of self.from) for (const p of source(view, seconds)) {
         const at = p.ragdollPose?.feetPos ?? p.at
@@ -1338,7 +1343,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {
           // Over the head, the size letters should be on the screen: no smaller than can be read, no bigger than a hand.
-          const w = write(p.name ?? '', p.says ?? ''), o = named++ * 12
+          const w = write(p.name ?? '', p.says ?? '')
+          if (!w) continue
+          const o = named++ * 12
           const high = to.size[1] / (2 * view.tanHalf * Math.max(ahead, 1)), tall = Math.max(to.size[1] * 0.034, Math.min(to.size[1] * 0.05, 2.4 * high)) * (w.tall / 44) / high
           const lift = (p.umbrella ? 29 : 19.5) * (1 - (p.down ?? 0) * 0.8), q = p.frame, ux = q ? 2 * (q[0] * q[1] - q[3] * q[2]) : 0, uy = q ? 1 - 2 * (q[0] * q[0] + q[2] * q[2]) : 1, uz = q ? 2 * (q[1] * q[2] + q[3] * q[0]) : 0
           board[o] = at[0] + ux * lift - anchor[0]; board[o + 1] = at[1] + uy * lift - anchor[1]; board[o + 2] = at[2] + uz * lift - anchor[2]

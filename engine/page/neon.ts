@@ -390,7 +390,7 @@ export function neonPainter(b: Blade): (pen: Pen, w: number, h: number, lit: Lit
     if (at !== made) { made = at; layers = [] }
     const layer = (on: 0 | 1) => (layers[on * 3 + lit.bulbs] ??= (() => {
       const c = new OffscreenCanvas(w, h)
-      paintBlade(c.getContext('2d')!, w, h, b, { fill: cells.map(() => on), arrow: letters.map(() => on), bulbs: lit.bulbs, night: lit.night, hot: 0 })
+      paintBlade(c.getContext('2d', { willReadFrequently: true })!, w, h, b, { fill: cells.map(() => on), arrow: letters.map(() => on), bulbs: lit.bulbs, night: lit.night, hot: 0 })
       return c
     })())
     const m = measure(b), B = Math.min(h / (m.top + m.bottom), w / (m.left + m.right)), X = (x: number) => m.left * B + x * B, Y = (y: number) => m.top * B + y * B

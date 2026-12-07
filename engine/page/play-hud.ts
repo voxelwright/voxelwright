@@ -1585,6 +1585,9 @@ export function playHud(o: {
   } catch { /* unreadable pref starts fresh */ }
   const saveDid = () => { try { save.prefs.setItem(CUES_PREF, JSON.stringify(did)) } catch { /* not kept */ } }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
+  let lastKitScan = -Infinity, wasRiding = false, wasDriving = false, kitPending = false, touchDecorated = false
+  let lastHeldKey = ''
+  let askEl: HTMLElement | null = null
   let aimMetAt = -Infinity
   let cuePos: [number, number] | null = null
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
@@ -1596,59 +1599,82 @@ export function playHud(o: {
       refreshAll(o.ui.kit)
     }
     if (!eng) return
-    wandKeyed()
+    const now = performance.now(), touch = coarse.matches
+    if (wandKey) wandKeyed()
     // Ensure Ask collapsed trigger voxel backing & dynamically mounted riding keys are adopted into slim.
+    // Scan immediately on state transitions or while a batched vehicle mount is draining; otherwise poll at ~6 Hz
+    // so steady-state traversal avoids per-frame querySelectorAll + offsetWidth layout reads.
     if (o.ui.kit) {
-      const askVoxel = document.querySelector<HTMLElement>('#ask-row .ask-voxel')
-      const askOpen = !!document.getElementById('ask')?.classList.contains('open')
-      if (askVoxel && !askOpen && askVoxel.offsetWidth && askVoxel.offsetHeight) {
-        if (!askVoxel.hasAttribute('data-vx-live')) o.ui.kit.adopt(askVoxel)
-        else if (askWasOpen || lastTouch !== coarse.matches) o.ui.kit.refresh?.(askVoxel)
-      }
-      askWasOpen = askOpen
-      // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
-      // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
-      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
-      if (html.classList.contains('riding')) {
-        const driving = html.classList.contains('driving')
-        const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
-        // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
-        if (driving && coarse.matches) {
+      if (!askEl || !askEl.isConnected) askEl = document.getElementById('ask')
+      const askOpen = !!askEl?.classList.contains('open')
+      const riding = html.classList.contains('riding')
+      const driving = riding && html.classList.contains('driving')
+      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || touch !== lastTouch
+      if (stateChanged || kitPending || now - lastKitScan >= 160) {
+        lastKitScan = now
+        kitPending = false
+        if (!wandKey) wandKeyed()
+        const askVoxel = document.querySelector<HTMLElement>('#ask-row .ask-voxel')
+        if (askVoxel && !askOpen && askVoxel.offsetWidth && askVoxel.offsetHeight) {
+          if (!askVoxel.hasAttribute('data-vx-live')) o.ui.kit.adopt(askVoxel)
+          else if (askWasOpen || lastTouch !== touch) o.ui.kit.refresh?.(askVoxel)
+        }
+        askWasOpen = askOpen
+        wasRiding = riding
+        wasDriving = driving
+        // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
+        // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
+        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
+        if (riding) {
+          const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
+          // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
+          if (driving && touch) {
+            for (const el of els) {
+              const act = el.dataset.act ?? ''
+              if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
+            }
+          }
+          // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
+          const toAdopt: HTMLElement[] = []
           for (const el of els) {
-            const act = el.dataset.act ?? ''
-            if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
+            if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
+              toAdopt.push(el)
+              if (toAdopt.length >= 2) { kitPending = true; break }
+            }
+          }
+          for (const el of toAdopt) o.ui.kit.adopt(el)
+        } else {
+          for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live])')) {
+            if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
           }
         }
-        // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
-        const toAdopt: HTMLElement[] = []
-        for (const el of els) {
-          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
-            toAdopt.push(el)
-            if (toAdopt.length >= 2) break
-          }
-        }
-        for (const el of toAdopt) o.ui.kit.adopt(el)
-      } else {
-        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live])')) {
-          if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
+        if (lastTouch !== touch) {
+          lastTouch = touch
+          refreshAll(o.ui.kit)
         }
       }
-      if (lastTouch !== coarse.matches) {
-        lastTouch = coarse.matches
-        refreshAll(o.ui.kit)
-      }
+    } else if (!wandKey && now - lastKitScan >= 160) {
+      lastKitScan = now
+      wandKeyed()
     }
     // Decorate touch action buttons with crisp SVG icons once mounted.
-    if (coarse.matches) {
-      decorateAction(root.querySelector<HTMLElement>('.act .use'), '<span class="ic"></span>', 'Use')
-      decorateAction(root.querySelector<HTMLElement>('.act .up'), JUMP_SVG + CHUTE_SVG, 'Jump')
-      decorateAction(root.querySelector<HTMLElement>('.act .walks'), FLY_SVG + WALK_SVG, 'Fly')
-      decorateAction(root.querySelector<HTMLElement>('.act .down'), DOWN_SVG, 'Down')
+    if (touch && !touchDecorated) {
+      const useEl = root.querySelector<HTMLElement>('.act .use')
+      const upEl = root.querySelector<HTMLElement>('.act .up')
+      const walksEl = root.querySelector<HTMLElement>('.act .walks')
+      const downEl = root.querySelector<HTMLElement>('.act .down')
+      decorateAction(useEl, '<span class="ic"></span>', 'Use')
+      decorateAction(upEl, JUMP_SVG + CHUTE_SVG, 'Jump')
+      decorateAction(walksEl, FLY_SVG + WALK_SVG, 'Fly')
+      decorateAction(downEl, DOWN_SVG, 'Down')
+      if (useEl && upEl && walksEl && downEl) touchDecorated = true
+    } else if (!touch) {
+      touchDecorated = false
     }
     // (Come in: where one is, said once on arrival.)
     if (!inside) { inside = true; named(); afootMs = 0; wasOn = o.me.on }
     if (tools && tools.dataset.vxWay !== 'down') { tools.dataset.vxWay = 'down'; o.ui.kit?.refresh?.(tools) }
-    const now = performance.now(), s = safe(), vw = innerWidth, vh = innerHeight, touch = coarse.matches
+    const s = safe(), vw = innerWidth, vh = innerHeight
     b = body()
     const all = parts()
     // The aim's dot is not laid over the body: where the eye comes in close behind it (a thumb on the body walks it
@@ -1715,9 +1741,14 @@ export function playHud(o: {
     if (cueFly) say(fly, actions.glyph('fly', dev), 'Fly')
     if (cueLand) say(land, actions.glyph('fly', dev), 'Walk')
     const heldKey = pad ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
-    const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
-    if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : `${heldKey} (hold) · Choose tool   ${heldKey} (tap) · Swap back   ${actions.glyph('rewind', 'keyboard')} · Rewind time`; if (o.ui.kit) o.ui.kit.refresh?.(held) }
-    const drawer = touch && root.classList.contains('open'), free = !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
+    if (heldKey !== lastHeldKey) {
+      lastHeldKey = heldKey
+      const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
+      if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : `${heldKey} (hold) · Choose tool   ${heldKey} (tap) · Swap back   ${actions.glyph('rewind', 'keyboard')} · Rewind time`; if (o.ui.kit) o.ui.kit.refresh?.(held) }
+    }
+    const drawer = touch && root.classList.contains('open')
+    const anyCue = cueChute || cueFly || cueLand
+    const free = anyCue && !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
     html.classList.toggle('drawer', drawer)
     for (const [el, want] of [[chute, cueChute && free], [fly, cueFly && free], [land, cueLand && free]] as const) {
       const was = el.classList.contains('on')
