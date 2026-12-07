@@ -549,13 +549,17 @@ export async function createStorefrontSigns(
     return bound.group
   }
 
+  // CPU-backed 2D context avoids synchronous cross-API Skia/GPU sync inside `copyExternalImageToTexture`.
   const paper = new OffscreenCanvas(slotW, slotH)
-  const pen = paper.getContext('2d')!
+  const pen = paper.getContext('2d', { willReadFrequently: true })!
   const scaleX = slotW / SLOT_W
   const scaleY = slotH / SLOT_H
 
   // LRU-like slot allocation: maps sign id -> slot index [0..MAX_SIGNS-1].
-  const MAX_PAINTS_PER_FRAME = 6
+  // Shared across `sync()` and `prepare()` so both calls within the same animation frame never double the budget.
+  const MAX_PAINTS_PER_FRAME = 4
+  let paintedThisFrame = 0
+  const wanted = new Set<string>()
   const slotOf = new Map<string, number>()
   const slotOwner: (string | null)[] = Array(MAX_SIGNS).fill(null)
   const slotPainted: boolean[] = Array(MAX_SIGNS).fill(false)
@@ -638,6 +642,7 @@ export async function createStorefrontSigns(
     if (activeCount > 0) {
       device.queue.writeBuffer(instances, 0, instData.subarray(0, activeCount * FLOATS_PER_INST))
     }
+    return paintedNow
   }
 
   const self: StorefrontSigns = {
@@ -650,6 +655,7 @@ export async function createStorefrontSigns(
       slotPainted.fill(false)
       currentSpecs = []
       hasPendingPaints = false
+      paintedThisFrame = 0
       activeCount = 0
       preparedCount = 0
     },
@@ -664,7 +670,8 @@ export async function createStorefrontSigns(
     },
     sync(specs) {
       const capped = specs.length > MAX_SIGNS ? specs.slice(0, MAX_SIGNS) : specs
-      const wanted = new Set(capped.map((s) => s.id))
+      wanted.clear()
+      for (let i = 0; i < capped.length; i++) wanted.add(capped[i].id)
       // Free slots no longer in the active window.
       for (let i = 0; i < MAX_SIGNS; i++) {
         const owner = slotOwner[i]
@@ -684,14 +691,16 @@ export async function createStorefrontSigns(
         slotPainted[slot] = false
       }
       currentSpecs = capped
-      // Paint up to MAX_PAINTS_PER_FRAME signs per frame so entering a dense retail street never stalls the main thread.
-      uploadActiveInstances(MAX_PAINTS_PER_FRAME)
+      // Share MAX_PAINTS_PER_FRAME across `sync()` and `prepare()` so entering a dense retail street stays budgeted.
+      const budget = Math.max(0, MAX_PAINTS_PER_FRAME - paintedThisFrame)
+      paintedThisFrame += uploadActiveInstances(budget)
     },
     prepare(to, view, sun, day, dull, faced = null, temporal) {
       preparedWriteVel = Boolean(temporal?.writeVelocity)
-      if (hasPendingPaints) {
-        uploadActiveInstances(MAX_PAINTS_PER_FRAME)
+      if (hasPendingPaints && paintedThisFrame < MAX_PAINTS_PER_FRAME) {
+        uploadActiveInstances(MAX_PAINTS_PER_FRAME - paintedThisFrame)
       }
+      paintedThisFrame = 0
       if (activeCount <= 0) {
         preparedCount = 0
         return false

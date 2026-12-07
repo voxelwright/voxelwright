@@ -433,7 +433,7 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
   }
 
   const placed: { flat: Float32Array; sec: number; base: number; box: readonly [number, number, number, number] }[] = []
-  const minGap = (candFlat: Float32Array, candBase: number, candBox: readonly [number, number, number, number]) => {
+  const minGap = (candFlat: Float32Array, candBase: number, candBox: readonly [number, number, number, number], cutoff = -Infinity) => {
     const candSec = candFlat.length >> 2
     let worst = Infinity
     for (let pi = 0; pi < placed.length; pi++) {
@@ -441,9 +441,9 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
       const pb = prev.box
       if (candBox[1] + 200 < pb[0] || candBox[0] - 200 > pb[1] || candBox[3] + 200 < pb[2] || candBox[2] - 200 > pb[3]) continue
       const pf = prev.flat, pSec = prev.sec, pBase = prev.base
+      let dt0 = ((-candBase) % every + every) % every
+      let pdt0 = ((-pBase) % every + every) % every
       for (let t = 0; t < every; t++) {
-        const dt0 = ((t - candBase) % every + every) % every
-        const pdt0 = ((t - pBase) % every + every) % every
         for (let dt = dt0; dt < candSec; dt += every) {
           const co = dt * 4
           const cx = candFlat[co], cz = candFlat[co + 1], ctx = candFlat[co + 2], ctz = candFlat[co + 3]
@@ -452,9 +452,14 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
             const px = pf[po], pz = pf[po + 1]
             if (Math.abs(cx - px) > 200 || Math.abs(cz - pz) > 200) continue
             const g = boxGap(cx, cz, ctx, ctz, halfL, halfW, px, pz, pf[po + 2], pf[po + 3], halfL, halfW)
-            if (g < worst) worst = g
+            if (g < worst) {
+              worst = g
+              if (worst <= cutoff) return worst
+            }
           }
         }
+        if (++dt0 === every) dt0 = 0
+        if (++pdt0 === every) pdt0 = 0
       }
     }
     return worst
@@ -480,7 +485,7 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
     for (let k = 0; k < every; k += phaseStep) {
       const b = (seedStart + k) % every
       const cand = flatFor(b)
-      const g = minGap(cand, b, box)
+      const g = minGap(cand, b, box, bestGap)
       if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
     }
     // If coarse search landed tight (< 5 cells), refine +-3 s at 1 s resolution around the best phase.
@@ -489,7 +494,7 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
         if (d === 0) continue
         const b = ((bestBase + d) % every + every) % every
         const cand = flatFor(b)
-        const g = minGap(cand, b, box)
+        const g = minGap(cand, b, box, bestGap)
         if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
       }
     }
@@ -6356,6 +6361,9 @@ export function street(o: {
   // CABLE_EVERY is a multiple of CYCLE, every car on a line hits lights at the same phase and stays a rule of the clock.
   const cables: Car[] = []
   let cableBases = new Map<Line, number>()
+  let cableDirty = false
+  let cableWarmIdx = 0
+  let cableWarmLeft = 0
   let cableCoordAt = -1
   let cableWaitSince = -1
   const ensureCablePhases = () => {
@@ -6369,10 +6377,22 @@ export function street(o: {
       if (now - cableWaitSince < 1200) return
     }
     for (const ln of lines) freshLights(ln)
-    if (cableBases.size === lines.length) return
-    if (cableCoordAt >= 0 && now - cableCoordAt < 350) return
+    if (!cableDirty && cableBases.size === lines.length) return
+    if (cableCoordAt >= 0 && now - cableCoordAt < 350 && cableWarmIdx === 0 && cableWarmLeft === 0) return
+    // Pre-warm uncached 0.25 s timetables across frames (<= 2 ms/frame) so streaming street squares never stall one frame.
+    const warmStart = performance.now()
+    while (cableWarmIdx < lines.length) {
+      const ln = lines[cableWarmIdx]
+      timetable(ln, cableWarmLeft)
+      cableWarmLeft += 4
+      if (cableWarmLeft >= CYCLE) { cableWarmLeft = 0; cableWarmIdx++ }
+      if (performance.now() - warmStart >= 2.0) return
+    }
     cableWaitSince = -1
     cableCoordAt = now
+    cableDirty = false
+    cableWarmIdx = 0
+    cableWarmLeft = 0
     cableBases = coordinateCablePhases(lines, timetable)
   }
   /** A line's departures: shared cycle-aligned period, and its coordinated phase offset. */
@@ -6433,7 +6453,7 @@ export function street(o: {
   const freshLights = (l: Line) => {
     if (!cableLights || lightsDone.has(l)) return
     const sig = lightsOf(l as SignalledLine).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${j.phases}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
-    if (lightsSeen.get(l) !== sig) { lightsSeen.set(l, sig); timetables.delete(l); cableBases.clear() }
+    if (lightsSeen.get(l) !== sig) { lightsSeen.set(l, sig); timetables.delete(l); cableDirty = true; cableWarmIdx = 0; cableWarmLeft = 0 }
   }
   /** Each car on a line at a moment: how far along it is, how fast it goes, and its departure index `n`. */
   const cableAt = (l: Line, t: number, each: (s: number, v: number, dep: number) => void) => {

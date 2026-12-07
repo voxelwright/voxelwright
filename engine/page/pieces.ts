@@ -1907,7 +1907,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailUpload = (image: ImageBitmap, layer: number) => {
     for (let level = 0; level < DETAIL_MIPS; level++) {
       const w = DETAIL_SIZE[0] >> level, h = DETAIL_SIZE[1] >> level
-      const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d')!
+      const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d', { willReadFrequently: true })!
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(image, 0, 0, image.width, image.height, 0, 0, image.width >> level, image.height >> level)
       const target: GPUCopyExternalImageDestInfo = { texture: detailTexture, mipLevel: level, origin: [0, 0, layer], premultipliedAlpha: true }

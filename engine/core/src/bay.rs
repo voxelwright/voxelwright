@@ -1271,26 +1271,59 @@ fn read(b: &[u8]) -> Option<Pack> {
         }
     }
     // A top sample can straddle a 6.4 m block edge. Count it in every block it reaches so columns past that edge
-    // keep their foliage (#425).
-    for j in 0..p.tw {
-        let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
-        let (z0, z1) = (
-            block((p.tz0 - p.gz0).saturating_add(j.saturating_mul(p.tstep))),
-            block((p.tz0 - p.gz0).saturating_add(j.saturating_mul(p.tstep)).saturating_add(p.tstep - 1)),
-        );
-        let row = (j * p.tw) as usize;
+    // keep their foliage (#425). Each block bx covers a contiguous column span [col_lo[bx], col_hi[bx]) because
+    // tstep > 0, and NONE == i16::MIN is the identity for i16::max, letting LLVM auto-vectorize the row scan.
+    if p.tw > 0 && p.bw > 0 && p.tstep > 0 {
+        let bw = p.bw as usize;
+        let tw_u = p.tw as usize;
+        let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1) as usize;
         let tx_off = p.tx0 - p.gx0;
+        let tz_off = p.tz0 - p.gz0;
+        let mut col_lo = vec![tw_u; bw];
+        let mut col_hi = vec![0usize; bw];
         for i in 0..p.tw {
-            let t = p.top[row + i as usize];
-            if t != NONE {
-                let (x0, x1) = (
-                    block(tx_off.saturating_add(i.saturating_mul(p.tstep))),
-                    block(tx_off.saturating_add(i.saturating_mul(p.tstep)).saturating_add(p.tstep - 1)),
-                );
-                for bz in z0..=z1 {
-                    for bx in x0..=x1 {
-                        let k = (bz * p.bw + bx) as usize;
-                        p.highs[k] = p.highs[k].max(t);
+            let start_x = tx_off.saturating_add(i.saturating_mul(p.tstep));
+            let x0 = block(start_x);
+            let x1 = block(start_x.saturating_add(p.tstep - 1));
+            let iu = i as usize;
+            for bx in x0..=x1 {
+                if iu < col_lo[bx] { col_lo[bx] = iu; }
+                col_hi[bx] = iu + 1;
+            }
+        }
+        for j in 0..p.tw {
+            let start_z = tz_off.saturating_add(j.saturating_mul(p.tstep));
+            let z0 = block(start_z);
+            let z1 = block(start_z.saturating_add(p.tstep - 1));
+            let top_row = &p.top[(j as usize) * tw_u..(j as usize + 1) * tw_u];
+            if z0 == z1 {
+                let dst = &mut p.highs[z0 * bw..(z0 + 1) * bw];
+                for bx in 0..bw {
+                    let lo = col_lo[bx];
+                    let hi = col_hi[bx];
+                    if lo < hi {
+                        let mut m = dst[bx];
+                        for &t in &top_row[lo..hi] {
+                            m = m.max(t);
+                        }
+                        dst[bx] = m;
+                    }
+                }
+            } else {
+                for bx in 0..bw {
+                    let lo = col_lo[bx];
+                    let hi = col_hi[bx];
+                    if lo < hi {
+                        let mut m = NONE;
+                        for &t in &top_row[lo..hi] {
+                            m = m.max(t);
+                        }
+                        if m != NONE {
+                            for bz in z0..=z1 {
+                                let k = bz * bw + bx;
+                                p.highs[k] = p.highs[k].max(m);
+                            }
+                        }
                     }
                 }
             }
@@ -1672,6 +1705,12 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
     out
 }
 
+thread_local! {
+    static DESPIKE_SCRATCH: std::cell::RefCell<(Vec<i16>, Vec<i16>, Vec<i16>)> = const {
+        std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new()))
+    };
+}
+
 /// Remove narrow vertical lidar spikes (rooftop light poles, masts, vents, antennas) from building roofs.
 /// At L0 (`tstep == 5`, 0.5 m samples), a separable 5x5 (2.5 m) morphological opening over non-canopy roof
 /// samples removes isolated pillars narrower than 2.5 m that rise more than 2.5 m above the surrounding roof,
@@ -1684,8 +1723,16 @@ fn despike_roofs(top: &mut [i16], class: &[u8], tw: usize, tstep: i32) {
     if tstep == 5 && tw >= 5 {
         let n = tw * tw;
         // Pre-mask roof values once so horizontal and row-major vertical 5-tap filters are branchless and cache-friendly.
-        let mut buf_a = vec![i16::MAX; n];
-        let mut buf_b = vec![i16::MAX; n];
+        // Reuse thread-local buffers so streaming L0 tiles do not allocate ~1.1 MB per load.
+        DESPIKE_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (buf_a, buf_b, opened_row) = &mut *guard;
+        if buf_a.len() < n { buf_a.resize(n, i16::MAX); }
+        if buf_b.len() < n { buf_b.resize(n, i16::MAX); }
+        if opened_row.len() < tw { opened_row.resize(tw, i16::MIN); }
+        let buf_a = &mut buf_a[..n];
+        let buf_b = &mut buf_b[..n];
+        let opened_row = &mut opened_row[..tw];
         for j in 0..tw {
             let row = j * tw;
             // Masked row values in-place into buf_b, then 5-tap horizontal min into buf_a.
@@ -1741,7 +1788,6 @@ fn despike_roofs(top: &mut [i16], class: &[u8], tw: usize, tstep: i32) {
             dst[tw - 1] = src[tw - 3].max(src[tw - 2]).max(src[tw - 1]);
         }
         // Vertical 5-tap max (row-major) into a single row scratch, then clamp spikes in `top`.
-        let mut opened_row = vec![i16::MIN; tw];
         for j in 0..tw {
             let row = j * tw;
             let y0 = j.saturating_sub(2);
@@ -1763,6 +1809,7 @@ fn despike_roofs(top: &mut [i16], class: &[u8], tw: usize, tstep: i32) {
                 }
             }
         }
+        });
     } else if tstep == 20 && tw >= 3 {
         let is_built = |t: &[i16], i: usize| t[i] != NONE && class[i] & BUILT != 0;
         let tw_i = tw as isize;
@@ -1834,6 +1881,54 @@ fn despike_roofs(top: &mut [i16], class: &[u8], tw: usize, tstep: i32) {
     }
 }
 
+#[derive(Default)]
+struct CanopyScratch {
+    visited: Vec<u8>,
+    queue: Vec<u32>,
+    canopy_cells: Vec<u32>,
+    large_data: Vec<u32>,
+    large_ranges: Vec<(usize, usize)>,
+    updates: Vec<(usize, Option<i16>)>,
+}
+
+thread_local! {
+    static CANOPY_SCRATCH: std::cell::RefCell<CanopyScratch> = std::cell::RefCell::new(CanopyScratch::default());
+}
+
+#[inline(always)]
+fn sort_small_i16(s: &mut [i16]) {
+    for i in 1..s.len() {
+        let x = s[i];
+        let mut j = i;
+        while j > 0 && s[j - 1] > x {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = x;
+    }
+}
+
+/// Optimal 19-comparator branchless median-of-9 network (Paeth), exact for all `[i16; 9]`.
+#[inline(always)]
+fn median9(mut v: [i16; 9]) -> i16 {
+    macro_rules! sw {
+        ($a:expr, $b:expr) => {
+            let x = v[$a];
+            let y = v[$b];
+            v[$a] = x.min(y);
+            v[$b] = x.max(y);
+        };
+    }
+    sw!(1, 2); sw!(4, 5); sw!(7, 8);
+    sw!(0, 1); sw!(3, 4); sw!(6, 7);
+    sw!(1, 2); sw!(4, 5); sw!(7, 8);
+    sw!(0, 3); sw!(5, 8); sw!(4, 7);
+    sw!(3, 6); sw!(1, 4); sw!(2, 5);
+    sw!(4, 7); sw!(2, 4); sw!(4, 6);
+    sw!(2, 4);
+    v[4]
+}
+
 /// Clean L0 (`tstep == 5`, 0.5 m) sidewalk canopy stubs, building-wall lidar spillover spikes,
 /// and phantom trunks that stole a street tree's real trunk.
 /// - Drops tiny isolated canopy stubs (`<= 6` 4-connected cells, `<= 1.5 m^2`) that rise `>= 1.8 m`
@@ -1847,16 +1942,14 @@ fn clean_canopy(p: &mut Pack) {
     }
     let tw = p.tw as usize;
     let n = tw * tw;
-    let has_tagged_palms = p.trunks.iter().any(|t| t[3] & TRUNK_PALM != 0);
+    let palms: Vec<(i32, i32)> = p.trunks.iter().filter(|t| t[3] & TRUNK_PALM != 0).map(|t| (t[0], t[1])).collect();
     let near_tagged_palm = |p: &Pack, i: usize, j: usize| -> bool {
-        if !has_tagged_palms {
+        if palms.is_empty() {
             return false;
         }
         let x = p.tx0 + i as i32 * p.tstep + 2;
         let z = p.tz0 + j as i32 * p.tstep + 2;
-        p.trunks.iter().any(|t| {
-            t[3] & TRUNK_PALM != 0 && (x - t[0]).abs() <= 25 && (z - t[1]).abs() <= 25
-        })
+        palms.iter().any(|&(px, pz)| (x - px).abs() <= 25 && (z - pz).abs() <= 25)
     };
     let is_real_canopy = |cls: u8, t: i16| {
         t != NONE && cls & CANOPY != 0 && matches!(cls & 7, ROAD | PAVEMENT | GRASS_HERE)
@@ -1866,52 +1959,63 @@ fn clean_canopy(p: &mut Pack) {
         let z = p.tz0 + j as i32 * p.tstep + 2;
         p.ground(x, z)
     };
+    let pack_xy = |x: usize, y: usize| ((y as u32) << 16) | (x as u32);
+    let unpack_xy = |pk: u32| ((pk & 0xffff) as usize, (pk >> 16) as usize);
 
     // Pass 1: connected components of canopy cells; drop tiny tall/street stubs and record real crowns.
-    let mut visited = vec![0u8; n];
-    let mut queue: Vec<usize> = Vec::new();
-    let mut large_comps: Vec<Vec<usize>> = Vec::new();
-    let mut canopy_cells: Vec<usize> = Vec::new();
+    // Pack (cx, cy) into u32 (tw <= 8192) to avoid wasm32 integer division/modulo inside BFS and Pass 2.
+    CANOPY_SCRATCH.with(|cell| {
+    let mut sc = cell.borrow_mut();
+    if sc.visited.len() < n { sc.visited.resize(n, 0); }
+    sc.visited[..n].fill(0);
+    sc.queue.clear();
+    sc.canopy_cells.clear();
+    sc.large_data.clear();
+    sc.large_ranges.clear();
+    sc.updates.clear();
+    let CanopyScratch { visited, queue, canopy_cells, large_data, large_ranges, updates } = &mut *sc;
+    let visited = &mut visited[..n];
     for j in 0..tw {
+        let row = j * tw;
         for i in 0..tw {
-            let start = j * tw + i;
+            let start = row + i;
             if visited[start] != 0 || !is_real_canopy(p.class[start], p.top[start]) {
                 continue;
             }
             visited[start] = 1;
             queue.clear();
-            queue.push(start);
+            queue.push(pack_xy(i, j));
             let mut head = 0usize;
             while head < queue.len() {
-                let k = queue[head];
+                let (cx, cy) = unpack_xy(queue[head]);
+                let k = cy * tw + cx;
                 head += 1;
-                let (cy, cx) = (k / tw, k % tw);
                 if cx > 0 {
                     let nk = k - 1;
                     if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
                         visited[nk] = 1;
-                        queue.push(nk);
+                        queue.push(pack_xy(cx - 1, cy));
                     }
                 }
                 if cx + 1 < tw {
                     let nk = k + 1;
                     if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
                         visited[nk] = 1;
-                        queue.push(nk);
+                        queue.push(pack_xy(cx + 1, cy));
                     }
                 }
                 if cy > 0 {
                     let nk = k - tw;
                     if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
                         visited[nk] = 1;
-                        queue.push(nk);
+                        queue.push(pack_xy(cx, cy - 1));
                     }
                 }
                 if cy + 1 < tw {
                     let nk = k + tw;
                     if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
                         visited[nk] = 1;
-                        queue.push(nk);
+                        queue.push(pack_xy(cx, cy + 1));
                     }
                 }
             }
@@ -1919,8 +2023,9 @@ fn clean_canopy(p: &mut Pack) {
                 let mut max_tall = i32::MIN;
                 let mut on_street = false;
                 let mut by_palm = false;
-                for &k in &queue {
-                    let (cy, cx) = (k / tw, k % tw);
+                for &pk in queue.iter() {
+                    let (cx, cy) = unpack_xy(pk);
+                    let k = cy * tw + cx;
                     let tall = p.top[k] as i32 - cell_ground(p, cx, cy);
                     max_tall = max_tall.max(tall);
                     if matches!(p.class[k] & 7, ROAD | PAVEMENT) {
@@ -1931,17 +2036,21 @@ fn clean_canopy(p: &mut Pack) {
                     }
                 }
                 if !by_palm && (max_tall >= 18 || on_street) {
-                    for &k in &queue {
+                    for &pk in queue.iter() {
+                        let (cx, cy) = unpack_xy(pk);
+                        let k = cy * tw + cx;
                         p.class[k] &= !CANOPY;
                         p.top[k] = NONE;
                     }
                 } else {
-                    canopy_cells.extend_from_slice(&queue);
+                    canopy_cells.extend_from_slice(queue);
                 }
             } else {
-                canopy_cells.extend_from_slice(&queue);
+                canopy_cells.extend_from_slice(queue);
                 if queue.len() >= 9 {
-                    large_comps.push(queue.clone());
+                    let off = large_data.len();
+                    large_data.extend_from_slice(queue);
+                    large_ranges.push((off, queue.len()));
                 }
             }
         }
@@ -1949,42 +2058,49 @@ fn clean_canopy(p: &mut Pack) {
 
     // Pass 2: despike narrow canopy height spikes (> 4.5 m above 5x5 canopy neighbors with < 6 peers).
     // Scans only surviving real-canopy cells and defers writes so neighbors always read the Pass-1 snapshot without cloning 850 KB.
-    let mut updates: Vec<(usize, Option<i16>)> = Vec::new();
-    for &k in &canopy_cells {
-        let (j, i) = (k / tw, k % tw);
+    // Stop scanning a cell's 5x5 window as soon as peers reaches 6 (the cell is never modified once peers >= 6).
+    for &pk in canopy_cells.iter() {
+        let (i, j) = unpack_xy(pk);
         if near_tagged_palm(p, i, j) {
             continue;
         }
+        let k = j * tw + i;
         let t0 = p.top[k] as i32;
+        let peer_min = t0 - 45;
         let mut peers = 0usize;
         let mut lower = [0i16; 25];
         let mut lower_n = 0usize;
-        for ny in j.saturating_sub(2)..=(j + 2).min(tw - 1) {
+        let x0 = i.saturating_sub(2);
+        let x1 = (i + 2).min(tw - 1);
+        'win: for ny in j.saturating_sub(2)..=(j + 2).min(tw - 1) {
             let row = ny * tw;
-            for nx in i.saturating_sub(2)..=(i + 2).min(tw - 1) {
+            for nx in x0..=x1 {
                 let nk = row + nx;
-                if !is_real_canopy(p.class[nk], p.top[nk]) {
+                let tv = p.top[nk];
+                if !is_real_canopy(p.class[nk], tv) {
                     continue;
                 }
-                let nt = p.top[nk] as i32;
-                if nt >= t0 - 45 {
+                if (tv as i32) >= peer_min {
                     peers += 1;
+                    if peers >= 6 {
+                        break 'win;
+                    }
                 } else if lower_n < lower.len() {
-                    lower[lower_n] = p.top[nk];
+                    lower[lower_n] = tv;
                     lower_n += 1;
                 }
             }
         }
         if peers < 6 {
             if lower_n >= 3 {
-                lower[..lower_n].sort_unstable();
+                sort_small_i16(&mut lower[..lower_n]);
                 updates.push((k, Some(lower[lower_n / 2])));
             } else if t0 - cell_ground(p, i, j) > 60 {
                 updates.push((k, None));
             }
         }
     }
-    for (k, next) in updates {
+    for &(k, next) in updates.iter() {
         match next {
             Some(v) => p.top[k] = v,
             None => {
@@ -2004,17 +2120,21 @@ fn clean_canopy(p: &mut Pack) {
             continue;
         }
         let (ci, cj) = (ci as usize, cj as usize);
+        let need_canopy = if tr[3] & TRUNK_PALM != 0 { 1 } else { 4 };
         let mut near_canopy = 0usize;
-        for ny in cj.saturating_sub(3)..=(cj + 3).min(tw - 1) {
+        'near: for ny in cj.saturating_sub(3)..=(cj + 3).min(tw - 1) {
             let row = ny * tw;
             for nx in ci.saturating_sub(3)..=(ci + 3).min(tw - 1) {
                 let nk = row + nx;
                 if is_real_canopy(p.class[nk], p.top[nk]) {
                     near_canopy += 1;
+                    if near_canopy >= need_canopy {
+                        break 'near;
+                    }
                 }
             }
         }
-        if near_canopy < if tr[3] & TRUNK_PALM != 0 { 1 } else { 4 } {
+        if near_canopy < need_canopy {
             continue;
         }
         let mut max_top = i32::MIN;
@@ -2033,11 +2153,14 @@ fn clean_canopy(p: &mut Pack) {
         kept_trunks.push(tr);
     }
 
-    for comp in &large_comps {
+    for &(off, len) in large_ranges.iter() {
+        let comp = &large_data[off..off + len];
         let mut live = 0usize;
-        let mut best_k = usize::MAX;
+        let mut best_pk = u32::MAX;
         let mut best_tall = i32::MIN;
-        for &k in comp {
+        for &pk in comp {
+            let (cx, cy) = unpack_xy(pk);
+            let k = cy * tw + cx;
             if !is_real_canopy(p.class[k], p.top[k]) {
                 continue;
             }
@@ -2045,17 +2168,16 @@ fn clean_canopy(p: &mut Pack) {
             if p.class[k] & 7 == ROAD {
                 continue;
             }
-            let (cy, cx) = (k / tw, k % tw);
             let tall = p.top[k] as i32 - cell_ground(p, cx, cy);
             if tall > best_tall {
                 best_tall = tall;
-                best_k = k;
+                best_pk = pk;
             }
         }
-        if live < 9 || best_k == usize::MAX || best_tall < 28 {
+        if live < 9 || best_pk == u32::MAX || best_tall < 28 {
             continue;
         }
-        let (by, bx) = (best_k / tw, best_k % tw);
+        let (bx, by) = unpack_xy(best_pk);
         let px = p.tx0 + bx as i32 * p.tstep + 2;
         let pz = p.tz0 + by as i32 * p.tstep + 2;
         let has_trunk = kept_trunks.iter().any(|tr| {
@@ -2064,10 +2186,11 @@ fn clean_canopy(p: &mut Pack) {
             dx * dx + dz * dz <= 45 * 45
         });
         if !has_trunk {
-            kept_trunks.push([px, pz, p.top[best_k] as i32, 1 + i32::from(best_tall > 90)]);
+            kept_trunks.push([px, pz, p.top[by * tw + bx] as i32, 1 + i32::from(best_tall > 90)]);
         }
     }
     p.trunks = kept_trunks;
+    });
 }
 
 /// What a building's photographs say of it as evidence (bay/facade_evidence.py, written by bay/evidence_tile.py), in
@@ -2247,6 +2370,30 @@ fn ring_has_surveyed_bays(ring_verts: &[[i32; 3]]) -> bool {
     faceted_street >= 3 || (faceted_street >= 2 && angled_bends >= 1)
 }
 
+#[derive(Default)]
+struct RoofRepairScratch {
+    inside: Vec<bool>,
+    min_roof: Vec<i16>,
+    repaired: Vec<i16>,
+    filled: Vec<i16>,
+    valid_pad: Vec<i16>,
+    med_buf: Vec<i16>,
+    closed_buf: Vec<i16>,
+    b2_pad: Vec<i16>,
+    b2_writes: Vec<(usize, usize, i16)>,
+    b3_writes: Vec<(usize, i16)>,
+    ring1: Vec<(u16, u16)>,
+    ring2: Vec<(u16, u16)>,
+    edge_dist: Vec<u8>,
+    valid_heights: Vec<i16>,
+    xs: Vec<f32>,
+    edges: Vec<(f32, f32, f32, f32)>,
+}
+
+thread_local! {
+    static ROOF_SCRATCH: std::cell::RefCell<RoofRepairScratch> = std::cell::RefCell::new(RoofRepairScratch::default());
+}
+
 /// Repairs collapsed perimeter/interior ground-level lidar dropouts (relative to local terrain elevation), denoises
 /// single-cell rooftop spikes/potholes with a 3x3 building-interior median, runs a ray-bounded 4-axis morphological
 /// closing pass to heal narrow downward craters and V-bites without bridging polygon holes or open porches,
@@ -2258,16 +2405,12 @@ fn repair_building_roofs(p: &mut Pack) {
     }
     let (tw, tstep, tx0, tz0) = (p.tw, p.tstep, p.tx0, p.tz0);
     let nb = p.buildings.len();
-    let mut inside: Vec<bool> = Vec::new();
-    let mut min_roof: Vec<i16> = Vec::new();
-    let mut repaired: Vec<i16> = Vec::new();
-    let mut filled: Vec<i16> = Vec::new();
-    let mut med_buf: Vec<i16> = Vec::new();
-    let mut closed_buf: Vec<i16> = Vec::new();
-    let mut edge_dist: Vec<u8> = Vec::new();
-    let mut valid_heights: Vec<i16> = Vec::new();
-    let mut xs: Vec<f32> = Vec::new();
-    let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
+    ROOF_SCRATCH.with(|cell| {
+    let mut sc = cell.borrow_mut();
+    let RoofRepairScratch {
+        inside, min_roof, repaired, filled, valid_pad, med_buf, closed_buf, b2_pad, b2_writes,
+        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges,
+    } = &mut *sc;
     for bi in 0..nb {
         if p.buildings[bi].special != 0 {
             continue;
@@ -2310,13 +2453,34 @@ fn repair_building_roofs(p: &mut Pack) {
         let half = tstep / 2;
         let px0 = (tx0 + i0 * tstep + half) as f32 + 0.5;
         let step_f = tstep as f32;
+        let base_floor = (b_base + 22).clamp(-32767, 32767) as i16;
+        // If every DEM sample covering the footprint bbox is <= b_base + 6, then `p.ground(cx, cz) + 16 <= b_base + 22`
+        // everywhere inside this building, skipping per-cell bilinear terrain lookups on flat lots.
+        let mut flat_ground = false;
+        if p.gstep > 0 && p.gw >= 2 {
+            let gstep_f = p.gstep as f32;
+            let gx_lo = (((tx0 + i0 * tstep + half - p.gx0) as f32 / gstep_f) as i32).clamp(0, p.gw - 2) as usize;
+            let gx_hi = (((tx0 + i1 * tstep + half - p.gx0) as f32 / gstep_f) as i32).clamp(0, p.gw - 2) as usize + 1;
+            let gz_lo = (((tz0 + j0 * tstep + half - p.gz0) as f32 / gstep_f) as i32).clamp(0, p.gw - 2) as usize;
+            let gz_hi = (((tz0 + j1 * tstep + half - p.gz0) as f32 / gstep_f) as i32).clamp(0, p.gw - 2) as usize + 1;
+            let cap_g = b_base + 6;
+            let mut g_max = i16::MIN;
+            let gwu = p.gw as usize;
+            'gchk: for gj in gz_lo..=gz_hi {
+                let row = &p.ground[gj * gwu + gx_lo..=gj * gwu + gx_hi];
+                for &gv in row {
+                    if (gv as i32) > cap_g { g_max = gv; break 'gchk; }
+                }
+            }
+            flat_ground = (g_max as i32) <= cap_g;
+        }
         let mut has_dropout = false;
         for lj in 0..h {
             let j = j0 + lj as i32;
             let cz = tz0 + j * tstep + half;
             let pz = cz as f32 + 0.5;
             xs.clear();
-            for &(ax, az, cx_v, cz_v) in &edges {
+            for &(ax, az, cx_v, cz_v) in edges.iter() {
                 if (az > pz) != (cz_v > pz) {
                     xs.push(ax + (pz - az) / (cz_v - az) * (cx_v - ax));
                 }
@@ -2346,18 +2510,32 @@ fn repair_building_roofs(p: &mut Pack) {
                 while li_end < w && ((tx0 + (i0 + li_end as i32) * tstep + half) as f32 + 0.5) < x_hi {
                     li_end += 1;
                 }
-                for li in li_start..li_end {
-                    let k = row_k + li;
-                    let cx = tx0 + (i0 + li as i32) * tstep + half;
-                    let floor_y = (b_base + 22).max(p.ground(cx, cz) + 16).clamp(-32767, 32767) as i16;
-                    inside[k] = true;
-                    min_roof[k] = floor_y;
-                    let v = p.top[row_top + (i0 + li as i32) as usize];
-                    repaired[k] = v;
-                    if v != NONE && v >= floor_y {
-                        valid_heights.push(v);
-                    } else {
-                        has_dropout = true;
+                if flat_ground {
+                    for li in li_start..li_end {
+                        let k = row_k + li;
+                        inside[k] = true;
+                        let v = p.top[row_top + (i0 + li as i32) as usize];
+                        repaired[k] = v;
+                        if v != NONE && v >= base_floor {
+                            valid_heights.push(v);
+                        } else {
+                            has_dropout = true;
+                        }
+                    }
+                } else {
+                    for li in li_start..li_end {
+                        let k = row_k + li;
+                        let cx = tx0 + (i0 + li as i32) * tstep + half;
+                        let floor_y = (b_base + 22).max(p.ground(cx, cz) + 16).clamp(-32767, 32767) as i16;
+                        inside[k] = true;
+                        min_roof[k] = floor_y;
+                        let v = p.top[row_top + (i0 + li as i32) as usize];
+                        repaired[k] = v;
+                        if v != NONE && v >= floor_y {
+                            valid_heights.push(v);
+                        } else {
+                            has_dropout = true;
+                        }
                     }
                 }
             }
@@ -2365,18 +2543,39 @@ fn repair_building_roofs(p: &mut Pack) {
         if valid_heights.is_empty() {
             continue;
         }
-        valid_heights.sort_unstable();
-        let roof_lo = valid_heights[valid_heights.len() / 4];
+        let q = valid_heights.len() / 4;
+        let (_, &mut roof_lo, _) = valid_heights.select_nth_unstable(q);
         // Pass A: Fill collapsed dropouts (< max(base, local_ground) + 22, i.e. ground/car/missing lidar inside
         // the footprint, including uphill hillside facades and narrow interior dark-roof holes).
+        // Mirror the Pass-B1-valid snapshot into `valid_pad` padded by a 1-cell border of NONE (`i16::MIN`) so Pass B1
+        // has zero bounds checks, zero `inside[]` reads, and a single-branch 9-neighbor fast path while `filled` keeps
+        // the exact unpadded `w * h` layout expected by Pass B2 (#868).
+        let stride = w + 2;
         filled.clear();
         filled.extend_from_slice(&repaired);
+        valid_pad.clear();
+        valid_pad.resize(stride * (h + 2), NONE);
+        for lj in 0..h {
+            let src_row = lj * w;
+            let dst_row = (lj + 1) * stride + 1;
+            for li in 0..w {
+                let k = src_row + li;
+                if inside[k] {
+                    let v = repaired[k];
+                    if v != NONE && v >= min_roof[k] {
+                        valid_pad[dst_row + li] = v;
+                    }
+                }
+            }
+        }
         if has_dropout {
             for lj in 0..h {
                 let j = j0 + lj as i32;
                 let cz = tz0 + j * tstep + half;
+                let row_k = lj * w;
+                let dst_row = (lj + 1) * stride + 1;
                 for li in 0..w {
-                    let k = lj * w + li;
+                    let k = row_k + li;
                     if !inside[k] {
                         continue;
                     }
@@ -2388,27 +2587,38 @@ fn repair_building_roofs(p: &mut Pack) {
                     let i = i0 + li as i32;
                     let cx = tx0 + i * tstep + half;
                     let mut found = None;
-                    // Prefer the nearest valid inside roof sample (radius 1..=3) so a corner dropout next to a lower
+                    // Prefer the nearest valid inside roof sample (radius 1..=5) so a corner dropout next to a lower
                     // front eave inherits that front roof instead of jumping up to a taller rear roof (`roof_lo`).
-                    let mut near_vals = [0i16; 121];
+                    let mut near_vals = [0i16; 40];
+                    let (wi, hi) = (w as i32, h as i32);
+                    let (lii, lji) = (li as i32, lj as i32);
                     for rad in 1i32..=5 {
                         let mut m = 0usize;
-                        for dj in -rad..=rad {
-                            let nj = lj as i32 + dj;
-                            if nj < 0 || nj >= h as i32 { continue; }
-                            for di in -rad..=rad {
-                                if di.abs().max(dj.abs()) != rad { continue; }
-                                let ni = li as i32 + di;
-                                if ni < 0 || ni >= w as i32 { continue; }
+                        let mut check_cell = |ni: i32, nj: i32| {
+                            if ni >= 0 && ni < wi && nj >= 0 && nj < hi {
                                 let nk = nj as usize * w + ni as usize;
                                 if inside[nk] && repaired[nk] != NONE && repaired[nk] >= min_roof[nk].saturating_add(2) {
                                     near_vals[m] = repaired[nk];
                                     m += 1;
                                 }
                             }
+                        };
+                        let y_top = lji - rad;
+                        if y_top >= 0 && y_top < hi {
+                            for di in -rad..=rad { check_cell(lii + di, y_top); }
+                        }
+                        let y_bot = lji + rad;
+                        if y_bot >= 0 && y_bot < hi {
+                            for di in -rad..=rad { check_cell(lii + di, y_bot); }
+                        }
+                        for dj in (-rad + 1)..=(rad - 1) {
+                            let nj = lji + dj;
+                            if nj < 0 || nj >= hi { continue; }
+                            check_cell(lii - rad, nj);
+                            check_cell(lii + rad, nj);
                         }
                         if m > 0 {
-                            near_vals[..m].sort_unstable();
+                            sort_small_i16(&mut near_vals[..m]);
                             found = Some(near_vals[m / 4]);
                             break;
                         }
@@ -2442,34 +2652,51 @@ fn repair_building_roofs(p: &mut Pack) {
                     }
                     if let Some(fv) = found {
                         filled[k] = fv;
+                        if fv != NONE && fv >= floor_k {
+                            valid_pad[dst_row + li] = fv;
+                        }
                     }
                 }
             }
         }
         // Compute 4-connected 3-ring boundary distance (`1` = 0-0.5 m, `2` = 0.5-1.0 m, `3` = 1.0-1.5 m parapet band, `4` = interior)
-        // so Pass B1 preserves interior rooftop penthouses/HVAC boxes while still smoothing jagged perimeter parapets (#868).
+        // via sparse perimeter rings (`ring1`, `ring2`) so rings 2-3 and Pass B3 touch only boundary cells, never all w*h cells (#868).
         edge_dist.clear();
         edge_dist.resize(w * h, 0);
+        ring1.clear();
+        ring2.clear();
         for lj in 0..h {
+            let row = lj * w;
+            let edge_y = lj == 0 || lj + 1 == h;
             for li in 0..w {
-                let k = lj * w + li;
+                let k = row + li;
                 if !inside[k] { continue; }
-                let on_edge = li == 0 || lj == 0 || li + 1 == w || lj + 1 == h
+                let on_edge = edge_y || li == 0 || li + 1 == w
                     || !inside[k - 1] || !inside[k + 1] || !inside[k - w] || !inside[k + w];
-                edge_dist[k] = if on_edge { 1 } else { 4 };
+                if on_edge {
+                    edge_dist[k] = 1;
+                    ring1.push((li as u16, lj as u16));
+                } else {
+                    edge_dist[k] = 4;
+                }
             }
         }
-        for ring in 2u8..=3 {
-            let prev = ring - 1;
-            for lj in 1..h.saturating_sub(1) {
-                for li in 1..w.saturating_sub(1) {
-                    let k = lj * w + li;
-                    if edge_dist[k] == 4
-                        && (edge_dist[k - 1] == prev || edge_dist[k + 1] == prev || edge_dist[k - w] == prev || edge_dist[k + w] == prev)
-                    {
-                        edge_dist[k] = ring;
-                    }
-                }
+        if w >= 3 && h >= 3 {
+            for &(xi, yi) in ring1.iter() {
+                let (li, lj) = (xi as usize, yi as usize);
+                let k = lj * w + li;
+                if li > 1 && lj > 0 && lj + 1 < h && edge_dist[k - 1] == 4 { edge_dist[k - 1] = 2; ring2.push(((li - 1) as u16, yi)); }
+                if li + 2 < w && lj > 0 && lj + 1 < h && edge_dist[k + 1] == 4 { edge_dist[k + 1] = 2; ring2.push(((li + 1) as u16, yi)); }
+                if lj > 1 && li > 0 && li + 1 < w && edge_dist[k - w] == 4 { edge_dist[k - w] = 2; ring2.push((xi, (lj - 1) as u16)); }
+                if lj + 2 < h && li > 0 && li + 1 < w && edge_dist[k + w] == 4 { edge_dist[k + w] = 2; ring2.push((xi, (lj + 1) as u16)); }
+            }
+            for &(xi, yi) in ring2.iter() {
+                let (li, lj) = (xi as usize, yi as usize);
+                let k = lj * w + li;
+                if li > 1 && edge_dist[k - 1] == 4 { edge_dist[k - 1] = 3; }
+                if li + 2 < w && edge_dist[k + 1] == 4 { edge_dist[k + 1] = 3; }
+                if lj > 1 && edge_dist[k - w] == 4 { edge_dist[k - w] = 3; }
+                if lj + 2 < h && edge_dist[k + w] == 4 { edge_dist[k + w] = 3; }
             }
         }
         // Pass B1: 3x3 edge-preserving building-interior median to strip lidar vents, poles, potholes and jagged teeth,
@@ -2480,63 +2707,107 @@ fn repair_building_roofs(p: &mut Pack) {
         let mut nbrs = [0i16; 9];
         let mut wide_nbrs = [0i16; 25];
         for lj in 0..h {
+            let row_k = lj * w;
+            let r0 = lj * stride;
+            let r1 = r0 + stride;
+            let r2 = r1 + stride;
             for li in 0..w {
-                let k = lj * w + li;
-                if !inside[k] {
+                let cur = valid_pad[r1 + li + 1];
+                if cur == NONE {
                     continue;
                 }
-                let cur = filled[k];
-                if cur == NONE || cur < min_roof[k] {
-                    continue;
-                }
-                let mut n = 0usize;
-                for dj in -1i32..=1 {
-                    let nj = lj as i32 + dj;
-                    if nj < 0 || nj >= h as i32 { continue; }
-                    for di in -1i32..=1 {
-                        let ni = li as i32 + di;
-                        if ni < 0 || ni >= w as i32 { continue; }
-                        let nk = nj as usize * w + ni as usize;
-                        if inside[nk] && filled[nk] != NONE && filled[nk] >= min_roof[nk] {
-                            nbrs[n] = filled[nk];
-                            n += 1;
-                        }
-                    }
-                }
+                let k = row_k + li;
+                let a0 = valid_pad[r0 + li];
+                let a1 = valid_pad[r0 + li + 1];
+                let a2 = valid_pad[r0 + li + 2];
+                let b0 = valid_pad[r1 + li];
+                let b2 = valid_pad[r1 + li + 2];
+                let c0 = valid_pad[r2 + li];
+                let c1 = valid_pad[r2 + li + 1];
+                let c2 = valid_pad[r2 + li + 2];
+                let min9 = a0.min(a1).min(a2).min(b0).min(b2).min(c0).min(c1).min(c2);
                 let mut out = cur;
-                if n >= 4 {
-                    nbrs[..n].sort_unstable();
-                    let med = nbrs[n / 2];
-                    let flat = nbrs[..n].iter().filter(|&&nv| (nv - med).abs() <= 8).count();
-                    let self_peers = nbrs[..n].iter().filter(|&&nv| (nv - cur).abs() <= 6).count();
-                    // On perimeter parapet rings (`edge_dist <= 3`, <= 1.5 m), smooth jagged sawtooth teeth; on interior roof
-                    // cells (`edge_dist >= 4`), only lower isolated 1-cell lidar spikes (`self_peers == 1`) while still
-                    // filling downward potholes (`cur < med`), preserving multi-cell rooftop penthouses/HVAC boxes (#868).
-                    let allow_lower = edge_dist[k] <= 3 || self_peers == 1;
-                    if (cur < med || allow_lower) && ((cur - med).abs() <= 18 || flat >= 5) {
-                        out = med;
-                    }
-                }
-                if is_home && n <= 4 {
-                    let mut wn = 0usize;
-                    for dj in -2i32..=2 {
-                        let nj = lj as i32 + dj;
-                        if nj < 0 || nj >= h as i32 { continue; }
-                        for di in -2i32..=2 {
-                            let ni = li as i32 + di;
-                            if ni < 0 || ni >= w as i32 { continue; }
-                            let nk = nj as usize * w + ni as usize;
-                            if inside[nk] && filled[nk] != NONE && filled[nk] >= min_roof[nk] {
-                                wide_nbrs[wn] = filled[nk];
-                                wn += 1;
+                if min9 != NONE {
+                    let med = median9([a0, a1, a2, b0, cur, b2, c0, c1, c2]);
+                    if cur != med {
+                        let cur_i = cur as i32;
+                        let med_i = med as i32;
+                        // On perimeter parapet rings (`edge_dist <= 3`, <= 1.5 m), smooth jagged sawtooth teeth; on interior roof
+                        // cells (`edge_dist >= 4`), only lower isolated 1-cell lidar spikes (`self_peers == 1`) while still
+                        // filling downward potholes (`cur < med`), preserving multi-cell rooftop penthouses/HVAC boxes (#868).
+                        let allow = cur < med
+                            || edge_dist[k] <= 3
+                            || ((a0 as i32 - cur_i).abs() > 6
+                                && (a1 as i32 - cur_i).abs() > 6
+                                && (a2 as i32 - cur_i).abs() > 6
+                                && (b0 as i32 - cur_i).abs() > 6
+                                && (b2 as i32 - cur_i).abs() > 6
+                                && (c0 as i32 - cur_i).abs() > 6
+                                && (c1 as i32 - cur_i).abs() > 6
+                                && (c2 as i32 - cur_i).abs() > 6);
+                        if allow {
+                            if (cur_i - med_i).abs() <= 18 {
+                                out = med;
+                            } else {
+                                let flat = usize::from((a0 as i32 - med_i).abs() <= 8)
+                                    + usize::from((a1 as i32 - med_i).abs() <= 8)
+                                    + usize::from((a2 as i32 - med_i).abs() <= 8)
+                                    + usize::from((b0 as i32 - med_i).abs() <= 8)
+                                    + usize::from((cur_i - med_i).abs() <= 8)
+                                    + usize::from((b2 as i32 - med_i).abs() <= 8)
+                                    + usize::from((c0 as i32 - med_i).abs() <= 8)
+                                    + usize::from((c1 as i32 - med_i).abs() <= 8)
+                                    + usize::from((c2 as i32 - med_i).abs() <= 8);
+                                if flat >= 5 {
+                                    out = med;
+                                }
                             }
                         }
                     }
-                    if wn >= 6 {
-                        wide_nbrs[..wn].sort_unstable();
-                        let wmed = wide_nbrs[wn / 2];
-                        if out > wmed + 6 {
-                            out = wmed;
+                } else {
+                    let mut n = 0usize;
+                    for v in [a0, a1, a2, b0, cur, b2, c0, c1, c2] {
+                        if v != NONE {
+                            nbrs[n] = v;
+                            n += 1;
+                        }
+                    }
+                    if n >= 4 {
+                        sort_small_i16(&mut nbrs[..n]);
+                        let med = nbrs[n / 2];
+                        let cur_i = cur as i32;
+                        let med_i = med as i32;
+                        let allow_lower = edge_dist[k] <= 3
+                            || nbrs[..n].iter().filter(|&&nv| (nv as i32 - cur_i).abs() <= 6).count() == 1;
+                        if (cur < med || allow_lower)
+                            && ((cur_i - med_i).abs() <= 18
+                                || nbrs[..n].iter().filter(|&&nv| (nv as i32 - med_i).abs() <= 8).count() >= 5)
+                        {
+                            out = med;
+                        }
+                    }
+                    if is_home && n <= 4 {
+                        let mut wn = 0usize;
+                        let ny0 = lj.saturating_sub(2);
+                        let ny1 = (lj + 2).min(h - 1);
+                        let nx0 = li.saturating_sub(2);
+                        let nx1 = (li + 2).min(w - 1);
+                        for nj in ny0..=ny1 {
+                            let row_p = (nj + 1) * stride + 1;
+                            for ni in nx0..=nx1 {
+                                let v = valid_pad[row_p + ni];
+                                if v != NONE {
+                                    wide_nbrs[wn] = v;
+                                    wn += 1;
+                                }
+                            }
+                        }
+                        if wn >= 6 {
+                            sort_small_i16(&mut wide_nbrs[..wn]);
+                            let wmed = wide_nbrs[wn / 2];
+                            if out > wmed + 6 {
+                                out = wmed;
+                            }
                         }
                     }
                 }
@@ -2550,77 +2821,172 @@ fn repair_building_roofs(p: &mut Pack) {
         closed_buf.clear();
         closed_buf.extend_from_slice(&med_buf);
         if tstep == 5 && w >= 3 && h >= 3 {
-            const CLOSE_R: i32 = 3;
-            const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
+            const CLOSE_R: usize = 3;
             let (wi, hi) = (w as i32, h as i32);
-            for _iter in 0..2 {
-                med_buf.copy_from_slice(&closed_buf);
-                let mut changed = false;
+            // 3-cell sentinel-padded copy (`B2_OUT` outside footprint, `B2_DROP` invalid inside dropout) removes all
+            // bounds/inside/min_roof checks from the 4-axis 3-step rays. On flat roofs (the ~99% case), `pmax <= thresh`
+            // skips the negative ray and avoids sorting `bridges`, and iteration 2 scans only the +/-3 halo around cells
+            // changed in iteration 1.
+            const B2_OUT: i16 = i16::MIN;
+            const B2_DROP: i16 = i16::MIN + 1;
+            let s3 = w + CLOSE_R * 2;
+            let s3_i = s3 as isize;
+            let axes_d: [isize; 4] = [1, s3_i, s3_i + 1, 1 - s3_i];
+            if b_base > -32000 {
+                b2_pad.clear();
+                b2_pad.resize(s3 * (h + CLOSE_R * 2), B2_OUT);
                 for lj in 0..h {
+                    let src_row = lj * w;
+                    let dst_row = (lj + CLOSE_R) * s3 + CLOSE_R;
                     for li in 0..w {
-                        let k = lj * w + li;
-                        if !inside[k] {
-                            continue;
-                        }
-                        let cur = med_buf[k];
-                        let cur_valid = cur != NONE && cur >= min_roof[k];
-                        let cur_eff = if cur_valid { cur } else { min_roof[k] };
-                        let mut bridges = [(cur_eff, 0i32); 4];
-                        let mut bn = 0usize;
-                        for &(dx, dy) in &AXES {
-                            let mut pos_max = i16::MIN;
-                            let mut pos_rim = 0i32;
-                            let mut prev = cur_eff;
-                            for step in 1..=CLOSE_R {
-                                let nx = li as i32 + dx * step;
-                                let ny = lj as i32 + dy * step;
-                                if nx < 0 || nx >= wi || ny < 0 || ny >= hi { break; }
-                                let nk = ny as usize * w + nx as usize;
-                                if !inside[nk] { break; }
-                                let nv = med_buf[nk];
-                                if nv == NONE || nv < min_roof[nk] { continue; }
-                                pos_rim = pos_rim.max(nv as i32 - prev as i32);
-                                prev = nv;
-                                if nv > pos_max { pos_max = nv; }
-                            }
-                            if pos_max == i16::MIN {
-                                continue;
-                            }
-                            let mut neg_max = i16::MIN;
-                            let mut neg_rim = 0i32;
-                            let mut prev = cur_eff;
-                            for step in 1..=CLOSE_R {
-                                let nx = li as i32 - dx * step;
-                                let ny = lj as i32 - dy * step;
-                                if nx < 0 || nx >= wi || ny < 0 || ny >= hi { break; }
-                                let nk = ny as usize * w + nx as usize;
-                                if !inside[nk] { break; }
-                                let nv = med_buf[nk];
-                                if nv == NONE || nv < min_roof[nk] { continue; }
-                                neg_rim = neg_rim.max(nv as i32 - prev as i32);
-                                prev = nv;
-                                if nv > neg_max { neg_max = nv; }
-                            }
-                            if neg_max == i16::MIN {
-                                continue;
-                            }
-                            bridges[bn] = (pos_max.min(neg_max), pos_rim.max(neg_rim));
-                            bn += 1;
-                        }
-                        if bn >= 2 {
-                            // 2nd-largest bridge across axes (excludes single-diagonal L-corner steps).
-                            bridges[..bn].sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                            let (bridge2, rim2) = bridges[1];
-                            let depth = bridge2 as i32 - cur_eff as i32;
-                            if (!cur_valid && bridge2 > cur_eff) || (depth > 14 && (rim2 >= 9 || depth >= 20)) {
-                                closed_buf[k] = bridge2;
-                                changed = true;
-                            }
+                        let k = src_row + li;
+                        if inside[k] {
+                            let v = med_buf[k];
+                            b2_pad[dst_row + li] = if v != NONE && v >= min_roof[k] { v } else { B2_DROP };
                         }
                     }
                 }
-                if !changed {
-                    break;
+                let (mut y_lo, mut y_hi, mut x_lo, mut x_hi) = (0usize, h - 1, 0usize, w - 1);
+                let rim_of = |cur_i: i32, a: i16, b: i16, c: i16| -> i32 {
+                    let mut rim = 0i32;
+                    let mut prev = cur_i;
+                    for nv in [a, b, c] {
+                        if nv == B2_OUT { break; }
+                        if nv == B2_DROP { continue; }
+                        let nvi = nv as i32;
+                        let d = nvi - prev;
+                        if d > rim { rim = d; }
+                        prev = nvi;
+                    }
+                    rim
+                };
+                for iter in 0..2 {
+                    b2_writes.clear();
+                    let (mut ny_lo, mut ny_hi, mut nx_lo, mut nx_hi) = (h, 0usize, w, 0usize);
+                    for lj in y_lo..=y_hi {
+                        let row_k = lj * w;
+                        let row_p = (lj + CLOSE_R) * s3 + CLOSE_R;
+                        for li in x_lo..=x_hi {
+                            let pk_u = row_p + li;
+                            let pv = b2_pad[pk_u];
+                            if pv == B2_OUT { continue; }
+                            let k = row_k + li;
+                            let cur_valid = pv != B2_DROP;
+                            let cur_eff = if cur_valid { pv } else { min_roof[k] };
+                            let cur_i = cur_eff as i32;
+                            let thresh = if cur_valid { cur_i + 14 } else { cur_i };
+                            let pk = pk_u as isize;
+                            let mut bridges = [(cur_eff, 0i32); 4];
+                            let mut bn = 0usize;
+                            for (ai, &d) in axes_d.iter().enumerate() {
+                                if ai == 3 && bn == 0 { break; }
+                                let v1 = b2_pad[(pk + d) as usize];
+                                if v1 == B2_OUT { continue; }
+                                let v2 = b2_pad[(pk + d * 2) as usize];
+                                let v3 = if v2 == B2_OUT { B2_OUT } else { b2_pad[(pk + d * 3) as usize] };
+                                let pmax = v1.max(v2).max(v3);
+                                if (pmax as i32) <= thresh { continue; }
+                                let n1 = b2_pad[(pk - d) as usize];
+                                if n1 == B2_OUT { continue; }
+                                let n2 = b2_pad[(pk - d * 2) as usize];
+                                let n3 = if n2 == B2_OUT { B2_OUT } else { b2_pad[(pk - d * 3) as usize] };
+                                let nmax = n1.max(n2).max(n3);
+                                if (nmax as i32) <= thresh { continue; }
+                                let pos_rim = rim_of(cur_i, v1, v2, v3);
+                                let neg_rim = rim_of(cur_i, n1, n2, n3);
+                                bridges[bn] = (pmax.min(nmax), pos_rim.max(neg_rim));
+                                bn += 1;
+                            }
+                            if bn >= 2 {
+                                bridges[..bn].sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                                let (bridge2, rim2) = bridges[1];
+                                let depth = bridge2 as i32 - cur_i;
+                                if (!cur_valid && bridge2 > cur_eff) || (depth > 14 && (rim2 >= 9 || depth >= 20)) {
+                                    b2_writes.push((k, pk_u, bridge2));
+                                    if iter == 0 {
+                                        if lj < ny_lo { ny_lo = lj; }
+                                        if lj > ny_hi { ny_hi = lj; }
+                                        if li < nx_lo { nx_lo = li; }
+                                        if li > nx_hi { nx_hi = li; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if b2_writes.is_empty() {
+                        break;
+                    }
+                    for &(k, pk_u, val) in b2_writes.iter() {
+                        closed_buf[k] = val;
+                        b2_pad[pk_u] = if val != NONE && val >= min_roof[k] { val } else { B2_DROP };
+                    }
+                    if iter == 0 {
+                        y_lo = ny_lo.saturating_sub(CLOSE_R);
+                        y_hi = (ny_hi + CLOSE_R).min(h - 1);
+                        x_lo = nx_lo.saturating_sub(CLOSE_R);
+                        x_hi = (nx_hi + CLOSE_R).min(w - 1);
+                    }
+                }
+            } else {
+                const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
+                for _iter in 0..2 {
+                    med_buf.copy_from_slice(&closed_buf);
+                    let mut changed = false;
+                    for lj in 0..h {
+                        for li in 0..w {
+                            let k = lj * w + li;
+                            if !inside[k] { continue; }
+                            let cur = med_buf[k];
+                            let cur_valid = cur != NONE && cur >= min_roof[k];
+                            let cur_eff = if cur_valid { cur } else { min_roof[k] };
+                            let mut bridges = [(cur_eff, 0i32); 4];
+                            let mut bn = 0usize;
+                            for &(dx, dy) in &AXES {
+                                let mut pos_max = i16::MIN;
+                                let mut pos_rim = 0i32;
+                                let mut prev = cur_eff;
+                                for step in 1..=(CLOSE_R as i32) {
+                                    let (nx, ny) = (li as i32 + dx * step, lj as i32 + dy * step);
+                                    if nx < 0 || nx >= wi || ny < 0 || ny >= hi { break; }
+                                    let nk = ny as usize * w + nx as usize;
+                                    if !inside[nk] { break; }
+                                    let nv = med_buf[nk];
+                                    if nv == NONE || nv < min_roof[nk] { continue; }
+                                    pos_rim = pos_rim.max(nv as i32 - prev as i32);
+                                    prev = nv;
+                                    if nv > pos_max { pos_max = nv; }
+                                }
+                                if pos_max == i16::MIN { continue; }
+                                let mut neg_max = i16::MIN;
+                                let mut neg_rim = 0i32;
+                                let mut prev = cur_eff;
+                                for step in 1..=(CLOSE_R as i32) {
+                                    let (nx, ny) = (li as i32 - dx * step, lj as i32 - dy * step);
+                                    if nx < 0 || nx >= wi || ny < 0 || ny >= hi { break; }
+                                    let nk = ny as usize * w + nx as usize;
+                                    if !inside[nk] { break; }
+                                    let nv = med_buf[nk];
+                                    if nv == NONE || nv < min_roof[nk] { continue; }
+                                    neg_rim = neg_rim.max(nv as i32 - prev as i32);
+                                    prev = nv;
+                                    if nv > neg_max { neg_max = nv; }
+                                }
+                                if neg_max == i16::MIN { continue; }
+                                bridges[bn] = (pos_max.min(neg_max), pos_rim.max(neg_rim));
+                                bn += 1;
+                            }
+                            if bn >= 2 {
+                                bridges[..bn].sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                                let (bridge2, rim2) = bridges[1];
+                                let depth = bridge2 as i32 - cur_eff as i32;
+                                if (!cur_valid && bridge2 > cur_eff) || (depth > 14 && (rim2 >= 9 || depth >= 20)) {
+                                    closed_buf[k] = bridge2;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if !changed { break; }
                 }
             }
             // Pass B3 (L0): Perimeter wall-hit cliff healing + 1D 5-tap perimeter sawtooth regularization (#868).
@@ -2628,16 +2994,15 @@ fn repair_building_roofs(p: &mut Pack) {
             // > 1.5 m drops) AND upward taller-neighbor lidar spillover blades (clamping > 1.8 m fins) where an
             // abrupt >= 1.2 m vertical step meets a sustained >= 1.0 m interior roof plateau.
             // Diagonal scans require both tangential neighbors inside so convex 90-degree corner porches stay untouched.
-            med_buf.copy_from_slice(&closed_buf);
+            b3_writes.clear();
             const DIRS8: [(i32, i32); 8] = [
                 (1, 0), (-1, 0), (0, 1), (0, -1),
                 (1, 1), (-1, -1), (1, -1), (-1, 1),
             ];
-            for lj in 0..h {
-                for li in 0..w {
+            for (ed, ring) in [(1u8, ring1.as_slice()), (2u8, ring2.as_slice())] {
+                for &(xi, yi) in ring {
+                    let (li, lj) = (xi as usize, yi as usize);
                     let k = lj * w + li;
-                    let ed = edge_dist[k];
-                    if ed == 0 || ed > 2 { continue; }
                     let cur = closed_buf[k];
                     if cur == NONE || cur < min_roof[k] { continue; }
                     let mut pull_up: Option<i16> = None;
@@ -2706,44 +3071,49 @@ fn repair_building_roofs(p: &mut Pack) {
                         }
                     }
                     if let Some(h_up) = pull_up {
-                        med_buf[k] = h_up;
+                        b3_writes.push((k, h_up));
                     } else if let Some(h_dn) = clamp_dn {
-                        med_buf[k] = h_dn;
+                        b3_writes.push((k, h_dn));
                     }
                 }
             }
+            for &(k, v) in b3_writes.iter() {
+                closed_buf[k] = v;
+            }
             // B3b: 1D 5-tap perimeter median along `edge_dist == 1` cells (identity on monotonic gable slopes,
             // clean architectural stoops <= 1.1 m, and >= 1.5 m flat steps; removes >= 1.2 m parapet sawtooth teeth).
-            closed_buf.copy_from_slice(&med_buf);
+            b3_writes.clear();
             let mut perim_vals = [0i16; 25];
-            for lj in 0..h {
-                for li in 0..w {
-                    let k = lj * w + li;
-                    if edge_dist[k] != 1 { continue; }
-                    let cur = med_buf[k];
-                    if cur == NONE || cur < min_roof[k] { continue; }
-                    let mut cnt = 0usize;
-                    for dj in -2i32..=2 {
-                        let nj = lj as i32 + dj;
-                        if nj < 0 || nj >= hi { continue; }
-                        for di in -2i32..=2 {
-                            let ni = li as i32 + di;
-                            if ni < 0 || ni >= wi { continue; }
-                            let nk = nj as usize * w + ni as usize;
-                            if edge_dist[nk] == 1 && med_buf[nk] != NONE && med_buf[nk] >= min_roof[nk] {
-                                perim_vals[cnt] = med_buf[nk];
-                                cnt += 1;
-                            }
-                        }
-                    }
-                    if cnt >= 4 {
-                        perim_vals[..cnt].sort_unstable();
-                        let pmed = perim_vals[cnt / 2];
-                        if (cur as i32 - pmed as i32).abs() >= 12 {
-                            closed_buf[k] = pmed;
+            for &(xi, yi) in ring1.iter() {
+                let (li, lj) = (xi as usize, yi as usize);
+                let k = lj * w + li;
+                let cur = closed_buf[k];
+                if cur == NONE || cur < min_roof[k] { continue; }
+                let mut cnt = 0usize;
+                let ny0 = lj.saturating_sub(2);
+                let ny1 = (lj + 2).min(h - 1);
+                let nx0 = li.saturating_sub(2);
+                let nx1 = (li + 2).min(w - 1);
+                for nj in ny0..=ny1 {
+                    let nrow = nj * w;
+                    for ni in nx0..=nx1 {
+                        let nk = nrow + ni;
+                        if edge_dist[nk] == 1 && closed_buf[nk] != NONE && closed_buf[nk] >= min_roof[nk] {
+                            perim_vals[cnt] = closed_buf[nk];
+                            cnt += 1;
                         }
                     }
                 }
+                if cnt >= 4 {
+                    sort_small_i16(&mut perim_vals[..cnt]);
+                    let pmed = perim_vals[cnt / 2];
+                    if (cur as i32 - pmed as i32).abs() >= 12 {
+                        b3_writes.push((k, pmed));
+                    }
+                }
+            }
+            for &(k, v) in b3_writes.iter() {
+                closed_buf[k] = v;
             }
         }
         // Commit repaired roof heights back to `p.top`.
@@ -2791,9 +3161,12 @@ fn repair_building_roofs(p: &mut Pack) {
             } else {
                 (tz, -tx)
             };
-            let mut shallow = Vec::new();
-            let mut deep = Vec::new();
-            let mut max_both = Vec::new();
+            let mut shallow = [0i32; 5];
+            let mut shallow_n = 0usize;
+            let mut deep = [0i32; 5];
+            let mut deep_n = 0usize;
+            let mut max_both = [0i32; 5];
+            let mut max_both_n = 0usize;
             for t in [0.15f32, 0.32, 0.50, 0.68, 0.85] {
                 let sample = |depth, within_footprint| {
                     let x = (a[0] as f32 + dx * t + inward.0 * depth) as i32;
@@ -2804,20 +3177,25 @@ fn repair_building_roofs(p: &mut Pack) {
                 };
                 let lip = sample(6.0, false);
                 let inner = sample(12.0, !has_valid);
-                shallow.extend(lip);
-                deep.extend(inner);
+                if let Some(v) = lip { shallow[shallow_n] = v; shallow_n += 1; }
+                if let Some(v) = inner { deep[deep_n] = v; deep_n += 1; }
                 if has_valid {
                     // An existing eave is lowered only if both depths support the lower roof.
-                    max_both.extend(lip.max(inner));
+                    if let Some(v) = lip.max(inner) { max_both[max_both_n] = v; max_both_n += 1; }
                 }
             }
             let median = |samples: &mut [i32]| {
-                samples.sort_unstable();
+                for i in 1..samples.len() {
+                    let x = samples[i];
+                    let mut j = i;
+                    while j > 0 && samples[j - 1] > x { samples[j] = samples[j - 1]; j -= 1; }
+                    samples[j] = x;
+                }
                 (samples.len() >= 3).then(|| samples[samples.len() / 2])
             };
-            let lip_med = median(&mut shallow);
-            let inner_med = median(&mut deep);
-            let both_med = median(&mut max_both);
+            let lip_med = median(&mut shallow[..shallow_n]);
+            let inner_med = median(&mut deep[..deep_n]);
+            let both_med = median(&mut max_both[..max_both_n]);
             let eave = if has_valid {
                 let baked = (a[2] >> 8) as i16 as i32;
                 if let (Some(lip), Some(roof)) = (lip_med, inner_med)
@@ -2927,8 +3305,8 @@ fn repair_building_roofs(p: &mut Pack) {
                     for step in 1..=max_steps {
                         let px = cx_f + dx_f * (step as f32 * 5.0);
                         let pz = cz_f + dz_f * (step as f32 * 5.0);
-                        let li = (px.floor() as i32 - tx0).div_euclid(tstep) - i0;
-                        let lj = (pz.floor() as i32 - tz0).div_euclid(tstep) - j0;
+                        let li = (px.floor() as i32 - tx0).div_euclid(5) - i0;
+                        let lj = (pz.floor() as i32 - tz0).div_euclid(5) - j0;
                         if li < 0 || li >= wi || lj < 0 || lj >= hi { break; }
                         let nk = lj as usize * w + li as usize;
                         if nk == last_k { continue; }
@@ -2967,8 +3345,8 @@ fn repair_building_roofs(p: &mut Pack) {
                             let dist = d as f32 * 5.0 - 2.5;
                             let px = a[0] as f32 + tx * along + ix * dist;
                             let pz = a[1] as f32 + tz * along + iz * dist;
-                            let li = (px.floor() as i32 - tx0).div_euclid(tstep) - i0;
-                            let lj = (pz.floor() as i32 - tz0).div_euclid(tstep) - j0;
+                            let li = (px.floor() as i32 - tx0).div_euclid(5) - i0;
+                            let lj = (pz.floor() as i32 - tz0).div_euclid(5) - j0;
                             if li < 0 || li >= wi || lj < 0 || lj >= hi { continue; }
                             let k = lj as usize * w + li as usize;
                             if !inside[k] { continue; }
@@ -2993,6 +3371,7 @@ fn repair_building_roofs(p: &mut Pack) {
         }
         p.buildings[bi].eave_med = best_street.map_or(roof_lo as i32, |(_, ev)| ev);
     }
+    });
 }
 
 impl Pack {
@@ -12076,5 +12455,40 @@ mod header_limits {
         assert_eq!(populated.get(7), &[42]);
         assert_eq!(populated.get(15), &[99]);
         assert_eq!(populated.get(16), &[]);
+    }
+
+    #[test]
+    fn median9_and_sort_small_match_stdlib() {
+        // Exhaustive 0-1 principle proof: every 9-bit binary vector proves exact median for all totally ordered i16 inputs.
+        for mask in 0u16..512 {
+            let mut v = [0i16; 9];
+            for (i, slot) in v.iter_mut().enumerate() {
+                *slot = i16::from((mask >> i) & 1 != 0);
+            }
+            let expected = i16::from(mask.count_ones() >= 5);
+            assert_eq!(median9(v), expected, "mask={mask:#011b}");
+        }
+        // Signed extremes + deterministic pseudo-random slices for both helpers.
+        let mut s: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s as i16
+        };
+        let extremes = [i16::MIN, i16::MAX, -1, 0, 1, i16::MIN + 1, i16::MAX - 1, -18, 18];
+        let mut sorted = extremes;
+        sorted.sort_unstable();
+        assert_eq!(median9(extremes), sorted[4]);
+        for _ in 0..256 {
+            let mut v = [0i16; 9];
+            for slot in &mut v { *slot = next(); }
+            let mut ref_v = v;
+            ref_v.sort_unstable();
+            assert_eq!(median9(v), ref_v[4]);
+            let mut small = v;
+            sort_small_i16(&mut small);
+            assert_eq!(small, ref_v);
+        }
     }
 }

@@ -177,6 +177,70 @@ export const STAND = 0.16, SUNK = 30
 const NEON_PX = 1024, NEON_GLOW = 2
 /** How many pixels tall a logo's sign is on its picture (its frame's legs are more). */
 const LOGO_PX = 256
+
+/**
+ * Whether a vertical upright board centered at `mid` with horizontal axis `right` (`wide` across, `high` tall, all
+ * in cells) intersects the camera frustum expanded by `margin`. Zero allocations; rejects behind-camera boards so
+ * `sharpen` and `lightNeon` never repaint or resize off-screen signs while traversing the city.
+ */
+export function boardInFrustum(
+  mx: number, my: number, mz: number,
+  rx: number, rz: number,
+  wide: number, high: number,
+  view: View,
+  aspect: number,
+  margin = 1.15,
+): boolean {
+  const dx = mx - view.eye[0], dy = my - view.eye[1], dz = mz - view.eye[2]
+  const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+  const hw = wide * 0.5, hh = high * 0.5
+  const rFwd = Math.abs(rx * fx + rz * fz) * hw + Math.abs(fy) * hh
+  const fwd = dx * fx + dy * fy + dz * fz
+  if (fwd + rFwd <= 1) return false
+  const nearFwd = Math.max(1, fwd + rFwd)
+  const ux = view.up[0], uy = view.up[1], uz = view.up[2]
+  const up = dx * ux + dy * uy + dz * uz
+  const rUp = Math.abs(rx * ux + rz * uz) * hw + Math.abs(uy) * hh
+  if (Math.abs(up) - rUp > nearFwd * view.tanHalf * margin) return false
+  const vx = view.right[0], vy = view.right[1], vz = view.right[2]
+  const side = dx * vx + dy * vy + dz * vz
+  const rSide = Math.abs(rx * vx + rz * vz) * hw + Math.abs(vy) * hh
+  if (Math.abs(side) - rSide > nearFwd * view.tanHalf * aspect * margin) return false
+  return true
+}
+
+/**
+ * Whether a visible logo board should repaint its pixel-hinted picture (`sharpen`).
+ * Stationary cameras repaint on any 1 px change so still frames stay pixel-art exact (`test/sf-logos.mjs`);
+ * moving cameras only repaint on first paint, `whole`/pixel-art (`< artPx`) regime transitions, or >= 20% size delta.
+ */
+export function shouldResharpen(
+  prevW: number, prevH: number, prevWhole: boolean,
+  nextW: number, nextH: number, nextWhole: boolean,
+  moving: boolean,
+  artPx = ART,
+): boolean {
+  if (prevW < 0) return true
+  if (nextWhole !== prevWhole) return true
+  if (nextWhole) return false
+  if (nextW === prevW && nextH === prevH) return false
+  if (!moving) return true
+  if ((prevH < artPx) !== (nextH < artPx)) return true
+  const dw = Math.abs(nextW - prevW), dh = Math.abs(nextH - prevH)
+  return dw >= Math.max(4, prevW * 0.2) || dh >= Math.max(4, prevH * 0.2)
+}
+
+/**
+ * Coarse power-of-two height ladder for a neon blade sign (`lightNeon`), with hysteresis so approaching or leaving
+ * the sign reallocates its GPU texture at most four times across the city instead of every 32 px step.
+ */
+export function neonTargetHeight(seen: number, currentTall: number, maxPx = NEON_PX): number {
+  if (currentTall > 0 && seen <= currentTall && seen >= currentTall * 0.42) return currentTall
+  let h = 64
+  const want = Math.min(maxPx, Math.max(64, seen * 1.1))
+  while (h < want && h < maxPx) h <<= 1
+  return Math.min(maxPx, h)
+}
 /** What a lettering board can say in its face: capitals where the face has only capitals, a character it has no glyph for a space, 14 at most. */
 export const lettered = (text: string, face: Lettering) => [...(face.set.upper ? text.toUpperCase() : text)].map((c) => (c in face.set.glyphs ? c : ' ')).join('').slice(0, 14)
 
@@ -585,7 +649,7 @@ export async function boards(o: Needs): Promise<Boards> {
   const seen = (id: string) => { const w = where(id), r = o.canvas.getBoundingClientRect(); return !!w && w.x > r.left && w.x < r.right && w.y > r.top && w.y < r.bottom }
   const records: Board[] = o.file.boards.map((b) => ({ ...b }))
   /** A board as it stands: its record, its cells as laid, its screen if it has one. */
-  interface Stood { b: Board; shape: Shape | null; text: string; screen: Screen | null; content: Content | null; tiles: [number, number]; gone: () => void; /** A lettering board's face (FACE): how big its picture is, how much of each pixel of it is panel, post and lamp (three shares of 255), whether the world changed since it was painted, whether it is shown now in place of the cells, and how far its letters are lit (`light`). */ far?: Screen; farSize?: string; farKinds?: Uint8Array; stale?: boolean; faced?: boolean; lit?: number; /** Which letter each of its picture's columns is (-1 none), and how lit its letters were when it was last inked (letterlight.ts, in eighths). */ farLetter?: Int16Array; dusk?: string; /** A logo: how far out from `at` along its normal its face is now, cells (`seat`), and when its wall as cells was last looked for. */ out?: number; /** A logo: how many pixels of the picture across and up its sign was last painted for (`sharpen`), and how to paint it for a size. */ seen?: string; sharp?: (seen?: [number, number]) => void; /** A logo: how wide its mark is for its height (logos.ts). */ wide?: number; looked?: number; cells?: number | null; /** A roof sign: how far over `at` the cells' roof is, cells, while the eye is near enough for the tower to be cells. */ up?: number; /** A neon sign: how tall its picture is now (pixels, for how big it is seen), how it was lit when it was last painted (neon.ts `chase`), and whether it stands as it does in an upright picture (`upright`). */ tall?: number; painted?: string; upright?: boolean; /** A neon sign: its painter (neon.ts `neonPainter`) and the text it paints. */ painter?: ReturnType<typeof neonPainter>; paints?: string; neonLit?: { fill: number[]; arrow: number[]; night: number; hot: number; key: string } }
+  interface Stood { b: Board; shape: Shape | null; text: string; screen: Screen | null; content: Content | null; tiles: [number, number]; gone: () => void; /** A lettering board's face (FACE): how big its picture is, how much of each pixel of it is panel, post and lamp (three shares of 255), whether the world changed since it was painted, whether it is shown now in place of the cells, and how far its letters are lit (`light`). */ far?: Screen; farSize?: string; farKinds?: Uint8Array; stale?: boolean; faced?: boolean; lit?: number; /** Which letter each of its picture's columns is (-1 none), and how lit its letters were when it was last inked (letterlight.ts, in eighths). */ farLetter?: Int16Array; dusk?: string; /** A logo: how far out from `at` along its normal its face is now, cells (`seat`), and when its wall as cells was last looked for. */ out?: number; /** A logo: how many pixels of the picture across and up its sign was last painted for (`sharpen`), and how to paint it for a size. */ seen?: string; seenW?: number; seenH?: number; seenWhole?: boolean; sharp?: (seen?: [number, number]) => void; /** A logo: how wide its mark is for its height (logos.ts). */ wide?: number; looked?: number; cells?: number | null; /** A roof sign: how far over `at` the cells' roof is, cells, while the eye is near enough for the tower to be cells. */ up?: number; /** A neon sign: how tall its picture is now (pixels, for how big it is seen), how it was lit when it was last painted (neon.ts `chase`), and whether it stands as it does in an upright picture (`upright`). */ tall?: number; painted?: string; upright?: boolean; /** A neon sign: its painter (neon.ts `neonPainter`) and the text it paints. */ painter?: ReturnType<typeof neonPainter>; paints?: string; neonLit?: { fill: number[]; arrow: number[]; night: number; hot: number; key: string } }
   const stood = new Map<string, Stood>()
   let laid = 0
   const lay = (edit: Edit) => { laid++; o.lay(edit) }
@@ -732,21 +796,46 @@ export async function boards(o: Needs): Promise<Boards> {
    * from under is as narrow or as short as it looks. Painted again when that changes, in whole pixels, until it is as
    * big as its picture (LOGO_PX) both ways, past which it is the picture itself.
    */
-  const sharpen = (s: Stood, view: View, size: readonly number[]) => {
-    const sh = s.shape!, out = s.out ?? 0, m = [sh.middle[0] + sh.normal[0] * out, sh.middle[1] + (s.up ?? 0), sh.middle[2] + sh.normal[2] * out], k = size[1] / (2 * view.tanHalf)
-    const on = (u: number, v: number) => {
-      const d = [m[0] + sh.right[0] * u - view.eye[0], m[1] + v - view.eye[1], m[2] + sh.right[2] * u - view.eye[2]], far = d[0] * view.forward[0] + d[1] * view.forward[1] + d[2] * view.forward[2]
-      return far > 1 ? [(k * (d[0] * view.right[0] + d[1] * view.right[1] + d[2] * view.right[2])) / far, (k * (d[0] * view.up[0] + d[1] * view.up[1] + d[2] * view.up[2])) / far] : null
+  const sharpen = (s: Stood, view: View, size: readonly number[], moving: boolean, allowRepaint: boolean): boolean => {
+    if (!s.sharp) return false
+    const sh = s.shape!, out = s.out ?? 0
+    const mx = sh.middle[0] + sh.normal[0] * out, my = sh.middle[1] + (s.up ?? 0), mz = sh.middle[2] + sh.normal[2] * out
+    const aspect = size[0] / Math.max(1, size[1])
+    if (!boardInFrustum(mx, my, mz, sh.right[0], sh.right[2], sh.wide, sh.high, view, aspect)) return false
+    const k = size[1] / (2 * view.tanHalf)
+    const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+    const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+    const rx = view.right[0], ry = view.right[1], rz = view.right[2]
+    const ux = view.up[0], uy = view.up[1], uz = view.up[2]
+    const hw = sh.wide * 0.5, hh = sh.high * 0.5
+    const srx = sh.right[0] * hw, srz = sh.right[2] * hw
+    const dlx = mx - srx - ex, dly = my - ey, dlz = mz - srz - ez, fl = dlx * fx + dly * fy + dlz * fz
+    const drx = mx + srx - ex, drz = mz + srz - ez, fr = drx * fx + dly * fy + drz * fz
+    const dtx = mx - ex, dty = my + hh - ey, dtz = mz - ez, ft = dtx * fx + dty * fy + dtz * fz
+    const dby = my - hh - ey, fb = dtx * fx + dby * fy + dtz * fz
+    const maxW = LOGO_PX * (s.wide ?? 1)
+    let isWhole = true, sw = 0, shPx = 0
+    if (fl > 1 && fr > 1 && ft > 1 && fb > 1) {
+      const lx = (k * (dlx * rx + dly * ry + dlz * rz)) / fl, ly = (k * (dlx * ux + dly * uy + dlz * uz)) / fl
+      const rpx = (k * (drx * rx + dly * ry + drz * rz)) / fr, rpy = (k * (drx * ux + dly * uy + drz * uz)) / fr
+      const tx = (k * (dtx * rx + dty * ry + dtz * rz)) / ft, ty = (k * (dtx * ux + dty * uy + dtz * uz)) / ft
+      const bx = (k * (dtx * rx + dby * ry + dtz * rz)) / fb, by = (k * (dtx * ux + dby * uy + dtz * uz)) / fb
+      sw = Math.floor(Math.hypot(rpx - lx, rpy - ly))
+      shPx = Math.floor(Math.hypot(tx - bx, ty - by))
+      if (sw < maxW || shPx < LOGO_PX) {
+        isWhole = false
+        sw = Math.min(sw, maxW)
+        shPx = Math.min(shPx, LOGO_PX)
+      }
     }
-    const l = on(-sh.wide / 2, 0), r = on(sh.wide / 2, 0), t = on(0, sh.high / 2), b = on(0, -sh.high / 2)
-    if (!s.sharp) return
-    // (Part of it beside or behind the eye: it is near, and its picture is the whole one.)
-    const seen: [number, number] | undefined = l && r && t && b ? [Math.floor(Math.hypot(r[0] - l[0], r[1] - l[1])), Math.floor(Math.hypot(t[0] - b[0], t[1] - b[1]))] : undefined
-    const key = !seen || (seen[0] >= LOGO_PX * (s.wide ?? 1) && seen[1] >= LOGO_PX) ? 'whole' : [Math.min(seen[0], LOGO_PX * (s.wide ?? 1)), Math.min(seen[1], LOGO_PX)].join('x')
-    if (key === s.seen) return
-    s.seen = key
-    if (s.screen) s.screen.crisp = key !== 'whole' && !!seen && seen[1] < ART
-    s.sharp(key === 'whole' ? undefined : seen)
+    const prevW = s.seenW ?? -1, prevH = s.seenH ?? -1, prevWhole = s.seenWhole ?? false
+    if (!shouldResharpen(prevW, prevH, prevWhole, sw, shPx, isWhole, moving, ART)) return false
+    if (!allowRepaint) return false
+    s.seenW = sw; s.seenH = shPx; s.seenWhole = isWhole
+    s.seen = isWhole ? 'whole' : `${sw}x${shPx}`
+    if (s.screen) s.screen.crisp = !isWhole && shPx < ART
+    s.sharp(isWhole ? undefined : [sw, shPx])
+    return true
   }
   let seenEdits = -1
   let standingEdits = -1
@@ -844,15 +933,26 @@ export async function boards(o: Needs): Promise<Boards> {
     // Upright or wide, it stands where it stands for that picture: laid again when the picture turns.
     const upright = size[1] > size[0]
     if (upright !== !!s.upright && s.b.upright) { s.upright = upright; s.shape = shape(seatOf(s), s.text); place(s); s.tall = 0 }
-    const sh = s.shape!, k = size[1] / (2 * view.tanHalf)
-    const on = (v: number) => { const d = [sh.middle[0] - view.eye[0], sh.middle[1] + v - view.eye[1], sh.middle[2] - view.eye[2]], far = d[0] * view.forward[0] + d[1] * view.forward[1] + d[2] * view.forward[2]; return far > 1 ? (k * (d[0] * view.up[0] + d[1] * view.up[1] + d[2] * view.up[2])) / far : null }
-    const t = on(sh.high / 2), b = on(-sh.high / 2), seen = t === null || b === null ? NEON_PX : Math.abs(t - b)
-    if (!s.tall || seen > s.tall || seen < s.tall * 0.6) neonPicture(s, Math.min(NEON_PX, Math.max(64, Math.ceil((seen * 1.15) / 32) * 32)))
     const text = said(s), blade = bladeOf(text), hot = glow.hot === s.b.id || (s.lit ?? 0) > 0 ? 1 : 0
-    if (s.paints !== text) { s.painter = neonPainter(blade); s.paints = text }
     const lit = dark ? { fill: [...blade.word].map(() => 0), arrow: [...blade.arrow].map(() => 0), bulbs: 0, key: 'dark' } : chase(performance.now() / 1000, blade, hot, still.matches)
-    const night = dark ? 0 : Math.round(lights() * 8) / 8, key = `${lit.key} ${night} ${hot}`
-    s.neonLit = { fill: lit.fill, arrow: lit.arrow, night: dark ? 0 : lights(), hot, key }
+    const nightNow = dark ? 0 : lights()
+    const night = Math.round(nightNow * 8) / 8, key = `${lit.key} ${night} ${hot}`
+    s.neonLit = { fill: lit.fill, arrow: lit.arrow, night: nightNow, hot, key }
+    const sh = s.shape!, aspect = size[0] / Math.max(1, size[1])
+    if (!boardInFrustum(sh.middle[0], sh.middle[1], sh.middle[2], sh.right[0], sh.right[2], sh.wide, sh.high, view, aspect)) return
+    const k = size[1] / (2 * view.tanHalf)
+    const dx = sh.middle[0] - view.eye[0], dy = sh.middle[1] - view.eye[1], dz = sh.middle[2] - view.eye[2]
+    const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+    const ux = view.up[0], uy = view.up[1], uz = view.up[2]
+    const hh = sh.high * 0.5
+    const ft = dx * fx + (dy + hh) * fy + dz * fz
+    const fb = dx * fx + (dy - hh) * fy + dz * fz
+    const seen = ft > 1 && fb > 1
+      ? Math.abs((k * (dx * ux + (dy + hh) * uy + dz * uz)) / ft - (k * (dx * ux + (dy - hh) * uy + dz * uz)) / fb)
+      : Math.min(NEON_PX, (sh.high * k) / Math.max(1, Math.max(ft, fb, dx * fx + dy * fy + dz * fz)))
+    const wantTall = neonTargetHeight(seen, s.tall ?? 0, NEON_PX)
+    if (wantTall !== s.tall) neonPicture(s, wantTall)
+    if (s.paints !== text) { s.painter = neonPainter(blade); s.paints = text }
     if (key === s.painted) return
     s.painted = key
     s.screen!.paint((pen, w, h) => s.painter!(pen, w, h, { fill: lit.fill, arrow: lit.arrow, bulbs: lit.bulbs, night, hot }))
@@ -1988,12 +2088,22 @@ export async function boards(o: Needs): Promise<Boards> {
   // (Defined, not spread: the panel says which board is selected as it is asked.)
   const editor = o.edit ? Object.defineProperties(editing, Object.getOwnPropertyDescriptors((await import('./boards-edit.ts')).panel({ records, editing, propose, pick: o.pick, view: o.view, feet: o.feet, input: o.input, fly: (id) => void fly(id) }))) as typeof editing & { select(id: string): void; readonly selected: string | null } : null
 
+  let lastEyeX = NaN, lastEyeY = NaN, lastEyeZ = NaN, lastFwdX = NaN, lastFwdY = NaN, lastFwdZ = NaN
   // Register the render pass only after every board binding (`stood`, `where`, `keep`, `seen`) is initialized (#255).
   o.passes.add('signs', (encoder, to, view, time) => {
     // Past where the far model's faces take over, a board's cells are not drawn: nor is its screen.
     const reach = o.reach()
+    const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+    const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+    const moving = Number.isFinite(lastEyeX) && (
+      Math.hypot(ex - lastEyeX, ey - lastEyeY, ez - lastEyeZ) > 0.5
+      || fx * lastFwdX + fy * lastFwdY + fz * lastFwdZ < 0.9999
+    )
+    lastEyeX = ex; lastEyeY = ey; lastEyeZ = ez
+    lastFwdX = fx; lastFwdY = fy; lastFwdZ = fz
     let turned = false
     let paintedFar = 0
+    let sharpened = 0
     for (const s of stood.values()) {
       if (!s.shape) continue
       // A lettering board: its cells, or from too far for them its face (`asCells`), painted again if the world changed under it.
@@ -2006,7 +2116,7 @@ export async function boards(o: Needs): Promise<Boards> {
         s.screen.hidden = reach > 0 && Math.hypot(s.shape.middle[0] - view.eye[0], s.shape.middle[2] - view.eye[2]) > reach
         if (!s.screen.hidden) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.screen.push = Number.isFinite(cell) ? cell * 1.8 : 0 }
       }
-      else if (s.b.type === 'logo') { seat(s, view.eye); sharpen(s, view, to.size) }
+      else if (s.b.type === 'logo') { seat(s, view.eye); if (sharpen(s, view, to.size, moving, !moving || sharpened < 1)) sharpened++ }
       else if (s.b.type === 'neon') lightNeon(s, view, to.size)
     }
     if (turned) keep()
