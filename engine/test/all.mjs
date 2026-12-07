@@ -328,6 +328,7 @@ let checks = [
   ['stunts-delivery-regressions', 'node', ['test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
   ['doorway-walkin', 'node', ['test/doorway-walkin.mjs'], false, here, { noCore: true }],
   ['combat-spells-regressions', 'node', ['test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
+  ['ray-hit-entities', 'node', ['test/ray-hit-entities.mjs'], false, here, { noCore: true }],
   ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
   ['bay-wasm-camera', 'node', ['test/bay-wasm-camera.mjs'], false, here, { noCore: true }],
   ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
