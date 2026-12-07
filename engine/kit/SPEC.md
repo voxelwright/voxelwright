@@ -191,11 +191,15 @@ high with 4 of travel, a card 5, a menu 6, a dialog 7, and cuts a well 4 deep.
   read as a block at arm's length. Shadow length follows height, so the scale above is visible.
 - A trigger stays down while what it opened is open, and carries a chevron in voxels.
 - Press responds on pointer down, in the same frame. The press spring settles in about 110 ms
-  (`k = 1500, c = 76`). A released key and a lifting plate share a damping ratio of 0.51.
-  At 60 steps per second Close, Follow and the dialog overshoot by 14% to 15% of travel.
-  They settle within 0.05 voxel of rest in 167, 267 and 450 ms respectively. Reversing a
-  press, latch or lift starts at its current height.
-- Sliders: while the pointer is down the thumb follows the value exactly. No easing, no spring.
+  (`k = 1500, c = 76`). A released small key shares a damping ratio of 0.51 (`RELEASE`, ~14% carry,
+  settling within 0.05 voxel of rest in ~167–267 ms). **Scale damping with size:** large panels,
+  settings consoles, and sheets default to critically damped motion (`PANEL`, `k = 520`, damping ratio
+  `1.0`, 300 ms settle, zero overshoot) so big enclosures feel machined rather than bouncy. Reversing a press, latch,
+  or lift always starts from its current height and velocity.
+- Direct manipulation (sliders, rotary encoders, touch thumbstick, swipe-to-stow sheets): while the
+  pointer is down, the control tracks 1:1 with preserved grab offset — zero easing, zero spring, zero
+  transition — with rubber-banding past bounds (`rubberBand`). On release, seed the spring with actual
+  release velocity and project flick momentum (`projectMomentum`, decay `0.998`).
 - Switches and tabs slide on a spring with a little carry (`k = 420, c = 30`, about 220 ms).
 - Hover lift is half a voxel and only for a mouse. Touch never hovers.
 - **The plain version moves by the same springs.** The stylesheet carries PRESS and RELEASE as
@@ -212,10 +216,18 @@ Decide by how often it happens (from the site-craft rules):
 
 | How often | Example | Motion |
 |---|---|---|
-| Many times a minute | Keyboard focus, arrow keys in tabs or a menu, typing | None. States swap. |
-| Many times a visit | Press, hover, moving through a menu | Press spring; the menu tile jumps |
-| Occasionally | Opening a menu or a dialog, a toast | Built: 200 to 460 ms |
-| Rarely | The sign, a bloom | Delight lives here |
+| Many times a minute / keyboard-initiated | Focus, arrow keys in tabs or lists, `Tab` tool wheel, `Enter` Make bar, number swaps, adjacent tooltips after first hover | None (`0 ms`). Set `data-vx-instant` on high-frequency overlays so states swap immediately. |
+| Many times a visit | Press, hover, radio switch, rotary detent | Press spring (`PRESS`/`RELEASE`); interruptible CSS transitions (`< 300 ms`, never `@keyframes` on rapidly repeated events). |
+| Occasionally | Opening a rare modal dialog (`Esc`), a toast, removing an item | One entrance per container (no inner double-stagger); `PANEL` critically damped or block assembly (200–340 ms) that never blocks input; exits shorter and simultaneous. |
+| Rarely | The sign, first-visit bloom | Delight lives here |
+
+- **Destructive hold-to-confirm** (`Reset world`, deleting drafts) uses a `linear` `clip-path` fill
+  while held (honest progress of time) and a snappy `200 ms var(--vx-ease-out)` snap-back on cancel.
+- **Toast / event stacks** release exiting items from layout immediately (`popLayout` pattern) so
+  remaining siblings glide into the gap simultaneously instead of waiting for fade-out.
+- **Local emissive lighting** (`engine/blocks/pass.ts`): glowing groove and LED voxels automatically
+  cast local colored bounce light onto adjacent keycap sidewalls and sockets. Descending a cap into an
+  illuminated groove increases its sidewall bounce naturally via inverse-square falloff.
 
 - **Assembly** marks making a new object. A note can rise out of the page in bricks of two
   to seven voxels laid in a running bond. Each brick rises through the surface, overshoots
@@ -307,6 +319,10 @@ Decide by how often it happens (from the site-craft rules):
   sound and no slide: the hand did not move it. `vx-change` fires only when a person chooses.
 - Toasts are `role="status"`, or `role="alert"` for a failure. Their clock stops on hover and
   while the tab is hidden.
+- **Less transparency & higher contrast:** live surfaces honour `@media (prefers-reduced-transparency: reduce)`
+  (solidifying translucent polycarbonate and frosted sheets while keeping hollow thumbstick interiors open)
+  and `@media (prefers-contrast: more)`. Text inputs stay at least `16 px` unconditionally so mobile
+  browsers never auto-zoom on focus; pages never disable pinch-zoom (`user-scalable=no`).
 - **Less motion** (`prefers-reduced-motion: reduce`): the voxels stay; travel goes. Builds and
   breaks become a 160 ms change of scale in place, the sign does not break (lettering is then
   plain text to every gesture). A press still shows, because that explains a state: the key sits
