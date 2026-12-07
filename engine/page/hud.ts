@@ -4,6 +4,7 @@
 //
 // Everything shown here that someone typed (a name, a wish, what was said) is put as text, never as markup.
 import type { Ask } from './ask.ts'
+import { popLayoutRemove } from './hud-shell.ts'
 import { written, type Input } from './input.ts'
 import { small } from './picture.ts'
 
@@ -314,8 +315,9 @@ export function hud(input: Input): Hud {
   }, { passive: true })
   document.addEventListener('visibilitychange', () => holdNotices(heldNow()))
   const notice = (text: string, ms = 4000) => {
-    // Bound notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
-    while (notices.childElementCount >= 2) notices.firstElementChild?.remove()
+    // Bound active notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
+    const live = () => notices.querySelectorAll<HTMLElement>('p:not([data-exiting="1"])')
+    while (live().length >= 2) live()[0]?.remove()
     const n = document.createElement('p')
     n.textContent = text
     // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
@@ -329,19 +331,19 @@ export function hud(input: Input): Hud {
     let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
     const run = {
       hold() { if (timer === undefined) return; clearTimeout(timer); timer = undefined; left -= performance.now() - since },
-      go() { if (done || timer !== undefined) return; since = performance.now(); timer = setTimeout(clear, Math.max(500, left)) },
+      go() { if (done || timer !== undefined) return; since = performance.now(); timer = setTimeout(() => clear(false), Math.max(500, left)) },
     }
-    const clear = () => {
+    const clear = (instant = true) => {
       if (done) return
       done = true
       clearTimeout(timer)
       running.delete(run)
-      n.remove()
-      if (!notices.childElementCount) notices.style.top = ''
+      popLayoutRemove(n, 150, instant)
+      if (!live().length) notices.style.top = ''
     }
     running.add(run)
     if (!noticesHeld) run.go()
-    return clear
+    return () => clear(true)
   }
   queueMicrotask(draw)
 
