@@ -1389,7 +1389,11 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     if (dialog?.open) dialog.close()
   }
 
+  let openedPhoneForRadio = false
+  let openingPhoneForRadio = false
+
   const showInPhone = (host: HTMLElement) => {
+    if (!openingPhoneForRadio) openedPhoneForRadio = false
     const d = prepare()
     if (d.parentElement !== host) {
       hide()
@@ -1415,8 +1419,13 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
       previewEmbed = null
     }
     if (phone && !document.documentElement.classList.contains('first')) {
-      phone.openPhone('radio')
-      if (phone.open && phone.activeAppId === 'radio') return
+      const wasPhoneOpen = phone.open
+      openingPhoneForRadio = true
+      try { phone.openPhone('radio') } finally { openingPhoneForRadio = false }
+      if (phone.open && phone.activeAppId === 'radio') {
+        openedPhoneForRadio = !wasPhoneOpen
+        return
+      }
     }
 
     const d = prepare()
@@ -1433,8 +1442,14 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
   const close = () => {
     if (!dialog?.open) return
-    if (dialog.classList.contains('rp-docked') && phone?.open && phone.activeAppId === 'radio') phone.goHome()
-    else hide()
+    if (dialog.classList.contains('rp-docked') && phone?.open && phone.activeAppId === 'radio') {
+      if (openedPhoneForRadio) {
+        openedPhoneForRadio = false
+        phone.closePhone()
+      } else {
+        phone.goHome()
+      }
+    } else hide()
   }
 
   const toggle = () => {

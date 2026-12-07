@@ -214,8 +214,11 @@ html.phone-open [data-panel="radio-trigger"] { display: none !important; }
    the speed (drive-hud) and the driving utility keys (.drive-util) leave its place to it. */
 @media (pointer: coarse) {
   [data-panel="phone-trigger"] {
-    top: calc(env(safe-area-inset-top, 0px) + 14px);
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
     right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px);
+  }
+  html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] {
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
   }
 }
 .ph-trig {

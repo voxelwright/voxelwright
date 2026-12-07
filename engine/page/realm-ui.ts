@@ -229,17 +229,22 @@ const STYLE = /* css */ `
 html.first #realm .esc-backdrop { display: none !important; }
 
 /* ── Slim centered bolted Voxelmorphism 2.0 Settings Console (#realm-sky) ── */
+html:not(.first) #realm.open > .fold {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
 #realm > #realm-sky.sky {
   position: fixed;
   z-index: 2;
-  left: 50%;
-  top: 50%;
+  left: calc(50% + (env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / 2);
+  top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
   right: auto;
   bottom: auto;
   transform: translate(-50%, -50%) scale(1);
   opacity: 1;
-  inline-size: min(680px, calc(100vw - 28px));
-  max-block-size: min(500px, calc(100dvh - 36px));
+  inline-size: min(716px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+  max-block-size: min(548px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -261,8 +266,8 @@ html.first #realm > #realm-sky.sky {
   top: calc(max(16px, env(safe-area-inset-top)) + 56px);
   right: max(16px, env(safe-area-inset-right));
   transform: translate(0, 0) scale(1);
-  inline-size: min(520px, calc(100vw - 28px));
-  max-block-size: min(460px, calc(100dvh - 88px));
+  inline-size: min(520px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  max-block-size: min(460px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
 }
 html.first #realm > #realm-sky.sky.esc-entering {
   opacity: 0;
@@ -1093,7 +1098,7 @@ html.first #realm > #realm-sky.sky.esc-entering {
 @media (orientation: landscape) and (max-height: 520px) {
   #realm > #realm-sky.sky {
     inline-size: min(640px, calc(100vw - max(24px, env(safe-area-inset-left) + env(safe-area-inset-right) + 20px)));
-    max-block-size: calc(100dvh - 18px);
+    max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 18px);
   }
   #realm-sky .esc-plate { padding: 7px 10px 7px; gap: 6px; }
   #realm-sky .esc-body { grid-template-columns: 108px minmax(0, 1fr); gap: 10px; }
@@ -2132,7 +2137,7 @@ export function realmControls(page: RealmPage) {
   addEventListener('keydown', (e) => {
     if (panel.hidden) return
     if (listeningId !== null) return
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' || e.code === 'Escape') {
       if (document.querySelector('#first-credits:popover-open')) return
       e.preventDefault()
       e.stopPropagation()
@@ -2198,6 +2203,11 @@ export function realmControls(page: RealmPage) {
   // Every frame: advance sky and sync visible controls from authoritative page state.
   let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownEngineSound = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
   page.watch((gap) => {
+    // Keep the Settings console mutually exclusive with Phone OS without stealing focus from Phone.
+    if (!panel.hidden && html.classList.contains('phone-open')) {
+      previousFocus = null
+      folded(true)
+    }
     sky.step(gap / 1000)
     mode?.step(gap / 1000)
     if (mode && mode.showing !== shownMode) { shownMode = mode.showing; for (const m of modeKeys) m.checked = m.value === shownMode }
