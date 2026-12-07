@@ -318,30 +318,31 @@ export function resolveShotImpact(
 
   if (weapon === 'rifle') {
     const cal = opts.caliber ?? 1
-    const calScale = cal === 0 ? 0.78 : cal >= 2 ? 1.45 : 1.0
+    // Caliber tiers: 0 = 9mm SMG, 1 = 5.56/7.62 rifle, 2 = .50 hand cannon, 5 = 5.7mm AP pistol, 6 = .338 magnum sniper.
+    const calScale = cal === 0 ? 0.78 : cal === 5 ? 0.88 : cal === 6 ? 1.9 : cal >= 2 ? 1.45 : 1.0
     switch (bone) {
       case BONE.Head:
         mag = 560 * calScale; damage = 1.0; fatal = true; break
       case BONE.Chest:
-        mag = 500 * calScale; damage = 0.65; break
+        mag = 500 * calScale; damage = cal === 6 ? 1.0 : 0.65; fatal = cal === 6; break
       case BONE.Pelvis:
-        mag = 470 * calScale; damage = 0.55; break
+        mag = 470 * calScale; damage = cal === 6 ? 1.0 : 0.55; fatal = cal === 6; break
       case BONE.ThighL:
       case BONE.ThighR:
-        mag = 320 * calScale; damage = 0.35; break
+        mag = 320 * calScale; damage = cal === 6 ? 0.85 : 0.35; break
       case BONE.UpperArmL:
       case BONE.UpperArmR:
-        mag = 260 * calScale; damage = 0.28; break
+        mag = 260 * calScale; damage = cal === 6 ? 0.8 : 0.28; break
       case BONE.ShinL:
       case BONE.ShinR:
-        mag = 240 * calScale; damage = 0.25; break
+        mag = 240 * calScale; damage = cal === 6 ? 0.75 : 0.25; break
       case BONE.ForearmL:
       case BONE.ForearmR:
-        mag = 200 * calScale; damage = 0.2; break
+        mag = 200 * calScale; damage = cal === 6 ? 0.7 : 0.2; break
       default: // FootL / FootR
-        mag = 180 * calScale; damage = 0.15; break
+        mag = 180 * calScale; damage = cal === 6 ? 0.65 : 0.15; break
     }
-    if (cal === 0 && bone === BONE.Head) mag = Math.max(mag, 470)
+    if ((cal === 0 || cal === 5) && bone === BONE.Head) mag = Math.max(mag, 470)
     if (alreadyDowned) mag *= 0.75
   } else if (weapon === 'laser') {
     const dt = Number.isFinite(opts.dt) && (opts.dt ?? 0) > 0 ? opts.dt! : 1 / 60

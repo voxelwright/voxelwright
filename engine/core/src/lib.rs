@@ -2393,8 +2393,8 @@ pub extern "C" fn ragdoll_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ragdolls.len()))
 }
 
-/// Fires a ballistic projectile of `caliber` (`0` = 9mm, `1` = 5.56mm, `2` = .50 cal, `3` = Shrapnel, `4` = Rocket)
-/// from `(ox, oy, oz)` along `(dx, dy, dz)`. Returns its projectile ID.
+/// Fires a ballistic projectile of `caliber` (`0` = 9mm, `1` = 5.56mm, `2` = .50 cal, `3` = Shrapnel,
+/// `4` = Rocket, `5` = 5.7mm AP, `6` = .338 Sniper) from `(ox, oy, oz)` along `(dx, dy, dz)`. Returns its projectile ID.
 #[unsafe(no_mangle)]
 pub extern "C" fn ballistics_fire(caliber: u32, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32) -> u32 {
     let cal = match caliber {
@@ -2403,6 +2403,8 @@ pub extern "C" fn ballistics_fire(caliber: u32, ox: f32, oy: f32, oz: f32, dx: f
         2 => ballistics::Caliber::Heavy50Cal,
         3 => ballistics::Caliber::Shrapnel,
         4 => ballistics::Caliber::Rocket,
+        5 => ballistics::Caliber::Pistol57,
+        6 => ballistics::Caliber::Sniper338,
         _ => ballistics::Caliber::Rifle556,
     };
     INSTANCE.with_borrow_mut(|i| moving(i).ballistics_fire(cal, [ox, oy, oz], [dx, dy, dz]))
