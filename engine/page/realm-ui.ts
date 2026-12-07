@@ -69,7 +69,7 @@ export interface RealmPage extends RealmLookOptions {
   /** How the picture is drawn (main.ts `graphics`): the presets, and the one chosen. Without it the panel has no such row. */
   graphics?: {
     presets: readonly string[]; get(): string; set(preset: string): void
-    autoDetect?(): QualityTier
+    autoDetect?: (() => QualityTier) & { run?(): Promise<QualityTier>; readonly testing?: boolean }
     /** The Graphics preset (`Min`, `Med`, `High`, `Ultra` or `Custom`), auto-detect status, Custom feature toggles, dynamic resolution and Custom's frame-rate limit. */
     resolution?: {
       get(): {
@@ -2189,7 +2189,22 @@ export function realmControls(page: RealmPage) {
       }
     })
   }
-  autoDetectBtn?.addEventListener('click', () => { res?.set({ autoDetect: true }); syncRes() })
+  autoDetectBtn?.addEventListener('click', () => {
+    if (autoDetectBtn.disabled) return
+    res?.set({ autoDetect: true })
+    syncRes()
+    const runProbe = page.graphics?.autoDetect?.run
+    if (!runProbe) return
+    autoDetectBtn.disabled = true
+    autoDetectBtn.setAttribute('aria-busy', 'true')
+    autoDetectBtn.textContent = 'Testing…'
+    void Promise.resolve(runProbe()).finally(() => {
+      autoDetectBtn.disabled = false
+      autoDetectBtn.removeAttribute('aria-busy')
+      autoDetectBtn.textContent = 'Auto-detect'
+      syncRes()
+    })
+  })
   for (const el of featureToggles) {
     el.addEventListener('change', () => {
       const k = el.dataset.feature as keyof QualityFeatures | undefined

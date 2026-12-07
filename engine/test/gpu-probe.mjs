@@ -118,6 +118,9 @@ try {
   const live = await page.evaluate(async () => {
     const e = globalThis.engine
     const beforeTier = e.graphics.autoDetect.tier
+    const preset = e.graphics.preset
+    const resSetup = e.graphics.resolution?.setup
+    const autoCallable = typeof e.graphics.autoDetect === 'function'
     const probed = e.graphics.autoDetect.probed
     const memTier = e.graphics.autoDetect.memoryTier
     const gov = e.governor
@@ -125,6 +128,9 @@ try {
     const faults = [...(e.gpu?.faults ?? [])]
     return {
       beforeTier,
+      preset,
+      resSetup,
+      autoCallable,
       rerunTier,
       probed,
       memTier,
@@ -137,6 +143,9 @@ try {
   check(!liveErrors.length, `live page errors: ${liveErrors.join(' | ')}`)
   check(!live.faults.length, `live WebGPU faults: ${live.faults.join(' | ')}`)
   check(live.probed === true, `expected ?bench=1 boot to run live GPU probe (got probed=${live.probed})`)
+  check(live.autoCallable === true, `engine.graphics.autoDetect must remain callable`)
+  check(['min', 'med', 'high', 'ultra'].includes(live.preset), `engine.graphics.preset must be populated immediately (got ${live.preset})`)
+  check(['min', 'med', 'high', 'ultra', 'custom'].includes(live.resSetup), `engine.graphics.resolution.setup must be populated immediately (got ${live.resSetup})`)
   check(['min', 'med', 'high', 'ultra'].includes(live.beforeTier), `invalid boot tier: ${live.beforeTier}`)
   check(['min', 'med', 'high', 'ultra'].includes(live.rerunTier), `invalid rerun tier: ${live.rerunTier}`)
   check(typeof live.govFloor === 'number' && live.govFloor >= 0.35 && live.govFloor <= 1.0, `invalid governor.floor: ${live.govFloor}`)
