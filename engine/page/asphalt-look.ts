@@ -5,26 +5,27 @@
 // keeps its place to the millimetre at x 516,000, z 664,000, where an f32 steps by 6 cm. The lattices are powers of
 // two that divide 2048, so the wrap has no seam.
 //
-// What it is tuned to: a matte-satin road under a low warm sun. Tyres polish the dry binder from `baseRough` (about
-// 0.92) down into 0.64..0.88 in broad organic patches, so a grazing sun lays a wide warm sheen down a hill without the
-// road blowing out to wet ice. Cracks are sparse jagged seams (albedo 0.52..0.66 of the road's), rough (0.94), broken
-// by a 1.6 m gate so no contour closes into a ring, with subtle walls that tilt the normal by at most 0.04. Cracks and
+// What it is tuned to: a velvety matte-satin road under a low warm sun. Tyres polish the dry binder from `baseRough`
+// (about 0.92) down into 0.68..0.86 in broad organic patches, so a grazing sun lays an even warm sheen down a hill
+// without breaking into puddle hotspots or wet-ice glare. Cracks are sparse jagged displaced lines (single-valued
+// functions of their run axis, so no contour can ever close into a ring or teardrop), narrow and sharp-edged (6..9 cm),
+// darkened to 0.48..0.62 of the road's albedo, rough (0.92), with a hairline normal tilt of at most 0.035. Cracks and
 // grain fade in by the cell's size on screen (`sharp`, pixels a cell spans), so a far road never shimmers. Wet roads
 // keep their caller's roughness and an unbent normal, so puddle reflections stay clean.
 
-/** The numbers of the look, one owner: the WGSL below is written from these. */
+/** The numbers of the look, one owner: the WGSL below and the CPU loop-check mirror are written from these. */
 export const ASPHALT = {
   /** Whole cells are wrapped by this mask (2048 cells, 204.8 m) before they become floats. */
   wrap: 2047,
   /** Dry roughness where tyres have polished the road most, and where least. */
-  polishedRough: 0.64,
-  unpolishedRough: 0.88,
+  polishedRough: 0.68,
+  unpolishedRough: 0.86,
   /** A crack's albedo against the road's, darkest and lightest, and its roughness. */
-  crackDarkMin: 0.52,
-  crackDarkMax: 0.66,
-  crackRough: 0.94,
-  /** The largest tilt a crack's wall gives the normal (before it is renormalised). */
-  crackTilt: 0.04,
+  crackDarkMin: 0.48,
+  crackDarkMax: 0.62,
+  crackRough: 0.92,
+  /** The largest hairline tilt a crack's edge gives the normal (before it is renormalised). */
+  crackTilt: 0.035,
   /** Cracks fade in from this many pixels a cell spans, fully over `crackFadeSpan` more. */
   crackFadeFrom: 1.5,
   crackFadeSpan: 4.0,
@@ -36,6 +37,57 @@ export function asphaltCrackFade(sharp: number): number {
 }
 
 const f = (n: number) => n.toFixed(4)
+
+// Exact CPU mirror of `asphHash`, `asphNoise1`, and `asphSeam` so `engine/test/asphalt-look.mjs` can flood-fill
+// a 256x256 SF road tile and prove zero closed loops and narrow sharp edges without a GPU.
+function jsHash(cx: number, cy: number, seed: number): number {
+  let h = (Math.imul(cx >>> 0, 0x8da6b343) ^ Math.imul(cy >>> 0, 0xd8163841) ^ Math.imul(seed >>> 0, 0xcb1ab31f)) >>> 0
+  h = Math.imul((h ^ (h >>> 15)) >>> 0, 0x2c1b3c6d) >>> 0
+  h = Math.imul((h ^ (h >>> 12)) >>> 0, 0x297a2d39) >>> 0
+  h = (h ^ (h >>> 15)) >>> 0
+  return (h >>> 8) * (1 / 16777215)
+}
+
+function jsNoise1(coord: number, fr: number, lane: number, k: number, seed: number): number {
+  const s = 1 << k
+  const m = ASPHALT.wrap >> k
+  const i = (coord >> k) & m
+  const j = (i + 1) & m
+  const l = ((coord & (s - 1)) + fr) / s
+  const u = l * l * (3 - 2 * l)
+  return jsHash(i, lane, seed) * (1 - u) + jsHash(j, lane, seed) * u
+}
+
+function jsSmoothstep(e0: number, e1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)))
+  return t * t * (3 - 2 * t)
+}
+
+function jsSeam(along: number, frAlong: number, across: number, frAcross: number, segLo: number, seed: number): number {
+  const lane = (across >> 6) & 31
+  const local = (across & 63) + frAcross
+  const n1 = jsNoise1(along, frAlong, lane, 5, seed)
+  const n2 = jsNoise1(along, frAlong, lane, 3, seed + 1)
+  const n3 = jsNoise1(along, frAlong, lane, 1, seed + 2)
+  const center = 32 + (n1 - 0.5) * 24 + (n2 - 0.5) * 6.5 + (n3 - 0.5) * 2.2
+  const d = Math.abs(local - center)
+  const w = 0.52 + 0.28 * jsNoise1(along, frAlong, lane, 2, seed + 3)
+  const line = 1 - jsSmoothstep(w * 0.35, w, d)
+  const seg = jsSmoothstep(segLo, segLo + 0.14, jsNoise1(along, frAlong, lane, 3, seed + 4))
+  const patch = jsSmoothstep(0.42, 0.66, jsNoise1(along, frAlong, lane, 6, seed + 5))
+  return line * seg * patch
+}
+
+/** CPU mirror of the WGSL displaced-line crack mask at 10 cm world cell `(cellX, cellZ)` + fractional `(fx, fz)`. */
+export function asphaltCrackMask(cellX: number, cellZ: number, fx = 0.5, fz = 0.5): number {
+  const cx = (cellX + Math.floor(fx)) & ASPHALT.wrap
+  const cz = (cellZ + Math.floor(fz)) & ASPHALT.wrap
+  const frx = fx - Math.floor(fx)
+  const frz = fz - Math.floor(fz)
+  const sA = jsSeam(cz, frz, cx, frx, 0.60, 31)
+  const sB = jsSeam(cx, frx, cz, frz, 0.70, 41)
+  return Math.max(sA, sB)
+}
 
 /**
  * `asphaltLook(worldCell, q, n, sharp, wetness, baseAlbedo, baseRough) -> AsphaltLook` (WGSL; no bindings).
@@ -57,31 +109,50 @@ fn asphHash(c: vec2i, seed: u32) -> f32 {
   return f32(h >> 8u) * (1.0 / 16777215.0);
 }
 
-// Value noise on a lattice of 2^k cells over the wrapped plane: x its value, yz its slope per cell along x and z.
-// c is the wrapped whole cell (0..${ASPHALT.wrap}), fr the remainder in it.
-fn asphNoise(c: vec2i, fr: vec2f, k: u32, seed: u32) -> vec3f {
+// 2D value noise on a lattice of 2^k cells over the wrapped plane (0..${ASPHALT.wrap}).
+fn asphNoise(c: vec2i, fr: vec2f, k: u32, seed: u32) -> f32 {
   let s = f32(1u << k);
   let m = vec2i(${ASPHALT.wrap} >> k);
   let i = (c >> vec2u(k)) & m;
   let j = (i + vec2i(1)) & m;
   let l = (vec2f(c & vec2i(i32(1u << k) - 1)) + fr) / s;
   let u = l * l * (3.0 - 2.0 * l);
-  let du = 6.0 * l * (1.0 - l) / s;
   let a = asphHash(i, seed);
   let b = asphHash(vec2i(j.x, i.y), seed);
   let e = asphHash(vec2i(i.x, j.y), seed);
   let d = asphHash(j, seed);
-  let v = mix(mix(a, b, u.x), mix(e, d, u.x), u.y);
-  let g = vec2f(mix(b - a, d - e, u.y), mix(e - a, d - b, u.x)) * du;
-  return vec3f(v, g);
+  return mix(mix(a, b, u.x), mix(e, d, u.x), u.y);
 }
 
-// A crack along a noise's middle contour: x how much of it is crack (0..1), yz its slope per cell.
-fn asphCrack(nz: vec3f, lo: f32, hi: f32) -> vec3f {
-  let r = 1.0 - abs(2.0 * nz.x - 1.0);
-  let t = clamp((r - lo) / (hi - lo), 0.0, 1.0);
-  let dm = 6.0 * t * (1.0 - t) / (hi - lo);
-  return vec3f(t * t * (3.0 - 2.0 * t), -2.0 * sign(nz.x - 0.5) * dm * nz.yz);
+// 1D value noise along a crack lane's run axis, wrapped at 2048 cells (204.8 m) with zero seam.
+fn asphNoise1(coord: i32, fr: f32, lane: i32, k: u32, seed: u32) -> f32 {
+  let s = f32(1u << k);
+  let m = ${ASPHALT.wrap} >> k;
+  let i = (coord >> k) & m;
+  let j = (i + 1) & m;
+  let l = (f32(coord & (i32(1u << k) - 1)) + fr) / s;
+  let u = l * l * (3.0 - 2.0 * l);
+  return mix(asphHash(vec2i(i, lane), seed), asphHash(vec2i(j, lane), seed), u);
+}
+
+// Displaced single-valued fracture seam inside a 64-cell (6.4 m) lane: x = mask (0..1), y = signed side slope.
+// Because center is a single-valued function of the run axis bounded inside [14, 50], a seam can never close into a loop.
+fn asphSeam(along: i32, frAlong: f32, across: i32, frAcross: f32, segLo: f32, seed: u32) -> vec2f {
+  let lane = (across >> 6u) & 31;
+  let local = f32(across & 63) + frAcross;
+  let n1 = asphNoise1(along, frAlong, lane, 5u, seed);
+  let n2 = asphNoise1(along, frAlong, lane, 3u, seed + 1u);
+  let n3 = asphNoise1(along, frAlong, lane, 1u, seed + 2u);
+  let center = 32.0 + (n1 - 0.5) * 24.0 + (n2 - 0.5) * 6.5 + (n3 - 0.5) * 2.2;
+  let signedD = local - center;
+  let d = abs(signedD);
+  let w = 0.52 + 0.28 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
+  let line = 1.0 - smoothstep(w * 0.35, w, d);
+  let seg = smoothstep(segLo, segLo + 0.14, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
+  let patchM = smoothstep(0.42, 0.66, asphNoise1(along, frAlong, lane, 6u, seed + 5u));
+  let mask = line * seg * patchM;
+  let lip = select(-1.0, 1.0, signedD >= 0.0) * mask * (1.0 - line);
+  return vec2f(mask, lip);
 }
 
 fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, baseAlbedo: vec3f, baseRough: f32) -> AsphaltLook {
@@ -95,40 +166,25 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
     let grainOn = clamp(sharp / ${f(ASPHALT.crackFadeFrom)}, 0.0, 1.0);
     let crackOn = clamp((sharp - ${f(ASPHALT.crackFadeFrom)}) / ${f(ASPHALT.crackFadeSpan)}, 0.0, 1.0) * up;
     // Tyre polish: broad patches (6.4 m and 1.6 m lattices) where traffic has worn the binder off the stone.
-    let w0 = asphNoise(c, fr, 6u, 11u).x;
+    let w0 = asphNoise(c, fr, 6u, 11u);
     // The 1.6 m lattice settles to its mean before it is a pixel across, so a far hill's sheen does not crawl.
-    let w1 = mix(0.5, asphNoise(c, fr, 4u, 12u).x, clamp(sharp * 8.0, 0.0, 1.0));
+    let w1 = mix(0.5, asphNoise(c, fr, 4u, 12u), clamp(sharp * 8.0, 0.0, 1.0));
     let wear = smoothstep(0.30, 0.80, w0 * 0.68 + w1 * 0.32);
     // Aggregate grain (40 cm lattice): small flecks in colour and sheen where a cell is a pixel or more.
     var grain = 0.0;
-    if (grainOn > 0.0) { grain = (asphNoise(c, fr, 2u, 13u).x - 0.5) * grainOn; }
-    let worn = mix(${f(ASPHALT.unpolishedRough)}, ${f(ASPHALT.polishedRough)}, wear) + grain * 0.08;
+    if (grainOn > 0.0) { grain = (asphNoise(c, fr, 2u, 13u) - 0.5) * grainOn; }
+    let worn = mix(${f(ASPHALT.unpolishedRough)}, ${f(ASPHALT.polishedRough)}, wear) + grain * 0.06;
     var rough = mix(baseRough, min(baseRough, worn), dry);
-    var albedo = baseAlbedo * (1.0 + grain * 0.08 * up) * (1.0 + 0.03 * wear * dry);
+    var albedo = baseAlbedo * (1.0 + grain * 0.08 * up) * (1.0 + 0.025 * wear * dry);
     var tilt = vec2f(0.0);
     if (crackOn > 0.0) {
-      // Sparse jagged fissures: domain-warp with fine angular jitter and gate by a 1.6 m break mask so no contour can
-      // ever close into a circular ring or smooth spaghetti loop (#810).
-      let spread = asphNoise(c, fr, 7u, 14u).x;
-      let patchy = smoothstep(0.56, 0.78, spread);
-      let segBreak = smoothstep(0.58, 0.80, asphNoise(c, fr, 4u, 19u).x);
-      let jx = (asphNoise(c, fr, 2u, 17u).x - 0.5) * 4.5 + (asphNoise(c, fr, 1u, 21u).x - 0.5) * 1.8;
-      let jz = (asphNoise(c, fr, 2u, 18u).x - 0.5) * 4.5 + (asphNoise(c, fr, 1u, 22u).x - 0.5) * 1.8;
-      let wPos = fr + vec2f(jx, jz);
-      let wFloor = floor(wPos);
-      let cw = (c + vec2i(wFloor)) & vec2i(${ASPHALT.wrap});
-      let fw = wPos - wFloor;
-      let k1 = asphCrack(asphNoise(cw, fw, 5u, 15u), 0.945, 0.992);
-      let k2 = asphCrack(asphNoise(cw, fw, 3u, 16u), 0.955, 0.995) * smoothstep(0.64, 0.84, spread) * 0.65;
-      let k = select(k2, k1, k1.x >= k2.x);
-      let mask = patchy * segBreak * crackOn;
-      let m = k.x * mask;
+      let sA = asphSeam(c.y, fr.y, c.x, fr.x, 0.60, 31u);
+      let sB = asphSeam(c.x, fr.x, c.y, fr.y, 0.70, 41u);
+      let m = max(sA.x, sB.x) * crackOn;
       let dark = mix(${f(ASPHALT.crackDarkMin)}, ${f(ASPHALT.crackDarkMax)}, w1);
       albedo = albedo * mix(1.0, dark, m);
       rough = mix(rough, max(rough, ${f(ASPHALT.crackRough)}), m * dry);
-      let g = k.yz * mask;
-      let gl = length(g);
-      tilt = g * (${f(ASPHALT.crackTilt)} * min(gl, 1.0) / max(gl, 1e-5)) * dry;
+      tilt = vec2f(sA.y, sB.y) * (${f(ASPHALT.crackTilt)} * crackOn * dry);
     }
     res.albedo = albedo;
     res.rough = clamp(rough, 0.02, 1.0);

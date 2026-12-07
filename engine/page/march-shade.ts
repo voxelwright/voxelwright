@@ -1571,9 +1571,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
     let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
     let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
-    // Keep directional sky-SH shadow tint natural cool-slate rather than saturated Rayleigh cobalt (#810).
-    let shToned = mix(vec3f(refLum), shBalanced, 0.45);
-    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.48;
+    // Keep directional sky-SH shadow tint subtle cool-slate (especially on upward roads/pavers, avoiding lavender cast, #810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.22);
+    let upSoft = 1.0 - 0.55 * smoothstep(0.5, 0.9, n.y);
+    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.36 * upSoft;
     skyShIrr = vec4f(shToned, shMix);
   }
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}

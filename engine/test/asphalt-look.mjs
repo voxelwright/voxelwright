@@ -1,12 +1,13 @@
 // The asphalt look's WGSL as written (#810), without a GPU: its names are not ones WGSL reserves, its helpers carry the
 // asph prefix so it can sit inside march-shade.ts, every function has one exit and no loop, the world's cells are wrapped
-// in integers before any float sees them, its lattices divide the wrap (no seam), and its numbers stay in the look's
-// ranges. test/wgsl-dawn-check.mjs compiles it in Chrome's WebGPU.
+// in integers before any float sees them, its lattices divide the wrap (no seam), its numbers stay in the look's ranges,
+// and its crack field forms zero closed topological loops across a 256x256 San Francisco road tile.
+// test/wgsl-dawn-check.mjs compiles it in Chrome's WebGPU.
 //
 //   node engine/test/asphalt-look.mjs
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ASPHALT, ASPHALT_LOOK_WGSL, asphaltCrackFade } from '../page/asphalt-look.ts'
+import { ASPHALT, ASPHALT_LOOK_WGSL, asphaltCrackFade, asphaltCrackMask } from '../page/asphalt-look.ts'
 
 // WGSL's keywords and reserved words (W3C WGSL, sections 15.1 and 15.2) and the few the skill says to avoid besides.
 const RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable
@@ -70,16 +71,19 @@ test("the world's cells are wrapped in integers before they become floats", () =
   assert.doesNotMatch(look, /f32\(\s*worldCell|vec[23]f\(\s*worldCell/, 'no float of an unwrapped cell')
   assert.equal(ASPHALT.wrap & (ASPHALT.wrap + 1), 0, 'the wrap is a power of two less one')
   // Each noise lattice is 2^k cells: it divides the wrap only if 2^k <= wrap + 1.
-  const ks = [...look.matchAll(/asphNoise\((?:c|cw), (?:fr|fw), (\d+)u/g)].map((m) => Number(m[1]))
-  assert.ok(ks.length >= 4, `lattices found (${ks})`)
+  const ks = [
+    ...[...code.matchAll(/asphNoise\(c,\s*fr,\s*(\d+)u/g)].map((m) => Number(m[1])),
+    ...[...code.matchAll(/asphNoise1\(along,\s*frAlong,\s*lane,\s*(\d+)u/g)].map((m) => Number(m[1])),
+  ]
+  assert.ok(ks.length >= 6, `lattices found (${ks})`)
   for (const k of ks) assert.ok(2 ** k <= ASPHALT.wrap + 1 && (ASPHALT.wrap + 1) % 2 ** k === 0, `lattice 2^${k} divides ${ASPHALT.wrap + 1}`)
 })
 
 test("the look's numbers stay in their ranges, and cracks fade in by footprint", () => {
-  assert.ok(ASPHALT.polishedRough >= 0.55 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.55..0.90, velvety satin without ice blowout')
+  assert.ok(ASPHALT.polishedRough >= 0.62 && ASPHALT.unpolishedRough <= 0.90 && ASPHALT.polishedRough < ASPHALT.unpolishedRough, 'dry wear 0.62..0.90, velvety satin without ice blowout')
   assert.ok(ASPHALT.crackDarkMin >= 0.44 && ASPHALT.crackDarkMax <= 0.72 && ASPHALT.crackDarkMin < ASPHALT.crackDarkMax, 'cracks darken to 0.44..0.72')
   assert.ok(ASPHALT.crackRough >= 0.9 && ASPHALT.crackRough <= 1, 'cracks are rough')
-  assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.06, 'crack tilt subtle (<= 0.06)')
+  assert.ok(ASPHALT.crackTilt > 0 && ASPHALT.crackTilt <= 0.05, 'crack tilt subtle hairline (<= 0.05)')
   assert.equal(asphaltCrackFade(0), 0)
   assert.equal(asphaltCrackFade(1.5), 0, 'no cracks while a cell is 1.5 px or less')
   assert.equal(asphaltCrackFade(5.5), 1, 'full cracks from 5.5 px')
@@ -90,4 +94,63 @@ test("the look's numbers stay in their ranges, and cracks fade in by footprint",
     assert.ok(code.includes(v.toFixed(4)), `${v} is written into the WGSL`)
   }
   assert.match(code, /if \(n\.y > 0\.5\)/, 'only what faces up is changed')
+})
+
+/** Counts interior non-crack regions enclosed by crack pixels (closed loops / O-rings) on an N×N grid. */
+function countClosedLoops(mask, N) {
+  const visited = new Uint8Array(N * N)
+  const queue = new Int32Array(N * N)
+  let head = 0, tail = 0
+  const push = (idx) => {
+    if (!visited[idx] && !mask[idx]) { visited[idx] = 1; queue[tail++] = idx }
+  }
+  for (let i = 0; i < N; i++) {
+    push(i); push((N - 1) * N + i); push(i * N); push(i * N + (N - 1))
+  }
+  while (head < tail) {
+    const cur = queue[head++]
+    const x = cur % N, y = (cur - x) / N
+    if (x > 0) push(cur - 1)
+    if (x + 1 < N) push(cur + 1)
+    if (y > 0) push(cur - N)
+    if (y + 1 < N) push(cur + N)
+  }
+  let enclosedRegions = 0
+  for (let i = 0; i < N * N; i++) {
+    if (!visited[i] && !mask[i]) {
+      enclosedRegions++
+      head = 0; tail = 0
+      push(i)
+      while (head < tail) {
+        const cur = queue[head++]
+        const x = cur % N, y = (cur - x) / N
+        if (x > 0) push(cur - 1)
+        if (x + 1 < N) push(cur + 1)
+        if (y > 0) push(cur - N)
+        if (y + 1 < N) push(cur + N)
+      }
+    }
+  }
+  return enclosedRegions
+}
+
+test('crack field produces sparse sharp fissures with zero closed contour loops on a 25.6 m SF road tile', () => {
+  // Sample at half-cell (5 cm) resolution across a 25.6 m x 25.6 m tile at real SF coordinates (x=516000, z=664000).
+  const N = 256
+  const mask = new Uint8Array(N * N)
+  let hitCount = 0
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const m = asphaltCrackMask(516000 + (x >> 1), 664000 + (y >> 1), (x & 1) * 0.5 + 0.25, (y & 1) * 0.5 + 0.25)
+      if (m >= 0.20) { mask[y * N + x] = 1; hitCount++ }
+    }
+  }
+  const coverage = hitCount / (N * N)
+  assert.ok(coverage > 0.0005 && coverage < 0.04, `sparse crack coverage ${(coverage * 100).toFixed(2)}% in (0.05%, 4%)`)
+  const loops = countClosedLoops(mask, N)
+  assert.equal(loops, 0, `zero closed crack loops/rings (found ${loops})`)
+  // Sanity-check the detector itself: a synthetic closed ring must be caught (loops === 1).
+  const synth = new Uint8Array(64 * 64)
+  for (let i = 20; i <= 40; i++) { synth[20 * 64 + i] = 1; synth[40 * 64 + i] = 1; synth[i * 64 + 20] = 1; synth[i * 64 + 40] = 1 }
+  assert.equal(countClosedLoops(synth, 64), 1, 'loop detector catches a synthetic closed ring')
 })

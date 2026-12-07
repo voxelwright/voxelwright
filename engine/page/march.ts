@@ -2937,7 +2937,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     const [sx, , sz] = sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = [0.03, 0.045, 0.085], cloudy: Colour = [0.035, 0.045, 0.075]
     const overcast = Math.max(rain, cloud, 0.2 * fog)
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
-    const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55 * (1 - 0.18 * low)) : c
+    const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
       ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
@@ -4688,12 +4688,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             giSunIrrBuf[1] = f[lb + 1] * sunScale
             giSunIrrBuf[2] = f[lb + 2] * sunScale
             const skyZenDay = 1.08 + 0.92 * hDay
-            // Subtle cool-slate zenith in shadow + warm golden horizon bounce at low sun without over-saturating blue (#810).
+            // Keep GI zenith neutral-cool slate in shadow (avoid lavender/cobalt cast) while warming horizon bounce (#810).
             const golden = low * hDay * (1 - Math.max(rain, cloud))
-            const zenCool = 0.08 * golden
-            giSkyZenithBuf[0] = (f[lb + 4] * (1 - zenCool) + f[lb + 8] * zenCool * 1.15) * skyZenDay
-            giSkyZenithBuf[1] = (f[lb + 5] * (1 - zenCool) + f[lb + 9] * zenCool * 1.18) * skyZenDay
-            giSkyZenithBuf[2] = (f[lb + 6] * (1 - zenCool) + f[lb + 10] * zenCool * 1.25) * skyZenDay
+            giSkyZenithBuf[0] = f[lb + 4] * (1 - 0.02 * golden) * skyZenDay
+            giSkyZenithBuf[1] = f[lb + 5] * skyZenDay
+            giSkyZenithBuf[2] = f[lb + 6] * (1 + 0.03 * golden) * skyZenDay
             const skyHorDay = 1.04 + 1.56 * hDay
             const horWarm = 0.30 * golden
             const baseHorR = (f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)
