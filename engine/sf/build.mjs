@@ -122,7 +122,6 @@ if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
 let coreAssetHref = '../page/core.wasm'
-let mainChunkHrefs = []
 /** The landing's bundle under assets/ (#708): written only where the page is bundled. */
 let landingScript = null
 let bundleCount = 0
@@ -132,10 +131,8 @@ if (esbuild) {
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
   // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
   let coreAsset = ''
-  let mainChunks = []
-  ;({ mainScriptHref, coreAsset, mainChunks, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
+  ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
   coreAssetHref = `../assets/${coreAsset}`
-  mainChunkHrefs = mainChunks.map((c) => `../assets/${c}`)
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
@@ -374,13 +371,12 @@ console.log(`  3D map & GPS: ${mapMade.summary}`)
 // request back on a slow link.
 const loader = loaderPage({ root, name: realm.name, release: pointer.release, put })
 // Inline the pinned release pointer so bay.ts fetches manifest.json immediately (0-RTT instead of waiting on current.json).
+// Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
+// always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
 realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest }
 const preloads = [
-  ...mainChunkHrefs.map((href) => `<link rel="modulepreload" href="${href}">`),
-  `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin>`,
-  `<link rel="preload" href="${pointer.manifest}" as="fetch" crossorigin>`,
-  `<link rel="preload" href="../bay/kerbs.bin" as="fetch" crossorigin>`,
-  `<link rel="preload" href="../bay/bridges.bin" as="fetch" crossorigin>`,
+  `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
+  `<link rel="preload" href="${pointer.manifest}" as="fetch" crossorigin fetchpriority="low">`,
 ].join('')
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')

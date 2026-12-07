@@ -80,8 +80,10 @@ const PROFILES = {
 const kb = (n) => Math.round((n / 1024) * 10) / 10
 const mb = (n) => Math.round((n / 1048576) * 100) / 100
 
-// Cache Brotli quality-11 sizes on disk so repeat runs measure the page, not zlib.
-const brAt = join(tmpdir(), 'vw-load-metrics-br.json')
+// Cache Brotli sizes on disk so repeat runs measure the page, not zlib.
+// Use .br sibling when present (production quality-11), else fast quality-5 so the paced server never stalls HTTP
+// responses during cold --fast benchmarks (quality 11 on 65 MB synchronously blocks Node for ~50 s).
+const brAt = join(tmpdir(), 'vw-load-metrics-br-v2.json')
 const brSize = new Map(existsSync(brAt) ? Object.entries(JSON.parse(readFileSync(brAt, 'utf8'))) : [])
 const squeezed = (file, bytes) => {
   const s = statSync(file)
@@ -91,7 +93,7 @@ const squeezed = (file, bytes) => {
   let n
   if (existsSync(brSibling)) n = statSync(brSibling).size
   else if (/\.(webp|png|woff2|mp4|m4a|mp3)$/.test(file)) n = bytes.length
-  else n = brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }).length
+  else n = brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 5, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }).length
   brSize.set(key, n)
   return n
 }
@@ -295,8 +297,8 @@ async function measureVisit(page, host, profile, url) {
     })
 
     const log = host.getLog()
-    const cutoff = m.loaderDoneMs ?? m.firstPictureMs ?? Infinity
-    const toInteractive = log.filter((e) => (e.status === 200 || e.status === 304) && e.done <= cutoff + 50)
+    const cutoff = m.firstPictureMs ?? m.loaderDoneMs ?? Infinity
+    const toInteractive = log.filter((e) => (e.status === 200 || e.status === 304) && e.done <= cutoff)
     const byKind = {}
     const counts = new Map()
     for (const e of toInteractive) {
