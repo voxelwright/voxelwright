@@ -239,7 +239,7 @@ check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets clea
 
   // Reset single & reset all remove stored blob cleanly.
   store.reset('radio')
-  assert.equal(store.codeOf('radio'), 'KeyR')
+  assert.equal(store.codeOf('radio'), 'KeyQ')
   store.reset()
   assert.deepEqual(store.overrides(), {})
   assert.equal(storage.getItem(KEYBINDS_PREF), null)

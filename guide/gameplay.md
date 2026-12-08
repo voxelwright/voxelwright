@@ -63,7 +63,7 @@ The desktop weapon wheel groups tools into six default slots — **Pistols** (`S
 | Headlights | L | - | - |
 | Horn | Hold H | Hold Horn (top-right utility rail) | L3 |
 | Next FM station | N | Radio key (landing corner, top-right on foot/driving) | - |
-| Open the radio picker | Shift+N (R while driving) | Radio key, Radio in Settings, or tap the station toast | - |
+| Open the radio picker | Shift+N on foot (Q while driving) | Radio key, Radio in Settings, or tap the station toast | - |
 | Repair car | F | Repair (appears in top-right rail when damaged) | D-pad right |
 | Straight into the seat, and back (landscape) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 or D-pad up |
 | Get out | E | Exit (top-right utility rail) | Y / Triangle |
@@ -88,7 +88,7 @@ The desktop weapon wheel groups tools into six default slots — **Pistols** (`S
 | Rain on or off | R | Rain, in settings | - |
 | Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
-| Quick Race in San Francisco: open the menu (Enter starts), end a race; restart while one runs (R wins over rain and the radio then); the special ability; on the finish card race again, next course or free roam ([racing](/racing)) | F6; R; X; R, N, F | - | - |
+| Quick Race in San Francisco: open the menu (Enter starts), end a race; restart while one runs (R wins over rain then); the special ability; on the finish card race again, next course or free roam ([racing](/racing)) | F6; R; X; R, N, F | - | - |
 | Race Tuner: grip, drift bias, steering curve, chase camera spring, FOV, distance, height and pitch, motion blur, street neon, audio ducking (kept in the browser; Export Preset JSON) | F9 | - | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
@@ -235,7 +235,7 @@ Inside, the picture's rain effect is at 45% and the outside sounds dull ([sound]
 
 Open the radio picker to read the **City Scanner**. Each bulletin shows the headline, the district and how many witness hops the account has travelled.
 
-Radio works everywhere: on the main landing page, on foot, and while driving. N cycles through Radio Off, Bay Drive FM, Twin Peaks Chill, Fillmore Funk, and any custom stations; `,` and `.` skip tracks. Tap the Radio button (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), Radio in Settings, the station toast during its 2.5-second display, or press Shift+N (R while driving) to open the picker. Choose FM, a curated YouTube stream or a saved playlist. Playback continues seamlessly between the landing page, walking, and driving, and the page remembers the station you used last along with the exact track and timestamp where you stopped so Play, switching back, or reloading resumes from that moment. A browser driven by a check (`navigator.webdriver`) starts with it off, and `?radio=` picks the station. Each station is composed as it plays or backed by AI tracks; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
+Radio works everywhere: on the main landing page, on foot, and while driving. On foot, N cycles through Radio Off, Bay Drive FM, Twin Peaks Chill, Fillmore Funk, and any custom stations; `,` and `.` skip tracks. Tap the Radio button (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), Radio in Settings, the station toast during its 2.5-second display, or press Shift+N on foot (Q while driving) to open the picker. Entering an NPC car starts a random station, and re-entering that car plays the last station used in it. Choose FM, a curated YouTube stream or a saved playlist. Playback continues seamlessly between the landing page, walking, and driving, and the page remembers the station you used last along with the exact track and timestamp where you stopped so Play, switching back, or reloading resumes from that moment. A browser driven by a check (`navigator.webdriver`) starts with it off, and `?radio=` picks the station. Each station is composed as it plays or backed by AI tracks; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
 
 ### Wheels
 
