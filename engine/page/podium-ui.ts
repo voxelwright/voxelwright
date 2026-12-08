@@ -688,6 +688,16 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 #podium-panel .fin-dot[data-f="walnut"] { background: linear-gradient(135deg, #8b6040, #3f2717); }
 #podium-panel .fin-dot[data-f="smoke"]  { background: linear-gradient(135deg, #3e4652, #12151a); }
 #podium-panel .fin-dot[data-f="opal"]   { background: linear-gradient(135deg, #f3f7fa, #9ab0be); }
+#podium-panel .pod-applying {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: #0a0e12;
+  border: 1px solid color-mix(in srgb, var(--vx-hw-amber, #f5b947) 48%, transparent);
+  color: #ffe8b8;
+  font: 600 11px/1.25 var(--vx-font);
+}
+#podium-panel .pod-applying[hidden] { display: none; }
 
 /* Spun-brass rotary encoders with 11-pip LED arc (.vx-rotary data-vx-pips="11") */
 #podium-panel .dial-shelf {
@@ -1185,6 +1195,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
           </div>
           <div class="sec graphics">
             <span class="fld-lbl">Graphics &amp; Resolution</span>
+            <p class="pod-applying" role="status" aria-live="polite" hidden>Applying settings, please wait…</p>
             <label class="fld-group"><span class="note">Quality</span><span class="sel-wrap"><select class="quality podium-select">${graphics.presets.map((p) => `<option value="${p}">${esc(title(p))}</option>`).join('')}</select></span></label>
             <label class="fld-group"><span class="note">Upscaling</span><span class="sel-wrap"><select class="upscale podium-select">${graphics.upscaler.modes.map((m) => `<option value="${m}">${{ tsr: 'TSR', easu: 'Spatial', off: 'Off' }[m]}</option>`).join('')}</select></span></label>
             <label class="fld-group"><span class="note">Resolution preset</span><span class="sel-wrap"><select class="scale-preset podium-select">${graphics.upscaler.presets.filter((p) => !p.auto).map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')}<option value="auto" disabled>Dynamic</option><option value="custom" disabled>Custom</option></select></span></label>
@@ -1405,12 +1416,29 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── Graphics (OPTICS tab) ──
   const quality = $<HTMLSelectElement>('.quality'), upscale = $<HTMLSelectElement>('.upscale'), tier = $<HTMLSelectElement>('.scale-preset')
+  const podApplying = $<HTMLParagraphElement>('.pod-applying')
+  const syncPodApplying = (busy: boolean) => { podApplying.hidden = !busy }
+  if (typeof graphics.onApplying === 'function') {
+    syncPodApplying(Boolean(graphics.applying))
+    graphics.onApplying(syncPodApplying)
+  }
+  const runPodApplying = (fn: () => void) => {
+    syncPodApplying(true)
+    fn()
+    if (typeof graphics.onApplying === 'function') {
+      if (!graphics.applying) syncPodApplying(false)
+    } else if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(() => syncPodApplying(false), 0))
+    } else {
+      setTimeout(() => syncPodApplying(false), 0)
+    }
+  }
   const resolution = graphics.resolution, up = graphics.upscaler
   quality.value = graphics.get()
   upscale.value = up.get().mode
   upscale.disabled = !up.get().available
-  quality.onchange = () => graphics.set(quality.value)
-  upscale.onchange = () => up.setMode(upscale.value as UpscaleMode)
+  quality.onchange = () => runPodApplying(() => graphics.set(quality.value))
+  upscale.onchange = () => runPodApplying(() => up.setMode(upscale.value as UpscaleMode))
   const scale = fader($('.graphics'), 'Render resolution', 0.3, 1, 0.01, resolution.get().scale, pct,
     (v) => { resolution.set({ scale: v }); tier.value = up.get().preset })
   tier.value = up.get().preset

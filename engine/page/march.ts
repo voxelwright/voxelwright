@@ -1123,6 +1123,8 @@ export interface Marcher {
   /** How many `march-shade` pipelines have been drawn with for the first time: WebKit compiles a pipeline's Metal at
    * its first draw, on the GPU process's one serial queue (#431), seconds on a phone, and the crash box keeps each (#707). */
   readonly coldShadeDraws: number
+  /** Resolves once any in-flight asynchronous march, GTAO, or reflection pipeline compilations finish. */
+  whenWarm(): Promise<void>
   /** Draws the world into `to`, and how far off each pixel's thing is into its depth. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, /** Only these pixels of `to` are drawn: x, y, width, height. */ only?: readonly [number, number, number, number], /** Looks begin at this plane and not at the eye: its normal (pointing the way the looks go) and how far along it the plane is, in 10 cm world cells. */ starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra): void
   /** Patches `velocityView` after overlay/banner/car/far passes so dynamic objects get zero TAA smearing and far towers get exact 3D reprojection. */
@@ -4770,15 +4772,16 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       let activeShade = shadePipelines.get(wantShadeKey)
       const canReuseLast = !isReadback
         && !wantUnder
-        && coldShadePending
         && lastDrawnShade !== null
         && lastDrawnShade.format === targetFormat
-        && lastDrawnShade.useFastShade === fastShadeOn
-        && lastDrawnShade.useAutotile === autotileOn
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
+        && (
+          (!activeShade && !deferWarmThisFrame && (lastDrawnShade.useFastShade !== fastShadeOn || lastDrawnShade.useAutotile !== autotileOn))
+          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn)
+        )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
-        // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
-        // variants never stack past WebKit's 15 s IPC stream timeout (#431).
+        // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
+        // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431).
         if (!activeShade) warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
         activeShade = lastDrawnShade!.pipeline
         lastShadeWanted = false
@@ -5535,6 +5538,19 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       pendingEnvProbe?.destroy()
       pendingEnvProbe = next
       return size
+    },
+    async whenWarm() {
+      for (;;) {
+        const pending = [
+          ...shadeMaking.values(),
+          ...visMaking.values(),
+          ...visSparseMaking.values(),
+          ...(gtaoGrowing ? [gtaoGrowing] : []),
+          ...(reflLoading ? [reflLoading] : []),
+        ]
+        if (!pending.length) break
+        await Promise.allSettled(pending)
+      }
     },
     warmSecondary() {
       if (secondaryWarmStarted) return

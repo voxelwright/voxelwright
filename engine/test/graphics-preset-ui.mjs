@@ -40,6 +40,12 @@ const HARNESS = `<!doctype html>
   const presets = [{ id: 'auto', label: 'Dynamic', shortLabel: 'Auto', auto: true, scale: null }, { id: 'native', label: 'Native AA', shortLabel: 'Native', auto: false, scale: 1 }, { id: 'quality', label: 'Quality (67%)', shortLabel: 'Quality', auto: false, scale: 0.67 }, { id: 'balanced', label: 'Balanced (59%)', shortLabel: 'Balanced', auto: false, scale: 0.59 }, { id: 'performance', label: 'Performance (50%)', shortLabel: 'Perf', auto: false, scale: 0.5 }, { id: 'ultra', label: 'Ultra Perf (35%)', shortLabel: 'Ultra', auto: false, scale: 0.35 }]
   let probeCalls = 0
   let finishProbe = null
+  let applying = false
+  const applyListeners = new Set()
+  const setApplying = (next) => {
+    applying = Boolean(next)
+    for (const fn of applyListeners) fn(applying)
+  }
   const autoDetectFn = () => choice.autoDetect()
   autoDetectFn.run = () => new Promise((resolve) => {
     probeCalls++
@@ -49,6 +55,8 @@ const HARNESS = `<!doctype html>
     presets: QUALITY_TIERS,
     get: () => activeTier,
     set: (p) => choice.choose(p),
+    get applying() { return applying },
+    onApplying: (fn) => { applyListeners.add(fn); return () => applyListeners.delete(fn) },
     autoDetect: autoDetectFn,
     resolution: {
       get: () => ({
@@ -57,11 +65,13 @@ const HARNESS = `<!doctype html>
         lockedFps: pacing.lockedFps, refreshHz: pacing.refreshHz,
       }),
       set: (to) => {
+        const prev = activeTier
         if (to.autoDetect) choice.autoDetect()
         if (to.setup) choice.choose(to.setup)
         if (to.features) choice.setFeatures(to.features)
         if (to.limit) choice.setLimit(to.limit)
         if (to.auto !== undefined || to.scale !== undefined) { if (to.auto !== undefined) auto = to.auto; if (to.scale !== undefined) { scale = to.scale; auto = false } }
+        if ((to.setup && to.setup !== 'custom' && to.setup !== prev) || to.features) setApplying(true)
       },
     },
     motionBlur: { get: () => pacing.motionBlur, set: (s) => { pacing.setMotionBlur(s, false) } },
@@ -71,7 +81,7 @@ const HARNESS = `<!doctype html>
   const ui = realmControls({ march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 }, controls: input(document.getElementById('c'), { phone: matchMedia('(pointer: coarse)').matches }), hour: () => 12, setHour() {}, east: () => 0, tools: ['Hammer', 'Charge'], tool: () => 0, pickTool() {}, reset() {}, watch: (fn) => void watchers.add(fn), graphics })
   const frame = (now) => { pacing.due(now); for (const fn of watchers) fn(16); requestAnimationFrame(frame) }
   requestAnimationFrame(frame)
-  window.__ui = ui; window.__choice = choice; window.__pacing = pacing; window.__tier = () => activeTier; window.__features = () => activeFeatures; window.__upscale = () => upscale; window.__sharpness = () => sharpness; window.__auto = () => auto; window.__scale = () => scale; window.__probeCalls = () => probeCalls; window.__finishProbe = () => finishProbe?.()
+  window.__ui = ui; window.__choice = choice; window.__pacing = pacing; window.__tier = () => activeTier; window.__features = () => activeFeatures; window.__upscale = () => upscale; window.__sharpness = () => sharpness; window.__auto = () => auto; window.__scale = () => scale; window.__probeCalls = () => probeCalls; window.__finishProbe = () => finishProbe?.(); window.__finishApply = () => setApplying(false)
   window.__ready = true
 </script></body></html>`
 
@@ -130,7 +140,19 @@ try {
     check(s.setup === 'high' && s.setupChecked.join() === 'high' && !s.autoDetected && s.autoText === '', `${size}: clicking already-checked High clears Auto and keeps manual High`)
 
     await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=min]').click())
+    const applyingMin = await p.evaluate(() => {
+      const bar = document.querySelector('#realm .esc-applying'), sky = document.querySelector('#realm .sky')
+      const r = bar?.getBoundingClientRect(), sr = sky?.getBoundingClientRect()
+      return { shown: Boolean(bar && !bar.hidden && bar.checkVisibility()), text: bar?.textContent?.trim() ?? '', busy: sky?.getAttribute('aria-busy'), inside: Boolean(r && sr && r.top >= sr.top && r.bottom <= sr.bottom && sr.bottom <= innerHeight) }
+    })
+    check(applyingMin.shown && /applying settings.*please wait/i.test(applyingMin.text) && applyingMin.busy === 'true' && applyingMin.inside, `${size}: switching High -> Min shows immediate "Applying settings, please wait…" notice (${JSON.stringify(applyingMin)})`)
+    await p.evaluate(() => window.__finishApply())
     await p.waitForTimeout(100)
+    const appliedMin = await p.evaluate(() => {
+      const bar = document.querySelector('#realm .esc-applying'), sky = document.querySelector('#realm .sky')
+      return { hidden: Boolean(bar?.hidden), busy: sky?.getAttribute('aria-busy') }
+    })
+    check(appliedMin.hidden && appliedMin.busy === null, `${size}: applying notice clears once onApplying(false) fires`)
     s = await read()
     check(s.setup === 'min' && s.setupChecked.join() === 'min' && !s.autoDetected && s.autoText === '', `${size}: Min is chosen manually and clears Auto label`)
     check(await p.evaluate(() => window.__features().fastShade === true && window.__upscale() === 'tsr' && window.__pacing.motionBlur === 1), `${size}: Min sets fastShade without overwriting Screen upscaler or motion blur`)
@@ -156,6 +178,7 @@ try {
 
     await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=custom]').click())
     await p.waitForTimeout(150)
+    check(await p.evaluate(() => Boolean(document.querySelector('#realm .esc-applying')?.hidden)), `${size}: switching to Custom alone does not show applying notice`)
     s = await read()
     check(s.setup === 'custom' && s.setupChecked.join() === 'custom' && !s.autoDetected, `${size}: Custom is chosen`)
     check(s.toggles.shown && s.toggles.keys.map((k) => k.feature).join() === 'shadows,mirrors,volumetrics,gi,fastShade', `${size}: Custom shows Graphics feature switches`)
@@ -178,8 +201,10 @@ try {
     check(gfxLay.keys.length === 5 && gfxLay.keys.every((k) => k.inside), `${size}: all 5 Preset keys keep words inside (${JSON.stringify(gfxLay.keys)})`)
 
     await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=gi]').click())
-    check(await p.evaluate(() => window.__features().gi === false && window.__choice.setup === 'custom'), `${size}: toggling GI off keeps Custom`)
+    check(await p.evaluate(() => window.__features().gi === false && window.__choice.setup === 'custom' && !document.querySelector('#realm .esc-applying')?.hidden), `${size}: toggling GI off keeps Custom and shows applying notice immediately`)
+    await p.evaluate(() => window.__finishApply())
     await p.evaluate(() => document.querySelector('#realm input[name=realm-setup][value=ultra]').click())
+    await p.evaluate(() => window.__finishApply())
     await p.waitForTimeout(100)
     s = await read()
     check(s.setup === 'ultra' && !s.toggles.shown && !NO_FPS.test(s.text) && (await p.evaluate(() => window.__features().gi)) === true, `${size}: Ultra restores GI, hides Custom features`)

@@ -69,6 +69,10 @@ export interface RealmPage extends RealmLookOptions {
   /** How the picture is drawn (main.ts `graphics`): the presets, and the one chosen. Without it the panel has no such row. */
   graphics?: {
     presets: readonly string[]; get(): string; set(preset: string): void
+    /** True while graphics pipelines or passes are compiling after a settings change. */
+    readonly applying?: boolean
+    /** Subscribes to applying-state updates; returns an unsubscribe function. */
+    onApplying?(fn: (applying: boolean) => void): () => void
     autoDetect?: (() => QualityTier) & { run?(): Promise<QualityTier>; readonly testing?: boolean }
     /** The Graphics preset (`Min`, `Med`, `High`, `Ultra` or `Custom`), auto-detect status, Custom feature toggles, dynamic resolution and Custom's frame-rate limit. */
     resolution?: {
@@ -384,6 +388,33 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   font: 600 14px/1 var(--vx-font);
   letter-spacing: 0;
   text-transform: none;
+}
+#realm-sky .esc-applying {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  background: #0a0e12;
+  border: 1px solid color-mix(in srgb, var(--vx-hw-amber, #f5b947) 48%, transparent);
+  box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.8) inset, 0 0 10px rgb(245 185 71 / 0.14);
+  color: #ffe8b8;
+  font: 600 11.5px/1.25 var(--vx-font);
+  flex: none;
+}
+#realm-sky .esc-applying[hidden] { display: none; }
+#realm-sky .esc-applying-led {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--vx-hw-amber, #f5b947);
+  box-shadow: 0 0 8px var(--vx-hw-amber, #f5b947);
+  animation: esc-applying-pulse 1.1s ease-in-out infinite;
+}
+@keyframes esc-applying-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.82); }
 }
 
 /* ── Main console body: left rail + scrollable content ── */
@@ -1303,6 +1334,10 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
   #realm-sky .esc-num {
     border-color: rgb(255 255 255 / 0.55);
   }
+  #realm-sky .esc-applying {
+    border-color: #ffd580;
+    color: #fff6df;
+  }
 }
 
 /* ── Reduced motion (OS media query + independent Comfort toggle) ── */
@@ -1319,6 +1354,7 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
   #realm-sky .vx-hold-fill {
     transition-duration: 0.001ms !important;
   }
+  #realm-sky .esc-applying-led { animation: none; }
 }
 html[data-vx-motion="reduce"] #realm .esc-backdrop,
 html[data-vx-motion="reduce"] #realm-sky.sky,
@@ -1332,6 +1368,7 @@ html[data-vx-motion="reduce"] #realm-sky .fin-chip,
 html[data-vx-motion="reduce"] #realm-sky .vx-hold-fill {
   transition-duration: 0.001ms !important;
 }
+html[data-vx-motion="reduce"] #realm-sky .esc-applying-led { animation: none; }
 
 /* ── Realm HUD controls outside Settings console (tools, lobbies, fold gear, touch thumbs) ── */
 #realm .tools { position: absolute; left: 50%; bottom: max(30px, env(safe-area-inset-bottom)); transform: translateX(-50%); --vx-key-size: var(--vx-key-small); }
@@ -1452,6 +1489,11 @@ export function realmControls(page: RealmPage) {
             <span class="esc-finish-pill">${FINISH_LABELS[currentFinish]}</span>
           </div>
           <button class="vx-hw-key esc-close vx-hit-44" type="button" aria-label="Close settings" title="Close settings (Esc)">&times;</button>
+        </div>
+
+        <div class="esc-applying" role="status" aria-live="polite" hidden>
+          <i class="esc-applying-led" aria-hidden="true"></i>
+          <span class="esc-applying-text">Applying settings, please wait…</span>
         </div>
 
         <div class="esc-body">
@@ -2226,7 +2268,38 @@ export function realmControls(page: RealmPage) {
     installBtn.addEventListener('click', () => closeAndRun(() => void page.install?.prompt()))
   }
 
-  for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
+  const applyingBar = $<HTMLElement>('.esc-applying')
+  const applyingText = $<HTMLElement>('.esc-applying-text')
+  let applyingFallbackTimer: ReturnType<typeof setTimeout> | undefined
+  const showApplying = (on: boolean, text = 'Applying settings, please wait…') => {
+    if (applyingFallbackTimer !== undefined) { clearTimeout(applyingFallbackTimer); applyingFallbackTimer = undefined }
+    applyingText.textContent = text
+    applyingBar.hidden = !on
+    if (on) panel.setAttribute('aria-busy', 'true')
+    else panel.removeAttribute('aria-busy')
+  }
+  const hasApplyingFeed = typeof page.graphics?.onApplying === 'function'
+  if (hasApplyingFeed) {
+    if (page.graphics?.applying) showApplying(true)
+    page.graphics!.onApplying!((busy) => showApplying(busy))
+  }
+  const runApplying = (fn: () => void, text?: string) => {
+    showApplying(true, text)
+    fn()
+    if (hasApplyingFeed) {
+      if (!page.graphics?.applying) showApplying(false)
+    } else {
+      // Standalone harnesses without a GPU pipeline warmup clear on the next paint.
+      applyingFallbackTimer = setTimeout(() => showApplying(false), 0)
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (applyingFallbackTimer !== undefined) clearTimeout(applyingFallbackTimer)
+          applyingFallbackTimer = setTimeout(() => showApplying(false), 0)
+        })
+      }
+    }
+  }
+  for (const g of graphics) g.addEventListener('change', () => { if (g.checked) runApplying(() => page.graphics?.set(g.value)) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
   for (const es of engineSounds) es.addEventListener('change', () => { if (es.checked) page.engineSound?.set(es.value as EngineSound) })
 
@@ -2324,8 +2397,16 @@ export function realmControls(page: RealmPage) {
     el.addEventListener('change', () => {
       if (!el.checked) return
       if (activeTab !== 'graphics') selectTab('graphics')
-      res?.set({ setup: el.value as GraphicsSetup })
-      syncRes()
+      const next = el.value as GraphicsSetup
+      if (next === 'custom') {
+        res?.set({ setup: next })
+        syncRes()
+      } else {
+        runApplying(() => {
+          res?.set({ setup: next })
+          syncRes()
+        })
+      }
     })
     // Clicking the already-checked tier when Auto is active locks that tier manually (`change` only fires on radio change).
     el.addEventListener('click', () => {
@@ -2339,8 +2420,10 @@ export function realmControls(page: RealmPage) {
   }
   autoDetectBtn?.addEventListener('click', () => {
     if (autoDetectBtn.disabled) return
-    res?.set({ autoDetect: true })
-    syncRes()
+    runApplying(() => {
+      res?.set({ autoDetect: true })
+      syncRes()
+    })
     const runProbe = page.graphics?.autoDetect?.run
     if (!runProbe) return
     autoDetectBtn.disabled = true
@@ -2356,7 +2439,7 @@ export function realmControls(page: RealmPage) {
   for (const el of featureToggles) {
     el.addEventListener('change', () => {
       const k = el.dataset.feature as keyof QualityFeatures | undefined
-      if (k) { res?.set({ features: { [k]: el.checked } }); syncRes() }
+      if (k) runApplying(() => { res?.set({ features: { [k]: el.checked } }); syncRes() })
     })
   }
   for (const el of limitKeys) el.addEventListener('change', () => { if (el.checked) { res?.set({ limit: limitOfKey(el.value) }); syncRes() } })
@@ -2367,7 +2450,7 @@ export function realmControls(page: RealmPage) {
     shownRes = ''
     syncRes()
   })
-  for (const el of upscaleModes) el.addEventListener('change', () => { if (el.checked) { up?.setMode(el.value as UpscaleMode); syncRes() } })
+  for (const el of upscaleModes) el.addEventListener('change', () => { if (el.checked) runApplying(() => { up?.setMode(el.value as UpscaleMode); syncRes() }) })
   for (const el of upPresets) el.addEventListener('change', () => { if (el.checked) { up?.setPreset(el.value as UpscalePreset); syncRes() } })
 
   root.querySelector('.say')?.addEventListener('click', () => {

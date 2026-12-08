@@ -1163,7 +1163,27 @@ export async function createFroxelFog(
     ],
   })
 
-  const [injectPipeline, integratePipeline] = await Promise.all([
+  const compositePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [compositeLayout] })
+  const compositePipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
+  const compositeDesc = (format: GPUTextureFormat): GPURenderPipelineDescriptor => ({
+    label: `froxel-composite-${format}`,
+    layout: compositePipelineLayout,
+    vertex: { module: compositeModule, entryPoint: 'vs' },
+    fragment: {
+      module: compositeModule,
+      entryPoint: 'fs',
+      targets: [{
+        format,
+        blend: {
+          // Linear HDR blend: dst = dst * transmittance + inScatter (preserving dst alpha).
+          color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      }],
+    },
+  })
+
+  const [injectPipeline, integratePipeline, defaultComposite] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'froxel-inject',
       layout: device.createPipelineLayout({ bindGroupLayouts: [injectLayout] }),
@@ -1174,30 +1194,14 @@ export async function createFroxelFog(
       layout: device.createPipelineLayout({ bindGroupLayouts: [integrateLayout] }),
       compute: { module: integrateModule, entryPoint: 'cs_integrate' },
     }),
+    device.createRenderPipelineAsync(compositeDesc('rgba16float')).catch(() => null),
   ])
+  if (defaultComposite) compositePipelines.set('rgba16float', defaultComposite)
 
-  const compositePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [compositeLayout] })
-  const compositePipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
   const getCompositePipeline = (format: GPUTextureFormat): GPURenderPipeline => {
     let pipe = compositePipelines.get(format)
     if (!pipe) {
-      pipe = device.createRenderPipeline({
-        label: `froxel-composite-${format}`,
-        layout: compositePipelineLayout,
-        vertex: { module: compositeModule, entryPoint: 'vs' },
-        fragment: {
-          module: compositeModule,
-          entryPoint: 'fs',
-          targets: [{
-            format,
-            blend: {
-              // Linear HDR blend: dst = dst * transmittance + inScatter (preserving dst alpha).
-              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          }],
-        },
-      })
+      pipe = device.createRenderPipeline(compositeDesc(format))
       compositePipelines.set(format, pipe)
     }
     return pipe
