@@ -688,29 +688,37 @@ function clusterCentroids(removedIndices: readonly number[], carvedMask: Uint8Ar
 }
 
 /**
- * Strips `MAT_GLASS` (`(k & 15) === 11`) voxels belonging to one vehicle window zone
- * (`0=front, 1=rear, 2=left, 3=right` relative to `front`), updating `surface` via `filterCarvedSurface`
- * and returning accurate 26-connected shard cluster centroids in fine grid coordinates.
+ * A look's glass cells and the window each belongs to (`0=front, 1=rear, 2=left, 3=right` relative to `front`), in the
+ * order they were found. Which window a cell is never changes for a look, so it is found once, ahead of a crash, and
+ * every window the look then loses reads it (#958): found inside the crash it held the page's thread 10 to 12 ms a
+ * window, on the frame of the blow.
  */
-export function stripWindowGlass(
+export interface GlassPanes {
+  readonly size: SkinVec3
+  readonly front: VehicleFront
+  /** Each glass cell's index, `(y * d + z) * w + x`. */
+  readonly idx: Int32Array
+  /** Each glass cell's window, 0 to 3. */
+  readonly zone: Uint8Array
+}
+
+/**
+ * Finds a look's panes (`GlassPanes`) a slice at a time: it yields after about `chunk` glass cells of work, so a caller
+ * can spread it over frames under a budget (living.ts). Null for a look with no glass or a grid that does not hold.
+ * Each cell is classified by the way to the outside air round it (so sloped windscreens classify by the pane's own
+ * slope, not the glasshouse's box), then two 3x3x3 majority passes snap stair-step edge specks onto their pane.
+ */
+export function* glassPaneSteps(
   kinds: Uint16Array,
   size: SkinVec3,
   per: number,
   front: VehicleFront,
-  zone: WindowZone,
-  surface?: Uint32Array,
   opts?: { readonly outside?: Uint8Array; readonly glass?: ArrayLike<number> },
-): StripGlassResult {
+  chunk = 1024,
+): Generator<void, GlassPanes | null, void> {
   const [w, h, d] = size
   const total = w * h * d
-  const empty = (): StripGlassResult => ({
-    kinds: kinds.slice(),
-    ...(surface !== undefined ? { surface: surface.slice() } : {}),
-    removedCount: 0,
-    centroids: [],
-  })
-  if (w <= 0 || h <= 0 || d <= 0 || !finite(per) || per <= 0 || kinds.length < total) return empty()
-  if (zone !== 0 && zone !== 1 && zone !== 2 && zone !== 3) return empty()
+  if (w <= 0 || h <= 0 || d <= 0 || !finite(per) || per <= 0 || kinds.length < total) return null
 
   // Pre-scan all glass voxels to find the glasshouse extent along vehicle forward/right axes.
   const axis = front < 2 ? 0 : 2
@@ -756,7 +764,8 @@ export function stripWindowGlass(
       }
     }
   }
-  if (glassIdx.length === 0) return empty()
+  if (glassIdx.length === 0) return null
+  yield
 
   const aMid = 0.5 * (aMin + aMax)
   const aHalf = Math.max(0.05, 0.5 * (aMax - aMin))
@@ -764,11 +773,15 @@ export function stripWindowGlass(
   const cHalf = Math.max(0.05, 0.5 * (cMax - cMin))
 
   const outside = opts?.outside && opts.outside.length >= total ? opts.outside : outsideAir(kinds, size)
+  yield
   const probeR = Math.max(1, Math.min(3, Math.round(per * 0.5)))
-  // Initial per-voxel zone classification (1-based: 1..4 = zones 0..3, 0 = non-glass).
+  // Each glass cell's window, 1-based (1..4 = zones 0..3, 0 = not glass), over the whole grid for the majority passes.
   const zoneMap = new Uint8Array(total)
+  const steps = Math.max(1, Math.floor(chunk / ((2 * probeR + 1) ** 3 / 27)))
+  let work = 0
 
   for (let g = 0; g < glassIdx.length; g++) {
+    if (++work >= steps) { work = 0; yield }
     const i = glassIdx[g]
     const x = i % w
     const rem = (i - x) / w
@@ -817,8 +830,10 @@ export function stripWindowGlass(
 
   // Two 3x3x3 majority-filter passes snap isolated stair-step edge specks onto their parent pane.
   const nextZone = new Uint8Array(glassIdx.length)
+  const filterSteps = Math.max(1, chunk)
   for (let pass = 0; pass < 2; pass++) {
     for (let g = 0; g < glassIdx.length; g++) {
+      if (++work >= filterSteps) { work = 0; yield }
       const i = glassIdx[g]
       const x = i % w
       const rem = (i - x) / w
@@ -855,37 +870,92 @@ export function stripWindowGlass(
     for (let g = 0; g < glassIdx.length; g++) zoneMap[glassIdx[g]] = nextZone[g]
   }
 
+  const zone = new Uint8Array(glassIdx.length)
+  for (let g = 0; g < glassIdx.length; g++) zone[g] = zoneMap[glassIdx[g]] - 1
+  return { size: [w, h, d], front, idx: Int32Array.from(glassIdx), zone }
+}
+
+/** A look's panes (`GlassPanes`) found all at once. */
+export function glassPanes(
+  kinds: Uint16Array,
+  size: SkinVec3,
+  per: number,
+  front: VehicleFront,
+  opts?: { readonly outside?: Uint8Array; readonly glass?: ArrayLike<number> },
+): GlassPanes | null {
+  const steps = glassPaneSteps(kinds, size, per, front, opts, Infinity)
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+/**
+ * Strips `MAT_GLASS` (`(k & 15) === 11`) voxels belonging to one vehicle window zone
+ * (`0=front, 1=rear, 2=left, 3=right` relative to `front`), updating `surface` via `filterCarvedSurface`
+ * and returning accurate 26-connected shard cluster centroids in fine grid coordinates.
+ * `opts.panes`, found ahead (`glassPaneSteps`) for this look and `front`, spares finding them here: then the strip
+ * walks only that window's cells. Without it they are found from `kinds` as they are now.
+ */
+export function stripWindowGlass(
+  kinds: Uint16Array,
+  size: SkinVec3,
+  per: number,
+  front: VehicleFront,
+  zone: WindowZone,
+  surface?: Uint32Array,
+  opts?: { readonly outside?: Uint8Array; readonly glass?: ArrayLike<number>; readonly panes?: GlassPanes | null },
+): StripGlassResult {
+  const [w, h, d] = size
+  const total = w * h * d
+  const empty = (): StripGlassResult => ({
+    kinds: kinds.slice(),
+    ...(surface !== undefined ? { surface: surface.slice() } : {}),
+    removedCount: 0,
+    centroids: [],
+  })
+  if (w <= 0 || h <= 0 || d <= 0 || !finite(per) || per <= 0 || kinds.length < total) return empty()
+  if (zone !== 0 && zone !== 1 && zone !== 2 && zone !== 3) return empty()
+
+  const given = opts?.panes
+  const panes = given && given.front === front && given.size[0] === w && given.size[1] === h && given.size[2] === d
+    ? given
+    : glassPanes(kinds, size, per, front, opts)
+  if (!panes) return empty()
+
   const outKinds = kinds.slice()
   const carvedMask = new Uint8Array(total)
   const removedIndices: number[] = []
-  const target = zone + 1
   let minX = w, minY = h, minZ = d, maxX = -1, maxY = -1, maxZ = -1
 
-  for (let g = 0; g < glassIdx.length; g++) {
-    const i = glassIdx[g]
-    if (zoneMap[i] === target) {
-      outKinds[i] = 0
-      carvedMask[i] = 1
-      removedIndices.push(i)
-      const x = i % w
-      const rem = (i - x) / w
-      const z = rem % d
-      const y = (rem - z) / d
-      if (x < minX) minX = x
-      if (x > maxX) maxX = x
-      if (y < minY) minY = y
-      if (y > maxY) maxY = y
-      if (z < minZ) minZ = z
-      if (z > maxZ) maxZ = z
-    }
+  for (let g = 0; g < panes.idx.length; g++) {
+    if (panes.zone[g] !== zone) continue
+    const i = panes.idx[g]
+    // Panes found for the look as it was: a cell another blow has taken since is not glass now.
+    if ((kinds[i] & 15) !== MAT_GLASS) continue
+    outKinds[i] = 0
+    carvedMask[i] = 1
+    removedIndices.push(i)
+    const x = i % w
+    const rem = (i - x) / w
+    const z = rem % d
+    const y = (rem - z) / d
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+    if (z < minZ) minZ = z
+    if (z > maxZ) maxZ = z
   }
 
   const removedCount = removedIndices.length
+  const dirty = removedCount > 0
+    ? { low: [minX, minY, minZ] as [number, number, number], size: [maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1] as [number, number, number] }
+    : undefined
   const outSurface =
     surface === undefined
       ? undefined
-      : removedCount > 0
-        ? filterCarvedSurface(surface, size, carvedMask)
+      : dirty
+        ? filterCarvedSurface(surface, size, carvedMask, dirty)
         : surface.slice()
 
   return {
@@ -893,7 +963,7 @@ export function stripWindowGlass(
     ...(outSurface !== undefined ? { surface: outSurface } : {}),
     removedCount,
     centroids: clusterCentroids(removedIndices, carvedMask, size),
-    ...(removedCount > 0 ? { dirty: { low: [minX, minY, minZ], size: [maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1] } } : {}),
+    ...(dirty ? { dirty } : {}),
   }
 }
 

@@ -20,6 +20,7 @@ const element = () => ({
   append() {},
   replaceChildren() {},
   remove() {},
+  checkVisibility: () => true,
   setAttribute() {},
   addEventListener() {},
   removeEventListener() {},

@@ -40,7 +40,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, setHeroSurfaceMaskTier } from '../page/hero-mesh.ts'
+import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
@@ -1883,6 +1883,10 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
       renderer.loadSkin('car:lod1', 1, { descriptor: { version: 1, url: '/c.hms', sha256: shaC, byteLength: hmsC.byteLength }, baseline }),
     ])
 
+    // #958: each mesh's crash rig is found as it is prepared, in a paced slice, not in the frame of its first crash.
+    const rigsAfterLoad = heroCrashRigsFound()
+    assert.ok(rigsAfterLoad >= 3, `a loaded skin's crash rig is found while it loads (${rigsAfterLoad} found for 3 meshes)`)
+
     // Verify warmReady precompiled detailAtlas=true, mirrored=true, and cap=true variants sequentially (never 24 in parallel).
     assert.equal(maxInFlightAsync, 1, `warmReady compiles pipelines sequentially (maxInFlight=${maxInFlightAsync}, expected 1)`)
     assert.ok(precompiledLabels.some((l) => l.includes('/false/false/beauty/true/0/true')), 'warmReady precompiles detailAtlas=true')
@@ -1903,6 +1907,7 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     // Crash-field rebuild budget (1 car/frame, prioritizing nearest to view.eye) + texture reuse on matching dims.
     const skinNear = await renderer.loadSkin('near', 1, { descriptor: { version: 1, url: '/a.hms', sha256: shaA, byteLength: hmsA.byteLength }, baseline })
     const skinFar = await renderer.loadSkin('far', 1, { descriptor: { version: 1, url: '/b.hms', sha256: shaB, byteLength: hmsB.byteLength }, baseline })
+    const rigsBeforeFrames = heroCrashRigsFound()
     const tracker = new VehicleDeformation()
     const bodyNear = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [40, 20, 20] }, front: 0 }
     const bodyFar = { pos: [100, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [40, 20, 20] }, front: 0 }
@@ -1933,6 +1938,7 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
       { skin: skinNear, worldMat: matAt(2), deform: deformNear },
     ])
     f2.discard()
+    assert.equal(heroCrashRigsFound(), rigsBeforeFrames, 'and a crash frame finds none (the dented cars build their fields from rigs found ahead)')
     const crashTexAfterF2 = texCreated.filter((t) => t.label === 'hero-crash-field')
     assert.equal(crashTexAfterF2.length, 2, 'Frame 2 builds the remaining dirty car crash-field texture')
 

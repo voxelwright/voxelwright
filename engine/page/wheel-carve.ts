@@ -23,21 +23,28 @@ const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array<ArrayBuffer>; 
 /**
  * Drops baked surface corner entries touching any cell carved by `carveWheelWells` (#262) so freshly carved
  * wheel-well liner walls fall back cleanly to cell-based smoothing while untouched painted fender lips keep
- * their exact baked true surface.
+ * their exact baked true surface. `box`, when given, holds every carved cell: a corner outside it by more than its
+ * own cell is kept without looking (#958: a window's glass is a sliver of the car).
  */
 export function filterCarvedSurface(
   surface: Uint32Array,
   [w, h, d]: readonly [number, number, number],
   carvedMask: Uint8Array,
+  box?: { readonly low: readonly [number, number, number]; readonly size: readonly [number, number, number] },
 ): Uint32Array<ArrayBuffer> {
   const cw = w + 1, cd = d + 1
   const packed = carvedMask.length < w * h * d
+  // A corner touches the cells one below it to its own on each axis: it can touch the box only from low to high + 1.
+  const x0 = box ? box.low[0] : 0, x1 = box ? box.low[0] + box.size[0] : cw
+  const y0 = box ? box.low[1] : 0, y1 = box ? box.low[1] + box.size[1] : h + 1
+  const z0 = box ? box.low[2] : 0, z1 = box ? box.low[2] + box.size[2] : cd
   const out = new Uint32Array(surface.length)
   try {
     let n = 0
     for (let i = 0; i + 1 < surface.length; i += 2) {
       const cIdx = surface[i]
       const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
+      if (cx < x0 || cx > x1 || cy < y0 || cy > y1 || cz < z0 || cz > z1) { out[n++] = cIdx; out[n++] = surface[i + 1]; continue }
       let hit = false
       for (let dy = -1; dy <= 0 && !hit; dy++) {
         const yy = cy + dy

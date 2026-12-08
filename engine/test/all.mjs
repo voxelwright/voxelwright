@@ -174,6 +174,7 @@ let checks = [
   ['car-cabin', 'node', ['test/car-cabin.mjs'], false],
   ['car-chassis', 'node', ['test/car-chassis.mjs'], false],
   ['skin-clip', 'node', ['test/skin-clip.mjs'], false],
+  ['crash-glass', 'node', ['test/crash-glass.mjs'], false],
   ['car-destruction', 'node', ['test/car-destruction.mjs'], false],
   ['bake-mesh', 'node', ['test/bake-mesh.mjs'], false],
   ['mesh-car-wheels', 'node', ['test/mesh-car-wheels.mjs'], false],
