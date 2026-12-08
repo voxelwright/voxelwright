@@ -7,7 +7,7 @@
 //   node test/play-gate.mjs [--profile desktop-ultrawide|desktop|phone] [--prefs auto|min|med|high|ultra]
 //                           [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]]
 //                           [--seconds 30] [--stand] [--seed 1] [--wait 600] [--json file] [--headed] [--trace [folder]]
-//                           [--ablate [part,part,...]] [--chrome-trace file]
+//                           [--ablate [part,part,...]] [--census] [--query "a=1&b=2"] [--chrome-trace file]
 //
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch)
@@ -21,6 +21,9 @@
 //              read for each. Where the GPU is what holds the frame, that time is the frame's whole cost on the GPU
 //              (the page's own GPU clock times only some passes, and on Apple GPUs reads low), so the difference is
 //              what the part costs. A minute or two more; it changes no verdict.
+//   --census   what a frame asks of the GPU, counted over the judged frames (test/play-census.mjs): passes, draw calls,
+//              vertices, bind-group sets and separate buffer writes, by pass and by buffer. These are commands the
+//              browser's GPU process works through one at a time whatever the picture's size.
 //   --trace    why, not only whether: Chrome's samples of the page's thread laid over the run's frames
 //              (test/play-trace.mjs), so the late frames have the functions that held them by name and line, and
 //              `play.cpuprofile` is kept in the folder (DevTools opens it). The profiler costs frame time: a traced
@@ -35,6 +38,7 @@ import { tmpdir } from 'node:os'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
 import { judgePlay, sayVerdict } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
+import { censusScript, sayCensus, summarizeCensus } from './play-census.mjs'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
@@ -98,6 +102,7 @@ if (prefs !== 'auto') {
 }
 // Every frame, from before the page's own code: its gap, and once a second what the page says of itself.
 await context.addInitScript(markScript)
+if (has('census')) await context.addInitScript(censusScript)
 await context.addInitScript((LAPS) => {
   // Every frame's start on the page's clock and its laps, in arrays made once: nothing is allocated as frames pass.
   const CAP = 40_000
@@ -180,6 +185,8 @@ try {
   const t0 = Date.now()
   const address = new URL(site.address)
   if (stand) address.searchParams.set('hour', arg('hour', '21.5'))
+  // `--query "fardetail=1.5&farthest=3000"`: the page's own switches, to try one against the same chase.
+  for (const [key, value] of new URLSearchParams(arg('query', ''))) address.searchParams.set(key, value)
   await page.goto(address.href)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
   if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) throw new Error(`the realm failed as it started: ${await page.evaluate(() => document.body.innerText.trim().replace(/\s+/g, ' ').slice(0, 300))}`)
@@ -258,6 +265,8 @@ try {
   if (chase) console.log(`  the chase: ${JSON.stringify({ distM: chase.distM, maxKmh: chase.maxKmh, avgKmh: chase.avgKmh, unsticks: chase.unsticks, driverMs: chase.driverMs, driverWorstMs: chase.driverWorstMs })}`)
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
   const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
+  const census = has('census') ? summarizeCensus(await page.evaluate(() => globalThis.__census ?? null), got.gaps.length) : null
+  if (census) console.log(sayCensus(census))
   let attribution = null
   if (traced) {
     const budgetMs = 1000 / (device.targetFps ?? 60)
@@ -304,7 +313,7 @@ try {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, laps: lapRows, calls, traced: tracing, attribution, ablation, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
