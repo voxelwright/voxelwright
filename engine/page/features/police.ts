@@ -25,7 +25,9 @@ import type { Street } from '../street.ts'
 export type PoliceStreet = Pick<
   Street,
   'spawnEmergency' | 'where' | 'pace' | 'setSiren' | 'remove' | 'macro' | 'snapshot'
->
+> & {
+  policeCars?: Street['policeCars']
+}
 
 export interface PoliceInit {
   mount?: HTMLElement
@@ -113,6 +115,9 @@ let hud: PoliceHud | null = null
 let macroRequested = false
 let lastWitnessNoticeAt = -999
 let clockSec = 0
+const policeCarsScratch: { id: number; x: number; y: number; z: number; heading: number; v: number }[] = []
+const cruisersOutBuf: StreetPoliceCar[] = []
+const cruisersPool: StreetPoliceCar[] = []
 
 function ensureMacroLoaded(): void {
   if (macroRequested) return
@@ -171,20 +176,38 @@ export const policeFeature: PoliceFeature = {
       spawnCruiser: (nearX, nearZ) => {
         const st = init.street()
         if (!st) return null
-        const c = st.spawnEmergency({ kind: 'police', siren: true, at: [nearX, nearZ] })
+        const c = st.spawnEmergency({ kind: 'police', siren: true, at: [nearX, nearZ], hidden: true })
         if (!c) return null
         return { id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading }
       },
       streetCruisers: (x, z, radiusCells) => {
         const st = init.street()
         if (!st) return []
-        const out: StreetPoliceCar[] = []
-        for (const c of st.snapshot(x, z, radiusCells)) {
+        cruisersOutBuf.length = 0
+        if (st.policeCars) {
+          const list = st.policeCars(x, z, radiusCells, policeCarsScratch)
+          for (let i = 0; i < list.length; i++) {
+            const c = list[i]
+            let item = cruisersPool[i]
+            if (!item) { item = { id: 0, x: 0, y: 0, z: 0, heading: 0, speed: 0 }; cruisersPool[i] = item }
+            item.id = c.id; item.x = c.x; item.y = c.y; item.z = c.z; item.heading = c.heading; item.speed = c.v
+            cruisersOutBuf.push(item)
+          }
+          return cruisersOutBuf
+        }
+        const snap = st.snapshot(x, z, radiusCells)
+        let poolIdx = 0
+        for (let i = 0; i < snap.length; i++) {
+          const c = snap[i]
           if (c.emergency === 'police' && c.kind === 'traffic') {
-            out.push({ id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading, speed: c.v })
+            let item = cruisersPool[poolIdx]
+            if (!item) { item = { id: 0, x: 0, y: 0, z: 0, heading: 0, speed: 0 }; cruisersPool[poolIdx] = item }
+            poolIdx++
+            item.id = c.id; item.x = c.x; item.y = c.y; item.z = c.z; item.heading = c.heading; item.speed = c.v
+            cruisersOutBuf.push(item)
           }
         }
-        return out
+        return cruisersOutBuf
       },
       whereCruiser: (id, out) => init.street()?.where(id, out) ?? false,
       guideCruiser: (id, toX, toZ, speedCells) => {
@@ -212,8 +235,12 @@ export const policeFeature: PoliceFeature = {
     const st = o.street()
     let policeWitness = Boolean(opts?.policeWitness)
     if (!policeWitness && st) {
-      const nearCars = st.snapshot(at[0], at[2], 750)
-      policeWitness = nearCars.some((c) => c.emergency === 'police')
+      if (st.policeCars) {
+        policeWitness = st.policeCars(at[0], at[2], 750, policeCarsScratch).length > 0
+      } else {
+        const nearCars = st.snapshot(at[0], at[2], 750)
+        policeWitness = nearCars.some((c) => c.emergency === 'police')
+      }
     }
     const civilianWitnesses = policeWitness ? 0 : o.civiliansNear(at, 480)
     const ok = sys.reportCrime({ kind, at, policeWitness, civilianWitnesses, scale: opts?.scale })
