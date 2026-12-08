@@ -5,7 +5,7 @@ description: Making Voxelwright's engine fast on purpose, from measurement and f
 
 # Performance
 
-Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
+Version 1.2, 2026-12-08 (#942: why a run was not smooth). Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
 engineering judgment across the engine. It links — and does not repeat — Voxelwright's technology skills:
 `rust-wasm-core` (Wasm build, exports, `#139` rules), `raw-webgpu` (WebGPU/WGSL traps, GPU timing, shader
 overrides), `webkit-footprint` (iOS jetsam and `WKWebView` measurement), and `cell-engine` (world boxes, marcher,
@@ -98,6 +98,17 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   standing (it prices a change, it does not say the game is smooth), and the scenarios ran a phone at the tier the
   page detects. A claim that play is smooth cites a play-gate verdict on the head it is made for. A slow GPU is not a
   reason to pass: holding the frame rate there is the tier's and the governor's job.
+- **Why it was not smooth is the play gate's to say too (#942).** Every run prints each lap of the page's thread
+  (usual, slow one in twenty, worst) and the browser's calls that held the thread, the longest with its caller; that
+  alone named a 112 ms `copyExternalImageToTexture` on the deployed, bundled page. `--trace` lays Chrome's samples
+  over the run's frames and names the functions in the late ones (`engine/test/play-trace.mjs`); `--ablate` reads
+  what each part of the frame costs by leaving it out; `--chrome-trace` keeps every process's trace. Measured on
+  2026-12-08 on an M1 Pro (Medium, 1920 by 1080 window, a 1280 by 720 canvas): the frame took 26 to 28 ms while the
+  page's GPU clock read 5.5 ms, the cost by render scale fitted 17 ms + 25 ms x scale^2, and the GPU process spent
+  23 ms a frame waiting for the page's commands before it could present. The clock times some passes only and reads
+  low on Apple GPUs: never take it for the frame's GPU time, and never tell a governor it is. A 2D canvas kept in
+  memory (`willReadFrequently`) that a GPU picture is drawn on (a WebGPU canvas, an accelerated canvas, a video) is
+  read back from the GPU on upload while the thread waits: 90 to 125 ms a time in a chase.
 ## Rules
 
 Each rule gives the mechanism, the chain of slowdowns or bugs it prevents, how to spot it, and when it does not

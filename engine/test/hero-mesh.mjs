@@ -1708,7 +1708,7 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
     let loadCalls = 0, forkCalls = 0
     const makeSkin = (id, gen) => ({
       id, generation: gen, skinParent: id,
-      heat: { revision: 0, size: [8, 4, 4], deposit() {}, seedBlast() {}, at: () => 0 },
+      heat: { revision: 0, size: [8, 4, 4], deposit() {}, burn() {}, seedBlast() {}, at: () => 0 },
       lampSources: [], bytes: { vertices: 0, indices: 0, atlas: 0, charts: 0, baseline: 0, surfaceMask: 0, total: 0 },
       hasEngineBay: false, pick: () => null, release() {},
     })
