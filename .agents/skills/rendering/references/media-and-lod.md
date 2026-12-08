@@ -55,11 +55,9 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   therefore the same at every level: up to 0.2 / 44.8 ≈ 0.0045 rad on desktop, 0.0104 on phones.
 - A pixel subtends about 2 tan(fov/2) / H. At the default 70° and 810 render rows (1080 at 0.75 scale) that is
   0.00173 rad, so a desktop switch shows cells 2.3 to 2.6 pixels wide; a phone at the same render height, 4.5 to 6.
-  The rays switch hard, with no blend, so cells grow by a factor of two over a line on screen that moves with the eye.
-- What already softens it: footprint filtering of paint and `AUTOTILE` detail between 2.5 and 6.5 pixels, and
-  `STEP_WALLS`. What would: switching where the coarser cell is under a pixel, a dithered band of a few metres
-  resolved by TAA (but TAA is bypassed on overlays), or prefiltered materials so that colour does not jump with
-  geometry.
+  The rays switch between voxel boxes cleanly (note: static screen-space dithering on L0→L1 `leaveAt` slices axis-aligned facades at ~50 m and speckles thin recessed windows against coarser bricks, so voxel box exits stay crisp). At the voxel-to-far handover, `march-trace.ts` and `far.ts` share `ditherReach` (`march.ts` `HANDOVER`) across a ±5% (up to ±25 m) screen-space IGN band (exact on `PICK`/`PLAIN`/sun rays), while newly streamed far bands dissolve in over 0.35 s.
+- What also softens it: footprint filtering of paint and `AUTOTILE` detail between 2.5 and 6.5 pixels, and
+  `STEP_WALLS`.
 - The far model takes over at 500 m (`farreach`), where a 24-bit standard depth step is about 1.5 cells. Any raster
   pass tested against `to.depth` near that distance needs its own margin or the far model's reversed-Z depth.
 - Voxel averaging and light. Crassin's warning about averaged voxels applies to our coarse levels too: when a

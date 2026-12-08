@@ -566,6 +566,33 @@ export class World {
     return slot
   }
 
+  /** Wakes any lacking columns whose world footprint overlaps a newly arrived Bay tile `[x0..x1, z0..z1]` (world cells). */
+  wakeLacking(x0: number, z0: number, x1: number, z1: number): void {
+    const f = this.fineScale, pad = 96
+    const bx0 = x0 - pad, bz0 = z0 - pad, bx1 = x1 + pad, bz1 = z1 + pad
+    let woke = false
+    for (let i = 0; i < this.again.length; i++) {
+      const a = this.again[i]
+      const size = SIDE << a.level
+      const cx0 = (a.sx * size) / f, cx1 = ((a.sx + 1) * size) / f
+      const cz0 = (a.sz * size) / f, cz1 = ((a.sz + 1) * size) / f
+      if (cx1 > bx0 && cx0 < bx1 && cz1 > bz0 && cz0 < bz1) { a.due = 0; woke = true }
+    }
+    if (this.lackingCols.size) {
+      for (const [k, c] of this.lackingCols) {
+        const size = SIDE << c.level
+        const cx0 = (c.sx * size) / f, cx1 = ((c.sx + 1) * size) / f
+        const cz0 = (c.sz * size) / f, cz1 = ((c.sz + 1) * size) / f
+        if (cx1 > bx0 && cx0 < bx1 && cz1 > bz0 && cz0 < bz1) {
+          this.lackingCols.delete(k)
+          this.holdOff.delete(k)
+          this.tries.delete(k)
+          woke = true
+        }
+      }
+    }
+    if (woke) this.plan = true
+  }
   /** Cleanly terminates an idle maker worker whose Wasm linear memory exceeded `maxWorkerWasmBytes` and hires a fresh replacement (#544). */
   private recycle(slot: Maker) {
     const at = this.workers.indexOf(slot)
@@ -625,6 +652,8 @@ export class World {
   coreReverted = false
   /** Optional trace hook called when a hot-swapped core URL is reverted to stock `core.wasm` (#391). */
   onCoreReverted?: (info: { url: string; failures: number; message: string }) => void
+  /** Columns held off after `answer.lacking` on a finer box; woken immediately when their Bay tile arrives (`wakeLacking`). */
+  private lackingCols = new Map<number, { level: number; sx: number; sz: number }>()
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
   private again: { level: number; sx: number; sz: number; y0: number; y1: number; id: number; due: number }[] = []
   private tries = new Map<number, number>()
@@ -698,6 +727,7 @@ export class World {
     this.reachBytes = 0
     this.failTries.clear()
     this.holdOff.clear()
+    this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
     for (const e of old) this.touch(e, false)
@@ -742,6 +772,7 @@ export class World {
     this.coreReverted = false
     this.failTries.clear()
     this.holdOff.clear()
+    this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
     const msg = module ? { core: url, module } : { core: url }
@@ -770,6 +801,7 @@ export class World {
     this.podium = want
     this.failTries.clear()
     this.holdOff.clear()
+    this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
     this.again.length = 0
@@ -1218,7 +1250,7 @@ export class World {
     if (this.holdOff.size) {
       let woke = false
       for (const [k, due] of this.holdOff) {
-        if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
+        if (due <= now) { this.holdOff.delete(k); this.lackingCols.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
       }
       if (this.moved.length > 0 && this.evictedKeys.size) {
         let pendingFree = 0
@@ -1818,13 +1850,34 @@ export class World {
     this.coreFails = 0
     this.errorLosses = 0
     if (this.failTries.size) this.failTries.delete(colKey)
-    if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
+    if (this.holdOff.size) { this.holdOff.delete(colKey); this.lackingCols.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
     let at = 0, hadFull = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
     this.stats.boxes[answer.level].made += answer.sizes.length
     if (answer.pillarEvents && this.onPillarEvents) this.onPillarEvents(answer.pillarEvents)
+    // On finer boxes, a `lacking` answer means a listed Bay tile timed out or failed: leave the column MISSING/STALE
+    // under backoff (woken immediately when the tile arrives via `wakeLacking`) so `level.whole` never hides valid
+    // coarser buildings behind an empty-water hole.
+    if (answer.lacking && answer.level < this.levels.length - 1) {
+      this.stats.lacking++
+      const n = (this.tries.get(colKey) ?? 0) + 1
+      this.tries.set(colKey, n)
+      const due = performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6))
+      for (let i = 0; i < answer.sizes.length; i++) {
+        const sy = answer.y0 + i
+        if (!level.holds(answer.sx, sy, answer.sz)) continue
+        const slot = level.slot(answer.sx, sy, answer.sz)
+        const state = level.state[slot]
+        if ((state !== FLYING && state !== STALE_FLYING) || level.asked[slot] !== answer.id) continue
+        level.state[slot] = state === STALE_FLYING ? STALE : MISSING
+      }
+      level.statsDirty = true
+      this.lackingCols.set(colKey, { level: answer.level, sx: answer.sx, sz: answer.sz })
+      this.holdOff.set(colKey, due)
+      return
+    }
     for (let i = 0; i < answer.sizes.length; i++) {
       const n = answer.sizes[i], sy = answer.y0 + i, from = at
       at += n
@@ -1894,7 +1947,7 @@ export class World {
       this.stats.lacking++
       const n = (this.tries.get(colKey) ?? 0) + 1
       this.tries.set(colKey, n)
-      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 2000 * 2 ** Math.min(n - 1, 4)) })
+      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
     } else if (this.tries.size) this.tries.delete(colKey)
     // A sector changed while it was being made is wanted again.
     if (!hadFull) this.plan ||= level.state.includes(STALE) || level.state.includes(MISSING)

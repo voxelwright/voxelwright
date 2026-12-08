@@ -134,6 +134,8 @@ const UNIFORM = 0x80000000u;
 
 struct Hit { t: f32, kind: u32, n: vec3f, level: u32, cell: vec3i, left: bool, out: f32 }
 var<private> work: u32;
+var<private> visPx: vec2f = vec2f(0.0);
+var<private> ditherOn: bool = false;
 
 fn has(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
@@ -932,7 +934,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     if (${withFarModel ? '((FAR_MODEL && skipping) || kind != 0u)' : 'kind != 0u'} && !through) {
       ${withFarModel ? `if (FAR_MODEL && eyed && looks.far.w > 0.0 && all(ro == g.eye)) {
         let p = ro + rd * (t + 0.25 * eps);
-        let reach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+        let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+        let reach = select(baseReach, ditherReach(baseReach, visPx), !plain && (g.flags & 256u) == 0u && ditherOn);
         if (t > reach && farHeld(p) && !edited(p)) {
           let next = farExit(ro, rd, inv, p, t);
           if (next <= t) { hit.t = -1.0; hit.left = true; return hit; }
@@ -1087,6 +1090,8 @@ fn beamMinAt(px: vec2u) -> f32 {
 
 fn tracePixel(px: vec2u, storeCoord: vec2i) {
   work = 0u;
+  visPx = vec2f(px);
+  ditherOn = (g.flags & (64u | 256u)) == 0u;
   let rd = visRay(px);
   ${behind ? `let toward = dot(rd, g.starts.xyz);
   let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
@@ -1292,8 +1297,9 @@ fn cs_vis_flat(
                   }
                   if (ok && FAR_MODEL && looks.far.w > 0.0) {
                     let pFar = g.eye + rd * (tPlane + 0.25 * (0.002 / lv.scale));
-                    let reach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
-                    if (tPlane > reach && farHeld(pFar) && !edited(pFar)) {
+                    let baseReach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+                    let farMargin = select(0.0, min(250.0, baseReach * 0.05), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
+                    if (tPlane > baseReach - farMargin && farHeld(pFar) && !edited(pFar)) {
                       ok = false;
                     }
                   }
