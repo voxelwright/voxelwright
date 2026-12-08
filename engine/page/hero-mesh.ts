@@ -298,11 +298,14 @@ export function heroCrashRig(mesh: Pick<MeshData, 'vertices'>): Float32Array<Arr
 }
 /** Each mesh's rig input (`heroCrashRig`), found on first use. */
 const crashRigs = new WeakMap<MeshData, Float32Array<ArrayBuffer> | null>()
+let crashRigsFound = 0
 function crashRigOf(mesh: MeshData): Float32Array<ArrayBuffer> | null {
   let rig = crashRigs.get(mesh)
-  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig) }
+  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig); crashRigsFound++ }
   return rig
 }
+/** How many meshes' crash rigs have been found (for checks: they are found as a mesh is prepared, never in a frame). */
+export function heroCrashRigsFound(): number { return crashRigsFound }
 /** The rig's input moved from a mesh's rest cells into the crash field's (rest = field * scale + origin). */
 export function crashRigLocal(rig: Float32Array, origin: V3, scale: number): Float32Array<ArrayBuffer> {
   const out = new Float32Array(rig)
@@ -982,6 +985,11 @@ async function prepareAssetPaced(
     const { draws, rects } = resolveDrawCharts(mesh, charts)
     const backing = heroBaselineOccupancy(baseline)
     return { mesh, draws, rects, backing }
+  })
+  // The crash rig is found here, a slice of its own, not in the first crash's frame (#958: 3.8 ms there, cold).
+  await scheduleHeroSlice(() => {
+    checkLive()
+    crashRigOf(step1.mesh)
   })
   const occluded = await scheduleHeroSlice(() => {
     checkLive()
@@ -3736,6 +3744,8 @@ interface Slot {
 
 export interface HeroFrame {
   readonly count: number
+  /** What this frame's record calls have drawn so far: draw calls and triangles (#957 census). */
+  readonly drawn: { calls: number; triangles: number }
   recordOpaque(pass: GPURenderPassEncoder): void
   /** Supply the latest behind-pane copy for layered coloured transmission. */
   recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>, side?: 0 | 1 | 2): void
@@ -4434,6 +4444,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         requireAlive()
         if (ended) throw new Error('Hero frame slot already released')
       }
+      const drawn = { calls: 0, triangles: 0 }
       function record(pass: GPURenderPassEncoder, kind: PassKind, glass: boolean, scene?: GPUTextureView, only?: ReadonlySet<HeroSkin>, side = 0) {
         requireFrame()
         if (!draws.length) return
@@ -4457,6 +4468,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
             pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
             pass.drawIndexed(range.count,1,range.first)
+            drawn.calls++; drawn.triangles += range.count / 3
           }
         }
         if (!glass && draws.some(draw => draw.cap)) {
@@ -4467,12 +4479,14 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             pass.setBindGroup(2,draw.objectGroup,[draw.offset])
             pass.setVertexBuffer(0,draw.cap)
             pass.draw(draw.cap.size/CAP_VERTEX_BYTES)
+            drawn.calls++; drawn.triangles += draw.cap.size / CAP_VERTEX_BYTES / 3
           }
         }
       }
 
       return {
         count: draws.length,
+        drawn,
         recordOpaque(pass) { record(pass,beauty,false) },
         recordGlass(pass,sceneCopy,only,side) {
           if (!sceneCopy && !target.opaqueScene && draws.some(d => (!only || only.has(d.skin)) && !d.opaqueGlass && d.asset.mesh.ranges.some(r => r.layer === 1))) {

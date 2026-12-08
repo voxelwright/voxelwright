@@ -98,7 +98,7 @@ try {
 
   console.log(`gpu-probe: ${result.info.vendor ?? ''} ${result.info.architecture ?? ''} ${result.info.description ?? ''} (sceneFormat=${result.sceneFormat}, f16=${result.canF16}, memTier=${result.memTier})`)
   if (result.bootProbe) {
-    console.log(`  boot   (${result.bootProbe.wallMs} ms): raw march=${result.bootProbe.rawMarchMpMs.toFixed(2)} bw=${result.bootProbe.rawBwMpMs.toFixed(2)} ms/MP -> norm march=${result.bootProbe.rates.marchMpMs.toFixed(2)} bw=${result.bootProbe.rates.bwMpMs.toFixed(2)}`)
+    console.log(`  boot   (${result.bootProbe.wallMs} ms): raw march=${result.bootProbe.rawMarchMpMs.toFixed(2)} bw=${result.bootProbe.rawBwMpMs.toFixed(2)} ms/MP -> norm march=${result.bootProbe.rates.marchMpMs.toFixed(2)} bw=${result.bootProbe.rates.bwMpMs.toFixed(2)} fence=${result.bootProbe.fenceMs} ms spread=${result.bootProbe.spread}${result.bootProbe.noisy ? ' NOISY' : ''}`)
   }
   if (result.manualProbe) {
     console.log(`  manual (${result.manualProbe.wallMs} ms): raw march=${result.manualProbe.rawMarchMpMs.toFixed(2)} bw=${result.manualProbe.rawBwMpMs.toFixed(2)} ms/MP -> norm march=${result.manualProbe.rates.marchMpMs.toFixed(2)} bw=${result.manualProbe.rates.bwMpMs.toFixed(2)}`)

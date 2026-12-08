@@ -35,6 +35,7 @@ const STEPS = [
   ['sf-chaos', 'chaos-soak'],
   ['sf-scenarios', 'scenarios'],
   ['sf-play', 'play-gate'],
+  ['sf-tier', 'tier-repeat'],
   ['sf-loader', 'sf-loader'],
 ]
 let selected = [...STEPS]
@@ -94,6 +95,8 @@ if (run.includes('sf-play')) {
     else if (status !== 0) unsmooth.push(profile)
   }
 }
+// A first visit gets the same graphics tier every boot (#943, test/tier-repeat.mjs): 8 first-visit boots alone, 4 with a second page drawing beside.
+if (run.includes('sf-tier') && node('test/tier-repeat.mjs', ['--boots', '8', '--beside', '4', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 if (run.includes('sf-loader') && node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 if (unsmooth.length) console.error(`FAILED: sf-play (test/play-gate.mjs): the realm was not smooth (${unsmooth.join(', ')})`)
 if (voided.length) console.error(`FAILED: sf-play (test/play-gate.mjs): void, nothing was judged (${voided.join(', ')}): run it again alone`)

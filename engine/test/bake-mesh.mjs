@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { decodeSurface, encodeSurface, facesWithSmooth } from '../page/fine.ts'
-import { fineCoreStatus, wasmFacesWithSmooth } from '../page/fine-core.ts'
+import { describeCoreFailure, fineCoreStatus, getFineCore, wasmBakeMesh, wasmFacesWithSmooth } from '../page/fine-core.ts'
 import { carveWheelWells } from '../page/wheels.ts'
 import { GLASS, LAMP, NONE, PAINT, TRIM, bakeGlbToCar, readGlb } from '../sf/bake-mesh.mjs'
 import { DETAIL_SIZE, readPng, writePng } from '../sf/detail.mjs'
@@ -518,6 +518,25 @@ try {
     assert.equal(rfGrilleLamp, 0, `real front kidney grille must have 0 LAMP texels (got ${rfGrilleLamp})`)
     console.log(`  ok   real bmw-views2-colour.glb: gloss-black and matte clusters are not paint, no glass on the roof rails`)
   } else console.log(`  skip real-GLB cluster check: ${realGlb} is not on this machine`)
+  {
+    // #962: an over-limit mesh says so with its counts and the limit, never "no triangles" (a 4.94M-triangle car did).
+    const core = getFineCore()
+    const maxV = core.source_max_vertices(), maxT = core.source_max_triangles()
+    assert.ok(maxV >= 3_000_000 && maxT >= 6_000_000, `core takes a 5M-triangle generated car (limit ${maxV} vertices, ${maxT} triangles)`)
+    const over = wasmBakeMesh(new Float32Array((maxV + 1) * 3), new Uint32Array(3))
+    assert.equal(over, null)
+    const why = describeCoreFailure('wasmBakeMesh')
+    assert.match(why, new RegExp(`too large: ${maxV + 1} vertices and 1 triangles, over the core's limit of ${maxV} vertices and ${maxT} triangles`), why)
+    assert.doesNotMatch(why, /no triangles/)
+    wasmBakeMesh(new Float32Array(0), new Uint32Array(0)) // frees the buffers and leaves an empty-mesh reason
+    assert.match(describeCoreFailure('wasmBakeMesh'), /empty/)
+    const { stageHeroGeometry } = await import('../sf/hero-mesh.mjs')
+    assert.throws(() => stageHeroGeometry(new Float32Array((maxV + 1) * 3), new Uint32Array(3)),
+      new RegExp(`too large: ${maxV + 1} vertices and 1 triangles, over the core's limit of ${maxV} vertices and ${maxT} triangles`))
+    assert.throws(() => stageHeroGeometry(new Float32Array(0), new Uint32Array(0)), /empty/)
+    stageHeroGeometry(new Float32Array(9), Uint32Array.of(0, 1, 2)) // frees the over-limit staging
+    console.log('  ok   an over-limit mesh is named with its counts and the core limit, not as an empty one (bake and hero topology)')
+  }
   console.log('bake-mesh: ok')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
