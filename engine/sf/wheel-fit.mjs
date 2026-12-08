@@ -23,6 +23,20 @@ import { checkArches, checkWheels, loadSplitGlb, poseSource, rasterSource } from
 export const MM_PER_FINE = 25
 
 /**
+ * The stretch the bake gives a posed split (core/src/bake.rs `pose_and_fit`): its height, body and wheels, to `fitTall`
+ * of its length, and its width below 45% of that height (the lower body and wheels, not the mirrors) to `fitWide`.
+ */
+export function bakeStretch(posed, { long, fitTall = 0, fitWide = 0 }) {
+  let yLo = Infinity, yHi = -Infinity
+  const all = [posed.body.positions, ...posed.wheels.map((w) => w.positions)]
+  for (const p of all) for (let i = 1; i < p.length; i += 3) { yLo = Math.min(yLo, p[i]); yHi = Math.max(yHi, p[i]) }
+  const cut = yLo + 0.45 * (yHi - yLo)
+  let zLo = Infinity, zHi = -Infinity
+  for (const p of all) for (let i = 0; i < p.length; i += 3) if (p[i + 1] < cut) { zLo = Math.min(zLo, p[i + 2]); zHi = Math.max(zHi, p[i + 2]) }
+  return { sy: fitTall > 0 ? (fitTall * long) / (yHi - yLo) : 1, sz: fitWide > 0 ? (fitWide * long) / (zHi - zLo) : 1 }
+}
+
+/**
  * The split's axles in mm, front (+x, as the bake poses it) first, in the bake's own frame: the bake scales the source
  * to `long` fine cells and then its height to `fitTall` and its width to `fitWide` of that (core/src/bake.rs), so a
  * wheel's radius is its component's half height and its width its extent across, both after that stretch, as
@@ -31,8 +45,7 @@ export const MM_PER_FINE = 25
 export async function measureSplit(bytes, { long, fitTall = 0, fitWide = 0, pad = 3 } = {}) {
   const src = await loadSplitGlb(bytes)
   const posed = poseSource(src, { long, pad })
-  const tall = posed.size[1] - 2 * pad, wide = posed.size[2] - 2 * pad
-  const sy = fitTall > 0 ? (fitTall * long) / tall : 1, sz = fitWide > 0 ? (fitWide * long) / wide : 1
+  const { sy, sz } = bakeStretch(posed, { long, fitTall, fitWide })
   const wheels = checkWheels(posed)
   if (wheels.wheels.length !== 4) throw new Error(`the split has ${wheels.wheels.length} wheel components, not 4`)
   const arches = checkArches(await rasterSource(posed), posed)

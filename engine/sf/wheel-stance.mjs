@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { axleOf, tyreDims } from '../page/wheel-spec.ts'
 import { heroVehicle } from './hero-vehicles.mjs'
 import { checkWheels, loadSplitGlb, measureWheel, poseSource, rasterSource } from './source-gate.mjs'
-import { MM_PER_FINE } from './wheel-fit.mjs'
+import { bakeStretch, MM_PER_FINE } from './wheel-fit.mjs'
 
 /**
  * What a person would see. A wheelbase or track off the real car by more than 2% of itself (about 5 cm on a 2.7 m
@@ -26,12 +26,10 @@ export const STANCE_LIMITS = Object.freeze({ wheelbase: 0.02, track: 0.02, topGa
  * fails when a listed car starts to pass (so the list is pruned when the fault is fixed).
  */
 export const STANCE_EXCEPTIONS = Object.freeze({
-  // #952: `pose.fitWide` stretches the split's widest point, its mirrors, to the real car's width without them, so the
-  // body below the belt and the wheels' outer faces come in 12-15% narrow.
-  rove: Object.freeze(['trackFront', 'trackRear']),
-  pious: Object.freeze(['wheelbase', 'trackFront', 'trackRear']),
-  // #952: the generator's front wheels stand 36 mm wide of the real car's, the rear 41 mm in (2.3%, 2.6%).
-  steiner: Object.freeze(['trackFront', 'trackRear']),
+  // #952, first reading 2026-12-08 (model against the published figure):
+  rove: Object.freeze(['trackRear']), // 1575 against 1619 mm (-44, -2.7%)
+  steiner: Object.freeze(['trackFront']), // 1641 against 1583 mm (+58, +3.7%)
+  pious: Object.freeze(['wheelbase']), // 2656 against 2750 mm (-94, -3.4%)
 })
 
 /** Ray directions from the hub, degrees from the car's front (+x) towards up: the top and 45 deg up at each side. */
@@ -46,8 +44,7 @@ const RAYS = Object.freeze({ top: 90, front: 45, rear: 135 })
 export async function measureStance(bytes, { long, fitTall = 0, fitWide = 0, pad = 3 }, spec) {
   const src = await loadSplitGlb(bytes)
   const posed = poseSource(src, { long, pad })
-  const tall = posed.size[1] - 2 * pad, wide = posed.size[2] - 2 * pad
-  const sy = fitTall > 0 ? (fitTall * long) / tall : 1, sz = fitWide > 0 ? (fitWide * long) / wide : 1
+  const { sy, sz } = bakeStretch(posed, { long, fitTall, fitWide })
   const wheels = checkWheels(posed).wheels
   if (wheels.length !== 4) throw new Error(`the split has ${wheels.length} wheel components, not 4`)
   const scale = 4
@@ -80,7 +77,9 @@ export async function measureStance(bytes, { long, fitTall = 0, fitWide = 0, pad
           if (x < 0 || y < 0 || x >= v.W || y >= v.H) break
           if (v.depth[y * v.W + x] < midDepth) { hit = r / scale; break }
         }
-        // Back to mm with the stretch the bake applies: x is not stretched, y by `sy`.
+        // Back to mm with the stretch the bake applies: x is not stretched, y by `sy`. This is the opening itself straight
+        // over the hub, what a side photograph shows; wheel-fit.mjs's arch radius is a circle fitted from -20 to 200 deg,
+        // which sits lower than the top of an opening that is not round (rove: 79 mm here, 50 mm there).
         gaps[name] = hit == null ? null : +(mm(Math.hypot(ux * hit, uy * hit * sy)) - R).toFixed(1)
       }
       out.wheels[w.tag] = { axle, side: right ? 'right' : 'left', tyreRadiusMm: +R.toFixed(1), gapMm: gaps, gapOverRadius: gaps.top == null ? null : +(gaps.top / R).toFixed(3) }
@@ -153,7 +152,7 @@ function print(id, model, cmp) {
     if (r.real == null) { console.log(`  ${r.key.padEnd(14)}${String(r.model ?? '-').padStart(8)}${'-'.padStart(8)}  (no published or photographed figure)`); continue }
     console.log(`  ${r.key.padEnd(14)}${String(r.model).padStart(8)}${String(r.real).padStart(8)}${((r.diff > 0 ? '+' : '') + r.diff).padStart(8)}${((r.share * 100).toFixed(1) + '%').padStart(8)}  ${r.limit == null ? 'reported' : r.seen ? 'YES' : 'no'}`)
   }
-  for (const [tag, w] of Object.entries(model.wheels)) console.log(`  ${tag.padEnd(14)}${w.axle} ${w.side}: gap over the ${w.tyreRadiusMm} mm tyre top ${w.gapMm.top ?? '-'}, front ${w.gapMm.front ?? '-'}, rear ${w.gapMm.rear ?? '-'} mm (rays 90, 45, 135 deg)`)
+  for (const [tag, w] of Object.entries(model.wheels)) console.log(`  ${(w.axle + ' ' + w.side).padEnd(14)}(split's tag ${tag}; axle by x, front +x, as wheel-fit.mjs): gap over the ${w.tyreRadiusMm} mm tyre top ${w.gapMm.top ?? '-'}, front ${w.gapMm.front ?? '-'}, rear ${w.gapMm.rear ?? '-'} mm (rays 90, 45, 135 deg)`)
   for (const f of cmp.faults) console.log(`  FAULT ${f}`)
 }
 

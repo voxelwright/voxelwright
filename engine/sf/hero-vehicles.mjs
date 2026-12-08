@@ -525,7 +525,7 @@ const HEROES = {
       caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Toyota RAV4 Hybrid XSE (XA50, 2019-)', front: '225/60R18', rear: '225/60R18', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/RAV4/2019/Hybrid-XSE (the two-tone roof and 18 in multi-spoke alloys of photo-front-3q; the XLE is on 225/65R17, so the old XLE label was wrong)' },
       // No `archPhoto`: photo-side is the only real side photograph and is not square-on (#952: wheelbase over length reads
-      // 0.602 in it against the published 0.585, 2.9%, and the rear hub sits 24 px lower), so its arch gap is not used.
+      // 1085/1800 px = 0.603 in it against the published 0.585, 3%), so its arch gap (about 0.2 of the tyre's radius) is not used.
       dims: { length: 4595, width: 1855, height: 1701, wheelbase: 2690, trackFront: 1600, trackRear: 1619, clearance: 206, source: 'https://media.toyota.ca/en/specifications/2019/2019-toyota-rav4-hybrid-specifications.html (Toyota Canada, 2019 RAV4 Hybrid, April 24, 2019: one figure for the LE, XLE and Limited Hybrid; the XSE is not a column there but shares the body; overhangs not published)' },
     },
     // A tall all-wheel-drive hybrid: steady, tough, a little heavy (144 km/h).
