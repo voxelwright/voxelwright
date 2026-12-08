@@ -2325,6 +2325,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let probeShadeLayout1: GPUBindGroupLayout | null = null
   let probeShadeLayout: GPUPipelineLayout | null = null
   const probeShadePipelines = new Map<string, GPURenderPipeline>()
+  const probeShadeMaking = new Map<string, Promise<void>>()
   let mirrorsStarted = bootMirrors
   let mirrorsReady = bootMirrors
 
@@ -3571,18 +3572,24 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }],
       },
     })
+    const pipelineWarming = new Map<GPUTextureFormat, Promise<void>>()
+    const warmDecalFormat = (fmt: GPUTextureFormat) => {
+      if (destroyed || pipelines.has(fmt) || pipelineWarming.has(fmt)) return
+      if (typeof device.createRenderPipelineAsync !== 'function') return
+      const p = device.createRenderPipelineAsync(decalDesc(fmt)).then(
+        (compiled) => { if (!destroyed && !pipelines.has(fmt)) pipelines.set(fmt, compiled) },
+        () => {},
+      ).finally(() => { pipelineWarming.delete(fmt) })
+      pipelineWarming.set(fmt, p)
+    }
+    let cachedVis0: GPUTextureView | null = null, cachedVis1: GPUTextureView | null = null, cachedBind: GPUBindGroup | null = null
+    let destroyed = false
     if (typeof device.createRenderPipelineAsync === 'function') {
       const warmFmts: GPUTextureFormat[] = device.features?.has('rg11b10ufloat-renderable')
         ? ['rg11b10ufloat', 'rgba16float']
         : ['rgba16float']
-      for (const fmt of warmFmts) {
-        void device.createRenderPipelineAsync(decalDesc(fmt)).then((p) => {
-          if (!destroyed && !pipelines.has(fmt)) pipelines.set(fmt, p)
-        }, () => {})
-      }
+      for (const fmt of warmFmts) warmDecalFormat(fmt)
     }
-    let cachedVis0: GPUTextureView | null = null, cachedVis1: GPUTextureView | null = null, cachedBind: GPUBindGroup | null = null
-    let destroyed = false
     const sys: DecalSystem = {
       buffer: decalBuffer,
       ring,
@@ -3631,6 +3638,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
         let pipe = pipelines.get(params.format)
         if (!pipe) {
+          if (typeof device.createRenderPipelineAsync === 'function') {
+            warmDecalFormat(params.format)
+            return
+          }
           pipe = device.createRenderPipeline(decalDesc(params.format))
           pipelines.set(params.format, pipe)
         }
@@ -3654,7 +3665,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (destroyed) return
         destroyed = true
         decalBuffer.destroy(); passUniforms.destroy(); dummyVis1Tex.destroy()
-        pipelines.clear(); cachedBind = null; cachedVis0 = null; cachedVis1 = null
+        pipelines.clear(); pipelineWarming.clear(); cachedBind = null; cachedVis0 = null; cachedVis1 = null
       },
     }
     return sys
@@ -3780,7 +3791,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const key = shadeKeyOf(s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics)
       let pipe = probeShadePipelines.get(key)
       if (!pipe) {
-        pipe = device.createRenderPipeline({
+        const desc: GPURenderPipelineDescriptor = {
           label: 'march-shade-probe-pipe',
           layout: probeShadeLayout,
           vertex: { module: probeShadeMod, entryPoint: 'vs' },
@@ -3806,7 +3817,19 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             },
             targets: [{ format: s.format, writeMask: 0 }],
           },
-        })
+        }
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          if (!probeShadeMaking.has(key)) {
+            const gen = reshadeGen
+            const p = device.createRenderPipelineAsync(desc).then(
+              (compiled) => { if (gen === reshadeGen && !probeShadePipelines.has(key)) probeShadePipelines.set(key, compiled) },
+              () => {},
+            ).finally(() => { probeShadeMaking.delete(key) })
+            probeShadeMaking.set(key, p)
+          }
+          return
+        }
+        pipe = device.createRenderPipeline(desc)
         probeShadePipelines.set(key, pipe)
       }
       const reflView = s.useSplitRefl && reflHistView ? reflHistView[reflPing] : zeroHalfView
@@ -4787,10 +4810,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
       let activeShade = shadePipelines.get(wantShadeKey)
       const canReuseLast = !isReadback
-        && !wantUnder
         && lastDrawnShade !== null
         && lastDrawnShade.format === targetFormat
-        && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
+        && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)) || (wantUnder && visPipelines.has(visKeyOf(true, useFar, false))) || visPipelines.has(visKeyOf(true, false, false)))
         && (
           !activeShade
           || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn)
@@ -4798,7 +4820,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
         // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431, #903).
-        if (!activeShade && !deferWarmThisFrame) {
+        if (!activeShade && (!deferWarmThisFrame || wantUnder)) {
           warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
         }
         activeShade = lastDrawnShade!.pipeline
@@ -4816,7 +4838,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         useCaustics = lastDrawnShade!.useCaustics
       } else {
         if (!activeShade) activeShade = requireShadePipelineWith(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
-        if (!isReadback && !wantUnder) {
+        if (!isReadback) {
           lastShadeKey = wantShadeKey; lastShadeWanted = true
           if (!drawnShadePipelines.has(activeShade)) {
             drawnShadePipelines.add(activeShade)
@@ -5084,7 +5106,12 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             edgePass.end()
           }
         } else {
-          const activeVis = visPipelines.get(activeVisKey) ?? requireVisPipeline(visMirrors, useFar, wantUnder)
+          let activeVis = visPipelines.get(activeVisKey)
+          if (!activeVis && !isReadback && typeof device.createComputePipelineAsync === 'function') {
+            if (!deferWarmThisFrame || wantUnder) warmVis(visMirrors, useFar, wantUnder)
+            activeVis = visPipelines.get(visKeyOf(visMirrors, false, false)) ?? visPipelines.get(visKeyOf(false, false, false))
+          }
+          if (!activeVis) activeVis = requireVisPipeline(visMirrors, useFar, wantUnder)
           if (visBind1) {
             const visPass = encoder.beginComputePass({
               label: 'march-vis',
