@@ -7,7 +7,8 @@
 import { readFileSync } from 'node:fs'
 import { FAR_CHUNK_BYTES, uploadFaces } from '../page/far-upload.ts'
 
-globalThis.GPUBufferUsage = { VERTEX: 0x20, COPY_DST: 0x8 }
+// Object.assign, not `globalThis.X = …`: an assignment in a checked script would retype the page's WebGPU globals.
+Object.assign(globalThis, { GPUBufferUsage: { VERTEX: 0x20, COPY_DST: 0x8 } })
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

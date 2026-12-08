@@ -6,9 +6,9 @@
 //   node test/grass-refresh.mjs
 import { PATCH_TEXELS, REBUILD_ROWS, createGrass } from '../page/grass.ts'
 
-globalThis.GPUBufferUsage = new Proxy({}, { get: () => 1 })
-globalThis.GPUTextureUsage = new Proxy({}, { get: () => 1 })
-globalThis.GPUShaderStage = new Proxy({}, { get: () => 1 })
+// Object.assign, not `globalThis.X = …`: an assignment in a checked script would retype the page's WebGPU globals.
+const any = new Proxy({}, { get: () => 1 })
+Object.assign(globalThis, { GPUBufferUsage: any, GPUTextureUsage: any, GPUShaderStage: any })
 const stub = () => new Proxy(function () {}, { get: (_, k) => (k === 'then' ? undefined : stub()), apply: () => stub() })
 const writes = { height: 0, mask: 0 }
 const device = new Proxy({}, {
