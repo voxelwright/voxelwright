@@ -65,10 +65,13 @@ export interface SourceDisplayPass {
   record(pass: GPURenderPassEncoder): void
   recordAux(pass: GPURenderPassEncoder): void
 }
+export type NormalMapMode = 'on' | 'off' | 'flip-green'
 export interface DiffOracle extends SourceDisplayPass {
   load(url: string): Promise<{ vertexCount: number; indexCount: number; texture: readonly [number, number]; mips: number; normalMapped: boolean }>
   capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult>
   setDisplay(on: boolean): void
+  /** Debug A/B for a reduced copy (#947): the map as baked, off (vertex normals), or with green flipped. */
+  setNormalMap(mode: NormalMapMode): void
   isDisplayed(): boolean
   unload(): void
 }
@@ -139,7 +142,7 @@ struct LitU {
   sunColour: vec4f,
   ambient: vec4f,
   clipState: vec4f,
-  // x: 1 when the pack carries a tangent-space normal map and per-vertex frames (#947).
+  // x: 1 when the pack carries a tangent-space normal map and per-vertex frames and it is on (#947); y: green's sign.
   material: vec4f,
 }
 
@@ -219,7 +222,7 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   let baseCol = textureSample(albedoTex, albedoSampler, in.uv).rgb;
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
-  let tn = textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0;
+  let tn = (textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0) * vec3f(1.0, u.material.y, 1.0);
   let mapped = tn.x * in.worldT + tn.y * in.worldB + tn.z * in.worldN;
   let useMap = u.material.x > 0.5 && dot(mapped, mapped) > 1e-12;
   let nSrc = select(in.worldNormal, mapped, useMap);
@@ -502,6 +505,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 16 })
 
   let displayOn = false
+  let normalMapMode: NormalMapMode = 'on'
   let litGpu: LitGpu | null = null
   let activeSlot: LitSlot | null = null
   let activePipeline: GPURenderPipeline | null = null
@@ -911,7 +915,8 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     litWords[76] = input.sunColour[0]; litWords[77] = input.sunColour[1]; litWords[78] = input.sunColour[2]; litWords[79] = input.sunColour[3]
     litWords[80] = input.ambient[0]; litWords[81] = input.ambient[1]; litWords[82] = input.ambient[2]; litWords[83] = input.ambient[3]
     litWords[84] = input.clipBelowY; litWords[85] = 0.35; litWords[86] = 1.0; litWords[87] = 0.04
-    litWords[88] = loaded.frame ? 1 : 0
+    litWords[88] = loaded.frame && normalMapMode !== 'off' ? 1 : 0
+    litWords[89] = normalMapMode === 'flip-green' ? -1 : 1
     device.queue.writeBuffer(slot.uniform, 0, litWords)
 
     if (input.main) {
@@ -949,6 +954,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     load,
     capture,
     setDisplay,
+    setNormalMap(mode: NormalMapMode) { normalMapMode = mode },
     isDisplayed,
     prepare,
     record,
