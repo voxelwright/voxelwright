@@ -966,11 +966,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let wheelMod: GPUShaderModule | null = null
   let pipeline: GPURenderPipeline | null = null
   let pipelineVel: GPURenderPipeline | null = null
-  let warming: Promise<void> | null = null
-  // Declared before `warm`, which reads it when its pipelines arrive: below it, a warm awaited at once read it before
-  // its declaration (brake-heat, wheel-carve; #945).
   let alphaPipeline: GPURenderPipeline | undefined
-  let preparedAlpha = false
+  let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
     if (pipeline && pipelineVel) return Promise.resolve()
     return (warming ??= shader(device, 'wheels', CODE).then((mod) => {
@@ -991,8 +988,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       ([p, pv]) => {
         pipeline = p; pipelineVel = pv
         if (format !== 'rgba16float' && !alphaPipeline && wheelMod) {
-          // (`Promise.resolve`: the node checks' stand-in devices answer at once, with no promise.)
-          void Promise.resolve(device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float'))).then((ap) => {
+          void device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float')).then((ap) => {
             if (!alphaPipeline) alphaPipeline = ap
           }, () => {})
         }
@@ -1029,6 +1025,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let tick = 0
   let lastCount = 0
   let preparedWriteVel = false
+  let preparedAlpha = false
   /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
   let lastEye: [number, number, number] | null = null
 

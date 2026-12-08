@@ -16,7 +16,7 @@ import type { Living } from '../living.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood } from '../neighborhood.ts'
-import type { DiffOracle } from '../oracle-glb.ts'
+import type { DiffOracle, SourceDisplayPass } from '../oracle-glb.ts'
 import type { Piece, Pieces } from '../pieces.ts'
 import type { PodiumGraphics, PodiumHost } from '../podium.ts'
 import type { Puffs } from '../puffs.ts'
@@ -94,6 +94,7 @@ export interface StudioBootDeps {
   readonly setGrassNeedsRefresh: (refresh: boolean) => void
   readonly setWorkbenchLights: (fn: ((sink: LocalLightSink, phases: number) => void) | null) => void
   readonly setPodiumPicturePending: (pending: 'hero' | 'pieces' | null) => void
+  readonly setSourceDisplay: (pass: SourceDisplayPass | null) => void
   readonly ensurePodiumRefl: () => void
   readonly resetTaa: () => void
   readonly applyKnobsToSubsystems: () => void
@@ -258,27 +259,80 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     if (podiumHost) podiumHost.attachCamera(canvas, workbench, controls, pose, deps.getFov, deps.setFov, (frame) => { watchers.add(frame) })
     else if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
 
-    // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
+    // Diff oracle (#696) + dev-only LIT source-mesh display (#939): imported by a joined name only on workbench pages.
+    let sourceDisplayOn = false
+    // Which copy the source view draws (#947): the full source or a reduced game-weight level beside it.
+    let sourceLevel = 'full'
+    let setSourceDisplay: ((on: boolean, choice?: string) => Promise<boolean>) | undefined
+    const sourceParam = query.get('source')?.trim() ?? ''
+    const sourceWanted = Boolean(sourceParam && sourceParam !== '0' && sourceParam !== 'false')
     if (stageWorkbench) {
       const oracleMod = ['../oracle-glb', 'ts'].join('.')
       let oracle: Promise<DiffOracle> | null = null
-      Object.assign((globalThis as unknown as { engine: object }).engine, {
-        oracle: () => oracle ??= (import(oracleMod) as Promise<typeof import('../oracle-glb.ts')>).then((m) => m.createDiffOracle({
-          device, renderer: deps.loadHeroRenderer, heroes: () => falling.list().filter((p) => p.hero && p.cell > 0), view,
-          size: () => [canvas.width, canvas.height], tubeLights: () => march.tubeLights.buffer, knobs: () => march.knobs.buffer,
-        })),
+      let loadedPackKey = ''
+      const ensureOracle = () => oracle ??= (import(oracleMod) as Promise<typeof import('../oracle-glb.ts')>).then((m) => m.createDiffOracle({
+        device, renderer: deps.loadHeroRenderer, heroes: () => falling.list().filter((p) => p.hero && p.cell > 0), view,
+        size: () => [canvas.width, canvas.height], tubeLights: () => march.tubeLights.buffer, knobs: () => march.knobs.buffer,
+      }))
+      const resolvePackId = () => {
+        const rawId = (workbench.status().asset as { id?: string } | null)?.id ?? ''
+        if (/^[a-z0-9_-]{1,80}$/i.test(rawId)) return rawId
+        const urlSlug = (assetAsked ?? '').split('?')[0].split('/').pop()?.replace(/\.json$/i, '') ?? ''
+        return /^[a-z0-9_-]{1,80}$/i.test(urlSlug) ? urlSlug : 'rove'
+      }
+      // `choice` is a level (`full`, `300k`, `150k`, `60k`) or a pack URL; absent keeps the current level.
+      setSourceDisplay = async (on: boolean, choice?: string) => {
+        if (!on) {
+          sourceDisplayOn = false
+          if (oracle) (await oracle).setDisplay(false)
+          deps.resetTaa()
+          return false
+        }
+        // Re-showing after a pack-URL override keeps that URL (its key is the URL itself).
+        if (choice === undefined && sourceLevel === 'url' && loadedPackKey) choice = loadedPackKey
+        const isLevel = choice === undefined ||/^(full|300k|150k|60k)$/.test(choice)
+        const urlOverride = isLevel ? undefined : choice
+        const level = isLevel ? choice ?? sourceLevel : 'url'
+        const o = await ensureOracle()
+        const assetId = resolvePackId()
+        const wantKey = urlOverride || `id:${assetId}:${level}`
+        if (wantKey !== loadedPackKey) {
+          let packUrl = urlOverride
+          if (!packUrl) {
+            const res = await fetch(`/workbench/oracle/pack?id=${encodeURIComponent(assetId)}&level=${level}`)
+            if (!res.ok) throw new Error(`oracle pack failed (${res.status}): ${await res.text()}`)
+            const data = await res.json() as { packUrl: string }
+            packUrl = data.packUrl
+          }
+          await o.load(packUrl)
+          loadedPackKey = wantKey
+          sourceLevel = level
+        }
+        o.setDisplay(true)
+        sourceDisplayOn = true
+        deps.setSourceDisplay(o)
+        deps.resetTaa()
+        return true
+      }
+      Object.assign((globalThis as unknown as { engine: object }).engine, { oracle: ensureOracle })
+      Object.assign(workbench, {
+        getSourceDisplay: () => sourceDisplayOn,
+        getSourceLevel: () => sourceLevel,
+        setSourceDisplay,
       })
     }
 
     const lightAsked = query.get('light')?.trim() as StudioLightPresetId | undefined
-    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && !query.has('hour') ? 'nfs-white' : undefined)
-    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim()
+    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && (!query.has('hour') || sourceWanted) ? 'nfs-white' : undefined)
+    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim() ?? (stageWorkbench && sourceWanted ? '/workbench/asset/rove.json' : undefined)
     if (stageWorkbench && (assetAsked || defaultLightPreset)) {
       void firstPicture.then(async () => {
         if (assetAsked) {
           podiumHost?.loadingCar()
+          const slug = assetAsked.split('?')[0].split('/').pop()?.replace(/\.json$/i, '')
           await workbench.load({
             url: assetAsked,
+            ...(slug && /^[a-z0-9_-]{1,80}$/i.test(slug) ? { id: slug } : {}),
             // A hosted podium ships no bake provenance (pick and provenance are the workshop's).
             ...(podiumHost ? { provenanceUrl: '' } : {}),
             ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
@@ -290,6 +344,9 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         }
         if (defaultLightPreset) {
           await workbench.setLighting({ preset: defaultLightPreset })
+        }
+        if (sourceWanted && setSourceDisplay) {
+          await setSourceDisplay(true, sourceParam === '1' || sourceParam === 'true' ? 'full' : sourceParam)
         }
         await podiumHost?.ready(workbench, graphics)
         if (podiumHost) {

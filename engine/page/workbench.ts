@@ -324,6 +324,11 @@ export interface AssetWorkbench {
   resetKnobs(): Promise<WorkbenchKnobs>
   status(): Record<string, unknown>
   presets(): readonly AssetCameraPreset[]
+  getSourceDisplay?(): boolean
+  /** The drawn copy: `full`, `300k`, `150k`, `60k`, or `url` for a pack URL override (#947). */
+  getSourceLevel?(): string
+  /** `choice` is a level (`full`, `300k`, `150k`, `60k`) or a pack URL; absent keeps the current level. */
+  setSourceDisplay?(on: boolean, choice?: string): Promise<boolean>
 }
 
 /** Decodes base64 unsigned-LEB128 RLE palette runs into a dense typed array. */
