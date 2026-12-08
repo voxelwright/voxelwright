@@ -1732,6 +1732,61 @@ async function main() {
   // (`v: 4` stores unified quality tiers `min | med | high | ultra | custom`, `autoDetect`, and Custom toggles.)
   const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
+  let settingsApplying = false
+  let pendingSettingsApply = false
+  let settingsApplyGen = 0
+  let settingsNoticeClear: (() => void) | void = undefined
+  const applyingListeners = new Set<(busy: boolean) => void>()
+  const setSettingsApplying = (busy: boolean) => {
+    if (settingsApplying === busy) return
+    settingsApplying = busy
+    if (!busy) {
+      settingsNoticeClear?.()
+      settingsNoticeClear = undefined
+    } else if (!realmUiRef?.settingsOpen) {
+      settingsNoticeClear?.()
+      settingsNoticeClear = over.notice('Applying graphics settings, please wait…', 15_000)
+    }
+    for (const fn of applyingListeners) {
+      try { fn(busy) } catch { /* ignore listener errors */ }
+    }
+  }
+  const waitForPaint = () => new Promise<void>((resolve) => {
+    let done = false
+    const finish = () => { if (done) return; done = true; resolve() }
+    const timer = setTimeout(finish, 80)
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(() => { clearTimeout(timer); finish() }, 0))
+    }
+  })
+  const finishSettingsApply = async (gen: number, startedAt: number, extra: readonly (Promise<unknown> | null)[] = []) => {
+    const deadline = startedAt + 15_000
+    const withTimeout = <T>(p: Promise<T>): Promise<T | void> => {
+      const left = Math.max(0, deadline - performance.now())
+      if (!left) return Promise.resolve()
+      return Promise.race([p, new Promise<void>((r) => setTimeout(r, left))])
+    }
+    const pending: Promise<unknown>[] = [
+      march.whenWarm(),
+      ...extra.filter((p): p is Promise<unknown> => p !== null),
+    ]
+    for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening]) {
+      if (p) pending.push(p)
+    }
+    if (pending.length) await withTimeout(Promise.allSettled(pending))
+    if (gen !== settingsApplyGen) return
+    // Let one rendered frame submit with the newly warmed pipelines and wait for the GPU queue to drain.
+    await withTimeout(waitForPaint())
+    if (gen !== settingsApplyGen) return
+    if (typeof device.queue.onSubmittedWorkDone === 'function') {
+      await withTimeout(device.queue.onSubmittedWorkDone().catch(() => {}))
+    }
+    if (gen !== settingsApplyGen) return
+    const minWait = 220 - (performance.now() - startedAt)
+    if (minWait > 0) await new Promise<void>((r) => setTimeout(r, minWait))
+    if (gen !== settingsApplyGen) return
+    setSettingsApplying(false)
+  }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (keep) userSetUpscale = true
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
@@ -1739,7 +1794,24 @@ async function main() {
       upscaleMode = next
       pendingUpscaleMode = next
       taaEnabled = false
-      if ((LOCAL && !stageWorkbench ? nearPainted : firstDrawn) || eagerAll) ensureTaa(next)
+      const canWarmTaa = (LOCAL && !stageWorkbench ? nearPainted : firstDrawn) || eagerAll
+      const canDeferTaa = (LOCAL && !stageWorkbench ? nearPainted : firstDrawn) && !bootingGraphics
+      if (canWarmTaa) {
+        if (canDeferTaa) {
+          const gen = ++settingsApplyGen
+          const startedAt = performance.now()
+          pendingSettingsApply = true
+          setSettingsApplying(true)
+          void waitForPaint().then(async () => {
+            if (gen !== settingsApplyGen) return
+            pendingSettingsApply = false
+            ensureTaa(next)
+            await finishSettingsApply(gen, startedAt)
+          })
+        } else {
+          ensureTaa(next)
+        }
+      }
       if (keep) keepUpscaler()
       return
     }
@@ -1787,33 +1859,75 @@ async function main() {
     activeTier = tier
     activeFeatures = features
     const spec = QUALITY_SPECS[tier]
-    const canWarmNow = (LOCAL && !stageWorkbench ? nearPainted : firstDrawn) || eagerAll
+    const painted = LOCAL && !stageWorkbench ? nearPainted : firstDrawn
+    const canWarmNow = painted || eagerAll
     activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
-    if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
-    if (fastShadeParam === null) march.fastShade = features.fastShade
-    if (autotileParam === null) march.autotile = !features.fastShade
     const wantShadows = features.shadows && query.get('shadows') !== '0'
     const wantMirrors = features.mirrors && query.get('mirrors') !== '0'
     flags = (flags & ~(SHADOWS | MIRRORS)) | (wantShadows ? SHADOWS : 0) | (wantMirrors ? MIRRORS : 0)
     const wantVol = features.volumetrics && !features.fastShade
     const wantGi = features.gi && !features.fastShade
-    if (gtaoParam === null) march.gtao = wantVol
-    march.taaMeta = spec.taaMeta && !features.fastShade
-    march.sparseVis = wantGi && !phone
-    if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
     dynShadowsEnabled = dynShadowsParam !== null ? dynShadowsParam !== '0' : (features.shadows && !features.fastShade && spec.dynShadows)
-    if (dynShadowsEnabled && canWarmNow) ensureDynShadows(spec.dynShadowSize)
     volCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && spec.volClouds))
-    if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
     froxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
-    if (froxelFogEnabled && froxelFog && canWarmNow) ensureFroxelFog(spec.froxelDims)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
-    if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0' && canWarmNow) ensureGiPass()
-    if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0' && canWarmNow) ensureRestirPass()
-    if (!isEnvProbeSize(probeSizeAsked)) void march.setEnvProbeSize(probeSizeFor(tier))
     pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade))
     if (prev !== tier) telemetry?.event('graphics_changed', { from: prev, to: tier })
     if (keep) try { save.prefs.setItem('village.graphics', tier) } catch { /* this visit only */ }
+
+    const nextFastShade = fastShadeParam === null ? features.fastShade : march.fastShade
+    const nextAutotile = autotileParam === null ? !features.fastShade : march.autotile
+    const nextGtao = gtaoParam === null ? wantVol : march.gtao
+    const nextSparseVis = wantGi && !phone
+    const nextSplitRefl = splitReflParam !== '0' ? (wantGi && features.mirrors && !phone) : march.splitRefl
+    const nextGi = (giOverride ?? wantGi) && hasCompute && giParam !== '0'
+    const nextRestir = (restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && restirParam !== '0'
+    const needsGpuWork = painted && (
+      nextFastShade !== march.fastShade
+      || nextAutotile !== march.autotile
+      || nextGtao !== march.gtao
+      || nextSparseVis !== march.sparseVis
+      || nextSplitRefl !== march.splitRefl
+      || (dynShadowsEnabled && (!dynShadows || dynShadowsSize !== spec.dynShadowSize))
+      || (volCloudsEnabled && !volClouds)
+      || (froxelFogEnabled && !phone && !globalThis.VW_LANDING && (!froxelFog || froxelFog.dims[0] !== spec.froxelDims[0] || froxelFog.dims[1] !== spec.froxelDims[1] || froxelFog.dims[2] !== spec.froxelDims[2]))
+      || (nextGi && !giPass)
+      || (nextRestir && !restirPass)
+      || (!isEnvProbeSize(probeSizeAsked) && march.envProbeStats?.size !== probeSizeFor(tier))
+    )
+
+    const applyGpu = (): Promise<unknown> | null => {
+      if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
+      if (fastShadeParam === null) march.fastShade = features.fastShade
+      if (autotileParam === null) march.autotile = !features.fastShade
+      if (gtaoParam === null) march.gtao = wantVol
+      march.taaMeta = spec.taaMeta && !features.fastShade
+      march.sparseVis = wantGi && !phone
+      if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
+      if (dynShadowsEnabled && canWarmNow) ensureDynShadows(spec.dynShadowSize)
+      if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
+      if (froxelFogEnabled && !phone && !globalThis.VW_LANDING && canWarmNow) ensureFroxelFog(spec.froxelDims)
+      if (nextGi && !giPass && canWarmNow) ensureGiPass()
+      if (nextRestir && !restirPass && canWarmNow) ensureRestirPass()
+      return !isEnvProbeSize(probeSizeAsked) ? march.setEnvProbeSize(probeSizeFor(tier)) : null
+    }
+
+    if (needsGpuWork) {
+      // Show the notice and yield one paint before mutating shader/pass state so the browser renders it
+      // immediately even if driver shader compilation stalls the thread.
+      const gen = ++settingsApplyGen
+      const startedAt = performance.now()
+      pendingSettingsApply = true
+      setSettingsApplying(true)
+      void waitForPaint().then(async () => {
+        if (gen !== settingsApplyGen) return
+        pendingSettingsApply = false
+        const envResize = applyGpu()
+        await finishSettingsApply(gen, startedAt, [envResize])
+      })
+    } else {
+      void applyGpu()
+    }
   }
   choice = createGraphicsSetup({
     pacing,
@@ -1943,6 +2057,8 @@ async function main() {
       const q = legacyPresetOf(p)
       if (q) choice.choose(q)
     },
+    get applying() { return settingsApplying },
+    onApplying: (fn: (applying: boolean) => void) => { applyingListeners.add(fn); return () => { applyingListeners.delete(fn) } },
     autoDetect: autoDetectApi,
     resolution: {
       get: () => ({
@@ -2411,7 +2527,7 @@ async function main() {
       world.resetWatchdog(began)
       if (ticking && tickSentAt > 0) tickSentAt = began
     }
-    if (paused) {
+    if (paused || pendingSettingsApply) {
       const dtPaused = Math.min(0.1, rawGap / 1000)
       for (const each of watchers) each(rawGap)
       telemetry?.frame(dtPaused, rawGap, now)
@@ -7101,7 +7217,15 @@ async function main() {
       import('./realm-ui.ts'),
       import('./play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
-      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, onExperimentalTools: (enabled) => { experimentalTools = enabled; playedHud?.setExperimental(enabled); if (!enabled) { if (staff.held) staff.held = false; if (EXPERIMENTAL_NAMES.has(tools[tool]?.name ?? '')) pickTool(0) } }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => {
+  telemetry?.event(open ? 'settings_opened' : 'settings_closed')
+  if (!open && settingsApplying && !settingsNoticeClear) {
+    settingsNoticeClear = over.notice('Applying graphics settings, please wait…', 15_000)
+  } else if (open && settingsNoticeClear) {
+    settingsNoticeClear()
+    settingsNoticeClear = undefined
+  }
+}, onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, onExperimentalTools: (enabled) => { experimentalTools = enabled; playedHud?.setExperimental(enabled); if (!enabled) { if (staff.held) staff.held = false; if (EXPERIMENTAL_NAMES.has(tools[tool]?.name ?? '')) pickTool(0) } }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
         ...(!globalThis.VW_LANDING ? {
           onLookTheme: (theme: LookThemeId) => {
             if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
