@@ -781,58 +781,50 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const startSecondaryWarmup = () => {
     if (secondaryWarmupStarted || deps.getLost()) return
     secondaryWarmupStarted = true
+    const marchSteps = typeof march.warmSecondarySteps === 'function'
+      ? march.warmSecondarySteps()
+      : [async () => { march.warmSecondary(); await march.whenWarm() }]
+    // Keep every WebGPU pipeline module in its own paced slice (1 module per rAF + delayMs) so WebKit's serial
+    // Metal queue never stacks 5–15 shader compilations back-to-back into a multi-second freeze (#903).
     const slices: readonly (() => unknown)[] = [
-      async () => { march.warmSecondary(); farModel.warmSecondary?.(); await march.whenWarm() },
+      ...marchSteps,
+      () => { farModel.warmSecondary?.() },
+      () => (ctrl.skyLutEnabled && !ctrl.skyLut ? ensureSkyLut() : undefined),
       () => {
-        const tasks: Promise<unknown>[] = []
-        if (ctrl.skyLutEnabled && !ctrl.skyLut) tasks.push(ensureSkyLut())
         const upscaleModeNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
-        if (upscaleModeNow !== 'off' && !ctrl.taaPass && hasCompute) tasks.push(ensureTaa(upscaleModeNow))
-        return Promise.allSettled(tasks)
+        return upscaleModeNow !== 'off' && !ctrl.taaPass && hasCompute ? ensureTaa(upscaleModeNow) : undefined
       },
+      () => (ctrl.dynShadowsEnabled && !ctrl.dynShadows ? ensureDynShadows(qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize) : undefined),
+      () => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined),
+      () => (ctrl.volCloudsEnabled && !ctrl.volClouds ? ensureVolClouds() : undefined),
+      () => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING
+        ? ensureFroxelFog(qualitySpecFor(deps.getActiveTier(), phone).froxelDims)
+        : undefined),
       () => {
-        const tasks: Promise<unknown>[] = []
-        if (ctrl.dynShadowsEnabled && !ctrl.dynShadows) tasks.push(ensureDynShadows(qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize))
-        if (ctrl.clusterLightsEnabled && !march.localLights.clustered) tasks.push(ensureClusterLights())
-        return Promise.allSettled(tasks)
-      },
-      () => {
-        const tasks: Promise<unknown>[] = []
-        if (ctrl.volCloudsEnabled && !ctrl.volClouds) tasks.push(ensureVolClouds())
-        if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING) {
-          tasks.push(ensureFroxelFog(qualitySpecFor(deps.getActiveTier(), phone).froxelDims))
-        }
-        return Promise.allSettled(tasks)
+        const activeFeatures = deps.getActiveFeatures()
+        const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
+        return (ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0' ? ensureGiPass() : undefined
       },
       () => {
         const activeFeatures = deps.getActiveFeatures()
         const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
-        const tasks: Promise<unknown>[] = []
-        if ((ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0') tasks.push(ensureGiPass())
-        if ((ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') tasks.push(ensureRestirPass())
-        return Promise.allSettled(tasks)
+        return (ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
       },
-      () => Promise.allSettled([
-        ctrl.falling?.warm?.(),
-        ctrl.folk?.warm?.(),
-        ctrl.carWheels?.warm?.(),
-        ctrl.shade?.warm?.(),
-        ctrl.roadTracks?.warm?.(),
-      ].filter((p): p is Promise<void> => !!p)),
-      () => Promise.allSettled([
-        ctrl.debris?.warm?.(),
-        ctrl.smoke?.warm?.(),
-        ctrl.water?.warm?.(),
-        ctrl.marine?.warm?.(),
-        ctrl.staff?.warm?.(),
-      ].filter((p): p is Promise<void> => !!p)),
-      () => {
-        const tasks: Promise<unknown>[] = []
-        if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) tasks.push(ensureCatenaryWires())
-        tasks.push(ensurePlanet(), ensureSkyEggs(), blit.warmFx())
-        return Promise.allSettled(tasks)
-      },
-      () => (!phone ? blit.warmLook() : Promise.resolve()),
+      () => ctrl.falling?.warm?.(),
+      () => ctrl.folk?.warm?.(),
+      () => ctrl.carWheels?.warm?.(),
+      () => ctrl.shade?.warm?.(),
+      () => ctrl.roadTracks?.warm?.(),
+      () => ctrl.debris?.warm?.(),
+      () => ctrl.smoke?.warm?.(),
+      () => ctrl.water?.warm?.(),
+      () => ctrl.marine?.warm?.(),
+      () => ctrl.staff?.warm?.(),
+      () => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined),
+      () => ensurePlanet(),
+      () => ensureSkyEggs(),
+      () => blit.warmFx(),
+      () => (!phone ? blit.warmLook() : undefined),
     ]
     void runPacedSlices(slices, {
       delayMs: secondarySliceDelayMs(phone),

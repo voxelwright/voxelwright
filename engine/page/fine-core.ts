@@ -34,6 +34,8 @@ export interface FineCore {
   fine_surface_ptr(): number
   fine_surface_len(): number
   fine_faces_smooth_baked(w: number, h: number, d: number, reach: number): number
+  fine_outside_air?(w: number, h: number, d: number): number
+  fine_out_air_ptr?(): number
   fine_decode_surface_b64(): number
   fine_encode_surface_b64(): number
   fine_coarser(w: number, h: number, d: number, by: number): number
@@ -228,6 +230,17 @@ export function wasmFaces(cells: Uint16Array, [w, h, d]: readonly [number, numbe
   writeCells(c, cells, n)
   const count = c.fine_faces(w, h, d)
   return wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
+}
+
+export function wasmOutsideAir(cells: ArrayLike<number>, [w, h, d]: readonly [number, number, number]): Uint8Array<ArrayBuffer> | null {
+  const c = getFineCore()
+  if (!c || typeof c.fine_outside_air !== 'function' || typeof c.fine_out_air_ptr !== 'function') return null
+  const n = w * h * d
+  if (n <= 0) return new Uint8Array(0)
+  writeCells(c, cells, n)
+  const outLen = c.fine_outside_air(w, h, d)
+  if (outLen !== n) return null
+  return wasmView(Uint8Array, c.memory, c.fine_out_air_ptr(), outLen).slice()
 }
 
 export function wasmDecodeSurface(b64: string): Uint32Array<ArrayBuffer> | null {

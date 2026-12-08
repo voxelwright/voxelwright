@@ -8,7 +8,7 @@ import { inflateRawSync } from 'node:zlib'
 import { assertPageDrawsLooks, bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { controlsOf, exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-vehicle.ts'
+import { createHeroFaceCoverer, heroFaceCovered, heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-vehicle.ts'
 import { palette } from '../page/march.ts'
 import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
@@ -44,7 +44,10 @@ import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRe
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
-import { bentMeshStale } from '../page/pieces.ts'
+import { bentMeshStale, pieces as createPieces } from '../page/pieces.ts'
+import { outsideAir, outsideAirJs } from '../page/car-sculpt.ts'
+import { wasmOutsideAir } from '../page/fine-core.ts'
+import { stripWindowGlass } from '../page/skin-clip.ts'
 import { inBay, standing as garageStanding } from '../page/garages.ts'
 import { createCarSummon } from '../page/summon.ts'
 
@@ -1819,6 +1822,10 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     const texWrites = []
     const texDestroyed = []
     const precompiledLabels = []
+    let inFlightAsync = 0
+    let maxInFlightAsync = 0
+    let bindGroupCreates = 0
+    let viewCreates = 0
     const mockDevice = {
       limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
       lost: new Promise(() => {}),
@@ -1828,15 +1835,22 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createSampler: () => ({}),
-      createBindGroup: () => ({}),
+      createBindGroup: () => { bindGroupCreates++; return {} },
       createBuffer: ({ size }) => ({ size, destroy() {} }),
       createTexture: (desc) => {
-        const tex = { label: desc.label, size: desc.size, format: desc.format, destroyed: false, createView: () => ({}), destroy() { tex.destroyed = true; texDestroyed.push(tex) } }
+        const tex = { label: desc.label, size: desc.size, format: desc.format, destroyed: false, createView: () => { viewCreates++; return {} }, destroy() { tex.destroyed = true; texDestroyed.push(tex) } }
         texCreated.push(tex)
         return tex
       },
       createRenderPipeline: (desc) => ({ label: desc.label }),
-      createRenderPipelineAsync: async (desc) => { precompiledLabels.push(desc.label); return { label: desc.label } },
+      createRenderPipelineAsync: async (desc) => {
+        inFlightAsync++
+        if (inFlightAsync > maxInFlightAsync) maxInFlightAsync = inFlightAsync
+        await Promise.resolve()
+        inFlightAsync--
+        precompiledLabels.push(desc.label)
+        return { label: desc.label }
+      },
       queue: {
         writeBuffer() {},
         writeTexture(dst) { texWrites.push(dst.texture) },
@@ -1869,7 +1883,8 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
       renderer.loadSkin('car:lod1', 1, { descriptor: { version: 1, url: '/c.hms', sha256: shaC, byteLength: hmsC.byteLength }, baseline }),
     ])
 
-    // Verify warmReady precompiled detailAtlas=true, mirrored=true, and cap=true variants asynchronously.
+    // Verify warmReady precompiled detailAtlas=true, mirrored=true, and cap=true variants sequentially (never 24 in parallel).
+    assert.equal(maxInFlightAsync, 1, `warmReady compiles pipelines sequentially (maxInFlight=${maxInFlightAsync}, expected 1)`)
     assert.ok(precompiledLabels.some((l) => l.includes('/false/false/beauty/true/0/true')), 'warmReady precompiles detailAtlas=true')
     assert.ok(precompiledLabels.some((l) => l.includes('/true/false/beauty/true/0/false')), 'warmReady precompiles mirrored=true')
     assert.ok(precompiledLabels.some((l) => l.includes('/false/true/beauty/true/0/false')), 'warmReady precompiles cap=true')
@@ -1933,6 +1948,22 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     assert.equal(texWrites.filter((t) => t === crashTexAfterF1[0]).length, writesBeforeDent2 + 1, 'reused texture updated via queue.writeTexture')
     assert.equal(crashTexAfterF1[0].destroyed, false)
 
+    // Frames 4 & 5: steady-state prepare() must create 0 new bind groups and 0 new texture views per frame.
+    const f4 = renderer.prepare(view, target, temporal, [
+      { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+      { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+    ])
+    f4.discard()
+    const bgBeforeSteady = bindGroupCreates
+    const viewsBeforeSteady = viewCreates
+    const f5 = renderer.prepare(view, target, temporal, [
+      { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+      { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+    ])
+    f5.discard()
+    assert.equal(bindGroupCreates - bgBeforeSteady, 0, 'steady-state hero prepare() allocates 0 new bind groups')
+    assert.equal(viewCreates - viewsBeforeSteady, 0, 'steady-state hero prepare() allocates 0 new texture views')
+
     renderer.destroy()
   } finally {
     globalThis.GPUShaderStage = prevGpuDefs.GPUShaderStage
@@ -1951,6 +1982,128 @@ test('pieces bentMeshStale skips bent.mesh rebuilds when piece.hero is active (#
   assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, undefined, d1, undefined), true, 'switching to voxel fallback rebuilds bent.mesh')
   assert.equal(bentMeshStale({ hero: undefined, nose: undefined, state: d1, revision: 1 }, undefined, d1, undefined), false)
   assert.equal(bentMeshStale({ hero: undefined, nose: undefined, state: d1, revision: 1 }, undefined, d2, undefined), true, 'voxel fallback rebuilds on revision change')
+})
+
+test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact dirty bbox, and createHeroFaceCoverer + pieces share hero buffers', async () => {
+  const size = [12, 10, 8]
+  const [w, h, d] = size
+  const kinds = new Uint16Array(w * h * d)
+  // Build a sealed hollow box (x=2..9, y=2..7, z=2..5) with a front glass windshield at x=9.
+  const glassCoords = []
+  for (let y = 2; y <= 7; y++) {
+    for (let z = 2; z <= 5; z++) {
+      for (let x = 2; x <= 9; x++) {
+        const shell = x === 2 || x === 9 || y === 2 || y === 7 || z === 2 || z === 5
+        if (!shell) continue
+        const isGlass = x === 9 && y >= 4 && y <= 6 && z >= 3 && z <= 4
+        kinds[(y * d + z) * w + x] = isGlass ? 11 : 12
+        if (isGlass) glassCoords.push(x, y, z)
+      }
+    }
+  }
+  const wasmMask = wasmOutsideAir(kinds, size)
+  const jsMask = outsideAirJs(kinds, size)
+  assert.ok(wasmMask !== null, 'wasmOutsideAir runs on core.wasm')
+  assert.deepEqual(wasmMask, jsMask, 'wasmOutsideAir matches JS BFS bit-for-bit')
+  assert.equal(outsideAir(kinds, size)[(4 * d + 3) * w + 5], 0, 'sealed interior pocket is not outside air')
+  assert.equal(outsideAir(kinds, size)[0], 1, 'box corner is outside air')
+
+  const slowStrip = stripWindowGlass(kinds, size, 2, 0, 0)
+  const fastStrip = stripWindowGlass(kinds, size, 2, 0, 0, undefined, { outside: wasmMask, glass: Int16Array.from(glassCoords) })
+  assert.equal(fastStrip.removedCount, slowStrip.removedCount, 'fast stripWindowGlass removes exact same count')
+  assert.ok(fastStrip.removedCount > 0, 'front windshield glass removed')
+  assert.deepEqual(fastStrip.kinds, slowStrip.kinds, 'fast stripWindowGlass output matches full scan')
+  assert.ok(fastStrip.dirty, 'stripWindowGlass returns dirty bbox')
+  assert.deepEqual(fastStrip.dirty.low, [9, 4, 3])
+  assert.deepEqual(fastStrip.dirty.size, [1, 3, 2])
+
+  // Verify createHeroFaceCoverer parity with heroFaceCovered and O(1) allCovered fast paths.
+  const piece = {
+    born: { faces: Uint32Array.of(2 | (2 << 10) | (2 << 20), 1 | (12 << 16)), low: [0, 0, 0], size, com: [0, 0, 0] },
+    hero: {
+      skin: {},
+      front: 0,
+      planes: [],
+      original: { kinds, size, exteriorAir: wasmMask, cabinSill: 5, mechanical: () => false },
+    },
+  }
+  const coverer = createHeroFaceCoverer(piece)
+  assert.equal(coverer.allCovered, false)
+  for (let axis = 0; axis < 3; axis++) {
+    for (let side = 0; side < 2; side++) {
+      for (const mat of [11, 12]) {
+        assert.equal(
+          coverer.covered(2, 2, 2, axis, side, mat),
+          heroFaceCovered(piece, 2, 2, 2, axis, side, mat),
+          `createHeroFaceCoverer matches heroFaceCovered (axis=${axis}, side=${side}, mat=${mat})`,
+        )
+      }
+    }
+  }
+  const ejectedPiece = { ...piece, hero: { ...piece.hero, ejected: true, partMask: 1 } }
+  assert.equal(createHeroFaceCoverer(ejectedPiece).allCovered, true, 'ejected panel takes O(1) allCovered fast path')
+
+  // Verify pieces() shares intact hero-filtered GPU buffers across cars of the same model and budgets uploads to 1/frame.
+  const prevGpuDefs = {
+    GPUShaderStage: globalThis.GPUShaderStage,
+    GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage,
+  }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    let faceBufCreates = 0
+    const mockDev = {
+      limits: { minUniformBufferOffsetAlignment: 256 },
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBuffer: (desc) => {
+        if (desc.label === 'piece faces') faceBufCreates++
+        return { size: desc.size, destroy() {} }
+      },
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      queue: { writeBuffer() {}, writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve() },
+    }
+    const mockMarch = { looks: {}, globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+    const ps = await createPieces(mockDev, 'rgba16float', mockMarch)
+    const sharedFaces = Uint32Array.of(2 | (2 << 10) | (2 << 20), 1 | (12 << 16))
+    const bornA = { faces: sharedFaces, low: [0, 0, 0], size, com: [0, 0, 0] }
+    const p1 = ps.add(bornA, true)
+    const p2 = ps.add(bornA, true)
+    p1.pos = [10, 5, 0]; p2.pos = [12, 5, 0]
+    p1.hero = { skin: { release() {} }, front: 0, planes: [], original: { kinds, size, exteriorAir: wasmMask, cabinSill: 5, mechanical: () => false } }
+    p2.hero = { skin: { release() {} }, front: 0, planes: [], original: { kinds, size, exteriorAir: wasmMask, cabinSill: 5, mechanical: () => false } }
+    const to = { size: [640, 360], format: 'rgba16float' }
+    const cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const beforeHeroPrep = faceBufCreates
+    ps.prepare(to, cam, [0, 1, 0])
+    assert.equal(faceBufCreates - beforeHeroPrep, 1, 'two intact hero cars of the same model share 1 hero-filtered GPU buffer')
+
+    // Two distinct dirty non-hero cars: prepare() uploads at most 1 per frame, second uploads on frame 2.
+    const bornB = { faces: Uint32Array.of(2 | (2 << 10) | (2 << 20), 1 | (12 << 16)), low: [0, 0, 0], size, com: [0, 0, 0] }
+    const bornC = { faces: Uint32Array.of(3 | (2 << 10) | (2 << 20), 1 | (12 << 16)), low: [0, 0, 0], size, com: [0, 0, 0] }
+    const d1 = ps.add(bornB, true)
+    const d2 = ps.add(bornC, true)
+    d1.pos = [14, 5, 0]; d2.pos = [16, 5, 0]
+    d1.deform = { dentCount: 1, revision: 1, dents: [{ center: [2, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+    d2.deform = { dentCount: 1, revision: 1, dents: [{ center: [3, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+    const beforeDirtyPrep = faceBufCreates
+    ps.prepare(to, cam, [0, 1, 0])
+    assert.equal(faceBufCreates - beforeDirtyPrep, 1, 'dirty bent uploads are budgeted to at most 1 per frame')
+    ps.prepare(to, cam, [0, 1, 0])
+    assert.equal(faceBufCreates - beforeDirtyPrep, 2, 'second dirty bent piece uploads on the next frame')
+    p1.destroy(); p2.destroy(); d1.destroy(); d2.destroy()
+  } finally {
+    globalThis.GPUShaderStage = prevGpuDefs.GPUShaderStage
+    globalThis.GPUBufferUsage = prevGpuDefs.GPUBufferUsage
+    globalThis.GPUTextureUsage = prevGpuDefs.GPUTextureUsage
+  }
 })
 
 test('garages standing keeps 56-cell cars clear of rear tool chests and summon spawns high before wheel-rest place (#929)', async () => {

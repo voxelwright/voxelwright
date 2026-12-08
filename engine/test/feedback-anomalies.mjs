@@ -448,7 +448,7 @@ console.log('5. puffs.ts volumetric spherical front-hemisphere soft-particle dep
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   await puffs(fakeDevice, 'rgba16float')
-  const puffWgsl = shaders[0] ?? ''
+  const puffWgsl = shaders.find((s) => s.includes('sphereZ')) ?? shaders.at(-1) ?? ''
 
   check(
     puffWgsl.includes('let sphereZ = sqrt(max(1.0 - r * r, 0.0))')
@@ -504,6 +504,43 @@ console.log('6. recorder.ts: report picks from the drawn frame; crash box writes
   check(fromFrame === 1 && drawn === 0 && r.payload.pick?.material === 3 && r.payload.pick?.distanceM === 5,
     `a report reads its pick from the drawn frame and draws none (from the frame ${fromFrame}, drawn ${drawn}, ${JSON.stringify(r.payload.pick && { material: r.payload.pick.material, distanceM: r.payload.pick.distanceM })})`)
   rec.enabled = false
+
+  // Browser-mode (`deferPeriodic: true`) defers scale_changed, crash, and periodic heartbeats off rAF while keeping cold_draw immediate.
+  let syncWrites = 0
+  const deferMap = new Map()
+  const deferStore = {
+    getItem: (k) => deferMap.get(k) ?? null,
+    setItem: (k, v) => { syncWrites++; deferMap.set(k, v) },
+    removeItem: (k) => { deferMap.delete(k) },
+  }
+  const deferRec = createRecorder({
+    env: () => ({}), release: async () => 'test', gpuFaults: () => [],
+    pose: { x: 100, y: 66, z: 100, yaw: 0, pitch: 0 }, fov: () => 60,
+    view: () => ({ eye: [1000, 660, 1000], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pickDrawn: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false, figure: null },
+    input: { top: 'moving', held: () => false, stick: [0, 0] },
+    alive: { things: [], riding: null, rider: null, struck: [], where: () => null, damage: () => null, telemetry: null },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 1, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 8, cpuMs: 4, scale: 1, bodies: 0, loose: 0, burning: 0, paused: false, resting: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 13, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 1000, groundAt: () => 50, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'South Van Ness Ave',
+    endpointBase: null, storage: deferStore, heartbeatMs: 2000, deferPeriodic: true,
+    crashState: () => ({ settingsOpen: false, feedbackOpen: false, debris: 0, smokeGrids: 0, smokeCells: 0, pageWasm: 16 << 20, moverWasm: 0, makerWasm: [], gpu: null }),
+  })
+  syncWrites = 0
+  deferRec.frame(0.016, 16, performance.now() + 3000)
+  deferRec.event('scale_changed', { scale: 0.6 })
+  deferRec.event('crash', { speed: 50 })
+  check(syncWrites === 0, `deferPeriodic keeps periodic heartbeat, scale_changed, and crash off synchronous rAF (syncWrites=${syncWrites})`)
+  await new Promise((r) => setTimeout(r, 15))
+  check(syncWrites === 1, `coalesced post-frame timer flushes exactly 1 breadcrumb write (writes=${syncWrites})`)
+  const beforeCold = syncWrites
+  deferRec.event('cold_draw', { n: 2 })
+  check(syncWrites === beforeCold + 1, `immediate crash event cold_draw still writes synchronously (writes=${syncWrites - beforeCold})`)
+  deferRec.enabled = false
 }
 
 if (failures.length) {

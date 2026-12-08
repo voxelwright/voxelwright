@@ -921,6 +921,8 @@ export interface RecorderDeps {
   crashBlackbox?: boolean
   /** Override crash heartbeat cadence in ms (defaults to 2000 ms). */
   heartbeatMs?: number
+  /** Defer non-critical breadcrumb writes and DOM HUD layout reads off rAF via `setTimeout(..., 0)` (defaults to true when using real `localStorage`, false for injected test storage). */
+  deferPeriodic?: boolean
   /** Combined WASM + GPU memory budget in bytes for Safari/iPhone `memory_pressure` checks when `performance.memory` is absent (#395). */
   memoryBudgetBytes?: number
   /** Optional Web Locks adapter for live-tab detection (defaults to `navigator.locks` when available; `null` disables, #395). */
@@ -1135,6 +1137,43 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   /** What the last breadcrumb counted (Wasm + GPU bytes), and when the count was last looked at. */
   let crumbMemoryBytes = 0
   let lastMemoryWatchMs = -Infinity
+  const deferBreadcrumb = typeof setTimeout === 'function' && (deps.deferPeriodic ?? !deps.storage)
+  let breadcrumbTimer: ReturnType<typeof setTimeout> | null = null
+  let hudLayoutTimer: ReturnType<typeof setTimeout> | null = null
+  const clearDeferredTimers = () => {
+    if (breadcrumbTimer !== null) { clearTimeout(breadcrumbTimer); breadcrumbTimer = null }
+    if (hudLayoutTimer !== null) { clearTimeout(hudLayoutTimer); hudLayoutTimer = null }
+  }
+  const scheduleBreadcrumb = () => {
+    if (!crashStorage || pageClosed || pageHidden) return
+    if (!deferBreadcrumb) {
+      writeBreadcrumb(false)
+      return
+    }
+    if (breadcrumbTimer !== null) return
+    breadcrumbTimer = setTimeout(() => {
+      breadcrumbTimer = null
+      if (!enabled || pageClosed || pageHidden) return
+      writeBreadcrumb(false)
+    }, 0)
+  }
+  const scheduleHudLayout = () => {
+    if (deps.hudLayout) {
+      checkHudLayout()
+      return
+    }
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
+    if (typeof setTimeout !== 'function') {
+      checkHudLayout()
+      return
+    }
+    if (hudLayoutTimer !== null) return
+    hudLayoutTimer = setTimeout(() => {
+      hudLayoutTimer = null
+      if (!enabled || pageClosed || pageHidden) return
+      checkHudLayout()
+    }, 0)
+  }
   let pageClosed = false
   let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
   let deviceLostInfo: { reason: string; message?: string } | null = null
@@ -1433,6 +1472,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   const writeBreadcrumb = (clean: boolean) => {
+    if (breadcrumbTimer !== null) { clearTimeout(breadcrumbTimer); breadcrumbTimer = null }
     if (!crashStorage) return
     if (pageClosed && !clean && !deviceLostInfo) return
     if (!clean) heartbeatSeq++
@@ -1478,7 +1518,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (IMMEDIATE_CRASH_EVENTS.has(kind)) {
       writeBreadcrumb(false)
     } else if (PROMPT_CRASH_EVENTS.has(kind) && performance.now() - lastHeartbeatWriteMs >= 250) {
-      writeBreadcrumb(false)
+      scheduleBreadcrumb()
     }
   }
 
@@ -1663,6 +1703,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     })
     window.addEventListener('pagehide', () => {
       pageClosed = true
+      clearDeferredTimers()
       dropTabLock()
       writeBreadcrumb(true)
       if (enabled && deps.endpointBase !== null && frames - lastFlushedFrames >= 30 && (frames > 60 || anomalies.length > 0)) {
@@ -2278,7 +2319,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     let layout: { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null = null
     if (deps.hudLayout) {
       layout = deps.hudLayout()
-    } else if (typeof document !== 'undefined' && !document.hidden) {
+    } else if (typeof document !== 'undefined' && !document.hidden && typeof document.getElementById === 'function' && typeof document.querySelectorAll === 'function') {
       // Skip while a mobile virtual keyboard or page scroll temporarily shifts fixed HUD chrome off-screen
       if (document.getElementById('ask')?.classList.contains('open')) return
       if (typeof window !== 'undefined') {
@@ -2586,8 +2627,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     get enabled() { return enabled },
     set enabled(v: boolean) {
       enabled = v
-      if (!v) dropTabLock()
-      else if (!pageClosed && !deviceLostInfo) acquireTabLock()
+      if (!v) {
+        clearDeferredTimers()
+        dropTabLock()
+      } else if (!pageClosed && !deviceLostInfo) acquireTabLock()
     },
 
     tag(name) {
@@ -2745,10 +2788,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
       // Low-frequency passive detectors: run at most one per frame (else-if) so 1 Hz pedestrian,
       // 0.5 Hz HUD layout (DOM reads), 0.2 Hz heap, and 0.5 Hz localStorage heartbeat never stack on one frame.
-      // When custom test hooks (`deps.hudLayout` / `deps.pedestrians`) are supplied in deterministic unit tests,
+      // When custom test hooks (`deps.hudLayout` / `deps.pedestrians` / `deps.storage`) are supplied in deterministic unit tests,
       // keep running them on the exact frame their period elapses.
-      const testHooks = Boolean(deps.hudLayout || deps.pedestrians)
-      let ranPeriodic = wantKey && !testHooks
+      const testHooks = Boolean(deps.hudLayout || deps.pedestrians || deps.storage)
+      let ranPeriodic = false
       if (gapMs > 1500) {
         pedTrack.clear()
         pedOverlapStreak.clear()
@@ -2763,7 +2806,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if ((!ranPeriodic || testHooks) && now - lastHudMs >= HUD_WATCH_MS) {
         lastHudMs = now
         ranPeriodic = true
-        checkHudLayout()
+        scheduleHudLayout()
       }
       if ((!ranPeriodic || testHooks) && now - lastMemMs >= MEM_WATCH_MS) {
         lastMemMs = now
@@ -2773,7 +2816,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (crashStorage && !pageClosed && !pageHidden && (!ranPeriodic || testHooks) && now - lastHeartbeatMs >= heartbeatIntervalMs) {
         lastHeartbeatMs = now
         ranPeriodic = true
-        writeBreadcrumb(false)
+        scheduleBreadcrumb()
       } else if (crashStorage && deps.crashState && !pageClosed && !pageHidden && (!ranPeriodic || testHooks) && now - lastMemoryWatchMs >= CRASH_MEMORY_WATCH_MS) {
         // Between heartbeats, a climb in what the crash box can see is written at once (#707).
         lastMemoryWatchMs = now

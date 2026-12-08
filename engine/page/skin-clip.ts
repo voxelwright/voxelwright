@@ -64,6 +64,8 @@ export interface StripSkinResult {
 export interface StripGlassResult extends StripSkinResult {
   /** Geometric centroid `[fx, fy, fz]` (in fine grid coordinates) for each shattered glass cluster. */
   centroids: [number, number, number][]
+  /** Tight fine-grid bounding box of the removed glass voxels, when `removedCount > 0`. */
+  dirty?: { low: [number, number, number]; size: [number, number, number] }
 }
 
 const finite = (v: number) => Number.isFinite(v)
@@ -399,6 +401,7 @@ export function stripPanelFromSkin(
   surface: Uint32Array | undefined,
   coarseBox: CoarseBox,
   minPaintGuard = 2,
+  precomputedOutside?: Uint8Array,
 ): StripSkinResult {
   const [w, h, d] = size
   const total = w * h * d
@@ -432,7 +435,7 @@ export function stripPanelFromSkin(
   // layer 1 = directly touching outside air / box edge (0 cells inward)
   // layer 2 = directly behind layer 1 (1 cell inward)
   // layer 0 = deep interior mechanical / chassis core (>= 2 cells inward from exterior -> preserved)
-  const outside = outsideAir(kinds, size)
+  const outside = precomputedOutside && precomputedOutside.length >= total ? precomputedOutside : outsideAir(kinds, size)
   const shellDepth = new Uint8Array(total)
   const strideY = w * d
 
@@ -696,6 +699,7 @@ export function stripWindowGlass(
   front: VehicleFront,
   zone: WindowZone,
   surface?: Uint32Array,
+  opts?: { readonly outside?: Uint8Array; readonly glass?: ArrayLike<number> },
 ): StripGlassResult {
   const [w, h, d] = size
   const total = w * h * d
@@ -718,20 +722,37 @@ export function stripWindowGlass(
   const glassIdx: number[] = []
   let aMin = Infinity, aMax = -Infinity, cMin = Infinity, cMax = -Infinity
   const strideY = w * d
-  for (let y = 0; y < h; y++) {
-    const yOff = y * strideY
-    for (let z = 0; z < d; z++) {
-      const row = yOff + z * w
-      for (let x = 0; x < w; x++) {
-        const i = row + x
-        if ((kinds[i] & 15) !== MAT_GLASS) continue
-        glassIdx.push(i)
-        const al = alongOf(x, z)
-        const ac = acrossOf(x, z)
-        if (al < aMin) aMin = al
-        if (al > aMax) aMax = al
-        if (ac < cMin) cMin = ac
-        if (ac > cMax) cMax = ac
+  const knownGlass = opts?.glass
+  if (knownGlass && knownGlass.length > 0) {
+    for (let g = 0; g + 2 < knownGlass.length; g += 3) {
+      const x = knownGlass[g], y = knownGlass[g + 1], z = knownGlass[g + 2]
+      if (x < 0 || x >= w || y < 0 || y >= h || z < 0 || z >= d) continue
+      const i = y * strideY + z * w + x
+      if ((kinds[i] & 15) !== MAT_GLASS) continue
+      glassIdx.push(i)
+      const al = alongOf(x, z)
+      const ac = acrossOf(x, z)
+      if (al < aMin) aMin = al
+      if (al > aMax) aMax = al
+      if (ac < cMin) cMin = ac
+      if (ac > cMax) cMax = ac
+    }
+  } else {
+    for (let y = 0; y < h; y++) {
+      const yOff = y * strideY
+      for (let z = 0; z < d; z++) {
+        const row = yOff + z * w
+        for (let x = 0; x < w; x++) {
+          const i = row + x
+          if ((kinds[i] & 15) !== MAT_GLASS) continue
+          glassIdx.push(i)
+          const al = alongOf(x, z)
+          const ac = acrossOf(x, z)
+          if (al < aMin) aMin = al
+          if (al > aMax) aMax = al
+          if (ac < cMin) cMin = ac
+          if (ac > cMax) cMax = ac
+        }
       }
     }
   }
@@ -742,7 +763,7 @@ export function stripWindowGlass(
   const cMid = 0.5 * (cMin + cMax)
   const cHalf = Math.max(0.05, 0.5 * (cMax - cMin))
 
-  const outside = outsideAir(kinds, size)
+  const outside = opts?.outside && opts.outside.length >= total ? opts.outside : outsideAir(kinds, size)
   const probeR = Math.max(1, Math.min(3, Math.round(per * 0.5)))
   // Initial per-voxel zone classification (1-based: 1..4 = zones 0..3, 0 = non-glass).
   const zoneMap = new Uint8Array(total)
@@ -838,6 +859,7 @@ export function stripWindowGlass(
   const carvedMask = new Uint8Array(total)
   const removedIndices: number[] = []
   const target = zone + 1
+  let minX = w, minY = h, minZ = d, maxX = -1, maxY = -1, maxZ = -1
 
   for (let g = 0; g < glassIdx.length; g++) {
     const i = glassIdx[g]
@@ -845,6 +867,16 @@ export function stripWindowGlass(
       outKinds[i] = 0
       carvedMask[i] = 1
       removedIndices.push(i)
+      const x = i % w
+      const rem = (i - x) / w
+      const z = rem % d
+      const y = (rem - z) / d
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
     }
   }
 
@@ -861,6 +893,7 @@ export function stripWindowGlass(
     ...(outSurface !== undefined ? { surface: outSurface } : {}),
     removedCount,
     centroids: clusterCentroids(removedIndices, carvedMask, size),
+    ...(removedCount > 0 ? { dirty: { low: [minX, minY, minZ], size: [maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1] } } : {}),
   }
 }
 

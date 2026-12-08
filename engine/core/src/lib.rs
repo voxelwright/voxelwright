@@ -2602,6 +2602,16 @@ pub extern "C" fn fine_faces_smooth_baked(w: usize, h: usize, d: usize, reach: u
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn fine_outside_air(w: usize, h: usize, d: usize) -> usize {
+    INSTANCE.with_borrow_mut(|i| fine::outside_air(&mut i.fine_buf, w, h, d))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fine_out_air_ptr() -> *const u8 {
+    INSTANCE.with_borrow(|i| i.fine_buf.out_air.as_ptr())
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn fine_decode_surface_b64() -> i32 {
     INSTANCE.with_borrow_mut(|i| fine::decode_surface_b64(&mut i.fine_buf))
 }

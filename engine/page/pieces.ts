@@ -1,4 +1,4 @@
-import { heroFaceCovered, releaseWornHero, type WornHero } from './hero-vehicle.ts'
+import { createHeroFaceCoverer, hasHeroCockpit, hasHeroEngineBay, releaseWornHero, type WornHero } from './hero-vehicle.ts'
 // A body on its way (#140, #146). While it moves it is not cells of the world, so the rays do
 // not see it: it is drawn as its outside faces, rows of them merged in the core, over the
 // marched picture and tested against its depth. The faces are sent to the GPU once; each frame
@@ -1651,10 +1651,14 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
     }
     boxes.push(x0, y0, z0, x1, y1, z1)
   }
-  const hasSplit = !!heroPiece || spheres.length > 0 || boxes.length > 0
+  const coverer = heroPiece ? createHeroFaceCoverer(heroPiece) : null
+  if (coverer?.allCovered && openings.length === 0) {
+    return { sorted: new Uint32Array(0), count: 0, glass: 0, hasLamp: false }
+  }
+  const hasSplit = coverer !== null || spheres.length > 0 || boxes.length > 0
   const needsSplit = (a: number, b: number): boolean => {
     const long = (b & 255) || 1
-    if (heroPiece) return true
+    if (coverer !== null) return true
     if (long <= 1 && !boxes.length) return false
     const sx = a & 1023, sy = (a >>> 10) & 1023, sz = (a >>> 20) & 1023
     const axis = (b >>> 8) & 3
@@ -1735,7 +1739,7 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
       for (let k = 0; k < long; k++) {
         // Along x for faces that look along y or z, along z for those that look along x (pieces.ts `vs`).
         const start = axis === 0 ? a + (k << 20) : a + k
-        if (heroPiece && heroFaceCovered(heroPiece, start & 1023, (start >>> 10) & 1023, (start >>> 20) & 1023, axis, (b >>> 10) & 1, mat)) continue
+        if (coverer !== null && (coverer.allCovered || coverer.covered(start & 1023, (start >>> 10) & 1023, (start >>> 20) & 1023, axis, (b >>> 10) & 1, mat))) continue
         if (openings[0]?.removed.has(start) || openings[1]?.removed.has(start)) continue
         sorted[at * 6] = start >>> 0; sorted[at * 6 + 1] = ((b & ~255) | 1) >>> 0
         if (smooth) {
@@ -2019,7 +2023,15 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   interface Faces { faces: GPUBuffer; first: number; count: number; glass: number; hasLamp: boolean; slab?: FaceSlab; slabSize?: number }
   interface Shared extends Faces { users: number }
   interface Held extends Piece {
-    bent?: { state?: DeformState; revision?: number; hero?: WornHero; nose?: CrashOpening; mesh: Faces; usedAt: number }
+    bent?: {
+      state?: DeformState
+      revision?: number
+      hero?: WornHero
+      nose?: CrashOpening
+      mesh: Faces
+      sharedHero?: { map: Map<string, Shared>; key: string; held: Shared }
+      usedAt: number
+    }
     faces: GPUBuffer
     first: number
     count: number
@@ -2091,21 +2103,72 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     // bound earlier in the same encoder (e.g. `castShadows` before `prepare`) is never destroyed before submit (#544).
     else queueMicrotask(() => deferDestroy(held.faces))
   }
+  const releaseBent = (piece: Held) => {
+    const bent = piece.bent
+    if (!bent) return
+    piece.bent = undefined
+    if (bent.sharedHero) {
+      const { map, key, held } = bent.sharedHero
+      if (--held.users === 0) {
+        release(held)
+        if (map.get(key) === held) map.delete(key)
+      }
+      return
+    }
+    release(bent.mesh)
+  }
+  /** Intact hero-filtered face buffers shared across cars of the same model/config (`(orig.kinds, born.faces, key)`). */
+  const commonHero = new WeakMap<Uint16Array, WeakMap<Uint32Array, Map<string, Shared>>>()
+  const heroShareKey = (piece: Held, hero: WornHero): string | null => {
+    if (hero.hulk || hero.ejected || hero.planes.length > 0 || hero.live) return null
+    const to = piece.texOffset
+    return `${hasHeroEngineBay(hero) ? 1 : 0}:${hasHeroCockpit(hero) ? 1 : 0}:${Math.round((hero.original.cabinSill ?? 0) * 100)}:${to ? `${to[0]},${to[1]},${to[2]}` : '0,0,0'}`
+  }
+  const heroShareMap = (kinds: Uint16Array, faces: Uint32Array): Map<string, Shared> => {
+    let byFaces = commonHero.get(kinds)
+    if (!byFaces) commonHero.set(kinds, (byFaces = new WeakMap()))
+    let byKey = byFaces.get(faces)
+    if (!byKey) byFaces.set(faces, (byKey = new Map()))
+    return byKey
+  }
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
-  const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now()): Faces => {
+  const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now(), budget?: { remaining: number }): Faces => {
     const state = piece.deform
     if (!state?.dentCount && !piece.hero) {
-      if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
+      if (piece.bent) releaseBent(piece)
       return piece
     }
     const nose = (state?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined
     if (piece.bent && bentMeshStale(piece.bent, piece.hero, state, nose)) {
-      release(piece.bent.mesh)
-      piece.bent = undefined
+      releaseBent(piece)
     }
     if (!piece.bent) {
-      if (!allowUpload) return piece
-      piece.bent = { state, revision: state?.revision, hero: piece.hero, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false, piece.hero ? piece : undefined), usedAt: nowMs }
+      const hero = piece.hero
+      if (hero && !nose) {
+        const key = heroShareKey(piece, hero)
+        if (key !== null) {
+          const map = heroShareMap(hero.original.kinds, piece.born.faces)
+          let shared = map.get(key)
+          if (shared) {
+            shared.users++
+            piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map, key, held: shared }, usedAt: nowMs }
+            return shared
+          }
+          if (!allowUpload || (budget && budget.remaining <= 0)) {
+            return { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false }
+          }
+          if (budget) budget.remaining--
+          shared = { ...upload(piece.born, undefined, [], false, piece), users: 1 }
+          map.set(key, shared)
+          piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map, key, held: shared }, usedAt: nowMs }
+          return shared
+        }
+      }
+      if (!allowUpload || (budget && budget.remaining <= 0)) {
+        return hero ? { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false } : piece
+      }
+      if (budget) budget.remaining--
+      piece.bent = { state, revision: state?.revision, hero, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false, hero ? piece : undefined), usedAt: nowMs }
     } else if (allowUpload) {
       piece.bent.usedAt = nowMs
     }
@@ -2260,7 +2323,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           piece.skin = undefined
           piece.opening = undefined
           piece.cracks = undefined
-          if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
+          if (piece.bent) releaseBent(piece)
           if (--piece.held.users === 0) {
             release(piece.held)
             if (common.get(piece.born.faces) === piece.held) common.delete(piece.born.faces)
@@ -2275,7 +2338,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const piece = p as Held
       if (!live.has(piece) || piece.held.users !== 1 || common.get(piece.born.faces) === piece.held) return
       release(piece.held)
-      if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
+      if (piece.bent) releaseBent(piece)
       piece.born.faces = faces
       piece.born.smooth = smooth
       piece.held = { ...upload(piece.born, undefined, [], false), users: 1 }
@@ -2408,11 +2471,12 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let glassPieces = 0
 
       const sweepBent = DEVICE === 'phone' && minYCells === undefined
+      const uploadBudget = { remaining: 1 }
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
         if (!piece.cell || !piece.count || piece.meshDrawn) {
-          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) { release(piece.bent.mesh); piece.bent = undefined }
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) releaseBent(piece)
           continue
         }
         if (minYCells !== undefined && piece.pos[1] < minYCells) {
@@ -2451,7 +2515,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         }
 
         if (!testFrustum6(cx, cy, cz, rad, minX, minY, minZ, maxX, maxY, maxZ)) {
-          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) { release(piece.bent.mesh); piece.bent = undefined }
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) releaseBent(piece)
           culled++
           continue
         }
@@ -2511,7 +2575,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
         if (prevVP) f.set(prevVP, tOff + 16)
         else f.fill(0, tOff + 16, tOff + 32)
-        const faces = facesOf(piece, true, t0)
+        const faces = facesOf(piece, true, t0, uploadBudget)
         if (faces.glass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
