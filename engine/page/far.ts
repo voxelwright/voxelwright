@@ -71,7 +71,7 @@ struct V {
 // run on from one to the next); its turn, a column at a time.
 // A landmark's section (whole 1) has every face drawn, each at least a pixel across. A tree's crown (whole 2) is
 // leaf: by night it takes the city's glow and the street's lamps (LEAF_NIGHT).
-struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, pad3: f32, c2: vec3f, pad4: f32 }
+struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Style { size: vec4f, glass: vec4f }
 struct Styles { s: array<Style, 16> }
 @group(0) @binding(0) var<uniform> v: V;
@@ -202,8 +202,14 @@ fn ours(in: Out) -> bool {
   let stepAlong = fwidth(dot(in.seen, v.forward));
   // Where the world was changed, the cells hold the change, however far off.
   if (edited(in.seen)) { return false; }
+  // Smooth 0.35 s screen-space IGN dissolve-in when a newly streamed far-model tile or finer detail band arrives.
+  if (b.born > 0.0 && v.light.w > 0.0) {
+    let age = (v.light.w - b.born) / 0.35;
+    if (age < 1.0 && handoverIgn(in.pos.xy + vec2f(f32((in.id ^ b.nth) & 31u) * 7.0, 0.0)) > max(age, 0.0)) { return false; }
+  }
   let dist = length(in.seen);
-  let reach = reachAt(in.seen, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
+  let baseReach = reachAt(in.seen, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
+  let reach = select(baseReach, ditherReach(baseReach, in.pos.xy), v.light.w > 0.0);
   let z = textureLoad(marched, vec2i(in.pos.xy), 0);
   if (z >= 1.0) { return dist >= reach; }
   let along = dot(in.seen, v.forward);
@@ -213,7 +219,9 @@ fn ours(in: Out) -> bool {
   // model's to add: up Grant Ave, past where the far model begins 100 m off, the march had handed the street over and
   // the far model drew a building's columns 15 m off across it.
   let metAt = in.seen * (met / max(along, 1e-3));
-  if (dist < reach && (dist < reach * 0.9 || length(metAt) < reachAt(metAt, v.reach, v.wedge, v.bear, v.keep0, v.keep1))) { return false; }
+  let metBaseReach = reachAt(metAt, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
+  let metReach = select(metBaseReach, ditherReach(metBaseReach, in.pos.xy), v.light.w > 0.0);
+  if (dist < reach && (dist < reach * 0.9 || length(metAt) < metReach)) { return false; }
   // Nearer than what the march met by more than a pixel's step of this face's depth. The march's rays move by TAA's
   // sub-pixel jitter each frame and these faces do not: where a far roof lies level with the cells' roof, a plain
   // "nearer" went to one and then the other as the jitter moved, and the roof flickered between the two. Level, the
@@ -1047,12 +1055,13 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
           device.queue.writeBuffer(buffer, 0, faces)
           mark(FAR_UPLOAD)
+          const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
           const sections = head.sections.map((s) => {
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
             secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
-            secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
+            secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = bornSec
             secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
             const slot = allocBlock(secBytes)
             // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
@@ -1177,6 +1186,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const defaultFarthest = conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || conn?.effectiveType === '3g' ? 6_000 : TIER === 'phone' ? 8_000 : 16_000
   /** How far past the reach a tile is still drawn, metres. */
   const FURTHEST = bounded(query.get('farthest'), defaultFarthest, 100, 50_000)
+  const startPerf = performance.now()
   let frame = 0
   let whole = true
   /** Until `shown` only the landing's cut of the view is fetched (`ready` says when it is here); then what the view needs; after `left`, the rest. */
@@ -1457,8 +1467,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         fetchWant.push(w)
       }
     }
+    const baseMaxComing = TIER === 'phone' ? 6 : 12
+    const maxComing = first && fetchWant.length > 0 && fetchWant.every((w) => w.band < 0) ? Math.max(baseMaxComing, fetchWant.length) : baseMaxComing
     const needsVisibleFinerReclaim = minMissingFiner < Infinity && fetchWant.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)
-    if (stats.coming < 6 && needsVisibleFinerReclaim) {
+    if (stats.coming < baseMaxComing && needsVisibleFinerReclaim) {
       const evictable: { t: Tile; h: Held; k: number; tier: 0 | 1 | 2; band: number; dist: number; used: number; faces: number }[] = []
       const phoneBaseStaleMs = 8_000
       const phoneBaseFarCells = 25_000
@@ -1483,13 +1495,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       : seenMissingBase
     // All landing-cut slices share one deduplicated `landing.pack` HTTP fetch and pace GPU uploads via `withUploadSlot`,
     // so admit them in one pass instead of stalling across 10+ full-screen render frames (#840).
-    const maxComing = first && fetchWant.length > 0 && fetchWant.every((w) => w.band < 0) ? Math.max(6, fetchWant.length) : 6
     const plan = planFarFetches(fetchWant, held, comingFaces, stats.coming, BUDGET, effMissingBase, seenComing, minMissingFiner, maxComing, unseenBudget)
     for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
-    // While concurrency is saturated (`stats.coming >= 6`) and a visible finer band still waits on reclaim headroom, keep
+    // While concurrency is saturated (`stats.coming >= baseMaxComing`) and a visible finer band still waits on reclaim headroom, keep
     // `whole = false` until a fetch slot opens and reclaim runs (#544).
-    whole = plan.whole && !(stats.coming >= 6 && needsVisibleFinerReclaim)
+    whole = plan.whole && !(stats.coming >= baseMaxComing && needsVisibleFinerReclaim)
     // Over the budget: drop stale bands first, then finest out-of-view / furthest bands, then furthest out-of-view band 0
     // (and on phones, horizon band-0 tiles past 2.5 km when wide panoramas still exceed BUDGET, trimmed down to 95% with
     // fetch admission gated at 90% so evicted horizon tiles never oscillate, #83, #255, #544).
@@ -1567,7 +1578,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     } else {
       uBuf[20] = 0; uBuf[21] = 0; uBuf[22] = 0; uBuf[23] = 0; uBuf[24] = 0; uBuf[25] = 0; uBuf[26] = 0; uBuf[27] = 0
     }
-    uBuf[28] = 1 + (light.fill - 1) * fair; uBuf[29] = 1 + (light.gain - 1) * fair; uBuf[30] = photoFit; uBuf[31] = 0
+    uBuf[28] = 1 + (light.fill - 1) * fair; uBuf[29] = 1 + (light.gain - 1) * fair; uBuf[30] = photoFit; uBuf[31] = !clear && !exact ? Math.max(0.01, (nowPerf - startPerf) * 0.001) : 0
     if (kept && wedge) {
       uBuf[32] = kept[0] - ex; uBuf[33] = kept[1] - ey; uBuf[34] = kept[2] - ez; uBuf[35] = 0
       uBuf[36] = kept[3] - ex; uBuf[37] = kept[4] - ey; uBuf[38] = kept[5] - ez; uBuf[39] = 1
@@ -1641,7 +1652,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     out.setPipeline(pipeline)
     out.setBindGroup(0, bind)
     let faces = 0, sections = 0, drawn = 0
-    const cutReach = wedge ? near : reach
+    const rawCutReach = wedge ? near : reach
+    const cutReach = Math.max(0, rawCutReach - (rawCutReach >= 500 ? Math.min(250, rawCutReach * 0.05) : 0))
     const inv10Focal = self.detail / (10 * focal)
     for (let ti = 0; ti < tiles.length; ti++) {
       const t = tiles[ti]

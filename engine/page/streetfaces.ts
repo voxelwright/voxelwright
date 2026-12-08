@@ -75,8 +75,8 @@ function handle(data: AskMsg) {
 
   const { runs, kinds, size } = data
   if (!size) { worker.postMessage({ key, error: 'asked with no size' }); return }
-  // Zero-copy Wasm decode + face meshing when runs are sent and raw cells aren't requested.
-  if (!data.raw && !data.cells && runs !== undefined && kinds) {
+  // Zero-copy Wasm decode + face meshing when runs are sent and neither raw cells nor wheel-well carving are requested.
+  if (!data.raw && !data.cells && !data.carve && runs !== undefined && kinds) {
     const surfaceB64 = typeof data.surface === 'string' ? data.surface : undefined
     const fast = wasmUnrunAndFaces(runs, size, kinds, data.reach, surfaceB64)
     if (fast) {
@@ -117,16 +117,49 @@ function handle(data: AskMsg) {
     worker.postMessage({ key, cells }, [cells.buffer])
     return
   }
-  let filled = 0
-  for (let i = 0; i < cells.length; i++) if (cells[i]) filled++
-  if (data.reach) {
-    const surfacePairs = data.surface ? (typeof data.surface === 'string' ? decodeSurface(data.surface) : data.surface) : null
-    const made = facesWithSmooth(cells, size, data.reach, surfacePairs)
-    worker.postMessage({ key, faces: made.faces, smooth: made.smooth, filled }, [made.faces.buffer, made.smooth.buffer])
-    return
+  // Wheel-well carving for sleeping non-mesh cars' finest exterior LOD so waking/sleeping never pops wheels.
+  let meshCells = cells
+  let meshSurface: Uint32Array | null = null
+  let wheelProfile: WheelProfile | undefined
+  let carvedTemp = false
+  if (data.carve) {
+    const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+    const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
+      ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
+    const rawSurface = surface ? decodeSurface(surface) : null
+    try {
+      const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+      if (carved) {
+        meshCells = carved.kinds
+        meshSurface = carved.surface ?? null
+        wheelProfile = carved.profile
+        carvedTemp = true
+      }
+    } finally {
+      if (rawSurface) releaseBuffer(rawSurface.buffer)
+      if (uncarved !== cells) releaseBuffer(uncarved.buffer)
+    }
   }
-  const made = faces(cells, size)
-  worker.postMessage({ key, faces: made, filled }, [made.buffer])
+  try {
+    let filled = 0
+    for (let i = 0; i < meshCells.length; i++) if (meshCells[i]) filled++
+    if (data.reach) {
+      const surfacePairs = meshSurface ?? (data.surface ? (typeof data.surface === 'string' ? decodeSurface(data.surface) : data.surface) : null)
+      const made = facesWithSmooth(meshCells, size, data.reach, surfacePairs)
+      worker.postMessage(
+        { key, faces: made.faces, smooth: made.smooth, filled, ...(wheelProfile ? { wheelProfile } : {}) },
+        [made.faces.buffer, made.smooth.buffer],
+      )
+      return
+    }
+    const made = faces(meshCells, size)
+    worker.postMessage({ key, faces: made, filled, ...(wheelProfile ? { wheelProfile } : {}) }, [made.buffer])
+  } finally {
+    if (carvedTemp) {
+      releaseBuffer(meshCells.buffer)
+      if (meshSurface) releaseBuffer(meshSurface.buffer)
+    }
+  }
 }
 
 self.onmessage = (e: MessageEvent<AskMsg | { wasm?: WebAssembly.Module | null }>) => {

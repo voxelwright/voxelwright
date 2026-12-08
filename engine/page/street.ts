@@ -16,7 +16,7 @@
 // Lengths are the world's finest cells (10 cm); time is seconds.
 import { parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
-import { createStreetMesh, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
+import { createStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
 import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
 import { rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
@@ -249,7 +249,7 @@ const mix = (a: number, b: number) => (Math.imul(a | 0, 73856093) ^ Math.imul(b 
 const idSeed = (n: number) => mix(n % 2147483647, Math.floor(n / 2147483647))
 
 /** Cars are drawn this far off, and driven round the eye this far; parked ones are set down this far. */
-const DRAWN = 3600, DRIVEN = 2600, PARKED = 2200, CURVE = 60
+const DRAWN = 3600, DRIVEN = 2600, PARKED = DEVICE === 'phone' ? 2200 : 2800, CURVE = 60
 /** The Broadway Tunnel's OSM way (8921175): dug as twin bores where the land has them (`bay_tunnel_y`), so its road
  * is open to cars and to the city's router, unlike every other tunnel (#352). */
 export const BROADWAY_BORE_WAY = 8921175
@@ -3501,7 +3501,9 @@ export function street(o: {
     if (protectKey) activeFaceScratch.add(protectKey)
     return activeFaceScratch
   }
+  const carvedProfiles = new Map<string, WheelProfile>()
   const noteFaceEvicted = (k: string, now: number) => {
+    carvedProfiles.delete(k)
     if (DEVICE !== 'phone') return
     evictedFaceUntil.set(k, now + 5000)
     if (evictedFaceUntil.size > 128) {
@@ -3588,6 +3590,8 @@ export function street(o: {
     if (look) {
       faces.delete(e.data.key)
       evictedFaceUntil.delete(e.data.key)
+      if (e.data.wheelProfile) carvedProfiles.set(e.data.key, e.data.wheelProfile)
+      else carvedProfiles.delete(e.data.key)
       faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth })
       trimFaces(e.data.key)
     } else if (faces.get(e.data.key) === 'asked') {
@@ -3636,6 +3640,7 @@ export function street(o: {
     }
   }
   const enqueueModelWarm = (m: Model) => {
+    if (streetMeshOn() && DEVICE !== 'phone' && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
     const ext = lods(m)
     if (!ext.length) return
     // On phones warm only one exterior LOD and one paint so boot stays well inside `BUDGET.maxStreetFaces` (#255).
@@ -3690,8 +3695,12 @@ export function street(o: {
       faces.set(key, 'asked')
       asking++
       const l = m.looks[i]
+      // Carve wheel wells on sleeping non-mesh cars' finest exterior LOD so 3D wheels draw before wake
+      // and waking/sleeping never pops between static voxel wheels and 3D alloy wheels (zero extra VRAM).
+      const ext = lods(m)
+      const carveSleeping = !m.heroMesh && ext.length > 0 && i === ext[ext.length - 1].i ? carveSpecOf(m, i) : undefined
       try {
-        maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: Math.max(2, Math.round((5 * l.per) / 4)), ...(l.surface ? { surface: l.surface } : {}) })
+        maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: Math.max(2, Math.round((5 * l.per) / 4)), ...(l.surface ? { surface: l.surface } : {}), ...(carveSleeping ? { carve: carveSleeping } : {}) })
       } catch {
         faces.delete(key)
         asking = Math.max(0, asking - 1)
@@ -3981,8 +3990,20 @@ export function street(o: {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2], ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
       if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long && lod.length) {
-        const medDist = DEVICE === 'phone' ? 450 : 900
-        wantIdx = d < 200 ? lod.length - 1 : d < medDist ? Math.min(lod.length - 1, 1) : 0
+        const fineDist = DEVICE === 'phone' ? 280 : 450
+        const medDist = DEVICE === 'phone' ? 550 : 1300
+        const curIdx = c.shown ? lod.findIndex((x) => `${x.i}` === c.shown) : -1
+        const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
+        const medExit = curIdx >= 1 ? medDist + 100 : medDist
+        wantIdx = d < fineExit ? lod.length - 1 : d < medExit ? Math.min(lod.length - 1, 1) : 0
+        // On constrained devices, a hero-mesh car already drawn by streetMesh only uses its voxel piece for shadows;
+        // keep it on lod[0] so it never occupies heavyFaceCap slots needed by non-mesh vehicles.
+        if (DEVICE === 'phone' && c.model.heroMesh && streetMeshOn() && c.piece?.meshDrawn) wantIdx = 0
+        // Prefetch the next finer LOD before crossing the switch distance so exterior resolution upgrades silently.
+        if (wantIdx < lod.length - 1 && !(DEVICE === 'phone' && c.model.heroMesh && streetMeshOn() && c.piece?.meshDrawn)) {
+          const prefetchAt = wantIdx === 0 && lod.length > 2 ? medDist + 200 : fineDist + 160
+          if (d < prefetchAt) bornOf(c.model, c.paint, lod[wantIdx + 1].i)
+        }
       }
     }
     // The finest that is made, by way of coarser ones while it is made.
@@ -4087,15 +4108,15 @@ export function street(o: {
   const headsShown = new Set<NonNullable<(typeof heads)[number]>>()
   const headsSeenScratch = new Set<NonNullable<(typeof heads)[number]>>()
   const HEAD_FRONT = { front: 0 } as Model
-  /** The heads within 120 m and in view, each showing its road's lights as they are now. */
+  /** The heads within 220 m (140 m phone) and in view, each showing its road's lights as they are now. */
   const showHeads = (view: View, t: number) => {
-    const eye = view.eye, R = 1200, R2 = R * R, seen = headsSeenScratch
+    const eye = view.eye, R = DEVICE === 'phone' ? 1400 : 2200, R2 = R * R, keepR2 = (R + 150) * (R + 150), seen = headsSeenScratch
     seen.clear()
-    for (let gx = Math.floor((eye[0] - R) / GRID); gx <= Math.floor((eye[0] + R) / GRID); gx++) for (let gz = Math.floor((eye[2] - R) / GRID); gz <= Math.floor((eye[2] + R) / GRID); gz++) for (const i of headGrid.get(cell(gx, gz)) ?? []) {
+    for (let gx = Math.floor((eye[0] - (R + 150)) / GRID); gx <= Math.floor((eye[0] + (R + 150)) / GRID); gx++) for (let gz = Math.floor((eye[2] - (R + 150)) / GRID); gz <= Math.floor((eye[2] + (R + 150)) / GRID); gz++) for (const i of headGrid.get(cell(gx, gz)) ?? []) {
       const h = heads[i]
       if (!h) continue
       const dx = h.x - eye[0], dz = h.z - eye[2]
-      if (dx * dx + dz * dz > R2) continue
+      if (dx * dx + dz * dz > (h.piece ? keepR2 : R2)) continue
       const r = roads.get(h.key)
       if (!r) continue
       const ahead = dx * view.forward[0] + dz * view.forward[2]
@@ -4237,13 +4258,16 @@ export function street(o: {
       })
     }
     const seen = new Set<number>()
-    for (let gx = Math.floor((eye[0] - PARKED) / GRID); gx <= Math.floor((eye[0] + PARKED) / GRID); gx++) for (let gz = Math.floor((eye[2] - PARKED) / GRID); gz <= Math.floor((eye[2] + PARKED) / GRID); gz++) {
+    const parkedKeep = PARKED + 300
+    for (let gx = Math.floor((eye[0] - parkedKeep) / GRID); gx <= Math.floor((eye[0] + parkedKeep) / GRID); gx++) for (let gz = Math.floor((eye[2] - parkedKeep) / GRID); gz <= Math.floor((eye[2] + parkedKeep) / GRID); gz++) {
       for (const i of slotGrid.get(cell(gx, gz)) ?? []) {
         const s = slots.get(i)
-        if (!s || Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i) || takenSlots.has(s.key)) continue
+        if (!s || gone.has(i) || takenSlots.has(s.key)) continue
+        const existing = parked.get(i)
+        const dSlot = Math.hypot(s.x - eye[0], s.z - eye[2])
+        if (dSlot > (existing ? parkedKeep : PARKED)) continue
         seen.add(i)
         const isFine = o.fine ? o.fine(s.x, s.z) : true
-        const existing = parked.get(i)
         if (existing) {
           if (!existing.fineGround && !existing.thing && !existing.waking && isFine) {
             settle(existing, true)
@@ -4347,7 +4371,11 @@ export function street(o: {
       const got = looks[k]
       const pre = made[k]!
       let carvedFallback: Uint16Array | undefined
-      if (got.wheelProfile) {
+      if (got.wheelProfile && carvedProfiles.has(`${m.id}/${c.paint}/${i}`)) {
+        // The sleeping look's faces are already wheel-well carved: register them directly for the carved cells so wake
+        // reuses the identical GPU mesh buffer with zero re-mesh stutter or visual pop.
+        o.faces?.(got.cells, l.size, pre)
+      } else if (got.wheelProfile) {
         let preKey = preFallbackKeys.get(pre)
         if (!preKey) {
           preKey = new Uint16Array(0)
@@ -7359,25 +7387,43 @@ export function street(o: {
       meshShown.length = 0
       meshWheelList.length = 0
       const mesh = streetMesh
-      if (!mesh) return meshShown
       const meshOn = streetMeshOn()
+      const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
       for (const c of drawn) {
         const p = c.piece, m = c.model, motor = m.motor
         if (!p) continue
         const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
-        const type = meshOn && motor && m.heroMesh ? mesh.type(m, c.paint) : undefined
-        const isParked = c.kind === 'parked' && !c.driven && c.racer === undefined
-        const pose = type && motor && streetMeshWanted(true, d) ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive) }) : undefined
-        p.meshDrawn = !!pose
-        if (!pose || !type || !motor) {
-          if (!meshOn || d > STREET_MESH_DIST * 1.25) mesh.release(c.id)
-          continue
+        if (mesh && meshOn && motor && m.heroMesh) {
+          // Prewarm hero mesh skins & paint ahead of entry distance so cars never pop from voxels to mesh in view.
+          if (d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
+          const type = mesh.type(m, c.paint)
+          const isParked = c.kind === 'parked' && !c.driven && c.racer === undefined
+          const pose = type && streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
+            ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive) })
+            : undefined
+          p.meshDrawn = !!pose
+          if (pose && type) {
+            meshShown.push(pose)
+            // Its wheels as wheels.ts poses a living car's: the middle of its foot is `pos`, so `bornCom` is that middle.
+            meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+              bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
+              look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}) })
+            continue
+          }
+          if (d > meshMaxDist * 1.35) mesh.release(c.id)
+        } else {
+          if (p.meshDrawn) p.meshDrawn = false
+          if (mesh && !meshOn) mesh.release(c.id)
         }
-        meshShown.push(pose)
-        // Its wheels as wheels.ts poses a living car's: the middle of its foot is `pos`, so `bornCom` is that middle.
-        meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
-          bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-          look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}) })
+        // Sleeping non-mesh car drawn with its wheel-well-carved finest exterior LOD: give it 3D wheels before wake.
+        if (motor && c.shown) {
+          const carvedProfile = carvedProfiles.get(`${m.id}/${c.paint}/${c.shown}`)
+          if (carvedProfile) {
+            meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+              bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
+              look: motor.wheels, hasFine: true, profile: carvedProfile })
+          }
+        }
       }
       return meshShown
     },

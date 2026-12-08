@@ -79,6 +79,10 @@ export const setFetchTimeout = (ms: number) => { fetchTimeout = ms }
 let taken: (core: object, x0: number, z0: number, size: number) => void = () => {}
 /** Registers a callback invoked when a core ingests a streamed Bay tile (`ground`), so callers (e.g. `mover.ts`) can regrow cached cells there (#398). */
 export function setTaken(fn: (core: object, x0: number, z0: number, size: number) => void): void { taken = fn }
+/** Told that a streamed Bay tile finished fetching on the page, so `World` can wake overlapping `lacking` columns immediately. */
+let tileArrived: (level: number, x0: number, z0: number, size: number) => void = () => {}
+/** Registers a callback invoked whenever a Bay tile finishes fetching and enters `bytesHeld` on the page. */
+export function setTileArrived(fn: (level: number, x0: number, z0: number, size: number) => void): void { tileArrived = fn }
 /** Where tiles that did not come are not asked for again until a while has passed (the world's process, `hold`): by `level/key`, until when (Infinity: still on its way after it was given up on). */
 const resting = new Map<string, number>()
 /** How long each tile that did not come rests next time: doubled each time it fails again, up to a minute. */
@@ -1556,6 +1560,9 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
     entry.size = body?.byteLength ?? 0
     heldTotal += entry.size
     trimHeld(entry)
+    const parts = key.split('_')
+    const tx = Number(parts[0]), tz = Number(parts[1]), sz = source.levels[level]?.size ?? 0
+    if (sz > 0 && Number.isFinite(tx) && Number.isFinite(tz)) tileArrived(level, tx * sz, tz * sz, sz)
     return { body, release }
   } catch (e) {
     // Not kept: the next core to want it asks again.

@@ -74,7 +74,7 @@ import { far as farOf, samePath } from './far.ts'
 import { unseen } from './landing-view.ts'
 import type { fog as fogFn } from './fog.ts'
 import type { eggSky as eggSkyFn } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, capCanvasSize, CATENARY_WIRES_ON, compileCore, DEVICE, HOLD, setBudgetTier, TIER, TOUCH_ONLY, trackEye, holds, heroes as landmarksOf, mapData, overheadWires, overheadWiresRevision, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, capCanvasSize, CATENARY_WIRES_ON, compileCore, DEVICE, HOLD, setBudgetTier, TIER, TOUCH_ONLY, trackEye, holds, heroes as landmarksOf, mapData, overheadWires, overheadWiresRevision, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, setTileArrived, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import type { AutoSettlerSample, GpuRates, MemoryTier } from './auto-detect.ts'
 import { createAutoDetectController, resolveBootAutoDetect, type AutoDetectController } from './auto-detect-runtime.ts'
 import { probeGpuCapacity } from './gpu-probe.ts'
@@ -160,8 +160,9 @@ const headingQuat = (front: number, heading: number): [number, number, number, n
   return [0, Math.sin((own - heading) * 0.5), 0, Math.cos((own - heading) * 0.5)]
 }
 const POLISHED_BIT = 128
-// Sleeping street cars of a mesh model draw their hero mesh (#584, street-mesh.ts): off unless `?streetMesh=1`.
-let streetMeshFlag = query.get('streetMesh') === '1'
+// Sleeping street cars of a mesh model draw their hero mesh by default on all devices (#584, street-mesh.ts; `?streetMesh=0` opts out).
+// Unconstrained desktops draw them out to 160 m (`STREET_MESH_DIST`); constrained iOS/iPadOS/mobile devices draw them out to 100 m (`STREET_MESH_CONSTRAINED_DIST`).
+let streetMeshFlag = query.get('streetMesh') !== '0'
 let streetMeshMod: typeof import('./street-mesh.ts') | null = null
 const streetMeshOn = () => (streetMeshMod ? streetMeshMod.streetMeshOn() : streetMeshFlag)
 const setStreetMesh = (on: boolean) => { streetMeshFlag = on; streetMeshMod?.setStreetMesh(on) }
@@ -173,8 +174,8 @@ const nearestPosed = <T extends { pos: readonly number[] }>(posed: readonly T[],
   }
   return best
 }
-/** With `streetMesh` on, how many hero cars nearest the eye keep see-through glass (`?heroGlassMax=`). */
-const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? 6) || 0)
+/** With `streetMesh` on, how many hero cars nearest the eye keep see-through glass (`?heroGlassMax=`; 3 on constrained iOS/iPadOS/mobile, 6 on desktop). */
+const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? (phone ? 3 : 6)) || 0)
 // An unknown `?crashMode=` keeps the default rather than stopping the page.
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 /** The world's pool of cells on the GPU (MiB) and its makers of sectors are sized inside `main()` after hardware/preset auto-detect (#81, #811). */
@@ -513,13 +514,17 @@ async function main() {
   if (expectFar) {
     world.farFrom = world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
   }
-  const askNowPinned = query.get('asknow') === '1'
-  world.leadAsks = query.get('nearlead') === '1'
-  // Keep workers fed immediately on answer while booting before `seen.near` (no edits yet, zero tidy cost); restored once `seen.near` clears.
-  world.askOnAnswer = true
   // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
   // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
   world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
+  // Keep workers fed as they answer on unconstrained desktops (where tidy runs off-thread) and lead asks along travel velocity
+  // so buildings stay at full detail ahead of the player at driving/flying speeds (`?asknow=0` / `?nearlead=0` opt out).
+  const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : world.tidyOnMakers
+  world.leadAsks = query.get('nearlead') !== '0'
+  // Keep workers fed immediately on answer while booting before `seen.near` (no edits yet, zero tidy cost); restored once `seen.near` clears.
+  world.askOnAnswer = true
+  // Wake any `lacking` columns immediately as soon as their Bay tile finishes fetching on the page.
+  setTileArrived((_lvl, x0, z0, size) => world.wakeLacking(x0, z0, x0 + size, z0 + size))
   while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   const earlyAt = arrive
     ? arrive.at.map((c) => c / M)
@@ -2509,8 +2514,10 @@ async function main() {
       lap('street')
     }
     const worldEye = eyeFine(interiorSys?.streetAnchor ?? ahead ?? v.eye)
-    if (!seen.near && !podiumActive) {
-      world.setFrustum({ eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }, true)
+    if (!podiumActive) {
+      // Keep frustum-first column prioritization active after `seen.near` (`only = false`) so buildings in view always
+      // stream ahead of back-hemisphere columns while still streaming the full box around the camera.
+      world.setFrustum({ eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }, !seen.near)
     }
     world.update(worldEye)
     lap('update')
@@ -3522,8 +3529,13 @@ async function main() {
       loading.progress(fp.share)
       if (mainSurveyReady && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && fp.done) {
         seen.near = performance.now()
-        world.askOnAnswer = askNowPinned
-        world.setFrustum(null, false)
+        world.askOnAnswer = askNowDefault
+        world.setFrustum(
+          !podiumActive
+            ? { eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }
+            : null,
+          false,
+        )
         void afterDissolve.then(() => farModel.shown())
         nearPictured()
       }
@@ -4639,7 +4651,7 @@ async function main() {
       })
     }
     // Sleeping street cars drawn as their mesh have their wheels drawn as a living car's are (#584).
-    for (const w of streetMeshCars.length && streetLife ? streetLife.meshWheels() : []) out.push(w)
+    for (const w of streetLife ? streetLife.meshWheels() : []) out.push(w)
     return out
   }
   /** The top of what is under a place, looked for down from `y` (cells): a kerb, a roof, a bridge as well as the ground. */

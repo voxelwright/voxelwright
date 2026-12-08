@@ -15,8 +15,12 @@ import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheel-ca
 type V3 = [number, number, number]
 type Q = [number, number, number, number]
 
-/** A sleeping car draws its mesh within this distance of the eye (80 m), its voxel look (with its voxel wheels) beyond. */
-export const STREET_MESH_DIST = 800
+/** A sleeping car draws its mesh within this distance of the eye on unconstrained desktops (160 m), its voxel look beyond. */
+export const STREET_MESH_DIST = 1600
+/** Sleeping street-mesh distance on constrained devices (iOS/iPadOS/mobile: 100 m, plus hysteresis to 115 m and 140 m prewarm). */
+export const STREET_MESH_CONSTRAINED_DIST = 1000
+/** Hysteresis factor past `max` before releasing a sleeping car's mesh back to voxels, preventing boundary flicker. */
+export const STREET_MESH_HYSTERESIS = 1.15
 /** Wheel ids for sleeping cars, clear of living things' and chunks' ids (wheels.ts keys its state by id). */
 export const STREET_WHEEL_ID = 1 << 30
 
@@ -73,10 +77,11 @@ export function streetMeshPose(at: readonly number[], rot: Q, modelSize: readonl
 
 /**
  * Whether a sleeping car is drawn as its mesh this frame: the switch on, its model's skins ready, and the eye within
- * `STREET_MESH_DIST`. Pure, so the rule is tested without a GPU (engine/test/street-mesh.mjs).
+ * `max` (or `max * STREET_MESH_HYSTERESIS` while already drawn, to prevent boundary flicker). Pure, so the rule is
+ * tested without a GPU (engine/test/street-mesh.mjs).
  */
-export function streetMeshWanted(ready: boolean, distCells: number, max = STREET_MESH_DIST): boolean {
-  return on && ready && distCells < max
+export function streetMeshWanted(ready: boolean, distCells: number, max = STREET_MESH_DIST, wasDrawn = false): boolean {
+  return on && ready && distCells < (wasDrawn ? max * STREET_MESH_HYSTERESIS : max)
 }
 
 /** The pose nearest the eye, for the hero env probe when no awake hero is in sight. */
@@ -168,6 +173,13 @@ export function createStreetMesh(o: {
     for (const { skin } of car.hero.subs ?? []) skin.release()
   }
   return {
+    /** Starts loading a model's mesh skins and optional paint appearance ahead of entry so cars never flash voxels. */
+    warm(m: StreetMeshModel, paint = -1): void {
+      if (!m.heroMesh || !m.motor) return
+      const state = types.get(m)
+      if (!state) { loadType(m, paint); return }
+      if (state.status === 'ready') paintOf(m, paint)
+    },
     /** The model's skins once loaded (and starts loading them); undefined while loading or when it has none. */
     type(m: StreetMeshModel, paint: number): TypeReady | undefined {
       if (!m.heroMesh || !m.motor) return undefined

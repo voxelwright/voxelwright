@@ -488,6 +488,13 @@ fn glassMirror(rd: vec3f, n: vec3f) -> f32 {
 
 /** Where the far model takes over from the cells at a point p (far.ts), the same for both. */
 export const HANDOVER = /* wgsl */ `
+fn handoverIgn(px: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(floor(px), vec2f(0.06711056, 0.00583715))));
+}
+fn ditherReach(reach: f32, px: vec2f) -> f32 {
+  let band = select(0.0, min(250.0, reach * 0.05), reach >= 500.0);
+  return reach + (handoverIgn(px) - 0.5) * 2.0 * band;
+}
 fn inWedge(p: vec3f, wedge: vec4f, bear: vec4f) -> bool {
   let d = p.xz - wedge.xy;
   let b = atan2(d.x, -d.y);

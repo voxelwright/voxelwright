@@ -218,6 +218,12 @@ struct BodyEval { lit: Lit, seen: vec3f }
 fn evalBody(in: Out) -> BodyEval {
   let made = u32(in.more.w);
   let far = max(length(in.seen), 1.0);
+  // Smooth screen-space IGN dissolve over the last 22 m before the 140 m street-people draw cutoff (REACH = 1400).
+  if (far > 1180.0) {
+    let distFade = 1.0 - smoothstep(1180.0, 1400.0, far);
+    let ign = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2f(0.06711056, 0.00583715))));
+    if (distFade <= 0.001 || ign > distFade) { discard; }
+  }
   let rd = in.seen / far;
   let e = in.colour.a;
   let c2 = cross(in.c0, in.c1);
