@@ -227,6 +227,19 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
                   .catch((err) => { statusOut.textContent = String(err) })
               }
               assetRow.append(srcBtn)
+              // Which copy the source view draws: the full source or a reduced game-weight level (#947).
+              const lvl = wb.getSourceLevel?.() ?? 'full'
+              for (const level of ['full', '300k', '150k', '60k'] as const) {
+                const b = el('button', `st-btn sm ${srcOn && lvl === level ? 'on' : ''}`, level === 'full' ? 'Full' : level.toUpperCase())
+                b.onclick = () => {
+                  statusOut.textContent = `Loading ${level}…`
+                  void wb.setSourceDisplay!(true, level)
+                    .then(() => { statusOut.textContent = '' })
+                    .then(render)
+                    .catch((err) => { statusOut.textContent = String(err) })
+                }
+                assetRow.append(b)
+              }
             }
 
             // Variants
@@ -663,8 +676,9 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           if (act === 'setSourceDisplay') {
             if (!wb.setSourceDisplay) throw new Error('Source GLB display is only available on ?stage=workbench')
             const on = params.on !== false
-            const active = await wb.setSourceDisplay(on, typeof params.url === 'string' ? params.url : undefined)
-            return { sourceDisplay: active }
+            const choice = typeof params.url === 'string' ? params.url : typeof params.level === 'string' ? params.level : undefined
+            const active = await wb.setSourceDisplay(on, choice)
+            return { sourceDisplay: active, level: wb.getSourceLevel?.() }
           }
           return wb.action(act, params)
         },
