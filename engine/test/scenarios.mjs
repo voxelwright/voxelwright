@@ -15,8 +15,8 @@
 //   - fails on page errors, GPU faults, or any budget breach.
 //
 // Usage:
-//   node engine/test/scenarios.mjs --run pileup-intersection --dist <dir> [--seed 1] [--out DIR] [--headed]
-//   node engine/test/scenarios.mjs --all --dist <dir> [--seed 1] [--out DIR] [--headed]
+//   node engine/test/scenarios.mjs --run pileup-intersection --dist <dir> [--seed 1] [--out DIR] [--headed] [--smooth-guard]
+//   node engine/test/scenarios.mjs --all --dist <dir> [--seed 1] [--out DIR] [--headed] [--smooth-guard]
 //   node engine/test/scenarios.mjs --list
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has, here, realmShot, turn } from './kit.mjs'
+import { judgePlay } from './play-verdict.mjs'
 import {
   asciiSeries,
   BUDGET,
@@ -59,26 +60,38 @@ function getBrowserScenariosSource() {
  * Works both on fresh builds (where `page/main.ts` attaches it natively) and on older static `--dist`
  * builds (injects `page/scenarios.ts` dynamically so `--all` works against origin/main builds too).
  */
-export async function ensurePageScenarios(page) {
+export async function ensurePageScenarios(page, { force = false } = {}) {
   const already = await page.evaluate(() => Boolean(globalThis.engine?.scenarios?.setup)).catch(() => false)
-  if (already) return true
+  if (already && !force) return true
   const src = getBrowserScenariosSource()
-  const ok = await page.evaluate((code) => {
+  const ok = await page.evaluate(([code, replace]) => {
     const e = globalThis.engine
     if (!e) return false
-    if (e.scenarios?.setup) return true
+    if (e.scenarios?.setup && !replace) return true
     const factory = new Function(`${code}\nreturn { createScenarios };`)
     const { createScenarios } = factory()
     e.scenarios = createScenarios(e)
     return Boolean(e.scenarios?.setup)
-  }, src)
+  }, [src, force])
   if (!ok) throw new Error('failed to initialize globalThis.engine.scenarios on page')
   return true
 }
 
+/** The night police chase's way round downtown (also what test/play-gate.mjs drives). */
+export const NIGHT_CHASE_WAYPOINTS = [
+  { name: 'Market & Montgomery', at: [52706, 67382] },
+  { name: 'Market & Fremont', at: [52987, 67236] },
+  { name: 'Embarcadero & Market', at: [53283, 66813] },
+  { name: 'Embarcadero Pier 7', at: [52947, 66258] },
+  { name: 'California & Battery', at: [52835, 66916] },
+  { name: 'Market & 3rd', at: [52539, 67550] },
+]
+
 /** Sets up a named scenario deterministically on a live SF page (or restores a saved ScenarioState). */
 export async function setupScenario(page, name, options = {}) {
-  await ensurePageScenarios(page)
+  // `inject`: this checkout's scenarios over the page's own, for a page of another build (the deployed site, `--code`)
+  // whose own list may not have the scenario asked for.
+  await ensurePageScenarios(page, { force: Boolean(options.inject) })
   const seed = Number.isFinite(Number(options.seed)) ? Math.floor(Number(options.seed)) : 1
   if (options.state) {
     const res = await page.evaluate((st) => globalThis.engine.scenarios.restore(st), options.state)
@@ -232,7 +245,7 @@ async function rocketNearbyHighrises(page, { targets = 2, rocketsPerTarget = 2 }
  * Installs an aggressive high-speed road-graph driver inside the page for `rush-hour-rain-night`
  * (weave & ram downtown for 60 s) and `streaming-dash` (flat-out cross-downtown tile streaming).
  */
-async function runHighSpeedDriveBeat(page, {
+export async function runHighSpeedDriveBeat(page, {
   durationSec,
   seed,
   waypoints,
@@ -270,6 +283,8 @@ async function runHighSpeedDriveBeat(page, {
       recoverDir: 1,
       recoverTries: 0,
       unsticks: 0,
+      driverMs: 0,
+      driverWorstMs: 0,
       maxKmh: 0,
       speedSum: 0,
       speedN: 0,
@@ -294,7 +309,9 @@ async function runHighSpeedDriveBeat(page, {
       const now = performance.now()
       if (!force && state.roads.length && now - state.roadCacheAt < 1400) return
       state.roadCacheAt = now
-      const list = (e.street?.roads?.(cx, cz, 5000) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
+      // 300 m around the car: the driver looks 42 m ahead and picks among roads within 160 m, and a wider ask cost the
+      // page's thread 4.5 ms a refresh (#940).
+      const list = (e.street?.roads?.(cx, cz, 3000) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
       state.roads = list
       state.byKey = new Map(list.map((r) => [r.key, r]))
     }
@@ -390,7 +407,7 @@ async function runHighSpeedDriveBeat(page, {
       return true
     }
 
-    const timer = setInterval(() => {
+    const step = () => {
       if (!state.running) return
       const now = performance.now()
       const dt = Math.min(0.2, Math.max(0.01, (now - state.lastTick) / 1000))
@@ -466,6 +483,16 @@ async function runHighSpeedDriveBeat(page, {
       if (state.steerAccum > 0.42) { state.steerAccum -= 1; setSteer(1) }
       else if (state.steerAccum < -0.42) { state.steerAccum += 1; setSteer(-1) }
       else setSteer(0)
+    }
+    // The driver runs on the page's own thread, so what it costs is counted and told: a check of smoothness must not
+    // be the stutter it reports (play-gate.mjs voids a run whose driver held the thread).
+    const timer = setInterval(() => {
+      const t0 = performance.now()
+      try { step() } finally {
+        const took = performance.now() - t0
+        state.driverMs += took
+        if (took > state.driverWorstMs) state.driverWorstMs = took
+      }
     }, 50)
 
     globalThis.__scenarioDrive = {
@@ -478,6 +505,8 @@ async function runHighSpeedDriveBeat(page, {
           avgKmh: state.speedN ? Math.round((state.speedSum / state.speedN) * 10) / 10 : 0,
           maxKmh: Math.round(state.maxKmh * 10) / 10,
           unsticks: state.unsticks,
+          driverMs: Math.round(state.driverMs * 10) / 10,
+          driverWorstMs: Math.round(state.driverWorstMs * 10) / 10,
           visited: state.visited,
           current: waypoints[state.wpIdx].name,
         }
@@ -488,6 +517,8 @@ async function runHighSpeedDriveBeat(page, {
           avgKmh: state.speedN ? Math.round((state.speedSum / state.speedN) * 10) / 10 : 0,
           maxKmh: Math.round(state.maxKmh * 10) / 10,
           unsticks: state.unsticks,
+          driverMs: Math.round(state.driverMs * 10) / 10,
+          driverWorstMs: Math.round(state.driverWorstMs * 10) / 10,
           visited: state.visited,
           current: waypoints[state.wpIdx].name,
         }
@@ -542,8 +573,12 @@ async function runHighSpeedDriveBeat(page, {
   return page.evaluate(() => globalThis.__scenarioDrive?.stop?.() ?? null).catch(() => null)
 }
 
-/** Captures a PNG screenshot cleanly, returning the file path or null on failure. */
+/** Captures a PNG screenshot cleanly, pausing recorder & smoothness gap sampling so capture time never masquerades as a game stall. */
 async function snapShot(page, path) {
+  const holdId = await page.evaluate(() => {
+    globalThis.__scenarioSmooth?.setPaused?.(true)
+    return globalThis.engine?.recorder?.beginHold?.('snapShot') ?? null
+  }).catch(() => null)
   try {
     await realmShot(page, path)
     return path
@@ -555,6 +590,11 @@ async function snapShot(page, path) {
       console.log(`  warning: screenshot failed (${path}): ${e?.message ?? e}`)
       return null
     }
+  } finally {
+    await page.evaluate((id) => {
+      if (id !== null && id !== undefined) globalThis.engine?.recorder?.endHold?.(id)
+      globalThis.__scenarioSmooth?.setPaused?.(false)
+    }, holdId).catch(() => {})
   }
 }
 
@@ -798,7 +838,131 @@ async function runBeat(name, session, setupRes, outDir) {
     return { towerResults, shots }
   }
 
+  if (name === 'night-police-chase') {
+    const chaseWaypoints = NIGHT_CHASE_WAYPOINTS
+    setBeat('beat:night-police-chase', 'chase:Market-3rd-to-Embarcadero')
+    const driveRes = await runHighSpeedDriveBeat(page, {
+      durationSec: 40,
+      seed: setupRes.seed,
+      waypoints: chaseWaypoints,
+      targetKmh: 165,
+      weave: true,
+      onProgress: (sec, st) => {
+        const bucket = Math.floor(sec / 10) * 10
+        setBeat(`beat:night-police-chase-${bucket}s`, `chase:${st?.current ?? `${bucket}s`}`)
+        if (sec === 10 && !shots.action) void snapShot(page, join(outDir, 'action.png')).then((p) => { shots.action = p })
+        if (sec % 10 === 0) session.say(session.samples.at(-1))
+      },
+    })
+    return { driveRes, shots }
+  }
+
   return { shots }
+}
+
+/** Resets beat-window pace state and starts sampling frame gaps for the scenario action beat only. */
+async function startSmoothnessWindow(page) {
+  return page.evaluate(() => {
+    const e = globalThis.engine
+    try { e?.pace?.reset?.() } catch { /* ignore */ }
+    const rec0 = e?.recorder?.summary?.()
+    const gaps = []
+    let active = true
+    let paused = false
+    let skipNext = 0
+    let stopWatch = null
+    let rafId = 0
+    let last = 0
+    const record = (gap) => {
+      if (!active || paused) return
+      if (skipNext > 0) { skipNext--; return }
+      if (typeof gap === 'number' && Number.isFinite(gap) && gap >= 0) gaps.push(gap)
+    }
+    if (typeof e?.watch === 'function') {
+      stopWatch = e.watch((gap) => record(gap))
+    } else {
+      const tick = (now) => {
+        if (!active) return
+        if (last > 0) record(now - last)
+        last = now
+        rafId = requestAnimationFrame(tick)
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+    globalThis.__scenarioSmooth = {
+      baselineStalls: rec0?.stalls ?? null,
+      setPaused(on) {
+        paused = Boolean(on)
+        if (!paused) { skipNext = 2; last = 0 }
+      },
+      collect() {
+        active = false
+        try { stopWatch?.() } catch { /* ignore */ }
+        if (rafId) cancelAnimationFrame(rafId)
+        const sorted = [...gaps].sort((a, b) => a - b)
+        const pct = (p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0)
+        const r1 = (n) => Math.round(n * 10) / 10
+        const structural = e?.pace?.status?.()?.structural ?? null
+        const shaders = e?.shaders ? { ...e.shaders } : null
+        const g = e?.governor
+        return {
+          frames: gaps.length,
+          durationS: r1(gaps.reduce((n, x) => n + x, 0) / 1000),
+          targetFps: e?.graphics?.resolution?.target ?? 60,
+          stallsOver150Ms: gaps.filter((x) => x > 150).length,
+          gpuMs: typeof e?.gpuMs === 'number' ? r1(e.gpuMs) : null,
+          scale: typeof e?.scale === 'number' ? e.scale : null,
+          governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed } : null,
+          p50Ms: r1(pct(0.5)),
+          p95Ms: r1(pct(0.95)),
+          p99Ms: r1(pct(0.99)),
+          worstGapMs: r1(sorted.at(-1) ?? 0),
+          stallsOver100Ms: gaps.filter((g) => g > 100).length,
+          freezesOver250Ms: gaps.filter((g) => g > 250).length,
+          structural,
+          shaders,
+        }
+      },
+    }
+    return true
+  }).catch(() => false)
+}
+
+async function finishSmoothnessWindow(page) {
+  return page.evaluate(() => globalThis.__scenarioSmooth?.collect?.() ?? null).catch(() => null)
+}
+
+/**
+ * The beat judged as a person playing it would judge it (test/play-verdict.mjs, #940): bounds from the frame rate the
+ * page aims at, the same on every machine. Then the two things the page itself counts that a frame time cannot show
+ * the cause of: a pipeline compiled on the page's thread after the shaders were ready, and more than one compiling at once.
+ */
+function evaluateSmoothnessGuard(smoothness) {
+  const failures = []
+  if (!smoothness || smoothness.frames === 0) {
+    failures.push('smoothness guard: no frames recorded during scenario beat')
+    return failures
+  }
+  const fps = (ms) => (ms > 0 ? Math.round(1000 / ms) : 0)
+  const verdict = judgePlay({
+    summary: { durationS: smoothness.durationS, frames: smoothness.frames, fpsP50: fps(smoothness.p50Ms), fpsP95: fps(smoothness.p95Ms), worstGapMs: smoothness.worstGapMs, stalls: smoothness.stallsOver150Ms },
+    targetFps: smoothness.targetFps ?? 60,
+    samples: smoothness.governor || smoothness.gpuMs ? [{ gpuMs: smoothness.gpuMs, scale: smoothness.scale, governor: smoothness.governor }] : [],
+  })
+  for (const f of verdict.failures) failures.push(`smoothness guard: ${f.rule}: ${f.message}`)
+  const s = smoothness.structural
+  if (s && typeof s === 'object' && !Array.isArray(s)) {
+    if (Number(s.syncCompilesAfterReady ?? 0) > 0) {
+      failures.push(`smoothness guard: ${s.syncCompilesAfterReady} sync pipeline compile(s) after ready`)
+    }
+    if (Number(s.peakInFlightPostBoot ?? 0) > 1) {
+      failures.push(`smoothness guard: post-boot async compile concurrency ${s.peakInFlightPostBoot} > 1`)
+    }
+  }
+  if (smoothness.shaders && Number(smoothness.shaders.syncAfterReady ?? 0) > 0) {
+    failures.push(`smoothness guard: ${smoothness.shaders.syncAfterReady} sync shader compile(s) after ready`)
+  }
+  return failures
 }
 
 // ── Single-scenario & full-suite runners ──────────────────────────────────────────────────────────────
@@ -821,6 +985,8 @@ export async function runScenario(name, options = {}) {
   const session = await launchPhoneSession({
     dist: options.dist ?? 'dist-sf',
     url: options.url,
+    overlay: Boolean(options.overlay),
+    code: options.code || undefined,
     out: outDir,
     headed: Boolean(options.headed),
     maxTurnMs: 1800_000,
@@ -861,7 +1027,13 @@ export async function runScenario(name, options = {}) {
     // without disturbing the live run (for pileup-intersection & settings-mid-chaos we already capture
     // close-ups during the beat right at impact & rocket blast).
     const beatStartT = session.samples.at(-1)?.t ?? scenarioStartT
+    await startSmoothnessWindow(session.page)
     const beatRes = await runBeat(name, session, setupRes, outDir)
+    const smoothness = await finishSmoothnessWindow(session.page)
+    if (smoothness) {
+      const sh = smoothness.shaders ? ` · shaders syncAfterReady=${smoothness.shaders.syncAfterReady ?? 0}` : ''
+      console.log(`  smoothness: ${smoothness.frames} frames · p50 ${smoothness.p50Ms} ms · p95 ${smoothness.p95Ms} ms · p99 ${smoothness.p99Ms} ms · worst ${smoothness.worstGapMs} ms · stalls>100ms ${smoothness.stallsOver100Ms} · freezes>250ms ${smoothness.freezesOver250Ms}${sh}`)
+    }
     if (session.deviceLost518) throw new Error('Mac Metal Code=518 device loss detected — aborting')
 
     // Release inputs & settle cleanly to measure recovery & lent-worker cleanup.
@@ -922,6 +1094,13 @@ export async function runScenario(name, options = {}) {
       checkDriveGrowth: false,
       checkAnomalies: false,
     })
+    if (options.smoothGuard) {
+      const smoothFailures = evaluateSmoothnessGuard(smoothness)
+      if (smoothFailures.length) {
+        verdict.failures.push(...smoothFailures)
+        verdict.ok = false
+      }
+    }
 
     const scTotal = scenarioRows.totalBytes ?? rows.totalBytes
     const summary = {
@@ -930,6 +1109,7 @@ export async function runScenario(name, options = {}) {
       seed,
       ok: verdict.ok,
       failures: verdict.failures,
+      smoothness,
       setupSec: Math.round((setupRes.setupMs / 1000) * 10) / 10,
       scenarioStartT,
       beatStartT,
@@ -1001,15 +1181,16 @@ export async function runAllScenarios(options = {}) {
   console.log('\n=== Downtown SF Scenarios Summary ===')
   console.log(
     `${'scenario'.padEnd(23)}${'status'.padEnd(7)}${'total'.padStart(8)}${'wasm'.padStart(8)}${'js'.padStart(8)}` +
-    `${'gpu'.padStart(8)}${'rss'.padStart(8)}${'setup'.padStart(7)}${'peak@'.padStart(7)}  peak beat`,
+    `${'gpu'.padStart(8)}${'rss'.padStart(8)}${'worst'.padStart(8)}${'setup'.padStart(7)}${'peak@'.padStart(7)}  peak beat`,
   )
   for (const r of results) {
     const s = r.summary
+    const worstStr = s.smoothness ? `${s.smoothness.worstGapMs}ms` : '-'
     console.log(
       `${r.name.padEnd(23)}${(r.ok ? 'ok' : 'FAIL').padEnd(7)}` +
       `${`${s.totalPeakMb.toFixed(1)}`.padStart(8)}${`${s.wasmPeakMb.toFixed(1)}`.padStart(8)}` +
       `${`${s.jsPeakMb.toFixed(1)}`.padStart(8)}${`${s.gpuPeakMb.toFixed(1)}`.padStart(8)}` +
-      `${`${s.rssPeakMb.toFixed(1)}`.padStart(8)}${`${s.setupSec}s`.padStart(7)}` +
+      `${`${s.rssPeakMb.toFixed(1)}`.padStart(8)}${worstStr.padStart(8)}${`${s.setupSec}s`.padStart(7)}` +
       `${`${s.totalPeakAtScenarioSec}s`.padStart(7)}  ${s.totalPeakBeat ?? '-'}`,
     )
   }
@@ -1046,6 +1227,7 @@ export async function runAllScenarios(options = {}) {
       gpuRssPeakMb: r.summary.gpuRssPeakMb,
       errors: r.summary.errors,
       gpuFaults: r.summary.told?.gpuFaults ?? null,
+      smoothness: r.summary.smoothness ?? null,
       shots: r.summary.shots,
       statePath: r.summary.statePath,
       failures: r.failures,
@@ -1070,11 +1252,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const common = {
     dist: arg('dist', 'dist-sf'),
     url: arg('url', ''),
+    overlay: has('overlay'),
+    code: arg('code', ''),
     seed,
     out: arg('out', ''),
     headed: has('headed'),
     inbox: has('no-inbox') ? null : arg('inbox', ''),
     captureAnomalies: has('capture-anomalies'),
+    smoothGuard: has('smooth-guard'),
     saveState: arg('save-state', ''),
     loadState: arg('load-state', ''),
   }

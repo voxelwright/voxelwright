@@ -160,7 +160,7 @@ console.log('7. core-reported wheel steering angle')
   let lighting
   const renderer = await wheels.wheels({
     createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
-    createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: noop,
+    createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: async () => ({}),
     createBuffer: ({ usage }) => ({ usage }), createBindGroup: noop,
     queue: { writeBuffer(buffer, _offset, data) {
       if (buffer.usage & GPUBufferUsage.UNIFORM) lighting = { day: data[11], sunDay: data[19] }

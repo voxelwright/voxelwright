@@ -36,6 +36,7 @@ export type AnomalyKind =
   | 'pool_exhausted'
   | 'tile_load_failure'
   | 'frame_stall'
+  | 'low_frame_rate'
   | 'console_error'
   | 'hud_overlap'
   | 'hud_safe_area'
@@ -309,6 +310,31 @@ export interface CrashBreadcrumb {
   events: CrashEvent[]
 }
 
+/** The adapter a report came from: `GPUAdapterInfo`'s strings, as `describe` (probe/tell.ts) put them in `env.gpu`. */
+export interface ReportGpu {
+  vendor?: string
+  architecture?: string
+  device?: string
+  description?: string
+}
+
+/** The dynamic resolution governor's state (res-governor.ts, `engine.governor`): what it is doing, how far it has gone. */
+export interface GovernorFacts {
+  role: string
+  scale: number
+  floor: number
+  shed: number
+}
+
+/** `engine.graphics.resolution` trimmed to how the resolution was chosen (graphics-settings.ts). */
+export interface ResolutionFacts {
+  setup: string
+  auto: boolean
+  autoDetected: boolean
+  detected: string
+  fixed: boolean
+}
+
 export interface SessionTrace {
   version: 1
   kind: 'session' | 'feedback'
@@ -341,6 +367,14 @@ export interface SessionTrace {
     }
     /** Exact rendered camera eye (metres) and look angles (radians) at snapshot time, including third-person / driving cam offset. */
     camera?: [number, number, number, number, number, number]
+    /** The WebGPU adapter as `env.gpu` described it (no limits, no features), when it is known. */
+    gpu?: ReportGpu
+    /** The dynamic resolution governor at snapshot time (res-governor.ts), when it runs. */
+    governor?: GovernorFacts | null
+    /** Frames a second the page aims at: the pacing rate, or 60 when drawing every refresh or not known. */
+    targetFps?: number
+    /** The resolution setup tools read at `engine.graphics.resolution`, trimmed to what says how it was chosen. */
+    resolution?: ResolutionFacts | null
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
     soak?: Record<string, unknown>
   }
@@ -464,7 +498,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       capturedAt: trace.capturedAt,
       reason: trace.reason,
       ...(trace.tags ? { tags: trace.tags } : {}),
-      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings },
+      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings, gpu: trace.meta.gpu, governor: trace.meta.governor, targetFps: trace.meta.targetFps, resolution: trace.meta.resolution },
       summary: trace.summary,
       keyframes: [],
       events: trace.events.slice(-5),
@@ -879,8 +913,13 @@ export interface RecorderDeps {
   tileFails: () => number
   /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
   tileLastError?: () => string
-  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
+  /** `targetFps`: frames a second the pacer aims at (absent or 0: every refresh, judged against 60). */
+  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; targetFps?: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
+  /** The dynamic resolution governor's state (res-governor.ts), read when `low_frame_rate` fires and in reports. */
+  governor?: () => GovernorFacts | null
+  /** `engine.graphics.resolution` (graphics-settings.ts), read only for reports; trimmed to `ResolutionFacts`. */
+  resolution?: () => ResolutionFacts | null
   clock: () => number
   groundAt: (x: number, z: number) => number
   tunnelY?: (x: number, z: number) => number
@@ -1076,6 +1115,67 @@ const BLUR_HELD_S = 2.0
 const OVERLAP_MIN_CELLS = 4.0 // 40 cm overlap threshold
 const OVERLAP_DEEP_CELLS = 8.0 // 80 cm instant overlap / high-speed tunneling threshold
 const STALL_MS = 150
+// `low_frame_rate` (December 8, 2026): a session held at 16 fps raised one `frame_stall` in 26 s, since no single gap
+// passed 150 ms. The median gap over the last 10 s of active play is judged against the target, once a second.
+const LOW_FPS_WINDOW_MS = 10_000
+const LOW_FPS_RATIO = 1.25
+const LOW_FPS_COOLDOWN_MS = 30_000
+const LOW_FPS_EVERY_MS = 1000
+/** A gap this long is a resume or a hitch (`frame_stall` reports it), not a frame rate: it is left out of the window. */
+const LOW_FPS_LONG_MS = 1000
+const LOW_FPS_MIN_FRAMES = 20
+/** Ten seconds at 400 Hz; a full ring is judged as it is. */
+const LOW_FPS_RING = 4096
+const DEFAULT_TARGET_FPS = 60
+
+/** The target a session is judged against: the pacer's rate, or 60 when it draws every refresh or none is given. */
+export const targetFpsOf = (fps: number | undefined): number =>
+  typeof fps === 'number' && Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_TARGET_FPS
+
+/** The `k`-th smallest of `a[0..n)`, in place (Hoare's selection): no allocation, average O(n). */
+function selectKth(a: Float32Array, n: number, k: number): number {
+  let lo = 0
+  let hi = n - 1
+  while (lo < hi) {
+    const pivot = a[(lo + hi) >> 1]
+    let i = lo
+    let j = hi
+    while (i <= j) {
+      while (a[i] < pivot) i++
+      while (a[j] > pivot) j--
+      if (i <= j) {
+        const t = a[i]; a[i] = a[j]; a[j] = t
+        i++
+        j--
+      }
+    }
+    if (k <= j) hi = j
+    else if (k >= i) lo = i
+    else return a[k]
+  }
+  return a[k]
+}
+
+const strOf = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v ? v.slice(0, max) : undefined)
+
+/** `env.gpu` (probe/tell.ts `describe`) narrowed to the adapter's four strings; undefined while unknown. */
+export function reportGpuOf(env: Record<string, unknown>): ReportGpu | undefined {
+  const g = env.gpu
+  if (!g || typeof g !== 'object') return undefined
+  const src = g as Record<string, unknown>
+  const out: ReportGpu = {}
+  for (const k of ['vendor', 'architecture', 'device', 'description'] as const) {
+    const v = strOf(src[k], 120)
+    if (v) out[k] = v
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+const governorOf = (g: GovernorFacts | null | undefined): GovernorFacts | null =>
+  g ? { role: String(g.role).slice(0, 24), scale: r2(g.scale), floor: r2(g.floor), shed: g.shed } : null
+
+const resolutionOf = (r: ResolutionFacts | null | undefined): ResolutionFacts | null =>
+  r ? { setup: String(r.setup).slice(0, 24), auto: Boolean(r.auto), autoDetected: Boolean(r.autoDetected), detected: String(r.detected).slice(0, 24), fixed: Boolean(r.fixed) } : null
 const HUD_CONTROL_SELECTOR = [
   '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
   '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held',
@@ -1103,6 +1203,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const edits: ReplayEdit[] = []
   const anomalies: Anomaly[] = []
   const gaps: number[] = []
+  // `low_frame_rate`: active frames' gaps in a ring, copied into `lowScratch` once a second to take the median.
+  const lowRing = new Float32Array(LOW_FPS_RING)
+  const lowScratch = new Float32Array(LOW_FPS_RING)
+  let lowHead = 0
+  let lowCount = 0
+  let lowJudgedAt = -Infinity
   const cooldowns = new Map<string, number>()
   const tags = new Set<string>()
   let anomalySeq = 0
@@ -1636,6 +1742,37 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       lastNearbyCarsCount = livingCount
     }
     return out
+  }
+
+  /** Judges the last 10 s of active frames' gaps against the target (`low_frame_rate`); called at most once a second. */
+  const judgeFrameRate = (p: ReturnType<RecorderDeps['perf']>) => {
+    let n = 0
+    let spanMs = 0
+    let i = lowHead
+    while (n < lowCount && spanMs < LOW_FPS_WINDOW_MS) {
+      i = i === 0 ? LOW_FPS_RING - 1 : i - 1
+      const g = lowRing[i]
+      lowScratch[n++] = g
+      spanMs += g
+    }
+    if (n < LOW_FPS_MIN_FRAMES || (spanMs < LOW_FPS_WINDOW_MS && n < LOW_FPS_RING)) return
+    const medianMs = selectKth(lowScratch, n, n >> 1)
+    const targetFps = targetFpsOf(p.targetFps)
+    if (!(medianMs > (LOW_FPS_RATIO * 1000) / targetFps)) return
+    const fps = Math.round(1000 / medianMs)
+    const windowS = r1(spanMs / 1000)
+    pushAnomaly(
+      'low_frame_rate',
+      'high',
+      `Low frame rate: ${fps} fps over ${windowS} s of play (target ${Math.round(targetFps)}, gpu ${p.gpuMs.toFixed(1)} ms, cpu ${p.cpuMs.toFixed(1)} ms, scale ${p.scale.toFixed(2)})`,
+      {
+        fpsP50: fps, targetFps: r1(targetFps), windowS, gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs), scale: r2(p.scale),
+        graphics: deps.settings().graphics, governor: governorOf(deps.governor?.()),
+      },
+      playerCell(),
+      'low_frame_rate',
+      LOW_FPS_COOLDOWN_MS,
+    )
   }
 
   // Global browser error, console.error & gameplay event listeners
@@ -2695,6 +2832,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             if (gaps.length > GAPS_MAX) gaps.shift()
             if (gapMs > worstGapMs) worstGapMs = gapMs
             if (gapMs > STALL_MS && now - startedMs > 3000) recordFrameStall(gapMs)
+            // A long gap is left out, not a reset: a 16 fps session that hitches every few seconds is still slow.
+            if (gapMs >= 0 && gapMs <= LOW_FPS_LONG_MS) {
+              lowRing[lowHead] = gapMs
+              lowHead = (lowHead + 1) % LOW_FPS_RING
+              if (lowCount < LOW_FPS_RING) lowCount++
+            }
+            if (now - lowJudgedAt >= LOW_FPS_EVERY_MS && now - startedMs > LOW_FPS_WINDOW_MS) {
+              lowJudgedAt = now
+              judgeFrameRate(p)
+            }
           }
         }
       }
@@ -3085,6 +3232,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const camYaw = Math.atan2(v.forward[0], -v.forward[2])
       const camPitch = Math.asin(Math.max(-1, Math.min(1, v.forward[1])))
       const voxelAround = options.voxelBox ? sampleVoxelAround(playerCell()) : null
+      const env = deps.env()
+      const gpu = reportGpuOf(env)
       const allTags = new Set<string>(tags)
       if (Array.isArray(options.tags)) {
         for (const t of options.tags) {
@@ -3111,7 +3260,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           localRealm: deps.localRealm,
           viewport: [typeof innerWidth !== 'undefined' ? innerWidth : 0, typeof innerHeight !== 'undefined' ? innerHeight : 0],
           dpr: typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1,
-          env: deps.env(),
+          env,
           settings: {
             hour: s.hour,
             rain: r2(s.rain),
@@ -3122,6 +3271,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             hud: s.hud,
           },
           camera: [r2(v.eye[0] / 10), r2(v.eye[1] / 10), r2(v.eye[2] / 10), r3(camYaw), r3(camPitch), r1(deps.fov())],
+          ...(gpu ? { gpu } : {}),
+          governor: governorOf(deps.governor?.()),
+          targetFps: r1(targetFpsOf(p.targetFps)),
+          resolution: resolutionOf(deps.resolution?.()),
         },
         summary: self.summary(),
         pick: options.pick ?? null,
@@ -3233,6 +3386,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (const k of Object.keys(lifetimeByKind)) delete lifetimeByKind[k]
       for (const k of Object.keys(unreplayableEdits)) delete unreplayableEdits[k]
       gaps.length = 0
+      lowHead = 0
+      lowCount = 0
+      lowJudgedAt = -Infinity
       cooldowns.clear()
       overlapStreak.clear()
       pedTrack.clear()

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
 import { HERO_SUBROLES } from '../page/hero-limits.mjs'
 import {
+  fitAffine, vertexTangentFrames,
   albedoChannel, analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
   reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer,
@@ -376,6 +377,26 @@ function scene() {
   assert.ok(a.wobbleDeg < 2, `straight bending lines read straight (${JSON.stringify(a)})`)
   assert.ok(b.wobbleDeg > 3 * a.wobbleDeg && b.wobbleDeg > 4, `wavy lines read wavy (${JSON.stringify(a)} vs ${JSON.stringify(b)})`)
   ok(`straightness: clean ${a.wobbleDeg} degrees, wavy ${b.wobbleDeg}`)
+}
+
+{
+  // Tangent frames for a glTF (+Y up) normal map (#947): a quad in the XY plane facing +Z, glTF v growing downward
+  // (image rows), so B must point to +Y (image-up) and T to +X; mirrored UVs flip B, not T.
+  const pos = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), nrm = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1])
+  const idx = new Uint32Array([0, 1, 2, 0, 2, 3])
+  const f = vertexTangentFrames(pos, nrm, new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]), idx)
+  assert.deepEqual([...f.subarray(0, 9)].map((x) => Math.round(x) + 0), [1, 0, 0, 0, 1, 0, 0, 0, 1])
+  const m = vertexTangentFrames(pos, nrm, new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), idx)
+  assert.deepEqual([...m.subarray(0, 9)].map((x) => Math.round(x) + 0), [1, 0, 0, 0, -1, 0, 0, 0, 1])
+  // The affine fit recovers a scale, a turn and a shift exactly.
+  const raw = new Float32Array(300), posed = new Float32Array(300)
+  for (let i = 0; i < 100; i++) {
+    const [x, y, z] = [Math.sin(i * 1.3), Math.cos(i * 0.7), Math.sin(i * 2.9 + 1)]
+    raw.set([x, y, z], i * 3); posed.set([2 * z + 5, 3 * y - 1, -2 * x + 7], i * 3)
+  }
+  const fit = fitAffine(raw, posed, 1)
+  assert.ok(fit.max < 1e-5, `affine fit max ${fit.max}`)
+  ok('tangent frames are glTF +Y up; affine fit is exact on an affine pose')
 }
 
 assert.ok(Math.abs(linearDepth(depthAt(123), NEAR, FAR) - 123) < 1e-6)

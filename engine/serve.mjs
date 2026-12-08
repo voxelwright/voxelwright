@@ -292,6 +292,37 @@ async function handleWorkbenchRoute(req, res, url) {
     return true
   }
 
+  // Dev-only source GLB pack (`ORC1`) for the workbench diff-oracle and lit source-mesh view (#939).
+  if (req.method === 'GET' && url.pathname === '/workbench/oracle/pack') {
+    try {
+      const id = url.searchParams.get('id') ?? 'rove'
+      if (!/^[a-z0-9_-]{1,80}$/i.test(id)) throw Object.assign(new Error('invalid asset id'), { status: 400 })
+      const [{ heroVehicle }, { buildOraclePack }] = await Promise.all([
+        import('./sf/hero-vehicles.mjs'),
+        import('./sf/oracle-diff.mjs'),
+      ])
+      const hero = heroVehicle(id)
+      if (!hero?.glb || !existsSync(hero.glb)) throw Object.assign(new Error(`source GLB not found for "${id}"`), { status: 404 })
+      // `level` picks a reduced game-weight copy (#947) beside the source; absent or `full` is the source itself.
+      const level = url.searchParams.get('level') ?? 'full'
+      if (level !== 'full') {
+        const { SOURCE_LEVELS, sourceLevelPath, buildLevelPack } = await import('./sf/oracle-diff.mjs')
+        if (!SOURCE_LEVELS.includes(level)) throw Object.assign(new Error(`unknown level "${level}" (full, ${SOURCE_LEVELS.join(', ')})`), { status: 400 })
+        const glbPath = sourceLevelPath(hero.glb, level)
+        if (!existsSync(glbPath)) throw Object.assign(new Error(`no ${level} copy for "${id}": expected ${glbPath}`), { status: 404 })
+        const pack = await buildLevelPack({ glbPath, sourceGlbPath: hero.glb, outDir: workbenchDir, id, pose: hero.pose, level })
+        send(res, 200, JSON.stringify({ ok: true, id, level, packUrl: `/workbench/asset/${pack.file}`, cached: pack.cached }), TYPES['.json'])
+        return true
+      }
+      const pack = await buildOraclePack({ glbPath: hero.glb, outDir: workbenchDir, id, pose: hero.pose })
+      send(res, 200, JSON.stringify({ ok: true, id, level, packUrl: `/workbench/asset/${pack.file}`, cached: pack.cached }), TYPES['.json'])
+    } catch (e) {
+      const status = typeof e?.status === 'number' ? e.status : 500
+      send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), TYPES['.json'])
+    }
+    return true
+  }
+
   if (req.method === 'POST' && url.pathname === '/workbench/mask') {
     const body = await readJsonBody(req, res)
     if (!body) return true

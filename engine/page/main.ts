@@ -35,6 +35,8 @@ import type { PlayHooks } from './main/types.ts'
 import { FLAT, HEAT, MIRRORS, SHADOWS } from './march.ts'
 import type { MapSystem } from './minimap.ts'
 import type { Neighborhood } from './neighborhood.ts'
+import type { SourceDisplayPass } from './oracle-glb.ts'
+import { paceExtension, paceProbe, paceReset, paceStatus } from './pace-probe.ts'
 import type { Person } from './people.ts'
 import { QUALITY_SPECS } from './perf-mode.ts'
 import type { PhoneOS } from './phone.ts'
@@ -126,6 +128,7 @@ async function main() {
     getPlayedHud: () => null as PlayHud | null,
     getSyncRadioTriggers: () => null as ((st: RadioState) => void) | null,
     getStreetMeshOn: () => streetMeshFlag,
+    sourceDisplay: null as SourceDisplayPass | null,
   }
 
   let deviceLoss: DeviceLossState | null = null
@@ -222,6 +225,11 @@ async function main() {
     onVolCloudsReset: () => { if (sceneRenderer) sceneRenderer.volCloudsNeedsReset = true },
   })
   const { march, blit, farModel, nearLevels } = pipelines
+  gpu.pipelines.onSyncCompile((offender) => {
+    if (!offender.allowed) paceProbe.noteSyncCompile(offender.afterReady)
+  })
+  // The tracker counts; it does not queue. Queuing post-boot compiles one at a time (`setPostBootQueue`) held back the
+  // spells' own pipelines: effects-clock found no rewind after `engine.spells` (#946). Kept on feature/942-async-pipelines.
   march.detail = Number(query.get('detail') ?? (shell.bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
@@ -366,6 +374,7 @@ async function main() {
     billowsAsked: query.get('billows') !== '0', podiumHost: !!podiumHost, pluginDraws,
     heroSceneCopy: pipelines.heroSceneCopy,
     getHeroRenderer: () => pipelines.heroRenderer, getHeroVehicleMod: () => pipelines.heroVehicleMod,
+    getSourceDisplay: () => slots.sourceDisplay,
     getStreetMeshOn: () => slots.getStreetMeshOn(), getFalling: () => pipelines.falling,
     getCarWheels: () => pipelines.carWheels, getShade: () => pipelines.shade, getRoadTracks: () => pipelines.roadTracks,
     getFolk: () => pipelines.folk, getDebris: () => pipelines.debris, getSmoke: () => pipelines.smoke,
@@ -416,13 +425,27 @@ async function main() {
       engine: {
         world, pose: camera.pose, gpu, input: controls, hud: over, march, view: camera.view,
         seen, off, first: camera.first,
+        shaders: pipelines.shaders,
+        pace: {
+          status: paceStatus,
+          reset: paceReset,
+          resetWindow: paceProbe.resetStructuralWindow,
+          structural: paceProbe.structuralSnapshot,
+          hook: () => paceProbe.installStructuralHooks(),
+          analyseStructural: paceProbe.analyseStructuralPace,
+          extension: paceExtension,
+        },
         get scale() { return graphics.scale },
         set scale(v: number) { graphics.scale = v; pacing.governor.pin(v) },
       },
     })
-    void pipelines.nearPicture.then(() => {
-      if (camera.arrivalAsked) loading.progress(0.86)
-      else pipelines.finishLoading()
+    void pipelines.nearPicture.then(async () => {
+      if (camera.arrivalAsked) {
+        loading.progress(0.86)
+      } else {
+        await pipelines.warmActiveShadersBehindLoader()
+        pipelines.finishLoading()
+      }
       void pipelines.afterDissolve.then(() => pwa.registerSw())
     })
   }

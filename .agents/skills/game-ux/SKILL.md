@@ -57,7 +57,7 @@ their source) is not up for challenge.
   control press it and go no further, and no `always` key runs inside an open dialog (#433). Settings
   (`#realm-sky`), the phone, the map, feedback, Workshop and the Make bar each manage focus differently, and
   several do not move focus in or give it back.
-- **Feedback and failure.** Loading has five named stages with `role="progressbar"`. `failCard` speaks plainly
+- **Feedback and failure.** Loading has six named stages with `role="progressbar"`; the last, "Warming graphics", prepares the shaders and can be skipped (#940). `failCard` speaks plainly
   for no WebGPU, a failed load and a lost GPU; a lost GPU shows its card as a modal dialog over everything, with
   the pointer released (#463). A Make shows world-anchored progress cues and says `Not made: <why>`; a
   bring-your-own-AI Make can be stopped, and a helper Make can be stopped too (#441); undo is a typed word only.

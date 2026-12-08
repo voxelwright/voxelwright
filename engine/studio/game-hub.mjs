@@ -90,10 +90,11 @@ async function mainCheckoutRoot() {
   } catch { return null }
 }
 
-/** The SF release build a session serves: `distDir`, else `<engine>/dist-sf`, else the main checkout's. */
+/** The SF release build a session serves: `distDir`, else `<engine>/dist-sf`, else `ENGINE_SF_DIST`, else the main checkout's. */
 export async function resolveSfDist(distDir, engineDir = ENGINE_ROOT) {
   const candidates = distDir ? [resolve(distDir)] : [join(engineDir, 'dist-sf')]
   if (!distDir) {
+    if (process.env.ENGINE_SF_DIST) candidates.push(resolve(process.env.ENGINE_SF_DIST))
     const main = await mainCheckoutRoot()
     if (main) candidates.push(join(main, 'engine', 'dist-sf'))
   }
@@ -493,6 +494,8 @@ export class GameSessionHub {
       viewport: s.meta.viewport ?? null,
       worktreePath: s.meta.worktreePath ?? null,
       servedFrom: s.meta.servedFrom ?? null,
+      servedCommit: s.meta.servedCommit ?? null,
+      overlay: Boolean(s.meta.overlay),
       branch: s.meta.branch ?? null,
       device: s.meta.device ?? null,
       distDir: s.meta.distDir ?? null,
@@ -834,6 +837,7 @@ export class GameSessionHub {
     path,
     realm,
     distDir,
+    overlay,
     device = 'desktop',
     at,
     look,
@@ -870,12 +874,26 @@ export class GameSessionHub {
       let baseUrl = url
       let dist = null
       let servedFrom = ''
+      let servedCommit = null
+      let usedOverlay = false
       if (staticSf) {
-        dist = await resolveSfDist(distDir ?? (worktreePath ? join(engineDir, 'dist-sf') : undefined), engineDir)
-        const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
-        ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
-        baseUrl = ownedSite.url
-        servedFrom = dist
+        dist = await resolveSfDist(distDir, engineDir)
+        const hasLocalDist = existsSync(join(engineDir, 'dist-sf', 'sf', 'index.html'))
+        const main = await mainCheckoutRoot()
+        const inWorktree = Boolean(worktreePath) || (main !== null && resolve(main) !== REPO_ROOT)
+        usedOverlay = overlay === true || (overlay !== false && !distDir && inWorktree && !hasLocalDist)
+        if (usedOverlay) {
+          const { overlay: startSfOverlay } = await import(pathToFileURL(join(ENGINE_ROOT, 'test', 'sf-overlay.mjs')).href)
+          ownedSite = await startSfOverlay(dist, engineDir, { extraHandler: studioModuleHandler(engineDir) })
+          baseUrl = ownedSite.url
+          servedCommit = ownedSite.commit
+          servedFrom = `${engineDir} (overlay over ${dist})`
+        } else {
+          const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
+          ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
+          baseUrl = ownedSite.url
+          servedFrom = dist
+        }
       } else if (baseUrl) {
         servedFrom = baseUrl
       } else {
@@ -937,6 +955,8 @@ export class GameSessionHub {
           url: target.origin + target.pathname + target.search,
           worktreePath: worktreePath ? resolve(worktreePath) : null,
           servedFrom,
+          servedCommit,
+          overlay: usedOverlay,
           viewport: size,
           realm: staticSf || realm === 'sf' ? 'sf' : realm === 'workbench' ? 'workbench' : realm ?? 'city',
           device,

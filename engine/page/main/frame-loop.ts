@@ -168,7 +168,7 @@ export interface FrameLoopDeps {
   readonly query: Pick<URLSearchParams, 'get' | 'has'>
   readonly canvas: HTMLCanvasElement
   readonly context: GPUCanvasContext
-  readonly gpu: Pick<Gpu, 'format' | 'sceneFormat' | 'canTime' | 'faults'>
+  readonly gpu: Pick<Gpu, 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
   readonly device: GPUDevice
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
@@ -1237,6 +1237,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.workCpuMs = workCpuMs
         autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
       }
+      paceProbe.noteStructuralFrame(gap)
+      paceProbe.notePeakInFlightPostBoot(gpu.pipelines.peakInFlightPostBoot)
       paceProbe.frameEnd(laps, engineFrame, drawnScale)
       streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
     } catch (err) {

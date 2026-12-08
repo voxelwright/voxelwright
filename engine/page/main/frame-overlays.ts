@@ -21,6 +21,7 @@ import type { HeroPosed } from '../hero-vehicle.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { MIRRORS, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
 import type { Neighborhood } from '../neighborhood.ts'
+import type { SourceDisplayInput, SourceDisplayPass } from '../oracle-glb.ts'
 import { PACE_GPU_PIECES_HERO, paceRan } from '../pace-probe.ts'
 import type { People } from '../people.ts'
 import type { Piece, Pieces } from '../pieces.ts'
@@ -125,6 +126,7 @@ export interface OverlayRendererDeps {
   readonly heroSceneCopy: (encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number) => GPUTextureView
   readonly getHeroRenderer: () => HeroRenderer | undefined
   readonly getHeroVehicleMod: () => typeof import('../hero-vehicle.ts') | null
+  readonly getSourceDisplay?: () => SourceDisplayPass | null
   readonly getStreetMeshOn: () => boolean
   readonly getFalling: () => Pieces | null
   readonly getCarWheels: () => Wheels | null
@@ -394,6 +396,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     heroSceneCopy,
     getHeroRenderer,
     getHeroVehicleMod,
+    getSourceDisplay,
     getStreetMeshOn,
     getFalling,
     getCarWheels,
@@ -882,7 +885,28 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const seenFirst = getSeenFirst()
 
       let drewPieces = false
-      let froxelFogRan = false
+      const sourceDisplayInputScratch = {
+    width: 1,
+    height: 1,
+    format: sceneFormat,
+    view: null as unknown as View,
+    prevView: undefined as View | undefined,
+    prevAspect: undefined as number | undefined,
+    ndcJitter: NDC_ZERO as readonly [number, number],
+    writeVelocity: false,
+    cameraCut: false,
+    main: true,
+    reflected: false,
+    piece: null as unknown as Piece,
+    sun: heroSunScratch,
+    sunColour: [1, 1, 1, 1] as readonly [number, number, number, number],
+    ambient: [1, 1, 1, 1] as readonly [number, number, number, number],
+    clipBelowY: -1e9,
+    tubeLights: march.tubeLights.buffer,
+    knobs: march.knobs.buffer,
+  }
+
+  let froxelFogRan = false
       let deferredFroxelSkyWeight: number | null = null
 
       heroPiecesScratch.length = 0
@@ -1130,6 +1154,42 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
       }
 
+      const sourceDisplay = getSourceDisplay?.() ?? null
+      const showSource = Boolean(sourceDisplay?.active && heroPieces.length > 0 && !off.has('hero'))
+      // A reduced copy is the body only (#947): the engine's own wheels stand in its arches. The full source has its own.
+      const hideWheels = showSource && !sourceDisplay?.bodyOnly
+      const prepareSourceDisplay = (
+        target: Offscreen,
+        camera: View,
+        temporal?: OverlayTemporal,
+        reflected = false,
+      ): boolean => {
+        if (!showSource || !sourceDisplay) return false
+        heroSunScratch[0] = march.sun.s[0]
+        heroSunScratch[1] = march.sun.s[1]
+        heroSunScratch[2] = march.sun.s[2]
+        heroSunScratch[3] = reflected ? 0 : 1
+        sourceDisplayInputScratch.width = target.size[0]
+        sourceDisplayInputScratch.height = target.size[1]
+        sourceDisplayInputScratch.format = target.format
+        sourceDisplayInputScratch.view = camera
+        sourceDisplayInputScratch.prevView = temporal?.prevView ?? undefined
+        sourceDisplayInputScratch.prevAspect = temporal?.prevAspect
+        sourceDisplayInputScratch.ndcJitter = temporal?.ndcJitter ?? NDC_ZERO
+        sourceDisplayInputScratch.writeVelocity = temporal?.writeVelocity ?? false
+        sourceDisplayInputScratch.cameraCut = taaReset
+        sourceDisplayInputScratch.main = !reflected
+        sourceDisplayInputScratch.reflected = reflected
+        sourceDisplayInputScratch.piece = heroPieces[0]
+        sourceDisplayInputScratch.sun = heroSunScratch
+        sourceDisplayInputScratch.sunColour = march.overlaySun
+        sourceDisplayInputScratch.ambient = march.overlayAmbient
+        sourceDisplayInputScratch.clipBelowY = reflected ? march.tubeLights.stageCenter[1] - Math.floor(camera.eye[1] / 64) * 64 : -1e9
+        sourceDisplayInputScratch.tubeLights = march.tubeLights.buffer
+        sourceDisplayInputScratch.knobs = march.knobs.buffer
+        return sourceDisplay.prepare(sourceDisplayInputScratch as SourceDisplayInput)
+      }
+
       // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
       // half-res HDR target with an exact det=+1 Y-mirrored camera BEFORE main overlay prepare(), then composite onto
       // the wet concrete floor inside overlay-tbdr so the real car occludes its reflection cleanly.
@@ -1143,10 +1203,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           const rAy = Math.floor(reflView.eye[1] / 64) * 64
           const rAz = Math.floor(reflView.eye[2] / 64) * 64
           march.tubeLights.upload(rAx, rAy, rAz)
-          const rw = !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false)
-          const rp = falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0, undefined, undefined, undefined, false)
-          const reflected = prepareHero(reflTarget, reflView, undefined, true)
-          if (rw || rp || reflected) {
+          const rw = !hideWheels && !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false)
+          const rp = !showSource && falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0, undefined, undefined, undefined, false)
+          const reflected = showSource ? undefined : prepareHero(reflTarget, reflView, undefined, true)
+          const rSource = showSource && prepareSourceDisplay(reflTarget, reflView, undefined, true)
+          if (rw || rp || reflected || rSource) {
             const reflEnc = device.createCommandEncoder({ label: 'podium-refl' })
             reflColorAttach[0].view = reflTarget.color
             reflDepthAttach.view = reflTarget.depth
@@ -1156,6 +1217,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             if (rw) carWheels.record(rpass)
             if (rp) falling.record(rpass)
             reflected?.frame.recordOpaque(rpass)
+            if (rSource && sourceDisplay) sourceDisplay.record(rpass)
             if (rp) falling.recordGlass(rpass)
             rpass.end()
             if (reflected) recordHeroGlass(reflEnc, reflTarget, reflected, true)
@@ -1183,10 +1245,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
       const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain))
       const drawTracks = Boolean(roadTracks && ph && !indoors && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
-      const drawWheels = Boolean(carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
-      const drawPieces = Boolean(falling && !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
-      const mainHero = prepareHero(to, v, overlayTemporal)
+      const drawWheels = Boolean(!hideWheels && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
+      const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
+      const mainHero = showSource ? undefined : prepareHero(to, v, overlayTemporal)
       const heroFrame = mainHero?.frame
+      const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
       const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       const drawInteriorSigns = !podiumActive && !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
@@ -1229,10 +1292,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0)
-      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + (mainHero && taaActive ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0)
+      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + ((mainHero || drawSource) && taaActive ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
@@ -1261,6 +1324,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawWheels && carWheels) carWheels.record(pass)
         if (drawPieces && falling) { falling.record(pass); drewPieces = true }
         heroFrame?.recordOpaque(pass)
+        if (drawSource && sourceDisplay) sourceDisplay.record(pass)
         if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
         if (drawWalkInSigns && walkInSys) walkInSys.recordSigns(pass)
         if (drawInteriorSigns && interiorSys) interiorSys.recordSigns(pass)
@@ -1298,6 +1362,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             mainHero.frame.recordAux(aux)
             aux.end()
           }
+        } else if (drawSource && sourceDisplay && taaActive) {
+          auxColorAttach[0].view = march.surfaceAuxView
+          auxDepthAttach.view = to.depth
+          const aux = encoder.beginRenderPass(auxPassDesc)
+          aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+          sourceDisplay.recordAux(aux)
+          aux.end()
         }
         // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
         // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).

@@ -87,6 +87,17 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
     `tend`), `engine/page/pieces.ts`, `engine/page/sun.ts`, `engine/probe/gpu.ts` (`openGpu`, `attachGpuLedger`,
     `pace`, `passTime`), `engine/test/bench.mjs` (`SLOWER = 1.1`, `BUSY = 1.3`), `engine/serve.mjs` (`HEADERS`).
 
+- **Whether it is smooth is the play gate's to say (#940).** `node engine/test/play-gate.mjs` plays San Francisco in the
+  owner's window with a player's saved Graphics setting and no `webdriver` flag, and `engine/test/play-verdict.mjs`
+  judges it against the frame rate the page aims at (median at least 90% of it, slow frames at least half, one stall
+  a minute, no gap over 250 ms, the GPU inside its budget, no lap over 50 ms), the same on every machine. Measured on
+  2026-12-08 on the owner's desktop (3384 by 1289, Intel UHD 770) against the deployed build `9dd7f5a9`: a first
+  visit ran the night chase at a median 30 fps with 55 stalls in 31 s, the governor at its floor (0.5) with all
+  seven quality steps shed and the GPU still at 53 ms a frame; at Ultra, 15 fps and 93 ms. Every check then on main
+  passed, because none played what he plays: `drive-smooth.mjs` pins the picture's size and compares going with
+  standing (it prices a change, it does not say the game is smooth), and the scenarios ran a phone at the tier the
+  page detects. A claim that play is smooth cites a play-gate verdict on the head it is made for. A slow GPU is not a
+  reason to pass: holding the frame rate there is the tier's and the governor's job.
 ## Rules
 
 Each rule gives the mechanism, the chain of slowdowns or bugs it prevents, how to spot it, and when it does not
