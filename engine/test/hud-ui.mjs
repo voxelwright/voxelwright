@@ -287,6 +287,38 @@ try {
   check(escRes.closedByKey, 'Escape keydown closes the opened settings menu')
   check(escRes.stayedClosedOnExit, 'programmatic document.exitPointerLock() does not open settings menu')
   check(escRes.stayedClosedOnBlur, 'pointer lock release on focus loss does not open settings menu')
+
+  // Switching Settings tabs must not rescale the console or its tab buttons based on pane content.
+  const tabSizing = await escPage.evaluate(async () => {
+    const panel = document.getElementById('realm-sky')
+    const tabs = [...document.querySelectorAll('#realm-sky .esc-tab')]
+    const openBtn = document.querySelector('#realm .fold')
+    if (panel.hidden && openBtn) openBtn.click()
+    if (panel.hidden) {
+      // Trigger open via simulated pointerlock release
+      document.dispatchEvent(new Event('pointerlockchange'))
+    }
+    const tick = () => new Promise((r) => setTimeout(r, 40))
+    await tick()
+    const samples = []
+    for (const tab of tabs) {
+      tab.click()
+      await tick()
+      const pr = panel.getBoundingClientRect()
+      const trs = tabs.map((t) => {
+        const r = t.getBoundingClientRect()
+        return { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }
+      })
+      samples.push({ id: tab.dataset.tab, w: Math.round(pr.width * 10) / 10, h: Math.round(pr.height * 10) / 10, tabs: trs })
+    }
+    return samples
+  })
+  const basePanel = tabSizing[0]
+  const panelStable = tabSizing.every((s) => Math.abs(s.w - basePanel.w) <= 0.5 && Math.abs(s.h - basePanel.h) <= 0.5)
+  const tabsStable = tabSizing.every((s) => s.tabs.every((t, i) => Math.abs(t.w - basePanel.tabs[i].w) <= 0.5 && Math.abs(t.h - basePanel.tabs[i].h) <= 0.5))
+  check(panelStable, `Settings console keeps constant size across tabs (${tabSizing.map((s) => `${s.id}:${s.w}x${s.h}`).join(' ')})`)
+  check(tabsStable, `Settings tab buttons keep constant size across tabs (${tabSizing.map((s) => `${s.id}:${s.tabs[0].h}px`).join(' ')})`)
+
   await escPage.close()
 
   // Mobile portrait html.first Settings console: close button stays >=36px (un-squished) and tapping [x] or outside backdrop dismisses it.
