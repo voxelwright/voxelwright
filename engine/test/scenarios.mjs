@@ -15,8 +15,8 @@
 //   - fails on page errors, GPU faults, or any budget breach.
 //
 // Usage:
-//   node engine/test/scenarios.mjs --run pileup-intersection --dist <dir> [--seed 1] [--out DIR] [--headed]
-//   node engine/test/scenarios.mjs --all --dist <dir> [--seed 1] [--out DIR] [--headed]
+//   node engine/test/scenarios.mjs --run pileup-intersection --dist <dir> [--seed 1] [--out DIR] [--headed] [--smooth-guard]
+//   node engine/test/scenarios.mjs --all --dist <dir> [--seed 1] [--out DIR] [--headed] [--smooth-guard]
 //   node engine/test/scenarios.mjs --list
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has, here, realmShot, turn } from './kit.mjs'
+import { windowedStallCheck } from './soak-faults.mjs'
 import {
   asciiSeries,
   BUDGET,
@@ -798,7 +799,120 @@ async function runBeat(name, session, setupRes, outDir) {
     return { towerResults, shots }
   }
 
+  if (name === 'night-police-chase') {
+    const chaseWaypoints = [
+      { name: 'Market & Montgomery', at: [52706, 67382] },
+      { name: 'Market & Fremont', at: [52987, 67236] },
+      { name: 'Embarcadero & Market', at: [53283, 66813] },
+      { name: 'Embarcadero Pier 7', at: [52947, 66258] },
+      { name: 'California & Battery', at: [52835, 66916] },
+      { name: 'Market & 3rd', at: [52539, 67550] },
+    ]
+    setBeat('beat:night-police-chase', 'chase:Market-3rd-to-Embarcadero')
+    const driveRes = await runHighSpeedDriveBeat(page, {
+      durationSec: 40,
+      seed: setupRes.seed,
+      waypoints: chaseWaypoints,
+      targetKmh: 165,
+      weave: true,
+      onProgress: (sec, st) => {
+        const bucket = Math.floor(sec / 10) * 10
+        setBeat(`beat:night-police-chase-${bucket}s`, `chase:${st?.current ?? `${bucket}s`}`)
+        if (sec === 10 && !shots.action) void snapShot(page, join(outDir, 'action.png')).then((p) => { shots.action = p })
+        if (sec % 10 === 0) session.say(session.samples.at(-1))
+      },
+    })
+    return { driveRes, shots }
+  }
+
   return { shots }
+}
+
+/** Resets beat-window pace state and starts sampling frame gaps for the scenario action beat only. */
+async function startSmoothnessWindow(page) {
+  return page.evaluate(() => {
+    const e = globalThis.engine
+    try { e?.pace?.reset?.() } catch { /* ignore */ }
+    const rec0 = e?.recorder?.summary?.()
+    const gaps = []
+    let active = true
+    let stopWatch = null
+    let rafId = 0
+    let last = 0
+    const record = (gap) => {
+      if (active && typeof gap === 'number' && Number.isFinite(gap) && gap >= 0) gaps.push(gap)
+    }
+    if (typeof e?.watch === 'function') {
+      stopWatch = e.watch((gap) => record(gap))
+    } else {
+      const tick = (now) => {
+        if (!active) return
+        if (last > 0) record(now - last)
+        last = now
+        rafId = requestAnimationFrame(tick)
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+    globalThis.__scenarioSmooth = {
+      baselineStalls: rec0?.stalls ?? null,
+      collect() {
+        active = false
+        try { stopWatch?.() } catch { /* ignore */ }
+        if (rafId) cancelAnimationFrame(rafId)
+        const sorted = [...gaps].sort((a, b) => a - b)
+        const pct = (p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0)
+        const r1 = (n) => Math.round(n * 10) / 10
+        const structural = e?.pace?.status?.()?.structural ?? null
+        const shaders = e?.shaders ? { ...e.shaders } : null
+        return {
+          frames: gaps.length,
+          p50Ms: r1(pct(0.5)),
+          p95Ms: r1(pct(0.95)),
+          p99Ms: r1(pct(0.99)),
+          worstGapMs: r1(sorted.at(-1) ?? 0),
+          stallsOver100Ms: gaps.filter((g) => g > 100).length,
+          freezesOver250Ms: gaps.filter((g) => g > 250).length,
+          structural,
+          shaders,
+        }
+      },
+    }
+    return true
+  }).catch(() => false)
+}
+
+async function finishSmoothnessWindow(page) {
+  return page.evaluate(() => globalThis.__scenarioSmooth?.collect?.() ?? null).catch(() => null)
+}
+
+function evaluateSmoothnessGuard(smoothness) {
+  const failures = []
+  if (!smoothness || smoothness.frames === 0) {
+    failures.push('smoothness guard: no frames recorded during scenario beat')
+    return failures
+  }
+  const stallRes = windowedStallCheck(
+    { stalls: smoothness.freezesOver250Ms ?? 0, worstGapMs: smoothness.worstGapMs ?? 0 },
+    { maxStalls: 0, maxWorstGapMs: 250 },
+    () => {},
+  )
+  if (!stallRes.ok) {
+    failures.push(`smoothness guard: ${smoothness.freezesOver250Ms} frame freeze(s) > 250 ms (worst ${smoothness.worstGapMs} ms)`)
+  }
+  const s = smoothness.structural
+  if (Array.isArray(s) && s.length > 0) {
+    failures.push(`smoothness guard: ${s.length} structural pace violation(s)`)
+  } else if (s && typeof s === 'object') {
+    const vioCount = Array.isArray(s.violations) ? s.violations.length : typeof s.violations === 'number' ? s.violations : 0
+    const failCount = Array.isArray(s.failures) ? s.failures.length : typeof s.failures === 'number' ? s.failures : 0
+    if (s.ok === false || s.failed === true || vioCount > 0 || failCount > 0) {
+      failures.push(`smoothness guard: structural pace violation (${JSON.stringify(s)})`)
+    }
+  }
+  if (smoothness.shaders && Number(smoothness.shaders.syncAfterReady ?? 0) > 0) {
+    failures.push(`smoothness guard: ${smoothness.shaders.syncAfterReady} sync shader compile(s) after ready`)
+  }
+  return failures
 }
 
 // ── Single-scenario & full-suite runners ──────────────────────────────────────────────────────────────
@@ -861,7 +975,13 @@ export async function runScenario(name, options = {}) {
     // without disturbing the live run (for pileup-intersection & settings-mid-chaos we already capture
     // close-ups during the beat right at impact & rocket blast).
     const beatStartT = session.samples.at(-1)?.t ?? scenarioStartT
+    await startSmoothnessWindow(session.page)
     const beatRes = await runBeat(name, session, setupRes, outDir)
+    const smoothness = await finishSmoothnessWindow(session.page)
+    if (smoothness) {
+      const sh = smoothness.shaders ? ` · shaders syncAfterReady=${smoothness.shaders.syncAfterReady ?? 0}` : ''
+      console.log(`  smoothness: ${smoothness.frames} frames · p50 ${smoothness.p50Ms} ms · p95 ${smoothness.p95Ms} ms · p99 ${smoothness.p99Ms} ms · worst ${smoothness.worstGapMs} ms · stalls>100ms ${smoothness.stallsOver100Ms} · freezes>250ms ${smoothness.freezesOver250Ms}${sh}`)
+    }
     if (session.deviceLost518) throw new Error('Mac Metal Code=518 device loss detected — aborting')
 
     // Release inputs & settle cleanly to measure recovery & lent-worker cleanup.
@@ -922,6 +1042,13 @@ export async function runScenario(name, options = {}) {
       checkDriveGrowth: false,
       checkAnomalies: false,
     })
+    if (options.smoothGuard) {
+      const smoothFailures = evaluateSmoothnessGuard(smoothness)
+      if (smoothFailures.length) {
+        verdict.failures.push(...smoothFailures)
+        verdict.ok = false
+      }
+    }
 
     const scTotal = scenarioRows.totalBytes ?? rows.totalBytes
     const summary = {
@@ -930,6 +1057,7 @@ export async function runScenario(name, options = {}) {
       seed,
       ok: verdict.ok,
       failures: verdict.failures,
+      smoothness,
       setupSec: Math.round((setupRes.setupMs / 1000) * 10) / 10,
       scenarioStartT,
       beatStartT,
@@ -1001,15 +1129,16 @@ export async function runAllScenarios(options = {}) {
   console.log('\n=== Downtown SF Scenarios Summary ===')
   console.log(
     `${'scenario'.padEnd(23)}${'status'.padEnd(7)}${'total'.padStart(8)}${'wasm'.padStart(8)}${'js'.padStart(8)}` +
-    `${'gpu'.padStart(8)}${'rss'.padStart(8)}${'setup'.padStart(7)}${'peak@'.padStart(7)}  peak beat`,
+    `${'gpu'.padStart(8)}${'rss'.padStart(8)}${'worst'.padStart(8)}${'setup'.padStart(7)}${'peak@'.padStart(7)}  peak beat`,
   )
   for (const r of results) {
     const s = r.summary
+    const worstStr = s.smoothness ? `${s.smoothness.worstGapMs}ms` : '-'
     console.log(
       `${r.name.padEnd(23)}${(r.ok ? 'ok' : 'FAIL').padEnd(7)}` +
       `${`${s.totalPeakMb.toFixed(1)}`.padStart(8)}${`${s.wasmPeakMb.toFixed(1)}`.padStart(8)}` +
       `${`${s.jsPeakMb.toFixed(1)}`.padStart(8)}${`${s.gpuPeakMb.toFixed(1)}`.padStart(8)}` +
-      `${`${s.rssPeakMb.toFixed(1)}`.padStart(8)}${`${s.setupSec}s`.padStart(7)}` +
+      `${`${s.rssPeakMb.toFixed(1)}`.padStart(8)}${worstStr.padStart(8)}${`${s.setupSec}s`.padStart(7)}` +
       `${`${s.totalPeakAtScenarioSec}s`.padStart(7)}  ${s.totalPeakBeat ?? '-'}`,
     )
   }
@@ -1046,6 +1175,7 @@ export async function runAllScenarios(options = {}) {
       gpuRssPeakMb: r.summary.gpuRssPeakMb,
       errors: r.summary.errors,
       gpuFaults: r.summary.told?.gpuFaults ?? null,
+      smoothness: r.summary.smoothness ?? null,
       shots: r.summary.shots,
       statePath: r.summary.statePath,
       failures: r.failures,
@@ -1075,6 +1205,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     headed: has('headed'),
     inbox: has('no-inbox') ? null : arg('inbox', ''),
     captureAnomalies: has('capture-anomalies'),
+    smoothGuard: has('smooth-guard'),
     saveState: arg('save-state', ''),
     loadState: arg('load-state', ''),
   }

@@ -22,11 +22,10 @@
 //             ENGINE_SF_DIST or dist-sf here), so its 6.6 GB of tiles are not written again. Without it, the town.
 //   --busy    a second page of the same place draws beside this one: a GPU with no time to spare
 //   --profile Chrome's own samples of the page's thread: which functions the time went to
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
-import { extname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { arg, CHROME, has, here, launchChrome, quiet, serve, timed, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { overlay } from './sf-overlay.mjs'
 
 const seconds = Number(arg('seconds', '12')), kmh = Number(arg('kmh', '180')), scale = arg('scale', '0.5') === 'own' ? null : Number(arg('scale', '0.5'))
 const sf = has('sf'), profile = has('profile'), reportOnly = has('report-only'), curve = has('curve'), car = has('car')
@@ -47,38 +46,6 @@ const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const mean = (fs, get) => fs.reduce((n, f) => n + get(f), 0) / Math.max(1, fs.length)
 
 // ── Where the page comes from ──
-/** This checkout's page over a built San Francisco: every module the page asks for is this checkout's source, stripped as sf/build.mjs strips it; the release, its tiles and the realm's page are the folder's. */
-const overlay = async (dist, code) => {
-  const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
-  const made = new Map()
-  const source = (rel) => {
-    if (rel === 'page/core.wasm') return { file: join(code, rel), type: 'application/wasm' }
-    if (extname(rel) !== '.js') return null
-    for (const ext of ['.ts', '.mjs', '.js']) { const file = join(code, rel.replace(/\.js$/, ext)); if (existsSync(file)) return { file, type: 'text/javascript; charset=utf-8', strip: ext === '.ts' } }
-    return null
-  }
-  return plain(dist, '127.0.0.1', 0, {
-    extra: (req, res) => {
-      const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '')
-      if (rel === 'sf/index.html') {
-        const html = readFileSync(join(dist, rel), 'utf8').replace(/\.\.\/assets\/main-[^"]+\.js/g, '../page/main.js')
-        const body = Buffer.from(html)
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
-        res.end(body)
-        return true
-      }
-      if (rel.includes('..') || !/^(page|make|kit\/src|blocks|probe)\//.test(rel)) return false
-      const s = source(rel)
-      if (!s) return false
-      const at = statSync(s.file).mtimeMs
-      let body = made.get(s.file)
-      if (!body || body.at !== at) { const raw = readFileSync(s.file); body = { at, bytes: s.type.startsWith('text') ? Buffer.from((s.strip ? stripTypeScriptTypes(String(raw)) : String(raw)).replace(NAMED, '$1$2$3.js')) : raw }; made.set(s.file, body) }
-      res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': body.bytes.length })
-      res.end(body.bytes)
-      return true
-    },
-  })
-}
 /** `--sf`, or `--sf <folder>`. */
 const sfNamed = sf ? process.argv[process.argv.indexOf('--sf') + 1] : null
 const sfDist = sf ? resolve(sfNamed && !sfNamed.startsWith('--') ? sfNamed : (process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf'))) : null
@@ -159,7 +126,7 @@ try {
     await page.waitForTimeout(5000)
     console.log(`  a second page draws beside it (at ${await other.evaluate(() => globalThis.engine.scale)} of its size)`)
   }
-  console.log(`the ${sf ? 'San Francisco realm' : 'town'} was whole in ${round((Date.now() - t0) / 1000)} s (${code === here ? 'this checkout' : code})`)
+  console.log(`the ${sf ? 'San Francisco realm' : 'town'} was whole in ${round((Date.now() - t0) / 1000)} s (${code === here ? 'this checkout' : code}${site.commit ? ` @ ${site.commit}` : ''})`)
   const line = await route(page)
   console.log(`route: ${line.name}, ${round(Math.hypot(line.to[0] - line.from[0], line.to[1] - line.from[1]) / 10)} m from ${line.from.map(Math.round)} to ${line.to.map(Math.round)}; the picture ${scale ? `at ${scale}` : 'at the page\'s own choice'} of ${1280 * Number(arg('dpr', '1'))} x ${720 * Number(arg('dpr', '1'))}`)
 
