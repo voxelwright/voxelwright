@@ -226,9 +226,8 @@ async function main() {
   gpu.pipelines.onSyncCompile((offender) => {
     if (!offender.allowed) paceProbe.noteSyncCompile(offender.afterReady)
   })
-  void pipelines.firstPicture.then(() => {
-    gpu.pipelines.setPostBootQueue(true)
-  })
+  // The tracker counts; it does not queue. Queuing post-boot compiles one at a time (`setPostBootQueue`) held back the
+  // spells' own pipelines: effects-clock found no rewind after `engine.spells` (#946). Kept on feature/942-async-pipelines.
   march.detail = Number(query.get('detail') ?? (shell.bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 

@@ -1828,24 +1828,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let culler: IndirectCuller | null = null
   let onCullerReady: ((c: IndirectCuller | null) => void) | null = null
   let warming: Promise<void> | null = null
-  let alphaPipes: readonly GPURenderPipeline[] | undefined
-  let alphaWarming: Promise<void> | null = null
-  let preparedAlpha = false
-  const warmAlpha = () => {
-    if (alphaPipes || alphaWarming || !piecesMod || typeof device.createRenderPipelineAsync !== 'function') return
-    const mod = piecesMod
-    const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false) =>
-      device.createRenderPipelineAsync(drawn(mod, entryPoint, glass, near, false, true, 'rgba16float'))
-    alphaWarming = Promise.all([
-      compile('fs'),
-      compile('fs_near', undefined, true),
-      compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
-      compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
-    ]).then(
-      (ap) => { if (!alphaPipes) alphaPipes = ap },
-      () => { alphaWarming = null },
-    )
-  }
   const warm = (): Promise<void> => {
     if (pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel) return Promise.resolve()
     return (warming ??= Promise.all([
@@ -1864,7 +1846,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
         ]).then((mainPipes) => {
           // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
-          if (format !== 'rgba16float' && !alphaPipes) warmAlpha()
+          if (format !== 'rgba16float' && !alphaPipes) {
+            void Promise.all([
+              compile('fs', undefined, false, false, true, 'rgba16float'),
+              compile('fs_near', undefined, true, false, true, 'rgba16float'),
+              compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'),
+              compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
+            ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
+          }
           return mainPipes
         })
       }),
@@ -1882,6 +1871,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     ))
   }
   if (!options?.defer) await warm()
+  let alphaPipes: readonly GPURenderPipeline[] | undefined
+  let preparedAlpha = false
   let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
   const litFor = (panes: GPUTextureView) => {
     if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }, { binding: 4, resource: { buffer: march.tubeLights.buffer } }, { binding: 5, resource: { buffer: march.knobs.buffer } }] }) }
@@ -2428,18 +2419,12 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         return false
       }
       preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
-      if (preparedAlpha && !alphaPipes) {
-        if (typeof device.createRenderPipelineAsync === 'function') {
-          warmAlpha()
-        } else {
-          alphaPipes = [
-            device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float')),
-            device.createRenderPipeline(drawn(piecesMod, 'fs_near', undefined, true, false, true, 'rgba16float')),
-            device.createRenderPipeline(drawn(piecesMod, 'fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float')),
-            device.createRenderPipeline(drawn(piecesMod, 'fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float')),
-          ]
-        }
-      }
+      if (preparedAlpha && !alphaPipes) alphaPipes = [
+        device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn(piecesMod, 'fs_near', undefined, true, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn(piecesMod, 'fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn(piecesMod, 'fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float')),
+      ]
       visibleCount = 0
       preparedGlass = false
       preparedWriteVel = Boolean(temporal?.writeVelocity)
@@ -2648,7 +2633,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     record(pass) {
       if (!visibleCount || !preparedPanes) return
       if (!pipeline || !pipelineVel) return
-      if (preparedAlpha && !alphaPipes) return
       pass.setPipeline(preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(1, litFor(preparedPanes))
       let boundVbo: GPUBuffer | null = null
@@ -2667,7 +2651,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
     recordGlass(pass) {
       if (!visibleCount || !preparedPanes) return
-      if (preparedAlpha && !alphaPipes) return
       // The glass of those that have any: its nearest pane's depth, what is behind it tinted, then what it adds of
       // itself. With mirrors off it is still seen through (#74): a pale face there was a car's every window opaque
       // from its own seat.

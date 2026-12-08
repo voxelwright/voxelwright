@@ -967,17 +967,10 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let pipeline: GPURenderPipeline | null = null
   let pipelineVel: GPURenderPipeline | null = null
   let warming: Promise<void> | null = null
+  // Declared before `warm`, which reads it when its pipelines arrive: below it, a warm awaited at once read it before
+  // its declaration (brake-heat, wheel-carve; #945).
   let alphaPipeline: GPURenderPipeline | undefined
-  let alphaWarming: Promise<void> | null = null
   let preparedAlpha = false
-  const warmAlpha = () => {
-    if (alphaPipeline || alphaWarming || !wheelMod || typeof device.createRenderPipelineAsync !== 'function') return
-    // (`Promise.resolve`: the node checks' stand-in devices answer at once, with no promise.)
-    alphaWarming = Promise.resolve(device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float'))).then(
-      (ap) => { if (!alphaPipeline) alphaPipeline = ap },
-      () => { alphaWarming = null },
-    )
-  }
   const warm = (): Promise<void> => {
     if (pipeline && pipelineVel) return Promise.resolve()
     return (warming ??= shader(device, 'wheels', CODE).then((mod) => {
@@ -997,7 +990,12 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     }).then(
       ([p, pv]) => {
         pipeline = p; pipelineVel = pv
-        if (format !== 'rgba16float' && !alphaPipeline && wheelMod) warmAlpha()
+        if (format !== 'rgba16float' && !alphaPipeline && wheelMod) {
+          // (`Promise.resolve`: the node checks' stand-in devices answer at once, with no promise.)
+          void Promise.resolve(device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float'))).then((ap) => {
+            if (!alphaPipeline) alphaPipeline = ap
+          }, () => {})
+        }
       },
       (e) => { warming = null; console.error('wheels pipeline failed', e) },
     ))
@@ -1396,14 +1394,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         return false
       }
       preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
-      if (preparedAlpha && !alphaPipeline) {
-        if (typeof device.createRenderPipelineAsync === 'function') {
-          warmAlpha()
-          lastCount = 0
-          return false
-        }
-        alphaPipeline = device.createRenderPipeline(wheelColour(wheelMod, 'rgba16float'))
-      }
+      if (preparedAlpha) alphaPipeline ??= device.createRenderPipeline(wheelColour(wheelMod, 'rgba16float'))
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       if (advanceHistory) lastEye = [ex, ey, ez]
@@ -1515,7 +1506,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     record(pass) {
       if (!lastCount) return
       if (!pipeline || !pipelineVel) return
-      if (preparedAlpha && !alphaPipeline) return
       pass.setPipeline(preparedAlpha && alphaPipeline ? alphaPipeline : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
       pass.setVertexBuffer(1, instBuf)

@@ -1123,39 +1123,30 @@ export async function createDecalSystem(
       }],
     },
   })
-  let destroyed = false
-  const pipelineWarming = new Map<GPUTextureFormat, Promise<void>>()
-  const warmFormat = (format: GPUTextureFormat) => {
-    if (destroyed || pipelines.has(format) || pipelineWarming.has(format)) return
-    if (typeof device.createRenderPipelineAsync !== 'function') return
-    const p = device.createRenderPipelineAsync(decalDesc(format)).then(
-      (compiled) => { if (!destroyed && !pipelines.has(format)) pipelines.set(format, compiled) },
-      () => {},
-    ).finally(() => { pipelineWarming.delete(format) })
-    pipelineWarming.set(format, p)
-  }
   // Pre-compile common HDR decal targets asynchronously so the first bullet hole or scorch mark never stalls `frame()`.
   if (typeof device.createRenderPipelineAsync === 'function') {
     const warmFormats: GPUTextureFormat[] = device.features?.has('rg11b10ufloat-renderable')
       ? ['rg11b10ufloat', 'rgba16float']
       : ['rgba16float']
-    for (const fmt of warmFormats) warmFormat(fmt)
-  }
-  const getPipeline = (format: GPUTextureFormat): GPURenderPipeline | null => {
-    const pipe = pipelines.get(format)
-    if (pipe) return pipe
-    if (typeof device.createRenderPipelineAsync === 'function') {
-      warmFormat(format)
-      return null
+    for (const fmt of warmFormats) {
+      void device.createRenderPipelineAsync(decalDesc(fmt)).then((p) => {
+        if (!pipelines.has(fmt)) pipelines.set(fmt, p)
+      }, () => {})
     }
-    const syncPipe = device.createRenderPipeline(decalDesc(format))
-    pipelines.set(format, syncPipe)
-    return syncPipe
+  }
+  const getPipeline = (format: GPUTextureFormat): GPURenderPipeline => {
+    let pipe = pipelines.get(format)
+    if (!pipe) {
+      pipe = device.createRenderPipeline(decalDesc(format))
+      pipelines.set(format, pipe)
+    }
+    return pipe
   }
 
   let cachedVis0: GPUTextureView | null = null
   let cachedVis1: GPUTextureView | null = null
   let cachedBind: GPUBindGroup | null = null
+  let destroyed = false
 
   const self: DecalSystem = {
     buffer: decalBuffer,
@@ -1237,7 +1228,6 @@ export async function createDecalSystem(
       }
 
       const pipe = getPipeline(params.format)
-      if (!pipe) return
       const pass = encoder.beginRenderPass({
         label: 'world-decals-apply',
         colorAttachments: [{ view: params.target, loadOp: 'load', storeOp: 'store' }],
@@ -1278,7 +1268,6 @@ export async function createDecalSystem(
       passUniforms.destroy()
       dummyVis1Tex.destroy()
       pipelines.clear()
-      pipelineWarming.clear()
       cachedBind = null
       cachedVis0 = null
       cachedVis1 = null
