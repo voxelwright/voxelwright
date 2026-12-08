@@ -16,7 +16,7 @@ import type { Cleave, CleaveCut } from './cleave.ts'
 import type { Rewind } from './rewind.ts'
 import type { Grass } from './grass.ts'
 import type { AvbdRubble } from './avbd-rubble.ts'
-import { activeHudMode, isShooterWeaponName, loadExperimentalTools, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, ADS_ZOOM_FACTOR, isShooterWeaponName, loadExperimentalTools, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from './combat-tools.ts'
 import type { SportsWasm } from './sports-court.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks, HitOrBlast, HitOptions, ShotWeapon } from './ragdoll-live.ts'
@@ -5915,10 +5915,12 @@ async function main() {
     hasScope: false,
     zoomStage: 0,
     zoomFactor: 1,
+    ads: false,
     fovDeg: 70,
   }
   let lastShooterTelemetry: ShooterTelemetry = EMPTY_SHOOTER
   let manualZoomStage: ZoomStage = 0
+  let adsZoom = false
   let fallbackRifleShots = 0
   let fallbackBloomRad = 0
   let fallbackKickPitchDeg = 0
@@ -5963,6 +5965,7 @@ async function main() {
 
     if (!active) {
       manualZoomStage = 0
+      adsZoom = false
       me.weaponSpeed = null
       const targetFactor = 1
       shooterZoomBlend = reduce ? targetFactor : shooterZoomBlend + (targetFactor - shooterZoomBlend) * (1 - Math.exp(-dt / 0.04))
@@ -6002,12 +6005,16 @@ async function main() {
     }
 
     const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
-    const zoomStage: ZoomStage = ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage
-    const zoomFactor = scopeZoomFactor(zoomStage)
+    if (hasScope || ext?.reloading) adsZoom = false
+    const zoomStage: ZoomStage = hasScope
+      ? (ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage)
+      : 0
+    const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (adsZoom ? ADS_ZOOM_FACTOR : 1)
+    const ads = hasScope ? zoomStage > 0 : adsZoom
     shooterZoomBlend = reduce ? zoomFactor : shooterZoomBlend + (zoomFactor - shooterZoomBlend) * (1 - Math.exp(-dt / 0.035))
     if (Math.abs(shooterZoomBlend - zoomFactor) < 1e-3) shooterZoomBlend = zoomFactor
     const scopedFov = scopeZoomFovDeg(baseFov, zoomFactor)
-    controls.setZoomFov?.(zoomStage > 0 ? scopedFov : null, baseFov)
+    controls.setZoomFov?.(zoomFactor > 1 ? scopedFov : null, baseFov)
 
     lastShooterTelemetry = {
       weaponName: ext?.weaponName ?? toolName,
@@ -6028,6 +6035,7 @@ async function main() {
       hasScope,
       zoomStage,
       zoomFactor,
+      ads,
       fovDeg: scopeZoomFovDeg(baseFov, shooterZoomBlend),
     }
     playedHud?.setShooter(lastShooterTelemetry)
@@ -6183,10 +6191,15 @@ async function main() {
     pointerUp: () => { const v = view(); combat?.primary(v.eye, baseAimForward(), false); return true },
     rightClick: () => {
       const v = view()
-      combat?.secondary(v.eye, baseAimForward())
       const combatTel = combat?.telemetry()
-      if (combatTel?.zoomStage === undefined && weaponHasScope(tools[tool]?.name)) {
-        manualZoomStage = ((manualZoomStage + 1) % 3) as ZoomStage
+      const hasScope = combatTel?.hasScope ?? weaponHasScope(tools[tool]?.name)
+      combat?.secondary(v.eye, baseAimForward())
+      if (hasScope) {
+        if (combatTel?.zoomStage === undefined) {
+          manualZoomStage = ((manualZoomStage + 1) % 3) as ZoomStage
+        }
+      } else if (isShooterWeaponName(tools[tool]?.name)) {
+        adsZoom = !adsZoom
       }
       return true
     },
@@ -6205,6 +6218,7 @@ async function main() {
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
     manualZoomStage = 0
+    adsZoom = false
     const name = tools[i]?.name ?? ''
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
     if (name === 'Cleave' && cleave) { putCleaveAway ??= controls.push(cleave.mode()) } else { cleave?.cancel(); putCleaveAway?.(); putCleaveAway = null }
@@ -7425,6 +7439,8 @@ async function main() {
     get telemetry() { return lastShooterTelemetry },
     get zoomStage() { return lastShooterTelemetry.zoomStage },
     setZoomStage(stage: ZoomStage) { manualZoomStage = stage === 2 ? 2 : stage === 1 ? 1 : 0 },
+    get ads() { return Boolean(lastShooterTelemetry.ads || lastShooterTelemetry.zoomStage > 0) },
+    setAds(on: boolean) { adsZoom = Boolean(on) },
     get viewkickRad() { return [recoilKickRad[0], recoilKickRad[1]] as const },
     get hitmarkers() { return combatHitmarkers },
     setHitmarkers(on: boolean) {

@@ -108,6 +108,9 @@ const CHUTE_SVG = '<svg class="hud-ic ic-chute" viewBox="0 0 20 20" width="17" h
 const FLY_SVG = '<svg class="hud-ic ic-fly" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13c2.5-5 6-7.5 15-8-1.8 4.2-4.8 7-9.2 7.5"/><path d="M7.5 12.5L5 16.5"/></svg>'
 const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="4.2" r="1.6"/><path d="M10 6.5l-1 4.5-2.8 5"/><path d="M9.5 10l2.8 2 1.2 4"/><path d="M7 9l3.2-1.5 2.8 1.5"/></svg>'
 const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5v10"/><path d="M5.5 10.5L10 15l4.5-4.5"/></svg>'
+const SHOOT_SVG = '<svg class="hud-ic ic-shoot" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z" fill="currentColor" fill-opacity="0.22"/><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z"/><path d="M6.2 12.8l4.5 4.5-2.2 2.2-4.5-4.5z" fill="currentColor"/><path d="M17.5 3.5l3-1M20 7.5l2.5-.5M16 1l.5-0.5" opacity="0.72"/></svg>'
+const RELOAD_SVG = '<svg class="hud-ic ic-reload" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 7.5A6 6 0 1 0 16 12"/><path d="M16 4v3.8h-3.8"/><path d="M10 7.5v5" stroke-width="2.1"/></svg>'
+const AIM_SVG = '<svg class="hud-ic ic-aim" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
   // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
   gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="22" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
@@ -204,7 +207,7 @@ html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   transition: opacity 0.25s ease-out;
 }
-html:not(.first)[data-hud] #realm .act .use,
+html:not(.first)[data-hud] #realm .act :is(.use, .shoot),
 html:not(.first)[data-hud] #realm .act .up.chute {
   color: #ffffff;
 }
@@ -581,7 +584,9 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
   html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
+  html:not(.first):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #where { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 32px + var(--mm-h, 108px)) !important; }
   html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px)); left: max(14px, env(safe-area-inset-left)); }
+  html[data-hud]:has(.police-hud:not([hidden]) .ph-health:not([hidden])) [data-panel="wand-take"] { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 58px + var(--mm-h, 108px)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
@@ -610,8 +615,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
-  #realm[data-hud] .act :is(.use, .up, .down, .walks) { top: auto; }
-  #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { top: auto; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + var(--y) - var(--h) / 2);
@@ -630,7 +635,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     -webkit-touch-callout: none;
     transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
   }
-  #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) .vx-label {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) .vx-label {
     display: inline-flex;
     flex-direction: column;
     align-items: center;
@@ -646,6 +651,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
   #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
+
+  #realm[data-hud] .act :is(.shoot, .reload, .aim)[hidden] { display: none; }
+  html.shooter-hud #realm[data-hud] .act .use { display: none; }
+  html:not(.shooter-hud) #realm[data-hud] .act :is(.shoot, .reload, .aim) { display: none; }
 
   #realm[data-hud] .act :is(.up, .down, .walks) { --w: 44px; --h: 44px; --x: 26px; }
   #realm[data-hud] .act .up { --y: 84px; }
@@ -679,6 +688,31 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .toolkey .tool-ic { inline-size: 21px; block-size: 10.5px; }
   #realm[data-hud] .act .toolkey .name { font: 600 8.5px/1 var(--hud-font); max-inline-size: 42px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
 
+  /* Shooter touch cluster: bigger Shoot sits left and higher in the thumb's natural arc, smaller Reload sits in the
+     bottom-right corner, and Aim (ADS / Scope) sits directly above Shoot; right-edge Jump / Fly stay anchored. */
+  html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
+    right: calc(env(safe-area-inset-right, 0px) + 8px + var(--x) - var(--w) / 2);
+  }
+  html.shooter-hud #realm[data-hud] .act .shoot { --w: 58px; --h: 58px; --x: 78px; --y: 84px; }
+  html.shooter-hud #realm[data-hud] .act .shoot .ic-shoot { inline-size: 23px; block-size: 23px; }
+  html.shooter-hud #realm[data-hud] .act .shoot .hud-lbl { font-size: 9.5px; opacity: 0.96; }
+  html.shooter-hud #realm[data-hud] .act .aim { --w: 46px; --h: 46px; --x: 72px; --y: 148px; }
+  html.shooter-hud #realm[data-hud] .act .aim .hud-lbl { font-size: 9px; }
+  html.shooter-hud #realm[data-hud] .act .aim[aria-pressed="true"] { color: var(--vx-hw-cyan, #6ef7e6); }
+  html.shooter-hud #realm[data-hud] .act .reload { --w: 44px; --h: 44px; --x: 22px; --y: 22px; }
+  html.shooter-hud #realm[data-hud] .act .reload .hud-lbl { font-size: 8.5px; }
+  html.shooter-hud #realm[data-hud] .act .reload.reloading { color: var(--vx-hw-amber, #ffbe66); }
+  html.shooter-hud #realm[data-hud] .act .reload.empty:not(.reloading) { color: #ff8e80; }
+  html.shooter-hud #realm[data-hud] .act :is(.up, .walks) { --x: 22px; }
+  html.shooter-hud #realm[data-hud] .act .up { --y: 82px; }
+  html.shooter-hud #realm[data-hud] .act .walks { --y: 142px; }
+  html.shooter-hud #realm[data-hud] .act .down { --x: 78px; --y: 22px; }
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 78px; --y: 22px; }
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 22px; --y: 82px; }
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 22px; --y: 142px; }
+  html.shooter-hud #realm[data-hud] .act .toolkey,
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --x: 24px; --y: 202px; }
+
   /* Landscape phone: slim 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
   @media (orientation: landscape) {
     #realm[data-hud] .act .use { --w: 50px; --h: 50px; --x: 25px; --y: 25px; }
@@ -689,7 +723,21 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 82px; --y: 82px; }
     #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 82px; --y: 25px; }
     #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 25px; --y: 82px; }
-    #realm[data-hud] .act .toolkey {
+    html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
+      right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
+    }
+    html.shooter-hud #realm[data-hud] .act .shoot { --w: 60px; --h: 60px; --x: 88px; --y: 84px; }
+    html.shooter-hud #realm[data-hud] .act .aim { --w: 46px; --h: 46px; --x: 88px; --y: 148px; }
+    html.shooter-hud #realm[data-hud] .act .reload { --w: 44px; --h: 44px; --x: 22px; --y: 22px; }
+    html.shooter-hud #realm[data-hud] .act .up,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 22px; --y: 82px; }
+    html.shooter-hud #realm[data-hud] .act .walks,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 22px; --y: 142px; }
+    html.shooter-hud #realm[data-hud] .act .down,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 88px; --y: 22px; }
+    #realm[data-hud] .act .toolkey,
+    html.shooter-hud #realm[data-hud] .act .toolkey,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .toolkey {
       --w: 96px;
       --h: 44px;
       --x: 48px;
@@ -702,10 +750,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
-  html.in-interior #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) { display: none !important; }
+  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { display: none !important; }
   html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
-  #realm[data-hud].choosing .act :is(.use, .up, .down, .walks) { visibility: hidden; }
+  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { visibility: hidden; }
   html:not(.first)[data-hud="wheel"] #realm .held,
   #realm[data-hud="wheel"] .held { display: none !important; }
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
@@ -713,9 +761,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* Contextual auto-dimming when idle so the city shines through. */
   /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
      Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
-  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey) { opacity: 0.74; }
-  #realm[data-hud="quiet"].rest .act .use { opacity: 0.93; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act :is(.use, .shoot) { opacity: 0.93; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
   html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
@@ -788,6 +836,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* (Under the street's name, which stands at the top left by touch; 44 px tall to hit, game-hud rule 16.) */
   /* (138: the name's pill ends near 125, and the key's raised voxel cap needs a clear gap under it, as on its side.) */
   html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 138px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
+  html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 164px); }
   html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { block-size: 44px; min-block-size: 44px; }
   html[data-hud] [data-panel="wand-take"] .vx-kbd { display: none; }
   /* (Upright with a wand key, context and quiet, under that key; with the wheel, and on its side, where it was: lower it
@@ -796,18 +845,24 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
 
   /* Sky drawer open: gameplay chrome steps aside cleanly. */
-  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .up, .down, .walks, .toolkey)) { visibility: hidden; }
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
-    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
+    top: calc(env(safe-area-inset-top, 0px) + 107px) !important;
     left: max(16px, calc(env(safe-area-inset-left) + 16px)) !important;
     font-size: 12.5px !important;
   }
+  html:not(.first)[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #where {
+    top: calc(env(safe-area-inset-top, 0px) + 133px) !important;
+  }
   @media (orientation: landscape) {
     html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
+    html:not(.first)[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #where { top: calc(env(safe-area-inset-top, 0px) + 134px) !important; }
+    html:not(.first)[data-hud]:has([data-panel="radio-yt"]:not([hidden])) #where { visibility: hidden; }
     /* (The street's name stands 4 px lower on its side, under the wider minimap: the wand key under it goes down with it,
        and a few px more, so its voxel cap clears the name's pill.) */
     html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
+    html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 168px); }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
       max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
       overflow: hidden;
@@ -1218,9 +1273,12 @@ export function playHud(o: {
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
     const active = Boolean(t?.active)
-    const zoomStage: ZoomStage = active && t ? (t.zoomStage === 2 ? 2 : t.zoomStage === 1 ? 1 : 0) : 0
+    const hasScope = Boolean(active && t?.hasScope)
+    const zoomStage: ZoomStage = hasScope && t ? (t.zoomStage === 2 ? 2 : t.zoomStage === 1 ? 1 : 0) : 0
     currentZoomStage = zoomStage
-    const scoped = active && zoomStage > 0
+    const scoped = active && hasScope && zoomStage > 0
+    const ads = Boolean(active && (scoped || t?.ads || (t?.zoomFactor ?? 1) > 1.01))
+    const hasMag = Boolean(active && t && t.magSize !== null && t.magSize !== undefined)
     const reloading = Boolean(active && t?.reloading)
     const rawProgress = t?.reloadProgress ?? 0
     const reloadProgress = reloading && Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0
@@ -1230,6 +1288,33 @@ export function playHud(o: {
     html.classList.toggle('shooter-aim', active)
     html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
+
+    const useBtn = root.querySelector<HTMLElement>('.act .use')
+    const shootBtn = root.querySelector<HTMLElement>('.act .shoot')
+    const reloadBtn = root.querySelector<HTMLElement>('.act .reload')
+    const aimBtn = root.querySelector<HTMLElement>('.act .aim')
+    if (useBtn) useBtn.hidden = active
+    if (shootBtn) shootBtn.hidden = !active
+    if (reloadBtn) {
+      reloadBtn.hidden = !hasMag
+      reloadBtn.classList.toggle('reloading', reloading)
+      reloadBtn.classList.toggle('empty', hasMag && t?.mag === 0)
+      reloadBtn.setAttribute('aria-pressed', String(reloading))
+    }
+    if (aimBtn) {
+      aimBtn.hidden = !active
+      aimBtn.setAttribute('aria-pressed', String(ads))
+      const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
+      const aimText = hasScope ? (scoped ? `${zf.toFixed(1)}×` : 'Scope') : 'Aim'
+      const aimLbl = aimBtn.querySelector<HTMLElement>('.hud-lbl')
+      if (aimLbl) {
+        if (aimLbl.textContent !== aimText) aimLbl.textContent = aimText
+      } else if (aimBtn.textContent !== aimText) {
+        aimBtn.textContent = aimText
+      }
+      aimBtn.setAttribute('aria-label', hasScope ? (scoped ? `Scope zoom ${zf.toFixed(1)}×` : 'Cycle scope zoom') : (ads ? 'Exit aim zoom' : 'Aim closer'))
+    }
+
     if (reloadArcEl) {
       const dash = reloading ? Math.max(0.01, reloadProgress * RELOAD_RING_CIRCUMFERENCE) : 0.01
       reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
@@ -1259,10 +1344,14 @@ export function playHud(o: {
       ammoPanel.classList.toggle('acc', Boolean(t.accurate && !t.reloading))
       if (t.reloading) avState.textContent = 'RELOAD'
       else if (scoped) avState.textContent = `${scopeZoomFactor(zoomStage).toFixed(1)}×`
+      else if (ads) avState.textContent = 'ADS'
       else if (t.mag !== null && t.mag <= (t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3)) avState.textContent = 'LOW'
       else avState.textContent = t.accurate ? 'ACC' : 'SPREAD'
       if (scoped) {
         avBadge.textContent = `S${zoomStage}`
+        avBadge.hidden = false
+      } else if (ads) {
+        avBadge.textContent = 'ADS'
         avBadge.hidden = false
       } else {
         avBadge.hidden = true
@@ -1684,7 +1773,7 @@ export function playHud(o: {
   } catch { /* unreadable pref starts fresh */ }
   const saveDid = () => { try { save.prefs.setItem(CUES_PREF, JSON.stringify(did)) } catch { /* not kept */ } }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
-  let lastKitScan = -Infinity, wasRiding = false, wasDriving = false, kitPending = false, touchDecorated = false
+  let lastKitScan = -Infinity, wasRiding = false, wasDriving = false, wasShooter = false, wasReloadVis = false, kitPending = false, touchDecorated = false
   let lastHeldKey = ''
   let askEl: HTMLElement | null = null
   let aimMetAt = -Infinity
@@ -1708,7 +1797,10 @@ export function playHud(o: {
       const askOpen = !!askEl?.classList.contains('open')
       const riding = html.classList.contains('riding')
       const driving = riding && html.classList.contains('driving')
-      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || touch !== lastTouch
+      const shooterActive = html.classList.contains('shooter-hud')
+      const reloadEl = root.querySelector<HTMLElement>('.act .reload')
+      const reloadVis = Boolean(reloadEl && !reloadEl.hidden)
+      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || touch !== lastTouch
       if (stateChanged || kitPending || now - lastKitScan >= 160) {
         lastKitScan = now
         kitPending = false
@@ -1721,6 +1813,8 @@ export function playHud(o: {
         askWasOpen = askOpen
         wasRiding = riding
         wasDriving = driving
+        wasShooter = shooterActive
+        wasReloadVis = reloadVis
         // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
         // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
         for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
@@ -1743,7 +1837,7 @@ export function playHud(o: {
           }
           for (const el of toAdopt) o.ui.kit.adopt(el)
         } else {
-          for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live])')) {
+          for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live]), #realm .act .vx-button:not([data-vx-live])')) {
             if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
           }
         }
@@ -1759,14 +1853,20 @@ export function playHud(o: {
     // Decorate touch action buttons with crisp SVG icons once mounted.
     if (touch && !touchDecorated) {
       const useEl = root.querySelector<HTMLElement>('.act .use')
+      const shootEl = root.querySelector<HTMLElement>('.act .shoot')
+      const reloadEl = root.querySelector<HTMLElement>('.act .reload')
+      const aimEl = root.querySelector<HTMLElement>('.act .aim')
       const upEl = root.querySelector<HTMLElement>('.act .up')
       const walksEl = root.querySelector<HTMLElement>('.act .walks')
       const downEl = root.querySelector<HTMLElement>('.act .down')
       decorateAction(useEl, '<span class="ic"></span>', 'Use')
+      decorateAction(shootEl, SHOOT_SVG, 'Shoot')
+      decorateAction(reloadEl, RELOAD_SVG, 'Reload')
+      decorateAction(aimEl, AIM_SVG, 'Aim')
       decorateAction(upEl, JUMP_SVG + CHUTE_SVG, 'Jump')
       decorateAction(walksEl, FLY_SVG + WALK_SVG, 'Fly')
       decorateAction(downEl, DOWN_SVG, 'Down')
-      if (useEl && upEl && walksEl && downEl) touchDecorated = true
+      if (useEl && shootEl && reloadEl && aimEl && upEl && walksEl && downEl) touchDecorated = true
     } else if (!touch) {
       touchDecorated = false
     }
@@ -1876,7 +1976,7 @@ export function playHud(o: {
       // Clear of the keys, minimap, street name, phone/radio triggers, ask pill, and center #aim reticle too (#304):
       // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
       // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .shoot, .act .reload, .act .aim, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
       const aimEl = document.querySelector<HTMLElement>('#aim')
       const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
       const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))

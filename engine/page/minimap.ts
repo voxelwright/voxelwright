@@ -290,9 +290,11 @@ html.first #minimap { display: none !important; }
 html.map-open #minimap { opacity: 0; pointer-events: none; }
 #minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
-/* Lift the minimap only when the legacy #tools bar is actually visible on desktop. */
+/* Lift the minimap on desktop when the legacy #tools bar is visible, or to seat the always-visible health bar beneath it. */
 @media (pointer: fine) {
+  html:has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 24px); }
   html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); }
 }
 
 #minimap .mm-screw {

@@ -128,6 +128,7 @@ const ALL_SURFACES = [
   'page/carplay.ts',
   'page/minimap.ts',
   'page/map-search.ts',
+  'page/police-ui.ts',
   'sound/workbench/public/styles.css',
 ]
 

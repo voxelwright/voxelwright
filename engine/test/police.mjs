@@ -319,23 +319,27 @@ ok('Way 4 to clear: Fixer phone call clears 1-4 stars, enforces cooldown, refuse
   assert.equal(h.sys.snapshot().fixerReady, true)
 })
 
-ok('HUD view derivation stays hidden at rest and maps all wanted/busted/wasted states cleanly', () => {
+ok('HUD view derivation shows health always while active and maps wanted/busted/wasted states cleanly', () => {
   const h = makeHarness({ los: true, spawnAtOffset: [400, 0] })
   const clearHud = derivePoliceHud(h.sys.snapshot())
-  assert.equal(clearHud.visible, false)
+  assert.equal(clearHud.visible, true)
   assert.equal(clearHud.showStars, false)
-  assert.equal(clearHud.showHealth, false)
+  assert.equal(clearHud.showHealth, true)
+  assert.equal(clearHud.healthPct, 100)
 
   h.sys.setWantedLevel(3, [0, 100, 0])
   h.stepSec(0.3)
   const hotHud = derivePoliceHud(h.sys.snapshot())
   assert.equal(hotHud.visible, true)
   assert.equal(hotHud.showStars, true)
+  assert.equal(hotHud.showHealth, true)
   assert.equal(hotHud.stars, 3)
   assert.equal(hotHud.statusLabel, 'WANTED')
 
   h.sys.surrender()
   const bustedHud = derivePoliceHud(h.sys.snapshot())
+  assert.equal(bustedHud.showStars, false)
+  assert.equal(bustedHud.showHealth, false)
   assert.equal(bustedHud.banner, 'busted')
   assert.equal(bustedHud.bannerTitle, 'BUSTED')
 })
