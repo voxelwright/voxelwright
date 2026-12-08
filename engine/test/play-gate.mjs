@@ -18,8 +18,8 @@
 //
 // Nothing here is relative to the machine: a GPU too slow for the tier the page chose is the page's fault (its tier,
 // its governor), and the verdict names which. What does void a run is another check drawing on the same GPU: then it
-// exits 2 and says who, and proves nothing either way.
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+// exits 2 and says who, and proves nothing either way. Exit 3: the page crashed or could not be played, nothing judged.
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
 import { judgePlay, sayVerdict } from './play-verdict.mjs'
@@ -41,6 +41,7 @@ let site
 if (url) site = { url: url.replace(/\/+$/, ''), address: url, stop: () => {}, commit: 'deployed' }
 else {
   const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
+  if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`FAILED: nothing was judged\n  ${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(3) }
   if (has('built')) {
     const { plain } = await import('../player/serve.mjs')
     const served = await plain(dist, '127.0.0.1', 0)
@@ -186,8 +187,9 @@ try {
     code = 0
   }
 } catch (e) {
-  console.error(`\nFAILED\n  ${e?.stack ?? e}`)
-  code = 1
+  // Not a verdict: the page crashed, failed to start or could not be driven (exit 3), told apart from "not smooth".
+  console.error(`\nFAILED: nothing was judged\n  ${e?.stack ?? e}`)
+  code = 3
 } finally {
   await browser.close().catch(() => {})
   site.stop?.()
