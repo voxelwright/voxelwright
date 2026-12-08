@@ -15,6 +15,37 @@ import { BUS, CEILING, SET } from './dsp.ts'
 import type { Patch } from './patch.ts'
 import { createSimEngine, engineFor, type SimEngine, type SimEngineEntry } from './sim-engine.ts'
 
+export const CORE_WARMUP_CONCURRENCY = 2
+export const PHONE_WARMUP_BATCH_DELAY_MS = 16
+
+/**
+ * Processes `items` through a bounded-concurrency queue (`max` concurrent workers) with an optional
+ * inter-batch delay so audio unlock / warmup never dumps dozens of concurrent `fetch` + `decodeAudioData` jobs.
+ */
+export async function runLimitedQueue<T>(
+  items: readonly T[],
+  concurrency: number,
+  run: (item: T) => Promise<unknown>,
+  batchDelayMs = 0,
+  shouldStop?: () => boolean,
+): Promise<void> {
+  if (!items.length) return
+  const limit = Math.max(1, Math.floor(concurrency))
+  let idx = 0
+  let finished = 0
+  const worker = async () => {
+    while (idx < items.length && !shouldStop?.()) {
+      const item = items[idx++]
+      try { await run(item) } catch { /* handled by caller */ }
+      finished++
+      if (batchDelayMs > 0 && idx < items.length && !shouldStop?.() && finished % limit === 0) {
+        await new Promise<void>((r) => setTimeout(r, batchDelayMs))
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()))
+}
+
 export interface AiRadioTrack {
   id: string
   title?: string
@@ -1356,17 +1387,46 @@ export function createAiAudio(
     return true
   }
 
+  const warmupQueue: string[] = []
+  const warmupQueued = new Set<string>()
+  let warmupDraining = false
+
+  const drainWarmup = async () => {
+    if (warmupDraining) return
+    warmupDraining = true
+    try {
+      const delayMs = DEVICE === 'phone' ? PHONE_WARMUP_BATCH_DELAY_MS : 0
+      while (warmupQueue.length && mode === 'ai') {
+        const batch = warmupQueue.splice(0, warmupQueue.length)
+        await runLimitedQueue(batch, CORE_WARMUP_CONCURRENCY, (file) => loadBuffer(file), delayMs, () => mode !== 'ai')
+      }
+    } finally {
+      warmupDraining = false
+      if (mode !== 'ai') {
+        warmupQueue.length = 0
+        warmupQueued.clear()
+      }
+    }
+  }
+
+  const enqueueWarmup = (relFile: string) => {
+    if (!relFile || failed.has(relFile) || touchBuffer(relFile) || warmupQueued.has(relFile)) return
+    warmupQueued.add(relFile)
+    warmupQueue.push(relFile)
+  }
+
   const warmup = (cues: string[] = []) => {
     if (!manifest || mode !== 'ai') return
     // On phones skip eager decode of all ~16 ambient beds (~56 MB uncompressed stereo float32 PCM at boot);
     // `set()` lazy-loads each bed on demand the moment its level rises above 0.005 (#255).
     if (DEVICE !== 'phone') {
-      for (const bed of Object.values(manifest.beds)) void loadBuffer(bed.file)
+      for (const bed of Object.values(manifest.beds)) enqueueWarmup(bed.file)
     }
     for (const cue of cues) {
       const resolved = resolveSfxEntry(cue)
-      if (resolved?.entry.files[0]) void loadBuffer(resolved.entry.files[0])
+      if (resolved?.entry.files[0]) enqueueWarmup(resolved.entry.files[0])
     }
+    if (warmupQueue.length) void drainWarmup()
   }
 
   return {

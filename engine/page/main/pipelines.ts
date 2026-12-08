@@ -20,7 +20,7 @@ import { loading } from '../loading.ts'
 import { LOCAL } from '../local.ts'
 import { marcher, type Marcher } from '../march.ts'
 import type { People } from '../people.ts'
-import { QUALITY_SPECS, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../perf-mode.ts'
+import { qualitySpecFor, QUALITY_SPECS, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../perf-mode.ts'
 import type { Pieces } from '../pieces.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PodiumHost } from '../podium.ts'
@@ -253,6 +253,47 @@ export interface PipelinesController {
   silenceAudio(): void
 }
 
+export interface PacedWarmupOptions {
+  readonly delayMs: number
+  readonly isStopped?: () => boolean
+  readonly yieldFrame?: () => Promise<void>
+  readonly waitMs?: (ms: number) => Promise<void>
+}
+
+/** Minimum inter-slice delay (ms) between secondary pipeline warmup slices: >= 50 ms on phone/WebKit, >= 32 ms elsewhere. */
+export function secondarySliceDelayMs(phone: boolean, ua = typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : ''): number {
+  const isWebKit = phone || (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
+  return isWebKit ? 50 : 32
+}
+
+/**
+ * Runs secondary warmup slices sequentially, awaiting each slice's async pipeline creation and
+ * yielding at least one rAF + `delayMs` between slices so Metal presentation is never starved.
+ */
+export async function runPacedSlices(
+  slices: readonly (() => unknown)[],
+  opts: PacedWarmupOptions,
+): Promise<void> {
+  const yieldFrame = opts.yieldFrame ?? (() => (
+    typeof requestAnimationFrame === 'function'
+      ? new Promise<void>((r) => requestAnimationFrame(() => r()))
+      : Promise.resolve()
+  ))
+  const waitMs = opts.waitMs ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  for (let i = 0; i < slices.length; i++) {
+    if (opts.isStopped?.()) return
+    try {
+      await slices[i]()
+    } catch (e) {
+      console.warn('secondary warmup slice failed:', e)
+    }
+    if (i + 1 < slices.length && !opts.isStopped?.()) {
+      await yieldFrame()
+      if (opts.delayMs > 0) await waitMs(opts.delayMs)
+    }
+  }
+}
+
 /**
  * Builds critical Frame-1 WebGPU pipelines, attaches lazy secondary pass loaders,
  * schedules staggered shader warmup after first paint, and defers AudioContext setup.
@@ -302,6 +343,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ),
   )
 
+  const dynShadowOpts = phone ? { maxBoxCasters: 512, maxMeshDraws: 256 } : undefined
+  const giOptions = (maxSize: readonly [number, number]) =>
+    phone
+      ? { maxSize, cascadeSize: [32, 16, 32] as const, cascadeVoxelCells: [16, 64, 256] as const, maxActiveCells: 4096, atrousPasses: 2 }
+      : { maxSize }
+  const restirOptions = (maxSize: readonly [number, number], m: Pick<Marcher, 'restirOcclusionWgsl' | 'worldBindGroupLayout'>) => ({
+    maxSize,
+    evalMode: 'scene' as const,
+    occlusionWgsl: m.restirOcclusionWgsl,
+    occlusionBindGroupLayout: m.worldBindGroupLayout,
+    ...(phone ? { initialCandidates: 8, maxTemporalM: 12, spatialNeighbors: 2, spatialRadius: 12 } : {}),
+  })
+
   let clusterLightsEnabled = deps.initialClusterLightsEnabled
   const [
     march,
@@ -335,7 +389,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       : Promise.resolve<TaaPass | null>(null),
     eagerDynShadows && dynShadowsAsked
       ? import('../dynamic-shadows.ts')
-          .then(({ createDynamicShadows }) => createDynamicShadows(device, bootSpec.dynShadowSize))
+          .then(({ createDynamicShadows }) => createDynamicShadows(device, bootSpec.dynShadowSize, dynShadowOpts))
           .catch((e) => { console.warn('dynShadows init failed:', e); return null })
       : Promise.resolve<DynamicShadows | null>(null),
     eagerSkyLut && skyLutAsked && hasCompute
@@ -356,7 +410,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       : Promise.resolve<FroxelFogPass | null>(null),
     eagerGi && giAlloc && hasCompute
       ? import('../gi.ts')
-          .then(({ createVoxelGI }) => createVoxelGI(device, { maxSize: halfInitMax }))
+          .then(({ createVoxelGI }) => createVoxelGI(device, giOptions(halfInitMax)))
           .catch((e) => { console.warn('gi init failed:', e); return null })
       : Promise.resolve<VoxelGIPass | null>(null),
     eagerSpace ? import('../space.ts').then(({ space }) => space(device, gpu.sceneFormat)) : Promise.resolve<Space | null>(null),
@@ -367,12 +421,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       : Promise.resolve<CatenaryWires | null>(null),
     eagerRestir && restirAlloc && hasCompute
       ? Promise.all([marchPromise, import('../restir.ts')]).then(([m, { createRestirDI }]) =>
-          createRestirDI(device, {
-            maxSize: halfInitMax,
-            evalMode: 'scene',
-            occlusionWgsl: m.restirOcclusionWgsl,
-            occlusionBindGroupLayout: m.worldBindGroupLayout,
-          }).catch((e) => { console.warn('restir init failed:', e); return null }))
+          createRestirDI(device, restirOptions(halfInitMax, m))
+            .catch((e) => { console.warn('restir init failed:', e); return null }))
       : Promise.resolve<RestirDIPass | null>(null),
     eagerAll ? import('../crumbs.ts').then(({ crumbs }) => crumbs(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Crumbs | null>(null),
     eagerAll ? import('../puffs.ts').then(({ puffs }) => puffs(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Puffs | null>(null),
@@ -447,56 +497,61 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     Math.max(1, (Math.max(1, Math.round((canvas.height || initMax[1]) * deps.getScale())) + 1) >> 1),
   ]
 
-  const ensurePlanet = () => {
-    if (ctrl.planet || planetOpening) return
-    planetOpening = import('../space.ts')
+  const ensurePlanet = (): Promise<void> => {
+    if (ctrl.planet) return Promise.resolve()
+    if (planetOpening) return planetOpening
+    return (planetOpening = import('../space.ts')
       .then(({ space }) => space(device, gpu.sceneFormat))
       .then(
         (p) => { ctrl.planet = p },
         (e: unknown) => { console.warn('space lazy init failed:', e) },
       )
-      .finally(() => { planetOpening = null })
+      .finally(() => { planetOpening = null }))
   }
 
-  const ensureSkyEggs = () => {
-    if (ctrl.skyEggs || skyEggsOpening) return
-    skyEggsOpening = import('../eggs-sky.ts')
+  const ensureSkyEggs = (): Promise<void> => {
+    if (ctrl.skyEggs) return Promise.resolve()
+    if (skyEggsOpening) return skyEggsOpening
+    return (skyEggsOpening = import('../eggs-sky.ts')
       .then(({ eggSky }) => eggSky(device, gpu.sceneFormat, march))
       .then(
         (p) => { ctrl.skyEggs = p },
         (e: unknown) => { console.warn('eggSky lazy init failed:', e) },
       )
-      .finally(() => { skyEggsOpening = null })
+      .finally(() => { skyEggsOpening = null }))
   }
 
-  const ensureCatenaryWires = () => {
-    if (!BAY_ON || !CATENARY_WIRES_ON || ctrl.catenaryWires || catenaryOpening) return
-    catenaryOpening = import('../catenary-wires.ts')
+  const ensureCatenaryWires = (): Promise<void> => {
+    if (!BAY_ON || !CATENARY_WIRES_ON || ctrl.catenaryWires) return Promise.resolve()
+    if (catenaryOpening) return catenaryOpening
+    return (catenaryOpening = import('../catenary-wires.ts')
       .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
       .then(
         (p) => { ctrl.catenaryWires = p; march.setExternalPasses({ catenaryWires: p }) },
         (e: unknown) => { console.warn('catenaryWires lazy init failed:', e); ctrl.catenaryEnabled = false },
       )
-      .finally(() => { catenaryOpening = null })
+      .finally(() => { catenaryOpening = null }))
   }
 
-  const ensureSkyLut = () => {
-    if (!ctrl.skyLutEnabled || !hasCompute || ctrl.skyLut || skyLutOpening) return
-    skyLutOpening = import('../sky-lut.ts')
+  const ensureSkyLut = (): Promise<void> => {
+    if (!ctrl.skyLutEnabled || !hasCompute || ctrl.skyLut) return Promise.resolve()
+    if (skyLutOpening) return skyLutOpening
+    return (skyLutOpening = import('../sky-lut.ts')
       .then(({ createSkyLut }) => createSkyLut(device))
       .then(
         (pass) => { ctrl.skyLut = pass; march.setExternalPasses({ skyLut: pass }) },
         (e: unknown) => { console.warn('skyLut lazy init failed:', e); ctrl.skyLutEnabled = false },
       )
-      .finally(() => { skyLutOpening = null })
+      .finally(() => { skyLutOpening = null }))
   }
 
-  const ensureClusterLights = () => {
-    if (!ctrl.clusterLightsEnabled || !hasCompute || march.localLights.clustered || clusterOpening) return
-    clusterOpening = march.localLights.initClustered().then(
+  const ensureClusterLights = (): Promise<void> => {
+    if (!ctrl.clusterLightsEnabled || !hasCompute || march.localLights.clustered) return Promise.resolve()
+    if (clusterOpening) return clusterOpening
+    return (clusterOpening = march.localLights.initClustered().then(
       () => {},
       (e: unknown) => { console.warn('clusterLights lazy init failed:', e); ctrl.clusterLightsEnabled = false },
-    ).finally(() => { clusterOpening = null })
+    ).finally(() => { clusterOpening = null }))
   }
 
   const resetGi = () => {
@@ -530,14 +585,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetVolumetrics()
   }
 
-  const ensureTaa = (want: UpscaleMode) => {
+  const ensureTaa = (want: UpscaleMode): Promise<void> => {
     ctrl.pendingUpscaleMode = want
-    if (ctrl.taaPass || taaOpening || taaFailed || !hasCompute) return
+    if (ctrl.taaPass || taaFailed || !hasCompute) return Promise.resolve()
+    if (taaOpening) return taaOpening
     const targetSize: [number, number] = [Math.max(initMax[0], canvas.width || 1280), Math.max(initMax[1], canvas.height || 720)]
-    taaOpening = import('../taa.ts')
+    return (taaOpening = import('../taa.ts')
       .then(({ createTaa }) =>
         createTaa(device, targetSize, {
-          depthHistory: QUALITY_SPECS[deps.getActiveTier()].taaMeta && !deps.getActiveFeatures().fastShade,
+          depthHistory: qualitySpecFor(deps.getActiveTier(), phone).taaMeta && !deps.getActiveFeatures().fastShade,
           prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy',
         }))
       .then(
@@ -557,14 +613,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           deps.onTaaFailed?.()
         },
       )
-      .finally(() => { taaOpening = null })
+      .finally(() => { taaOpening = null }))
   }
 
-  const ensureDynShadows = (size = QUALITY_SPECS[deps.getActiveTier()].dynShadowSize) => {
-    if (!ctrl.dynShadowsEnabled || dynShadowsOpening) return
-    if (ctrl.dynShadows && ctrl.dynShadowsSize === size) return
-    dynShadowsOpening = import('../dynamic-shadows.ts')
-      .then(({ createDynamicShadows }) => createDynamicShadows(device, size))
+  const ensureDynShadows = (size = qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize): Promise<void> => {
+    if (!ctrl.dynShadowsEnabled) return Promise.resolve()
+    if (ctrl.dynShadows && ctrl.dynShadowsSize === size) return Promise.resolve()
+    if (dynShadowsOpening) return dynShadowsOpening
+    return (dynShadowsOpening = import('../dynamic-shadows.ts')
+      .then(({ createDynamicShadows }) => createDynamicShadows(device, size, dynShadowOpts))
       .then(
         (pass) => {
           const prev = ctrl.dynShadows
@@ -575,24 +632,26 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         },
         (e: unknown) => { console.warn('dynShadows lazy init failed:', e); ctrl.dynShadowsEnabled = false },
       )
-      .finally(() => { dynShadowsOpening = null })
+      .finally(() => { dynShadowsOpening = null }))
   }
 
-  const ensureGiPass = () => {
-    if (ctrl.giPass || giOpening || !hasCompute) return
-    giOpening = import('../gi.ts')
-      .then(({ createVoxelGI }) => createVoxelGI(device, { maxSize: currentHalfSize() }))
+  const ensureGiPass = (): Promise<void> => {
+    if (ctrl.giPass || !hasCompute) return Promise.resolve()
+    if (giOpening) return giOpening
+    return (giOpening = import('../gi.ts')
+      .then(({ createVoxelGI }) => createVoxelGI(device, giOptions(currentHalfSize())))
       .then(
         (pass) => { ctrl.giPass = pass; march.setExternalPasses({ gi: pass }); resetGi() },
         (e: unknown) => { console.warn('gi lazy init failed:', e) },
       )
-      .finally(() => { giOpening = null })
+      .finally(() => { giOpening = null }))
   }
 
-  const ensureFroxelFog = (dims: readonly [number, number, number] = QUALITY_SPECS[deps.getActiveTier()].froxelDims) => {
-    if (froxelFogOpening || !ctrl.froxelFogEnabled || !hasCompute) return
-    if (ctrl.froxelFog && ctrl.froxelFog.dims[0] === dims[0] && ctrl.froxelFog.dims[1] === dims[1] && ctrl.froxelFog.dims[2] === dims[2]) return
-    froxelFogOpening = import('../froxel-fog.ts')
+  const ensureFroxelFog = (dims: readonly [number, number, number] = qualitySpecFor(deps.getActiveTier(), phone).froxelDims): Promise<void> => {
+    if (!ctrl.froxelFogEnabled || !hasCompute) return Promise.resolve()
+    if (ctrl.froxelFog && ctrl.froxelFog.dims[0] === dims[0] && ctrl.froxelFog.dims[1] === dims[1] && ctrl.froxelFog.dims[2] === dims[2]) return Promise.resolve()
+    if (froxelFogOpening) return froxelFogOpening
+    return (froxelFogOpening = import('../froxel-fog.ts')
       .then(({ createFroxelFog }) => createFroxelFog(device, dims))
       .then(
         (pass) => {
@@ -605,15 +664,16 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         },
         (e: unknown) => { console.warn('froxelFog lazy init failed:', e); ctrl.froxelFogEnabled = false },
       )
-      .finally(() => { froxelFogOpening = null })
+      .finally(() => { froxelFogOpening = null }))
   }
 
-  const ensureVolClouds = () => {
-    if (ctrl.volClouds || volCloudsGrowing || !ctrl.volCloudsEnabled || !hasCompute) return
+  const ensureVolClouds = (): Promise<void> => {
+    if (ctrl.volClouds || !ctrl.volCloudsEnabled || !hasCompute) return Promise.resolve()
+    if (volCloudsGrowing) return volCloudsGrowing
     const scale = deps.getScale()
     const needW = Math.max(renderMax[0], Math.round((canvas.width || 1280) * scale))
     const needH = Math.max(renderMax[1], Math.round((canvas.height || 720) * scale))
-    volCloudsGrowing = import('../volumetric-clouds.ts')
+    return (volCloudsGrowing = import('../volumetric-clouds.ts')
       .then(({ createVolumetricClouds }) => createVolumetricClouds(device, [needW, needH]))
       .then(
         (pass) => {
@@ -624,7 +684,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         },
         (e: unknown) => { console.warn('volClouds lazy init failed:', e); ctrl.volCloudsEnabled = false },
       )
-      .finally(() => { volCloudsGrowing = null })
+      .finally(() => { volCloudsGrowing = null }))
   }
 
   const ensureVolCloudsSize = (needW: number, needH: number) => {
@@ -643,21 +703,16 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { volCloudsGrowing = null })
   }
 
-  const ensureRestirPass = () => {
-    if (ctrl.restirPass || restirOpening || !hasCompute) return
-    restirOpening = import('../restir.ts')
-      .then(({ createRestirDI }) =>
-        createRestirDI(device, {
-          maxSize: currentHalfSize(),
-          evalMode: 'scene',
-          occlusionWgsl: march.restirOcclusionWgsl,
-          occlusionBindGroupLayout: march.worldBindGroupLayout,
-        }))
+  const ensureRestirPass = (): Promise<void> => {
+    if (ctrl.restirPass || !hasCompute) return Promise.resolve()
+    if (restirOpening) return restirOpening
+    return (restirOpening = import('../restir.ts')
+      .then(({ createRestirDI }) => createRestirDI(device, restirOptions(currentHalfSize(), march)))
       .then(
         (pass) => { ctrl.restirPass = pass; march.setExternalPasses({ restir: pass }); resetRestir() },
         (e: unknown) => { console.warn('restir lazy init failed:', e) },
       )
-      .finally(() => { restirOpening = null })
+      .finally(() => { restirOpening = null }))
   }
 
   const loadHeroRenderer = (): Promise<HeroRenderer> =>
@@ -719,64 +774,70 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     s.setSolidSampler(solidOne, solidBox)
   }
 
-  // Background-warm all deferred non-Frame-1 GPU pipelines in small macrotask slices right after the initial
-  // picture is ready (`nearPicture` on static SF realms so dynamic chunks never compete with near tiles/landing.pack,
-  // `firstPicture` elsewhere) so shader compilation runs off the critical path without creating long tasks (TBT).
+  // Background-warm all deferred non-Frame-1 GPU pipelines sequentially across paced slices right after the
+  // initial picture is ready (`nearPicture` on static SF realms, `firstPicture` elsewhere), awaiting each slice's
+  // async compilation and yielding an rAF + >= 32/50 ms between slices so WebKit's Metal queue is never flooded.
+  let secondaryWarmupStarted = false
   const startSecondaryWarmup = () => {
-    const slices: readonly (() => void)[] = [
-      () => { march.warmSecondary(); farModel.warmSecondary?.() },
+    if (secondaryWarmupStarted || deps.getLost()) return
+    secondaryWarmupStarted = true
+    const slices: readonly (() => unknown)[] = [
+      async () => { march.warmSecondary(); farModel.warmSecondary?.(); await march.whenWarm() },
       () => {
-        if (ctrl.skyLutEnabled && !ctrl.skyLut) ensureSkyLut()
+        const tasks: Promise<unknown>[] = []
+        if (ctrl.skyLutEnabled && !ctrl.skyLut) tasks.push(ensureSkyLut())
         const upscaleModeNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
-        if (upscaleModeNow !== 'off' && !ctrl.taaPass && hasCompute) ensureTaa(upscaleModeNow)
+        if (upscaleModeNow !== 'off' && !ctrl.taaPass && hasCompute) tasks.push(ensureTaa(upscaleModeNow))
+        return Promise.allSettled(tasks)
       },
       () => {
-        if (ctrl.dynShadowsEnabled && !ctrl.dynShadows) ensureDynShadows(QUALITY_SPECS[deps.getActiveTier()].dynShadowSize)
-        if (ctrl.clusterLightsEnabled && !march.localLights.clustered) ensureClusterLights()
+        const tasks: Promise<unknown>[] = []
+        if (ctrl.dynShadowsEnabled && !ctrl.dynShadows) tasks.push(ensureDynShadows(qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize))
+        if (ctrl.clusterLightsEnabled && !march.localLights.clustered) tasks.push(ensureClusterLights())
+        return Promise.allSettled(tasks)
       },
       () => {
-        if (ctrl.volCloudsEnabled && !ctrl.volClouds) ensureVolClouds()
+        const tasks: Promise<unknown>[] = []
+        if (ctrl.volCloudsEnabled && !ctrl.volClouds) tasks.push(ensureVolClouds())
         if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING) {
-          ensureFroxelFog(QUALITY_SPECS[deps.getActiveTier()].froxelDims)
+          tasks.push(ensureFroxelFog(qualitySpecFor(deps.getActiveTier(), phone).froxelDims))
         }
+        return Promise.allSettled(tasks)
       },
       () => {
         const activeFeatures = deps.getActiveFeatures()
         const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
-        if ((ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0') ensureGiPass()
-        if ((ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') ensureRestirPass()
+        const tasks: Promise<unknown>[] = []
+        if ((ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0') tasks.push(ensureGiPass())
+        if ((ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') tasks.push(ensureRestirPass())
+        return Promise.allSettled(tasks)
       },
+      () => Promise.allSettled([
+        ctrl.falling?.warm?.(),
+        ctrl.folk?.warm?.(),
+        ctrl.carWheels?.warm?.(),
+        ctrl.shade?.warm?.(),
+        ctrl.roadTracks?.warm?.(),
+      ].filter((p): p is Promise<void> => !!p)),
+      () => Promise.allSettled([
+        ctrl.debris?.warm?.(),
+        ctrl.smoke?.warm?.(),
+        ctrl.water?.warm?.(),
+        ctrl.marine?.warm?.(),
+        ctrl.staff?.warm?.(),
+      ].filter((p): p is Promise<void> => !!p)),
       () => {
-        void ctrl.falling?.warm?.()
-        void ctrl.folk?.warm?.()
-        void ctrl.carWheels?.warm?.()
-        void ctrl.shade?.warm?.()
-        void ctrl.roadTracks?.warm?.()
+        const tasks: Promise<unknown>[] = []
+        if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) tasks.push(ensureCatenaryWires())
+        tasks.push(ensurePlanet(), ensureSkyEggs(), blit.warmFx())
+        return Promise.allSettled(tasks)
       },
-      () => {
-        void ctrl.debris?.warm?.()
-        void ctrl.smoke?.warm?.()
-        void ctrl.water?.warm?.()
-        void ctrl.marine?.warm?.()
-        void ctrl.staff?.warm?.()
-      },
-      () => {
-        if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) ensureCatenaryWires()
-        ensurePlanet()
-        ensureSkyEggs()
-        void blit.warmFx()
-      },
-      () => {
-        if (!phone) void blit.warmLook()
-      },
+      () => (!phone ? blit.warmLook() : Promise.resolve()),
     ]
-    let i = 0
-    const next = () => {
-      if (deps.getLost() || i >= slices.length) return
-      slices[i++]()
-      if (i < slices.length) setTimeout(next, 0)
-    }
-    setTimeout(next, 0)
+    void runPacedSlices(slices, {
+      delayMs: secondarySliceDelayMs(phone),
+      isStopped: deps.getLost,
+    })
   }
 
   const setEngineSound = (m: EngineSound) => {

@@ -244,6 +244,24 @@ export const qualityFeaturesOf = (tier: QualityTier): QualityFeatures => {
   return { shadows: s.shadows, mirrors: s.mirrors, volumetrics: s.volumetrics, gi: s.gi, fastShade: s.fastShade }
 }
 
+/** Resolves the effective `QualitySpec` for a tier, capping VRAM-heavy pass dimensions on phone devices. */
+export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
+  const s = QUALITY_SPECS[tier]
+  if (!phone) return s
+  return {
+    ...s,
+    maxCanvasPixels: Math.min(s.maxCanvasPixels, 2_073_600),
+    dynShadowSize: Math.min(s.dynShadowSize, 1024),
+    froxelDims: s.froxelDims[0] > 120 ? [80, 48, 32] : s.froxelDims,
+    taaMeta: false,
+    sparseVis: false,
+    splitRefl: false,
+    envProbeSize: s.envProbeSize > 64 ? 64 : s.envProbeSize,
+    minRenderScale: Math.min(s.minRenderScale, 0.5),
+    sunSide: Math.min(s.sunSide, 512),
+  }
+}
+
 export const parseQualityFeatures = (said: unknown): Partial<QualityFeatures> | undefined => {
   if (!said || typeof said !== 'object') return undefined
   const o = said as Record<string, unknown>
@@ -389,8 +407,12 @@ export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: str
 export const REFRESH_MIN_MS = 4
 /** The shortest gap read at all: under it is a duplicate callback. A 240 Hz panel's 4.17 ms gaps, with a third of a millisecond of rAF jitter, reach 3.3 ms: cut at `REFRESH_MIN_MS` those were dropped and the rest read 230 Hz. */
 const GAP_MIN_MS = 3
-/** The longest gap a refresh is measured from: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
+/** The longest gap a refresh is measured from in `refreshPeriodOf`: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
 const REFRESH_MAX_GAP_MS = 250
+/** Longest single/near-refresh rAF gap accepted by `createRefreshMeter` (rejects GPU-bound 30+ ms boot frames while still allowing 50 Hz and 165 Hz multi-refresh pairs). */
+const METER_MAX_GAP_MS = 25
+/** Longest physical display refresh period `createRefreshMeter` will latch (~45.45 Hz, covering 50–240 Hz panels without latching GPU-stalled frames). */
+const MAX_DISPLAY_PERIOD_MS = 22
 /** Sorted gaps further apart than this are in different clusters (a refresh's rAF jitter spreads a cluster ~2.5 ms wide
  *  at most, with no gap in it this big; clusters a refresh apart at 165 Hz are 3 ms or more apart). */
 const CLUSTER_SPLIT_MS = 1
@@ -470,7 +492,7 @@ export function createRefreshMeter(): RefreshMeter {
   let moved = false
   const estimate = () => {
     const p = refreshPeriodOf(filled < WINDOW ? gaps.subarray(0, filled) : gaps)
-    if (p === null) return
+    if (p === null || p > MAX_DISPLAY_PERIOD_MS) return
     if (!known) { period = p; known = true; pending = 0; return }
     const r = p / period
     if (Math.abs(r - 1) < 0.03) { period += (p - period) * 0.25; pending = 0; moved = false; return }
@@ -486,7 +508,7 @@ export function createRefreshMeter(): RefreshMeter {
     sample(nowMs: number) {
       const g = nowMs - last
       last = nowMs
-      if (!(g >= GAP_MIN_MS && g <= REFRESH_MAX_GAP_MS)) return
+      if (!(g >= GAP_MIN_MS && g <= METER_MAX_GAP_MS)) return
       gaps[at] = g; at = (at + 1) % WINDOW; if (filled < WINDOW) filled++
       if (++since >= (known && !moved ? 32 : 16)) { since = 0; estimate() }
     },

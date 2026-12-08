@@ -2,7 +2,7 @@
 import { offscreen, type Gpu, type Offscreen } from '../../probe/gpu.ts'
 import type { AdapterHints, DisplayHints, GpuRates, MemoryTier, StorageLike } from '../auto-detect.ts'
 import { createAutoDetectController, type AutoDetectController, type BootAutoDetectResult } from '../auto-detect-runtime.ts'
-import { BUDGET, capCanvasSize } from '../bay.ts'
+import { BUDGET, DEVICE, capCanvasSize } from '../bay.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { WindowEffect } from '../eggs-pictures.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../env-probe.ts'
@@ -18,6 +18,7 @@ import {
   QUALITY_SPECS,
   QUALITY_TIERS,
   parseSetup,
+  qualitySpecFor,
   type BudgetTier,
   type FpsLimit,
   type GraphicsSetup,
@@ -297,8 +298,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   else scale = pacing.governor.scale
 
   // A phone's GPU clock is not to be believed: the iPhone's read 0.01 to 10 ms for the same work from one second to the next.
-  // Without it the governor steers on late intervals alone.
-  const clocked = gpu.canTime && navigator.maxTouchPoints === 0
+  // Without it the governor steers on late intervals alone; touchscreen laptops/desktops stay clocked.
+  const clocked = gpu.canTime && DEVICE !== 'phone'
   /** What the pace probe records of the frame's resolution (one object, rewritten: the recorder allocates nothing). */
   const drawnScale = { renderScale: 1, shed: 0 }
 
@@ -552,7 +553,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const prev = activeTier
     activeTier = tier
     activeFeatures = features
-    const spec = QUALITY_SPECS[tier]
+    const spec = qualitySpecFor(tier, phone)
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()
     const canWarmNow = painted || eagerAll
     activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
@@ -568,7 +569,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setVolCloudsEnabled(nextVolCloudsEnabled)
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
-    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade))
+    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade, phone))
     if (prev !== tier) getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
     if (keep) try { storage.setItem?.('village.graphics', tier) } catch { /* this visit only */ }
 
@@ -727,7 +728,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     applyAutoTier: (tier, reason) => {
       autoTier = tier
       if (reason !== 'manual-probe') {
-        const spec = QUALITY_SPECS[tier]
+        const spec = qualitySpecFor(tier, phone)
         if (!userSetUpscale && !upscalePinned) setUpscaleMode(hasCompute ? spec.upscale : 'off', false)
         if (!userSetSharpness && !sharpPinned) taaSharpness = spec.taaSharp && !spec.fastShade ? 0.30 : 0
         if (!userSetMotionBlur) pacing.setMotionBlur(spec.motionBlur ? 1 : 0, false)

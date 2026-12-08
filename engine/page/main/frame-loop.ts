@@ -24,7 +24,7 @@ import { COUNT, HEAT, PICK, PLAIN, SUN_TILES_A_FRAME, bounded, type Marcher, typ
 import type { MapSystem } from '../minimap.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceClockWords, paceOn, paceProbe, paceRan } from '../pace-probe.ts'
-import type { QualityTier } from '../perf-mode.ts'
+import { REFRESH_MIN_MS, type QualityTier } from '../perf-mode.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PodiumHost } from '../podium.ts'
@@ -58,6 +58,25 @@ declare global { var VW_LANDING: boolean | undefined }
 
 /** Share of each moving frame's GPU budget reserved for sun shadow map tiles (#73). */
 export const SUN_SHARE = 1 / 12
+
+/**
+ * Computes the governor's target frame budget (ms) from display/target pacing rather than observed `screenMs`,
+ * so GPU-bound 70-88 ms rAF gaps never inflate `budget` and convince `res-governor` that 80 ms/frame is healthy.
+ */
+export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refreshMs' | 'refreshKnown' | 'rate' | 'mode'>): number {
+  const target = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
+  const lowLock = pacing.mode === 'quality' || (pacing.rate > 0 && pacing.rate <= 45)
+  const cap = !pacing.refreshKnown && !lowLock ? 1000 / 60 + 0.01 : lowLock ? 1000 / 20 + 0.01 : 1000 / 30 + 0.01
+  return Math.max(REFRESH_MIN_MS, Math.min(target, cap))
+}
+
+/** Scales post-boot column upload budget gently from 2.0 ms up to 3.25 ms during fast driving backlogs. */
+export function worldTakeBudgetMs(eyeSpeed: number, wanted: number): number {
+  if (!(eyeSpeed > 6) || wanted <= 8) return 2.0
+  const speedShare = Math.min(1, (eyeSpeed - 6) / 24)
+  const backlogShare = Math.min(1, (wanted - 8) / 48)
+  return 2.0 + 1.25 * speedShare * backlogShare
+}
 
 const DEFAULT_SPACE_Y = 6_000
 const UNDER_GRADE: readonly [number, number] = [1.25, 0.35]
@@ -275,6 +294,8 @@ export interface FrameLoopController {
   readonly marchMs: number
   readonly windowMs: number
   readonly cpuMs: number
+  readonly lastRawCpuMs: number
+  readonly lastLaps: Readonly<Record<string, number>>
   readonly workCpuMs: number
   readonly presentWaitMs: number
   readonly taaMs: number
@@ -403,10 +424,28 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
 
   /** What a frame costs this thread, smoothed, in ms; split into real JS/encode work vs swapchain/submit wait (#155). `heard` is the mover's answers, summed. */
-  let cpuMs = 0, workCpuMs = 0, presentWaitMs = 0, mark = 0
+  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, presentWaitMs = 0, mark = 0
   const spent: Record<string, number> = { heard: 0 }
   /** The same parts for the frame now being drawn, or the last one drawn, each as it was and not smoothed: one long frame shows here and hardly at all in `spent` (#367). */
-  const laps: Record<string, number> = {}
+  const laps: Record<string, number> = {
+    steer: 0, fallOn: 0, street: 0, update: 0, spoil: 0, step: 0, tend: 0, draw: 0, present: 0,
+  }
+  const lastLaps: Record<string, number> = {
+    steer: 0, fallOn: 0, street: 0, update: 0, spoil: 0, step: 0, tend: 0, draw: 0, present: 0,
+  }
+  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps }
+  const recordLastFramePerf = (rawMs: number, fullFrame: boolean) => {
+    lastRawCpuMs = rawMs
+    lastLaps.steer = laps.steer ?? 0
+    lastLaps.fallOn = laps.fallOn ?? 0
+    lastLaps.street = laps.street ?? 0
+    lastLaps.update = laps.update ?? 0
+    lastLaps.spoil = fullFrame ? (laps.spoil ?? 0) : 0
+    lastLaps.step = fullFrame ? (laps.step ?? 0) : 0
+    lastLaps.tend = fullFrame ? (laps.tend ?? 0) : 0
+    lastLaps.draw = fullFrame ? (laps.draw ?? 0) : 0
+    lastLaps.present = fullFrame ? (laps.present ?? 0) : 0
+  }
   const lap = (name: string) => {
     const t = performance.now()
     laps[name] = t - mark
@@ -674,11 +713,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const telemetry = getTelemetry()
       const mapSys = getMapSys()
+      rawPerfScratch.rawCpuMs = lastRawCpuMs
       if (paused || isPendingSettingsApply()) {
         getEars()?.setPaused(true)
         const dtPaused = Math.min(0.1, rawGap / 1000)
         for (const each of watchers) each(rawGap)
-        telemetry?.frame(dtPaused, rawGap, now)
+        telemetry?.frame(dtPaused, rawGap, now, rawPerfScratch)
         frameClock.last = now
         return
       }
@@ -689,7 +729,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (!headlessSession) controls.poll?.(dtMap)
         controls.turn()
         for (const each of watchers) each(rawGap)
-        telemetry?.frame(dtMap, rawGap, now)
+        telemetry?.frame(dtMap, rawGap, now, rawPerfScratch)
         // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!
         const ahead = getAhead()
         if (ahead) world.update(eyeFine(ahead))
@@ -702,7 +742,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       pacing.advance(gap, engineFrame)
       frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
       for (const each of watchers) each(gap)
-      telemetry?.frame(dt, gap, now)
+      telemetry?.frame(dt, gap, now, rawPerfScratch)
       // Riding a thing, the eye goes where it goes; otherwise where the keys take it.
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
@@ -710,7 +750,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       getEars()?.setPaused(menuPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused
-      const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
+      const budget = governorBudgetMs(pacing)
       const interiorSys = getInteriorSys()
       const resetInProgress = isResetInProgress()
       const shot = getShot()
@@ -799,6 +839,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
         world.setFrustum(frustumScratch, !seen.near)
       }
+      if (seen.near > 0) world.takeBudgetMs = worldTakeBudgetMs(eyeSpeed, world.stats.wanted)
       world.update(worldEye)
       lap('update')
       // While the opaque loading overlay covers the canvas before `seen.near`, keep feeding sector workers every rAF
@@ -809,7 +850,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         loading.progress(fp.share)
         const nearReady = isMainSurveyReady() && world.stats.stale === 0 && world.stats.made > 0 && fp.done
         const farNeedsTick = !farModel.ready && pose.y <= spaceY && farModel.stats.coming === 0
-        if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) return
+        if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) {
+          recordLastFramePerf(performance.now() - began, false)
+          return
+        }
         lastCoveredDraw = now
       }
       const sceneRenderer = getSceneRenderer()
@@ -1162,6 +1206,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!seen.whole && world.stats.wanted === 0 && world.stats.stale === 0 && world.stats.made > 0) seen.whole = performance.now()
       features.overlay()
       const frameCpuMs = performance.now() - began
+      recordLastFramePerf(frameCpuMs, true)
       const workMs = Math.max(0, frameCpuMs - presentMs)
       cpuMs += (frameCpuMs - cpuMs) * 0.05
       workCpuMs += (workMs - workCpuMs) * 0.05
@@ -1195,6 +1240,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       paceProbe.frameEnd(laps, engineFrame, drawnScale)
       streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
     } catch (err) {
+      if (frameRan > 0) lastRawCpuMs = Math.max(0, performance.now() - frameRan)
       const msg = err instanceof Error ? err.message : String(err)
       getTelemetry()?.error(err, 'frame')
       // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
@@ -1261,6 +1307,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     watchers,
     off,
     laps,
+    lastLaps,
     spent,
     seen,
     get streetMeshCars() { return streetMeshCars },
@@ -1273,6 +1320,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get marchMs() { return marchMs },
     get windowMs() { return windowMs },
     get cpuMs() { return cpuMs },
+    get lastRawCpuMs() { return lastRawCpuMs },
     get workCpuMs() { return workCpuMs },
     get presentWaitMs() { return presentWaitMs },
     get taaMs() { return taaMs },
