@@ -313,6 +313,17 @@ console.log('4. Real street() parked & traffic car OBB raycast and wake/jolt hoo
     ok(tools.state().rifle.ricochets === 1, 'grazing rifle shot off parked car triggers metallic ricochet')
     ok(crashes.length >= 1 && horns.length >= 1, `parked car shot emits crash sparks/audio (${crashes.length}) and alarm chirp (${horns.length})`)
     ok(spawned.length >= 1 && kicks.length >= 1 && hits.length >= 1, 'parked car shot wakes car into physics solver with kick and dent')
+    const wakeKick = kicks[kicks.length - 1]
+    ok(
+      wakeKick.push[1] === 0 && Math.hypot(wakeKick.push[0], wakeKick.push[2]) <= 1,
+      `#900: rifle shot on parked car must not launch or shove vehicle (got push=${JSON.stringify(wakeKick.push)})`,
+    )
+    const kicksBeforeBurst = kicks.length
+    for (let s = 0; s < 5; s++) st.hitCar(pCar.id, [pCar.x, pCar.y + 6, pCar.z + 9], [0, 0, -1], 'rifle', [0, 0, 1])
+    ok(
+      kicks.length === kicksBeforeBurst,
+      `#900: repeated rifle shots on already-awake car must not stack velocity kicks (added ${kicks.length - kicksBeforeBurst})`,
+    )
 
     // Spawn an emergency traffic car right in front of a second view and hit it with laser + rocket.
     const em = st.spawnEmergency({ kind: 'police', at: [250, 0], siren: false })

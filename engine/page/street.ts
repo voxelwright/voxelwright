@@ -8062,8 +8062,8 @@ export function street(o: {
 
       const isHeavy = weapon === 'cannon' || weapon === 'rocket'
       const glassHit = hitAt[1] > c.y + c.model.size[1] * 0.52
-      const pushSpeed = weapon === 'rocket' ? 165 : weapon === 'cannon' ? 150 : weapon === 'rifle' ? 24 : 16
-      const pushUp = weapon === 'rocket' ? 55 : weapon === 'cannon' ? 16 : weapon === 'rifle' ? 4 : 3
+      const pushSpeed = weapon === 'rocket' ? 165 : weapon === 'cannon' ? 150 : weapon === 'rifle' ? 0.5 : 0
+      const pushUp = weapon === 'rocket' ? 55 : weapon === 'cannon' ? 16 : 0
       const hitSpeed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
       const hitPush = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
       const force = weapon === 'rocket' ? 0.95 : weapon === 'cannon' ? 0.85 : weapon === 'rifle' ? 0.28 : 0.22
@@ -8072,7 +8072,7 @@ export function street(o: {
 
       if (c.thing?.alive) {
         o.alive.hit(c.thing, hitAt, norm, hitSpeed, hitPush)
-        o.alive.kick(c.thing, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
+        if (isHeavy) o.alive.kick(c.thing, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
         c.thrown = true
         c.crashed = c.crashed ?? simTime
         if (c.slot !== undefined) releaseParkedSlot(c, true)
@@ -8100,11 +8100,13 @@ export function street(o: {
         if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
         const existing = pending.get(c)
         if (existing) {
-          const prev = existing.push ?? [0, 0, 0]
-          let nx = prev[0] + d[0] * pushSpeed, nz = prev[2] + d[2] * pushSpeed
-          const nh = Math.hypot(nx, nz)
-          if (nh > 420) { nx = (nx * 420) / nh; nz = (nz * 420) / nh }
-          existing.push = [nx, Math.max(prev[1], pushUp), nz]
+          if (isHeavy) {
+            const prev = existing.push ?? [0, 0, 0]
+            let nx = prev[0] + d[0] * pushSpeed, nz = prev[2] + d[2] * pushSpeed
+            const nh = Math.hypot(nx, nz)
+            if (nh > 420) { nx = (nx * 420) / nh; nz = (nz * 420) / nh }
+            existing.push = [nx, Math.max(prev[1], pushUp), nz]
+          }
           const prevThen = existing.then
           existing.then = (thing: Thing) => { prevThen?.(thing); o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush) }
         } else {
