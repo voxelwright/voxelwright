@@ -324,6 +324,8 @@ export interface AssetWorkbench {
   resetKnobs(): Promise<WorkbenchKnobs>
   status(): Record<string, unknown>
   presets(): readonly AssetCameraPreset[]
+  getSourceDisplay?(): boolean
+  setSourceDisplay?(on: boolean, urlOverride?: string): Promise<boolean>
 }
 
 /** Decodes base64 unsigned-LEB128 RLE palette runs into a dense typed array. */

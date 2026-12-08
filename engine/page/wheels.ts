@@ -966,6 +966,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let wheelMod: GPUShaderModule | null = null
   let pipeline: GPURenderPipeline | null = null
   let pipelineVel: GPURenderPipeline | null = null
+  let alphaPipeline: GPURenderPipeline | undefined
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
     if (pipeline && pipelineVel) return Promise.resolve()
@@ -1024,7 +1025,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let tick = 0
   let lastCount = 0
   let preparedWriteVel = false
-  let alphaPipeline: GPURenderPipeline | undefined
   let preparedAlpha = false
   /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
   let lastEye: [number, number, number] | null = null

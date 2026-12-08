@@ -206,7 +206,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
               envRow.append(b)
             }
 
-            // Quick asset switcher
+            // Quick asset switcher + dev-only Source GLB toggle
             assetRow.replaceChildren()
             for (const [id, label] of [['suv', 'SUV (Richter K3)'], ['saloon', 'Saloon (Marconi 3)']] as const) {
               const b = el('button', `st-btn sm ${asset?.id === id ? 'on' : ''}`, label)
@@ -217,6 +217,16 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
                   .catch((err) => { statusOut.textContent = String(err) })
               }
               assetRow.append(b)
+            }
+            if (wb.setSourceDisplay) {
+              const srcOn = wb.getSourceDisplay?.() ?? false
+              const srcBtn = el('button', `st-btn sm ${srcOn ? 'primary' : ''}`, srcOn ? 'Source GLB: ON' : 'Source GLB: OFF')
+              srcBtn.onclick = () => {
+                void wb.setSourceDisplay!(!srcOn)
+                  .then(render)
+                  .catch((err) => { statusOut.textContent = String(err) })
+              }
+              assetRow.append(srcBtn)
             }
 
             // Variants
@@ -635,7 +645,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
       },
       {
         name: 'action',
-        description: 'Run an asset-adapter action (e.g. `stageScenario`, `setDamage`, `setLamps`, `cleave`, `detachPanel`, `shatter`, `repair`, `carveSphere`).',
+        description: 'Run an asset-adapter action (e.g. `stageScenario`, `setDamage`, `setLamps`, `cleave`, `detachPanel`, `shatter`, `repair`, `carveSphere`, `setSourceDisplay`).',
         access: 'act',
         schema: {
           type: 'object',
@@ -646,7 +656,18 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           required: ['action'],
           additionalProperties: false,
         },
-        run: (ctx, args) => getWb(ctx).action(String(args.action), (args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : {})),
+        run: async (ctx, args) => {
+          const wb = getWb(ctx)
+          const act = String(args.action)
+          const params = args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : {}
+          if (act === 'setSourceDisplay') {
+            if (!wb.setSourceDisplay) throw new Error('Source GLB display is only available on ?stage=workbench')
+            const on = params.on !== false
+            const active = await wb.setSourceDisplay(on, typeof params.url === 'string' ? params.url : undefined)
+            return { sourceDisplay: active }
+          }
+          return wb.action(act, params)
+        },
       },
       {
         name: 'pick',
