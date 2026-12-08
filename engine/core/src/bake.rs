@@ -23,8 +23,28 @@ use crate::fine::{fold_oct, unfold_oct};
 const FINE: usize = 2;
 const OPEN_REACH: usize = 3;
 const MAX_BAKE_CELLS: usize = 8_388_608;
-const MAX_BAKE_VERTS: usize = 2_000_000;
-const MAX_BAKE_TRIS: usize = 4_000_000;
+/// Largest source mesh the bake and the hero topology stages take (#962). The 3D generator returns 3.3M–5M
+/// triangles a car; fairing a 4.94M-triangle car grew wasm memory to 892 MiB, and 1118 MiB with two hero topology
+/// checks of it in the same instance (as an erase or thicken run does); a linear estimate puts the limit near 1.4 GiB,
+/// well under wasm32's 4 GiB. Raise it again only after measuring the same way.
+/// `hero_topology_room` reads the same two numbers.
+pub(crate) const MAX_SOURCE_VERTS: usize = 3_000_000;
+pub(crate) const MAX_SOURCE_TRIS: usize = 6_000_000;
+
+/// Why a source mesh of `vertices` and `triangles` is refused for size, or `None` when it is in range. The one owner
+/// of these words, so an over-limit car is never reported as an empty one.
+pub(crate) fn source_size_error(vertices: usize, triangles: usize) -> Option<String> {
+    if vertices < 3 || triangles < 1 {
+        return Some(format!("mesh is empty ({vertices} vertices, {triangles} triangles)"));
+    }
+    if vertices > MAX_SOURCE_VERTS || triangles > MAX_SOURCE_TRIS {
+        return Some(format!(
+            "mesh is too large: {vertices} vertices and {triangles} triangles, over the core's limit of \
+             {MAX_SOURCE_VERTS} vertices and {MAX_SOURCE_TRIS} triangles (engine/core/src/bake.rs MAX_SOURCE_*)"
+        ));
+    }
+    None
+}
 
 /// Configuration for baking a triangle mesh into fine cells and baked surface corners.
 #[derive(Clone, Copy, Debug)]
@@ -104,6 +124,8 @@ pub struct BakeBuf {
     pub views_mr: Vec<u8>,
     pub views_norm: Vec<u8>,
     pub view_dims: [usize; 10],
+    /// Why the last `bake_mesh` returned 0, when the bake knows (`bake_error_ptr`/`bake_error_len`); empty otherwise.
+    pub error: String,
 }
 
 impl BakeBuf {
@@ -318,7 +340,7 @@ fn pose_and_fit(
 ) -> Option<(Vec<f32>, [usize; 3], f64, f64, f64, bool, [[f32; 3]; 3])> {
     let v_count = verts.len() / 3;
     let t_count = indices.len() / 3;
-    if v_count < 3 || t_count < 1 || v_count > MAX_BAKE_VERTS || t_count > MAX_BAKE_TRIS {
+    if source_size_error(v_count, t_count).is_some() {
         return None;
     }
     let up = spec.up_axis.min(2);
@@ -2255,5 +2277,46 @@ mod tests {
         assert!(carved_faces > 0 && buf.smooth.len() == carved_faces * 4);
         let nonzero = buf.smooth.iter().filter(|&&word| word != 0).count();
         assert_eq!(nonzero, buf.smooth.len(), "expected all carved/untouched outside face corners smoothed");
+    }
+
+    /// #962: a 4.94M-triangle generated car was refused as "no triangles" by the old 2M/4M limits.
+    #[test]
+    fn source_size_limit_names_counts_and_accepts_a_generated_car() {
+        let why = source_size_error(MAX_SOURCE_VERTS + 1, 7_000_000).expect("over the limit");
+        assert!(why.contains("too large"), "{why}");
+        assert!(why.contains(&format!("{} vertices and 7000000 triangles", MAX_SOURCE_VERTS + 1)), "{why}");
+        assert!(why.contains(&format!("{MAX_SOURCE_VERTS} vertices and {MAX_SOURCE_TRIS} triangles")), "{why}");
+        assert!(source_size_error(0, 0).expect("empty").contains("empty"));
+        // Between the old limits (2M, 4M) and the new ones: the car that failed.
+        assert_eq!(source_size_error(2_550_000, 4_940_000), None);
+
+        // The pose takes a mesh of that size: one ellipsoid's faces repeated past 4M triangles over 2.1M vertices.
+        let (mut verts, faces) = ellipsoid_mesh(2.3, 0.7, 0.9, 24, 48);
+        let base = verts.clone();
+        while verts.len() < 2_100_000 * 3 {
+            verts.extend_from_slice(&base);
+        }
+        let mut indices = Vec::with_capacity(4_100_000 * 3 + faces.len());
+        while indices.len() < 4_100_000 * 3 {
+            indices.extend_from_slice(&faces);
+        }
+        let spec = BakeSpec { long: 64, ..BakeSpec::default() };
+        assert!(pose_and_fit(&verts, &indices, &spec).is_some(), "a 4.1M-triangle mesh must pose");
+    }
+
+    #[test]
+    fn bake_and_topology_report_an_over_limit_mesh() {
+        crate::bake_verts_room((MAX_SOURCE_VERTS + 1) * 3);
+        crate::bake_indices_room(3);
+        assert_eq!(crate::bake_mesh(64, 3, 1, 2, 0.0, 0.0, 1, 0.72, 0), 0);
+        let why = crate::INSTANCE.with_borrow(|i| i.bake_buf.error.clone());
+        assert!(why.contains("too large") && why.contains(&MAX_SOURCE_VERTS.to_string()), "{why}");
+        crate::bake_verts_room(0);
+        crate::bake_indices_room(0);
+
+        assert!(crate::hero_topology::hero_topology_room(MAX_SOURCE_VERTS + 1, 3).is_null());
+        assert!(crate::hero_topology::hero_topology_room(3, MAX_SOURCE_TRIS + 1).is_null());
+        assert!(!crate::hero_topology::hero_topology_room(2_550_000, 4_940_000).is_null());
+        crate::hero_topology::hero_topology_room(3, 1);
     }
 }
