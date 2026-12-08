@@ -66,7 +66,7 @@ export interface SourceDisplayPass {
   recordAux(pass: GPURenderPassEncoder): void
 }
 export interface DiffOracle extends SourceDisplayPass {
-  load(url: string): Promise<{ vertexCount: number; indexCount: number; texture: readonly [number, number]; mips: number }>
+  load(url: string): Promise<{ vertexCount: number; indexCount: number; texture: readonly [number, number]; mips: number; normalMapped: boolean }>
   capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult>
   setDisplay(on: boolean): void
   isDisplayed(): boolean
@@ -139,6 +139,8 @@ struct LitU {
   sunColour: vec4f,
   ambient: vec4f,
   clipState: vec4f,
+  // x: 1 when the pack carries a tangent-space normal map and per-vertex frames (#947).
+  material: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: LitU;
@@ -146,6 +148,8 @@ struct LitU {
 @group(0) @binding(2) var albedoSampler: sampler;
 @group(0) @binding(3) var<uniform> tubeLights: TubeLights;
 @group(0) @binding(4) var<uniform> knobs: WorkbenchKnobs;
+// Linear rgba8unorm, glTF convention (+Y image-up); a 1x1 flat texel when the pack has none.
+@group(0) @binding(5) var normalTex: texture_2d<f32>;
 
 struct LitV {
   @builtin(position) position: vec4f,
@@ -155,6 +159,22 @@ struct LitV {
   @location(3) current: vec4f,
   @location(4) previous: vec4f,
   @location(5) wheel: f32,
+  @location(6) worldT: vec3f,
+  @location(7) worldB: vec3f,
+  @location(8) worldN: vec3f,
+}
+
+fn litVertex(p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: vec3f, fn_: vec3f) -> LitV {
+  let world = u.world * vec4f(p, 1.0);
+  let cur = u.vp * world;
+  var prev = vec4f(0.0);
+  if (u.eye.w > 0.5) {
+    prev = u.prevVP * (u.prevWorld * vec4f(p, 1.0));
+  }
+  let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
+  // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
+  return LitV(clip, world.xyz, (u.world * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel,
+    (u.world * vec4f(t, 0.0)).xyz, (u.world * vec4f(b, 0.0)).xyz, (u.world * vec4f(fn_, 0.0)).xyz);
 }
 
 @vertex fn vs(
@@ -163,14 +183,20 @@ struct LitV {
   @location(2) uv: vec2f,
   @location(3) wheel: f32,
 ) -> LitV {
-  let world = u.world * vec4f(p, 1.0);
-  let cur = u.vp * world;
-  var prev = vec4f(0.0);
-  if (u.eye.w > 0.5) {
-    prev = u.prevVP * (u.prevWorld * vec4f(p, 1.0));
-  }
-  let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
-  return LitV(clip, world.xyz, (u.world * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel);
+  return litVertex(p, n, uv, wheel, vec3f(0.0), vec3f(0.0), vec3f(0.0));
+}
+
+// Reduced copies (#947): T, B (image-up) and N per vertex, already carried into the posed frame by the pack.
+@vertex fn vs_nm(
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) wheel: f32,
+  @location(4) t: vec3f,
+  @location(5) b: vec3f,
+  @location(6) fn_: vec3f,
+) -> LitV {
+  return litVertex(p, n, uv, wheel, t, b, fn_);
 }
 
 fn schlickF(c: f32, f0: vec3f) -> vec3f {
@@ -191,8 +217,14 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
 
 fn litShade(in: LitV, front: bool) -> vec3f {
   let baseCol = textureSample(albedoTex, albedoSampler, in.uv).rgb;
-  let nLen = length(in.worldNormal);
-  let nRaw = select(vec3f(0.0, 1.0, 0.0), in.worldNormal / max(nLen, 1e-6), nLen > 1e-6);
+  // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
+  // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
+  let tn = textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0;
+  let mapped = tn.x * in.worldT + tn.y * in.worldB + tn.z * in.worldN;
+  let useMap = u.material.x > 0.5 && dot(mapped, mapped) > 1e-12;
+  let nSrc = select(in.worldNormal, mapped, useMap);
+  let nLen = length(nSrc);
+  let nRaw = select(vec3f(0.0, 1.0, 0.0), nSrc / max(nLen, 1e-6), nLen > 1e-6);
   let n = nRaw * select(-1.0, 1.0, front);
   let v = normalize(u.eye.xyz - in.world);
   let l = u.sun.xyz;
@@ -390,6 +422,10 @@ interface Loaded {
   indexCount: number
   texture: GPUTexture
   textureView: GPUTextureView
+  /** T, B, N per vertex (9 floats) and the tangent-space normal map, for a reduced copy (#947); null for the source. */
+  frame: GPUBuffer | null
+  normalTexture: GPUTexture | null
+  normalView: GPUTextureView
   bind: GPUBindGroup
   uniform: GPUBuffer
 }
@@ -407,6 +443,7 @@ interface LitGpu {
   pipelineLayout: GPUPipelineLayout
   module: GPUShaderModule
   vertexState: GPUVertexState
+  vertexStateNm: GPUVertexState
   pipelines: Map<string, GPURenderPipeline>
   auxPipeline: GPURenderPipeline
   slots: readonly [LitSlot, LitSlot]
@@ -469,7 +506,11 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
   let activeSlot: LitSlot | null = null
   let activePipeline: GPURenderPipeline | null = null
   let hasPrevPose = false
-  const litWords = new Float32Array(88)
+  const litWords = new Float32Array(92)
+  // The source carries no normal map: one flat texel stands in, so the shader samples unconditionally.
+  const flatNormal = device.createTexture({ label: 'oracle-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: flatNormal }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+  const flatNormalView = flatNormal.createView()
   const vpScratch = new Float32Array(16)
   const prevVpScratch = new Float32Array(16)
   const worldScratch = new Float32Array(16)
@@ -488,20 +529,30 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       ],
     })
     const pipelineLayout = device.createPipelineLayout({ label: 'oracle-lit-layout', bindGroupLayouts: [bindLayout] })
     const module = device.createShaderModule({ label: 'oracle-lit', code: LIT_WGSL })
-    const vertexState: GPUVertexState = {
+    const packLayout: GPUVertexBufferLayout = {
+      arrayStride: VERTEX_FLOATS * 4,
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x2' },
+        { shaderLocation: 3, offset: 32, format: 'float32' },
+      ],
+    }
+    const vertexState: GPUVertexState = { module, entryPoint: 'vs', buffers: [packLayout] }
+    const vertexStateNm: GPUVertexState = {
       module,
-      entryPoint: 'vs',
-      buffers: [{
-        arrayStride: VERTEX_FLOATS * 4,
+      entryPoint: 'vs_nm',
+      buffers: [packLayout, {
+        arrayStride: 36,
         attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' },
-          { shaderLocation: 1, offset: 12, format: 'float32x3' },
-          { shaderLocation: 2, offset: 24, format: 'float32x2' },
-          { shaderLocation: 3, offset: 32, format: 'float32' },
+          { shaderLocation: 4, offset: 0, format: 'float32x3' },
+          { shaderLocation: 5, offset: 12, format: 'float32x3' },
+          { shaderLocation: 6, offset: 24, format: 'float32x3' },
         ],
       }],
     }
@@ -520,18 +571,18 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       tubeLights: null,
       knobs: null,
     })
-    litGpu = { bindLayout, pipelineLayout, module, vertexState, pipelines: new Map(), auxPipeline, slots: [makeSlot('main'), makeSlot('refl')] }
+    litGpu = { bindLayout, pipelineLayout, module, vertexState, vertexStateNm, pipelines: new Map(), auxPipeline, slots: [makeSlot('main'), makeSlot('refl')] }
     return litGpu
   }
 
-  const litPipelineFor = (gpuState: LitGpu, format: GPUTextureFormat, writeVelocity: boolean): GPURenderPipeline => {
-    const key = `${format}:${writeVelocity ? 1 : 0}`
+  const litPipelineFor = (gpuState: LitGpu, format: GPUTextureFormat, writeVelocity: boolean, normalMapped: boolean): GPURenderPipeline => {
+    const key = `${format}:${writeVelocity ? 1 : 0}:${normalMapped ? 'nm' : 'vn'}`
     let pipe = gpuState.pipelines.get(key)
     if (pipe) return pipe
     pipe = device.createRenderPipeline({
       label: `oracle-lit-${key}`,
       layout: gpuState.pipelineLayout,
-      vertex: gpuState.vertexState,
+      vertex: normalMapped ? gpuState.vertexStateNm : gpuState.vertexState,
       fragment: {
         module: gpuState.module,
         entryPoint: writeVelocity ? 'fs_lit_vel' : 'fs_lit',
@@ -554,6 +605,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     }
     if (!loaded) return
     loaded.vertex.destroy(); loaded.index.destroy(); loaded.texture.destroy(); loaded.uniform.destroy()
+    loaded.frame?.destroy(); loaded.normalTexture?.destroy()
     loaded = null
   }
 
@@ -564,26 +616,42 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     const vertexBytes = section('vertex'), indexBytes = section('index'), png = section('png')
     const vertexCount = Number(header.vertexCount), indexCount = Number(header.indexCount)
     if (vertexBytes.byteLength !== vertexCount * VERTEX_FLOATS * 4 || indexBytes.byteLength !== indexCount * 4) throw new Error('oracle pack sections do not match its header')
+    // A reduced copy (#947) adds its tangent frames and normal map; both or neither.
+    const hasFrame = 'frame' in header.sections, hasNormalPng = 'normalPng' in header.sections
+    if (hasFrame !== hasNormalPng) throw new Error('oracle pack has a tangent frame without a normal map, or the reverse')
+    const frameBytes = hasFrame ? section('frame') : null
+    if (frameBytes && frameBytes.byteLength !== vertexCount * 36) throw new Error('oracle pack frame section does not match its header')
     unload()
     device.pushErrorScope('validation')
     const vertex = device.createBuffer({ label: 'oracle-vertex', size: vertexBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(vertex, 0, vertexBytes)
     const index = device.createBuffer({ label: 'oracle-index', size: indexBytes.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(index, 0, indexBytes)
-    // Mips by the browser's own high-quality resize: no shader of ours, and minified albedo never aliases.
-    const blob = new Blob([png.slice()], { type: 'image/png' })
-    const full = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-    const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
-    const texture = device.createTexture({ label: 'oracle-albedo', size: [full.width, full.height], format: 'rgba8unorm-srgb', mipLevelCount: mips,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-    for (let level = 0; level < mips; level++) {
-      const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
-      const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture, mipLevel: level }, [w, h])
-      if (level > 0) bitmap.close()
+    // Mips by the browser's own high-quality resize: no shader of ours, and minified albedo never aliases. Base colour
+    // is sRGB (decoded by the texture format); the normal map is linear data, so it goes into a plain unorm texture.
+    const mippedTexture = async (bytes: Uint8Array, label: string, format: GPUTextureFormat) => {
+      const full = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+      const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
+      const tex = device.createTexture({ label, size: [full.width, full.height], format, mipLevelCount: mips,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+      for (let level = 0; level < mips; level++) {
+        const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
+        const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+        device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex, mipLevel: level }, [w, h])
+        if (level > 0) bitmap.close()
+      }
+      const dims = [full.width, full.height] as const
+      full.close()
+      return { tex, mips, dims }
     }
-    const size = [full.width, full.height] as const
-    full.close()
+    const albedo = await mippedTexture(png, 'oracle-albedo', 'rgba8unorm-srgb')
+    const texture = albedo.tex, mips = albedo.mips, size = albedo.dims
+    let frame: GPUBuffer | null = null, normalTexture: GPUTexture | null = null
+    if (frameBytes) {
+      frame = device.createBuffer({ label: 'oracle-frame', size: frameBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(frame, 0, frameBytes)
+      normalTexture = (await mippedTexture(section('normalPng'), 'oracle-normal', 'rgba8unorm')).tex
+    }
     const uniform = device.createBuffer({ label: 'oracle-uniform', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const textureView = texture.createView()
     const bind = device.createBindGroup({ layout: rawPipeline.getBindGroupLayout(0), entries: [
@@ -591,9 +659,9 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     ] })
     const error = await device.popErrorScope()
     if (error) throw new Error(`oracle load: ${error.message}`)
-    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform }
+    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView }
     hasPrevPose = false
-    return { vertexCount, indexCount, texture: size, mips }
+    return { vertexCount, indexCount, texture: size, mips, normalMapped: frame !== null }
   }
 
   async function capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult> {
@@ -797,6 +865,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
           { binding: 2, resource: sampler },
           { binding: 3, resource: { buffer: input.tubeLights } },
           { binding: 4, resource: { buffer: input.knobs } },
+          { binding: 5, resource: loaded.normalView },
         ],
       })
       slot.textureView = loaded.textureView
@@ -842,6 +911,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     litWords[76] = input.sunColour[0]; litWords[77] = input.sunColour[1]; litWords[78] = input.sunColour[2]; litWords[79] = input.sunColour[3]
     litWords[80] = input.ambient[0]; litWords[81] = input.ambient[1]; litWords[82] = input.ambient[2]; litWords[83] = input.ambient[3]
     litWords[84] = input.clipBelowY; litWords[85] = 0.35; litWords[86] = 1.0; litWords[87] = 0.04
+    litWords[88] = loaded.frame ? 1 : 0
     device.queue.writeBuffer(slot.uniform, 0, litWords)
 
     if (input.main) {
@@ -851,7 +921,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     }
 
     activeSlot = slot
-    activePipeline = litPipelineFor(gpuState, input.format, input.writeVelocity)
+    activePipeline = litPipelineFor(gpuState, input.format, input.writeVelocity, loaded.frame !== null)
     return true
   }
 
@@ -860,6 +930,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     pass.setPipeline(activePipeline)
     pass.setBindGroup(0, activeSlot.group)
     pass.setVertexBuffer(0, loaded.vertex)
+    if (loaded.frame) pass.setVertexBuffer(1, loaded.frame)
     pass.setIndexBuffer(loaded.index, 'uint32')
     pass.drawIndexed(loaded.indexCount)
   }

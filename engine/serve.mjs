@@ -303,8 +303,19 @@ async function handleWorkbenchRoute(req, res, url) {
       ])
       const hero = heroVehicle(id)
       if (!hero?.glb || !existsSync(hero.glb)) throw Object.assign(new Error(`source GLB not found for "${id}"`), { status: 404 })
+      // `level` picks a reduced game-weight copy (#947) beside the source; absent or `full` is the source itself.
+      const level = url.searchParams.get('level') ?? 'full'
+      if (level !== 'full') {
+        const { SOURCE_LEVELS, sourceLevelPath, buildLevelPack } = await import('./sf/oracle-diff.mjs')
+        if (!SOURCE_LEVELS.includes(level)) throw Object.assign(new Error(`unknown level "${level}" (full, ${SOURCE_LEVELS.join(', ')})`), { status: 400 })
+        const glbPath = sourceLevelPath(hero.glb, level)
+        if (!existsSync(glbPath)) throw Object.assign(new Error(`no ${level} copy for "${id}": expected ${glbPath}`), { status: 404 })
+        const pack = await buildLevelPack({ glbPath, sourceGlbPath: hero.glb, outDir: workbenchDir, id, pose: hero.pose, level })
+        send(res, 200, JSON.stringify({ ok: true, id, level, packUrl: `/workbench/asset/${pack.file}`, cached: pack.cached }), TYPES['.json'])
+        return true
+      }
       const pack = await buildOraclePack({ glbPath: hero.glb, outDir: workbenchDir, id, pose: hero.pose })
-      send(res, 200, JSON.stringify({ ok: true, id, packUrl: `/workbench/asset/${pack.file}`, cached: pack.cached }), TYPES['.json'])
+      send(res, 200, JSON.stringify({ ok: true, id, level, packUrl: `/workbench/asset/${pack.file}`, cached: pack.cached }), TYPES['.json'])
     } catch (e) {
       const status = typeof e?.status === 'number' ? e.status : 500
       send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), TYPES['.json'])
