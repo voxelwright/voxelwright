@@ -109,6 +109,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
    * `struck`, so their own speeding up and braking must never be read as a blow (a driven car rang like a steel plate). */
   const living = new Map<number, number>()
   let hornIds: number[] = []
+  let sirenId = 0, sirenPhase = 0, sirenLastClock = 0
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
@@ -435,6 +436,27 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       const c = cfg[kind]
       voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18, bus: BUS.ambient })
+    },
+    /** Updates the continuous spatialized police siren (wail at low heat, fast yelp during hot pursuit; null silences). */
+    policeSiren(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null) {
+      if (!info || info.intensity <= 0.02) {
+        if (sirenId) { voice.release(sirenId); sirenId = 0 }
+        return
+      }
+      const dtS = Math.min(0.1, Math.max(0, clock - sirenLastClock))
+      sirenLastClock = clock
+      // Wail: ~0.32 Hz slow sweep (620..1240 Hz); Yelp: ~1.55 Hz urgent sweep (680..1460 Hz).
+      const rate = info.yelp ? 1.55 : 0.32
+      sirenPhase = (sirenPhase + dtS * rate) % 1
+      const tri = sirenPhase < 0.5 ? sirenPhase * 2 : 2 - sirenPhase * 2
+      const hz = info.yelp ? 680 + tri * 780 : 620 + tri * 620
+      const level = Math.min(0.75, 0.18 + info.intensity * 0.57)
+      if (!sirenId) {
+        sirenId = voice.hold(WORLD.policeSiren, { at: info.at, pitch: hz, force: 0.65, reach: 26, travels: false, room: 0.22, bus: BUS.ambient })
+      } else {
+        voice.place(sirenId, info.at, 26, level)
+        voice.glide(sirenId, hz)
+      }
     },
     /** Updates the spatialized exterior AVAS hum for the nearest moving/maneuvering Waymo robotaxi in street traffic. */
     waymoNear(info: { at: readonly [number, number, number]; speed: number; stuck: boolean } | null) {

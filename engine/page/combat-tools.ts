@@ -769,6 +769,8 @@ export interface CombatTools {
   ignite(on?: boolean): void
   swing(): void
   fireRifle(eye: Vec3, dir: Vec3): void
+  /** Adds a world-space bullet tracer streak (e.g. for police/NPC shootouts). */
+  addTracer(from: Vec3, to: Vec3, opts?: { speed?: number; ricochet?: boolean }): void
   fireRocket(eye: Vec3, dir: Vec3): void
   fireLaser(eye: Vec3, dir: Vec3, dt: number): void
   stopLaser(): void
@@ -2526,6 +2528,14 @@ export async function createCombatTools(
     ignite,
     swing() { if (swingAt < 0) swingAt = now },
     fireRifle,
+    addTracer(from, to, opts) {
+      const a: V3 = [from[0], from[1], from[2]]
+      const b: V3 = [to[0], to[1], to[2]]
+      const speed = opts?.speed ?? BULLET_SPEED * 0.72
+      const dist = len(sub(b, a))
+      if (dist < 0.5) return
+      tracers.push({ a, b, born: now, speed, life: dist / speed + 0.09, ricochet: !!opts?.ricochet })
+    },
     fireRocket,
     fireLaser,
     stopLaser,

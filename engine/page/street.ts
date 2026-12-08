@@ -986,8 +986,10 @@ export interface Street {
    * it was last in sight, not 180 m away. Returns the roads held.
    */
   raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
-  /** Tells a race's car what speed to hold (cells a second). False when that car is no longer driving here (the street let it go). */
-  pace(carId: number, cellsPerSecond: number): boolean
+  /** Tells a race or emergency car what speed to hold (cells a second, or null to restore normal traffic pace). False when that car is no longer driving here. */
+  pace(carId: number, cellsPerSecond: number | null): boolean
+  /** Switches an emergency vehicle's siren and roof strobes on or off. False when that car is not found. */
+  setSiren(carId: number, active: boolean): boolean
   /** Whether a kept model is in and ready to put on the road (`spawnRacer` `model`). */
   hasModel(id: string): boolean
   /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
@@ -7784,8 +7786,16 @@ export function street(o: {
     hasModel: (id) => ready.has(id),
     pace(carId, cellsPerSecond) {
       const c = traffic.find((t) => t.id === carId)
-      if (!c || c.racer === undefined) return false
-      c.racer = Number.isFinite(cellsPerSecond) ? Math.max(0, cellsPerSecond) : 0
+      if (!c || (c.racer === undefined && !c.emergency)) return false
+      c.racer = cellsPerSecond === null ? undefined : Number.isFinite(cellsPerSecond) ? Math.max(0, cellsPerSecond) : 0
+      return true
+    },
+    setSiren(carId, active) {
+      const c = traffic.find((t) => t.id === carId) ?? drivenCar(carId)
+      if (!c) return false
+      c.sirenActive = active
+      if (c.thing) c.thing.strobes = active
+      if (c.emergency) aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
       return true
     },
     where(carId, out) {
