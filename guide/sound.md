@@ -39,8 +39,8 @@ These hold everywhere in the sound code:
 
 - Browsers only allow sound after a gesture. The context is resumed by the first `pointerup`, `touchend`, `click` or `keydown` anywhere (or immediately if `navigator.userActivation.hasBeenActive` is already true when deferred audio finishes starting), and again after a call, a lock or an app switch has stopped it. A touch going down is not enough; its coming up is.
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
-- The page suspends the context while it is hidden.
-- The picture never waits for sound. [main.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main.ts) defers starting `sound()` until right after the first picture is drawn so `AudioContext` creation never blocks cold launch; a worklet that fails to load leaves a silent page, not a broken one.
+- The page suspends the context while it is hidden. On fatal GPU loss, `main.ts` calls `voice.silence()` so gesture and `visibilitychange` wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
+- The picture never waits for sound. [main.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
 
@@ -242,9 +242,9 @@ Three things change while you drive.
 - Playback continues seamlessly between the landing page, walking on foot, and getting in or out of a car.
 - The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (the save's `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
 - The now-playing line and the station toast name the song and the station, never the model or synth that made it; `test/radio.mjs` fails if a generator credit shows.
-- The hosted Car Podium opens with Bay Drive FM and remembers the listener’s choice. In the city, the radio starts off for new players and stays off when they enter a car. Press N or Play to start Bay Drive FM, or choose a station in the Radio picker. A `?radio=` override can set the starting station.
+- The hosted Car Podium opens with Bay Drive FM and remembers the listener’s choice. In the city, the radio starts off for new players and stays off when they enter their own car, while entering an NPC car turns on a random station and re-entering that car plays the last station used in it. Press N on foot, Q while driving, or Play to start or choose a station in the Radio picker. A `?radio=` override can set the starting station.
 
-Open the picker from the Radio key (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), `Shift+N` (`R` while driving), Radio in settings, or by tapping the station toast. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. Whenever radio is active, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
+Open the picker from the Radio key (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), `Shift+N` on foot (`Q` while driving), Radio in settings, or by tapping the station toast. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. Whenever radio is active, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
 
 **Pass-by whooshes.** Above 70 km/h, a `whoosh` patch (a band of noise sweeping from 2,800 Hz down to 260 Hz) and a lower `whooshTail` 55 ms later are played on the side something passes. They are triggered three ways:
 
@@ -496,7 +496,7 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 | `played` | the lab with real keys and touches: a key sounds the right note soon, a held note lasts as long as the key, a piano key let go is damped |
 | `sounded` | a rule's sound on the real server and page: placed where the rule put it, late by distance, and what no rule should send is not heard |
 | `drive-quiet` | a car driven on clear road up to about 55 km/h and braked plays no struck-material sound (a driven car's own speed changes once rang `HIT.steel` a few times a second) |
-| `radio` | each station composes in scale with no gap and stays under the ceiling, the tuning sounds and whooshes are bounded, a whoosh is silent below 70 km/h, pans to its side and sweeps down; in Chrome, N cycles stations, the name shows and fades, the station is remembered, the horn ducks it, and the near-miss event whooshes |
+| `radio` | each station composes in scale with no gap and stays under the ceiling, the tuning sounds and whooshes are bounded, a whoosh is silent below 70 km/h, pans to its side and sweeps down, and NPC cars start with a random station and remember the last station used per car; in Chrome, Q opens the full radio UI while driving (N and R do not), the name shows and fades, the station is remembered, the horn ducks it, and the near-miss event whooshes |
 
 `listen.mjs` records a clip for someone who was not there; it measures nothing. No check can say whether a hammer on brick sounds like one. That is what the lab is for.
 

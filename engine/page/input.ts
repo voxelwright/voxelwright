@@ -143,6 +143,8 @@ export interface Mode {
   readonly every?: boolean
   /** While this mode is live the picture does not take the pointer (a click on it is only a click) and no key means what it means everywhere (#450: a realm's first view, a still picture). Whatever a lane lays over it that is not solid leaves it so. */
   readonly still?: boolean
+  /** Fatal mode (such as GPU loss): stays on top of the stack even if deferred modules push modes after it. */
+  readonly terminal?: boolean
   /** A key going down (its `code`). True if this mode took it. */
   key?(code: string, e: KeyboardEvent): boolean | void
   /** A click with the pointer held, or a tap on the use button. True if this mode took it. */
@@ -755,7 +757,10 @@ export function input(
     push(mode) {
       // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
       if (mode.solid) release()
-      stack.push(mode)
+      // A terminal mode (e.g. fatal GPU loss) stays at the top so deferred imports cannot steal keys from it.
+      const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal)
+      if (termAt >= 0) stack.splice(termAt, 0, mode)
+      else stack.push(mode)
       resetForMode(mode)
       if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
       return () => {

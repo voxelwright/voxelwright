@@ -50,7 +50,7 @@ export interface Scene {
   /** Whether a solver body id belongs to a person on foot (so bumps sound like a soft body thud, not a car crash). */
   person?(id: number): boolean
   /** Live driven car pose, speed (km/h), and nearby vehicles for car radio and Doppler pass-by whooshes. */
-  driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[] } | null
+  driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[]; carId?: number; ambient?: boolean } | null
   /** The made things, the layer over the picture and the keys, once the page has them: for things that sound and are played. */
   seam?(): { things: Things; hud: Hud; input: Input }
   /** Optional live voxel-acoustics probe (from `createWasmAcoustics`) for dynamic room reverb, early reflections, and wall occlusion/diffraction. */
@@ -733,7 +733,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       if (scene.driving) {
         const d = driving
-        radio.setDriving(!!d)
+        radio.setDriving(!!d, d ? { carId: d.carId, ambient: d.ambient } : undefined)
         if (d) radio.frame(d.at, d.yaw, dt, d.kmh, scene.kind, d.nearby)
         else radio.frame(eye, yaw, dt, 0, scene.kind)
       } else {

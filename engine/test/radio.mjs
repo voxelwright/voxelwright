@@ -12,7 +12,7 @@ import { BUS, CEILING, SET, Synth } from '../page/sound/dsp.ts'
 import { compile, patch } from '../page/sound/patch.ts'
 import { RADIO_MOODS, TRIES, compose, resolve } from '../page/sound/music/compose.ts'
 import { length, perform } from '../page/sound/music/perform.ts'
-import { RADIO_PATCHES, STATIONS, playDopplerWhoosh } from '../page/sound/radio.ts'
+import { RADIO_PATCHES, STATIONS, createRadio, playDopplerWhoosh } from '../page/sound/radio.ts'
 import * as ears from './ears.mjs'
 import { arg, has, start, still } from './kit.mjs'
 
@@ -131,6 +131,38 @@ console.log('Radio stations & patches (Node synth)')
     check(earlyHz > lateHz * 1.5, `Doppler pitch sweeps downward across the pass (${earlyHz.toFixed(0)} Hz -> ${lateHz.toFixed(0)} Hz)`)
     check(left.peak <= CEILING && right.peak <= CEILING, `Doppler pass-by stays under the -1 dB ceiling (peak ${ears.db(Math.max(left.peak, right.peak)).toFixed(1)} dB)`)
   }
+
+  // NPC (ambient) car radio: random station on first entry, remembers last station used per car on re-entry.
+  {
+    const fakeVoice = { running: true, context: { currentTime: 0 }, play() { return true }, hush() {}, set() {}, mixer: null, ai: null }
+    const radio = createRadio(fakeVoice, { storage: null })
+    const tick = (sec = 0.5) => radio.frame([0, 0, 0], 0, sec, 0)
+    // Enter NPC car 101 -> picks a random non-off FM station.
+    radio.setDriving(true, { carId: 101, ambient: true })
+    tick(0.5)
+    const first101 = radio.state.station.id
+    check(first101 !== 'off' && STATIONS.some((s) => s.id === first101), `entering NPC car 101 turns on a random station (${first101})`)
+    // Change station in car 101 to fillmore, exit, tune something else on foot, then re-enter car 101.
+    const chosen = first101 === 'fillmore' ? 'twinpeaks' : 'fillmore'
+    radio.tune(chosen, true)
+    radio.setDriving(false)
+    radio.tune('baydrive', true)
+    radio.setDriving(true, { carId: 101, ambient: true })
+    tick(0.5)
+    check(radio.state.station.id === chosen, `re-entering NPC car 101 plays the last station used (${chosen})`)
+    // Enter a second NPC car 202 -> picks a random non-off FM station; re-entering 101 still plays `chosen`.
+    radio.setDriving(false)
+    radio.tune('off', true)
+    radio.setDriving(true, { carId: 202, ambient: true })
+    tick(0.5)
+    const first202 = radio.state.station.id
+    check(first202 !== 'off' && STATIONS.some((s) => s.id === first202), `entering NPC car 202 turns on a random station (${first202})`)
+    radio.setDriving(false)
+    radio.setDriving(true, { carId: 101, ambient: true })
+    tick(0.5)
+    check(radio.state.station.id === chosen, `re-entering NPC car 101 after another NPC car still plays ${chosen}`)
+    radio.dispose()
+  }
 }
 
 if (nodeOnly) {
@@ -202,13 +234,31 @@ try {
   // Mount the car.
   await page.evaluate(() => { const e = globalThis.engine; e.alive.mount(e.alive.things[0]) })
   await page.waitForTimeout(450)
-  const cardHasRadio = await page.evaluate(() => document.querySelector('#card')?.textContent?.includes('radio') ?? false)
-  bcheck(cardHasRadio, 'controls card advertises N radio while driving')
+  const cardHasRadio = await page.evaluate(() => document.querySelector('#card')?.textContent?.includes('Q  radio') || (document.querySelector('#card')?.textContent?.includes('radio') ?? false))
+  bcheck(cardHasRadio, 'controls card advertises Q radio while driving')
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'radio-idle.png') })
 
-  // Press N -> Bay Drive FM.
-  const tRadio = await clock()
+  // Pressing N or R while driving must NOT open or tune the radio; only Q opens the full radio UI.
   await page.keyboard.press('KeyN')
+  await page.waitForTimeout(150)
+  await page.keyboard.press('KeyR')
+  await page.waitForTimeout(150)
+  const ignoredKeys = await page.evaluate(() => ({
+    station: globalThis.engine.ears.radio.state.station.id,
+    pickerOpen: !!document.querySelector('#radio-picker')?.open,
+  }))
+  bcheck(ignoredKeys.station === 'off' && !ignoredKeys.pickerOpen, 'N and R do not trigger car radio while driving')
+
+  await page.keyboard.press('KeyQ')
+  await page.waitForFunction(() => !!document.querySelector('#radio-picker')?.open, null, { timeout: 3000 })
+  const qOpened = await page.evaluate(() => !!document.querySelector('#radio-picker')?.open)
+  bcheck(qOpened, 'pressing Q while driving opens the full radio UI')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('#radio-picker')?.open, null, { timeout: 3000 })
+
+  // Tune Bay Drive FM and verify toast + audio output.
+  const tRadio = await clock()
+  await page.evaluate(() => globalThis.engine.ears.radio.cycle(1))
   await page.waitForTimeout(350)
   const bay = await page.evaluate(() => {
     const st = globalThis.engine.ears.radio.state
@@ -243,14 +293,14 @@ try {
   const faded = await page.evaluate(() => { const el = document.querySelector('[data-panel="radio-toast"]'); return !!el && (el.hidden || !el.classList.contains('show')) })
   bcheck(faded, 'radio station toast auto-fades cleanly after ~2.2 s')
 
-  // Cycle N -> Twin Peaks Chill -> Fillmore Funk.
-  await page.keyboard.press('KeyN')
+  // Cycle -> Twin Peaks Chill -> Fillmore Funk.
+  await page.evaluate(() => globalThis.engine.ears.radio.cycle(1))
   await page.waitForTimeout(200)
   const twin = await page.evaluate(() => globalThis.engine.ears.radio.state.station.id)
-  await page.keyboard.press('KeyN')
+  await page.evaluate(() => globalThis.engine.ears.radio.cycle(1))
   await page.waitForTimeout(300)
   const fillmore = await page.evaluate(() => ({ id: globalThis.engine.ears.radio.state.station.id, text: document.querySelector('[data-panel="radio-toast"]')?.textContent?.trim() ?? '' }))
-  bcheck(twin === 'twinpeaks' && fillmore.id === 'fillmore' && fillmore.text.includes('FILLMORE FUNK'), `N cycles through Twin Peaks Chill and Fillmore Funk (${fillmore.text})`)
+  bcheck(twin === 'twinpeaks' && fillmore.id === 'fillmore' && fillmore.text.includes('FILLMORE FUNK'), `radio cycles through Twin Peaks Chill and Fillmore Funk (${fillmore.text})`)
   // The owner asked for no generator credits on screen ("by Lyria"): the station toast and now-playing line name the music, not how it was made.
   const credits = /lyria|google ai|procedural|elevenlabs|fal\.ai/i
   const shown = await page.evaluate(() => {

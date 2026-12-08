@@ -91,6 +91,8 @@ export interface Sound {
   setAcoustics?(probe: AcousticProbe | null): void
   /** Applies a 20-float Rust `RoomSignature` buffer atomically to the synthesiser's room FDN and early-reflection taps. */
   acoustics?(room: RoomAcoustics | Float32Array): void
+  /** Permanently silences and suspends audio for this session (e.g. after fatal GPU loss) so visibility/touch never wakes it. */
+  silence?(): void
   flush(): void
 }
 
@@ -145,12 +147,22 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   }
 
   // Any touch or key starts it, and starts it again after a call, a lock or a switch of apps has stopped it.
-  let hidden = false
-  const wake = () => { if (context.state !== 'running' && !hidden) void context.resume().catch(() => {}) }
-  for (const type of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(type, wake, { capture: true, passive: true })
+  let hidden = false, silenced = false
+  const wake = () => { if (!silenced && context.state !== 'running' && !hidden) void context.resume().catch(() => {}) }
+  const wakeTypes = ['pointerup', 'touchend', 'click', 'keydown'] as const
+  for (const type of wakeTypes) addEventListener(type, wake, { capture: true, passive: true })
   // If audio init was deferred past first picture and the visitor already interacted meanwhile, resume right away.
   if (navigator.userActivation?.hasBeenActive) wake()
-  document.addEventListener('visibilitychange', () => { hidden = document.hidden; if (hidden) void context.suspend().catch(() => {}); else if (navigator.userActivation?.hasBeenActive ?? true) wake() })
+  const onVis = () => { hidden = document.hidden; if (hidden || silenced) void context.suspend().catch(() => {}); else if (navigator.userActivation?.hasBeenActive ?? true) wake() }
+  document.addEventListener('visibilitychange', onVis)
+  const silence = () => {
+    if (silenced) return
+    silenced = true
+    for (const type of wakeTypes) removeEventListener(type, wake, { capture: true })
+    document.removeEventListener('visibilitychange', onVis)
+    try { out.gain.setValueAtTime(0, context.currentTime) } catch { /* context closed */ }
+    void context.suspend().catch(() => {})
+  }
 
   const ids = new Map<Patch, number>(), spare: number[] = []
   let last = 0
@@ -328,5 +340,6 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       if (bus === BUS.music) ai.hushMusic(0.08)
       node.port.postMessage({ hush: bus })
     },
+    silence,
   }
 }

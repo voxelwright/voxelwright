@@ -312,19 +312,31 @@ async function main() {
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href, { deferSurvey: true })])
   useFineCore(innerInit)
   let telemetry: Recorder | null = null
+  let pageUnloading = false
+  let dismissArrivalCover: (() => void) | null = null
+  let silenceAudio: (() => void) | null = null
+  if (typeof addEventListener === 'function') {
+    addEventListener('pagehide', () => { pageUnloading = true })
+    addEventListener('pageshow', () => { pageUnloading = false })
+  }
   // The device lost (#81: a GPU reset, a phone short of memory, a long while in the background): the frames stop and
   // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
+  // WebKit/iOS tears down RemoteGPU on app switch or IPC timeout with `reason: 'destroyed'` (main.ts never calls
+  // `device.destroy()` itself), so only skip the card when the page itself is unloading (`pagehide`).
   gpu.onLost((info) => {
     lost = true
     lostWhy = `${info.reason}: ${info.message}`
     telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
-    if (info.reason === 'destroyed') return
+    if (pageUnloading) return
+    document.documentElement.classList.remove('arriving', 'entry-going')
+    dismissArrivalCover?.()
+    silenceAudio?.()
     podiumHost?.failed(info.message)
     // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
     // pressed, and keys went on to a world that had stopped.
     try { document.exitPointerLock?.() } catch { /* nothing held */ }
-    controls.push({ name: 'lost', solid: true, text: true })
+    controls.push({ name: 'lost', solid: true, text: true, terminal: true })
     const name = LOCAL?.name ?? 'The world'
     if (!LOCAL) { over.status(`The GPU was lost (${info.reason}). Reload to go on.`); return }
     loading.fail()
@@ -1172,11 +1184,20 @@ async function main() {
   }
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
+  let loaderFinished!: () => void
+  const loaderDone = new Promise<void>((r) => { loaderFinished = r })
+  let loaderDismissed = false
+  const finishLoading = () => {
+    if (loaderDismissed) return
+    loaderDismissed = true
+    loading.done()
+    loaderFinished()
+  }
   /** Yields one frame + 50 ms past `nearPicture` on static SF realms so `firstPicture` paints and `loading.done()` starts dissolving before Tier 2 chunks & warmup fetch. */
   const afterNearPaint = LOCAL ? nearPicture.then(() => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(() => { nearPainted = true; r() }, 50)))) : nearPicture.then(() => { nearPainted = true })
   void (LOCAL && !stageWorkbench ? afterNearPaint : firstPicture).then(startSecondaryWarmup)
-  /** Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation (#840). */
-  const afterDissolve = LOCAL ? nearPicture.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+  /** Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation and off arrival map downloads (#840). */
+  const afterDissolve = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
   let dissolved = !LOCAL
   void afterDissolve.then(() => { dissolved = true })
   const vehicleAcoustics = query.get('acoustics') !== '0'
@@ -1211,6 +1232,8 @@ async function main() {
     soundPromise = Promise.all([import('./sound/sound.ts'), import('./sound/world.ts')]).then(async ([{ sound }, { hearing: rawHearing }]) => {
       const voice = await sound({ vehicleAcoustics, simEngines: engineSound === 'sim' })
       soundVoice = voice
+      silenceAudio = () => voice.silence?.()
+      if (lost) voice.silence?.()
       const cabinSeal = () => {
         const aliveNow = playHooks?.alive
         const car = aliveNow?.riding
@@ -1219,8 +1242,8 @@ async function main() {
         return glass ? 1 - Math.max(...glass) : 1
       }
       const driveNearby: [number, number, number][] = []
-      const driveSnap = { at: [0, 0, 0] as readonly [number, number, number], yaw: 0, kmh: 0, nearby: driveNearby }
-      ears = rawHearing(voice, { acoustics: pillars?.acoustics ?? null, ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => (playHooks?.getWishes().busy ?? 0) > 0, kind: core.world_kind, riding: () => !!playHooks?.alive.riding, inside: () => !!playHooks?.alive.inside, cabinSeal, person: (id) => id !== 0 && id === playHooks?.me.id, driving: () => { const aliveNow = playHooks?.alive; const r = aliveNow?.riding; if (!aliveNow || !r || (r.controls ?? 'drive') !== 'drive') return null; const w = aliveNow.where(r); if (!w) return null; driveNearby.length = 0; for (let i = 0; i < aliveNow.things.length; i++) { const t = aliveNow.things[i]; if (t === r || !t.alive) continue; const tw = aliveNow.where(t); if (tw) driveNearby.push(tw.at) } driveSnap.at = w.at; driveSnap.yaw = Math.atan2(w.front[0], -w.front[2]); driveSnap.kmh = aliveNow.telemetry?.kmh ?? 0; return driveSnap }, seam: () => ({ things: playHooks!.getMade(), hud: over, input: controls }), who: (id) => { const f = playHooks?.getFar(); if (f && id === f.me) return 'here'; const o = playHooks?.getOthers()?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const aliveNow = playHooks?.alive; const t = aliveNow?.things.find((t) => t.alive && t.ref === id), w = t && aliveNow?.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
+      const driveSnap = { at: [0, 0, 0] as readonly [number, number, number], yaw: 0, kmh: 0, nearby: driveNearby, carId: 0, ambient: false }
+      ears = rawHearing(voice, { acoustics: pillars?.acoustics ?? null, ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => (playHooks?.getWishes().busy ?? 0) > 0, kind: core.world_kind, riding: () => !!playHooks?.alive.riding, inside: () => !!playHooks?.alive.inside, cabinSeal, person: (id) => id !== 0 && id === playHooks?.me.id, driving: () => { const aliveNow = playHooks?.alive; const r = aliveNow?.riding; if (!aliveNow || !r || (r.controls ?? 'drive') !== 'drive') return null; const w = aliveNow.where(r); if (!w) return null; driveNearby.length = 0; for (let i = 0; i < aliveNow.things.length; i++) { const t = aliveNow.things[i]; if (t === r || !t.alive) continue; const tw = aliveNow.where(t); if (tw) driveNearby.push(tw.at) } driveSnap.at = w.at; driveSnap.yaw = Math.atan2(w.front[0], -w.front[2]); driveSnap.kmh = aliveNow.telemetry?.kmh ?? 0; driveSnap.carId = r.id; driveSnap.ambient = !!r.ambient; return driveSnap }, seam: () => ({ things: playHooks!.getMade(), hud: over, input: controls }), who: (id) => { const f = playHooks?.getFar(); if (f && id === f.me) return 'here'; const o = playHooks?.getOthers()?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const aliveNow = playHooks?.alive; const t = aliveNow?.things.find((t) => t.alive && t.ref === id), w = t && aliveNow?.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -1262,7 +1285,7 @@ async function main() {
         () => { street.y = core.ground_at(startX, startZ) / M },
         () => {},
       ).finally(() => { mainSurveyReady = true })
-      void afterDissolve.then(() => { void nearMain(inner, startX, startZ) })
+      void afterDissolve.then(() => { if (!arrivalAsked) void nearMain(inner, startX, startZ) })
     } else {
       await Promise.all([underfootPromise, surveyReady(inner)])
       mainSurveyReady = true
@@ -1366,7 +1389,10 @@ async function main() {
   // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the
   // K3's delivery, the intro's chase, a scenario, a place given by the address or a world joined.
   const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored && !deliveryAsked && !introAsked && !scenarioAsked && !directLL && !joined
-  const unveil = arrivalAsked ? veil() : null
+  // While `#loading` owns the cover for `arrivalAsked`, hold the veil with no premature 25 s auto-drop so a slow mobile
+  // load never exposes the zahynailo.dev first-view landscape before the 3D arrival map is ready.
+  const unveil = arrivalAsked ? veil(document, 0) : null
+  dismissArrivalCover = () => { unveil?.() }
   if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
   // after it opened wide, the board that leads in would be off its picture. Asked once, the ask leans from the new
@@ -2222,7 +2248,7 @@ async function main() {
   let mapSys: MapSystem | null = null
   const carplay = features.get('carplay')
   let feedback: FeedbackUi | null = null
-  let realmUiRef: { readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null = null
+  let realmUiRef: { root: HTMLElement; readonly kit: { adopt(root?: Element): void; refresh?(el: Element): void } | null; fold(on: boolean): void; readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null = null
   let paused = false, saying = '', wasMenuPaused = false
   const MENU_MODES = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
   const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(realmUiRef?.settingsOpen) || MENU_MODES.has(controls.top))
@@ -2545,6 +2571,10 @@ async function main() {
       frameClock.last = now
       world.resetWatchdog(now)
       if (ticking && tickSentAt > 0) tickSentAt = now
+      // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
+      if (!lost) {
+        try { context.configure({ device, format: gpu.format, alphaMode: portalAlpha ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
+      }
     })
   }
   let rainTime = 0
@@ -3676,7 +3706,13 @@ async function main() {
     }
     easeMood(Math.min(resting ? gap : frameMs, 100) / 1000, grade)
     const texBegan = performance.now()
-    const backbufferView = context.getCurrentTexture().createView()
+    let backbufferView: GPUTextureView
+    try {
+      backbufferView = context.getCurrentTexture().createView()
+    } catch {
+      context.configure({ device, format: gpu.format, alphaMode: portalAlpha ? 'premultiplied' : 'opaque' })
+      backbufferView = context.getCurrentTexture().createView()
+    }
     const texMs = performance.now() - texBegan
     const portalMask = portalAlpha && march.screen.portal && march.screen.up > 0 && farModel.portalMask
       ? {
@@ -3811,7 +3847,7 @@ async function main() {
     // then immediately un-gating back-hemisphere & coarse sectors to stream while the loader dissolves (#840).
     if (!seen.near) {
       const fp = world.frustumProgress(nearLevels)
-      loading.progress(fp.share)
+      loading.progress(arrivalAsked ? fp.share * 0.82 : fp.share)
       if (mainSurveyReady && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && fp.done) {
         seen.near = performance.now()
         world.askOnAnswer = askNowDefault
@@ -3927,18 +3963,21 @@ async function main() {
       },
     })
     void nearPicture.then(() => {
-      loading.done()
+      // On `arrivalAsked` (voxels.world), keep `#loading` up until the 3D arrival map is drawn (arriveHome `shown`),
+      // instead of dissolving onto the blue veil or the zahynailo.dev first-view landscape before Tier 2 & map.bin load.
+      if (arrivalAsked) loading.progress(0.86)
+      else finishLoading()
       void afterDissolve.then(() => pwa.registerSw())
     })
   }
-  // Tier 2 post-picture split (#840): on normal static SF visits, yield past `nearPicture` + first paint so zero
-  // non-Frame-1 overlay/gameplay JS chunks fetch or parse ahead of `firstPictureMs`. Explicit interactive/test routes
-  // (`?delivery=1`, `?intro=1`, `?scenario=`, `?boards=edit`, workbench, or non-LOCAL test harnesses) load immediately.
+  // Tier 2 post-picture split (#840): on normal static SF visits, yield past `nearPicture` so zero non-Frame-1
+  // overlay/gameplay JS chunks fetch or parse ahead of `firstPictureMs`. When `arrivalAsked` is true, resume
+  // immediately on `nearPicture` (skipping the extra `afterNearPaint` delay) so arrival drops in without stalling.
   const deferTier2 = Boolean(
     LOCAL && !eagerAll && !deliveryAsked && !introAsked && !scenarioAsked && query.get('boards') !== 'edit'
     && !joined && !query.has('realm') && !query.has('shared'),
   )
-  if (deferTier2) await afterNearPaint
+  if (deferTier2) await (arrivalAsked ? nearPicture : afterNearPaint)
   const [
     { crumbs },
     { engineOut, engineVent, engineVentRest, puffs },
@@ -4858,7 +4897,7 @@ async function main() {
         if (info) ears?.policeSiren(info)
         else ears?.policeSiren(null)
       },
-      radio: (action) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter') },
+      radio: (action, car) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter', car) },
     },
   })
   // No stunts while the intro's chase (#712) is on: it is set up after this (startIntro), so it is read when asked.
@@ -5304,7 +5343,12 @@ async function main() {
   }
   const loadSfMap = (tries: number): Promise<boolean> => Promise.all([ensureMapSystem(), mapData()]).then(([ms, bytes]) => {
     const parsed = bytes && navDataMod ? navDataMod.parseMap(bytes, LOCAL?.name ?? 'San Francisco') : null
-    if (parsed && ms) { ms.setMapData(parsed); if (seen.near) void ensurePlacesPayload(); return true }
+    if (parsed && ms) {
+      ms.setMapData(parsed)
+      if (arrivalAsked && !loaderDismissed) loading.progress(0.96)
+      if (seen.near) void ensurePlacesPayload()
+      return true
+    }
     if (tries > 1) return new Promise<boolean>((r) => setTimeout(() => void loadSfMap(tries - 1).then(r), 8000))
     return false
   })
@@ -7119,9 +7163,10 @@ async function main() {
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
     }).catch((e: unknown) => { console.warn('street life init failed:', e) })
   }
+  let neighborhoodReady: Promise<void> = Promise.resolve()
   if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
     // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
-    void afterNearPaint.then(() => import('./neighborhood.ts')).then(({ createNeighborhood }) => createNeighborhood({
+    neighborhoodReady = (arrivalAsked ? nearPicture : afterNearPaint).then(() => import('./neighborhood.ts')).then(({ createNeighborhood }) => createNeighborhood({
       device, format: gpu.sceneFormat, pieces: falling, land: core,
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
@@ -7166,8 +7211,10 @@ async function main() {
       return b
     }).catch((e: unknown) => { console.warn(`no billboards: ${e instanceof Error ? e.message : String(e)}`); return null })
   }
+  // On `arrivalAsked`, defer Ina Coolbrith Park billboards past `afterDissolve` so their shader/screen loads never
+  // compete with `map.bin` and the 3D arrival drop.
   const boardsPromise: Promise<Signboards | null> = boardsWanted
-    ? (boardsEdit ? loadSignboards() : afterNearPaint.then(loadSignboards))
+    ? (boardsEdit ? loadSignboards() : (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards))
     : Promise.resolve(null)
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'boards', { get: () => signboards, configurable: true, enumerable: true })
   Object.assign((globalThis as unknown as { engine: object }).engine, { first })
@@ -7376,7 +7423,50 @@ async function main() {
       way?.disarm()
       said.open()
     })
-    if (!boardsWanted) noWayIn()
+    if (!boardsWanted && !arrivalAsked) noWayIn()
+    // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
+    // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
+    if (first && !first.engaged && !globalThis.VW_LANDING && (arrivalAsked || boardsWanted)) {
+      void Promise.all([import('./entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
+        let sharedWarmed = false
+        entryCtrl = createEntry({
+          first, input: controls, canvas, pose, view, me,
+          get ui() { return realmUiRef },
+          home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,
+          fov: () => fov, setFov: (v) => { fov = v },
+          feet: (x, z) => core.feet_at(x, z),
+          // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
+          // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
+          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([nearMain(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
+          focus: (at) => { ahead = at }, whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
+          shot: (by) => { shot = by }, watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
+          hush: () => { deaf = true },
+          map: readyMap,
+          ensureMap,
+          leaveFar: () => farModel.left(),
+          prewarmShared: () => {
+            if (sharedWarmed) return
+            sharedWarmed = true
+            farModel.left()
+            if (BAY_ON && !marksAsked) markRoads(4)
+            streetLife?.prewarm()
+            carSummon.prewarm()
+          },
+          prewarmSpot: (xM, zM) => {
+            streetLife?.warmAt(Math.round(xM * M), Math.round(zM * M))
+          },
+          ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
+          terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+          hold: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return STREAM ? underfoot(inner, x, z) : Promise.resolve(true) },
+          day: () => march.day,
+        })
+        way = entryCtrl.explore
+        Object.assign((globalThis as unknown as { engine: object }).engine, { explore: way, entry: entryCtrl })
+        if (meant) void way.go()
+        else if (askedAct) { askedAct = false; way.act() }
+        else if (arrivalAsked) { loading.progress(0.92); arriveHome(entryCtrl, within) }
+      }).catch((e) => { console.error('entry init failed:', e); finishLoading(); unveil?.(); noWayIn() })
+    }
     // Load realm-ui.ts, play-hud.ts (and the Voxelmorphism kit CSS/JS they adopt) right after `nearPicture` so the
     // loader reveals the city immediately without pulling ~155 KB JS + 157 KB kit ahead of the first picture.
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
@@ -7425,54 +7515,21 @@ async function main() {
         ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
       realmUiRef = realmUi
       first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-      if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
+      if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
+      entryCtrl?.syncUi()
       const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null, experimental: experimentalTools })
       playedHud = played
       played.setHitmarkers(combatHitmarkers)
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.
       realmUi.modes?.start()
-      void boardsPromise.then((sb) => {
-        const leads = sb?.records.find((b) => b.does === 'explore')
-        if (!leads) { noWayIn(); return }
-        if (first && sb && !first.engaged && !globalThis.VW_LANDING) void Promise.all([import('./entry.ts'), lists(), ensureMapSystem()]).then(([{ createEntry }, within, readyMap]) => {
-          let sharedWarmed = false
-          entryCtrl = createEntry({
-            board: leads, boards: sb, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,
-            fov: () => fov, setFov: (v) => { fov = v },
-            feet: (x, z) => core.feet_at(x, z),
-            // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
-            // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
-            near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([nearMain(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
-            focus: (at) => { ahead = at }, whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
-            shot: (by) => { shot = by }, watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
-            hush: () => { deaf = true },
-            map: readyMap,
-            ensureMap,
-            leaveFar: () => farModel.left(),
-            prewarmShared: () => {
-              if (sharedWarmed) return
-              sharedWarmed = true
-              farModel.left()
-              if (BAY_ON && !marksAsked) markRoads(4)
-              streetLife?.prewarm()
-              carSummon.prewarm()
-            },
-            prewarmSpot: (xM, zM) => {
-              streetLife?.warmAt(Math.round(xM * M), Math.round(zM * M))
-            },
-            ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
-            terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
-            hold: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return STREAM ? underfoot(inner, x, z) : Promise.resolve(true) },
-            day: () => march.day,
-          })
-          way = entryCtrl.explore
-          Object.assign((globalThis as unknown as { engine: object }).engine, { explore: way, entry: entryCtrl })
-          if (meant) void way.go()
-          else if (askedAct) { askedAct = false; way.act() }
-          else if (arrivalAsked) arriveHome(entryCtrl, within)
-        }).catch((e) => { console.error('entry init failed:', e); unveil?.(); noWayIn() })
-      })
+      if (!arrivalAsked) {
+        void boardsPromise.then((sb) => {
+          const leads = sb?.records.find((b) => b.does === 'explore')
+          if (!leads) noWayIn()
+        })
+      }
       void import('./eggs.ts').then(({ eggs }) => {
+        if (lost) return
         let savedScale: { scale: number; pinned: boolean } | null = null
         Object.assign((globalThis as unknown as { engine: object }).engine, { signs, eggs: said = eggs({
           device, march, controls, makes: makesHere, sky: realmUi.sky, ui: realmUi.root, hour: () => hour, setHour, ownLight, view, pose, signs,
@@ -7503,8 +7560,8 @@ async function main() {
             else if (!on && hushed) { voice.out.connect(hushed.destination); hushed = null }
           },
         }) })
-      })
-    }).catch((e: unknown) => { console.warn('realm UI init failed:', e); unveil?.(); noWayIn() })
+      }).catch((e: unknown) => { console.warn('eggs init failed:', e) })
+      }).catch((e: unknown) => { console.warn('realm UI init failed:', e); if (!arrivalAsked) noWayIn() })
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
   const shooterApi = {
@@ -7637,7 +7694,7 @@ async function main() {
       moving: () => !me.on || !!alive.riding || (me.feet?.speed ?? 0) > 3,
       watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
       drop: () => { const v = view(); ears?.voice.play(DROP_SOUND, { at: v.eye, force: 0.6, size: 1, reach: 40, travels: false }) },
-      shown: () => unveil?.(),
+      shown: () => { finishLoading(); unveil?.() },
       pointOut: () => {
         const car = carSummon.car, k = car ? carKindOf(car) : null
         // (In the colour it wears: a garage's respray, by its swatch's name, over the colour it was made in, #752.)
