@@ -114,6 +114,7 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
     ['engine/test/chaos-soak.mjs', 'sf-chaos'],
     ['engine/test/stress-memory.mjs', 'sf-memory'],
     ['engine/test/scenarios.mjs', 'sf-scenarios'],
+    ['engine/test/play-gate.mjs', 'sf-play'],
     ['engine/test/webkit-footprint.mjs', 'sf-webkit'],
   ]
   for (const [file, step] of soaks) {

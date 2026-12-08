@@ -19,6 +19,7 @@ import type { Living } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Answer, Ask } from '../mover.ts'
+import { paceProbe } from '../pace-probe.ts'
 import type { NAMED } from '../moves.ts'
 import type { People, Person } from '../people.ts'
 import type { Me, behindAt as behindAtFn, person as personFn } from '../person.ts'
@@ -70,6 +71,8 @@ export interface FellStats {
   ms: number
   stepMs: number
   worstMs: number
+  steps: number
+  worstSteps: number
   tried: number
   most: number
   bursts: number
@@ -511,7 +514,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     for (const { born, rot: [x, , z] } of moving.values()) if (born.cells > most) { most = born.cells; lean = Math.acos(Math.max(-1, Math.min(1, 1 - 2 * (x * x + z * z)))) * 180 / Math.PI }
     return lean
   }
-  const fell: FellStats = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, stepMs: 0, worstMs: 0, tried: 0, most: 0, bursts: 0 }
+  const fell: FellStats = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, stepMs: 0, worstMs: 0, steps: 0, worstSteps: 0, tried: 0, most: 0, bursts: 0 }
   const hue = (kind: number): Float32Array => (kind >> 8 ? colours.subarray((kind >> 8) * 4, (kind >> 8) * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3))
   const stale = { answers: 0 }
   const moverTold = createToldScratch()
@@ -803,6 +806,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         fell.stepMs = answer.ms
         fell.worstMs = Math.max(fell.worstMs, answer.ms)
         fell.tried = answer.tried
+        if (answer.step) {
+          const steps = answer.steps ?? Math.round((answer.steppedSeconds ?? tickWorldDt) * 120)
+          fell.steps = steps
+          fell.worstSteps = Math.max(fell.worstSteps, steps)
+          paceProbe.noteMoverStep(steps, answer.ms)
+        }
       }
     } finally {
       const elapsed = performance.now() - t0

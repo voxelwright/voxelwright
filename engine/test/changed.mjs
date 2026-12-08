@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -76,6 +76,7 @@ export const OUTSIDE_RUNNERS = {
   // Runners
   'all.mjs': { kind: 'runner', reason: 'engine check runner (npm --prefix engine run check)' },
   'changed.mjs': { kind: 'runner', reason: 'changed-file to check mapper imported by runners' },
+  'sf-overlay.mjs': { kind: 'helper', reason: 'shared live TS-stripping SF overlay server imported by test/drive-smooth.mjs and studio/game-hub.mjs' },
   'sf-suite.mjs': { kind: 'runner', reason: 'SF realm suite runner (npm --prefix engine run sf)' },
   'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
   // Helpers imported by checks
