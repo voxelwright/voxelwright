@@ -281,12 +281,47 @@ try {
     document.hasFocus = origHasFocus
     const stayedClosedOnBlur = panel && panel.hidden
 
-    return { openedOnUnlock, closedByKey, stayedClosedOnExit, stayedClosedOnBlur }
+    // 5. Driving a car (`mounted` uses solid: true): Escape releasing pointer lock must still open settings menu
+    const leaveMounted = window.__controls.push({ name: 'mounted', solid: true, key: () => false })
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const openedWhileMounted = panel && !panel.hidden
+    if (openedWhileMounted) dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
+    leaveMounted()
+
+    // 6. Inside an interior (`interior` uses solid: true): Escape releasing pointer lock must still open settings menu
+    const leaveInterior = window.__controls.push({ name: 'interior', solid: true, key: () => false })
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const openedInInterior = panel && !panel.hidden
+    if (openedInInterior) dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
+    leaveInterior()
+
+    // 7. Modal `every: true` mode (e.g. tool wheel / map) must NOT open settings menu on pointer unlock
+    const leaveWheel = window.__controls.push({ name: 'wheel', solid: true, every: true, key: () => true })
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const stayedClosedOnEvery = panel && panel.hidden
+    leaveWheel()
+
+    return { openedOnUnlock, closedByKey, stayedClosedOnExit, stayedClosedOnBlur, openedWhileMounted, openedInInterior, stayedClosedOnEvery }
   })
   check(escRes.openedOnUnlock, 'Escape releasing pointer lock immediately opens settings menu')
   check(escRes.closedByKey, 'Escape keydown closes the opened settings menu')
   check(escRes.stayedClosedOnExit, 'programmatic document.exitPointerLock() does not open settings menu')
   check(escRes.stayedClosedOnBlur, 'pointer lock release on focus loss does not open settings menu')
+  check(escRes.openedWhileMounted, 'Escape releasing pointer lock while driving (mounted solid mode) immediately opens settings menu')
+  check(escRes.openedInInterior, 'Escape releasing pointer lock inside an interior (solid mode) immediately opens settings menu')
+  check(escRes.stayedClosedOnEvery, 'pointer lock release in an every:true modal mode does not open settings menu')
 
   // Switching Settings tabs must not rescale the console or its tab buttons based on pane content.
   const tabSizing = await escPage.evaluate(async () => {
