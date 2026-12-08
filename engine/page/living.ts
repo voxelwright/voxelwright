@@ -303,8 +303,23 @@ export interface DriveTune {
   chaseSpring: number
   /** Degrees added to the chase eye's field of view. */
   chaseFov: number
+  /** Multiplies how far behind the car the chase eye sits. */
+  chaseDistance: number
+  /** Metres added to the chase eye's height above the car. */
+  chaseHeight: number
+  /** Degrees added to the chase eye's base pitch. */
+  chasePitch: number
 }
-export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = { tireGrip: 1, driftBias: 0, steerCurve: 1, chaseSpring: 1, chaseFov: 0 }
+export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
+  tireGrip: 1,
+  driftBias: 0,
+  steerCurve: 1,
+  chaseSpring: 1,
+  chaseFov: 0,
+  chaseDistance: 1,
+  chaseHeight: 0,
+  chasePitch: 0,
+}
 
 /** The steering input shaped by the tuner's curve: `sign(turn) * |turn|^curve`. */
 export const curveSteer = (turn: number, curve: number): number =>

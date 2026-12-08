@@ -7749,7 +7749,7 @@ async function main() {
   // Native in-game T3 Studio & Asset Workbench (#98, #630): local dev only; computed URLs keep them out of static sf/build.mjs deploys.
   const studioWanted = !podiumHost && query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
-  // and the Race Tuner (F7), each knob reaching the engine.
+  // and the Race Tuner (F9), each knob reaching the engine.
   features.start('tireRubber', { stamp: (st) => pillars?.onTireSkid(st) })
   features.start('racingMix', { mixer: () => ears?.mixer, pursuit: () => (streetLife?.trafficAiStats().activeEmergency ?? 0) > 0 })
   let raceTunerPromise: Promise<RaceTunerFeature> | null = null
@@ -7761,6 +7761,9 @@ async function main() {
         steerCurve: (v) => { alive.tune.steerCurve = v },
         chaseSpring: (v) => { alive.tune.chaseSpring = v },
         chaseFov: (v) => { alive.tune.chaseFov = v },
+        chaseDistance: (v) => { alive.tune.chaseDistance = v },
+        chaseHeight: (v) => { alive.tune.chaseHeight = v },
+        chasePitch: (v) => { alive.tune.chasePitch = v },
         // (The player's Motion blur strength at 0, off, wins over the knob.)
         motionBlur: (v) => march.setMotionBlur(pacing.motionBlur > 0 ? v : 0),
         neonIntensity: (v) => { march.neonGain = v },
@@ -7772,8 +7775,8 @@ async function main() {
     return rt
   }))
   if (!LOCAL || studioWanted) await ensureRaceTuner()
-  controls.always('F7', (e) => {
-    if (e.repeat) return true
+  controls.always('F9', (e) => {
+    if (e.repeat || studioWanted) return false
     if (raceTuner) raceTuner.toggle()
     else void ensureRaceTuner().then((rt) => rt.toggle())
     return true
