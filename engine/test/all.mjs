@@ -71,6 +71,8 @@ let checks = [
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
+  ['far-upload', 'node', ['test/far-upload.mjs'], false, here, { noCore: true }],
+  ['grass-refresh', 'node', ['test/grass-refresh.mjs'], false, here, { noCore: true }],
   ['stream-probe', 'node', ['test/stream-probe.mjs'], false, here, { noCore: true }],
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', 'test/traversal-stutter.mjs'], false, here, { noCore: true }],
